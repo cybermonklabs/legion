@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -49,7 +48,7 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
 				Decision: &record.ReviewDecision{State: "approved", Head: headOne}})
 			var asked []string
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			engine.cfg.ReadMergeState = func(pr PullRequestKey) { asked = append(asked, prName(pr.Repo, pr.Number)) }
 			return pool, engine, &asked
 		}

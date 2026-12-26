@@ -65,10 +65,14 @@ func TestComposedWorkflowsOutsideRed(t *testing.T) {
 		f := newComposedOutside(t, "needs")
 		parent := f.issue(f.home, "Parent with independent work", "backlog", "")
 		child := f.issue(f.home, "Existing child with independent work", "backlog", parent.Key)
-		f.ownerPlan("parent-v1", parent.Key, f.document(parent.Key, "a", "c", "d", "same"), 1,
-			composedOutsideTask("a"), composedOutsideTask("c"), composedOutsideTask("d"), composedOutsideTask("same"))
-		f.ownerPlan("child-v1", child.Key, f.document(child.Key, "b", "e", "same"), 1,
-			composedOutsideTask("b", composedOutsideRef(parent.Key, "a")), composedOutsideTask("e"), composedOutsideTask("same"))
+		parentTasks := []map[string]any{
+			composedOutsideTask("a"), composedOutsideTask("c"), composedOutsideTask("d"), composedOutsideTask("same"),
+		}
+		f.ownerPlan("parent-v1", parent.Key, f.typedPlanDocument(parent.Key, parentTasks...), 1, parentTasks...)
+		childTasks := []map[string]any{
+			composedOutsideTask("b", composedOutsideRef(parent.Key, "a")), composedOutsideTask("e"), composedOutsideTask("same"),
+		}
+		f.ownerPlan("child-v1", child.Key, f.typedPlanDocument(child.Key, childTasks...), 1, childTasks...)
 		view := f.workflow("child-wait", child.Key)
 		if view.slot(t, "b").Ready || !view.slot(t, "e").Ready {
 			t.Fatalf("qualified need failed to hold only the child consumer: %+v", view.Tasks)
@@ -85,8 +89,8 @@ func TestComposedWorkflowsOutsideRed(t *testing.T) {
 	t.Run("handover", func(t *testing.T) {
 		f := newComposedOutside(t, "handover")
 		source := f.issue(f.home, "Previously planned original issue", "backlog", "")
-		plan := f.ownerPlan("before", source.Key, f.document(source.Key, "retained", "unheld"), 1,
-			composedOutsideTask("retained"), composedOutsideTask("unheld"))
+		tasks := []map[string]any{composedOutsideTask("retained"), composedOutsideTask("unheld")}
+		plan := f.ownerPlan("before", source.Key, f.typedPlanDocument(source.Key, tasks...), 1, tasks...)
 		view := f.workflow("management", source.Key)
 		if view.Plan == nil || view.Plan.ID != plan || len(view.Tasks) != 2 || view.PlanTask == nil || view.PlanTask.ID != "@plan" {
 			t.Fatalf("planned issue lacks its two original tasks and the separate current plan task: %+v", view)
@@ -95,17 +99,20 @@ func TestComposedWorkflowsOutsideRed(t *testing.T) {
 	t.Run("subset", func(t *testing.T) {
 		f := newComposedOutside(t, "subset")
 		source := f.issue(f.home, "Original source with pending approval", "in_progress", "")
-		f.holdSpec(source)
+		f.requireSpecApproval(f.home)
 		f.selectPlan("source-plan", source.Key, uuid.NewString(), map[string]any{
 			"source": "default", "generation": 1, "tasks": []map[string]any{
 				composedOutsideTask("contribution"), composedOutsideTask("untaken"),
 			},
 		})
 		view := f.workflow("approval-pending", source.Key)
-		f.take("without-source-approval", source.Key, "contribution", map[string]any{
+		refusal := f.take("without-source-approval", source.Key, "contribution", map[string]any{
 			"team_run": uuid.NewString(), "request_id": uuid.NewString(),
 			"readiness_revision": view.slot(t, "contribution").ReadinessRevision,
 		}, http.StatusConflict)
+		if !strings.Contains(string(refusal), composedSpecApprovalRefusal) {
+			t.Fatalf("without-source-approval: expected the source's approval refusal, got %s", refusal)
+		}
 		after := f.workflow("approval-refused", source.Key)
 		if len(after.Attempts) != 0 || f.home.issue(source.Key).Status != "in_progress" {
 			t.Fatalf("the approval refusal changed source custody or status: %+v", after)
@@ -332,17 +339,12 @@ func (f *composedOutside) issue(r *personHandoverRig, title, status, parent stri
 	return issue
 }
 
-func (f *composedOutside) holdSpec(source scratchIssue) {
-	f.holdSpecIn(f.home, source)
-}
+const composedSpecApprovalRefusal = "the original source still needs its spec approval"
 
-func (f *composedOutside) holdSpecIn(rig *personHandoverRig, source scratchIssue) {
+func (f *composedOutside) requireSpecApproval(rig *personHandoverRig) {
 	f.t.Helper()
 	dispatchCallAs(f.t, f.board.base, http.MethodPut, "/api/v1/projects/"+rig.cfg.Project+"/gated-steps",
 		map[string]any{"steps": []string{"spec"}}, nil, asSession)
-	dispatchCallAs(f.t, f.board.base, http.MethodPatch, "/api/v2/issues/"+source.Key, map[string]any{
-		"design_gates": []map[string]any{{"step": "spec", "artifact_id": source.PrimaryArtifactID, "holds": true}},
-	}, nil, asPerson)
 }
 
 func (f *composedOutside) document(issue string, tasks ...string) string {
@@ -353,6 +355,12 @@ func (f *composedOutside) document(issue string, tasks ...string) string {
 		text.WriteString(":::plan_task{#" + task + "}\nPerform " + task + ".\n:::\n\n")
 	}
 	return f.home.uploadDocument(issue, "plan.md", text.String())
+}
+
+func (f *composedOutside) typedPlanDocument(issue string, tasks ...map[string]any) string {
+	f.t.Helper()
+	const prose = "## Prose\n\nThis paragraph does not name an executable task.\n\n"
+	return f.home.uploadDocument(issue, "plan.md", prose+composedPlanMarkdown(issue, tasks...))
 }
 
 func composedOutsideTask(id string, needs ...string) map[string]any {

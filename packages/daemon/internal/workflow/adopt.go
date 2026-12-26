@@ -155,7 +155,7 @@ func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Is
 	if err != nil || root == nil {
 		return err
 	}
-	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	live, err := record.TreeLive(ctx, e.store, tx, *root)
 	if err != nil || !live {
 		return err
 	}
@@ -163,43 +163,19 @@ func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Is
 	if err := e.WriteIssue(ctx, tx, *issue); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: a root that ran was re-parented under a live tree and stays its own tree; the parent is read before it is told", "issue", issue.Key,
+	told := reparentedWords(issue.Key, fact.Parent, root.Key, ran)
+	if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: told}); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a root that ran was re-parented under a live tree and is told it stays its own tree", "issue", issue.Key,
 		"parent", fact.Parent, "tree", root.Key, "reason", ran)
-	return e.enqueue(ctx, tx, issue.Key, record.ReparentSeed{Parent: fact.Parent, Tree: root.Key, Ran: ran})
+	return e.notice(ctx, tx, root.Key, record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: told})
 }
 
-func (e *Engine) reparentRead(ctx context.Context, tx pgx.Tx, fact intake.ReparentRead) (intake.Result, error) {
-	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil || issue.ToldParent != fact.Parent {
-		return intake.Result{}, err
-	}
-	version := fact.BasisVersion
-	parent, err := e.store.Issue(ctx, tx, fact.Parent)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if parent != nil && record.Accepted(*parent) {
-		version = 0
-	}
-	told := reparentedWords(fact.Issue, fact.Parent, fact.Tree, fact.Ran, version)
-	if err := e.enqueue(ctx, tx, fact.Issue, record.MessagePost{Body: told}); err != nil {
-		return intake.Result{}, err
-	}
-	e.logOnCommit(ctx, "workflow: a re-parented root that ran is told it stays its own tree", "issue", fact.Issue,
-		"parent", fact.Parent, "tree", fact.Tree, "basis_version", version)
-	return intake.Result{}, e.notice(ctx, tx, fact.Tree, record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: told})
-}
-
-func reparentedWords(issue, parent, tree, ran string, version int) string {
-	stays := fmt.Sprintf("%s is now a child of %s in Dispatch, and it stays a tree of its own in Legion: %s, so the tree of %s cannot take it in and no architect of that tree can release it.",
-		issue, parent, ran, tree)
-	if version == 0 {
-		return stays + fmt.Sprintf(" It runs under its own architect, and its work reaches the tree of %s only through that tree's own issues.", tree)
-	}
-	return stays + fmt.Sprintf(" It runs under its own architect. %s carries the legion label and marks requirement blocks in its primary document. "+
-		"A person's approval of that document stands for its version %d, which is its latest version. So the architect of %s can write it as a view on %s. "+
-		"Then that architect can register the design gate of %s on that approval, with no approval of its own, "+
-		"with register_gate's basis.", parent, version, issue, parent, issue)
+func reparentedWords(issue, parent, tree, ran string) string {
+	return fmt.Sprintf("%s is now a child of %s in Dispatch, and it stays a tree of its own in Legion: %s, so the tree of %s cannot take it in and no architect of that tree can release it."+
+		" It runs under its own architect, and its work reaches the tree of %s only through that tree's own issues.",
+		issue, parent, ran, tree, tree)
 }
 
 func (e *Engine) Adopt(ctx context.Context, tx pgx.Tx, issue, root record.Issue, child intake.AdoptedChild) error {
@@ -243,7 +219,7 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 	if err := e.store.DeleteHandover(ctx, tx, member.Key); err != nil {
 		return err
 	}
-	if err := e.ClearGeneration(ctx, tx, member, e.now()); err != nil {
+	if err := e.ClearGeneration(ctx, tx, member); err != nil {
 		return err
 	}
 	if member.Status == "todo" {
@@ -268,12 +244,9 @@ func joinedTheTree(issue, root, from string) record.Notice {
 }
 
 func (e *Engine) catchUpOnWhatTheTreeIsOwed(ctx context.Context, tx pgx.Tx, root record.Issue) error {
-	decisions, approval, err := e.store.UnclaimedKept(ctx, tx, root.Tree)
-	if err != nil {
+	decisions, err := e.store.UnclaimedKept(ctx, tx, root.Tree)
+	if err != nil || len(decisions) == 0 {
 		return err
-	}
-	if len(decisions) == 0 && approval.Approved == 0 {
-		return nil
 	}
 	return e.CatchUpTheTreesOwed(ctx, tx, []string{root.Tree}, e.now())
 }

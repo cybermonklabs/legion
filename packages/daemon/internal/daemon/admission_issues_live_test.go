@@ -115,17 +115,11 @@ func (r *admissionIssuesLive) seedTrees() {
 	for _, child := range []string{r.childOne, r.childTwo} {
 		r.board.place(child, "backlog", r.root, false)
 	}
-	approved := 1
 	r.write("the two trees", func(tx pgx.Tx) error {
 		if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 			Key: r.root, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.root, Project: r.cfg.Project,
 			Title: "the parent whose children go first", Phase: phase.Admitted, Generation: 1, Status: "in_progress",
 			DispatchStatus: "in_progress", Rank: "A1", LastDispatchSeq: 1, HandedOver: true,
-		}); err != nil {
-			return err
-		}
-		if err := r.records.PutGate(ctx, tx, record.DesignGate{
-			Issue: r.root, ArtifactID: "spec-" + r.root, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
 		}); err != nil {
 			return err
 		}

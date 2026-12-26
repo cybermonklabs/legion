@@ -231,7 +231,6 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 		return record.Notice{Kind: "catch-up", Role: claim.RoleArchitect,
 			Reason: "the tree of " + issue + " at generation 1 as the daemon records it now; start or resume it as your role says",
 			CatchUp: &record.CatchUp{Generation: 1, Launch: 1, CatchUpTree: record.CatchUpTree{
-				Gates:  []record.CatchUpGate{{Step: record.DesignStepSpec, Gated: true, Artifact: "artifact-311", Version: 1, Approved: 1, Open: true}},
 				Issues: issues}}}
 	}
 	atStep := []record.CatchUpIssue{

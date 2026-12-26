@@ -947,6 +947,11 @@ type entryTestRows struct {
 	states     func(t *testing.T) []State
 	carry      func(State) State
 	exclusions map[answerField]string
+	// leftKeyPaths names, by answer, key paths the entry removed with no stand-in, each with why no
+	// reader below the entry requires the key. The records below the entry still describe them and
+	// an entry removes no enumerated row, so the shape gate and the carried-path census read their
+	// absence as the removal, and both fail where a body carries one again.
+	leftKeyPaths map[AnswerID]map[string]string
 }
 
 var testRowsByEntry = map[int]entryTestRows{}

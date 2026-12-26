@@ -378,7 +378,6 @@ export const WorldRequest = z.strictObject({
   defaultBranch: nonEmpty,
   workspace: absolutePath,
   issues: z.array(WorldIssue).min(1),
-  gates: z.array(WorldGate),
   subject: nonEmpty,
   plan: z
     .strictObject({ task: nonEmpty, steps: z.array(nonEmpty).min(1), text: nonEmpty })

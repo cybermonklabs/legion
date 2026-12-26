@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +16,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -56,27 +53,6 @@ func (d *chainDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue,
 		return dispatch.Issue{}, errors.New("Dispatch is restarting")
 	}
 	return issue, nil
-}
-
-func (d *chainDispatch) ParkedLabelled(_ context.Context, project string) ([]dispatch.IssueSummary, error) {
-	if d.parkedReads == nil {
-		d.parkedReads = map[string]int{}
-	}
-	d.parkedReads[project]++
-	if strings.HasPrefix(d.failing, project+"-") {
-		return nil, errors.New("Dispatch is restarting")
-	}
-	var parked []dispatch.IssueSummary
-	for _, key := range slices.Sorted(maps.Keys(d.issues)) {
-		issue := d.issues[key]
-		if !strings.HasPrefix(issue.Key, project+"-") || !issue.HandedOver || !dispatch.Parked(issue.Status) {
-			continue
-		}
-		parked = append(parked, dispatch.IssueSummary{Key: issue.Key, Title: issue.Title, Status: issue.Status, Parent: issue.Parent, Rank: issue.Rank,
-			HandedOver: issue.HandedOver, Labels: issue.Labels, PrimaryArtifactID: issue.PrimaryArtifactID, LastSeq: issue.LastSeq,
-			ResolvedRepo: issue.ResolvedRepo, BlockedBy: issue.BlockedBy})
-	}
-	return parked, nil
 }
 
 func shownUnder(key, status, parent string, handed bool) dispatch.Issue {
@@ -226,7 +202,7 @@ func TestBootReconcileHoldsATodoUnderAnUnreleasedChildOfALiveTree(t *testing.T) 
 			child:  {Key: child, ResolvedRepo: "sjawhar/legion", Title: child, Status: "todo", Parent: under(parent), Rank: "C", HandedOver: true},
 		},
 	}
-	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 2, "CAPTURE", log)
 	w := &workflowRuntime{
 		pool: pool, records: records, admission: admission, engine: engine, handlers: []intake.Handler{engine, admission}, repositories: newRepositories("CAPTURE", ghrepo.Renames{}),
@@ -251,7 +227,7 @@ func TestBootReconcileHoldsATodoUnderAnUnreleasedChildOfALiveTree(t *testing.T) 
 		if err != nil {
 			return err
 		}
-		facts, err := record.ReadLineFacts(ctx, tx, records, "CAPTURE", issues, nil)
+		facts, err := record.ReadLineFacts(ctx, tx, records, "CAPTURE", issues)
 		if err != nil {
 			return err
 		}
@@ -308,7 +284,7 @@ func TestATodoHeldUnderAnUnreleasedChildQueuesOnceItsParentLeavesTheLiveTree(t *
 		child:  shownUnder(child, "todo", parent, true),
 	}}
 	log := quietLogger()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", log)
 	w := &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: repos, defaultBranches: branches, log: log}
 	deliver := func(event intake.DispatchIssue) {
@@ -376,7 +352,7 @@ func newAncestryLine(t *testing.T, tree string, recorded ...record.Issue) *ances
 	branches.read["acme/widgets"] = defaultBranchRead{repository: ghbranch.Repository{Name: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, at: time.Now()}
 	client := &chainDispatch{issues: map[string]dispatch.Issue{tree: shownUnder(tree, "in_progress", "", true)}}
 	log := quietLogger()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, log, workflowtest.Core)
 	return &ancestryLine{t: t, pool: pool, records: records, client: client, engine: engine, admit: admit.New(records, engine, 2, "LEGION", log),
 		w: &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: repos, defaultBranches: branches, log: log}}
 }
@@ -430,7 +406,7 @@ func (l *ancestryLine) waiting(key string) bool {
 		if err != nil {
 			return err
 		}
-		facts, err := record.ReadLineFacts(context.Background(), tx, l.records, "LEGION", issues, nil)
+		facts, err := record.ReadLineFacts(context.Background(), tx, l.records, "LEGION", issues)
 		line, _ := record.Waiting(issues, slots, facts)
 		waiting = slices.ContainsFunc(line, func(entry record.LineEntry) bool { return entry.Issue.Key == key })
 		return err

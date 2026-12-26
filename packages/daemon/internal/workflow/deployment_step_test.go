@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -92,7 +91,7 @@ func TestAPlanRoleOfAnyTypeStartsAndReports(t *testing.T) {
 			if _, err := pool.Exec(t.Context(), "update plan_steps set type = $2 where issue = $1 and task = 'a' and position = 2", root.Key, tc.typ); err != nil {
 				t.Fatalf("store the type of %s: %v", tc.role, err)
 			}
-			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
@@ -437,70 +436,6 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 	}
 }
 
-func TestTheSecondStepOfStepWritesItsOwnAgentsRecord(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	types := map[string]string{"checker": "testing", "linter": "testing"}
-	root := stepRoot(t, pool, phase.Implementing)
-	seedStepsAt(t, pool, root.Key, root.Generation, 1, types, "implementer", "checker", "linter")
-	if _, err := pool.Exec(t.Context(), "update plan_steps set agent = role where issue = $1 and task = 'a'", root.Key); err != nil {
-		t.Fatalf("name the steps' agents: %v", err)
-	}
-	took3 := map[record.DesignStep]int{record.DesignStepSpec: 3}
-	seedTold(t, pool, root.Key, record.AudienceHolder, took3)
-
-	checkerClaim, err := claim.NewToken("legion", root.Key, "checker")
-	if err != nil {
-		t.Fatal(err)
-	}
-	linterClaim, err := claim.NewToken("legion", root.Key, "linter")
-	if err != nil {
-		t.Fatal(err)
-	}
-	seedClaimSession(t, pool, checkerClaim, "ses-checker")
-	seedClaimSession(t, pool, linterClaim, "ses-linter")
-
-	holderRow := func(agent claim.Agent) (record.DesignTold, bool) {
-		t.Helper()
-		var found record.DesignTold
-		var held bool
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			rows, err := record.NewStore().TreeTold(t.Context(), tx, root.Key)
-			for _, row := range rows {
-				if row.Issue == root.Key && row.Audience == record.AudienceHolder && row.Agent == agent {
-					found, held = row, true
-				}
-			}
-			return err
-		})
-		return found, held
-	}
-
-	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
-	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
-	checkerBefore, checkerHeld := holderRow("checker")
-	if !checkerHeld || checkerBefore.Session != "ses-checker" || !reflect.DeepEqual(checkerBefore.Versions, took3) {
-		t.Fatalf("the checker's holder record after entering step 2 = %+v (held %t), want session ses-checker at %v",
-			checkerBefore, checkerHeld, took3)
-	}
-
-	stepVerdict(t, pool, engine, root.Key, "checker", "pass", "Checked.")
-	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
-
-	if linter, held := holderRecords(t, pool, root.Key, root.Key)["linter"]; !held || !reflect.DeepEqual(linter.Versions, took3) {
-		t.Fatalf("the linter's holder record after entering step 3 = %v (held %t), want its own at %v", linter.Versions, held, took3)
-	}
-	if linter, held := holderRow("linter"); !held || linter.Session != "ses-linter" {
-		t.Fatalf("the linter's holder record session = %q (held %t), want ses-linter", linter.Session, held)
-	}
-	checkerAfter, held := holderRow("checker")
-	if !held || !reflect.DeepEqual(checkerAfter, checkerBefore) {
-		t.Fatalf("the checker's holder record after the linter's entry = %+v (held %t), want %+v unchanged",
-			checkerAfter, held, checkerBefore)
-	}
-}
-
 func TestAMoveBackFromTheRetroOrTheMergeNamesItsStepWithReturnTo(t *testing.T) {
 	t.Parallel()
 	const refusal = "task a of LEGION-208 has more than one earlier step that runs as step; the two nearest are 2 (checker) and 3 (linter), " +
@@ -573,7 +508,7 @@ func TestAStepWhoseModelTheDeploymentLostStartsNothingAndTellsTheController(t *t
 			before := listingModels("m-a", "m-b")
 			root := stepRoot(t, pool, phase.Admitted)
 			planProbedOnModel(t, pool, before, root, "m-b", "implementer", "prober")
-			move(t, pool, before, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, before, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 			engine := listingModels(tc.models...)
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 			if !tc.starts {
@@ -769,7 +704,7 @@ func TestARefusedStartOfALostModelStartsOnceAVersionChangesTheModel(t *testing.T
 	first := ownersPlan(t, root.Key, root.Generation, 1, checked)
 	first.Plan.Roles = []plan.PlanRole{{Name: "checker", Type: plan.TypeTesting, Model: "m-b", Prompt: "# Checker\n\nCheck the change."}}
 	mustTake(t, "version 1", applyFacts(t, pool, listingModels("m-a", "m-b"))(planID(root.Key, root.Generation, 1), first))
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 	assertStartRefused(t, pool, engine, root.Key, "checker", 2, 0, checkerRefused(2))
 	refused := *coreObligationControllerNotices(t, pool, root.Key)[0].Obligation
@@ -832,7 +767,7 @@ func TestAMoveBackOutOfMergingOntoALostStepEndsTheRetroBesideTheMergeAsAReturn(t
 	defined := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", string(deploymentChecker), "reviewer")
-	move(t, pool, defined, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, defined, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, defined, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, defined, root.Key, phase.Step, stepPlace(2))
 	move(t, pool, defined, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
@@ -1131,7 +1066,7 @@ func TestATodoStartsNoRoleWhoseModelTheDeploymentLost(t *testing.T) {
 func TestAConfigWithoutADeploymentStartsLegionsRoles(t *testing.T) {
 	t.Parallel()
 	noDeployment := func() *Engine {
-		return New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), Linger: time.Hour,
+		return New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour,
 			ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories, Clock: func() time.Time { return stepClock }}, nil, testCore)
 	}
 	testerRuns := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
@@ -1189,7 +1124,7 @@ func TestALateCompletionBeforeAPlanRoleStepIsTakenAndMovesNothing(t *testing.T) 
 	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and role = 'checker'", root.Key); err != nil {
 		t.Fatalf("store the type of checker: %v", err)
 	}
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
@@ -1254,7 +1189,7 @@ func TestARetryOfAPlanRoleStepRestartsItsRole(t *testing.T) {
 		}
 	})
 
-	t.Run("the critic's first step still needs its gate", func(t *testing.T) {
+	t.Run("the critic's first step still waits for the first phase", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
@@ -1262,9 +1197,9 @@ func TestARetryOfAPlanRoleStepRestartsItsRole(t *testing.T) {
 		execSQL(t, pool, "update plan_steps set type = 'review' where issue = $1 and generation = $2 and task = 'a' and position = 1",
 			root.Key, root.Generation)
 		token := wakeTokenOf(t, root.Key, "critic")
-		result := applyFacts(t, pool, engine)("retry-before-gate", intake.RestartPhase{Issue: root.Key, Role: "critic", Claim: token})
+		result := applyFacts(t, pool, engine)("retry-before-first-phase", intake.RestartPhase{Issue: root.Key, Role: "critic", Claim: token})
 		if result.Refusal == nil || result.Refusal.Code != "PHASE_NOT_RESTARTED" {
-			t.Fatalf("the critic's retry before the gate opened = %+v, want PHASE_NOT_RESTARTED", result.Refusal)
+			t.Fatalf("the critic's retry before the first phase started = %+v, want PHASE_NOT_RESTARTED", result.Refusal)
 		}
 		assertNothingStarted(t, pool, root.Key, "a", stepPlace(1))
 
@@ -1273,7 +1208,7 @@ func TestARetryOfAPlanRoleStepRestartsItsRole(t *testing.T) {
 		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(1))
 		if starts := roleStartsOf(t, pool, root.Key, "critic"); len(starts) != 1 || starts[0].Entry != 1 ||
 			starts[0].ResendEntry || startClaim(t, root.Key, starts[0]) != token {
-			t.Fatalf("the critic's starts after the gate opened = %+v, want its first entry for %s", starts, token)
+			t.Fatalf("the critic's starts after the first phase started = %+v, want its first entry for %s", starts, token)
 		}
 	})
 }
@@ -1518,7 +1453,7 @@ func TestALingersEndClosesAPlanRolesClaim(t *testing.T) {
 	seedAt(t, pool, root, phase.Merging)
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleMerger, Claim: "merger", HandoffCommit: "head"})
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: "root-checker", Verdict: "pass"})
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), Linger: time.Hour, Repositories: testRepositories,
+	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, Repositories: testRepositories,
 		Clock: func() time.Time { return stepClock }}, nil, testCore)
 	applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"},
 		passingRead(root.Key, root.Generation))
@@ -1545,7 +1480,7 @@ func closingTreeOn(t *testing.T, pool *pgxpool.Pool, checkRole claim.Role, seedC
 		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, seedChild)
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: "checker", Claim: "child-checker", Verdict: "pass"})
 	now := time.Date(2026, 9, 23, 4, 0, 0, 0, time.UTC)
-	return New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: checkRole,
+	return New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckRole: checkRole,
 		Repositories: testRepositories, Clock: func() time.Time { return now }}, nil, testCore)
 }
 

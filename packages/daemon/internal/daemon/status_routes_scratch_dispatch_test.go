@@ -2,13 +2,16 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -41,7 +44,6 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	cfg.PostgresDSN = blockersDatabase(t)
 	cfg.AdmissionCap = 16
 	cfg.ControllerWakeInterval = time.Hour
-	cfg.Gates.Design = config.DesignGateOff.Steps()
 	cfg.DispatchURL = baseURL
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(scratch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the scratch Dispatch bearer: %v", err)
@@ -479,3 +481,82 @@ func describeStatusWriteLines(lines map[statusWriteLine][]map[string]any) string
 	slices.Sort(rows)
 	return strings.Join(rows, "\n")
 }
+
+type routeAnswer struct {
+	status int
+	body   []byte
+	err    error
+}
+
+func (a routeAnswer) refused(t *testing.T, what string, status int, code string) string {
+	t.Helper()
+	if a.err != nil {
+		t.Fatalf("%s: %v", what, a.err)
+	}
+	return refusedAs(t, what, a.status, a.body, status, code)
+}
+
+func sendHeld(t *testing.T, d *daemon, path string, body any) <-chan routeAnswer {
+	t.Helper()
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("encode the request to %s: %v", path, err)
+	}
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, d.base+path, bytes.NewReader(encoded))
+	if err != nil {
+		t.Fatalf("build the request to %s: %v", path, err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	answered := make(chan routeAnswer, 1)
+	go func() {
+		response, err := (&http.Client{Transport: d.transport}).Do(request)
+		if err != nil {
+			answered <- routeAnswer{err: err}
+			return
+		}
+		defer response.Body.Close()
+		read, err := io.ReadAll(response.Body)
+		answered <- routeAnswer{status: response.StatusCode, body: read, err: err}
+	}()
+	return answered
+}
+
+type callHold struct {
+	mu      sync.Mutex
+	key     string
+	reached chan struct{}
+	release chan struct{}
+}
+
+func (h *callHold) arm(t *testing.T, key string) (<-chan struct{}, func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.key, h.reached, h.release = key, make(chan struct{}), make(chan struct{})
+	release := h.release
+	var once sync.Once
+	let := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(let)
+	return h.reached, let
+}
+
+func (h *callHold) hook(ctx context.Context, key string) {
+	h.mu.Lock()
+	if h.key == "" || h.key != key {
+		h.mu.Unlock()
+		return
+	}
+	reached, release := h.reached, h.release
+	h.key = ""
+	h.mu.Unlock()
+	close(reached)
+	select {
+	case <-release:
+	case <-ctx.Done():
+	}
+}
+
+func (h *callHold) statusWriteHook(ctx context.Context, route, issue string) {
+	h.hook(ctx, statusWriteKey(route, issue))
+}
+
+func statusWriteKey(route, issue string) string { return route + " " + issue }

@@ -111,7 +111,6 @@ type Config struct {
 	DispatchTokenBroker         bool
 	DispatchTokenTransitionFile string
 	Projects                    map[string]Project
-	Gates                       Gates
 	GitHubApps                  GitHubApps
 	Linger                      time.Duration
 	ProductionCheckBound        time.Duration
@@ -196,9 +195,8 @@ var migrationKeys = map[string]string{
 	"repos":             "repos was replaced by projects",
 	"app_logins":        "app_logins is not a Legion setting: human approval of a pull request is the repository's own branch protection or CODEOWNERS rule, which Legion never reads or writes",
 	"worker_budget":     "worker_budget was replaced by worker_cap",
+	"gates":             "gates was replaced by the gated steps of the project in Dispatch: implementation waits on Dispatch's approval of the cited requirements and verification, and Legion keeps no design gate: remove gates from legion.yaml",
 }
-
-const gatesMergeMessage = "gates.merge is not a Legion setting: human approval of a pull request is the repository's own branch protection or CODEOWNERS rule, which Legion never reads or writes"
 
 type fileConfig struct {
 	Project          *string
@@ -239,7 +237,6 @@ type fileConfig struct {
 	DispatchTokenBroker         *bool
 	DispatchTokenTransitionFile *string
 	Projects                    map[string]Project
-	Gates                       *Gates
 	GitHubApps                  *GitHubApps
 	Linger                      *time.Duration
 	ProductionCheckBound        *time.Duration
@@ -941,7 +938,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		WorkerWakesPerMinute:    defaultWorkerWakesPerMinute,
 		GitHubGraphQLShare:      DefaultGitHubGraphQLShare,
 		EnvoyURL:                defaultEnvoyURL,
-		Gates:                   Gates{Design: DesignGateRootIssues.Steps()},
 		Linger:                  72 * time.Hour,
 		ProductionCheckBound:    336 * time.Hour,
 		PodUpdateGrace:          defaultPodUpdateGrace,

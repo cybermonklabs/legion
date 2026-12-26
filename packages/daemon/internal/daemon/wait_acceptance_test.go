@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -57,7 +56,6 @@ func newAcceptedTaskWaits(t *testing.T, ids ...string) *acceptedTaskWaits {
 	github := blockersGitHub(t)
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: github})
 	cfg := workflowConfigOn(t, natsURL, func(*testing.T, string) string { return board.base })
-	cfg.Gates.Design = config.DesignGateOff.Steps()
 	walk := &acceptedTaskWaits{t: t, sent: make(chan acceptedWaitDelivery, 8), workers: make(map[string]waitWorker)}
 	listener := newNoticeListener()
 	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

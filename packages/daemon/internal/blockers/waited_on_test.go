@@ -45,7 +45,7 @@ func TestWaitedOnJudgesTheLineOverTheProjectsOwnSlots(t *testing.T) {
 		}
 	})
 	inTx(t, pool, func(tx pgx.Tx) {
-		_, _, facts, line, err := waitedOnJudgement(ctx, tx, records, testProject, nil, now)
+		_, _, facts, line, err := waitedOnJudgement(ctx, tx, records, testProject, now)
 		if err != nil {
 			t.Fatalf("judge what %s waits on: %v", testProject, err)
 		}
@@ -100,7 +100,7 @@ func TestWaitedOnRefreshesProvisionalLinksEvenWhileDone(t *testing.T) {
 		want := map[string][]string{blocker: {first, second}, open: {first, second}}
 		assertReads := func(readMerges bool, label string) {
 			t.Helper()
-			reads, err := WaitedOn(ctx, tx, records, testProject, nil, now, readMerges)
+			reads, err := WaitedOn(ctx, tx, records, testProject, now, readMerges)
 			check(err)
 			if !readMerges {
 				if len(reads.MergeReads) != 0 {

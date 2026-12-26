@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +37,6 @@ func TestAClearedMergedChildRecoversItsMergeFromDispatch(t *testing.T) {
 	client := newMNWCountedDispatch(d.server.base, d.server.token)
 	r := newMNWRig(t, client, d.github.url)
 	r.liveTree(d.root.LastSeq, d.patch(mnwChild, map[string]any{"status": "done"}))
-	gates := r.gates(mnwChild)
 
 	r.apply("dispatch", mnwMove(mnwChild, mnwRoot, "todo", d.patch(mnwChild, map[string]any{"status": "todo"}), "person"))
 	r.waits(mnwChild, 1, record.RequesterPerson)
@@ -51,9 +49,6 @@ func TestAClearedMergedChildRecoversItsMergeFromDispatch(t *testing.T) {
 		t.Fatalf("%s's next change runs in tree %s under %v, want it a child of %s still", mnwChild, got.Tree, got.Parent, mnwRoot)
 	}
 	mnwMerged(t, got, 41, stepRecordsHead, doneByChecksMergeCommit)
-	if after := r.gates(mnwChild); !reflect.DeepEqual(after, gates) {
-		t.Fatalf("%s's gate after its next change started = %v, want the approved design %v", mnwChild, after, gates)
-	}
 	if told := r.noticed(mnwChild, "child-status"); told != 1 {
 		t.Fatalf("child-status notices of %s = %d, want one, the start of its change's first phase: a re-entry adds another", mnwChild, told)
 	}
@@ -72,7 +67,6 @@ func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 	r := newMNWRig(t, board, github.url)
 	r.withEnvoy()
 	r.liveTree(mnwSeq, mnwSeq)
-	gates := r.gates(mnwChild)
 	gets := func() int { return board.counted("issue") + board.counted("results") + github.count("") }
 	architect, err := claim.NewToken(mnwToken, mnwChild, claim.RoleArchitect)
 	if err != nil {
@@ -138,9 +132,6 @@ func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 		t.Fatalf("the merge read after two days of ticks = %+v, want it as its search left it, %+v, with no refresh asked", stands.Progress,
 			searched.Progress)
 	}
-	if after := r.gates(mnwChild); !reflect.DeepEqual(after, gates) {
-		t.Fatalf("%s's gate while it waits = %v, want %v", mnwChild, after, gates)
-	}
 }
 
 func TestALinkEndsTheWaitOfAClearedMergedChild(t *testing.T) {
@@ -150,7 +141,6 @@ func TestALinkEndsTheWaitOfAClearedMergedChild(t *testing.T) {
 	github := newMergeReadGitHub(t)
 	r := newMNWRig(t, client, github.url)
 	r.liveTree(d.root.LastSeq, d.patch(mnwChild, map[string]any{"status": "done"}))
-	gates := r.gates(mnwChild)
 	r.apply("dispatch", mnwMove(mnwChild, mnwRoot, "todo", d.patch(mnwChild, map[string]any{"status": "todo"}), "person"))
 	r.waits(mnwChild, 1, record.RequesterPerson)
 	r.readMerge(mnwChild, 10)
@@ -172,9 +162,6 @@ func TestALinkEndsTheWaitOfAClearedMergedChild(t *testing.T) {
 		t.Fatalf("after the link the read sent Dispatch %d more issue reads and %d more results reads and GitHub %d reads of #44; "+
 			"want the links read once more, no results read again and #44 read once",
 			client.counted("issue")-issueReads, client.counted("results")-resultsReads, github.count("/pulls/44"))
-	}
-	if after := r.gates(mnwChild); !reflect.DeepEqual(after, gates) {
-		t.Fatalf("%s's gate after its next change started = %v, want the approved design %v", mnwChild, after, gates)
 	}
 }
 
@@ -207,8 +194,6 @@ func TestARenamedAwayRowStillFindsItsMerge(t *testing.T) {
 		}
 		return nil
 	})
-	r.gate(mnwRoot)
-	gates := r.gates(mnwRoot)
 	github.pulls["acme/widgets#7"] = mergeReadPull{branch: "release/shared", head: "h7", merge: "m7", merged: true, at: r.clock().Add(-48 * time.Hour)}
 
 	renamePass{pool: r.pool, project: mnwProject, renames: ghrepo.MustRenames(ghrepo.MustRename(from, liveRepo)),
@@ -239,9 +224,6 @@ func TestARenamedAwayRowStillFindsItsMerge(t *testing.T) {
 		t.Fatalf("%s's next change runs in tree %s under %v, want it the root of its own tree", mnwRoot, got.Tree, got.Parent)
 	}
 	mnwMerged(t, got, 7, "h7", "m7")
-	if after := r.gates(mnwRoot); !reflect.DeepEqual(after, gates) {
-		t.Fatalf("%s's gate after its next change started = %v, want the approved design %v", mnwRoot, after, gates)
-	}
 	if github.count("/pulls/7") != 1 || github.count("") != 1 || board.counted("issue") != 1 || board.counted("results") != 1 {
 		t.Fatalf("the read sent GitHub %d GETs (%d of #7) and Dispatch %d issue reads and %d results reads; want #7 read once and one read of each",
 			github.count(""), github.count("/pulls/7"), board.counted("issue"), board.counted("results"))
@@ -329,8 +311,6 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 			Repo: liveRepo, MergedAt: r.clock().Add(-2 * time.Hour)})
 		return err
 	})
-	r.gate(mnwRoot)
-	gates := r.gates(mnwRoot)
 	rt.FailCleanupTree(errors.New("the runtime's release of the tree failed for now"))
 	r.apply("outbox", intake.LingerExpired{Issue: mnwRoot, Generation: 1})
 	r.runAll()
@@ -346,9 +326,6 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 	if got.Phase != phase.Admitted || r.slotted(mnwRoot) {
 		t.Fatalf("%s's next change stands in %s holding a slot %t, want it waiting at admitted with none: its tree's cleanup is reserved",
 			mnwRoot, got.Phase, r.slotted(mnwRoot))
-	}
-	if after := r.gates(mnwRoot); !reflect.DeepEqual(after, gates) {
-		t.Fatalf("%s's gate after its next change started = %v, want the approved design %v", mnwRoot, after, gates)
 	}
 	reserved("after the todo")
 	r.runAll()

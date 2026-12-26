@@ -106,7 +106,7 @@ func answering(status int, body []byte) func(w http.ResponseWriter, r *http.Requ
 
 func requireOneRead(t *testing.T, feed *feedServer, key string, id int64) {
 	t.Helper()
-	want := feedRequest{method: http.MethodGet, path: "/api/v1/issues/" + key + "/events", query: fmt.Sprintf("ids=%d", id)}
+	want := feedRequest{method: http.MethodGet, path: "/api/v1/issues/" + key + "/events", query: fmt.Sprintf("ids=%d&omit_diffs=true", id)}
 	if sent := feed.sent(); len(sent) != 1 || sent[0].method != want.method || sent[0].path != want.path || sent[0].query != want.query || sent[0].body != "" {
 		t.Errorf("Dispatch was sent %v, want only %v", sent, want)
 	}
@@ -224,8 +224,8 @@ func TestTheClientReadsOneStoredEventByItsIssueAndID(t *testing.T) {
 			t.Fatalf("Dispatch was sent %v, want two attempts: the challenged one and its retry", sent)
 		}
 		for i, request := range sent {
-			if request.method != http.MethodGet || request.path != "/api/v1/issues/ACME-1/events" || request.query != "ids=4" || request.body != "" {
-				t.Errorf("attempt %d was %v, want GET /api/v1/issues/ACME-1/events?ids=4 with no body", i+1, request)
+			if request.method != http.MethodGet || request.path != "/api/v1/issues/ACME-1/events" || request.query != "ids=4&omit_diffs=true" || request.body != "" {
+				t.Errorf("attempt %d was %v, want GET /api/v1/issues/ACME-1/events?ids=4&omit_diffs=true with no body", i+1, request)
 			}
 		}
 		if got, _ := proofClaims(t, sent[0].proof)["nonce"].(string); got != "" {

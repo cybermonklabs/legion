@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -243,7 +242,7 @@ func TestARefusalAtAnotherHeadNamesTheCompletingTasksWorkingCopy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			github, served := newBaseGitHub(t)
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 				WorkspaceDir: func(key string, _ ghrepo.Repository) string { return "/workspaces/" + key }},
 				slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 			h, facts := newHandoffHarnessWith(t, served, nil, nil, func(opts *Options) { opts.WorkingCopyArg = engine.WorkingCopyArg })
@@ -296,7 +295,7 @@ func TestHandoffRecoverySelectsTheRemoteBranchNotItsTag(t *testing.T) {
 			}
 
 			github, served := newBaseGitHub(t)
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 				WorkspaceDir: func(name string, _ ghrepo.Repository) string {
 					if name == key+".c" {
 						return clone

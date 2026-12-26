@@ -84,7 +84,7 @@ func rankLineWaiting(t *testing.T, w *workflowRuntime) []string {
 		if err != nil {
 			return nil, err
 		}
-		judged, err := blockers.JudgeAdmission(ctx, tx, records, rankLineProject, nil, slots, 1, time.Now())
+		judged, err := blockers.JudgeAdmission(ctx, tx, records, rankLineProject, slots, 1, time.Now())
 		return judged.Block.Waiting, err
 	})
 	if err != nil {
@@ -97,9 +97,10 @@ func TestADeliveryRankDecisionOrdersTheLine(t *testing.T) {
 	t.Parallel()
 	w := rankLineAtBoot(t, quietLogger())
 	w.dispatch = rankReaderDispatch{read: func(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
-		ordered := slices.DeleteFunc(slices.Clone(rankLineDecision), func(key string) bool { return !slices.Contains(starting, key) })
-		if len(returned) != 0 || len(ordered) != len(starting) {
-			t.Errorf("ask returned %v and starting %v, want only keys of %v starting", returned, starting, rankLineDecision)
+		inLine := slices.Concat(returned, starting)
+		ordered := slices.DeleteFunc(slices.Clone(rankLineDecision), func(key string) bool { return !slices.Contains(inLine, key) })
+		if len(ordered) != len(inLine) {
+			t.Errorf("ask returned %v and starting %v, want only keys of %v in the line", returned, starting, rankLineDecision)
 		}
 		var first string
 		for _, key := range ordered {
@@ -111,9 +112,12 @@ func TestADeliveryRankDecisionOrdersTheLine(t *testing.T) {
 		for _, key := range holding {
 			holders = append(holders, dispatch.RankHolder{Issue: key})
 		}
+		part := func(keys []string) []string {
+			return slices.DeleteFunc(slices.Clone(ordered), func(key string) bool { return !slices.Contains(keys, key) })
+		}
 		return dispatch.DeliveryRankAnswer{Decision: &dispatch.RankDecision{
 			Project: project, Setting: string(record.BoardRankAlone),
-			Bands: []dispatch.RankBand{{Band: record.BandAll, Returned: []string{}, Starting: ordered}},
+			Bands: []dispatch.RankBand{{Band: record.BandAll, Returned: part(returned), Starting: part(starting)}},
 			First: first, Holders: holders,
 			ReadSet: dispatch.RankReadSet{Issues: map[string]int64{}, Projects: map[string]int64{project: 1}},
 			ReadAt:  time.Now(),
@@ -137,8 +141,8 @@ func TestADispatchWithNoDeliveryRankRouteStartsTheLineInTheOrderBeforeTheReaderR
 	if !slices.Equal(holders, []string{"RANK-3"}) {
 		t.Fatalf("slot holders after the no-route read = %v, want [RANK-3], the first issue of the order before the reader release", holders)
 	}
-	if got, want := rankLineWaiting(t, w), []string{"RANK-2", "RANK-1"}; !slices.Equal(got, want) {
-		t.Fatalf("waiting line = %v, want %v: priority first, then board rank", got, want)
+	if got, want := rankLineWaiting(t, w), []string{"RANK-3", "RANK-2", "RANK-1"}; !slices.Equal(got, want) {
+		t.Fatalf("waiting line = %v, want %v: priority first, then board rank, the root that took the slot at its head", got, want)
 	}
 	reason, err := store.ReadOnly(t.Context(), w.pool, "project the state", func(ctx context.Context, tx pgx.Tx) (string, error) {
 		state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: rankLineProject, Cap: 1, Now: time.Now().UTC()})

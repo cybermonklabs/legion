@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -85,8 +84,7 @@ func TestAPlanRoleReportsWithAVerdictAndACommit(t *testing.T) {
 			status: http.StatusBadRequest, code: "VERDICT_ROLE_FORBIDDEN", text: "only a tester or a role of the issue's plan reports a verdict"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps()})
+			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories})
 			if claim.IsPlanRoleName(tc.role) {
 				seedCheckerStep(t, h, key)
 				seedIssueAt(t, h, key, phase.Step)
@@ -131,8 +129,7 @@ func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
 		taken bool
 	}{{"checker", true}, {"critic", false}} {
 		t.Run(string(tc.role), func(t *testing.T) {
-			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps()})
+			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories})
 			seedCheckerStep(t, h, key)
 			seedIssueAt(t, h, key, phase.Step)
 			seedPullRequest(t, h, key, headSHA)

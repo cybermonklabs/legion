@@ -15,8 +15,6 @@ dispatch_url: http://127.0.0.1:8080
 dispatch_token_file: /var/run/legion/DISPATCH_TOKEN
 projects:
   DEMO: {}
-gates:
-  design: root-issues
 github_apps:
   implement:
     app_id: "1"

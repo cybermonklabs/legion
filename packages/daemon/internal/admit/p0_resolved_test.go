@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -156,8 +155,8 @@ func TestWithNoResolvedPriorityOnlyAnIssuesOwnP0StartsIt(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	p0Holder(t, pool, "LEGION-1", "A", record.P1)
-	p0Tree(t, pool, "LEGION-A", "B", record.P0, true)
-	p0Member(t, pool, "LEGION-A", "LEGION-A1", "B1", phase.Admitted, "todo", record.NoPriority)
+	p0Tree(t, pool, "LEGION-99999001", "B", record.P0)
+	p0Member(t, pool, "LEGION-99999001", "LEGION-A1", "B1", phase.Admitted, "todo", record.NoPriority)
 	p0Queued(t, pool, "LEGION-9", "C", record.P0, nil)
 
 	tick(t, pool, admission, "tick")
@@ -230,7 +229,7 @@ func TestAMemberMovedIntoOrOutOfAP0ChainWithNoEditOfItsOwn(t *testing.T) {
 		assertRowHolders(t, pool, "LEGION-1", "LEGION-2")
 		moved := issue(t, pool, "LEGION-1").MovedAt
 
-		later := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+		later := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 			Linger: time.Hour, Clock: func() time.Time { return moved.Add(time.Hour) }}, nil, workflowtest.Core)
 		apply(t, pool, admission, "out", resolvedEvent(t, "LEGION-1", "in_progress", "A", 2, resolvedFrom(record.P2), "resolved_priority"), later)
 		if got := issue(t, pool, "LEGION-1").MovedAt; !got.Equal(moved) {

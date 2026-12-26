@@ -33,9 +33,7 @@ func TestTheMigrationBackfillDeclaresNothingOld(t *testing.T) {
 		values ('LEGION-300', 'ask-approval', 'approval', '7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26', false, 0, 'agent', 6)`)
 	exec(`insert into design_gates (issue, artifact_id, latest_version, told_changes_version, told_changes_reason, told_changes_seq)
 		values ('LEGION-208', '7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26', 4, 4, 'say more', 14)`)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateThrough(t, store, gateRemovedVersion-1)
 
 	for _, want := range []struct {
 		issue   string

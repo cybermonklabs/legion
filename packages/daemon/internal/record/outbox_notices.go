@@ -49,8 +49,6 @@ type Notice struct {
 	Slots            *SlotsReading    `json:"slots,omitempty"`
 	Actor            string           `json:"actor,omitempty"`
 	Ref              string           `json:"ref,omitempty"`
-	Review           EventMark        `json:"review,omitzero"`
-	Artifact         string           `json:"artifact,omitempty"`
 	Decision         DecisionKind     `json:"decision,omitempty"`
 	Root             string           `json:"root,omitempty"`
 	Update           *UpdateStalled   `json:"update,omitempty"`
@@ -303,39 +301,7 @@ type CatchUp struct {
 
 type CatchUpTree struct {
 	HandedOver bool           `json:"handed_over,omitempty"`
-	Carried    bool           `json:"carried,omitempty"`
-	Gates      []CatchUpGate  `json:"gates"`
 	Issues     []CatchUpIssue `json:"issues"`
-}
-
-type CatchUpGate struct {
-	Step         DesignStep    `json:"step"`
-	Gated        bool          `json:"gated"`
-	Unregistered bool          `json:"unregistered,omitempty"`
-	Artifact     string        `json:"artifact,omitempty"`
-	Version      int           `json:"version,omitempty"`
-	Approved     int           `json:"approved,omitempty"`
-	Open         bool          `json:"open"`
-	Pending      bool          `json:"pending,omitempty"`
-	Basis        *CatchUpBasis `json:"basis,omitempty"`
-}
-
-type CatchUpBasis struct {
-	Issue      string    `json:"issue"`
-	Artifact   string    `json:"artifact"`
-	Version    int       `json:"version"`
-	Approver   string    `json:"approver,omitempty"`
-	ApprovedAt time.Time `json:"approved_at,omitzero"`
-	Ask        string    `json:"ask,omitempty"`
-}
-
-func CatchUpBasisOf(basis GateBasis) *CatchUpBasis {
-	stated := &CatchUpBasis{Issue: basis.Issue, Artifact: basis.ArtifactID, Version: basis.Version,
-		Approver: basis.Approver, ApprovedAt: basis.Approval.At}
-	if basis.Pending != nil {
-		stated.Ask = basis.Pending.Ask
-	}
-	return stated
 }
 
 type CatchUpIssue struct {

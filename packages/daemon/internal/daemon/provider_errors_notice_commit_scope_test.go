@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -58,7 +57,7 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 		seenAtWake = append(seenAtWake, visible)
 		mu.Unlock()
 	}}
-	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, "CAPTURE", log)
 	w := &workflowRuntime{pool: pool, records: records, admission: admission, engine: engine,
 		handlers: []intake.Handler{engine, admission}, dispatchProject: "CAPTURE", log: log}

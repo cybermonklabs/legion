@@ -85,7 +85,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	}
 	var working map[string]struct{}
 	if claimed {
-		if working, err = a.workingTrees(ctx, tx, issues, facts, claims, now); err != nil {
+		if working, err = a.workingTrees(ctx, tx, issues, claims, now); err != nil {
 			return err
 		}
 		stalled = slices.DeleteFunc(stalled, func(root record.Issue) bool {
@@ -113,7 +113,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	}
 	holds := lineHoldsOf(issues, facts, slots, line, dropped)
 	if working == nil {
-		if working, err = a.workingTrees(ctx, tx, issues, facts, claims, now); err != nil {
+		if working, err = a.workingTrees(ctx, tx, issues, claims, now); err != nil {
 			return err
 		}
 	}
@@ -190,8 +190,8 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	return nil
 }
 
-func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts,
-	claims []record.TreeClaim, now time.Time,
+func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue, claims []record.TreeClaim,
+	now time.Time,
 ) (map[string]struct{}, error) {
 	byKey := make(map[string]record.Issue, len(issues))
 	memberOf := make(map[string]string, len(issues))
@@ -226,14 +226,13 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 		asked[held.Issue] = struct{}{}
 		judged = append(judged, byKey[held.Issue])
 	}
-	workers, runs, err := a.phaseWorkers(ctx, tx, judged, byKey, facts)
+	workers, runs, err := a.phaseWorkers(ctx, tx, judged, byKey)
 	if err != nil {
 		return nil, err
 	}
 	silent := make(map[claim.Token]struct{}, len(workers))
 	for _, worker := range workers {
-		gate := facts.Gates[worker.issue.Tree]
-		if workflow.SilentPhaseWorker(worker.issue, worker.root, gate, worker.role, worker.step.Phase, runs[worker.token], a.workerSilence, now) {
+		if workflow.SilentPhaseWorker(worker.issue, worker.root, worker.role, worker.step.Phase, runs[worker.token], a.workerSilence, now) {
 			silent[worker.token] = struct{}{}
 		}
 	}
@@ -252,7 +251,6 @@ var silencedTree = map[record.HeldReason]bool{
 	record.HeldLabelOff:           false,
 	record.HeldAncestry:           false,
 	record.HeldRootAwaitingPerson: true,
-	record.HeldDesignGate:         true,
 	record.HeldDispatchBlocker:    true,
 	record.HeldChildrenFirst:      true,
 	record.HeldAwaitingChildren:   true,
@@ -268,7 +266,6 @@ type lineHolds struct {
 	line         map[string]record.LineEntry
 	holders      map[string]struct{}
 	words        map[string]record.HeldReason
-	gates        map[string]record.TreeGate
 	lifecycles   map[string]treelifecycle.Lifecycle
 	childWaits   map[string]record.ChildWait
 	startedWaits map[string]record.ChildWait
@@ -279,8 +276,9 @@ func lineHoldsOf(issues []record.Issue, facts record.LineFacts, slots []record.S
 	dropped []record.HeldIssue,
 ) lineHolds {
 	holds := lineHolds{line: make(map[string]record.LineEntry, len(line)),
-		holders: make(map[string]struct{}, len(slots)),
-		words:   make(map[string]record.HeldReason, len(dropped)), gates: facts.Gates, lifecycles: facts.Lifecycles,
+		holders:    make(map[string]struct{}, len(slots)),
+		words:      make(map[string]record.HeldReason, len(dropped)),
+		lifecycles: facts.Lifecycles,
 		childWaits: facts.ChildWaits, startedWaits: facts.StartedParentWaits, inWorkflow: make(map[string]struct{}, len(issues))}
 	for _, issue := range issues {
 		if record.InWorkflow(issue) {
@@ -308,7 +306,7 @@ func (h lineHolds) waitsByDesign(issue record.Issue) bool {
 	if entry, waits := h.line[issue.Key]; waits {
 		return !entry.Holds
 	}
-	firstPhase := issue.Phase == phase.Admitted && !record.QueuedRoot(issue, h.lifecycles[issue.Key], h.gates[issue.Key])
+	firstPhase := issue.Phase == phase.Admitted && !record.QueuedRoot(issue, h.lifecycles[issue.Key])
 	if !firstPhase && issue.Phase != phase.AwaitingChildren || !record.InWorkflow(issue) {
 		return false
 	}

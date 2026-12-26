@@ -120,7 +120,7 @@ func (e *Engine) endSessions(ctx context.Context, tx pgx.Tx, issue record.Issue,
 func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.Role, work string, from phase.Phase,
 	movedBack bool, awaiting *record.Awaiting, pull taskPull,
 ) (int64, string, error) {
-	issue, w := s.issue, s.walk
+	issue := s.issue
 	rows, err := e.store.Phases(ctx, tx, issue.Key)
 	if err != nil {
 		return 0, "", err
@@ -177,18 +177,11 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 		return 0, "", err
 	}
 	sent = namingTheReviewRound(sent, role, works, s.plan, raised, other)
-	agent := claim.RoleAgentName(role)
-	if place, placed := w.placeIn(works); placed {
-		agent = agentOf(w, place)
-	}
 	var before claim.Token
 	if recordsSteps(issue) {
 		if before, err = e.taskWorkerOf(ctx, tx, *s, role); err != nil {
 			return 0, "", err
 		}
-	}
-	if err := e.baselineTold(ctx, tx, issue, w, agent, stepAgent(*s), token); err != nil {
-		return 0, "", err
 	}
 	if err := e.startStep(ctx, tx, s, step, token, record.RunEntry{Entry: entry, Task: sent, Given: work, GivenPull: pull.snapshot(), From: from, MovedBack: movedBack}, pull); err != nil {
 		return 0, "", err

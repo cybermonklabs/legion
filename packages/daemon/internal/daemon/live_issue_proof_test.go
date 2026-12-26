@@ -98,11 +98,6 @@ func (p *liveIssueProof) seedGatedRoot(head string) {
 	ctx := context.Background()
 	p.seedImplementing(head)
 	approved := 1
-	p.write("the root's approved design gate", func(tx pgx.Tx) error {
-		return p.records.PutGate(ctx, tx, record.DesignGate{
-			Issue: p.key, ArtifactID: "spec-" + p.key, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
-		})
-	})
 	p.board.approve("spec-"+p.key, approved, 1)
 	architect := p.token(claim.RoleArchitect)
 	if _, err := p.st.AdmitClaim(ctx, supervise.Claim{

@@ -1257,14 +1257,6 @@ What each part is for:
   `legion daemon: github apps`, naming the project, `one_app_for_both_roles`, each role's App id,
   the reviewer's login and `implement_credential`: `token_command` for token mode or `private_key_command` for key mode.
   The line contains no command or key.
-- **`gates.design`**: the design gate steps, a list naming `criteria` (the root issue's Verification document) and `spec` (its primary document), in the order a person approves them.
-  No phase of the tree starts, no released child starts and no merger merges until a person has approved the document of every step listed.
-  A list that names `spec` and not `criteria` lets a root's architect also register the root's Verification document as `criteria`, and that tree then waits for that document too.
-  The default is `[spec]`, which the word `root-issues` also means; the empty list `[]` skips the approval, which the word `off` also means.
-  A list naming one step twice, and any other word, is refused at load.
-  A list naming `decisions` is refused too: that step is gone, decisions are nodes of the spec, and the spec step holds them.
-  There is no other way past the gate.
-  `legion state --json` answers the resolved list at `settings.gates.design`, and the daemon publishes it onto the project's row in Dispatch, which `GET /api/v2/projects` (and the deprecated `GET /api/v1/projects`) answers as `gated_steps`.
 - **`instructions`** (optional) names a Markdown file of your standing rules (required checks,
   deploy and smoke commands, scope) that is appended to every agent's system prompt. It must hold no
   secret. The daemon reads it at boot, and again before every launch, so an edit reaches the next
@@ -1938,7 +1930,7 @@ Daemon startup checks those settings and binds the quota port when enabled.
 
 ```sh
 legion config check --config legion.yaml
-# Config OK: project=WIDGETS design-gate-steps=spec
+# Config OK: project=WIDGETS
 ```
 
 Then start it:
@@ -2258,7 +2250,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   A task successfully taken back from an ended process remains on its way from its original queue time, even if no restart queues.
   A task whose take-back failed stays confirmed and dates no work.
   `stopped`: its phase is held.
-  `person`: it is a tree root that waits on a person, on an ask or on its design gate.
+  `person`: it is a tree root that waits on a person's answer to an ask.
   `issue`: it waits on another issue, an unfinished Dispatch blocker or an open child, and keeps its slot through the wait.
   `idle`: none of the four is true, and its last turn has ended or it has had no turn yet.
   A P0 holder is counted in one of them like any other, so the five states add up to the slots in use.
@@ -2529,7 +2521,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   `--json` prints everything the daemon records: `admission` (`cap`, `p0Holders` how many slot holders are P0 and outside `cap`, `p0Bound` the P0 bound in force with configured and live values, `active` the issues holding a slot, `waiting` the issues in the line, `trees` the roots of the live trees, and `blocked`), each
   issue under `issues` with its `phase`, `status`, `tree` (the root of its tree), on a root
   `treeRuns` (true when the root's tree runs: its lifecycle is open, the root does not linger, and
-  the root does not wait in the line for its tree to open), `repo` and `defaultBranch`, `holdReason`,
+  the root does not wait in the line for its tree to open; a pod whose plugin is older than this
+  field gets none), `repo` and `defaultBranch`, `holdReason`,
   `priority` (the issue's own Dispatch priority, 0 for P0 to 3 for P3, or null for none; absent on an
   issue the workflow does not record, and absent, with the `priority` of each member of the line
   below, for a caller below contract 250), `resolvedPriority` (the priority Dispatch resolves for
@@ -2538,17 +2531,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   `architect` and `workers` (each claim's `state`, and on the implementer `backwardMoves`, one
   count for each kind of move back the issue has made, keyed `<from>-<to>`, left out where it has
   made none), `pullRequest` (`repo`, `number`, `head`, `state`, `mergeState`, `reviewDecision`),
-  `designGate` (`currentVersion`, `approvedVersion`) with `gatedSteps` beside it
-  (one entry per gated step: `step`, `artifactId`, `currentVersion`, `approvedVersion`, `status`
-  — `unregistered`, `waiting`, `approved`, `changes_requested`, `open_on_basis` or
-  `pending_on_basis` — `changesReason`, and on the last two words `basis`: the ancestor `issue`,
-  its `artifactId`, the `version`, and `approver` and `approvedAt` for an approval or `askId` for a
-  request; `open_on_basis` is a step open on a person's approval of an ancestor's document, and its
-  `approvedVersion` is the root's version that its architect registered, which no person approved;
-  `pending_on_basis` is a step closed until a person approves the ancestor's version that the open
-  request names; a pod whose plugin is older than these fields gets no `treeRuns`, and no
-  `gatedSteps` on an issue with a step on a basis), for a root in `awaiting_person`
-  `waitingOn` (`kind` `ask` with its `ask`, or `gate` with `gateVersion` and `artifactId`; `since`; and
+  for a root in `awaiting_person`
+  `waitingOn` (`kind` `ask` with its `ask`; `since`; and
   `answeredAt` with `answeredBy` once it was answered), for an issue `admission.waiting` names
   `waitingLine` (`place`, 1 being first in the line, and `length`, the line's length at this
   read; a daemon below contract 58 serves none), beside which the line's own members say where
@@ -2615,7 +2599,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   broker is configured:
 
   ```sh
-  legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"] | {phase, status, holdReason, pullRequest, designGate, gatedSteps}'
+  legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"] | {phase, status, holdReason, pullRequest}'
   ```
 
   A claim view of an agent that is coming up carries three keys while the daemon watches its

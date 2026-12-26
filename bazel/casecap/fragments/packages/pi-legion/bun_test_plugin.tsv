@@ -142,9 +142,6 @@
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","never bootstraps, claims a role, or exits for a subagent session, even with root-architect environment"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","read_release_records posts the pane's claim credential to the daemon and answers the window's numbers"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","recognises a subagent by the session this process already bootstrapped when no transcript is on disk"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","register_gate looks the document up in the Dispatch of the envoy.json the Envoy entry chose"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","register_gate names the lookup and the reference when Dispatch cannot be reached"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","register_gate's document lookup names pi-legion and its release to Dispatch"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","registers no legion tool until a session's claim boots"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","registers the legion tool, and only it, once a sub-architect's claim boots"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","rejects a LEGION_ROLE outside the issue-role grammar"]	300
@@ -1182,7 +1179,6 @@
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","an aborted call stops waiting and sends nothing more, even with the daemon back up"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","handoff_complete retries a connection the daemon closed before answering, and passes on the repeat's refusal marked as possibly following an applied attempt"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","handoff_complete waits out a daemon that refuses connections while it restarts, and tells the agent once"]	300
-["packages/pi-legion/src/tools-daemon-restart.test.ts","register_gate waits out a restarting daemon"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","register_plan and stop_task wait out a restarting daemon"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","sign_off waits out a restarting daemon with a fresh grant on each attempt, and a 409 is not retried"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","the daemon's own 502 or 503, which carries its code, is its answer and is not retried"]	300
@@ -1228,13 +1224,6 @@
 ["packages/pi-legion/src/tools.test.ts","read_state's summary prints a slots line that counts its P0 holders, and slots in use above the cap"]	300
 ["packages/pi-legion/src/tools.test.ts","read_state's summary prints the pause's line while the project is paused and the last pause's line while it runs"]	300
 ["packages/pi-legion/src/tools.test.ts","read_state's summary prints the slots line"]	300
-["packages/pi-legion/src/tools.test.ts","register_gate on a basis waits for a copy whose source's answer changed on a Dispatch of the release before"]	300
-["packages/pi-legion/src/tools.test.ts","register_gate on a basis waits for the saved version to record an answered ask or copy settled"]	300
-["packages/pi-legion/src/tools.test.ts","register_gate refuses a basis named in part, or one that names no issue's document, before Dispatch or the daemon is asked anything"]	300
-["packages/pi-legion/src/tools.test.ts","register_gate refuses a basis reference whose artifact id is no document of the issue it names"]	300
-["packages/pi-legion/src/tools.test.ts","register_gate refuses a basis while the root's document holds an open ask block, before the daemon is asked anything"]	300
-["packages/pi-legion/src/tools.test.ts","register_gate resolves a basis reference on the issue it names, and sends the basis, its version and the reason"]	300
-["packages/pi-legion/src/tools.test.ts","register_gate takes the document reference the Dispatch tools take, and registers its id"]	300
 ["packages/pi-legion/src/tools.test.ts","register_plan passes on the daemon's refusal of a plan with its code and every reason"]	300
 ["packages/pi-legion/src/tools.test.ts","register_plan takes the document reference the Dispatch tools take and answers the plan Legion took"]	300
 ["packages/pi-legion/src/tools.test.ts","report_defect and withdraw_defect refuse each field they require by name, and a head that is no full commit, before any grant"]	300

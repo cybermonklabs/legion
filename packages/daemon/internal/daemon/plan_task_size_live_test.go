@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -155,9 +154,7 @@ func TestPlanTaskSizeLive(t *testing.T) {
 			t.Fatalf("version 2 changes more than task a's size: version 1 %+v, version 2 %+v", first.Live, second.Live)
 		}
 		status, body = r.registerPlan(artifact, 2)
-		if got, want := requireSizeRegistration(r, 2, status, body), []api.RunningStep{{Kind: "step", Place: 1, Role: string(claim.RoleImplementer)}}; !slices.Equal(got, want) {
-			t.Fatalf("register_plan of the size-only version names task a running at %+v, want %+v: step 1, the implementer", got, want)
-		}
+		requireSizeRegistration(r, 2, status, body)
 		var registered int
 		if err := r.st.Pool().QueryRow(t.Context(), `select max(version) from issue_plans where issue = $1`, r.key).Scan(&registered); err != nil || registered != 2 {
 			t.Fatalf("registered plan version = %d, %v; want 2", registered, err)
@@ -531,7 +528,7 @@ func requiredSizeInput(t *testing.T, name string) string {
 	return absolute
 }
 
-func requireSizeRegistration(r *ownerStepsRig, version, status int, body string) []api.RunningStep {
+func requireSizeRegistration(r *ownerStepsRig, version, status int, body string) {
 	r.t.Helper()
 	r.note("register_plan of version %d: HTTP %d %s", version, status, body)
 	if status != http.StatusOK {
@@ -541,10 +538,9 @@ func requireSizeRegistration(r *ownerStepsRig, version, status int, body string)
 	if err := json.Unmarshal([]byte(body), &got); err != nil {
 		r.t.Fatal(err)
 	}
-	if got.Plan.Version != version || len(got.Plan.Tasks) != 1 || got.Plan.Tasks[0].ID != "a" || !slices.Equal(got.Plan.Tasks[0].Steps, strings.Fields(sizeSteps)) {
-		r.t.Fatalf("register_plan of version %d took %s, want that version with task a and its steps", version, body)
+	if got.Plan.Version != version || len(got.Plan.Tasks) != 1 || got.Plan.Tasks[0].ID != "a" || got.Plan.Tasks[0].Role != string(claim.RoleImplementer) {
+		r.t.Fatalf("register_plan of version %d took %s, want that version with task a and its role, the implementer", version, body)
 	}
-	return got.Plan.Tasks[0].Running
 }
 
 type sizeRunObservation struct {

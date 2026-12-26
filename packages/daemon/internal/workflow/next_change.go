@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -384,7 +383,7 @@ func changeUnresolved(issue record.Issue, view closeView) changeCause {
 				return changeReasonUnresolved
 			}
 		case record.DefectKindCheck:
-			if waitsInRead(view, defect.Check) || awaitsApproval(view, defect.Check) {
+			if waitsInRead(view, defect.Check) {
 				return changeReasonUnresolved
 			}
 		default:
@@ -395,19 +394,6 @@ func changeUnresolved(issue record.Issue, view closeView) changeCause {
 		return changeReasonUnresolved
 	}
 	return changeResolved
-}
-
-func awaitsApproval(view closeView, check string) bool {
-	if view.answer == nil || view.answer.Approval == nil {
-		return false
-	}
-	approval := view.answer.Approval
-	if approval.Version == 0 {
-		return !slices.ContainsFunc(approval.Current, func(block dispatch.DocumentBlock) bool {
-			return block.Type == record.CheckBlockType && block.ID == check
-		})
-	}
-	return slices.Contains(record.UnapprovedChecks(approval), check)
 }
 
 func productionRecovered(issue record.Issue, defect record.Defect, checks []record.ProductionCheck, readAt time.Time) bool {

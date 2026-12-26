@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -45,7 +44,7 @@ func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: statesRepo, DefaultBranch: "main", GitHubRepo: statesRepo,
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: PhaseStatus(phase.Testing), Rank: "U"}, phase.Testing)
 	var logged bytes.Buffer
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil)))
+	engine := testEngine(slog.New(slog.NewTextHandler(&logged, nil)))
 	at := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
 	apply := func(eventID string, fact intake.DispatchCheckState) {
 		t.Helper()
@@ -88,7 +87,7 @@ func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
 		t.Fatalf("LEGION-208 after its state events = %+v, want it still in testing: a state moves nothing", got)
 	}
 
-	reader := testEngine(config.DesignGateRootIssues, nil)
+	reader := testEngine(nil)
 	totals := 0
 	reader.cfg.ReadTotals = func(context.Context, []claim.Token) (FactReads, FactPendingFinals) {
 		totals++

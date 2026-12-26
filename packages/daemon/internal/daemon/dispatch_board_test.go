@@ -1310,6 +1310,10 @@ func (b *liveDispatch) logAfter(key string, req *http.Request, w http.ResponseWr
 }
 
 func (b *liveDispatch) holdDocument(artifact string) (release func()) {
+	return b.holdRead("/api/v1/artifacts/" + artifact)
+}
+
+func (b *liveDispatch) holdRead(path string) (release func()) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.held == nil {
@@ -1317,13 +1321,13 @@ func (b *liveDispatch) holdDocument(artifact string) (release func()) {
 		b.heldArrivals = map[string]chan struct{}{}
 	}
 	hold := make(chan struct{})
-	b.held[artifact] = hold
-	b.heldArrivals[artifact] = make(chan struct{})
+	b.held[path] = hold
+	b.heldArrivals[path] = make(chan struct{})
 	var once sync.Once
 	release = func() {
 		once.Do(func() {
 			b.mu.Lock()
-			delete(b.held, artifact)
+			delete(b.held, path)
 			b.mu.Unlock()
 			close(hold)
 		})
@@ -1332,10 +1336,10 @@ func (b *liveDispatch) holdDocument(artifact string) (release func()) {
 	return release
 }
 
-func (b *liveDispatch) documentHeld(artifact string) <-chan struct{} {
+func (b *liveDispatch) readHeld(path string) <-chan struct{} {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.heldArrivals[artifact]
+	return b.heldArrivals[path]
 }
 
 func (b *liveDispatch) pathReads(path string) int {
@@ -1398,9 +1402,9 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	if req.Method == http.MethodGet && b.readPaths != nil {
 		b.readPaths[req.URL.Path]++
 	}
-	if document, ok := strings.CutPrefix(req.URL.Path, "/api/v1/artifacts/"); ok && req.Method == http.MethodGet && !strings.Contains(document, "/") {
-		hold = b.held[document]
-		if arrived := b.heldArrivals[document]; hold != nil && arrived != nil {
+	if req.Method == http.MethodGet {
+		hold = b.held[req.URL.Path]
+		if arrived := b.heldArrivals[req.URL.Path]; hold != nil && arrived != nil {
 			select {
 			case <-arrived:
 			default:

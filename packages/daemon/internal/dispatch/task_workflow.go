@@ -90,7 +90,7 @@ type WorkflowSnapshot struct {
 	Open                   bool                            `json:"open"`
 	Status                 string                          `json:"status"`
 	Labeled                bool                            `json:"labeled"`
-	Approval               WorkflowApprovalBasis           `json:"approval"`
+	Approval               *WorkflowApprovalBasis          `json:"approval"`
 	Parent                 *WorkflowTaskReference          `json:"parent"`
 	Children               []WorkflowChild                 `json:"children"`
 	Asks                   []WorkflowAsk                   `json:"asks"`
@@ -380,7 +380,6 @@ type WorkflowAskResolution struct {
 type WorkflowApproval struct {
 	ArtifactID    string                  `json:"artifact_id"`
 	LatestVersion int                     `json:"latest_version"`
-	Review        *Approval               `json:"review"`
 	Sequence      *int64                  `json:"sequence"`
 	Retired       bool                    `json:"retired"`
 	Gates         []WorkflowPublishedGate `json:"gates"`

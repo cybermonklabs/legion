@@ -47,7 +47,6 @@ type Issue struct {
 	SlotBinding           *SlotBinding `json:"-"`
 	MovedAt               time.Time
 	TreeStalledToldAt     *time.Time
-	ViewOf                string
 	ChildrenWait          *ChildrenWait
 	ChildrenWaitedAt      *time.Time
 	MembersOwed           bool
@@ -137,10 +136,6 @@ func (i Issue) Readmitted() *Readmission {
 		return nil
 	}
 	return &Readmission{Issue: i.Key, Seq: i.ReadmittedSeq}
-}
-
-func (i Issue) ArchitectGeneration() uint64 {
-	return claim.StartGeneration(claim.RoleArchitect, i.Key, i.Tree, i.Generation, i.TreeGeneration)
 }
 
 func (i Issue) GenerationOf(op SuperviseOp, role claim.Role) uint64 {
@@ -293,9 +288,3 @@ var TodaysSteps = func() []PlanStep {
 }()
 
 var implementationMoveStates = []PullRequestState{PullRequestOpen, PullRequestMerged}
-
-// DesignSteps is every design-gate step, in one fixed order: the criteria first, then the spec
-// they judge. A tree is gated in its deployment's order instead (TreeSteps). There is no
-// `decisions` step: a person's decisions are nodes of the spec, and the spec step's approval
-// covers them (`gates.design` refuses the name, config's readDesignSteps).
-func DesignSteps() []DesignStep { return []DesignStep{DesignStepCriteria, DesignStepSpec} }

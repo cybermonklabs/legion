@@ -283,7 +283,6 @@ func TestAnEventMakesAReadBackedOffForAnHourRunNow(t *testing.T) {
 	t.Parallel()
 	const verification = "verification-208"
 	const task = "t"
-	blocks := map[int][]dispatch.DocumentBlock{1: {{ID: "c-after", Type: "check", Attributes: map[string]string{"when": "after_merge"}, Text: "The change answers."}}}
 	backedOff := func(t *testing.T, r *closeReadLeftRig, clock *closeReadLeftClock, answered bool, fail func()) int64 {
 		t.Helper()
 		r.seed(r.waiting(closeReadLeftIssue))
@@ -317,22 +316,21 @@ func TestAnEventMakesAReadBackedOffForAnHourRunNow(t *testing.T) {
 			event:  intake.DispatchResultChanged{Key: closeReadLeftIssue, Seq: 3, ResultID: "r1", Check: "c-after", Verdict: "pass"},
 		},
 		{
-			name: "a first version of the Verification document",
+			name: "a first version of the Verification document its stored wait names",
 			fail: func(r *closeReadLeftRig) {
 				r.board.results.VerificationArtifactID = verification
-				r.board.approval = dispatch.Approval{LatestVersion: 0}
+				r.board.resultsErr = closeReadLeftTimeout(closeReadLeftIssue)
+				issue := recordOf(r.t, r.pool, r.records, closeReadLeftIssue)
+				issue.CloseWait, _ = json.Marshal(record.StoredWait{Entered: r.entered, VerificationArtifactID: verification})
+				r.seed(issue)
 			},
-			answer: func(r *closeReadLeftRig) {
-				r.board.approval, r.board.blocks = dispatch.Approval{LatestVersion: 1}, blocks
-			},
-			event: intake.DispatchArtifact{Key: closeReadLeftIssue, ArtifactID: verification, Kind: intake.DispatchArtifactVersion, Version: 1,
-				Mark: record.EventMark{Seq: 3}},
+			answer: func(r *closeReadLeftRig) { r.board.resultsErr = nil },
+			event:  intake.DispatchArtifact{Key: closeReadLeftIssue, ArtifactID: verification, Kind: intake.DispatchArtifactVersion, Version: 1},
 		},
 		{
 			name: "a first version of the Verification document after the read failed at its check of a passed head",
 			fail: func(r *closeReadLeftRig) {
 				r.board.results.VerificationArtifactID = verification
-				r.board.approval, r.board.blocks = dispatch.Approval{LatestVersion: 1}, blocks
 				issue := recordOf(r.t, r.pool, r.records, closeReadLeftIssue)
 				if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 					version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact",
@@ -355,16 +353,7 @@ func TestAnEventMakesAReadBackedOffForAnHourRunNow(t *testing.T) {
 					r.t.Fatalf("record the pass at the merged head of %s: %v", issue.Key, err)
 				}
 			},
-			event: intake.DispatchArtifact{Key: closeReadLeftIssue, ArtifactID: verification, Kind: intake.DispatchArtifactVersion, Version: 1,
-				Mark: record.EventMark{Seq: 3}},
-		},
-		{
-			name:     "an approval of the Verification document after its results route failed",
-			answered: true,
-			fail:     func(r *closeReadLeftRig) { r.board.resultsErr = closeReadLeftTimeout(closeReadLeftIssue) },
-			answer:   func(r *closeReadLeftRig) { r.board.resultsErr, r.board.approved = nil, 1 },
-			event: intake.DispatchArtifact{Key: closeReadLeftIssue, ArtifactID: verification, Kind: intake.DispatchArtifactApproved, Version: 1,
-				Actor: dispatch.Actor{Kind: "user", ID: "alice"}, Mark: record.EventMark{Seq: 3}},
+			event: intake.DispatchArtifact{Key: closeReadLeftIssue, ArtifactID: verification, Kind: intake.DispatchArtifactVersion, Version: 1},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -373,7 +362,6 @@ func TestAnEventMakesAReadBackedOffForAnHourRunNow(t *testing.T) {
 			r := newCloseReadLeftRig(t, clock.Now)
 			if tc.answered {
 				r.board.results.VerificationArtifactID = verification
-				r.board.approval, r.board.blocks = dispatch.Approval{LatestVersion: 1}, blocks
 			}
 			backedOff(t, r, clock, tc.answered, func() { tc.fail(r) })
 

@@ -38,6 +38,7 @@ import {
   StandinIssues,
   StandinLogLine,
   WorldAnswer,
+  WorldGate,
   WorldRequest,
 } from "./scored-runs-contracts";
 
@@ -159,16 +160,6 @@ const WORLD_REQUEST = {
       tree: "DEMO-1",
       status: "backlog",
       phase: null,
-    },
-  ],
-  gates: [
-    {
-      step: "spec",
-      gated: true,
-      version: 2,
-      approved: 2,
-      artifact: "spec-demo-1",
-      open: true,
     },
   ],
   subject: "DEMO-2",
@@ -329,27 +320,27 @@ test("a world request with a plan and no task id does not parse", () => {
   ).toEqual([]);
 });
 
-test("a world request keeps registered and unregistered gate entries and refuses an empty artifact", () => {
-  const gate = WORLD_REQUEST.gates[0];
+test("a world request takes no gates, and a catch-up's gate entry refuses an empty artifact", () => {
+  const gate = {
+    step: "spec",
+    gated: true,
+    version: 2,
+    approved: 2,
+    artifact: "spec-demo-1",
+    open: true,
+  };
   expect(
     parsing({
-      "a registered gate": [WorldRequest, WORLD_REQUEST],
-      "no gates": [WorldRequest, { ...WORLD_REQUEST, gates: [] }],
+      "no gates member": [WorldRequest, WORLD_REQUEST],
+      "a gates member": [WorldRequest, { ...WORLD_REQUEST, gates: [gate] }],
+      "a registered gate": [WorldGate, gate],
       "an unregistered gate": [
-        WorldRequest,
-        {
-          ...WORLD_REQUEST,
-          gates: [{ step: "spec", gated: true, unregistered: true, open: false }],
-        },
+        WorldGate,
+        { step: "spec", gated: true, unregistered: true, open: false },
       ],
+      "an empty artifact": [WorldGate, { ...gate, artifact: "" }],
     })
-  ).toEqual(["a registered gate", "no gates", "an unregistered gate"]);
-  expect(
-    WorldRequest.safeParse({
-      ...WORLD_REQUEST,
-      gates: [{ ...gate, artifact: "" }],
-    }).success
-  ).toBe(false);
+  ).toEqual(["no gates member", "a registered gate", "an unregistered gate"]);
 });
 
 // If this test fails because it is brittle, delete it.

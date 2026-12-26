@@ -306,11 +306,6 @@ func (r *statesProof) seed() {
 			}); err != nil {
 				return err
 			}
-			approved := 1
-			if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: issue.key, Step: record.DesignStepSpec,
-				ArtifactID: listed.PrimaryArtifactID, LatestVersion: approved, ApprovedVersion: &approved, EverOpened: true}); err != nil {
-				return err
-			}
 			if err := r.admit(ctx, tx, issue.key); err != nil {
 				return err
 			}

@@ -328,7 +328,7 @@ describe("owner_cases_session", () => {
   grant=$(jq -n --arg secret "$secret" '{sessionId: "probe", secret: $secret, tree: "INFRA-4896", issue: "INFRA-5535"}' |
     curl -sS -H 'Content-Type: application/json' --data-binary @- "$daemon/grants" | jq -er .grantId)
   jq -n --arg grant "$grant" --arg issue "$PROBE_PLAN_ISSUE" \
-    '{grantId: $grant, issue: $issue, artifactId: "5d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80", version: 1}' |
+    '{grantId: $grant, issue: $issue, artifactId: "5d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80", version: 1, tasks: [{id: "a", role: "implementer", needs: []}]}' |
     curl -sS -H 'Content-Type: application/json' --data-binary @- -w '\n%{http_code}\n' "$daemon/plans/register" >"$R/plan-probe"
   curl -sS "$daemon/state" >"$R/probe-state"
   curl -sS -w '\n%{http_code}\n' "$daemon/issues/$PROBE_PLAN_ISSUE/record" >"$R/probe-record"

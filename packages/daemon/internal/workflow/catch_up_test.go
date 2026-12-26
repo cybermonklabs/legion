@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -21,86 +20,70 @@ import (
 
 func TestARootArchitectIsToldItsTreeAtEachLaunchsReady(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		policy config.DesignGate
-	}{
-		{"the design gate armed", config.DesignGateRootIssues},
-		{"the design gate off", config.DesignGateOff},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedAdmittedTree(t, pool, 1)
-			engine := testEngine(tc.policy, nil)
-			gates := "spec(gated=true,unregistered=true)"
-			if tc.policy == config.DesignGateOff {
-				gates = "spec(gated=false,unregistered=true)"
-			}
-			told := func(generation, launch int) string {
-				return fmt.Sprintf("gen=%d launch=%d gates=%s issues=LEGION-1,LEGION-2 reason=the tree of LEGION-1 at generation %d as the daemon records it now; start or resume it as your role says",
-					generation, launch, gates, generation)
-			}
+	pool := migratedPool(t)
+	seedAdmittedTree(t, pool, 1)
+	engine := testEngine(nil)
+	told := func(generation, launch int) string {
+		return fmt.Sprintf("gen=%d launch=%d issues=LEGION-1,LEGION-2 reason=the tree of LEGION-1 at generation %d as the daemon records it now; start or resume it as your role says",
+			generation, launch, generation)
+	}
 
-			claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 1)
-			if got, want := catchUps(t, pool), []string{told(1, 1)}; fmt.Sprint(got) != fmt.Sprint(want) {
-				t.Fatalf("after the root architect's first ready, catch-ups %v; want %v", got, want)
-			}
+	claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 1)
+	if got, want := catchUps(t, pool), []string{told(1, 1)}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("after the root architect's first ready, catch-ups %v; want %v", got, want)
+	}
 
-			first := catchUpRows(t, pool)
-			claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 2)
-			if got, want := catchUps(t, pool), []string{told(1, 2)}; fmt.Sprint(got) != fmt.Sprint(want) || fmt.Sprint(catchUpRows(t, pool)) == fmt.Sprint(first) {
-				t.Fatalf("after a relaunch in the same generation, catch-ups %v in rows %v (before, %v); want the relaunch's own, alone", got, catchUpRows(t, pool), first)
-			}
+	first := catchUpRows(t, pool)
+	claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 2)
+	if got, want := catchUps(t, pool), []string{told(1, 2)}; fmt.Sprint(got) != fmt.Sprint(want) || fmt.Sprint(catchUpRows(t, pool)) == fmt.Sprint(first) {
+		t.Fatalf("after a relaunch in the same generation, catch-ups %v in rows %v (before, %v); want the relaunch's own, alone", got, catchUpRows(t, pool), first)
+	}
 
-			claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 2)
-			if got := catchUps(t, pool); len(got) != 1 {
-				t.Fatalf("after the boot's replay of that ready, catch-ups %v; want still the one", got)
-			}
+	claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 2)
+	if got := catchUps(t, pool); len(got) != 1 {
+		t.Fatalf("after the boot's replay of that ready, catch-ups %v; want still the one", got)
+	}
 
-			if _, err := pool.Exec(t.Context(), "delete from outbox"); err != nil {
-				t.Fatalf("deliver the queued notices: %v", err)
-			}
-			seedAdmittedTree(t, pool, 2)
-			claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 3)
-			if got, want := catchUps(t, pool), []string{told(2, 3)}; fmt.Sprint(got) != fmt.Sprint(want) {
-				t.Fatalf("after the re-admitted tree's ready, catch-ups %v; want %v", got, want)
-			}
-		})
+	if _, err := pool.Exec(t.Context(), "delete from outbox"); err != nil {
+		t.Fatalf("deliver the queued notices: %v", err)
+	}
+	seedAdmittedTree(t, pool, 2)
+	claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 3)
+	if got, want := catchUps(t, pool), []string{told(2, 3)}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("after the re-admitted tree's ready, catch-ups %v; want %v", got, want)
 	}
 }
 
 func TestACatchUpMarksAHandedOverRootInEveryPhase(t *testing.T) {
 	t.Parallel()
 	for _, at := range []phase.Phase{phase.Planning, phase.Reviewing, phase.Accepting} {
-		for _, gateCarried := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s, gate carried %t", at, gateCarried), func(t *testing.T) {
-				pool := migratedPool(t)
-				root := record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Root", Phase: at, Generation: 2, Status: "in_progress", Rank: "U"}
-				seedAt(t, pool, root, at)
-				if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
-					return record.NewStore().PutHandedOverRoot(context.Background(), tx, record.HandedOverRoot{Issue: root.Key, Generation: 2, GateCarried: gateCarried})
-				}); err != nil {
-					t.Fatalf("seed handed-over root: %v", err)
-				}
-				engine := testEngine(config.DesignGateRootIssues, nil)
-				claimReady(t, pool, engine, root.Key, claim.RoleArchitect, 1)
-				if got := lastCatchUp(t, pool); !got.HandedOver || got.Carried != gateCarried {
-					t.Fatalf("handed-over root in %s: catch-up says handed over %t, carried %t; want true, %t", at, got.HandedOver, got.Carried, gateCarried)
-				}
-				if _, err := pool.Exec(t.Context(), "delete from outbox"); err != nil {
-					t.Fatal(err)
-				}
-				root.Generation = 3
-				seedAt(t, pool, root, at)
-				if _, err := pool.Exec(t.Context(), `update issues set tree_generation = generation where key = $1`, root.Key); err != nil {
-					t.Fatal(err)
-				}
-				claimReady(t, pool, engine, root.Key, claim.RoleArchitect, 2)
-				if got := lastCatchUp(t, pool); got.HandedOver || got.Carried {
-					t.Fatalf("the root's later generation in %s: catch-up still says handed over %t, carried %t", at, got.HandedOver, got.Carried)
-				}
-			})
-		}
+		t.Run(string(at), func(t *testing.T) {
+			pool := migratedPool(t)
+			root := record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Root", Phase: at, Generation: 2, Status: "in_progress", Rank: "U"}
+			seedAt(t, pool, root, at)
+			if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
+				return record.NewStore().PutHandedOverRoot(context.Background(), tx, record.HandedOverRoot{Issue: root.Key, Generation: 2})
+			}); err != nil {
+				t.Fatalf("seed handed-over root: %v", err)
+			}
+			engine := testEngine(nil)
+			claimReady(t, pool, engine, root.Key, claim.RoleArchitect, 1)
+			if got := lastCatchUp(t, pool); !got.HandedOver {
+				t.Fatalf("handed-over root in %s: catch-up says handed over %t; want true", at, got.HandedOver)
+			}
+			if _, err := pool.Exec(t.Context(), "delete from outbox"); err != nil {
+				t.Fatal(err)
+			}
+			root.Generation = 3
+			seedAt(t, pool, root, at)
+			if _, err := pool.Exec(t.Context(), `update issues set tree_generation = generation where key = $1`, root.Key); err != nil {
+				t.Fatal(err)
+			}
+			claimReady(t, pool, engine, root.Key, claim.RoleArchitect, 2)
+			if got := lastCatchUp(t, pool); got.HandedOver {
+				t.Fatalf("the root's later generation in %s: catch-up still says handed over %t", at, got.HandedOver)
+			}
+		})
 	}
 }
 
@@ -109,15 +92,15 @@ func TestARelaunchedArchitectsCatchUpNamesTheDecisionsKeptForIt(t *testing.T) {
 	ctx := context.Background()
 	pool := migratedPool(t)
 	seedAdmittedTree(t, pool, 1)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	at := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		return record.NewStore().AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-1", Ref: "dispatch://LEGION-1/spec",
-			Decision: record.DecisionDesignApproved, Actor: "user:alice", At: at})
+			Decision: record.DecisionAskAnswered, Actor: "user:alice", At: at})
 	}); err != nil {
 		t.Fatalf("keep a decision: %v", err)
 	}
-	want := "While nobody in LEGION-1's tree could hear it, a person decided on the tree: dispatch://LEGION-1/spec (design-approved by user:alice). Read each before you continue."
+	want := "While nobody in LEGION-1's tree could hear it, a person decided on the tree: dispatch://LEGION-1/spec (ask-answered by user:alice). Read each before you continue."
 	claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 1)
 	first := lastCatchUp(t, pool)
 	if first.Decided != want {
@@ -143,74 +126,6 @@ func TestARelaunchedArchitectsCatchUpNamesTheDecisionsKeptForIt(t *testing.T) {
 	claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 3)
 	if got := lastCatchUp(t, pool); got.Decided != "" || got.Kept != nil {
 		t.Fatalf("the launch after a delivered catch-up is told %q (kept %#v), want nothing", got.Decided, got.Kept)
-	}
-}
-
-func TestACatchUpNamesAKeptDecisionOnlyWhileNoLaterApprovalSupersededIt(t *testing.T) {
-	t.Parallel()
-	approvedAt := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
-	approved := record.EventMark{Seq: 10, At: approvedAt}
-	for _, tc := range []struct {
-		name     string
-		decision record.DecisionKind
-		mark     record.EventMark
-		named    bool
-	}{
-		{"a changes request the approval came after", record.DecisionDesignChangesRequested,
-			record.EventMark{Seq: 8, At: approvedAt.Add(-time.Hour)}, false},
-		{"a changes request made after the approval", record.DecisionDesignChangesRequested,
-			record.EventMark{Seq: 12, At: approvedAt.Add(time.Hour)}, true},
-		{"a changes request Dispatch's sequence puts before the approval its time is after", record.DecisionDesignChangesRequested,
-			record.EventMark{Seq: 8, At: approvedAt.Add(time.Hour)}, false},
-		{"the kept approval the gate holds", record.DecisionDesignApproved, approved, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			pool := migratedPool(t)
-			seedAdmittedTree(t, pool, 1)
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			records := record.NewStore()
-			version := 3
-			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-				if err := records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: "artifact-1",
-					LatestVersion: version, ApprovedVersion: &version, ApprovedMark: approved, EverOpened: true}); err != nil {
-					return err
-				}
-				return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-1", Ref: "dispatch://LEGION-1/spec",
-					Decision: tc.decision, Actor: "user:alice", At: tc.mark.At, Seq: tc.mark.Seq})
-			}); err != nil {
-				t.Fatalf("keep the person's decision beside the gate's approval: %v", err)
-			}
-			claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 1)
-			got := lastCatchUp(t, pool)
-			var kept []record.ParkedDecision
-			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-				var err error
-				kept, err = records.ParkedDecisions(ctx, tx, "LEGION-1")
-				return err
-			}); err != nil {
-				t.Fatalf("read what is kept: %v", err)
-			}
-			if !tc.named {
-				if got.Decided != "" || got.Kept != nil {
-					t.Fatalf("the catch-up names %q (kept %#v): the person's approval at %#v came after the decision at %#v", got.Decided, got.Kept, approved, tc.mark)
-				}
-				if len(kept) != 0 {
-					t.Fatalf("kept %#v after the catch-up dropped it: a decision a later approval superseded is deleted, not asked again", kept)
-				}
-				return
-			}
-			want := fmt.Sprintf("While nobody in LEGION-1's tree could hear it, a person decided on the tree: dispatch://LEGION-1/spec (%s by user:alice). Read each before you continue.", tc.decision)
-			if got.Decided != want {
-				t.Fatalf("the catch-up names %q, want %q", got.Decided, want)
-			}
-			if got.Kept == nil || len(got.Kept.Decisions) != 1 || got.Kept.Decisions[0].Seq != tc.mark.Seq {
-				t.Fatalf("the catch-up's kept record %#v, want the decision with Dispatch's sequence %d", got.Kept, tc.mark.Seq)
-			}
-			if len(kept) != 1 || kept[0].Seq != tc.mark.Seq || !kept[0].At.Equal(tc.mark.At) {
-				t.Fatalf("kept %#v, want the decision at Dispatch's mark %#v, claimed by the catch-up", kept, tc.mark)
-			}
-		})
 	}
 }
 
@@ -256,40 +171,11 @@ func TestACatchUpNamesEveryIssueWaitingForTheArchitectsAcceptance(t *testing.T) 
 			parent := root.Key
 			seedAt(t, pool, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Child", Parent: &parent,
 				Phase: tc.child, Generation: 1, Status: tc.childStatus, Rank: "V"}, tc.child)
-			claimReady(t, pool, testEngine(config.DesignGateRootIssues, nil), root.Key, claim.RoleArchitect, 1)
+			claimReady(t, pool, testEngine(nil), root.Key, claim.RoleArchitect, 1)
 			got := catchUps(t, pool)
-			want := fmt.Sprintf("gen=1 launch=1 gates=spec(gated=true,unregistered=true) issues=LEGION-1,LEGION-2 reason=%s", tc.want)
+			want := fmt.Sprintf("gen=1 launch=1 issues=LEGION-1,LEGION-2 reason=%s", tc.want)
 			if len(got) != 1 || got[0] != want {
 				t.Fatalf("catch-ups %v; want [%s]", got, want)
-			}
-		})
-	}
-}
-
-func TestACatchUpStatesARegisteredVerificationDocumentAsAGatedStep(t *testing.T) {
-	t.Parallel()
-	spec := record.CatchUpGate{Step: record.DesignStepSpec, Gated: true, Artifact: "artifact-1", Version: 4, Approved: 4, Open: true}
-	for _, tc := range []struct {
-		name     string
-		criteria bool
-		want     []record.CatchUpGate
-	}{
-		{name: "a criteria row registered", criteria: true, want: []record.CatchUpGate{spec,
-			{Step: record.DesignStepCriteria, Gated: true, Artifact: "artifact-1-verification", Version: 2}}},
-		{name: "no criteria row", want: []record.CatchUpGate{spec}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedAdmittedTree(t, pool, 1)
-			seedGate(t, pool, record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: "artifact-1",
-				LatestVersion: 4, ApprovedVersion: new(4)})
-			if tc.criteria {
-				seedGate(t, pool, record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepCriteria, ArtifactID: "artifact-1-verification",
-					LatestVersion: 2})
-			}
-			claimReady(t, pool, testEngine(config.DesignGateRootIssues, nil), "LEGION-1", claim.RoleArchitect, 1)
-			if got := lastCatchUp(t, pool).Gates; fmt.Sprint(got) != fmt.Sprint(tc.want) {
-				t.Fatalf("the catch-up states %#v, want %#v", got, tc.want)
 			}
 		})
 	}
@@ -311,7 +197,7 @@ func TestOnlyALiveTreesArchitectsAreToldTheirIssues(t *testing.T) {
 		{"a lingering tree set back to todo", lingering, "LEGION-1", claim.RoleArchitect, nil},
 		{"a tree moved to backlog", func(root *record.Issue) { root.Status = "backlog" }, "LEGION-1", claim.RoleArchitect, nil},
 		{"a sub-architect", func(*record.Issue) {}, "LEGION-2", claim.RoleArchitect, []string{
-			"gen=1 launch=1 gates= issues=LEGION-2 reason=the issues under LEGION-2, which you own, at generation 1 as the daemon records them now; start or resume your issue as your role says"}},
+			"gen=1 launch=1 issues=LEGION-2 reason=the issues under LEGION-2, which you own, at generation 1 as the daemon records them now; start or resume your issue as your role says"}},
 		{"a phase worker on the root", func(*record.Issue) {}, "LEGION-1", claim.RolePlanner, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -319,7 +205,7 @@ func TestOnlyALiveTreesArchitectsAreToldTheirIssues(t *testing.T) {
 			root := seedAdmittedTree(t, pool, 1)
 			tc.root(&root)
 			seedIssue(t, pool, root)
-			claimReady(t, pool, testEngine(config.DesignGateRootIssues, nil), tc.issue, tc.role, 1)
+			claimReady(t, pool, testEngine(nil), tc.issue, tc.role, 1)
 			if got := catchUps(t, pool); fmt.Sprint(got) != fmt.Sprint(tc.want) || len(got) != len(tc.want) {
 				t.Fatalf("catch-ups %v; want %v", got, tc.want)
 			}
@@ -362,11 +248,7 @@ func catchUps(t *testing.T, pool *pgxpool.Pool) []string {
 		for _, issue := range notice.CatchUp.Issues {
 			keys = append(keys, issue.Key)
 		}
-		steps := []string{}
-		for _, gate := range notice.CatchUp.Gates {
-			steps = append(steps, fmt.Sprintf("%s(gated=%t,unregistered=%t)", gate.Step, gate.Gated, gate.Unregistered))
-		}
-		got = append(got, fmt.Sprintf("gen=%d launch=%d gates=%s issues=%s reason=%s", notice.CatchUp.Generation, notice.CatchUp.Launch, strings.Join(steps, ","), strings.Join(keys, ","), notice.Reason))
+		got = append(got, fmt.Sprintf("gen=%d launch=%d issues=%s reason=%s", notice.CatchUp.Generation, notice.CatchUp.Launch, strings.Join(keys, ","), notice.Reason))
 	}
 	return got
 }
@@ -405,7 +287,7 @@ func TestAPacedReadysCatchUpIsWrittenHeldForTheWakePacing(t *testing.T) {
 			seedAdmittedTree(t, pool, 1)
 			holds := 0
 			var joined int64
-			cfg := Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Repositories: testRepositories,
+			cfg := Config{Project: "LEGION", Repositories: testRepositories,
 				Clock: func() time.Time { return now }}
 			if tc.pacing {
 				cfg.HoldCatchUp = func(id int64, issue string) {
@@ -457,7 +339,7 @@ func TestTreeCatchUpIsTheQueuedCatchUpsTreeReadWithoutAWrite(t *testing.T) {
 	parent := root.Key
 	seedAt(t, pool, record.Issue{Key: "LEGION-3", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Waiting", Parent: &parent,
 		Phase: phase.Accepting, Generation: 1, Status: "in_progress", Rank: "W"}, phase.Accepting)
-	claimReady(t, pool, testEngine(config.DesignGateRootIssues, nil), root.Key, claim.RoleArchitect, 1)
+	claimReady(t, pool, testEngine(nil), root.Key, claim.RoleArchitect, 1)
 	var queued record.Notice
 	for _, payload := range noticeRows(t, pool) {
 		if notice, ok := payload.(record.Notice); ok && notice.Kind == "catch-up" {
@@ -472,7 +354,7 @@ func TestTreeCatchUpIsTheQueuedCatchUpsTreeReadWithoutAWrite(t *testing.T) {
 	var reason string
 	if err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
-		state, reason, err = TreeCatchUp(ctx, tx, record.NewStore(), config.DesignGateRootIssues.Steps(), root)
+		state, reason, err = TreeCatchUp(ctx, tx, record.NewStore(), root)
 		return err
 	}); err != nil {
 		t.Fatalf("compose the tree in a read-only transaction: %v", err)
@@ -508,7 +390,7 @@ func TestAReadyTesterHoldingAnEndedLooksTaskIsSentItsPhaseTask(t *testing.T) {
 		t.Fatalf("seed the tester's task of look 1: %v", err)
 	}
 
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
 		intake.ClaimReady{Issue: issue.Key, Role: claim.RoleTester, Launch: 2}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the ready: %v", err)

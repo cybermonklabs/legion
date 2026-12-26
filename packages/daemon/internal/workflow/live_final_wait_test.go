@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -135,7 +134,7 @@ func TestAnEndFactKeepsTheLiveFinalMarkedByItsRead(t *testing.T) {
 	if _, err := pool.Exec(t.Context(), `update claims set locator = '{}'::jsonb where token = $1`, string(agent)); err != nil {
 		t.Fatal(err)
 	}
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	key := record.LaunchKey{Claim: agent, Generation: 2}
 	called := false
 	engine.cfg.ReadTotals = func(_ context.Context, agents []claim.Token) (FactReads, FactPendingFinals) {
@@ -199,7 +198,7 @@ func TestAnEndFactAwaitsTheFinalOfALaunchSupersededAfterSampling(t *testing.T) {
 		return err
 	})
 
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	engine.cfg.Clock = func() time.Time { return run.StartedAt.Add(time.Minute) }
 	var snapshot record.LaunchRead
 	sampled := false

@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -145,7 +144,7 @@ func TestAFactOfAPullRequestNamesTheIssueItsHandlersApplyItTo(t *testing.T) {
 			Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "V", LastDispatchSeq: 1}, phase.Reviewing)
 		seedPR(t, pool, record.PullRequest{Issue: "LEGION-209", Repo: "acme/other", Number: 42, Branch: "legion/LEGION-209", HeadSHA: "head",
 			HeadUpdatedAt: time.Date(2026, 10, 16, 11, 0, 0, 0, time.UTC), Failing: []string{}, Generation: 1, State: record.PullRequestOpen})
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 		for _, fact := range []intake.Fact{
 			intake.PullRequestReview{Repo: "acme/other", Number: 42},
 			intake.PullRequestMergeStateUnread{Repo: "acme/other", Number: 42, HeadSHA: "head"},
@@ -342,7 +341,7 @@ func TestAStaleLateCountIsDroppedWithALine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	logged := &testlog.Buffer{}
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
+	engine := testEngine(slog.New(slog.NewJSONHandler(logged, nil)))
 	const agent = "legion-legion-legion-208-planner"
 	stale := record.LateCount{Project: "LEGION", Issue: "LEGION-208",
 		Record: record.StepRecord{ID: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd", Task: "default", Step: 1, Kind: "step", Role: "planner", Agent: agent, Generation: 1},
@@ -400,7 +399,7 @@ func TestAStaleCountRecoversAfterItsCountTransactionRollsBack(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	logged := &testlog.Buffer{}
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
+	engine := testEngine(slog.New(slog.NewJSONHandler(logged, nil)))
 	count := lateCountFixture()
 	count.Spans = count.Spans[:1]
 	count.Awaits = count.Awaits[:1]
@@ -445,7 +444,7 @@ func TestAStaleCountRecoversAfterItsCountTransactionRollsBack(t *testing.T) {
 func TestCountStoredFinalsWritesAPendingCountFromTheStore(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	count := lateCountFixture()
 	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
 	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
@@ -478,7 +477,7 @@ func TestCountStoredFinalsWritesAPendingCountFromTheStore(t *testing.T) {
 func TestCountStoredFinalsLeavesACountStillWaiting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	count := lateCountFixture()
 	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().KeepLateCount(t.Context(), tx, count) })
@@ -502,7 +501,7 @@ func TestCountStoredFinalsLeavesACountStillWaiting(t *testing.T) {
 func TestALateCountKeepsItsOtherLaunchUntilItsFinalArrives(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	count := lateCountFixture()
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().KeepLateCount(t.Context(), tx, count) })
 	for generation, callsN := range []uint64{2, 3} {
@@ -547,7 +546,7 @@ func TestALateCountUsesTheStoredFinalInsteadOfARepeatedFrame(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	logged := &testlog.Buffer{}
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
+	engine := testEngine(slog.New(slog.NewJSONHandler(logged, nil)))
 	count := lateCountFixture()
 	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
 	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
@@ -587,7 +586,7 @@ func TestALateCountUsesTheStoredFinalInsteadOfARepeatedFrame(t *testing.T) {
 func TestALateCountUsesTheFinalsSetModel(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	count := lateCountFixture()
 	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
 	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
@@ -612,7 +611,7 @@ func TestALateCountUsesTheFinalsSetModel(t *testing.T) {
 func TestACountPassRecoversAnUnrelatedStoredFinal(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	count := lateCountFixture()
 	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
 	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
@@ -640,7 +639,7 @@ func TestAStartOfALateCountDropsAndReportsAnEarlierStaleCount(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	logged := &testlog.Buffer{}
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
+	engine := testEngine(slog.New(slog.NewJSONHandler(logged, nil)))
 	engine.cfg.ReadTotals = func(context.Context, []claim.Token) (FactReads, FactPendingFinals) { return nil, nil }
 	stale := lateCountFixture()
 	stale.Spans, stale.Awaits = stale.Spans[:1], stale.Awaits[:1]

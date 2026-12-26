@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -23,7 +22,7 @@ import (
 
 func daemonHandlers(project string, running int, log *slog.Logger) (record.Store, *workflow.Engine, *admit.Admission, []intake.Handler) {
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: project, Repositories: drainRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: project, Repositories: drainRepositories{}}, log, workflowtest.Core)
 	admission := admit.New(records, engine, running, project, log)
 	return records, engine, admission, []intake.Handler{blockers.NewMirror(records, project), engine, admission}
 }

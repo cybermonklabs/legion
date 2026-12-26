@@ -259,7 +259,7 @@ func rigOwnLaunch(t *testing.T, envoyURL string) rigLaunchRequest {
 		}
 		return path
 	}
-	payload, err := json.Marshal(record.Notice{Kind: "catch-up", CatchUp: &record.CatchUp{Generation: 1, Launch: 1, Gates: []record.CatchUpGate{},
+	payload, err := json.Marshal(record.Notice{Kind: "catch-up", CatchUp: &record.CatchUp{Generation: 1, Launch: 1,
 		Issues: []record.CatchUpIssue{{Key: "RIG-1", Title: "The rig's root", Phase: phase.Admitted, Status: "in_progress"}}}})
 	if err != nil {
 		t.Fatal(err)
@@ -476,7 +476,7 @@ func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) ri
 	s := specs{
 		stateDir: req.StateDir, project: project, prompts: composer, instructions: req.InstructionsFile,
 		planGuidance: guidance,
-		designSteps:  config.Gates{}.Steps(), secrets: map[string]string{"ENVOY_TOKEN": envoyToken},
+		secrets:      map[string]string{"ENVOY_TOKEN": envoyToken},
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: req.DefaultBranch}, nil
 		},

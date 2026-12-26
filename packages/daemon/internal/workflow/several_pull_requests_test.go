@@ -490,7 +490,6 @@ func TestEnteringMergingTakesAnAlreadyRecordedLinkedMergeWithoutAnOwnPullRequest
 			root := stepRoot(t, pool, phase.Retro)
 			seedTasks(t, pool, root.Key, root.Generation, planTask{id: task, steps: []string{"reviewer"},
 				agents: []claim.Agent{"reviewer"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceRetro}})
-			seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: "artifact-208", LatestVersion: 4, ApprovedVersion: new(4)})
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				ctx, records := t.Context(), record.NewStore()
 				id := storedTaskID(t, tx, records, root.Key, root.Generation, task)

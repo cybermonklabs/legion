@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -74,7 +73,7 @@ func TestAStepStopSuspendsTheAgentThatRanTheStoppedStep(t *testing.T) {
 		}
 		readyClaimAs(t, sup, token, role, "ses-"+string(token))
 	}
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	result, err := intake.ApplyFact(ctx, pool, "test", "stop", intake.TaskStopped{Issue: key, Task: "a", By: architect}, engine)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("stop task = %+v, %v; want applied", result.Refusal, err)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -74,38 +73,7 @@ func TestTheGoalCheckFollowsTheRootsLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("design gate off: a registered spec opens no goal", func(t *testing.T) {
-		r := newGoalTimerRigWith(t, "gates:\n  design: off\n", false)
-		r.seed(goalRootA, phase.Admitted, "todo")
-		r.apply(intake.GateRegistered{Issue: goalRootA, Step: record.DesignStepSpec, ArtifactID: specOf(goalRootA), Version: 1, DispatchVersion: 1})
-		var row record.DesignGate
-		r.tx(func(ctx context.Context, tx pgx.Tx) error {
-			gates, err := r.records.GatesOf(ctx, tx, goalRootA)
-			row = gates[record.DesignStepSpec]
-			return err
-		})
-		if !row.EverOpened || row.ApprovedVersion == nil {
-			t.Fatalf("control: the ungated registration left the spec row %+v; want it opened by the registration", row)
-		}
-		r.advance(goalHour)
-		r.drain()
-		r.wantPublications("a full interval after a registration no person approved", goalRootA)
-		if g := r.goal(goalRootA); g != nil {
-			t.Fatalf("a spec no person approved opened a goal: %+v", g)
-		}
-	})
-
 	t.Run("negative controls", func(t *testing.T) {
-		t.Run("opens at the design opening", func(t *testing.T) {
-			r := newGoalTimerRig(t, "", false)
-			r.seed(goalRootA, phase.Admitted, "todo")
-			r.register(goalRootA)
-			r.selectors.assumeOpened = goalRootA
-			r.apply(intake.ProjectResumed{})
-			r.advance(goalHour)
-			r.drain()
-			r.rejectPrematureWake(goalRootA)
-		})
 		t.Run("pending notice is ignored", func(t *testing.T) {
 			r := newGoalTimerRig(t, "", false)
 			r.seedStarted(goalRootA)
@@ -158,17 +126,17 @@ func TestTheGoalCheckFollowsTheRootsLifecycle(t *testing.T) {
 		})
 	})
 
-	t.Run("design opening, through checks close", func(t *testing.T) {
+	t.Run("the hand-over, through checks close", func(t *testing.T) {
 		r := newGoalTimerRig(t, "", false)
 		r.seed(goalRootA, phase.Admitted, "todo")
-		r.register(goalRootA)
+		r.withholdHandover(goalRootA)
 		r.advance(goalHour)
 		r.drain()
-		r.wantPublications("a full interval with a registered spec and no approval", goalRootA)
+		r.wantPublications("a full interval with the root not handed over", goalRootA)
 		if g := r.goal(goalRootA); g != nil {
-			t.Fatalf("a registered spec alone opened a goal: %+v", g)
+			t.Fatalf("a root that is not handed over opened a goal: %+v", g)
 		}
-		r.approve(goalRootA)
+		r.handOver(goalRootA)
 		first := r.mustOpen(goalRootA, r.clock.Now().Add(goalHour))
 		r.advance(goalHour - time.Microsecond)
 		r.drain()
@@ -195,11 +163,11 @@ func TestTheGoalCheckFollowsTheRootsLifecycle(t *testing.T) {
 		r.drain()
 		r.wantPublications("two intervals in backlog", goalRootA)
 		r.readmit(goalRootA)
-		r.wantPublications("return to todo before the design opens again", goalRootA)
-		r.openDesign(goalRootA)
+		r.wantPublications("return to todo before the root is handed over again", goalRootA)
+		r.openGoal(goalRootA)
 		resumedDue := r.clock.Now().Add(goalHour)
 		if g := r.mustOpen(goalRootA, resumedDue); g.Opening == first.Opening {
-			t.Fatal("the reopened design reused the parked opening")
+			t.Fatal("the reopened goal reused the parked opening")
 		}
 		r.advance(goalHour)
 		r.drain()
@@ -260,7 +228,7 @@ func TestTheGoalCheckFollowsTheRootsLifecycle(t *testing.T) {
 	t.Run("a person closes the root", func(t *testing.T) {
 		r := newGoalTimerRig(t, "", false)
 		r.seed(goalRootB, phase.Admitted, "todo")
-		r.openDesign(goalRootB)
+		r.openGoal(goalRootB)
 		due := r.clock.Now().Add(goalHour)
 		r.mustOpen(goalRootB, due)
 		r.advance(goalHour)
@@ -293,13 +261,15 @@ func TestTheGoalCheckFollowsTheRootsLifecycle(t *testing.T) {
 		})
 		r.apply(intake.ProjectResumed{})
 		i := r.issue(goalRootA)
-		if i.Tree != goalRootB || !record.InWorkflow(i) {
-			t.Fatalf("the former root must still be in the workflow as a child: %+v", i)
+		if i.Tree != goalRootB || !record.InWorkflow(i) || !i.HandedOver {
+			t.Fatalf("the former root must still be handed over and in the workflow as a child: %+v", i)
 		}
 		r.requireEnded(goalRootA)
+		parentDue := r.clock.Now().Add(goalHour)
+		r.mustOpen(goalRootB, parentDue)
 		r.advance(goalHour)
 		r.drain()
-		r.wantPublications("the former root has no goal", goalRootA)
+		r.wantPublications("only the new parent receives a goal check", goalRootB, parentDue)
 	})
 
 	t.Run("leased notice from the old opening", func(t *testing.T) {
@@ -325,7 +295,7 @@ func TestTheGoalCheckFollowsTheRootsLifecycle(t *testing.T) {
 					}
 				}
 				r.readmit(goalRootA)
-				r.openDesign(goalRootA)
+				r.openGoal(goalRootA)
 				want := r.clock.Now().Add(goalHour)
 				fresh := r.mustOpen(goalRootA, want)
 				if fresh.Opening == old.Opening {
@@ -359,16 +329,18 @@ func TestTheGoalCheckFollowsTheRootsLifecycle(t *testing.T) {
 	})
 }
 
+type goalCheckDispatch struct{ dispatch.Client }
+
 type goalPlanDispatch struct {
 	dispatch.Client
 	artifact string
 }
 
-func (d goalPlanDispatch) Approval(_ context.Context, id string) (dispatch.Approval, error) {
-	if id != d.artifact {
-		return dispatch.Approval{}, fmt.Errorf("unexpected goal plan artifact %q", id)
+func (d goalPlanDispatch) Artifacts(_ context.Context, key string) ([]dispatch.Artifact, error) {
+	if key != goalRootA {
+		return nil, fmt.Errorf("unexpected goal plan issue %q", key)
 	}
-	return dispatch.Approval{IssueKey: goalRootA, Slug: "corrective-work", LatestVersion: 8}, nil
+	return []dispatch.Artifact{{ID: d.artifact, Slug: "corrective-work"}}, nil
 }
 
 func TestTheGoalCheckIntervalIsTheProjectSetting(t *testing.T) {
@@ -500,7 +472,7 @@ func TestASuspensionDropsAGoalCheckRowWhoseLeaseLapsed(t *testing.T) {
 			}
 			r.requireEnded(goalRootA)
 			r.readmit(goalRootA)
-			r.openDesign(goalRootA)
+			r.openGoal(goalRootA)
 			at := r.clock.Now().Add(goalHour)
 			r.advance(goalHour - time.Microsecond)
 			r.drain()
@@ -579,7 +551,7 @@ func (r *goalTimerRig) configure(intervalOverride time.Duration) {
 		e.GoalCheckInterval = intervalOverride
 	}
 	runner := &outbox{pool: r.pool, records: r.selectors, trees: r.trees, supervisor: sup, notices: r.publisher,
-		dispatch: &gatePublishDispatch{t: r.t}, project: "legion", dispatchProject: r.cfg.Project, now: r.clock.Now, clock: r.clock,
+		dispatch: &goalCheckDispatch{}, project: "legion", dispatchProject: r.cfg.Project, now: r.clock.Now, clock: r.clock,
 		log: log, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now,
 		runs: func(lane record.OutboxLane) bool { return lane == record.LaneDocuments || lane == record.LaneBoard }}
 	r.selectors.wake = runner.wake
@@ -625,11 +597,6 @@ func (r *goalTimerRig) seed(key string, at phase.Phase, status string) {
 func (r *goalTimerRig) seedStarted(key string) {
 	r.t.Helper()
 	r.seed(key, phase.Implementing, "in_progress")
-	approved := 1
-	r.tx(func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutGate(ctx, tx, record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: specOf(key),
-			LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 2, At: r.clock.Now()}})
-	})
 	r.apply(intake.ProjectResumed{})
 }
 
@@ -671,40 +638,38 @@ func (r *goalTimerRig) apply(fact intake.Fact) {
 	settleOwedPasses(r.t, r.pool, r.runner.handlers...)
 }
 
-func specOf(key string) string { return "spec-" + key }
-
-func (r *goalTimerRig) register(key string) {
+func (r *goalTimerRig) setLabel(key string, handed bool) {
 	r.t.Helper()
-	r.apply(intake.GateRegistered{Issue: key, Step: record.DesignStepSpec, ArtifactID: specOf(key), Version: 1, DispatchVersion: 1})
-	if r.designOpened(key) {
-		r.t.Fatalf("the registration of %s's spec opened its design with no approval", key)
+	i := r.issue(key)
+	r.apply(intake.DispatchIssue{Key: key, Type: "issue.updated", Seq: r.seq + 1, Status: i.DispatchStatus,
+		Title: i.Title, Rank: i.Rank, ResolvedRepo: liveRepo, HandedOver: handed, PersonActor: "operator"})
+}
+
+func (r *goalTimerRig) withholdHandover(key string) {
+	r.t.Helper()
+	r.setLabel(key, false)
+	if r.handedOver(key) {
+		r.t.Fatalf("%s still reads as handed over after its legion label came off", key)
 	}
 }
 
-func (r *goalTimerRig) approve(key string) {
+func (r *goalTimerRig) handOver(key string) {
 	r.t.Helper()
-	r.apply(intake.DispatchArtifact{Key: key, ArtifactID: specOf(key), Kind: intake.DispatchArtifactApproved, Version: 1,
-		Actor: dispatch.Actor{Kind: "user", ID: "operator"}, Mark: record.EventMark{Seq: r.seq + 1, At: r.clock.Now()}})
-	if !r.designOpened(key) {
-		r.t.Fatalf("a person's approval of %s's spec did not open its design", key)
+	r.setLabel(key, true)
+	if !r.handedOver(key) {
+		r.t.Fatalf("the hand-over of %s did not take", key)
 	}
 }
 
-func (r *goalTimerRig) openDesign(key string) {
+func (r *goalTimerRig) openGoal(key string) {
 	r.t.Helper()
-	r.register(key)
-	r.approve(key)
+	r.withholdHandover(key)
+	r.handOver(key)
 }
 
-func (r *goalTimerRig) designOpened(key string) bool {
+func (r *goalTimerRig) handedOver(key string) bool {
 	r.t.Helper()
-	var opened bool
-	r.tx(func(ctx context.Context, tx pgx.Tx) error {
-		gates, err := r.records.GatesOf(ctx, tx, key)
-		opened = record.TreeGate{Steps: r.cfg.Gates.Steps(), Rows: gates}.EverOpened()
-		return err
-	})
-	return opened
+	return r.issue(key).HandedOver
 }
 
 func (r *goalTimerRig) move(key, kind, status string) {
@@ -719,12 +684,13 @@ func (r *goalTimerRig) readmit(key string) {
 	old := r.issue(key)
 	r.move(key, "issue.updated", "todo")
 	i := r.issue(key)
-	if i.Phase != phase.Admitted || i.Generation <= old.Generation || r.designOpened(key) {
-		r.t.Fatalf("a todo after backlog left %s in %s at generation %d with its design opened %t; want re-admitted after generation %d, its design to open again",
-			key, i.Phase, i.Generation, r.designOpened(key), old.Generation)
+	if i.Phase != phase.Admitted || i.Generation <= old.Generation {
+		r.t.Fatalf("a todo after backlog left %s in %s at generation %d; want it re-admitted after generation %d",
+			key, i.Phase, i.Generation, old.Generation)
 	}
+	r.withholdHandover(key)
 	if g := r.goal(key); g != nil {
-		r.t.Fatalf("re-admission before its design opened again opened %+v", g)
+		r.t.Fatalf("a re-admitted root whose hand-over is withheld holds %+v", g)
 	}
 }
 
@@ -749,8 +715,8 @@ func (r *goalTimerRig) startNextChange() {
 	before := r.issue(goalRootA)
 	r.move(goalRootA, "issue.updated", "todo")
 	after := r.issue(goalRootA)
-	if before.Phase != phase.Verifying || after.Generation <= before.Generation || !record.OnNextChange(after) || !r.designOpened(goalRootA) {
-		r.t.Fatalf("next change did not take %s from verifying into a new generation with its design still opened: before %s, gen %d; after %+v",
+	if before.Phase != phase.Verifying || after.Generation <= before.Generation || !record.OnNextChange(after) || !r.handedOver(goalRootA) {
+		r.t.Fatalf("next change did not take %s from verifying into a new generation still handed over: before %s, gen %d; after %+v",
 			goalRootA, before.Phase, before.Generation, after)
 	}
 }
@@ -977,36 +943,8 @@ func (p *goalTimerPublisher) publications() []goalTimerPublication {
 
 type goalTimerSelectors struct {
 	projectRecords
-	assumeOpened   string
 	ignorePending  bool
 	deliverOpening *record.GoalCheck
-}
-
-func (s *goalTimerSelectors) withAssumedOpening(key string, gates map[record.DesignStep]record.DesignGate) map[record.DesignStep]record.DesignGate {
-	if key != s.assumeOpened {
-		return gates
-	}
-	opened := maps.Clone(gates)
-	if opened == nil {
-		opened = map[record.DesignStep]record.DesignGate{}
-	}
-	spec := opened[record.DesignStepSpec]
-	spec.Issue, spec.Step, spec.EverOpened = key, record.DesignStepSpec, true
-	opened[record.DesignStepSpec] = spec
-	return opened
-}
-
-func (s *goalTimerSelectors) GatesOf(ctx context.Context, tx pgx.Tx, key string) (map[record.DesignStep]record.DesignGate, error) {
-	gates, err := s.projectRecords.GatesOf(ctx, tx, key)
-	return s.withAssumedOpening(key, gates), err
-}
-
-func (s *goalTimerSelectors) Gates(ctx context.Context, tx pgx.Tx, keys []string) (map[string]map[record.DesignStep]record.DesignGate, error) {
-	gates, err := s.projectRecords.Gates(ctx, tx, keys)
-	if err == nil && slices.Contains(keys, s.assumeOpened) {
-		gates[s.assumeOpened] = s.withAssumedOpening(s.assumeOpened, gates[s.assumeOpened])
-	}
-	return gates, err
 }
 
 func (s *goalTimerSelectors) GoalCheckNoticePending(ctx context.Context, tx pgx.Tx, key, opening string, except int64) (bool, error) {

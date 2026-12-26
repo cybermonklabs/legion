@@ -31,11 +31,6 @@ func TestBootListingsApplyStatusToAChildOnItsNextChange(t *testing.T) {
 			parent := root
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
-				approved := 1
-				if err := records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26",
-					LatestVersion: 1, ApprovedVersion: &approved}); err != nil {
-					t.Fatal(err)
-				}
 				if err := seedPut(ctx, tx, records, record.Issue{Key: child, Tree: root, Parent: &parent, Project: testProject,
 					Title: child, Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Rank: "B1",
 					Phase: phase.Planning, Generation: 2, NextChange: 2, NextChanges: 1,

@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -75,7 +74,7 @@ func providerErrorsRig(t *testing.T) (*store.Pool, *workflowRuntime) {
 	}
 	log := quietLogger()
 	projected := projectRecords{Store: records, project: "LEGION", log: log}
-	engine := workflow.New(projected, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	engine := workflow.New(projected, workflow.Config{Project: "LEGION", Repositories: testRepositories}, log, workflowtest.Core)
 	admission := admit.New(projected, engine, 1, "LEGION", log)
 	return pool, &workflowRuntime{pool: pool, records: projected, admission: admission, engine: engine,
 		handlers: []intake.Handler{engine, admission}, dispatchProject: "LEGION", log: log}

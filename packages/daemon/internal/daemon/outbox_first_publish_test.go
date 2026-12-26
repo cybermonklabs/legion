@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -94,8 +95,8 @@ func TestACatchUpRetriedAfterAMaybeStoredPublishSendsItsFirstBytesAgain(t *testi
 	t.Parallel()
 	ctx := context.Background()
 	d := newCatchUpDelivery(t)
-	d.putSpecGate(t, "artifact-spec", 7)
 	keptCatchUp(t, d.pool, d.records, "LEGION-1", 1, d.now)
+	joinCatchUpTree(t, d, "LEGION-4", "Joined before the first send")
 	listener := &wireListener{maybeStored: 1}
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
@@ -134,15 +135,15 @@ func TestACatchUpRetriedAfterAMaybeStoredPublishSendsItsFirstBytesAgain(t *testi
 	d.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
 		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, d.now, failed.Error(), nil)
 	})
-	d.putSpecGate(t, "artifact-spec", 8)
+	joinCatchUpTree(t, d, "LEGION-5", "Joined before the retry")
 	leased, queued = leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
 	if err := d.runner.notice(ctx, leased, queued); err != nil {
 		t.Fatalf("retry the catch-up: %v", err)
 	}
 
 	sent := listener.envelopes()
-	if len(sent) == 0 || !strings.Contains(sent[0].payload, `"artifact":"artifact-spec","version":7`) {
-		t.Fatalf("UNKNOWN: the first publish %+v states no spec at version 7, so a tree read again at the retry could state the same", sent)
+	if len(sent) == 0 || !strings.Contains(sent[0].payload, "LEGION-4") || strings.Contains(sent[0].payload, "LEGION-5") {
+		t.Fatalf("UNKNOWN: the first publish %+v does not list LEGION-4 alone, so a tree read again at the retry could state the same", sent)
 	}
 	sameEnvelopeAgain(t, "the catch-up", sent)
 	if err := d.runner.notice(ctx, leased, queued); err != nil {
@@ -256,9 +257,8 @@ func TestACatchUpRetriedAndNotConfirmedIsCopiedWithItsFirstBytes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	d := newCatchUpDelivery(t)
-	d.putSpecGate(t, "artifact-spec", 6)
 	keptCatchUp(t, d.pool, d.records, "LEGION-1", 1, d.now)
-	d.putSpecGate(t, "artifact-spec", 7)
+	joinCatchUpTree(t, d, "LEGION-4", "Joined before the first send")
 	listener := &wireListener{maybeStored: 1, receiptTimeoutAt: 2}
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
@@ -272,15 +272,15 @@ func TestACatchUpRetriedAndNotConfirmedIsCopiedWithItsFirstBytes(t *testing.T) {
 	d.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
 		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, d.now, failed.Error(), nil)
 	})
-	d.putSpecGate(t, "artifact-spec", 8)
+	joinCatchUpTree(t, d, "LEGION-5", "Joined before the retry")
 	leased, queued = leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
 	if err := d.runner.notice(ctx, leased, queued); err != nil {
 		t.Fatalf("retry the catch-up: %v", err)
 	}
 
 	sent := listener.envelopes()
-	if len(sent) != 2 || !strings.Contains(sent[0].payload, `"artifact":"artifact-spec","version":7`) {
-		t.Fatalf("UNKNOWN: the publishes %+v are not the two of version 7 this test needs", sent)
+	if len(sent) != 2 || !strings.Contains(sent[0].payload, "LEGION-4") || strings.Contains(sent[0].payload, "LEGION-5") {
+		t.Fatalf("UNKNOWN: the publishes %+v are not the two listing LEGION-4 alone that this test needs", sent)
 	}
 	var copied *record.Notice
 	for _, row := range catchUpRows(t, d.pool, "LEGION-1") {
@@ -300,9 +300,8 @@ func TestACatchUpRetriedAndNotConfirmedIsCopiedWithItsFirstBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(encoded), `"artifact":"artifact-spec","version":7`) ||
-		strings.Contains(string(encoded), `"version":8`) || strings.Contains(string(encoded), `"version":6`) {
-		t.Fatalf("the copy carries the catch-up %s, want the one the row sent, version 7", encoded)
+	if !strings.Contains(string(encoded), "LEGION-4") || strings.Contains(string(encoded), "LEGION-5") {
+		t.Fatalf("the copy carries the catch-up %s, want the one the row sent, which lists LEGION-4 and not LEGION-5", encoded)
 	}
 }
 
@@ -310,7 +309,6 @@ func TestACopyTakesNoFieldTheKeptBytesDoNotNameFromItsQueuedPayload(t *testing.T
 	t.Parallel()
 	ctx := context.Background()
 	d := newCatchUpDelivery(t)
-	d.putSpecGate(t, "artifact-spec", 7)
 	keptCatchUp(t, d.pool, d.records, "LEGION-1", 1, d.now)
 	listener := &wireListener{maybeStored: 1, receiptTimeoutAt: 2}
 	server := httptest.NewServer(listener)
@@ -350,8 +348,8 @@ func TestACopyTakesNoFieldTheKeptBytesDoNotNameFromItsQueuedPayload(t *testing.T
 		}
 		queued.Reason = "the reason the row was queued with"
 		queued.CatchUp.Decided = "the decision the row was queued with"
-		queued.CatchUp.Kept = &record.KeptDecisions{KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Artifact: "artifact-spec",
-			Approved: 6, Latest: 7}}
+		queued.CatchUp.Kept = &record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: "dispatch://LEGION-1/ask/ask-1", At: d.now,
+			Issue: "LEGION-1", Decision: record.DecisionAskAnswered, Actor: "user:alice"}}}
 		stated, err := json.Marshal(queued)
 		if err != nil {
 			return err
@@ -361,7 +359,7 @@ func TestACopyTakesNoFieldTheKeptBytesDoNotNameFromItsQueuedPayload(t *testing.T
 	})
 	leased, queued = leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
 	if queued.Reason == "" || queued.CatchUp.Decided == "" || queued.CatchUp.Kept == nil {
-		t.Fatalf("UNKNOWN: the queued payload %+v does not name a reason, a decision and a kept approval", queued)
+		t.Fatalf("UNKNOWN: the queued payload %+v does not name a reason, a decision and a kept decision", queued)
 	}
 	if err := d.runner.notice(ctx, leased, queued); err != nil {
 		t.Fatalf("retry the catch-up: %v", err)
@@ -420,4 +418,11 @@ func TestTheFirstPublishKeepLetsGoWithinItsBound(t *testing.T) {
 	if sent := publisher.publishes(); len(sent) != 0 {
 		t.Fatalf("the publish sent %+v, want nothing: its first publish was never kept", sent)
 	}
+}
+
+func joinCatchUpTree(t *testing.T, d *catchUpDelivery, key, title string) {
+	t.Helper()
+	root := "LEGION-1"
+	putOutboxIssue(t, d.pool, d.records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: root, Parent: &root, Title: title, Phase: phase.Accepting, Generation: 1, Status: "in_progress"})
 }

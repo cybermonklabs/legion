@@ -56,7 +56,7 @@ scratch_legion_config() {
   cat <<EOF
 project: $project
 port: $port_daemon
-postgres_dsn: $pg_url/legion?sslmode=disable
+postgres_dsn: $pg_url/${legion_database:-legion}?sslmode=disable
 state_dir: $state
 operator_token_file: $work/operator-token
 omp_invocation: mise x $pin -- omp
@@ -73,8 +73,6 @@ dispatch_token_file: $work/dispatch-token
 # repository in Dispatch, and the daemon takes each issue's repository from Dispatch.
 projects:
   $project: {}
-gates:
-  design: off
 admission_cap: 1
 # Keep wake pacing off so a start does not wait for a pacing turn.
 worker_wakes_per_minute: 0

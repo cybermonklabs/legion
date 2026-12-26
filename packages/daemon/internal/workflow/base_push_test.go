@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -90,7 +89,7 @@ func TestABasePushMarksEveryOpenPullRequestOnThatBase(t *testing.T) {
 	pool := migratedPool(t)
 	seedBasePushTree(t, pool)
 
-	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil),
+	applyRefusingNothing(t, pool, testEngine(nil),
 		intake.BasePush{Repo: "sjawhar/legion", Branch: "main", After: "main-moved"})
 
 	assertBasesMoved(t, pool, map[string]string{"LEGION-208": "main-moved", "LEGION-209": "main-moved", "LEGION-210": "", "LEGION-211": ""})
@@ -102,7 +101,7 @@ func TestAPushToABaseNothingIsRecordedOnChangesNothing(t *testing.T) {
 	pool := migratedPool(t)
 	seedBasePushTree(t, pool)
 
-	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil),
+	applyRefusingNothing(t, pool, testEngine(nil),
 		intake.BasePush{Repo: "sjawhar/legion", Branch: "bot/nightly-sweep-7", After: "sweep-head"},
 		intake.BasePush{Repo: "sjawhar/legion", Branch: "release/2.0", After: "release-head"})
 
@@ -114,7 +113,7 @@ func TestEachBasePushIsToldWithTheCommitsItMovedItsBranchBetween(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedBasePushTree(t, pool)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	var told []string
 	engine.cfg.BasePushed = func(repo, branch, before, after string) {
 		told = append(told, repo+" "+branch+" "+before+".."+after)

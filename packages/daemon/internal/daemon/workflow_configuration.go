@@ -79,8 +79,8 @@ func (w *workflowRuntime) useRankWake() {
 func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[string]string) workflow.Config {
 	project := cfg.Projects[cfg.Project]
 	return workflow.Config{
-		Project: cfg.Project, Steps: cfg.Gates.Steps(),
-		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound,
+		Project: cfg.Project,
+		Linger:  cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound,
 		GoalCheckInterval:   cfg.GoalCheckInterval,
 		TaskPluginFloor:     api.TaskPluginFloor(),
 		LaunchFailureLimit:  cfg.LaunchFailureLimit,

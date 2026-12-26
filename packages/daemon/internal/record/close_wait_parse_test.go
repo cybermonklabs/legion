@@ -3,6 +3,7 @@ package record
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,7 +85,6 @@ func TestParseCloseWaitDocumentReadsBackWhatTheRendererWrites(t *testing.T) {
 				Defects:      []WaitReason{defect},
 				NextChange:   open,
 				Unread:       &WaitUnread{Cause: "the read failed:\n## Next change\nChange 9 is open since 2026-11-20 10:00:00 UTC. It carries these reasons:", Since: at},
-				Unapproved:   &WaitUnapproved{Checks: []string{"c-old"}, Since: at},
 				Ended:        &WaitChangeEnd{Generation: 1, PullRequest: 40, At: since},
 				Withdrawn:    withdrawn[:2]},
 		},
@@ -112,5 +112,37 @@ func TestParseCloseWaitDocumentReadsBackWhatTheRendererWrites(t *testing.T) {
 				t.Fatalf("close-wait.md reads back as %+v, want %+v\n%s", read, want, document)
 			}
 		})
+	}
+}
+
+func TestParseCloseWaitDocumentPassesOverTheUnapprovedSectionAnEarlierReleaseWrote(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	since := at.Add(-72 * time.Hour)
+	wait := StoredWait{Entered: since,
+		Checks:     []WaitCheck{{ID: "c-widgets", When: "after_merge", Answer: "no_result", Since: at}},
+		NextChange: &WaitChange{Generation: 2, Since: at, Reasons: []WaitReason{{ID: 4, Kind: DefectKindCheck, Check: "c-widgets", Since: at}}},
+		Unread:     &WaitUnread{Cause: "the read failed", Since: at}}
+	encoded, err := json.Marshal(wait)
+	if err != nil {
+		t.Fatal(err)
+	}
+	document, err := CloseWaitDocument(Issue{Key: "ACME-1", CloseWait: encoded, CloseWaitSince: &since})
+	if err != nil {
+		t.Fatalf("render close-wait.md: %v", err)
+	}
+	checks := "\n" + headingMark + checksHeading + "\n"
+	if strings.Count(document, checks) != 1 {
+		t.Fatalf("close-wait.md holds no single %q to place the earlier section before:\n%s", checks, document)
+	}
+	earlier := "\n" + headingMark + unapprovedHeading + "\n\nA person must approve the current Verification document. Since " +
+		waitTime(at) + ", these checks changed:\n\n" + itemMark + "`c-old`\n"
+	document = strings.Replace(document, checks, earlier+checks, 1)
+	read, err := ParseCloseWaitDocument(document)
+	if err != nil {
+		t.Fatalf("parse close-wait.md with an earlier release's Unapproved section: %v\n%s", err, document)
+	}
+	if want := closeWaitReadOf(wait); !reflect.DeepEqual(read, want) {
+		t.Fatalf("close-wait.md reads back as %+v, want %+v\n%s", read, want, document)
 	}
 }

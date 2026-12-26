@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -49,8 +48,8 @@ func TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn(t *testing.T) {
 	if asked, want := client.asked(), []string{"EXT-1", "EXT-2"}; !slices.Equal(asked, want) {
 		t.Fatalf("the turn asked Dispatch for %v, want exactly %v", asked, want)
 	}
-	if listings := client.listings(); listings != 0 {
-		t.Fatalf("the turn listed the project %d times, want none: two blockers are far under the bound", listings)
+	if listings := client.listings(); listings != 1 {
+		t.Fatalf("the turn listed the project %d times, want the one listing the admitted root asks for: with no design gate every admitted root in the workflow is a children-first candidate", listings)
 	}
 	if processed := tickProcessed(t, pool); processed != 1 {
 		t.Fatalf("processed ticks = %d, want the one tick applied: a read Dispatch answers not-found never costs the turn", processed)
@@ -69,8 +68,8 @@ func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T)
 
 	w.applyControllerTick(context.Background(), time.Now())
 
-	if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 0 {
-		t.Fatalf("the turn asked Dispatch for %v and listed the project %d times, want neither", asked, listings)
+	if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 1 {
+		t.Fatalf("the turn asked Dispatch for %v and listed the project %d times, want no read of an issue and the one listing the admitted root asks for", asked, listings)
 	}
 	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"LEGION-FREE"}) {
 		t.Fatalf("slots = %v, want the unblocked root admitted as ever", slotted)
@@ -80,8 +79,8 @@ func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T)
 func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	client := &tickDispatch{issues: map[string]dispatch.Issue{
-		"CAPTURE-B1": {Key: "CAPTURE-B1", Project: "CAPTURE", Status: "done", LastSeq: 7},
+	client := &tickDispatch{summaries: []dispatch.IssueSummary{
+		{Key: "CAPTURE-B1", Status: "done", LastSeq: 7},
 	}}
 	w := tickRuntime(t, pool, client)
 
@@ -98,8 +97,8 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	if row := tickMirrored(t, pool)["CAPTURE-B1"]; row.Status != "done" || row.Seq != 7 {
 		t.Fatalf("the mirror holds CAPTURE-B1 at %q seq %d, want the turn's own reading (done, 7)", row.Status, row.Seq)
 	}
-	if unread := tickRankUnread(t, pool); unread != "" {
-		t.Fatalf("the turn's rank state is unread %q, want none: the decision read while the root was held back still ranks it", unread)
+	if unread, want := tickRankUnread(t, pool), record.RankReasonLineChanged; unread != want {
+		t.Fatalf("the turn's rank state is unread %q, want %q: the decision read while the root waited to start ranked it among the starts, and the admission the turn makes moves it to the work the line returns", unread, want)
 	}
 	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"LEGION-BLOCKED"}) {
 		t.Fatalf("slots = %v, want the root admitted on the turn that saw its blocker is done", slotted)
@@ -155,8 +154,8 @@ func TestThePeriodicTurnListsTheProjectOnceAboveTheSingleReadBound(t *testing.T)
 
 		w.applyControllerTick(context.Background(), time.Now())
 
-		if asked, listings := client.asked(), client.listings(); len(asked) != blockers.ReadFanout || listings != 0 {
-			t.Fatalf("the turn made %d single reads and %d listings, want %d and none", len(asked), listings, blockers.ReadFanout)
+		if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 1 {
+			t.Fatalf("the turn made %d single reads and %d listings, want none and one: the blocked roots are children-first candidates, so the turn lists the project whatever the single-read bound", len(asked), listings)
 		}
 	})
 	t.Run("above the bound, one listing", func(t *testing.T) {
@@ -185,10 +184,10 @@ func TestThePeriodicTurnListsTheProjectOnceAboveTheSingleReadBound(t *testing.T)
 
 func TestThePeriodicTurnsReReadMirrorsTheClaim(t *testing.T) {
 	t.Parallel()
-	t.Run("a single read", func(t *testing.T) {
+	t.Run("a blocker the turn reads in the listing of the roots' children", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
-		client := &tickDispatch{issues: map[string]dispatch.Issue{
-			"CAPTURE-B1": {Key: "CAPTURE-B1", Project: "CAPTURE", Status: "in_progress", LastSeq: 7, Claim: &dispatch.Claim{Kind: "user", ID: "alice"}},
+		client := &tickDispatch{summaries: []dispatch.IssueSummary{
+			{Key: "CAPTURE-B1", Status: "in_progress", LastSeq: 7, ClaimedBy: "user:alice"},
 		}}
 		w := tickRuntime(t, pool, client)
 		seedWaitingRoot(t, pool, "LEGION-BLOCKED", "A")
@@ -316,20 +315,10 @@ func (d *tickDispatch) IssueEvent(_ context.Context, key string, id int64) (json
 func (d *tickDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "tickDispatch", project, id)
 }
-func (d *tickDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
-	return dispatch.Approval{}, nil
-}
 func (d *tickDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
-func (d *tickDispatch) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
-func (d *tickDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
-}
-func (d *tickDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
-	return 0, nil, nil
-}
-func (d *tickDispatch) PutGatedSteps(context.Context, string, []string) error             { return nil }
+func (d *tickDispatch) WebhookAppInstalled(context.Context, string) (bool, error)         { return true, nil }
 func (d *tickDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error { return nil }
 func (d *tickDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
 	return nil
@@ -338,9 +327,6 @@ func (d *tickDispatch) PutStepExperiment(context.Context, string, string, dispat
 	return nil
 }
 func (d *tickDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error { return nil }
-func (d *tickDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
-	return nil
-}
 
 func tickRecords() record.Store {
 	return projectRecords{Store: record.NewStore(), project: "CAPTURE"}
@@ -360,7 +346,7 @@ func tickRuntimeWithStore(t *testing.T, pool *store.Pool, client dispatch.Client
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	records := record.Store(projectRecords{Store: postgres, project: project})
-	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, project, log)
 	return &workflowRuntime{
 		pool: pool, records: records, recordStore: postgres, admission: admission,

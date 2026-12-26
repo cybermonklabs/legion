@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -36,7 +35,6 @@ func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 			engine := workflow.New(record.NewStore(), workflow.Config{
 				Project:              testProject,
 				Repositories:         testRepositories,
-				Steps:                config.DesignGateRootIssues.Steps(),
 				Linger:               time.Hour,
 				ProductionCheckRole:  claim.RoleTester,
 				ProductionCheckBound: 48 * time.Hour,

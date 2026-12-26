@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -91,7 +90,7 @@ func TestTheUpgradeReleasesEverySuspendedClaimToItsStep(t *testing.T) {
 				t.Fatalf("claims in a state this release cannot read after the upgrade = %d (%v), want none", unreadable, err)
 			}
 
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the boot: %v", err)
 			}

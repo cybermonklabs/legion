@@ -178,7 +178,7 @@ func TestTheRetroBesideTheMergeStartsTheLastImplementationAgentOnItsOwnClaim(t *
 	if _, err := r.pool.Exec(t.Context(), `update plan_steps set agent = 'implementer-2' where issue = $1 and position = 2`, key); err != nil {
 		t.Fatalf("name the second implementation agent: %v", err)
 	}
-	move(t, r.pool, r.engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, r.pool, r.engine, key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	move(t, r.pool, r.engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	move(t, r.pool, r.engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	mark := lastOutboxID(t, r.pool)

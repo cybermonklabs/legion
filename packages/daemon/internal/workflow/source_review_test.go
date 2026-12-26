@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -19,7 +18,7 @@ func TestGitHubReviewKeepsItsReceiptWithoutAdvancingPositionalWork(t *testing.T)
 	pool := migratedPool(t)
 	seedReview(t, pool, "green")
 	anEarlierReviewRead(t, pool)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	const event = "review-source-only"
 	fact := intake.PullRequestReview{
 		Repo: "sjawhar/legion", Number: 42, ID: 7, State: "approved", CommitID: headOne,
@@ -115,7 +114,7 @@ func TestGitHubMergeStateReadDoesNotSettleAnEarlierReview(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedMergeStateRound(t, pool, record.MergeStateBlocked)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	const issue = "LEGION-208"
 	reviewer := roleRowOf(t, pool, engine, issue, claim.RoleReviewer)
 	reviewer.CompletedAt = reviewTestedAt
@@ -155,7 +154,7 @@ func TestGitHubSynchronizeKeepsTheNewHeadWithoutReplayingARetainedReview(t *test
 	t.Parallel()
 	pool := migratedPool(t)
 	seedMergeStateRound(t, pool, record.MergeStateClean)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	const issue = "LEGION-208"
 	pr := pullRequestsOf(t, pool, issue)[42]
 	pr.ReviewSeen = record.ReviewOrder{ID: 20}

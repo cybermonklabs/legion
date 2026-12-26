@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"fmt"
-	"reflect"
 	"testing"
 	"time"
 
@@ -11,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func runningChange(t *testing.T, at phase.Phase, status string, hold *record.Hold) (*waitRig, requestSeen, map[record.DesignStep]record.DesignGate) {
+func runningChange(t *testing.T, at phase.Phase, status string, hold *record.Hold) (*waitRig, requestSeen) {
 	t.Helper()
 	rig := newWaitRig(t, "")
 	closedChild(t, rig, true)
@@ -25,7 +24,7 @@ func runningChange(t *testing.T, at phase.Phase, status string, hold *record.Hol
 	child := rig.issue(waitChild)
 	child.Phase, child.Hold, child.Status, child.DispatchStatus = at, hold, status, status
 	seedAt(t, rig.pool, child, at)
-	return rig, requests[0], gatesOf(t, rig.pool, waitChild)
+	return rig, requests[0]
 }
 
 func TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange(t *testing.T) {
@@ -47,7 +46,7 @@ func TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("the %s's todo in %s", tc.asker, tc.at), func(t *testing.T) {
 			t.Parallel()
-			rig, request, gates := runningChange(t, tc.at, tc.status, nil)
+			rig, request := runningChange(t, tc.at, tc.status, nil)
 			before, rows := rig.issue(waitChild), len(statusWrites(t, rig.pool, waitChild))
 			rig.fact(todoBy(tc.asker, before.LastDispatchSeq+1))
 			got := rig.issue(waitChild)
@@ -61,9 +60,6 @@ func TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange(t *testing.T) {
 			if after := rig.requests(waitChild); len(after) != 1 || after[0] != request {
 				t.Fatalf("the requests of %s after the %s's todo = %+v, want the controller's one request as it stood, %+v", waitChild, tc.asker, after, request)
 			}
-			if after := gatesOf(t, rig.pool, waitChild); !reflect.DeepEqual(after, gates) {
-				t.Fatalf("the gates of %s after the %s's todo = %+v, want them as they stood, %+v", waitChild, tc.asker, after, gates)
-			}
 			if got := statusWrites(t, rig.pool, waitChild); len(got) != rows {
 				t.Fatalf("%s's status rows after the %s's todo = %+v, want the %d it held before: Dispatch's todo stands", waitChild, tc.asker, got, rows)
 			}
@@ -75,7 +71,7 @@ func TestATodoOnAChildWithNoRunningChangeTakesItsOwnDoor(t *testing.T) {
 	t.Parallel()
 	t.Run("a held child of an open change re-enters as a new run", func(t *testing.T) {
 		t.Parallel()
-		rig, request, _ := runningChange(t, phase.Held, "in_progress", &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated})
+		rig, request := runningChange(t, phase.Held, "in_progress", &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated})
 		rig.fact(todoBy("controller", rig.issue(waitChild).LastDispatchSeq+1))
 		if got := rig.issue(waitChild); got.Generation != changeGeneration+1 || got.Phase != phase.Admitted || got.NextChange != 0 {
 			t.Fatalf("the held %s after the todo stands at generation %d in %s with change %d, want its re-entry at generation %d at admitted, no change",
@@ -134,7 +130,7 @@ func TestATodoOnARunningNextChangeOfATreeThatIsNotLiveIsLeftToAdmission(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig, request, gates := runningChange(t, phase.Implementing, "in_progress", nil)
+			rig, request := runningChange(t, phase.Implementing, "in_progress", nil)
 			tc.apart(t, rig)
 			before, rows := rig.issue(waitChild), len(statusWrites(t, rig.pool, waitChild))
 			rig.fact(todoBy("controller", before.LastDispatchSeq+1))
@@ -148,9 +144,6 @@ func TestATodoOnARunningNextChangeOfATreeThatIsNotLiveIsLeftToAdmission(t *testi
 			}
 			if after := rig.requests(waitChild); len(after) != 1 || after[0] != request {
 				t.Fatalf("the requests of %s after the todo = %+v, want the controller's one request as it stood, %+v", waitChild, after, request)
-			}
-			if after := gatesOf(t, rig.pool, waitChild); !reflect.DeepEqual(after, gates) {
-				t.Fatalf("the gates of %s after the todo = %+v, want them as they stood, %+v", waitChild, after, gates)
 			}
 			if got := statusWrites(t, rig.pool, waitChild); len(got) != rows {
 				t.Fatalf("%s's status rows after the todo = %+v, want the %d it held before: its tree is not live", waitChild, got, rows)

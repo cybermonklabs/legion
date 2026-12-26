@@ -27,13 +27,6 @@ func rulesAnswer(t *testing.T, answer CheckReadAnswer) json.RawMessage {
 
 func TestTheCloseJudgeMeetsTheRuleCases(t *testing.T) {
 	t.Parallel()
-	block := dispatch.DocumentBlock{ID: "c1", Type: CheckBlockType, Text: "t"}
-	unlisted := func(t *testing.T) CloseFacts {
-		f := rulesClean(t)
-		f.Read.Answer = rulesAnswer(t, CheckReadAnswer{Approval: &CheckApproval{Version: 1, Approved: []dispatch.DocumentBlock{block},
-			Current: []dispatch.DocumentBlock{block}}})
-		return f
-	}
 	assessments := func(f CloseFacts) CloseFacts {
 		closed := time.Unix(6, 0)
 		f.ProductionOn = true
@@ -51,20 +44,6 @@ func TestTheCloseJudgeMeetsTheRuleCases(t *testing.T) {
 		{name: "case_clean: nothing holds", facts: rulesClean, want: func(t *testing.T, w CloseWait) {
 			if !w.Done() {
 				t.Fatalf("the wait = %+v, want done", w)
-			}
-		}},
-		{name: "case_unlisted (CL-1): an approved check the answer does not list holds, and is told", facts: unlisted, want: func(t *testing.T, w CloseWait) {
-			if w.Done() || !slices.Equal(w.Unlisted, []string{"c1"}) || !slices.Equal(w.Tell, []string{"c1"}) || !slices.Equal(w.Told, []string{"c1"}) {
-				t.Fatalf("the wait = %+v, want c1 unlisted, told now and kept told, and the close held", w)
-			}
-		}},
-		{name: "case_unlisted_told (CL-1): told before and still missing, held and not told again", facts: func(t *testing.T) CloseFacts {
-			f := unlisted(t)
-			f.Told = []string{"c1"}
-			return f
-		}, want: func(t *testing.T, w CloseWait) {
-			if w.Done() || !slices.Equal(w.Unlisted, []string{"c1"}) || len(w.Tell) != 0 || !slices.Equal(w.Told, []string{"c1"}) {
-				t.Fatalf("the wait = %+v, want c1 unlisted and kept told, told nothing now", w)
 			}
 		}},
 		{name: "case_null (CL-5): a null answer is unread", facts: func(t *testing.T) CloseFacts {
@@ -170,8 +149,8 @@ func TestTheCloseJudgeAnswersARowItsTermAnswers(t *testing.T) {
 	}
 
 	h := rulesClean(t)
-	h.Read.Failure, h.Read.Answer, h.Told = "Dispatch answered 503", nil, []string{"c1"}
-	if w := CloseWaitOf(h); !w.Unread || len(w.Tell) != 0 || !slices.Equal(w.Told, []string{"c1"}) {
-		t.Fatalf("the wait of a failed read with c1 told = %+v, want unread, nothing told now and c1 kept told", w)
+	h.Read.Failure, h.Read.Answer = "Dispatch answered 503", nil
+	if w := CloseWaitOf(h); !w.Unread || w.Done() {
+		t.Fatalf("the wait of a failed read = %+v, want unread and the close held", w)
 	}
 }

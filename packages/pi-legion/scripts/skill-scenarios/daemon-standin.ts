@@ -13,7 +13,6 @@ import {
   LegionControllerNoticeRequest,
   LegionControllerNoticeResponse,
   LegionControllerRegisterResponse,
-  LegionGateRegisterRequest,
   LegionGrantRequest,
   LegionHandoffCompleteRequest,
   LegionHealthResponse,
@@ -628,8 +627,6 @@ function ownerBody(
       return parseBody("LegionTaskStopRequest", LegionTaskStopRequest.safeParse(body));
     case "/legion/v1/waves/release":
       return parseBody("LegionWaveReleaseRequest", LegionWaveReleaseRequest.safeParse(body));
-    case "/legion/v1/gates/register":
-      return parseBody("LegionGateRegisterRequest", LegionGateRegisterRequest.safeParse(body));
     default:
       return undefined;
   }

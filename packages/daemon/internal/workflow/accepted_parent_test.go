@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -26,7 +25,7 @@ func seedBeneath(t *testing.T, pool *pgxpool.Pool, key, tree, parent string, at 
 
 func signOffNow(t *testing.T, pool *pgxpool.Pool, id, key string) intake.Result {
 	t.Helper()
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", id, rootsSignOff(t, pool, engine, key), engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("apply %s: %v", id, err)
@@ -72,7 +71,7 @@ func TestTheSignOffAndCloseJudgementsReadTheirFactsRefusalsReadOnly(t *testing.T
 	pool := migratedPool(t)
 	seedAccepting(t, pool)
 	seedBeneath(t, pool, "LEGION-209", "LEGION-208", "LEGION-208", phase.Implementing, "in_progress")
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	signOffJudged := func(fact intake.SignOff) *intake.Refusal {
 		t.Helper()
 		var refusal *intake.Refusal
@@ -130,7 +129,7 @@ func TestTheAcceptanceJudgementsMeetTheRequestFences(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAccepting(t, pool)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	signOff := rootsSignOff(t, pool, engine, "LEGION-208")
 	judged := func(fact intake.Fact) *intake.Refusal {
 		t.Helper()

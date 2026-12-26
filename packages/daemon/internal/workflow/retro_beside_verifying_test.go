@@ -158,7 +158,7 @@ func retroAtTheMerge(t *testing.T) (*retroRig, record.Issue) {
 	seedPR(t, pool, pr)
 	key, gen := root.Key, root.Generation
 	mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
-	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	r := &retroRig{pool: pool, engine: engine, apply: apply}
 	r.walkTo(t, key, phase.Merging)
 	issueStandsIn(t, pool, key, phase.Merging)

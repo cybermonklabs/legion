@@ -339,7 +339,7 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 
 	inTx(t, st, func(tx pgx.Tx) {
 		enqueue(tx, stateChangeRow(t, "INFRA", "INFRA-1", now))
-		must(t, records.EnqueueGatedSteps(ctx, tx, GatedStepsPublish{Project: project, Steps: []DesignStep{DesignStepSpec}}, now))
+		must(t, records.EnqueueProjectController(ctx, tx, project, now))
 	})
 	due := func(project string, at time.Time) (state []OutboxRow, other []OutboxKind) {
 		t.Helper()
@@ -357,8 +357,8 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 		return state, other
 	}
 	state, other := due(project, now)
-	if seqs := stateSeqs(state); !slices.Equal(seqs, []int64{1}) || !slices.Equal(other, []OutboxKind{OutboxKindGatedStepsPublish}) {
-		t.Fatalf("LEGION's due rows = state rows at %v and %v, want the state row at 1 alone and the gated-steps publish its project key also carries", seqs, other)
+	if seqs := stateSeqs(state); !slices.Equal(seqs, []int64{1}) || !slices.Equal(other, []OutboxKind{OutboxKindProjectControllerPublish}) {
+		t.Fatalf("LEGION's due rows = state rows at %v and %v, want the state row at 1 alone and the project-controller publish its project key also carries", seqs, other)
 	}
 	if infra, _ := due("INFRA", now); len(infra) != 1 || infra[0].StateSeq != 1 || stateSeq("INFRA") != 1 {
 		t.Fatalf("INFRA's due state rows = %+v, want its own first row, at its own sequence 1: LEGION's lane holds no other project's", infra)
@@ -463,7 +463,7 @@ func TestTheStateLanesListOffersWhatTheOutboxRulesOffer(t *testing.T) {
 	commitState(project, OutboxKindStateBoot)
 	commitState("INFRA", OutboxKindStateChange, OutboxKindStateBoot)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.EnqueueGatedSteps(ctx, tx, GatedStepsPublish{Project: project, Steps: []DesignStep{DesignStepSpec}}, now))
+		must(t, records.EnqueueProjectController(ctx, tx, project, now))
 	})
 	_, asked, err := st.Pause(ctx, store.PauseRequest{Project: project, By: store.PauseActor{Kind: store.PauseByOperator},
 		Reason: "the model provider is down", At: now,

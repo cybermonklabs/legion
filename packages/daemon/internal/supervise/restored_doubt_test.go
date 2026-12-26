@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -395,7 +394,7 @@ func resultInTheTurn(h *harness, deliver RequestDeliver) string {
 	h.mustQuiet(StreamPromptResult{Claim: h.token, DeliveryID: id, AgentInvoked: true})
 	h.wantState(StateWorking)
 	if stored := wantStoredConfirmed(h, id); !stored.Ran {
-		h.t.Fatalf("the stored row holds %+v after the task's clean result, want Ran: the result is stored at every clean result of a task, news or none", stored)
+		h.t.Fatalf("the stored row holds %+v after the task's clean result, want Ran: the result is stored at every clean result of a task", stored)
 	}
 	return id
 }
@@ -435,30 +434,16 @@ func storedResultThroughARestart(t *testing.T, deliver RequestDeliver) {
 
 func TestAResultStoredBeforeTheRebuildRetiresTheTaskOnce(t *testing.T) {
 	t.Parallel()
-	withNews := RequestDeliver{Claim: testToken, Task: queuedTask, News: []byte(queuedNews)}
-	withoutNews := RequestDeliver{Claim: testToken, Task: "implement the plan"}
+	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 
-	tasks := []struct {
-		name    string
-		deliver RequestDeliver
-	}{{"with news", withNews}, {"without news", withoutNews}}
+	t.Run("refused write", func(t *testing.T) { storedResultThroughARefusedWrite(t, deliver) })
 
-	t.Run("refused write", func(t *testing.T) {
-		for _, task := range tasks {
-			t.Run(task.name, func(t *testing.T) { storedResultThroughARefusedWrite(t, task.deliver) })
-		}
-	})
-
-	t.Run("restart", func(t *testing.T) {
-		for _, task := range tasks {
-			t.Run(task.name, func(t *testing.T) { storedResultThroughARestart(t, task.deliver) })
-		}
-	})
+	t.Run("restart", func(t *testing.T) { storedResultThroughARestart(t, deliver) })
 
 	t.Run("the Ran write refused", func(t *testing.T) {
 		h, s := refusingHarness(t, queuedClaim())
 		h.reach(StateReady)
-		h.must(withNews)
+		h.must(deliver)
 		doubt := h.wantPrompts(1)[0].DeliveryID
 		h.must(StreamTurnStart{Claim: h.token})
 		wantStoredConfirmed(h, doubt)
@@ -486,7 +471,7 @@ func TestATakeBackClearsAStoredResult(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: queuedTask, News: []byte(queuedNews)})
+	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	first := h.wantPrompts(1)[0].DeliveryID
 	h.must(StreamTurnStart{Claim: h.token})
 	h.mustQuiet(StreamPromptResult{Claim: h.token, DeliveryID: first, AgentInvoked: true})
@@ -692,34 +677,6 @@ func TestTheResendLineRecordsTheBoundsDecision(t *testing.T) {
 			t.Fatalf("the store retired the delivery in doubt %s (delivery writes %v), want it never deleted", doubt, h.store.deliveryLog())
 		}
 		wantDoubtLines(h, ResentInDoubtLine, doubt, doubtByRestart)
-		wantDoubtLines(h, AwaitsResultLine, doubt, doubtByRestart)
-	})
-
-	t.Run("the news is written again at the send", func(t *testing.T) {
-		answer := &designNewsAnswer{task: queuedTask, news: []byte(queuedNews)}
-		h := newsHarness(t, answer)
-		h.reach(StateReady)
-		doubt := restartedInDoubt(h, RequestDeliver{Claim: testToken, Task: queuedTask, News: []byte(queuedNews)})
-		before := len(h.prompts())
-
-		answer.task = "Review the change. Issue: LEGION-209. Phase: reviewing.\n\nThe approved design of LEGION-208 changed for LEGION-209."
-		answer.news = []byte(`{"task":"Review the change. Issue: LEGION-209. Phase: reviewing.",` +
-			`"items":[{"issue":"LEGION-209","audience":"holder","step":"spec","artifact":"artifact-spec","from":3,"to":5}]}`)
-		h.advance(pastARestartsBound)
-
-		wantDoubtLines(h, ResentInDoubtLine, doubt, doubtByRestart)
-		stored, ok := h.store.delivery(h.token)
-		if !ok || stored.ID != doubt || !bytes.Equal(stored.News, answer.news) {
-			t.Fatalf("past the bound the store holds %+v (held %t), want the task %s under its id carrying the news rendered at the send, %s",
-				stored, ok, doubt, answer.news)
-		}
-		writes := h.store.deliveryLog()
-		if sent := h.prompts()[before:]; len(sent) != 1 || sent[0].DeliveryID != doubt || sent[0].Message != answer.task {
-			t.Fatalf("past the bound the task was sent %+v, want one prompt of the rewritten task under its id %s", sent, doubt)
-		}
-		if deliveryRetired(h, doubt) {
-			t.Fatalf("the store retired the delivery in doubt %s (delivery writes %v), want it never deleted", doubt, writes)
-		}
 		wantDoubtLines(h, AwaitsResultLine, doubt, doubtByRestart)
 	})
 
@@ -1036,13 +993,13 @@ func TestALetGoTakesARestoredDoubtBack(t *testing.T) {
 
 func TestAForgottenSendsLateOutcomeIsMootForADeliveryThatRan(t *testing.T) {
 	t.Parallel()
-	withNews := RequestDeliver{Claim: testToken, Task: queuedTask, News: []byte(queuedNews)}
+	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 	ranWithItsSendForgotten := func(t *testing.T) (*harness, *gatedConn, string) {
 		t.Helper()
 		h, s := refusingHarness(t, queuedClaim())
 		h.reach(StateReady)
 		gated := gateConn(h)
-		id := confirmWhileTheSendWaits(h, gated, withNews)
+		id := confirmWhileTheSendWaits(h, gated, deliver)
 		if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: id, AgentInvoked: true}); err != nil {
 			t.Fatalf("fixture: the task's result: %v", err)
 		}

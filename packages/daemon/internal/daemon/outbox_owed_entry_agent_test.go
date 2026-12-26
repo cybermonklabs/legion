@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -155,8 +154,7 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 				}
 				spawns, resumes := len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume"))
 
-				engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-					Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
+				engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 				if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 					fctx := engine.OpenFact(ctx)
 					standing, err := records.Issue(fctx, tx, key)

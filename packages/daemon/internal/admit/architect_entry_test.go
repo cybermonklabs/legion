@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -110,7 +109,7 @@ func assertResumeStart(t *testing.T, pool *pgxpool.Pool, root string, entry int6
 		t.Fatalf("%s's resume start = entry %d carrying %q answering %+v, want entry %d carrying no text and answering %+v: "+
 			"its task is rendered at its send from the wait it answers", root, start.Entry, start.Task, start.Awaiting, entry, waiting)
 	}
-	if sent := startText(t, pool, root, config.DesignGateRootIssues, start); sent != task {
+	if sent := startText(t, pool, root, start); sent != task {
 		t.Fatalf("%s's resume start rendered as its send renders it = %q, want the %q its row keeps: the two are written in one transaction "+
 			"from one record", root, sent, task)
 	}
@@ -131,11 +130,11 @@ func TestAFirstAdmissionRaisesItsArchitectEntryAndCarriesItOnTheStart(t *testing
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 
-	apply(t, pool, admission, "first", intake.DispatchIssue{Key: "LEGION-NEW", ResolvedRepo: "acme/widgets", Seq: 1,
+	apply(t, pool, admission, "first", intake.DispatchIssue{Key: "LEGION-99999030", ResolvedRepo: "acme/widgets", Seq: 1,
 		Type: "issue.created", Status: "todo", Title: "new", Rank: "A", HandedOver: true}, admission.engine)
 
-	start := assertArchitectEntry(t, pool, "LEGION-NEW", 1)
-	if want := architectStart(t, pool, admission, "LEGION-NEW", ""); start.Task != want {
+	start := assertArchitectEntry(t, pool, "LEGION-99999030", 1)
+	if want := architectStart(t, pool, admission, "LEGION-99999030", ""); start.Task != want {
 		t.Fatalf("the first admission's architect task = %q, want the derivation's %q", start.Task, want)
 	}
 }
@@ -146,17 +145,17 @@ func TestAReadmittedQueuedRootRaisesItsArchitectEntryAgain(t *testing.T) {
 	admission := newAdmission(t, 1, nil)
 	parkedRoot(t, pool)
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: "LEGION-ROOT",
+		if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: "LEGION-99999049",
 			Role: claim.RoleArchitect, Claim: "claim-root-architect", Entry: 1,
-			EntryTask: "LEGION-ROOT is yours.", EntryRaisedAt: handedBackAt}); err != nil {
+			EntryTask: "LEGION-99999049 is yours.", EntryRaisedAt: handedBackAt}); err != nil {
 			t.Fatalf("record the architect row of the generation before: %v", err)
 		}
 	})
 
 	readmitRoot(t, pool, admission)
 
-	start := assertArchitectEntry(t, pool, "LEGION-ROOT", 2)
-	if start.Task == "LEGION-ROOT is yours." {
+	start := assertArchitectEntry(t, pool, "LEGION-99999049", 2)
+	if start.Task == "LEGION-99999049 is yours." {
 		t.Fatalf("the re-admission's architect task = %q, want this generation's own work", start.Task)
 	}
 }
@@ -206,37 +205,31 @@ func TestAnAnsweredRootsResumeAwaitedRootRaisesItsArchitectEntry(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
-	seedSlotted(t, pool, "LEGION-RUN", "A")
+	seedSlotted(t, pool, "LEGION-99999050", "A")
 	root := record.Issue{
 		Key: "LEGION-100", Tree: "LEGION-100", Project: testProject, Title: "root", Phase: phase.AwaitingPerson,
 		Generation: 1, Status: "in_progress", Rank: "B", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Awaiting: &record.Awaiting{GateVersion: 3, Artifact: "artifact-root"},
+		GitHubRepo: "acme/widgets", Awaiting: &record.Awaiting{Ask: "ask-root", Since: seqMark(10)},
 	}
 	putIssue(t, pool, root)
 	seedLifecycle(t, pool, root.Key)
 	takeSlot(t, pool, root.Key)
 	inTx(t, pool, func(tx pgx.Tx) {
-		records := record.NewStore()
-		if err := records.PutGate(context.Background(), tx, record.DesignGate{Issue: root.Key, ArtifactID: "artifact-root", LatestVersion: 3}); err != nil {
-			t.Fatalf("seed the closed gate: %v", err)
-		}
-		if err := records.PutPhase(context.Background(), tx, record.PhaseRow{Issue: root.Key, Role: claim.RoleArchitect,
-			Claim: architectToken(t, root.Key), Entry: 2, EntryTask: "Register your spec.", EntryRaisedAt: handedBackAt}); err != nil {
+		if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: root.Key, Role: claim.RoleArchitect,
+			Claim: architectToken(t, root.Key), Entry: 2, EntryTask: root.Key + " is yours.", EntryRaisedAt: handedBackAt}); err != nil {
 			t.Fatalf("record the architect row of the wait: %v", err)
 		}
 	})
 
-	applyFact(t, pool, admission, "approved-gate",
-		intake.DispatchArtifact{Key: root.Key, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3, Actor: alice})
+	applyFact(t, pool, admission, "answered", answeredBy("ask-root", 11))
 
 	if resumed := issue(t, pool, root.Key); resumed.Awaiting != nil {
 		t.Fatalf("the answered root = %#v, want its wait ended by the promotion that resumed it", resumed)
 	}
 	row := raisedArchitectRow(t, pool, root.Key, 3)
 	answeredAt := fixedNow
-	answered := record.Awaiting{GateVersion: 3, Artifact: "artifact-root", AnsweredAt: &answeredAt,
-		AnsweredBy: record.AnsweredByApproval, AnsweredDetail: "version 3",
-		AnsweredDocument: &record.AnsweredDocument{Version: 3, Artifact: "artifact-root", Step: record.DesignStepSpec}}
+	answered := record.Awaiting{Ask: "ask-root", Since: seqMark(10), AnsweredAt: &answeredAt,
+		AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-root"}
 	if !sameWait(row.EntryAwaiting, answered) {
 		t.Fatalf("%s's architect row after the resume keeps the wait %+v, want %+v: its task names the answer, which the root's record no "+
 			"longer holds, so a lost start is built again from it", root.Key, row.EntryAwaiting, answered)
@@ -288,9 +281,9 @@ func TestAReadmittedTreeWhoseMemberRunsGetsTheEarlierGenerationsShapeThoughItsAr
 	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 5,
 		Type: "issue.updated", Status: "todo", Title: "root", Rank: "A", HandedOver: true}, admission.engine)
 
-	if readmitted := issue(t, pool, root); readmitted.Generation != 2 || readmitted.Phase != phase.Admitted || readmitted.TakenBack {
-		t.Fatalf("the re-admitted %s = generation %d at %s, taken back %t; want generation 2 at admitted, its run never in a phase of its own",
-			root, readmitted.Generation, readmitted.Phase, readmitted.TakenBack)
+	if readmitted := issue(t, pool, root); readmitted.Generation != 2 || readmitted.Phase != phase.Planning {
+		t.Fatalf("the re-admitted %s = generation %d at %s; want generation 2 in planning, its first phase started after the promotion wrote the architect's start",
+			root, readmitted.Generation, readmitted.Phase)
 	}
 	start := assertArchitectEntry(t, pool, root, 2)
 	if !strings.Contains(start.Task, workflow.ArchitectReadmittedLabel) {

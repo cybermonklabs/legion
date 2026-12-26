@@ -69,17 +69,6 @@ func TestALeaveKeepsEveryRowItsTableKeeps(t *testing.T) {
 	if seeded := slices.Sorted(maps.Keys(payloads)); !slices.Equal(seeded, kinds) {
 		t.Fatalf("the kinds the test queues a row of = %v, want every kind leaveDecisions decides = %v", seeded, kinds)
 	}
-	var gates map[record.DesignStep]record.DesignGate
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		var err error
-		gates, err = record.NewStore().GatesOf(t.Context(), tx, waitRoot)
-		return err
-	})
-	for step, gate := range gates {
-		if gate.PendingOnBasis() {
-			t.Fatalf("the %s gate of %s waits on an ancestor's approval request: %+v, want no step of it waiting on one", step, waitRoot, gate)
-		}
-	}
 	ids := seedWaitingRows(rig, payloads, rig.now.Add(24*time.Hour))
 
 	rootToBacklog(rig)
@@ -107,7 +96,6 @@ const (
 
 var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	record.OutboxKindCloseRead:             droppedWhereUnread,
-	record.OutboxKindPendingBasisSeed:      droppedWhereUnread,
 	record.OutboxKindDispatchStatus:        droppedByMainsLeave,
 	record.OutboxKindGatewayClass:          keptByLeave,
 	record.OutboxKindSupervise:             keptByLeave,
@@ -115,8 +103,6 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	record.OutboxKindIssueBundle:           keptByLeave,
 	record.OutboxKindLingerClose:           keptByLeave,
 	record.OutboxKindWorkspaceRemove:       keptByLeave,
-	record.OutboxKindGateSeed:              keptByLeave,
-	record.OutboxKindReparentSeed:          keptByLeave,
 	record.OutboxKindTaskAttestationRead:   keptByLeave,
 	record.OutboxKindCheckWake:             keptByLeave,
 	record.OutboxKindCheckLook:             keptByLeave,
@@ -128,7 +114,6 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	record.OutboxKindNotice:                keptByLeave,
 	record.OutboxKindControllerNotice:      keptByLeave,
 	record.OutboxKindRoleMessage:           keptByLeave,
-	record.OutboxKindDesignGatesPublish:    keptByLeave,
 	record.OutboxKindRoleHoldersPublish:    keptByLeave,
 	record.OutboxKindCloseWaitPublish:      keptByLeave,
 	record.OutboxKindCoreOutage:            keptByLeave,
@@ -142,11 +127,11 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	record.OutboxKindPullRequestLinkRead:   keptByLeave,
 	record.OutboxKindPullRequestBranchRead: keptByLeave,
 	record.OutboxKindAgentMessage:          keptByLeave,
+	record.OutboxKindReportReturn:          keptByLeave,
+	record.OutboxKindReportRead:            keptByLeave,
 	record.OutboxKindClaimRelease:          keptByLeave,
-	record.OutboxKindDesignChanges:         keptByLeave,
 	record.OutboxKindMergeRead:             keptByLeave,
 	record.OutboxKindForwardMergeRead:      keptByLeave,
-	record.OutboxKindReportRead:            keptByLeave,
 	record.OutboxKindStepRecord:            keptByLeave,
 	record.OutboxKindPlanRecord:            keptByLeave,
 	record.OutboxKindAttestationRecord:     keptByLeave,
@@ -154,7 +139,7 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 }
 
 var projectKeyedKinds = []record.OutboxKind{
-	record.OutboxKindGatedStepsPublish, record.OutboxKindProjectControllerPublish,
+	record.OutboxKindProjectControllerPublish,
 	record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot,
 	record.OutboxKindWorkerEvent,
 }
@@ -203,10 +188,6 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 		record.IssueWorkspaceCheck{Tree: waitRoot, Generation: waitGeneration, TreeGeneration: waitGeneration, Role: claim.RoleImplementer},
 		record.LingerClose{Generation: waitGeneration},
 		record.WorkspaceRemove{Linger: waitGeneration, Tree: waitRoot},
-		record.GateSeed{ArtifactID: "spec-208", Step: record.DesignStepSpec, Version: 1, Generation: waitGeneration},
-		record.PendingBasisSeed{Step: record.DesignStepSpec, ArtifactID: "spec-208", BasisArtifactID: "spec-100", BasisVersion: 2,
-			Ask: "ask-100", Generation: waitGeneration, RegisteredAt: now},
-		record.ReparentSeed{Parent: "LEGION-100", Tree: "LEGION-100", Ran: "it ran as a tree of its own"},
 		record.TaskAttestationRead{Generation: waitGeneration, Task: "t1", Attempt: 1, AttestationPosition: 1},
 		record.GatewayClass{Issue: waitRoot},
 		record.CheckWakeDue{Look: 1, OpenedAt: now, WakeAt: now, Reason: "the wake the checking agent named"},
@@ -220,7 +201,6 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 		record.Notice{Kind: "phase-finished", Role: claim.RoleArchitect, Summary: "The merge is done."},
 		record.ControllerNotice{Kind: "worker-died", Role: claim.RoleArchitect, Reason: "the architect's claim failed"},
 		record.RoleMessage{Role: string(claim.RoleImplementer), Body: "A message to the implementer."},
-		record.DesignGatesPublish{Issue: waitRoot, Gates: []record.DesignGateDocument{}},
 		record.RoleHoldersPublish{Issue: waitRoot},
 		record.CloseWaitPublish{Generation: waitGeneration},
 		record.PhaseEnded{Role: claim.RoleImplementer, From: phase.Implementing, To: phase.AwaitingChildren, Reason: "LEGION-209 is open"},
@@ -234,7 +214,6 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 		record.PullRequestLinkRead{Repo: waitRepo, Number: 77},
 		record.PullRequestBranchRead{Generation: waitGeneration, Repo: waitRepo, Number: waitRootNumber, Branches: []string{branch}},
 		record.ClaimRelease{},
-		record.DesignNewsReconcile{},
 		record.CloseRead{Generation: waitGeneration},
 		record.MergeRead{Issue: waitRoot, Generation: waitGeneration, Requester: claim.RoleController, Request: "Make the page load again."},
 		record.ForwardMergeRead{ID: "forward-208", Generation: waitGeneration, Task: "t1", Repo: waitRepo, Number: waitRootNumber,
@@ -247,6 +226,9 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 		record.AttestationRecord{Generation: waitGeneration, Task: "t1", Attester: string(claim.RoleTester), Place: 2,
 			Step: "8b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e", Entry: 1, Attempt: 1, SourceHead: headOne, ReadHead: headOne, Verdict: "pass"},
 		record.AgentMessage{Role: claim.RoleImplementer, Claim: implementer, Session: "session-208", Text: "A person's message to the implementer."},
+		record.ReturnedReport{Role: claim.RoleImplementer, Claim: implementer, Session: "session-208", Run: "9c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f", Launch: 1,
+			Receipt: "0d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6f7a", Reason: "the report's run ended unread"},
+		record.RunReportRead{Run: "9c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f", Receipt: "0d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6f7a", Launch: 1},
 		record.CoreOutage{Project: "LEGION", Action: "join", Item: 1, Effect: 1,
 			Obligation: &record.ObligationRef{Kind: "step", Subject: waitRoot + "/default/1/implementer/1", Episode: 1}, LastError: "no start error is recorded"},
 		record.CorePoint{Core: "workflow", Project: "LEGION", ID: 1, Due: now.UnixMilli(),
@@ -264,9 +246,7 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 
 func seedWaitingRows(rig *waitRig, payloads map[record.OutboxKind]record.OutboxPayload, due time.Time) map[record.OutboxKind]int64 {
 	rig.t.Helper()
-	for _, kind := range []record.OutboxKind{record.OutboxKindDesignGatesPublish, record.OutboxKindRoleHoldersPublish} {
-		rig.ranOut(waitRoot, string(kind))
-	}
+	rig.ranOut(waitRoot, string(record.OutboxKindRoleHoldersPublish))
 	ids := make(map[record.OutboxKind]int64, len(payloads))
 	seedRecord(rig.t, rig.pool, func(tx pgx.Tx) error {
 		for _, kind := range slices.Sorted(maps.Keys(payloads)) {

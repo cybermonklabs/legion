@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -42,7 +41,6 @@ func newWorkflowHarnessWith(t *testing.T, cfg workflow.Config, with func(*Option
 	engine := workflow.New(records, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	h.completions = workflowCompletions(h, records, engine)
 	options := Options{
-		Steps:      cfg.Steps,
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: []intake.Handler{engine, facts}, Completions: h.completions, Dispatch: h.handoffs, Deployment: cfg.Deployment,
@@ -112,7 +110,6 @@ func taskTurnBeforeClose(t *testing.T, issue, root string, role claim.Role, conf
 	board := &taskRegistrationDispatch{
 		statusRecorder: &statusRecorder{
 			documents: map[string]string{planDoc: issue},
-			approvals: map[string]dispatch.Approval{planDoc: {LatestVersion: 1, Slug: "plan-md"}},
 			plans:     make(map[string]dispatch.DocumentVersion),
 		},
 		snapshot: dispatch.WorkflowSnapshot{Issue: issue},
@@ -557,7 +554,7 @@ func TestACheckReportOfAReplacedChecksLookIsRefused(t *testing.T) {
 func TestAReportOfTheFirstOfTwoOpenChecksClosesTheFirst(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleImplementer, ProductionCheckBound: 336 * time.Hour,
+		ProductionCheckRole: claim.RoleImplementer, ProductionCheckBound: 336 * time.Hour,
 		Clock: func() time.Time { return checkOpenedAt.Add(2 * time.Hour) }})
 	const issue = "LEGION-208"
 	seedIssueAt(t, h, issue, phase.Done)

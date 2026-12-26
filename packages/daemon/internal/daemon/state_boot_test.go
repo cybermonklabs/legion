@@ -228,7 +228,7 @@ func TestADaemonWithNoDispatchURLWritesAndPublishesNoStateEvent(t *testing.T) {
 	}
 }
 
-type resetBootRig struct {
+type bootRecordRig struct {
 	*stateRig
 	st    *store.Store
 	issue record.Issue
@@ -236,9 +236,9 @@ type resetBootRig struct {
 
 const nextBootRun = "9c2e4b7a-61d3-4f08-8a95-3e7b0c1d2f64"
 
-func newResetBootRig(t *testing.T) *resetBootRig {
+func newBootRecordRig(t *testing.T) *bootRecordRig {
 	t.Helper()
-	r := &resetBootRig{stateRig: newStateRig(t), issue: stateIssue()}
+	r := &bootRecordRig{stateRig: newStateRig(t), issue: stateIssue()}
 	ctx := context.Background()
 	st, err := testpg.OpenStore(ctx, r.pool.Config().ConnString())
 	if err != nil {
@@ -246,14 +246,9 @@ func newResetBootRig(t *testing.T) *resetBootRig {
 	}
 	t.Cleanup(st.Close)
 	r.st = st
-	approvedAt := time.Date(2026, 12, 17, 6, 0, 0, 0, time.UTC)
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if _, err := seedIssueAt(ctx, tx, records, r.issue, r.issue.Phase); err != nil {
-			return err
-		}
-		return records.PutGate(ctx, tx, record.DesignGate{Issue: r.issue.Key, Step: record.DesignStepSpec, ArtifactID: "artifact-legion-1-spec",
-			LatestVersion: 2, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 3, At: approvedAt},
-			Verdict: &record.GateVerdict{Version: 2, Current: true, Digest: "digest-2", Mark: record.EventMark{Seq: 4, At: approvedAt}}, ToldOpen: new(true)})
+		_, err := seedIssueAt(ctx, tx, records, r.issue, r.issue.Phase)
+		return err
 	})
 	if _, err := r.pool.Exec(ctx, `insert into daemon_boot (project, started_at) values ('LEGION', now())`); err != nil {
 		t.Fatalf("record an earlier release's boot, which writes no marker: %v", err)
@@ -261,16 +256,15 @@ func newResetBootRig(t *testing.T) *resetBootRig {
 	return r
 }
 
-func (r *resetBootRig) boot(run string, records record.Store) error {
-	w := &workflowRuntime{pool: r.pool, records: projectRecords{Store: records, project: "LEGION"}, dispatchProject: "LEGION",
-		gatedSteps: []record.DesignStep{record.DesignStepSpec}, log: quietLogger(),
+func (r *bootRecordRig) boot(run string, records record.Store) error {
+	w := &workflowRuntime{pool: r.pool, records: projectRecords{Store: records, project: "LEGION"}, dispatchProject: "LEGION", log: quietLogger(),
 		engine: workflow.New(record.NewStore(), workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core)}
 	err := w.recordBoot(context.Background(), r.st, run, api.Settings{})
 	w.stampRecordedBoot()
 	return err
 }
 
-func (r *resetBootRig) published(t *testing.T) ([]string, []publishedState) {
+func (r *bootRecordRig) published(t *testing.T) ([]string, []publishedState) {
 	t.Helper()
 	r.drain(t)
 	states := statesPublished(t, r.publisher, 0)
@@ -285,36 +279,6 @@ func (r *resetBootRig) published(t *testing.T) ([]string, []publishedState) {
 	return got, states
 }
 
-func (r *resetBootRig) assertSpecClosedByTheReset(t *testing.T, event stateEvent) {
-	t.Helper()
-	if len(event.Changes) != 1 {
-		t.Fatalf("the reset's change names %+v, want the spec step's design-gate answer alone", event.Changes)
-	}
-	moved := event.Changes[0]
-	if event.Issue != r.issue.Key || moved.Field != record.StateFieldDesignGate || moved.Step != string(record.DesignStepSpec) ||
-		string(moved.Old) != `"open"` || string(moved.New) != `"closed"` {
-		t.Errorf("the reset's change is %s's %s of %q from %s to %s, want %s's designGate of spec from \"open\" to \"closed\"",
-			event.Issue, moved.Field, moved.Step, moved.Old, moved.New, r.issue.Key)
-	}
-}
-
-func TestTheDesignGateAnswersABootsResetMovedReachTheLaneThoughTheBootFailsAfterItsRecord(t *testing.T) {
-	t.Parallel()
-	r := newResetBootRig(t)
-	for _, run := range []string{stateTestRun, nextBootRun} {
-		if err := r.boot(run, r.records); err != nil {
-			t.Fatalf("record the boot of run %s: %v", run, err)
-		}
-	}
-	got, states := r.published(t)
-	want := []string{fmt.Sprintf("%s %q", stateTestRun, []string{"boot", "change"}), fmt.Sprintf("%s %q", nextBootRun, []string{"boot"})}
-	if !slices.Equal(got, want) {
-		t.Fatalf("the two boots published the messages %q, want %q: the failed run's boot event and the reset's change, then the next run's boot event alone",
-			got, want)
-	}
-	r.assertSpecClosedByTheReset(t, states[0].events[1])
-}
-
 var errBootEventRefused = errors.New("the boot event's row is refused")
 
 type refusedBootEvent struct{ record.Store }
@@ -326,21 +290,17 @@ func (s refusedBootEvent) Enqueue(ctx context.Context, tx pgx.Tx, row record.Out
 	return s.Store.Enqueue(ctx, tx, row)
 }
 
-func TestABootWhoseBootEventIsRefusedRollsBackItsResetAndItsMarker(t *testing.T) {
+func TestABootWhoseBootEventIsRefusedRollsBackItsRecord(t *testing.T) {
 	t.Parallel()
-	r := newResetBootRig(t)
+	r := newBootRecordRig(t)
 	ctx := context.Background()
 	stored := func() string {
 		t.Helper()
-		var gates string
-		var boots, markers, rows int
-		if err := r.pool.QueryRow(ctx, `select
-			(select coalesce(jsonb_agg(to_jsonb(g) order by g.step), '[]')::text from design_gates g where g.issue = $1),
-			(select count(*) from daemon_boot), (select count(*) from design_gate_verdict_boots), (select count(*) from outbox)`,
-			r.issue.Key).Scan(&gates, &boots, &markers, &rows); err != nil {
+		var boots, rows int
+		if err := r.pool.QueryRow(ctx, `select (select count(*) from daemon_boot), (select count(*) from outbox)`).Scan(&boots, &rows); err != nil {
 			t.Fatalf("read the store: %v", err)
 		}
-		return fmt.Sprintf("gates %s, %d daemon_boot rows, %d markers, %d outbox rows", gates, boots, markers, rows)
+		return fmt.Sprintf("%d daemon_boot rows, %d outbox rows", boots, rows)
 	}
 	before := stored()
 	if err := r.boot(stateTestRun, refusedBootEvent{r.records}); !errors.Is(err, errBootEventRefused) {
@@ -352,9 +312,8 @@ func TestABootWhoseBootEventIsRefusedRollsBackItsResetAndItsMarker(t *testing.T)
 	if err := r.boot(nextBootRun, r.records); err != nil {
 		t.Fatalf("record the boot of run %s: %v", nextBootRun, err)
 	}
-	got, states := r.published(t)
-	if want := []string{fmt.Sprintf("%s %q", nextBootRun, []string{"boot", "change"})}; !slices.Equal(got, want) {
-		t.Fatalf("the boots published the messages %q, want %q: the next run's boot event and the reset it ran again", got, want)
+	got, _ := r.published(t)
+	if want := []string{fmt.Sprintf("%s %q", nextBootRun, []string{"boot"})}; !slices.Equal(got, want) {
+		t.Fatalf("the boots published the messages %q, want %q: the next run's boot event alone", got, want)
 	}
-	r.assertSpecClosedByTheReset(t, states[0].events[1])
 }

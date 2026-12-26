@@ -31,9 +31,7 @@ func TestTheTreeRunMigrationReadsTheTreesRun(t *testing.T) {
 		doneByChecksIssue("ACME-1", "ACME-1", "implementing", "in_progress", 3, 1),
 		doneByChecksIssue("ACME-2", "ACME-1", "implementing", "in_progress", 2, 1),
 	)
-	if _, err := store.Migrate(t.Context()); err != nil {
-		t.Fatalf("migrate through the tree-run migration: %v", err)
-	}
+	migrateThrough(t, store, gateRemovedVersion-1)
 	const runs = `select key || ' ' || generation || ' ' || tree_generation from issues order by key`
 	if got, want := rowsAsText(t, store, runs), []string{"ACME-1 3 3", "ACME-2 2 2"}; !slices.Equal(got, want) {
 		t.Fatalf("the issues after the migration = %q, want %q: each row's tree_generation set again from its generation", got, want)

@@ -16,7 +16,7 @@ func TestAReadmittedRootWithAHandBackNeitherWaitsOnAPersonNorLeavesTheWorkflow(t
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
-	const root, running = "LEGION-100", "LEGION-RUN"
+	const root, running = "LEGION-100", "LEGION-99999050"
 
 	seedSlotted(t, pool, running, "A")
 
@@ -50,7 +50,7 @@ func TestAReadmittedRootWithAHandBackNeitherWaitsOnAPersonNorLeavesTheWorkflow(t
 			t.Fatalf("%s holds a slot after the pass: the cap's one slot is %s's", root, running)
 		}
 	}
-	assertWaiting(t, pool, []string{root})
+	assertWaiting(t, pool, []string{running, root})
 }
 
 func seedSuspendedArchitect(t *testing.T, pool *pgxpool.Pool, root string, generation uint64) {

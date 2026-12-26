@@ -35,7 +35,6 @@ var frozenPluginRequests = map[string]reflect.Type{
 	"POST /legion/v1/issues/status":           reflect.TypeFor[IssueStatusRequest](),
 	"POST /legion/v1/claims/fresh-session":    reflect.TypeFor[ClaimRequest](),
 	"POST /legion/v1/claims/compact":          reflect.TypeFor[ClaimRequest](),
-	"POST /legion/v1/gates/register":          reflect.TypeFor[GateRegisterRequest](),
 	"POST /legion/v1/plans/register":          reflect.TypeFor[PlanRegisterRequest](),
 	"POST /legion/v1/tasks/stop":              reflect.TypeFor[TaskStopRequest](),
 	"POST /legion/v1/waves/release":           reflect.TypeFor[WaveReleaseRequest](),
@@ -92,6 +91,7 @@ var routesReadingNoBody = map[string]bool{
 	"POST /legion/v1/operator/claims/{token}/resume":         true,
 	"POST /legion/v1/operator/claims/{token}/forget-session": true,
 	"POST /legion/v1/phase/retry":                            true,
+	"POST /legion/v1/gates/register":                         true,
 }
 
 func requestFieldPaths(t *testing.T, typ reflect.Type) []string {

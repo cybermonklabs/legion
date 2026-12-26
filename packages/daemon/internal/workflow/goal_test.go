@@ -8,25 +8,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestGoalOpenNeedsALabelledWorkingRootWhoseDesignOpened(t *testing.T) {
+func TestGoalOpenNeedsALabelledWorkingRoot(t *testing.T) {
 	t.Parallel()
 	root := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Status: "in_progress", Phase: phase.Implementing, HandedOver: true}
 	for _, tc := range []struct {
 		name   string
 		change func(*record.Issue)
-		opened bool
 		want   bool
 	}{
-		{name: "working root", opened: true, want: true},
-		{name: "reparented root", opened: true, change: func(i *record.Issue) { i.Tree = "LEGION-209" }},
-		{name: "backlog", opened: true, change: func(i *record.Issue) { i.Status = "backlog" }},
-		{name: "icebox", opened: true, change: func(i *record.Issue) { i.Status = "icebox" }},
-		{name: "triage", opened: true, change: func(i *record.Issue) { i.Status = "triage" }},
-		{name: "closed status", opened: true, change: func(i *record.Issue) { i.Status = "done" }},
-		{name: "closed phase", opened: true, change: func(i *record.Issue) { i.Phase = phase.Done }},
-		{name: "label removed", opened: true, change: func(i *record.Issue) { i.HandedOver = false }},
-		{name: "design never opened"},
-		{name: "verifying without a slot", opened: true, want: true, change: func(i *record.Issue) {
+		{name: "working root", want: true},
+		{name: "reparented root", change: func(i *record.Issue) { i.Tree = "LEGION-209" }},
+		{name: "backlog", change: func(i *record.Issue) { i.Status = "backlog" }},
+		{name: "icebox", change: func(i *record.Issue) { i.Status = "icebox" }},
+		{name: "triage", change: func(i *record.Issue) { i.Status = "triage" }},
+		{name: "closed status", change: func(i *record.Issue) { i.Status = "done" }},
+		{name: "closed phase", change: func(i *record.Issue) { i.Phase = phase.Done }},
+		{name: "label removed", change: func(i *record.Issue) { i.HandedOver = false }},
+		{name: "verifying without a slot", want: true, change: func(i *record.Issue) {
 			i.Status, i.Phase = "testing", phase.Verifying
 		}},
 	} {
@@ -36,44 +34,8 @@ func TestGoalOpenNeedsALabelledWorkingRootWhoseDesignOpened(t *testing.T) {
 			if tc.change != nil {
 				tc.change(&issue)
 			}
-			if got := goalOpen(issue, tc.opened); got != tc.want {
+			if got := goalOpen(issue); got != tc.want {
 				t.Fatalf("goal open = %t, want %t", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestTheGoalReadsTheRootsDesignOpening(t *testing.T) {
-	t.Parallel()
-	approved := 2
-	registered := 1
-	opened := record.DesignGate{Step: record.DesignStepSpec, LatestVersion: 2, ApprovedVersion: &approved, EverOpened: true}
-	draft := record.DesignGate{Step: record.DesignStepSpec, LatestVersion: 3, ApprovedVersion: &approved, EverOpened: true}
-	waiting := record.DesignGate{Step: record.DesignStepSpec, LatestVersion: 1}
-	criteria := record.DesignGate{Step: record.DesignStepCriteria, LatestVersion: 1}
-	specOnly := []record.DesignStep{record.DesignStepSpec}
-	both := []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria}
-	for _, tc := range []struct {
-		name  string
-		steps []record.DesignStep
-		gates map[record.DesignStep]record.DesignGate
-		want  bool
-	}{
-		{name: "approved spec", steps: specOnly, gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: opened}, want: true},
-		{name: "a later draft", steps: specOnly, gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: draft}, want: true},
-		{name: "first approval pending", steps: specOnly, gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: waiting}},
-		{name: "no spec registered", steps: specOnly},
-		{name: "verification still pending", steps: both,
-			gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: opened, record.DesignStepCriteria: criteria}},
-		{name: "design gate off: a registration opens the row with no person's approval",
-			gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: {Step: record.DesignStepSpec, LatestVersion: 1,
-				ApprovedVersion: &registered, EverOpened: true}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			e := &Engine{cfg: Config{Steps: tc.steps}}
-			if got := e.designOpened(tc.gates); got != tc.want {
-				t.Fatalf("design opened = %t, want %t", got, tc.want)
 			}
 		})
 	}

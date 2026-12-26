@@ -374,11 +374,11 @@ func (l *tasksLive) stepWaitsForAgent() {
 		`{#y steps="implementer:k reviewer"}`, `{#y steps="implementer reviewer"}`))
 	l.tasksNow("once its plan was given")
 	l.openGate(phase.Implementing)
-	tasks := l.waitTasks("x and y running once its gate opened", func(tasks map[string]liveTask) bool {
+	tasks := l.waitTasks("x and y running once its spec was approved", func(tasks map[string]liveTask) bool {
 		return tasks["x"].state == string(record.TaskRunning) && tasks["y"].state == string(record.TaskRunning)
 	})
-	l.tasksNow("once its gate opened")
-	l.yWaits(tasks["y"], "once the gate opened")
+	l.tasksNow("once its spec was approved")
+	l.yWaits(tasks["y"], "once the spec was approved")
 	k, x := l.firstStepOf("x")
 	l.note("k's claim %s, session %s, works x's step", k.token, k.session)
 	l.yWaits(l.tasks()["y"], "while k works x's step")

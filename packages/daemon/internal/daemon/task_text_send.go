@@ -3,7 +3,6 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -19,15 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error) {
-	own := d.Task
-	var carried record.DeliveryNews
-	if len(d.News) > 0 {
-		if err := json.Unmarshal(d.News, &carried); err != nil {
-			return "", nil, fmt.Errorf("decode the news the task held for %s carries: %w", c.Token, err)
-		}
-		own = carried.Task
-	}
+func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, error) {
 	run := d.Generation
 	if d.RetroRun > 0 {
 		run = uint64(d.RetroRun)
@@ -35,29 +26,18 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 	entry := cmp.Or(d.Entry, d.PhaseAssignmentEntry)
 	retro := d.RetroRun != 0
 	phaseEntry := !retro && d.PlanTask != "" && entry > 0
-	refreshCopy := !d.HasBranchStart(c.Role) && !d.NewsOnly && strings.HasPrefix(own, "Working copy: branch ") &&
+	refreshCopy := !d.HasBranchStart(c.Role) && strings.HasPrefix(d.Task, "Working copy: branch ") &&
 		(retro || (phaseEntry && d.Phase != ""))
 	var target *taskTextDelivery
 	if phaseEntry || refreshCopy {
 		target = &taskTextDelivery{claim: c.Token, role: cmp.Or(d.Role, c.Role), entry: entry,
 			phase: d.Phase, retro: retro, refreshCopy: refreshCopy}
 	}
-	rewritten, err := withTextInForce(ctx, w.pool, w.records, c.Issue, d.Generation, run, d.PlanTask, own, target)
+	rewritten, err := withTextInForce(ctx, w.pool, w.records, c.Issue, d.Generation, run, d.PlanTask, d.Task, target)
 	if err != nil {
-		return "", nil, fmt.Errorf("read the text of the task of %s's held task: %w", c.Token, err)
+		return "", fmt.Errorf("read the text of the task of %s's held task: %w", c.Token, err)
 	}
-	if len(d.News) == 0 {
-		return rewritten, d.News, nil
-	}
-	if rewritten == carried.Task {
-		return d.Task, d.News, nil
-	}
-	carried.Task = rewritten
-	news, err := json.Marshal(carried)
-	if err != nil {
-		return "", nil, fmt.Errorf("encode the news the task held for %s carries: %w", c.Token, err)
-	}
-	return d.Task, news, nil
+	return rewritten, nil
 }
 
 func withTextInForce(ctx context.Context, pool *store.Pool, records record.Store, issue string, generation, run uint64, planTask, task string, target *taskTextDelivery) (string, error) {

@@ -36,8 +36,6 @@ type Store interface {
 	ProjectIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 	LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 
-	PublicationIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
-
 	IssuesOf(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]Issue, error)
 
 	IssuesByKey(ctx context.Context, tx pgx.Tx, keys []string) ([]Issue, error)
@@ -265,7 +263,7 @@ type Store interface {
 
 	ParkedDecisions(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, error)
 
-	UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, KeptApproval, error)
+	UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, error)
 
 	ClaimKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
 
@@ -274,9 +272,6 @@ type Store interface {
 	ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) ([]string, error)
 
 	ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, marks []DecisionMark) ([]string, error)
-
-	ReleaseHeldApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, tree string, approval KeptApproval) error
-
 	HeldKeptRefs(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) ([]string, error)
 
 	ArchitectLaunches(ctx context.Context, tx pgx.Tx, project string, trees []string) (map[string]uint64, error)
@@ -285,18 +280,7 @@ type Store interface {
 
 	TreeMembersRun(ctx context.Context, tx pgx.Tx, tree string) (bool, error)
 
-	KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error
-
-	DropReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) error
-	ReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) (approved, latest int, err error)
-
 	TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64, at time.Time) (bool, error)
-
-	TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) ([]bool, error)
-
-	ArchitectStallsUntold(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) (bool, error)
-
-	DropDesignGateReminder(ctx context.Context, tx pgx.Tx, row OutboxRow, generation uint64) error
 
 	ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
 
@@ -311,9 +295,9 @@ type Store interface {
 
 	IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error)
 
-	ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) ([]string, error)
+	ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue) error
 
-	ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget KeptForget) ([]string, error)
+	ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64) error
 
 	ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 
@@ -530,60 +514,12 @@ type Store interface {
 	PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) ([]PlanTask, error)
 	TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (map[string]map[string]RunningStep, error)
 
-	GatesOf(ctx context.Context, tx pgx.Tx, issue string) (map[DesignStep]DesignGate, error)
-
-	Gates(ctx context.Context, tx pgx.Tx, issues []string) (map[string]map[DesignStep]DesignGate, error)
-
-	GatedIssues(ctx context.Context, tx pgx.Tx, project string) ([]string, error)
-
-	GatesForArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error)
-
-	GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error)
-
-	GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ask string) ([]DesignGate, error)
-
-	GatesOnBasisOfOtherProjects(ctx context.Context, tx pgx.Tx, project string) ([]DesignGate, error)
-
-	QueuedSeedSteps(ctx context.Context, tx pgx.Tx, project string) (map[SeedStep]struct{}, error)
-
-	GatesRestingOn(ctx context.Context, tx pgx.Tx, ancestors ...string) ([]DesignGate, error)
-
-	PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) error
-
-	TreeTold(ctx context.Context, tx pgx.Tx, tree string) ([]DesignTold, error)
-
-	BaselineTold(ctx context.Context, tx pgx.Tx, issue, root string, at time.Time) error
-
-	BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue string, agent ToldAgent, root string, at time.Time) error
-
-	RaiseTold(ctx context.Context, tx pgx.Tx, issue string, audience DesignAudience, agent claim.Agent, items []NewsItem, at time.Time) error
-
-	SettleOpening(ctx context.Context, tx pgx.Tx, issue string, audience DesignAudience, agent claim.Agent, owed bool) error
-
-	CloseOpenings(ctx context.Context, tx pgx.Tx, tree string) error
-
-	FillTold(ctx context.Context, tx pgx.Tx, issue string, audience DesignAudience, agent claim.Agent, versions map[DesignStep]int, at time.Time) error
-
-	DesignNewsPending(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error)
-
-	DesignNewsWaiting(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error)
-	DesignChangesOf(ctx context.Context, tx pgx.Tx, pairs []VersionPair) (map[VersionPair]DesignChanges, error)
-
-	PutDesignChanges(ctx context.Context, tx pgx.Tx, changes DesignChanges) error
-
-	DesignHistoryUnreadOf(ctx context.Context, tx pgx.Tx, questions []DesignHistoryQuestion) (map[DesignHistoryQuestion]DesignHistoryUnread, error)
-
-	PutDesignHistoryUnread(ctx context.Context, tx pgx.Tx, unread DesignHistoryUnread) error
-
-	ClearDesignHistoryUnread(ctx context.Context, tx pgx.Tx, question DesignHistoryQuestion) error
 	RootAsk(ctx context.Context, tx pgx.Tx, issue, ask string) (*RootAsk, error)
 
 	PutRootAsk(ctx context.Context, tx pgx.Tx, ask RootAsk) error
 	RootAsks(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]RootAsk, error)
 
 	StartHandout(ctx context.Context, tx pgx.Tx, issue string) error
-
-	TakeInThrough(ctx context.Context, tx pgx.Tx, issue string, seq int64) error
 
 	Declare(ctx context.Context, tx pgx.Tx, issue string, mark EventMark) error
 	ClearDeclared(ctx context.Context, tx pgx.Tx, issue string) error
@@ -638,11 +574,7 @@ type Store interface {
 
 	PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 
-	EnqueueGatedSteps(ctx context.Context, tx pgx.Tx, publish GatedStepsPublish, nextAt time.Time) error
-
 	EnqueueProjectController(ctx context.Context, tx pgx.Tx, project string, nextAt time.Time) error
-
-	EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish DesignGatesPublish, nextAt time.Time) error
 
 	RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]RoleHolder, error)
 	RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since, now time.Time) ([]string, error)
@@ -708,6 +640,8 @@ type Store interface {
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
 
 	HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error
+
+	MarkOutboxHeldFor(ctx context.Context, tx pgx.Tx, id int64, heldFor string) error
 	RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token claim.Token, identity supervise.StartObligation, launchGeneration uint64, lastErr string) (bool, error)
 	RecordRefusedStart(ctx context.Context, tx pgx.Tx, project, issue string, generation uint64, owedEffect int64, why string) (bool, error)
 	StartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) (string, bool, error)

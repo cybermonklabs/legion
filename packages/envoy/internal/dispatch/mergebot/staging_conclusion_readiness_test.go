@@ -34,7 +34,7 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 				Statuses:   []string{"deploy/preview"},
 				Successful: []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
 			}
-			publishOpenGate(t, r, "TEST-1")
+			recordUngatedIssue(t, r, "TEST-1")
 			failed, unread, readErr, reads := false, false, false, 0
 			r.b.Results = func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
 				reads++
@@ -100,8 +100,8 @@ func TestStagingConclusionRechecksTheClaimedIssue(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
-	publishOpenGate(t, r, "CLAIM-1")
-	publishOpenGate(t, r, "BROAD-1")
+	recordUngatedIssue(t, r, "CLAIM-1")
+	recordUngatedIssue(t, r, "BROAD-1")
 	now := time.Now()
 	broad := "BROAD-1"
 	pr := &r.readiness.Snapshot.PullRequests[0]

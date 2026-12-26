@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -76,8 +75,6 @@ projects:
   WIDGETS:
     production_check: off
     default_steps: [implementer, reviewer]
-gates:
-  design: root-issues
 github_apps:
   implement:
     app_id: "1001"
@@ -544,7 +541,6 @@ func TestControllerSecretResponseGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "controller-secret.json", ControllerSecretResponse{
 		Secret:           "Q2FwYWJpbGl0eUZvclRoZUNvbnRyb2xsZXI",
-		DesignGateSteps:  []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
 		WatchedWorkflows: []WatchedWorkflow{},
 		RoleProfile:      "rebuilt",
 		RepositoryRole:   "# Controller\n\nAnswer each request in its thread.\n",
@@ -725,7 +721,6 @@ func TestTask310RouteGoldens(t *testing.T) {
 		State:             string(ClaimFailedToStart),
 		PhaseNotRestarted: "legion-legion-legion-209-tester stays failed, and the start of its phase testing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state",
 	})
-	golden(t, "gate-register.json", GateRegisterResponse{})
 	golden(t, "wave-release.json", WaveReleaseResponse{Released: []string{"LEGION-209"}})
 	golden(t, "phase-backward.json", PhaseBackwardResponse{})
 	golden(t, "signoff.json", SignOffResponse{})
@@ -736,14 +731,9 @@ func TestTask310RouteGoldens(t *testing.T) {
 
 func TestOwnerPlanRouteGoldens(t *testing.T) {
 	t.Parallel()
-	golden(t, "plan-register.json", PlanRegisterResponse{Plan: registeredPlan(plan.Plan{
-		ArtifactID: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
-		Version:    4,
-		Tasks: []plan.Task{{
-			ID:    "a",
-			Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}},
-		}},
-	}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"})})
+	golden(t, "plan-register.json", PlanRegisterResponse{Plan: RegisteredPlan{Version: 4, Added: &[]string{"a"}, Tasks: []RegisteredTask{
+		{ID: "a", Role: "implementer", Agent: "builder", Model: "model-a", Needs: &[]string{}},
+	}}})
 	golden(t, "task-stop.json", EmptyResponse{})
 }
 

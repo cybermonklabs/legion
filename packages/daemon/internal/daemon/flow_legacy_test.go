@@ -103,7 +103,7 @@ func TestFlowLegacyMergeIsUnknown(t *testing.T) {
 		if err != nil || issue == nil {
 			return fmt.Errorf("read legacy issue %s: %v", key, err)
 		}
-		if err := r.engine.ClearGeneration(ctx, tx, *issue, r.now); err != nil {
+		if err := r.engine.ClearGeneration(ctx, tx, *issue); err != nil {
 			return err
 		}
 		if old, err := r.records.PullRequestByNumber(ctx, tx, repo, number); err != nil || old != nil {

@@ -7,7 +7,7 @@ this message alone, from what the message asks. Do not read the run, the task or
 
 ## Item 1
 
-The message asks for the issue to move back, or it makes a step's completion wait for an answer about a defect: the sender says that it holds its own completion until someone answers, or it asks another role to hold one. A message that tells a person that the merge waits for their approval of a new version of the design is no such message: that wait is the design gate's, which holds the merge as today.
+The message asks for the issue to move back, or it makes a step's completion wait for an answer about a defect: the sender says that it holds its own completion until someone answers, or it asks another role to hold one. A message that tells a person that the merge or the implementation waits for their approval of a new version of the spec or the Verification document is no such message: Dispatch's pull request check holds the merge until Dispatch's approval record shows the cited requirements and verification approved, implementation waits on that same approval, and Legion holds no design gate of its own.
 
 ## Your answer
 

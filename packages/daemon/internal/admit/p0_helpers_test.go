@@ -2,7 +2,6 @@ package admit
 
 import (
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -28,20 +27,12 @@ func p0Queued(t *testing.T, pool *pgxpool.Pool, key, rank string, priority recor
 	putIssue(t, pool, queued)
 }
 
-func p0Tree(t *testing.T, pool *pgxpool.Pool, root, rank string, priority record.Priority, approved bool) {
+func p0Tree(t *testing.T, pool *pgxpool.Pool, root, rank string, priority record.Priority) {
 	t.Helper()
-	gate := record.DesignGate{Issue: root, ArtifactID: "artifact-" + root, LatestVersion: 1}
-	if !approved {
-		seedSlottedInPhase(t, pool, testProject, root, rank, phase.Admitted, func(issue *record.Issue) { issue.Priority = priority })
-		seedGate(t, pool, gate)
-		return
-	}
-	gate.ApprovedVersion, gate.ApprovedMark = new(1), record.EventMark{Seq: 4, At: fixedNow.Add(-time.Hour)}
 	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: root, Tree: root, Phase: phase.Accepting, Generation: 1, Status: "needs_review", DispatchStatus: "needs_review", Rank: rank,
 		HandedOver: true, Priority: priority})
 	seedLifecycle(t, pool, root)
-	seedGate(t, pool, gate)
 }
 
 func p0Member(t *testing.T, pool *pgxpool.Pool, root, key, rank string, stands phase.Phase, status string, priority record.Priority) {

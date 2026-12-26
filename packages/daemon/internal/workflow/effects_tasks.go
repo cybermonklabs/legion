@@ -159,11 +159,7 @@ func refreshInputReading(issue record.Issue, at Standing, saved, name, line, bod
 			}
 		}
 	}
-	view := viewSentence(issue)
-	if view != "" {
-		view = " " + view
-	}
-	rest, ok := generatedContinueTail(body, continuePhase(issue.Key, at.phase)+view+at.offerHeader)
+	rest, ok := generatedContinueTail(body, continuePhase(issue.Key, at.phase)+at.offerHeader)
 	if !ok {
 		return saved
 	}
@@ -342,11 +338,7 @@ func taskOpening(issue record.Issue, at Standing) string {
 const continueOpening = "Continue "
 
 func continueLine(issue record.Issue, at phase.Phase) string {
-	text := continueOpening + issue.Title + continuePhase(issue.Key, at)
-	if view := viewSentence(issue); view != "" {
-		text += " " + view
-	}
-	return text
+	return continueOpening + issue.Title + continuePhase(issue.Key, at)
 }
 
 func continuePhase(key string, at phase.Phase) string {
@@ -355,15 +347,6 @@ func continuePhase(key string, at phase.Phase) string {
 
 func continueEnding(key string) string {
 	return ". Issue: " + key + ". " + phaseLabel + ": "
-}
-
-func viewSentence(issue record.Issue) string {
-	if issue.ViewOf == "" {
-		return ""
-	}
-	return fmt.Sprintf("%[1]s is a view on %[2]s: the requirements of %[1]s are the parts of the requirements of %[2]s that the Delivers: line in the spec of %[1]s names,"+
-		" so Dispatch's Coverage line for %[1]s reads \"the spec marks no requirements\", which is no gap in its work: %[1]s's checks count in %[2]s's Coverage.",
-		issue.Key, issue.ViewOf)
 }
 
 func handoffWord(role claim.Role) string {

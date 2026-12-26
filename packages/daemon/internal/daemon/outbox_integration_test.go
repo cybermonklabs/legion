@@ -272,23 +272,11 @@ func (d *blockingDispatch) IssueEvent(_ context.Context, key string, id int64) (
 func (d *blockingDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "blockingDispatch", project, id)
 }
-func (d *blockingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
-	return dispatch.Approval{}, nil
-}
 func (d *blockingDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *blockingDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
-}
-func (d *blockingDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
-}
-func (d *blockingDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
-	return 0, nil, nil
-}
-func (d *blockingDispatch) PutGatedSteps(context.Context, string, []string) error {
-	return nil
 }
 func (d *blockingDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
 	return nil
@@ -300,9 +288,6 @@ func (d *blockingDispatch) PutStepExperiment(context.Context, string, string, di
 	return nil
 }
 func (d *blockingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
-	return nil
-}
-func (d *blockingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 func (d *blockingDispatch) count() int {
@@ -465,23 +450,11 @@ func (d *refusingDispatch) IssueEvent(_ context.Context, key string, id int64) (
 func (d *refusingDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "refusingDispatch", project, id)
 }
-func (d *refusingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
-	return dispatch.Approval{}, nil
-}
 func (d *refusingDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *refusingDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
-}
-func (d *refusingDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
-}
-func (d *refusingDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
-	return 0, nil, nil
-}
-func (d *refusingDispatch) PutGatedSteps(context.Context, string, []string) error {
-	return nil
 }
 func (d *refusingDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
 	return nil
@@ -493,9 +466,6 @@ func (d *refusingDispatch) PutStepExperiment(context.Context, string, string, di
 	return nil
 }
 func (d *refusingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
-	return nil
-}
-func (d *refusingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 
@@ -549,20 +519,10 @@ func (d *boardDispatch) IssueEvent(_ context.Context, key string, id int64) (jso
 func (d *boardDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "boardDispatch", project, id)
 }
-func (d *boardDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
-	return dispatch.Approval{}, nil
-}
 func (d *boardDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *boardDispatch) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
-func (d *boardDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
-}
-func (d *boardDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
-	return 0, nil, nil
-}
-func (d *boardDispatch) PutGatedSteps(context.Context, string, []string) error { return nil }
 func (d *boardDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
 	return nil
 }
@@ -573,9 +533,6 @@ func (d *boardDispatch) PutStepExperiment(context.Context, string, string, dispa
 	return nil
 }
 func (d *boardDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
-	return nil
-}
-func (d *boardDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 

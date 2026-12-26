@@ -284,8 +284,8 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		answerWait(t, pool, waits, record.AnsweredByAsk, "ask-q")
 		engineNow = at(3)
 		tick(t, pool, admission, "pass-2")
-		if got := issue(t, pool, waits); got.Phase != phase.Admitted || got.Awaiting != nil {
-			t.Fatalf("%s stands at %s holding %+v, want it admitted again with no wait: the resume is the write this case is about",
+		if got := issue(t, pool, waits); got.Phase != phase.Planning || got.Awaiting != nil {
+			t.Fatalf("%s stands at %s holding %+v, want it resumed into planning with no wait: the resume is the write this case is about",
 				waits, got.Phase, got.Awaiting)
 		}
 		marked("the resume of a root a person answered", waits, at(3))

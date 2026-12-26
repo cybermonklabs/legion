@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -59,7 +58,7 @@ func TestALateSynchronizeOnlyNamesTheMoveAWaitingArrivalTook(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := appliedEvents(t, record.PullRequestOpen, tc.facts...)
 			before := testdb.TableRows(t, pool)
-			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "late", tc.late, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "late", tc.late, testEngine(nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the late synchronize: %v", err)
 			}
 			after := testdb.TableRows(t, pool)
@@ -127,7 +126,7 @@ func TestNewerAmbiguousSynchronizeStillAsksForMergeState(t *testing.T) {
 	seedPR(t, pool, record.PullRequest{Repo: root.Repo, Number: 42, Branch: "legion/LEGION-208",
 		Issue: root.Key, State: record.PullRequestOpen, HeadSHA: headOne, HeadUpdatedAt: lateApplied})
 	var asked []PullRequestKey
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	engine.cfg.ReadMergeState = func(pr PullRequestKey) { asked = append(asked, pr) }
 
 	at := lateApplied.Add(time.Second)
@@ -172,7 +171,7 @@ func TestTwoRecordedPushesInOneSecondKeepTheReadHead(t *testing.T) {
 	second := time.Date(2026, 9, 22, 23, 51, 0, 0, time.UTC)
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, "head", "green")
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	applyRefusingNothing(t, pool, engine, sentPush("head", "h1", dev), sentPush("h1", "h2", dev),
 		namedSync("h1", "h2", dev, second), namedSync("head", "h1", dev, second))
 	if got := probePullRequest(t, pool).HeadSHA; got != "h2" {
@@ -207,7 +206,7 @@ func headRecoveryFixture(t *testing.T, head string, at time.Time) (*pgxpool.Pool
 	seedPR(t, pool, record.PullRequest{Repo: root.Repo, Number: 42, Branch: "legion/LEGION-208",
 		Issue: root.Key, State: record.PullRequestOpen, HeadSHA: head, HeadUpdatedAt: at})
 	asked := make(map[time.Time]struct{})
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	engine.cfg.ReadMergeState = func(pr PullRequestKey) {
 		if pr.RecheckClock.IsZero() {
 			return
@@ -256,7 +255,7 @@ func TestSameSecondSynchronizeAfterAMissedMoveTakesTheReadHead(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, "head", "green")
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			applyRefusingNothing(t, pool, engine, tc.facts...)
 			takeHeadRecoveryAnswer(t, pool, engine, tc.head, second)
 			if pr := probePullRequest(t, pool); pr.HeadSHA != tc.head {
@@ -280,7 +279,7 @@ func TestSameSecondSynchronizeAfterAMissedResetTakesTheReadHead(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, "head", "green")
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			applyRefusingNothing(t, pool, engine, sentPush("head", "h1", dev), namedSync("head", "h1", dev, first), sentPush("h1", "h2", dev), namedSync("h1", "h2", dev, second))
 			applyRefusingNothing(t, pool, engine, tc.reset...)
 			applyRefusingNothing(t, pool, engine, sentPush("head", "h1", dev), namedSync("head", "h1", dev, second))
@@ -307,7 +306,7 @@ func TestASynchronizesSenderPicksItsPushInTheWorkflow(t *testing.T) {
 	const dev = "legion-implementer[bot]"
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, "head", "red")
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	applyRefusingNothing(t, pool, engine, sentPush("head", "h1", testReviewApp), sentPush("head", "h1", dev),
 		namedSync("head", "h1", dev, time.Date(2026, 9, 22, 23, 51, 0, 0, time.UTC)))
 	after := probePullRequest(t, pool)
@@ -350,7 +349,7 @@ func TestALateSynchronizeKeepsTheNewerBase(t *testing.T) {
 
 	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "late", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/LEGION-208", Base: "main", Before: "head-c", Sender: dev, HeadSHA: "head-x", UpdatedAt: skipped},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the late synchronize: %v", err)
 	}
 

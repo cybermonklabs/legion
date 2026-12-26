@@ -1566,7 +1566,7 @@ export const LegionControllerSecretResponse = z.object({
   roleProfile: z.enum(["legacy", "rebuilt"]).optional(),
   repositoryRole: z.string().optional(),
   repositorySkills: z.array(legionRepositorySkillFile).optional(),
-  designGateSteps: z.array(legionDesignStep),
+  designGateSteps: z.array(legionDesignStep).optional(),
   watchedWorkflows: z.array(legionWatchedWorkflow),
 });
 
@@ -2020,17 +2020,6 @@ export const LegionOperatorPodReleaseConfirmationRequest = z.strictObject({
   source: nonEmptyString.optional(),
 });
 
-export const LegionGateRegisterRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  artifactId: z.uuid(),
-  version: z.number().int().positive(),
-  step: legionDesignStep.optional(),
-  basisArtifactId: z.uuid().optional(),
-  basisVersion: z.number().int().positive().optional(),
-  reason: nonEmptyString.optional(),
-});
-
 export const LegionWaveReleaseRequest = z.strictObject({
   grantId: nonEmptyString,
   issues: z.array(nonEmptyString),
@@ -2089,11 +2078,36 @@ export const LegionReviewAssignRequest = z.strictObject({
   head: z.string().regex(COMMIT_ID_PATTERN),
 });
 
+export const LEGION_PLAN_WORKSPACES = ["issue", "worktree", "pod"] as const;
+
+const legionPlanTaskInput = z.strictObject({
+  id: nonEmptyString,
+  role: nonEmptyString,
+  type: nonEmptyString.optional(),
+  agent: nonEmptyString.optional(),
+  model: nonEmptyString.optional(),
+  needs: z.array(nonEmptyString),
+  attests: z.array(nonEmptyString).optional(),
+  workspace: z.enum(LEGION_PLAN_WORKSPACES).optional(),
+  merges: z.boolean().optional(),
+  pullRequest: nonEmptyString.optional(),
+  issue: nonEmptyString.optional(),
+});
+
+const legionPlanRoleInput = z.strictObject({
+  name: nonEmptyString,
+  type: z.string(),
+  model: nonEmptyString.optional(),
+  prompt: z.string(),
+});
+
 export const LegionPlanRegisterRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
   artifactId: z.uuid(),
   version: z.number().int().positive(),
+  tasks: z.array(legionPlanTaskInput).min(1),
+  roles: z.array(legionPlanRoleInput).optional(),
   cancellations: z.array(PlanTaskCancellationSchema.strict()).optional(),
   transfers: z.array(PlanTaskTransferSchema.strict()).optional(),
   archives: z.array(PlanTaskArchiveSchema.strict()).optional(),

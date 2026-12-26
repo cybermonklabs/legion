@@ -801,7 +801,7 @@ cat >"$work/instructions.md" <<'EOF'
 
 This is a throwaway workflow proof. A tree's root architect starts its tree from the task its
 start carries and the daemon's `catch-up` notice, as its role says: it writes the spec in the
-issue's own primary document and registers the gate, then waits. It gives Legion no plan: it calls
+issue's own primary document, then waits. It gives Legion no plan: it calls
 no `register_plan`, so the issue runs the project's default steps, which this proof walks from its
 planner on. Apart from that, do not act until a human Dispatch message targeted
 at your own session gives the next exact proof operation; it arrives in your session as a message to
@@ -839,11 +839,9 @@ until_true 180 "$issue to be admitted" sh -c \
   "'$work/legion' state --json --config '$work/legion.yaml' | jq -e --arg issue '$issue' '.admission.active == [\$issue]' >/dev/null"
 pass
 
-begin architect-registers-the-gate
-architect_registers_gate "$issue" "the proof's"
+begin planning-starts
 wait_for_phase "$issue" planning
 wait_for_worker "$issue" planner
-note "the design gate is off: the architect's registration started planning"
 pass
 
 begin planner-handoff

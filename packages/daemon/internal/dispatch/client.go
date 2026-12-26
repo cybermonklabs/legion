@@ -182,23 +182,6 @@ func (c *HTTPClient) DeliveryRank(ctx context.Context, project string, returned,
 	return DeliveryRankAnswer{Decision: &response.RankDecision}, nil
 }
 
-func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error) {
-	query := url.Values{}
-	query.Set("project", project)
-	query.Set("label", LegionLabel)
-	query["status"] = ParkedStatuses
-
-	var response []issueSummaryResponse
-	if err := c.request(ctx, http.MethodGet, "/api/v1/issues?"+query.Encode(), nil, &response); err != nil {
-		return nil, err
-	}
-	issues := make([]IssueSummary, len(response))
-	for i, issue := range response {
-		issues[i] = issue.summary()
-	}
-	return issues, nil
-}
-
 func (c *HTTPClient) IssueRow(ctx context.Context, key string) (Issue, error) {
 	issue, _, err := c.issueRowWithPath(ctx, key)
 	return issue, err
@@ -372,16 +355,6 @@ func (c *HTTPClient) ReleaseClaim(ctx context.Context, key string) error {
 	return c.request(ctx, http.MethodDelete, "/api/v1/issues/"+url.PathEscape(key)+"/claim", daemonWrite{Actor: c.actor(key)}, nil)
 }
 
-func (c *HTTPClient) PutGatedSteps(ctx context.Context, project string, steps []string) error {
-	if steps == nil {
-		steps = []string{}
-	}
-	return c.request(ctx, http.MethodPut, "/api/v1/projects/"+url.PathEscape(project)+"/gated-steps", gatedStepsWrite{
-		Steps: steps,
-		Actor: c.actor(project),
-	}, nil)
-}
-
 type ProjectControllerPublication struct {
 	Session       *string `json:"session"`
 	StatusSession *string `json:"status_session"`
@@ -404,17 +377,6 @@ func (c *HTTPClient) PutProjectController(ctx context.Context, project string, p
 		return ProjectControllerRecord{}, err
 	}
 	return stored, nil
-}
-
-func (c *HTTPClient) PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument, open *bool) error {
-	if gates == nil {
-		gates = []DesignGateDocument{}
-	}
-	return c.request(ctx, http.MethodPut, "/api/v1/issues/"+url.PathEscape(key)+"/design-gates", designGatesWrite{
-		Gates: gates,
-		Open:  open,
-		Actor: c.actor(key),
-	}, nil)
 }
 
 func (c *HTTPClient) PutRoleHolders(ctx context.Context, key string, holders []RoleHolder) error {
@@ -509,13 +471,13 @@ func (c *HTTPClient) Artifacts(ctx context.Context, key string) ([]Artifact, err
 	return artifacts, nil
 }
 
-func (c *HTTPClient) UploadArtifact(ctx context.Context, key, name, content string) (string, error) {
+func (c *HTTPClient) UploadArtifact(ctx context.Context, key, name, content, idempotencyKey string) (string, error) {
 	var response struct {
 		Artifact struct {
 			Slug string `json:"slug"`
 		} `json:"artifact"`
 	}
-	if err := c.request(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts", artifactUpload{
+	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts", idempotencyKey, artifactUpload{
 		Name:    name,
 		Content: content,
 		Actor:   c.actor(key),
@@ -619,6 +581,7 @@ func (c *HTTPClient) EventsPage(ctx context.Context, key string, after int64) (E
 	query := url.Values{}
 	query.Set("after", fmt.Sprint(after))
 	query.Set("limit", fmt.Sprint(eventPageLimit))
+	query.Set(omitDiffsParameter, "true")
 	var events []json.RawMessage
 	if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/events?"+query.Encode(), nil, &events); err != nil {
 		return EventPage{}, err
@@ -651,7 +614,7 @@ func (c *HTTPClient) IssueEvent(ctx context.Context, key string, id int64) (json
 		return nil, false, fmt.Errorf("read Dispatch event %d of %s: an event id is 1 or more", id, key)
 	}
 	var events []json.RawMessage
-	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/events?ids="+strconv.FormatInt(id, 10), "", nil, &events); err != nil {
+	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/events?ids="+strconv.FormatInt(id, 10)+"&"+omitDiffsParameter+"=true", "", nil, &events); err != nil {
 		return nil, false, err
 	}
 	switch {
@@ -683,7 +646,7 @@ func (c *HTTPClient) ProjectEvent(ctx context.Context, project string, id int64)
 		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: an event id is 1 or more", id, project)
 	}
 	var events []json.RawMessage
-	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, "/api/v1/events/log?after="+strconv.FormatInt(id-1, 10)+"&limit=1", "", nil, &events); err != nil {
+	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, "/api/v1/events/log?after="+strconv.FormatInt(id-1, 10)+"&limit=1&"+omitDiffsParameter+"=true", "", nil, &events); err != nil {
 		return nil, false, err
 	}
 	switch {
@@ -727,6 +690,11 @@ func (e *EventLogError) Unwrap() error { return e.Err }
 
 const eventPageLimit = 200
 
+// omitDiffsParameter asks an event feed of Dispatch to leave out the diff of each artifact.version
+// and artifact.human_edited event, the document text an event carries: the daemon reads no
+// document, so every event read it makes sends it.
+const omitDiffsParameter = "omit_diffs"
+
 // NoticeBody is the body of one post of an issue, with Event, the type of the event that created
 // it: comment.created, or message.created for a notice a daemon before comments posted.
 type NoticeBody struct {
@@ -741,6 +709,7 @@ func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since ti
 		query := url.Values{}
 		query.Set("order", "desc")
 		query.Set("limit", fmt.Sprint(eventPageLimit))
+		query.Set(omitDiffsParameter, "true")
 		if before != 0 {
 			query.Set("before", fmt.Sprint(before))
 		}
@@ -837,106 +806,6 @@ func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (string, e
 	return response.Message.Body, nil
 }
 
-func ArtifactPath(id string) string {
-	return "/api/v1/artifacts/" + url.PathEscape(id)
-}
-
-func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval, error) {
-	var response artifactResponse
-	path := ArtifactPath(artifactID)
-	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
-		return Approval{}, err
-	}
-	if response.Approval == nil {
-		return Approval{}, failedRead(path, "the response has no approval", fmt.Errorf("Dispatch artifact %q has no approval", artifactID))
-	}
-	carries, carryKnown, err := DecodeCarriesVersion(response.Approval.CarriesVersion)
-	if err != nil {
-		return Approval{}, failedRead(path, "the approval carries an invalid version", fmt.Errorf("Dispatch artifact %q approval: %w", artifactID, err))
-	}
-	issueKey := ""
-	if response.IssueKey != nil {
-		issueKey = *response.IssueKey
-	}
-	approved := Approval{
-		IssueKey:       issueKey,
-		State:          response.Approval.State,
-		LatestVersion:  response.Approval.LatestVersion,
-		Version:        response.Approval.Version,
-		Reason:         response.Approval.Reason,
-		Primary:        response.Primary,
-		Role:           response.Role,
-		Slug:           response.Slug,
-		CurrentSHA256:  response.Approval.CurrentSHA256,
-		DigestOwed:     response.Approval.DigestOwed,
-		Kind:           DecodeReviewKind(response.Approval.Kind),
-		CarriesVersion: carries,
-		CarryKnown:     carryKnown,
-	}
-	if response.Approval.At != nil {
-		at, err := time.Parse(time.RFC3339Nano, *response.Approval.At)
-		if err != nil {
-			return Approval{}, failedRead(path, "the approval timestamp is not RFC 3339",
-				fmt.Errorf("Dispatch artifact %q approval has no RFC 3339 at: %w", artifactID, err))
-		}
-		approved.At = at.UTC()
-	}
-	if response.Approval.Seq != nil {
-		approved.Seq = *response.Approval.Seq
-	}
-	if response.Approval.By != nil {
-		approved.By = Actor(*response.Approval.By)
-	}
-	if response.Approval.State == "awaiting" {
-		approved.AskID, approved.WaitingOn = deref(response.Approval.AskID), response.Approval.WaitingOn
-	}
-	return approved, nil
-}
-
-func (c *HTTPClient) Ask(ctx context.Context, id string) (Ask, error) {
-	var response askReadResponse
-	if err := c.request(ctx, http.MethodGet, "/api/v1/asks/"+url.PathEscape(id), nil, &response); err != nil {
-		return Ask{}, err
-	}
-	if response.Ask.State == "" {
-		return Ask{}, fmt.Errorf("Dispatch ask %q answered no state", id)
-	}
-	read := Ask{State: response.Ask.State}
-	switch answer, resolution := response.Ask.Answer, response.Ask.Resolution; {
-	case read.State == "answered" && answer != nil && answer.User != "":
-		read.ClosedBy = Actor{Kind: "user", ID: answer.User}
-	case resolution != nil:
-		read.ClosedBy = Actor(resolution.Actor)
-	}
-	return read, nil
-}
-
-func (c *HTTPClient) Reviews(ctx context.Context, artifactID string) ([]Review, error) {
-	var response []reviewResponse
-	path := "/api/v1/artifacts/" + url.PathEscape(artifactID) + "/reviews"
-	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
-		return nil, err
-	}
-	reviews, err := decodeReviews(artifactID, response)
-	if err != nil {
-		return nil, failedRead(path, "a review in the response has an invalid carries_version", err)
-	}
-	return reviews, nil
-}
-
-func decodeReviews(artifactID string, response []reviewResponse) ([]Review, error) {
-	reviews := make([]Review, len(response))
-	for i, review := range response {
-		carries, known, err := DecodeCarriesVersion(review.CarriesVersion)
-		if err != nil {
-			return nil, fmt.Errorf("Dispatch artifact %q review %d of the list: %w", artifactID, i+1, err)
-		}
-		reviews[i] = Review{Version: review.Version, State: review.State, Actor: Actor(review.Actor), At: review.CreatedAt.UTC(),
-			Reason: deref(review.Reason), Kind: DecodeReviewKind(review.Kind), CarriesVersion: carries, CarryKnown: known}
-	}
-	return reviews, nil
-}
-
 func (c *HTTPClient) DocumentVersion(ctx context.Context, artifactID string, version int) (string, error) {
 	var response struct {
 		Markdown *string `json:"markdown"`
@@ -950,12 +819,8 @@ func (c *HTTPClient) DocumentVersion(ctx context.Context, artifactID string, ver
 	return *response.Markdown, nil
 }
 
-func (c *HTTPClient) VersionBlocks(ctx context.Context, artifactID string, version int) ([]DocumentBlock, error) {
-	return c.versionBlocks(ctx, artifactID, version, "blocks=true")
-}
-
-func (c *HTTPClient) versionBlocks(ctx context.Context, artifactID string, version int, query string) ([]DocumentBlock, error) {
-	path := "/api/v1/artifacts/" + url.PathEscape(artifactID) + "/versions/" + strconv.Itoa(version) + "?" + query
+func (c *HTTPClient) versionBlocks(ctx context.Context, artifactID string, version int) ([]DocumentBlock, error) {
+	path := "/api/v1/artifacts/" + url.PathEscape(artifactID) + "/versions/" + strconv.Itoa(version) + "?blocks=true&task-identities=true"
 	if version < 1 {
 		return nil, failedRead(path, "no request was sent because a document version must be positive",
 			fmt.Errorf("read Dispatch document %s at version %d: a version is 1 or more", artifactID, version))
@@ -994,7 +859,7 @@ func (c *HTTPClient) versionBlocks(ctx context.Context, artifactID string, versi
 }
 
 func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error) {
-	blocks, err := c.versionBlocks(ctx, artifactID, version, "blocks=true&task-identities=true")
+	blocks, err := c.versionBlocks(ctx, artifactID, version)
 	if err != nil {
 		return DocumentVersion{}, err
 	}
@@ -1028,33 +893,6 @@ func (c *HTTPClient) ArtifactChanges(ctx context.Context, artifactID string, fro
 		return ArtifactChanges{}, err
 	}
 	return changes, nil
-}
-
-func (c *HTTPClient) ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, []Review, error) {
-	var response []reviewResponse
-	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID)+"/reviews", nil, &response); err != nil {
-		var refusal *Error
-		if errors.As(err, &refusal) && artifactNotFound(refusal) {
-			return 0, nil, documentNotFound(err)
-		}
-		return 0, nil, err
-	}
-	reviews, err := decodeReviews(artifactID, response)
-	if err != nil {
-		return 0, nil, err
-	}
-	approved := 0
-	var passed []Review
-	for _, review := range reviews {
-		switch {
-		case review.State != "approved" || review.Version >= version:
-		case !review.ByPerson():
-			passed = append(passed, review)
-		default:
-			approved = max(approved, review.Version)
-		}
-	}
-	return approved, passed, nil
 }
 
 func documentNotFound(err error) error {

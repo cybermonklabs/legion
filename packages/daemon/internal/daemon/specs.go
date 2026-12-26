@@ -46,7 +46,6 @@ type specs struct {
 	models                  []string
 	planRole                planRoleReader
 	variants                func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)
-	designSteps             []record.DesignStep
 	productionCheck         claim.Role
 	slackChannels           []string
 	commitIssueTrailerRepos []ghrepo.Repository
@@ -269,9 +268,6 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if OwnsPlan(c) {
 		addressing += " " + DeploymentRolesFragment(s.ownersRepositoryRoles(ctx, c, spec.Repository, spec.DefaultBranch))
 		addressing += " " + ModelsFragment(s.models)
-	}
-	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
-		addressing += " " + DesignGateFragment(s.designSteps)
 	}
 	if c.Role == claim.RoleArchitect {
 		addressing += " " + ProductionCheckFragment(s.productionCheck)
@@ -631,7 +627,7 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	addressing := DesignGateFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(resolved.app))
+	addressing := RepositoriesSentence(s.ownersOf(resolved.app))
 	if len(s.slackChannels) > 0 {
 		addressing += " " + SlackChannelsFragment(s.slackChannels)
 	}
@@ -789,21 +785,6 @@ func RepositoriesClause(owners []string) string {
 func RepositoriesSentence(owners []string) string {
 	clause := RepositoriesClause(owners)
 	return strings.ToUpper(clause[:1]) + clause[1:]
-}
-
-func DesignGateFragment(steps []record.DesignStep) string {
-	if len(steps) == 0 {
-		return "Design gate steps: none."
-	}
-	quoted := make([]string, len(steps))
-	for i, step := range steps {
-		quoted[i] = "`" + string(step) + "`"
-	}
-	line := fmt.Sprintf("Design gate steps: %s.", strings.Join(quoted, ", "))
-	if record.JoinsByRegistration(steps, record.DesignStepCriteria) {
-		line += " A root that registers its Verification document as `criteria` is held on that step too."
-	}
-	return line
 }
 
 func ProductionCheckFragment(check claim.Role) string {

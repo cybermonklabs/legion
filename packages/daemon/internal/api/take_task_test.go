@@ -42,7 +42,7 @@ func TestTakeTaskUsesTheCurrentSessionOfTheActingIssue(t *testing.T) {
 	calls := 0
 	replace := false
 	const attempt = "24ba7cc0-9418-4c22-9ce0-52148a4bd885"
-	h, _, _ := newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
+	h, _, _ := newArchitectHarnessWith(t, nil, nil, func(opts *Options) {
 		opts.TakeTask = func(_ context.Context, held supervise.Claim, issue, task string, current func() error) (TaskTakeResponse, error) {
 			if held.Issue != "LEGION-209" || held.Tree != "LEGION-208" || held.Session != architect.session ||
 				issue != "SOURCE-12" || task != "build" {

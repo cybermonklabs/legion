@@ -156,16 +156,8 @@ func TestTheWorkerOfAStepIsOneClaimBeforeItsRowStands(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				issue, err := engine.store.Issue(ctx, tx, key)
-				if err != nil {
-					return err
-				}
-				holder, held, err := record.PhaseHolder(ctx, tx, record.NewNewsClaims(*issue, nil), engine.store, *issue, "implementer-2")
-				if err != nil {
-					return err
-				}
-				if fence != want || start != want || !held || holder.Token != want {
-					return fmt.Errorf("the fence names %s, the start %s and the news holder %s (held %t), want each %s", fence, start, holder.Token, held, want)
+				if fence != want || start != want {
+					return fmt.Errorf("the fence names %s and the start %s, want each %s", fence, start, want)
 				}
 				return nil
 			})

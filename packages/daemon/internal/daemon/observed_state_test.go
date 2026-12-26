@@ -145,11 +145,6 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		readingRoot,
 		observedIssue("LEGION-199", "LEGION-198", "LEGION-198", "todo", phase.Admitted),
 	}
-	approved := 1
-	openGate := func(root string) record.DesignGate {
-		return record.DesignGate{Issue: root, Step: record.DesignStepSpec, ArtifactID: "artifact-" + root, LatestVersion: 1,
-			ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 7, At: opened}, EverOpened: true}
-	}
 	rows := []record.PhaseRow{
 		{Issue: "LEGION-300", Role: claim.RoleArchitect, Claim: "legion-legion-legion-300-architect", Entry: 2},
 		{Issue: "LEGION-300", Role: claim.RoleImplementer, Claim: "legion-legion-legion-300-implementer", HandoffCommit: "c0ffee",
@@ -214,14 +209,6 @@ func (r *observedRig) seedObserved(t *testing.T) {
 				return err
 			}
 			if _, err := records.OpenTreeLifecycle(ctx, tx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
-				return err
-			}
-		}
-		shut := record.DesignGate{Issue: "LEGION-160", Step: record.DesignStepSpec, ArtifactID: "artifact-LEGION-160", LatestVersion: 2,
-			ApprovedVersion: &approved, EverOpened: true}
-		for _, gate := range []record.DesignGate{openGate("LEGION-150"), shut, openGate("LEGION-170"), openGate("LEGION-180"),
-			openGate("LEGION-185"), openGate("LEGION-197"), openGate("LEGION-300")} {
-			if err := records.PutGate(ctx, tx, gate); err != nil {
 				return err
 			}
 		}
@@ -314,7 +301,7 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the slots: %v", err)
 		}
-		judged, err := blockers.JudgeAdmission(ctx, tx, r.scoped, "LEGION", r.src.gatedSteps, slots, r.src.admissionCap, observedAt)
+		judged, err := blockers.JudgeAdmission(ctx, tx, r.scoped, "LEGION", slots, r.src.admissionCap, observedAt)
 		if err != nil {
 			t.Fatalf("judge the admission: %v", err)
 		}
@@ -333,11 +320,7 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the pull requests: %v", err)
 		}
-		gates, err := r.scoped.Gates(ctx, tx, keys)
-		if err != nil {
-			t.Fatalf("read the design gates: %v", err)
-		}
-		var withRows, withPullRequests, withGates int
+		var withRows, withPullRequests int
 		for _, key := range keys {
 			own, err := r.scoped.Phases(ctx, tx, key)
 			if err != nil {
@@ -365,26 +348,14 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 				t.Errorf("%s: PullRequestsOf answers %#v (%t), MergePullRequest answers %#v", key, bulkPR, recorded, *pr)
 			}
 
-			ownGates, err := r.scoped.GatesOf(ctx, tx, key)
-			if err != nil {
-				t.Fatalf("read the design gates of %s: %v", key, err)
-			}
-			bulkGates, gated := gates[key]
-			if len(ownGates) == 0 {
-				if gated {
-					t.Errorf("%s: Gates answers %#v, GatesOf answers none", key, bulkGates)
-				}
-			} else if withGates++; !reflect.DeepEqual(bulkGates, ownGates) {
-				t.Errorf("%s: Gates answers %#v, GatesOf answers %#v", key, bulkGates, ownGates)
-			}
 		}
 		for key := range phases {
 			if !slices.Contains(keys, key) {
 				t.Errorf("AllPhases lists rows of %s, which no issue of the seed is", key)
 			}
 		}
-		if withRows < 6 || withPullRequests != 3 || withGates != 7 {
-			t.Fatalf("the seed compared %d issues with phases rows, %d with a pull request and %d with gates, want 6 or more, 3 and 7", withRows, withPullRequests, withGates)
+		if withRows < 6 || withPullRequests != 3 {
+			t.Fatalf("the seed compared %d issues with phases rows and %d with a pull request, want 6 or more and 3", withRows, withPullRequests)
 		}
 	})
 }

@@ -26,11 +26,17 @@ import (
 type issueWorkflowSnapshot struct {
 	*workflowstore.TaskWorkflow
 	workflowIssueFacts
-	Plan               *model.PlanRecord            `json:"plan"`
-	People             workflowstore.WorkflowPeople `json:"people"`
-	Asks               []workflowIssueAsk           `json:"asks" nullable:"false"`
-	Approval           workflowApprovalBasis        `json:"approval" required:"true"`
-	OpeningPullRequest *report.ResultPullRequest    `json:"opening_pull_request" nullable:"true"`
+	Plan                   *model.PlanRecord                   `json:"plan"`
+	People                 workflowstore.WorkflowPeople        `json:"people"`
+	Asks                   []workflowIssueAsk                  `json:"asks" nullable:"false"`
+	Approval               workflowstore.WorkflowApprovalBasis `json:"approval" required:"true"`
+	OpeningPullRequest     *report.ResultPullRequest           `json:"opening_pull_request" nullable:"true"`
+	OpeningGitHubReference *workflowOpeningGitHubReference     `json:"opening_github_reference,omitempty"`
+}
+
+type workflowOpeningGitHubReference struct {
+	report.ResultPullRequest
+	Kind string `json:"kind,omitempty"`
 }
 
 func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {

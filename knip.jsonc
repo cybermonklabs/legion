@@ -146,8 +146,7 @@
         "scripts/skill-scenarios/daemon-standin.ts",
         "scripts/skill-scenarios/dispatch-proxy.ts",
         "scripts/skill-scenarios/served-parsers.ts",
-        "test/host-stop-pane.ts",
-        "test/register-gate-basis-driver.ts"
+        "test/host-stop-pane.ts"
       ]
     },
     "packages/envoy-client": {

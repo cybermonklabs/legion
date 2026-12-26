@@ -2,12 +2,15 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -18,7 +21,7 @@ func TestTaskBriefBackfillsSameSelectedVersion(t *testing.T) {
 Check the error response.
 :::
 
-:::plan_task{#audit role="prober" docs="[&#x22;docs/first.md&#x22;,&#x22;docs/second.md&#x22;]"}
+:::plan_task{#audit role="prober" agent="probe-team" docs="[&#x22;docs/first.md&#x22;,&#x22;docs/second.md&#x22;]"}
 Probe the stored revision.
 
 Skills: using-dispatch
@@ -59,18 +62,19 @@ Inspect the stored payload.
 	if len(before.Tasks) != 2 || before.Tasks[0].Text != "" || before.Tasks[0].RolePrompt != nil {
 		t.Fatalf("earlier plan = %+v, want both tasks and no audit text or prompt", before)
 	}
-	replay := func(inspectRole string) {
+	replay := func(inspectRole string, status int) *httptest.ResponseRecorder {
 		t.Helper()
-		wantStatus(t, "replay the same selected document version", rig.call(t, http.MethodPut, "/plans/"+planID, rig.daemon, map[string]any{
+		return wantStatus(t, "replay the same selected document version", rig.call(t, http.MethodPut, "/plans/"+planID, rig.daemon, map[string]any{
 			"source": "owner", "generation": 1, "artifact_id": document.ID, "version": 1,
 			"tasks": []map[string]any{
-				{"id": "audit", "block_id": audit.BlockID, "role": "prober", "type": "testing", "agent": "probe-team", "model": "fixture-unavailable"},
+				{"id": "audit", "block_id": audit.BlockID, "role": "prober", "type": "testing", "agent": "probe-team", "model": "fixture-unavailable",
+					"role_prompt": "Check the error response."},
 				{"id": "inspect", "block_id": inspect.BlockID, "role": inspectRole, "type": "testing"},
 			},
-		}), http.StatusOK)
+		}), status)
 	}
 
-	replay("inspector")
+	replay("inspector", http.StatusOK)
 	after := readPlan()
 	if len(after.Tasks) != 2 || after.Version == nil || *after.Version != 1 {
 		t.Fatalf("replayed plan = %+v, want both tasks from version 1", after)
@@ -82,10 +86,14 @@ Inspect the stored payload.
 		t.Fatalf("replayed audit = %+v, want retained identity and skills with selected text, docs and prompt", got)
 	}
 
-	replay("prober")
+	refused := replay("prober", http.StatusBadRequest)
+	want := `task inspect's role differs from its block in version 1 of the plan document: the block holds "inspector", the plan holds "prober"`
+	if code, text := refusalOf(t, refused); code != apicode.PlanInput.Name() || text != want {
+		t.Fatalf("a replay naming another role than the block's: body=%s, want %s %q", refused.Body.String(), apicode.PlanInput.Name(), want)
+	}
 	rebuilt := readPlan()
-	if len(rebuilt.Tasks) != 2 {
-		t.Fatalf("replayed plan = %+v, want both selected tasks", rebuilt)
+	if !reflect.DeepEqual(rebuilt, after) {
+		t.Fatalf("the refused replay changed the plan from %+v to %+v", after, rebuilt)
 	}
 	wrongRole := rebuilt.Tasks[1]
 	if wrongRole.Role != "inspector" || wrongRole.RolePrompt != nil || wrongRole.Text != "Inspect the stored payload." {

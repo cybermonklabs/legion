@@ -38,10 +38,10 @@ func TestAPlansRoleIsStoredWithItsTypeAndAChangedRoleIsAChangedTask(t *testing.T
 		t.Fatalf("the roles of version 1 = %+v, want %+v", taken.plan.Roles, want)
 	}
 
-	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	running := planStandingOf(t, pool, engine, key, gen)
 	if task := running.task(t); task.State != record.TaskRunning {
-		t.Fatalf("task a after the gate opened = %+v, want it running at the implementer", task)
+		t.Fatalf("task a after its first phase started = %+v, want it running at the implementer", task)
 	}
 	mustTake(t, "version 2 with the role as it was", apply(planID(key, gen, 2), withProber(2, "Probe.")))
 	kept := planStandingOf(t, pool, engine, key, gen)
@@ -73,7 +73,7 @@ func TestAStepOfARoleOfAPlanStartsAndABootLeavesIt(t *testing.T) {
 	given := ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget, then probe it.", "implementer", "prober"))
 	given.Plan.Roles = []plan.PlanRole{{Name: "prober", Type: plan.TypeTesting, Prompt: "# Prober\n\nProbe the change."}}
 	mustTake(t, "the plan that defines prober", applyFacts(t, pool, engine)(planID(key, gen, 1), given))
-	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 
 	pass := intake.HandoffComplete{Generation: gen, Issue: key, Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)),
 		Summary: "built", Commit: stepCommitW, HandoffRecord: "impl-1", HandoffVersion: 1}

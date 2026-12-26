@@ -180,21 +180,14 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if !isTaken {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
+		if strip < entryNumber(taskFormPlansNoDesignGateContract) {
+			taken = withStepForm(taken, strip >= entryNumber(runningStepContract), strip < entryNumber(taskPlanRegistrationContract))
+		}
 		if strip < entryNumber(severalTasksContract) {
 			taken = withoutNeedsOrAdded(taken)
 		}
-		if strip < entryNumber(runningStepContract) {
-			taken = withoutRunningSteps(taken)
-		}
 		if strip < entryNumber(planRegisterAttemptsContract) {
 			taken.Plan.Attempts = nil
-		}
-		if strip < entryNumber(taskPlanRegistrationContract) {
-			taken.Plan.Tasks = slices.Clone(taken.Plan.Tasks)
-			for i := range taken.Plan.Tasks {
-				task := &taken.Plan.Tasks[i]
-				task.Role, task.Agent, task.Model = "", "", ""
-			}
 		}
 		return taken, took
 	case AnswerRegister:
@@ -251,7 +244,7 @@ func identityAnswer(id AnswerID) bool { return registry().identityAnswers[id] }
 var frozenIdentityAnswers = []AnswerID{AnswerHealth, AnswerNoContent,
 	AnswerGrant, AnswerHandoffComplete, AnswerEmptyObject, AnswerFreshSession,
 	AnswerCompact, AnswerTurnOutcome, AnswerWaveRelease, AnswerProjectPause, AnswerProjectResume,
-	AnswerPlanRegister, AnswerIntakeReplay, AnswerIntakeDiscard}
+	AnswerIntakeReplay, AnswerIntakeDiscard}
 
 type tookOff struct {
 	bands  []bool
@@ -372,7 +365,6 @@ var frozenStateNarrowings = []stateNarrowing{
 		dropped: "admission.trees and the issues' tree"},
 	{contract: wakesWaitingContract, state: withoutWakesWaiting, dropped: "wakesWaiting"},
 	{contract: checkRoleContract, issue: withoutCheckRole, dropped: "the issues' check role"},
-	{contract: gatedStepsContract, issue: withoutGatedSteps, dropped: "the issues' gatedSteps"},
 	{contract: stallRecordContract, issue: withoutStallRecord, dropped: "the claim views' step"},
 	{contract: waitingLineContract, issue: withoutWaitingLine, dropped: "the issues' waitingLine"},
 	{contract: backwardMovesContract, issue: withoutBackwardMoves, dropped: "the workers' backwardMoves"},
@@ -472,7 +464,6 @@ const (
 	droppedWaitAnswer       = "the answeredAt and answeredBy of each wait answered by a value this caller does not admit"
 	droppedLineKind         = "the waiting line's kind of every member of a kind this caller does not admit"
 	droppedCapabilitySource = "the source of every capability row of a source this caller does not admit"
-	droppedStepStatus       = "the gatedSteps of every issue a step of which reads a status this caller does not admit"
 	droppedPhase            = "every phase this caller does not admit: an issue's phase served as the older phase that stands in for it (merging for verifying, else admitted), and its heldFrom and its claim views' pendingTask phase left off"
 	droppedHoldReason       = "the holdReason of every issue held for a reason this caller does not admit"
 	droppedHeldWord         = "the word of every row of admission.held whose word this caller does not admit, served as the older word that stands in for it with its heldBy, else as unclassified with no heldBy"
@@ -483,8 +474,6 @@ const memoryContract = 49
 const treeContract = 51
 
 const wakesWaitingContract = 53
-
-const gatedStepsContract = 55
 
 const retiredStrandedContract = 56
 
@@ -687,26 +676,10 @@ func deploymentRoleWorkers(issue Issue) []claim.Role {
 	return left
 }
 
-func withoutGateBasis(issue Issue) (Issue, bool) {
-	onBasis := slices.ContainsFunc(issue.GatedSteps, func(step GatedStepView) bool { return step.Basis != nil })
-	moved := issue.TreeRuns != nil || onBasis
+func withoutTreeRuns(issue Issue) (Issue, bool) {
+	moved := issue.TreeRuns != nil
 	issue.TreeRuns = nil
-	if onBasis {
-		issue.GatedSteps = nil
-	}
 	return issue, moved
-}
-
-func withoutUnadmittedStepStatuses(issue Issue, restore int) (Issue, bool) {
-	arrivals := arrivalsAt(issueKeyPath + "gatedSteps.*.status")
-	unadmitted := func(step GatedStepView) bool {
-		return step.Status != "" && arrivals.heldBack(string(step.Status), restore)
-	}
-	if !slices.ContainsFunc(issue.GatedSteps, unadmitted) {
-		return issue, false
-	}
-	issue.GatedSteps = nil
-	return issue, true
 }
 
 func withoutUnadmittedPhases(issue Issue, restore int) (Issue, bool) {
@@ -748,12 +721,6 @@ func heldReasonStandIn(reason record.HeldReason) (record.HeldReason, bool) {
 		return record.HeldTreeClosed, true
 	}
 	return "", false
-}
-
-func withoutGatedSteps(issue Issue) (Issue, bool) {
-	moved := len(issue.GatedSteps) > 0
-	issue.GatedSteps = nil
-	return issue, moved
 }
 
 func withoutPhaseEntries(issue Issue) (Issue, bool) {
@@ -1212,13 +1179,11 @@ func withoutPullRequests(issue Issue) (Issue, bool) {
 	return issue, moved
 }
 
-func withoutRunningSteps(taken PlanRegisterResponse) PlanRegisterResponse {
-	if !slices.ContainsFunc(taken.Plan.Tasks, func(task RegisteredTask) bool { return task.Running != nil }) {
-		return taken
-	}
+func withStepForm(taken PlanRegisterResponse, running, hideTaskForm bool) PlanRegisterResponse {
 	tasks := make([]RegisteredTask, len(taken.Plan.Tasks))
 	for i, task := range taken.Plan.Tasks {
-		task.Running = nil
+		task.stepsShown, task.runningShown = true, running
+		task.taskFormHidden = hideTaskForm
 		tasks[i] = task
 	}
 	taken.Plan.Tasks = tasks
@@ -1356,7 +1321,7 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 
 func placedByPod(id AnswerID, body any) bool {
 	switch id {
-	case AnswerOwed:
+	case AnswerOwed, AnswerPlanRegister:
 		return true
 	case AnswerRefusal:
 		switch body.(type) {

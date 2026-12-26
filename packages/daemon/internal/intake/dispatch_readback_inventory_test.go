@@ -33,6 +33,7 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 	askID := storedWith(func(t *testing.T, event map[string]any) {
 		object(t, event, "payload")["id"] = "00000000-0000-4000-8000-0000000000d1"
 	})
+	reviewedVersion := storedWith(func(t *testing.T, event map[string]any) { object(t, event, "payload")["version"] = 9 })
 	turnAndActor := storedWith(func(t *testing.T, event map[string]any) {
 		payload := object(t, event, "payload")
 		if payload["ask_waiting_on"] == "agent" {
@@ -56,24 +57,18 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 		{name: "issue.closed", eventType: "issue.closed", want: "DispatchIssue", variant: "issue-closed",
 			fields: []string{"Seq", "Status"}, diverge: status},
 		{name: "artifact.approved by a person at the browser", eventType: "artifact.approved", want: "DispatchArtifact approved",
-			variant: "artifact-approved-person", fields: []string{"Mark.Seq", "Actor"}, diverge: actor, failures: true},
+			variant: "artifact-approved-person", fields: []string{"Version"}, diverge: reviewedVersion, failures: true},
 		{name: "artifact.approved by a person through a session", eventType: "artifact.approved", want: "DispatchArtifact approved",
-			variant: "artifact-approved-session", fields: []string{"Mark.Seq", "Actor"}, diverge: actor},
+			variant: "artifact-approved-session", fields: []string{"Version"}, diverge: reviewedVersion},
 		{name: "artifact.approved by a plan review", eventType: "artifact.approved", want: "DispatchArtifact approved",
-			variant: "artifact-approved-plan-review", fields: []string{"Mark.Seq", "Actor"}, diverge: actor},
+			variant: "artifact-approved-plan-review", fields: []string{"Version"}, diverge: reviewedVersion},
 		{name: "artifact.changes_requested", eventType: "artifact.changes_requested", want: "DispatchArtifact changes_requested",
-			variant: "artifact-changes-requested", fields: []string{"Mark.Seq", "Reason"},
-			diverge: storedWith(func(t *testing.T, event map[string]any) {
-				object(t, event, "payload")["reason"] = "Name the stored reason instead."
-			})},
+			variant: "artifact-changes-requested", fields: []string{"Version"}, diverge: reviewedVersion},
 		{name: "artifact.version", eventType: "artifact.version", want: "DispatchArtifact version", variant: "artifact-version",
-			fields: []string{"Mark.Seq", "Version"},
+			fields: []string{"Version"},
 			diverge: storedWith(func(t *testing.T, event map[string]any) {
 				object(t, object(t, event, "payload"), "version")["number"] = 3
 			})},
-		{name: "artifact.digest", eventType: "artifact.digest", want: "DispatchArtifact digest", pair: digestPair,
-			fields:  []string{"Mark.Seq", "Version"},
-			diverge: storedWith(func(t *testing.T, event map[string]any) { object(t, event, "payload")["version"] = 3 })},
 		{name: "ask.opened", eventType: "ask.opened", want: "DispatchAskOpened", variant: "ask-opened",
 			fields: []string{"Mark.Seq", "AuthorSession"},
 			diverge: storedWith(func(t *testing.T, event map[string]any) {

@@ -1,11 +1,9 @@
 package admit
 
 import (
-	"context"
 	"slices"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -24,7 +22,6 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 		finished    = "LEGION-91"
 		unrecorded  = "LEGION-92"
 		openChild   = "LEGION-93"
-		gatedChild  = "LEGION-94"
 		implBlocked = "LEGION-10"
 		childWait   = "LEGION-11"
 		testing_    = "LEGION-12"
@@ -36,7 +33,6 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 		allDone     = "LEGION-20"
 		noLink      = "LEGION-21"
 		onPerson    = "LEGION-22"
-		gateClosed  = "LEGION-23"
 	)
 	pool := migratedPool(t)
 	admission := quiet(t, 12)
@@ -78,8 +74,6 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 	seedStarted(t, pool, noRow, phase.Implementing, nil)
 	seedMirror(t, pool, noRow, "in_progress", unrecorded)
 	seedStarted(t, pool, childWait, phase.Admitted, nil)
-	seedGate(t, pool, record.DesignGate{Issue: childWait, ArtifactID: "artifact-11", LatestVersion: 1,
-		ApprovedVersion: new(1), EverOpened: true})
 	seedMirror(t, pool, childWait, "in_progress")
 	seedMirrorChild(t, pool, openChild, "backlog", childWait)
 
@@ -91,13 +85,10 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 		issue.Awaiting = &record.Awaiting{Ask: "ask-22", Since: record.EventMark{Seq: 2, At: fixedNow}}
 	})
 	seedMirror(t, pool, onPerson, "in_progress", blocker)
-	seedStarted(t, pool, gateClosed, phase.Admitted, nil)
-	seedMirror(t, pool, gateClosed, "in_progress", blocker)
-	seedMirrorChild(t, pool, gatedChild, "backlog", gateClosed)
 
 	tick(t, pool, admission, "tick")
 
-	assertRowHolders(t, pool, allDone, noLink, onPerson, gateClosed)
+	assertRowHolders(t, pool, allDone, noLink, onPerson)
 
 	for _, key := range []string{implBlocked, childWait, testing_, heldBlocked, noRow, carriesRun} {
 		released := issue(t, pool, key)
@@ -114,8 +105,8 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 	for _, key := range []string{implBlocked, childWait, testing_, heldBlocked, noRow, carriesRun} {
 		assertWaitsOnce(t, pool, key)
 	}
-	line := waitingLine(t, pool, testProject, nil)
-	for _, key := range []string{allDone, noLink, onPerson, gateClosed} {
+	line := waitingLine(t, pool, testProject)
+	for _, key := range []string{allDone, noLink, onPerson} {
 		if slices.Contains(line, key) {
 			t.Errorf("%s stands in the waiting line %v, want it out of the line: it holds its slot and waits for none", key, line)
 		}
@@ -128,22 +119,6 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 			t.Errorf("%s stands in the waiting line %v, want it out of the line: the unbound issue needs no slot", key, line)
 		}
 	}
-
-	root := issue(t, pool, gateClosed)
-	inTx(t, pool, func(tx pgx.Tx) {
-		ctx, records := context.Background(), record.NewStore()
-		issues, err := records.LiveIssues(ctx, tx, testProject)
-		if err != nil {
-			t.Fatalf("list the project's issues: %v", err)
-		}
-		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, nil)
-		if err != nil {
-			t.Fatalf("read the line facts: %v", err)
-		}
-		if !record.CanWaitOnPerson(root, facts.Gates[root.Tree], true) {
-			t.Fatalf("the root whose gate has never opened may wait on no person, want it able to: it kept the slot that says the daemon started it")
-		}
-	})
 
 	t.Run("a root that arrived from another tree keeps the row it carries", func(t *testing.T) {
 		const (
@@ -193,7 +168,7 @@ func TestAReleasedIssueThatPassesItsReviewLeavesTheLine(t *testing.T) {
 		t.Fatalf("%s = %+v holding a slot %t, want it released for its wait: the premise is an issue in reviewing that a link holds",
 			key, released, holdsSlot(t, pool, key))
 	}
-	if line := waitingLine(t, pool, testProject, nil); !slices.Contains(line, key) {
+	if line := waitingLine(t, pool, testProject); !slices.Contains(line, key) {
 		t.Fatalf("the waiting line is %v, want %s in it while it waits in reviewing", line, key)
 	}
 
@@ -206,7 +181,7 @@ func TestAReleasedIssueThatPassesItsReviewLeavesTheLine(t *testing.T) {
 		t.Fatalf("%s = %+v holding a slot %t, want no mark and no slot: in accepting it holds none, so no wait keeps one from it",
 			key, got, holdsSlot(t, pool, key))
 	}
-	if line := waitingLine(t, pool, testProject, nil); slices.Contains(line, key) {
+	if line := waitingLine(t, pool, testProject); slices.Contains(line, key) {
 		t.Fatalf("the waiting line is %v, want %s out of it: in accepting it needs no slot", line, key)
 	}
 }

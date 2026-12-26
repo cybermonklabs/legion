@@ -9,7 +9,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -48,7 +47,7 @@ func TestATreeArchitectsFailedClaimNamesWhatEndedIt(t *testing.T) {
 
 	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "architect-failed",
 		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect, Reason: budgetRanOut, PodEnd: evictedPodEnd},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the architect's failed claim: %v", err)
 	}
 	notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")
@@ -70,7 +69,7 @@ func TestATreeArchitectsFailedClaimNamesTheSentenceWithNoPodEnd(t *testing.T) {
 
 	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "architect-failed",
 		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect, Reason: budgetRanOut, Cause: supervise.CauseDied},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the architect's failed claim: %v", err)
 	}
 	notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")
@@ -93,7 +92,7 @@ func TestAPhaseWorkersWorkerDiedNamesWhatEndedIt(t *testing.T) {
 
 	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "implementer-failed",
 		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Reason: budgetRanOut, PodEnd: evictedPodEnd},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the implementer's failed claim: %v", err)
 	}
 	var at phase.Phase
@@ -131,7 +130,7 @@ func TestAPhaseWorkersWorkerDiedNamesTheSentenceOnceWithNoPodEnd(t *testing.T) {
 
 			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "implementer-failed",
 				intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Reason: budgetRanOut, Cause: tc.cause},
-				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				testEngine(nil), admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact the implementer's failed claim: %v", err)
 			}
 			notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")
@@ -163,7 +162,7 @@ func TestAPhaseWorkersWorkerDiedNamesTheSentenceOnceWithAPodEnd(t *testing.T) {
 	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "implementer-failed",
 		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Reason: budgetRanOut, PodEnd: evictedPodEnd,
 			Death: death, Cause: supervise.CauseDied},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the implementer's failed claim: %v", err)
 	}
 	notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")
@@ -196,7 +195,7 @@ func TestAWorkerDiedWithNoFailureRecordNamesTheLastObservedDeath(t *testing.T) {
 	death := oomKilledDeath(claim.RoleArchitect)
 	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "claim-failed",
 		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect, Reason: budgetRanOut, Death: death, Cause: supervise.CauseDied},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the failed claim: %v", err)
 	}
 	notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")
@@ -241,7 +240,7 @@ func TestAWorkerDiedNamesNoDeathItsClaimDidNotFailOf(t *testing.T) {
 
 			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "claim-failed",
 				intake.ClaimFailed{Issue: "LEGION-208", Role: tc.role, Reason: sentence, Death: evictedDeath(tc.role), Cause: tc.cause},
-				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				testEngine(nil), admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact the failed claim: %v", err)
 			}
 			notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")
@@ -269,7 +268,7 @@ func TestAWorkerDiedsReasonCarriesNoLineTheRoleWrote(t *testing.T) {
 	death := firstLine + "; last lines of " + string(claim.RoleArchitect) + ":\n" + forged + "\n" + roleLogTail
 	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "claim-failed",
 		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect, Reason: budgetRanOut, Death: death, Cause: supervise.CauseDied},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the failed claim: %v", err)
 	}
 	notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")
@@ -313,7 +312,7 @@ func TestAWorkerDiedsReasonCarriesTheSentenceOnOneBoundedLine(t *testing.T) {
 
 			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "claim-failed",
 				intake.ClaimFailed{Issue: "LEGION-208", Role: tc.role, Reason: sentence, Cause: tc.cause},
-				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				testEngine(nil), admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact the failed claim: %v", err)
 			}
 			notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")
@@ -356,7 +355,7 @@ func TestAWorkerDiedsReasonCutsTheSentenceBetweenCharacters(t *testing.T) {
 
 			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "claim-failed",
 				intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect, Reason: strings.Repeat(char, 1000)},
-				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				testEngine(nil), admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact the failed claim: %v", err)
 			}
 			notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")
@@ -403,7 +402,7 @@ func TestAWorkerDiedsReasonQuotesTheSentenceSoNothingInItReadsAsTheDaemons(t *te
 
 			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "claim-failed",
 				intake.ClaimFailed{Issue: "LEGION-208", Role: tc.role, Reason: sentence, PodEnd: tc.podEnd},
-				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				testEngine(nil), admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact the failed claim: %v", err)
 			}
 			notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")
@@ -445,7 +444,7 @@ func TestAWorkerDiedsReasonCutsALongDeathLineAtTheBound(t *testing.T) {
 	}
 	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "claim-failed",
 		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect, Reason: budgetRanOut, Death: firstLine, Cause: supervise.CauseDied},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the failed claim: %v", err)
 	}
 	notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")
@@ -476,7 +475,7 @@ func TestAWorkerDiedWithNoFailureRecordNamesAnEvictionOnce(t *testing.T) {
 
 			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "claim-failed",
 				intake.ClaimFailed{Issue: "LEGION-208", Role: tc.role, Reason: budgetRanOut, PodEnd: evictedPodEnd, Death: evictedDeath(tc.role)},
-				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				testEngine(nil), admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact the failed claim: %v", err)
 			}
 			notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")
@@ -508,7 +507,7 @@ func TestARoleThatWorksNoPhaseKeepsTheReasonItsPathBuilds(t *testing.T) {
 
 	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "tester-failed",
 		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleTester, Reason: budgetRanOut, PodEnd: evictedPodEnd},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the tester's failed claim: %v", err)
 	}
 	notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")

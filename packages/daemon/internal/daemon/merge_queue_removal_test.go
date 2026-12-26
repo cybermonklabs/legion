@@ -340,9 +340,9 @@ func checkConvertedMergeQueueRemoval(t *testing.T, live bool) {
 	rolePublishes.holdBy(func() string { return earlierSession })
 	out := &outbox{pool: pool, records: records, dispatch: client, supervisor: workers.sup, notices: rolePublishes,
 		reportSender: notify.New(listener.URL, "").Send, log: quietLogger(), now: time.Now,
-		project: workers.project, dispatchProject: "LEGION", gatedSteps: config.DesignGateRootIssues.Steps()}
+		project: workers.project, dispatchProject: "LEGION"}
 	engine := workflow.New(records, workflow.Config{Project: workers.project, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleTester}, quietLogger(), workflowtest.Core)
+		ProductionCheckRole: claim.RoleTester}, quietLogger(), workflowtest.Core)
 	observed := &dequeueLaunchClient{HTTPClient: client}
 	work := &workflowRuntime{pool: pool, records: records, engine: engine, bootStore: st, dispatch: observed, outbox: out,
 		projectID: workers.project, dispatchProject: "LEGION", log: quietLogger()}
@@ -579,26 +579,23 @@ func postDequeueRegistration(t *testing.T, handler http.Handler, spec runtime.Sp
 func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	t.Parallel()
 	rig := newDequeueRig(t)
-	resumed := rig.seed(t, phase.Merging, supervise.StateQueued, false)
-	merged := rig.seed(t, phase.Merging, supervise.StateQueued, false)
-	implementing := rig.seed(t, phase.Implementing, supervise.StateQueued, false)
-	moved := rig.seed(t, phase.Merging, supervise.StateQueued, false)
-	unread := rig.seed(t, phase.Merging, supervise.StateQueued, false)
-	leaves := rig.seed(t, phase.Merging, supervise.StateQueued, false)
-	failed := rig.seed(t, phase.Merging, supervise.StateFailed, true)
-	gated := rig.seed(t, phase.Merging, supervise.StateQueued, true)
+	resumed := rig.seed(t, phase.Merging, supervise.StateQueued)
+	merged := rig.seed(t, phase.Merging, supervise.StateQueued)
+	implementing := rig.seed(t, phase.Implementing, supervise.StateQueued)
+	moved := rig.seed(t, phase.Merging, supervise.StateQueued)
+	unread := rig.seed(t, phase.Merging, supervise.StateQueued)
+	leaves := rig.seed(t, phase.Merging, supervise.StateQueued)
+	failed := rig.seed(t, phase.Merging, supervise.StateFailed)
 	lingering := rig.seedUnderSecondRoot(t, true)
-	closed := rig.seed(t, phase.Merging, supervise.StateQueued, false)
+	closed := rig.seed(t, phase.Merging, supervise.StateQueued)
 	lingersLater := rig.seedUnderSecondRoot(t, false)
-	closedLater := rig.seed(t, phase.Merging, supervise.StateQueued, false)
-	outOfWorkflow := rig.seed(t, phase.Merging, supervise.StateQueued, false)
-	mergedRecord := rig.seed(t, phase.Merging, supervise.StateQueued, false)
-	renumbered := rig.seed(t, phase.Merging, supervise.StateQueued, false)
-	owed := rig.seed(t, phase.Merging, supervise.StateQueued, false)
-	byMerge := rig.seed(t, phase.Merging, supervise.StateQueued, false)
-	mergeReported := rig.seed(t, phase.Merging, supervise.StateQueued, false)
-	closedFirst := rig.seed(t, phase.Merging, supervise.StateQueued, false)
-	rig.oweNews(t, owed)
+	closedLater := rig.seed(t, phase.Merging, supervise.StateQueued)
+	outOfWorkflow := rig.seed(t, phase.Merging, supervise.StateQueued)
+	mergedRecord := rig.seed(t, phase.Merging, supervise.StateQueued)
+	renumbered := rig.seed(t, phase.Merging, supervise.StateQueued)
+	byMerge := rig.seed(t, phase.Merging, supervise.StateQueued)
+	mergeReported := rig.seed(t, phase.Merging, supervise.StateQueued)
+	closedFirst := rig.seed(t, phase.Merging, supervise.StateQueued)
 	rig.boot(t)
 	checkRemovalLog := func(t *testing.T, issue dequeueIssue, msg, reason string, merging bool, reads float64) {
 		t.Helper()
@@ -725,28 +722,6 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		})
 	}
 
-	t.Run("a merger whose start the closed design gate holds is told once the gate opens and its session holds the role", func(t *testing.T) {
-		issue := gated
-		reads := rig.publish(t, issue, issue.head)
-		rig.await(t, "the message's row waiting over two tries", func() bool {
-			return rig.attempts(t, issue.key, record.OutboxKindMergeQueueRemoval) >= 2
-		})
-		rig.heldBack(t, issue, "the gate is closed")
-		rig.recordChanges(t, issue)
-		approved := 2
-		rig.approvals.approve("spec-"+issue.key, approved, 2)
-		putOutboxGate(t, rig.pool, rig.records, record.DesignGate{Issue: issue.key, Step: record.DesignStepSpec, ArtifactID: "spec-" + issue.key,
-			LatestVersion: 2, ApprovedVersion: &approved, EverOpened: true})
-		rig.registerResumed(t, issue)
-		rig.listener.holds(issue.topic)
-		rig.await(t, "the message's row to finish once the merger's session holds its role", func() bool {
-			return outboxRowsOfKind(t, rig.pool, issue.key, record.OutboxKindMergeQueueRemoval) == 0
-		})
-		rig.told(t, issue, false)
-		rig.readsWere(t, issue, reads, 1)
-		rig.resumedOnce(t, issue)
-	})
-
 	t.Run("an issue whose tree lingers reads nothing", func(t *testing.T) {
 		rig.dropped(t, lingering, lingering.head, "lingers")
 	})
@@ -790,24 +765,6 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 				t.Fatalf("replace %s's pull request with another: %v", issue.key, err)
 			}
 		})
-	})
-
-	t.Run("a merger owed news of the approved design is resumed and told only once what changed is recorded", func(t *testing.T) {
-		issue := owed
-		reads := rig.publish(t, issue, issue.head)
-		rig.await(t, "the message's row waiting over two tries", func() bool {
-			return rig.attempts(t, issue.key, record.OutboxKindMergeQueueRemoval) >= 2
-		})
-		rig.heldBack(t, issue, "what changed is not recorded")
-		rig.recordChanges(t, issue)
-		rig.registerResumed(t, issue)
-		rig.listener.holds(issue.topic)
-		rig.await(t, "the message's row to finish once the merger's session holds its role", func() bool {
-			return outboxRowsOfKind(t, rig.pool, issue.key, record.OutboxKindMergeQueueRemoval) == 0
-		})
-		rig.told(t, issue, false)
-		rig.readsWere(t, issue, reads, 1)
-		rig.resumedOnce(t, issue)
 	})
 
 	t.Run("a removal by the merge reads nothing, and the pull request's closed takes the merge", func(t *testing.T) {
@@ -903,20 +860,19 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 }
 
 type dequeueRig struct {
-	approvals *shownApprovals
-	cfg       config.Config
-	o         overrides
-	project   string
-	pool      *store.Pool
-	records   *record.Postgres
-	js        jetstream.JetStream
-	github    *dequeueGitHub
-	listener  *dequeueListener
-	rt        *fake.Runtime
-	logs      *syncBuffer
-	engine    *workflow.Engine
-	issues    []dequeueIssue
-	d         *daemon
+	cfg      config.Config
+	o        overrides
+	project  string
+	pool     *store.Pool
+	records  *record.Postgres
+	js       jetstream.JetStream
+	github   *dequeueGitHub
+	listener *dequeueListener
+	rt       *fake.Runtime
+	logs     *syncBuffer
+	engine   *workflow.Engine
+	issues   []dequeueIssue
+	d        *daemon
 }
 
 func (r *dequeueRig) registerResumed(t *testing.T, issue dequeueIssue) {
@@ -958,7 +914,7 @@ func newDequeueRig(t *testing.T) *dequeueRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig := &dequeueRig{approvals: approvals, cfg: cfg, project: project, pool: pool, records: record.NewStore(), js: workflowJetStream(t, natsURL),
+	rig := &dequeueRig{cfg: cfg, project: project, pool: pool, records: record.NewStore(), js: workflowJetStream(t, natsURL),
 		github: newDequeueGitHub(t), rt: fake.NewRuntime(), logs: &syncBuffer{}, engine: startedAgainEngine(cfg)}
 	rig.listener = newDequeueListener(t, &rig.cfg)
 	rig.rt.InPod = true
@@ -970,7 +926,7 @@ func newDequeueRig(t *testing.T) *dequeueRig {
 	return rig
 }
 
-func (r *dequeueRig) seed(t *testing.T, stands phase.Phase, merger supervise.ClaimState, gateClosed bool) dequeueIssue {
+func (r *dequeueRig) seed(t *testing.T, stands phase.Phase, merger supervise.ClaimState) dequeueIssue {
 	t.Helper()
 	index := len(r.issues) + 1
 	key := r.cfg.Project + "-" + strconv.Itoa(index)
@@ -982,25 +938,13 @@ func (r *dequeueRig) seed(t *testing.T, stands phase.Phase, merger supervise.Cla
 	claims := []supervise.Claim{r.claim(t, key, claim.RoleMerger, merger, entry)}
 	issue.merger = claims[0].Token
 	issue.topic = notify.RoleTopicPrefix + string(issue.merger)
-	issue.resumedByBoot = stands == phase.Merging && merger == supervise.StateQueued && !gateClosed
+	issue.resumedByBoot = stands == phase.Merging && merger == supervise.StateQueued
 	if stands == phase.Implementing {
 		claims = append(claims, r.claim(t, key, claim.RoleImplementer, supervise.StateQueued, 0))
 	}
 	seedWorkflowTree(t, r.cfg.PostgresDSN, r.project, startedAgainIssue(r.cfg, key, key, stands), claims...)
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutPullRequest(ctx, tx, openPullRequest(issue)); err != nil {
-			return err
-		}
-		if !gateClosed {
-			return nil
-		}
-		approved := 1
-		r.approvals.approve("spec-"+key, approved, 2)
-		if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "spec-" + key,
-			LatestVersion: 2, ApprovedVersion: &approved, EverOpened: true}); err != nil {
-			return err
-		}
-		return r.records.RaiseTold(ctx, tx, key, record.AudienceHolder, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: approved}), time.Now().UTC())
+		return r.records.PutPullRequest(ctx, tx, openPullRequest(issue))
 	}); err != nil {
 		t.Fatalf("record the pull request of %s: %v", key, err)
 	}
@@ -1085,38 +1029,6 @@ func (r *dequeueRig) track(issue dequeueIssue) dequeueIssue {
 	r.listener.unheld(issue.topic)
 	r.issues = append(r.issues, issue)
 	return issue
-}
-
-func (r *dequeueRig) oweNews(t *testing.T, issue dequeueIssue) {
-	t.Helper()
-	for i := range r.issues {
-		if r.issues[i].key == issue.key {
-			r.issues[i].resumedByBoot = false
-		}
-	}
-	if err := store.Transact(context.Background(), r.pool, func(_ context.Context, tx pgx.Tx) error {
-		ctx := context.Background()
-		approved := 2
-		r.approvals.approve("spec-"+issue.key, approved, 2)
-		if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: issue.key, Step: record.DesignStepSpec, ArtifactID: "spec-" + issue.key,
-			LatestVersion: 2, ApprovedVersion: &approved, EverOpened: true}); err != nil {
-			return err
-		}
-		return r.records.RaiseTold(ctx, tx, issue.key, record.AudienceHolder, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 1}), time.Now().UTC())
-	}); err != nil {
-		t.Fatalf("record the news %s's merger is owed: %v", issue.key, err)
-	}
-}
-
-func (r *dequeueRig) recordChanges(t *testing.T, issue dequeueIssue) {
-	t.Helper()
-	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutDesignChanges(context.Background(), tx, record.DesignChanges{
-			VersionPair: record.VersionPair{ArtifactID: "spec-" + issue.key, From: 1, To: 2}, State: record.DesignChangesRead,
-			Sections: []record.SectionChange{{Heading: "Scope", Change: "changed"}}, ReadAt: time.Now().UTC()})
-	}); err != nil {
-		t.Fatalf("record what changed in the spec of %s: %v", issue.key, err)
-	}
 }
 
 func (r *dequeueRig) closePullRequest(t *testing.T, issue dequeueIssue) {

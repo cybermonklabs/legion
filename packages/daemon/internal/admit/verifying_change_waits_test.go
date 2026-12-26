@@ -20,7 +20,6 @@ func TestAVerifyingRootsRequestCarriesThePlan(t *testing.T) {
 	root.OwnState, root.LingerUntil = record.IssueVerifying, new(fixedNow.Add(30*time.Minute))
 	putIssue(t, pool, root)
 	mnwSnapshot(t, pool, mnwRoot)
-	mnwGate(t, pool, mnwRoot)
 	seedLifecycle(t, pool, mnwRoot)
 	records := record.NewStore()
 	place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
@@ -73,7 +72,6 @@ func TestAVerifyingOrphansChangeTellsItsNewOwnerOfThePlanItDidNotTake(t *testing
 	root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1)
 	root.LingerUntil = new(fixedNow.Add(30 * time.Minute))
 	putIssue(t, pool, root)
-	mnwGate(t, pool, mnwRoot)
 	seedLifecycle(t, pool, mnwRoot)
 	child := mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Verifying, "done", 1)
 	child.HandedOver, child.OwnState = false, record.IssueVerifying

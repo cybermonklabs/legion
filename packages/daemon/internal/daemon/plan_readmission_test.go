@@ -17,8 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 func TestARepairedParentStartsNoGeneration(t *testing.T) {
@@ -31,11 +33,10 @@ func TestARepairedParentStartsNoGeneration(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			board := startScratchDispatchOn(t, scratchDispatchOptions{})
-			r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), board, 1, config.Project{})
-			root, child := r.key, r.childInBacklog()
-			r.givePlan("implementer", "reviewer")
-			r.openGate(phase.Implementing)
-			r.walkSteps([]string{"implementer", "reviewer"})
+			r := seededOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), board, 0, config.Project{}, newStepRecordsGitHub(t))
+			root := seedVerifyingRepairParent(t, r)
+			r.boot()
+			child := r.childInBacklog()
 			r.waitPhaseOf(root, phase.Verifying)
 			r.doneByPerson()
 			r.waitLingerEnded(1)
@@ -101,6 +102,13 @@ func TestARepairedParentStartsNoGeneration(t *testing.T) {
 			if got := r.storedPlan(root, before.Generation); !reflect.DeepEqual(got, finished) {
 				t.Errorf("completed plan after repair = %+v, want %+v", got, finished)
 			}
+			var versions int
+			if err := r.st.Pool().QueryRow(ctx, `select count(*) from issue_plans where issue = $1`, root).Scan(&versions); err != nil {
+				t.Fatalf("count the plan versions of %s after repair: %v", root, err)
+			}
+			if versions != 1 {
+				t.Errorf("repair left %d plan versions of %s, want the one seeded version", versions, root)
+			}
 			for _, line := range loggedLines(t, r.logs.String()[logStart:], "admission:") {
 				if line["issue"] == root {
 					switch line["msg"] {
@@ -114,6 +122,46 @@ func TestARepairedParentStartsNoGeneration(t *testing.T) {
 			}
 		})
 	}
+}
+
+func seedVerifyingRepairParent(t *testing.T, r *ownerStepsRig) string {
+	t.Helper()
+	const title = "A parent whose prior change has merged"
+	const generation = 1
+	ctx := t.Context()
+	root, _ := r.approvedIssue(title)
+	r.walkIssue = walkIssue{key: root.Key, title: title}
+	artifact := r.document("plan.md", planOf("implementer", "reviewer"))
+	r.person(http.MethodPatch, "/api/v1/issues/"+root.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, &root)
+
+	version := record.PlanVersion{
+		Issue: root.Key, Generation: generation, Version: 1, ArtifactID: artifact,
+		Source: record.PlanSourceOwner, GivenBy: r.token(claim.RoleArchitect), GivenAt: time.Now().UTC(),
+	}
+	tasks := []record.PlanTask{
+		{Issue: root.Key, Generation: generation, PlanVersion: 1, Task: "a", BlockText: "Make the change the issue asks for.", State: record.TaskWaiting},
+	}
+	steps := []record.PlanStep{
+		{Issue: root.Key, Generation: generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+		{Issue: root.Key, Generation: generation, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
+	}
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		_, err := recordtest.SeedAt(ctx, tx, r.records, record.Issue{
+			Key: root.Key, Tree: root.Key, Project: r.cfg.Project, Title: title, Generation: generation,
+			Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, HandedOver: true,
+			Status: "testing", DispatchStatus: "in_progress", Rank: root.Rank, LastDispatchSeq: root.LastSeq,
+		}, phase.Verifying)
+		return err
+	}); err != nil {
+		t.Fatalf("seed %s with its completed legacy plan: %v", root.Key, err)
+	}
+	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, root.Key, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("open the lifecycle of %s: %v", root.Key, err)
+	}
+	return root.Key
 }
 
 func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *testing.T) {
@@ -163,7 +211,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			}) {
 				t.Fatalf("%s stands in %q at generation %d, want its next change at generation 2 waiting on its open child", root, stands.Phase, stands.Generation)
 			}
-			r.wantOneNextChangeOnItsKeptGate(root, 2)
+			r.wantOneNextChange(root, 2)
 			if got := r.storedPlan(child, 0); !reflect.DeepEqual(got, given) {
 				t.Fatalf("the plan of %s at generation 0 after the next change of %s started = %+v, want %+v as given", child, root, got, given)
 			}
@@ -213,31 +261,19 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 	}
 }
 
-func (r *ownerStepsRig) wantOneNextChangeOnItsKeptGate(issue string, generation uint64) {
+func (r *ownerStepsRig) wantOneNextChange(issue string, generation uint64) {
 	r.t.Helper()
 	ctx := context.Background()
 	var stored *record.Issue
-	var gates map[record.DesignStep]record.DesignGate
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if stored, err = r.records.Issue(ctx, tx, issue); err != nil {
-			return err
-		}
-		gates, err = r.records.GatesOf(ctx, tx, issue)
+		stored, err = r.records.Issue(ctx, tx, issue)
 		return err
 	}); err != nil {
-		r.t.Fatalf("read %s and its gate: %v", issue, err)
+		r.t.Fatalf("read %s: %v", issue, err)
 	}
 	if stored == nil || stored.NextChange != generation || stored.NextChanges != 1 {
 		r.t.Fatalf("%s = %+v, want one next change open at generation %d", issue, stored, generation)
-	}
-	if len(gates) == 0 {
-		r.t.Fatalf("%s holds no gate row after its next change started, want its approved gate kept", issue)
-	}
-	for step, gate := range gates {
-		if gate.ApprovedVersion == nil {
-			r.t.Fatalf("%s's %s gate = %+v after its next change started, want it kept approved: no clear runs", issue, step, gate)
-		}
 	}
 }
 

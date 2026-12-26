@@ -305,7 +305,6 @@ func testForeignGenerationClearKeepsSlot(t *testing.T, rollback bool) {
 	setDispatchStatus(t, r.base, blocker, "done")
 	r.tick(t)
 	r.wantStarted(t, dependent)
-	r.openDesign(t, dependent)
 	r.wantAcceptance(t, dependent, blocker, "done")
 	merged := r.dispatchTime(t)
 	r.github.merge(number, merged)

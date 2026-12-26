@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -99,7 +98,7 @@ func TestAReadThatFindsTheChecksConcludedEndsAnApprovedRoundNoSettlementReached(
 		if _, err := pool.Exec(t.Context(), "update pull_requests set check_runs = '[]', checked_head = '' where issue = 'LEGION-208'"); err != nil {
 			t.Fatalf("leave the head without a CI settlement: %v", err)
 		}
-		return pool, newGitHubFake(t, pool, testEngine(config.DesignGateRootIssues, nil), record.MergeStateBlocked)
+		return pool, newGitHubFake(t, pool, testEngine(nil), record.MergeStateBlocked)
 	}
 	approve := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
@@ -160,7 +159,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		t.Helper()
 		pool := migratedPool(t)
 		seedMergeStateRound(t, pool, record.MergeStateUnread)
-		return pool, newGitHubFake(t, pool, testEngine(config.DesignGateRootIssues, nil), state)
+		return pool, newGitHubFake(t, pool, testEngine(nil), state)
 	}
 	approve := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
@@ -187,7 +186,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		if _, err := pool.Exec(t.Context(), "update pull_requests set mergeability = '', merge_state = '' where issue = 'LEGION-208'"); err != nil {
 			t.Fatalf("clear GitHub's answer on the seeded pull request: %v", err)
 		}
-		github := newGitHubFake(t, pool, testEngine(config.DesignGateRootIssues, nil), record.MergeStateBlocked)
+		github := newGitHubFake(t, pool, testEngine(nil), record.MergeStateBlocked)
 		github.apply("approve", approve)
 		if len(github.answered) != 1 || github.answered[0] != record.MergeStateBlocked {
 			t.Fatalf("GitHub answered %v, want the one read the approval asked for, answered blocked", github.answered)
@@ -233,7 +232,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 	t.Run("GitHub's answer unread", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedMergeStateRound(t, pool, record.MergeStateUnread)
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 		github := newGitHubFake(t, pool, engine, record.MergeStateBlocked)
 		if result := applyFacts(t, pool, engine)("approve", approve); result.Refusal != nil {
 			t.Fatalf("the approval was refused: %+v", result.Refusal)
@@ -336,7 +335,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 			if _, err := pool.Exec(t.Context(), "update pull_requests set "+tc.set+" where issue = 'LEGION-208'"); err != nil {
 				t.Fatalf("leave the row as an earlier release wrote it: %v", err)
 			}
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			github := newGitHubFake(t, pool, engine, record.MergeStateBlocked)
 			if result := applyFacts(t, pool, engine)("approve", approve); result.Refusal != nil {
 				t.Fatalf("the approval was refused: %+v", result.Refusal)
@@ -479,7 +478,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 			Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
 			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked,
 			CheckedHead: headEarlier, CheckRuns: []record.AttemptRun{{Name: "unit tests", ID: 1, Head: headEarlier, Conclusion: record.RunSucceeded}}})
-		github := newGitHubFake(t, pool, testEngine(config.DesignGateRootIssues, nil), record.MergeStateBlocked)
+		github := newGitHubFake(t, pool, testEngine(nil), record.MergeStateBlocked)
 		github.checks = record.HeadChecksRunning
 		github.apply("approve", approve)
 		if len(github.answered) != 1 {

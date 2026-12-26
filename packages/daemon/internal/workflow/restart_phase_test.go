@@ -17,7 +17,7 @@ func implementingRoot(t *testing.T, engine *Engine) (*pgxpool.Pool, record.Issue
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	return pool, root
 }
 

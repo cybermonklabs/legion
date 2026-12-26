@@ -133,7 +133,7 @@ func TestFlowClearedUnmergedPullRequestCanLaterDeliver(t *testing.T) {
 		if pr, err := r.records.PullRequestByNumber(ctx, tx, r.issue.Repo, r.number); err != nil || pr == nil || pr.State != record.PullRequestClosed {
 			return fmt.Errorf("before the clear: got %+v (%v), want a closed, unmerged pull request", pr, err)
 		}
-		if err := r.engine.ClearGeneration(ctx, tx, r.issue, r.now); err != nil {
+		if err := r.engine.ClearGeneration(ctx, tx, r.issue); err != nil {
 			return err
 		}
 		var cleared bool
@@ -197,7 +197,7 @@ func (r *flowDeliveryRig) rejectReplayedMerge(first time.Time) {
 	r.now = r.now.Add(time.Minute)
 	var reopened int64
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.engine.ClearGeneration(ctx, tx, r.issue, r.now); err != nil {
+		if err := r.engine.ClearGeneration(ctx, tx, r.issue); err != nil {
 			return err
 		}
 		if pr, err := r.records.PullRequestByNumber(ctx, tx, r.issue.Repo, r.number); err != nil || pr != nil {

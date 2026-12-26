@@ -451,7 +451,7 @@ func IsIssueEvent(typ string) bool {
 }
 
 var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
-	"artifact.approved", "artifact.changes_requested", "artifact.version", "artifact.digest",
+	"artifact.approved", "artifact.changes_requested", "artifact.version",
 	"ask.opened", "ask.answered", "ask.resolved", "ask.handed_back", "ask.edited",
 	"comment.created", "comment.answered",
 	"issue.claimed", "issue.released",
@@ -541,11 +541,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		return DispatchReport{Issue: event.IssueKey, Run: wake.Run, Receipt: wake.Receipt}, nil
 	case "artifact.approved", "artifact.changes_requested":
 		var artifact struct {
-			ArtifactID     string          `json:"artifact_id"`
-			Version        int             `json:"version"`
-			Reason         string          `json:"reason"`
-			Kind           json.RawMessage `json:"kind"`
-			CarriesVersion json.RawMessage `json:"carries_version"`
+			ArtifactID string `json:"artifact_id"`
+			Version    int    `json:"version"`
 		}
 		if err := json.Unmarshal(event.Payload, &artifact); err != nil {
 			return nil, fmt.Errorf("decode Dispatch artifact payload: %w", err)
@@ -556,28 +553,17 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if artifact.Version <= 0 {
 			return nil, fmt.Errorf("Dispatch %s payload has no positive integer version", event.Type)
 		}
-		carries, carryKnown, err := dispatch.DecodeCarriesVersion(artifact.CarriesVersion)
-		if err != nil {
-			return nil, fmt.Errorf("Dispatch %s payload: %w", event.Type, err)
-		}
 		kind := DispatchArtifactApproved
 		if event.Type == "artifact.changes_requested" {
-			if artifact.Reason == "" {
-				return nil, fmt.Errorf("Dispatch artifact.changes_requested payload has no reason")
-			}
 			kind = DispatchArtifactChangesRequested
 		}
-		return DispatchArtifact{Key: event.IssueKey, ArtifactID: artifact.ArtifactID, Kind: kind, Version: artifact.Version, Reason: artifact.Reason,
-			Actor: dispatch.Actor(event.Actor), Mark: event.mark(), ReviewKind: dispatch.DecodeReviewKind(artifact.Kind), CarriesVersion: carries,
-			CarryKnown: carryKnown}, nil
+		return DispatchArtifact{Key: event.IssueKey, ArtifactID: artifact.ArtifactID, Kind: kind, Version: artifact.Version}, nil
 	case "artifact.version":
 		var artifact struct {
 			ArtifactID string `json:"artifact_id"`
 			Version    struct {
 				Number int `json:"number"`
 			} `json:"version"`
-			DigestOwed    *bool  `json:"digest_owed"`
-			ContentSHA256 string `json:"content_sha256"`
 		}
 		if err := json.Unmarshal(event.Payload, &artifact); err != nil {
 			return nil, fmt.Errorf("decode Dispatch artifact version payload: %w", err)
@@ -588,31 +574,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if artifact.Version.Number <= 0 {
 			return nil, fmt.Errorf("Dispatch artifact.version payload has no positive integer version.number")
 		}
-		return DispatchArtifact{Key: event.IssueKey, ArtifactID: artifact.ArtifactID, Kind: DispatchArtifactVersion, Version: artifact.Version.Number,
-			Mark: event.mark(), Actor: dispatch.Actor(event.Actor), DigestOwed: artifact.DigestOwed, ContentSHA256: artifact.ContentSHA256}, nil
-	case "artifact.digest":
-		var digest struct {
-			ArtifactID      string `json:"artifact_id"`
-			Version         int    `json:"version"`
-			ContentSHA256   string `json:"content_sha256"`
-			ApprovalCurrent *bool  `json:"approval_current"`
-			ApprovedSHA256  string `json:"approved_sha256"`
-		}
-		if err := json.Unmarshal(event.Payload, &digest); err != nil {
-			return nil, fmt.Errorf("decode Dispatch artifact digest payload: %w", err)
-		}
-		if digest.ArtifactID == "" {
-			return nil, fmt.Errorf("Dispatch artifact.digest payload has no artifact_id")
-		}
-		if digest.Version <= 0 {
-			return nil, fmt.Errorf("Dispatch artifact.digest payload has no positive integer version")
-		}
-		if digest.ApprovalCurrent == nil {
-			return nil, fmt.Errorf("Dispatch artifact.digest payload has no approval_current")
-		}
-		return DispatchArtifact{Key: event.IssueKey, ArtifactID: digest.ArtifactID, Kind: DispatchArtifactDigest, Version: digest.Version,
-			Verdict: digest.ApprovalCurrent, Mark: event.mark(), Actor: dispatch.Actor(event.Actor), ContentSHA256: digest.ContentSHA256,
-			ApprovedSHA256: digest.ApprovedSHA256}, nil
+		return DispatchArtifact{Key: event.IssueKey, ArtifactID: artifact.ArtifactID, Kind: DispatchArtifactVersion, Version: artifact.Version.Number}, nil
 	case "ask.opened":
 		ask, err := decodeAskPayload(event, unread)
 		if err != nil {

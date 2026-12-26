@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -154,8 +153,8 @@ func pointLane(r *stepRecordsRig, now func() time.Time) {
 	w := &workflowRuntime{pool: r.st.Pool(), records: r.records, dispatchProject: r.cfg.Project,
 		stateDir: r.t.TempDir(), log: quietLogger(), now: now}
 	w.engine = workflow.New(r.records, workflow.Config{Project: r.cfg.Project, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Clock: now}, quietLogger(), w.workflowCore)
-	out := w.newOutbox(nil, nil, nil, nil, false)
+		Clock: now}, quietLogger(), w.workflowCore)
+	out := w.newOutbox(nil, nil, nil, false)
 	if drained, _ := out.drain(r.t.Context(), r.key, record.LaneKinds(record.LaneCorePoint)); !drained {
 		r.t.Fatalf("the core-point lane of %s did not drain", r.key)
 	}

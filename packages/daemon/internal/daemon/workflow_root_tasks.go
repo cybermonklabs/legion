@@ -17,24 +17,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error) {
+func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error) {
 	if len(d.Resume) > 0 {
 		task, err := w.resumeTaskNow(ctx, c, d)
 		if err != nil {
-			return "", nil, nil, err
+			return "", nil, err
 		}
-		task, news, err := w.narrowedNews(ctx, c, d, task)
-		if err != nil {
-			return "", nil, nil, err
-		}
-		return task, d.Kept, news, nil
+		return task, d.Kept, nil
 	}
 	if len(d.Kept) == 0 {
-		return d.Task, d.Kept, d.News, nil
+		return d.Task, d.Kept, nil
 	}
 	var named record.KeptDecisions
 	if err := json.Unmarshal(d.Kept, &named); err != nil {
-		return "", nil, nil, fmt.Errorf("decode what the task held for %s names: %w", c.Token, err)
+		return "", nil, fmt.Errorf("decode what the task held for %s names: %w", c.Token, err)
 	}
 	var stays record.KeptDecisions
 	var decided string
@@ -47,11 +43,7 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 		if err != nil {
 			return err
 		}
-		stays, left, root = record.KeptDecisions{KeptApproval: named.KeptApproval}, nil, nil
-		// kept for one release: design-gate-rows
-		if stays.Step != "" && !stays.Step.Valid() {
-			stays.KeptApproval = record.KeptApproval{}
-		}
+		stays, left, root = record.KeptDecisions{}, nil, nil
 		for _, mark := range named.Decisions {
 			if !slices.Contains(holds, mark.Ref) {
 				continue
@@ -66,24 +58,14 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 			}
 			stays.Decisions = append(stays.Decisions, mark)
 		}
-		gates, err := workflow.ForgetSuperseded(ctx, tx, w.records, w.gatedSteps, c.Tree, stays)
-		if err != nil {
-			return err
-		}
-		decided, stays = workflow.KeptDecisionsTask(gates, w.gatedSteps, c.Tree, stays)
-		if workflow.KeptApprovalWithheld(gates, w.gatedSteps, c.Tree, named.KeptApproval) {
-			if err := w.records.ReleaseHeldApproval(ctx, tx, c.Token, d.ID, c.Tree, named.KeptApproval); err != nil {
-				return err
-			}
-		}
-		narrowed = len(stays.Decisions) != len(named.Decisions) || stays.KeptApproval != named.KeptApproval ||
-			!strings.Contains(d.Task, decided)
+		decided = workflow.KeptDecisionsTask(c.Tree, stays)
+		narrowed = len(stays.Decisions) != len(named.Decisions) || !strings.Contains(d.Task, decided)
 		if narrowed {
 			if root, err = w.records.Issue(ctx, tx, c.Tree); err != nil {
 				return err
 			}
 			if root != nil {
-				if start, err = workflow.ArchitectStartOf(ctx, tx, w.records, w.renames(), w.gatedSteps, *root); err != nil {
+				if start, err = workflow.ArchitectStartOf(ctx, tx, w.records, w.renames(), *root); err != nil {
 					return err
 				}
 			}
@@ -97,47 +79,26 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 		}
 		return w.engine.CatchUpTheTreesOwed(ctx, tx, trees, time.Now().UTC())
 	}); err != nil {
-		return "", nil, nil, fmt.Errorf("read what the task held for %s still names of %s's tree: %w", c.Token, c.Tree, err)
+		return "", nil, fmt.Errorf("read what the task held for %s still names of %s's tree: %w", c.Token, c.Tree, err)
 	}
 	if !narrowed {
-		return d.Task, d.Kept, d.News, nil
+		return d.Task, d.Kept, nil
 	}
 	task := decided
 	if root != nil {
 		task = workflow.NarrowRootTask(start, d.Entry, decided)
 	}
 	if task == "" {
-		return "", nil, nil, nil
+		return "", nil, nil
 	}
 	var kept []byte
-	if len(stays.Decisions) > 0 || stays.Approved != 0 {
+	if len(stays.Decisions) > 0 {
 		var err error
 		if kept, err = keptJSON(&stays); err != nil {
-			return "", nil, nil, fmt.Errorf("encode what the task held for %s still names: %w", c.Token, err)
+			return "", nil, fmt.Errorf("encode what the task held for %s still names: %w", c.Token, err)
 		}
 	}
-	task, news, err := w.narrowedNews(ctx, c, d, task)
-	if err != nil {
-		return "", nil, nil, err
-	}
-	return task, kept, news, nil
-}
-
-func (w *workflowRuntime) narrowedNews(ctx context.Context, c supervise.Claim, d supervise.Delivery, task string) (string, []byte, error) {
-	if len(d.News) == 0 {
-		return task, nil, nil
-	}
-	carried, err := heldNews(c, d.News)
-	if err != nil {
-		return "", nil, err
-	}
-	carried.Task = task
-	narrowed := d
-	if narrowed.News, err = json.Marshal(carried); err != nil {
-		return "", nil, fmt.Errorf("encode the news the narrowed task held for %s carries: %w", c.Token, err)
-	}
-	narrowed.Task = task
-	return w.designNews(ctx, c, narrowed)
+	return task, kept, nil
 }
 
 func (w *workflowRuntime) resumeTaskNow(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, error) {
@@ -148,10 +109,10 @@ func (w *workflowRuntime) resumeTaskNow(ctx context.Context, c supervise.Claim, 
 	var task string
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		task, err = workflow.ResumeAwaitedRootTask(ctx, tx, w.records, c.Tree, waiting, w.gatedSteps)
+		task, err = workflow.ResumeAwaitedRootTask(ctx, tx, w.records, c.Tree, waiting)
 		return err
 	}); err != nil {
-		return "", fmt.Errorf("read how the gate of %s stands for its resume task: %w", c.Tree, err)
+		return "", fmt.Errorf("read the ask of %s for its resume task: %w", c.Tree, err)
 	}
 	return task, nil
 }

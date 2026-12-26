@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -39,7 +38,7 @@ func appliedEvents(t *testing.T, state record.PullRequestState, facts ...intake.
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer,
 		Decision: &record.ReviewDecision{State: "approved", Head: "head-c"}})
 	for i, fact := range facts {
-		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", fmt.Sprintf("step-%d", i), fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", fmt.Sprintf("step-%d", i), fact, testEngine(nil), admissionStub{}); err != nil {
 			t.Fatalf("step %d: %v", i, err)
 		}
 	}
@@ -185,7 +184,7 @@ func TestAReopenThatNamesNoHeadKeepsTheRecordedHead(t *testing.T) {
 			t.Fatalf("after the reopen the pull request is %+v, want %+v", got, want)
 		}
 		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "push-head-d", intake.Push{Repo: "sjawhar/legion",
-			Branch: "legion/LEGION-208", Before: "head-c", After: "head-d"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			Branch: "legion/LEGION-208", Before: "head-c", After: "head-d"}, testEngine(nil), admissionStub{}); err != nil {
 			t.Fatal(err)
 		}
 		seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -210,15 +209,15 @@ func TestALateOpenedOfAPullRequestAnEarlierGenerationClearedRecordsNothing(t *te
 		fact     intake.Fact
 		reopened bool
 	}{
-		{name: "a closed pull request's late opened", seed: record.PullRequestClosed, engine: testEngine(config.DesignGateRootIssues, nil),
+		{name: "a closed pull request's late opened", seed: record.PullRequestClosed, engine: testEngine(nil),
 			fact: lateOpened("head-a", lateApplied.Add(-time.Hour))},
-		{name: "a merged pull request's late opened", seed: record.PullRequestMerged, engine: testEngine(config.DesignGateRootIssues, nil),
+		{name: "a merged pull request's late opened", seed: record.PullRequestMerged, engine: testEngine(nil),
 			fact: lateOpened("head-a", lateApplied.Add(-time.Hour))},
-		{name: "a closed pull request's late reopen", seed: record.PullRequestClosed, engine: testEngine(config.DesignGateRootIssues, nil),
+		{name: "a closed pull request's late reopen", seed: record.PullRequestClosed, engine: testEngine(nil),
 			fact: lateReopened("head-b", lateApplied.Add(-30*time.Minute))},
 		{name: "a late opened under the name the repository moved to", seed: record.PullRequestClosed, engine: renamedEngine(renamedLegion),
 			fact: intake.PullRequestOpened{Repo: "cybermonklabs/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head-a", UpdatedAt: lateApplied.Add(-time.Hour)}},
-		{name: "a reopen after the clear", seed: record.PullRequestClosed, engine: testEngine(config.DesignGateRootIssues, nil),
+		{name: "a reopen after the clear", seed: record.PullRequestClosed, engine: testEngine(nil),
 			fact: lateReopened("head-d", lateApplied.Add(time.Hour)), reopened: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -257,7 +256,7 @@ func TestALateOpenedUnderTheNewNameOfAPullRequestClearedUnderTheOldRecordsNothin
 		}
 		return nil
 	})
-	apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	apply := githubFacts(t, pool, testEngine(nil))
 	lateChangesNothing(t, pool, apply, "late", intake.PullRequestOpened{Repo: to, Number: 42, Branch: "legion/LEGION-208",
 		HeadSHA: "head-a", UpdatedAt: lateApplied.Add(-time.Hour)})
 }
@@ -268,5 +267,5 @@ func clearLateGeneration(t *testing.T, tx pgx.Tx, at time.Time) error {
 	if err != nil {
 		return err
 	}
-	return testEngine(config.DesignGateRootIssues, nil).ClearGeneration(t.Context(), tx, *issue, at)
+	return testEngine(nil).ClearGeneration(t.Context(), tx, *issue)
 }

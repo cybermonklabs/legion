@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -44,15 +43,15 @@ func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
 	}
 }
 
-func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error) {
+func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d supervise.Delivery) (string, error) {
 	if c.WorkingRepository == nil {
-		return d.Task, d.News, nil
+		return d.Task, nil
 	}
 	rewrite := func(task string) string { return w.engine.WorkingCopyAtSend(task, c.Issue, *c.WorkingRepository) }
 	if c.Locator != nil && c.Locator.Sandbox != nil && w.virtualWorkspaceOf != nil {
 		virtual, err := w.virtualWorkspaceOf(*c.Locator)
 		if err != nil {
-			return "", nil, fmt.Errorf("read the receiving pod's workspace: %w", err)
+			return "", fmt.Errorf("read the receiving pod's workspace: %w", err)
 		}
 		dir := func(name string, repo ghrepo.Repository) string {
 			_, _, task := strings.Cut(name, ".")
@@ -67,24 +66,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 			return w.engine.WorkingCopyAtSendIn(task, c.Issue, *c.WorkingRepository, dir)
 		}
 	}
-	task := rewrite(d.Task)
-	if len(d.News) == 0 {
-		return task, d.News, nil
-	}
-	carried, err := heldNews(c, d.News)
-	if err != nil {
-		return "", nil, err
-	}
-	own := rewrite(carried.Task)
-	if own == carried.Task {
-		return task, d.News, nil
-	}
-	carried.Task = own
-	news, err := json.Marshal(carried)
-	if err != nil {
-		return "", nil, fmt.Errorf("encode the news the task held for %s carries: %w", c.Token, err)
-	}
-	return task, news, nil
+	return rewrite(d.Task), nil
 }
 
 func (w *workflowRuntime) identityAs(ctx context.Context, app appauth.AppRole, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {

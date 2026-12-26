@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -57,7 +56,6 @@ type Settings struct {
 	DispatchTokenBroker                     bool                       `json:"dispatch_token_broker,omitempty"`
 	BlockerMergeEndsWait                    bool                       `json:"blocker_merge_ends_wait,omitempty"`
 	Projects                                map[string]ProjectSettings `json:"projects"`
-	Gates                                   GatesSettings              `json:"gates"`
 	GitHubApps                              *GitHubAppsSettings        `json:"github_apps,omitempty"`
 	LingerHours                             float64                    `json:"linger_hours"`
 	ProductionCheckHours                    float64                    `json:"production_check_hours"`
@@ -288,10 +286,6 @@ type RepositoryRenameSettings struct {
 	To   string `json:"to"`
 }
 
-type GatesSettings struct {
-	Design []record.DesignStep `json:"design"`
-}
-
 type GitHubAppsSettings struct {
 	Implement GitHubAppSettings `json:"implement"`
 	Review    GitHubAppSettings `json:"review"`
@@ -352,7 +346,6 @@ func SettingsOf(cfg config.Config) Settings {
 		DispatchTokenBroker:                     cfg.DispatchTokenBroker,
 		BlockerMergeEndsWait:                    cfg.BlockerMergeEndsWait,
 		Projects:                                make(map[string]ProjectSettings, len(cfg.Projects)),
-		Gates:                                   GatesSettings{Design: append([]record.DesignStep{}, cfg.Gates.Steps()...)},
 		LingerHours:                             cfg.Linger.Hours(),
 		ProductionCheckHours:                    cfg.ProductionCheckBound.Hours(),
 		PodUpdateGraceMinutes:                   cfg.PodUpdateGrace.Minutes(),

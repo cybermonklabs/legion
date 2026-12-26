@@ -138,8 +138,8 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 	own := record.SuperviseRequest{Op: "start", Role: claim.RoleReviewer, Task: wake}
 	second := own
 	second.Claim = reviewer2
-	news := record.SuperviseRequest{Op: "start", Role: claim.RoleReviewer, Task: "The approved spec moved.", PlanTask: "a",
-		Phase: phase.Reviewing, News: true}
+	unentered := record.SuperviseRequest{Op: "start", Role: claim.RoleReviewer, Task: "Look at the review again.", PlanTask: "a",
+		Phase: phase.Reviewing}
 	rows := []record.PhaseRow{reviewer("a", 3, 1, "head-a"), reviewer("b", 3, 2, "head-b")}
 	for _, tc := range []struct {
 		name     string
@@ -149,16 +149,16 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 	}{
 		{"a wake of a's reviewer, whose entry came first", 3, 3, own, reviewround.RoundSentence("head-a")},
 		{"a wake of b's reviewer-2, whose entry came last", 3, 3, second, reviewround.RoundSentence("head-b")},
-		{"a start for news of a's reviewer's step", 3, 3, news, reviewround.RoundSentence("head-a")},
+		{"a start of a's reviewer's step that names no entry", 3, 3, unentered, reviewround.RoundSentence("head-a")},
 		{"a wake of a's reviewer while b's tester stands first", 3, 2, own, reviewround.RoundSentence("head-a")},
 		{"a wake of b's reviewer-2 while b stands at its tester's step", 3, 2, second, reviewround.RoundSentence("")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			issue, stored := roundIssue(t, tc.aAt, tc.bAt)
-			got, err := RoundTask(context.Background(), nil, taskRecordsAt(t, issue, stored, rows), roundKey, &tc.start)
+			got, err := roundTaskOnPlan(context.Background(), nil, taskRecordsAt(t, issue, stored, rows), roundKey, &tc.start, nil)
 			if err != nil {
-				t.Fatalf("RoundTask: %v", err)
+				t.Fatalf("roundTaskOnPlan: %v", err)
 			}
 			if want := tc.start.Task + tc.round; got != want {
 				t.Errorf("the reviewer of %s standing in %s is told %q, want %q", roundKey, issue.Phase, got, want)
@@ -187,9 +187,9 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 				running = []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 3, Role: "reviewer", Agent: "reviewer", At: 3}}
 			}
 			issue.Running = record.RunningOf(record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, tc.stored != nil, running)
-			got, err := RoundTask(context.Background(), nil, taskRecordsAt(t, issue, tc.stored, tc.rows), roundKey, &own)
+			got, err := roundTaskOnPlan(context.Background(), nil, taskRecordsAt(t, issue, tc.stored, tc.rows), roundKey, &own, nil)
 			if err != nil {
-				t.Fatalf("RoundTask: %v", err)
+				t.Fatalf("roundTaskOnPlan: %v", err)
 			}
 			if want := wake + tc.round; got != want {
 				t.Errorf("the reviewer of %s is told %q, want %q, as before", roundKey, got, want)
@@ -215,8 +215,8 @@ func TestAPlanRolesReviewNamesOnlyTheRoundOfItsSelectedRun(t *testing.T) {
 		{name: "the second claim", bAt: 3,
 			start: record.SuperviseRequest{Role: "critic", Claim: agentClaim(t, roundKey, "reviewer-2"), Task: work},
 			want:  work + reviewedPartOf(stepCommitY)},
-		{name: "news of the first task while the second tests", bAt: 2,
-			start: record.SuperviseRequest{Role: "critic", PlanTask: "a", News: true, Task: work},
+		{name: "a start of the first task that names no claim, while the second tests", bAt: 2,
+			start: record.SuperviseRequest{Role: "critic", PlanTask: "a", Task: work},
 			want:  work + reviewedPartOf(stepCommitX)},
 		{name: "the second task left its review step", bAt: 2,
 			start: record.SuperviseRequest{Role: "critic", Claim: agentClaim(t, roundKey, "reviewer-2"), Task: work},
@@ -271,7 +271,7 @@ func TestAPlanRolesReviewNamesOnlyTheRoundOfItsSelectedRun(t *testing.T) {
 					}
 				}
 			}
-			got, err := RoundTask(t.Context(), nil, records, roundKey, &tc.start)
+			got, err := roundTaskOnPlan(t.Context(), nil, records, roundKey, &tc.start, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

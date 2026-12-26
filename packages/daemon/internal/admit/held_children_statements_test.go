@@ -7,8 +7,6 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -46,7 +44,7 @@ func TestAFactJudgesHeldChildrenWithAsManyStatementsWhateverNumberOfTreesHoldOne
 		}
 		t.Logf("a fact with %d trees holding a child sent %d statements", trees, sent)
 		if child := issue(t, pool, "LEGION-201"); child.Phase != phase.Admitted {
-			t.Fatalf("the held child = %s, want it still admitted: its tree has no open gate", child.Phase)
+			t.Fatalf("the held child = %s, want it still admitted: its tree's root waits behind its blocker", child.Phase)
 		}
 		assertSlots(t, pool, nil)
 		return sent
@@ -56,44 +54,5 @@ func TestAFactJudgesHeldChildrenWithAsManyStatementsWhateverNumberOfTreesHoldOne
 	few, lots := run(t, 1), run(t, many)
 	if lots != few {
 		t.Errorf("a fact sent %d statements with %d trees holding a child, %d with 1; want as many", lots, many, few)
-	}
-}
-
-func TestOneFactStartsTheChildOfTheTreeWhoseGateIsOpenAndLeavesTheOtherHeld(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	closed, open := "LEGION-300", "LEGION-400"
-	closedChild, openChild := "LEGION-307", "LEGION-407"
-	for _, tree := range []struct{ root, child string }{{closed, closedChild}, {open, openChild}} {
-		root, child := tree.root, tree.child
-		seedSlotted(t, pool, root, root)
-		putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Project: testProject, Title: child, Tree: root, Parent: &root, Phase: phase.Admitted, Generation: 1,
-			Status: "todo", Rank: root + "-B", LastDispatchSeq: 1})
-		seedMirror(t, pool, child, "todo")
-	}
-	approved := 2
-	inTx(t, pool, func(tx pgx.Tx) {
-		records := record.NewStore()
-		if err := records.PutGate(context.Background(), tx, record.DesignGate{Issue: open, ArtifactID: "spec-open", LatestVersion: 2, ApprovedVersion: &approved}); err != nil {
-			t.Fatalf("put the open gate: %v", err)
-		}
-		if err := records.PutGate(context.Background(), tx, record.DesignGate{Issue: closed, ArtifactID: "spec-closed", LatestVersion: 3, ApprovedVersion: &approved}); err != nil {
-			t.Fatalf("put the closed gate: %v", err)
-		}
-	})
-
-	admission := newAdmission(t, 4, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	fact := intake.DispatchArtifact{Key: open, ArtifactID: "spec-open", Kind: intake.DispatchArtifactVersion, Version: 2}
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "a document version", fact,
-		blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission); err != nil {
-		t.Fatalf("apply a fact with one open and one closed tree: %v", err)
-	}
-
-	if started := issue(t, pool, openChild); started.Phase != phase.Planning {
-		t.Errorf("the child of the tree whose gate is open = %s, want it planning", started.Phase)
-	}
-	if held := issue(t, pool, closedChild); held.Phase != phase.Admitted {
-		t.Errorf("the child of the tree whose gate is closed = %s, want it still admitted", held.Phase)
 	}
 }

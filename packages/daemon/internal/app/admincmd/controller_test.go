@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -31,7 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -580,7 +578,7 @@ func TestOverlappingControllerStartsEachKeepTheirOwnPromptFile(t *testing.T) {
 		t.Fatalf("the held run of legion controller start = %d", code)
 	}
 	got, err := os.ReadFile(filepath.Join(c.record, "held-prompt"))
-	if err != nil || !strings.Contains(string(got), "Design gate steps: `spec`.") {
+	if err != nil || !strings.Contains(string(got), "Your role's GitHub App is installed on") {
 		t.Fatalf("the held run's Oh My Pi read %q (%v) from the prompt file it was handed, want the controller prompt: the other run's exit removed it", got, err)
 	}
 	secrets := filepath.Join(c.defaultDir, "secrets")
@@ -597,30 +595,7 @@ func TestOverlappingControllerStartsEachKeepTheirOwnPromptFile(t *testing.T) {
 }
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
-func TestControllerStartTellsTheControllerTheDaemonsGatedSteps(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		steps []record.DesignStep
-	}{
-		{"two steps", []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}},
-		{"off", config.DesignGateOff.Steps()},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			d := legiontest.NewControllerDaemonGated(t, tc.steps)
-			c := newControllerStart(t, d, controllerOptions{})
-			if code, _, errb := c.run(); code != 0 {
-				t.Fatalf("legion controller start = %d, stderr %q", code, errb)
-			}
-			if prompt, want := c.systemPrompt(), daemon.DesignGateFragment(tc.steps); !strings.Contains(prompt, want) {
-				t.Fatalf("Oh My Pi's system prompt = %q; want it to carry the daemon's sentence for the steps it answered, %q", prompt, want)
-			}
-		})
-	}
-}
-
-//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing.T) {
-	steps := config.DesignGateRootIssues.Steps()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatalf("compose the rebuilt prompts: %v", err)
@@ -639,7 +614,7 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 	} {
 		t.Run("a daemon that answers a file whose mode is "+tc.mode, func(t *testing.T) {
 			file := "---\nmode: " + tc.mode + "\n---\nthe controller's repository file\n"
-			d := legiontest.NewControllerDaemonWithOptions(t, legiontest.ControllerDaemonOptions{Steps: steps,
+			d := legiontest.NewControllerDaemonWithOptions(t, legiontest.ControllerDaemonOptions{
 				ControllerRepository: func(context.Context) (api.ControllerRepository, error) {
 					return api.ControllerRepository{Role: file, Skills: skills}, nil
 				}})
@@ -671,7 +646,7 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 				t.Fatalf("Oh My Pi's system prompt = %q; want no front matter in it", prompt)
 			}
 			preamble, at := strings.Index(prompt, runtime.RepositoryRolePreamble), strings.Index(prompt, "the controller's repository file")
-			addressing := strings.LastIndex(prompt, daemon.DesignGateFragment(steps))
+			addressing := strings.LastIndex(prompt, "Your role's GitHub App is installed on")
 			if preamble <= 0 || at <= preamble || addressing <= at {
 				t.Fatalf("Oh My Pi's system prompt holds the repository part at %d, the file at %d and the addressing at %d; want the part after the role text, then the file, then the addressing",
 					preamble, at, addressing)
@@ -693,7 +668,7 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 		})
 	}
 	t.Run("a daemon that answers none", func(t *testing.T) {
-		c := newControllerStart(t, legiontest.NewControllerDaemonGated(t, steps), controllerOptions{})
+		c := newControllerStart(t, legiontest.NewControllerDaemon(t), controllerOptions{})
 		if code, _, errb := c.run(); code != 0 {
 			t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 		}
@@ -708,8 +683,8 @@ func TestControllerStartsAddressingGainsTheReachItsAppGives(t *testing.T) {
 	tokens := newControllerCredentialTokens("ghs_first")
 	tokens.installOn("acme", "example-org")
 	d := legiontest.NewControllerDaemonWithOptions(t, legiontest.ControllerDaemonOptions{
-		Steps: config.DesignGateOff.Steps(), Tokens: tokens,
-		Repos: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, Repositories: []string{"acme/widgets"},
+		Tokens: tokens,
+		Repos:  []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, Repositories: []string{"acme/widgets"},
 	})
 	c := newControllerStart(t, d, controllerOptions{})
 	if code, _, errb := c.run(); code != 0 {
@@ -732,7 +707,7 @@ func TestControllerStartsAddressingNamesNeitherARenameAliasNorAnOwnerItsGhHoldsN
 	tokens.installOn("acme", "cybermonklabs")
 	tokens.refuse("acme")
 	d := legiontest.NewControllerDaemonWithOptions(t, legiontest.ControllerDaemonOptions{
-		Steps: config.DesignGateOff.Steps(), Tokens: tokens,
+		Tokens:       tokens,
 		Repos:        []ghrepo.Repository{ghrepo.MustParse("cybermonklabs/legion")},
 		Renames:      ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion")),
 		Repositories: []string{"cybermonklabs/legion"},
@@ -821,7 +796,6 @@ func TestControllerStartLaunchesWhereNoLiveRepositoryHasBothApps(t *testing.T) {
 	tokens := newControllerCredentialTokens("ghs_first")
 	tokens.installOn("example-org")
 	d := legiontest.NewControllerDaemonWithOptions(t, legiontest.ControllerDaemonOptions{
-		Steps:        config.DesignGateOff.Steps(),
 		Tokens:       tokens,
 		RawStateBody: `{"repositories":{"live":[{"repo":"acme/widgets","apps":{"implement":true,"review":false}}],"caches":[]}}`,
 	})
@@ -839,7 +813,7 @@ func TestControllerStartLaunchesWhereNoLiveRepositoryHasBothApps(t *testing.T) {
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartLaunchesWithNoLiveRepository(t *testing.T) {
-	d := legiontest.NewControllerDaemonWithOptions(t, legiontest.ControllerDaemonOptions{Steps: config.DesignGateOff.Steps(), Repositories: []string{}})
+	d := legiontest.NewControllerDaemonWithOptions(t, legiontest.ControllerDaemonOptions{Repositories: []string{}})
 	c := newControllerStart(t, d, controllerOptions{})
 	if code, _, errb := c.run(); code != 0 {
 		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
@@ -877,35 +851,6 @@ func TestControllerStartNeverMintsWithoutTheSiblingLegion(t *testing.T) {
 	}
 	c.wantNoMintRequest()
 	c.wantNothingLaunchedOrWritten(c.defaultDir)
-}
-
-func TestControllerSecretWithoutTheConfiguredStepsIsRefused(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ body, want string }{
-		{`{"secret":"s"}`, "answered no design gate steps (designGateSteps); upgrade the daemon"},
-		{`{"secret":"s","designGateSteps":null}`, "answered no design gate steps (designGateSteps); upgrade the daemon"},
-		{`{"secret":"s","designGateSteps":["decisions","spec"]}`, `answered design gate step "decisions", not 'criteria' or 'spec'; upgrade the daemon`},
-		{`{"secret":"s","designGateSteps":["sometimes"]}`, `answered design gate step "sometimes", not 'criteria' or 'spec'; upgrade the daemon`},
-	} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(tc.body))
-		}))
-		_, err := fetchControllerSecret(context.Background(), server.URL, legiontest.ControllerOperatorToken, api.DaemonAPIVersion())
-		server.Close()
-		if err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Fatalf("fetchControllerSecret(%s) error = %v; want it to name %q", tc.body, err, tc.want)
-		}
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"secret":"s","designGateSteps":[],"watchedWorkflows":[]}`))
-	}))
-	defer server.Close()
-	answer, err := fetchControllerSecret(context.Background(), server.URL, legiontest.ControllerOperatorToken, api.DaemonAPIVersion())
-	if err != nil || answer.Secret != "s" || answer.DesignGateSteps == nil || len(answer.DesignGateSteps) != 0 {
-		t.Fatalf("fetchControllerSecret of the empty list = %+v, %v; want the secret and a list that gates nothing", answer, err)
-	}
 }
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).

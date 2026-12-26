@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -30,7 +29,7 @@ func unstartedChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRec
 	records := record.NewStore()
 	logs := &bytes.Buffer{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
-	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories}, log, workflowtest.Core)
 	handlers := []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admit.New(records, engine, 2, testDispatchProject, log)}
 	statuses := &statusRecorder{}
 	h.serveWith(Options{
@@ -45,12 +44,6 @@ func unstartedChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRec
 	h.recordIssue(record.Issue{Key: statusChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: statusRoot, Parent: &root,
 		Project: testDispatchProject, Title: "the held child", Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo",
 		Rank: "B", HandedOver: true, LastDispatchSeq: 4})
-	approved := 1
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutGate(context.Background(), tx, record.DesignGate{Issue: statusRoot, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1, ApprovedVersion: &approved})
-	}); err != nil {
-		t.Fatalf("seed the accepted tree: %v", err)
-	}
 	h.openTree(t, testDispatchProject, statusRoot)
 	statuses.issues = map[string]dispatch.Issue{
 		statusRoot:  {Key: statusRoot, ResolvedRepo: "acme/widgets", Title: statusRoot, Status: "retro", Rank: "A", Labels: []string{"legion"}, HandedOver: true, LastSeq: 3},
@@ -100,8 +93,8 @@ func TestARerunUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
 	}
 
 	child := recordedChild(t, h, statusChild)
-	if child == nil || child.Status != "todo" || child.Phase != phase.Admitted || child.Tree != statusRoot {
-		t.Errorf("the reran child = %#v, want it todo at admitted in %s's tree", child, statusRoot)
+	if child == nil || child.Status != "in_progress" || child.Phase != phase.Planning || child.Tree != statusRoot {
+		t.Errorf("the reran child = %#v, want it in_progress at planning in %s's tree: nothing holds its first phase", child, statusRoot)
 	}
 	if got := backlogWrites(t, h, statusChild); got != 0 {
 		t.Errorf("backlog writes queued for %s = %d, want none: its rerun is the architect's, not a hand-over of a closed tree arriving late", statusChild, got)

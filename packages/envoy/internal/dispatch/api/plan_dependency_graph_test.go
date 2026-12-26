@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -35,7 +36,7 @@ func newDependencyPlanIssue(t *testing.T, tour *routeTour, tasks ...string) depe
 	spec.WriteString("## Prose\n\nThis passage is not a task.\n\n")
 	var planTasks []map[string]any
 	for _, task := range tasks {
-		spec.WriteString(":::plan_task{#" + task + "}\nCarry out " + task + ".\n:::\n\n")
+		spec.WriteString(":::plan_task{#" + task + " role=\"implementer\" merges=\"false\"}\nCarry out " + task + ".\n:::\n\n")
 		planTasks = append(planTasks, graphTask(task))
 	}
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]string{
@@ -50,6 +51,14 @@ func newDependencyPlanIssue(t *testing.T, tour *routeTour, tasks ...string) depe
 
 func graphTask(id string, needs ...string) map[string]any {
 	return map[string]any{"id": id, "role": "implementer", "needs": needs, "merges": false}
+}
+
+func dependencyTaskEdit(id string, merges bool, needs ...string) map[string]any {
+	attributes := map[string]any{"role": "implementer", "merges": strconv.FormatBool(merges)}
+	if len(needs) != 0 {
+		attributes["needs"] = needs
+	}
+	return map[string]any{"op": "retype", "block": id, "type": "plan_task", "attributes": attributes}
 }
 
 func (rig dependencyPlanIssue) selection(t *testing.T, id string, generation int, tasks ...map[string]any) *http.Request {
@@ -523,31 +532,48 @@ func TestPlanDependencyCyclesWithParentWrites(t *testing.T) {
 }
 
 func TestPlanDependencyMergeChangesWholeIssueMilestone(t *testing.T) {
+	t.Cleanup(pmdoc.CreateStagedForTest())
 	tour := newRouteTour(t)
 	producer := newDependencyPlanIssue(t, tour, "first", "second")
 	consumer := newDependencyPlanIssue(t, tour, "work")
 	producerPlan, consumerPlan := uuid.NewString(), uuid.NewString()
 	first := graphTask("first")
 	first["merges"] = true
-	wantStatus(t, "one separately merging task", tour.serve(producer.selection(t, producerPlan, 2, first,
-		graphTask("second", consumer.need("work")))), http.StatusOK)
-	wantStatus(t, "independent merge releases a whole-issue wait", tour.serve(consumer.selection(t, consumerPlan, 2,
-		graphTask("work", "dispatch://"+producer.issue.Key))), http.StatusOK)
-	second := graphTask("second", consumer.need("work"))
+	waitForConsumer := consumer.need("work")
+	producerVersion := editSpec(t, tour.handler, producer.issue.Key, []map[string]any{
+		dependencyTaskEdit("first", true),
+		dependencyTaskEdit("second", false, waitForConsumer),
+	})
+	wantStatus(t, "one separately merging task", tour.serve(producer.versionSelection(t, producerPlan, 2, producerVersion.Number,
+		first, graphTask("second", waitForConsumer))), http.StatusOK)
+	waitForProducer := "dispatch://" + producer.issue.Key
+	consumerVersion := editSpec(t, tour.handler, consumer.issue.Key, []map[string]any{
+		dependencyTaskEdit("work", false, waitForProducer),
+	})
+	wantStatus(t, "independent merge releases a whole-issue wait", tour.serve(consumer.versionSelection(t, consumerPlan, 2,
+		consumerVersion.Number, graphTask("work", waitForProducer))), http.StatusOK)
+	second := graphTask("second", waitForConsumer)
 	second["merges"] = true
-	assertPlanDependencyRefusal(t, tour.serve(producer.selection(t, uuid.NewString(), 3, first, second)), "cycle")
+	cyclicVersion := editSpec(t, tour.handler, producer.issue.Key, []map[string]any{
+		dependencyTaskEdit("second", true, waitForConsumer),
+	})
+	assertPlanDependencyRefusal(t, tour.serve(producer.versionSelection(t, uuid.NewString(), 3, cyclicVersion.Number, first, second)), "cycle")
 	producer.assertSelected(t, producerPlan)
 }
 
 func TestQualifiedTaskDependencyUsesOriginalAttempt(t *testing.T) {
+	t.Cleanup(pmdoc.CreateStagedForTest())
 	tour := newRouteTour(t)
 	producer := newDependencyPlanIssue(t, tour, "work")
 	consumer := newDependencyPlanIssue(t, tour, "work", "independent")
-	task := graphTask("work")
-	task["repository"] = "example/producer"
-	wantStatus(t, "select the producer's repository", tour.serve(producer.selection(t, uuid.NewString(), 2, task)), http.StatusOK)
-	wantStatus(t, "select the qualified waiter", tour.serve(consumer.selection(t, uuid.NewString(), 2,
-		graphTask("work", producer.need("work")), graphTask("independent"))), http.StatusOK)
+	setDefaultRepository(t, tour.handler, legionProjectOf(producer.issue.Key), "example/producer")
+	wantStatus(t, "select the producer's repository", tour.serve(producer.selection(t, uuid.NewString(), 2, graphTask("work"))), http.StatusOK)
+	need := producer.need("work")
+	consumerVersion := editSpec(t, tour.handler, consumer.issue.Key, []map[string]any{
+		dependencyTaskEdit("work", false, need),
+	})
+	wantStatus(t, "select the qualified waiter", tour.serve(consumer.versionSelection(t, uuid.NewString(), 2, consumerVersion.Number,
+		graphTask("work", need), graphTask("independent"))), http.StatusOK)
 	source := selectedDependencyTaskPath(t, producer, "work")
 	waiter := selectedDependencyTaskPath(t, consumer, "work")
 	other := selectedDependencyTaskPath(t, consumer, "independent")

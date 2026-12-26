@@ -75,11 +75,10 @@ func TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMar
 	}
 
 	answeredAt := time.Date(2026, 11, 18, 7, 0, 0, 0, time.UTC)
-	wait := record.Awaiting{GateVersion: 4, Artifact: "artifact-209", AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByChanges,
-		AnsweredDetail: `version 4: "name the rollback path"`, AnsweredDocument: &record.AnsweredDocument{Version: 4},
-		Since: record.EventMark{Seq: 10, At: answeredAt.Add(-time.Hour)}}
+	wait := record.Awaiting{Ask: "ask-2", AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByAsk,
+		AnsweredDetail: "name the rollback path", Since: record.EventMark{Seq: 10, At: answeredAt.Add(-time.Hour)}}
 	want := phaseRowOf(t, store, "LEGION-209", claim.RoleArchitect)
-	want.Entry, want.EntryTask, want.EntryAwaiting = 2, "A person requested changes to your spec on LEGION-209.", &wait
+	want.Entry, want.EntryTask, want.EntryAwaiting = 2, "A person answered your ask ask-2 on LEGION-209.", &wait
 	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPhase(ctx, tx, want)
 	}); err != nil {

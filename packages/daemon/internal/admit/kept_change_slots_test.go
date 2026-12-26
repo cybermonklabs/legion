@@ -29,7 +29,6 @@ func ksParkedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	root.LingerUntil = new(fixedNow.Add(-time.Hour))
 	putIssue(t, pool, root)
 	mnwSnapshot(t, pool, mnwRoot)
-	mnwGate(t, pool, mnwRoot)
 	seedLifecycle(t, pool, mnwRoot)
 	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the parked tree's cleanup", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		reserved, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", mnwRoot, treelifecycle.AuthorityWorkflow)
@@ -61,7 +60,7 @@ func ksParkedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	}
 }
 
-func ksTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) (live, lingers bool) {
+func ksTree(t *testing.T, pool *pgxpool.Pool) (live, lingers bool) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
 		store := record.NewStore()
@@ -69,7 +68,7 @@ func ksTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) (live, linge
 		if err != nil || root == nil {
 			t.Fatalf("read %s: %v (%v)", mnwRoot, root, err)
 		}
-		if live, err = record.TreeLive(context.Background(), store, tx, *root, admission.engine.GatedSteps()); err != nil {
+		if live, err = record.TreeLive(context.Background(), store, tx, *root); err != nil {
 			t.Fatalf("read whether the tree of %s is live: %v", mnwRoot, err)
 		}
 		lingers = root.Lingers()
@@ -140,7 +139,7 @@ func ksStartedNoAgent(t *testing.T, pool *pgxpool.Pool, admission *Admission, ma
 	t.Helper()
 	got := issue(t, pool, mnwChild)
 	requests := mnwRequests(t, pool, mnwChild)
-	live, lingers := ksTree(t, pool, admission)
+	live, lingers := ksTree(t, pool)
 	slot := holdsSlot(t, pool, mnwChild)
 	starts := ksStarts(t, pool, mark)
 	t.Logf("%s: %s in %s (%s, own state %s) at generation %d, change %d; requests %+v; tree live %t, lingers %t; slot %t, starts %v",
@@ -169,7 +168,7 @@ func TestAKeptChildChangeTheTickStartsInATreeThatIsNotLiveRunsNoAgentOutsideASlo
 		seedSlotted(t, pool, blocker, "A")
 	}
 	ksParkedTree(t, pool, admission)
-	if live, lingers := ksTree(t, pool, admission); live || !lingers {
+	if live, lingers := ksTree(t, pool); live || !lingers {
 		t.Fatalf("the parked tree of %s is live %t, lingers %t; want it lingering and not live", mnwRoot, live, lingers)
 	}
 	mark := ksOutboxMark(t, pool)
@@ -194,7 +193,7 @@ func TestAKeptChildChangeTheTickStartsInATreeThatIsNotLiveRunsNoAgentOutsideASlo
 		mnwMoves(t, pool, admission, mnwMove(blocker, "", "done", int64(i+1), "person"))
 	}
 	root := issue(t, pool, mnwRoot)
-	live, lingers := ksTree(t, pool, admission)
+	live, lingers := ksTree(t, pool)
 	t.Logf("before the tick: %s at generation %d, change %d, labelled %t, slot %t; tree live %t, lingers %t; slots %+v", mnwRoot,
 		root.Generation, root.NextChange, root.HandedOver, holdsSlot(t, pool, mnwRoot), live, lingers, slots(t, pool))
 	if root.Generation != 2 || root.NextChange != 2 || root.HandedOver || live || lingers || len(slots(t, pool)) != 0 {
@@ -217,7 +216,7 @@ func TestAKeptChildChangeTheTickStartsInATreeThatIsNotLiveRunsNoAgentOutsideASlo
 	mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+3, "person"))
 	ksTick(t, pool, admission, "ks-tick-3")
 	got := issue(t, pool, mnwChild)
-	live, lingers = ksTree(t, pool, admission)
+	live, lingers = ksTree(t, pool)
 	slot := holdsSlot(t, pool, mnwChild)
 	starts := ksStarts(t, pool, mark)
 	t.Logf("after the label comes back and the next tick: %s in %s (%s) at generation %d, change %d; tree live %t, lingers %t; slot %t, starts %v",

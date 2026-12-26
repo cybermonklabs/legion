@@ -57,7 +57,7 @@ flowchart LR
 ## Where to go next
 
 - [Concepts](/legion/legion/concepts/): the controller, the architect, the task workers,
-  admission, the design gate, handoffs, review, the architect's acceptance, the merge, the
+  admission, approval, handoffs, review, the architect's acceptance, the merge, the
   production check your project's `production_check` setting opens after it and the close when the
   issue's checks pass, and how they fit together.
 - [Using Legion](/legion/legion/using-legion/): hand an issue to Legion, approve its spec, review

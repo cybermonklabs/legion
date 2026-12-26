@@ -120,8 +120,8 @@ func (l *planRolesLive) planRoleRuns(plan string) {
 	}
 	var taken api.PlanRegisterResponse
 	decodeInto(t, "the answer of register_plan", body, &taken)
-	if taken.Plan.Version != 1 || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" || !slices.Equal(taken.Plan.Tasks[0].Steps, []string{"implementer", string(planProber)}) {
-		t.Fatalf("register_plan answered %s, want version 1 with one task a naming implementer and prober", body)
+	if taken.Plan.Version != 1 || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" || taken.Plan.Tasks[0].Role != string(claim.RoleImplementer) {
+		t.Fatalf("register_plan answered %s, want version 1 with one task a and its role, the implementer", body)
 	}
 	l.note("POST /legion/v1/plans/register with the architect's grant, version 1 of %s on %s: 200 %s", plan, l.key, strings.TrimSpace(body))
 	if err := l.walkImplementerProber(); err != nil {

@@ -230,7 +230,6 @@ func keptVersionRig(t *testing.T) (*waitRig, record.Issue) {
 		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LastDispatchSeq: 1}
 	seedIssue(t, rig.pool, root)
 	rig.seedChild(waitChild, phase.Merging, "retro")
-	approvedGate(t, rig, waitChild)
 	rig.mergeChild()
 	if child := rig.issue(waitChild); child.Phase != phase.Verifying {
 		t.Fatalf("%s after its merge stands in %s, want verifying", waitChild, child.Phase)

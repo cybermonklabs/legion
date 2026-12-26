@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -320,7 +319,7 @@ func TestWaitSettlementThroughDaemonEntryPoints(t *testing.T) {
 		assertDaemonSettlementWait(t, pool, local, "local-root-wait", "")
 
 		engine := workflow.New(ProjectRecords("CAPTURE"), workflow.Config{
-			Project: "CAPTURE", Steps: config.DesignGateRootIssues.Steps(),
+			Project: "CAPTURE",
 		}, quietLogger(), workflowtest.Core)
 		applyFact(t, pool, "test", "foreign-root-waits", intake.ControllerTick{}, workflow.WaitReconciler{Engine: engine})
 		assertDaemonSettlementWait(t, pool, foreign, "foreign-root-wait", "tree closed or lingers")

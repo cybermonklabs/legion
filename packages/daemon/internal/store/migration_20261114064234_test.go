@@ -41,9 +41,7 @@ func TestTheGateBasisArrivesWith20261114064234(t *testing.T) {
 		t.Fatalf("a view written before the migration = %v, want it refused for naming a column the table does not have", err)
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the gate basis: %v", err)
-	}
+	migrateThrough(t, store, gateRemovedVersion-1)
 
 	var carried int
 	if err := store.Pool().QueryRow(ctx, `select count(*) from design_gates where issue = 'LEGION-208'

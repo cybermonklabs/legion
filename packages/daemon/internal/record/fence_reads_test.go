@@ -31,8 +31,8 @@ var listedFencedReads = []string{
 	"record Postgres.Issues", "record Postgres.LiveIssues", "record Postgres.QueuedRootsUnder",
 	"record Postgres.SlottedIssues", "record Postgres.OpenPullRequestsOnBase", "record Postgres.Slots",
 	"record HeldTodoWake", "record Postgres.OpenPullRequests", "record Postgres.HolderClaims",
-	"record Postgres.AllPhases", "record Postgres.GatedIssues", "record Postgres.UnfinishedLanes",
-	"record Postgres.PendingStatusWrites", "record Postgres.Assignments", "record Postgres.TreeTold",
+	"record Postgres.AllPhases", "record Postgres.UnfinishedLanes",
+	"record Postgres.PendingStatusWrites", "record Postgres.Assignments",
 	"record Postgres.InitFlowBoot", "record Postgres.FlowRunsTx", "record Postgres.FlowReadingsTx",
 	"record FlowRepositoriesTx", "record FlowIssueFactsTx",
 }
@@ -81,16 +81,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			return err
 		},
 		"record HeldTodoWake": func(ctx context.Context, tx pgx.Tx) error { _, _, err := HeldTodoWake(ctx, tx, "TEST"); return err },
-		"record Postgres.BaselineAgentTold": func(ctx context.Context, tx pgx.Tx) error {
-			if treelock.ProjectRead(ctx) == nil {
-				if _, err := tx.Exec(ctx, fenceSeed+`;
-					insert into design_news_told (issue, audience, agent, session, versions, opening_owed, opening_seq, told_at)
-					values ('A-1', 'holder', '', '', '{}'::jsonb, false, 0, now())`); err != nil {
-					return err
-				}
-			}
-			return records.BaselineAgentTold(ctx, tx, "A-1", ToldAgent{Name: "agent-a", Session: "session-a"}, "A", time.Now())
-		},
 		"record Postgres.AncestorsOf": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.AncestorsOf(ctx, tx, "TEST", []string{"TEST-1"})
 			return err
@@ -100,10 +90,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 				Ref:   StepRef{task: TaskID{issue: "TEST-1", generation: 1, id: "default"}, kind: PlaceStep},
 				Claim: "legion-test-test-1-implementer", Role: "implementer",
 			}})
-			return err
-		},
-		"record Postgres.ArchitectStallsUntold": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{{Issue: "TEST-1", Tree: "TEST-1", Generation: 1}})
 			return err
 		},
 		"record Postgres.ReleaseHeldDecisions": func(ctx context.Context, tx pgx.Tx) error {
@@ -185,11 +171,11 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			return records.RetractCheckResultDefect(ctx, tx, "A-1", "test-check", rowID, "test-head", time.Now())
 		},
 		"record ReadLineFacts": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := ReadLineFacts(ctx, tx, records, "TEST", nil, nil)
+			_, err := ReadLineFacts(ctx, tx, records, "TEST", nil)
 			return err
 		},
 		"record ReadLineFactsUnder": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := ReadLineFactsUnder(ctx, tx, records, "TEST", nil, nil, SlotRule{})
+			_, err := ReadLineFactsUnder(ctx, tx, records, "TEST", nil, SlotRule{})
 			return err
 		},
 		"record Postgres.OpenPullRequestsOnBase": func(ctx context.Context, tx pgx.Tx) error {
@@ -198,15 +184,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		},
 		"record RenameCandidates": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := RenameCandidates(ctx, tx, "TEST", "acme/widgets", nil)
-			return err
-		},
-		"record ResetGatesAfterEarlierRelease": func(ctx context.Context, tx pgx.Tx) error {
-			if treelock.ProjectRead(ctx) == nil {
-				if _, err := tx.Exec(ctx, "insert into daemon_boot (project, started_at) values ('TEST', now())"); err != nil {
-					return err
-				}
-			}
-			_, err := ResetGatesAfterEarlierRelease(ctx, tx, records, "TEST", nil, time.Now())
 			return err
 		},
 		"record RunsAStep": func(ctx context.Context, tx pgx.Tx) error { _, err := RunsAStep(ctx, tx, "agent"); return err },
@@ -240,8 +217,6 @@ var silentRefusals = []string{
 	"record Postgres.CarryPlan",
 	"record Postgres.ClaimIntakeReplay",
 	"record Postgres.ClaimRow",
-	"record Postgres.ClearGeneration",
-	"record Postgres.ClearTreeGeneration",
 	"record Postgres.CloseIntakeGiveUp",
 	"record Postgres.CompleteMergeSnapshot",
 	"record Postgres.ControllerSession",
@@ -249,8 +224,6 @@ var silentRefusals = []string{
 	"record Postgres.Declare",
 	"record Postgres.DiscardIntakeGiveUps",
 	"record Postgres.Enqueue",
-	"record Postgres.EnqueueDesignGates",
-	"record Postgres.EnqueueGatedSteps",
 	"record Postgres.EnqueueID",
 	"record Postgres.EnqueueProjectController",
 	"record Postgres.EnqueueStart",
@@ -284,8 +257,6 @@ var silentRefusals = []string{
 	"record Postgres.PutAttestation",
 	"record Postgres.PutCheckRead",
 	"record Postgres.PutDefect",
-	"record Postgres.PutDesignChanges",
-	"record Postgres.PutDesignHistoryUnread",
 	"record Postgres.PutDispatchIssue",
 	"record Postgres.PutHandedOverRoot",
 	"record Postgres.PutHandover",
@@ -330,8 +301,10 @@ var silentRefusals = []string{
 	"store Store.IssueSuspension",
 	"store Store.MintControllerThen",
 	"store Store.PauseRefusesProjectRelease",
+	"store Store.RecordObservedTaskExit",
 	"store Store.RecordPodReplacement",
 	"store Store.RecordProjectRelease",
+	"store Store.RecordTaskTake",
 	"store Store.ReleaseIdleIssue",
 	"store Store.ReleaseIdleIssueTx",
 	"store Store.Resume",
@@ -350,14 +323,10 @@ var silentEmpty = []string{
 	"record Postgres.ClearWaitShown",
 	"record Postgres.ClearWaitWithdrawals",
 	"record Postgres.ControllerNoticesPending",
-	"record Postgres.DesignChangesOf",
-	"record Postgres.DesignHistoryUnreadOf",
 	"record Postgres.DispatchChildren",
 	"record Postgres.DispatchIssuesOf",
 	"record Postgres.EntryRuns",
-	"record Postgres.FillTold",
 	"record Postgres.ForgetKeptDecisions",
-	"record Postgres.Gates",
 	"record Postgres.IssuesByKey",
 	"record Postgres.IssuesOf",
 	"record Postgres.MarkEndedUnmerged",

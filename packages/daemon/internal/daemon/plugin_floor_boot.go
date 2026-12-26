@@ -32,7 +32,7 @@ func (s *supervision) raisePluginFloors(claims []supervise.Claim, bound time.Dur
 		}
 		if p := c.Pending; supervise.HoldsTask(p) && p.ConfirmedAt.IsZero() {
 			m, supervised := s.supervisor.Machine(c.Token)
-			if !supervised || p.Phase == "" || p.NewsOnly {
+			if !supervised || p.Phase == "" {
 				continue
 			}
 			call, done := context.WithTimeout(pass, bootCallBound(pass))

@@ -19,9 +19,9 @@ func rootsNextChange(t *testing.T, pool *pgxpool.Pool, root string) record.Issue
 	raised.Generation++
 	putIssue(t, pool, raised)
 	after := readRoot(t, pool, root)
-	if after.Generation != before.Generation+1 || after.ArchitectGeneration() != before.ArchitectGeneration() {
+	if after.Generation != before.Generation+1 || after.TreeRun() != before.TreeRun() {
 		t.Fatalf("%s after its next change stands at generation %d with its architect on run %d, want generation %d on run %d",
-			root, after.Generation, after.ArchitectGeneration(), before.Generation+1, before.ArchitectGeneration())
+			root, after.Generation, after.TreeRun(), before.Generation+1, before.TreeRun())
 	}
 	return after
 }
@@ -82,6 +82,6 @@ func TestTheSweepWritesNoSecondStartForARootArchitectWhoseStartOfTheTreesRunIsQu
 	if starts := architectStartsOf(t, pool, root); len(starts) != 1 {
 		t.Fatalf("%s holds the architect starts %v after the sweep. Want only the one already queued on the tree's run %d. "+
 			"The root stands at generation %d, and a run read at that generation misses the queued start",
-			root, startsAt(starts), raised.ArchitectGeneration(), raised.Generation)
+			root, startsAt(starts), raised.TreeRun(), raised.Generation)
 	}
 }

@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -125,7 +124,7 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 			} else {
 				seedTreeLifecycle(t, pool, root.Tree)
 			}
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				return tc.leave(ctx, tx, engine, root, child)

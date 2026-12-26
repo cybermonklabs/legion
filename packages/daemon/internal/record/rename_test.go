@@ -384,11 +384,11 @@ func TestARenameKeepsTheDeletedIssuesMerge(t *testing.T) {
 	}{
 		{"PutStanding", func(tx pgx.Tx, key string) error { return writeIssue(ctx, tx, records, recorded(key, to)) }},
 		{"ClearGeneration", func(tx pgx.Tx, key string) error {
-			_, err := records.ClearGeneration(ctx, tx, issueFixture(key), forgetNothing)
+			err := records.ClearGeneration(ctx, tx, issueFixture(key))
 			return err
 		}},
 		{"ClearTreeGeneration", func(tx pgx.Tx, key string) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, key, issueFixture(key).Generation, forgetNothing)
+			err := records.ClearTreeGeneration(ctx, tx, key, issueFixture(key).Generation)
 			return err
 		}},
 		{"ClearChangeGeneration", func(tx pgx.Tx, key string) error {
@@ -435,7 +435,7 @@ func TestRenameIssueRepositoryMergesAClearedPullRequestIntoTheRowTheNewNameHolds
 			must(t, writeIssue(ctx, tx, records, issue))
 			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: seed.key, Repo: seed.repo, Number: 42, Branch: "legion/" + seed.key,
 				HeadSHA: "head", HeadUpdatedAt: seed.clock, State: PullRequestClosed}))
-			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+			err := records.ClearGeneration(ctx, tx, issue)
 			must(t, err)
 			_, err = tx.Exec(ctx, `update cleared_pull_requests set cleared_at = $3 where repo = $1 and number = $2`, seed.repo, 42, seed.clearedAt)
 			must(t, err)

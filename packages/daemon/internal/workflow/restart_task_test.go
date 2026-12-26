@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -40,7 +39,7 @@ func stoppedAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.I
 func stopsAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) record.Issue {
 	t.Helper()
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
@@ -170,13 +169,6 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 	}
 }
 
-func stoppedWithItsGateOpen(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
-	t.Helper()
-	root := stepRoot(t, pool, phase.Admitted)
-	seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
-	return stopsAtTesting(t, pool, engine, root)
-}
-
 func restartsAtStepOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	if result := applyFacts(t, pool, engine)("todo", personsTodo(key)); result.Refusal != nil {
@@ -195,10 +187,10 @@ func TestATodoOnATaskStoppedAtAPlanRolesFirstStepStartsThatRole(t *testing.T) {
 	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
 		t.Fatalf("store the type of the critic: %v", err)
 	}
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(1))
 	if starts := roleStartsOf(t, pool, root.Key, critic); len(starts) != 1 {
-		t.Fatalf("the critic's starts at the gate's opening = %+v, want one", starts)
+		t.Fatalf("the critic's starts at its first phase's start = %+v, want one", starts)
 	}
 	apply := applyFacts(t, pool, engine)
 	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
@@ -219,45 +211,10 @@ func TestATodoOnATaskStoppedAtAPlanRolesFirstStepStartsThatRole(t *testing.T) {
 	}
 	starts := roleStartsOf(t, pool, root.Key, critic)
 	if len(starts) != 1 {
-		t.Fatalf("the critic's starts after the todo = %+v, want one: the restart's, in place of the gate's start, which was never sent", starts)
+		t.Fatalf("the critic's starts after the todo = %+v, want one: the restart's, in place of the first phase's start, which was never sent", starts)
 	}
 	if start := starts[0]; start.Phase != phase.Step || start.Entry != 2 || !strings.Contains(start.Task, restartedBy) {
 		t.Fatalf("the critic's start after the todo = %+v, want the restart's: a start of step at entry 2 whose task holds %q", start, restartedBy)
-	}
-}
-
-func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testing.T) {
-	t.Parallel()
-	for _, release := range []struct {
-		name    string
-		held    func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue
-		release func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string)
-	}{
-		{name: "the restart of a stopped task", held: stoppedWithItsGateOpen, release: restartsAtStepOne},
-	} {
-		for _, tc := range []struct {
-			name string
-			took int
-			want int
-		}{
-			{name: "a holder that took the version before the approved one", took: 3, want: 1},
-			{name: "control: a holder that took the approved version", took: 4, want: 0},
-		} {
-			t.Run(release.name+", "+tc.name, func(t *testing.T) {
-				pool := migratedPool(t)
-				engine := gatedStepEngine(config.DesignGateRootIssues, nil)
-				root := release.held(t, pool, engine)
-				seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(4), EverOpened: true})
-				seedAgentTold(t, pool, root.Key, record.AudienceHolder, claim.Agent(claim.RoleImplementer),
-					map[record.DesignStep]int{record.DesignStepSpec: tc.took})
-				seedTold(t, pool, root.Key, record.AudienceArchitect, map[record.DesignStep]int{record.DesignStepSpec: 4})
-				assertOutboxCount(t, pool, "design_changes", 0)
-
-				release.release(t, pool, engine, root.Key)
-
-				assertOutboxCount(t, pool, "design_changes", tc.want)
-			})
-		}
 	}
 }
 

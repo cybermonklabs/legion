@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -141,11 +140,6 @@ type outboxDispatch struct {
 	statusApplied  bool
 	messageReadErr error
 	postErr        error
-	approval       dispatch.Approval
-	approvalErr    error
-	gatedSteps     [][]string
-	gatedStepsOf   []string
-	gatedStepsErr  error
 	recordErr      error
 	t              testing.TB
 	events         []json.RawMessage
@@ -164,6 +158,11 @@ func (d *outboxDispatch) IssueRow(context.Context, string) (dispatch.Issue, erro
 		d.issueRead()
 	}
 	return d.issue, d.getErr
+}
+
+func (d *outboxDispatch) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	return dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Revision: 1, Open: true,
+		Approval: &dispatch.WorkflowApprovalBasis{Approved: true, Cited: []dispatch.WorkflowApprovalInput{}, Revision: 1}}, nil
 }
 
 func (d *outboxDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
@@ -207,24 +206,10 @@ func (d *outboxDispatch) IssueEvent(_ context.Context, key string, id int64) (js
 func (d *outboxDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "outboxDispatch", project, id)
 }
-func (d *outboxDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
-	return d.approval, d.approvalErr
-}
 func (d *outboxDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *outboxDispatch) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
-func (d *outboxDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
-}
-func (d *outboxDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
-	return 0, nil, nil
-}
-func (d *outboxDispatch) PutGatedSteps(_ context.Context, project string, steps []string) error {
-	d.gatedStepsOf = append(d.gatedStepsOf, project)
-	d.gatedSteps = append(d.gatedSteps, append(make([]string, 0, len(steps)), steps...))
-	return d.gatedStepsErr
-}
 func (d *outboxDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
 	return d.recordErr
 }
@@ -236,9 +221,6 @@ func (d *outboxDispatch) PutStepExperiment(context.Context, string, string, disp
 }
 func (d *outboxDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return d.recordErr
-}
-func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
-	return nil
 }
 
 type noArtifacts struct{}
@@ -267,11 +249,7 @@ func (noArtifacts) OutageJoin(context.Context, dispatch.OutageJoin) (string, err
 }
 func (noArtifacts) OutageEnd(context.Context, string, int64, int64) error { return errNoOutageRoute }
 
-func (noArtifacts) Artifacts(context.Context, string) ([]dispatch.Artifact, error) {
-	return nil, nil
-}
-func (noArtifacts) Reviews(context.Context, string) ([]dispatch.Review, error) { return nil, nil }
-func (noArtifacts) UploadArtifact(_ context.Context, _, name, _ string) (string, error) {
+func (noArtifacts) UploadArtifact(_ context.Context, _, name, _, _ string) (string, error) {
 	return name, nil
 }
 func (noArtifacts) ArtifactToken(_ context.Context, _, slug string) (dispatch.DocumentToken, error) {
@@ -284,19 +262,7 @@ func (noArtifacts) UploadArtifactOver(_ context.Context, _, name, _ string, _ di
 	}
 	return name, nil
 }
-func (noArtifacts) PlanDocument(context.Context, string, int) (dispatch.DocumentVersion, error) {
-	return dispatch.DocumentVersion{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "artifact not found"}
-}
-func (noArtifacts) VersionBlocks(context.Context, string, int) ([]dispatch.DocumentBlock, error) {
-	return nil, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "artifact not found"}
-}
-func (noArtifacts) Ask(context.Context, string) (dispatch.Ask, error) {
-	return dispatch.Ask{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "ask not found"}
-}
 func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder) error { return nil }
-func (noArtifacts) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
-	return nil, nil
-}
 func (noArtifacts) EventsPage(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
 	return dispatch.EventPage{Last: after}, nil
 }
@@ -412,7 +378,7 @@ func TestAReopenBetweenTheHandOverCheckAndItsPatchKeepsTheChild(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed hand-over: %v", err)
 	}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 	confirmOutboxNeverMerged(t, pool, root)
 	reopen := func() error {
@@ -469,7 +435,7 @@ func TestAnAlreadyTodoAndLabelledChildConsumesItsHandover(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed hand-over: %v", err)
 	}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 	client := &outboxDispatch{issue: dispatch.Issue{Key: child, Status: "todo", HandedOver: true, Labels: []string{"legion"}}}
 	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, child, record.HandOverStatusWrite("todo", "in_progress", root, 1), time.Now()))
@@ -524,7 +490,7 @@ func TestAHandOverWriteIsConsumedWithoutWaitingForItsEvent(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("seed hand-over: %v", err)
 			}
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 			admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 			client := &outboxDispatch{issue: tc.shown}
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, child, record.HandOverStatusWrite("todo", "in_progress", root, 1), time.Now()))
@@ -842,31 +808,19 @@ func TestOutboxMessagePostsItsMarkerAndReturnsReadFailure(t *testing.T) {
 
 type artifactDispatch struct {
 	*outboxDispatch
-	slugs     []string
-	slugsErr  error
 	uploads   []record.MessageArtifact
+	keys      []string
 	uploadErr error
 	filedAs   string
 }
 
-func (d *artifactDispatch) Artifacts(context.Context, string) ([]dispatch.Artifact, error) {
-	if d.slugsErr != nil {
-		return nil, d.slugsErr
-	}
-	artifacts := make([]dispatch.Artifact, len(d.slugs))
-	for i, slug := range d.slugs {
-		artifacts[i] = dispatch.Artifact{Slug: slug}
-	}
-	return artifacts, nil
-}
-func (d *artifactDispatch) UploadArtifact(_ context.Context, _, name, content string) (string, error) {
+func (d *artifactDispatch) UploadArtifact(_ context.Context, _, name, content, key string) (string, error) {
 	d.uploads = append(d.uploads, record.MessageArtifact{Name: name, Content: content})
+	d.keys = append(d.keys, key)
 	if d.uploadErr != nil {
 		return "", d.uploadErr
 	}
-	slug := cmp.Or(d.filedAs, name)
-	d.slugs = append(d.slugs, slug)
-	return slug, nil
+	return cmp.Or(d.filedAs, name), nil
 }
 
 func rescueListRow(t *testing.T) (record.OutboxRow, record.MessageArtifact) {
@@ -877,36 +831,38 @@ func rescueListRow(t *testing.T) (record.OutboxRow, record.MessageArtifact) {
 	return row, document
 }
 
-func TestAMessagePutsItsDocumentOnTheIssueOnceBeforeItPosts(t *testing.T) {
+func TestAMessagePutsItsDocumentOnTheIssueUnderTheRowsKeyBeforeItPosts(t *testing.T) {
 	t.Parallel()
 	row, document := rescueListRow(t)
 	posted := "The full list is in this document: dispatch://LEGION-208/artifact/rescue-pod-9d3f0c7a\n\n<!-- legion-outbox:61 -->"
+	key := "legion-LEGION-outbox-61-document"
 
 	client := &artifactDispatch{outboxDispatch: &outboxDispatch{postErr: &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}}}
-	runner := &outbox{dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	runner := &outbox{dispatchProject: "LEGION", dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	if err := runner.execute(context.Background(), row); err == nil || permanentRefusal(row, err) {
 		t.Fatalf("a post Dispatch failed = %v, want a failure the row runs again on", err)
 	}
-	if !reflect.DeepEqual(client.uploads, []record.MessageArtifact{document}) {
-		t.Fatalf("uploads = %+v, want the row's document once, before the post", client.uploads)
+	if !reflect.DeepEqual(client.uploads, []record.MessageArtifact{document}) || len(client.messages) != 1 {
+		t.Fatalf("uploads = %+v before posts %q, want the row's document once, before the post", client.uploads, client.messages)
 	}
 	client.postErr = nil
 	if err := runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("the row's second run: %v", err)
 	}
-	if len(client.uploads) != 1 {
-		t.Fatalf("uploads = %d after the row ran again, want the one upload: a second would write the document a second version", len(client.uploads))
+	if !slices.Equal(client.keys, []string{key, key}) {
+		t.Fatalf("uploads went under keys %q, want both under %q, so Dispatch answers the second with the first", client.keys, key)
 	}
 	if want := []string{posted, posted}; !slices.Equal(client.messages, want) {
 		t.Fatalf("posts = %q, want the failed post and the one that went through, each the body and its marker alone", client.messages)
 	}
 
-	there := &artifactDispatch{outboxDispatch: &outboxDispatch{}, slugs: []string{"plan-md", document.Name}}
-	if err := (&outbox{dispatch: there, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), row); err != nil {
-		t.Fatalf("a row whose document is already there: %v", err)
+	landed := &artifactDispatch{outboxDispatch: &outboxDispatch{},
+		uploadErr: &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Message: "the write landed", Echoed: true}}
+	if err := (&outbox{dispatchProject: "LEGION", dispatch: landed, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), row); err != nil {
+		t.Fatalf("a row whose upload Dispatch answers KEY_COMMITTED: %v", err)
 	}
-	if len(there.uploads) != 0 || !slices.Equal(there.messages, []string{posted}) {
-		t.Fatalf("uploads %+v and posts %q, want no upload and the one post", there.uploads, there.messages)
+	if !slices.Equal(landed.messages, []string{posted}) {
+		t.Fatalf("posts = %q after a KEY_COMMITTED upload, want the one post: the upload landed", landed.messages)
 	}
 }
 
@@ -921,8 +877,6 @@ func TestAMessageWhoseDocumentDispatchRefusesStillPostsAndSaysSo(t *testing.T) {
 	}{
 		{name: "the upload refused", uploaded: 1, client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			uploadErr: &dispatch.Error{Status: http.StatusRequestEntityTooLarge, Code: "CAP_EXCEEDED", Message: "a markdown document is at most 1 MiB"}}},
-		{name: "the read of the issue's documents refused", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
-			slugsErr: &dispatch.Error{Status: http.StatusRequestEntityTooLarge, Code: "CAP_EXCEEDED", Message: "a markdown document is at most 1 MiB"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
@@ -956,7 +910,7 @@ func TestAMessageWhoseDocumentIsNotOnTheIssueIsLeftToRunAgain(t *testing.T) {
 		{name: "no answer", want: "connection refused", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			uploadErr: &dispatch.TransientError{Err: errors.New("dial tcp: connection refused")}}},
 		{name: "a credential Dispatch did not take", want: "token expired", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
-			slugsErr: &dispatch.Error{Status: http.StatusUnauthorized, Code: "UNAUTHORIZED", Message: "token expired"}}},
+			uploadErr: &dispatch.Error{Status: http.StatusUnauthorized, Code: "UNAUTHORIZED", Message: "token expired"}}},
 		{name: "filed under another slug", want: "filed it under rescue-pod-9d3f0c7a-2", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			filedAs: "rescue-pod-9d3f0c7a-2"}},
 	} {
@@ -2945,140 +2899,6 @@ func TestOutboxRoleMessagesToOneRoleArriveOldestFirst(t *testing.T) {
 	}
 }
 
-func TestOutboxGateSeedAppliesApprovedFactAndReturnsApprovalFailure(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	handler := &outboxFactHandler{}
-	row := mustOutboxRow(t, "LEGION-208", record.GateSeed{ArtifactID: "artifact-208", Version: 3}, time.Now())
-	version := new(int)
-	*version = 3
-	client := &outboxDispatch{approval: dispatch.Approval{State: "approved", LatestVersion: 3, Version: version, By: dispatch.Actor{Kind: "user", ID: "alice"}}}
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, handlers: []intake.Handler{handler}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-
-	if err := runner.execute(context.Background(), row); err != nil {
-		t.Fatalf("execute gate seed: %v", err)
-	}
-	if got := handler.facts(); len(got) != 1 || got[0] != (intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 3, Latest: 3,
-		Actor: dispatch.Actor{Kind: "user", ID: "alice"}}) {
-		t.Fatalf("gate facts = %#v, want approved artifact naming who approved it", got)
-	}
-
-	client.approvalErr = errors.New("Dispatch unavailable")
-	if err := runner.execute(context.Background(), row); err == nil || !strings.Contains(err.Error(), "Dispatch unavailable") {
-		t.Fatalf("gate seed failure = %v, want approval failure", err)
-	}
-}
-
-func TestOutboxGateSeedRaisesTheGateToTheVersionDispatchHolds(t *testing.T) {
-	t.Parallel()
-	two, one, reason := 2, 1, "name the rollback path"
-	bob := dispatch.Actor{Kind: "user", ID: "bob"}
-	for _, tc := range []struct {
-		name     string
-		approval dispatch.Approval
-		want     intake.DispatchArtifact
-	}{
-		{name: "approved at the later version", approval: dispatch.Approval{State: "approved", LatestVersion: 2, Version: &two, By: bob},
-			want: intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Latest: 2, Actor: bob}},
-		{name: "approved at the registered version only", approval: dispatch.Approval{State: "stale", LatestVersion: 2, Version: &one, By: bob},
-			want: intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactVersion, Version: 2, Latest: 2}},
-		{name: "changes requested at the later version", approval: dispatch.Approval{State: "changes_requested", LatestVersion: 2, Version: &two, Reason: &reason, By: bob},
-			want: intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactChangesRequested, Version: 2, Latest: 2, Reason: reason, Actor: bob}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := isolatedOutboxPool(t)
-			handler := &outboxFactHandler{}
-			row := mustOutboxRow(t, "LEGION-208", record.GateSeed{ArtifactID: "artifact-208", Version: 1}, time.Now())
-			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: &outboxDispatch{approval: tc.approval}, handlers: []intake.Handler{handler}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-			if err := runner.execute(context.Background(), row); err != nil {
-				t.Fatalf("execute gate seed: %v", err)
-			}
-			if got := handler.facts(); len(got) != 1 || got[0] != tc.want {
-				t.Fatalf("gate facts = %#v, want %#v", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestOutboxGateSeedAppliesAChangesRequestWithItsMark(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	handler := &outboxFactHandler{}
-	reason := "name the rollback path"
-	reviewed := time.Date(2026, 10, 23, 17, 0, 0, 0, time.UTC)
-	client := &outboxDispatch{approval: dispatch.Approval{State: "changes_requested", LatestVersion: 3, Version: new(3), Reason: &reason, At: reviewed, Seq: 9}}
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, handlers: []intake.Handler{handler}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	seed := func() {
-		t.Helper()
-		if err := runner.execute(context.Background(), mustOutboxRow(t, "LEGION-208", record.GateSeed{ArtifactID: "artifact-208", Version: 3}, time.Now())); err != nil {
-			t.Fatalf("execute gate seed: %v", err)
-		}
-	}
-	seed()
-	seed()
-	first := intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactChangesRequested, Version: 3, Latest: 3, Reason: reason,
-		Mark: record.EventMark{Seq: 9, At: reviewed}}
-	if got := handler.facts(); len(got) != 1 || got[0] != first {
-		t.Fatalf("gate facts after two seeds of one review = %#v, want the changes request once: %#v", got, first)
-	}
-	client.approval.Seq, client.approval.At = 12, reviewed.Add(time.Minute)
-	seed()
-	if got := handler.facts(); len(got) != 2 || got[1].(intake.DispatchArtifact).Mark.Seq != 12 {
-		t.Fatalf("gate facts after a seed that read a newer review = %#v, want that review as a second fact", got)
-	}
-}
-
-func TestTheGateSeedResetsAGateAboveTheVersionDispatchHolds(t *testing.T) {
-	t.Parallel()
-	reason := "name the rollback path"
-	for _, tc := range []struct {
-		name     string
-		approval dispatch.Approval
-		open     bool
-		told     int
-	}{
-		{name: "approved at Dispatch's version", approval: dispatch.Approval{State: "approved", LatestVersion: 4, Version: new(4), Seq: 9,
-			By: dispatch.Actor{Kind: "user", ID: "alice"}}, open: true},
-		{name: "changes requested at Dispatch's version", approval: dispatch.Approval{State: "changes_requested", LatestVersion: 4, Version: new(4), Reason: &reason, Seq: 9}, told: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := isolatedOutboxPool(t)
-			records := record.NewStore()
-			ctx := context.Background()
-			putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1,
-				Status: "in_progress", Rank: "U", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 7})
-			}); err != nil {
-				t.Fatalf("seed the gate above Dispatch's version: %v", err)
-			}
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, dispatch: &outboxDispatch{approval: tc.approval},
-				handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-			if err := runner.execute(ctx, mustOutboxRow(t, "LEGION-208", record.GateSeed{ArtifactID: "artifact-208", Version: 7, Generation: 1}, time.Now())); err != nil {
-				t.Fatalf("execute gate seed: %v", err)
-			}
-			var gate *record.DesignGate
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				gates, err := records.GatesOf(ctx, tx, "LEGION-208")
-				gate = record.SpecGate(gates)
-				return err
-			}); err != nil || gate == nil {
-				t.Fatalf("read the gate: %#v, %v", gate, err)
-			}
-			open := gate.ApprovedVersion != nil && *gate.ApprovedVersion == gate.LatestVersion
-			if gate.LatestVersion != 4 || open != tc.open {
-				t.Fatalf("gate after the seed = %#v, want it at Dispatch's version 4 with open=%t", gate, tc.open)
-			}
-			var told int
-			if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'notice' and issue = 'LEGION-208' and payload->>'kind' = 'design-changes-requested'`).Scan(&told); err != nil || told != tc.told {
-				t.Fatalf("design-changes-requested notices = %d, %v; want %d", told, err, tc.told)
-			}
-		})
-	}
-}
-
 func TestOutboxLingerAppliesExpirationAndReturnsHandlerFailure(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -3783,7 +3603,7 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	conn := fake.NewConn()
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	clock := time.Now().Add(time.Minute)
 	runner := &outbox{
 		dispatchProject: "LEGION",
@@ -3925,7 +3745,7 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			}
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 			clock := time.Now()
 			runner := &outbox{
 				dispatchProject: "LEGION",
@@ -4123,7 +3943,7 @@ func TestTerminalReplayAfterPersistedFailureTellsOnceAndHoldsNothing(t *testing.
 		t.Fatalf("persisted claim state = %s, want failed before the terminal hook", persisted.State)
 	}
 
-	engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	restarted := &workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}
 	if err := restarted.replayTerminal(context.Background(), []supervise.Claim{persisted}, bootTimeout); err != nil {
 		t.Fatalf("replay persisted failure: %v", err)
@@ -4181,7 +4001,7 @@ func TestAProductionCheckLaunchFailureNotifiesTheArchitect(t *testing.T) {
 	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Limits.LaunchFailures = 1
 	runtime.ScriptResume(fake.SpawnResult{Err: errors.New("workspace-init could not fetch the clone")})
-	engine := workflow.New(records, workflow.Config{Project: root.Project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: root.Project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	active := &workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}
 	sup.OnDurableState(active.claimDurableState)
 	_, _ = queuedImplementer(t, sup, root)
@@ -4989,7 +4809,7 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 	trees := outboxTreeStore(t, pool, root.Key)
 	onTheClaimsStore(sup, trees, false)
 	provisioned, removed := 0, 0
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	runner := &outbox{
 		dispatchProject: "LEGION",
@@ -5067,7 +4887,7 @@ func TestAnEarlierGenerationsWorkspaceRemovalLeavesTheReadmittedTreesWorkspace(t
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 3, Status: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, root)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	clock := time.Now().Add(time.Hour)
 	removals, busy := 0, true
@@ -5199,7 +5019,7 @@ func TestAStartThatFindsTheRootArchitectRunningTellsItItsTree(t *testing.T) {
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, root)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	runner := &outbox{
 		dispatchProject: "LEGION",

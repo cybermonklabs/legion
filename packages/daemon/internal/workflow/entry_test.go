@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -37,7 +36,7 @@ func TestEveryPhaseStartRaisesTheRolesEntryAndWritesItsTask(t *testing.T) {
 	implementer, tester := wakeTokenOf(t, entryIssue, claim.RoleImplementer), wakeTokenOf(t, entryIssue, claim.RoleTester)
 	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleImplementer, Claim: implementer})
 	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleTester, Claim: tester})
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	apply := func(eventID string, fact intake.Fact) {
 		t.Helper()
 		result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "fact", eventID, fact, completion(pool, engine, eventID), engine, admissionStub{})
@@ -119,7 +118,7 @@ func TestTheBootsResumeRaisesNoEntry(t *testing.T) {
 	seedGivenEntry(t, pool, token, seededEntry)
 
 	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the boot: %v", err)
 	}
 
@@ -145,7 +144,7 @@ func TestAnOperatorsRetryKeepsTheOpenEntrysWorkAndIdentity(t *testing.T) {
 	if run := entryRunOf(t, pool, claim.RoleTester); run.Mark != record.RunOpen || run.Claim != token {
 		t.Fatalf("premise: tester's run = %+v, want it open on %s", run, token)
 	}
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 
 	applyRefusingNothing(t, pool, engine, intake.RestartPhase{Issue: entryIssue, Role: claim.RoleTester, Claim: token})
 
@@ -185,7 +184,7 @@ func TestThePromotionsStartRaisesTheEntryAndWritesItsTask(t *testing.T) {
 	seedTreeLifecycle(t, pool, entryIssue)
 	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleImplementer, Claim: "implement-claim"})
 	seedEntry(t, pool, entryIssue, claim.RoleImplementer, record.RunEntry{Entry: seededEntry, MovedBack: true}, seededRaisedAt)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		s, err := engine.PromotedScope(ctx, tx, issue, claim.RoleImplementer)
@@ -226,7 +225,7 @@ func TestTheEntryCarriesWhetherTheMoveThatRaisedItMovedBack(t *testing.T) {
 	implementer, tester := wakeTokenOf(t, entryIssue, claim.RoleImplementer), wakeTokenOf(t, entryIssue, claim.RoleTester)
 	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleImplementer, Claim: implementer})
 	seedEntryRow(t, pool, claim.RoleTester, tester)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleTester,
 		Claim: tester, Verdict: "fail", HandoffRecord: "test-1", HandoffVersion: 1})
@@ -263,7 +262,7 @@ func TestTheWorkAnEntryNamesIsSentOnce(t *testing.T) {
 			seedAt(t, pool, issue, issue.Phase)
 			seedTreeLifecycle(t, pool, entryIssue)
 			seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleReviewer, Claim: "review-claim"})
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			want, held := phaseResumeTask(t, pool, engine, entryIssue), ""
 			if tc.holds {
 				held = want + " Reason: the review approved."
@@ -320,7 +319,7 @@ func TestTheReadyOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) {
 			seedGivenEntry(t, pool, token, tc.given)
 			seedEntryRow(t, pool, claim.RoleTester, token)
 
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
 				intake.ClaimReady{Issue: entryIssue, Role: claim.RoleTester, Launch: 2}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)

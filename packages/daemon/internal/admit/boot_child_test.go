@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -33,7 +32,6 @@ const bootRoot, bootChild, bootGrandchild = "LEGION-1", "LEGION-20", "LEGION-12"
 func seedLiveTree(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedSlotted(t, pool, bootRoot, "A")
-	approved := 1
 	inTx(t, pool, func(tx pgx.Tx) {
 		records, ctx := record.NewStore(), context.Background()
 		root, err := records.Issue(ctx, tx, bootRoot)
@@ -41,13 +39,8 @@ func seedLiveTree(t *testing.T, pool *pgxpool.Pool) {
 			t.Fatalf("read root: %v", err)
 		}
 		root.Phase, root.LastDispatchSeq = phase.Implementing, 1
-		for _, put := range []error{
-			seedPut(ctx, tx, records, *root),
-			records.PutGate(ctx, tx, record.DesignGate{Issue: bootRoot, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1, ApprovedVersion: &approved}),
-		} {
-			if put != nil {
-				t.Fatalf("seed the live tree: %v", put)
-			}
+		if err := seedPut(ctx, tx, records, *root); err != nil {
+			t.Fatalf("seed the live tree: %v", err)
 		}
 	})
 }
@@ -72,7 +65,7 @@ func sortedEffects(got []effect) []effect {
 func echoed(t *testing.T, labelled bool) (record.Issue, record.Issue, []effect) {
 	t.Helper()
 	pool := migratedPool(t)
-	admission := newAdmissionWithGate(t, 2, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedLiveTree(t, pool)
 	apply(t, pool, admission, "child-todo", intake.DispatchIssue{Key: bootChild, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated",
 		Status: "todo", Title: "child", Parent: bootRoot, Rank: "B", HandedOver: labelled}, admission.engine)
@@ -99,7 +92,7 @@ func TestTheBootReadRecordsATodoChildOfALiveTreeThatHasNoRecord(t *testing.T) {
 			}
 
 			pool := migratedPool(t)
-			admission := newAdmissionWithGate(t, 2, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			seedLiveTree(t, pool)
 			if tc.behind {
 				reconcileWithPosition(t, pool, admission, bootListing(tc.labelled), 10, 5, false)
@@ -137,7 +130,7 @@ func TestTheBootReadRecordsATodoChildOfALiveTreeThatHasNoRecord(t *testing.T) {
 func TestTheBootReadStillAdmitsALabelledOrphanAsItsOwnRoot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission := newAdmissionWithGate(t, 2, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	parent := "LEGION-GONE"
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: bootChild, ResolvedRepo: "acme/widgets", Title: "orphan", Status: "todo", Parent: &parent, Rank: "B", HandedOver: true, LastSeq: 7},
@@ -159,7 +152,7 @@ func TestTheBootReadRecordsNoChildOfATreeThatIsNotLive(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			admission := newAdmissionWithGate(t, 2, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			until := fixedNow.Add(time.Hour)
 			putIssue(t, pool, record.Issue{Key: bootRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 				Title: bootRoot, Tree: bootRoot, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", HandedOver: true, LingerUntil: &until, LastDispatchSeq: 1})
@@ -176,8 +169,8 @@ func TestTheBootReadRecordsNoChildOfATreeThatIsNotLive(t *testing.T) {
 				assertSlots(t, pool, nil)
 				return
 			}
-			if got == nil || got.Tree != bootChild || got.Phase != phase.Admitted {
-				t.Fatalf("the labelled child after the boot read = %#v, want a root of its own at admitted", got)
+			if got == nil || got.Tree != bootChild || got.Phase != phase.Planning {
+				t.Fatalf("the labelled child after the boot read = %#v, want a root of its own in its first phase", got)
 			}
 			assertSlots(t, pool, []record.Slot{{Issue: bootChild, Index: 0, AdmittedAt: fixedNow}})
 		})
@@ -187,7 +180,7 @@ func TestTheBootReadRecordsNoChildOfATreeThatIsNotLive(t *testing.T) {
 func TestTheBootReadHoldsATodoChildThatWaitsOnUnfinishedWork(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission := newAdmissionWithGate(t, 2, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedLiveTree(t, pool)
 	const blocker = "LEGION-99"
 	seedMirror(t, pool, blocker, "todo")
@@ -272,7 +265,7 @@ func TestTaskAdmissionFallsBackOnlyWhenDispatchDoesNotServeWorkflow(t *testing.T
 func TestCanonicalAdmissionCanStartAChildStillHeldByTheMirror(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission := newAdmissionWithGate(t, 2, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedLiveTree(t, pool)
 	root := bootRoot
 	putIssue(t, pool, record.Issue{
@@ -283,7 +276,7 @@ func TestCanonicalAdmissionCanStartAChildStillHeldByTheMirror(t *testing.T) {
 	const blocker = "LEGION-99"
 	seedMirror(t, pool, blocker, "in_progress")
 	seedMirror(t, pool, bootChild, "todo", blocker)
-	if line := waitingLine(t, pool, testProject, admission.engine.GatedSteps()); slices.Contains(line, bootChild) {
+	if line := waitingLine(t, pool, testProject); slices.Contains(line, bootChild) {
 		t.Fatalf("the mirror still blocks %s, but its legacy line contains it: %v", bootChild, line)
 	}
 	seedFixtureRank(t, pool, admission)

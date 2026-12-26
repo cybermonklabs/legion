@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A message whose outbox row carries a document uploads it without first listing the issue's
+  documents, a read of Dispatch documents the daemon no longer makes. The upload goes under the
+  row's own `Idempotency-Key`, so a row that runs again is answered its first upload, and Dispatch
+  files the upload as a new version of the issue's document of that name when one exists.
+time: 2026-12-25T15:11:07Z
+custom:
+  Issue: INFRA-3570

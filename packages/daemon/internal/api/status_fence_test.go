@@ -346,7 +346,7 @@ func TestReleaseChildrenOverAMoveAfterItsReadIsRefusedIssueChanged(t *testing.T)
 
 func TestReleaseChildrenDisclosesAnEarlierWriteWhenAHeldChildRefusesTheWave(t *testing.T) {
 	t.Parallel()
-	h, statuses := releaseHarness(t, true)
+	h, statuses := releaseHarness(t)
 	statuses.issues[firstReleased] = childOfStatusRoot(firstReleased, "backlog", 6)
 	statuses.issues[secondReleased] = childOfStatusRoot(secondReleased, "backlog", 8)
 	standing := record.OwnWriteAsker{Issue: secondReleased, ReadingSeq: 8, Status: "icebox", Requester: record.RequesterPerson,

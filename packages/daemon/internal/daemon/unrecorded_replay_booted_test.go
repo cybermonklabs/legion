@@ -155,7 +155,7 @@ func (b *replayBoot) serveWorkflow(w http.ResponseWriter, req *http.Request, iss
 	snapshot := dispatch.WorkflowSnapshot{
 		Issue: issue, Project: b.cfg.Project, Revision: entry.seq, Status: entry.status, Open: entry.status != "done",
 		Labeled: entry.handed, Repository: &repository,
-		Approval:  dispatch.WorkflowApprovalBasis{Required: true, Cited: []dispatch.WorkflowApprovalInput{}, Revision: entry.seq},
+		Approval:  &dispatch.WorkflowApprovalBasis{Required: true, Cited: []dispatch.WorkflowApprovalInput{}, Revision: entry.seq},
 		Admission: dispatch.WorkflowAdmission{Rank: &entry.rank, BlockedBy: []string{}},
 		Plan: &dispatch.WorkflowPlan{ID: workflow.PlanID(issue, 1), Generation: 1, Source: "default", Group: "owner",
 			Tasks: []dispatch.WorkflowTask{task}},

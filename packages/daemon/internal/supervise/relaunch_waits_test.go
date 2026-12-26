@@ -330,34 +330,6 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 		sendsWhole(t, h, next, RequestDeliver{Claim: h.token, Task: next})
 		named(t, h, "the newer task took the place of the one sent again", none)
 	})
-	t.Run("design news rewrites the task sent again before its turn", func(t *testing.T) {
-		const narrowed = `{"task":"Review the change. Issue: LEGION-209. Phase: reviewing.",` +
-			`"items":[{"issue":"LEGION-209","audience":"holder","step":"spec","artifact":"artifact-spec","from":3,"to":5}]}`
-		const text = "Review the change. Issue: LEGION-209. Phase: reviewing.\n\nThe approved design of LEGION-208 changed for LEGION-209."
-		answer := &designNewsAnswer{task: queuedTask, news: []byte(queuedNews)}
-		h := pacedHarness(t, wakeRate, func(d *Deps) { d.DesignNews = answer.answer })
-		h.reach(StateReady)
-		h.must(newsStart("outbox:41", 41))
-		h.must(StreamTurnStart{Claim: h.token})
-		store := &unansweredCheckLaunchStore{memStore: h.store}
-		h.m.deps.Store = store
-		h.observe(runtime.Gone)
-		waiting := h.wantWaitingWake(WakeLaunch)
-		store.failing = true
-		h.advance(waiting.At.Sub(h.clock.Now()))
-		store.failing = false
-		readRunning(t, h)
-		was := h.pending().ID
-		named(t, h, "the read", itsOwn)
-		answer.task, answer.news = text, []byte(narrowed)
-		sendsWhole(t, h, sentAgainTask+text, StreamTurnEnd{Claim: h.token})
-		if h.pending().ID != was {
-			t.Fatalf("the rewrite moved the task to %s, want its own id %s", h.pending().ID, was)
-		}
-		named(t, h, "the rewrite", itsOwn)
-		h.must(StreamTurnStart{Claim: h.token})
-		ran(t, h, false)
-	})
 	t.Run("a second false death in the turn the process was in", func(t *testing.T) {
 		h, ended := workingOverTheProcessItsRefusedRelaunchKept(t)
 		readRunning(t, h)

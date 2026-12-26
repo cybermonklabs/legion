@@ -18,19 +18,18 @@ func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testi
 	records := NewStore()
 	root := "LEGION-1"
 	cases := []struct {
-		name        string
-		issue       string
-		state       supervise.ClaimState
-		session     string
-		start, news bool
-		released    bool
-		holds       bool
+		name     string
+		issue    string
+		state    supervise.ClaimState
+		session  string
+		start    bool
+		released bool
+		holds    bool
 	}{
 		{name: "a failed claim", issue: "LEGION-2", state: supervise.StateFailed, session: "ses-2"},
 		{name: "no claim", issue: "LEGION-4"},
 		{name: "a claim whose session ended", issue: "LEGION-7", state: supervise.StateQueued, session: "ses-7"},
 		{name: "a claim whose session ended, a start of it queued", issue: "LEGION-11", state: supervise.StateQueued, session: "ses-11", start: true, holds: true},
-		{name: "a claim whose session ended, a start for news alone queued", issue: "LEGION-12", state: supervise.StateQueued, session: "ses-12", news: true},
 		{name: "a queued claim that never launched", issue: "LEGION-13", state: supervise.StateQueued, holds: true},
 		{name: "a claim the project release stopped", issue: "LEGION-14", state: supervise.StateQueued, session: "ses-14", released: true, holds: true},
 		{name: "a working claim", issue: "LEGION-8", state: supervise.StateWorking, session: "ses-8", holds: true},
@@ -40,11 +39,8 @@ func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testi
 	tree := map[string]Issue{root: {Key: root, Tree: root, Generation: 1}}
 	for _, tc := range cases {
 		tree[tc.issue] = Issue{Key: tc.issue, Tree: root, Parent: &root, Generation: 1}
-		if tc.start || tc.news {
+		if tc.start {
 			start := SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleArchitect, Generation: 1, Task: "plan it"}
-			if tc.news {
-				start.Task, start.News = "", true
-			}
 			row, err := NewOutboxRow(tc.issue, start, time.Now().UTC())
 			must(t, err)
 			inTx(t, st, func(tx pgx.Tx) { must(t, records.Enqueue(ctx, tx, row)) })

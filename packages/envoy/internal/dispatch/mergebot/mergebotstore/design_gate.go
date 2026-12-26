@@ -2,7 +2,6 @@ package mergebotstore
 
 import (
 	"context"
-	"errors"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,10 +12,14 @@ func (s *Store) IsLegionPR(ctx context.Context, issue, repo string, number int, 
 	return workflowstore.IsLegionPR(ctx, s.pool, issue, repo, number, headBranch)
 }
 
-func (s *Store) DesignGate(ctx context.Context, issue string) (open *bool, published, openPresent bool, err error) {
-	err = s.pool.QueryRow(ctx, `select open,open_present from design_gate_publications where issue=$1`, issue).Scan(&open, &openPresent)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, false, nil
-	}
-	return open, err == nil, openPresent, err
+// IssueApproved is the issue workflow snapshot's approval.approved, read as a reader who sees
+// every document (mergebot.StagingStore).
+func (s *Store) IssueApproved(ctx context.Context, issue string) (bool, error) {
+	var approved bool
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		basis, err := workflowstore.ReadWorkflowApprovals(ctx, tx, []string{issue})
+		approved = basis[issue].Approved
+		return err
+	})
+	return approved, err
 }

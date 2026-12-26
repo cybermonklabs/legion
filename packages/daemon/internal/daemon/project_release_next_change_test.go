@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -68,8 +67,7 @@ func TestAStartANextChangeEndsStillStartsTheClaimTheProjectReleaseStopped(t *tes
 				rig.sup.deps.Conns.(*fake.Conns).Register(stored.Token, fake.NewConn())
 				fence.start(t, rig, root)
 
-				engine := workflow.New(rig.records, workflow.Config{Project: root.Project, Repositories: testRepositories,
-					Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+				engine := workflow.New(rig.records, workflow.Config{Project: root.Project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 				if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 					_, err := engine.StartNextChange(ctx, tx, root, nil, workflow.ChangeInPlace(root))
 					return err

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -31,12 +32,73 @@ type roleHoldersPublished struct {
 	Holders []dispatch.RoleHolder
 }
 
+type roleHoldersBoard struct {
+	noArtifacts
+	t testing.TB
+}
+
+func (d *roleHoldersBoard) PutStep(context.Context, string, string, dispatch.StepWrite) error {
+	return nil
+}
+func (d *roleHoldersBoard) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
+	return nil
+}
+func (d *roleHoldersBoard) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
+	return nil
+}
+func (d *roleHoldersBoard) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
+	return nil
+}
+func (d *roleHoldersBoard) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
+}
+func (d *roleHoldersBoard) ListChildren(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
+}
+func (d *roleHoldersBoard) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
+	return dispatch.Issue{Key: key}, nil
+}
+func (d *roleHoldersBoard) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+func (d *roleHoldersBoard) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
+	return dispatch.Issue{}, nil
+}
+func (d *roleHoldersBoard) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+func (d *roleHoldersBoard) ReleaseClaim(context.Context, string) error { return nil }
+func (d *roleHoldersBoard) HandOver(context.Context, dispatch.Issue, string) error {
+	return errors.New("roleHoldersBoard takes no hand-over")
+}
+func (d *roleHoldersBoard) PostComment(context.Context, string, string, string) error { return nil }
+func (d *roleHoldersBoard) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
+	return nil, nil
+}
+func (d *roleHoldersBoard) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
+	return nil, nil
+}
+func (d *roleHoldersBoard) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "roleHoldersBoard", key, id)
+}
+func (d *roleHoldersBoard) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "roleHoldersBoard", project, id)
+}
+func (d *roleHoldersBoard) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
+	return dispatch.Handoff{}, nil
+}
+func (d *roleHoldersBoard) WebhookAppInstalled(context.Context, string) (bool, error) {
+	return true, nil
+}
+
 type roleHoldersDispatch struct {
-	gatePublishDispatch
+	roleHoldersBoard
 	mu      sync.Mutex
 	sent    []roleHoldersPublished
 	answers []error
 }
+
+const roleHolderProject = "LEGION"
 
 func (d *roleHoldersDispatch) PutRoleHolders(_ context.Context, key string, holders []dispatch.RoleHolder) error {
 	d.mu.Lock()
@@ -72,7 +134,7 @@ func newRoleHoldersRig(t *testing.T) *roleHoldersRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	rig := &roleHoldersRig{t: t, ctx: context.Background(), pool: pool, records: record.NewStore(), client: &roleHoldersDispatch{}}
-	rig.runner = &outbox{pool: pool, records: rig.records, dispatch: rig.client, dispatchProject: gatePublishProject,
+	rig.runner = &outbox{pool: pool, records: rig.records, dispatch: rig.client, dispatchProject: roleHolderProject,
 		now: rig.clock, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: rig.clock}
 	return rig
 }
@@ -115,9 +177,9 @@ func (r *roleHoldersRig) enqueue(issue string) {
 func (r *roleHoldersRig) enqueueAt(issue string, at time.Time) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		queued, err := store.EnqueueRoleHolders(ctx, tx, gatePublishProject, issue, at)
+		queued, err := store.EnqueueRoleHolders(ctx, tx, roleHolderProject, issue, at)
 		if err == nil && !queued {
-			r.t.Errorf("the role-holder publication of %s was refused as another project's than %s", issue, gatePublishProject)
+			r.t.Errorf("the role-holder publication of %s was refused as another project's than %s", issue, roleHolderProject)
 		}
 		return err
 	}); err != nil {
@@ -288,7 +350,7 @@ func TestTheExecutorPublishesASessionOnlyWhileItsClaimHoldsEveryNameOfIt(t *test
 func TestTheReadysQueueOfTheRolePublicationKeepsOneRowAnIssue(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: gatePublishProject, log: quietLogger()}
+	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: roleHolderProject, log: quietLogger()}
 	woke := recordWakes(w, record.LaneKey{Issue: "LEGION-208", Lane: record.LaneOf(record.OutboxKindRoleHoldersPublish)})[0]
 	tester := supervise.Claim{Token: "legion-legion-legion-208-tester", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester}
 	for range 2 {
@@ -309,7 +371,7 @@ func TestTheReadyOfAClaimOfAnotherProjectsIssueQueuesNoRolePublication(t *testin
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	var logs syncBuffer
-	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: gatePublishProject, log: jsonLogger(&logs)}
+	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: roleHolderProject, log: jsonLogger(&logs)}
 	const theirs = "OTHERPROJECT-9"
 	if _, err := pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
 		values ($1, $2, jsonb_build_object('issue', $2::text), 0, now() + interval '1 minute', '', 'otherproject-lease', now() + interval '5 minutes')`,
@@ -354,7 +416,7 @@ func TestBootQueuesEveryRecentIssue(t *testing.T) {
 	}{{"LEGION-2", nil}, {"LEGION-3", nil}, {"LEGION-6", r.clock().Add(time.Hour)}} {
 		if _, err := r.pool.Exec(r.ctx, `insert into issues
 			(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until)
-			values ($1, $1, $2, 'done', 'done', 0, 'done', $1, 0, $3)`, issue.key, gatePublishProject, issue.linger); err != nil {
+			values ($1, $1, $2, 'done', 'done', 0, 'done', $1, 0, $3)`, issue.key, roleHolderProject, issue.linger); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -372,7 +434,7 @@ func TestBootQueuesEveryRecentIssue(t *testing.T) {
 	}
 	want := []string{"LEGION-1", "LEGION-40", "LEGION-6"}
 	slices.Sort(want)
-	w := &workflowRuntime{pool: r.pool, records: r.records, dispatchProject: gatePublishProject, log: quietLogger()}
+	w := &workflowRuntime{pool: r.pool, records: r.records, dispatchProject: roleHolderProject, log: quietLogger()}
 
 	if err := w.queueRoleHoldersPublish(r.ctx); err != nil {
 		t.Fatalf("the boot's queue of the role-holder publications: %v", err)
@@ -478,7 +540,7 @@ func TestARepairedEndIsPublishedWhenItsWriteLands(t *testing.T) {
 			rig := newOwedWriteRig(t, unmeasuredClaimWrite, owedRole{claim.RoleTester, supervise.StateIdle})
 			rig.st.PublishRoleHolders(nil)
 			client := &roleHoldersDispatch{}
-			lane := &outbox{pool: rig.pool, records: record.NewStore(), dispatch: client, dispatchProject: gatePublishProject,
+			lane := &outbox{pool: rig.pool, records: record.NewStore(), dispatch: client, dispatchProject: roleHolderProject,
 				now: func() time.Time { return time.Now().UTC() }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().UTC() }}
 			published := func() []roleHoldersPublished {
 				t.Helper()
@@ -487,7 +549,7 @@ func TestARepairedEndIsPublishedWhenItsWriteLands(t *testing.T) {
 				}
 				return client.taken()
 			}
-			booted := &workflowRuntime{pool: rig.pool, records: record.NewStore(), dispatchProject: gatePublishProject, log: quietLogger()}
+			booted := &workflowRuntime{pool: rig.pool, records: record.NewStore(), dispatchProject: roleHolderProject, log: quietLogger()}
 			if err := booted.queueRoleHoldersPublish(rig.ctx); err != nil {
 				t.Fatalf("the boot's queue of the role-holder publications: %v", err)
 			}
@@ -519,7 +581,7 @@ func TestARepairedEndIsPublishedWhenItsWriteLands(t *testing.T) {
 					t.Fatalf("after the repair of the end the lane published %+v, want nothing: the queued tester still holds its role", got)
 				}
 				if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-					_, err := store.EnqueueRoleHolders(ctx, tx, gatePublishProject, owedIssue, time.Now().UTC())
+					_, err := store.EnqueueRoleHolders(ctx, tx, roleHolderProject, owedIssue, time.Now().UTC())
 					return err
 				}); err != nil {
 					t.Fatalf("queue a publication of %s: %v", owedIssue, err)
@@ -715,7 +777,7 @@ type roleHoldersArrival struct {
 }
 
 type heldSendDispatch struct {
-	gatePublishDispatch
+	roleHoldersBoard
 	release  chan struct{}
 	arrived  chan roleHoldersArrival
 	answered chan time.Time

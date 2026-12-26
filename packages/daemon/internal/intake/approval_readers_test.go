@@ -9,10 +9,6 @@ import (
 	"reflect"
 	"slices"
 	"testing"
-	"time"
-
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
@@ -26,41 +22,29 @@ func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
 		t.Fatalf("decode the captured events: %v", err)
 	}
 	const (
-		project       = "READER"
-		key           = "READER-1"
-		childProject  = "BRK"
-		childKey      = "BRK-2"
-		carriedReason = "Carried forward from the approval of version 1: this version's text is that version's, unchanged."
-		parentReason  = "Approved by the architect of dispatch://BRK-1.\n\n- \"read-title\" divides dispatch://BRK-1/spec#b-read-entry@v1"
+		project      = "READER"
+		key          = "READER-1"
+		childProject = "BRK"
+		childKey     = "BRK-2"
 	)
-	mark := func(seq int64, seconds int) record.EventMark {
-		return record.EventMark{Seq: seq, At: time.Date(2000, 1, 1, 0, 0, seconds, 0, time.UTC)}
-	}
-	alice := dispatch.Actor{Kind: "user", ID: "alice"}
-	session := dispatch.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	cases := []struct {
 		scenario, eventType, project, key string
 		want                              Fact
-		carried, person                   bool
+		carried                           bool
 	}{
 		{"own_approved", "artifact.approved", project, key, DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000002",
-			Kind: DispatchArtifactApproved, Version: 1, Actor: alice, Mark: mark(1, 3),
-			ReviewKind: new("person"), CarryKnown: true}, false, true},
+			Kind: DispatchArtifactApproved, Version: 1}, false},
 		{"carried_approved", "artifact.approved", project, key, DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000004",
-			Kind: DispatchArtifactApproved, Version: 3, Reason: carriedReason, Actor: alice, Mark: mark(3, 8),
-			ReviewKind: new("person"), CarriesVersion: new(1), CarryKnown: true}, true, false},
+			Kind: DispatchArtifactApproved, Version: 3}, true},
 		{"plan_review_approved", "artifact.approved", project, key, DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000006",
-			Kind: DispatchArtifactApproved, Version: 1, Actor: session, Mark: mark(5, 11),
-			ReviewKind: new("plan_review"), CarryKnown: true}, false, false},
+			Kind: DispatchArtifactApproved, Version: 1}, false},
 		{"changes_requested", "artifact.changes_requested", project, key, DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000009",
-			Kind: DispatchArtifactChangesRequested, Version: 1, Reason: "Name the rollback path.", Actor: alice, Mark: mark(7, 16),
-			ReviewKind: new("person"), CarryKnown: true}, false, false},
+			Kind: DispatchArtifactChangesRequested, Version: 1}, false},
 		{"carried_version", "artifact.version", project, key, DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000004",
-			Kind: DispatchArtifactVersion, Version: 3, Actor: session, Mark: mark(4, 8)}, false, false},
-		{"draft_created", "artifact.created", project, key, nil, false, false},
+			Kind: DispatchArtifactVersion, Version: 3}, false},
+		{"draft_created", "artifact.created", project, key, nil, false},
 		{"parent_approved", "artifact.approved", childProject, childKey, DispatchArtifact{Key: childKey, ArtifactID: "00000000-0000-4000-8000-000000000014",
-			Kind: DispatchArtifactApproved, Version: 1, Reason: parentReason, Actor: dispatch.Actor{Kind: "session", ID: "ses_b1c2d3e4f5a6"},
-			Mark: mark(1, 22), ReviewKind: new("parent_owner"), CarryKnown: true}, false, false},
+			Kind: DispatchArtifactApproved, Version: 1}, false},
 	}
 	scenarios := make([]string, len(cases))
 	for index, tc := range cases {
@@ -96,12 +80,6 @@ func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
 				if err != nil || delivered.LegacyName || len(delivered.Unread) != 0 || !reflect.DeepEqual(delivered.Fact, tc.want) {
 					t.Fatalf("%s: fact from the envelope on %s = %#v (legacy name %t, unread %v), %v; want %#v",
 						name, subject, delivered.Fact, delivered.LegacyName, delivered.Unread, err, tc.want)
-				}
-				if review, ok := fact.(DispatchArtifact); ok && tc.want.(DispatchArtifact).Kind != DispatchArtifactVersion {
-					if review.Carry() != tc.carried || review.PersonApproval() != tc.person {
-						t.Fatalf("%s: Carry = %t and PersonApproval = %t, want %t and %t",
-							name, review.Carry(), review.PersonApproval(), tc.carried, tc.person)
-					}
 				}
 			}
 		})

@@ -383,13 +383,17 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 			t.Fatal(err)
 		}
 	}
-	for number := 1; number <= issues; number++ {
-		open, given := scenario.Gates[number]
-		if !given {
-			open = true
-		}
-		if _, err := h.database.Pool.Exec(t.Context(), `insert into design_gate_publications(issue,published_at,open,open_present) values($1,now(),$2,true)`, fmt.Sprintf("ACME-%d", number), open); err != nil {
+	// A false entry of Gates leaves that issue without the approval ACME then requires of every
+	// root issue's spec; each other issue holds an approved spec.
+	if slices.Contains(slices.Collect(maps.Values(scenario.Gates)), false) {
+		if _, err := h.database.Pool.Exec(t.Context(), `update projects set gated_steps = $1 where key = 'ACME'`, []string{model.GatedStepSpec}); err != nil {
 			t.Fatal(err)
+		}
+		for number := 1; number <= issues; number++ {
+			if open, given := scenario.Gates[number]; given && !open {
+				continue
+			}
+			h.approveSpec(t, fmt.Sprintf("ACME-%d", number))
 		}
 	}
 	if mode == "off" || mode == "print" {
@@ -617,6 +621,22 @@ func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 		for _, suite := range suites {
 			record.Suite(suite)
 		}
+	}
+}
+
+// approveSpec records issue's spec at version 1, approved by Alice.
+func (h *mergeBotRuntime) approveSpec(t *testing.T, issue string) {
+	t.Helper()
+	var spec string
+	if err := h.database.Pool.QueryRow(t.Context(), `insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ($1, 'ACME', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}') returning id::text`, issue).Scan(&spec); err != nil {
+		t.Fatalf("record %s's spec: %v", issue, err)
+	}
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, 'The spec.')`, spec); err != nil {
+		t.Fatalf("record version 1 of %s's spec: %v", issue, err)
+	}
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into artifact_reviews (artifact_id, version, state, actor) values ($1, 1, 'approved', '{"kind":"user","id":"alice"}')`, spec); err != nil {
+		t.Fatalf("approve version 1 of %s's spec: %v", issue, err)
 	}
 }
 

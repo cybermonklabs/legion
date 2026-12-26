@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -114,7 +113,7 @@ func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig
 	pool := migratedPool(t)
 	rig := &ownerRig{t: t, pool: pool, admission: newAdmission(t, 10, slog.New(slog.NewTextHandler(io.Discard, nil))),
 		engine: workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
+			Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
 			ProductionCheckBound: 48 * time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)}
 	issues := map[string]*record.Issue{
 		ownerRoot:       ownedMember(ownerRoot, "", "A", phase.Implementing, "in_progress"),
@@ -665,9 +664,10 @@ func TestADoneChildStartsItsDependentsAndABacklogChildKeepsThemWaiting(t *testin
 			rig.write(ownerChild, tc.status, rootArchitect)
 			rig.assertLeft(ownerChild, tc.status)
 			slotted := slices.ContainsFunc(slots(t, rig.pool), func(slot record.Slot) bool { return slot.Issue == dependent })
-			waiting := slices.Contains(waitingLine(t, rig.pool, testProject, nil), dependent)
-			if slotted != tc.starts || waiting == tc.starts {
-				t.Fatalf("%s, blocked by %s, after its %s: slotted %t, waiting %t, want slotted %t", dependent, ownerChild, tc.status, slotted, waiting, tc.starts)
+			waiting := slices.Contains(waitingLine(t, rig.pool, testProject), dependent)
+			if slotted != tc.starts || !waiting {
+				t.Fatalf("%s, blocked by %s, after its %s: slotted %t, waiting %t, want slotted %t and standing in the line, which holds a slot holder's first-phase entry too",
+					dependent, ownerChild, tc.status, slotted, waiting, tc.starts)
 			}
 		})
 	}

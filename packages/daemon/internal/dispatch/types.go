@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -19,7 +18,6 @@ type Client interface {
 	ListChildren(ctx context.Context, parent string) ([]IssueSummary, error)
 	DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (DeliveryRankAnswer, error)
 	ForwardMerges(ctx context.Context, repo, base, from, to string) (ForwardMergeAnswer, error)
-	ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error)
 	IssueRow(ctx context.Context, key string) (Issue, error)
 	IssueChildren(ctx context.Context, key string) ([]IssueChild, error)
 	IssueResults(ctx context.Context, key string) (IssueResults, error)
@@ -30,24 +28,14 @@ type Client interface {
 	HandOver(ctx context.Context, issue Issue, status string) error
 	PostComment(ctx context.Context, key, body, idempotencyKey string) error
 	NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]NoticeBody, error)
-	Artifacts(ctx context.Context, key string) ([]Artifact, error)
-	UploadArtifact(ctx context.Context, key, name, content string) (slug string, err error)
+	UploadArtifact(ctx context.Context, key, name, content, idempotencyKey string) (slug string, err error)
 	ArtifactToken(ctx context.Context, key, slug string) (DocumentToken, error)
 	UploadArtifactOver(ctx context.Context, key, name, content string, over DocumentToken) (slug string, err error)
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
 	EventsPage(ctx context.Context, key string, after int64) (EventPage, error)
 	IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
 	ProjectEvent(ctx context.Context, project string, id int64) (json.RawMessage, bool, error)
-	Approval(ctx context.Context, artifactID string) (Approval, error)
-	Ask(ctx context.Context, id string) (Ask, error)
-	Reviews(ctx context.Context, artifactID string) ([]Review, error)
-	VersionBlocks(ctx context.Context, artifactID string, version int) ([]DocumentBlock, error)
-	PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error)
-	ArtifactChanges(ctx context.Context, artifactID string, from, to int) (ArtifactChanges, error)
-	ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, []Review, error)
 	WriteHandoff(ctx context.Context, write HandoffWrite) (Handoff, error)
-	PutGatedSteps(ctx context.Context, project string, steps []string) error
-	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument, open *bool) error
 	PutRoleHolders(ctx context.Context, key string, holders []RoleHolder) error
 	PutStep(ctx context.Context, key, id string, write StepWrite) error
 	PutStepRating(ctx context.Context, key, id string, write StepWrite, rating PlanRating) error
@@ -58,12 +46,6 @@ type Client interface {
 	WebhookAppInstalled(ctx context.Context, repo string) (bool, error)
 	OutageJoin(ctx context.Context, join OutageJoin) (string, error)
 	OutageEnd(ctx context.Context, project string, item, effect int64) error
-}
-
-type DesignGateDocument struct {
-	Step       string `json:"step"`
-	ArtifactID string `json:"artifact_id"`
-	Holds      *bool  `json:"holds"`
 }
 
 type RoleHolder struct {
@@ -182,23 +164,22 @@ func CarriesLegionLabel(labels []string) bool {
 }
 
 type IssueSummary struct {
-	Key               string
-	CreatedAt         time.Time
-	Title             string
-	Status            string
-	Parent            *string
-	Rank              string
-	HandedOver        bool
-	Priority          *int
-	Resolved          *ResolvedPriority
-	Labels            []string
-	PrimaryArtifactID string
-	LastSeq           int64
-	RankRevision      *int64
-	ResolvedRepo      string
-	BlockedBy         []string
-	ClaimedBy         string
-	ClaimUnread       bool
+	Key          string
+	CreatedAt    time.Time
+	Title        string
+	Status       string
+	Parent       *string
+	Rank         string
+	HandedOver   bool
+	Priority     *int
+	Resolved     *ResolvedPriority
+	Labels       []string
+	LastSeq      int64
+	RankRevision *int64
+	ResolvedRepo string
+	BlockedBy    []string
+	ClaimedBy    string
+	ClaimUnread  bool
 }
 
 func (s IssueSummary) Issue() Issue {
@@ -207,31 +188,29 @@ func (s IssueSummary) Issue() Issue {
 		claim = &Claim{Kind: kind, ID: id}
 	}
 	return Issue{Key: s.Key, CreatedAt: s.CreatedAt, Title: s.Title, Status: s.Status, Parent: s.Parent, Rank: s.Rank, Priority: s.Priority, Resolved: s.Resolved, Labels: s.Labels, HandedOver: s.HandedOver,
-		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread}
+		LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread}
 }
 
 type Issue struct {
-	Key                    string
-	Project                string
-	CreatedAt              time.Time
-	Title                  string
-	Status                 string
-	Parent                 *string
-	Rank                   string
-	Labels                 []string
-	HandedOver             bool
-	PrimaryArtifactID      string
-	VerificationArtifactID string
-	LastSeq                int64
-	RankRevision           *int64
-	Priority               *int
-	Resolved               *ResolvedPriority
-	ResolvedRepo           string
-	BlockedBy              []string
-	Claim                  *Claim
-	ClaimUnread            bool
-	Links                  []IssueLink
-	LinksKnown             bool
+	Key          string
+	Project      string
+	CreatedAt    time.Time
+	Title        string
+	Status       string
+	Parent       *string
+	Rank         string
+	Labels       []string
+	HandedOver   bool
+	LastSeq      int64
+	RankRevision *int64
+	Priority     *int
+	Resolved     *ResolvedPriority
+	ResolvedRepo string
+	BlockedBy    []string
+	Claim        *Claim
+	ClaimUnread  bool
+	Links        []IssueLink
+	LinksKnown   bool
 }
 
 type IssueChild struct {
@@ -367,20 +346,6 @@ type Actor struct {
 
 func (a Actor) Person() bool { return a.Kind == "user" }
 
-func ByPerson(actor Actor, kind *string) bool {
-	return actor.Kind == "user" && actor.ID != "" && (kind == nil || *kind == "person")
-}
-
-func ReviewKindNamed(kind *string) string {
-	switch {
-	case kind == nil:
-		return "person"
-	case *kind == "":
-		return "none"
-	}
-	return *kind
-}
-
 func (a Actor) Name() string {
 	if a == (Actor{}) {
 		return ""
@@ -389,27 +354,6 @@ func (a Actor) Name() string {
 }
 
 var SettlementActor = Actor{Kind: "system", ID: "document-settlement"}
-
-type Approval struct {
-	IssueKey       string
-	State          string
-	LatestVersion  int
-	Version        *int
-	Reason         *string
-	AskID          string
-	WaitingOn      string
-	At             time.Time
-	Seq            int64
-	By             Actor
-	Primary        bool
-	Role           string
-	Slug           string
-	CurrentSHA256  *string
-	DigestOwed     *bool
-	Kind           *string
-	CarriesVersion *int
-	CarryKnown     bool
-}
 
 const (
 	ArtifactRoleVerification = "verification"
@@ -421,120 +365,6 @@ func DocumentRef(issue string, primary bool, slug string) string {
 		return "dispatch://" + issue + "/spec"
 	}
 	return "dispatch://" + issue + "/artifact/" + slug
-}
-
-func (a Approval) ApprovedLatest() int {
-	if a.State == "approved" && a.Version != nil && *a.Version == a.LatestVersion {
-		return *a.Version
-	}
-	return 0
-}
-
-func (a Approval) Stands() bool {
-	if a.DigestOwed != nil {
-		return a.State == "approved" && !*a.DigestOwed
-	}
-	return a.ApprovedLatest() != 0
-}
-
-func (a Approval) ByPerson() bool {
-	return ByPerson(a.By, a.Kind)
-}
-
-func (a Approval) Shows(review Review) bool {
-	return a.Version != nil && *a.Version == review.Version && a.State == review.State && a.By == review.Actor &&
-		equalPointed(a.Kind, review.Kind) && equalPointed(a.CarriesVersion, review.CarriesVersion) && a.At.Equal(review.At)
-}
-
-func equalPointed[T comparable](a, b *T) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
-}
-
-func CarryOpens(approval Approval, reviews []Review, version int) (opens bool, passed []Review) {
-	if !personsCarryAbove(approval, version) {
-		return false, nil
-	}
-	origin := *approval.CarriesVersion
-	switch {
-	case origin == version:
-		return true, nil
-	case origin > version:
-		return false, nil
-	}
-	after := slices.IndexFunc(reviews, approval.Shows) + 1
-	if after == 0 {
-		return false, nil
-	}
-	for _, review := range reviews[after:] {
-		if review.State != "approved" {
-			continue
-		}
-		if !review.ByPerson() {
-			passed = append(passed, review)
-			continue
-		}
-		if review.Version == version && review.Actor == approval.By {
-			return review.CarriesVersion != nil && *review.CarriesVersion == origin, passed
-		}
-	}
-	return false, passed
-}
-
-func personsCarryAbove(approval Approval, version int) bool {
-	return approval.Stands() && approval.CarriesVersion != nil && approval.ByPerson() && approval.Version != nil && *approval.Version > version
-}
-
-func CarryReadsReviews(approval Approval, version int) bool {
-	return personsCarryAbove(approval, version) && *approval.CarriesVersion < version
-}
-
-func (a Approval) OwesDigest() bool {
-	return a.DigestOwed != nil && *a.DigestOwed
-}
-
-func (a Approval) DigestFound() string {
-	if a.DigestOwed == nil {
-		return ""
-	}
-	found := ":digest-owed:" + strconv.FormatBool(*a.DigestOwed)
-	if a.CurrentSHA256 != nil {
-		found += ":current:" + *a.CurrentSHA256
-	}
-	return found
-}
-
-func (a Approval) ChangesRequestedLatest() (int, string) {
-	if a.State != "changes_requested" || a.Version == nil || *a.Version != a.LatestVersion {
-		return 0, ""
-	}
-	reason := "Dispatch reports changes requested"
-	if a.Reason != nil && *a.Reason != "" {
-		reason = *a.Reason
-	}
-	return *a.Version, reason
-}
-
-type Ask struct {
-	State    string
-	ClosedBy Actor
-}
-
-type Review struct {
-	Version        int
-	State          string
-	Actor          Actor
-	At             time.Time
-	Reason         string
-	Kind           *string
-	CarriesVersion *int
-	CarryKnown     bool
-}
-
-func (r Review) ByPerson() bool {
-	return ByPerson(r.Actor, r.Kind)
 }
 
 type Artifact struct {
@@ -563,30 +393,7 @@ type DocumentBlock struct {
 	Text       string
 }
 
-const RequirementBlockType = "requirement"
-
-func RequirementIDs(blocks []DocumentBlock) []string {
-	var ids []string
-	for _, block := range blocks {
-		if block.Type == RequirementBlockType {
-			ids = append(ids, block.ID)
-		}
-	}
-	return ids
-}
-
 var ErrNoBlocks = errors.New("Dispatch answered the document version without its blocks: it predates the version read with ?blocks=true")
-
-func WithoutBlocks(err error) (string, bool) {
-	var refusal *Error
-	switch {
-	case errors.Is(err, ErrNoBlocks):
-		return err.Error(), true
-	case errors.As(err, &refusal) && refusal.Status == http.StatusConflict && (refusal.Code == "DOC_SCHEMA" || refusal.Code == "DOC_NEWER_CONTENT"):
-		return strconv.Itoa(refusal.Status) + " " + refusal.Error(), true
-	}
-	return "", false
-}
 
 type ArtifactChanges struct {
 	ArtifactID   string          `json:"artifact_id"`

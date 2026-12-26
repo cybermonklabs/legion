@@ -40,15 +40,16 @@ type TaskSettlement struct {
 }
 
 type Slot struct {
-	Key         string
-	Role        string
-	Type        string
-	TeamRun     string
-	Attempt     string
-	Ready       bool
-	LaunchReady bool
-	Cancelled   bool
-	Releasing   bool
+	Key           string
+	Role          string
+	Type          string
+	UndefinedRole bool
+	TeamRun       string
+	Attempt       string
+	Ready         bool
+	LaunchReady   bool
+	Cancelled     bool
+	Releasing     bool
 }
 
 func Decide(issue Issue) []Action {
@@ -70,8 +71,7 @@ func Decide(issue Issue) []Action {
 			}
 			continue
 		}
-		if !(issue.Runnable && issue.Admitted || retroAfterClose && own) ||
-			!issue.Approved && (slot.Role == "implementer" || slot.Type == "implementation") {
+		if !(issue.Runnable && issue.Admitted || retroAfterClose && own) || !issue.Approved && implements(slot) {
 			continue
 		}
 		if slot.Ready || own && slot.LaunchReady {
@@ -97,6 +97,12 @@ func selectedWorkFinished(tasks []TaskSettlement) bool {
 		finished = true
 	}
 	return finished
+}
+
+// implements counts a task whose role nothing defines and whose type its plan leaves out as an
+// implementation: its launch takes the type from the repository's role file, which only the launch reads.
+func implements(slot Slot) bool {
+	return slot.Role == "implementer" || slot.Type == "implementation" || slot.UndefinedRole && slot.Type == ""
 }
 
 type Role struct {

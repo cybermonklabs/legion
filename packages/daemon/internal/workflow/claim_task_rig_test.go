@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -100,7 +99,7 @@ func seedSilence(t *testing.T, pool *pgxpool.Pool, rec silenceRecord) record.Iss
 	}
 	if rec.queuedStart {
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			s, err := firstScope(t.Context(), tx, engine, issue)
 			if err != nil {
 				return err

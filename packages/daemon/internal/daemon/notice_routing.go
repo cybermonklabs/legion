@@ -47,54 +47,13 @@ var errNoticeRowGone = errors.New("the notice row was deleted under its lease")
 
 var errGoalCheckEnded = errors.New("the goal-check notice's opening no longer stands")
 
-var errDesignGateReminderObsolete = errors.New("the design-gate reminder no longer applies")
-
-// Leaving admitted differs from other ways a reminder goes stale: the same run can become overdue again.
-type designGateReminderLeftAdmitted struct{ generation uint64 }
-
-func (designGateReminderLeftAdmitted) Error() string {
-	return "the design-gate reminder's root left admitted"
-}
-
-func (r *outbox) dropDesignGateReminder(ctx context.Context, row record.OutboxRow, generation uint64) {
-	err := r.settleUnderFacts(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.DropDesignGateReminder(ctx, tx, row, generation)
-	})
-	if errors.Is(err, record.ErrOutboxLeaseLost) {
-		return
-	}
-	if err != nil {
-		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
-		return
-	}
-	r.log.Info("outbox design-gate reminder finished without publishing: its root left admitted",
-		"row", row.ID, "issue", row.Issue, "generation", generation)
-}
-
-type changesSuperseded struct{ approved int }
-
-func (s changesSuperseded) Error() string {
-	return fmt.Sprintf("the person approved version %d of the document after the changes request", s.approved)
-}
-
-func (r *outbox) stillOwed(ctx context.Context, tx pgx.Tx, row record.OutboxRow, payload record.OutboxPayload) error {
+func (r *outbox) stillOwed(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
 	leased, err := r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
 	if err != nil {
 		return err
 	}
 	if !leased {
 		return errNoticeRowGone
-	}
-	request, asks := record.ChangesRequest(payload)
-	if !asks {
-		return nil
-	}
-	gates, err := r.records.GatesOf(ctx, tx, row.Issue)
-	if err != nil {
-		return err
-	}
-	if superseded := workflow.NoticeSuperseded(gates, r.gatedSteps, row.Issue, request, record.DecisionDesignChangesRequested); superseded != nil {
-		return changesSuperseded{approved: superseded.By.Version}
 	}
 	return nil
 }
@@ -135,10 +94,9 @@ func (c closeWaitRead) fields() []any {
 }
 
 type recomposedCatchUp struct {
-	tree     record.CatchUpTree
-	reason   string
-	decided  string
-	withheld bool
+	tree    record.CatchUpTree
+	reason  string
+	decided string
 }
 
 func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, payload record.Notice) (record.Issue, treeSnapshot, *recomposedCatchUp, error) {
@@ -146,7 +104,7 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 	var tree treeSnapshot
 	var recomposed *recomposedCatchUp
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.stillOwed(ctx, tx, row, payload); err != nil {
+		if err := r.stillOwed(ctx, tx, row); err != nil {
 			return err
 		}
 		if payload.GoalCheck != nil {
@@ -172,21 +130,6 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 			}
 			tree.goalPlan = plans[row.Issue]
 		}
-		if payload.Kind == record.DesignGateOverdueNotice {
-			if issue.Key != tree.root.Key || issue.TreeRun() != payload.TreeGeneration {
-				return errDesignGateReminderObsolete
-			}
-			if issue.Phase != phase.Admitted {
-				return designGateReminderLeftAdmitted{generation: payload.TreeGeneration}
-			}
-			gates, err := r.records.GatesOf(ctx, tx, issue.Key)
-			if err != nil {
-				return err
-			}
-			if len(gates) != 0 {
-				return errDesignGateReminderObsolete
-			}
-		}
 		if holds, judged := closeWaitHolds(payload.Kind, issue); judged {
 			tree.phaseRead = &closeWaitRead{holds: holds, phase: issue.Phase, status: issue.Status, at: r.now().UTC()}
 		}
@@ -196,19 +139,14 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		if payload.CatchUp == nil || row.FirstPublish != nil {
 			return nil
 		}
-		state, reason, err := workflow.TreeCatchUp(ctx, tx, r.records, r.gatedSteps, issue)
+		state, reason, err := workflow.TreeCatchUp(ctx, tx, r.records, issue)
 		if err != nil {
 			return err
 		}
 		recomposed = &recomposedCatchUp{tree: state, reason: workflow.CatchUpReason(payload.CatchUp.Relaunch, reason),
 			decided: payload.CatchUp.Decided}
 		if kept := payload.CatchUp.Kept; kept != nil {
-			gates, err := workflow.ReadKeptGates(ctx, tx, r.records, tree.root.Key, *kept)
-			if err != nil {
-				return err
-			}
-			recomposed.decided, _ = workflow.KeptDecisionsTask(gates, r.gatedSteps, tree.root.Key, *kept)
-			recomposed.withheld = workflow.KeptApprovalWithheld(gates, r.gatedSteps, tree.root.Key, kept.KeptApproval)
+			recomposed.decided = workflow.KeptDecisionsTask(tree.root.Key, *kept)
 		}
 		return nil
 	}); err != nil {
@@ -225,16 +163,31 @@ func (r *outbox) goalCheckPlanLink(ctx context.Context, issue string, plan recor
 	if r.dispatch == nil {
 		return byID
 	}
-	metadata, err := r.dispatch.Approval(ctx, plan.ArtifactID)
-	if err == nil && (metadata.IssueKey != issue || metadata.Slug == "") {
-		err = fmt.Errorf("the plan document is on %q with slug %q", metadata.IssueKey, metadata.Slug)
+	reader, ok := r.dispatch.(interface {
+		Artifacts(ctx context.Context, key string) ([]dispatch.Artifact, error)
+	})
+	if !ok {
+		return byID
+	}
+	artifacts, err := reader.Artifacts(ctx, issue)
+	slug := ""
+	if err == nil {
+		for _, artifact := range artifacts {
+			if artifact.ID == plan.ArtifactID {
+				slug = artifact.Slug
+				break
+			}
+		}
+		if slug == "" {
+			err = fmt.Errorf("no document of %s has id %q", issue, plan.ArtifactID)
+		}
 	}
 	if err != nil {
 		r.log.Warn("outbox goal-check notice names its plan by id: Dispatch did not give the plan document's slug on its issue",
 			"issue", issue, "artifact", plan.ArtifactID, "version", plan.Version, "error", err)
 		return byID
 	}
-	return fmt.Sprintf("%s@v%d", dispatch.DocumentRef(issue, false, metadata.Slug), plan.Version)
+	return fmt.Sprintf("%s@v%d", dispatch.DocumentRef(issue, false, slug), plan.Version)
 }
 
 func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, routes map[string]noticeRoute) (record.Issue, noticeRoute, error) {

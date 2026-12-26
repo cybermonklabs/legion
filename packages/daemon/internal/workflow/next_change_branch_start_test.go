@@ -169,7 +169,6 @@ func startsAtNoBranch(t *testing.T, pool *pgxpool.Pool, engine *Engine, change r
 	if at := nextChangeStartAt(change); at != nil {
 		t.Errorf("the start of %s's working copy = %+v, want no start at the branch: its run merged nothing in its own repository", change.Key, at)
 	}
-	seedGate(t, pool, record.DesignGate{Issue: change.Key, Step: record.DesignStepSpec, ArtifactID: "spec-" + change.Key, LatestVersion: 2, ApprovedVersion: new(2)})
 	firstStep(t, pool, engine, change.Key)
 	assertNoIssueBranchWrite(t, pool, change.Key)
 	var starts, others []record.SuperviseRequest

@@ -470,6 +470,35 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_daemon_inputs",
+    size = "small",
+    srcs = ["e2e/daemon-inputs.test.ts"],
+    bun_args = ["scripts/e2e/daemon-inputs.test.ts"],
+    data = [
+        "e2e/daemon-inputs.ts",
+        "//packages/envoy/internal/dispatch/api:all_files",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_daemon_inputs_rig",
+    size = "small",
+    srcs = ["e2e/daemon-inputs-rig.test.ts"],
+    bun_args = ["scripts/e2e/daemon-inputs-rig.test.ts"],
+    data = [
+        "e2e/single-node-acceptance.sh",
+        "//packages/daemon/internal/daemon:all_files",
+        "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:all_files",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_semantic_line_breaks_guides",
     size = "small",
     srcs = ["semantic-line-breaks.guides.test.ts"],

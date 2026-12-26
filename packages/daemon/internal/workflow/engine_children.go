@@ -37,7 +37,7 @@ func (e *Engine) RecordChildAdmission(ctx context.Context, tx pgx.Tx, fact intak
 	if err != nil || root == nil {
 		return false, err
 	}
-	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	live, err := record.TreeLive(ctx, e.store, tx, *root)
 	if err != nil || !live {
 		return false, err
 	}
@@ -78,7 +78,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err != nil || root == nil {
 		return err
 	}
-	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	live, err := record.TreeLive(ctx, e.store, tx, *root)
 	if err != nil || !live {
 		return err
 	}
@@ -92,7 +92,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err := e.EndOpenRetro(ctx, tx, child, record.RetroEndTodo); err != nil {
 		return err
 	}
-	if err := e.ClearGeneration(ctx, tx, child, e.now()); err != nil {
+	if err := e.ClearGeneration(ctx, tx, child); err != nil {
 		return err
 	}
 	readmitted := fact.Requester != claim.RoleArchitect

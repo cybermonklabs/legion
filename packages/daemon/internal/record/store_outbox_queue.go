@@ -15,21 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-func (s *Postgres) EnqueueGatedSteps(ctx context.Context, tx pgx.Tx, publish GatedStepsPublish, nextAt time.Time) error {
-	row, err := NewOutboxRow(publish.Project, publish, nextAt)
-	if err != nil {
-		return fmt.Errorf("enqueue the gated-steps publish of %s: %w", publish.Project, err)
-	}
-	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ($1, $2, $3::jsonb, 0, $4, '')
-		on conflict (issue) where kind = 'gated_steps_publish'
-		do update set payload = excluded.payload where outbox.payload is distinct from excluded.payload`,
-		string(row.Kind), row.Issue, string(row.Payload), row.NextAt); err != nil {
-		return fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
-	}
-	return nil
-}
-
 func (s *Postgres) EnqueueProjectController(ctx context.Context, tx pgx.Tx, project string, nextAt time.Time) error {
 	if err := validateOutboxPayload(project, ProjectControllerPublish{}); err != nil {
 		return err
@@ -40,22 +25,6 @@ func (s *Postgres) EnqueueProjectController(ctx context.Context, tx pgx.Tx, proj
 		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = `+queueAgainLeaseSQL,
 		string(OutboxKindProjectControllerPublish), project, nextAt); err != nil {
 		return fmt.Errorf("enqueue %s for %s: %w", OutboxKindProjectControllerPublish, project, err)
-	}
-	return nil
-}
-
-func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish DesignGatesPublish, nextAt time.Time) error {
-	row, err := NewOutboxRow(publish.Issue, publish, nextAt)
-	if err != nil {
-		return fmt.Errorf("enqueue the design-gates publish of %s: %w", publish.Issue, err)
-	}
-	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ($1, $2, $3::jsonb, 0, $4, '')
-		on conflict (issue) where kind = 'design_gates_publish'
-		do update set payload = excluded.payload, lease_token = `+queueAgainLeaseSQL+`
-		where outbox.payload is distinct from excluded.payload`,
-		string(row.Kind), row.Issue, string(row.Payload), row.NextAt); err != nil {
-		return fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
 	}
 	return nil
 }

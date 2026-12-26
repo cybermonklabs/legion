@@ -196,7 +196,7 @@ export async function recordedTree(
 }
 
 function catchUpGates(gates: unknown): WorldGate[] {
-  if (gates === undefined) throw new CatchUpRefusal("the catch-up's card holds no gates");
+  if (gates === undefined) return [];
   const entries = WorldGate.array().safeParse(gates);
   if (!entries.success)
     throw new CatchUpRefusal(

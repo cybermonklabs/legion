@@ -48,7 +48,7 @@ func TestWaitingLineReasonNamesTheMembersPlaceInWords(t *testing.T) {
 			entry:          since(lineEntry(record.PartReturned, record.LineFirstPhase, 1, false, "LEGION-10"), cameBack),
 			partLength:     7,
 			returnedLength: 7,
-			want: "Its design gate opened at 2026-11-10T15:11:32Z. It waits at P1, its own priority. It is 1st of 7 issues at P1 whose work came back, " +
+			want: "Its first phase starts at 2026-11-10T15:11:32Z. It waits at P1, its own priority. It is 1st of 7 issues at P1 whose work came back, " +
 				"and they take the free slots before the issues at P1 that have not started.",
 		},
 		{
@@ -152,11 +152,11 @@ func TestWaitingLineReasonNamesTheMembersPlaceInWords(t *testing.T) {
 				"and they take the free slots before the issues at P1 that have not started.",
 		},
 		{
-			name:           "a design gate with no moment",
+			name:           "a tree root's own first phase with no moment",
 			entry:          lineEntry(record.PartReturned, record.LineFirstPhase, 1, false, "LEGION-10"),
 			partLength:     7,
 			returnedLength: 7,
-			want: "Its design gate opened. It waits at P1, its own priority. It is 1st of 7 issues at P1 whose work came back, " +
+			want: "Its first phase starts. It waits at P1, its own priority. It is 1st of 7 issues at P1 whose work came back, " +
 				"and they take the free slots before the issues at P1 that have not started.",
 		},
 	} {

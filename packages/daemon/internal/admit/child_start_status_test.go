@@ -37,14 +37,14 @@ func TestAReleasedChildsFirstPhaseTellsDispatchItIsInProgress(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 3)
-	openGate(t, pool, admission, "gate-approved")
+	tick(t, pool, admission, "first-pass")
 
 	seedMirrorChild(t, pool, cfFirst, "todo", cfRoot)
 	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 9)
 
 	child := issue(t, pool, cfFirst)
 	if child.Phase != phase.Planning {
-		t.Fatalf("the released child = %#v, want it planning: its tree's gate is open and the cap has room", child)
+		t.Fatalf("the released child = %#v, want it planning: its tree runs and the cap has room", child)
 	}
 	if child.Status != "in_progress" {
 		t.Fatalf("the released child's recorded status = %q, want in_progress: the phase it stands in is the status it carries", child.Status)
@@ -59,7 +59,7 @@ func TestAChildPromotedByALaterPassTellsDispatchItIsInProgress(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 1)
-	openGate(t, pool, admission, "gate-approved")
+	tick(t, pool, admission, "first-pass")
 	seedStarted(t, pool, "LEGION-90", phase.Implementing, nil)
 	seedMirrorChild(t, pool, cfFirst, "todo", cfRoot)
 	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 9)

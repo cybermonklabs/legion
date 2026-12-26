@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -194,10 +193,9 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 				DefaultBranch: "main",
 				Workers:       map[claim.Role]PhaseView{},
 				WaitingOn: &WaitingOnView{
-					Kind:        "gate",
-					GateVersion: 4,
-					ArtifactID:  "a1c93f7e-52d0-4c86-9b1f-0e7d3a5c8142",
-					Since:       &since,
+					Kind:  "ask",
+					Ask:   "a1c93f7e-52d0-4c86-9b1f-0e7d3a5c8142",
+					Since: &since,
 				},
 			},
 			"SHAPES-2": {
@@ -254,9 +252,6 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	mergeWords := []record.MergeState{record.MergeStateClean, record.MergeStateUnstable, record.MergeStateHasHooks,
 		record.MergeStateBlocked, record.MergeStateDirty, record.MergeStateBehind, record.MergeStateDraft,
 		record.MergeStateUnknown}
-	stepWords := []record.DesignStep{"decisions", record.DesignStepCriteria, record.DesignStepSpec}
-	statusWords := []GatedStepStatus{GatedStepUnregistered, GatedStepWaiting, GatedStepApproved, GatedStepChangesRequested,
-		GatedStepOpenOnBasis, GatedStepPendingOnBasis}
 	partWords := []record.LinePart{record.PartReturned, record.PartStarting}
 	kindWords := []record.LineKind{record.LineReturning, record.LineAnswered, record.LineQueuedRoot,
 		record.LineFirstPhase, record.LineWaitingOnIssue}
@@ -264,14 +259,14 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	groupWords := []string{config.MemoryVariantMemory, config.MemoryVariantNone}
 	modeWords := []config.ExperimentMode{config.ExperimentOff, config.ExperimentOn, config.ExperimentRandom}
 	heldWords := []record.HeldReason{record.HeldTreeClosed, record.HeldTreeParked, record.HeldLabelOff,
-		record.HeldAncestry, record.HeldRootAwaitingPerson, record.HeldAwaitingChildren, record.HeldDesignGate,
+		record.HeldAncestry, record.HeldRootAwaitingPerson, record.HeldAwaitingChildren, "design_gate",
 		record.HeldDispatchBlocker, record.HeldChildrenFirst, "accepted_ancestor", heldChildrenBeforeRetro,
 		record.HeldTaskStopped, record.HeldCloseWaits, record.HeldAtWork, record.HeldUnclassified}
 	holdWords := []record.HoldReason{record.HoldEscalated, record.HoldTaskStopped, record.HoldForChildren, record.HoldPlanSinks}
 	roleWords := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester,
 		claim.RoleReviewer, claim.RoleMerger}
 	stallWords := []record.ArchitectStallArm{record.ArchitectTookNothing, record.ArchitectClaimUnreachable,
-		record.ArchitectSlowBeforeGate}
+		"slow-before-gate"}
 	cacheWords := []string{"cloning", "failing", "ready", "refused", "starting"}
 	reasonWords := []record.IntakeGiveUpReason{record.GiveUpBound, record.GiveUpDidNotEnd, record.GiveUpRetention,
 		record.GiveUpUndecodable, record.GiveUpConsumerMovedPast, record.GiveUpGone}
@@ -306,10 +301,6 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		architect := claimView("ses_architect_"+key, updateWords[i%len(updateWords)], i, phaseWords[(i+1)%len(phaseWords)])
 		agent := claimView("ses_claim_"+key, updateWords[i%len(updateWords)], i, heldFrom)
 		agent.State = claimStates[i%len(claimStates)]
-		step := GatedStepView{Step: stepWords[i%len(stepWords)], Status: statusWords[i%len(statusWords)]}
-		if step.Status == GatedStepOpenOnBasis || step.Status == GatedStepPendingOnBasis {
-			step.Basis = &GatedStepBasis{Issue: "VALUES-100", ArtifactID: "f3b8d1a6-5c27-4e90-8a14-6e9c2d7b0f58", Version: 2}
-		}
 		issues[key] = Issue{
 			Key:           key,
 			Generation:    1,
@@ -336,7 +327,6 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 				StateReadAt: &at, HeadUpdatedAt: &at, CheckRuns: 2,
 				ToldHead: "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29", ToldState: string(mergeWords[i%len(mergeWords)]),
 			},
-			GatedSteps: []GatedStepView{step},
 			WaitingLine: &WaitingLineView{
 				Place: i + 1, Length: len(phaseWords),
 				Part: partWords[i%len(partWords)].String(), Kind: kindWords[i%len(kindWords)].String(),
@@ -475,8 +465,7 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		}}},
 		AnswerHandoffComplete: {roots: typesOf(HandoffCompleteResponse{}), bodies: []any{HandoffCompleteResponse{}}},
 		AnswerEmptyObject: {
-			roots: typesOf(EmptyResponse{}, IssueStatusResponse{}, GateRegisterResponse{},
-				PhaseBackwardResponse{}, SignOffResponse{}),
+			roots:  typesOf(EmptyResponse{}, IssueStatusResponse{}, PhaseBackwardResponse{}, SignOffResponse{}),
 			bodies: []any{EmptyResponse{}},
 		},
 		AnswerFreshSession: {roots: typesOf(FreshSessionResponse{}), bodies: []any{FreshSessionResponse{
@@ -522,13 +511,11 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 			Pause: ended, Released: 3,
 		}}},
 		AnswerPlanRegister: {roots: typesOf(PlanRegisterResponse{}), bodies: []any{
-			PlanRegisterResponse{Plan: registeredPlan(plan.Plan{
-				ArtifactID: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
-				Version:    4,
-				Tasks:      []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}}},
-			}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"})},
+			PlanRegisterResponse{Plan: RegisteredPlan{Version: 4, Added: &[]string{"a"}, Tasks: []RegisteredTask{
+				{ID: "a", Role: "implementer", Agent: "builder", Model: "model-a", Needs: &[]string{}, running: true},
+			}}},
 			PlanRegisterResponse{Plan: RegisteredPlan{Version: 4, Tasks: []RegisteredTask{
-				{ID: "a", Role: "implementer", Agent: "deep", Model: "opus", Steps: []string{}},
+				{ID: "a", Role: "implementer", Agent: "deep", Model: "opus"},
 			}, Attempts: []RegisteredAttempt{{
 				Task: "a", TaskKey: "a@1", Attempt: "86e7a510-52ae-4016-aef3-9779bbbf02b6", State: "running",
 			}}}},
@@ -1050,6 +1037,7 @@ func TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes(t *testing.T) {
 func shapeGate(t *testing.T) {
 	t.Helper()
 	records := recordsByKey(shapeRecordsOfBuild(t))
+	left := leftKeyPathsOfEntries()
 	for _, caller := range callerKinds {
 		t.Run(caller.name, func(t *testing.T) {
 			served := servedShapes(t, caller)
@@ -1067,7 +1055,7 @@ func shapeGate(t *testing.T) {
 						t.Errorf("contract %d: the %s answer has no record", contract, answer.ID)
 						continue
 					}
-					for _, problem := range shapeProblems(key, served[key], record) {
+					for _, problem := range shapeProblems(key, served[key], record, left[key.answer]) {
 						t.Error(problem)
 					}
 				}
@@ -1076,9 +1064,23 @@ func shapeGate(t *testing.T) {
 	}
 }
 
+// leftKeyPathsOfEntries joins the entries' leftKeyPaths by answer.
+func leftKeyPathsOfEntries() map[AnswerID]map[string]string {
+	left := map[AnswerID]map[string]string{}
+	for _, rows := range entriesTestRows() {
+		for answer, paths := range rows.leftKeyPaths {
+			if left[answer] == nil {
+				left[answer] = map[string]string{}
+			}
+			maps.Copy(left[answer], paths)
+		}
+	}
+	return left
+}
+
 const anEntryRecordsIt = "A change of what the daemon serves is a new entry (scripts/daemon-contract-entry.sh), whose fixture `go test ./internal/api/ -update` writes from what the daemon serves at the entry's number (`-update-entry=<id>` writes it again); the records of the contracts below it stay as they are."
 
-func shapeProblems(key shapeKey, served answerShape, record contractShape) []string {
+func shapeProblems(key shapeKey, served answerShape, record contractShape, left map[string]string) []string {
 	problems := []string{}
 	if served.noBody != record.NoBody {
 		if served.noBody {
@@ -1116,6 +1118,9 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		}
 	}
 	for _, path := range record.KeyPaths {
+		if _, gone := left[path]; gone {
+			continue
+		}
 		if _, optional := optionalKeysNoLongerWritten[answerKeyPath{answer: key.answer, path: path}]; !carried[path] && !optional && !underEmptyArrayStandIn(path, carried) {
 			advice := fmt.Sprintf("Serve the key to this contract with a stand-in (shaping.go's withFixAttempts is one): a reader at %d may require the key, and the removed-key half of the serving rule stands for good.",
 				key.contract)
@@ -1126,6 +1131,13 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 			problems = append(problems, fmt.Sprintf(
 				"contract %d, the %s answer: the body lacks `%s` and the contract describes it. %s %s",
 				key.contract, key.answer, path, advice, anEntryRecordsIt))
+		}
+	}
+	for _, path := range served.paths {
+		if _, gone := left[path]; gone {
+			problems = append(problems, fmt.Sprintf(
+				"contract %d, the %s answer: the body carries `%s`, which an entry names as a key path it removed (its test rows' leftKeyPaths): the key is served again, so its name goes from the entry's leftKeyPaths.",
+				key.contract, key.answer, path))
 		}
 	}
 	for _, path := range slices.Sorted(maps.Keys(served.values)) {
@@ -1316,11 +1328,21 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 			fixture.shape(t), enumeratedPathsOf(EnumeratedFields(), answer.ID))
 	}
 
+	left := leftKeyPathsOfEntries()
 	asked := 0
 	for _, field := range EnumeratedFields() {
 		if _, gone := keyPathsNoLongerWritten[field.KeyPath]; gone {
 			if carriedPaths[field.Answer][field.KeyPath] {
 				t.Errorf("the %s answer: a fixture body carries `%s`, which keyPathsNoLongerWritten says no body carries: the exemption is dead", field.Answer, field.KeyPath)
+			}
+			continue
+		}
+		if reason, gone := left[field.Answer][field.KeyPath]; gone {
+			if carriedPaths[field.Answer][field.KeyPath] {
+				t.Errorf("the %s answer: an entry names `%s` as a key path it removed, and a fixture body carries it: the key is served again, so its name goes from the entry's leftKeyPaths",
+					field.Answer, field.KeyPath)
+			} else {
+				t.Logf("the %s answer: no fixture body carries `%s`: %s", field.Answer, field.KeyPath, reason)
 			}
 			continue
 		}

@@ -75,7 +75,7 @@ func TestTaskOperationsBeforeTheFirstRun(t *testing.T) {
 	assertWaits(t, tasks, "y", step1, record.StepWaitAgent)
 	assertTask(t, tasks, "z", record.TaskWaiting, record.TaskPlace{})
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing {
-		t.Fatalf("%s after its gate opened stands in %s, want implementing", root.Key, issue.Phase)
+		t.Fatalf("%s after its first phase started stands in %s, want implementing", root.Key, issue.Phase)
 	}
 	xRef := openRunOfScope(t, pool, engine, root.Key, "x", step1)
 	yBranch := tasks["y"].Branch

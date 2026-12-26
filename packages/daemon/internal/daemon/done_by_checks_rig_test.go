@@ -1668,9 +1668,6 @@ func (r *doneByChecksRig) seedProductionRepair() record.Defect {
 		if err = r.records.DeletePullRequest(ctx, tx, liveRepo, doneByChecksPull); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, "delete from design_gates where issue = $1", r.key); err != nil {
-			return err
-		}
 		version := record.PlanVersion{Issue: r.key, Generation: 2, Source: record.PlanSourceDefault, GivenAt: now}
 		task := record.PlanTask{Issue: r.key, Generation: 2, Task: "default", BlockText: "Repair the widget cache in the repository.",
 			State: record.TaskWaiting, StepsByDefault: true}

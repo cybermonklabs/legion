@@ -254,235 +254,16 @@ const (
 	DispatchArtifactApproved         DispatchArtifactKind = "approved"
 	DispatchArtifactChangesRequested DispatchArtifactKind = "changes_requested"
 	DispatchArtifactVersion          DispatchArtifactKind = "version"
-
-	DispatchArtifactDigest DispatchArtifactKind = "digest"
 )
 
 type DispatchArtifact struct {
-	Key                 string
-	ArtifactID          string
-	Kind                DispatchArtifactKind
-	Version             int
-	Reason              string
-	Mark                record.EventMark
-	RequestWaitsOnAgent bool
-
-	Actor dispatch.Actor
-
-	ReviewKind     *string
-	CarriesVersion *int
-	CarryKnown     bool
-
-	Issue *dispatch.Issue
-
-	StatusChangedSeq int64
-
-	DigestOwed     *bool
-	Verdict        *bool
-	VerdictMark    record.EventMark
-	Latest         int
-	ContentSHA256  string
-	CurrentSHA256  string
-	ApprovedSHA256 string
+	Key        string
+	ArtifactID string
+	Kind       DispatchArtifactKind
+	Version    int
 }
 
 func (f DispatchArtifact) namedIssue() (string, bool) { return f.Key, true }
-
-func (f DispatchArtifact) IsRead() bool { return f.Latest > 0 }
-
-type ApprovalRead struct {
-	Kind    DispatchArtifactKind
-	Version int
-	Mark    record.EventMark
-	Actor   dispatch.Actor
-	Reason  string
-
-	DigestOwed    *bool
-	CurrentSHA256 string
-	Verdict       *bool
-	VerdictMark   record.EventMark
-
-	ReviewKind     *string
-	CarriesVersion *int
-	CarryKnown     bool
-	Refused        bool
-}
-
-func ReadApproval(approval dispatch.Approval, since int64, readAt time.Time, carried bool) ApprovalRead {
-	read := ApprovalRead{Kind: DispatchArtifactVersion, Version: approval.LatestVersion, ReviewKind: approval.Kind,
-		CarriesVersion: approval.CarriesVersion, CarryKnown: approval.CarryKnown, Refused: RefusedApproval(approval)}
-	review := record.EventMark{Seq: approval.Seq, At: approval.At}
-	changes, reason := approval.ChangesRequestedLatest()
-	hash := approval.DigestOwed != nil
-	person := approval.ByPerson()
-	switch {
-	case person && approval.State == "approved" && approval.Version != nil && (hash || approval.Stands()):
-		read.Kind, read.Version, read.Mark, read.Actor = DispatchArtifactApproved, *approval.Version, review, approval.By
-	case changes != 0:
-		read.Kind, read.Version, read.Mark, read.Actor, read.Reason = DispatchArtifactChangesRequested, changes, review, approval.By, reason
-	}
-	if !hash {
-		return read
-	}
-	read.DigestOwed = approval.DigestOwed
-	if approval.CurrentSHA256 != nil {
-		read.CurrentSHA256 = *approval.CurrentSHA256
-	}
-	if *approval.DigestOwed {
-		return read
-	}
-	floor := max(since, approval.Seq)
-	if carried {
-		floor = approval.Seq
-	}
-	stands := person && approval.Stands()
-	read.Verdict, read.VerdictMark = &stands, record.EventMark{Seq: floor, At: readAt}
-	if approval.At.After(readAt) {
-		read.VerdictMark.At = approval.At
-	}
-	return read
-}
-
-const NotAPersonsApprovalLine = "intake: an approval Dispatch does not record as a person's opens nothing"
-
-func RefusedApproval(approval dispatch.Approval) bool {
-	return (approval.State == "approved" || approval.State == "stale") && !approval.ByPerson()
-}
-
-func LogRefusedApproval(log *slog.Logger, artifact string, approval dispatch.Approval, attributes ...any) bool {
-	if !RefusedApproval(approval) {
-		return false
-	}
-	log.Info(NotAPersonsApprovalLine, append(ApprovalAttrs(artifact, approval), attributes...)...)
-	return true
-}
-
-func LogRefusedReview(log *slog.Logger, issue, artifact string, review dispatch.Review, attributes ...any) {
-	if review.State == "approved" && !review.ByPerson() {
-		log.Info(NotAPersonsApprovalLine, append(reviewOnAttrs(issue, artifact, review), attributes...)...)
-	}
-}
-
-func ReviewAttrs(review dispatch.Review) []any {
-	return []any{"version", review.Version, "actor", review.Actor.Name(), "review_kind", pointedValue(review.Kind),
-		"carries_version", pointedValue(review.CarriesVersion), "carry_known", review.CarryKnown}
-}
-
-func reviewOnAttrs(issue, artifact string, review dispatch.Review) []any {
-	return append([]any{"issue", issue, "artifact", artifact}, ReviewAttrs(review)...)
-}
-
-func ApprovalAttrs(artifact string, approval dispatch.Approval) []any {
-	version := 0
-	if approval.Version != nil {
-		version = *approval.Version
-	}
-	shown := dispatch.Review{Version: version, Actor: approval.By, Kind: approval.Kind, CarriesVersion: approval.CarriesVersion, CarryKnown: approval.CarryKnown}
-	return append(reviewOnAttrs(approval.IssueKey, artifact, shown), "seq", approval.Seq)
-}
-
-func (a DispatchArtifact) NotAPersonsAttrs() []any {
-	shown := dispatch.Review{Version: a.Version, Actor: a.Actor, Kind: a.ReviewKind, CarriesVersion: a.CarriesVersion, CarryKnown: a.CarryKnown}
-	return append(reviewOnAttrs(a.Key, a.ArtifactID, shown), "seq", a.Mark.Seq)
-}
-
-func pointedValue[T any](p *T) any {
-	if p == nil {
-		return nil
-	}
-	return *p
-}
-
-func (a DispatchArtifact) PersonApproval() bool {
-	return a.OpensGate() && !a.Carry()
-}
-
-func (a DispatchArtifact) OpensGate() bool {
-	return a.Kind == DispatchArtifactApproved && dispatch.ByPerson(a.Actor, a.ReviewKind)
-}
-
-func (a DispatchArtifact) Carry() bool {
-	return a.CarriesVersion != nil
-}
-
-func (a DispatchArtifact) MayQueueHandover() bool {
-	if a.Issue == nil || !a.PersonApproval() {
-		return false
-	}
-	view := a.Issue
-	parent := ""
-	if view.Parent != nil {
-		parent = *view.Parent
-	}
-	return topOfATree(a.Key, parent) && view.HandedOver && dispatch.Parked(view.Status) && view.PrimaryArtifactID == a.ArtifactID
-}
-
-type GateAboveDispatch struct {
-	Generation uint64
-	Above      int
-	Read       DispatchArtifact
-}
-
-func (f GateAboveDispatch) namedIssue() (string, bool) { return f.Read.Key, true }
-
-type BasisReview struct {
-	Mark   record.EventMark
-	Actor  dispatch.Actor
-	Reason string
-}
-
-type AncestorRead struct {
-	Status     string
-	HandedOver bool
-}
-
-type BasisRead struct {
-	Approval dispatch.Approval
-	Ancestor AncestorRead
-	Closed   *BasisClose
-
-	Reviews []dispatch.Review
-}
-
-type BasisClose struct {
-	Actor dispatch.Actor
-	State string
-}
-
-type PendingBasisRead struct {
-	Issue           string
-	Step            record.DesignStep
-	Generation      uint64
-	RegisteredAt    time.Time
-	ArtifactID      string
-	BasisArtifactID string
-	BasisVersion    int
-	Ask             string
-	Read            BasisRead
-}
-
-func (f PendingBasisRead) namedIssue() (string, bool) { return f.Issue, true }
-
-type BasisChangesRead struct {
-	Issue           string
-	Step            record.DesignStep
-	Generation      uint64
-	BasisArtifactID string
-	BasisVersion    int
-	Changes         BasisReview
-}
-
-func (f BasisChangesRead) namedIssue() (string, bool) { return f.Issue, true }
-
-type ReparentRead struct {
-	Issue        string
-	Parent       string
-	Tree         string
-	Ran          string
-	BasisVersion int
-}
-
-func (f ReparentRead) namedIssue() (string, bool) { return f.Issue, true }
 
 type DispatchAskOpened struct {
 	Key           string
@@ -1123,40 +904,6 @@ type SignOff struct {
 
 func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }
 
-type GateRegistered struct {
-	Issue string
-
-	Step                    record.DesignStep
-	ArtifactID              string
-	Version                 int
-	ApprovedVersion         int
-	ApprovedMark            record.EventMark
-	ChangesRequestedVersion int
-	ChangesReason           string
-	ChangesRequestedMark    record.EventMark
-	DispatchVersion         int
-	Since                   record.EventMark
-	RequestAsk              string
-	RequestWaitsOnAgent     bool
-	ReviewedBy              dispatch.Actor
-
-	OlderApproval *record.PersonApproval
-
-	OlderChanges *record.EventMark
-	Basis        *record.GateBasis
-	ViewOf       string
-
-	DigestOwed    *bool
-	Verdict       *bool
-	VerdictMark   record.EventMark
-	CurrentSHA256 string
-
-	By         claim.Token
-	Generation uint64
-}
-
-func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
-
 type PlanGiven struct {
 	Issue      string
 	Generation uint64
@@ -1299,16 +1046,8 @@ func (f CloseRoot) Request() (Request, bool) {
 	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "close_root"}, f.By != ""
 }
 
-func (f GateRegistered) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "register_gate"}, f.By != ""
-}
-
 func (f CloseRoot) StaleGeneration(now uint64) *Refusal {
 	return staleGeneration("CLOSE_STALE_GENERATION", "the close", f.Issue, f.Generation, now, "Read the root again before you close it. This close changed nothing.")
-}
-
-func (f GateRegistered) StaleGeneration(now uint64) *Refusal {
-	return staleGeneration("GATE_STALE_GENERATION", "the registration", f.Issue, f.Generation, now, "Register the document again for the run that stands. This registration changed nothing.")
 }
 
 type CloseRoot struct {
@@ -1459,17 +1198,6 @@ type TaskConfirmed struct {
 }
 
 func (f TaskConfirmed) namedIssue() (string, bool) { return f.Issue, true }
-
-type GateRequestFound struct {
-	Issue        string
-	Generation   uint64
-	ArtifactID   string
-	RequestAsk   string
-	WaitsOnAgent bool
-	Since        int64
-}
-
-func (f GateRequestFound) namedIssue() (string, bool) { return f.Issue, true }
 
 type CatchUpApplied struct {
 	Issue   string

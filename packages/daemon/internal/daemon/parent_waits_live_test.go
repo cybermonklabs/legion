@@ -84,7 +84,7 @@ func newParentWaitsLive(t *testing.T) *parentWaitsLive {
 func (r *parentWaitsLive) seed() {
 	r.t.Helper()
 	r.seedGatedRoot(parentWaitsHead)
-	r.note("seeded: %s implementing on pull request #%d at %s, base %s, holding its slot, its design gate approved, its implementer mid-launch serving run 1 and its architect mid-launch",
+	r.note("seeded: %s implementing on pull request #%d at %s, base %s, holding its slot, its implementer mid-launch serving run 1 and its architect mid-launch",
 		r.key, r.number, parentWaitsHead, parentWaitsBase)
 }
 

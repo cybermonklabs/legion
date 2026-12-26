@@ -115,7 +115,7 @@ func (w *workflowRuntime) registerReportLaunch(ctx context.Context, client dispa
 }
 
 func (w *workflowRuntime) reportTaskText(ctx context.Context, c supervise.Claim, d supervise.Delivery) string {
-	if _, ok := w.dispatch.(dispatch.RunReports); !ok || !reportCapable(c) || d.NewsOnly || d.PlanTask == "" || d.RetroRun != 0 || d.CheckLook.Look > 0 {
+	if _, ok := w.dispatch.(dispatch.RunReports); !ok || !reportCapable(c) || d.PlanTask == "" || d.RetroRun != 0 || d.CheckLook.Look > 0 {
 		return ""
 	}
 	entry := cmp.Or(d.Entry, d.PhaseAssignmentEntry)

@@ -3,12 +3,10 @@ package workflow
 import (
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -19,7 +17,7 @@ func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 	for _, which := range []string{"no entry", "entry without task", "started", "no report", "cleared issue", "cleared tree"} {
 		t.Run(which, func(t *testing.T) {
 			pool := migratedPool(t)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}
 			seedAt(t, pool, issue, issue.Phase)
 			token := seedPhaseWorker(t, pool, issue.Key, claim.RoleTester, "")
@@ -34,9 +32,9 @@ func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 			if which == "cleared issue" || which == "cleared tree" {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					if which == "cleared tree" {
-						return engine.ClearTreeGeneration(t.Context(), tx, issue.Tree, issue.Generation, time.Now())
+						return engine.ClearTreeGeneration(t.Context(), tx, issue.Tree, issue.Generation)
 					}
-					return engine.ClearGeneration(t.Context(), tx, issue, time.Now())
+					return engine.ClearGeneration(t.Context(), tx, issue)
 				})
 				issue.Generation++
 				seedAt(t, pool, issue, issue.Phase)

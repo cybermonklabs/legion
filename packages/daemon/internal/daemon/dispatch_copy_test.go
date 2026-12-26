@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -135,6 +134,8 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		w := copyRuntime(t, pool, &copyBoard{issues: map[string]map[string]any{
 			blocker: boardIssue(blocker, "in_progress", 7, []string{"legion"}, "B", other),
+		}, listing: []map[string]any{
+			boardSummary(blocker, "in_progress", 7, []string{"legion"}, "B", other),
 		}}, 1)
 		seedWaitingRoot(t, pool, waiter, "A")
 		seedTickMirror(t, pool, waiter, "todo", 1, blocker)
@@ -194,15 +195,12 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	holdSlot(t, pool, root)
 	openTree(t, pool, "CAPTURE", root)
 	seedTickMirror(t, pool, root, "in_progress", 1)
-	putOutboxGate(t, pool, record.NewStore(), record.DesignGate{Issue: root, ArtifactID: "artifact-1", LatestVersion: 1})
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: child, Project: "CAPTURE", Seq: 5,
 			Status: record.Carry("backlog"), Parent: record.Carry(root), Blockers: record.Carry[[]string](nil)})
 	}); err != nil {
 		t.Fatalf("seed the copy's row of %s: %v", child, err)
 	}
-	applyCopyFact(t, w, "dispatch", "gate-approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-1",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: time.Now().Add(-time.Hour).UTC()}, Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
 
 	applyCopyFact(t, w, "controller", "tick", intake.ControllerTick{})
 	if got := recordedPhase(t, w, root); got != phase.Admitted {
@@ -401,6 +399,4 @@ func seedLiveTree(t *testing.T, pool *store.Pool, tree string) {
 		HandedOver: true, LastDispatchSeq: 1})
 	holdSlot(t, pool, tree)
 	openTree(t, pool, "CAPTURE", tree)
-	approved := 1
-	putOutboxGate(t, pool, record.NewStore(), record.DesignGate{Issue: tree, ArtifactID: "artifact-" + tree, LatestVersion: 1, ApprovedVersion: &approved})
 }

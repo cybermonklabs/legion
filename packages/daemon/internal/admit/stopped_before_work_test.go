@@ -109,39 +109,10 @@ func assertStartsItsFirstStepOnce(t *testing.T, pool *pgxpool.Pool, key string) 
 func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) {
 	t.Parallel()
 	const blocker = "LEGION-BLOCKER"
-	openGate := intake.GateRegistered{Issue: pathsRoot, ArtifactID: "artifact-root", Version: 1, ApprovedVersion: 1,
-		ApprovedMark: record.EventMark{Seq: 9, At: reviewedAt}}
-	for _, end := range []struct {
-		name string
-		end  func(*testing.T, *pgxpool.Pool, *Admission)
-	}{
-		{"a later version that changes the task", func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			applyOwnersCall(t, pool, admission, "plan-v2", ownersVersion(t, pathsRoot, 2, "Build the widget, and its manual."))
-		}},
-		{"a person's todo", func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: pathsRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-				Status: "todo", Title: pathsRoot, Rank: "A", HandedOver: handed}, admission.engine)
-		}},
-	} {
-		t.Run("a root whose design gate is closed, after "+end.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := quiet(t, 1)
-			seedSlotted(t, pool, pathsRoot, "A")
-			stopWaitingTask(t, pool, admission, pathsRoot)
-
-			end.end(t, pool, admission)
-
-			assertWaitsForItsFirstStep(t, pool, pathsRoot, "with its design gate closed")
-			applyFact(t, pool, admission, "root-gate", openGate)
-			assertStartsItsFirstStepOnce(t, pool, pathsRoot)
-		})
-	}
-
 	t.Run("a child that waits on an unfinished issue, after a later version that changes the task", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
 		seedSlottedInPhase(t, pool, testProject, pathsRoot, "A", phase.Implementing, nil)
-		seedGate(t, pool, record.DesignGate{Issue: pathsRoot, ArtifactID: "artifact-root", LatestVersion: 1, ApprovedVersion: new(1)})
 		parent := pathsRoot
 		putIssue(t, pool, record.Issue{Key: pathsChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: pathsRoot,
 			Project: testProject, Title: "child", Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", LastDispatchSeq: 1})
@@ -161,7 +132,6 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
 		seedSlotted(t, pool, pathsRoot, "A")
-		seedGate(t, pool, record.DesignGate{Issue: pathsRoot, ArtifactID: "artifact-root", LatestVersion: 1, ApprovedVersion: new(1)})
 		applyOwnersCall(t, pool, admission, "plan-v1", ownersVersion(t, pathsRoot, 1, "Build the widget."))
 		assertStartsItsFirstStepOnce(t, pool, pathsRoot)
 		first := implementerEntries(t, pool, pathsRoot)
@@ -185,6 +155,17 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 	})
 }
 
+func readmitPathsRootBeforeItsFirstStep(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+	t.Helper()
+	admission.HoldForCatchUp(pathsRoot)
+	confirmNeverMerged(t, pool, pathsRoot)
+	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: pathsRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "todo", Title: "root", Rank: "A", HandedOver: handed}, admission.engine)
+	if got := issue(t, pool, pathsRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.LingerUntil != nil {
+		t.Fatalf("re-admitted %s = %#v, want generation 2 at admitted with no linger: the catch-up holds its first step", pathsRoot, got)
+	}
+}
+
 func TestAStopBeforeTheFirstStepReadsTheTasksOfThePlanThatStepWalks(t *testing.T) {
 	t.Parallel()
 	done := record.PlanTask{State: record.TaskDone, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
@@ -198,7 +179,7 @@ func TestAStopBeforeTheFirstStepReadsTheTasksOfThePlanThatStepWalks(t *testing.T
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		lingeringRoot(t, pool)
 		seedTwoTasks(t, pool, pathsRoot, pathsRoot, 1, done, done)
-		readmitPathsRoot(t, pool, admission)
+		readmitPathsRootBeforeItsFirstStep(t, pool, admission)
 
 		result, err := stop(t, pool, admission, plan.DefaultTask)
 
@@ -217,7 +198,7 @@ func TestAStopBeforeTheFirstStepReadsTheTasksOfThePlanThatStepWalks(t *testing.T
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		lingeringRoot(t, pool)
 		seedDefaultPlan(t, pool, pathsRoot, 1)
-		readmitPathsRoot(t, pool, admission)
+		readmitPathsRootBeforeItsFirstStep(t, pool, admission)
 
 		refused, err := stop(t, pool, admission, "a")
 		if want := intake.TaskNotFound(pathsRoot, "a", []string{plan.DefaultTask}); err != nil || !reflect.DeepEqual(refused.Refusal, want) {
@@ -248,7 +229,7 @@ func TestAStopBeforeTheFirstStepReadsTheTasksOfThePlanThatStepWalks(t *testing.T
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		lingeringRoot(t, pool)
 		old := seedTwoTasks(t, pool, pathsRoot, pathsRoot, 1, done, done)
-		readmitPathsRoot(t, pool, admission)
+		readmitPathsRootBeforeItsFirstStep(t, pool, admission)
 
 		result, err := stop(t, pool, admission, "a")
 		if err != nil || result.Refusal != nil {
@@ -271,7 +252,7 @@ func TestAStopBeforeTheFirstStepReadsTheTasksOfThePlanThatStepWalks(t *testing.T
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		lingeringRoot(t, pool)
 		seedTwoTasks(t, pool, pathsRoot, pathsRoot, 1, done, done, "a")
-		readmitPathsRoot(t, pool, admission)
+		readmitPathsRootBeforeItsFirstStep(t, pool, admission)
 
 		result, err := stop(t, pool, admission, "a")
 

@@ -66,10 +66,6 @@ type catchUpOverHTTP struct {
 	fake *awaitingDispatch
 }
 
-func (d *catchUpOverHTTP) Approval(ctx context.Context, artifactID string) (dispatch.Approval, error) {
-	return d.fake.Approval(ctx, artifactID)
-}
-
 func (d *catchUpOverHTTP) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
 	return d.fake.EventsAfter(ctx, key, after)
 }

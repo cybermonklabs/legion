@@ -240,7 +240,7 @@ owner_cases_world_request() {
   jq --arg project "$3" --arg repository "$owner_cases_repo" --arg branch "$owner_cases_branch" \
     --arg workspace "$4" --arg owner "$2" '
     {project: $project, repository: $repository, defaultBranch: $branch, workspace: $workspace,
-     issues, gates, subject: $owner, plan: null, earlier: [], pullRequest: null,
+     issues, subject: $owner, plan: null, earlier: [], pullRequest: null,
      moment: "owner", role: "architect", generation}' "$1" >"$R/texts/world-request.json"
 }
 

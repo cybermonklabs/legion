@@ -32,7 +32,7 @@ func TestImplementerBranchOfferAfterMerge(t *testing.T) {
 			}
 			seedPR(t, pool, pr)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
-			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 			brief := lastStart(t, pool, root.Key, claim.RoleImplementer)
 			command := "legion working-copy --branch " + branch
 			offered := strings.Contains(brief, command+" --from ") || strings.Contains(brief, command+" --base ")

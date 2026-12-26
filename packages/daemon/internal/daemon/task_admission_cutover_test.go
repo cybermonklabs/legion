@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -218,29 +217,28 @@ func taskAdmissionSlot(ctx context.Context, t *testing.T, r *busRig, issue strin
 	return slotted
 }
 
-func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T) {
+func TestTaskAdmissionReadsBoundChildrenWithoutPositionalWriter(t *testing.T) {
 	t.Parallel()
 	const (
 		taskID     = "work"
 		block      = "67f85d71-257a-4241-9105-a299cee51d8c"
 		run        = "93f067a9-c001-43cd-ac0d-7afc390e661f"
 		planID     = "3a0df619-5900-48b7-894d-88ca376f380d"
+		rootPlan   = "8ddd2650-9525-4528-9ca4-8918fba1a550"
 		parentTask = "b239b31c-0026-4fd6-8816-c58b7eda3574"
+		waitPlan   = "5eb3fb9c-db5b-45a0-ab2d-befd661ef22c"
+		waitTask   = "b68fdd0a-b407-4faf-a7ac-90cb30abbf5d"
 		head       = "0123456789abcdef0123456789abcdef01234567"
 	)
 	r := newBusRig(t)
-	r.cfg.Gates.Design = config.DesignGateRootIssues.Steps()
 	r.cfg.AdmissionCap = 4
-	root, child, closedRoot, waitingChild := r.key(1), r.key(2), r.key(3), r.key(4)
+	root, child, waitingRoot, waitingChild := r.key(1), r.key(2), r.key(3), r.key(4)
 	unrelated := r.key(5)
 	unbound := r.key(6)
-	r.seedRoot(r.rootAt(root, phase.Admitted), record.DesignGate{
-		Step: record.DesignStepSpec, ArtifactID: "approved-spec", LatestVersion: 1,
-		ApprovedVersion: new(1), EverOpened: true,
-	})
-	r.gatedRoot(closedRoot, "pending-spec", 1)
+	r.seedRoot(r.rootAt(root, phase.Admitted))
+	r.seedRoot(r.rootAt(waitingRoot, phase.Admitted))
 	r.seed("the roots' admission slots", func(ctx context.Context, tx pgx.Tx) error {
-		for index, key := range []string{root, closedRoot} {
+		for index, key := range []string{root, waitingRoot} {
 			if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now().UTC()}); err != nil {
 				return err
 			}
@@ -252,6 +250,7 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 	r.board.listing()
 
 	rootRead, childRead, unrelatedRead := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
+	waitingRead, unboundRead := make(chan struct{}, 1), make(chan struct{}, 1)
 	signal := func(read chan struct{}) {
 		select {
 		case read <- struct{}{}:
@@ -265,28 +264,39 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 	unrelatedPath := "/api/v2/issues/" + unrelated
 	definition := dispatch.WorkflowTask{ID: taskID, BlockID: block, Role: "implementer", Type: "implementation", Needs: []string{}, Merges: new(false)}
 	plan := &dispatch.WorkflowPlan{ID: planID, Generation: 1, Source: "default", Tasks: []dispatch.WorkflowTask{definition}}
+	ready := dispatch.WorkflowTaskSlot{ID: taskID, Key: block, Role: "implementer", ReadinessRevision: 2, Ready: true}
+	approved := &dispatch.WorkflowApprovalBasis{Required: true, Approved: true, Revision: 2}
+	parentSnapshot := func(issue, planID, taskKey, child string) dispatch.WorkflowSnapshot {
+		task := dispatch.WorkflowTask{ID: "child", BlockID: taskKey, Role: "architect", ChildIssue: child}
+		snapshot := dispatch.WorkflowSnapshot{
+			Issue: issue, Project: r.cfg.Project, Revision: 2, Repository: new(liveRepo),
+			Open: true, Status: "in_progress", Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true},
+			Plan:  &dispatch.WorkflowPlan{ID: planID, Generation: 1, Source: "owner", Tasks: []dispatch.WorkflowTask{task}},
+			Tasks: []dispatch.WorkflowTaskSlot{{ID: task.ID, Key: taskKey, Role: task.Role}},
+		}
+		if status := r.board.statusOf(child); status != "" {
+			state := dispatch.WorkflowIssueState{Issue: child, Open: true, Status: status}
+			snapshot.Children = []dispatch.WorkflowChild{{WorkflowIssueState: state, TaskKey: taskKey}}
+			snapshot.Tasks[0].Child = &state
+		}
+		return snapshot
+	}
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 		mu.Lock()
 		defer mu.Unlock()
 		var answer any
 		switch {
 		case cutoverSnapshot(req, root):
-			answer = dispatch.WorkflowSnapshot{
-				Issue: root, Project: r.cfg.Project, Revision: 2, Repository: new(liveRepo),
-				Open: true, Status: "in_progress", Labeled: true,
-				Plan:  &dispatch.WorkflowPlan{ID: parentTask, Generation: 1, Source: "owner"},
-				Tasks: []dispatch.WorkflowTaskSlot{{Key: parentTask, Child: &dispatch.WorkflowIssueState{Issue: child, Open: true, Status: r.board.statusOf(child)}}},
-			}
+			answer = parentSnapshot(root, rootPlan, parentTask, child)
 			signal(rootRead)
-		case cutoverSnapshot(req, closedRoot):
-			writeCutoverSnapshot(t, w, r.cfg.Project, closedRoot, 1)
-			return true
+		case cutoverSnapshot(req, waitingRoot):
+			answer = parentSnapshot(waitingRoot, waitPlan, waitTask, waitingChild)
 		case cutoverSnapshot(req, child):
-			task := dispatch.WorkflowTaskSlot{ID: taskID, Key: block, Role: "implementer", ReadinessRevision: 2, Ready: true}
+			task := ready
 			snapshot := dispatch.WorkflowSnapshot{
 				Issue: child, Project: r.cfg.Project, Revision: 2, Repository: new(liveRepo),
 				Open: true, Status: r.board.statusOf(child), Parent: &dispatch.WorkflowTaskReference{Issue: root, TaskKey: parentTask},
-				Admission: dispatch.WorkflowAdmission{Eligible: true}, Plan: plan,
+				Admission: dispatch.WorkflowAdmission{Eligible: true}, Approval: approved, Plan: plan,
 			}
 			if snapshot.Status == "in_progress" {
 				snapshot.Revision++
@@ -307,34 +317,34 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 		case cutoverSnapshot(req, waitingChild):
 			answer = dispatch.WorkflowSnapshot{
 				Issue: waitingChild, Project: r.cfg.Project, Revision: 2, Repository: new(liveRepo),
-				Open: true, Status: "todo", Parent: &dispatch.WorkflowTaskReference{Issue: closedRoot, TaskKey: parentTask},
-				Admission: dispatch.WorkflowAdmission{Eligible: true},
+				Open: true, Status: "todo", Parent: &dispatch.WorkflowTaskReference{Issue: waitingRoot, TaskKey: waitTask},
+				Admission: dispatch.WorkflowAdmission{Eligible: false, BlockedBy: []string{root}},
 			}
+			signal(waitingRead)
 		case cutoverSnapshot(req, unbound):
 			answer = dispatch.WorkflowSnapshot{
 				Issue: unbound, Project: r.cfg.Project, Revision: 2, Repository: new(liveRepo),
 				Open: true, Status: r.board.statusOf(unbound),
+				Admission: dispatch.WorkflowAdmission{Eligible: true}, Approval: approved,
+				Plan: plan, Tasks: []dispatch.WorkflowTaskSlot{ready},
 			}
+			signal(unboundRead)
 		case cutoverSnapshot(req, unrelated):
 			answer = dispatch.WorkflowSnapshot{
 				Issue: unrelated, Project: r.cfg.Project, Revision: 2, Repository: new(liveRepo),
-				Open: true, Status: "in_progress", Plan: plan,
-				Tasks: []dispatch.WorkflowTaskSlot{{ID: taskID, Key: block, Role: "implementer", ReadinessRevision: 2, Ready: true}},
+				Open: true, Status: "in_progress", Approval: approved, Plan: plan,
+				Tasks: []dispatch.WorkflowTaskSlot{ready},
 			}
 			signal(unrelatedRead)
 		case req.Method == http.MethodPost && req.URL.Path == childPath+"/tasks/"+block+"/take":
-			var take struct {
-				Team      string `json:"team_run"`
-				Request   string `json:"request_id"`
-				Readiness int64  `json:"readiness_revision"`
-			}
-			if err := json.NewDecoder(req.Body).Decode(&take); err != nil || take.Team == "" || take.Request == "" || take.Readiness != 2 ||
+			var take dispatch.TaskTake
+			if err := json.NewDecoder(req.Body).Decode(&take); err != nil || take.TeamRun == "" || take.RequestID == "" || take.ReadinessRevision != 2 ||
 				r.board.statusOf(child) != "in_progress" || !taskAdmissionSlot(req.Context(), t, r, child) {
 				t.Errorf("child take %+v, decode error %v, want the current attempt after the child's admitted status", take, err)
 				w.WriteHeader(http.StatusBadRequest)
 				return true
 			}
-			team = take.Team
+			team = take.TeamRun
 			answer = map[string]any{"task": block, "attempt": run, "team_run": team}
 		case req.Method == http.MethodPut && req.URL.Path == childPath+"/runs/"+run+"/launches/1" && team != "":
 			answer = map[string]any{"placement": map[string]any{"workspace": "issue", "place_key": child, "repository": liveRepo, "revision": head}}
@@ -356,11 +366,11 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 			return row.Issue == child && row.Kind == record.OutboxKindSupervise
 		}
 	})
-	testwait.ReceiveWithin(t, taskCutoverObservation, "the root's current workflow read", "the gated tree must be visible to reconciliation", rootRead)
+	testwait.ReceiveWithin(t, taskCutoverObservation, "the root's current workflow read", "reconciliation must read the plan binding its child", rootRead)
 	testwait.Eventually(t, "the daemon to prepare its repository", func() bool {
 		return len(r.lines("legion workflow prepared the repositories its records name", nil)) != 0
 	})
-	for _, pair := range []struct{ key, parent string }{{child, root}, {waitingChild, closedRoot}} {
+	for _, pair := range []struct{ key, parent string }{{child, root}, {waitingChild, waitingRoot}} {
 		r.board.place(pair.key, "todo", pair.parent, false)
 		changed := r.issueUpdated(pair.key, "todo", 2).with(map[string]any{
 			"labels": []string{}, "parent": pair.parent, "changed": []string{"title"},
@@ -368,7 +378,7 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 		r.store(changed)
 		r.publish(changed)
 	}
-	testwait.ReceiveWithin(t, taskCutoverObservation, "the child's current workflow read", "the child must be read after its gated admission commits", childRead)
+	testwait.ReceiveWithin(t, taskCutoverObservation, "the child's current workflow read", "the child must be read after its admission commits", childRead)
 	testwait.Eventually(t, "Dispatch to accept the child's in_progress status", func() bool {
 		return r.board.wrote(child, "in_progress")
 	})
@@ -384,6 +394,15 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 			return call.Method == "Spawn" && call.Spec.Issue == child && call.Spec.Role == claim.RoleImplementer
 		})
 	})
+	launch, found, err := r.st.LatestTaskLaunch(t.Context(), child, block, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found || launch.Launch != 1 || launch.ProcessGeneration == 0 || !slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
+		return call.Method == "Spawn" && call.Spec.Claim == launch.Claim && call.Spec.Generation == launch.ProcessGeneration
+	}) {
+		t.Fatalf("task launch %+v, want the first confirmed launch bound to the spawned child implementer", launch)
+	}
 	if taskAdmissionSlot(t.Context(), t, r, unrelated) || slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
 		return call.Method == "Spawn" && call.Spec.Issue == unrelated
 	}) {
@@ -396,18 +415,20 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 		stored.Status != "in_progress" {
 		t.Fatalf("recorded child %+v, want %s admitted under %s with its original repo, key and label", stored, child, root)
 	}
-	testwait.Eventually(t, "the closed-gate child to be recorded without a slot", func() bool {
+	testwait.ReceiveWithin(t, taskCutoverObservation, "the waiting child's current workflow read", "admission must see its unresolved dependency", waitingRead)
+	testwait.Eventually(t, "the blocked child to be recorded under its parent", func() bool {
 		var found bool
 		err := r.st.Pool().QueryRow(t.Context(), "select exists (select 1 from issues where key = $1 and parent = $2)",
-			waitingChild, closedRoot).Scan(&found)
+			waitingChild, waitingRoot).Scan(&found)
 		if err != nil {
-			t.Fatalf("read the closed-gate child: %v", err)
+			t.Fatalf("read the blocked child: %v", err)
 		}
 		return found
 	})
-	if taskAdmissionSlot(t.Context(), t, r, waitingChild) {
-		t.Fatalf("child %s received a slot before the gate of %s opened", waitingChild, closedRoot)
+	if taskAdmissionSlot(t.Context(), t, r, waitingChild) || r.board.wrote(waitingChild, "in_progress") {
+		t.Fatalf("child %s was admitted with an unresolved dependency on %s", waitingChild, root)
 	}
+	testwait.ReceiveWithin(t, taskCutoverObservation, "the unbound child's current workflow read", "admission must see the eligible child has no task binding", unboundRead)
 	testwait.Eventually(t, "the unbound child to retain its original lineage without admission", func() bool {
 		var found bool
 		err := r.st.Pool().QueryRow(t.Context(), "select exists (select 1 from issues where key = $1 and parent = $2 and tree = $2)",
@@ -420,13 +441,19 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 	if taskAdmissionSlot(t.Context(), t, r, unbound) || r.board.wrote(unbound, "in_progress") || r.recorded(unbound).Status != "todo" {
 		t.Fatalf("unlabeled child %s with no bound parent task was admitted", unbound)
 	}
-	var starts int
+	var starts, plainArchitectStarts int
+	var startRows string
 	if err := r.st.Pool().QueryRow(t.Context(), `
-		select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`,
-		child).Scan(&starts); err != nil {
+		select count(*),
+		       count(*) filter (where payload = jsonb_build_object(
+		           'op', 'start', 'tree', $2::text, 'role', 'architect', 'generation', $3::bigint)),
+		       coalesce(jsonb_agg(jsonb_build_object('id', id, 'payload', payload) order by id), '[]'::jsonb)::text
+		from outbox
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`,
+		child, root, int64(stored.Generation)).Scan(&starts, &plainArchitectStarts, &startRows); err != nil {
 		t.Fatal(err)
 	}
-	if starts != 0 {
-		t.Fatalf("admission queued %d legacy starts for %s", starts, child)
+	if starts != plainArchitectStarts || plainArchitectStarts > 1 {
+		t.Fatalf("admission queued unexpected supervise starts for %s: %s, want at most one plain architect start", child, startRows)
 	}
 }

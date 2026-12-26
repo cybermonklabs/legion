@@ -39,13 +39,8 @@ func TestStartedParentsAreTheIssuesWhosePhasesStarted(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("StartedParents = %v, want %v", got, want)
 	}
-	open := TreeGate{Rows: map[DesignStep]DesignGate{DesignStepSpec: {LatestVersion: 1, ApprovedVersion: new(1)}}}
-	gates := make(map[string]TreeGate, len(issues))
-	for _, issue := range issues {
-		gates[issue.Tree] = open
-	}
-	if candidates := ChildrenFirstCandidates(issues, gates); !slices.Equal(candidates, []string{"LEGION-15", "LEGION-9"}) {
-		t.Fatalf("ChildrenFirstCandidates under open gates = %v, want LEGION-15 and LEGION-9, the issues at admitted", candidates)
+	if candidates := ChildrenFirstCandidates(issues); !slices.Equal(candidates, []string{"LEGION-15", "LEGION-9"}) {
+		t.Fatalf("ChildrenFirstCandidates = %v, want LEGION-15 and LEGION-9, the issues at admitted", candidates)
 	}
 }
 
@@ -79,7 +74,6 @@ func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 		for _, issue := range issues {
 			seedAt(t, tx, issue, issue.Phase)
 		}
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, Step: DesignStepSpec, ArtifactID: "artifact-700", LatestVersion: 1, ApprovedVersion: new(1)}))
 		for _, reading := range []DispatchReading{
 			{Key: readyChild, Project: "LEGION", Seq: 1, Status: Carry("todo"), Parent: Carry(parent), Blockers: Carry[[]string](nil)},
 			{Key: filed, Project: "LEGION", Seq: 1, Status: Carry("backlog"), Parent: Carry(parent), Blockers: Carry[[]string](nil)},
@@ -89,7 +83,7 @@ func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 			must(t, records.PutDispatchIssue(ctx, tx, reading))
 		}
 
-		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues, nil)
+		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues)
 		must(t, err)
 		want := map[string]ChildWait{parent: {Parent: parent, Open: []OpenChild{
 			{Key: readyChild, Status: "todo", Released: true},
@@ -99,11 +93,8 @@ func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 			t.Fatalf("started parent waits = %+v, want %+v: %s can start while %s merges, and %s is done",
 				facts.StartedParentWaits, want, readyChild, root, finished)
 		}
-		if !facts.Gates[root].Open() {
-			t.Fatalf("the gate of %s reads closed in the line's facts, want it open", root)
-		}
 		if childWaits := ChildWaitsOf(facts); len(childWaits) != 0 {
-			t.Fatalf("the children-first waits under the open gate = %+v, want none: %s's open child is the started parent's to read, and %s, at admitted, has none",
+			t.Fatalf("the children-first waits = %+v, want none: %s's open child is the started parent's to read, and %s, at admitted, has none",
 				childWaits, parent, readyChild)
 		}
 	})

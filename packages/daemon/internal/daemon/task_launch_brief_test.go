@@ -163,7 +163,10 @@ func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role) string
 	}
 	rig.sayReady(worker, machine)
 	client := &taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: slot.ReadinessRevision}
-	workflow := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: rig.sup}}
+	workflow := &workflowRuntime{
+		bootStore: st, pool: taskImportGatedOutboxPool(t, st.Pool()), dispatch: client,
+		dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: rig.sup},
+	}
 	if err := workflow.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)
 	}

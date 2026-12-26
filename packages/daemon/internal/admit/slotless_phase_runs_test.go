@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -34,7 +33,7 @@ func slotlessRoot(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Pha
 func runStart(t *testing.T, pool *pgxpool.Pool, issue string) {
 	t.Helper()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+		Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's delivery of a start", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var id, owed int64
 		if err := tx.QueryRow(ctx, `select id, coalesce((payload->>'owedEffect')::bigint, 0) from outbox where issue = $1 and kind = 'supervise'
@@ -92,7 +91,6 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 
 	const accepted = "LEGION-200"
 	slotlessRoot(t, pool, accepted, phase.Accepting, "needs_review", "C")
-	seedGate(t, pool, record.DesignGate{Issue: accepted, ArtifactID: "spec-200", LatestVersion: 1, ApprovedVersion: new(1)})
 	const atWork = "LEGION-300"
 	slotlessRoot(t, pool, atWork, phase.Implementing, "in_progress", "D")
 	oweMemberStart(t, pool, atWork, atWork, phase.Implementing)
@@ -142,7 +140,7 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 		t.Fatalf("the start of %s = %+v, want it marked for a row and held while the cap has none: the work is being written again",
 			sentBack, start)
 	}
-	assertWaiting(t, pool, []string{atWork, sentBack})
+	assertWaiting(t, pool, []string{"LEGION-100", "LEGION-110", atWork, sentBack})
 
 	closeTree(t, pool, admission, "first-closed", "LEGION-100", "A")
 
@@ -237,7 +235,7 @@ func TestAReturnFromAcceptingToReviewingWaitsForASlot(t *testing.T) {
 	if start := theOneStart(t, pool, sentBack); start.role != claim.RoleReviewer || !start.needsSlot || start.claimable {
 		t.Fatalf("the start of %s = %+v, want the reviewer's, marked for a row and held while the cap has none", sentBack, start)
 	}
-	assertWaiting(t, pool, []string{sentBack})
+	assertWaiting(t, pool, []string{"LEGION-100", sentBack})
 
 	closeTree(t, pool, admission, "first-closed", "LEGION-100", "A")
 
