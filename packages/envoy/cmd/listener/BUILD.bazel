@@ -718,6 +718,7 @@ go_test(
         "listener_durable_owner_test.go",
         "listener_durable_removed_test.go",
         "lock_held_loss_test.go",
+        "lookup_lane_warnings_test.go",
         "lookup_refusal_fields_test.go",
         "lost_reply_cursor_test.go",
         "lost_reply_keep_test.go",

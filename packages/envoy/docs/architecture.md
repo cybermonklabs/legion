@@ -272,7 +272,9 @@ Within the stream's 72 hours after the deploy, a key that an earlier build hande
 A retry that this build routes to a session copy, because the session's plugin now answers its probe, stores it beside the earlier hand-off.
 The message then reaches both the daemon and the session.
 A marked retry that selects another stopped agent of the role names another hand-off subject, finds no earlier hand-off and stores one for that agent.
-While the deployed stream does not capture a send's lookup lane, the send makes neither lookup and logs one WARN per lane.
+While the deployed stream does not capture a send's lookup lane, the send makes neither lookup and logs one WARN per lane while its digest is retained.
+Each listener process retains at most 4,096 fixed-size SHA-256 lane digests and no full lane strings.
+New lanes evict the oldest retained digests, so an evicted lane can warn again.
 No stream would answer the lookup.
 Its hand-off uses the earlier build's subject-specific ID in the same key namespace.
 A retry on that same subject stores no second hand-off, but the key can store both a session copy and a hand-off.

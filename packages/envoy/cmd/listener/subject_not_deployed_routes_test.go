@@ -32,16 +32,18 @@ type notDeployedRig struct {
 	conn     *natsgo.Conn
 }
 
-func newNotDeployedRig(t *testing.T) *notDeployedRig {
+func newNotDeployedRig(t *testing.T, options ...bus.ConnectOption) *notDeployedRig {
 	t.Helper()
-	return newNotDeployedRigReading(t, 100*time.Millisecond)
+	return newNotDeployedRigReading(t, 100*time.Millisecond, options...)
 }
 
-func newNotDeployedRigReading(t *testing.T, refresh time.Duration) *notDeployedRig {
+func newNotDeployedRigReading(t *testing.T, refresh time.Duration, options ...bus.ConnectOption) *notDeployedRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithStreamSubjectsRefresh(refresh),
-		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{
+		bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithStreamSubjectsRefresh(refresh),
+		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)),
+	}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}

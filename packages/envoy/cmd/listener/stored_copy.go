@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -250,12 +251,33 @@ func lookUpKeyedRepeat(ctx context.Context, r *http.Request, w http.ResponseWrit
 	return nil, true
 }
 
-type lookupLaneWarnings struct{ lanes sync.Map }
+const lookupLaneWarningLimit = 4096
+
+type lookupLaneWarnings struct {
+	mu    sync.Mutex
+	lanes map[[sha256.Size]byte]struct{}
+	order [lookupLaneWarningLimit][sha256.Size]byte
+	next  int
+}
 
 func (w *lookupLaneWarnings) first(lane string) bool {
 	if w == nil {
 		return true
 	}
-	_, recorded := w.lanes.LoadOrStore(lane, struct{}{})
-	return !recorded
+	digest := sha256.Sum256([]byte(lane))
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, recorded := w.lanes[digest]; recorded {
+		return false
+	}
+	if w.lanes == nil {
+		w.lanes = make(map[[sha256.Size]byte]struct{}, lookupLaneWarningLimit)
+	}
+	if len(w.lanes) == len(w.order) {
+		delete(w.lanes, w.order[w.next])
+	}
+	w.lanes[digest] = struct{}{}
+	w.order[w.next] = digest
+	w.next = (w.next + 1) % len(w.order)
+	return true
 }
