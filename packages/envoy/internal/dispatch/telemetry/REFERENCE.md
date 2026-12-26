@@ -127,6 +127,7 @@ The table the reader inserts into: a Null table that keeps no row, whose view wr
 
 Dispatch's event log rows: every event of an issue, a document or a project, from its outbox, one row for each Dispatch event id.
 `legion_reader` reads them through `events.dispatch_events_public`.
+The table has no version column. Until a merge folds them, it can hold two rows of one event, and the merge keeps the later insert: INFRA-979 row 63's repair of 2026-12-26 wrote a later row for 271 hand-offs (see `events.issue_facts`' `waits_for`). So a statement that copies a row's columns out of this table reads it with `FINAL`; without `FINAL` it can copy the earlier row last.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -1637,16 +1638,17 @@ They read the stored rows of each issue's visits and segments (`events.issue_tim
 **`stage_stats` and `issue_type_summaries` read, of each stored visit and segment, only the fields they count** (migration `20261225071000_stage_stats_window`): each joins those fields' subcolumns (`ARRAY JOIN visits.stage AS stage, visits.ended_at AS ended_at`), which ClickHouse reads alone, where `ARRAY JOIN visits AS v` reads every field of every element whatever fields the view names. With the whole arrays, Dispatch's board read of `stage_stats` over INFRA's 7 days grew to 192 MiB after the history loads of 2026-12-25 and failed at `legion_dispatch_reader`'s 200 MB, and `issue_type_summaries`, read next, reads the visits twice more.
 A read still grows with every visit and segment of the project's issues, at the width of the fields it names: on a local store of one project's 3,000 issues with 107,000 visits and 221,000 segments, most before the window, `stage_stats` reads 20 MB (175 MB with the whole arrays) and `issue_type_summaries` 27 MB (past 200 MB). A time bound stored in each row would not narrow it: the table is sorted by project and issue key, ClickHouse reads whole granules of 256 rows, and almost every granule holds an issue not done, whose open segment every window that ends now holds. A view that reads a few fields of a project's every visit or segment joins their subcolumns too.
 
-Every 30 seconds the refresh (`events.issue_timeline_rows_refresh`) computes again the issues whose stored row is stale, at most 2,000 a refresh, and replaces their rows.
+Every 30 seconds the refresh (`events.issue_timeline_rows_refresh`) computes again the issues whose stored row is stale, at most 250 a refresh, and replaces their rows.
 It reads `events.timeline_changes`, a log of each insert of a new event of an issue in the order of time, only from its mark on: the mark is a place in the log's order, `through` in the stored rows, and every row before it is done.
 An issue is stale when a row of the log from the mark on is later than 10 seconds before its stored row was computed (the margin covers an insert that landed while the refresh read), or it has no stored row; only those issues' stored rows are read, by key.
-The refresh takes the stale issues in the order of their first stale row, the first 2,000, and moves the mark to the next stale issue's first stale row, or, where none is left, to 10 seconds before now; a refresh that finds no stale issue stores nothing.
+The refresh takes the stale issues in the order of their first stale row, the first 250, and moves the mark to the next stale issue's first stale row, or, where none is left, to 10 seconds before now; a refresh that finds no stale issue stores nothing.
 Each stale issue gets a row, empty where a live view gives it nothing, so no issue stays stale.
 
 In the Replicated events database one replica runs each refresh and reads its own copy of each input, so a change whose rows reached that replica more than 10 seconds late (a replica restarted, a fetch stalled, two replicas' clocks apart) is read by no refresh.
 Every 10 minutes the reconcile (`events.timeline_changes_reconcile`) writes a row of the log again, at its own time and `reconciled` 1, for each issue with a change 10 to 25 minutes old, and the next refresh computes that issue again from what the replica holds by then; a reconciled row is never reconciled again, so each change is reconciled once or twice, the last time 15 to 25 minutes after it.
-**So a stored row, and the timeline and window figures read from it, are up to 30 seconds and a refresh behind a change whose rows reached the refreshing replica within 10 seconds, and up to about 35 minutes behind one whose rows reached it within 15 minutes**; longer during a burst such as an agent's fill (a refresh per 2,000 issues). Rows later than 15 minutes are caught only when a second run of the reconcile falls in their window, at most 25 minutes after the change. What runs to now (an open segment, an open visit's age) runs to the read.
-On the volume test's store of 7 million rows (2 CPUs, 1 GiB), a refresh of 2,000 issues read about 10.7 million rows and used 222 to 263 MiB of memory in 8 to 12 s (a refresh of 1,000 issues used 202 MiB: most of it is the reads of the batch's projects); one with no new event read 18 rows.
+**So a stored row, and the timeline and window figures read from it, are up to 30 seconds and a refresh behind a change whose rows reached the refreshing replica within 10 seconds, and up to about 35 minutes behind one whose rows reached it within 15 minutes**; longer during a burst such as an agent's fill (a refresh per 250 issues). Rows later than 15 minutes are caught only when a second run of the reconcile falls in their window, at most 25 minutes after the change. What runs to now (an open segment, an open visit's age) runs to the read.
+The batch is 250 since migration `20261225073000_timeline_refresh_batch`, and was 2,000 before it. After the load of Dispatch's history, a refresh of 2,000 issues needed more memory than `legion_schema`, its definer, may use for one query in production (4,000,000,000 bytes, 3.73 GiB), so from 2026-12-25 06:33Z every refresh failed and the stored rows stopped. Measured that night, the refresh's SELECT used 1.70 GiB for 100 issues, 1.65 to 3.72 GiB for 500 depending on the issues, 5.17 GiB for 1,000 and over 7.46 GiB for 2,000; no single issue used over 733 MiB. A batch of 500 reached the limit, so the batch is 250. Production's refresh was given the batch of 250 by hand at 07:20:57Z, on the query it had then; once production has applied migration `20261224013000_issue_lives_starting_state` and the batch migration, its refresh has the query the migrations give. A deploy that applies `20261224013000_issue_lives_starting_state` without the batch migration sets the batch back to 2,000.
+On the volume test's store (ClickHouse 26.8 capped at 1.6 GiB, on a shared 8-CPU host), the fill's 2,001 changed issues took 9 refreshes in 45 s, which read 2.59 million rows; a refresh used at most 83 MiB of memory, and one with no new event read 11 rows. With 60 events, 20 claim changes and 10 worker events on each changed issue, a batch of 250 used 140 to 144 MiB.
 
 **Since migration `20261224105000_timeline_claims_linear`, `events.issue_intervals` and `events.stage_visits` no longer multiply an issue's claim states by its claims or its moments, nor its ordinary visits by its claim states.** For a fixed number of claims and visits, `issue_intervals` grows linearly with the moments its claim states make; it still reads each claim and each visit at each bound (a claim's or a visit's start or end), so it keeps a claims × bounds and a visits × bounds term, both small at production's sizes, at most 72 asks and 114 visits an issue (one issue of 1,600 asks took 177 MB, one of 3,200 took 671 MB). `stage_visits` still sums over each state for a state that ends before it starts (an open state whose start is after now) and for a visit that does not start before it ends. Before it, `issue_intervals` read every claim at each moment of the issue (about two moments per claim state), and `stage_visits` read every claim state at each visit; ClickHouse copies the array a lambda reads once for each element it runs on. One issue of 10,000 claim changes and 150 asks took 485 MB of `issue_intervals`, and one of 5,000 claim changes and 93 visits took 340 MB of `stage_visits`. In production on 2026-12-24, nearly every refresh computed again several issues of 5,000 to 10,600 claim spans, and runs of about 100 issues took 0.96 to 1.24 GiB of the 1.86 GiB limit. Now `issue_intervals` works out the label of each claim's and each visit's start and end, and of the start of the issue's open time, once, and each moment takes the label of the last of those at or before it. `stage_visits` takes each visit's claimed minutes from one sort of its role's claim states with the visits' starts and ends. The rows are the same. On a store of six such issues (10,000 claim changes, 300 asks and 2 visits each), the refresh's SELECT took 244 to 274 MB at its peak and the refresh 226 to 275 MB; with the former views the SELECT fails at 512 MiB. Most of that is ClickHouse planning the query, about 168 MB before it reads a row, so two such issues (the test's) take about the same: the refresh took 209 MB with its definer held to 256 MiB, where with the former `issue_intervals` its SELECT fails at 256 MiB.
 **Since migration `20261225161500_stage_visits_check_steps_bounded`, `events.stage_visits` and `events.stage_visits_public` hold no array of an issue's check results for each of its visits.** `stage_visits` sorts the results once to give each visit the results that joined it, once to make the check runs, and once, with the visits' ends, for each of `next_check` and `public_next_check`; `stage_visits_public` sorts them once for its `next_check`. One product is left: to find the visit a result joins, `stage_visits` reads four fields of every visit (start, end, stage, session) at each result. `TestACheckHeavyIssuesVisitsReadInMemoryThatFollowsTheirSum` reads an issue of 300 visits and 3,000 results as the refresh does under 384 MiB: the refresh's `SELECT` peaked at 215 MiB, and at 4.6 GiB before that migration.
@@ -1658,7 +1660,7 @@ The reason is the speed bar of 2026-12-23 04:07Z: one issue reads in under 100 m
 **So each of the four is as far behind the issue's newest change as `events.issue_timeline` is** (see above: up to 30 seconds and a refresh, longer during a burst). An open segment and an open visit's `age_minutes` run to the read. An open visit's `working_minutes`, `idle_minutes` and `starting_minutes` stop at the refresh's `computed_at` until the issue's next change. An issue that no refresh has stored has no rows.
 The two new parts of the refresh read the batch's issues alone. On a local store sized from production's counts (2,922 issues; INFRA's live reads read about 0.8 times the rows they read in production), a refresh of 2,000 issues took about 10% longer and used about 22% more memory than before (46 to 48 s and 1.39 to 1.44 GB, against 40 to 44 s and 1.10 to 1.20 GB, on a shared 8-CPU box at `max_threads = 2`).
 
-After Dispatch applies the migration, an agent runs this once, so that the refresh computes every stored issue again and fills `spans` and `pull_requests`. A refresh takes at most 2,000 issues, so production's about 3,400 issues take two refreshes, about a minute. Until its issue is computed again, a row stored before the migration has both columns empty: `events.issue_state_spans_public` and `events.issue_pull_requests_public` give that issue no rows, while `events.stage_visits_public` and `events.issue_intervals_public`, which read the visits and segments the earlier refresh stored, give it as before.
+After Dispatch applies the migration, an agent runs this once, so that the refresh computes every stored issue again and fills `spans` and `pull_requests`. A refresh takes at most 250 issues, so production's about 3,400 issues take 14 refreshes, 30 seconds or more apart. Until its issue is computed again, a row stored before the migration has both columns empty: `events.issue_state_spans_public` and `events.issue_pull_requests_public` give that issue no rows, while `events.stage_visits_public` and `events.issue_intervals_public`, which read the visits and segments the earlier refresh stored, give it as before.
 
 ```sql
 INSERT INTO events.timeline_changes (project, issue_key)
@@ -1691,15 +1693,15 @@ After Dispatch applies the migration to a store that already holds events, an ag
 ```sql
 INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at
-FROM events.dispatch_events WHERE issue_key != '';
+FROM events.dispatch_events FINAL WHERE issue_key != '';
 
 INSERT INTO events.pull_request_credit_events (project, event_id, issued_at, payload, written_at)
 SELECT project, event_id, issued_at, payload, written_at
-FROM events.dispatch_events WHERE type = 'issue.pull_request_attribution_changed';
+FROM events.dispatch_events FINAL WHERE type = 'issue.pull_request_attribution_changed';
 
 INSERT INTO events.project_default_assignees (project, event_id, issued_at, payload, written_at)
 SELECT project, event_id, issued_at, payload, written_at
-FROM events.dispatch_events WHERE issue_key = '' AND type = 'settings.project_default_assignee.updated';
+FROM events.dispatch_events FINAL WHERE issue_key = '' AND type = 'settings.project_default_assignee.updated';
 
 INSERT INTO events.pull_request_facts (fact_key, repository, number, kind, action, received_at, payload)
 SELECT fact_key, repository, number, kind, action, received_at, payload
@@ -1793,7 +1795,7 @@ WHERE type IN ('project.created', 'project.access_changed') AND project_key != '
 -- (d)
 INSERT INTO events.project_visibility (project_key, visibility, event_id, written_at, source_rank)
 SELECT project_key, JSONExtractString(payload, 'visibility') AS visibility, event_id, now64(3, 'UTC'), 1
-FROM events.dispatch_events
+FROM events.dispatch_events FINAL
 WHERE type IN ('project.created', 'project.access_changed') AND project_key != '' AND visibility IN ('public', 'private')
     AND event_id IN (SELECT event_id FROM events.dispatch_events_history);
 ```
@@ -2497,7 +2499,7 @@ The facts of each Dispatch event of an issue that the timeline's views read, one
 | `ask_kind` | `LowCardinality(String)` | An ask's kind. |
 | `ask_state` | `LowCardinality(String)` | An ask's state; empty where the event carries none. |
 | `asked_of` | `String` | An ask's named recipient; empty for none. |
-| `waits_for` | `Array(String)` | What a hand-off waits for: its event's `waits_for` (the hand-off body's, which Dispatch carries where it is a non-empty list of texts), sorted; empty for a hand-off that names no wait and for every other event. An event stored before this column reads empty. |
+| `waits_for` | `Array(String)` | What a hand-off waits for: its event's `waits_for` (the hand-off body's, which Dispatch carries where it is a non-empty list of texts), sorted; empty for a hand-off that names no wait and for every other event. An event stored before this column reads empty. Dispatch's events carried no `waits_for` before 2026-12-24 09:10Z, so the live table's hand-offs from 2026-12-17 23:41:15Z until then had none; for the 271 of them whose hand-off names a wait, INFRA-979 row 63 wrote a later live row on 2026-12-26 that carries it, with `"waits_for_repaired_by": "INFRA-979 row 63"` in its payload and the repair's time as its `written_at`. |
 | `artifact_id` | `String` | The document an `issue.created` (its spec, `primary_artifact_id`), `artifact.created` or `artifact.version` names; empty otherwise. Added by migration `20261222063651_versions_prompts_blockers`. |
 | `artifact_name` | `String` | The document's name at an `artifact.created` or `artifact.version` (`spec.md`, `plan.md`). |
 | `artifact_role` | `LowCardinality(String)` | The part the document plays: `spec` for `issue.created` and a primary document's `artifact.created`, else the role an `artifact.created` carries or its slug names (`plan`, `verification`); empty for `artifact.version`, which carries none. |
@@ -3285,7 +3287,7 @@ The document versions read five columns this migration adds to `events.issue_fac
 ```sql
 INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at
-FROM events.dispatch_events WHERE issue_key != '' AND type IN ('issue.created', 'artifact.created', 'artifact.version');
+FROM events.dispatch_events FINAL WHERE issue_key != '' AND type IN ('issue.created', 'artifact.created', 'artifact.version');
 
 INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, source_rank)
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, 0
@@ -3598,7 +3600,7 @@ They read sixteen columns this migration adds to `events.issue_facts` (`result_*
 ```sql
 INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at
-FROM events.dispatch_events WHERE issue_key != '' AND type IN ('result.recorded', 'result.retracted', 'deploy.recorded', 'issue.deployed');
+FROM events.dispatch_events FINAL WHERE issue_key != '' AND type IN ('result.recorded', 'result.retracted', 'deploy.recorded', 'issue.deployed');
 
 INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, source_rank)
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, 0
@@ -4043,11 +4045,11 @@ The progress query above, before the second statement, answers no row once every
 ## Dispatch's reads
 
 Migration `20261222150030_dispatch_reads` makes the views whose numbers Dispatch shows.
-Dispatch computes no flow number of its own: each number its board and each project's Delivery and Pipeline pages show is a column of one of these views or of the timeline's window views (`events.stage_stats`, `events.issue_type_summaries`), read as a user of `legion_dispatch_reader` (the login `DISPATCH_CLICKHOUSE_READ_USER` names; `telemetry.Reader`).
+Dispatch computes no flow number of its own: each number its Legion board shows is a column of one of these views or of the timeline's window views (`events.stage_stats`, `events.issue_type_summaries`), read as a user of `legion_dispatch_reader` (the login `DISPATCH_CLICKHOUSE_READ_USER` names; `telemetry.Reader`).
 Each of Dispatch's reads names one project, keeps the rows of the projects the viewer sees (`project = '<project>' AND has(<the viewer's projects>, project)`), and reads its view by the sort key of the table under it.
 
 - The board reads, for its issues, each issue's segments (`events.issue_segment_figures`) and stage visits (`events.issue_stage_figures`), and the project's `events.stage_stats` and `events.issue_type_summaries` over the last 7 days. The two per-issue views are plain views over the stored timelines (`events.issue_timeline_rows`): name the project and its issues in the `WHERE` (`WHERE project = 'ACME' AND issue_key IN ('ACME-1', 'ACME-2')`), and ClickHouse reads their stored rows by key. They are as far behind each issue's newest change as "Each issue's timeline" says.
-- The Delivery and Pipeline pages read the project views, `events.project_ci_runs`, `events.project_ci_jobs` and `events.project_lead_times`: parameterized views of one project (`project`, a project key, not a pattern) and a window (`since` and `until`, `since` included).
+- The project views, `events.project_ci_runs`, `events.project_ci_jobs` and `events.project_lead_times`, are parameterized views of one project (`project`, a project key, not a pattern) and a window (`since` and `until`, `since` included). No Dispatch page reads them since the project Delivery and Pipeline pages were removed; they stay for other readers.
 - The CI views read `events.ci_runs` and `events.ci_jobs` by repository, the first column of their sort keys, for the repositories the project's newest snapshot row of `events.project_visibility` lists (its default repository and each repository one of its issues names, as Dispatch's last boot read them; a project with no snapshot row has none). They keep each run attempt's and each job's newest row, of the greatest `action_rank`, as the CI queries under "Queries" read them, and count only those whose newest action is `completed`. A conclusion counts as success (`success`), failure (`failure`, `timed_out`, `startup_failure`) or cancelled (`cancelled`); any other, such as `skipped` or `neutral`, counts in `runs` or `results` alone. Each attempt of a run counts as a run.
 - The lead times read the pull requests credited to the project's issues from `events.issue_pull_requests`, which reads the credits by project, dated as that view dates them.
 - The percentiles are linear between the two nearest values (`quantileExactInclusive`, a spreadsheet's `PERCENTILE.INC`), and NULL where no value is.

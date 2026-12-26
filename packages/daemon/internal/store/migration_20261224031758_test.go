@@ -1,11 +1,15 @@
 package store
 
 import (
+	"math"
 	"slices"
+	"strconv"
 	"testing"
 )
 
 const taskPreparationRemovedVersion = 20261224031758
+
+const legionV34Newest = 20261223125516
 
 func TestTaskPreparationMigrationKeepsAncestryReadsAndRecoverableWaits(t *testing.T) {
 	t.Parallel()
@@ -47,6 +51,8 @@ func TestTaskPreparationMigrationKeepsAncestryReadsAndRecoverableWaits(t *testin
 	const indexKinds = `select row(position('''task_branch''' in pg_get_indexdef('outbox_project_kind_due'::regclass)) > 0,
 		position('''task_attestation_read''' in pg_get_indexdef('outbox_project_kind_due'::regclass)) > 0)::text`
 	const index = `select pg_get_indexdef('outbox_project_kind_due'::regclass)`
+	const branches = `select o::text from outbox o where issue = 'LEGION-208' and kind = 'task_branch' order by id`
+	const kept = `select count(*)::text from pg_tables where schemaname = current_schema() and tablename = 'task_branch_rows_removed'`
 	assertRows := func(sql string, want ...string) {
 		t.Helper()
 		if got := rowsAsText(t, st, sql); !slices.Equal(got, want) {
@@ -55,20 +61,24 @@ func TestTaskPreparationMigrationKeepsAncestryReadsAndRecoverableWaits(t *testin
 	}
 	assertRows(kinds, "task_branch", "task_branch", "task_attestation_read", "notice")
 	beforeRead, beforeWait, beforeIndex := rowsAsText(t, st, read), rowsAsText(t, st, wait), rowsAsText(t, st, index)
-	if len(beforeRead) != 1 || len(beforeWait) != 1 || len(beforeIndex) != 1 {
-		t.Fatalf("migration fixture did not find its read, wait and due index: %v, %v, %v", beforeRead, beforeWait, beforeIndex)
+	beforeBranches := rowsAsText(t, st, branches)
+	if len(beforeRead) != 1 || len(beforeWait) != 1 || len(beforeIndex) != 1 || len(beforeBranches) != 2 {
+		t.Fatalf("migration fixture did not find its read, wait, due index and two branch rows: %v, %v, %v, %v", beforeRead, beforeWait, beforeIndex, beforeBranches)
 	}
 	assertRows(indexKinds, "(t,t)")
 
 	migrateThrough(t, st, taskPreparationRemovedVersion)
 	assertRows(kinds, "task_attestation_read", "notice")
+	assertRows(kept, "1")
 	assertRows(read, beforeRead...)
 	assertRows(wait, beforeWait...)
 	assertRows(indexKinds, "(f,t)")
 
 	exec(wayBackOf(t, taskPreparationRemovedVersion, "the release that removes daemon task preparation"))
 	assertRows(index, beforeIndex...)
-	assertRows(kinds, "task_attestation_read", "notice")
+	assertRows(kinds, "task_branch", "task_branch", "task_attestation_read", "notice")
+	assertRows(branches, beforeBranches...)
+	assertRows(kept, "0")
 	assertRows(read, beforeRead...)
 	assertRows(wait, beforeWait...)
 
@@ -77,4 +87,84 @@ func TestTaskPreparationMigrationKeepsAncestryReadsAndRecoverableWaits(t *testin
 	assertRows(kinds, "task_attestation_read", "notice")
 	assertRows(read, beforeRead...)
 	assertRows(wait, beforeWait...)
+}
+
+func TestTheTaskPreparationWayBackRunsOnAStoreThatKeptNoBranchRows(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, taskPreparationRemovedVersion)
+	if _, err := st.Pool().Exec(t.Context(), `drop table task_branch_rows_removed`); err != nil {
+		t.Fatalf("leave the store as an earlier text of the migration left it: %v", err)
+	}
+	if _, err := st.Pool().Exec(t.Context(), wayBackOf(t, taskPreparationRemovedVersion, "the release that removes daemon task preparation")); err != nil {
+		t.Fatalf("the way back on a store with no kept branch rows: %v", err)
+	}
+	const named = `select (position('''task_branch''' in pg_get_indexdef('outbox_project_kind_due'::regclass)) > 0)::text`
+	if got := rowsAsText(t, st, named); !slices.Equal(got, []string{"true"}) {
+		t.Fatalf("the due index after the way back names task_branch: %q, want true", got)
+	}
+	if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = 20261224031758`); !slices.Equal(got, []string{"0"}) {
+		t.Fatalf("the migration's version rows after the way back = %q, want none", got)
+	}
+}
+
+func TestALegionV34StoreWithAnUnpreparedTaskMigratesAndKeepsItsPlan(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := emptyStore(t)
+	migrateThrough(t, st, legionV34Newest)
+	const key = "OSSV-1424"
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, $1, 'OSSV', 'Cut over to the new prover', 'implementing', 1, 'in_progress', 'A', 1)`, key)
+	exec(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		values ($1, 1, 3, 'owner', 'plan-doc', 'legion-ossv-ossv-1424-architect', now())`, key)
+	inputs := []string{"a", "b", "c", "d", "e"}
+	for i, input := range inputs {
+		suffix := ""
+		if i > 0 {
+			suffix = "-" + strconv.Itoa(i+1)
+		}
+		exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state)
+			values ($1, 1, $2, 3, 'Port one part.', '{}', 'waiting')`, key, input)
+		exec(`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+			values ($1, 1, $2, 1, 'implementer', 'implementation', '', $3), ($1, 1, $2, 2, 'reviewer', 'review', '', $4)`,
+			key, input, "implementer"+suffix, "reviewer"+suffix)
+	}
+	exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state)
+		values ($1, 1, 'cutover', 3, 'Cut over to the ported parts.', $2, 'waiting')`, key, inputs)
+	exec(`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+		values ($1, 1, 'cutover', 1, 'tester', 'testing', '', 'tester'), ($1, 1, 'cutover', 2, 'reviewer', 'review', '', 'reviewer-6'),
+			($1, 1, 'cutover', 3, 'acceptance', 'review', 'owner', '')`, key)
+
+	snapshot := func() []string {
+		return slices.Concat(
+			rowsAsText(t, st, `select row(task, position, role, type, agent_key, agent, together)::text from plan_steps where issue = $1 order by task, position`, key),
+			rowsAsText(t, st, `select row(task, plan_version, needs, state, running_kind, position)::text from plan_tasks where issue = $1 order by task`, key),
+			rowsAsText(t, st, `select row(generation, version, source, artifact_id)::text from issue_plans where issue = $1`, key),
+			rowsAsText(t, st, `select payload::text from outbox where issue = $1 order by id`, key))
+	}
+	before := snapshot()
+	if len(before) != 13+6+1 {
+		t.Fatalf("the seeded rows = %q, want the 13 steps, the 6 tasks and the one plan of OSSV-1424's shape", before)
+	}
+
+	newer := len(migrationsThrough(t, math.MaxInt)) - len(migrationsThrough(t, legionV34Newest))
+	if applied, err := st.Migrate(ctx); err != nil || applied != newer {
+		t.Fatalf("the first boot on legion-v34.1.0's store applied %d migrations, error %v; want all %d newer ones", applied, err, newer)
+	}
+	if after := snapshot(); !slices.Equal(after, before) {
+		t.Fatalf("the rows of OSSV-1424 after the first boot = %q, want them as legion-v34.1.0 left them, %q", after, before)
+	}
+	if applied, err := st.Migrate(ctx); err != nil || applied != 0 {
+		t.Fatalf("the second boot applied %d migrations, error %v; want none", applied, err)
+	}
+	if after := snapshot(); !slices.Equal(after, before) {
+		t.Fatalf("the rows of OSSV-1424 after the second boot = %q, want them as legion-v34.1.0 left them, %q", after, before)
+	}
 }
