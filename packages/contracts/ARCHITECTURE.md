@@ -9,7 +9,7 @@ It has no release of its own and depends at run time on `zod` and `uuid` alone.
 
 The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture, apart from the delivery modes' hand-written checks (Invariants).
 
-- Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, a role claim's request and answer (`src/role-claim.ts`), the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the catch-up service's wire (`src/envoy-catchup.ts` and `src/envoy-catchup-shapes.ts`), the Dispatch specs the `dispatch` command is built from, and the typed-block schema.
+- Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the catch-up service's wire (`src/envoy-catchup.ts` and `src/envoy-catchup-shapes.ts`), a role claim's request and answer (`src/role-claim.ts`), the Dispatch specs the `dispatch` command is built from, and the typed-block schema.
   `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the envelope's raw-field reading that `StatedSender` uses, go into `listenerwire/native`, `LegionProjectToken` and the role claim's types into `listenerwire`, and the catch-up wire's types, field tables and constants into `listenerwire/catchup_generated.go`.
 
 - Written twice by hand, in TypeScript and in Go: the codecs of native delivery, each in a `src/envoy-native-*.ts` file and in a Go file of `packages/envoy/listenerwire/native` beside it, which the committed vectors of `fixtures/envoy-native/` hold to the same bytes.

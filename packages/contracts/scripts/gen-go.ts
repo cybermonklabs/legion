@@ -2243,6 +2243,11 @@ const outputs = [
     language: "go",
   },
   {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/role_chain_generated.go"),
+    rendered: renderEnvoyNativeRoleChainGo(),
+    language: "go",
+  },
+  {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/roles_generated.go"),
     rendered: renderEnvoyNativeRolesGo(),
     language: "go",
@@ -2263,11 +2268,6 @@ const outputs = [
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/token_generated.go"),
     rendered: renderEnvoyNativeTokenGo(),
-    language: "go",
-  },
-  {
-    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/role_chain_generated.go"),
-    rendered: renderEnvoyNativeRoleChainGo(),
     language: "go",
   },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
@@ -2328,6 +2328,7 @@ if (checkOnly) {
         `${path} is stale: run \`bun run gen:go\` in packages/contracts and commit the result.`
       );
       process.exitCode = 1;
+      break;
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });

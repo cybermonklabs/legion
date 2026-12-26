@@ -131,6 +131,7 @@ Rows import `promise` directly because the TLA+ compiler cannot flatten a named 
 
 State-only `val` definitions use Quint's per-state evaluator cache.
 They read only unprimed variables, which stay unchanged while an action tries alternatives; advancing the state clears the cache.
+The source-order property checks each later item's repeat status before comparing its earlier items, so a mailbox scan is not repeated for every ordered pair.
 
 ### Continuing target families
 

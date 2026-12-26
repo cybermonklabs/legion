@@ -40,7 +40,7 @@ Change the source and regenerate; never edit these by hand.
   `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`),
   `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
-  `roles_generated.go`, `token_generated.go` and `role_chain_generated.go` (the words and bounds
+  `role_chain_generated.go`, `roles_generated.go` and `token_generated.go` (the words and bounds
   of `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
   `listenerwire/catchup_generated.go` (the catch-up wire's types, field tables and constants, from
   `src/envoy-catchup.ts` and `src/envoy-catchup-shapes.ts`) and
@@ -86,29 +86,49 @@ The daemon publishes worker events on `notifications.legion.<token>.worker`.
 The payload names the project, daemon run, event time and an array of events.
 Launches name the issue, role, session, requested model selector and daemon release.
 The role is any role of the step grammar (`legionStepRole`): one of Legion's own, one the deployment defines, or one the issue's plan defines.
-The model selector is the one the daemon asked for, not the model that answered: a role the deployment or the plan defines runs the model its definition names, and one whose definition names none, as each of Legion's own, runs its settings' `default` model role, which an Oh My Pi launch names as `@default` and a Claude-backend launch as the empty selector.
+The model selector is the one the daemon asked for, not the model that answered:
+a role the deployment or the plan defines runs the model its definition names, and one whose definition names none, as each of Legion's own, runs its settings' `default` model role, which an Oh My Pi launch names as `@default` and a Claude-backend launch as the empty selector.
 A pod launch also names its worker image; a tmux launch, and a pod launch whose image the daemon could not read, has none.
 Resumed launches name the session resumed.
 Each prompt records the decision to send and the reason the daemon sends it, which every prompt names.
 One delivery can be sent more than once, after a restart or a lost transport, so a prompt's events name both its delivery and its send, the stream request id of that send, and a reader pairs them by the send, never by the delivery alone or by their order.
 A prompt result records `sent`, `refused`, `timeout` (no answer before the wait ended), `closed` (the connection closed after the frame was written), or another send error.
 A send that an answer of its task made moot while the daemon recorded its prompt writes no frame, and its `prompt_result` is a send error other than `timeout` or `closed`, so the send reads not delivered.
-`sent` means the worker side accepted the send; its own frame need not have reached the worker. The shim can answer a held send with an earlier send's acknowledgement, or answer a retry from its record.
-A `prompt_confirmed` names the exact send whose request id the worker's result says ran a turn. For a send this daemon remembers, it records confirmation when the frame was written but unanswered (`timeout` or `closed`), unless already confirmed or refused; for a send it no longer remembers, it records confirmation regardless of its earlier result.
-For a send this daemon remembers, `prompt_refused` is recorded under the send for a worker's refusal on a connection after it accepted that connection's latest send, for a refusal of a send whose wait ran out (`timeout`) that comes on the connection that sent it after that wait ended, and for a refusal the shim replays from its backlog on a later connection of a send it accepted or left written and unanswered (`timeout` or `closed`). Any other refusal that comes on the connection that sent the send after its request stopped waiting is logged by the daemon and not recorded.
-A replay of an answer to a known send answered otherwise records no `prompt_refused`; a refusal of a send this daemon does not remember is recorded as that send's `prompt_result` `refused`.
-A send's reading is order-free. Any refusal or result error other than `timeout` or `closed` means not delivered. Otherwise a `sent` result or `prompt_confirmed` means delivered. Otherwise, with no result or only `timeout` and `closed`, it is unknown.
+`sent` means the worker side accepted the send; its own frame need not have reached the worker.
+The shim can answer a held send with an earlier send's acknowledgement, or answer a retry from its record.
+A `prompt_confirmed` names the exact send whose request id the worker's result says ran a turn.
+For a send this daemon remembers, it records confirmation when the frame was written but unanswered (`timeout` or `closed`), unless already confirmed or refused;
+for a send it no longer remembers, it records confirmation regardless of its earlier result.
+For a send this daemon remembers, `prompt_refused` is recorded under the send for a worker's refusal on a connection after it accepted that connection's latest send, for a refusal of a send whose wait ran out (`timeout`) that comes on the connection that sent it after that wait ended, and for a refusal the shim replays from its backlog on a later connection of a send it accepted or left written and unanswered (`timeout` or `closed`).
+Any other refusal that comes on the connection that sent the send after its request stopped waiting is logged by the daemon and not recorded.
+A replay of an answer to a known send answered otherwise records no `prompt_refused`;
+a refusal of a send this daemon does not remember is recorded as that send's `prompt_result` `refused`.
+A send's reading is order-free.
+Any refusal or result error other than `timeout` or `closed` means not delivered.
+Otherwise a `sent` result or `prompt_confirmed` means delivered.
+Otherwise, with no result or only `timeout` and `closed`, it is unknown.
 Measures count delivered deliveries, not sends: the shim can acknowledge multiple sends for a single delivery.
 A delivery was delivered when one of its sends was.
-Releases name the pod by its uid; an empty uid means the runtime could not read it. Ends name the session.
-`notice` records a message accepted by the listener for an issue's role, once for each message: its kind, a reason that names the kind and quotes none of its text, the recipient role, and the session only when the listener named one.
-`send_back` records the work sent back to an earlier phase: the prompt that starts the worker of that phase again, or the owner-step that returns an issue to its owner's acceptance. It names the sending role, the source and destination phases, and the transition that sent it.
+Releases name the pod by its uid; an empty uid means the runtime could not read it.
+Ends name the session.
+`notice` records a message accepted by the listener for an issue's role, once for each message:
+its kind, a reason that names the kind and quotes none of its text, the recipient role, and the session only when the listener named one.
+`send_back` records the work sent back to an earlier phase:
+the prompt that starts the worker of that phase again, or the owner-step that returns an issue to its owner's acceptance.
+It names the sending role, the source and destination phases, and the transition that sent it.
 Both record `text_sha256`, the lowercase hexadecimal SHA-256 of what the recipient is given, without the text itself.
-For a `notice` that is the message's text, or, for a notice whose payload is structured (an architect's or a controller's notice), that payload's JSON document as sent, which carries its instructions; for a forwarded question it is the question's text with the tool calls already run for it.
+For a `notice` that is the message's text, or, for a notice whose payload is structured (an architect's or a controller's notice), that payload's JSON document as sent, which carries its instructions;
+for a forwarded question it is the question's text with the tool calls already run for it.
 For a `send_back` it is the prompt the worker receives, or the task the owner-step sends.
-`tick` is the daemon's beat, every five minutes, and names no issue: `state_seq` is the highest state-lane sequence its outbox has published for the project, so a reader tells a stopped daemon, or a state lane that no longer publishes, from a quiet project.
-Each message's `dedupe_key` is `legion-outbox:<row id>:<created_at>`, where `created_at` is the row's creation time in microseconds since the Unix epoch. The listener stores the message under a `Nats-Msg-Id` made from that key, the subject and a hash of the message's content.
-The daemon composes a worker row's message from the row alone, so every try publishes the same bytes: a republish of one row after a crash or a lost answer is stored once within the stream's duplicate window, and a different message under the same key is stored as its own. A tick that waits with no try made yet is the one row whose bytes change: the tick that comes due gives it the newer sequence and time instead of queueing a second. From its first try on, a tick's bytes stay as they are, so a tick retried after an outage names the time and the sequence of its last composition, and the tick that comes due next names the sequence current then.
+`tick` is the daemon's beat, every five minutes, and names no issue:
+`state_seq` is the highest state-lane sequence its outbox has published for the project, so a reader tells a stopped daemon, or a state lane that no longer publishes, from a quiet project.
+Each message's `dedupe_key` is `legion-outbox:<row id>:<created_at>`, where `created_at` is the row's creation time in microseconds since the Unix epoch.
+The listener stores the message under a `Nats-Msg-Id` made from that key, the subject and a hash of the message's content.
+The daemon composes a worker row's message from the row alone, so every try publishes the same bytes:
+a republish of one row after a crash or a lost answer is stored once within the stream's duplicate window, and a different message under the same key is stored as its own.
+A tick that waits with no try made yet is the one row whose bytes change:
+the tick that comes due gives it the newer sequence and time instead of queueing a second.
+From its first try on, a tick's bytes stay as they are, so a tick retried after an outage names the time and the sequence of its last composition, and the tick that comes due next names the sequence current then.
 
 ## Native envelope and refusal readers
 
@@ -173,7 +193,11 @@ Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, po
 Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.
 Of two fields a record does not name, the refusal names the first in the byte order of their UTF-8, as Go's does, so one body is refused alike in both languages.
 The shared vectors in `fixtures/envoy-native/` hold both readers to these refusals; a vector's `splice` puts raw bytes in place of a marker in its text, and its `reason` ends each decoder's refusal.
+
 The role receipt request and role lease read decoders answer `undefined` for every body they refuse, so they name no reason, and their refused vectors give none.
+Their encoders and decoders accept only the canonical field order and JSON spelling.
+A held or vacant lease requires `holder_generation` from 1 through `JSON_SEQUENCE_MAX`; generation 0 is refused rather than treated as a lease.
+The TypeScript lease encoder also refuses a `no_lease` value that carries any lease field.
 
 ## Browser snippet authority and accounts
 
@@ -240,16 +264,18 @@ With `ENVOY_GITHUB_BODIES=on`, the listener adds these fields to `pull_request`,
 `pull_request_review` and `push` envelopes, including any mention copies:
 
 - `github_event`: the delivery's `X-GitHub-Event`.
-- `github_body`: a JSON object encoded as a string. It keeps only the fields the event's decoder
-  reads, including the action and the fields used to check the repository and pull request
-  against the subject. Push commit entries stay intact because the decoder reads their raw JSON.
-- `github_body_omitted`: replaces `github_body` if the projected envelope is within 8 KiB of the
-  hub's limit or the hub refuses it as too large. The marker records the reason and `body_bytes`
-  (the incoming webhook size). It identifies the delivery and its object using the repository,
-  pull request number, review ID or push ref, as applicable.
 
-The capped `payload` is unchanged. Other events and listeners with the setting off do not add
-these fields. Go readers use `githubbody.Of` to check the body against the envelope's subject.
+- `github_body`: a JSON object encoded as a string.
+  It keeps only the fields the event's decoder reads, including the action and the fields used to check the repository and pull request against the subject.
+  Push commit entries stay intact because the decoder reads their raw JSON.
+
+- `github_body_omitted`: replaces `github_body` if the projected envelope is within 8 KiB of the hub's limit or the hub refuses it as too large.
+  The marker records the reason and `body_bytes` (the incoming webhook size).
+  It identifies the delivery and its object using the repository, pull request number, review ID or push ref, as applicable.
+
+The capped `payload` is unchanged.
+Other events and listeners with the setting off do not add these fields.
+Go readers use `githubbody.Of` to check the body against the envelope's subject.
 The separate CI copies do not use these fields.
 
 ### Subscription granularity
@@ -283,9 +309,12 @@ The numeric repository id identifies the repository even after a rename or trans
 
 - `repository`: `kind`, `action`, `repo`, `repository_id` and optional `installation_id`.
   The actions are `created`, `deleted`, `renamed`, `transferred`, `publicized`, `privatized`, `archived` and `unarchived`.
+
 - `installation`: `kind`, `action`, `installation_id`, optional `account` and optional comma-separated `repository_ids`.
   The actions are `deleted` and `suspend`.
+
 - `installation_repositories`: the same installation fields, with action `removed`.
+
 - `github_app_authorization`: `kind`, action `revoked`, `github_user_id` and optional `sender`.
 
 The listener publishes no unsupported action.
