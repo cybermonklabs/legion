@@ -50,7 +50,7 @@ go_test(
         "tokencommand_role_test.go",
         "tokencommand_test.go",
     ],
-    deadline = 900,  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/appauth/appauth_test.tsv",
     embed = [":appauth"],
     tags = ["x86_64"],
     deps = [

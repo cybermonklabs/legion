@@ -1,9 +1,9 @@
-// Package github is the broker's GitHub identity provider: a continuous-integration workflow
-// run's token, traded at the RFC 8693 exchange for the claims the workflow's entry gives it.
 package github
 
 import (
+	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -13,18 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// Kind is this provider's kind.
 const Kind identity.Kind = "github"
 
-// SubjectTokenType is the token type a workflow run's token is traded under.
 const SubjectTokenType = oauthwire.SubjectTokenTypeGitHub
 
-// tolerance admits a workflow run's token, which lives minutes, while bounding how stale an iat
-// the exchange accepts.
 const tolerance = time.Hour
 
-// Config is the issuer this provider trusts and the workflows the exchange lists, as LoadConfig
-// reads them from the broker's environment.
 type Config struct {
 	// BROKER_EXCHANGE_GITHUB_ISSUER: the issuer of the token a continuous-integration workflow
 	// run presents to the exchange, https://token.actions.githubusercontent.com for runs on
@@ -34,9 +28,7 @@ type Config struct {
 	// BROKER_EXCHANGE_GITHUB_AUDIENCE: the audience a workflow run's token must carry, the one
 	// the run asks GitHub to mint it for.
 	Audience string
-	// Keys is the issuer's published key set, which the identity registry reads at boot
-	// (identity/boot's Open).
-	Keys *oidc.Keys
+	Keys     *oidc.Keys
 	// BROKER_EXCHANGE_WORKFLOWS: the GitHub workflows whose runs exchange their token,
 	// whitespace-separated <repository>=<workflow path>=<ref>=<project>=<person>[=<session>] entries,
 	// such as
@@ -85,19 +77,15 @@ type Config struct {
 	// holds every dpop block (ProxyMintedRules): one exact host, a BROKER_PROXY_PRIVATE_UPSTREAM
 	// entry's. That its proxy block is of kind dpop is the profiles parser's rule
 	// (policy.ParseProfiles). Unset, no run is granted a placeholder.
-	Results []ResultEntry
-	// ProfilesFile is BROKER_PROFILES_FILE, which the broker's own settings name and Check
-	// reads (WithShared).
+	Results      []ResultEntry
+	Deploys      []DeployEntry
 	ProfilesFile string
 }
 
-// Provider is the GitHub identity provider of one configuration.
 type Provider struct {
-	config    Config
-	workflows map[workflowKey]WorkflowEntry
-	// results is the result entries by the job they take (resultJob), a run's job_workflow_ref,
-	// and resultRefs the ref each workflow they list is taken at, which the refusal of a job
-	// written in a copy at any other ref names (noResultEntry).
+	config     Config
+	workflows  map[workflowKey]WorkflowEntry
+	deploys    map[resultKey]DeployEntry
 	results    map[string][]ResultEntry
 	resultRefs map[resultKey]string
 	listings   []exchange.Listing
@@ -105,24 +93,11 @@ type Provider struct {
 
 var _ identity.Provider = (*Provider)(nil)
 
-// New validates every entry and builds the provider. It refuses, naming the entry, a repository
-// that is not <owner>/<name> (validRepository), an entry missing what it must name, a workflow
-// listed twice, and two workflows whose principals spell alike, since the two could not be told
-// apart as holders of a session name. A session name two entries fix is refused where the registry
-// composes every provider's listings (exchange.NewSet), with the same words.
-//
-// A result entry (Config.Results) is refused on top of that for a workflow ref CheckWorkflowRef
-// refuses, a ref pattern CheckRefPattern refuses, one workflow listed under one pattern twice,
-// one workflow taken at two refs, since a repository has one default branch, and a workflow
-// Config.Workflows lists too, naming both entries, since its run would have two answers, one token
-// that writes its project and one that writes only its results. Two patterns of one workflow that
-// overlap are not refused here, since which refs they share is no finite list; a run whose ref
-// both match is refused instead (resultRun). A workflow's session (ResultSession) is listed once,
-// however many patterns it is listed under.
 func New(c Config) (*Provider, error) {
 	p := &Provider{
 		config:     c,
 		workflows:  make(map[workflowKey]WorkflowEntry, len(c.Workflows)),
+		deploys:    make(map[resultKey]DeployEntry, len(c.Deploys)),
 		results:    make(map[string][]ResultEntry, len(c.Results)),
 		resultRefs: make(map[resultKey]string, len(c.Results)),
 	}
@@ -205,15 +180,97 @@ func New(c Config) (*Provider, error) {
 		}
 		p.results[job] = append(listed, entry)
 	}
+	if err := p.addDeploys(c.Deploys, spelledBy, exactly, takenBy); err != nil {
+		return nil, err
+	}
 	return p, nil
 }
 
-// Kind is Kind.
+var (
+	repositoryIDPattern       = regexp.MustCompile(`^[1-9][0-9]*$`)
+	deployWorkflowPathPattern = regexp.MustCompile(`^\.github/workflows/[A-Za-z0-9._-]+\.ya?ml$`)
+)
+
+// LoadConfig and New validate deploy entries with the same rules.
+func checkDeployEntry(entry DeployEntry) error {
+	if !validRepository(entry.Repository) {
+		return errors.New("a repository is <owner>/<name>")
+	}
+	if !repositoryIDPattern.MatchString(entry.RepositoryID) {
+		return errors.New("the repository ID must be a canonical positive decimal string")
+	}
+	if !deployWorkflowPathPattern.MatchString(entry.Workflow) {
+		return fmt.Errorf("the caller path %q must name a literal .yml or .yaml file in .github/workflows/", entry.Workflow)
+	}
+	if err := CheckWorkflowRef(entry.Ref); err != nil {
+		return err
+	}
+	if !deployWorkflowPathPattern.MatchString(entry.Recorder) {
+		return fmt.Errorf("the recorder path %q must name a literal .yml or .yaml file in .github/workflows/", entry.Recorder)
+	}
+	if entry.Session == "" {
+		return errors.New("the session is required, so that each deploy record names one writer")
+	}
+	if !exchange.ValidSession(entry.Session) {
+		return errors.New(exchange.SessionRule)
+	}
+	return nil
+}
+
+// reserveDeployPaths reserves a caller exclusively, and a recorder for recorder use only.
+// Neither reservation depends on the entry's ref or repository ID.
+func reserveDeployPaths(entry DeployEntry, where string, callers, recorders map[resultKey]string) error {
+	caller := resultKey{entry.Repository, entry.Workflow}
+	if other := callers[caller]; other != "" {
+		return fmt.Errorf("%s and %s both name the workflow %s/%s", where, other, caller.repository, caller.workflow)
+	}
+	if other := recorders[caller]; other != "" {
+		return fmt.Errorf("%s and %s both name the workflow %s/%s, as caller and recorder", where, other, caller.repository, caller.workflow)
+	}
+	recorder := resultKey{entry.Repository, entry.Recorder}
+	if recorder == caller {
+		return fmt.Errorf("%s names %s/%s as both caller and recorder", where, caller.repository, caller.workflow)
+	}
+	if other := callers[recorder]; other != "" {
+		return fmt.Errorf("%s and %s both name the workflow %s/%s", where, other, recorder.repository, recorder.workflow)
+	}
+	callers[caller] = where
+	if recorders[recorder] == "" {
+		recorders[recorder] = where
+	}
+	return nil
+}
+
+// The other workflow modes already occupy their paths before deploy entries are added.
+func (p *Provider) addDeploys(entries []DeployEntry, spelledBy map[string]string, exactly, takenBy map[resultKey]string) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	for key, where := range takenBy {
+		exactly[key] = where
+	}
+	recorders := make(map[resultKey]string, len(entries))
+	for i, entry := range entries {
+		where := fmt.Sprintf("deploy entry %d, %q", i+1, entry.Repository+"/"+entry.Workflow+"@"+entry.Ref)
+		if err := checkDeployEntry(entry); err != nil {
+			return fmt.Errorf("exchange: %s: %w", where, err)
+		}
+		if err := reserveDeployPaths(entry, where, exactly, recorders); err != nil {
+			return fmt.Errorf("exchange: %w", err)
+		}
+		principal := Principal(entry.Repository, entry.Workflow, entry.Ref)
+		if other, spelled := spelledBy[principal]; spelled {
+			return fmt.Errorf("exchange: %s: %s spells the same identity, so the two could not be told apart as holders of a session name", where, other)
+		}
+		spelledBy[principal] = where
+		p.deploys[resultKey{entry.Repository, entry.Workflow}] = entry
+		p.deploys[resultKey{entry.Repository, entry.Recorder}] = DeployEntry{}
+		p.listings = append(p.listings, exchange.Listing{Where: where, Principal: principal, Session: entry.Session})
+	}
+	return nil
+}
 func (p *Provider) Kind() identity.Kind { return Kind }
 
-// TokenTypes is the one subject token type, configured where Issuer is set. A workflow run mints a
-// fresh token per request, so one presentation is all a token needs and a leaked one cannot be
-// replayed: the type is single use.
 func (p *Provider) TokenTypes() []identity.TokenType {
 	tt := identity.TokenType{Name: SubjectTokenType, SingleUse: true, Tolerance: tolerance, Launcher: identity.LauncherNone}
 	if p.config.Issuer != "" {
@@ -225,12 +282,10 @@ func (p *Provider) TokenTypes() []identity.TokenType {
 	return []identity.TokenType{tt}
 }
 
-// Listings are the workflow entries, each under its workflow's principal.
 func (p *Provider) Listings() []exchange.Listing {
 	return append([]exchange.Listing(nil), p.listings...)
 }
 
-// Decide answers a workflow run's trade (workflow).
 func (p *Provider) Decide(trade identity.Trade) (exchange.Claims, error) {
 	if trade.TokenType != SubjectTokenType {
 		return exchange.Claims{}, fmt.Errorf("github: the %s token type is not one this provider decides", trade.TokenType)
@@ -238,5 +293,4 @@ func (p *Provider) Decide(trade identity.Trade) (exchange.Claims, error) {
 	return p.workflow(trade.Subject, trade.Session, trade.Projects)
 }
 
-// Principal is the principal of a workflow named by its address, <repository>/<path>@<ref>.
 func (p *Provider) Principal(address string) string { return "workflow:" + address }

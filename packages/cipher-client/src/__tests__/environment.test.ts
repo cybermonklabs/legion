@@ -95,7 +95,7 @@ test("an identity named with its variables missing is refused naming them", () =
     refused = error instanceof Error ? error.message : String(error);
   }
   expect(refused).toBe(
-    "AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine can prove; it takes kubernetes, metadata, pool, github-actions or device-login"
+    "AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine can prove; it takes kubernetes, metadata, pool, github-actions, device-login or pane"
   );
   expect(refused).not.toContain(pasted);
 });
@@ -127,7 +127,7 @@ test.each([
   "canary-pasted-into-the-broker-url",
   "nats://broker.example:4222",
   `https://u:${CANARY_PW}@broker.example:99999`,
-])("an AGENT_SECRETS_URL of %p is refused naming the variable alone", async (pasted) => {
+])("invalid AGENT_SECRETS_URL case %# names the variable alone", async (pasted) => {
   const refusal = await brokerTokenClient({
     [BROKER_URL_VAR]: pasted,
     [IDENTITY_VAR]: "kubernetes",

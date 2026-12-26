@@ -5,14 +5,8 @@ import { openIssueDetails } from "./issue-details";
 import { type Browser, expect, test } from "./test";
 import { asUser } from "./users";
 
-// The repository is used by no other spec: the server remembers which installation covers a
-// repository it has read, so reusing one another spec expects to be unavailable would leak. Each
-// row reads a pull request of its own, since the server keeps a GitHub answer it read for 15 s
-// whatever the database reset between rows does, and a pull request one row seeded would answer
-// the next row with the first row's head and title.
 const repository = "acme/checks-pill";
 
-/** Seeds pull request `number` of `repository` at `headSHA` with those runs and opens its issue. */
 async function expectChecksPill(
   browser: Browser,
   number: string,
@@ -42,7 +36,6 @@ async function expectChecksPill(
   try {
     const page = await context.newPage();
     await page.goto(`/issues/${issue.key}`);
-    // The issue's pull requests are a row of the header's Details.
     await openIssueDetails(page);
     const link = page.getByRole("link", { name: `#${number} ${title}` });
     await expect(link).toHaveAttribute("title", `${repository}#${number}: ${title}`);
@@ -52,8 +45,6 @@ async function expectChecksPill(
   }
 }
 
-// GitHub's merge reads the newest run of each check, workflow and event: a PR Title run that a
-// newer PR Title run of the same event replaced no longer counts.
 test("the checks pill ignores a cancelled run its newer run of the same event passed", async ({
   browser,
 }) => {
@@ -80,16 +71,24 @@ test("the checks pill ignores a cancelled run its newer run of the same event pa
       },
     ],
     [
-      { check_suite_id: 501, event: "pull_request", id: 701, name: "PR Title" },
-      { check_suite_id: 502, event: "pull_request", id: 702, name: "CI" },
-      { check_suite_id: 503, event: "pull_request", id: 703, name: "PR Title" },
+      {
+        check_suite_id: 501,
+        event: "pull_request",
+        id: 701,
+        path: ".github/workflows/pr-title.yml",
+      },
+      { check_suite_id: 502, event: "pull_request", id: 702, path: ".github/workflows/ci.yml" },
+      {
+        check_suite_id: 503,
+        event: "pull_request",
+        id: 703,
+        path: ".github/workflows/pr-title.yml",
+      },
     ],
     "success"
   );
 });
 
-// The newest run per event: a pull_request run that failed still blocks beside a later
-// pull_request_review run of the same check that passed.
 test("the checks pill keeps a check that failed for one event and passed for another", async ({
   browser,
 }) => {
@@ -115,17 +114,23 @@ test("the checks pill keeps a check that failed for one event and passed for ano
       },
     ],
     [
-      { check_suite_id: 601, event: "pull_request", id: 801, name: "PR Title" },
-      { check_suite_id: 602, event: "pull_request_review", id: 802, name: "PR Title" },
+      {
+        check_suite_id: 601,
+        event: "pull_request",
+        id: 801,
+        path: ".github/workflows/pr-title.yml",
+      },
+      {
+        check_suite_id: 602,
+        event: "pull_request_review",
+        id: 802,
+        path: ".github/workflows/pr-title.yml",
+      },
     ],
     "failure"
   );
 });
 
-// GitHub evaluates a workflow job's check for a pull request only when a push, pull_request,
-// pull_request_review, pull_request_target, deployment or deployment_status event started its run
-// ("Checks from some workflow jobs are not evaluated"): an inline review comment's PR Title run
-// that failed, or a workflow_dispatch run still queued, is not in the pull request's checks.
 test("the checks pill ignores checks of events GitHub does not evaluate for a pull request", async ({
   browser,
 }) => {
@@ -152,18 +157,29 @@ test("the checks pill ignores checks of events GitHub does not evaluate for a pu
       { check_suite_id: 703, conclusion: null, id: 9203, name: "build", status: "queued" },
     ],
     [
-      { check_suite_id: 701, event: "pull_request", id: 901, name: "PR Title" },
-      { check_suite_id: 702, event: "pull_request_review_comment", id: 902, name: "PR Title" },
-      { check_suite_id: 703, event: "workflow_dispatch", id: 903, name: "Build" },
+      {
+        check_suite_id: 701,
+        event: "pull_request",
+        id: 901,
+        path: ".github/workflows/pr-title.yml",
+      },
+      {
+        check_suite_id: 702,
+        event: "pull_request_review_comment",
+        id: 902,
+        path: ".github/workflows/pr-title.yml",
+      },
+      {
+        check_suite_id: 703,
+        event: "workflow_dispatch",
+        id: 903,
+        path: ".github/workflows/build.yml",
+      },
     ],
     "success"
   );
 });
 
-// The workflow-run listing can lack a check run's suite (it lags behind the check runs, or is cut
-// short). A run of no App in such a suite may be GitHub Actions', whose runs all carry one App, so
-// it is its name and suite: nothing says two such suites are one workflow's runs, and the newer
-// pass of one does not hide the older failure of the other.
 test("the checks pill keeps a check of no App that failed in one unlisted suite beside a newer pass in another", async ({
   browser,
 }) => {
@@ -191,13 +207,11 @@ test("the checks pill keeps a check of no App that failed in one unlisted suite 
         status: "completed",
       },
     ],
-    [{ check_suite_id: 1000, event: "pull_request", id: 1100, name: "CI" }],
+    [{ check_suite_id: 1000, event: "pull_request", id: 1100, path: ".github/workflows/ci.yml" }],
     "failure"
   );
 });
 
-// Every GitHub Actions run carries one App, the fake's default, so two unlisted Actions suites are
-// two checks only by their suites.
 test("the checks pill keeps a GitHub Actions check that failed in one unlisted suite beside a newer pass in another", async ({
   browser,
 }) => {
@@ -223,7 +237,7 @@ test("the checks pill keeps a GitHub Actions check that failed in one unlisted s
         status: "completed",
       },
     ],
-    [{ check_suite_id: 1010, event: "pull_request", id: 1200, name: "CI" }],
+    [{ check_suite_id: 1010, event: "pull_request", id: 1200, path: ".github/workflows/ci.yml" }],
     "failure"
   );
 });

@@ -13,11 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// receiptReports is the report subject of the rows' daemon (receiptDaemon), where the listener
-// stores its receipts and the dead letters of its kept copies (bus.LegionReportSubject).
 var receiptReports = bus.LegionReportSubject(strings.TrimPrefix(receiptDaemon, "legion-daemon:"))
 
-// reportsOn is every envelope the stream holds on subject, in stream order.
 func reportsOn(t *testing.T, client *bus.Client, subject string) []contracts.Envelope {
 	t.Helper()
 	stored, err := readStored(testwait.Context(t), client, subject)
@@ -35,10 +32,6 @@ func reportsOn(t *testing.T, client *bus.Client, subject string) []contracts.Env
 	return found
 }
 
-// TestIsLegionReportSubjectNamesEveryReportSubjectAndNoOther: the publish route's test of a
-// report subject (bus.IsLegionReportSubject) names a project's report subject, whatever its one
-// token, a wildcard included, and no other subject: the wake and state subjects, a report subject
-// with a token after it, and one whose token is empty or holds a dot.
 func TestIsLegionReportSubjectNamesEveryReportSubjectAndNoOther(t *testing.T) {
 	t.Parallel()
 	if got := bus.LegionReportSubject("EXAMPLE"); got != "notifications.legion.EXAMPLE.reports" {
@@ -46,7 +39,7 @@ func TestIsLegionReportSubjectNamesEveryReportSubjectAndNoOther(t *testing.T) {
 	}
 	for _, subject := range []string{"notifications.legion.EXAMPLE.reports", "notifications.legion.acme.reports", "notifications.legion.*.reports"} {
 		if !bus.IsLegionReportSubject(subject) {
-			t.Errorf("IsLegionReportSubject(%q) = false, want true: a Legion daemon acts on a report it reads there", subject)
+			t.Errorf("IsLegionReportSubject(%q) = false, want true: the listener stores the receipts and dead letters of a daemon's role messages there", subject)
 		}
 	}
 	for _, subject := range []string{"notifications.legion.reports", "notifications.legion..reports", "notifications.legion.a.b.reports",
@@ -57,11 +50,6 @@ func TestIsLegionReportSubjectNamesEveryReportSubjectAndNoOther(t *testing.T) {
 	}
 }
 
-// Security[untrusted-input]: the publish route refuses each project's report subject to every
-// caller, under source envoy or none, and with a space after it: a Legion daemon's notice core ends
-// a notice at a receipt it reads there and moves one on at a dead letter, and a caller of this
-// route chooses every field of the envelope, source envoy included. The stream then holds nothing
-// on the subject. The control is the daemon's state lane, which the route takes.
 func TestThePublishRouteRefusesEveryReportSubject(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)

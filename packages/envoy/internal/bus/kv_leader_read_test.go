@@ -21,7 +21,7 @@ func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -83,7 +83,7 @@ func awaitRequestMarker(t *testing.T, sender, observer *nats.Conn) {
 	}
 	defer func() { _ = barrier.Unsubscribe() }()
 	ctx := testwait.Context(t)
-	if err := observer.FlushWithContext(ctx); err != nil {
+	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the wire marker subscription: %v", err)
 	}
 	if err := sender.Publish(marker, nil); err != nil {
@@ -277,7 +277,7 @@ func TestTheNewestLeaderReadAnswersAMarkerAtTheSequenceItIsStoredAt(t *testing.T
 	source := testnats.LastSequence(t, conn, bucket, "ses_source")
 	copied := testnats.ServerCopiesKey(t, conn, bucket, "ses_copied", bucket, "ses_source")
 
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

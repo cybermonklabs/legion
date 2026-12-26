@@ -25,21 +25,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// operatorVolumePod is an operator's pod of one emptyDir volume, name.
 func operatorVolumePod(name string) Pod {
 	return Pod{Volumes: []corev1.Volume{{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}}
 }
 
-// An operator's pod volume may not take the name of a volume Legion gives the slot of a role a
-// launcher runs: one of Legion's six or the controller's. A name of the form of a slot's volume,
-// `<launcher, private, state, gh or agent-secrets-key>-<agent>`, where the agent is a name an
-// issue's plan can give beside its role's own, such as `implementer-2`, collides with the slot of
-// that agent wherever a plan names it, which no check at the daemon's boot can see, since no plan
-// is known then. Such an agent is named `<role>-<n>`, from 2 (claim.NumberedAgentName). A
-// configuration may already hold such a name, so the daemon takes it with a warning that names the
-// volume, the form and the agent, and says that Kubernetes refuses a pod with two volumes of one
-// name (PodVolumeWarnings). A name no agent can take, such as `gh-cache`, stays the operator's,
-// with no warning.
 func TestAnOperatorVolumeOfASlotsFormIsTakenAndOneOfARolesSlotRefused(t *testing.T) {
 	t.Parallel()
 	issueRoles := slices.Clone(claim.Roles)
@@ -83,8 +72,6 @@ func TestAnOperatorVolumeOfASlotsFormIsTakenAndOneOfARolesSlotRefused(t *testing
 	}
 }
 
-// An agent's slot can be a name that is not a role. Its process still belongs to the issue pod,
-// and its observation reads the address record for its slot alone.
 func TestALocatorOfANameThatIsNoRoleIsAnIssuePodsAndIsObserved(t *testing.T) {
 	t.Parallel()
 	agent := claim.Token("legion-legion-legion-208-implementer-2")
@@ -153,21 +140,12 @@ func TestALocatorOfANameThatIsNoRoleIsAnIssuePodsAndIsObserved(t *testing.T) {
 	}
 }
 
-// secondImplementer is the agent of a plan's second implementer step on the rig's issue: a name
-// that is no role of the runtime.
 var secondImplementer = claim.Token("legion-legion-legion-208-implementer-2")
 
-// withPlanAgents is a store whose plan in force of the rig's issue names agents, each with the role
-// of its first step (Store.PlanAgents).
 func withPlanAgents(agents map[claim.Agent]claim.Role) rigOption {
 	return func(_ *rig, o *Options) { o.Store.(*fakeStore).plan(testTree, agents) }
 }
 
-// An issue pod has a slot for each role of the runtime and for each agent name of the issue's
-// plan that no role has: the first launch builds `--role implementer-2` with that slot's launcher,
-// gh, private and state volumes and its Secret, which holds the App of the agent's first step, and a
-// hello of that slot is taken as the claim `…-implementer-2`. A plan whose names are all roles
-// builds the pod a plan of no agents builds, byte for byte.
 func TestAnIssuePodHasASlotForEachAgentNameOfItsPlan(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{
@@ -220,13 +198,30 @@ func TestAnIssuePodHasASlotForEachAgentNameOfItsPlan(t *testing.T) {
 	}
 }
 
-// keyRetainedPlan stores in st two versions of a plan of testTree, and answers the second version
-// and its steps as NameAgents named them. The first version runs key k at a step of first's role
-// and type, and then a retiring key, which takes the name implementer. The second removes that
-// task, which deletes its steps, and runs k at a testing step of laterRole in task laterTask beside
-// a fresh implementation key in task work. So k keeps the name of first's role, which the first
-// version gave it (Store.KeyNames), and the fresh key takes implementer-2, since the retiring key
-// holds implementer. The callers check those names.
+func TestAnIssuePodHasASlotForEachUnretiredClaimItsPlanNoLongerSteps(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer}))
+	secondReviewer := claim.Token("legion-legion-legion-208-reviewer-2")
+	g.store.mu.Lock()
+	g.store.claims = append(g.store.claims,
+		supervise.Claim{Token: secondImplementer, Project: testProject, Tree: testTree, Issue: testTree,
+			Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: 3},
+		supervise.Claim{Token: secondReviewer, Project: testProject, Tree: testTree, Issue: testTree,
+			Role: claim.RoleReviewer, State: supervise.StateRetired, Generation: 12})
+	g.store.mu.Unlock()
+	loc := g.spawn(testSpec(t, rootToken, claim.RoleArchitect, testTree))
+	pod := g.pod(loc.Sandbox.Name)
+	if pod == nil {
+		t.Fatalf("the launch built no pod %s", loc.Sandbox.Name)
+	}
+	if got, want := builtRoles(pod.Spec), append(slices.Clone(claim.Roles), "implementer-2"); !slices.Equal(got, want) {
+		t.Errorf("the pod's slots = %v, want %v: the unretired implementer-2's slot, and no slot of the retired reviewer-2", got, want)
+	}
+	if _, lack := g.r.PodLacks(testTree, "implementer-2", claim.RoleImplementer); lack.Any() {
+		t.Errorf("the start of implementer-2 still waits for its pod (%+v), and its wait opens another round", lack)
+	}
+}
+
 func keyRetainedPlan(t *testing.T, st *store.Store, first record.PlanStep, laterTask, laterRole string) (record.PlanVersion, []record.PlanStep) {
 	t.Helper()
 	records := record.NewStore()
@@ -270,7 +265,6 @@ func keyRetainedPlan(t *testing.T, st *store.Store, first record.PlanStep, later
 	return version, next
 }
 
-// storedPlanSlots keeps the rig's runtime store except for its real stored-plan selector.
 type storedPlanSlots struct {
 	Store
 	plans *store.Store
@@ -280,11 +274,6 @@ func (s *storedPlanSlots) PlanAgents(ctx context.Context, project, issue string)
 	return s.plans.PlanAgents(ctx, project, issue)
 }
 
-// The gh refresh passes over the slot of an agent of the plan in which no stored claim runs yet: its
-// name is no role's, so no App names it (appauth.AppRoleFor), and nothing in it reads its files. The
-// slot keeps the App the pod's build wrote into it, that of the agent's first step, through a tick
-// that re-mints every other slot's lease, because the refresh never reads that slot's Secret. Once a
-// claim of that agent is stored, the refresh renders its slot for that claim's role as every other.
 func TestTheRefreshOfAPlanSlotWaitsForAClaimOfItsAgent(t *testing.T) {
 	t.Parallel()
 	var lease atomic.Pointer[string]
@@ -354,9 +343,6 @@ func TestTheRefreshOfAPlanSlotWaitsForAClaimOfItsAgent(t *testing.T) {
 	}
 }
 
-// forgetLauncherCredentials, the daemon's forget of a deleted Sandbox, drops the launcher
-// credential of every slot of that Sandbox, a plan agent's among them, since its built role is in
-// the stored template and so in sandboxRoles.
 func TestForgetLauncherCredentialsDropsEverySlotOfTheSandbox(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))
@@ -378,12 +364,6 @@ func TestForgetLauncherCredentialsDropsEverySlotOfTheSandbox(t *testing.T) {
 	}
 }
 
-// Two agents of one role run in one issue pod at one time, each in the slot of its own name: a
-// launch of `…-implementer` while `…-implementer-2` runs keeps the pod, starts in the slot
-// `implementer` with that slot's state home and address record, and sends no stop to the
-// launcher of `…-implementer-2`, whose generation goes on; each slot's Secret holds the implement
-// App's token. A slot picked by the role would put both agents in one slot, where the second's
-// start takes the first's state home and address record from under it.
 func TestTwoAgentsOfOneRoleRunAtOneTimeInTwoSlots(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{
@@ -428,7 +408,6 @@ func TestTwoAgentsOfOneRoleRunAtOneTimeInTwoSlots(t *testing.T) {
 	}
 }
 
-// CheckPod runs before any Kubernetes object is created, even with no operator volumes.
 func TestCheckPodRefusesInvalidPhysicalSlotsBeforePodCreation(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{"probe-", "probe", "probe-2", "probe--2"} {

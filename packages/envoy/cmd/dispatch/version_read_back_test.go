@@ -1,12 +1,5 @@
 package main
 
-// The comparison the two-build version tests (twobuild_versions_test.go, `go test -tags
-// twobuild`) hold each answer to: the manifest of what the previous build answered to each read of
-// a route that returns version text, and how a later answer of the same read differs from it. This
-// file carries no build constraint, so the untagged run holds the comparison to its control
-// (TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRoute) with no build of
-// the previous release.
-
 import (
 	"bytes"
 	"cmp"
@@ -14,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -21,10 +15,6 @@ import (
 	"testing"
 )
 
-// versionRead is one read of a route that returns version text: what it reads, as a failure names
-// it (a version, a document or a list), the route of the table it reaches as the route names
-// itself ("GET <pattern>"), the request (its path and query), and whether it asks for the display
-// trees (Dispatch-Trees: 1).
 type versionRead struct {
 	subject string
 	route   string
@@ -39,29 +29,22 @@ func (r versionRead) String() string {
 	return r.route + " (" + r.target + ")"
 }
 
-// key is what a manifest keeps the read's answer under: its request and its trees header.
 func (r versionRead) key() string {
 	return r.target + " trees=" + strconv.FormatBool(r.trees)
 }
 
-// versionAnswer is one answer of a read: its status, its headers and its body as sent.
 type versionAnswer struct {
 	status int
 	header http.Header
 	body   []byte
 }
 
-// unreadMember is a member of a route's JSON answers that a server makes again on each read, so two
-// reads of one state differ in it: the comparison leaves it out, with the reason. path names it
-// from the answer's top level.
 type unreadMember struct {
 	route  string
 	path   []string
 	reason string
 }
 
-// unreadMembers is every member the comparison leaves out, by route. They are the members
-// TestADeltaRowReadsAsItsWholeRow (internal/dispatch/api) leaves out, for the same reasons.
 var unreadMembers = []unreadMember{
 	{"GET /api/v1/search", []string{"took_ms"}, "how long the search ran, which each read times on its own clock"},
 	{"GET /api/v1/search", []string{"search_id"}, "the id of the search's own record, which each search writes afresh"},
@@ -72,11 +55,6 @@ var unreadMembers = []unreadMember{
 	{"GET /api/v2/asks", []string{"as_of"}, "the moment the list was read, which each read takes from its own clock"},
 }
 
-// unreadHeaders is every header whose value the comparison leaves out of every answer, with the
-// reason. A served answer carries both, where TestADeltaRowReadsAsItsWholeRow's recorder carries
-// neither. Where presence is set, the comparison still holds whether each answer carries the
-// header: a Content-Length beside a chunked answer is a fact of the header that the body cannot
-// hold.
 var unreadHeaders = []struct {
 	name, reason string
 	presence     bool
@@ -85,33 +63,15 @@ var unreadHeaders = []struct {
 	{"Content-Length", "the length of the body, which the body's own comparison holds; an addition, or a member unreadMembers leaves out, changes it with that member", true},
 }
 
-// readingBuilds is which builds gave the two readings a comparison holds: the base, which is the
-// previous release's reading, and the other, which the comparison holds to the base.
 type readingBuilds int
 
 const (
-	// oneBuild is two readings of one build: a member that one answer holds and the other lacks is
-	// a difference.
 	oneBuild readingBuilds = iota
-	// acrossBuilds is the previous release's reading as the base and this build's as the other: a
-	// JSON member that only this build's answer holds is an addition, which a deployed client
-	// ignores, so the comparison names it and compares nothing below it. So is a query key that
-	// only this build's refusal of an undeclared key declares (declaredKeysAdded).
 	acrossBuilds
 )
 
-// jsonPointerToken writes a member's name as a reference token of a JSON pointer (RFC 6901 §3).
 var jsonPointerToken = strings.NewReplacer("~", "~0", "/", "~1")
 
-// answerDifference says how other differs from base, two answers of one read of route, and is
-// empty when it does not, with the JSON pointer of each addition it found (readingBuilds). base is
-// the previous release's answer, or the earlier of two answers of one build. It holds the status;
-// every header, its presence and its values, but the value of each of unreadHeaders, whose
-// presence it holds where that entry says so, and an ETag by its presence alone:
-// both answers carry one or neither does, and its value is each build's own validator; and the
-// body, byte for byte where base is not JSON, and where it is, decoded and compared but for route's
-// unreadMembers (versionJSONDifference), and across builds a refusal of an undeclared query key
-// with its declared keys held as declaredKeysAdded holds them. No header is an addition.
 func answerDifference(route string, base, other versionAnswer, builds readingBuilds) (string, []string) {
 	if base.status != other.status {
 		return fmt.Sprintf("it answered %d %s, where the manifest holds %d %s",
@@ -188,18 +148,8 @@ func answerDifference(route string, base, other versionAnswer, builds readingBui
 	return difference, append(additions, members...)
 }
 
-// queryKeyUnknownCode is the code of a route's refusal of a query key it does not declare: its
-// body lists every key the route declares (declared), sorted, and its message names them (error).
-// A read at the cut of a route that answers no as_of reads this refusal.
 const queryKeyUnknownCode = "QUERY_KEY_UNKNOWN"
 
-// declaredKeysAdded holds other, this build's refusal of a query key its route does not declare,
-// to base, the previous release's refusal of the same read: other declares every key base
-// declares, in base's order, and each key it declares beside them is an addition, a key this
-// build's route reads that a deployed client may leave out, named by its JSON pointer. It then
-// writes base's keys in place of other's in other's list and in its message, so the comparison
-// holds every other member, the rest of the message among them, equal. It changes nothing where
-// either answer is not that refusal with a list of keys.
 func declaredKeysAdded(base, other any) (string, []string) {
 	baseRefusal, baseKeys, baseRefused := queryKeyRefusal(base)
 	otherRefusal, otherKeys, otherRefused := queryKeyRefusal(other)
@@ -225,9 +175,6 @@ func declaredKeysAdded(base, other any) (string, []string) {
 	return "", additions
 }
 
-// queryKeyRefusal is answer, decoded as JSON, as a refusal of an undeclared query key, with the
-// keys it declares, and false where it is no such refusal or its declared member is no list of
-// strings.
 func queryKeyRefusal(answer any) (map[string]any, []string, bool) {
 	refusal, isObject := answer.(map[string]any)
 	if !isObject || refusal["code"] != queryKeyUnknownCode {
@@ -248,7 +195,6 @@ func queryKeyRefusal(answer any) (map[string]any, []string, bool) {
 	return refusal, keys, true
 }
 
-// decodeVersionJSON is body as JSON, its numbers kept as written.
 func decodeVersionJSON(body []byte) (any, error) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
@@ -259,7 +205,6 @@ func decodeVersionJSON(body []byte) (any, error) {
 	return value, nil
 }
 
-// dropVersionMember deletes the member path names from value, an answer decoded as JSON.
 func dropVersionMember(value any, path []string) {
 	object, ok := value.(map[string]any)
 	if !ok || len(path) == 0 {
@@ -272,12 +217,6 @@ func dropVersionMember(value any, path []string) {
 	dropVersionMember(object[path[0]], path[1:])
 }
 
-// versionJSONDifference is the first member at which other differs from base, two answers decoded
-// as JSON, by JSON pointer, with the pointer of each addition (readingBuilds): a member, in an
-// object at any depth, that only other holds, below which it compares nothing. Every member base
-// holds, at any depth through objects and arrays, is in other with an equal value: a member other
-// lacks, a changed value, a changed type and a changed array length each differ. Between two
-// answers of one build there is no addition, and a member that only other holds differs too.
 func versionJSONDifference(base, other any, builds readingBuilds) (string, []string) {
 	var difference string
 	var additions []string
@@ -338,7 +277,6 @@ func versionJSONDifference(base, other any, builds readingBuilds) (string, []str
 	return difference, additions
 }
 
-// abbreviatedBody is body quoted, cut to a length a failure line can hold.
 func abbreviatedBody(body []byte) string {
 	const most = 240
 	if len(body) <= most {
@@ -347,7 +285,6 @@ func abbreviatedBody(body []byte) string {
 	return strconv.Quote(string(body[:most])) + fmt.Sprintf("… (%d bytes)", len(body))
 }
 
-// abbreviatedValue is value as JSON, cut to a length a failure line can hold.
 func abbreviatedValue(value any) string {
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -356,15 +293,11 @@ func abbreviatedValue(value any) string {
 	return abbreviatedBody(encoded)
 }
 
-// versionManifest is the answer of each of reads, kept by the read's key: what one build answered
-// to them at one time. The manifest of the two-build tests is the previous build's reading, which
-// every later reading of the same reads is held to (differences).
 type versionManifest struct {
 	reads   []versionRead
 	answers map[string]versionAnswer
 }
 
-// readEvery is a reading of reads: read's answer to each, in order.
 func readEvery(reads []versionRead, read func(versionRead) versionAnswer) versionManifest {
 	reading := versionManifest{reads: reads, answers: make(map[string]versionAnswer, len(reads))}
 	for _, r := range reads {
@@ -373,9 +306,6 @@ func readEvery(reads []versionRead, read func(versionRead) versionAnswer) versio
 	return reading
 }
 
-// difference says how reading's answer to read differs from the manifest's, naming what read
-// reads, its route and its request, and is empty when it does not; with each addition reading's
-// answer holds (readingBuilds), named the same way and then by the member's JSON pointer.
 func (m versionManifest) difference(read versionRead, reading versionManifest, builds readingBuilds) (string, []string) {
 	base, recorded := m.answers[read.key()]
 	other, answered := reading.answers[read.key()]
@@ -399,8 +329,6 @@ func (m versionManifest) difference(read versionRead, reading versionManifest, b
 	return named + ": " + difference, additions
 }
 
-// differences is one line for each read of the manifest whose answer in reading differs from the
-// manifest's (difference), in the manifest's order, and every addition of reading's answers.
 func (m versionManifest) differences(reading versionManifest, builds readingBuilds) (lines, additions []string) {
 	for _, read := range m.reads {
 		line, added := m.difference(read, reading, builds)
@@ -412,8 +340,90 @@ func (m versionManifest) differences(reading versionManifest, builds readingBuil
 	return lines, additions
 }
 
-// withAnswer is the reading with its answer to read changed by change, which is handed a copy of
-// the answer, its header and body included.
+// v42.2.0 predates the repo field on results checks. Compare its historical
+// answers without the marker for that field, not without the entire header.
+func (m versionManifest) withCompatibleResultsAbsentMarker(previous string, reading versionManifest) versionManifest {
+	const release = "854c264ee3aa8477c7c4077acd9e76796c06094d"
+	const header = "Dispatch-As-Of-Absent"
+	const marker = "/checks/*/repo"
+	if previous != release {
+		return reading
+	}
+	cloned := false
+	for _, read := range m.reads {
+		if read.route != "GET /api/v1/issues/{key}/results" {
+			continue
+		}
+		target, err := url.ParseRequestURI(read.target)
+		if err != nil || target.Query().Get("as_of") == "" {
+			continue
+		}
+		key := read.key()
+		base, other := m.answers[key], reading.answers[key]
+		if base.status != http.StatusOK || other.status != http.StatusOK {
+			continue
+		}
+		want, got := base.header.Values(header), other.header.Values(header)
+		if len(want) != 1 || len(got) != 1 {
+			continue
+		}
+		known, observed := strings.Split(want[0], ","), strings.Split(got[0], ",")
+		at := slices.Index(observed, marker)
+		if at < 0 || slices.Contains(known, marker) || !slices.Equal(slices.Delete(observed, at, at+1), known) {
+			continue
+		}
+		if !cloned {
+			reading.answers = maps.Clone(reading.answers)
+			cloned = true
+		}
+		other.header = other.header.Clone()
+		other.header.Set(header, want[0])
+		reading.answers[key] = other
+	}
+	return reading
+}
+
+func TestPreviousResultsComparisonAllowsOnlyTheNewRepoAbsentMarker(t *testing.T) {
+	const previous = "854c264ee3aa8477c7c4077acd9e76796c06094d"
+	const header = "Dispatch-As-Of-Absent"
+	const known = "/checks/*/pass_stands,/checks/*/sha256"
+	const added = "/checks/*/pass_stands,/checks/*/repo,/checks/*/sha256"
+	const body = `{"checks":[{"name":"go"}]}`
+	for _, row := range []struct {
+		name, commit, route, query, old, current, currentBody string
+		equal                                                 bool
+	}{
+		{"new marker", previous, "/results", "?as_of=2026-12-01", known, added, body, true},
+		{"known marker removed", previous, "/results", "?as_of=2026-12-01", known, "/checks/*/repo,/checks/*/sha256", body, false},
+		{"unrelated marker added", previous, "/results", "?as_of=2026-12-01", known, added + ",/unrelated", body, false},
+		{"duplicate new marker", previous, "/results", "?as_of=2026-12-01", known, added + ",/checks/*/repo", body, false},
+		{"marker was already known", previous, "/results", "?as_of=2026-12-01", added, known, body, false},
+		{"no historical cut", previous, "/results", "", known, added, body, false},
+		{"different build", strings.Repeat("f", 40), "/results", "?as_of=2026-12-01", known, added, body, false},
+		{"different route", previous, "/checks", "?as_of=2026-12-01", known, added, body, false},
+		{"changed old body", previous, "/results", "?as_of=2026-12-01", known, added, `{"checks":[{"name":"changed"}]}`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			read := versionRead{route: "GET /api/v1/issues/{key}" + row.route,
+				target: "/api/v1/issues/KEEP-1" + row.route + row.query}
+			answer := func(absent, text string) versionAnswer {
+				h := http.Header{"Content-Type": {"application/json"}}
+				h.Set(header, absent)
+				return versionAnswer{status: http.StatusOK, header: h, body: []byte(text)}
+			}
+			old := readEvery([]versionRead{read}, func(versionRead) versionAnswer { return answer(row.old, body) })
+			current := readEvery([]versionRead{read}, func(versionRead) versionAnswer { return answer(row.current, row.currentBody) })
+			comparable := old.withCompatibleResultsAbsentMarker(row.commit, current)
+			if line, _ := old.difference(read, comparable, acrossBuilds); (line == "") != row.equal {
+				t.Errorf("comparison = %q, want equal %t", line, row.equal)
+			}
+			if got := current.answers[read.key()].header.Get(header); got != row.current {
+				t.Errorf("comparison mutated the observed header: got %q, want %q", got, row.current)
+			}
+		})
+	}
+}
+
 func (m versionManifest) withAnswer(read versionRead, change func(*versionAnswer)) versionManifest {
 	answer := m.answers[read.key()]
 	answer.header = answer.header.Clone()
@@ -424,8 +434,6 @@ func (m versionManifest) withAnswer(read versionRead, change func(*versionAnswer
 	return changed
 }
 
-// oneByteChanged is text with its last ASCII letter or digit moved to its neighbour, and false
-// where text holds no letter or digit.
 func oneByteChanged(text []byte) ([]byte, bool) {
 	at := bytes.LastIndexFunc(text, func(r rune) bool {
 		return r < 0x80 && ('a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9')
@@ -443,11 +451,6 @@ func oneByteChanged(text []byte) ([]byte, bool) {
 	return changed, true
 }
 
-// withOneByteChanged is the manifest with the answer to read changed by one byte of its body
-// (oneByteChanged). It is the control of the comparison: the changed entry must fail it, naming
-// read's version and route, so the control reads an entry whose last letter or digit is no member
-// unreadMembers leaves out, as a version's raw bytes are. A body that holds no letter or digit
-// fails t.
 func (m versionManifest) withOneByteChanged(t *testing.T, read versionRead) versionManifest {
 	t.Helper()
 	answer, recorded := m.answers[read.key()]
@@ -461,8 +464,6 @@ func (m versionManifest) withOneByteChanged(t *testing.T, read versionRead) vers
 	return m.withAnswer(read, func(entry *versionAnswer) { entry.body = body })
 }
 
-// changeVersionJSON changes answer's body, a JSON object, by change: decoded with its numbers kept
-// as written, changed, and encoded again. A body that is no JSON object fails t.
 func changeVersionJSON(t *testing.T, answer *versionAnswer, change func(object map[string]any)) {
 	t.Helper()
 	decoded, err := decodeVersionJSON(answer.body)
@@ -478,15 +479,6 @@ func changeVersionJSON(t *testing.T, answer *versionAnswer, change func(object m
 	answer.body = body
 }
 
-// The manifest stands for the previous release's answers and a later reading for this build's.
-// The comparison holds the status, headers and body equal, except for unreadHeaders and
-// unreadMembers, for their recorded reasons. An ETag is held to its presence, not its value, which
-// is each build's own validator. A member this build adds is an addition a deployed client ignores,
-// so the comparison names it by its read and JSON pointer and does not compare it, and so is a
-// query key this build's refusal of an undeclared key declares beside the previous release's keys.
-// Each change in the tables below fails the comparison with one line naming its read. Between two
-// readings of one build, a member or a declared key that the later answer holds and the earlier
-// one lacks differs, and is no addition.
 func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRoute(t *testing.T) {
 	t.Parallel()
 	const versionRoute = "GET /api/v1/artifacts/{id}/versions/{number}"
@@ -499,8 +491,6 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		{subject: "the spec's questions", route: "GET /api/v1/references/questions", target: "/api/v1/references/questions?id=a1&kind=artifact"},
 		{subject: "chain.md version 3 at the cut", route: "GET /api/v2/artifacts/{id}/versions/{number}", target: "/api/v2/artifacts/a1/versions/3?as_of=2026-12-04T05%3A00%3A00Z"},
 	}
-	// names reports whether line is a difference line of read, naming its subject, route and
-	// request.
 	names := func(line string, read versionRead) bool {
 		return strings.HasPrefix(line, read.subject+", "+read.String()+": ")
 	}
@@ -528,7 +518,6 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 			return references
 		}(),
 		reads[4].key(): func() versionAnswer {
-			// The previous release's conditional-read layer tags every /api/v2 JSON answer.
 			version := answer("application/json", `{"number":3,"markdown":"# Chain\n\nThe lighthouse of version 3.\n"}`)
 			version.header.Set("ETag", `"sha256-of-the-previous-answer"`)
 			version.header.Set("Cache-Control", "private, no-cache")
@@ -540,7 +529,6 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 			return questions
 		}(),
 		reads[6].key(): func() versionAnswer {
-			// A route that answers no as_of refuses it, naming every key it declares.
 			refusal := answer("application/json", `{"code":"QUERY_KEY_UNKNOWN","error":"this route does not declare the query key \"as_of\"; it declares download, include, session","key":"as_of","declared":["download","include","session"]}`)
 			refusal.status = http.StatusBadRequest
 			return refusal
@@ -589,7 +577,6 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		}
 	}
 
-	// referencedVersion is the one version of the one member of an issue references answer.
 	referencedVersion := func(object map[string]any) map[string]any {
 		return object["members"].([]any)[0].(map[string]any)["versions"].([]any)[0].(map[string]any)
 	}

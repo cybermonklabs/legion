@@ -18,29 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// onePasswordE2ELive is true in this build: the onepassword e2e store is the test vault.
 const onePasswordE2ELive = true
 
-// onePasswordLiveSettings are what the onepassword e2e store needs on the test vault: the broker's
-// own settings, which it opens the store with as cipherd does (BROKER_ONEPASSWORD_TOKEN_FILE names
-// the read-only token's file); the read-write token the CLI's 1Password writer signs in with
-// (OP_SERVICE_ACCOUNT_TOKEN, read as 1Password's own tools read it); and the rig's database.
 var onePasswordLiveSettings = []string{
 	"BROKER_ONEPASSWORD_VAULT", "BROKER_ONEPASSWORD_TOKEN_FILE", "BROKER_ONEPASSWORD_DAILY_REQUESTS",
 	"OP_SERVICE_ACCOUNT_TOKEN", "BROKER_TEST_DATABASE_URL",
 }
 
-// onePasswordE2ERig is an e2e rig on the test vault. A missing setting (onePasswordLiveSettings)
-// fails t, naming each: a live run whose tests skipped would count as failed, so none skips, and
-// the rig's database is among them, since the rig would skip without it. The broker then opens the
-// store as cipherd does (ciphertest.WithOpenedSecretStore), reading with the read-only token under
-// a title prefix of this run's own (onepasswordtest.LivePrefix), so a setting its ParseConfig or
-// OpenStore refuses fails t before any call to 1Password. The vault named Agent is refused next, by
-// name or by ID (onepasswordtest.GuardLiveVault, the rig's store check), before the rig's first
-// read of the vault: the guard's lookup reads the vault list, and every call after it can write.
-// The rig's two fixtures are made in the vault through the read-write token, and every active item
-// under the prefix is archived when t ends (onepasswordtest.ArchiveUnder). The CLI's writer opens
-// with 1Password's own sign-in, through the SDK with the read-write token.
 func onePasswordE2ERig(t *testing.T, options ...ciphertest.Option) (*ciphertest.Rig, e2eStore, *testStores) {
 	t.Helper()
 	var missing []string

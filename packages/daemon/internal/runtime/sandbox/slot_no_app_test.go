@@ -22,14 +22,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// deploymentImplementer is the implementer of the rig's issue, LEGION-208.
 var deploymentImplementer = claim.Token("legion-legion-legion-208-implementer")
 
-// switchedPlan is the plan in force of the rig's issue as a case moves it: while defines holds, it
-// defines checker, of the type implementation, and no plan of another issue defines a role.
 type switchedPlan struct{ defines atomic.Bool }
 
-// planned is the plan's answer for role on issue (appauth.RoleApps.Plan).
 func (p *switchedPlan) planned(_ context.Context, issue string, role claim.Role) (appauth.Planned, error) {
 	if issue == testTree && role == "checker" && p.defines.Load() {
 		return appauth.Planned{Defines: true, Type: plan.TypeImplementation}, nil
@@ -37,7 +33,6 @@ func (p *switchedPlan) planned(_ context.Context, issue string, role claim.Role)
 	return appauth.Planned{}, nil
 }
 
-// checkerSpec is the launch of token as the role checker of the rig's issue's plan.
 func checkerSpec(t *testing.T, token claim.Token) runtime.SpawnSpec {
 	t.Helper()
 	spec := testSpec(t, token, "checker", testTree)
@@ -45,25 +40,12 @@ func checkerSpec(t *testing.T, token claim.Token) runtime.SpawnSpec {
 	return spec
 }
 
-// droppedCheckerRig is the sandbox rig of an issue whose plan in force no longer defines the
-// checker, with the daemon's own gh answers and, where keyed is set, the reviewer's claim stored
-// as a key's at a step of the checker (keyedReviewerAtADroppedStep).
-func droppedCheckerRig(t *testing.T, keyed bool) *rig {
+func droppedCheckerRig(t *testing.T, options ...rigOption) *rig {
 	t.Helper()
-	options := []rigOption{withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})}
-	if keyed {
-		options = append(options, keyedReviewerAtADroppedStep(t))
-	}
+	options = append([]rigOption{withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})}, options...)
 	return newRig(t, nil, options...)
 }
 
-// keyedReviewerAtADroppedStep answers a rig option whose runtime reads the plan's agents
-// (Store.PlanAgents, through storedPlanSlots) and the claims that hold its pods' slots
-// (Store.IssuesClaims, slotHolders) from a database where key k first ran a step of the reviewer
-// and later a step of the checker, a role no plan in force defines, and where the reviewer's claim
-// holds k's session at the checker's step. So k keeps the name reviewer, the name of the
-// reviewer's own claim (pods.ClaimNameReserved), which therefore gets no named slot, and a fresh
-// implementation key takes implementer-2.
 func keyedReviewerAtADroppedStep(t *testing.T) rigOption {
 	t.Helper()
 	st := keptPodStore(t)
@@ -89,24 +71,17 @@ func keyedReviewerAtADroppedStep(t *testing.T) rigOption {
 	if err != nil || len(claims) != 1 || claims[0].Token != reviewer || claims[0].Role != "checker" {
 		t.Fatalf("the stored claims of %s = %+v (%v), want the reviewer's alone, at the checker's step", testTree, claims, err)
 	}
-	source := &storedPlanSlots{plans: st}
-	return withOptions(func(o *Options) { source.Store, o.Store = o.Store, storedSlotHolders{source} })
+	return withOptions(func(o *Options) {
+		o.Store = storedSlotHolders{&storedPlanSlots{Store: o.Store, plans: st}}
+	})
 }
 
-// storedSlotHolders is storedPlanSlots that reads the stored claims holding an issue pod's slots
-// (Store.IssuesClaims, slotHolders) from the same database as the plan's agents.
 type storedSlotHolders struct{ *storedPlanSlots }
 
 func (s storedSlotHolders) IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error) {
 	return s.plans.IssuesClaims(ctx, project, issues)
 }
 
-// The reviewer's stored role names no App. Building the implementer's pod should use the
-// reviewer's own App for that slot. A later refresh must skip it without a warning. The same build
-// holds where the reviewer's name is a key's, the store holding that key's claim at a step of the
-// dropped checker under the plan that moved it there (keyedReviewerAtADroppedStep), read as the
-// daemon reads them: the reviewer's slot holds the review App and records no launch, the plan's
-// implementer-2 holds the implement App, and the pod builds no checker slot.
 func TestABuildWritesTheSlotOfAClaimWhoseRoleNamesNoAppAsOneNoClaimRunsIn(t *testing.T) {
 	t.Parallel()
 	const checker claim.Role = "checker"
@@ -173,8 +148,6 @@ func (g *generationTokens) Token(_ context.Context, app appauth.AppRole, owner s
 	return appauth.Lease{Token: "ghs_" + string(app) + "_" + *g.lease.Load() + "_" + owner, ExpiresAt: staticCredentialExpiry}, nil
 }
 
-// The launcher of the slot of an agent of the issue's plan is accepted on its issue's pod as one of
-// Legion's is, and a role that is neither a role of the pod nor a slot of it is refused.
 func TestALauncherOfAPlansSlotIsAccepted(t *testing.T) {
 	t.Parallel()
 	g := planRig(t, withPlanAgents(map[claim.Agent]claim.Role{"coder": "coder"}))
@@ -196,9 +169,6 @@ func TestALauncherOfAPlansSlotIsAccepted(t *testing.T) {
 	}
 }
 
-// The launcher of a slot whose role the issue's plan stopped defining after the pod was built with
-// it can still reconnect to the restarted daemon and be stopped: its pod's template names the
-// slot, so a hello of it is judged by its token, and the refresh passes over it without a word.
 func TestALauncherOfADroppedRoleCanReconnectAndStop(t *testing.T) {
 	t.Parallel()
 	const checker claim.Role = "checker"
@@ -245,11 +215,6 @@ func TestALauncherOfADroppedRoleCanReconnectAndStop(t *testing.T) {
 	}
 }
 
-// The launcher credential a runtime holds for a role's Secret goes with its Sandbox: the
-// credential of each role the Sandbox's stored template names, a role the runtime does not hold
-// among them (forgetLauncherCredentials over sandboxRoles). No deleted Sandbox's role keeps a
-// credential cached. The control is the forget over the runtime's roles alone, which keeps the
-// credentials of both roles here.
 func TestTheLauncherCredentialOfARoleTheTemplateNamesIsForgottenWithItsSandbox(t *testing.T) {
 	t.Parallel()
 	r, err := configure(testOptions())
@@ -275,11 +240,6 @@ func TestTheLauncherCredentialOfARoleTheTemplateNamesIsForgottenWithItsSandbox(t
 	}
 }
 
-// The release of a kept volume deletes the role Secret of each slot the Sandbox's pod was built
-// with, the slot of an agent the issue's plan no longer names among them: the coder's Secret,
-// which holds its launcher token and the gh files of its App, goes with the others
-// (deleteIssueSecrets over the stored template's roles, builtRoles, as well as Runtime.issueRoles).
-// The control is the loop over the runtime's roles alone, which leaves the coder's Secret behind.
 func TestTheReleaseOfAKeptVolumeDeletesTheSecretOfASlotThePlanDropped(t *testing.T) {
 	t.Parallel()
 	planned := func(_ context.Context, issue string, role claim.Role) (appauth.Planned, error) {
@@ -314,13 +274,6 @@ func TestTheReleaseOfAKeptVolumeDeletesTheSecretOfASlotThePlanDropped(t *testing
 	}
 }
 
-// A launch that replaces an issue pod deletes the role Secret of each slot the old pod was built
-// with that the new pod is not, the slot of an agent the issue's plan no longer names
-// (deleteRoleSecrets): the new template no longer names that slot, so no later release of the
-// Sandbox could find the Secret, which holds the slot's launcher token and a copy of its App's
-// token. Here the plan dropped the coder, and the tester's Secret is gone, so the next launch holds
-// the pod unbound (launcherBound) and replaces it. The control is the replacement without that
-// delete, which leaves the coder's Secret behind.
 func TestAReplacementDeletesTheSecretOfASlotThePlanDropped(t *testing.T) {
 	t.Parallel()
 	g := planRig(t, withPlanAgents(map[claim.Agent]claim.Role{"coder": "coder"}))
@@ -351,12 +304,6 @@ func TestAReplacementDeletesTheSecretOfASlotThePlanDropped(t *testing.T) {
 	}
 }
 
-// An agent of the plan whose first step's role names no App — the checker, which the plan in force
-// does not define — gets no slot: a new pod builds the runtime's roles and no checker or
-// checker-2, owns no Secret for either, and the implementer's launch into it starts. The update
-// sweep reads the slots from the same rule (agentSlots), so the pod does not drift for the two it
-// lacks, sweep after sweep. Once the plan defines the checker, the sweep reads checker and
-// checker-2 as slots the pod lacks.
 func TestAnAgentWhoseFirstStepsRoleNamesNoAppGetsNoSlotInTheBuildOrTheSweep(t *testing.T) {
 	t.Parallel()
 	const checker claim.Role = "checker"
@@ -387,14 +334,6 @@ func TestAnAgentWhoseFirstStepsRoleNamesNoAppGetsNoSlotInTheBuildOrTheSweep(t *t
 	}
 }
 
-// The launch of a claim whose role names no App is refused, naming that role: a keyed agent's claim
-// at a step of the checker, which no plan in force defines, launched into the reviewer slot of a
-// new pod. The build's rule for a stored claim that can never start (gitHubBundles) is never the
-// launching claim's, whose process would otherwise start as the checker holding the review App's
-// lease. The refusal is the reviewer slot's own for the claim alone, and where the store holds
-// that claim and the plan that moved its key to the checker's step (keyedReviewerAtADroppedStep):
-// that plan gives the reviewer's name no named slot, so the slot stays the reviewer's own, which
-// is built for the role its launching claim launches as.
 func TestALaunchOfAClaimWhoseRoleNamesNoAppIsRefusedNamingTheRole(t *testing.T) {
 	t.Parallel()
 	const checker claim.Role = "checker"
@@ -408,7 +347,11 @@ func TestALaunchOfAClaimWhoseRoleNamesNoAppIsRefusedNamingTheRole(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			g := droppedCheckerRig(t, keyed)
+			var options []rigOption
+			if keyed {
+				options = append(options, keyedReviewerAtADroppedStep(t))
+			}
+			g := droppedCheckerRig(t, options...)
 			g.launcher(reviewer)
 			_, err = g.r.Spawn(g.ctx, testSpec(t, reviewer, checker, testTree))
 			if want := "write the github credential for reviewer: the role checker is none of Legion's"; err == nil || !strings.Contains(err.Error(), want) {
@@ -425,11 +368,6 @@ func TestALaunchOfAClaimWhoseRoleNamesNoAppIsRefusedNamingTheRole(t *testing.T) 
 	}
 }
 
-// A refresh passes over the slot of a claim whose role names no App — a stored claim of the
-// checker, which the issue's plan stopped defining after the pod was built — and re-mints the slots
-// of the plan's agents whose role does name an App, implementer-2, whose first step is the
-// implementer, among them. The checker's slot keeps the lease its build wrote, no refresh failure
-// is logged, and implementer and implementer-2 take the newer lease.
 func TestTheRefreshPassesOverADroppedRolesClaimAndRefreshesAPlanAgentsClaim(t *testing.T) {
 	t.Parallel()
 	const checker claim.Role = "checker"
@@ -492,19 +430,10 @@ func TestTheRefreshPassesOverADroppedRolesClaimAndRefreshesAPlanAgentsClaim(t *t
 	}
 }
 
-// A launch of a claim whose role names no App into a pod the launch keeps is refused before any
-// child starts: a pod built while no plan defined the checker lacks that role (runtime.PodLacks,
-// told apart from a slot the pod was not yet built with), and a kept pod built while the issue's
-// plan defined the checker, then the daemon restarted after the plan stopped defining it, reads the
-// App of the role as it writes the slot's credential, which the credential refuses
-// (writeLaunchCredential), whether or not the launcher waits for that credential. Each row has its
-// control: the same launch of a role that names an App, which starts in the same pod, so no
-// refusal is the rig's own. Each row runs again for the reviewer's slot, where the store holds the
-// reviewer's claim as a key's at the checker's step and the plan that moved that key there
-// (keyedReviewerAtADroppedStep).
 func TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart(t *testing.T) {
 	t.Parallel()
 	const checker claim.Role = "checker"
+	keyedPlan := keyedReviewerAtADroppedStep(t)
 	for _, keyed := range []bool{false, true} {
 		name := "a pod built while no plan defined the checker lacks the role"
 		if keyed {
@@ -515,7 +444,11 @@ func TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart(t
 			if err != nil {
 				t.Fatal(err)
 			}
-			g := droppedCheckerRig(t, keyed)
+			var options []rigOption
+			if keyed {
+				options = append(options, keyedPlan)
+			}
+			g := droppedCheckerRig(t, options...)
 			kept := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 			g.launcher(reviewer)
 			_, err = g.r.Spawn(g.ctx, testSpec(t, reviewer, checker, testTree))
@@ -558,7 +491,7 @@ func TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart(t
 				options := []rigOption{withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, p.planned)}
 				if keyed {
 					agent = claim.RoleReviewer
-					options = append(options, keyedReviewerAtADroppedStep(t))
+					options = append(options, keyedPlan)
 				} else {
 					options = append(options, withPlanAgents(map[claim.Agent]claim.Role{"checker": checker}))
 				}
@@ -595,10 +528,6 @@ func TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart(t
 	}
 }
 
-// A launch whose role names no App builds the pod with the slots of the roles that do, not a slot
-// of its own role: a build that minted that slot would fail, and the issue would keep no pod for
-// its other roles. The rig's launcher answers for the claim, so the spawn returns; in production
-// the launch finds no launcher of its own and waits for a launcher the pod lacks.
 func TestALaunchOfADroppedRoleBuildsThePodWithoutItsOwnSlot(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
@@ -613,9 +542,6 @@ func TestALaunchOfADroppedRoleBuildsThePodWithoutItsOwnSlot(t *testing.T) {
 	}
 }
 
-// A plan agent's slot that the launching claim runs in holds the App of the agent's first step, not
-// the claim's role, when that role names no App: builtSlotBundle builds the holder's role's bundle
-// only where that role names an App, so the build does not fail minting it.
 func TestABuiltSlotAppOfALaunchingPlanSlotWithNoAppRoleUsesTheAgentsFirstStep(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))

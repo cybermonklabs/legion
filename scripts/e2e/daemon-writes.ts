@@ -45,6 +45,7 @@ export type Step = {
 
 export type SubmittedReview = {
   issue: string;
+  repo: string;
   number: number;
   reviewId: number | null;
   attemptedAt: string;
@@ -184,6 +185,11 @@ export function judge(input: Input): Verdict {
       row.ran = entry.row.lease_until !== null;
     }
   }
+  const reviews = input.reviews.filter((review) => {
+    if (!input.issues.includes(review.issue)) return false;
+    const at = ms(review.attemptedAt);
+    return at >= from && at <= to;
+  });
   const verdict: Verdict = {
     verdict: "UNKNOWN",
     count: 0,
@@ -197,9 +203,9 @@ export function judge(input: Input): Verdict {
     unattributed: [],
     otherKinds: [],
   };
-  if (observedOps === 0)
+  if (observedOps === 0 && reviews.length === 0)
     why.push(
-      `the outbox audit holds no write of a row of ${input.issues.join(", ")} in the window: the counter did not see the daemon work on them`
+      `the outbox audit and review records hold no activity for ${input.issues.join(", ")} in the window: the counter did not see the daemon work on them`
     );
   if (input.githubError) why.push(`GitHub's records were not read: ${input.githubError}`);
   if (why.length) return verdict;
@@ -262,12 +268,14 @@ export function judge(input: Input): Verdict {
       verdict.count += made.length;
     } else verdict.unconfirmed.push(record);
   }
-  for (const review of input.reviews) {
-    if (!input.issues.includes(review.issue)) continue;
-    if (ms(review.attemptedAt) < from || ms(review.attemptedAt) > to) continue;
+  for (const review of reviews) {
+    const sameRepo = review.repo.toLowerCase() === input.repo.toLowerCase();
     const made = [...unclaimed].filter(
       (write) =>
         write.kind === "review" &&
+        sameRepo &&
+        write.pr === review.number &&
+        issueOfRef(write.ref, input.issues) === review.issue &&
         review.reviewId !== null &&
         write.id === `review:${review.reviewId}`
     );
@@ -422,12 +430,19 @@ async function readReviews(dsnFile: string, issues: string[]): Promise<Submitted
     const [{ present }] = await db`select to_regclass('submitted_reviews') is not null as present`;
     if (!present) return [];
     const rows = await db`
-      select issue, number, review_id,
+      select issue, repo, number, review_id,
         to_char(coalesce(attempted_at, recorded_at) at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as at
       from submitted_reviews where issue in ${db(issues)} order by recorded_at`;
     return rows.map(
-      (r: { issue: string; number: number; review_id: string | number | null; at: string }) => ({
+      (r: {
+        issue: string;
+        repo: string;
+        number: number;
+        review_id: string | number | null;
+        at: string;
+      }) => ({
         issue: r.issue,
+        repo: r.repo,
         number: r.number,
         reviewId: r.review_id === null ? null : Number(r.review_id),
         attemptedAt: r.at,

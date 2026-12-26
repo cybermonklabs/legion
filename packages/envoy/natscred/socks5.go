@@ -8,20 +8,8 @@ import (
 	"strings"
 )
 
-// SOCKS5ProxyEnvVar names the variable that sends every bus NATS connection through a SOCKS5
-// proxy, as host:port. Unset, the bus dials each server directly. Set, the proxy is handed each
-// server's host name as the URL spells it, never resolved here, so a proxy that knows names this
-// process's resolver does not (tailscaled's SOCKS5 server and MagicDNS) connects to them.
 const SOCKS5ProxyEnvVar = "ENVOY_NATS_SOCKS5_PROXY"
 
-// CheckSOCKS5Proxy refuses a proxy address that is not host:port: one that holds an nkey seed
-// (HoldsSeed), whitespace around it, a scheme, an IPv6 address with a zone (every proxy a
-// deployment names is loopback, and a zone is free text that could carry anything), a host that is
-// neither an IP address nor a DNS name (dnsName), or a port that is not a number from 1 to 65535.
-// Its error says what is wrong with the value and never prints it, since an operator can write a
-// proxy with credentials in it and a refusal reaches the process's log; its caller names the
-// setting. An address it admits is printed: a connect through it that fails names it, so an
-// operator can debug the dial, which is why a seed, a valid DNS label, is refused here.
 func CheckSOCKS5Proxy(value string) error {
 	if value == "" {
 		return errors.New("is empty; want host:port")
@@ -58,9 +46,6 @@ func CheckSOCKS5Proxy(value string) error {
 	return nil
 }
 
-// dnsName reports whether host is a syntactic DNS name as Go's resolver reads one: at most 253
-// bytes, one trailing dot allowed, of labels of 1 to 63 letters, digits, hyphens and underscores
-// (a Compose service name can hold one).
 func dnsName(host string) bool {
 	host = strings.TrimSuffix(host, ".")
 	if host == "" || len(host) > 253 {

@@ -6,6 +6,7 @@ go_library(
         "frames.go",
         "interaction.go",
         "lease.go",
+        "plan_transition.go",
         "run.go",
         "terminal.go",
     ],
@@ -22,7 +23,11 @@ go_library(
 
 go_test(
     name = "goingrun_test",
-    srcs = ["goingrun_test.go"],
+    srcs = [
+        "goingrun_test.go",
+        "lock_waits_test.go",
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/goingrun/goingrun_test.tsv",
     embed = [":goingrun"],
     services = ["postgres"],
     deps = [

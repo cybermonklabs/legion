@@ -6,12 +6,6 @@ import (
 	"testing"
 )
 
-// 0057 adds the awaiting_person phase, what a root waiting on a person waits on, and the two
-// sequences the decision rests on. Its backfill takes each issue's handout from the highest
-// sequence the record already holds of it — its last Dispatch observation, the claim the claims
-// mirror shows (with or without a mirrored row of the issue), every fence and person's act of its
-// mirrored asks and its gate's review marks — so no event the daemon applied before this release,
-// and none of the same work redelivered after it, declares a hand-back.
 func TestTheMigrationBackfillDeclaresNothingOld(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -32,11 +26,9 @@ func TestTheMigrationBackfillDeclaresNothingOld(t *testing.T) {
 	exec(`insert into dispatch_issues (key, project, status, blockers, dispatch_seq)
 		values ('LEGION-208', 'LEGION', 'in_progress', '{}', 4)`)
 	exec(`insert into dispatch_claims (key, claimed_by, claim_seq) values ('LEGION-208', 'session:ses_architect', 9)`)
-	// A claim seen before the issue's first mirrored row.
 	exec(`insert into dispatch_claims (key, claimed_by, claim_seq) values ('LEGION-400', 'session:ses_architect', 8)`)
 	exec(`insert into root_asks (issue, ask, kind, open, seq, waiting_on, waiting_on_seq, by_tree)
 		values ('LEGION-208', 'ask-q', 'question', true, 11, 'human', 11, true)`)
-	// A gate's request only a version's turn reached: its highest sequence is its turn's, not seq.
 	exec(`insert into root_asks (issue, ask, kind, artifact, open, seq, waiting_on, waiting_on_seq)
 		values ('LEGION-300', 'ask-approval', 'approval', '7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26', false, 0, 'agent', 6)`)
 	exec(`insert into design_gates (issue, artifact_id, latest_version, told_changes_version, told_changes_reason, told_changes_seq)
@@ -49,11 +41,8 @@ func TestTheMigrationBackfillDeclaresNothingOld(t *testing.T) {
 		issue   string
 		handout int64
 	}{
-		// The gate's told review (14) is the highest the record holds of the admitted root.
 		{"LEGION-208", 14},
-		// The turn of its gate's request (6) is the highest the record holds of the waiting root.
 		{"LEGION-300", 6},
-		// The claim (8), kept with no mirrored row of the issue, is the highest of the claimed root.
 		{"LEGION-400", 8},
 	} {
 		var handout int64
@@ -66,8 +55,6 @@ func TestTheMigrationBackfillDeclaresNothingOld(t *testing.T) {
 		}
 	}
 
-	// Every column of the wait is the phase's: a root in another phase holds none of them, and one
-	// in awaiting_person waits on exactly one of an ask and a spec version.
 	for _, refused := range []struct{ why, statement string }{
 		{"a wait outside the phase", `update issues set awaiting_ask = 'ask-q' where key = 'LEGION-208'`},
 		{"a phase with no wait", `update issues set phase = 'awaiting_person' where key = 'LEGION-208'`},
@@ -87,7 +74,6 @@ func TestTheMigrationBackfillDeclaresNothingOld(t *testing.T) {
 			t.Fatalf("%s = %v, want a constraint to refuse it", refused.why, err)
 		}
 	}
-	// The shapes the phase allows: a question wait, and the gate wait the next release writes.
 	for _, accepted := range []string{
 		`update issues set phase = 'awaiting_person', awaiting_ask = 'ask-q', awaiting_since_seq = 11, awaiting_since = now() where key = 'LEGION-208'`,
 		`update issues set awaiting_answered_at = now(), awaiting_answered_by = 'ask', awaiting_answered_detail = 'ask-q' where key = 'LEGION-208'`,

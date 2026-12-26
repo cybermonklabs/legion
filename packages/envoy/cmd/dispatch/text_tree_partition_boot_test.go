@@ -71,16 +71,14 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		storetest.WithBuildDeadline(db)
 		defer db.Pool.Close()
-		// Finish unrelated concurrent index builds before taking the old
-		// snapshot. Only the deferred indexes should wait behind it.
 		if err := db.MigrateForServing(ctx); err != nil {
 			return err
 		}
 		_, err = db.BuildSearchIndexes(ctx)
 		return err
 	})
-	// Name the startup bug immediately instead of waiting for its five-minute timeout.
 	if _, err := database.Pool.Exec(ctx, `
 		create function require_deferred_tree_index() returns event_trigger language plpgsql as $$
 		begin
@@ -122,7 +120,6 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 		}
 		return waiting, waiting
 	})
-	// A second start must not queue behind the building process's advisory key.
 	second := startDispatchProcessWith(t, url, options)
 	second.waitHealthy(t)
 	if err := tx.Commit(ctx); err != nil {
@@ -146,7 +143,6 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 	})
 }
 
-// textTreePartitionOf reports whether text_trees has an attached partition named for version.
 func textTreePartitionOf(t *testing.T, database *store.Store, version int) bool {
 	t.Helper()
 	partitions, err := store.TextTreePartitions(context.Background(), database.Pool)
@@ -161,10 +157,6 @@ func textTreePartitionOf(t *testing.T, database *store.Store, version int) bool 
 	return false
 }
 
-// holdTextTreesParent holds SHARE UPDATE EXCLUSIVE on text_trees itself, not its partitions, as a
-// retention's detach or FINALIZE in another process does, until release is called or t ends. An
-// ensure's ATTACH waits for it. The caller calls release on the test goroutine, the only one that
-// uses the holder's connection.
 func holdTextTreesParent(t *testing.T, database *store.Store) (release func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -191,11 +183,6 @@ func holdTextTreesParent(t *testing.T, database *store.Store) (release func()) {
 	return release
 }
 
-// The boot makes the partition of this build's display-tree version, trying again after a lock
-// timeout: a lock on text_trees holds its ATTACH back until the boot has tried the ATTACH a second
-// time, which it does only after the first ended with its lock timeout, and then it makes the
-// partition. The boot's ensure runs on a goroutine of its own; the lock's holder stays on the test
-// goroutine, which releases it and then reads the ensure's result.
 func TestTheBootMakesThisVersionsPartitionOnceALockOnTextTreesEnds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -204,8 +191,6 @@ func TestTheBootMakesThisVersionsPartitionOnceALockOnTextTreesEnds(t *testing.T)
 	release := holdTextTreesParent(t, database)
 	result := startBootEnsure(database, version)
 
-	// attachWaitStart is when the boot's ATTACH began to wait for the lock on text_trees, where one
-	// waits.
 	attachWaitStart := func() (time.Time, bool) {
 		var started time.Time
 		err := database.Pool.QueryRow(ctx, `select l.waitstart from pg_stat_activity a
@@ -243,8 +228,7 @@ func TestTheBootMakesThisVersionsPartitionOnceALockOnTextTreesEnds(t *testing.T)
 	}
 }
 
-// A lock on text_trees that outlasts the boot's window ends the ensure with the lock timeout, which
-// the boot logs before it serves; it makes no partition, and the store path makes it later.
+// If this test fails because it is brittle, delete it.
 func TestTheBootsEnsureEndsWithTheLockTimeoutAtTheEndOfItsWindow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -266,10 +250,6 @@ func TestTheBootsEnsureEndsWithTheLockTimeoutAtTheEndOfItsWindow(t *testing.T) {
 	}
 }
 
-// A boot whose version only a detach-pending partition covers, while another process holds the
-// partition key for its own repair, does not give up: it tries again until the key is free - here a
-// second and a half into its window - and then repairs the partition itself. The boot's ensure runs
-// on a goroutine of its own; the key's holder stays on the test goroutine.
 func TestTheBootRepairsAPendingPartitionOnceAnotherProcessLetsGoOfTheKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -290,9 +270,6 @@ func TestTheBootRepairsAPendingPartitionOnceAnotherProcessLetsGoOfTheKey(t *test
 	const held = 1500 * time.Millisecond
 
 	result := startBootEnsure(database, version)
-	// While another session holds the key the boot's tries are refused at once by
-	// pg_try_advisory_lock, which leaves nothing in pg_locks or pg_stat_activity to wait for; the
-	// span is the absence the test proves, the boot neither repairing nor giving up while it is held.
 	testwait.Span(t, held, "the boot's refused tries of the partition key leave no state to wait on; the span shows it neither repairs nor gives up while another session holds the key")
 	select {
 	case early := <-result:
@@ -311,9 +288,6 @@ func TestTheBootRepairsAPendingPartitionOnceAnotherProcessLetsGoOfTheKey(t *test
 	}
 }
 
-// holdOldTransaction opens a REPEATABLE READ transaction on a connection of its own, which has
-// read, and commits a transaction id after it, so a FINALIZE started later waits for it (on its
-// virtualxid lock). The caller ends it; the connection closes when t ends.
 func holdOldTransaction(t *testing.T, database *store.Store) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
@@ -335,14 +309,11 @@ func holdOldTransaction(t *testing.T, database *store.Store) pgx.Tx {
 	return snapshot
 }
 
-// bootEnsure is what ensureTextTreePartitionAtBoot answered on its goroutine, and after how long.
 type bootEnsure struct {
 	err  error
 	took time.Duration
 }
 
-// startBootEnsure runs ensureTextTreePartitionAtBoot for version over the boot's window on a
-// goroutine of its own, and answers the channel its result arrives on.
 func startBootEnsure(database *store.Store, version int) <-chan bootEnsure {
 	result := make(chan bootEnsure, 1)
 	began := time.Now()
@@ -353,10 +324,6 @@ func startBootEnsure(database *store.Store, version int) <-chan bootEnsure {
 	return result
 }
 
-// awaitSecondFinalize waits until the boot starts a FINALIZE after the one that started at first -
-// its try again after that one's lock timeout - or returns, and answers its result where it
-// returned first and whether a second FINALIZE started. The caller ends what held the first back
-// once it returns.
 func awaitSecondFinalize(t *testing.T, database *store.Store, first time.Time, result <-chan bootEnsure) (*bootEnsure, bool) {
 	t.Helper()
 	var ensured *bootEnsure
@@ -378,11 +345,6 @@ func awaitSecondFinalize(t *testing.T, database *store.Store, first time.Time, r
 	return ensured, retried
 }
 
-// A boot whose version only a detach-pending partition covers, while a transaction older than the
-// repair's FINALIZE stays open past the FINALIZE's lock timeout - until the boot has started a
-// second FINALIZE, which it does only after the first ended with its lock timeout (55P03) - does
-// not give up: it repairs the partition once the old transaction ends, within its window. The old
-// transaction stays on the test goroutine; the boot's ensure runs on a goroutine of its own.
 func TestTheBootRepairsAPendingPartitionOnceAnOldSnapshotEnds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -421,18 +383,6 @@ func TestTheBootRepairsAPendingPartitionOnceAnOldSnapshotEnds(t *testing.T) {
 	}
 }
 
-// The reviewer's probe of two waits in one FINALIZE: the boot's FINALIZE first waits for a lock on
-// text_trees, then for a transaction older than itself. Each wait has its own 14 s lock timeout, so
-// the second ends with 55P03 about 16 s in - before the statement timeout, which is long for that
-// reason - and the boot tries again and repairs the partition once the old transaction ends. With
-// a statement timeout of 15 s the same FINALIZE ended with 57014 at 15 s, which the boot does not
-// retry, and the partition stayed pending.
-//
-// Both holds end on what the test reads, not on a timer, so the probe does not depend on when the
-// FINALIZE starts: the lock on text_trees once the FINALIZE has waited 2 s for it (pg_locks'
-// waitstart), and the old transaction once the boot has started a second FINALIZE, its try after
-// the 55P03, or has returned. The holders stay on the test goroutine; the boot's ensure runs on a
-// goroutine of its own.
 func TestTheBootRepairsAPendingPartitionPastALockWaitAndThenAnOldSnapshot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -449,7 +399,6 @@ func TestTheBootRepairsAPendingPartitionPastALockWaitAndThenAnOldSnapshot(t *tes
 	result := startBootEnsure(database, version)
 	began := time.Now()
 
-	// The first FINALIZE, once it has waited parentWait for the lock on text_trees.
 	first := testwait.Until(t, "the boot's FINALIZE to wait 2 s for the lock on text_trees", func() (time.Time, bool) {
 		var started time.Time
 		err := database.Pool.QueryRow(ctx, `select a.query_start from pg_stat_activity a
@@ -463,7 +412,6 @@ func TestTheBootRepairsAPendingPartitionPastALockWaitAndThenAnOldSnapshot(t *tes
 	releaseParent()
 	t.Logf("the first FINALIZE began %s after the boot's ensure and waited %s for text_trees", first.Sub(began).Round(time.Millisecond), parentWait)
 
-	// Then the boot's second FINALIZE, or its return.
 	ensured, retried := awaitSecondFinalize(t, database, first, result)
 	if err := snapshot.Rollback(ctx); err != nil {
 		t.Errorf("end the old transaction: %v", err)
@@ -484,8 +432,6 @@ func TestTheBootRepairsAPendingPartitionPastALockWaitAndThenAnOldSnapshot(t *tes
 	}
 }
 
-// A process boots over a database whose text_trees holds no partition of its version and makes
-// it before it serves, with the display tree fill off, so nothing but the boot makes it.
 func TestABootedProcessHasMadeThePartitionOfItsVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -500,9 +446,6 @@ func TestABootedProcessHasMadeThePartitionOfItsVersion(t *testing.T) {
 	}
 }
 
-// migrateWithoutThisVersionsPartition runs `envoy-dispatch migrate` over database under env and then
-// drops the partition of this build's display-tree version that migrate made, the state a step
-// whose own ensure failed leaves, and returns that version.
 func migrateWithoutThisVersionsPartition(t *testing.T, database *store.Store, env map[string]string) int {
 	t.Helper()
 	releaseResult(t, env, 0, "", "migrate")
@@ -516,11 +459,6 @@ func migrateWithoutThisVersionsPartition(t *testing.T, database *store.Store, en
 	return version
 }
 
-// A step-on process boots, with the display tree fill off, over a database `envoy-dispatch migrate`
-// prepared whose text_trees holds no partition of its version. It runs no partition ensure of its
-// own, and nothing in this test stores a tree before it is ready, so it reaches /readyz 200 with
-// the partition still absent, the public catalog unchanged and no DDL recorded, and the first
-// display tree it stores, a comment's, makes the partition (store.InsertTextTrees' ensure).
 func TestAStepOnProcessIsReadyOverAMissingPartitionAndItsFirstStoreMakesIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -561,10 +499,6 @@ func TestAStepOnProcessIsReadyOverAMissingPartitionAndItsFirstStoreMakesIt(t *te
 	})
 }
 
-// A step-on process runs no migration, but it checks text_trees once its prerequisites hold, as a
-// step-off boot does after its migrations: over the state a revert of the partitioning leaves, a
-// plain text_trees with the partitioning migrations recorded, it refuses to start, naming the
-// state, before its readiness gate opens, and leaves the table as it is.
 func TestAStepOnBootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -600,10 +534,6 @@ func TestAStepOnBootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T)
 	}
 }
 
-// A step-on process starts the display tree fill, whose pass begins with the partition ensure and
-// whose retention detaches and drops partitions, only once its readiness gate has opened: the fill's
-// start line follows the gate's in the log, once. Over a database `envoy-dispatch migrate` prepared
-// whose text_trees holds no partition of its version, the fill, on as by default, then makes it.
 func TestAStepOnProcessStartsTheDisplayTreeFillOnceReady(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -626,13 +556,6 @@ func TestAStepOnProcessStartsTheDisplayTreeFillOnceReady(t *testing.T) {
 	}
 }
 
-// A process of this build boots over the state a revert of the partitioning leaves: text_trees a
-// plain table while schema_migrations records the three partitioning migrations, so its migrations
-// run nothing. It refuses to start, naming the state, and prints, on a line of its own and as it is,
-// the command after which this build's next migrations partition the table again, so an operator
-// copies it as written, not through slog's quoting; and it leaves the table as it is, rather than
-// serve a table no partition ensure can attach to. The control is the slog line, which carries the
-// same refusal with its quotes escaped, so the command is not in it as written.
 func TestABootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

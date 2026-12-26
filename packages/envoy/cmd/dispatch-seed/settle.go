@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -125,8 +127,12 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	}
 	started := time.Now()
 	for done := 0; ; {
-		taken, err := r.database.DrainSearchItemsQueue(ctx, r.form)
-		if err != nil {
+		var taken int
+		if err := r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			taken, err = store.DrainSearchItemsQueueIn(ctx, tx, r.form)
+			return err
+		}); err != nil {
 			return fmt.Errorf("drain the search items queue after %d of its %d rows: %w", done, total, err)
 		}
 		done += taken
@@ -235,11 +241,15 @@ func (r *seedRun) checkNoOwedWindows(ctx context.Context) error {
 }
 
 func (r *seedRun) vacuum(ctx context.Context) error {
-	connection, err := r.database.Pool.Acquire(ctx)
+	connection, err := r.database.Pool.Dedicated(ctx, "dispatch-seed-vacuum")
 	if err != nil {
 		return err
 	}
-	defer connection.Release()
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = connection.Close(closeCtx)
+	}()
 	_, err = connection.Exec(ctx, `vacuum (analyze)`)
 	return err
 }

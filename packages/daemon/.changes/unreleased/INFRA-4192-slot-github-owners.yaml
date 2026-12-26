@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A Kubernetes issue launch tells its role which GitHub owners the role can reach in the pod
+  it starts in. A new owner of that slot's App registers as draining drift. Switching the slot
+  to another App that needs an owner the pod never mounted opens an update round. A slot that
+  predates the built-App record drains unless its pod was made under narrowed credentials.
+time: 2026-12-24T03:51:24Z
+custom:
+  Issue: INFRA-4192

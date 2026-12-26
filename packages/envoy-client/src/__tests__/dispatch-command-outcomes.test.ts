@@ -338,7 +338,7 @@ describe("Dispatch command outcomes on a real connection", () => {
   });
 
   test.each([200, 500])(
-    "dispatch api's GET with a broken %s body is not an uncertain write",
+    "dispatch api's GET with a broken %i body is not an uncertain write",
     async (status) => {
       const dispatch = await dispatchOn(false, () => ({ status, cut: '{"id":"5a66' }));
 
