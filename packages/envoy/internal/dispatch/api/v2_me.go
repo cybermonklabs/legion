@@ -127,7 +127,7 @@ func meOf(r *http.Request, actor model.Actor, human bool) meV2 {
 	switch {
 	case human:
 		me.Kind, me.Person, me.Project, me.Service = "user", new(actor.ID), nil, nil
-	case actor.Owner != nil:
+	case actor.Owner != nil && (actor.Credential == nil || !actor.Credential.ResultsOnly):
 		me.Person = new(model.CanonicalLogin(*actor.Owner))
 	}
 	if !human && actor.Kind == "session" && actor.ID != "" {

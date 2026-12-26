@@ -213,6 +213,7 @@ func TestConditionalRouteSendsItsLastETag(t *testing.T) {
 }
 
 func TestConditionalTokenReadersKeepTheirOwnPrimedETags(t *testing.T) {
+	t.Parallel()
 	type sent struct{ person, ifNoneMatch, agent string }
 	tokens := personTokens{}
 	etags := map[string]string{}

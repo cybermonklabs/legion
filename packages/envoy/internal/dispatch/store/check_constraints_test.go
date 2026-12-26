@@ -273,6 +273,7 @@ var checkKinds = map[string]checkClass{
 	"comment_blocks.comment_blocks_check":                                             rowInvariant,
 	"comment_fallback_copies.comment_fallback_copies_check":                           rowInvariant,
 	"comment_list_marks.comment_list_marks_one_owner":                                 rowInvariant,
+	"comment_scope_facts_fill.comment_scope_facts_fill_singleton_check":               singleton,
 	"comment_thread_follows.comment_thread_follows_session_id_check":                  canonicalText,
 	"comment_watermarks.comment_watermarks_one_owner":                                 rowInvariant,
 	"comments.comments_one_owner":                                                     rowInvariant,

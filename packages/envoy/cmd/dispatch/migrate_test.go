@@ -250,6 +250,7 @@ var undoneReleasePass = map[string]struct{ change, table, verb, when, missing st
 	readiness.PassAgentProjectionFill:        {`delete from release_pass_receipts where pass = 'agent-projection-fill'`, "release_pass_receipts", "insert", "new.pass = 'agent-projection-fill'", "pass agent-projection-fill"},
 	readiness.PassUserAgentUnreadFill:        {`delete from release_pass_receipts where pass = 'user-agent-unread-fill'`, "release_pass_receipts", "insert", "new.pass = 'user-agent-unread-fill'", "pass user-agent-unread-fill"},
 	readiness.PassCommentAnchorArtifactsFill: {`delete from release_pass_receipts where pass = 'comment-anchor-artifacts-fill'`, "release_pass_receipts", "insert", "new.pass = 'comment-anchor-artifacts-fill'", "pass comment-anchor-artifacts-fill"},
+	readiness.PassCommentScopeFactsFill:      {`delete from release_pass_receipts where pass = 'comment-scope-facts-fill'`, "release_pass_receipts", "insert", "new.pass = 'comment-scope-facts-fill'", "pass comment-scope-facts-fill"},
 	readiness.PassDecisionsPhase1:            {`delete from release_pass_receipts where pass = 'decisions-phase-1'`, "release_pass_receipts", "insert", "new.pass = 'decisions-phase-1'", "pass decisions-phase-1"},
 	readiness.PassParentStatusRepair:         {`delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
 	readiness.PassProjectOwners:              {migrateOwnerless, "projects", "update", "", "pass project-owners"},
@@ -493,6 +494,7 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 				`select count(*) = 1 from release_pass_receipts where pass = 'agent-projection-fill'`:         true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'user-agent-unread-fill'`:        true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'comment-anchor-artifacts-fill'`: true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'comment-scope-facts-fill'`:      true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'decisions-phase-1'`:             true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`:          seeded,
 				`select count(*) = 2 from document_search`:                                                    seeded,
@@ -513,6 +515,7 @@ var keptValuePasses = map[string]string{
 	readiness.PassAgentProjectionFill:        "agent_activity_fill",
 	readiness.PassUserAgentUnreadFill:        "user_agent_unread_fill",
 	readiness.PassCommentAnchorArtifactsFill: "comment_anchor_artifacts_fill",
+	readiness.PassCommentScopeFactsFill:      "comment_scope_facts_fill",
 }
 
 func TestANewBuildsMigrateFillsTheKeptValuesAgainAndLeavesTheirRows(t *testing.T) {
@@ -541,6 +544,8 @@ func TestANewBuildsMigrateFillsTheKeptValuesAgainAndLeavesTheirRows(t *testing.T
 		delete from agent_activity;
 		delete from user_agent_unread;
 		delete from comment_anchor_artifacts;
+		delete from comment_scope_facts;
+		delete from comment_scope_dependencies;
 		delete from agent_roster;
 		delete from agent_roster_state;`)
 	oweKeptValues(t, db)
@@ -581,6 +586,7 @@ func keptValueRows(t *testing.T, db *store.Store) map[string]string {
 	for table, key := range map[string]string{
 		"agent_activity": "session_id", "agent_roster": "session_id", "agent_roster_state": "singleton",
 		"user_agent_unread": "login, session_id", "comment_anchor_artifacts": "comment_id",
+		"comment_scope_facts": "comment_id", "comment_scope_dependencies": "comment_id, dependency",
 	} {
 		rows[table] = migrateRead[string](t, db, `select coalesce(jsonb_agg(to_jsonb(kept) order by `+key+`), '[]')::text from `+table+` kept`)
 	}

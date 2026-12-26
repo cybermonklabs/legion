@@ -117,9 +117,6 @@ func TestUploadsGoToTheFileStoreAndAreServedFromIt(t *testing.T) {
 	}
 }
 
-// A file version's bytes never change, so its download says a browser may keep it for a year
-// without asking again, privately since the route is authenticated; a document version is the
-// document's JSON read and says nothing of the kind.
 func TestAFileVersionIsCachedForeverAndADocumentVersionIsNot(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -128,8 +125,8 @@ func TestAFileVersionIsCachedForeverAndADocumentVersionIsNot(t *testing.T) {
 		t.Fatalf("upload: status=%d body=%s", upload.Code, upload.Body.String())
 	}
 	for target, want := range map[string]string{
-		"/api/v1/issues/" + issue + "/artifacts/shot-png/versions/1": "private, max-age=31536000, immutable",
-		"/api/v1/issues/" + issue + "/artifacts/spec/versions/1":     "",
+		"/api/v1/issues/" + issue + "/artifacts/shot-png/versions/1": taggedAnswerCacheControl,
+		"/api/v1/issues/" + issue + "/artifacts/spec/versions/1":     taggedAnswerCacheControl,
 	} {
 		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 		if response.Code != http.StatusOK {
@@ -213,8 +210,11 @@ func TestAClearedRowIsAnsweredByWhatTheStoreSays(t *testing.T) {
 	if served.Code != http.StatusBadGateway || responseCode(t, served) != "FILE_STORE_UNAVAILABLE" {
 		t.Fatalf("serve a version while the store is down: status=%d body=%s, want 502 FILE_STORE_UNAVAILABLE", served.Code, served.Body.String())
 	}
-	if served.Header().Get("Content-Disposition") != "" || served.Header().Get("ETag") != "" || served.Header().Get("Cache-Control") != "" {
+	if served.Header().Get("Content-Disposition") != "" || served.Header().Get("ETag") != "" {
 		t.Fatalf("a failed read sent the success headers: %v", served.Header())
+	}
+	if got := served.Header().Get("Cache-Control"); got != "private, no-store" {
+		t.Fatalf("a failed read: Cache-Control %q, want private, no-store", got)
 	}
 
 	memory.SetFailure(nil)
@@ -223,8 +223,8 @@ func TestAClearedRowIsAnsweredByWhatTheStoreSays(t *testing.T) {
 	if missing.Code != http.StatusInternalServerError || responseCode(t, missing) != "FILE_MISSING" {
 		t.Fatalf("serve a version whose object is gone: status=%d body=%s, want 500 FILE_MISSING", missing.Code, missing.Body.String())
 	}
-	if got := missing.Header().Get("Cache-Control"); got != "" {
-		t.Fatalf("a version whose object is gone: Cache-Control %q, want none", got)
+	if got := missing.Header().Get("Cache-Control"); got != "private, no-store" {
+		t.Fatalf("a version whose object is gone: Cache-Control %q, want private, no-store", got)
 	}
 
 	noStore, err := NewDeps(withDocumentService(t, DepsInput{

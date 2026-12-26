@@ -257,6 +257,7 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 		{"the ask.opened events' own ids", askOpenedIdentityStatement, []any{asks}},
 		{"the issue's comments", issueCommentsStatement, []any{sessionIDs, corpus.AnchorDocument, corpus.IssueAsk, Epoch, sizes.IssueComments}},
 		{"the document's comments", documentCommentsStatement, []any{sessionIDs, corpus.BigDocument, corpus.DocumentAsk, Epoch, sizes.DocumentComments}},
+		{"the off-page quoted comments' blocks", quotedCommentBlocksStatement, []any{corpus.IssueComments[0], corpus.DocumentComments[0], Epoch}},
 		{"the issue's events", issueEventsStatement, []any{sessionIDs, Epoch, sizes.IssueEvents}},
 		{"the sessions' events", sessionEventsStatement, []any{sessionIDs, Epoch, sizes.SessionEvents}},
 		{"the owners' event counters", settleCountersStatement, nil},
@@ -492,19 +493,27 @@ const askOpenedIdentityStatement = `
 
 const (
 	issueCommentsStatement = `
-	insert into comments (id, issue_key, author, body, anchor, reply_to, ask_id, created_at, deleted_at, deleted_by)
+	insert into comments (id, issue_key, author, body, anchor, reply_to, ask_id, replies_to_block, replies_to_quote, replies_to_occurrence, created_at, deleted_at, deleted_by)
 	select md5('` + idPrefix + `issue-comment/' || n)::uuid, '` + BigIssue + `',` + commentAuthor + `,
 	       'Comment ' || n || ' on the issue.',
-	       case when n % 25 <> 0 and n % 4 <> 0 then jsonb_build_object('artifact_id', $2::text, 'quote', 'line ' || n) end,
-	       case when n % 10 = 5 then md5('` + idPrefix + `issue-comment/' || (n - 1))::uuid end,
-	       case when n % 25 = 0 then $3::uuid end,` + commentTimes + `
+	       case when n % 25 <> 0 and n % 4 <> 0 and n % 10 <> 5 then jsonb_build_object('artifact_id', $2::text, 'quote', 'line ' || n) end,
+	       case when n in (5005, 5015) then md5('` + idPrefix + `issue-comment/1')::uuid
+	            when n % 10 = 5 then md5('` + idPrefix + `issue-comment/' || (n - 1))::uuid end,
+	       case when n % 25 = 0 then $3::uuid end,
+	       case when n = 5015 then 'comment/' || md5('` + idPrefix + `issue-comment/1')::uuid::text || '#b1' end,
+	       case when n = 5015 then 'Comment 1 on the issue.' end,
+	       case when n = 5015 then 0 end,` + commentTimes + `
 	from generate_series(1, $5::int) n`
 	documentCommentsStatement = `
-	insert into comments (id, artifact_id, author, body, reply_to, ask_id, created_at, deleted_at, deleted_by)
+	insert into comments (id, artifact_id, author, body, reply_to, ask_id, replies_to_block, replies_to_quote, replies_to_occurrence, created_at, deleted_at, deleted_by)
 	select md5('` + idPrefix + `document-comment/' || n)::uuid, $2::uuid,` + commentAuthor + `,
 	       'Comment ' || n || ' on the document.',
-	       case when n % 10 = 5 then md5('` + idPrefix + `document-comment/' || (n - 1))::uuid end,
-	       case when n % 25 = 0 then $3::uuid end,` + commentTimes + `
+	       case when n = 5005 then md5('` + idPrefix + `document-comment/1')::uuid
+	            when n % 10 = 5 then md5('` + idPrefix + `document-comment/' || (n - 1))::uuid end,
+	       case when n % 25 = 0 then $3::uuid end,
+	       case when n = 5005 then 'comment/' || md5('` + idPrefix + `document-comment/1')::uuid::text || '#b1' end,
+	       case when n = 5005 then 'Comment 1 on the document.' end,
+	       case when n = 5005 then 0 end,` + commentTimes + `
 	from generate_series(1, $5::int) n`
 	commentAuthor = `
 	       case when n % 3 = 0 then jsonb_build_object('kind', 'session', 'id', ($1::text[])[n % cardinality($1::text[]) + 1])
@@ -514,6 +523,12 @@ const (
 	       case when n % 20 = 7 then $4::timestamptz + n * interval '1 second' + interval '1 hour' end,
 	       case when n % 20 = 7 then '{"kind":"user","id":"` + Author + `"}'::jsonb end`
 )
+
+const quotedCommentBlocksStatement = `
+	insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, created_at, made_at, changed_revision, changed_at)
+	select c.id, 'b1', 'comment/' || c.id::text || '#b1', 0, 'paragraph', encode(sha256(convert_to(c.body, 'UTF8')), 'hex'),
+	       c.body, $3::timestamptz, $3::timestamptz, 1, $3::timestamptz
+	from comments c where c.id in ($1::uuid, $2::uuid)`
 
 const eventTypes = `array['child.added', 'child.status', 'comment.resolved', 'message.accepted', 'artifact.version.created']`
 

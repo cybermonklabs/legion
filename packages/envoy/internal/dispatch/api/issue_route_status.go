@@ -80,6 +80,7 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 		return s.listRouteRoster(ctx), nil
 	}
 	cache := &s.rosters
+	var rechecked time.Time
 	for {
 		roster, left, now, seen, err := s.storedRouteRoster(ctx)
 		if err != nil {
@@ -94,10 +95,10 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 		cache.mu.Lock()
 		fetch := cache.fetch
 		if fetch == nil {
-			if cache.built.sent.After(seen) {
-				roster = cache.built
+			if cache.built.sent.After(seen) && cache.built.sent.After(rechecked) {
+				rechecked = cache.built.sent
 				cache.mu.Unlock()
-				return roster, nil
+				continue
 			}
 			fetch = s.startRouteRosterFetch(now, time.Time{})
 		}
@@ -110,7 +111,7 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 			cache.waiting.Add(-1)
 			return routeRoster{reason: model.RouteReasonUnreachable, err: fmt.Errorf("%w: %w", envoy.ErrUnavailable, ctx.Err())}, nil
 		}
-		if fetch.ahead.IsZero() || fetch.roster.sent.After(seen) {
+		if fetch.ahead.IsZero() {
 			return fetch.roster, nil
 		}
 	}

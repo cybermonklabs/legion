@@ -906,6 +906,7 @@ func TestTheAgentsProjectionAnswersWhatTheLiveReadAnswersAfterEachWrite(t *testi
 type rosterListener struct {
 	url    string
 	answer atomic.Pointer[func(http.ResponseWriter)]
+	calls  atomic.Int32
 }
 
 func newRosterListener(t *testing.T) *rosterListener {
@@ -917,6 +918,7 @@ func newRosterListener(t *testing.T) *rosterListener {
 			http.NotFound(w, r)
 			return
 		}
+		listener.calls.Add(1)
 		(*listener.answer.Load())(w)
 	}))
 	testcleanup.Add(t, server.Close)
@@ -1069,13 +1071,6 @@ func rosterWith(roster []envoy.Session, index int, change func(*envoy.Session)) 
 	return changed
 }
 
-// TestTheAgentRosterEqualsEachAnsweredRosterStored: after each store of the roster row, by the
-// processes' fetch (storeRouteRoster, through GET /api/v1/agents), by storeRouteRoster with an
-// older call's answer, by the base build's statement text, by a delete and by a truncate,
-// agent_roster holds the sessions of the newest answered roster stored, field by field, and
-// agent_roster_state its sent_at and the number of its distinct sessions, which is the number of
-// rows agent_roster holds; a silence and a refill store no sessions and leave both as they were,
-// as does the boot's fill over the silence, and a delete or a truncate of the row empties both.
 // The steps run in turn on one database, each storing over the one before it, as one roster row
 // is stored over through a deployment's life.
 func TestTheAgentRosterEqualsEachAnsweredRosterStored(t *testing.T) {
@@ -1179,6 +1174,24 @@ func TestTheAgentRosterEqualsEachAnsweredRosterStored(t *testing.T) {
 		kept = requireStoredAnswer(t, database, listened, kept.sentAt)
 		requireRosterKept(t, database, kept, "a roster that lists a session twice")
 	})
+	warmRecovers := func(name, remove string) {
+		t.Run(name, func(t *testing.T) {
+			execAll(t, database.Pool, name, remove)
+			requireRosterEmpty(t, database, name)
+			before := first.calls.Load()
+			first.answers(t, roster)
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?limit=1", nil, "alice")
+			if got := first.calls.Load() - before; got != 1 {
+				t.Errorf("the same warm server made %d listener calls after %s, want 1", got, name)
+			}
+			if response.Code != http.StatusOK {
+				t.Errorf("GET /api/v2/agents after %s: status %d: %s, want 200", name, response.Code, response.Body.String())
+			}
+			kept = requireStoredAnswer(t, database, roster, kept.sentAt)
+			requireRosterKept(t, database, kept, "the same warm server's recovery after "+name)
+		})
+	}
+	warmRecovers("a delete of the roster row, read by a warm process", `delete from route_roster`)
 	t.Run("a delete of the roster row", func(t *testing.T) {
 		execAll(t, database.Pool, "delete the roster row", `delete from route_roster`)
 		kept = storedRoster{}
@@ -1187,10 +1200,7 @@ func TestTheAgentRosterEqualsEachAnsweredRosterStored(t *testing.T) {
 	third := newRosterListener(t)
 	newHandler, _, _ := newTestServer(t, testServerOptions{store: database, envoyURL: third.url})
 	answered("a new process's first store after the delete", third, newHandler, roster)
-	t.Run("a truncate of the roster row", func(t *testing.T) {
-		execAll(t, database.Pool, "truncate the roster row", `truncate route_roster cascade`)
-		requireRosterEmpty(t, database, "a truncate of the roster row")
-	})
+	warmRecovers("a truncate of the roster row, read by a warm process", `truncate route_roster cascade`)
 }
 
 func fillAgentProjection(t *testing.T, database *store.Store) {

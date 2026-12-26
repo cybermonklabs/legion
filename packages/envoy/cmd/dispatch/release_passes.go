@@ -47,6 +47,7 @@ const (
 	agentProjectionReleasePass
 	userAgentUnreadReleasePass
 	commentAnchorArtifactsReleasePass
+	commentScopeFactsReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
@@ -147,6 +148,19 @@ var releasePasses = [...]releasePass{
 				slog.Info("dispatch: filled comment_anchor_artifacts for the comments stored before this release", "comments", passed)
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassCommentAnchorArtifactsFill, env.Build)
+		},
+	},
+	commentScopeFactsReleasePass: {
+		Name: readiness.PassCommentScopeFactsFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			passed, err := env.Database.FillCommentScopeFacts(ctx)
+			if err != nil {
+				return err
+			}
+			if passed > 0 {
+				slog.Info("dispatch: filled comment_scope_facts for the comments stored before this release", "comments", passed)
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassCommentScopeFactsFill, env.Build)
 		},
 	},
 	decisionsReleasePass: {

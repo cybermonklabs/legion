@@ -60,8 +60,13 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
-- The kept values that the agent, mark and comment lists read (`agent_activity`, `agent_roster`, `user_agent_unread`, `comment_anchor_artifacts`) are written only by their triggers and their fills, which run as release passes, so they always equal the live reads they replace.
-  Every commit that settles them takes their locks in one order, which `kept_values_settle` defines.
+- The agent, mark and comment lists read values maintained in the source transaction, including writes from an older server during a rolling release.
+  Release passes fill earlier source rows before the new process serves; readers never depend on a background repair for those values.
+  Comment hydration keeps structural scope and row-local quote facts, not a reader's permission or a source body.
+  Document visibility is evaluated for the current reader.
+  A stored legacy message pointer can select different messages for displayed fields and final scope; dependency tracking preserves both, including an absent reply sharing the comment's UUID.
+  All deferred settlement takes priority locks, at most 256 unread-identity stripes, at most 256 comment-dependency stripes, then sorted kept rows and comment-list marks.
+  Source-time invalidation collects transaction-local debt without taking those derived-state locks, so an older build's block reindex cannot reverse the deferred lock order.
 
 - A table derived from other rows is kept from a change source that already carries each change - an owed table its writers' triggers fill in their own transactions, a NOTIFY, a cursor - by a loop that source wakes, which also runs a pass at boot and after each LISTEN of the process's listener hub, since Postgres replays no notification sent while nothing listened.
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.

@@ -136,8 +136,12 @@ func runProbe(args []string) error {
 	if *seedPath == "" {
 		*seedPath = filepath.Join(loadtestRoot(), "seed.json")
 	}
-	if *tokensPath == "" {
-		*tokensPath = filepath.Join(loadtestRoot(), tokensFileName)
+	ep, err := ef.resolve()
+	if err != nil {
+		return err
+	}
+	if *tokensPath, err = personalTokenPath(ep, ef.allowForeign, *tokensPath, "-tokens"); err != nil {
+		return err
 	}
 	mix, err := parseEventMix(*mixFlag)
 	if err != nil {
@@ -151,10 +155,6 @@ func runProbe(args []string) error {
 		return err
 	}
 	tokens, err := readTokens(*tokensPath)
-	if err != nil {
-		return err
-	}
-	ep, err := ef.resolve()
 	if err != nil {
 		return err
 	}

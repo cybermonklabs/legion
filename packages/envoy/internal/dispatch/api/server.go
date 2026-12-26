@@ -2029,7 +2029,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
-		check := r.WithContext(poolguard.ForConcurrentWorker(accesslog.Detached(ctx)))
+		check := r.WithContext(context.WithValue(poolguard.ForConcurrentWorker(accesslog.Detached(ctx)), heldCallerKey{}, (*heldCaller)(nil)))
 		closeFor := func(err error) {
 			if errors.Is(err, identity.ErrCredentialExpired) || errors.Is(err, errCheckPastBound) || errors.Is(err, identity.ErrStaleAnswer) {
 				closeConnection(errCredentialExpired)

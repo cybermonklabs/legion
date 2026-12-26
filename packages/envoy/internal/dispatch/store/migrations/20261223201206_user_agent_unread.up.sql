@@ -1,6 +1,6 @@
 -- 20261223201206_user_agent_unread.up.sql
 --
--- Each person's kept count of each session's unread direct replies (dispatch://INFRA-7293):
+-- Each person's kept count of each session's unread direct replies:
 -- user_agent_unread holds one row for each (canonical login, session_id) whose unread reply count
 -- under unreadDirectRepliesCTE (internal/dispatch/api/unread_replies.go) is above zero, so
 -- GET /api/v1/me/agents/state and GET /api/v2/me/marks read it by primary key where they used to
@@ -124,8 +124,9 @@ $$;
 -- passed: it keeps one id, and moves it up to where the climb stands each time the steps since the
 -- last move reach a power of two (Brent's cycle detection), so it takes fewer than three steps for
 -- each message it reaches; it then walks the cycle once from the id it kept, which is on it, for
--- its least member. It is the one function that says what a message's root is, for the pairs owed
--- at a statement (user_agent_unread_pair_of).
+-- its least member. It is the one definition of a cycle's representative: the pairs owed at a
+-- statement (user_agent_unread_pair_of) climb through it, and so does the settle's discovery for
+-- a cycle (user_agent_unread_roots).
 create function user_agent_unread_root_of(start_id uuid, old_view boolean) returns uuid language plpgsql stable as $$
 declare
   v_id uuid := start_id;
@@ -251,12 +252,13 @@ end;
 $$;
 
 -- user_agent_unread_owe_seed records in the transaction's owed set (kept_values_owed_ready,
--- 20261223201201) a message whose root kept_values_settle resolves afresh at the commit, guards and
--- counts: of_seed is the message; of_reader the login of a reply read by id, whose root's pair
--- counts only where it is that login's, or '' for any; of_exclusive whether the guard is taken
--- exclusive; of_old_view whether the root is the one the message's chain reached before the
--- transaction (user_agent_unread_link's old view) rather than the one it reaches now. A null seed
--- owes nothing.
+-- 20261223201201) a message whose guard kept_values_settle takes at the commit: of_seed is the
+-- message; of_reader the login of a reply read by id, whose root's pair counts only where it is
+-- that login's, or '' for any; of_exclusive whether the guard of its root is taken exclusive;
+-- of_old_view whether the root is the one the message's chain reached before the transaction
+-- (user_agent_unread_link's old view) rather than the one it reaches now. An old-view seed taken
+-- shared is an inserted reply's publication: its old view ends at its inserted mark, so it has no
+-- root and guards the reply's own id (user_agent_unread_discovered). A null seed owes nothing.
 create function user_agent_unread_owe_seed(of_seed uuid, of_reader text, of_exclusive boolean, of_old_view boolean)
 returns void language plpgsql as $$
 begin
@@ -270,55 +272,119 @@ begin
 end;
 $$;
 
--- user_agent_unread_stripe is the stripe of the guard of a root or cycle whose id is of_root: one
--- of 256, the low eight bits of its hash (abs of a bigint hash overflows on the least one).
-create function user_agent_unread_stripe(of_root uuid) returns integer language sql immutable as $$
+-- user_agent_unread_stripe is the stripe of the guard of of_id, a root's or cycle's id or the id
+-- of a message inserted or read by id while it has no root: one of 256, the low eight bits of its
+-- hash (abs of a bigint hash overflows on the least one).
+create function user_agent_unread_stripe(of_id uuid) returns integer language sql immutable as $$
   select (pg_catalog.hashtextextended($1::text, 0) & 255)::integer
 $$;
 
--- user_agent_unread_roots answers, for each distinct seed of the owed set in the old view or the
--- fresh one, the root or cycle user_agent_unread_root_of answers for it, in one pass over the
--- statement's snapshot: it reads each message the seeds' climbs pass once (`union` drops a
--- message a second climb reaches, and so ends at a cycle), and hands each root down to every
--- message under it, so the end-to-end reset's delete of every message, which owes each one, costs
--- one read per message rather than one climb. Only a seed whose climb reaches no root, into a
--- cycle or to an end, climbs again, through user_agent_unread_root_of, the one function that names
--- a cycle's representative.
+-- user_agent_unread_roots answers, for each distinct seed of the owed set in one view, the root or
+-- cycle user_agent_unread_root_of would answer for it, from one pass over the statement's
+-- snapshot. It reads each message the seeds' climbs pass once (`union` drops a message a second
+-- climb reaches, and so ends at a cycle), then climbs those rows in memory, stopping at any
+-- message an earlier climb resolved, so a chain, a cycle and the tails into it are resolved once
+-- however many seeds lie on them: the end-to-end reset's delete of every message, which owes each
+-- one, costs a bounded number of source-link visits per message. A climb that meets itself is in
+-- a cycle, which user_agent_unread_root_of walks once for all of them.
 create function user_agent_unread_roots(old_view boolean) returns table(start_id uuid, root_id uuid)
 language plpgsql stable as $$
+declare
+  nodes uuid[];
+  parents integer[];
+  ends boolean[];
+  starts_here boolean[];
+  visited integer[];
+  resolved boolean[];
+  roots uuid[];
+  path integer[];
+  node_count integer;
+  current_index integer;
+  path_count integer;
+  representative uuid;
 begin
-  return query
-    with recursive starts as (
-      select distinct s.seed from pg_temp.user_agent_unread_seeds s
-       where s.old_view = user_agent_unread_roots.old_view
-    ),
-    linked(node, parent, ends) as (
-      select starts.seed, link.link_parent, link.link_ends
-        from starts
-        cross join lateral public.user_agent_unread_link(starts.seed, user_agent_unread_roots.old_view) link
-      union
-      select linked.parent, link.link_parent, link.link_ends
-        from linked
-        cross join lateral public.user_agent_unread_link(linked.parent, user_agent_unread_roots.old_view) link
-       where linked.parent is not null and not linked.ends
-    ),
-    rooted(node, top) as (
-      select linked.node, linked.node from linked where linked.parent is null and not linked.ends
-      union all
-      select linked.node, rooted.top from linked join rooted on linked.parent = rooted.node
-       where not linked.ends
-    )
-    select starts.seed,
-           coalesce(rooted.top, public.user_agent_unread_root_of(starts.seed, user_agent_unread_roots.old_view))
-      from starts left join rooted on rooted.node = starts.seed;
+  with recursive starts as (
+    select distinct s.seed from pg_temp.user_agent_unread_seeds s
+     where s.old_view = user_agent_unread_roots.old_view
+  ),
+  linked(node, parent, ends) as (
+    select starts.seed, link.link_parent, link.link_ends
+      from starts
+      cross join lateral public.user_agent_unread_link(starts.seed, user_agent_unread_roots.old_view) link
+    union
+    select linked.parent, link.link_parent, link.link_ends
+      from linked
+      cross join lateral public.user_agent_unread_link(linked.parent, user_agent_unread_roots.old_view) link
+     where linked.parent is not null and not linked.ends
+  ),
+  numbered as materialized (
+    select linked.node, linked.parent, linked.ends, (row_number() over ())::integer as position
+      from linked
+  )
+  select array_agg(n.node order by n.position),
+         array_agg(coalesce(p.position, 0) order by n.position),
+         array_agg(n.ends order by n.position),
+         array_agg(s.seed is not null order by n.position)
+    into nodes, parents, ends, starts_here
+    from numbered n
+    left join numbered p on p.node = n.parent
+    left join starts s on s.seed = n.node;
+  node_count := coalesce(cardinality(nodes), 0);
+  if node_count = 0 then
+    return;
+  end if;
+  visited := array_fill(0, array[node_count]);
+  resolved := array_fill(false, array[node_count]);
+  roots := array_fill(null::uuid, array[node_count]);
+  path := array_fill(0, array[node_count]);
+  for seed_index in 1 .. node_count loop
+    if not starts_here[seed_index] then
+      continue;
+    end if;
+    current_index := seed_index;
+    path_count := 0;
+    loop
+      if resolved[current_index] then
+        representative := roots[current_index];
+        exit;
+      end if;
+      if visited[current_index] = seed_index then
+        representative := public.user_agent_unread_root_of(nodes[current_index], old_view);
+        exit;
+      end if;
+      visited[current_index] := seed_index;
+      path_count := path_count + 1;
+      path[path_count] := current_index;
+      if ends[current_index] then
+        representative := null;
+        exit;
+      end if;
+      if parents[current_index] = 0 then
+        representative := nodes[current_index];
+        exit;
+      end if;
+      current_index := parents[current_index];
+    end loop;
+    for path_index in 1 .. path_count loop
+      resolved[path[path_index]] := true;
+      roots[path[path_index]] := representative;
+    end loop;
+    start_id := nodes[seed_index];
+    root_id := roots[seed_index];
+    return next;
+  end loop;
 end;
 $$;
 
 -- user_agent_unread_discovered is kept_values_settle's discovery: for each seed of the owed set,
--- the stripe of its root or cycle (user_agent_unread_roots, in the seed's view) and whether the
--- seed takes it exclusive, and the root's pair, where the root is a direct message now and, for a
--- reply read by id, that pair's login is the reader's. A read by id takes its guard whatever the
--- root's login, since a change of the root's author can make the read count. It is volatile, and
+-- the guard it needs now and the pair it counts. A seed with a root or cycle
+-- (user_agent_unread_roots, in the seed's view) guards its stripe, exclusive where the seed says,
+-- and counts the root's pair, where the root is a direct message now and, for a reply read by id,
+-- that pair's login is the reader's. A read by id takes its guard whatever the root's login, since
+-- a change of the root's author can make the read count. A seed with no root guards the stripe of
+-- its own id: shared for an inserted reply's old view, which ends at its inserted mark, and
+-- exclusive for a read by id of a message that is not there, so a transaction inserting that id
+-- and the read never both settle without seeing the other. It is volatile, and
 -- user_agent_unread_guard runs it as a statement of its own, so each call reads a snapshot taken
 -- after every guard held by then.
 create function user_agent_unread_discovered()
@@ -326,7 +392,7 @@ returns table(guard_stripe integer, guard_exclusive boolean, owed_login text, ow
 language plpgsql volatile as $$
 begin
   return query
-    with walked as (
+    with walked as materialized (
       select r.start_id, r.root_id, false as old_view from public.user_agent_unread_roots(false) r
       union all
       select r.start_id, r.root_id, true from public.user_agent_unread_roots(true) r
@@ -338,13 +404,21 @@ begin
       from pg_temp.user_agent_unread_seeds s
       join walked w on w.start_id = s.seed and w.old_view = s.old_view
       cross join lateral public.user_agent_unread_direct_pair(w.root_id) d
-     where w.root_id is not null;
+     where w.root_id is not null
+    union all
+    select public.user_agent_unread_stripe(s.seed),
+           s.exclusive_guard or not s.old_view,
+           null::text, null::text
+      from pg_temp.user_agent_unread_seeds s
+      join walked w on w.start_id = s.seed and w.old_view = s.old_view
+     where w.root_id is null;
 end;
 $$;
 
--- user_agent_unread_guard takes kept_values_settle's ancestry guards for the seeds the transaction
--- owes (20261223201201 says why, and where they fall in the settle's lock order), deletes those
--- seeds, and answers the pairs their roots name, which the settle counts beside the pairs owed at
+-- user_agent_unread_guard takes kept_values_settle's guards, on the roots of the seeds the
+-- transaction owes and on the ids of the seeds that have none (20261223201201 says why, and where
+-- they fall in the settle's lock order), deletes those seeds, and answers the pairs their roots
+-- name, which the settle counts beside the pairs owed at
 -- the statements. It needs a snapshot per statement, READ COMMITTED's: under a fixed one its
 -- discovery would miss a change committed while it waited, so it refuses another isolation with
 -- SQLSTATE 55000 (object_not_in_prerequisite_state, as priority_members_recompute does).

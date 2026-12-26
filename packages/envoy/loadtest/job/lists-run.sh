@@ -1,18 +1,59 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+background_pids=()
+
+stop_background() {
+  local pid
+  for pid in "${background_pids[@]}"; do
+    kill "$pid" 2>/dev/null || true
+  done
+  for pid in "${background_pids[@]}"; do
+    wait "$pid" 2>/dev/null || true
+  done
+  background_pids=()
+}
+
+sample_database() {
+  local sql=$1 output=$2 interval=$3 stopped=false child=
+  trap 'stopped=true; [ -z "$child" ] || kill "$child" 2>/dev/null || true' TERM
+  while ! "$stopped"; do
+    pgq "$sql" >>"$output" 2>/dev/null || true
+    "$stopped" && break
+    sleep "$interval" &
+    child=$!
+    wait "$child" || true
+    wait "$child" 2>/dev/null || true
+    child=
+  done
+}
+
+quiesce() {
+  stop_background
+  if [ -n "${lt:-}" ] && [ -x "$lt/stack.sh" ]; then
+    "$lt/stack.sh" stop
+  fi
+}
+
+trap stop_background EXIT
+
 fail() {
   printf 'lists-run: FAILED: %s\n' "$*" >&2
   if [ -n "${bucket:-}" ] && [ -d "${work:-}" ]; then
-    local dirs=()
-    [ ! -d "$work/out" ] || dirs+=(out)
-    [ ! -d "$work/root/logs" ] || dirs+=(root/logs)
-    [ ! -d "$work/root/runs" ] || dirs+=(root/runs)
-    if ((${#dirs[@]} > 0)) && tar -C "$work" -czf "$work/logs.tgz" "${dirs[@]}" 2>/dev/null &&
-      gcloud storage cp --quiet "$work/logs.tgz" "$bucket/logs.tgz" >/dev/null 2>&1; then
-      printf 'lists-run: the logs are at %s/logs.tgz\n' "$bucket" >&2
+    if quiesce; then
+      local dirs=()
+      [ ! -d "$work/out" ] || dirs+=(out)
+      [ ! -d "$work/root/logs" ] || dirs+=(root/logs)
+      [ ! -d "$work/root/runs" ] || dirs+=(root/runs)
+      [ ! -d "$work/root/pg/log" ] || dirs+=(root/pg/log)
+      if ((${#dirs[@]} > 0)) && tar -C "$work" -czf "$work/logs.tgz" "${dirs[@]}" &&
+        gcloud storage cp --quiet "$work/logs.tgz" "$bucket/logs.tgz" >/dev/null; then
+        printf 'lists-run: the logs are at %s/logs.tgz\n' "$bucket" >&2
+      else
+        printf 'lists-run: collection failed while archiving or copying the logs to %s\n' "$bucket" >&2
+      fi
     else
-      printf 'lists-run: the logs could not be copied to %s\n' "$bucket" >&2
+      printf 'lists-run: collection failed while stopping the stack; no live log archive was accepted\n' >&2
     fi
     local dump=${LOADTEST_CORPUS_DUMP_OUT:-}
     if [ -n "$dump" ] && [ -d "$dump" ] && [ -f "$dump.json" ]; then
@@ -26,6 +67,10 @@ fail() {
   exit 4
 }
 note() { printf 'lists-run: %s\n' "$*" >&2; }
+collection_failed() {
+  printf 'lists-run: collection failed after inner verdict %s: %s\n' "$inner_status" "$*" >&2
+  exit 4
+}
 
 hex40='^[0-9a-f]{40}$'
 [[ ${LISTS_HARNESS_COMMIT:-} =~ $hex40 ]] || fail "LISTS_HARNESS_COMMIT='${LISTS_HARNESS_COMMIT:-}' is not a 40-hex commit"
@@ -91,7 +136,6 @@ fi
 
 export LOADTEST_ROOT=$work/root LOADTEST_SRC=$src LOADTEST_DISPATCH_COMMIT
 export LOADTEST_PG_BINDIR=/usr/lib/postgresql/18/bin LOADTEST_GOMAXPROCS=$LISTS_CPUS
-export LOADTEST_MAX_BUSY_BEFORE=${LOADTEST_MAX_BUSY_BEFORE:-1}
 unset LOADTEST_SERVER_CPUS LOADTEST_GENERATOR_CPUS LOADTEST_DISPATCH_ENV LOADTEST_ENVOY_RTT
 
 logged setup "$lt/stack.sh" setup || fail "stack.sh setup failed (setup.log)"
@@ -131,10 +175,11 @@ fi
 listener_port=$(jq -er .ports.listener "$LOADTEST_ROOT/stack.json")
 pg_port=$(jq -er .ports.postgres "$LOADTEST_ROOT/stack.json")
 front_port=$((pg_port + 2000))
-"$lt/stack.sh" loadgen roster-front -listen "127.0.0.1:$front_port" -upstream "http://127.0.0.1:$listener_port" -pad "$pad" \
+env -i PATH="$LOADTEST_ROOT/bin:/usr/local/bin:/usr/bin:/bin" HOME="$LOADTEST_ROOT/home" TMPDIR="$LOADTEST_ROOT/tmp" \
+  "$LOADTEST_ROOT/bin/loadgen" roster-front -listen "127.0.0.1:$front_port" -upstream "http://127.0.0.1:$listener_port" -pad "$pad" \
   >"$out/roster-front.log" 2>&1 &
 front_pid=$!
-trap 'kill "$front_pid" 2>/dev/null || true' EXIT
+background_pids+=("$front_pid")
 for _ in $(seq 1 100); do
   grep -q 'listening on' "$out/roster-front.log" && break
   kill -0 "$front_pid" 2>/dev/null || fail "loadgen roster-front exited: $(cat "$out/roster-front.log")"
@@ -174,11 +219,11 @@ wal_io_sql="select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.
   from pg_stat_io where object = 'wal'"
 printf 'at\tpid\tgranted\tstate\twait_event_type\twait_event\txact_s\tquery\n' >"$out/notify-lock.tsv"
 printf 'at\tbackend_type\tcontext\twrites\twrite_ms\tfsyncs\tfsync_ms\n' >"$out/wal-io.tsv"
-(while :; do pgq "$notify_lock_sql" >>"$out/notify-lock.tsv" 2>/dev/null || true; sleep 1; done) &
+sample_database "$notify_lock_sql" "$out/notify-lock.tsv" 1 &
 notify_sampler=$!
-(while :; do pgq "$wal_io_sql" >>"$out/wal-io.tsv" 2>/dev/null || true; sleep 15; done) &
+sample_database "$wal_io_sql" "$out/wal-io.tsv" 15 &
 wal_sampler=$!
-trap 'kill "$front_pid" "$notify_sampler" "$wal_sampler" 2>/dev/null || true' EXIT
+background_pids+=("$notify_sampler" "$wal_sampler")
 
 mix=$lt/routes-INFRA-7293.txt
 requests=$(awk '$1 !~ /^#/ && NF == 5 { s += $1 } END { printf "%.1f", s }' "$mix")
@@ -187,9 +232,10 @@ logged step "$lt/run-step.sh" lists --events "$events" --sessions "$sessions" --
   --warmup "$warmup" --duration "$duration" --route-mix "$mix" --probe --out "$step" ||
   { [ ! -f "$step.not-run.json" ] || upload "$step.not-run.json"; upload "$out/step.log"; fail "run-step.sh failed (step.log)"; }
 kill "$notify_sampler" "$wal_sampler" 2>/dev/null || true
-tar -czf "$out/pg-log.tgz" -C "$LOADTEST_ROOT/pg" log || note "could not archive the stack's Postgres log"
+wait "$notify_sampler" 2>/dev/null || true
+wait "$wal_sampler" 2>/dev/null || true
+background_pids=("$front_pid")
 upload "$out/notify-lock.tsv" "$out/wal-io.tsv"
-[ ! -s "$out/pg-log.tgz" ] || upload "$out/pg-log.tgz"
 grep -q '^probe: PASS' "$out/step.log" || fail "the step's probe did not pass (step.log)"
 set_aside=
 ! grep -q 'IS SET ASIDE' "$out/step.log" || set_aside=1
@@ -242,10 +288,28 @@ upload "$out/report.md"
 printf '\n========== the report ==========\n' >&2
 cat "$out/report.md" >&2
 [ -z "$set_aside" ] || fail "the step was set aside: its generator did not keep its schedule (step.log); report.md judges its access log for the record alone"
+inner_status=0
 if grep -q '^PASS: every one of' "$out/report.log" && ((verdict == 0)); then
   note "every route met the read limits"
-  exit 0
+else
+  grep -q 'routes fail the read limits' "$out/report.log" || fail "loadgen accesslog -judge gave no verdict (report.log)"
+  note "at least one route failed the read limits (report.md)"
+  inner_status=3
 fi
-grep -q 'routes fail the read limits' "$out/report.log" || fail "loadgen accesslog -judge gave no verdict (report.log)"
-note "at least one route failed the read limits (report.md)"
-exit 3
+quiesce || collection_failed "stop the stack"
+logs_stopped_at=$(date -u +%FT%TZ)
+note "log producers stopped at $logs_stopped_at; inner verdict $inner_status"
+tar -czf "$out/pg-log.tgz" -C "$LOADTEST_ROOT/pg" log ||
+  collection_failed "archive PostgreSQL logs"
+tar -C "$work" -czf "$work/stack-logs.tgz" root/logs root/pg/log ||
+  collection_failed "archive the stopped stack logs"
+{
+  printf 'inner_exit_status=%s\nlogs_stopped_at=%s\n' "$inner_status" "$logs_stopped_at" &&
+    sha256sum -- "${BASH_SOURCE[0]}" "$work/stack-logs.tgz" &&
+    tar -tzf "$work/stack-logs.tgz"
+} >"$out/collection.txt" || collection_failed "record archive digest and membership"
+for file in "$out/pg-log.tgz" "$work/stack-logs.tgz" "$out/collection.txt"; do
+  gcloud storage cp --quiet "$file" "$bucket/$(basename -- "$file")" >/dev/null ||
+    collection_failed "upload $(basename -- "$file")"
+done
+exit "$inner_status"

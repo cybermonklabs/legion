@@ -578,6 +578,53 @@ func (s *server) hydrateComments(ctx context.Context, q queryer, who model.Actor
 	return comments, scopes, nil
 }
 
+func (s *server) hydratePageComments(ctx context.Context, q queryer, who, scopeFor model.Actor, comments []model.Comment, quotes []*string, occurrences []*int, document *model.Artifact) ([]model.Comment, error) {
+	if len(comments) == 0 {
+		return comments, nil
+	}
+	var seesStatusProject func(string) bool
+	if viewerHidesRows(ctx) {
+		seesStatusProject = projectSeen(ctx)
+	}
+	for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemAsk, refs.ItemMessage} {
+		blocks, err := refs.PageReplyBlocks(ctx, q, who, scopeFor, kind, comments, quotes, occurrences, document, seesStatusProject)
+		if err != nil {
+			return nil, err
+		}
+		for index := range comments {
+			if block, held := blocks[comments[index].ID]; held {
+				comments[index].ReplyBlock = block
+			}
+		}
+	}
+	projectStatusComments(ctx, comments)
+	ids := make([]string, len(comments))
+	for index := range comments {
+		ids[index] = comments[index].ID
+	}
+	rows, err := q.Query(ctx, pagedCommentSideTablesQuery, ids, mentionCut(ctx), refs.VisibilityArg(scopeFor))
+	if err != nil {
+		return nil, err
+	}
+	sides, err := scanCommentSideTables(rows)
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	for index := range comments {
+		comment := &comments[index]
+		side := sides[comment.ID]
+		comment.Mentions, comment.Deliveries, comment.Scope = side.mentions, side.deliveries, side.scopes.body
+		if comment.Mentions == nil {
+			comment.Mentions = []model.Mention{}
+		}
+		if comment.Deliveries == nil {
+			comment.Deliveries = []model.CommentDelivery{}
+		}
+	}
+	return comments, nil
+}
+
 func projectStatusComments(ctx context.Context, comments []model.Comment) {
 	if !viewerHidesRows(ctx) {
 		return
@@ -766,6 +813,18 @@ var scopedCommentSideTablesQuery = `
 	select ` + commentScopeRowColumns + `, null::boolean, ids.body_scope, ids.block_scope,
 		` + refs.CommentScopesReaderBound("ids.id", "ids.replies_to_block") + `
 	from ` + refs.CommentScopes(4, "$3") + ` ids
+	order by comment_id, target, attempt
+`
+
+var pagedCommentSideTablesQuery = `
+	select ` + inboxsql.CommentDeliveryColumns + `, false as mention, null::text as body_scope, null::text as block_scope, null::boolean as reader_bound
+	from comment_deliveries where comment_id = any($1::uuid[])
+	union all
+	select ` + inboxsql.CommentMentionColumns + `, true, null::text, null::text, null::boolean
+	from comment_mentions where comment_id = any($1::uuid[]) and ` + inboxsql.CommentMentionAtCut + `
+	union all
+	select ` + commentScopeRowColumns + `, null::boolean, ids.body_scope, ids.block_scope, false
+	from ` + refs.PageCommentScopes("$1", "$3") + ` ids
 	order by comment_id, target, attempt
 `
 

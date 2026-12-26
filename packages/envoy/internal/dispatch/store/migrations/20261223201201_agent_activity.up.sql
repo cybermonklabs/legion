@@ -1,21 +1,8 @@
 -- 20261223201201_agent_activity.up.sql
 --
--- The agents lists' kept counts (dispatch://INFRA-7293): agent_activity holds, for each session
--- that wrote an open ask or an event, how many open asks it has and when its newest event was,
--- the two values GET /api/v1/agents and GET /api/v2/agents answer beside every session. The lists
--- read them by primary key where they used to count every listed session's asks and read its
--- newest event on each request: at 22,890 sessions the newest-event read alone took 91,560 shared
--- buffers and 124 ms a call, and a page of 200 sessions read them for the whole roster first.
---
--- The table is kept by triggers on events, asks and issues.closed_at (20261223201202,
--- 20261223201203 and 20261223201204), and by the agent-projection-fill release pass
--- (store.FillAgentProjection), which envoy-dispatch migrate or a step-off boot runs, for the
--- sessions that wrote before them. Each write those triggers watch fires two: an immediate one,
--- which records what its row owes in the transaction's owed set (agent_activity_owe), and a
--- constraint trigger deferred to the commit, as 20261117100015's is, which settles that set
--- (kept_values_settle). Every writer of a row goes through agent_activity_refresh, below, or, for
--- a session owed new events alone, the one update kept_values_settle says is safe without a count.
---
+-- Session activity must remain available independently of the listener's current roster.
+-- Triggers and the release fill share commit-time settlement so an older process's SQL
+-- writes cannot leave the paged agent list with a stale count or activity time.
 -- A session keeps its row across leaving and rejoining the roster: the counts are the session's,
 -- whatever the listener lists.
 --
@@ -115,10 +102,10 @@ end;
 $$;
 
 -- agent_activity_fill_batch is one batch of the release pass's fill (store.FillAgentProjection): it
--- takes the next `size` sessions above the cursor that wrote an event or an ask, in id order,
--- counts each again through agent_activity_refresh, moves the cursor to the last of them and
--- answers how many it took. A batch that finds no session above the cursor deletes the row and
--- answers 0, and so does a batch that finds no row, the fill being done.
+-- takes the next `size` sessions above the cursor that wrote an event or an ask or already hold a
+-- row, in id order, counts each again through agent_activity_refresh, moves the cursor to the last
+-- of them and answers how many it took. A batch that finds no session above the cursor deletes the
+-- cursor row and answers 0, and so does a batch that finds no cursor row, the fill being done.
 --
 -- The cursor row is read `for update`, so two processes filling at once take different batches:
 -- the second waits for the first's batch to commit and then reads the cursor it moved, or no row.
@@ -126,8 +113,7 @@ $$;
 -- fill runs is counted again from what is committed by the time the batch holds that row, never
 -- replaced by a count from before it; a batch run twice writes nothing the second time. The next
 -- sessions are each index's next distinct ids above the cursor, so a batch starts where the last
--- one stopped instead of counting past it, and the union of the two lists' first `size` is the
--- first `size` of the sessions either holds.
+-- one stopped instead of counting past it.
 create function agent_activity_fill_batch(size integer) returns integer language plpgsql as $$
 declare
   passed text;
@@ -151,6 +137,12 @@ begin
              from asks a
             where a.author->>'kind' = 'session' and a.author->>'id' > passed
             order by 1
+            limit size)
+          union
+          (select activity.session_id
+             from agent_activity activity
+            where activity.session_id > passed
+            order by activity.session_id
             limit size)
         ) listed
        order by listed.session_id
@@ -240,15 +232,10 @@ begin
 end;
 $$;
 
--- kept_values_settle is the function of every deferred trigger of the two kept values
--- (20261223201202 to 20261223201204 and 20261223201207 to 20261223201210). The first to fire in a
--- transaction takes every key the owed sets hold and settles them, in this order:
--- priority_members_lock, then user_agent_unread's ancestry guards, then agent_activity's sessions
--- in sorted order, then user_agent_unread's (login, session_id) pairs in sorted order, the orders
--- of agent_activity_refresh and user_agent_unread_refresh. Each lock and row it takes stays held to
--- the commit, so two transactions take what they share in one order, whatever order their writes
--- came in, and, taken at the commit, after every lock the transaction's statements took. Every
--- later trigger of the transaction finds nothing owed and returns.
+-- Source statements finish before deferred settlement acquires shared derived-state locks.
+-- The common order is priority, unread guards, hydration guards, sorted activity/unread
+-- rows, then hydration facts and sorted list marks. Hydration hooks are installed later;
+-- their transaction-local debt flag stays absent at earlier migration prefixes.
 --
 -- priority_members_lock (priority_members_lock_shared, 20261206010100: shared, or exclusive in a
 -- transaction a twin marked) comes first, as events_session_title takes it before a session's title
@@ -285,14 +272,12 @@ $$;
 -- from before the other's change: a reply inserted under a root while another transaction moves
 -- that root to another session resolves the old session from the committed chain, and the move
 -- counts the new session without the reply. So such writes owe seeds beside their pairs
--- (20261223201207, 20261223201210): messages whose roots the settle resolves afresh, guards and
--- counts. A guard names a root, never every ancestor, since every chain ends at its root: the root
--- a seed's chain reaches, or, where it runs into a cycle of in_reply_to, the least id among the
--- cycle's own members (user_agent_unread_root_of). A change of ancestry takes its guards
--- exclusive; a reply's insert, an update of created_at alone and a read by id take theirs shared,
--- so they do not wait on each other through the guards and still serialise on the kept pair row.
--- A stripe needed both ways is taken once, exclusive. A transaction that owes no seed takes no
--- guard.
+-- (20261223201207, 20261223201210).
+-- A seed with no visible root keeps its
+-- own UUID as a synchronization identity: a read of an absent UUID conflicts with that
+-- UUID's publication, even while neither transaction can see the other's source row.
+-- A change of ancestry takes its guards exclusive; an inserted reply's publication guard
+-- is shared. Hash collisions can add waits, but cannot increase the 256-stripe bound.
 --
 -- A change of ancestry also guards its old representative: the root or cycle its message's chain
 -- reached before the transaction, which the settle finds by climbing from the message in the old
@@ -344,7 +329,7 @@ $$;
 -- user_agent_unread_guard and user_agent_unread_refresh are 20261223201206's: until
 -- 20261223201207 creates the first trigger that owes a pair or a seed, those sets stay empty and
 -- the settle calls neither.
-create function kept_values_settle() returns trigger language plpgsql as $$
+create function kept_values_settle_now() returns void language plpgsql volatile as $$
 declare
   owed record;
   active timestamptz;
@@ -352,7 +337,7 @@ declare
   guarded_sessions text[] := '{}';
 begin
   if coalesce(pg_catalog.current_setting('dispatch.kept_values_owed', true), '') <> 'on' then
-    return null;
+    return;
   end if;
   perform pg_catalog.set_config('dispatch.kept_values_owed', '', true);
   perform public.priority_members_lock_shared();
@@ -360,6 +345,9 @@ begin
   if found then
     select g.found_logins, g.found_sessions into guarded_logins, guarded_sessions
       from public.user_agent_unread_guard() g;
+  end if;
+  if coalesce(pg_catalog.current_setting('dispatch.comment_hydration_owed', true), '') = 'on' then
+    perform public.comment_hydration_guard();
   end if;
   for owed in
     with taken as (delete from pg_temp.agent_activity_owed returning session_id, counted)
@@ -388,6 +376,15 @@ begin
   loop
     perform user_agent_unread_refresh(array[owed.login], array[owed.session_id]);
   end loop;
+  if coalesce(pg_catalog.current_setting('dispatch.comment_hydration_owed', true), '') = 'on' then
+    perform public.comment_hydration_settle();
+  end if;
+end;
+$$;
+
+create function kept_values_settle() returns trigger language plpgsql as $$
+begin
+  perform public.kept_values_settle_now();
   return null;
 end;
 $$;

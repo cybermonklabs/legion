@@ -1846,12 +1846,21 @@ One route per line. Blank lines and lines that start with `#` are skipped.
   - `{event_head}`: the event log's newest id when the run began, which `loadgen run` reads from
     Postgres once, before the warm-up, and only for a mix that uses it: a recent id, from which a
     tail of the log pages (`GET /api/v1/events/log?after={event_head}&limit=1000`).
-  - `{roster_middle}` and `{roster_end}`: a position of `GET /api/v2/agents`' `after`, filled at
-    each request from that request's own time: the time less 45 s and less 89 s, in RFC 3339 in
-    UTC with milliseconds, then a comma and no session id (`2026-12-19T09:59:15.123Z,`), which keeps
-    every session last seen at that time. They assume the roster front's 90 s heartbeat cycle (The
-    roster front, below): the middle of the cycle and near its end, so a page after either starts
-    among the synthetic sessions that last heartbeat that long ago.
+  - `{roster_middle}` and `{roster_end}`: time-only positions of `GET /api/v2/agents`' `after`,
+    filled from each request's clock in UTC RFC 3339 with milliseconds, then a comma and no session
+    id (`2026-12-19T09:59:15.123Z,`), which keeps every session last seen at that time.
+    `{roster_middle}` is the time less 45 s, within the responsive sessions' 90 s heartbeat cycle.
+    `{roster_end}` is the time less 414.695 s: the fixture's oldest row lags its newest by
+    324.695 s, in addition to the 90 s cycle.
+    It selects a terminal band, not an exact last row or a guaranteed nonempty final page.
+    With 22,890 synthetic sessions, the start rank is 22,460 or later and at most 430 rows remain
+    across the stored roster's five-second age; a fresh roster leaves none.
+    The normal run has 1,000 registered sessions and 21,890 synthetic ones, so the terminal band
+    contains at most 407 rows (start rank at least 22,483); the responsive registered sessions
+    precede it.
+    A time-only cursor cannot hold a nonempty exact final page while the stored roster's age
+    exceeds that page's timestamp span.
+    The independent position-22,800 page check proves a deep nonempty page separately.
   - Six more resolve against the proposal the request landed on, and only the loop's own seed
     fills them (The spec loop's route mix, below): `{part_artifact_id}` and `{part_slug}`, the
     artifact id and the slug of one of the proposal's part documents;
@@ -4132,6 +4141,9 @@ packages/envoy/loadtest/stack.sh loadgen probe [-event-mix <preset or kind=w,...
 It prints `probe: PASS: ...`, or `probe: FAIL: <what>` for each failure and exits 1; `run-step.sh`
 then stops Dispatch and refuses the step, its not-run record holding the probe's lines (Run one
 step, above). The probe needs `tokens.json`, which `stack.sh seed --corpus dispatch-seed` mints.
+For `probe`, `-allow-foreign` or a `-stack` whose resolved file lies outside the resolved
+`LOADTEST_ROOT` requires an explicit `-tokens` path before the probe reads the default token file
+or connects.
 
 ## The roster front
 
@@ -4198,17 +4210,29 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <R
   line's own value (`/api/v2/issues/LS-1/comments` is `/api/v2/issues/{key}/comments`), the most
   literal pattern winning, as Go's mux takes the most specific. A route of the mix that the log
   never served is a row of its own, served nothing.
-- `offered` is what the generator sent on the route in the window, from `-summary`'s
-  `requests.routes.<route name>.count`, summed over every mix line the route serves; `-` without a
-  summary. `completed` is the route's lines. `p50 ms`, `p95 ms` and `p99 ms` are of `elapsed_ms`,
-  by nearest rank. `≥ 1 s` counts the lines of 1,000 ms or more, `5xx` the lines of status 500 or
-  more, `4xx` the refusals other than 499, and `499` the requests whose client left.
+- `offered` is what the generator actually sent on the route in the window, from `-summary`'s
+  `requests.routes.<route name>.count`, summed over every mix line the route serves.
+  It excludes scheduled requests dropped at the in-flight cap.
+  A missing count is unknown, not zero: the report prints `-` without a summary, without a route
+  mapping, or when any contributing mix line lacks its count.
+  An explicit `"count": 0` is known.
+  `completed` is the route's lines.
+  `p50 ms`, `p95 ms` and `p99 ms` are of `elapsed_ms`, by nearest rank.
+  `≥ 1 s` counts the lines of 1,000 ms or more, `5xx` the lines of status 500 or more, `4xx` the
+  refusals other than 499, and `499` the requests whose client left.
 - `-judge` adds each route's verdict on the read limits of INFRA-7293's c-limits: p95 at most
   300 ms, p99 at most 1,000 ms, at most one 5xx in 1,000, and at least 95% of the offered count
   completed. It fails too a route that served nothing, and one that refused a request (4xx other
   than 499): such a route measured a refusal, an overload's 429 or a mix's mistake, and not the
-  read. It exits 1 naming how many routes failed, and prints `PASS: every one of N routes meets
-  the read limits` otherwise.
+  read.
+  With `-summary`, judgment requires `-mix` and an offered-count entry for every selected mix
+  route.
+  A judged empty route set, including a window with no request lines, is refused.
+  Without `-summary`, a nonempty log can still be judged on latency and errors alone, with
+  unknown offered counts left out of the completion-share check.
+  Invalid inputs produce no route verdict.
+  A route failure exits 1 naming how many routes failed, and a pass prints
+  `PASS: every one of N routes meets the read limits`.
 - A request line it cannot read (a field every line carries missing, a number that does not
   read) refuses the log, naming the line; other lines of the log are passed over.
 
@@ -4241,8 +4265,9 @@ never in an issue pod: `job/lists-job.yaml` runs `job/lists-run.sh`, which
    answers 22,890 sessions, and points Dispatch's `ENVOY_URL` at it;
 4. runs `run-step.sh lists --probe` with the INFRA-7293 mix at 297.4 requests a second, 1,000
    registered sessions, writes at 20.6 a second (ten times production's ~177,700 a day), a
-   5-minute warm-up and a 30-minute window, and `LOADTEST_MAX_BUSY_BEFORE=1`, since the node's
-   other pods would hold the quiet-box gate (the step still records `box_busy_before`);
+   5-minute warm-up and a 30-minute window.
+   It uses the normal quiet-box gate (`LOADTEST_MAX_BUSY_BEFORE=0.10`, `LOADTEST_QUIET_WAIT=900`)
+   unless the submitted run explicitly overrides those values.
 5. checks that the roster Dispatch stored during the window (`route_roster`) holds the front's
    padded sessions, and runs `loadgen accesslog -judge` over the window with the step's `summary.json`.
    The access log's `bytes` are compressed for loadgen's gzip client, so they count no sessions.
@@ -4262,6 +4287,17 @@ the manifest ends the Job on 3 and 4 rather than running it again. A harness fai
 copies every log so far, the step's own under the root's `runs` among them, to `$LISTS_BUCKET/<run>/logs.tgz`, and, when the run made a corpus dump it
 has not copied yet, that dump too, so a failure after the corpus seed (the first boot on it, say)
 keeps the seed's hours for a later run's `LISTS_CORPUS_DUMP_IN`.
+
+After preserving the report and window evidence, the runner stops the stack through
+`stack.sh stop` before archiving its logs, including the listener's final buffered output.
+`stack-logs.tgz` includes `root/logs` and `root/pg/log`; no listener log is excluded.
+`collection.txt` records the inner exit status, the stop boundary, the script and archive SHA-256
+digests, and the archive membership.
+The final submitted wrapper must use that same boundary rather than archive a live log directory.
+Collection failure is exit 4, separate from an inner route verdict of 0 or 3.
+The run receipt records the submitted script and the archive's digest and membership.
+`bash loadtest/job/lists-run.test.sh`, from `packages/envoy`, runs the small live-writer smoke;
+`--parts` lists its individually runnable cases.
 
 The manifest is agent-infra's `build-warm` template: namespace `builds`, the on-demand class and no
 `runtimeClassName` (Postgres and Dispatch timed without gVisor), CPU request equal to its limit
@@ -4362,6 +4398,14 @@ back to the local stack would have a run write to the remote Dispatch while it c
 the local database or profiled the local Dispatch, with no error.
 Give `-nats-server-name` to keep the NATS check. The sampler gets no pids. `meta.json` records
 `allow_foreign`, and `pg_direct` false.
+Personal tokens have a separate file selection: a `run` with any `token` route and every `probe`
+requires an explicit `-tokens` path with `-allow-foreign` or a `-stack` whose resolved file lies
+outside the resolved `LOADTEST_ROOT`.
+`seed-lists` requires `-tokens-out` in those modes before it connects, seeds or mints.
+A symlink to another stack is another stack; a path or symlink back to this root's stack retains
+the local default.
+A foreign run with no `token` route reads no personal-token file.
+Explicit paths remain usable, and the ordinary local commands keep their `tokens.json` default.
 
 ## Differences from production
 

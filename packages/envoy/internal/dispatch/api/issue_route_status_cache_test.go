@@ -11,9 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -760,6 +763,117 @@ func TestAnEarlyFetchThatFailsAfterTheAnswerExpiredStoresNoSilence(t *testing.T)
 					answered, reason, retryAfter, sent, row.reason, row.retryAfter, recoveredSent)
 			}
 		})
+	}
+}
+
+func TestAnEarlySuccessfulFetchThatExpiredBeforeTheReadIsFetchedAgain(t *testing.T) {
+	t.Parallel()
+	for _, blockedStore := range []bool{false, true} {
+		name := "the listener holds the successful answer"
+		if blockedStore {
+			name = "the store holds the successful answer"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			gate := make(chan struct{})
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/sessions" {
+					http.NotFound(w, r)
+					return
+				}
+				if calls.Add(1) == 1 {
+					<-gate
+					_, _ = w.Write([]byte(`[{"session_id":"ses-expired","title":"worker","roles":["sre"]}]`))
+					return
+				}
+				_, _ = w.Write([]byte(`[{"session_id":"ses-sre","title":"worker","roles":["sre"]}]`))
+			}))
+			var once sync.Once
+			release := func() { once.Do(func() { close(gate) }) }
+			testcleanup.Add(t, listener.Close)
+			testcleanup.Add(t, release)
+			statements := storetest.NewStatementGate()
+			_, _, _, served := newRegisteredTestServer(t, testServerOptions{
+				envoyURL: listener.URL, clock: clocktest.Held(), tracer: statements,
+			})
+			served.rosters.ttl = aheadTTL
+			seedStoredAnswer(t, served, withinTheLead)
+			setLastFetch(served, aheadFetch)
+			if got := sreReach(readRoster(t, served, context.Background())); got != "live ses-old" {
+				t.Fatalf("the read within the lead read %s, want live ses-old", got)
+			}
+			awaitCalls(t, &calls, 1)
+			early := rosterFetchInFlight(served)
+			if early == nil || early.ahead.IsZero() {
+				t.Fatal("the read within the lead started no early fetch")
+			}
+			served.rosters.ttl = 0
+			expireStoredRoster(t, served)
+
+			var unblockStore func()
+			if blockedStore {
+				holder := beginRowTx(t, served.deps.Store)
+				if _, err := holder.Exec(context.Background(), `select id from route_roster for update`); err != nil {
+					t.Fatalf("hold the stored roster while the successful fetch stores: %v", err)
+				}
+				pids := make(chan uint32, 1)
+				statements.Arm(func(data pgx.TraceQueryStartData) bool {
+					return data.SQL == storeRouteRosterQuery
+				}, func(_ context.Context, conn *pgx.Conn) {
+					pids <- conn.PgConn().PID()
+				})
+				release()
+				pid := testwait.Receive(t, "the successful early fetch's store backend", pids)
+				if _, ended := storetest.WaitForQueuedBehind(t, holder, pid, early.done); ended {
+					t.Fatal("the successful early fetch ended without its store waiting for the held row")
+				}
+				unblockStore = func() { commitTx(t, holder, "release the successful early fetch's store") }
+			}
+			observed := databaseNow(t, served.deps.Store.Pool)
+			joined := startRosterRead(served)
+			awaitRosterWaits(t, served, &calls, 1)
+			if blockedStore {
+				unblockStore()
+			} else {
+				release()
+			}
+			if got := sreReach(receiveRoster(t, "the expired reader to fetch an answer newer than the expired speculative answer", joined)); got != "live ses-sre" {
+				t.Fatalf("the read at %s answered %s, want a new fetch's live ses-sre, not the early answer whose send-based TTL had already expired", observed, got)
+			}
+			if got := calls.Load(); got != 2 {
+				t.Fatalf("the listener saw %d calls, want the expired speculative fetch and the reader's new fetch", got)
+			}
+			if !early.roster.sent.Before(observed) {
+				t.Fatalf("the early fetch was sent at %s, want before the expired reader's observation at %s", early.roster.sent, observed)
+			}
+			stored := requireStoredAnswer(t, served.deps.Store, []envoy.Session{
+				{SessionID: "ses-sre", Title: "worker", Roles: []string{"sre"}, State: envoy.StateLive},
+			}, early.roster.sent)
+			requireRosterKept(t, served.deps.Store, stored, name)
+		})
+	}
+}
+
+func TestAReadThatJoinsAFreshEarlyFetchTakesItsAnswer(t *testing.T) {
+	t.Parallel()
+	served, calls, release := heldRosterServer(t)
+	served.rosters.ttl = aheadTTL
+	seedStoredAnswer(t, served, withinTheLead)
+	setLastFetch(served, aheadFetch)
+	if got := sreReach(readRoster(t, served, context.Background())); got != "live ses-old" {
+		t.Fatalf("the read within the lead read %s, want the stored answer's live ses-old", got)
+	}
+	awaitCalls(t, calls, 1)
+	expireStoredRoster(t, served)
+	joined := startRosterRead(served)
+	awaitRosterWaits(t, served, calls, 1)
+	release()
+	if got := sreReach(receiveRoster(t, "the read that joined the early fetch to answer", joined)); got != "live ses-sre" {
+		t.Fatalf("the read that joined the early fetch read %s, want that fetch's live ses-sre", got)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("the listener saw %d calls, want the early fetch's 1: the joined read takes its fresh answer", got)
 	}
 }
 

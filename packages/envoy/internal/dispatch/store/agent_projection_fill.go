@@ -10,23 +10,12 @@ import (
 // (agent_activity_fill_batch, migration 20261223201201).
 const AgentActivityFillBatch = 1000
 
-// FillAgentProjection fills the agents lists' kept tables for what was stored before their
-// triggers went live, and answers how many sessions it counted into agent_activity: agent_roster
-// from the roster row stored before 20261223201205 (agent_roster_fill), and agent_activity for
-// every session that wrote an event or an ask before 20261223201202, 20261223201203 and
-// 20261223201204 (agent_activity_fill_batch). The release pass agent-projection-fill runs it after
-// the migrations and before the release serves (cmd/dispatch/release_passes.go): both versions of
-// the agents list read agent_activity alone, and /api/v2's page reads agent_roster alone, so a
-// process serving with them unfilled would answer every earlier session with no open ask and no
-// activity, and refuse every page until the roster is stored again.
-//
-// A fill already finished costs a read of the roster row and of an empty cursor table: the last
-// batch deleted the row 20261223201201 creates. Otherwise it loops, each batch one statement and
-// so one short transaction that counts the next AgentActivityFillBatch sessions by keyset and
-// commits, so a session's row is held for one batch and an event or ask write that meets it at its
-// commit waits for that batch alone. Each batch counts as the triggers count, under the session's
-// row lock, so a row a trigger wrote while the fill runs is never replaced by an older count, and
-// two processes filling at once take different batches (the cursor row is read `for update`).
+// FillAgentProjection reconstructs the agents lists' kept roster and activity before serving.
+// Its activity source includes already-kept session IDs: an interrupted trigger installation
+// can remove a session's last event and ask without removing its projection row.
+// Each batch recounts under the same session-row locks as the triggers, so a concurrent write
+// cannot be replaced by an older count.
+// The persisted keyset cursor makes interrupted fills resumable and completed fills no-ops.
 func (s *Store) FillAgentProjection(ctx context.Context) (int64, error) {
 	var copied int64
 	if err := s.Pool.QueryRow(ctx, `select agent_roster_fill()`).Scan(&copied); err != nil {

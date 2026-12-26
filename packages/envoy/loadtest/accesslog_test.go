@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -261,5 +262,106 @@ func TestTheAccessLogJudgeFailsAnUnderDrivenRoute(t *testing.T) {
 	}
 	if r := judged(t, log, &mix, nil)["GET /api/v1/whoami"]; r.Offered != -1 || len(r.Failures) != 0 {
 		t.Fatalf("with no summary.json whoami judged %+v, want no offer and a pass", r)
+	}
+}
+
+func TestAccessLogCommandRequiresCompleteJudgmentInputs(t *testing.T) {
+	if os.Getenv("LOADTEST_ACCESSLOG_COMMAND_TEST") == "1" {
+		for i, arg := range os.Args {
+			if arg == "--" {
+				if err := runAccessLog(os.Args[i+1:]); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					os.Exit(1)
+				}
+				os.Exit(0)
+			}
+		}
+		os.Exit(2)
+	}
+	t.Parallel()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fast := func(int) int64 { return 2 }
+	const mix = "1 cli agent GET /api/v1/whoami\n"
+	const offers = `{"requests":{"routes":{"cli GET /api/v1/whoami":{"count":1000}}}}`
+	for _, c := range []struct {
+		name, log, mix, summary string
+		args                    []string
+		want                    string
+		fail, verdict           bool
+	}{
+		{name: "summary without route mapping", log: accessLogOf("/api/v1/whoami", 1, fast, ok), summary: offers, fail: true},
+		{name: "empty log", fail: true},
+		{name: "window excludes every route", log: accessLogOf("/api/v1/whoami", 1, fast, ok),
+			args: []string{"-from", "2026-12-04T00:00:00Z"}, fail: true},
+		{name: "empty mix", log: accessLogOf("/api/v1/whoami", 1, fast, ok), mix: "# no routes\n", fail: true},
+		{name: "missing summary route", log: accessLogOf("/api/v1/whoami", 1, fast, ok), mix: mix, summary: `{"requests":{"routes":{}}}`, fail: true},
+		{name: "missing count", log: accessLogOf("/api/v1/whoami", 1, fast, ok), mix: mix,
+			summary: `{"requests":{"routes":{"cli GET /api/v1/whoami":{}}}}`, fail: true},
+		{name: "explicit zero", log: accessLogOf("/api/v1/whoami", 1, fast, ok), mix: mix,
+			summary: `{"requests":{"routes":{"cli GET /api/v1/whoami":{"count":0}}}}`, want: "| 0 | 1 |"},
+		{name: "under driven route", log: accessLogOf("/api/v1/whoami", 1, fast, ok), mix: mix, summary: offers,
+			fail: true, verdict: true, want: "served 1 of 1000 offered"},
+		{name: "fully specified comparison", log: accessLogOf("/api/v1/whoami", 1000, fast, ok), mix: mix, summary: offers,
+			want: "| 1000 | 1000 |"},
+		{name: "latency only", log: accessLogOf("/api/v1/whoami", 1, fast, ok), want: "| - | 1 |"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			logPath := filepath.Join(dir, "dispatch.log")
+			if err := os.WriteFile(logPath, []byte(c.log), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"-test.run=^TestAccessLogCommandRequiresCompleteJudgmentInputs$", "--", "-log", logPath, "-judge"}
+			for _, input := range []struct{ flag, name, text string }{
+				{"-mix", "mix.txt", c.mix}, {"-summary", "summary.json", c.summary},
+			} {
+				if input.text != "" {
+					path := filepath.Join(dir, input.name)
+					if err := os.WriteFile(path, []byte(input.text), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					args = append(args, input.flag, path)
+				}
+			}
+			cmd := exec.Command(executable, append(args, c.args...)...)
+			cmd.Env = append(os.Environ(), "LOADTEST_ACCESSLOG_COMMAND_TEST=1")
+			output, err := cmd.CombinedOutput()
+			text := string(output)
+			if (err != nil) != c.fail {
+				t.Fatalf("exit error %v, want failure %t; output:\n%s", err, c.fail, text)
+			}
+			if c.fail && !c.verdict && (strings.Contains(text, "routes fail the read limits") || strings.Contains(text, "PASS:")) {
+				t.Errorf("invalid judgment inputs produced a route verdict:\n%s", text)
+			}
+			if c.verdict && !strings.Contains(text, "routes fail the read limits") {
+				t.Errorf("route failure was not distinct from malformed input:\n%s", text)
+			}
+			if c.want != "" && !strings.Contains(text, c.want) {
+				t.Errorf("output lacks %q:\n%s", c.want, text)
+			}
+		})
+	}
+}
+
+func TestAccessLogReportKeepsUnmappedAndMissingOffersUnknown(t *testing.T) {
+	t.Parallel()
+	lines := judgedLines(t, accessLogOf("/api/v1/whoami", 1, func(int) int64 { return 2 }, ok))
+	mix := mustMix(t, "1 cli agent GET /api/v1/whoami\n1 pod agent GET /api/v1/whoami\n")
+	for _, c := range []struct {
+		name string
+		mix  *routeMix
+	}{
+		{"without a mapping", nil},
+		{"missing one mapped count", &mix},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rows := accessReport(lines, c.mix, map[string]int{"cli GET /api/v1/whoami": 1000})
+			if len(rows) != 1 || rows[0].Offered != -1 {
+				t.Errorf("report rows %+v, want the offered count unknown", rows)
+			}
+		})
 	}
 }

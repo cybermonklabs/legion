@@ -78,6 +78,8 @@ const tables = [
   "broadcasts",
   "comment_fallback_copies",
   "comments",
+  "comment_scope_facts",
+  "comment_scope_dependencies",
   "kept_delivery_expiries",
   "delivery_intents",
   "asks",
@@ -343,6 +345,7 @@ const kept: Readonly<Record<string, string>> = {
   agent_activity_fill: keptFillOwed,
   user_agent_unread_fill: keptFillOwed,
   comment_anchor_artifacts_fill: keptFillOwed,
+  comment_scope_facts_fill: keptFillOwed,
   session_projects_filled: "marks a fill done",
   search_coverage_filled:
     "marks a fill done, without which GET /api/v1/search/coverage answers 503",

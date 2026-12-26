@@ -48,8 +48,8 @@ func TestAnAgentsConversationOwnsTheFilesUploadedToIt(t *testing.T) {
 	if served.Code != http.StatusOK || !bytes.Equal(served.Body.Bytes(), image) {
 		t.Fatalf("serve by slug: status=%d, %d body bytes, want 200 with the image", served.Code, served.Body.Len())
 	}
-	if got := served.Header().Get("Cache-Control"); got != "private, max-age=31536000, immutable" {
-		t.Errorf("Cache-Control %q, want private, max-age=31536000, immutable", got)
+	if got := served.Header().Get("Cache-Control"); got != taggedAnswerCacheControl {
+		t.Errorf("Cache-Control %q, want %q", got, taggedAnswerCacheControl)
 	}
 	if got := served.Header().Get("ETag"); got != files.SHA256(image) {
 		t.Errorf("ETag %q, want the bytes' sha256", got)

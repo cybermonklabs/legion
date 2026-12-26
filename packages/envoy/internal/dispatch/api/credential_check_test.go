@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -451,6 +452,74 @@ func TestALiveSocketWhoseUpgradeReadOutlastsACheckStillOpens(t *testing.T) {
 	checkedThrough(t, pair.b.served, pair.b.clock, arrived.Add(2*check), 1, check, 1)
 	if !client.open() {
 		t.Fatalf("the live socket closed at its first check after its upgrade resolved: %v", client.err)
+	}
+}
+
+func TestADelayedLiveUpgradeNamesTheAdmittedScopesNotABackgroundCheck(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	pair := newCheckPair(t, check)
+	id, secret := pair.mint(t, map[string]any{
+		"name": "the delayed upgrade's token", "scopes": []string{model.ScopePerson, model.ScopeApprove},
+	})
+	lock, err := pair.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { _ = lock.Rollback(context.Background()) })
+	if _, err := lock.Exec(t.Context(), `lock table server_processes in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	start := pair.b.clock.Now()
+	upgrade := dialHeld(t, pair.b.wsURL("/ws/live?"+contracts.LiveSocketWebBuildParam+"=/assets/index-held.js"), withBearer(secret))
+	waitUntil(t, "the admitted upgrade to wait on the build-registry gate", func() bool { return lockWaiters(t, pair.database) > 0 })
+	if response := pair.a.serve(t, http.MethodPatch, "/api/v1/me/agent-tokens/"+id,
+		map[string]any{"scopes": []string{model.ScopePerson}}, pair.cookie); response.Code != http.StatusOK {
+		t.Fatalf("edit the token's scopes: %d %s", response.Code, response.Body.String())
+	}
+	pair.b.cache.ForgetToken(id)
+	checkedThrough(t, pair.b.served, pair.b.clock, start.Add(check), 2, check, 1)
+	select {
+	case <-upgrade.answered:
+		t.Fatal("the upgrade answered before the build-registry gate opened")
+	default:
+	}
+	if err := lock.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the delayed upgrade's 101", upgrade.answered)
+	if upgrade.err != nil || upgrade.response == nil || upgrade.response.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("the delayed upgrade answered %v (%v), want 101", upgrade.response, upgrade.err)
+	}
+	testcleanup.Add(t, func() { _ = upgrade.conn.Close() })
+	want := map[string]any{
+		"kind": "agent", "person": checkPerson, "scopes": []any{"person", "approve"}, "sign_in_required": false,
+	}
+	if problem := callerheadertest.Difference(upgrade.response.Header.Values(callerheadertest.Header), want); problem != "" {
+		t.Error(problem)
+	}
+	var admitted *liveSocket
+	waitUntil(t, "the admitted socket to register", func() bool {
+		all := pair.b.served.liveSockets.all()
+		if len(all) != 1 {
+			return false
+		}
+		admitted = all[0]
+		return true
+	})
+	if !slices.Equal(admitted.caller.Credential.Scopes, []string{model.ScopePerson, model.ScopeApprove}) {
+		t.Errorf("the socket was admitted under %v, want person and approve", admitted.caller.Credential.Scopes)
+	}
+	client := (&socketClient{conn: upgrade.conn, frames: make(chan []byte, 4096), ended: make(chan struct{})}).read()
+	if response := pair.a.serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.cookie); response.Code != http.StatusNoContent {
+		t.Fatalf("revoke the admitted token: %d %s", response.Code, response.Body.String())
+	}
+	pair.b.cache.ForgetToken(id)
+	next := pair.b.clock.Now().Add(check)
+	awaitArmedAt(t, pair.b.clock, "the revoked socket's next check", next)
+	pair.b.clock.Set(next)
+	if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
+		t.Errorf("the later revoked token closed with %d, want 1008", closed.Code)
 	}
 }
 

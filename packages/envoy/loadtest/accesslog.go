@@ -241,7 +241,7 @@ func summaryOffered(path string) (map[string]int, error) {
 	var summary struct {
 		Requests struct {
 			Routes map[string]struct {
-				Count int `json:"count"`
+				Count *int `json:"count"`
 			} `json:"routes"`
 		} `json:"requests"`
 	}
@@ -250,7 +250,9 @@ func summaryOffered(path string) (map[string]int, error) {
 	}
 	offered := make(map[string]int, len(summary.Requests.Routes))
 	for name, r := range summary.Requests.Routes {
-		offered[name] = r.Count
+		if r.Count != nil {
+			offered[name] = *r.Count
+		}
 	}
 	return offered, nil
 }
@@ -281,13 +283,17 @@ func accessReport(lines []accessLine, mix *routeMix, offered map[string]int) []r
 			if !slices.Contains(order, route) {
 				order = append(order, route)
 			}
-			offers[route] += offered[rt.Name]
+			if count, ok := offered[rt.Name]; !ok {
+				offers[route] = -1
+			} else if offers[route] >= 0 {
+				offers[route] += count
+			}
 		}
 	}
 	rows := make([]routeReport, 0, len(order))
 	for _, route := range order {
 		known := -1
-		if offered != nil {
+		if mix != nil && offered != nil {
 			known = offers[route]
 		}
 		rows = append(rows, reportRoute(route, byRoute[route], known))
@@ -340,6 +346,9 @@ func runAccessLog(args []string) error {
 	if *logPath == "" {
 		return errors.New("-log is required")
 	}
+	if *judge && *summaryPath != "" && *mixPath == "" {
+		return errors.New("-judge with -summary requires -mix to map the offered counts to Dispatch routes")
+	}
 	var from, to time.Time
 	var err error
 	if *fromFlag != "" {
@@ -366,6 +375,13 @@ func runAccessLog(args []string) error {
 			return err
 		}
 	}
+	if *judge && offered != nil {
+		for _, rt := range mix.Routes {
+			if _, ok := offered[rt.Name]; !ok {
+				return fmt.Errorf("-summary holds no offered count for mix route %q", rt.Name)
+			}
+		}
+	}
 	f, err := os.Open(*logPath)
 	if err != nil {
 		return err
@@ -376,6 +392,9 @@ func runAccessLog(args []string) error {
 		return fmt.Errorf("%s: %w", *logPath, err)
 	}
 	rows := accessReport(lines, mix, offered)
+	if *judge && (len(rows) == 0 || len(lines) == 0) {
+		return errors.New("cannot judge an empty route set: no request lines fall in the selected window")
+	}
 	failed := 0
 	if *judge {
 		for i := range rows {

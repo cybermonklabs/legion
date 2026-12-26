@@ -3,15 +3,20 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
+	"math/big"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -619,14 +624,12 @@ func raceTheFill(t *testing.T, rig *anchorArtifactsRig, what, statement string, 
 	t.Helper()
 	holder := beginRowTx(t, rig.database)
 	execNamed(t, holder, what, statement, arguments...)
-	answered := raceBehind(t, rig.database, holder, "a batch of the fill", func(ctx context.Context, conn *pgx.Conn) error {
-		var taken int
-		return conn.QueryRow(ctx, `select comment_anchor_artifacts_fill_batch(100000)`).Scan(&taken)
-	})
-	commitTx(t, holder, "the write racing the fill")
-	if err := testwait.Receive(t, "the batch of the fill that raced the write", answered); err != nil {
-		t.Fatalf("the batch of the fill that raced the write: %v", err)
+	var taken int
+	err := rig.database.Pool.QueryRow(testwait.Context(t), `select comment_anchor_artifacts_fill_batch(100000)`).Scan(&taken)
+	if !store.ReadSQLState(err).Is("55P03") {
+		t.Fatalf("the fill batch beside an uncommitted writer returned (%d, %v), want NOWAIT 55P03", taken, err)
 	}
+	commitTx(t, holder, "the write racing the fill")
 	fillAnchorArtifacts(t, rig.database)
 }
 
@@ -725,19 +728,6 @@ func TestTheAnchorArtifactsTableEqualsTheCommentsAfterEachWrite(t *testing.T) {
 	}
 }
 
-// TestAFillBatchThatADeadlockWithACommentNodesWriteEndsRunsAgain holds the boot's fill of
-// comment_anchor_artifacts (store.FillCommentAnchorArtifacts) beside refs.CommentWrite, which the
-// block-index tick and the graph backfill run in serving processes while a booting process fills,
-// and which updates many comments' rows in one statement. A batch of the fill takes its comments'
-// rows `for share` in id order; the write takes them in its update's plan order, which need not be
-// id order. Here the write's transaction holds the later of two comments first, as its update does
-// where its plan takes that row first, the batch takes the earlier and queues behind the later, and
-// the write's update then asks for the earlier: Postgres ends the batch, which began to wait first,
-// with SQLSTATE 40P01. The fill runs the batch again once the write commits and ends done, the
-// write names both comments' nodes, and comment_anchor_artifacts equals the comments' anchors.
-//
-// Negative control: fillInBatches returning a deadlocked batch's error rather than running the
-// batch again: the fill fails with SQLSTATE 40P01.
 func TestAFillBatchThatADeadlockWithACommentNodesWriteEndsRunsAgain(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -752,16 +742,12 @@ func TestAFillBatchThatADeadlockWithACommentNodesWriteEndsRunsAgain(t *testing.T
 		t.Fatalf("read an event of the issue to name as the write's cause: %v", err)
 	}
 	deadlocks := databaseDeadlocks(t, rig.database)
-
 	write := beginRowTx(t, rig.database)
-	execNamed(t, write, "hold the later comment's row, as the write's update holds it where its plan takes it first",
-		`select 1 from comments where id = $1 for update`, later)
-	filled := make(chan error, 1)
-	go func() {
-		_, err := rig.database.FillCommentAnchorArtifacts(ctx)
-		filled <- err
-	}()
-	storetest.WaitForLockWaiters(t, write, 1)
+	execNamed(t, write, "hold the later comment's row before the fill", `select 1 from comments where id = $1 for update`, later)
+	var taken int
+	if err := rig.database.Pool.QueryRow(ctx, `select comment_anchor_artifacts_fill_batch(100000)`).Scan(&taken); !store.ReadSQLState(err).Is("55P03") {
+		t.Fatalf("busy fill batch = (%d, %v), want NOWAIT 55P03 without queuing", taken, err)
+	}
 	nodes, err := refs.CommentsNamingNoNode(ctx, write, []string{earlier, later}, []int64{cause, cause})
 	if err != nil {
 		t.Fatalf("read the comments that name no node: %v", err)
@@ -770,16 +756,13 @@ func TestAFillBatchThatADeadlockWithACommentNodesWriteEndsRunsAgain(t *testing.T
 		nodes.Queue(b)
 		return nil
 	}); err != nil {
-		t.Fatalf("the comment nodes' write, which asks for the earlier comment's row the batch holds: %v", err)
+		t.Fatalf("the comment nodes' write after the fill backed off: %v", err)
 	}
 	commitTx(t, write, "the comment nodes' write")
-	if err := testwait.Receive(t, "the fill beside the comment nodes' write", filled); err != nil {
-		t.Fatalf("the fill beside the comment nodes' write: %v", err)
+	fillAnchorArtifacts(t, rig.database)
+	if counted := databaseDeadlocks(t, rig.database); counted != deadlocks {
+		t.Fatalf("deadlocks grew from %d to %d under nonblocking fill", deadlocks, counted)
 	}
-	testwait.Until(t, "Postgres to count the deadlock that ended the batch", func() (int64, bool) {
-		counted := databaseDeadlocks(t, rig.database)
-		return counted, counted > deadlocks
-	})
 	var named int
 	if err := rig.database.Pool.QueryRow(ctx, `select count(*) from comments where id = any($1::uuid[]) and node_kind is not null`,
 		[]string{earlier, later}).Scan(&named); err != nil {
@@ -788,7 +771,7 @@ func TestAFillBatchThatADeadlockWithACommentNodesWriteEndsRunsAgain(t *testing.T
 	if named != 2 {
 		t.Fatalf("%d of the two comments name their node after the write, want 2", named)
 	}
-	requireAnchorArtifactsKept(t, rig.database, "the fill and the comment nodes' write")
+	requireAnchorArtifactsKept(t, rig.database, "the nonblocking fill and the comment nodes' write")
 }
 
 func databaseDeadlocks(t *testing.T, database *store.Store) int64 {
@@ -799,4 +782,225 @@ func databaseDeadlocks(t *testing.T, database *store.Store) int64 {
 		t.Fatalf("read the database's deadlock count: %v", err)
 	}
 	return counted
+}
+
+func TestTheCommentAnchorFillNeverQueuesBehindAnOverlappingSuggestionWrite(t *testing.T) {
+	t.Parallel()
+	rig := newAnchorArtifactsRig(t)
+	earlier := createThreadComment(t, rig.handler, rig.issue, map[string]any{
+		"body": "The narrower replacement.", "anchor": map[string]any{"artifact": "spec", "quote": "fox"},
+		"suggestion": map[string]string{"replace_with": "cat"},
+	}, "alice")
+	later := createThreadComment(t, rig.handler, rig.issue, map[string]any{
+		"body": "The overlapping replacement.", "anchor": map[string]any{"artifact": "spec", "quote": "brown fox"},
+		"suggestion": map[string]string{"replace_with": "brown dog"},
+	}, "alice")
+	const first = "00000000-0000-4000-8000-000000000001"
+	insertCommentAsBaseWithID(t, rig.database.Pool, first, rig.issue, storedAnchor(t, rig.spec, "quick", ""))
+	oweTheAnchorFill(t, rig.database)
+	reached, release := make(chan struct{}), make(chan struct{})
+	var reachedOnce sync.Once
+	let := sync.OnceFunc(func() { close(release) })
+	defer let()
+	request := newDispatchRequest(t, http.MethodPost, "/api/v1/comments/"+later.ID+"/accept", nil, "alice")
+	request = request.WithContext(store.WithBeforeCommit(request.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		var orphaned bool
+		if err := tx.QueryRow(ctx, `select coalesce((anchor->>'orphaned')::boolean, false) from comments where id = $1`, earlier.ID).Scan(&orphaned); err != nil {
+			return err
+		}
+		if !orphaned {
+			return nil
+		}
+		reachedOnce.Do(func() { close(reached) })
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}))
+	written := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, request)
+		written <- response
+	}()
+	testwait.Receive(t, "the actual overlapping suggestion writer before its commit", reached)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	conn, err := rig.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	filled := make(chan error, 1)
+	go func() {
+		var taken int
+		filled <- conn.QueryRow(ctx, `select comment_anchor_artifacts_fill_batch(100000)`).Scan(&taken)
+	}()
+	var fillErr error
+	testwait.Until(t, "the fill to refuse the busy source batch without queuing", func() (bool, bool) {
+		select {
+		case fillErr = <-filled:
+			return true, true
+		default:
+		}
+		var queued bool
+		if err := rig.database.Pool.QueryRow(testwait.Context(t),
+			`select cardinality(pg_blocking_pids($1)) > 0`, conn.Conn().PgConn().PID()).Scan(&queued); err != nil {
+			t.Fatal(err)
+		}
+		if queued {
+			t.Error("the comment-source fill queued a blocking row lock behind the overlapping suggestion writer")
+			cancel()
+			fillErr = testwait.Receive(t, "the cancelled queued fill batch", filled)
+			return false, true
+		}
+		return false, false
+	})
+	var refused *pgconn.PgError
+	if !errors.As(fillErr, &refused) || refused.Code != "55P03" {
+		t.Errorf("busy fill batch returned %v, want NOWAIT refusal 55P03", fillErr)
+	}
+	var cursor *string
+	var kept int
+	if err := rig.database.Pool.QueryRow(testwait.Context(t),
+		`select id::text, (select count(*) from comment_anchor_artifacts) from comment_anchor_artifacts_fill`).Scan(&cursor, &kept); err != nil {
+		t.Fatal(err)
+	}
+	if cursor != nil || kept != 0 {
+		t.Errorf("an aborted batch advanced its cursor to %v or wrote %d rows, want an unchanged empty projection and null cursor", cursor, kept)
+	}
+	let()
+	wantStatus(t, "accept the overlapping suggestion beside the refused fill", testwait.Receive(t, "the overlapping suggestion's answer", written), http.StatusOK)
+	fillAnchorArtifacts(t, rig.database)
+	requireAnchorArtifactsKept(t, rig.database, "the refused batch's retry after the overlapping suggestion committed")
+}
+
+func TestAnOverlappingSuggestionWaitsForOneCompleteCommentAnchorFillBatch(t *testing.T) {
+	t.Parallel()
+	rig := newAnchorArtifactsRig(t)
+	earlier := createThreadComment(t, rig.handler, rig.issue, map[string]any{
+		"body": "The narrower replacement.", "anchor": map[string]any{"artifact": "spec", "quote": "fox"},
+		"suggestion": map[string]string{"replace_with": "cat"},
+	}, "alice")
+	later := createThreadComment(t, rig.handler, rig.issue, map[string]any{
+		"body": "The overlapping replacement.", "anchor": map[string]any{"artifact": "spec", "quote": "brown fox"},
+		"suggestion": map[string]string{"replace_with": "brown dog"},
+	}, "alice")
+	oweTheAnchorFill(t, rig.database)
+	batch := beginRowTx(t, rig.database)
+	var taken int
+	if err := batch.QueryRow(testwait.Context(t), `select comment_anchor_artifacts_fill_batch(100000)`).Scan(&taken); err != nil || taken < 2 {
+		t.Fatalf("take the fill's complete source batch: %d, %v", taken, err)
+	}
+	written := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		written <- dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+later.ID+"/accept", nil, "alice")
+	}()
+	storetest.WaitForLockWaiters(t, batch, 1)
+	commitTx(t, batch, "the complete fill batch that the serving suggestion writer waits behind")
+	wantStatus(t, "accept the overlapping suggestion after the fill's one batch",
+		testwait.Receive(t, "the overlapping suggestion's answer after the fill committed", written), http.StatusOK)
+	read := readThreadComment(t, rig.handler, earlier.ID)
+	if read.Anchor == nil || !read.Anchor.Orphaned {
+		t.Fatalf("the overlapping suggestion left the narrower anchor %#v, want it orphaned", read.Anchor)
+	}
+	fillAnchorArtifacts(t, rig.database)
+	requireAnchorArtifactsKept(t, rig.database, "the fill-first lock order with the actual overlapping suggestion writer")
+}
+
+func TestTheCommentAnchorFillCannotMakeAnOverlappingSuggestionTheDeadlockVictim(t *testing.T) {
+	t.Parallel()
+	rig := newAnchorArtifactsRig(t)
+	one := createThreadComment(t, rig.handler, rig.issue, map[string]any{
+		"body": "The narrower replacement.", "anchor": map[string]any{"artifact": "spec", "quote": "fox"},
+		"suggestion": map[string]string{"replace_with": "cat"},
+	}, "alice")
+	two := createThreadComment(t, rig.handler, rig.issue, map[string]any{
+		"body": "The overlapping replacement.", "anchor": map[string]any{"artifact": "spec", "quote": "brown fox"},
+		"suggestion": map[string]string{"replace_with": "brown dog"},
+	}, "alice")
+	accepted, refreshed := one, two
+	if accepted.ID > refreshed.ID {
+		accepted, refreshed = refreshed, accepted
+	}
+	low, high := uuid.MustParse(accepted.ID), uuid.MustParse(refreshed.ID)
+	middle := new(big.Int).Add(new(big.Int).SetBytes(low[:]), new(big.Int).SetBytes(high[:]))
+	middle.Rsh(middle, 1)
+	gateID := uuid.UUID(middle.FillBytes(make([]byte, 16))).String()
+	if gateID <= accepted.ID || gateID >= refreshed.ID {
+		t.Fatal("the two suggestions' UUIDs leave no row between them")
+	}
+	insertCommentAsBaseWithID(t, rig.database.Pool, gateID, rig.issue, storedAnchor(t, rig.spec, "quick", ""))
+	execNamed(t, rig.database.Pool, "keep the gate comment outside the open-anchor refresh", `update comments set resolved = true where id = $1`, gateID)
+	oweTheAnchorFill(t, rig.database)
+	gate := beginRowTx(t, rig.database)
+	execNamed(t, gate, "hold the row between the two suggestions", `select 1 from comments where id = $1 for update`, gateID)
+	ctx := testwait.Context(t)
+	connection, err := rig.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Release()
+	fillPID := connection.Conn().PgConn().PID()
+	filled := make(chan error, 1)
+	go func() {
+		var taken int
+		filled <- connection.QueryRow(ctx, `select comment_anchor_artifacts_fill_batch(100000)`).Scan(&taken)
+	}()
+	finished := false
+	var fillErr error
+	testwait.Until(t, "the fill to refuse the whole batch or reach the middle row after locking the accepted suggestion", func() (bool, bool) {
+		select {
+		case fillErr = <-filled:
+			finished = true
+			return true, true
+		default:
+		}
+		var queued bool
+		if err := rig.database.Pool.QueryRow(ctx, `select cardinality(pg_blocking_pids($1)) > 0`, fillPID).Scan(&queued); err != nil {
+			t.Fatal(err)
+		}
+		return queued, queued
+	})
+	written := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		written <- dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+accepted.ID+"/accept", nil, "alice")
+	}()
+	var response *httptest.ResponseRecorder
+	if finished {
+		var refused *pgconn.PgError
+		if !errors.As(fillErr, &refused) || refused.Code != "55P03" {
+			t.Fatalf("the fill's refusal before the writer returned %v, want 55P03", fillErr)
+		}
+		response = testwait.Receive(t, "the overlapping suggestion while the middle row remains held", written)
+	} else {
+		testwait.Until(t, "the actual overlapping suggestion writer to wait for the accepted comment the fill holds", func() (int, bool) {
+			select {
+			case response = <-written:
+				t.Fatalf("the serving suggestion answered %d before waiting for the fill: %s", response.Code, response.Body.String())
+			default:
+			}
+			var queued int
+			if err := rig.database.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
+				where datname = current_database() and $1::integer = any(pg_blocking_pids(pid))`, fillPID).Scan(&queued); err != nil {
+				t.Fatal(err)
+			}
+			return queued, queued > 0
+		})
+	}
+	if err := gate.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !finished {
+		fillErr = testwait.Receive(t, "the source batch after its middle row was released", filled)
+		response = testwait.Receive(t, "the serving suggestion after the fill requested the refreshed comment", written)
+		if fillErr != nil {
+			t.Logf("the old blocking fill's batch ended with %v", fillErr)
+		}
+	}
+	wantStatus(t, "the overlapping suggestion when its wait began before the fill's conflicting wait", response, http.StatusOK)
+	fillAnchorArtifacts(t, rig.database)
+	requireAnchorArtifactsKept(t, rig.database, "the serving-writer-victim wait order")
 }

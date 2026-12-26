@@ -116,6 +116,7 @@ go_test(
         "closure_link_kinds_test.go",
         "closure_moved_lens_test.go",
         "closure_test.go",
+        "comment_hydration_facts_test.go",
         "decision_nodes_test.go",
         "decisions_document_test.go",
         "derived_test.go",

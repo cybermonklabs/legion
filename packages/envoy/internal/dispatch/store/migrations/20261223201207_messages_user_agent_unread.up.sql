@@ -1,6 +1,6 @@
 -- 20261223201207_messages_user_agent_unread.up.sql
 --
--- Keeps 20261223201206's user_agent_unread in step with messages (dispatch://INFRA-7293): each
+-- Keeps 20261223201206's user_agent_unread in step with messages: each
 -- reply inserted, whoever wrote it, each update of created_at, author, in_reply_to, target or
 -- issue_key, each delete, and a truncate, whose statement trigger takes priority_members_lock
 -- before it clears the table, as kept_values_settle does before its first kept row
@@ -18,7 +18,8 @@
 --   - for an update or a delete, the pair its old row counted for, resolved at the statement
 --     (user_agent_unread_pair_of);
 --   - seeds (user_agent_unread_owe_seed), messages whose roots the settle resolves afresh, guards
---     and counts: an inserted reply's parent; an updated message itself; and for a change of
+--     and counts: an inserted reply's parent, and the inserted reply's own id as a publication;
+--     an updated message itself; and for a change of
 --     in_reply_to, author, target or issue_key, or a delete, the old and new parents too, so the
 --     settle counts the pairs those chains reach when it runs, even where another transaction moved
 --     or retargeted them after the statement;
@@ -30,11 +31,14 @@
 --     old-view climb there.
 --
 -- A reply's insert, and an update of created_at alone, take their guards shared; a change of
--- in_reply_to, author, target or issue_key, and a delete, take theirs exclusive. A root's insert
--- fires neither trigger: it moves no count, and no other transaction can see it to write under it
--- before it commits. So it is never marked inserted, and a root this transaction inserts and then
--- changes climbs in the old view to itself: one more exclusive guard than its chain needs, never
--- one fewer.
+-- in_reply_to, author, target or issue_key, and a delete, take theirs exclusive. A reply's insert
+-- also guards its own id shared, so a read by id of it, which takes that id's guard exclusive
+-- while the message is not there, never settles without seeing it, nor it without the read. A
+-- root's insert fires neither trigger: it moves no count, and no other transaction can see it to
+-- write under it before it commits. So it is never marked inserted, and a root this transaction
+-- inserts and then changes climbs in the old view to itself: one more exclusive guard than its
+-- chain needs, never one fewer, and the guard of its own id that such a read needs where the change
+-- makes it a reply.
 --
 -- Every delete fires, whatever the message: in_reply_to's foreign key (0013, no action) lets a
 -- message go only with its descendants or once they are moved, and the settle climbs in the old
@@ -55,6 +59,7 @@ begin
     insert into pg_temp.user_agent_unread_parents (node, parent, inserted) values (new.id, null, true)
       on conflict (node) do nothing;
     perform public.user_agent_unread_owe_seed(new.in_reply_to, '', false, false);
+    perform public.user_agent_unread_owe_seed(new.id, '', false, true);
     return null;
   end if;
   if tg_op = 'DELETE' then

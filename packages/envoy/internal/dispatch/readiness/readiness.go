@@ -21,6 +21,7 @@ const (
 	PassAgentProjectionFill        = "agent-projection-fill"
 	PassUserAgentUnreadFill        = "user-agent-unread-fill"
 	PassCommentAnchorArtifactsFill = "comment-anchor-artifacts-fill"
+	PassCommentScopeFactsFill      = "comment-scope-facts-fill"
 	PassDecisionsPhase1            = "decisions-phase-1"
 	PassParentStatusRepair         = "parent-status-repair"
 	PassProjectOwners              = "project-owners"
@@ -142,6 +143,9 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 		{name: PassCommentAnchorArtifactsFill, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
 			args:  []any{PassCommentAnchorArtifactsFill, build.ReleaseBuild}},
+		{name: PassCommentScopeFactsFill, table: "release_pass_receipts",
+			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
+			args:  []any{PassCommentScopeFactsFill, build.ReleaseBuild}},
 		{name: PassDecisionsPhase1, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
 			args:  []any{PassDecisionsPhase1, build.ReleaseBuild}, skip: build.HoldDecisionsStep},

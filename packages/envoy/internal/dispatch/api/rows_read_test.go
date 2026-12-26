@@ -25,9 +25,9 @@ import (
 )
 
 type relationReads struct {
-	heap, entries float64
-	indexes       map[string]bool
-	seqScan       bool
+	heap, entries, scans float64
+	indexes              map[string]bool
+	seqScan              bool
 }
 
 type planReads map[string]*relationReads
@@ -48,6 +48,13 @@ func (p planReads) heap(relation string) int {
 	return 0
 }
 
+func (p planReads) scans(relation string) int {
+	if reads := p[relation]; reads != nil {
+		return int(math.Round(reads.scans))
+	}
+	return 0
+}
+
 // String names every table read, with its heap rows, its index entries and the indexes read.
 func (p planReads) String() string {
 	if len(p) == 0 {
@@ -60,8 +67,8 @@ func (p planReads) String() string {
 		if reads.seqScan {
 			through = append(through, "a sequential scan")
 		}
-		parts = append(parts, fmt.Sprintf("%s %d heap rows, %d index entries (%s)",
-			relation, int(math.Round(reads.heap)), int(math.Round(reads.entries)), strings.Join(through, ", ")))
+		parts = append(parts, fmt.Sprintf("%s %d heap rows, %d index entries, %d scans/probes (%s)",
+			relation, int(math.Round(reads.heap)), int(math.Round(reads.entries)), int(math.Round(reads.scans)), strings.Join(through, ", ")))
 	}
 	return strings.Join(parts, "; ")
 }
@@ -73,40 +80,49 @@ var heapReadingScans = map[string]bool{
 func countReads(t testing.TB, plan json.RawMessage, into planReads) {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)
-	for _, node := range nodes {
-		switch {
-		case heapReadingScans[node.Type]:
-			reads := into.of(node.Relation)
-			reads.heap += (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck) * node.Loops
-			if node.Index != "" {
-				reads.entries += (node.Rows + node.RowsRemovedByFilter) * node.Loops
-				reads.indexes[node.Index] = true
-			}
-			reads.seqScan = reads.seqScan || node.Type == "Seq Scan"
-		case node.Type == "Index Only Scan":
-			reads := into.of(node.Relation)
-			reads.heap += node.HeapFetches
+	for at := range nodes {
+		countPlanRead(nodes, at, into)
+	}
+}
+
+func countPlanRead(nodes []explaintest.Node, at int, into planReads) {
+	node := nodes[at]
+	switch {
+	case heapReadingScans[node.Type]:
+		reads := into.of(node.Relation)
+		reads.scans += node.Loops
+		reads.heap += (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck) * node.Loops
+		if node.Index != "" {
 			reads.entries += (node.Rows + node.RowsRemovedByFilter) * node.Loops
 			reads.indexes[node.Index] = true
-		case node.Type == "Bitmap Index Scan":
-			relation := ""
-			for at := node.Parent; at >= 0 && relation == ""; at = nodes[at].Parent {
-				if nodes[at].Type == "Bitmap Heap Scan" {
-					relation = nodes[at].Relation
-				}
-			}
-			reads := into.of(relation)
-			reads.entries += node.Rows * node.Loops
-			reads.indexes[node.Index] = true
 		}
+		reads.seqScan = reads.seqScan || node.Type == "Seq Scan"
+	case node.Type == "Index Only Scan":
+		reads := into.of(node.Relation)
+		reads.scans += node.Loops
+		reads.heap += node.HeapFetches
+		reads.entries += (node.Rows + node.RowsRemovedByFilter) * node.Loops
+		reads.indexes[node.Index] = true
+	case node.Type == "Bitmap Index Scan":
+		relation := ""
+		for at := node.Parent; at >= 0 && relation == ""; at = nodes[at].Parent {
+			if nodes[at].Type == "Bitmap Heap Scan" {
+				relation = nodes[at].Relation
+			}
+		}
+		reads := into.of(relation)
+		reads.scans += node.Loops
+		reads.entries += node.Rows * node.Loops
+		reads.indexes[node.Index] = true
 	}
 }
 
 type statementReads struct {
-	sql             string
-	skipped         string
-	custom, generic planReads
-	answered        float64
+	sql                       string
+	skipped                   string
+	custom, generic           planReads
+	answered                  float64
+	customNodes, genericNodes []explaintest.Node
 }
 
 type requestReads struct {
@@ -206,6 +222,7 @@ func measureRequest(t testing.TB, database *store.Store, statements []storetest.
 func addReads(into, reads *relationReads) {
 	into.heap += reads.heap
 	into.entries += reads.entries
+	into.scans += reads.scans
 	into.seqScan = into.seqScan || reads.seqScan
 	for index := range reads.indexes {
 		into.indexes[index] = true
@@ -242,7 +259,7 @@ func measureStatement(t testing.TB, ctx context.Context, connection *pgxpool.Con
 	if _, err := connection.Exec(ctx, "begin transaction read only"); err != nil {
 		t.Fatalf("begin the measure's read-only transaction: %v", err)
 	}
-	result := conn.ExecParams(ctx, "explain (analyze, buffers, format json) "+statement.SQL, values, oids, formats, []int16{0}).Read()
+	result := conn.ExecParams(ctx, "explain (analyze, buffers, verbose, format json) "+statement.SQL, values, oids, formats, []int16{0}).Read()
 	if _, err := connection.Exec(ctx, "rollback"); err != nil {
 		t.Fatalf("roll the measure's transaction back: %v", err)
 	}
@@ -257,12 +274,14 @@ func measureStatement(t testing.TB, ctx context.Context, connection *pgxpool.Con
 		t.Fatalf("explain a statement the request sent answered %d rows, want 1\n%s", len(result.Rows), statement.SQL)
 	}
 	custom := explaintest.OnePlan(t, result.Rows[0][0])
+	read.customNodes = explaintest.Nodes(t, custom)
 	countReads(t, custom, read.custom)
 	if nodes := explaintest.Nodes(t, custom); len(nodes) > 0 {
 		read.answered = nodes[0].Rows * nodes[0].Loops
 	}
 	if len(oids) == 0 {
 		countReads(t, custom, read.generic)
+		read.genericNodes = read.customNodes
 		return
 	}
 	tx, err := connection.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
@@ -271,6 +290,7 @@ func measureStatement(t testing.TB, ctx context.Context, connection *pgxpool.Con
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	generic := explaintest.AnalyzedGenericPlan(t, ctx, tx, "list_pages_measured_"+strconv.Itoa(number), statement.SQL, typeNames, literals)
+	read.genericNodes = explaintest.Nodes(t, generic)
 	countReads(t, generic, read.generic)
 }
 

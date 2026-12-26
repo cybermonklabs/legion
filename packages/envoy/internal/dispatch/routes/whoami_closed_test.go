@@ -2,7 +2,6 @@ package routes
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -108,16 +107,11 @@ func TestAWhoamiWhoseClientLeftDuringTheSessionReadIsLoggedClosed(t *testing.T) 
 	}
 }
 
-// The control of TestAWhoamiWhoseClientLeftDuringTheSessionReadIsLoggedClosed: a session store that
-// fails under a live client is answered 500 IDENTITY_ERROR and logged a 5xx, never 499, and the
-// store's error is in the log on a WARN or ERROR line, so an operator reading a 500 of whoami can
-// tell what the read failed on.
-//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureAccessLog).
 func TestAWhoamiWhoseSessionStoreFailsIsStillAFault(t *testing.T) {
-	const storeFault = "the session store stopped answering the whoami fault control"
+	const storeFault = "whoami-backend-detail-must-not-be-logged"
 	handler := whoamiOnSessions(t, sessionReads{read: func(context.Context, string) (int64, bool, error) {
-		return 0, false, errors.New(storeFault)
+		return 0, false, fmt.Errorf("read a session using %s: %w", storeFault, context.DeadlineExceeded)
 	}})
 	logged := captureAccessLog(t)
 
@@ -130,13 +124,16 @@ func TestAWhoamiWhoseSessionStoreFailsIsStillAFault(t *testing.T) {
 			status, response.Code)
 	}
 
-	var logs []string
-	for line := range strings.Lines(logged.String()) {
-		if (strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR")) && strings.Contains(line, storeFault) {
-			logs = append(logs, line)
+	warnings := linesHolding(logged.String(), " level=WARN ")
+	if len(warnings) != 1 {
+		t.Fatalf("the live lookup fault wrote %d WARN lines, want one structured diagnosis:\n%s", len(warnings), logged.String())
+	}
+	for _, field := range []string{" route=/auth/whoami ", " code=IDENTITY_ERROR ", `sentinel="context deadline exceeded"`, "error.types="} {
+		if !strings.Contains(warnings[0], field) {
+			t.Errorf("the lookup diagnosis omits %s: %s", field, warnings[0])
 		}
 	}
-	if len(logs) == 0 {
-		t.Errorf("no WARN or ERROR line of the log names the session store's error %q, so nothing says what the 500 failed on:\n%s", storeFault, logged.String())
+	if strings.Contains(logged.String(), storeFault) {
+		t.Error("the lookup diagnosis includes raw backend detail")
 	}
 }

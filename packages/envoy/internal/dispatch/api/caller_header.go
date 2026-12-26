@@ -6,10 +6,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -34,12 +36,7 @@ func holdCaller(ctx context.Context, actor model.Actor, human bool) {
 	held.guard.Unlock()
 }
 
-// HoldSignedInPerson records login, the person a request's sign-in resolved, as the caller its
-// answer names, as optionalActor resolves a sign-in (signedInPerson). The routes package calls it
-// where it names that person on the request's access-log line: in its login, which resolves the
-// caller of POST /auth/logout, the RUM forward and the GitHub proxy, and in the GitHub link's start
-// and completion. GET /auth/whoami resolves its caller through optionalActor (pageLogin), which
-// holds it.
+// HoldSignedInPerson retains a successful foreground sign-in even when a later lookup fails.
 func HoldSignedInPerson(ctx context.Context, login string) {
 	holdCaller(ctx, signedInPerson(login), true)
 }
@@ -58,15 +55,26 @@ func (held *heldCaller) value(r *http.Request) (string, bool) {
 	return callerHeaderValue(meOf(r, actor, human)), true
 }
 
-// NameCaller serves handler, the whole chain of a mount that resolves a caller, through the writer
-// that names that caller on its answer (callerWriter), with the holder its resolution fills on the
-// request. It is outermost of the mount's writers, outside its access-log line, as the Link writer
-// of /api/v1 is (linkSuccessor): it sets the header when the status of whichever layer answered is
-// written - a refusal after the caller resolved, a keyed replay, a kept list answer, a 304, the
-// handler's own - and changes no byte of the body the line counts. register mounts every row of
-// the table and both sockets behind it; the routes package mounts its own routes that resolve a
-// caller behind it, GET /auth/whoami, POST /auth/logout, the RUM forward, the GitHub link's start
-// and completion and the GitHub proxy.
+// A 304 cannot remove caller fields cached by an earlier response (RFC 9111 section 4.3.4).
+// An unresolved credential therefore needs the full response to replace that metadata.
+func callerAllowsNotModified(r *http.Request) bool {
+	if r.Header.Get("Authorization") == "" && r.Header.Get("Cookie") == "" &&
+		r.Header.Get(identity.UserHeader) == "" && r.Header.Get(identity.IAPAssertionHeader) == "" {
+		return true
+	}
+	held, _ := r.Context().Value(heldCallerKey{}).(*heldCaller)
+	if held == nil {
+		return true
+	}
+	held.guard.Lock()
+	resolved := held.resolved
+	held.guard.Unlock()
+	return resolved
+}
+
+// NameCaller names the request's resolved caller without changing response bodies.
+// It must wrap all response writers so cached bodies and refusals use the current resolution.
+// Its cache policy must revalidate caller metadata even when the same credential's scopes change.
 func NameCaller(handler http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		answer := &callerWriter{ResponseWriter: w, request: r}
@@ -81,39 +89,64 @@ type callerWriter struct {
 	named   bool
 }
 
-func (w *callerWriter) name() {
+func (w *callerWriter) name(status int) {
 	if w.named {
 		return
 	}
 	w.named = true
-	if value, resolved := w.held.value(w.request); resolved {
-		w.Header()[callerHeader] = []string{value}
+	header := w.Header()
+	fields := [...]string{"Authorization", "Cookie", identity.UserHeader, identity.IAPAssertionHeader}
+	var varied [len(fields)]bool
+	for _, line := range header.Values("Vary") {
+		for member := range strings.SplitSeq(line, ",") {
+			member = strings.TrimSpace(member)
+			for index, field := range fields {
+				if strings.EqualFold(member, field) {
+					varied[index] = true
+				}
+			}
+		}
+	}
+	for index, field := range fields {
+		if !varied[index] {
+			header.Add("Vary", field)
+		}
+	}
+	value, resolved := w.held.value(w.request)
+	if !resolved {
+		delete(header, callerHeader)
 		return
 	}
-	delete(w.Header(), callerHeader)
+	header[callerHeader] = []string{value}
+	for _, line := range header.Values("Cache-Control") {
+		for directive := range strings.SplitSeq(line, ",") {
+			name, _, _ := strings.Cut(directive, "=")
+			if strings.EqualFold(strings.TrimSpace(name), "no-store") {
+				return
+			}
+		}
+	}
+	if status >= http.StatusBadRequest {
+		header.Set("Cache-Control", "private, no-store")
+	} else {
+		header.Set("Cache-Control", taggedAnswerCacheControl)
+	}
 }
 
-// WriteHeader names the caller on the answer's final status; an informational one (100 Continue)
-// carries no header of the answer.
 func (w *callerWriter) WriteHeader(status int) {
 	if status >= http.StatusOK {
-		w.name()
+		w.name(status)
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
-// Write names the caller for a handler that writes a body without a status of its own, which
-// net/http answers 200 for.
 func (w *callerWriter) Write(body []byte) (int, error) {
-	w.name()
+	w.name(http.StatusOK)
 	return w.ResponseWriter.Write(body)
 }
 
-// ReadFrom and Flush are forwarded as successorWriter forwards them, each naming the caller first,
-// since each can be the moment the answer's head goes out: a file's bytes are copied with
-// ReadFrom, and an event stream flushes.
 func (w *callerWriter) ReadFrom(body io.Reader) (int64, error) {
-	w.name()
+	w.name(http.StatusOK)
 	if from, ok := w.ResponseWriter.(io.ReaderFrom); ok {
 		return from.ReadFrom(body)
 	}
@@ -121,7 +154,7 @@ func (w *callerWriter) ReadFrom(body io.Reader) (int64, error) {
 }
 
 func (w *callerWriter) Flush() {
-	w.name()
+	w.name(http.StatusOK)
 	_ = http.NewResponseController(w.ResponseWriter).Flush()
 }
 

@@ -35,10 +35,10 @@ func TestASourcesQuestionMapIsKeptByTheBrowserForAMinute(t *testing.T) {
 		kind, id, cacheControl string
 		variesOnCookie         bool
 	}{
-		{"ask", blockAsk, "private, max-age=60", true},
-		{"comment", comment, "private, max-age=60", true},
-		{"message", message, "private, max-age=60", true},
-		{"artifact", issue.PrimaryArtifactID, "", false},
+		{"ask", blockAsk, taggedAnswerCacheControl, true},
+		{"comment", comment, taggedAnswerCacheControl, true},
+		{"message", message, taggedAnswerCacheControl, true},
+		{"artifact", issue.PrimaryArtifactID, taggedAnswerCacheControl, true},
 	} {
 		answer := dispatchRequest(t, handler, http.MethodGet,
 			"/api/v1/references/questions?kind="+read.kind+"&id="+read.id, nil, "alice")
@@ -63,11 +63,11 @@ func TestASourcesQuestionMapIsKeptByTheBrowserForAMinute(t *testing.T) {
 	if refused.Code != http.StatusNotFound {
 		t.Fatalf("the question map of a message on no document: status=%d body=%s, want 404", refused.Code, refused.Body.String())
 	}
-	if got := refused.Header().Get("Cache-Control"); got != "" {
-		t.Errorf("the 404 of a message on no document: Cache-Control=%q, want none", got)
+	if got := refused.Header().Get("Cache-Control"); got != "private, no-store" {
+		t.Errorf("the 404 of a message on no document: Cache-Control=%q, want private, no-store", got)
 	}
-	if variesOnCookie(refused.Header()) {
-		t.Errorf("the 404 of a message on no document: Vary=%q names Cookie, want it not named", refused.Header().Values("Vary"))
+	if !variesOnCookie(refused.Header()) {
+		t.Errorf("the 404 of a message on no document: Vary=%q missing Cookie", refused.Header().Values("Vary"))
 	}
 }
 

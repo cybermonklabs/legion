@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
@@ -48,6 +49,7 @@ var (
 var listPagesTests = []string{
 	"TestEveryV2AgentsPageAnswersTheNextSessionsWithNoneRepeatedOrLost",
 	"TestEveryV2ListPageWalkAnswersTheWholeListOnce",
+	"TestEveryQuotedCommentOnAColdPageSharesItsScopeAndPostFactRead",
 	"TestTheRowsReadMeasureCountsRowsAFilterDiscarded",
 	"TestTheV2AgentMarksReadTheSameRowsForTenThreadsAndTenThousand",
 	"TestTheV2AgentsPageAnswersEachReaderTheLiveOpenAskCount",
@@ -1783,6 +1785,48 @@ func commentLists(t *testing.T, database *store.Store, corpus listseed.Corpus) [
 	}
 }
 
+type crossPageReply struct {
+	document, quote string
+}
+
+func requireCrossPageCommentHydration(t *testing.T, response *httptest.ResponseRecorder, wanted map[string]crossPageReply, document bool) {
+	t.Helper()
+	page := decodeBody[struct {
+		Items []struct {
+			ID               string          `json:"id"`
+			QuestionDocument *string         `json:"question_document"`
+			ReplyBlock       *replyBlockRead `json:"reply_block"`
+		} `json:"items"`
+	}](t, response)
+	found := make(map[string]bool)
+	for _, row := range page.Items {
+		want, checked := wanted[row.ID]
+		if !checked {
+			continue
+		}
+		found[row.ID] = true
+		if row.QuestionDocument == nil || *row.QuestionDocument != want.document {
+			t.Errorf("cross-page reply %s resolves against %v, want %s", row.ID, row.QuestionDocument, want.document)
+		}
+		if want.quote == "" {
+			if row.ReplyBlock != nil {
+				t.Errorf("ordinary reply %s names a block: %+v", row.ID, row.ReplyBlock)
+			}
+			continue
+		}
+		if row.ReplyBlock == nil || row.ReplyBlock.Text != want.quote || row.ReplyBlock.Quote == nil ||
+			*row.ReplyBlock.Quote != want.quote || row.ReplyBlock.Occurrence == nil ||
+			*row.ReplyBlock.Occurrence != 0 || row.ReplyBlock.QuestionDocument.Document != want.document {
+			t.Errorf("cross-page reply %s lost its quote or scope: %+v", row.ID, row.ReplyBlock)
+		}
+	}
+	for id, want := range wanted {
+		if (strings.Contains(want.quote, "document") == document || want.quote == "" && !document) && !found[id] {
+			t.Errorf("offset-5000 page omits cross-page reply %s", id)
+		}
+	}
+}
+
 // TestTheV2CommentPageReadsAtMostItsPageOfRows: a page of the issue's 10,000 comments, of the
 // document's 10,000, and of the issue's kept to its document (artifact=) reads at most its page of
 // comment rows on both plans, its ids and total through the index of its list's order (the
@@ -1793,8 +1837,25 @@ func TestTheV2CommentPageReadsAtMostItsPageOfRows(t *testing.T) {
 	t.Parallel()
 	database, corpus := listPagesTemplate.open(t)
 	rig := newRecordedRig(t, database, testServerOptions{}, nil)
+	wanted := map[string]crossPageReply{
+		listseed.ID("issue-comment", 5005):    {document: corpus.AnchorDocument},
+		listseed.ID("issue-comment", 5015):    {document: corpus.AnchorDocument, quote: "Comment 1 on the issue."},
+		listseed.ID("document-comment", 5005): {document: corpus.BigDocument, quote: "Comment 1 on the document."},
+	}
 	const limit = 50
 	for _, list := range commentLists(t, database, corpus) {
+		owned := issueOwner(listseed.BigIssue)
+		if strings.Contains(list.path, "/artifacts/") {
+			owned = documentOwner(corpus.BigDocument)
+		}
+		live, err := readOwnerComments(context.Background(), database.Pool, owned, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		byID := make(map[string]model.Comment, len(live))
+		for _, comment := range live {
+			byID[comment.ID] = comment
+		}
 		if len(list.ids) <= 5000 {
 			t.Fatalf("%s holds %d comments: the corpus is not the one these pages are of", list.name, len(list.ids))
 		}
@@ -1810,8 +1871,17 @@ func TestTheV2CommentPageReadsAtMostItsPageOfRows(t *testing.T) {
 			if got := page.ids(); page.Total != len(list.ids) || !slices.Equal(got, want) {
 				t.Fatalf("%s answered %d comments of a total %d, want %d of %d: %v", what, len(got), page.Total, len(want), len(list.ids), firstItemDifference(got, want))
 			}
+			if offset == 5000 && list.table == commentsTable {
+				requireCrossPageCommentHydration(t, response, wanted, strings.Contains(list.path, "/artifacts/"))
+			}
 			reads.log(t, what)
 			requireHeapAtMost(t, reads, what, commentsTable, limit)
+			selected := make([]model.Comment, len(want))
+			for index, id := range want {
+				selected[index] = byID[id]
+			}
+			quoted, direct, legacy := selectedPageQuoteCounts(selected)
+			requireCommentHydrationBudget(t, reads, what, limit, quoted, direct, legacy, true)
 			if list.table != commentsTable {
 				requireHeapAtMost(t, reads, what, list.table, limit)
 			}
@@ -1825,6 +1895,68 @@ func TestTheV2CommentPageReadsAtMostItsPageOfRows(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestEveryQuotedCommentOnAColdPageSharesItsScopeAndPostFactRead(t *testing.T) {
+	t.Parallel()
+	database, corpus := listPagesTemplate.open(t)
+	ctx := testwait.Context(t)
+	sources := make([]string, maxListLimit)
+	for index := range sources {
+		sources[index] = listseed.ID("issue-comment", 20*index+21)
+	}
+	execNamed(t, database.Pool, "index distinct off-page quoted sources", `
+		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, created_at, made_at, changed_revision, changed_at)
+		select c.id, 'b1', 'comment/' || c.id::text || '#b1', 0, 'paragraph',
+		       encode(sha256(convert_to(c.body, 'UTF8')), 'hex'), c.body, c.created_at, c.created_at, 1, c.created_at
+		from comments c where c.id = any($1::uuid[])`, sources)
+	execNamed(t, database.Pool, "make every selected comment quote a distinct off-page source", `
+		with selected as materialized (
+			select c.id, row_number() over (order by c.created_at, c.id) as position
+			from comments c where c.issue_key = $1 order by c.created_at, c.id
+			limit $2 offset 5000
+		), paired as (
+			select selected.id, source.id as source_id from selected
+			join unnest($3::uuid[]) with ordinality as source(id, position) on source.position = selected.position - 5000
+		)
+		update comments c set anchor = null, ask_id = null, turn = null, reply_to = p.source_id,
+		       replies_to_block = 'comment/' || p.source_id::text || '#b1',
+		       replies_to_quote = source.body, replies_to_occurrence = 0,
+		       deleted_at = null, deleted_by = null
+		from paired p join comments source on source.id = p.source_id where c.id = p.id`,
+		listseed.BigIssue, maxListLimit, sources)
+	execNamed(t, database.Pool, "reserve an unquoted source", `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		values ('comment', $1, 'comment', 'author', 'live', now(), '{"kind":"user","id":"alice"}', 0)`, listseed.ID("issue-comment", 22))
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum (analyze, index_cleanup on)`); err != nil {
+		t.Fatal(err)
+	}
+	rig := newRecordedRig(t, database, testServerOptions{}, nil)
+	for _, limit := range []int{1, maxListLimit} {
+		target := fmt.Sprintf("/api/v2/issues/%s/comments?limit=%d&offset=5000", listseed.BigIssue, limit)
+		response, reads := rig.read(t, target, "alice")
+		wantStatus(t, "read an entirely quoted page", response, http.StatusOK)
+		page := decodeBody[struct {
+			Items []struct {
+				QuestionDocument *string         `json:"question_document"`
+				ReplyBlock       *replyBlockRead `json:"reply_block"`
+			} `json:"items"`
+		}](t, response)
+		if len(page.Items) != limit {
+			t.Fatalf("entirely quoted page has %d rows, want %d", len(page.Items), limit)
+		}
+		for _, comment := range page.Items {
+			block := comment.ReplyBlock
+			if comment.QuestionDocument == nil || *comment.QuestionDocument != corpus.AnchorDocument ||
+				block == nil || block.Quote == nil || block.Occurrence == nil || *block.Occurrence != 0 ||
+				block.Text != *block.Quote || block.QuestionDocument.Document != corpus.AnchorDocument {
+				t.Fatalf("quoted page lost scope, quote or marks: %+v", comment)
+			}
+		}
+		reads.log(t, target)
+		requireHeapAtMost(t, reads, target, commentsTable, limit)
+		requireCommentHydrationBudget(t, reads, target, limit, limit, 0, 0, true)
 	}
 }
 

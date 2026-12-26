@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The Dispatch list-load harness requires explicit personal-token files for foreign stacks before
+  reading local tokens or connecting. Access-log judgment rejects incomplete offered-count inputs
+  and empty measurement windows instead of reporting a pass, while report-only output preserves
+  unknown counts. The timed roster-end route includes the captured fixture's lag and reports a
+  terminal band rather than promising a nonempty final page. The lists recipe preserves the normal
+  quiet-node gate and explicit run overrides. After preserving run evidence it stops log writers
+  before archiving, includes the listener's final output, records archive checksums and membership,
+  and distinguishes a route verdict from a collection failure.
+time: 2026-12-26T05:50:00Z
+custom:
+  Issue: INFRA-7293

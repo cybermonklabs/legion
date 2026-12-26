@@ -24,13 +24,10 @@ insert into comment_anchor_artifacts_fill default values;
 -- such comment above the cursor deletes the row and answers 0, and so does a batch that finds no
 -- row, the fill being done.
 --
--- The cursor row is read `for update`, so two processes filling at once take different batches.
--- The batch takes its comments' rows `for share` before it reads what it writes, which waits for a
--- writer that holds one and then reads the row that writer committed, and holds back every later
--- update and delete of them until the batch commits: so the row it writes is the comment as it
--- stands, never one a writer changed after the batch read it, whose own trigger then wrote the
--- comment's row as it now stands, or deleted it. A batch run twice writes nothing the second time.
--- It writes no row of comments, so no trigger on comments runs for it.
+-- A writer may update overlapping suggestions in a different source-row order. Waiting for
+-- even one source row after holding another can make that serving writer a deadlock victim.
+-- NOWAIT aborts the whole statement, including its cursor, partial locks and projection writes;
+-- the release retry owner retries the unchanged batch under its cancellable deadline.
 create function comment_anchor_artifacts_fill_batch(size integer) returns integer language plpgsql as $$
 declare
   passed uuid;
@@ -60,7 +57,7 @@ begin
       from comments c
      where c.id = any(batch)
      order by c.id
-       for share
+       for share nowait
   )
   insert into comment_anchor_artifacts as kept (comment_id, issue_key, artifact_id, created_at)
   select locked.id, locked.issue_key, locked.artifact_id, locked.created_at

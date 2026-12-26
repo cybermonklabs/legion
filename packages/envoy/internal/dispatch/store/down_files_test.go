@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os/exec"
@@ -12,7 +13,9 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	pg_query "github.com/pganalyze/pg_query_go/v6"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -60,7 +63,7 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		if err != nil {
 			t.Fatalf("connect to apply %s: %v", migration.DownName, err)
 		}
-		applied := applyStatements(ctx, conn, pgmigrate.Statements(migration.Down))
+		applied := runDownFile(ctx, conn, migration.DownName, migration.Down)
 		_ = conn.Close(ctx)
 		ran = append(ran, migration.DownName)
 		if applied != nil {
@@ -83,6 +86,76 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		applyAgain(end)
 	}
 	return ran, failures
+}
+
+type downRunMode string
+
+const (
+	downInOneTransaction    downRunMode = "one transaction"
+	downOutsideATransaction downRunMode = "concurrent drop"
+	downOwnTransaction      downRunMode = "file-owned transaction"
+)
+
+func downRunModeOf(name, text string) (downRunMode, error) {
+	statements, err := parsedStatements(text)
+	if err != nil {
+		return "", fmt.Errorf("parse %s: %w", name, err)
+	}
+	own := false
+	for i, raw := range statements {
+		node := raw.GetStmt()
+		if drop := node.GetDropStmt(); drop.GetConcurrent() {
+			if len(statements) != 1 || drop.GetRemoveType() != pg_query.ObjectType_OBJECT_INDEX {
+				return "", fmt.Errorf("%s must contain only its concurrent index drop", name)
+			}
+			return downOutsideATransaction, nil
+		}
+		if transaction := node.GetTransactionStmt(); transaction != nil {
+			switch transaction.GetKind() {
+			case pg_query.TransactionStmtKind_TRANS_STMT_BEGIN, pg_query.TransactionStmtKind_TRANS_STMT_START:
+				if i != 0 || own {
+					return "", fmt.Errorf("%s must begin its transaction before any other statement", name)
+				}
+				own = true
+			case pg_query.TransactionStmtKind_TRANS_STMT_COMMIT:
+				if !own || i != len(statements)-1 || transaction.GetChain() {
+					return "", fmt.Errorf("%s must end its transaction with its final COMMIT", name)
+				}
+			default:
+				return "", fmt.Errorf("%s has unsupported transaction control %s", name, transaction.GetKind())
+			}
+		}
+	}
+	if own {
+		last := statements[len(statements)-1].GetStmt().GetTransactionStmt()
+		if last.GetKind() != pg_query.TransactionStmtKind_TRANS_STMT_COMMIT {
+			return "", fmt.Errorf("%s begins its transaction without a final COMMIT", name)
+		}
+		return downOwnTransaction, nil
+	}
+	return downInOneTransaction, nil
+}
+
+func runDownFile(ctx context.Context, conn *pgx.Conn, name, text string) error {
+	mode, err := downRunModeOf(name, text)
+	if err != nil {
+		return err
+	}
+	if mode == downInOneTransaction {
+		if _, err := conn.Exec(ctx, "begin"); err != nil {
+			return fmt.Errorf("begin %s: %w", name, err)
+		}
+	}
+	ran := runStatements(ctx, conn, text, psqlStops)
+	if ran == nil && mode == downInOneTransaction {
+		_, ran = conn.Exec(ctx, "commit")
+	}
+	if conn.PgConn().TxStatus() != 'I' {
+		if _, err := conn.Exec(ctx, "rollback"); err != nil {
+			return errors.Join(ran, fmt.Errorf("roll back %s: %w", name, err))
+		}
+	}
+	return ran
 }
 
 type downRange struct{ start, last, end int }
@@ -149,6 +222,30 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load the set the down files belong to: %v", err)
 	}
+	modes := map[downRunMode]int{}
+	topLevelLocks := 0
+	for _, migration := range migrations {
+		if migration.DownName == "" {
+			continue
+		}
+		mode, err := downRunModeOf(migration.DownName, migration.Down)
+		if err != nil {
+			t.Fatal(err)
+		}
+		modes[mode]++
+		statements, err := parsedStatements(migration.Down)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range statements {
+			if statement.GetStmt().GetLockStmt() != nil {
+				topLevelLocks++
+				break
+			}
+		}
+	}
+	t.Logf("parsed down-file modes: ordinary=%d concurrent-drop=%d file-owned=%d; files with top-level LOCK TABLE=%d",
+		modes[downInOneTransaction], modes[downOutsideATransaction], modes[downOwnTransaction], topLevelLocks)
 	ranges := downRanges(migrations, 8)
 	if len(ranges) == 0 {
 		t.Fatal("the loaded migration set contains no down files")
@@ -304,4 +401,99 @@ func checkCraftedDownFiles(t *testing.T, ctx context.Context, fsys fs.FS, parts 
 		failures = append(failures, partFailures...)
 	}
 	return ran, failures
+}
+
+func TestDownFilesUseTheirOperatorTransactionMode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, sql string
+		mode      downRunMode
+		fails     bool
+		column    bool
+		index     bool
+	}{
+		{"ordinary lock", "lock table down_mode_probe in access exclusive mode nowait; alter table down_mode_probe drop column b", downInOneTransaction, false, false, true},
+		{"ordinary late failure", "alter table down_mode_probe drop column b; select 1/0", downInOneTransaction, true, true, true},
+		{"file-owned transaction", "begin; alter table down_mode_probe drop column b; commit", downOwnTransaction, false, false, true},
+		{"file-owned late failure", "begin; alter table down_mode_probe drop column b; select 1/0; commit", downOwnTransaction, true, true, true},
+		{"concurrent index drop", "drop index concurrently if exists down_mode_probe_idx", downOutsideATransaction, false, true, false},
+		{"comment-only no-op", "-- BEGIN; DROP INDEX CONCURRENTLY; LOCK TABLE;\n", downInOneTransaction, false, true, true},
+		{"quoted words and DO body", "select 'BEGIN; DROP INDEX CONCURRENTLY'; do $$ begin lock table down_mode_probe in access exclusive mode; end; $$", downInOneTransaction, false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mode, err := downRunModeOf(tc.name, tc.sql)
+			if err != nil || mode != tc.mode {
+				t.Fatalf("mode = %q, %v, want %q", mode, err, tc.mode)
+			}
+			ctx := t.Context()
+			store := openEmptyTestStore(t)
+			if _, err := store.Pool.Exec(ctx, "create table down_mode_probe (a integer, b integer); insert into down_mode_probe values (7, 13); create index down_mode_probe_idx on down_mode_probe (a)"); err != nil {
+				t.Fatal(err)
+			}
+			conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close(context.Background()) }()
+			err = runDownFile(ctx, conn, tc.name, tc.sql)
+			if tc.fails {
+				if !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
+					t.Fatalf("run = %v, want division by zero", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if conn.PgConn().TxStatus() != 'I' {
+				t.Fatal("the rollback left a transaction open")
+			}
+			var column, index bool
+			if err := store.Pool.QueryRow(ctx, `select
+				exists (select 1 from pg_attribute where attrelid = 'down_mode_probe'::regclass and attname = 'b' and not attisdropped),
+				to_regclass('down_mode_probe_idx') is not null`).Scan(&column, &index); err != nil {
+				t.Fatal(err)
+			}
+			if column != tc.column || index != tc.index {
+				t.Fatalf("column present=%t, index present=%t; want %t, %t", column, index, tc.column, tc.index)
+			}
+			var a int
+			if err := store.Pool.QueryRow(ctx, "select a from down_mode_probe").Scan(&a); err != nil || a != 7 {
+				t.Fatalf("retained row a=%d, %v, want 7", a, err)
+			}
+		})
+	}
+}
+
+func TestDownFilesRefuseIncompleteTransactionBoundaries(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{
+		"begin; select 1",
+		"select 1; begin; commit",
+		"begin; commit; select 1",
+		"begin; begin; commit; commit",
+		"commit",
+		"begin; rollback",
+		"begin; commit and chain",
+		"begin; drop index concurrently if exists probe; commit",
+		"drop index concurrently if exists probe; select 1",
+	} {
+		t.Run(text, func(t *testing.T) {
+			t.Parallel()
+			if mode, err := downRunModeOf("invalid.down.sql", text); err == nil {
+				t.Fatalf("mode=%q without an error for an incomplete or unsupported transaction boundary", mode)
+			}
+		})
+	}
+}
+
+func TestTheDownFileWalkRunsTransactionRequiredSQL(t *testing.T) {
+	t.Parallel()
+	ran, failures := checkCraftedDownFiles(t, t.Context(), fstest.MapFS{
+		"migrations/0001_t.up.sql":   {Data: []byte("create table down_walk_probe (a integer)")},
+		"migrations/0002_b.up.sql":   {Data: []byte("alter table down_walk_probe add column b integer")},
+		"migrations/0002_b.down.sql": {Data: []byte("lock table down_walk_probe in access exclusive mode nowait; alter table down_walk_probe drop column b")},
+	}, 1)
+	if !slices.Equal(ran, []string{"0002_b.down.sql"}) || len(failures) != 0 {
+		t.Fatalf("walk ran %v and failed %v, want the transaction-required down file and no failure", ran, failures)
+	}
 }

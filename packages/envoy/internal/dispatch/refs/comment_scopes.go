@@ -3,6 +3,7 @@ package refs
 import (
 	"strconv"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -69,11 +70,16 @@ func CommentScopesForRows(rows, askIDs, param string) string {
 	return commentScopes(rows, askIDs, param)
 }
 
+func scopeReservedCTE() string {
+	return `scope_reserved (held) as (select ` + anyScopeNodeReserved() + `)`
+}
+
+func reservedOnly(test string) string {
+	return `case when (select held from scope_reserved) then ` + test + ` else true end`
+}
+
 func commentScopes(rows, askIDs, param string) string {
 	visible := scopeVisibleAt(param)
-	reservedOnly := func(test string) string {
-		return `case when (select held from scope_reserved) then ` + test + ` else true end`
-	}
 	quotedKind, quotedID := replyBlockHolder(`c.replies_to_block`)
 	quotedScope := sourceByKind(`l.quoted_kind`, `l.quoted_id`, ``, func(kind string) string {
 		if kind == "comment" {
@@ -82,7 +88,7 @@ func commentScopes(rows, askIDs, param string) string {
 		return sourceScope(kind, visible)
 	})
 	return `(with recursive
-		scope_reserved (held) as (select ` + anyScopeNodeReserved() + `),
+		` + scopeReservedCTE() + `,
 		listed_asks as materialized (
 			select k.id, ` + askScope + ` as doc
 			from asks k ` + askScopeJoin + `
@@ -182,4 +188,27 @@ func CommentScopeArgs(comments []model.Comment) []any {
 		askIDs, replyTos, blocks = append(askIDs, comment.AskID), append(replyTos, comment.ReplyTo), append(blocks, comment.RepliesToBlock)
 	}
 	return []any{ids, issueKeys, artifactIDs, anchors, askIDs, replyTos, blocks}
+}
+
+func keyedCommentFactJoin(alias, id string) string {
+	return `join lateral (
+		select f.* from comment_scope_facts f where f.comment_id >= ` + id + `
+		order by f.comment_id limit 1
+	) ` + alias + ` on ` + alias + `.comment_id = ` + id
+}
+
+func keyedCommentFactScope(alias, param string) string {
+	return `case when ` + alias + `.document_id is not null and not ` + alias + `.blocked and (` + alias + `.author_key is null or ` +
+		alias + `.author_key = ` + graphstore.BoundAuthorKeySQL(param) + `) and ` +
+		visibleKindAt("artifact", `(select a.ref_key from (
+			select a.id, a.ref_key from artifacts a where a.id >= `+alias+`.document_id order by a.id limit 1
+		) a where a.id = `+alias+`.document_id)`, param, "page_artifact_visibility") +
+		` then ` + alias + `.document_id::text end`
+}
+
+// PageCommentScopes reads body scopes; PageReplyBlocks owns the quoted sources' scopes.
+func PageCommentScopes(ids, param string) string {
+	return `(select l.id, ` + keyedCommentFactScope("body", param) + ` as body_scope, null::text as block_scope
+		from unnest(` + ids + `::uuid[]) l(id)
+		left ` + keyedCommentFactJoin("body", "l.id") + `)`
 }

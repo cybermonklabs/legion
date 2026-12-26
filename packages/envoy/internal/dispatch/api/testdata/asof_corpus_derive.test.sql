@@ -528,6 +528,9 @@ delete from public.agent_activity_fill;
 delete from public.user_agent_unread_fill;
 delete from public.comment_anchor_artifacts_fill;
 
+insert into public.comment_scope_facts_fill default values
+    on conflict (singleton) do update set id = null;
+
 alter table public.projects enable trigger user;
 alter table public.issues enable trigger user;
 alter table public.artifacts enable trigger user;

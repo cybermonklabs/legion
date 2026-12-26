@@ -102,7 +102,6 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, email)
-	api.HoldSignedInPerson(req.Context(), email)
 	link := r.ctx.GitHubLink
 	if link.ClientID == "" || link.ClientSecret == "" || link.WebOrigin == "" || link.CallbackURL == "" {
 		writeCodeError(w, http.StatusServiceUnavailable, "GitHub account linking is not configured on this server (DISPATCH_APP_CLIENT_ID, DISPATCH_GITHUB_LINK_CLIENT_SECRET, DISPATCH_GITHUB_WEB_ORIGIN, DISPATCH_GITHUB_LINK_CALLBACK_URL)", codeGitHubLinkUnconfigured)
@@ -264,7 +263,6 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, email)
-	api.HoldSignedInPerson(req.Context(), email)
 	if !verified {
 		writeAPIRefusal(w, req, apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in, and this request carries none")
 		return
@@ -377,6 +375,7 @@ func (r *router) browserPrincipal(req *http.Request) (string, auth.Principal, bo
 	if err != nil {
 		return "", auth.Principal{}, false, err
 	}
+	api.HoldSignedInPerson(req.Context(), email)
 	principal, found, err := r.principalOf(req, email)
 	if err != nil {
 		return "", auth.Principal{}, false, err

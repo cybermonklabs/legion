@@ -57,12 +57,11 @@
 0.5 pod agent GET /api/v1/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments
 0.5 pod agent GET /api/v1/artifacts/640f0a95-16f8-02d7-93df-597761621bad/comments
 
-# GET /api/v2/agents: 1.0, limit=200 at the head of the list and after the positions
-# {roster_middle} and {roster_end}: the request's own time less 45 s and less 89 s, the middle and
-# near the end of the roster front's 90 s heartbeat cycle, each with an empty session id
-# (README.md, "Route mix"). The list pages by position and refuses an offset above 0. The base
-# build of the comparison (faa4b347) does not know after and answers those two reads 400, so the
-# check's negative control rests on the base's GET /api/v1/agents.
+# GET /api/v2/agents: 1.0, limit=200 at the head and after two time-only positions.
+# {roster_middle} is the request's time less 45 s. {roster_end} is less 414.695 s,
+# including the fixture's 324.695 s lag and the 90 s heartbeat cycle.
+# Over a stored roster's five-second age, the latter is a terminal band, not an
+# exact final page: it can be empty. See README.md, "Route mix".
 0.34 browser person GET /api/v2/agents?limit=200
 0.33 browser person GET /api/v2/agents?limit=200&after={roster_middle}
 0.33 browser person GET /api/v2/agents?limit=200&after={roster_end}

@@ -34,9 +34,10 @@ func (r versionRead) key() string {
 }
 
 type versionAnswer struct {
-	status int
-	header http.Header
-	body   []byte
+	status   int
+	header   http.Header
+	body     []byte
+	signedIn bool
 }
 
 type unreadMember struct {
@@ -74,12 +75,135 @@ const (
 
 var jsonPointerToken = strings.NewReplacer("~", "~0", "/", "~1")
 
+func versionCallerCacheDifference(previous, current http.Header, status int) string {
+	if status < http.StatusBadRequest {
+		if values := current.Values(addedCallerHeader); len(values) != 1 || values[0] == "" {
+			return fmt.Sprintf("its signed-in answer carries Dispatch-Caller %q, want one resolved caller", values)
+		}
+	}
+	wantVary := slices.Clone(previous.Values("Vary"))
+	for _, name := range []string{"Authorization", "Cookie", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"} {
+		found := false
+		for _, line := range wantVary {
+			for member := range strings.SplitSeq(line, ",") {
+				found = found || strings.EqualFold(strings.TrimSpace(member), name)
+			}
+		}
+		if !found {
+			wantVary = append(wantVary, name)
+		}
+	}
+	if got := current.Values("Vary"); !slices.Equal(got, wantVary) {
+		return fmt.Sprintf("its caller-aware Vary is %q, want the manifest's fields plus credential fields %q", got, wantVary)
+	}
+	wantCache := previous.Values("Cache-Control")
+	noStore := false
+	for _, line := range wantCache {
+		for directive := range strings.SplitSeq(line, ",") {
+			name, _, _ := strings.Cut(directive, "=")
+			noStore = noStore || strings.EqualFold(strings.TrimSpace(name), "no-store")
+		}
+	}
+	if current.Get(addedCallerHeader) != "" && !noStore {
+		policy := "private, no-cache"
+		if status >= http.StatusBadRequest {
+			policy = "private, no-store"
+		}
+		wantCache = []string{policy}
+	}
+	if got := current.Values("Cache-Control"); !slices.Equal(got, wantCache) {
+		return fmt.Sprintf("its caller-aware Cache-Control is %q, want %q", got, wantCache)
+	}
+	return ""
+}
+
+func TestReadBackAllowsOnlyTheCallerCachePolicyDelta(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		status int
+		cache  []string
+		want   string
+	}{
+		{"success", http.StatusOK, nil, "private, no-cache"},
+		{"fresh version", http.StatusOK, []string{"private, max-age=31536000, immutable"}, "private, no-cache"},
+		{"error", http.StatusInternalServerError, nil, "private, no-store"},
+		{"existing no-store", http.StatusOK, []string{"no-store"}, "no-store"},
+		{"mixed no-store", http.StatusInternalServerError, []string{"private", "max-age=60, No-StOrE"}, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			previous := http.Header{"Vary": {"Accept-Encoding", "Dispatch-Trees, cookie"}, "Etag": {`"same"`}}
+			if row.cache != nil {
+				previous["Cache-Control"] = row.cache
+			}
+			current := previous.Clone()
+			current.Add("Vary", "Authorization")
+			current.Add("Vary", "X-Dispatch-User")
+			current.Add("Vary", "X-Goog-IAP-JWT-Assertion")
+			current.Set(addedCallerHeader, `kind="user", person="alice"`)
+			if row.want != "" {
+				current.Set("Cache-Control", row.want)
+			}
+			base := versionAnswer{status: row.status, header: previous, body: []byte("unchanged"), signedIn: true}
+			other := versionAnswer{status: row.status, header: current, body: []byte("unchanged"), signedIn: true}
+			if difference, _ := answerDifference("GET /api/v1/artifacts/{id}/versions/{number}", base, other, acrossBuilds); difference != "" {
+				t.Fatalf("the exact policy delta differs: %s", difference)
+			}
+			if difference, _ := answerDifference("", base, other, oneBuild); difference == "" {
+				t.Error("the policy delta was ignored within one build")
+			}
+			for _, change := range []struct {
+				name string
+				edit func(*versionAnswer)
+			}{
+				{"fresh caller cache", func(answer *versionAnswer) { answer.header.Set("Cache-Control", "private, max-age=300") }},
+				{"missing credential field", func(answer *versionAnswer) { answer.header["Vary"] = slices.Clone(previous.Values("Vary")) }},
+				{"missing previous field", func(answer *versionAnswer) { answer.header["Vary"] = slices.Clone(current.Values("Vary")[1:]) }},
+				{"extra field", func(answer *versionAnswer) { answer.header.Add("Vary", "X-Unrelated") }},
+				{"validator", func(answer *versionAnswer) { answer.header.Del("ETag") }},
+				{"body", func(answer *versionAnswer) { answer.body = []byte("changed") }},
+				{"status", func(answer *versionAnswer) { answer.status = http.StatusNotFound }},
+				{"other header", func(answer *versionAnswer) { answer.header.Set("X-Unrelated", "changed") }},
+			} {
+				t.Run(change.name, func(t *testing.T) {
+					changed := other
+					changed.header = current.Clone()
+					change.edit(&changed)
+					if difference, _ := answerDifference("", base, changed, acrossBuilds); difference == "" {
+						t.Error("the comparison ignored a change outside the permitted policy delta")
+					}
+				})
+			}
+			if row.status < http.StatusBadRequest {
+				missingCaller := other
+				missingCaller.header = current.Clone()
+				missingCaller.header.Del(addedCallerHeader)
+				if difference, _ := answerDifference("", base, missingCaller, acrossBuilds); difference == "" {
+					t.Error("the signed-in success lost its caller without failing the comparison")
+				}
+			}
+		})
+	}
+}
+
 func answerDifference(route string, base, other versionAnswer, builds readingBuilds) (string, []string) {
 	if base.status != other.status {
 		return fmt.Sprintf("it answered %d %s, where the manifest holds %d %s",
 			other.status, abbreviatedBody(other.body), base.status, abbreviatedBody(base.body)), nil
 	}
 	baseHeader, otherHeader := base.header.Clone(), other.header.Clone()
+	if builds == acrossBuilds && base.signedIn && other.signedIn {
+		if difference := versionCallerCacheDifference(baseHeader, otherHeader, other.status); difference != "" {
+			return difference, nil
+		}
+		for _, name := range []string{"Vary", "Cache-Control"} {
+			if values := otherHeader.Values(name); len(values) != 0 {
+				baseHeader[http.CanonicalHeaderKey(name)] = slices.Clone(values)
+			} else {
+				baseHeader.Del(name)
+			}
+		}
+	}
 	for _, unread := range unreadHeaders {
 		if unread.presence {
 			name := http.CanonicalHeaderKey(unread.name)

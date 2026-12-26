@@ -87,6 +87,28 @@ func (rig *ancestryRig) stripe(t *testing.T, id string) int {
 	return stripe
 }
 
+// Publication identities must not hide the ancestry guard this schedule is meant to exercise.
+func (rig *ancestryRig) apart(t *testing.T, names ...string) {
+	t.Helper()
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	taken := map[int]bool{}
+	for _, id := range rig.ids {
+		taken[rig.stripe(t, id)] = true
+	}
+	for _, name := range names {
+		if _, held := rig.ids[name]; held {
+			continue
+		}
+		id := uuid.NewString()
+		for taken[rig.stripe(t, id)] {
+			id = uuid.NewString()
+		}
+		taken[rig.stripe(t, id)] = true
+		rig.ids[name] = id
+	}
+}
+
 func (rig *ancestryRig) differentStripes(t *testing.T) func(ids []string) bool {
 	return func(ids []string) bool { return rig.stripe(t, ids[0]) != rig.stripe(t, ids[1]) }
 }
@@ -602,6 +624,7 @@ func TestTheKeptUnreadCountFollowsAnAncestryChangeBesideAWriteUnderIt(t *testing
 					if err := race.setup(context.Background(), rig, rig.database.Pool); err != nil {
 						t.Fatalf("set up the race: %v", err)
 					}
+					rig.apart(t, "D", "P", "S")
 					before := liveUnread(t, rig.database)
 					schedule.run(t, rig, race)
 					what := race.name + ", when " + schedule.name
@@ -644,6 +667,7 @@ func TestASavedOldParentFindsTheCycleAnotherTransactionClosed(t *testing.T) {
 			); err != nil {
 				t.Fatalf("set up the threads: %v", err)
 			}
+			rig.apart(t, "E")
 			before := liveUnread(t, rig.database)
 			mover, moverPid := rig.begin(t, "the mover")
 			replier, replierPid := rig.begin(t, "the reply")
@@ -679,6 +703,323 @@ func TestASavedOldParentFindsTheCycleAnotherTransactionClosed(t *testing.T) {
 			requireMoved(t, before, liveUnread(t, rig.database), sameCount, moved)
 			requirePairsCounted(t, rig.database.Pool, what, append(moved, unreadPair{"carol", "s1"}))
 			requireUnreadKept(t, rig.database, what)
+		})
+	}
+}
+
+func TestAnUncommittedReplyAndItsReadByIDSettleTogether(t *testing.T) {
+	t.Parallel()
+	for _, republished := range []bool{false, true} {
+		name := "publication beside a missing-ID read"
+		want := 1
+		if republished {
+			name = "republication beside deletion of the surviving read"
+			want = 2
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, schedule := range []string{"publisher commits first", "reader commits first", "publisher settles first", "reader settles first"} {
+				t.Run(schedule, func(t *testing.T) {
+					t.Parallel()
+					ctx := context.Background()
+					rig := newAncestryRig(t)
+					if err := errors.Join(rig.root(ctx, rig.database.Pool, "R", "carol", "s1"),
+						rig.answer(ctx, rig.database.Pool, "R1", "R")); err != nil {
+						t.Fatalf("set up the direct thread: %v", err)
+					}
+					if republished {
+						if err := rig.answer(ctx, rig.database.Pool, "M", "R"); err != nil {
+							t.Fatal(err)
+						}
+						if _, err := rig.database.Pool.Exec(ctx, frozenReplyRead, "carol", "s1", []string{rig.id("M")}); err != nil {
+							t.Fatalf("read the original reply: %v", err)
+						}
+						if err := rig.exec(ctx, rig.database.Pool, ancestryDelete, "M"); err != nil {
+							t.Fatalf("delete the original reply, keeping its read: %v", err)
+						}
+					}
+					publisher, publisherPID := rig.begin(t, "the publisher")
+					reader, readerPID := rig.begin(t, "the reader")
+					if err := rig.answer(ctx, publisher, "M", "R"); err != nil {
+						t.Fatalf("publish the uncommitted reply: %v", err)
+					}
+					if republished {
+						if err := rig.exec(ctx, reader, `delete from user_agent_reply_read where login = 'carol' and reply_id = $1::uuid`, "M"); err != nil {
+							t.Fatalf("delete the surviving read: %v", err)
+						}
+					} else if tag, err := reader.Exec(ctx, frozenReplyRead, "carol", "s1", []string{rig.id("M")}); err != nil || tag.RowsAffected() != 1 {
+						t.Fatalf("read the not-yet-visible reply: wrote %d rows, error %v", tag.RowsAffected(), err)
+					}
+					switch schedule {
+					case "publisher commits first":
+						commitTx(t, publisher, "the publisher")
+						commitTx(t, reader, "the reader")
+					case "reader commits first":
+						commitTx(t, reader, "the reader")
+						commitTx(t, publisher, "the publisher")
+					default:
+						holder, waiter, waiterPID := publisher, reader, readerPID
+						if schedule == "reader settles first" {
+							holder, waiter, waiterPID = reader, publisher, publisherPID
+						}
+						immediately(t, holder)
+						answered := make(chan error, 1)
+						returned := make(chan struct{})
+						go func() {
+							defer close(returned)
+							_, err := waiter.Exec(ctx, `set constraints all immediate`)
+							answered <- err
+						}()
+						testcleanup.Add(t, func() {
+							_ = holder.Rollback(ctx)
+							testwait.Receive(t, "the waiting settlement to return", returned)
+						})
+						answer, early := storetest.WaitForQueuedBehind(t, holder, waiterPID, answered)
+						if early {
+							t.Errorf("the second settlement returned %v while the reply and its read were mutually invisible", answer)
+						} else {
+							var advisory bool
+							if err := holder.QueryRow(ctx, `
+								select exists (select 1 from pg_locks where pid = $1 and not granted
+								  and locktype = 'advisory' and classid = hashtext($2)::oid)`,
+								waiterPID, unreadGuardClass).Scan(&advisory); err != nil {
+								t.Fatalf("read the second settlement's guard wait: %v", err)
+							}
+							if !advisory {
+								t.Errorf("the second settlement waits on a source or kept row instead of an unread guard")
+							}
+						}
+						commitTx(t, holder, "the first settlement")
+						if !early {
+							answer = testwait.Receive(t, "the second settlement", answered)
+						}
+						if answer != nil {
+							t.Fatalf("the second settlement: %v", answer)
+						}
+						commitTx(t, waiter, "the second settlement")
+					}
+					if live := liveUnread(t, rig.database)[unreadPair{"carol", "s1"}]; live != want {
+						t.Fatalf("the frozen walk counts %d replies after %s, want %d", live, schedule, want)
+					}
+					requireUnreadKept(t, rig.database, name+", "+schedule)
+				})
+			}
+		})
+	}
+}
+
+func TestAnOldViewRebuildVisitsEachCycleComponentLinearly(t *testing.T) {
+	t.Parallel()
+	for _, size := range []int{32, 128} {
+		t.Run(fmt.Sprintf("%d cycle seeds", size), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			rig := newAncestryRig(t)
+			tx := beginRowTx(t, rig.database)
+			var ids []string
+			for index := range size {
+				name := fmt.Sprintf("cycle %d", index)
+				if index == 0 {
+					if err := rig.root(ctx, tx, name, "carol", "s1"); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := rig.follow(ctx, tx, name, "carol", fmt.Sprintf("cycle %d", index-1)); err != nil {
+					t.Fatal(err)
+				}
+				ids = append(ids, rig.id(name))
+			}
+			if err := rig.exec(ctx, tx, ancestryReparent, "cycle 0", fmt.Sprintf("cycle %d", size-1)); err != nil {
+				t.Fatal(err)
+			}
+			commitTx(t, tx, "the cycle")
+			execAll(t, rig.database.Pool, "count source-link visits",
+				`alter function user_agent_unread_link(uuid, boolean) rename to unread_link_uncounted`,
+				`create sequence unread_link_visits`,
+				`create function user_agent_unread_link(of_node uuid, old_view boolean, out link_parent uuid, out link_ends boolean)
+				 returns record language plpgsql volatile as $$
+				 begin
+				   perform nextval('unread_link_visits');
+				   select l.link_parent, l.link_ends into link_parent, link_ends
+				     from unread_link_uncounted(of_node, old_view) l;
+				 end;
+				 $$`)
+			deleter := beginRowTx(t, rig.database)
+			if tag, err := deleter.Exec(ctx, `delete from messages where id = any($1::uuid[])`, ids); err != nil || tag.RowsAffected() != int64(size) {
+				t.Fatalf("delete all %d cycle members: wrote %d rows, error %v", size, tag.RowsAffected(), err)
+			}
+			var before, after int64
+			if err := deleter.QueryRow(ctx, `select nextval('unread_link_visits')`).Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			immediately(t, deleter)
+			if err := deleter.QueryRow(ctx, `select nextval('unread_link_visits')`).Scan(&after); err != nil {
+				t.Fatal(err)
+			}
+			visits := after - before - 1
+			t.Logf("one old-view rebuild of %d cycle seeds made %d source-link visits", size, visits)
+			if visits > int64(16*size) {
+				t.Errorf("one old-view rebuild of %d cycle seeds made %d source-link visits, want at most %d", size, visits, 16*size)
+			}
+			commitTx(t, deleter, "the cycle deletion")
+			requireUnreadKept(t, rig.database, "deletion of a many-seed cycle")
+		})
+	}
+}
+
+func TestAMissingReplyReadAndItsGuardRollBackWithASavepoint(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newAncestryRig(t)
+	if err := errors.Join(rig.root(ctx, rig.database.Pool, "R", "carol", "s1"),
+		rig.answer(ctx, rig.database.Pool, "R1", "R")); err != nil {
+		t.Fatal(err)
+	}
+	reader := beginRowTx(t, rig.database)
+	if _, err := reader.Exec(ctx, frozenReplyRead, "carol", "s1", []string{rig.id("M")}); err != nil {
+		t.Fatalf("read a missing reply: %v", err)
+	}
+	owed := readUnreadDebt(t, reader)
+	execAll(t, reader, "open the settlement savepoint", `savepoint settled`)
+	immediately(t, reader)
+	if held := guardsHeld(t, reader); held == 0 {
+		t.Errorf("the settlement of a missing-ID read holds no synchronization guard")
+	}
+	execAll(t, reader, "roll the missing-ID settlement back", `rollback to savepoint settled`)
+	if held := guardsHeld(t, reader); held != 0 {
+		t.Errorf("%d missing-ID guards outlived the settlement savepoint", held)
+	}
+	requireDebt(t, "rollback of the missing-ID settlement", readUnreadDebt(t, reader), owed)
+	if err := reader.Rollback(ctx); err != nil {
+		t.Fatalf("roll back the read: %v", err)
+	}
+	if err := rig.answer(ctx, rig.database.Pool, "M", "R"); err != nil {
+		t.Fatal(err)
+	}
+	if live := liveUnread(t, rig.database)[unreadPair{"carol", "s1"}]; live != 2 {
+		t.Fatalf("the rolled-back missing-ID read leaves %d unread replies, want 2", live)
+	}
+	requireUnreadKept(t, rig.database, "publication after a missing-ID read rolled back")
+	retry := beginRowTx(t, rig.database)
+	if _, err := retry.Exec(ctx, frozenReplyRead, "carol", "s1", []string{rig.id("M")}); err != nil {
+		t.Fatalf("run the complete read transaction again: %v", err)
+	}
+	commitTx(t, retry, "the complete read transaction, run again")
+	if live := liveUnread(t, rig.database)[unreadPair{"carol", "s1"}]; live != 1 {
+		t.Fatalf("the repeated read leaves %d unread replies, want 1", live)
+	}
+	requireUnreadKept(t, rig.database, "the missing-ID read transaction run again after rollback")
+}
+
+func TestAReplyPublicationAndMissingReadOverlapInsideDeferredCommits(t *testing.T) {
+	t.Parallel()
+	for _, republished := range []bool{false, true} {
+		kind, want := "publication beside a missing-ID read", 1
+		if republished {
+			kind, want = "republication beside deletion of the surviving read", 2
+		}
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			for _, readerFirst := range []bool{false, true} {
+				name := "publisher settles first"
+				if readerFirst {
+					name = "reader settles first"
+				}
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					ctx := context.Background()
+					rig := newAncestryRig(t)
+					rig.apart(t, "R", "M")
+					if err := errors.Join(rig.root(ctx, rig.database.Pool, "R", "carol", "s1"),
+						rig.answer(ctx, rig.database.Pool, "R1", "R")); err != nil {
+						t.Fatal(err)
+					}
+					if republished {
+						if err := rig.answer(ctx, rig.database.Pool, "M", "R"); err != nil {
+							t.Fatal(err)
+						}
+						if _, err := rig.database.Pool.Exec(ctx, frozenReplyRead, "carol", "s1", []string{rig.id("M")}); err != nil {
+							t.Fatal(err)
+						}
+						if err := rig.exec(ctx, rig.database.Pool, ancestryDelete, "M"); err != nil {
+							t.Fatal(err)
+						}
+					}
+					gatedTable, gatedOperation := "messages", "insert"
+					if readerFirst {
+						gatedTable = "user_agent_reply_read"
+						if republished {
+							gatedOperation = "delete"
+						}
+					}
+					execAll(t, rig.database.Pool, "pause the first commit after unread settlement",
+						`create function unread_commit_gate() returns trigger language plpgsql as $$
+						 begin
+						   perform pg_advisory_xact_lock(hashtext('unread commit gate'), 0);
+						   return null;
+						 end;
+						 $$`,
+						`create constraint trigger zz_unread_commit_gate after `+gatedOperation+` on `+gatedTable+`
+						 deferrable initially deferred for each row execute function unread_commit_gate()`)
+					holder := beginRowTx(t, rig.database)
+					if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(hashtext('unread commit gate'), 0)`); err != nil {
+						t.Fatal(err)
+					}
+					publisher, publisherPID := rig.begin(t, "the publisher")
+					reader, readerPID := rig.begin(t, "the reader")
+					if err := rig.answer(ctx, publisher, "M", "R"); err != nil {
+						t.Fatal(err)
+					}
+					if republished {
+						if err := rig.exec(ctx, reader, `delete from user_agent_reply_read where login = 'carol' and reply_id = $1::uuid`, "M"); err != nil {
+							t.Fatal(err)
+						}
+					} else if _, err := reader.Exec(ctx, frozenReplyRead, "carol", "s1", []string{rig.id("M")}); err != nil {
+						t.Fatal(err)
+					}
+					first, firstPID, second, secondPID := publisher, publisherPID, reader, readerPID
+					if readerFirst {
+						first, firstPID, second, secondPID = reader, readerPID, publisher, publisherPID
+					}
+					start := func(tx pgx.Tx) <-chan error {
+						answer := make(chan error, 1)
+						returned := make(chan struct{})
+						go func() {
+							defer close(returned)
+							answer <- tx.Commit(ctx)
+						}()
+						testcleanup.Add(t, func() {
+							_ = holder.Rollback(ctx)
+							testwait.Receive(t, "the deferred commit to return", returned)
+						})
+						return answer
+					}
+					firstAnswer := start(first)
+					if answer, early := storetest.WaitForQueuedBehind(t, holder, firstPID, firstAnswer); early {
+						t.Fatalf("the gated commit returned %v before reaching its post-settlement gate", answer)
+					}
+					secondAnswer := start(second)
+					answer, early := storetest.WaitForQueuedBehind(t, holder, secondPID, secondAnswer)
+					if early {
+						t.Errorf("the second commit returned %v before the mutually invisible write's settlement committed", answer)
+					}
+					if err := holder.Rollback(ctx); err != nil {
+						t.Fatal(err)
+					}
+					if err := testwait.Receive(t, "the first deferred commit", firstAnswer); err != nil {
+						t.Fatalf("the first deferred commit: %v", err)
+					}
+					if !early {
+						answer = testwait.Receive(t, "the second deferred commit", secondAnswer)
+					}
+					if answer != nil {
+						t.Fatalf("the second deferred commit: %v", answer)
+					}
+					if live := liveUnread(t, rig.database)[unreadPair{"carol", "s1"}]; live != want {
+						t.Fatalf("the frozen walk counts %d replies, want %d", live, want)
+					}
+					requireUnreadKept(t, rig.database, "overlapping default-deferred commits, "+kind+", "+name)
+				})
+			}
 		})
 	}
 }
@@ -843,6 +1184,7 @@ func TestARepeatedImmediateConflictMeetsPostgresDeadlockAndItsRetryCommits(t *te
 	ctx := context.Background()
 	rig := newAncestryRig(t)
 	rig.ascending(t, rig.differentStripes(t), "Ra", "Rb")
+	rig.apart(t, "Da")
 	if err := errors.Join(
 		rig.root(ctx, rig.database.Pool, "Ra", "carol", "s1"), rig.answer(ctx, rig.database.Pool, "Ma", "Ra"),
 		rig.root(ctx, rig.database.Pool, "Rb", "dave", "s1"), rig.answer(ctx, rig.database.Pool, "Mb", "Rb"),

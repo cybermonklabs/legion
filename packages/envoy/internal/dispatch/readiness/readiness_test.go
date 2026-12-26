@@ -49,6 +49,8 @@ var readinessCases = []struct {
 	{name: "unread counter receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'user-agent-unread-fill'`, missing: "pass user-agent-unread-fill"},
 	{name: "comment anchors receipt absent", change: `delete from release_pass_receipts where pass = 'comment-anchor-artifacts-fill'`, missing: "pass comment-anchor-artifacts-fill"},
 	{name: "comment anchors receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'comment-anchor-artifacts-fill'`, missing: "pass comment-anchor-artifacts-fill"},
+	{name: "comment scope receipt absent", change: `delete from release_pass_receipts where pass = 'comment-scope-facts-fill'`, missing: "pass comment-scope-facts-fill"},
+	{name: "comment scope receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'comment-scope-facts-fill'`, missing: "pass comment-scope-facts-fill"},
 	{name: "issue sessions incomplete with no dashboard index", change: `insert into issue_sessions_fill default values`, missing: "pass issue-sessions-fill", configure: func(build *readiness.Build) { build.DashboardBuild = "" }},
 	{name: "decisions receipt absent", change: noDecisions, missing: "pass decisions-phase-1"},
 	{name: "decisions receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'decisions-phase-1'`, missing: "pass decisions-phase-1"},
@@ -160,6 +162,7 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 			values ('dashboard', 'assets/main.js'), ('dashboard', 'assets/style.css')`)
 	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassTaskRunStartsFill,
 		readiness.PassAgentProjectionFill, readiness.PassUserAgentUnreadFill, readiness.PassCommentAnchorArtifactsFill,
+		readiness.PassCommentScopeFactsFill,
 		readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair} {
 		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build.ReleaseBuild); err != nil {
 			t.Fatal(err)

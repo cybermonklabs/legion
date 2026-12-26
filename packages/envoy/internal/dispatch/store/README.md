@@ -573,6 +573,43 @@ The index builder resolves `search_items_bm25_config()` into a schema-qualified 
 After changing the parser, configuration or dictionaries, rebuild the BM25 indexes; the next boot reopens the count fill for the changed fingerprint.
 Migration 20261217064910 dropped `search_items_bm25_counts`, the per-chunk vectors of cybermonklabs/legion#9412, which no read took; migration 20261218160046 counts each long text again in the form the read takes.
 
+## Kept list values
+
+The paged lists rely on derived values that equal the live reads at each source transaction's commit, including commits from an older serving build.
+The release passes fill source rows written before their triggers were installed and finish before the new server serves.
+A fill's persisted keyset cursor advances only with the complete committed batch; a later attempt resumes that cursor.
+The activity fill includes already-kept session IDs so interrupted trigger installation cannot leave an orphan outside its source walk.
+
+All deferred kept-value settlement uses one lock order: priority membership, unread-identity guards, comment-dependency guards, sorted activity and unread rows, then comment hydration facts and sorted list marks.
+Each advisory namespace has 256 stripes; a collision adds serialization, not another lock or a global exclusive lock.
+Discovery runs again from a fresh `READ COMMITTED` snapshot after the ordered guards are held.
+If its required stripes or modes grow, a subtransaction releases that attempt's guards and takes the complete larger set again.
+The guards take no source-row locks.
+Writes that require discovery refuse higher isolation with SQLSTATE `55000`, since a fixed snapshot cannot see a writer that committed during the wait.
+
+An unresolved reply-read UUID is still a synchronization identity.
+Reply publication guards that UUID too, so publication and a read or deletion of a surviving read cannot both settle while missing each other's source changes.
+Old-view ancestry rebuilding reuses the result for a resolved component, including cycles and missing ends; every cycle keeps its least UUID as representative.
+
+The reference layer defines comment hydration's selected structural document, accumulated comment-author condition, consulted dependency identities and row-local quote facts.
+Missing parents and documentless asks remain dependencies because their later publication or ownership change can change that selection.
+Read-only dependency guards are shared; changed identities and affected output facts take exclusive guards.
+Current document visibility stays a keyed read, and a hidden selected document never falls through to a farther ancestor.
+Paged reads use those facts without walking off-page comments or ancestry asks; quoted words and removal state come from the existing block index.
+Legacy SQL-written message pointers can select three different messages: a reply sharing the comment's UUID, the post that reply's block names, and the source named by the comment's original pointer.
+Displayed fields and admission follow the reply and displayed post; final scope follows the original source.
+Their dependency identities include an absent coincident reply and the exact indexed block node, so later publication, pointer changes and block-only writes invalidate kept answers without changing the comment itself.
+
+Source triggers collect invalidation identities and old owners before deferred settlement, without taking watermarks or kept-row locks.
+The existing `comment_list_mark` SQL entrypoint records exact transaction-local debt, so block-index writes by an older server follow the same deferred order.
+Settlement discovers every affected owner and comment before taking the first watermark, then raises marks in one owner-kind/key/comment-ID order.
+Its temporary debt and flags roll back with savepoints.
+Explicit immediate constraints settle each statement's debt; a later arbitrary SQL statement can still require a whole-transaction retry after a native conflict.
+
+The comment-source fill takes the whole source batch with `FOR SHARE NOWAIT`.
+A conflicting source row rolls back the batch, including acquired locks, derived writes and cursor movement.
+The release retries that same batch after a cancellable bounded pause under its existing deadline; it neither skips busy rows nor retries unrelated SQL errors.
+
 ## Retired indexes
 
 An index that no statement of a release reads any longer is dropped by a later release, never by a migration.

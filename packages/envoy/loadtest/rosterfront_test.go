@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -264,4 +265,87 @@ func requireRosterAnswer(t *testing.T, body []byte, fixture []listenerwire.Sessi
 		}
 	}
 	return rows
+}
+
+func TestTheTimedRosterEndCursorStaysInTheTerminalBand(t *testing.T) {
+	t.Parallel()
+	var fixture []listenerwire.SessionInfo
+	if err := json.Unmarshal(rosterFrontFixture, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	const sessions = 22890
+	clk := clocktest.New(time.Date(2026, 12, 19, 10, 0, 0, 123_000_000, time.UTC))
+	start := clk.Now()
+	rows, beats := syntheticSessions(fixture, sessions, clk.Now())
+	mix, err := loadRouteMix(listsMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tail *route
+	for i := range mix.Routes {
+		if slices.Contains(mix.Routes[i].holes, rosterEndHole) {
+			tail = &mix.Routes[i]
+			break
+		}
+	}
+	if tail == nil {
+		t.Fatal("the measured mix has no terminal-band agents read")
+	}
+	tail.clock = clk
+	minRemaining, maxRemaining := sessions, 0
+	for _, phase := range []time.Duration{0, time.Millisecond, 7919 * time.Millisecond, 30 * time.Second, 45 * time.Second, 89999 * time.Millisecond, 90 * time.Second} {
+		now := start.Add(phase)
+		clk.Set(now)
+		target, err := url.Parse(tail.render(seedIssue{}, "", ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		position := target.Query().Get("after")
+		stamp, id, found := strings.Cut(position, ",")
+		if !found || id != "" {
+			t.Fatalf("terminal-band position %q is not a time-only cursor", position)
+		}
+		cursor, err := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, age := range []time.Duration{0, 5 * time.Second} {
+			storedAt := now.Add(-age)
+			const registered = 1000
+			mixedRemaining := 0
+			for i := range rows {
+				rows[i].SessionID = listseed.SessionID(i)
+				rows[i].LastSeen = beats[i].lastSeenAt(storedAt.UnixMilli())
+				if i < sessions-registered && rows[i].LastSeen <= cursor.UnixMilli() {
+					mixedRemaining++
+				}
+			}
+			slices.SortFunc(rows, func(a, b listenerwire.SessionInfo) int {
+				if a.LastSeen != b.LastSeen {
+					if a.LastSeen > b.LastSeen {
+						return -1
+					}
+					return 1
+				}
+				return strings.Compare(a.SessionID, b.SessionID)
+			})
+			rank := 0
+			for rank < len(rows) && rows[rank].LastSeen > cursor.UnixMilli() {
+				rank++
+			}
+			remaining := len(rows) - rank
+			minRemaining, maxRemaining = min(minRemaining, remaining), max(maxRemaining, remaining)
+			if rank < 22460 || remaining > 430 {
+				t.Errorf("phase %s, roster age %s: starts at rank %d with %d rows left; want rank at least 22460 in the terminal 0..430-row band", phase, age, rank, remaining)
+			}
+			t.Logf("phase %s, roster age %s: start rank %d, remaining %d", phase, age, rank, remaining)
+			if mixedRemaining > 407 {
+				t.Errorf("phase %s, roster age %s: the %d registered plus %d synthetic roster starts at rank %d with %d rows left; want rank at least 22483 and at most 407 remaining", phase, age, registered, sessions-registered, sessions-mixedRemaining, mixedRemaining)
+			}
+			t.Logf("phase %s, roster age %s, %d registered: start rank %d, remaining %d", phase, age, registered, sessions-mixedRemaining, mixedRemaining)
+		}
+	}
+	if minRemaining != 0 || maxRemaining == 0 {
+		t.Errorf("terminal-band remaining range %d..%d must include both an empty fresh tail and rows from an aged roster", minRemaining, maxRemaining)
+	}
 }

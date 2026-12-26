@@ -101,7 +101,7 @@ const (
 	rosterMiddleHole = "roster_middle"
 	rosterEndHole    = "roster_end"
 	rosterMiddleBack = rosterFrontSpreadMs / 2 * time.Millisecond
-	rosterEndBack    = (rosterFrontSpreadMs - 1000) * time.Millisecond
+	rosterEndBack    = (rosterFrontFixtureLagMs + rosterFrontSpreadMs) * time.Millisecond
 )
 
 const rosterPositionLayout = "2006-01-02T15:04:05.000Z07:00"
