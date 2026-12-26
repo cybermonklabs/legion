@@ -48,6 +48,8 @@ test("a Markdown file formats and keeps raw HTML inert", async ({ browser }) => 
       "href",
       "https://example.invalid/"
     );
+    await expect(view.getByText("CORE-123 remains text.", { exact: true })).toBeVisible();
+    await expect(view.getByRole("link", { name: "CORE-123" })).toHaveCount(0);
     await expect(
       view.getByText("<script>window.mdProbe = 1</script>", { exact: false })
     ).toBeVisible();

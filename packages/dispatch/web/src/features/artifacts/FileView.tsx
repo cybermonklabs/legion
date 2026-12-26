@@ -11,6 +11,9 @@ import { readFailedLine, useFileBytes } from "./useFileBytes";
 import { artifactVersionUrl } from "./version-address";
 
 const FileText = lazy(() => import("./FileText").then((module) => ({ default: module.FileText })));
+const FileMarkdown = lazy(() =>
+  import("./FileMarkdown").then((module) => ({ default: module.FileMarkdown }))
+);
 
 const PICTURE_TYPE: ReadonlyMap<string, string> = new Map([
   ["bmp", "image/bmp"],
@@ -87,6 +90,16 @@ export function FileView({
         />
       ) : (
         <TypedPicture artifact={artifact} version={version} />
+      );
+    case "markdown":
+      return (
+        <Suspense fallback={<FileLine words={loading(artifact.name)} />}>
+          <FileMarkdown
+            key={`${artifact.id}:${version.number}`}
+            artifact={artifact}
+            version={version}
+          />
+        </Suspense>
       );
     case "text":
     case "json":
