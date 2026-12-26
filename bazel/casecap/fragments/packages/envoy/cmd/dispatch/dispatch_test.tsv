@@ -61,7 +61,6 @@
 ["TestASecondaryLimitHoldsItsInstallationsReadingUntilItEnds"]	120
 ["TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt"]	120
 ["TestAServerWhoseBusDoesNotAnswerServes"]	120
-["TestAServerWhoseBusHandshakeHangsServesAfterTheBound"]	120
 ["TestAServerWhoseBusHoldsNoStreamExitsNamingIt"]	120
 ["TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor"]	120
 ["TestASignInIssuerOutageAnswersThePageAndTheAPI503AndKeepsTheCookie"]	120
@@ -329,7 +328,6 @@
 ["TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken"]	120
 ["TestRetirePlainRefreshTokensStopsAtItsPassBound"]	120
 ["TestRunSubcommandRefusesAnUnknownSubcommand"]	120
-["TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit"]	120
 ["TestSIGTERMWithAnEditorConnectedSettlesItsDocumentBeforeExit"]	120
 ["TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget"]	120
 ["TestServedAndFormerAddressesAreRefusedAtBoot"]	120

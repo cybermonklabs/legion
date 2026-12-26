@@ -12350,7 +12350,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge"]	120	-
+//packages/envoy/cmd/dispatch:dispatch_bus_handshake_test	go	["TestAServerWhoseBusHandshakeHangsServesAfterTheBound"]	120	["//packages/envoy/cmd/dispatch:dispatch_test","go",["TestAServerWhoseBusHandshakeHangsServesAfterTheBound"]]
 //packages/envoy/cmd/dispatch:dispatch_full_margin_memory_test	go	["TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"]	120	-
+//packages/envoy/cmd/dispatch:dispatch_held_write_shutdown_test	go	["TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit"]	120	["//packages/envoy/cmd/dispatch:dispatch_test","go",["TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit"]]
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestASpecOfFrontMatterAndTheMostHeadingsIsStored"]	300	-
@@ -12498,7 +12500,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestASecondaryLimitHoldsItsInstallationsReadingUntilItEnds"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_13","go",["TestASecondaryLimitHoldsItsInstallationsReadingUntilItEnds"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_12","go",["TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAServerWhoseBusDoesNotAnswerServes"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_10","go",["TestAServerWhoseBusDoesNotAnswerServes"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestAServerWhoseBusHandshakeHangsServesAfterTheBound"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_11","go",["TestAServerWhoseBusHandshakeHangsServesAfterTheBound"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAServerWhoseBusHoldsNoStreamExitsNamingIt"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_9","go",["TestAServerWhoseBusHoldsNoStreamExitsNamingIt"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_20","go",["TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestASignInIssuerOutageAnswersThePageAndTheAPI503AndKeepsTheCookie"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_10","go",["TestASignInIssuerOutageAnswersThePageAndTheAPI503AndKeepsTheCookie"]]
@@ -12766,7 +12767,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_9","go",["TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestRetirePlainRefreshTokensStopsAtItsPassBound"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_8","go",["TestRetirePlainRefreshTokensStopsAtItsPassBound"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestRunSubcommandRefusesAnUnknownSubcommand"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_13","go",["TestRunSubcommandRefusesAnUnknownSubcommand"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_13","go",["TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestSIGTERMWithAnEditorConnectedSettlesItsDocumentBeforeExit"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_21","go",["TestSIGTERMWithAnEditorConnectedSettlesItsDocumentBeforeExit"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_22","go",["TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestServedAndFormerAddressesAreRefusedAtBoot"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_12","go",["TestServedAndFormerAddressesAreRefusedAtBoot"]]

@@ -439,6 +439,32 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = ["TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit"],
+        rule = dict(
+            name = "dispatch_held_write_shutdown_test",
+            size = "medium",
+            timeout = "moderate",
+            of = "dispatch_test",
+            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_held_write_shutdown_test.tsv",
+            deadline = 120,
+            services = ["postgres"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestAServerWhoseBusHandshakeHangsServesAfterTheBound"],
+        rule = dict(
+            name = "dispatch_bus_handshake_test",
+            size = "medium",
+            timeout = "moderate",
+            of = "dispatch_test",
+            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_bus_handshake_test.tsv",
+            deadline = 120,
+            services = ["postgres"],
+            shared = True,
+        ),
+    ),
+    dict(
         args = ["-test.parallel=1"],
         cases = ["TestMigrateExitsNonZeroWhenARequiredPassFails"],
         rule = dict(
@@ -751,7 +777,7 @@ go_test(
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
     },  # keep
     services = ["postgres"],  # keep
-    shards = 24,  # keep
+    shards = 22,  # keep
     tools = [
         "git",
         "jq",
@@ -1453,7 +1479,10 @@ dispatch_build_test(
     env = dict(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
-        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES),
+        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES + [
+            "TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile",
+            "TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep",
+        ]),
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
