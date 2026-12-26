@@ -3,7 +3,6 @@ package mergebot
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"testing"
 	"time"

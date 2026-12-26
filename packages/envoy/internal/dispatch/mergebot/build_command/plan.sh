@@ -59,7 +59,7 @@ jq -n --slurpfile graph "$out/test-owners.jsonl" --rawfile kinds "$out/label-kin
 		if ($rules[$p].class | endswith("_test")) and ($rules[$p].tags | index("manual")) == null then $p
 		else public_owners($rules; $parents; $p; $seen + [$p]) end;
 	[$graph[] | select(.type == "RULE") | .rule | .name |= sub("^@@"; "")] as $rules |
-	INDEX($rules[] | {name, class: .ruleClass, tags: attributes(.; "tags").stringListValue // []}; .name) as $by_name |
+	INDEX($rules[] | {name, class: .ruleClass, tags: (attributes(.; "tags").stringListValue // [])}; .name) as $by_name |
 	INDEX($rules[]; .name) as $graph_by_name |
 	(reduce $rules[] as $r ({}; reduce runner_links($r; $graph_by_name) as $child
 		(.; .[$child] += [$r.name]))) as $parents |
