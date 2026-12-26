@@ -53,6 +53,8 @@ body: |-
   zero in all three forms before starting the processes.
   The merge-state helper resolves its installed NATS client from the scripts workspace under
   isolated dependency linking.
+  Merge-bot runtime fixtures seed each candidate's own successful pull-request CI before
+  publication, including initially hidden candidates, independently of staged push-CI failures.
 
   The route-cost report shares text-value decoding without narrowing the text records it accepts:
   repeated whitespace and reordered fields keep their measurements, and malformed fields on an

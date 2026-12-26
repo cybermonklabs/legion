@@ -112,6 +112,8 @@ type runtimeRun struct {
 	SHA, Branch, Event, Title, Status, Conclusion string
 	Attempt                                       int
 	Push                                          int
+	Pull                                          int
+	Started                                       time.Time
 }
 type runtimeCheck struct {
 	ID         int64         `json:"id"`
@@ -362,6 +364,12 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		}
 		head := h.origin.Commit(t, h.work, parent, fmt.Sprintf("member %d", i+1), map[string]string{file: fmt.Sprintf("changed %d\n", i+1)})
 		h.pulls = append(h.pulls, runtimePull{Number: i + 1, Head: head, BaseRef: baseRef, Files: []string{file}})
+	}
+	started := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	for _, p := range h.pulls {
+		run := runtimeRun{ID: 1000000 + int64(p.Number), SHA: p.Head, Branch: h.headRef(p.Number), Event: "pull_request",
+			Title: h.pullTitle(p.Number), Status: "completed", Conclusion: "success", Attempt: 1, Pull: p.Number, Started: started}
+		h.runs[run.ID] = run
 	}
 	h.database = storetest.Open(t)
 	if _, err := h.database.Pool.Exec(t.Context(), `create table runtime_merge_journal(action text not null)`); err != nil {
@@ -834,8 +842,18 @@ func (h *mergeBotRuntime) stagings() []mergebot.Staging {
 }
 func (h *mergeBotRuntime) awaitStaging(name string, ready func(mergebot.Staging) bool) mergebot.Staging {
 	var got mergebot.Staging
+	groupKept := false
 	testwait.Until(h.t, name, func() (withOutput[string], bool) {
 		rows := h.stagings()
+		if !groupKept {
+			group, found, err := mergebotstore.New(h.database.Pool).LastGroup(h.t.Context(), runtimeRepo)
+			if err != nil {
+				runtimeWrite(h.t, filepath.Join(h.trace, "group-read-error.json"), runtimeJSON(h.t, map[string]any{"error": err.Error()}))
+			} else if found && group.BaseSHA != "" && len(group.Members)+len(group.LeftOut) == h.visible {
+				runtimeWrite(h.t, filepath.Join(h.trace, "group.json"), runtimeJSON(h.t, group))
+				groupKept = len(group.Members) == h.visible
+			}
+		}
 		for _, s := range rows {
 			if len(s.Members) == h.visible {
 				got = s

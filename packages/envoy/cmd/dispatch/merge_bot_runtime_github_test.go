@@ -35,7 +35,14 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 	path := ".github/workflows/ci.yaml"
 	_, writer := h.writerApp()
 	bot := map[string]any{"login": writer + "[bot]", "id": 343353655, "type": "Bot"}
-	return map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": runtimeRepo}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", runtimeRepo, run.ID), "actor": bot, "triggering_actor": bot}
+	answer := map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": runtimeRepo}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", runtimeRepo, run.ID), "actor": bot, "triggering_actor": bot}
+	if run.Event == "pull_request" {
+		human := map[string]any{"login": "octocat", "type": "User"}
+		answer["actor"], answer["triggering_actor"] = human, human
+		answer["pull_requests"] = []any{map[string]any{"number": run.Pull}}
+		answer["run_started_at"], answer["created_at"], answer["updated_at"] = run.Started, run.Started, run.Started.Add(30*time.Second)
+	}
+	return answer
 }
 
 const runtimeFailedLeg = "test-x86_64 (2)"
@@ -52,6 +59,15 @@ func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
 }
 
 func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
+	if run.Event == "pull_request" {
+		id := run.ID * 100
+		return []any{map[string]any{
+			"id": id, "run_id": run.ID, "run_attempt": run.Attempt, "name": mergebot.CICheck, "head_sha": run.SHA,
+			"check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, runtimeRepo, id),
+			"status":        "completed", "conclusion": "success", "started_at": run.Started, "completed_at": run.Started.Add(30 * time.Second),
+			"steps": []any{map[string]any{"name": runner.BazelBuildStep, "status": "completed", "conclusion": "success"}},
+		}}
+	}
 	jobs := []any{}
 	for _, name := range h.jobNames {
 		conclusion := "success"
@@ -393,6 +409,9 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		run, ok := h.runs[id]
 		if !ok {
 			return 404, []byte(`{}`)
+		}
+		if run.Event == "pull_request" && len(parts) > 2 && parts[1] == "attempts" && parts[2] != strconv.Itoa(run.Attempt) {
+			return http.StatusNotFound, []byte(`{}`)
 		}
 		if parts[len(parts)-1] == "jobs" {
 			jobs := h.jobs(run)

@@ -8,6 +8,8 @@ body: >-
   without changing readiness gates or execution deadlines.
   Nondefault role-holder proof modes register their test-owned proxy origin before the daemon
   starts, keeping the same broker authentication and publication-fault controls.
+  The live late-completion proof recognizes ended turns in both the public claim view and
+  older claim-state views without accepting a turn that is still working.
 time: 2026-12-20T00:10:00Z
 custom:
   Issue: pr10477
