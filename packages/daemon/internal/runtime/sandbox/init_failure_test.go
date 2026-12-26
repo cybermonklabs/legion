@@ -56,7 +56,7 @@ func TestRelaunchReplacesAPodWhoseInitKeepsFailing(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	old := g.spawn(workerSpec(t))
-	if err := g.r.Suspend(g.ctx, old); err != nil {
+	if err := g.r.Stop(g.ctx, old); err != nil {
 		t.Fatal(err)
 	}
 	g.update(g.pod(old.Sandbox.Name), func(p *corev1.Pod) {
@@ -83,7 +83,7 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		t.Helper()
 		g := newRig(t, nil, withOptions(config), withLog(log))
 		old := g.spawn(workerSpec(t))
-		if err := g.r.Suspend(g.ctx, old); err != nil {
+		if err := g.r.Stop(g.ctx, old); err != nil {
 			t.Fatal(err)
 		}
 		return g, old, g.sandbox(name)
@@ -196,22 +196,15 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		}
 	}
 	takeDowns := []struct {
-		name  string
-		act   func(*testing.T, *rig, runtime.Locator)
-		later []string
+		name string
+		act  func(*testing.T, *rig, runtime.Locator)
 	}{
 		{"ReplacePod", func(t *testing.T, g *rig, loc runtime.Locator) {
 			t.Helper()
 			if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {
 				t.Fatalf("ReplacePod: %v", err)
 			}
-		}, nil},
-		{"ReleaseIssue", func(t *testing.T, g *rig, _ runtime.Locator) {
-			t.Helper()
-			if _, err := g.r.ReleaseIssue(g.ctx, testTree, testTree, authorized, nil); err != nil {
-				t.Fatalf("ReleaseIssue: %v", err)
-			}
-		}, []string{secretsReleasedAnnotation}},
+		}},
 	}
 	ended := func(container string, restarts, code int32, reason string) corev1.ContainerStatus {
 		return corev1.ContainerStatus{Name: container, RestartCount: restarts, State: corev1.ContainerState{
@@ -274,14 +267,9 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 			g.clearActions()
 			down.act(t, g, old)
 			bodies := patches(g)
-			if len(bodies) != 1+len(down.later) || !isMergePatch(bodies[0]) || !modePatched(t, bodies[0], modeSuspended) ||
+			if len(bodies) != 1 || !isMergePatch(bodies[0]) || !modePatched(t, bodies[0], modeSuspended) ||
 				!strings.Contains(bodies[0], volumeResetAnnotation) {
-				t.Fatalf("%s patched the Sandbox with %q, want one merge patch that suspends it and marks it, then one patch for each of %v", down.name, bodies, down.later)
-			}
-			for i, annotation := range down.later {
-				if body := bodies[1+i]; !isMergePatch(body) || !strings.Contains(body, annotation) || strings.Contains(body, volumeResetAnnotation) || strings.Contains(body, "operatingMode") {
-					t.Fatalf("%s's patch %d after the suspension is %q, want a merge patch of %s alone", down.name, 1+i, body, annotation)
-				}
+				t.Fatalf("%s patched the Sandbox with %q, want one merge patch that suspends it and marks it", down.name, bodies)
 			}
 			want := initContainer + " exited 1 in pod " + old.Sandbox.PodUID
 			if value, _ := mark(g); value != want {
@@ -532,6 +520,133 @@ func TestColdInitFailureReachesSupervisionWithoutWaitingForLauncher(t *testing.T
 	obs, err := g.r.Probe(g.ctx, launched.loc)
 	if err != nil || obs.Kind != runtime.Gone || !g.initFailed(launched.loc) {
 		t.Fatalf("supervisor cannot observe the confirmed init failure: %+v, %v", obs, err)
+	}
+}
+
+func TestUnopenableWorkspaceInitReturnsAnErrorAndKeepsItsVolume(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)))
+	g.autoStart.Store(false)
+	type launchResult struct {
+		loc runtime.Locator
+		err error
+	}
+	result := make(chan launchResult, 1)
+	spec := withTaskPlace(workerSpec(t), runtime.PlacePod, "review")
+	spec.Checkout = runtime.TaskCheckout{RequestID: "r44-unopenable", Base: taskCheckoutBase}
+	go func() { loc, err := g.r.Spawn(g.ctx, spec); result <- launchResult{loc, err} }()
+	name := keyedPodName(spec.Claim, spec.Issue, spec.Place.Branch)
+	g.eventually("the task's new Pending pod", func() bool {
+		select {
+		case ended := <-result:
+			t.Fatalf("launch ended before the pod was created: locator %+v, error %v", ended.loc, ended.err)
+			return false
+		default:
+			return g.pod(name) != nil
+		}
+	})
+	pod, sandbox := g.pod(name), g.sandbox(name)
+	if sandbox == nil || !ownsKeptVolume(sandbox) {
+		t.Fatalf("the task's Sandbox %s does not own a kept volume", name)
+	}
+	g.update(pod, func(p *corev1.Pod) {
+		p.Status.Phase = corev1.PodFailed
+		p.Status.InitContainerStatuses = []corev1.ContainerStatus{{
+			Name: initContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 4, Reason: "Error"}},
+		}}
+	})
+	first := testwait.Receive(t, "the failed launch", result)
+	if !errors.Is(first.err, workspace.ErrWorkspaceUnopenable) || first.loc.Sandbox != nil {
+		t.Fatalf("the unopenable workspace returned locator %+v, error %v; want the typed open error without a locator", first.loc, first.err)
+	}
+	if loc, err := g.r.Spawn(g.ctx, nextGeneration(spec, spec.Generation+1)); !errors.Is(err, workspace.ErrWorkspaceUnopenable) || loc.Sandbox != nil {
+		t.Fatalf("a second launch returned locator %+v, error %v; want the same typed failure", loc, err)
+	}
+	if after := g.sandbox(name); after == nil || after.UID != sandbox.UID {
+		t.Fatalf("an open failure replaced the Sandbox %s holding the kept volume: %+v", sandbox.UID, after)
+	}
+	if after := g.pod(name); after == nil || after.UID != pod.UID {
+		t.Fatalf("an open failure replaced the pod %s: %+v", pod.UID, after)
+	}
+	later := nextGeneration(spec, spec.Generation+2)
+	later.Checkout.RequestID = "r44-reopen"
+	g.autoStart.Store(true)
+	g.launcher(later.Claim)
+	refreshed, err := g.r.Spawn(g.ctx, later)
+	if err != nil || refreshed.Sandbox == nil || refreshed.Sandbox.PodUID == string(pod.UID) {
+		t.Fatalf("a new checkout binding returned locator %+v, error %v; want a new pod after checking its kept volume", refreshed, err)
+	}
+	if after := g.sandbox(name); after == nil || after.UID != sandbox.UID {
+		t.Fatalf("a new checkout binding replaced the Sandbox %s holding the kept volume: %+v", sandbox.UID, after)
+	}
+}
+
+func TestSandboxReportsTheWorkspaceInitCheckoutMismatch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		exit  int32
+		stale bool
+	}{
+		{name: "current binding", exit: 5},
+		{name: "stale checkout mismatch on the same pod", exit: 5, stale: true},
+		{name: "stale workspace-open failure on the same pod", exit: 4, stale: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			g.autoStart.Store(false)
+			spec := withTaskPlace(workerSpec(t), runtime.PlacePod, "review")
+			spec.Checkout = runtime.TaskCheckout{RequestID: "confirmed-review"}
+			type launchResult struct {
+				loc runtime.Locator
+				err error
+			}
+			result := make(chan launchResult, 1)
+			go func() { loc, err := g.r.Spawn(g.ctx, spec); result <- launchResult{loc, err} }()
+			pod := keyedPodName(spec.Claim, spec.Issue, spec.Place.Branch)
+			g.eventually("the new task pod before its launcher connects", func() bool { return g.pod(pod) != nil })
+			g.editPod(pod, "record a checkout mismatch before role initialization", func(p *corev1.Pod) {
+				if tc.stale {
+					changed := false
+					for i := range p.Spec.InitContainers {
+						init := &p.Spec.InitContainers[i]
+						if init.Name != initContainer {
+							continue
+						}
+						at := slices.Index(init.Command, "--task-checkout-id")
+						if at >= 0 && at+1 < len(init.Command) {
+							init.Command[at+1] = "previous-checkout"
+							changed = true
+						}
+					}
+					if !changed {
+						t.Fatal("the pod had no checkout binding to make stale")
+					}
+				}
+				p.Status.Phase = corev1.PodFailed
+				p.Status.InitContainerStatuses = []corev1.ContainerStatus{{
+					Name: initContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: tc.exit, Reason: "Error"}},
+				}}
+			})
+			launched := testwait.Receive(t, "the launch's init result", result)
+			var missing runtime.MissingCheckout
+			if !tc.stale {
+				if !errors.As(launched.err, &missing) || missing.CheckoutMismatchRevision() != spec.Place.At || launched.loc.Sandbox != nil {
+					t.Fatalf("the matching initializer returned %+v, %v; want checkout mismatch without a process locator", launched.loc, launched.err)
+				}
+				return
+			}
+			if errors.As(launched.err, &missing) || errors.Is(launched.err, runtime.ErrWorkspaceUnopenable) {
+				t.Fatalf("the stale initializer reported the current launch's workspace failure: %v", launched.err)
+			}
+			if launched.loc.Sandbox != nil {
+				got, err := g.r.Probe(t.Context(), launched.loc)
+				if err != nil || runtime.IsWorkspaceSetupFailure(got.Cause.Kind) {
+					t.Fatalf("probe the stale initializer = %+v, %v; want no workspace setup failure", got, err)
+				}
+			}
+		})
 	}
 }
 

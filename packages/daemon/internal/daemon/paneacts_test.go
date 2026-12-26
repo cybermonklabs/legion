@@ -293,6 +293,49 @@ func TestPaneUserActsSendTheConfiguredOriginsBundleNotItsPath(t *testing.T) {
 	}
 }
 
+func TestPaneUserActsSendTheTaskBranchAndRevision(t *testing.T) {
+	t.Parallel()
+	rig := newPaneUserRig(t)
+	host := &recordingWorkspaceSwitch{}
+	acts := newPaneActs(paneUserOf(t, rigPaneUser, host), rig.tools, "")
+	located, err := workspace.Location(rig.stateDir, acmeWidgets, "DEMO-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	place := runtime.Place{Kind: runtime.PlaceWorktree, Task: "build", Branch: "legion/DEMO-1.build", At: strings.Repeat("c", 40)}
+	_, _ = acts.ProvisionTask(t.Context(), rig.stateDir, located, place, workspace.GitOrigin{}, &sync.Mutex{}, nil, paneuser.Lines{})
+	asked := host.requests()
+	if len(asked) != 1 || asked[0].Act != paneuser.ActProvisionTask || asked[0].Branch != place.Branch || asked[0].Revision != place.At {
+		t.Fatalf("the switch took %+v, want one %s request for %s at %s", asked, paneuser.ActProvisionTask, place.Branch, place.At)
+	}
+}
+
+func TestPaneUserCheckoutReportsOnlyTheRequestedMissingRevision(t *testing.T) {
+	t.Parallel()
+	rig := newPaneUserRig(t)
+	issue, err := workspace.Location(rig.stateDir, acmeWidgets, "DEMO-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	place := runtime.Place{Kind: runtime.PlaceWorktree, Task: "build", Branch: "legion/DEMO-1.build", At: strings.Repeat("c", 40)}
+	ctx := runtime.WithTaskCheckout(t.Context(), runtime.TaskCheckout{RequestID: "bound-checkout", DefaultBranch: "main"})
+	for _, revision := range []string{place.At, strings.Repeat("d", 40)} {
+		script := `read -r request || exit 3
+printf '%s\n' '{"kind":"done","missing_head":"` + revision + `","error":"the confirmed commit is unavailable"}'
+`
+		host := paneusertest.StandIn(t, boundRowAccount(t), script).Switch
+		acts := newPaneActs(paneUserOf(t, boundRowAccount(t), host), rig.tools, "")
+		_, err := acts.ProvisionTask(ctx, rig.stateDir, issue, place, workspace.GitOrigin{}, &sync.Mutex{}, nil, paneuser.Lines{})
+		var missing runtime.MissingCheckout
+		if err == nil || errors.As(err, &missing) != (revision == place.At) {
+			t.Fatalf("the host reported missing %s for requested %s: got %T %v", revision, place.At, err, err)
+		}
+		if missing != nil && missing.CheckoutMismatchRevision() != place.At {
+			t.Fatalf("checkout mismatch names %s, want %s", missing.CheckoutMismatchRevision(), place.At)
+		}
+	}
+}
+
 func TestAnActAsThePaneUserKeepsTheClassOfItsFailedMint(t *testing.T) {
 	t.Parallel()
 	const answer = "git fetch could not authenticate"

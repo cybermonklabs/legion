@@ -1,0 +1,146 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+)
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{
+		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import", Auth: authAny, Versions: onlyV2,
+		Sight:       sightPath,
+		Description: "Convert the issue's earlier daemon work under one import identity. The issue's daemon supplies its exact plan, attempts, launches, reports and pending work. An identical retry returns the saved import. A different import cannot replace converted work.",
+		Handler:     s.importTaskWorkflow, Resource: "workflow-import", Kind: kindItem,
+		Body:  requestBody{Kind: bodyJSON, Type: workflowstore.TaskWorkflowImport{}},
+		Shape: routeShape{Status: http.StatusOK, Response: workflowstore.TaskWorkflowImportReceipt{}},
+		Scope: scopeProject, ProjectOf: projectPathIssue,
+		NoCommand: "program-only:workflow-import",
+		Refusals:  documentRefusals(undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal, runReportConflictRefusal),
+	}
+})
+
+func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
+	s.mutateTask(w, r, "", false, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
+		if !writer.provesProjectDaemon(workflow.Project) {
+			return nil, false, errReportDaemon
+		}
+		input := v2Body[workflowstore.TaskWorkflowImport](r)
+		var err error
+		if input.ID, err = runReportUUID("import_id", input.ID); err != nil {
+			return nil, false, err
+		}
+		if input.Plan.ID != "" {
+			if input.Plan.ID, err = runReportUUID("plan.id", input.Plan.ID); err != nil {
+				return nil, false, err
+			}
+		}
+		for i := range input.Attempts {
+			attempt := &input.Attempts[i]
+			if attempt.ID, err = runReportUUID("attempt.id", attempt.ID); err != nil {
+				return nil, false, err
+			}
+			if attempt.TeamRun, err = runReportUUID("attempt.team_run", attempt.TeamRun); err != nil {
+				return nil, false, err
+			}
+		}
+		answer, changed, err := workflow.Import(ctx, tx, input, writer.actor, s.clock().Now())
+		if err != nil || !changed {
+			return answer, changed, err
+		}
+		if input.PersonWait != nil {
+			if err := s.importTaskPersonWait(ctx, tx, workflow.Issue, *input.PersonWait); err != nil {
+				return nil, false, err
+			}
+		}
+		return answer, true, settleImportedRunReports(ctx, tx, workflow.Issue, input.Attempts)
+	})
+}
+
+func (s *server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue string, wait workflowstore.TaskImportPersonWait) error {
+	id, err := runReportUUID("person_wait.id", wait.ID)
+	if err != nil {
+		return err
+	}
+	askID, err := runReportUUID("person_wait.ask_id", wait.AskID)
+	if err != nil {
+		return err
+	}
+	ask, err := readWorkflowAsk(ctx, tx, issue, askID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if wait.AskRevision < 1 || wait.AskRevision > ask.Revision {
+		return workflowstore.ErrTaskStale
+	}
+	var exists bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from workflow_people_waits
+		where issue_key = $1 and ask_id = $2::uuid and ask_revision = $3)`, issue, askID, wait.AskRevision).Scan(&exists); err != nil || exists {
+		return err
+	}
+	event, err := s.appendEvent(ctx, tx, issueOwner(issue).event("workflow.wait.declared", ask.Author,
+		map[string]any{"wait_id": id, "ask_id": askID, "ask_revision": wait.AskRevision}))
+	if err != nil {
+		return err
+	}
+	wait.AskID = askID
+	_, err = workflowstore.InsertWorkflowWait(ctx, tx, issue, id, wait.WorkflowWaitDeclaration, event.ID)
+	return err
+}
+
+func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, imported []workflowstore.TaskImportAttempt) error {
+	if len(imported) == 0 {
+		return nil
+	}
+	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	for _, converted := range imported {
+		attempt := workflow.Attempt(converted.ID)
+		if attempt == nil || !attempt.Current || attempt.Report == nil || converted.Decision != "" {
+			continue
+		}
+		receipt := *attempt.Report
+		launch, err := workflowstore.ReadRunLaunch(ctx, tx, issue, attempt.ID, int64(receipt.Launch))
+		if err != nil {
+			return err
+		}
+		if launch.Placement == nil {
+			return workflowstore.ErrTaskStale
+		}
+		if !workflow.Open || launch.Retired {
+			if err := workflowstore.SetRunReportDisposition(ctx, tx, receipt, report.Historical, ""); err != nil {
+				return err
+			}
+			continue
+		}
+		facts := receipt.Facts
+		if facts.ReturnTo != nil {
+			for _, input := range attempt.Inputs {
+				for _, target := range imported {
+					if input.Attests && input.Attempt == target.ID && target.LegacyTask == converted.LegacyTask && target.LegacyPlace == *facts.ReturnTo {
+						facts.FailedTasks = []string{target.Task}
+					}
+				}
+			}
+			facts.ReturnTo = nil
+		}
+		decision, serial, failed, err := taskReportDecision(workflow, attempt, launch.Placement, facts, false, false)
+		if err != nil {
+			return err
+		}
+		if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, decision, serial, failed); err != nil {
+			return err
+		}
+	}
+	return nil
+}

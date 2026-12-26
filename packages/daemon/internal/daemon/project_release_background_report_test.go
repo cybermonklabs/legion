@@ -23,7 +23,7 @@ func TestProjectReleaseAsksAndWaitsForALoneReviewerWhoseReportNamesBackgroundWor
 	reviewer := mustClaimToken(t, "LEGION-209", claim.RoleReviewer)
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: reviewer, Project: "legion", Tree: "LEGION-209",
 		Issue: "LEGION-209", Role: claim.RoleReviewer, Generation: 1, Session: "ses_reviewer", State: supervise.StateReady,
-		Locator: workingPane(reviewer), ActivityAt: time.Now(), ActivityBackground: true, ActivityKinds: []string{"subagent"}}, ""); err != nil {
+		Locator: workingPane(reviewer), ActivityAt: time.Now(), ActivityBackground: true, ActivityKinds: []string{"subagent"}}); err != nil {
 		t.Fatal(err)
 	}
 	rel := releaseOverReports(t, sup, "LEGION-209", nil, time.Minute)
@@ -40,8 +40,8 @@ func TestProjectReleaseAsksAndWaitsForALoneReviewerWhoseReportNamesBackgroundWor
 	if len(line.Asked) != 1 || line.Asked[0].Token != reviewer || line.Asked[0].AnsweredAt == nil || line.Asked[0].Bound {
 		t.Errorf("the pod's line is %s, want its reviewer asked and answered before the bound", lineJSON(line))
 	}
-	if deleted := rel.deleted(); !slices.Equal(deleted, []string{"LEGION-209"}) {
-		t.Errorf("the release deleted the pods of %v, want LEGION-209's", deleted)
+	if deleted := rel.deleted(); !slices.Equal(deleted, []string{"legion-legion-legion-209"}) {
+		t.Errorf("the release deleted the Sandboxes %v, want LEGION-209's pod", deleted)
 	}
 }
 
@@ -62,7 +62,7 @@ func TestProjectReleaseHoldsAnAnsweredPodWhileARoleReportsBackgroundWork(t *test
 			implementer := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 			m, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 				Role: claim.RoleImplementer, Generation: 1, Session: "ses_implementer", State: supervise.StateWorking,
-				Locator: workingPane(implementer), ActivityAt: time.Now(), ActivityBackground: true, ActivityKinds: []string{"subagent"}}, "")
+				Locator: workingPane(implementer), ActivityAt: time.Now(), ActivityBackground: true, ActivityKinds: []string{"subagent"}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -91,8 +91,8 @@ func TestProjectReleaseHoldsAnAnsweredPodWhileARoleReportsBackgroundWork(t *test
 				line.Asked[0].AnsweredAt == nil || line.Asked[0].Bound {
 				t.Errorf("the pod's line is %s, want deleted_clean with its implementer answered before the bound", lineJSON(line))
 			}
-			if deleted := rel.deleted(); !slices.Equal(deleted, []string{"LEGION-208"}) {
-				t.Errorf("the release deleted the pods of %v, want LEGION-208's", deleted)
+			if deleted := rel.deleted(); !slices.Equal(deleted, []string{"legion-legion-legion-208"}) {
+				t.Errorf("the release deleted the Sandboxes %v, want LEGION-208's pod", deleted)
 			}
 		})
 	}

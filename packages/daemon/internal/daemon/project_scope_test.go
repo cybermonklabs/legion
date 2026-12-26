@@ -664,7 +664,7 @@ func TestARestingRootOfAnotherProjectDoesNotHoldTheSignOff(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			refusal, _, err = engine.SignOffRefusal(ctx, tx, intake.SignOff{Issue: "LEGION-1", By: architectTopicToken(t, "LEGION-1"), Generation: 1, Entry: entry})
+			refusal, err = engine.SignOffRefusal(ctx, tx, intake.SignOff{Issue: "LEGION-1", By: architectTopicToken(t, "LEGION-1"), Generation: 1, Entry: entry})
 			return err
 		}); err != nil {
 			t.Fatalf("judge the sign-off of LEGION-1: %v", err)

@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	. "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
@@ -99,6 +98,63 @@ func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
 			t.Fatalf("the pull requests of %s and %s = %+v, want #%d and #%d, the row of each one's merge", planIssue, noPlan.Key, merges, b.Number, alone.Number)
 		}
 	})
+}
+
+func TestMergePullReadersDistinguishOptOutFromDefault(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		optOut bool
+	}{
+		{name: "follow opts out", optOut: true},
+		{name: "follow takes the default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, st, records := t.Context(), migratedStore(t), NewStore()
+			issue := issueFixture(planIssue)
+			inTx(t, st, func(tx pgx.Tx) {
+				seedAt(t, tx, issue, phase.Admitted)
+				v := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor,
+					Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
+				putPlan(t, tx, v, []PlanTask{
+					{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Deliver the change.",
+						Merges: true, State: TaskRunning},
+					{Issue: issue.Key, Generation: issue.Generation, Task: "f", PlanVersion: 1, BlockText: "Check the change.",
+						Needs: []string{"a"}, DoesNotMerge: tc.optOut, State: TaskWaiting},
+				}, nil)
+				for i, task := range []string{"a", "f"} {
+					branch, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, task).ID)
+					must(t, err)
+					must(t, records.PutPullRequest(ctx, tx, taskPullRequest(issue.Key, task, branch, 41+i)))
+				}
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				for _, read := range []struct {
+					name string
+					row  func(context.Context, pgx.Tx, string) (*PullRequest, error)
+				}{
+					{"merge summary", records.MergePullRequest},
+					{"merge row", records.MergePullRequestRow},
+					{"run-selected merge row", records.MergeRunPullRequestRow},
+				} {
+					got, err := read.row(ctx, tx, issue.Key)
+					must(t, err)
+					if tc.optOut && (got == nil || got.Number != 41 || got.Task != "a") {
+						t.Errorf("%s = %+v, want task a's #41 as the only merge", read.name, got)
+					}
+					if !tc.optOut && got != nil {
+						t.Errorf("%s = %+v, want no sole merge when both tasks merge", read.name, got)
+					}
+				}
+				got, err := records.PullRequestOfTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "f").ID)
+				must(t, err)
+				if got == nil || got.Number != 42 || got.Task != "f" {
+					t.Errorf("follow's own pull request = %+v, want task f's #42 in either plan", got)
+				}
+			})
+		})
+	}
 }
 
 func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
@@ -278,7 +334,7 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 	every("a second pull request opened on a's branch", []string{"a#LEGION-208", "a#LEGION-208", "b#LEGION-208.b"})
 }
 
-func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
+func TestTheMergeRunReadsTheMergingTasksPullRequest(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -318,11 +374,13 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 	})
 	merged := func(issue Issue) bool {
 		t.Helper()
-		claims := []pods.IdleClaim{{Role: claim.RoleMerger}}
+		var pr *PullRequest
 		inTx(t, st, func(tx pgx.Tx) {
-			must(t, FillIdleClaims(ctx, records, tx, issue.Key, issue.Generation, pods.StepStanding{Phase: phase.Merging}, claims))
+			var err error
+			pr, err = records.MergeRunPullRequestRow(ctx, tx, issue.Key)
+			must(t, err)
 		})
-		return claims[0].MergedInMerging
+		return MergedInMerging(pr, phase.Merging)
 	}
 	if merged(issue) {
 		t.Fatalf("the merger of %s reads merged in merging while b's #%d is open, want not: a's merged #%d is the work of a task that does not merge",

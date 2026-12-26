@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "answer_event_id": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "disposition": {
+      "enum": [
+        "received",
+        "superseded"
+      ],
+      "type": "string"
+    },
+    "task_wait": {
+      "$ref": "#/components/schemas/TaskWaitProof"
+    }
+  },
+  "type": "object"
+}

@@ -692,6 +692,26 @@ test("a task's deleted branch uses its own merged pull request, not the issue's 
   expect(legacy.bookmark).toBe(`legion/${ISSUE}`);
 });
 
+test.each([
+  ["legion/LEGION-208.sdk", "/legion/workspaces/acme/widgets/legion-208.sdk"],
+  ["legion/LEGION-208", "/vws/workspaces/acme/widgets/legion-208"],
+] as const)("a virtual issue's handoff for %s reads %s", (branch, directory) => {
+  const claim = "legion-legion-legion-208-implementer-2";
+  const env = {
+    LEGION_ISSUE: ISSUE,
+    LEGION_WORKSPACE: "/vws/workspaces/acme/widgets/legion-208",
+  };
+  const step = stepCopy(
+    env,
+    {
+      phase: "implementing",
+      tasks: [{ agent: "implementer-2", claim, state: "running", phase: "implementing", branch }],
+    },
+    claim
+  );
+  expect(step.workspace).toBe(directory);
+});
+
 test("a task beyond its deleted branch's merged head is told to preserve and move its own working copy", async () => {
   const workspace = "/state/workspaces/acme/widgets/legion-208";
   const pane = { LEGION_ISSUE: ISSUE, LEGION_WORKSPACE: workspace };
@@ -797,6 +817,21 @@ test("an implementer whose branch is not on origin and whose pull request has no
     ).rejects.toThrow(pushRefusal(STANDING));
     expect(calls).toEqual([READ_STANDING, READ_CARRIED]);
   }
+});
+
+test("a bound implementer defers only a missing origin bookmark to the daemon", async () => {
+  const base = { ...IMPLEMENTING, env, deferMissingBookmark: true };
+  const missingBranch = fakeJj(false, "");
+  await expect(
+    findHandoffReport({ ...base, jj: missingBranch.jj, report: PUSHED })
+  ).resolves.toEqual({ commit: STANDING, report: PUSHED });
+  expect(missingBranch.calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
+  await expect(
+    findHandoffReport({ ...base, jj: missingBranch.jj, report: body(TIP) })
+  ).rejects.toThrow(`not the commit this workspace stands on, ${STANDING}`);
+  await expect(
+    findHandoffReport({ ...base, jj: fakeJj(false, TIP).jj, report: PUSHED })
+  ).rejects.toThrow(pushRefusal(STANDING));
 });
 
 test("an implementer at the merged head of its deleted branch whose report names another head is refused naming the head to set, with no push", async () => {

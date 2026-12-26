@@ -48,8 +48,6 @@ type supervision struct {
 	recorder                agenthistory.Recorder
 	restoreRegistry         func(context.Context)
 	afterRefreshAdmit       func(claim.Token, *supervise.RefreshCredit)
-	afterPauseHoldsRead     func()
-	afterMachinesRead       func()
 	pauses                  *projectPause
 	imageReport             bootprobe.ImageReport
 	probed                  bool
@@ -75,8 +73,6 @@ type supervision struct {
 	podUpdateRestated       map[string]string
 	podUpdateLaunchMu       sync.Mutex
 	podUpdateLaunchReplaced map[string]*launchRound
-	owedStopsLoggedMu       sync.Mutex
-	owedStopsLogged         map[claim.Token][]int64
 	reportStore             capabilityReportStore
 	finalKept               func(ctx context.Context, tx pgx.Tx) error
 	olderPluginTasks        func(ctx context.Context, claims []supervise.Claim, floor int)
@@ -146,7 +142,10 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup.beforeDecision = p.beforeDecision
 	sup.claimCall = p.claimCall
 	listener, err := stream.Listen(draining, p.stream,
-		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes})
+		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{
+			RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes,
+			RecordTaskScopeEnd: sup.recordTaskScopeEnd,
+		})
 	if err != nil {
 		cancel()
 		endDrain()
@@ -170,9 +169,11 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		return nil, fmt.Errorf("build the %s runtime: %w", cfg.Runtime.Name, err)
 	}
 	var sessionStops sessionStopsInFlight
-	conns, specs := stagedSupervision(listener,
-		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
-		sup, log)
+	launch := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole)
+	if pods, ok := rt.(runtime.IssuePodReader); ok && cfg.Runtime.Name == "kubernetes" {
+		launch.issueClaims, launch.issuePod = sup.IssueClaims, pods.IssuePod
+	}
+	conns, specs := stagedSupervision(listener, launch, sup, log)
 	sup.deps = supervise.Deps{
 		Runtime:                 rt,
 		Conns:                   conns,
@@ -200,6 +201,16 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		RootTask:                p.rootTask,
 		DesignNews:              p.designNews,
 		TaskText:                p.taskText,
+		ReportTaskText:          p.reportTaskText,
+		TaskClaim:               st.HasTaskClaim,
+		TaskProcessHeld:         st.TaskProcessHeld,
+		HeldRefreshPending: func(ctx context.Context, issue string) (bool, error) {
+			return store.ReadOnly(ctx, st.Pool(), "read the root's pending held refresh", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+				return record.NewStore().HeldRefreshPending(ctx, tx, issue)
+			})
+		},
+		RetireBoundReports:      p.retireBoundReports,
+		ReadReportRetryStart:    p.readReportRetryStart,
 		WorkingCopy:             p.workingCopy,
 		TreeClosable:            p.treeClosable,
 		ClaimActivity:           st.ClaimActivity,
@@ -253,8 +264,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	}
 	sup.deps.Registered = recorder.Registered
 	if pauses != nil {
-		sup.deps.Paused, sup.deps.PauseStopped, sup.deps.WakeLetOut, sup.deps.WakeQueued =
-			pauses.service.Paused, pauses.stopped, pauses.wakeLetOut, pauses.wakeQueued
+		sup.deps.Paused, sup.deps.PausedController = pauses.service.Paused, pauses.service.ControllerPaused
 		pauses.supervisor = sup
 	}
 	stopping, beginStop := context.WithCancel(background)
@@ -311,23 +321,22 @@ func (p plan) claimCallBound(ctx context.Context) time.Duration {
 }
 
 const (
-	heldCatchUpsRestoreCall      = "restore held catch-ups"
-	pauseReadCall                = "pause read"
-	startStoppedResumeClocksCall = "start stopped resume clocks"
-	holdRecordedSessionsCall     = "hold recorded sessions"
-	askLivePauseStopsCall        = "ask live pause stops"
-	expeditePauseStopsCall       = "expedite pause stops"
-	readControllerClaimCall      = "read controller claim"
-	readControllerRecordCall     = "read controller record"
-	mintControllerCall           = "mint controller"
-	readSessionConflictsCall     = "read session conflicts"
+	heldCatchUpsRestoreCall  = "restore held catch-ups"
+	pauseReadCall            = "pause read"
+	holdRecordedSessionsCall = "hold recorded sessions"
+	askLivePauseStopsCall    = "ask live pause stops"
+	expeditePauseStopsCall   = "expedite pause stops"
+	readControllerClaimCall  = "read controller claim"
+	readControllerRecordCall = "read controller record"
+	mintControllerCall       = "mint controller"
+	readSessionConflictsCall = "read session conflicts"
 )
 
 func restoreWriteCall(token claim.Token) string { return "restore write " + string(token) }
 
 func stopControllerCall(token claim.Token) string { return "stop controller " + string(token) }
 
-func suspendCall(token claim.Token) string { return "suspend " + string(token) }
+func failConflictCall(token claim.Token) string { return "fail " + string(token) }
 
 func (p plan) claimCall(parent context.Context, call string) (context.Context, context.CancelFunc) {
 	clk := cmp.Or(p.bootClaimClock, clock.Real())
@@ -376,12 +385,6 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		if err != nil {
 			return fmt.Errorf("read whether the project is paused: %w", err)
 		}
-		clocks, endClocks := s.plan.claimCall(starting, startStoppedResumeClocksCall)
-		err = s.pauses.startStoppedResumeClocks(clocks)
-		endClocks()
-		if err != nil {
-			return err
-		}
 	}
 	if err := s.holdRecordedSessions(starting); err != nil {
 		return err
@@ -402,10 +405,19 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		controller := claim.ControllerToken(s.plan.project)
 		unfinished = slices.DeleteFunc(unfinished, func(token claim.Token) bool { return token == controller })
 	}
-	if err := s.suspendSessionConflicts(starting); err != nil {
+	if err := s.failSessionConflicts(starting); err != nil {
 		return err
 	}
 	pruneAllBut(runtime.SecretsDir(s.cfg.StateDir), s.claims, s.log)
+	for _, token := range unfinished {
+		m, ok := s.supervisor.Machine(token)
+		if !ok {
+			continue
+		}
+		if _, err := s.recoverUnfinishedTaskProcess(starting, m); err != nil {
+			s.log.Warn("recover the task process before orphan reconciliation", "claim", token, "error", err)
+		}
+	}
 	reconciling, endReconciling := context.WithTimeout(starting, bootOrphanReconcileBound(starting))
 	reconciled := s.reconcileBootOrphans(reconciling)
 	endReconciling()

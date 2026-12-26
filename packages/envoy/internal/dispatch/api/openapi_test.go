@@ -328,7 +328,16 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 		tree, _ := readOpenAPITreeOf(t, version)
 		read := 0
 		var misplaced []string
+		const workspacePath = "/components/schemas/AttemptPlanTask/properties/workspace"
+		workspaceSeen := false
 		walkOpenAPI(tree, "", func(path string, node map[string]any) {
+			if version == apiV2 && path == workspacePath {
+				workspaceSeen = true
+				want := []any{"issue", "worktree", "pod"}
+				if got, _ := node["enum"].([]any); !slices.Equal(got, want) {
+					t.Errorf("%s enum = %v, want %v", path, got, want)
+				}
+			}
 			if enum, carried := node["enum"].([]any); carried {
 				read++
 				if openAPITypeHolds(node["type"], "array") {
@@ -343,6 +352,9 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 				}
 			}
 		})
+		if version == apiV2 && !workspaceSeen {
+			t.Errorf("the workflow attempt schema has no workspace at %s", workspacePath)
+		}
 		sort.Strings(misplaced)
 		for _, found := range misplaced {
 			t.Error(found)
@@ -694,4 +706,32 @@ func TestALaterRootRefersToWhatAnEarlierRootDeclared(t *testing.T) {
 			t.Errorf("the two roots reflected by one emitter declare %v, want what each declares alone: %v", both, apart)
 		}
 	})
+}
+
+func TestSignedRetroRatingOpenAPI(t *testing.T) {
+	t.Parallel()
+	_, legacy := readOpenAPI(t, apiV1)
+	for _, name := range []string{"Submission", "Receipt"} {
+		if _, exists := legacy.Components.Schemas[name]; exists {
+			t.Errorf("v1 unexpectedly advertises a signed report %s", name)
+		}
+	}
+	_, signed := readOpenAPI(t, apiV2)
+	for _, name := range []string{"Submission", "Receipt"} {
+		var schema struct {
+			Properties map[string]struct {
+				Type any `json:"type"`
+			} `json:"properties"`
+			Required []string `json:"required"`
+		}
+		if err := json.Unmarshal(signed.Components.Schemas[name], &schema); err != nil {
+			t.Fatalf("v2 %s: %v", name, err)
+		}
+		for field, kind := range map[string]string{"rating": "integer", "rating_reason": "string"} {
+			value := schema.Properties[field].Type
+			if !openAPITypeHolds(value, kind) || !openAPITypeHolds(value, "null") || slices.Contains(schema.Required, field) {
+				t.Errorf("v2 %s.%s type = %v, required = %v, want optional %s or null", name, field, value, schema.Required, kind)
+			}
+		}
+	}
 }

@@ -527,9 +527,11 @@ var DispatchEventTypes = []string{
 	"project.controller_changed",
 	"project.created",
 	"project.updated",
+	"pull_request.finalized",
 	"references.published",
 	"result.recorded",
 	"result.retracted",
+	"result.superseded",
 	"role.undelivered",
 	"settings.architecture_source.updated",
 	"settings.project_default_assignee.updated",
@@ -545,6 +547,10 @@ var DispatchEventTypes = []string{
 	"user_agent_state.updated",
 	"user_state.updated",
 	"user_thread_state.updated",
+	"workflow.report.accepted",
+	"workflow.task.changed",
+	"workflow.wait.acknowledged",
+	"workflow.wait.declared",
 }
 
 // DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
@@ -871,6 +877,9 @@ const LiveSocketWebBuildParam = "web_build"
 const DispatchWebCapabilitiesHeader = "Dispatch-Web-Capabilities"
 const WebCapabilitiesParam = "web_capabilities"
 const WebCapabilityDocumentDelete = "document-delete"
+
+// WebCapabilitySendAtCommit opts a direct browser Send in to the pending attempt at commit.
+const WebCapabilitySendAtCommit = "send-at-commit"
 
 // DispatchTimingHeader opts a dashboard request in to browser timing. DispatchTimingIDHeader
 // returns the fresh ID the request's access-log line names as request_id.

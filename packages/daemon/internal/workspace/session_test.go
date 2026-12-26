@@ -147,6 +147,29 @@ func TestExactCheckoutWorkspace(t *testing.T) {
 	}
 }
 
+func TestExactCheckoutReportsTheMissingConfirmedRevision(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	req := provisionRequest(t)
+	issue, err := Provision(t.Context(), run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := Checkout{Commit: strings.Repeat("a", 40), CopyKey: "missing-review", RequestID: "missing-review"}
+	origin := ReviewOrigin{URL: run.remote, credential: func() (remote, error) { return remote{}, nil }}
+	_, err = PrepareCheckout(t.Context(), run, issue, origin, CloneLock(issue.Clone), target, req.Log)
+	var missing *MissingReviewHead
+	if !errors.As(err, &missing) || missing.CheckoutMismatchRevision() != target.Commit {
+		t.Fatalf("the unknown confirmed commit returned %T %v, want checkout mismatch for %s", err, err, target.Commit)
+	}
+	unavailable := errors.New("the origin credential server did not answer")
+	origin.credential = func() (remote, error) { return remote{}, unavailable }
+	_, err = PrepareCheckout(t.Context(), run, issue, origin, CloneLock(issue.Clone), target, req.Log)
+	if !errors.Is(err, unavailable) || errors.As(err, &missing) {
+		t.Fatalf("an unavailable origin returned %T %v, want the credential error", err, err)
+	}
+}
+
 func TestExactCheckoutWaitsForTheOtherLaunchToCreateTheCopy(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)

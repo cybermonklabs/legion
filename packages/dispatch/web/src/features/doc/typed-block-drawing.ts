@@ -50,20 +50,26 @@ function drawnAttributes(
   type?: Pick<BlockTypeSchema, "attributes"> | undefined
 ): DrawnAttribute[] {
   return Object.entries(node.attrs).flatMap(([name, value]) => {
+    const definition = type?.attributes[name];
     if (
       name === BLOCK_IDENTITY_ATTRIBUTE ||
-      type?.attributes[name]?.server === true ||
+      definition?.server === true ||
       value === null ||
       value === undefined ||
       value === ""
     ) {
       return [];
     }
-    if (type?.attributes[name]?.kind !== "block[]") {
+    if (definition?.kind !== "block[]") {
       return [{ children: [attributeValue(value)], name }];
     }
     const pointers =
-      parseBlockPointerValue(Array.isArray(value) ? value.join(" ") : String(value)) ?? [];
+      parseBlockPointerValue(Array.isArray(value) ? value.join(" ") : String(value), {
+        type: node.type.name,
+        attribute: name,
+        attrs: node.attrs,
+        issueTreeCreatableSince: definition.issue_tree_creatable_since,
+      }) ?? [];
     return pointers.length === 0
       ? []
       : [
@@ -308,6 +314,34 @@ export function servedAskOfBlock(
   if (copied === undefined) return live;
   const source = asks.find((ask) => ask.id === copied.ask);
   return source === undefined ? live : { ask: source, copiedFrom: copied.document };
+}
+
+export function sameServedAsk(
+  previous: ServedAsk | undefined,
+  next: ServedAsk | undefined
+): boolean {
+  if (previous === next) return true;
+  if (previous === undefined || next === undefined) return false;
+  if ("ask" in previous || "ask" in next) {
+    return (
+      "ask" in previous &&
+      "ask" in next &&
+      previous.ask === next.ask &&
+      previous.copiedFrom === next.copiedFrom
+    );
+  }
+  const before = previous.rendered;
+  const after = next.rendered;
+  return (
+    before.answerText === after.answerText &&
+    before.answeredAt === after.answeredAt &&
+    before.answeredBy === after.answeredBy &&
+    before.state === after.state &&
+    before.copiedFrom?.ask === after.copiedFrom?.ask &&
+    before.copiedFrom?.document === after.copiedFrom?.document &&
+    before.selected.length === after.selected.length &&
+    before.selected.every((choice, index) => choice === after.selected[index])
+  );
 }
 
 export function recordsAnswerState(attrs: Readonly<Record<string, unknown>>): boolean {

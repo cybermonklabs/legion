@@ -1,17 +1,70 @@
 package daemon
 
 import (
+	"context"
 	"log/slog"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispatch.HTTPClient) error {
+	deployment := cfg.Deployment()
+	project := cfg.Projects[cfg.Project]
+	var defaults []taskgraph.Role
+	for _, step := range project.RunsByDefault() {
+		role := deployment.Roles[step.Role]
+		together := step.Together || project.DefaultSteps == nil && step.Role == "reviewer"
+		defaults = append(defaults, taskgraph.Role{
+			Name: step.Role, Agent: step.Key, Type: string(role.Type), Model: role.Model, Together: together,
+		})
+	}
+	w.taskReady = make(chan struct{})
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+		return w.applyTaskSnapshot(ctx, snapshot, client, defaults)
+	})
+	if err != nil {
+		return err
+	}
+	queue.prepare = w.prepareTaskWorkflow
+	queue.lifecycleHandlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+	queue.retained = func(ctx context.Context, project string) ([]string, error) {
+		importing, err := w.bootStore.PendingTaskWorkflowImports(ctx, project)
+		if err != nil {
+			return nil, err
+		}
+		held, err := w.bootStore.HeldTaskIssues(ctx, project)
+		if err != nil {
+			return nil, err
+		}
+		slotted, err := store.ReadOnly(ctx, w.pool, "read the project's admitted task issues", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+			rows, err := tx.Query(ctx, `select s.issue from slots s join issues i on i.key = s.issue
+				where i.project = $1 order by s.index, s.issue`, project)
+			if err != nil {
+				return nil, err
+			}
+			return pgx.CollectRows(rows, pgx.RowTo[string])
+		})
+		return append(append(importing, held...), slotted...), err
+	}
+	queue.life = w.life
+	queue.ready = w.taskReady
+	w.taskIssues = queue
+	w.admission.UseTaskReader(w.readAdmittedTask)
+	w.admission.UseTaskAdmission(client.WorkflowSnapshot, w.wakeIssueReconcile)
+	return nil
+}
 
 func (w *workflowRuntime) useRankWake() {
 	w.rankWake = make(chan struct{}, 1)
@@ -27,7 +80,7 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 	project := cfg.Projects[cfg.Project]
 	return workflow.Config{
 		Project: cfg.Project, Steps: cfg.Gates.Steps(),
-		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound, WorkerSilence: cfg.WorkerSilence,
+		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound,
 		GoalCheckInterval:   cfg.GoalCheckInterval,
 		TaskPluginFloor:     api.TaskPluginFloor(),
 		LaunchFailureLimit:  cfg.LaunchFailureLimit,

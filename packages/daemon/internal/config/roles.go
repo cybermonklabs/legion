@@ -72,14 +72,12 @@ func checkDeploymentRoleKeys(cfg Config) error {
 
 func checkDefaultSteps(cfg Config) error {
 	deployment := cfg.Deployment()
-	deployment.DefaultSteps = true
 	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
 		steps := cfg.Projects[key].DefaultSteps
 		if steps == nil {
 			continue
 		}
-		task := plan.Plan{Tasks: []plan.Task{{ID: plan.DefaultTask, Steps: steps}}}
-		if refusals := plan.Refusals(task, deployment); len(refusals) > 0 {
+		if refusals := plan.DefaultStepRefusals(steps, deployment); len(refusals) > 0 {
 			reasons := make([]string, len(refusals))
 			for i, refusal := range refusals {
 				reasons[i] = refusal.Reason

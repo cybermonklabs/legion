@@ -86,7 +86,7 @@ func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands ph
 			t.Fatalf("seed the %s's row of %s: %v", role, key, err)
 		}
 	})
-	putClaimRow(t, pool, root, key, "", role, 1, "suspended")
+	putClaimRow(t, pool, root, key, "", role, 1, "queued")
 	return token
 }
 
@@ -100,8 +100,8 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: "root", Tree: root, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", LastDispatchSeq: 1})
 	confirmNeverMerged(t, pool, root)
-	tester := midPhaseChild(t, pool, root, testing_, phase.Testing, "in_progress")
-	implementer := midPhaseChild(t, pool, root, retro, phase.Retro, "retro")
+	midPhaseChild(t, pool, root, testing_, phase.Testing, "in_progress")
+	midPhaseChild(t, pool, root, retro, phase.Retro, "retro")
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "A", HandedOver: handed}, engine)
@@ -144,7 +144,7 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 		}
 	}
 	for token, state := range claimStates(t, pool) {
-		if state != string(supervise.StateSuspended) {
+		if state != string(supervise.StateQueued) {
 			t.Fatalf("the claim %s is %s, want it as the tree's close left it: the promotion resumes nothing itself, its start rows do", token, state)
 		}
 	}
@@ -155,7 +155,6 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	if pending != 0 {
 		t.Fatalf("%d deliveries are pending, want none: each child's task waits in the outbox", pending)
 	}
-	assertMidPhaseChildrenAreNotStranded(t, pool, root, map[string]claim.Token{testing_: tester, retro: implementer})
 
 	takeSlot(t, pool, testing_)
 	for _, row := range startsOf(t, pool, testing_) {
@@ -163,30 +162,6 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 			t.Fatalf("the start %+v of %s is still held, want its slot to have freed it", row, testing_)
 		}
 	}
-}
-
-func assertMidPhaseChildrenAreNotStranded(t *testing.T, pool *pgxpool.Pool, root string, workers map[string]claim.Token) {
-	t.Helper()
-	project, err := claim.ProjectToken(testProject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var claims []supervise.Claim
-	for child, token := range workers {
-		stands := issue(t, pool, child)
-		c := supervise.Claim{Token: token, Project: project, Tree: root, Issue: child, Role: recordtest.LineRole(stands.Phase),
-			Generation: 1, State: supervise.StateSuspended}
-		claims = append(claims, c)
-	}
-	inTx(t, pool, func(tx pgx.Tx) {
-		stranded, err := workflow.Stranded(context.Background(), tx, record.NewStore(), testProject, nil, claims, nil, fixedNow)
-		if err != nil {
-			t.Fatalf("read the stranded claims: %v", err)
-		}
-		if len(stranded) != 0 {
-			t.Fatalf("Stranded names %+v, want nothing: each start is queued, held for its issue's slot", stranded)
-		}
-	})
 }
 
 func entryOf(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) (int64, string) {

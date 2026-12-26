@@ -53,27 +53,32 @@ type RunAnswer struct {
 }
 
 const (
-	ActProvision     = "provision"
-	ActRemoveIssue   = "remove-issue"
-	ActState         = "state"
-	ActPrepareReview = "prepare-review"
+	ActProvision        = "provision"
+	ActProvisionTask    = "provision-task"
+	ActOpenTaskCheckout = "open-task-checkout"
+	ActRemoveIssue      = "remove-issue"
+	ActState            = "state"
+	ActPrepareReview    = "prepare-review"
 )
 
 type WorkspaceRequest struct {
-	Act              string            `json:"act"`
-	Tools            map[string]string `json:"tools"`
-	StateDir         string            `json:"state_dir,omitempty"`
-	Repo             string            `json:"repo,omitempty"`
-	Issue            string            `json:"issue,omitempty"`
-	DefaultBranch    string            `json:"default_branch,omitempty"`
-	CredentialHelper string            `json:"credential_helper,omitempty"`
-	CredentialDir    string            `json:"credential_dir,omitempty"`
-	Workspace        WorkspaceAt       `json:"workspace,omitempty"`
-	Base             string            `json:"base,omitempty"`
-	Head             string            `json:"head,omitempty"`
-	OriginURL        string            `json:"origin_url,omitempty"`
-	GitBase          string            `json:"git_base,omitempty"`
-	GitCA            string            `json:"git_ca,omitempty"`
+	Act               string            `json:"act"`
+	Tools             map[string]string `json:"tools"`
+	StateDir          string            `json:"state_dir,omitempty"`
+	Repo              string            `json:"repo,omitempty"`
+	Issue             string            `json:"issue,omitempty"`
+	DefaultBranch     string            `json:"default_branch,omitempty"`
+	CredentialHelper  string            `json:"credential_helper,omitempty"`
+	CredentialDir     string            `json:"credential_dir,omitempty"`
+	Workspace         WorkspaceAt       `json:"workspace,omitempty"`
+	Branch            string            `json:"branch,omitempty"`
+	Revision          string            `json:"revision,omitempty"`
+	CheckoutRequestID string            `json:"checkout_request_id,omitempty"`
+	Base              string            `json:"base,omitempty"`
+	Head              string            `json:"head,omitempty"`
+	OriginURL         string            `json:"origin_url,omitempty"`
+	GitBase           string            `json:"git_base,omitempty"`
+	GitCA             string            `json:"git_ca,omitempty"`
 }
 
 type WorkspaceAt struct {
@@ -146,12 +151,14 @@ const (
 )
 
 type ActLine struct {
-	Kind      string      `json:"kind"`
-	Text      string      `json:"text,omitempty"`
-	Workspace WorkspaceAt `json:"workspace,omitempty"`
-	Reason    string      `json:"reason,omitempty"`
-	Path      string      `json:"path,omitempty"`
-	Error     string      `json:"error,omitempty"`
+	Kind                string      `json:"kind"`
+	Text                string      `json:"text,omitempty"`
+	Workspace           WorkspaceAt `json:"workspace,omitempty"`
+	Reason              string      `json:"reason,omitempty"`
+	Path                string      `json:"path,omitempty"`
+	Error               string      `json:"error,omitempty"`
+	MissingHead         string      `json:"missing_head,omitempty"`
+	WorkspaceUnopenable bool        `json:"workspace_unopenable,omitempty"`
 }
 
 type ActReply struct {

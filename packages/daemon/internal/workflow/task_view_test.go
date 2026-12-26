@@ -18,12 +18,13 @@ import (
 )
 
 type planTask struct {
-	id     string
-	steps  []string
-	agents []claim.Agent
-	needs  []string
-	state  record.TaskState
-	place  record.TaskPlace
+	id           string
+	steps        []string
+	agents       []claim.Agent
+	needs        []string
+	state        record.TaskState
+	place        record.TaskPlace
+	doesNotMerge bool
 }
 
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
@@ -35,7 +36,7 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	var steps []record.PlanStep
 	for _, task := range tasks {
 		rows = append(rows, record.PlanTask{Issue: key, Generation: generation, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
-			Needs: task.needs, State: task.state, Place: task.place})
+			Needs: task.needs, State: task.state, Place: task.place, DoesNotMerge: task.doesNotMerge})
 		for i, word := range task.steps {
 			role, agentKey, joined := stepWord(word)
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,
@@ -147,6 +148,7 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting})
 	pool, engine, root := f.pool, f.engine, f.issue
+	ranBefore(t, pool, root.Key, root.Generation, "c", "tester")
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return engine.store.SetPassedHead(t.Context(), tx, root.Key, root.Generation, "a", "head-a")
 	})
@@ -170,12 +172,18 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		moved, err := engine.settleRound(ctx, tx, s, row, pulls, round{}, "the reviewer")
+		if outcome := engine.reviewRound(s.roundAt(), row, pulls).outcome; outcome != roundApproved {
+			t.Fatalf("the recorded review of A = %v, want approval", outcome)
+		}
+		ready, err := engine.approveAttestation(ctx, tx, s, row)
 		if err != nil {
 			return err
 		}
-		if !moved {
+		if !ready {
 			t.Fatal("A's approved last step did not pass")
+		}
+		if err := engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, ""); err != nil {
+			return err
 		}
 		stored, err := engine.store.Plan(ctx, tx, root.Key, root.Generation)
 		if err != nil {
@@ -294,8 +302,8 @@ func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil || issue.Status != "in_progress" {
 		t.Fatalf("%s after b's review requested changes stands in %s (hold %+v) with status %q, want implementing with in_progress", root.Key, issue.Phase, issue.Hold, issue.Status)
 	}
-	if writes := statusWrites(t, pool, root.Key); len(writes) != 1 || writes[0].Status != "in_progress" {
-		t.Fatalf("the status writes of %s = %+v, want the one of in_progress", root.Key, writes)
+	if writes := statusWrites(t, pool, root.Key); len(writes) != 0 {
+		t.Fatalf("the status writes of %s = %+v, want none: the daemon writes in_progress only over Dispatch's todo", root.Key, writes)
 	}
 
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
@@ -307,8 +315,8 @@ func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 		t.Fatalf("%s after a's implementation passed stands in %s (hold %+v) with status %q, want implementing, where b stands, with in_progress",
 			root.Key, issue.Phase, issue.Hold, issue.Status)
 	}
-	if writes := statusWrites(t, pool, root.Key); len(writes) != 1 {
-		t.Fatalf("the status writes of %s = %+v, want the one of in_progress and no needs_review: b still implements", root.Key, writes)
+	if writes := statusWrites(t, pool, root.Key); len(writes) != 0 {
+		t.Fatalf("the status writes of %s = %+v, want none", root.Key, writes)
 	}
 }
 
@@ -328,8 +336,8 @@ func TestAMoveOfThePlansOneTaskWritesTheIssueInItsTasksPhase(t *testing.T) {
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil || issue.Status != "in_progress" {
 		t.Fatalf("%s after a's review requested changes stands in %s (hold %+v) with status %q, want implementing with in_progress", root.Key, issue.Phase, issue.Hold, issue.Status)
 	}
-	if writes := statusWrites(t, pool, root.Key); len(writes) != 1 || writes[0].Status != "in_progress" {
-		t.Fatalf("the status writes of %s = %+v, want the one of in_progress", root.Key, writes)
+	if writes := statusWrites(t, pool, root.Key); len(writes) != 0 {
+		t.Fatalf("the status writes of %s = %+v, want none: the daemon writes in_progress only over Dispatch's todo", root.Key, writes)
 	}
 
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
@@ -338,8 +346,8 @@ func TestAMoveOfThePlansOneTaskWritesTheIssueInItsTasksPhase(t *testing.T) {
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Reviewing || issue.Hold != nil || issue.Status != "needs_review" {
 		t.Fatalf("%s after a's implementation passed stands in %s (hold %+v) with status %q, want reviewing with needs_review", root.Key, issue.Phase, issue.Hold, issue.Status)
 	}
-	if writes := statusWrites(t, pool, root.Key); len(writes) != 2 || writes[1].Status != "needs_review" {
-		t.Fatalf("the status writes of %s = %+v, want in_progress and then needs_review", root.Key, writes)
+	if writes := statusWrites(t, pool, root.Key); len(writes) != 0 {
+		t.Fatalf("the status writes of %s = %+v, want none: the daemon writes no display stage", root.Key, writes)
 	}
 }
 

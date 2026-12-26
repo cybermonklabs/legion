@@ -108,6 +108,11 @@ func (p completionPosition) stepWorker(project string, role claim.Role) (claim.T
 
 func (s *server) handoffPosition(ctx context.Context, key string, role claim.Role, completing claim.Token, checkOpenedAt *time.Time,
 	claimSnapshot *supervise.Claim, owes bool) (completionPosition, error) {
+	return s.completionLocation().handoffPosition(ctx, key, role, completing, checkOpenedAt, claimSnapshot, owes)
+}
+
+func (s completionLocation) handoffPosition(ctx context.Context, key string, role claim.Role, completing claim.Token, checkOpenedAt *time.Time,
+	claimSnapshot *supervise.Claim, owes bool) (completionPosition, error) {
 	var position completionPosition
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := s.records.Issue(ctx, tx, key)
@@ -144,7 +149,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 				pos.pullRequest, err = s.records.PullRequestRowOfRun(ctx, tx, pos.run.Ref)
 			case pos.taskID.String() != "":
 				pos.pullRequest, err = s.records.PullRequestRowOfTask(ctx, tx, pos.taskID)
-			default:
+			case pos.plan == nil:
 				pos.pullRequest, err = s.records.MergePullRequestRow(ctx, tx, key)
 			}
 			if err != nil {
@@ -152,6 +157,13 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			}
 			if pr := pos.pullRequest; pr != nil && record.LeftBehind(issue, pr, s.renames.Same) {
 				pos.pullRequest = nil
+			}
+			if pos.phase == phase.Done && pos.taskState == record.TaskDone && pos.merges &&
+				pos.at.Kind == record.PlaceMerge && pos.run.Ref.Place() == pos.at.StepPlace(pos.task) &&
+				pos.run.Role == claim.RoleMerger && record.IssueMerged(pos.pullRequest) && pos.pullRequest.MergedAsOwn {
+				if _, given := pos.run.GivenFor(issue.Generation); given {
+					pos.phase, pos.hold = phase.Verifying, nil
+				}
 			}
 		}
 		if owes && !pos.noStep && pos.task != "" {
@@ -194,6 +206,10 @@ func selectCompletion(position completionPosition, c *supervise.Claim, token cla
 }
 
 func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *record.Issue, completing claim.Token, served *supervise.Claim) (completionPosition, error) {
+	return s.completionLocation().completionStanding(ctx, tx, issue, completing, served)
+}
+
+func (s completionLocation) completionStanding(ctx context.Context, tx pgx.Tx, issue *record.Issue, completing claim.Token, served *supervise.Claim) (completionPosition, error) {
 	key := issue.Key
 	rows, err := s.records.Phases(ctx, tx, key)
 	if err != nil {
@@ -219,10 +235,53 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 		}
 	}
 	pos.ownPhase = ownPhase
-	if pos.retro, err = s.records.NewestRetroAfterClose(ctx, tx, key); err != nil {
+	if pos.retro, err = s.completionRetro(ctx, tx, *issue, served, pos.run); err != nil {
 		return completionPosition{}, err
 	}
 	return pos, nil
+}
+
+func (s completionLocation) completionRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, served *supervise.Claim, step record.Run) (*record.RunRetro, error) {
+	if served == nil {
+		return nil, nil
+	}
+	retroRun := uint64(served.ServingRetro())
+	generation := retroRun
+	if generation == 0 {
+		generation = issue.Generation
+	}
+	task := ""
+	if pending := served.Pending; pending != nil && retroRun != 0 && uint64(pending.RetroRun) == retroRun &&
+		(!pending.ConfirmedAt.IsZero() || served.ServingRetroRun == 0) {
+		task = pending.PlanTask
+	}
+	if task == "" && step.Ref.Kind() == record.PlaceRetro && step.Ref.Generation() == generation &&
+		step.Entry.Entry > 0 && step.Entry.Entry == served.ServingEntry(step.Role) {
+		task = step.Ref.Task().String()
+	}
+	if task == "" && retroRun != 0 {
+		if role := served.Role; served.ServingEntry(role) > 0 && served.ServingRun() == generation {
+			run, found, err := s.records.RunOfEntry(ctx, tx, issue.Key, generation, served.Token, role, served.ServingEntry(role))
+			if err != nil {
+				return nil, err
+			}
+			if found && run.Ref.Kind() == record.PlaceRetro {
+				task = run.Ref.Task().String()
+			}
+		}
+	}
+	if task != "" {
+		retro, err := s.records.RetroOfTask(ctx, tx, record.TaskRetroKey{Issue: issue.Key, Generation: generation, Task: task})
+		if err != nil || retro != nil {
+			return retro, err
+		}
+		return s.records.RetroOfTask(ctx, tx, record.TaskRetroKey{Issue: issue.Key, Generation: generation})
+	}
+	retro, err := s.records.RetroOfAgent(ctx, tx, issue.Key, generation, served.Token)
+	if err != nil || retro != nil {
+		return retro, err
+	}
+	return s.records.RetroOfTask(ctx, tx, record.TaskRetroKey{Issue: issue.Key, Generation: generation})
 }
 
 func standingOfRun(issue *record.Issue, rows []record.PhaseRow, stored *record.StoredPlan, run record.Run, ran bool) completionPosition {
@@ -233,9 +292,8 @@ func standingOfRun(issue *record.Issue, rows []record.PhaseRow, stored *record.S
 		if task, ok := completingTask(stored, run, ran); !ok {
 			pos.noStep = true
 		} else {
-			merging, merges := stored.MergingTask()
 			pos.task, pos.taskID, pos.taskState, pos.branch, counts = task.Task, task.ID, task.State, task.BranchOf(issue.Key), task.Counts
-			pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], merges && task.Task == merging
+			pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], stored.TaskMerges(task.Task)
 			pos.phase, pos.hold = record.StandingOfTask(*issue, task, record.Line(stored.Steps[task.Task], pos.merges))
 		}
 	}
@@ -246,7 +304,7 @@ func standingOfRun(issue *record.Issue, rows []record.PhaseRow, stored *record.S
 	return pos
 }
 
-func (s *server) runOfServedEntry(ctx context.Context, tx pgx.Tx, pos completionPosition, c supervise.Claim, token claim.Token) (record.Run, bool, error) {
+func (s completionLocation) runOfServedEntry(ctx context.Context, tx pgx.Tx, pos completionPosition, c supervise.Claim, token claim.Token) (record.Run, bool, error) {
 	role := pos.stepRole(c.Role)
 	serving, entry, _ := pos.claimServes(c, role, 0)
 	if serving != pos.issue.Generation || entry <= 0 {
@@ -269,7 +327,14 @@ func (p completionPosition) runStep() int {
 func completingTask(stored *record.StoredPlan, run record.Run, ran bool) (record.PlanTask, bool) {
 	id := run.Ref.Task().String()
 	if !ran {
-		id, _ = stored.MergingTask()
+		id = onePlannedMerge(stored)
 	}
 	return stored.TaskOf(id)
+}
+
+func onePlannedMerge(stored *record.StoredPlan) string {
+	if merging := stored.MergingTasks(); len(merging) == 1 {
+		return merging[0]
+	}
+	return ""
 }

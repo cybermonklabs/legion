@@ -150,7 +150,9 @@ type AppContextOptions struct {
 	AgentSecretsURL              string
 	AgentSecretsTokenFile        string
 	IssueCreateScope             bool
+	AllowOmittedArchitectSession bool
 	OutageIssueProjects          []string
+	DeployRecorderRows           api.DeployRecorderRows
 	ProjectRepositoryReaders     []api.ServiceSubject
 	SessionMoveConsumers         []api.ServiceSubject
 	ExclusionRosterReaders       map[string]string
@@ -284,7 +286,9 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentSecretsURL:              opts.AgentSecretsURL,
 		AgentSecretsTokenFile:        opts.AgentSecretsTokenFile,
 		IssueCreateScope:             opts.IssueCreateScope,
+		AllowOmittedArchitectSession: opts.AllowOmittedArchitectSession,
 		OutageIssueProjects:          opts.OutageIssueProjects,
+		DeployRecorderRows:           opts.DeployRecorderRows,
 		ProjectRepositoryReaders:     opts.ProjectRepositoryReaders,
 		SessionMoveConsumers:         opts.SessionMoveConsumers,
 		ExclusionRosterReaders:       opts.ExclusionRosterReaders,

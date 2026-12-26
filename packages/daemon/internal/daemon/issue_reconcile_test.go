@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -25,9 +24,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -178,9 +179,8 @@ func (d *droppingDispatch) assertNoWrite(t *testing.T) {
 	t.Helper()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if len(d.statuses) != 0 || len(d.handOvers) != 0 || len(d.messages) != 0 || len(d.acceptanceWrites) != 0 || len(d.markedWrites) != 0 {
-		t.Fatalf("the daemon wrote to Dispatch: statuses %v, hand-overs %v, messages %v, acceptance writes %v, marked writes %v",
-			d.statuses, d.handOvers, d.messages, d.acceptanceWrites, d.markedWrites)
+	if len(d.statuses) != 0 || len(d.handOvers) != 0 || len(d.messages) != 0 {
+		t.Fatalf("the daemon wrote to Dispatch: statuses %v, hand-overs %v, messages %v", d.statuses, d.handOvers, d.messages)
 	}
 }
 
@@ -517,8 +517,7 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 
 func TestALostRoundTripOfAClosedChildReachesTheListingsProof(t *testing.T) {
 	t.Parallel()
-	w, client, _ := writeBoard(t, noIdentity, uuid.NewString(), "testing", 4,
-		[]json.RawMessage{writeEvent(3, "person", "in_progress", ""), writeEvent(4, "person", "testing", "")}, nil)
+	w, client, _ := writeBoard(t, "testing", 4, []json.RawMessage{writeEvent(3, "person", "in_progress"), writeEvent(4, "person", "testing")}, nil)
 	closed := closedWriteChild()
 	closed.DispatchStatus, closed.LastDispatchSeq = "testing", 2
 	putOutboxIssue(t, w.pool, w.records, closed)
@@ -537,14 +536,14 @@ func TestALostRoundTripOfAClosedChildReachesTheListingsProof(t *testing.T) {
 	}
 }
 
-func TestALostSessionBacklogIsSetBackAsItsEventIs(t *testing.T) {
+func TestALostSessionBacklogTakesTheIssueOutAsItsEventDoes(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
 	want := eventPath(t, "the delivered backlog", reconcileRunning, func(t *testing.T, delivered *issueReconcileRig) {
 		delivered.deliver(t, "backlog", delivered.client.moveBy(t, reconcileRunning, "status", aSession, backlog))
 	})
-	if want.Phase != phase.Implementing || want.Status != "in_progress" || !want.Slot {
-		t.Fatalf("the delivered session's backlog leaves %s at %+v, want it set back, at work in implementing with its slot", reconcileRunning, want)
+	if want.DispatchStatus != "backlog" || want.Slot {
+		t.Fatalf("the delivered session's backlog leaves %s at %+v, want it out of the workflow with Dispatch's backlog, as a person's backlog leaves it", reconcileRunning, want)
 	}
 
 	rig := newIssueReconcileRig(t)
@@ -553,33 +552,10 @@ func TestALostSessionBacklogIsSetBackAsItsEventIs(t *testing.T) {
 	if got := viewOf(t, rig.w.pool, reconcileRunning); got != want {
 		t.Fatalf("%s after the reconcile = %+v, want it as the delivered event leaves it, %+v", reconcileRunning, got, want)
 	}
-	if got, want := reassertRows(t, rig.w.pool, reconcileRunning), record.ReassertStatusWrite("in_progress", "backlog", 2); len(got) != 1 || got[0] != want {
-		t.Fatalf("the re-assert rows of %s after the reconcile = %+v, want the set-back's one write of in_progress back over the backlog at 2, %+v",
-			reconcileRunning, got, want)
+	if rows := outboxRowsOfKind(t, rig.w.pool, reconcileRunning, record.OutboxKindDispatchStatus); rows != 0 {
+		t.Fatalf("%s holds %d status rows after the reconcile, want none: the daemon sets no status back", reconcileRunning, rows)
 	}
 	rig.client.assertNoWrite(t)
-}
-
-func reassertRows(t *testing.T, pool *store.Pool, issue string) []record.StatusWrite {
-	t.Helper()
-	rows, err := pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3 order by id`,
-		issue, string(record.OutboxKindDispatchStatus), string(record.ReassertStatusRow))
-	if err != nil {
-		t.Fatalf("read the re-assert rows of %s: %v", issue, err)
-	}
-	payloads, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
-	if err != nil {
-		t.Fatalf("read the re-assert rows of %s: %v", issue, err)
-	}
-	writes := make([]record.StatusWrite, 0, len(payloads))
-	for _, payload := range payloads {
-		var write record.StatusWrite
-		if err := json.Unmarshal(payload, &write); err != nil {
-			t.Fatalf("decode a re-assert row of %s from %s: %v", issue, payload, err)
-		}
-		writes = append(writes, write)
-	}
-	return writes
 }
 
 func TestASlowLogReadDoesNotStarveTheReconcile(t *testing.T) {
@@ -597,6 +573,65 @@ func TestASlowLogReadDoesNotStarveTheReconcile(t *testing.T) {
 		t.Fatalf("%s after a pass whose log read outlasted the attempt bound = %+v, want Dispatch's backlog applied", reconcileRunning, got)
 	}
 	rig.assertRepaired(t, reconcileRunning, "status", "in_progress", "backlog")
+}
+
+func TestRepositoryLiveReadDoesNotBlockIssueReconciliation(t *testing.T) {
+	t.Parallel()
+	rig := newIssueReconcileRig(t)
+	rig.w.liveWake = make(chan struct{}, 1)
+	bounds := productionAppCalls()
+	bounds.attempt = 3 * taskCutoverObservation
+	rig.w.appCalls = &bounds
+	rig.w.taskIssues = &taskIssueQueue{}
+	refresh, stop := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		rig.w.refreshRepositories(pg.Worker(refresh, pg.ClassSupervise))
+	}()
+	defer func() {
+		stop()
+		testwait.Receive(t, "the repository and issue workers to stop", stopped)
+	}()
+	testwait.Eventually(t, "the repository refresher to finish startup", func() bool {
+		return len(loggedMessages(t, rig.logs.String(), "legion workflow prepared the repositories its records name")) != 0
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), bounds.attempt)
+	defer cancel()
+	holder, err := rig.w.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if err := treelock.HoldExclusiveForTests(ctx, holder, rig.w.pool.Project()); err != nil {
+		t.Fatal(err)
+	}
+	var pid int32
+	if err := holder.QueryRow(ctx, "select pg_backend_pid()").Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+
+	rig.w.wakeLive()
+	if !testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool {
+		var waiting bool
+		if err := rig.w.pool.QueryRow(ctx, `select exists (
+			select 1 from pg_locks where locktype = 'advisory' and not granted and $1 = any(pg_blocking_pids(pid))
+		)`, pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	}) {
+		t.Fatal("the repository live read did not reach the planted legacy barrier")
+	}
+	const updatedTitle = "Ready for the next admission slot"
+	rig.client.move(t, reconcileWaiting, "title", func(summary *dispatch.IssueSummary) { summary.Title = updatedTitle })
+	rig.w.wakeIssueReconcile(reconcileWaiting)
+	if !testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool {
+		return readIssue(t, rig.w.pool, reconcileWaiting).Title == updatedTitle
+	}) {
+		t.Fatalf("the repository live read at the legacy barrier blocked the admission update of %s", reconcileWaiting)
+	}
 }
 
 func TestARepairIsCountedOnlyWhenTheReconcileChangedTheRecord(t *testing.T) {

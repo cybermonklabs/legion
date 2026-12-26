@@ -57,6 +57,8 @@ const (
 	TypeLauncherLeakCheckResult      = "launcher_leak_check_result"
 	TypeLauncherAdopt                = "launcher_adopt"
 	TypeLauncherAdoptResult          = "launcher_adopt_result"
+	TypeLauncherRefreshGitHub        = "launcher_refresh_github"
+	TypeLauncherRefreshGitHubResult  = "launcher_refresh_github_result"
 )
 
 const SyntheticModel = "<synthetic>"
@@ -168,6 +170,17 @@ type LauncherAdoptRole struct {
 type LauncherAdoptResult struct {
 	ID    string `json:"id"`
 	Issue string `json:"issue,omitempty"`
+	OK    bool   `json:"ok,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+type LauncherRefreshGitHub struct {
+	ID string            `json:"id"`
+	GH map[string]string `json:"gh"`
+}
+
+type LauncherRefreshGitHubResult struct {
+	ID    string `json:"id"`
 	OK    bool   `json:"ok,omitempty"`
 	Error string `json:"error,omitempty"`
 }
@@ -305,9 +318,12 @@ type LauncherExit struct {
 	Generation uint64 `json:"generation"`
 	Code       int    `json:"code"`
 	Signal     string `json:"signal,omitempty"`
+	ScopeEnded bool   `json:"scopeEnded,omitempty"`
 }
 
 const LauncherExitSetupFailed = -2
+const LauncherExitMissingCheckout = -3
+const LauncherExitWorkspaceUnopenable = -4
 
 type LauncherState struct {
 	Child    *LauncherChild `json:"child,omitempty"`
@@ -317,6 +333,7 @@ type LauncherState struct {
 type LauncherStart struct {
 	ID               string                    `json:"id"`
 	Generation       uint64                    `json:"generation"`
+	TaskScope        bool                      `json:"taskScope,omitempty"`
 	Argv             []string                  `json:"argv"`
 	Env              []string                  `json:"env"`
 	Files            map[string]string         `json:"files,omitempty"`
@@ -362,18 +379,22 @@ type LauncherStartResult struct {
 }
 
 type LauncherStop struct {
+	ProveScope bool   `json:"proveScope,omitempty"`
 	ID         string `json:"id"`
 	Generation uint64 `json:"generation"`
 	GraceMs    int    `json:"graceMs"`
 }
 
 type LauncherStopResult struct {
-	ID    string `json:"id"`
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+	ScopeEnded bool   `json:"scopeEnded,omitempty"`
+	ID         string `json:"id"`
+	OK         bool   `json:"ok"`
+	Error      string `json:"error,omitempty"`
 }
 
-type HelloAck struct{}
+type HelloAck struct {
+	RecordTaskScopeEnd bool `json:"recordTaskScopeEnd,omitempty"`
+}
 
 type NegotiateProtocol struct {
 	ID              string `json:"id"`
@@ -381,9 +402,10 @@ type NegotiateProtocol struct {
 }
 
 type Prompt struct {
-	ID         string `json:"id"`
-	DeliveryID string `json:"deliveryId"`
-	Message    string `json:"message"`
+	ID         string            `json:"id"`
+	DeliveryID string            `json:"deliveryId"`
+	Message    string            `json:"message"`
+	TaskLaunch *claim.TaskLaunch `json:"taskLaunch,omitempty"`
 }
 
 type Response struct {
@@ -575,6 +597,8 @@ func (LauncherLeakCheck) FrameType() string            { return TypeLauncherLeak
 func (LauncherLeakCheckResult) FrameType() string      { return TypeLauncherLeakCheckResult }
 func (LauncherAdopt) FrameType() string                { return TypeLauncherAdopt }
 func (LauncherAdoptResult) FrameType() string          { return TypeLauncherAdoptResult }
+func (LauncherRefreshGitHub) FrameType() string        { return TypeLauncherRefreshGitHub }
+func (LauncherRefreshGitHubResult) FrameType() string  { return TypeLauncherRefreshGitHubResult }
 func (ModelTotals) FrameType() string                  { return TypeModelTotals }
 func (ModelTotalsResult) FrameType() string            { return TypeModelTotalsResult }
 func (ModelTotalsFinal) FrameType() string             { return TypeModelTotalsFinal }
@@ -585,7 +609,10 @@ func (f Hello) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeHello, plain(f))
 }
 
-func (HelloAck) MarshalJSON() ([]byte, error) { return marshalFrame(TypeHelloAck, struct{}{}) }
+func (f HelloAck) MarshalJSON() ([]byte, error) {
+	type plain HelloAck
+	return marshalFrame(TypeHelloAck, plain(f))
+}
 
 func (f NegotiateProtocol) MarshalJSON() ([]byte, error) {
 	type plain NegotiateProtocol
@@ -760,6 +787,16 @@ func (f LauncherAdopt) MarshalJSON() ([]byte, error) {
 func (f LauncherAdoptResult) MarshalJSON() ([]byte, error) {
 	type plain LauncherAdoptResult
 	return marshalFrame(TypeLauncherAdoptResult, plain(f))
+}
+
+func (f LauncherRefreshGitHub) MarshalJSON() ([]byte, error) {
+	type plain LauncherRefreshGitHub
+	return marshalFrame(TypeLauncherRefreshGitHub, plain(f))
+}
+
+func (f LauncherRefreshGitHubResult) MarshalJSON() ([]byte, error) {
+	type plain LauncherRefreshGitHubResult
+	return marshalFrame(TypeLauncherRefreshGitHubResult, plain(f))
 }
 
 func (f Hello) Validate() error {
@@ -1053,10 +1090,6 @@ func (f LauncherStart) Validate() error {
 // role's gh directory or is not in its clean form (path.Clean).
 func (f LauncherAdopt) Validate() error {
 	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: launcher_adopt carries no id", ErrMalformedFrame)
-	case f.Issue == "":
-		return fmt.Errorf("%w: launcher_adopt carries no issue", ErrMalformedFrame)
 	case f.Repo == "":
 		return fmt.Errorf("%w: launcher_adopt carries no repo", ErrMalformedFrame)
 	case f.DefaultBranch == "":
@@ -1067,13 +1100,19 @@ func (f LauncherAdopt) Validate() error {
 		return fmt.Errorf("%w: launcher_adopt carries no initArgv", ErrMalformedFrame)
 	case len(f.Provision) == 0:
 		return fmt.Errorf("%w: launcher_adopt carries no provision file", ErrMalformedFrame)
-	case len(f.Roles) == 0:
-		return fmt.Errorf("%w: launcher_adopt carries no role", ErrMalformedFrame)
 	}
 	for name := range f.Provision {
 		if !plainName(name) {
 			return fmt.Errorf("%w: launcher_adopt provision file name %q is not a plain file name", ErrMalformedFrame, name)
 		}
+	}
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: launcher_adopt carries no id", ErrMalformedFrame)
+	case f.Issue == "":
+		return fmt.Errorf("%w: launcher_adopt carries no issue", ErrMalformedFrame)
+	case len(f.Roles) == 0:
+		return fmt.Errorf("%w: launcher_adopt carries no role", ErrMalformedFrame)
 	}
 	for role, files := range f.Roles {
 		if !plainName(role) || strings.HasPrefix(role, ".") {
@@ -1202,7 +1241,7 @@ func Decode(line []byte) (Frame, error) {
 	case TypeHello:
 		return decodeInto[Hello](trimmed)
 	case TypeHelloAck:
-		return HelloAck{}, nil
+		return decodeInto[HelloAck](trimmed)
 	case TypeNegotiateProtocol:
 		return decodeInto[NegotiateProtocol](trimmed)
 	case TypePrompt:
@@ -1273,6 +1312,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherAdopt](trimmed)
 	case TypeLauncherAdoptResult:
 		return decodeInto[LauncherAdoptResult](trimmed)
+	case TypeLauncherRefreshGitHub:
+		return decodeInto[LauncherRefreshGitHub](trimmed)
+	case TypeLauncherRefreshGitHubResult:
+		return decodeInto[LauncherRefreshGitHubResult](trimmed)
 	case TypeModelTotals:
 		return decodeInto[ModelTotals](trimmed)
 	case TypeModelTotalsResult:

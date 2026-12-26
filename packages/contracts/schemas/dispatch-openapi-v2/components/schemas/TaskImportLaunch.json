@@ -1,0 +1,38 @@
+{
+  "properties": {
+    "agent_key": {
+      "type": "string"
+    },
+    "binding_id": {
+      "type": "string"
+    },
+    "number": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "placement": {
+      "$ref": "#/components/schemas/Placement"
+    },
+    "readiness_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "result": {
+      "enum": [
+        "checkout_mismatch",
+        "workspace_unopenable"
+      ],
+      "type": "string"
+    },
+    "retired": {
+      "type": "boolean"
+    },
+    "session": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "binding_id"
+  ],
+  "type": "object"
+}

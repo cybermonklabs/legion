@@ -1,0 +1,5 @@
+kind: Changed
+body: The close_root and sign_off help says that close_root asks Dispatch's verified close and that neither writes a status.
+time: 2026-12-25T06:05:48Z
+custom:
+  Issue: INFRA-3570

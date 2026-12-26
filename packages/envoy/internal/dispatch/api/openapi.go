@@ -356,8 +356,12 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		}
 		return nil
 	}
-	if p.PropertySchema != nil && !openAPIStatesItsSchema(p.Field.Type) {
-		p.PropertySchema.RemoveType(jsonschema.Null)
+	if p.PropertySchema != nil {
+		if p.Field.Tag.Get("nullable") == "true" {
+			p.PropertySchema.AddType(jsonschema.Null)
+		} else if !openAPIStatesItsSchema(p.Field.Type) {
+			p.PropertySchema.RemoveType(jsonschema.Null)
+		}
 	}
 	return nil
 }
@@ -770,6 +774,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		if !delegationAdmits(route) || route.Delegation != "" {
 			codes = append(codes, apicode.DelegationOnlyToken)
 		}
+	}
+	if !route.DeploysScope {
+		codes = append(codes, apicode.DeploysOnlyToken)
 	}
 	if route.Auth == authBrowser || route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)

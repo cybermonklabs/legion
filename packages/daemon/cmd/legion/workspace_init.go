@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-const workspaceProvisionUsage = "legion workspace-init provision --issue <KEY> --repo <owner>/<repo> --default-branch <name> [--root /legion] --credential-helper <git helper> [--virtual [--listing whole|lazy]]"
+const workspaceProvisionUsage = "legion workspace-init provision --issue <KEY> --repo <owner>/<repo> --default-branch <name> [--root /legion] --credential-helper <git helper> [--virtual [--listing whole|lazy]] [--task-branch <name> [--task-revision <commit>] [--task-checkout-id <id> [--task-checkout-base <commit>]]]"
 
 const provisionTokenFileEnv = "LEGION_PROVISION_TOKEN_FILE"
 
@@ -71,9 +71,15 @@ func newWorkspaceProvisionCommand(stdout, stderr io.Writer, ws workspaceProcess)
 	credentialHelper := cmd.Flags().String("credential-helper", "", "git credential helper written into the clone's config (required)")
 	virtual := cmd.Flags().Bool("virtual", false, "have vwsd mount the issue's workspace as a virtual working copy, checking it out instead where vwsd cannot")
 	listing := cmd.Flags().String("listing", "", "how vwsd lists the mounted commit's tree with --virtual: whole (the default) or lazy")
+	taskBranch := cmd.Flags().String("task-branch", "", "branch of the task to provision")
+	taskRevision := cmd.Flags().String("task-revision", "", "revision at which to make the task's copy")
+	taskCheckoutID := cmd.Flags().String("task-checkout-id", "", "confirmed launch request that identifies the task checkout's pins")
+	taskCheckoutBase := cmd.Flags().String("task-checkout-base", "", "base commit of the confirmed task checkout")
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		defer ws.logs(stderr)()
-		mode := provisionMode{virtual: *virtual, listing: *listing}
+		mode := provisionMode{virtual: *virtual, listing: *listing, task: workspace.Checkout{
+			TaskBranch: *taskBranch, Commit: *taskRevision, RequestID: *taskCheckoutID, Base: *taskCheckoutBase,
+		}}
 		return issuePodInitExit(cmd, workspaceInit(ctx, ws, *issue, *repo, *defaultBranch, *root, *credentialHelper, mode, stdout), stderr)
 	})
 	return cmd
@@ -89,8 +95,15 @@ func workspaceInitExit(cmd *cobra.Command, err error, stderr io.Writer) int {
 
 func issuePodInitExit(cmd *cobra.Command, err error, stderr io.Writer) int {
 	code := workspaceInitExit(cmd, err, stderr)
-	if code != 0 && errors.Is(err, workspace.ErrOutsideVolume) {
+	if errors.Is(err, workspace.ErrOutsideVolume) || errors.Is(err, workspace.ErrTaskRestoreRefused) {
 		return workspace.InitExitOutsideVolume
+	}
+	if errors.Is(err, workspace.ErrWorkspaceUnopenable) {
+		return workspace.InitExitWorkspaceUnopenable
+	}
+	var missing *workspace.MissingReviewHead
+	if errors.As(err, &missing) {
+		return workspace.InitExitCheckoutMismatch
 	}
 	return code
 }
@@ -116,15 +129,29 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 	if inputs.gitCache.URL != "" {
 		source = workspace.ForIssuePodFromGitCache(inputs.token, ws.tempDir(), inputs.gitCache, ws.clock, ws.fetchBound, log)
 	}
-	provisioned, err := mode.provisioner(ws)(ctx, run, workspace.Request{
+	request := workspace.Request{
 		StateDir: root, Repo: inputs.repository, Issue: issue, DefaultBranch: defaultBranch, CredentialHelper: credentialHelper,
 		Source: source, Log: log,
 		Origin: inputs.origin,
 		Steps:  steps,
-	})
+	}
+	provisioned, err := mode.provisioner(ws)(ctx, run, request)
 	if err != nil {
 		steps.Fail()
 		return err
+	}
+	if mode.task.TaskBranch != "" && mode.task.RequestID == "" {
+		if _, err := workspace.ProvisionTaskAtWithSource(ctx, ctx, run, provisioned.Dir, mode.task.TaskBranch, mode.task.Commit, log, nil,
+			workspace.FromGitHub(inputs.token, ws.tempDir())); err != nil {
+			return fmt.Errorf("provision the task's working copy: %w", err)
+		}
+	}
+	if branches := ws.getenv(workspace.TaskBranchesEnv); branches != "" {
+		steps.Begin("task-working-copies")
+		if err := workspace.RestoreTaskCopies(ctx, run, request, provisioned, strings.Split(branches, "\n")); err != nil {
+			steps.Fail()
+			return err
+		}
 	}
 	if !mode.virtual {
 		steps.Begin("jj-fsmonitor")
@@ -140,6 +167,7 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 type provisionMode struct {
 	virtual bool
 	listing string
+	task    workspace.Checkout
 }
 
 func (m provisionMode) check() error {
@@ -148,11 +176,27 @@ func (m provisionMode) check() error {
 		return fmt.Errorf("--listing must be whole or lazy (got %q)", m.listing)
 	case m.listing != "" && !m.virtual:
 		return errors.New("--listing is --virtual's alone")
+	case m.task.Base != "" && m.task.RequestID == "":
+		return errors.New("--task-checkout-base requires --task-checkout-id")
+	case m.task.RequestID != "" && m.task.TaskBranch != "" && m.task.Commit == "":
+		return errors.New("a confirmed task checkout with --task-branch requires --task-revision")
+	case m.task.RequestID != "" && m.virtual:
+		return errors.New("--task-checkout-id is for a task pod without --virtual")
 	}
 	return nil
 }
 
 func (m provisionMode) provisioner(ws workspaceProcess) func(context.Context, workspace.Runner, workspace.Request) (workspace.Workspace, error) {
+	if m.task.RequestID != "" {
+		return func(ctx context.Context, run workspace.Runner, req workspace.Request) (workspace.Workspace, error) {
+			copy, err := workspace.ProvisionCheckout(ctx, run, req, m.task)
+			if err != nil {
+				return workspace.Workspace{}, fmt.Errorf("provision the task's working copy: %w", err)
+			}
+			copy.DefaultBranch = req.DefaultBranch
+			return copy.Workspace, nil
+		}
+	}
 	if !m.virtual {
 		return workspace.Provision
 	}

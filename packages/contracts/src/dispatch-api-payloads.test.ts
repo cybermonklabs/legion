@@ -34,6 +34,20 @@ describe("check.state_changed as Go writes it", () => {
     });
   }
 
+  test("a notice names failed runs apart from the results that count", () => {
+    const payload = {
+      ...(fixture.check_form as Record<string, unknown>),
+      ci_case: "failure",
+      results: ["ci-run:12"],
+      failed_ci_run_ids: [10],
+    };
+    const parsed: unknown = CheckStateChangedEventPayloadSchema.parse(payload);
+    expect(parsed).toEqual(payload);
+    expect(
+      CheckStateChangedEventPayloadSchema.safeParse({ ...payload, failed_ci_run_ids: [0] }).success
+    ).toBe(false);
+  });
+
   test("the schema reads a head of 40 or 64 lowercase hex digits, and refuses any other", () => {
     const checkForm = fixture.check_form as Record<string, unknown>;
     const sha256 = "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d904d2f6a0c8e1b3d5f7a9c0e2b";

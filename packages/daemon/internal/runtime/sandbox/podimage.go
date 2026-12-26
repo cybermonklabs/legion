@@ -18,20 +18,12 @@ var (
 	_ runtime.WorkerImageReader = (*Runtime)(nil)
 )
 
-func (r *Runtime) IssuePodImage(issue string) runtime.PodImage {
-	pod := r.liveIssuePod(issue)
-	if pod == nil {
-		return runtime.PodImageUnread
+func (r *Runtime) WorkerImageReference(loc runtime.Locator) (string, bool) {
+	if r.checkLocator(loc) != nil {
+		return "", false
 	}
-	if _, drifted := imageDrift(pod, r.image); drifted {
-		return runtime.PodImageOther
-	}
-	return runtime.PodImageConfigured
-}
-
-func (r *Runtime) WorkerImageReference(issue string) (string, bool) {
-	pod := r.liveIssuePod(issue)
-	if pod == nil {
+	pod := r.liveNamedPod(loc.Sandbox.Name)
+	if pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
 		return "", false
 	}
 	for _, container := range pod.Spec.Containers {
@@ -47,6 +39,10 @@ func (r *Runtime) liveIssuePod(issue string) *corev1.Pod {
 	if err != nil {
 		return nil
 	}
+	return r.liveNamedPod(name)
+}
+
+func (r *Runtime) liveNamedPod(name string) *corev1.Pod {
 	s, err := r.storedSandbox(name)
 	if err != nil || s == nil {
 		return nil

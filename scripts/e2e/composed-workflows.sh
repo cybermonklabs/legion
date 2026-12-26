@@ -12,13 +12,16 @@ review_hold_forms=review-handoff-undecided,review-handoff-approved,review-handof
 holds_pins=
 holds_capture=
 holds_case=
+upgrade_case=
 capture_early=
 cases=readers
 cases_given=
+readers_case=
 writer=
 forms=
 control=
 control_patch=
+control_case=
 history_input=
 archives=${LEGION_E2E_COMPOSED_ARCHIVES:-}
 evidence=${COMPOSED_WORKFLOWS_EVIDENCE_DIR:-}
@@ -28,8 +31,9 @@ v28_release_url=https://github.com/cybermonklabs/legion/releases/download/legion
 v28_release_sha256=ddaa889a34225f2c9c62b54cf4f701b24a378af1ad348ed67980730fdb1af059
 v28_release=
 usage() {
-  echo "usage: $0 [--cases readers] [--control remove-issue|drop-client-issue] [--evidence-dir DIR]" >&2
+  echo "usage: $0 [--cases CASE[,CASE...]] [--control NAME] [--evidence-dir DIR]" >&2
   echo "       $0 --cases obsolete-holds --holds-pins FILE [--seed writers|real-copy] [--control NAME] --evidence-dir DIR" >&2
+  echo "       $0 --cases upgrade --seed writers --evidence-dir DIR" >&2
   echo "       $0 --capture-early [--history-repo DIR] --evidence-dir DIR" >&2
   echo "       $0 --capture-writer HASH --forms ordinary-child,held-parent --evidence-dir DIR" >&2
   echo "       $0 --capture-writer $holds_writer --forms $holds_writer_forms --evidence-dir DIR" >&2
@@ -52,6 +56,17 @@ while (($#)); do
     *) usage ;;
   esac
 done
+case "$control" in
+  accept-dependency-cycle|drop-removal-notice) control_case=needs ;;
+  parent-approval|access-bypass) control_case=subset ;;
+  live-manager) control_case=unplanned-takeover ;;
+  management-fence) control_case=handover ;;
+esac
+if [[ -n "$control_case" ]]; then
+  [[ -z "$cases_given" || "$cases" == "$control_case" ]] ||
+    refuse_input "$control runs only $control_case"
+  cases=$control_case
+fi
 case "$control" in
   v87-reject-stored-plan|v87-accept-later-plan|v87-drop-owner-hint)
     [[ -f "$control_patch" && -s "$control_patch" ]] ||
@@ -89,15 +104,21 @@ else
   declared_cases=,
   for item in "${selected_cases[@]}"; do
     case "$item" in
-      readers) ;;
+      readers) readers_case=1 ;;
+      child-wait-defaults|needs|unplanned-takeover|handover|subset) ;;
       obsolete-holds) holds_case=1 ;;
-      index|identity|needs|unplanned-takeover|handover|subset|upgrade|views|child-wait-defaults|disposition)
+      upgrade) upgrade_case=1 ;;
+      index|identity|views|disposition)
         refuse_input "case $item is not available in this driver" ;;
       *) refuse_input "unknown case $item" ;;
     esac
     [[ "$declared_cases" != *",$item,"* ]] || refuse_input "duplicate case $item"
     declared_cases+="$item,"
   done
+  if [[ -n "$upgrade_case" ]]; then
+    [[ "$cases" == upgrade && -z "$control$holds_pins$history_input$archives" && "$seed" == writers ]] ||
+      refuse_input 'upgrade runs alone with its two pinned writers'
+  fi
   if [[ -n "$holds_case" ]]; then
     [[ "$cases" == obsolete-holds ]] && [[ -n "$capture_early" || -f "$holds_pins" ]] ||
       refuse_input 'obsolete-holds runs alone and requires --holds-pins FILE'
@@ -159,6 +180,53 @@ evidence=$(cd "$evidence" && pwd -P)
 [[ -z "$(find "$evidence" -mindepth 1 -maxdepth 1 ! -name output.log -print -quit)" ]] ||
   refuse_input "evidence directory already holds a run: $evidence"
 export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
+
+if [[ -n "$upgrade_case" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/two-tree-completion.sh
+  . "$root/scripts/e2e/lib/two-tree-completion.sh"
+  upgrade_status=0
+  set +e
+  for release in legion-v34.1.0 legion-v35.2.2; do
+    (
+      set -e
+      case "$release" in
+        legion-v34.1.0)
+          export TWO_TREE_EXPECT_SERVER_COMMIT=6ca8f1c4c98f4547a9dddac43fe78d7b6ea19865
+          export TWO_TREE_EXPECT_SERVER_TREE=60d69bceeb87b719c7974917acf60bf62518b3a8 ;;
+        legion-v35.2.2)
+          export TWO_TREE_EXPECT_SERVER_COMMIT=a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7
+          export TWO_TREE_EXPECT_SERVER_TREE=e63783ddd43d83223ac2a7487d637cf1d54175dd ;;
+      esac
+      proof_evidence=$evidence/$release
+      mkdir -p "$proof_evidence"
+      export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_TASK_UPGRADE=1
+      LEGION_E2E_TWO_TREE_INPUT=$(two_tree_prepare "$root" "$release" '' omp "$proof_evidence")
+      export LEGION_E2E_TWO_TREE_INPUT
+      stamp=$(jq -er '.client.stamp' "$LEGION_E2E_TWO_TREE_INPUT")
+      writer_root=$(jq -er '.server.root' "$LEGION_E2E_TWO_TREE_INPUT")
+      writer_bin=$scratch/$release-writer
+      candidate_bin=$scratch/$release-candidate
+      mkdir -p "$writer_bin" "$candidate_bin"
+      go -C "$writer_root/packages/envoy" build -tags testhooks -o "$writer_bin/dispatch" ./cmd/dispatch
+      go -C "$root/packages/envoy" build -tags testhooks -o "$candidate_bin/dispatch" ./cmd/dispatch
+      sha256sum "$writer_bin/dispatch" "$candidate_bin/dispatch" >"$proof_evidence/dispatch-binaries.sha256"
+      export LEGION_E2E_PREBUILT_ENVOY="$writer_bin" LEGION_E2E_TASK_UPGRADE_DISPATCH="$candidate_bin/dispatch"
+      # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
+      . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+      live_daemon_proof "$release task workflow upgrade" upgrade \
+        TestTaskWorkflowImportContinuesAReleasedWriterLive "$proof_evidence" 30m '' "$stamp"
+      grep -Fq "release-owned seed ref=$release commit=$TWO_TREE_EXPECT_SERVER_COMMIT" "$proof_evidence/proof.log" ||
+        refuse_input "$release did not supply the fixture through its released writer"
+      jq -e '.complete == true' "$proof_evidence/task-import-complete.json" >/dev/null
+    )
+    release_status=$?
+    printf '%s\t%d\n' "$release" "$release_status" >>"$evidence/upgrade-exit.tsv"
+    if (( release_status != 0 )); then
+      upgrade_status=1
+    fi
+  done
+  exit "$upgrade_status"
+fi
 
 build_holds_driver() {
   local checkout=$1 revision=$2 output=$3 tags=${4:-e2e} race=()
@@ -506,10 +574,18 @@ if [[ -n "$control" ]]; then
   case "$control" in
     remove-issue) assertion='want since 17 and creatable_since' ;;
     drop-client-issue) assertion='client dropped qualified workflow binding' ;;
+    accept-dependency-cycle) assertion='direct-cycle'; operation=direct-cycle ;;
+    drop-removal-notice) assertion='wanted one removal notice' ;;
+    parent-approval|access-bypass) assertion="$control"; operation=$control ;;
+    live-manager) assertion='live-manager'; operation=live-manager ;;
+    management-fence) assertion='management-fence'; operation=management-management-fence ;;
     *) refuse_input "unknown control $control" ;;
   esac
   mkdir "$scratch/control"
   git -C "$root" archive HEAD | tar -x -C "$scratch/control"
+  if [[ -n "$control_case" ]]; then
+    git -C "$root" diff --binary HEAD -- | git -C "$scratch/control" apply --allow-empty
+  fi
   (cd "$scratch/control" && bun install --frozen-lockfile) >"$evidence/control-bun-install.log" 2>&1 ||
     refuse_input "bun install in the control's copy failed; see $evidence/control-bun-install.log"
   patch="$root/scripts/e2e/controls/composed-workflows/$control.patch"
@@ -518,12 +594,25 @@ if [[ -n "$control" ]]; then
   export LEGION_E2E_COMPOSED_HARNESS_REVISION
   LEGION_E2E_COMPOSED_HARNESS_REVISION=$(git -C "$root" rev-parse HEAD)
   status=0
-  bash "$scratch/control/scripts/e2e/composed-workflows.sh" --cases "$cases" --evidence-dir "$evidence/run" >"$evidence/control.log" 2>&1 || status=$?
+  env -u LEGION_E2E_PREBUILT_ENVOY -u LEGION_E2E_DRIVER -u LEGION_E2E_CHECKOUT_ROOT \
+    bash "$scratch/control/scripts/e2e/composed-workflows.sh" \
+    --cases "$cases" --evidence-dir "$evidence/run" >"$evidence/control.log" 2>&1 || status=$?
   [[ "$status" -ne 0 ]] || refuse_input "control $control passed; its behavioral assertion did not fail"
   awk -v expected="$assertion" 'index($0, expected) { found=1 } END { exit !found }' "$evidence/control.log" ||
     refuse_input "control failed before its required behavioral assertion; see $evidence/control.log"
+  if [[ -n "$control_case" ]]; then
+    [[ "$status" == 1 && ! -e "$evidence/run/$control_case-complete.json" ]] ||
+      refuse_input "control $control must fail the named case without a completion record"
+    if [[ -n "${operation:-}" ]]; then
+      jq -e '.status == 200' "$evidence/run/$control_case-$operation.json" >/dev/null ||
+        refuse_input "control $control did not make the guarded operation succeed"
+    fi
+  fi
   sha256sum "$patch" >"$evidence/control-source.sha256"
-  if [[ "$control" == remove-issue ]]; then
+  if [[ -n "$control_case" ]]; then
+    mutated=$(git -C "$scratch/control" apply --numstat "$patch" | cut -f3)
+    sha256sum "$scratch/control/$mutated" >>"$evidence/control-source.sha256"
+  elif [[ "$control" == remove-issue ]]; then
     sha256sum "$scratch/control/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json" >>"$evidence/control-source.sha256"
   else
     sha256sum "$scratch/control/packages/daemon/internal/dispatch/client.go" >>"$evidence/control-source.sha256"
@@ -535,7 +624,12 @@ if [[ -n "$control" ]]; then
 fi
 
 harness_file=packages/daemon/internal/daemon/composed_workflows_capture_test.go
-if [[ -n "$archives" ]]; then
+if [[ -z "$readers_case$writer" ]]; then
+  revision=${LEGION_E2E_COMPOSED_HARNESS_REVISION:-$(git -C "$root" rev-parse HEAD)}
+  jq -n --arg revision "$revision" --arg cases "$cases" \
+    '{production_source:$revision, cases:($cases | split(",")), command:("bash scripts/e2e/composed-workflows.sh --cases " + $cases + " --evidence-dir DIR")}' \
+    >"$evidence/producer-manifest.json"
+elif [[ -n "$archives" ]]; then
   archive_holds_revision "$pinned" "$scratch/producer.tar"
   mkdir "$scratch/previous"
   sha256sum "$scratch/producer.tar" | awk '{print $1}' >"$evidence/producer-archive.sha256"
@@ -612,7 +706,7 @@ set +e
     export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_CASES="$cases"
     export LEGION_E2E_COMPOSED_PREVIOUS_ROOT="$scratch/previous" LEGION_E2E_COMPOSED_PREVIOUS_DISPATCH="$scratch/previous-dispatch"
     export LEGION_E2E_COMPOSED_PREVIOUS_PLAN_READER="$scratch/previous-plan-reader.test"
-    if [[ -z "${LEGION_E2E_COMPOSED_BUILD:-}" ]]; then
+    if [[ -n "$readers_case" && -z "${LEGION_E2E_COMPOSED_BUILD:-}" ]]; then
       go -C "$root/packages/envoy" test -count=1 -v -run '^TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion$' ./internal/dispatch/pmdoc 2>&1 | tee "$evidence/manifest.log"
       missing=$(go_tests_passed "$evidence/manifest.log" TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion) || fail "manifest case did not run: $missing"
     fi
@@ -636,7 +730,23 @@ if [[ -n "$writer" ]]; then
 else
   for item in "${selected_cases[@]}"; do
     missing=$(go_tests_passed "$evidence/case-results.log" "TestComposedWorkflowsLive/$item") || fail "case did not run: $missing"
-    jq -e '.complete == true' "$evidence/$item-complete.json" >/dev/null || fail "incomplete case $item"
+    jq -e --arg item "$item" '.case == $item and .complete == true' "$evidence/$item-complete.json" >/dev/null ||
+      fail "incomplete case $item"
+    case "$item" in
+      child-wait-defaults|needs|unplanned-takeover|handover|subset)
+        jq -e '. as $case |
+          ($case.starts | length > 0) and ($case.reports | length > 0) and
+          all($case.reports[]; . as $report |
+            any($case.starts[]; .pid > 0 and .start_ticks > 0 and .issue == $report.issue and
+              .attempt == $report.run and .launch == $report.launch and .session == $report.session))' \
+          "$evidence/$item-complete.json" >/dev/null ||
+          fail "UNKNOWN: no matching process receipts and authored Dispatch reports for $item"
+        ;;
+    esac
+    if [[ "$item" == needs ]]; then
+      jq -e '.case == "needs-whole-issue" and .complete == true' "$evidence/needs-whole-issue-complete.json" >/dev/null ||
+        fail 'UNKNOWN: no complete whole-issue protected-delivery proof'
+    fi
   done
 fi
 pass

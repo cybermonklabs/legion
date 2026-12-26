@@ -2417,6 +2417,15 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     comment_id: 123,
     comment_url: "https://github.com/acme/widgets/pull/42#issuecomment-123",
   }),
+  "pull_request.finalized": event("pull_request.finalized", {
+    repository: "acme/widgets",
+    number: 42,
+    head: "1111111111111111111111111111111111111111",
+    merge: "2222222222222222222222222222222222222222",
+    state: "merged",
+    base: "main",
+    protected: true,
+  }),
   "role.undelivered": roleUndelivered(),
   "settings.architecture_source.updated": event(
     "settings.architecture_source.updated",
@@ -2458,6 +2467,17 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { login: "alice", thread_id: "c1" },
     { issue_key: null }
   ),
+  "workflow.task.changed": event("workflow.task.changed", { task: "review" }),
+  "workflow.wait.acknowledged": event("workflow.wait.acknowledged", {
+    wait_id: "first-wait",
+    answer_event_id: 24,
+    disposition: "received",
+  }),
+  "workflow.wait.declared": event("workflow.wait.declared", {
+    wait_id: "first-wait",
+    ask_id: "ask-1",
+    ask_revision: 7,
+  }),
 };
 
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {

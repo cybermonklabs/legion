@@ -4,18 +4,23 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/prtext"
 )
 
 const noAttributionReason = "no source names an issue of the pull request's repository"
 
 func attributedTo(repo, headRepo string, picked *attributionCandidate) (*string, attributionSource) {
-	if picked == nil || !headInOwnRepository(repo, headRepo) {
+	if picked == nil || picked.source != sourceTaskBinding && !headInOwnRepository(repo, headRepo) {
 		return nil, sourceNone
 	}
 	return &picked.key, picked.source
 }
 
 func attributionReasonOf(repo, headRepo string, picked, passed *attributionCandidate, describe func(attributionCandidate) string) string {
+	if picked != nil && picked.source == sourceTaskBinding {
+		return describe(*picked)
+	}
 	if !headInOwnRepository(repo, headRepo) {
 		if headRepo == "" {
 			return "the head branch names no repository"
@@ -34,6 +39,8 @@ func attributionReasonOf(repo, headRepo string, picked, passed *attributionCandi
 func (candidate attributionCandidate) decidingInput(url, headRef string, cited []string, texts *attributionFacts) string {
 	key := candidate.key
 	switch candidate.rank {
+	case rankTaskBinding:
+		return taskPullAttributionReason
 	case rankExternalLink:
 		return "the external link " + url + " on " + key
 	case rankCitedIssue:
@@ -49,14 +56,14 @@ func (candidate attributionCandidate) decidingInput(url, headRef string, cited [
 		if texts == nil {
 			return "a Dispatch: trailer of the body names " + key
 		}
-		return fmt.Sprintf("the body's trailer %q", decidingTrailer(texts.Body, key))
+		return fmt.Sprintf("the body's trailer %q", trailerLineNaming(texts.bodyTrailerLines(), key))
 	case rankCommitTrailer:
-		if texts == nil {
+		if texts == nil || texts.commits != nil {
 			return "a Dispatch: trailer of a commit names " + key
 		}
 		for i, message := range texts.CommitMessages {
 			_, below, _ := strings.Cut(message, "\n")
-			if line := decidingTrailer(below, key); line != "" {
+			if line := prtext.TrailerNaming(below, key); line != "" {
 				return fmt.Sprintf("the trailer %q of commit %d of %d", line, i+1, len(texts.CommitMessages))
 			}
 		}
@@ -69,7 +76,7 @@ func (candidate attributionCandidate) decidingInput(url, headRef string, cited [
 		}
 		return key + " mentioned in the body"
 	case rankCommitMention:
-		if texts == nil {
+		if texts == nil || texts.commits != nil {
 			return key + " mentioned in a commit message"
 		}
 		for i, message := range texts.CommitMessages {
@@ -82,15 +89,14 @@ func (candidate attributionCandidate) decidingInput(url, headRef string, cited [
 }
 
 func mentionsIssue(text, key string) bool {
-	return slices.Contains(issueKeyCandidate.FindAllString(text, -1), key)
+	return slices.Contains(prtext.Keys(text), key)
 }
 
-func decidingTrailer(text, key string) string {
-	for _, match := range dispatchTrailer.FindAllStringSubmatch(text, -1) {
-		if !mentionsIssue(match[1], key) {
-			continue
+func trailerLineNaming(lines []string, key string) string {
+	for _, line := range lines {
+		if named := prtext.TrailerNaming(line, key); named != "" {
+			return named
 		}
-		return strings.Trim(match[0], " \t\r")
 	}
 	return ""
 }

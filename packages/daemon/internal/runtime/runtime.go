@@ -19,7 +19,7 @@ import (
 type Runtime interface {
 	Spawn(ctx context.Context, spec SpawnSpec) (Locator, error)
 	Resume(ctx context.Context, prev *Locator, spec SpawnSpec) (Locator, error)
-	Suspend(ctx context.Context, loc Locator) error
+	Stop(ctx context.Context, loc Locator) error
 	Release(ctx context.Context, k Known) error
 	Probe(ctx context.Context, loc Locator) (Observation, error)
 	Observe(ctx context.Context) (<-chan Observation, error)
@@ -32,6 +32,17 @@ type Runtime interface {
 	ReplacePod(ctx context.Context, k Known, due func(context.Context) error) error
 	CleanupTree(ctx context.Context, tree string) error
 }
+
+type TaskProcessFinder interface {
+	FindTaskProcess(context.Context, claim.Token, uint64) (Locator, bool, error)
+}
+
+type MissingCheckout interface {
+	error
+	CheckoutMismatchRevision() string
+}
+
+var ErrWorkspaceUnopenable = errors.New("workspace cannot be opened")
 
 type RepositoryCacheSweeper interface {
 	SweepRepositoryCaches(ctx context.Context) error
@@ -104,8 +115,6 @@ type TakenPod struct {
 func (t TakenPod) Tells() bool { return t.Err != nil || t.Work.HoldsWork() }
 
 type LaunchTakes func(ctx context.Context, taken TakenPod) error
-
-var ErrPauseStopCovers = errors.New("a stop of a project's pause covers the pod the act would take, and the act was not decided over the clean read of every head of its disk")
 
 type LaunchTook func(ctx context.Context, taken TakenPod)
 
@@ -212,7 +221,7 @@ type PlanSlotsDrift interface {
 }
 
 type WorkerImageReader interface {
-	WorkerImageReference(issue string) (image string, found bool)
+	WorkerImageReference(loc Locator) (image string, found bool)
 }
 
 type IssuePodReviewCommits interface {
@@ -278,11 +287,6 @@ type IssueSuspender interface {
 		settle ...func(context.Context, ActRead) error) error
 }
 
-type IssueReleaser interface {
-	ReleaseIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
-		writing func(context.Context) error) (released bool, err error)
-}
-
 type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
 }
@@ -346,7 +350,9 @@ type GatewayClassWrite struct {
 }
 
 type ProjectPods interface {
-	IssueSuspender
+	// SuspendIssueSandbox ends and deletes the named Sandbox: the issue's own or one of its task pods.
+	SuspendIssueSandbox(ctx context.Context, sandbox, issue, tree string, authorize func(context.Context) (bool, error),
+		settle ...func(context.Context, ActRead) error) error
 	PodWorkspaceReader
 	ProjectSandboxes(ctx context.Context) ([]ProjectSandbox, error)
 	ProjectSandboxesFromAPI(ctx context.Context) ([]ProjectSandbox, error)
@@ -392,7 +398,11 @@ type WorkspaceWorkReader interface {
 }
 
 type PodWorkspaceReader interface {
-	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
+	PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (WorkspaceWork, error)
+}
+
+type PodWorkspaceOfReader interface {
+	PodWorkspaceWorkOf(ctx context.Context, issue, podUID string, mergedHeads []string) (WorkspaceWork, error)
 }
 
 var ErrShimCannotReadWorkspace = errors.New("the role's shim cannot read the workspace")
@@ -481,32 +491,6 @@ type VolumeReported func(ctx context.Context, issue, podUID string, report shimw
 
 type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string, repo ghrepo.Repository) (bool, error)
 
-type PauseStopCovers func(ctx context.Context, token claim.Token, issue, podUID string) (PauseStopAnswer, error)
-
-type PauseStopAnswer struct {
-	Outcome PauseStopOutcome
-	Why     string
-}
-
-type PauseStopOutcome int
-
-const (
-	PauseStopNone PauseStopOutcome = iota
-	PauseStopReadEveryHead
-	PauseStopKeepNow
-)
-
-type PauseStopKept func(ctx context.Context, kept KeptPod)
-
-type KeptPod struct {
-	Claim  claim.Token
-	Issue  string
-	PodUID string
-	At     time.Time
-	Work   WorkspaceWork
-	Err    error
-}
-
 func RegistrationDeadline(boot time.Duration, intervals int, grace time.Duration) time.Duration {
 	return boot*time.Duration(intervals) + grace
 }
@@ -532,35 +516,109 @@ func (k Known) Validate() error {
 	return nil
 }
 
-type SpawnSpec struct {
-	Claim             claim.Token
-	Project           string
-	Tree              string
-	Issue             string
-	Role              claim.Role
-	Generation        uint64
-	BootToken         string
-	Env               map[string]string
-	Secrets           map[string]string
-	Prompt            PromptParts
-	Repository        ghrepo.Repository
-	DefaultBranch     string
-	ResumeSessionFile string
-	ResumeSessionID   string
-	ResumeSession     string
-	ResumeByAgent     bool
-	Plugins           *PluginInstall
-	InPlaceOfResume   bool
-	Variants          []Variant
-	IssueTrailer      string
-	Backend           Backend
-	ReviewHead        string
-	ReviewBase        string
-	Model             string
-	MergedHeads       []string
-	PlanRole          bool
-	PhaseCommits      PhaseCommits
+type TaskScopeTracker interface {
+	TrackTaskScope(context.Context, Locator, uint64) error
 }
+
+type TaskScopeEndReader interface {
+	TaskScopeEnd(context.Context, Locator, uint64) (bool, error)
+}
+
+type TaskScopeStopper interface {
+	StopTaskScope(context.Context, Locator, uint64) error
+}
+
+var ErrTaskPodHeld = errors.New("the task's selected team pod or role slot is unavailable")
+
+var ErrTaskPreparation = errors.New("the task process was held before starting")
+
+type TaskPodPlacement interface {
+	TaskPodPlacement(context.Context, string, claim.Agent, claim.Role) (string, PodLack, error)
+}
+
+type TaskGitHubRole struct {
+	App     string
+	Profile string
+}
+
+type SpawnSpec struct {
+	TaskRepositoryCredential *TaskGitHubRole
+	TaskPodUID               string
+	PrepareTaskPodStart      func(context.Context, Locator) error `json:"-"`
+
+	TaskScope           bool
+	Claim               claim.Token
+	Project             string
+	Tree                string
+	Issue               string
+	Role                claim.Role
+	RoleType            string
+	Generation          uint64
+	BootToken           string
+	Env                 map[string]string
+	Secrets             map[string]string
+	Prompt              PromptParts
+	Repository          ghrepo.Repository
+	DefaultBranch       string
+	ResumeSessionFile   string
+	ResumeSessionID     string
+	ResumeSession       string
+	ResumeByAgent       bool
+	Plugins             *PluginInstall
+	InPlaceOfResume     bool
+	Variants            []Variant
+	IssueTrailer        string
+	Backend             Backend
+	ReviewHead          string
+	ReviewBase          string
+	Model               string
+	MergedHeads         []string
+	PlanRole            bool
+	PhaseCommits        PhaseCommits
+	Place               Place
+	Checkout            TaskCheckout
+	SkipCodegraphWarmup bool
+}
+
+// TaskCheckout identifies the confirmed launch's pins. Place remains the source of the task branch and revision.
+type TaskCheckout struct {
+	RequestID     string
+	Base          string
+	DefaultBranch string
+	ReviewHead    string
+	ReviewGit     string
+}
+
+type taskCheckoutContextKey struct{}
+
+func WithTaskCheckout(ctx context.Context, checkout TaskCheckout) context.Context {
+	return context.WithValue(ctx, taskCheckoutContextKey{}, checkout)
+}
+
+func TaskCheckoutFrom(ctx context.Context) TaskCheckout {
+	checkout, _ := ctx.Value(taskCheckoutContextKey{}).(TaskCheckout)
+	return checkout
+}
+
+type PlaceKind string
+
+const (
+	PlaceIssue    PlaceKind = "issue"
+	PlaceWorktree PlaceKind = "worktree"
+	PlacePod      PlaceKind = "pod"
+)
+
+// Place is where a task's process runs. The zero Place, like PlaceIssue, is the issue's own
+// copy in the issue's pod; a worktree or pod place names a copy of the task's own, made at At
+// for a task with none, and a pod place also a Sandbox of the task's own.
+type Place struct {
+	Kind   PlaceKind
+	Task   string
+	Branch string
+	At     string
+}
+
+func (p Place) OwnCopy() bool { return p.Kind == PlaceWorktree || p.Kind == PlacePod }
 
 type PhaseCommits struct {
 	Known   bool
@@ -695,11 +753,18 @@ const (
 type DeathCauseKind string
 
 const (
-	DeathMemoryLimit   DeathCauseKind = "memory_limit"
-	DeathMemoryRequest DeathCauseKind = "memory_request"
-	DeathDiskLimit     DeathCauseKind = "disk_limit"
-	DeathDiskRequest   DeathCauseKind = "disk_request"
+	DeathMemoryLimit         DeathCauseKind = "memory_limit"
+	DeathMemoryRequest       DeathCauseKind = "memory_request"
+	DeathDiskLimit           DeathCauseKind = "disk_limit"
+	DeathDiskRequest         DeathCauseKind = "disk_request"
+	DeathMissingCheckout     DeathCauseKind = "checkout_mismatch"
+	DeathWorkspaceUnopenable DeathCauseKind = "workspace_unopenable"
 )
+
+// IsWorkspaceSetupFailure reports whether the runtime could not prepare a launch input.
+func IsWorkspaceSetupFailure(cause DeathCauseKind) bool {
+	return cause == DeathMissingCheckout || cause == DeathWorkspaceUnopenable
+}
 
 type DeathCause struct {
 	Kind                DeathCauseKind

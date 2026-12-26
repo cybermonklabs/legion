@@ -258,6 +258,30 @@ func TestOnlyAReviewRoleIsToldItsRecordedCommits(t *testing.T) {
 	}
 }
 
+func TestExplicitTaskReviewInputReachesRoleInit(t *testing.T) {
+	t.Parallel()
+	options := goldenOptions()
+	withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(nil, &options)
+	r, err := configure(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const head, base = "0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"
+	spec := withTaskPlace(workerSpec(t), runtime.PlaceWorktree, "build")
+	spec.ReviewHead, spec.ReviewBase = head, base
+	spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: true}
+	spec.Checkout = runtime.TaskCheckout{RequestID: "explicit-review", ReviewHead: head, Base: base}
+
+	env := map[string]string{}
+	for _, entry := range r.mainEnvironment(launchOf(t, r, spec)) {
+		env[entry.Name] = entry.Value
+	}
+	if env[workspace.ReviewHeadEnv] != head || env[workspace.ReviewBaseEnv] != base {
+		t.Fatalf("role-init got review head %q and base %q, want %s and %s from the confirmed checkout",
+			env[workspace.ReviewHeadEnv], env[workspace.ReviewBaseEnv], head, base)
+	}
+}
+
 func planRolesOf(roles ...plan.PlanRole) func(context.Context, string, claim.Role) (plan.PlanRole, bool, error) {
 	return func(_ context.Context, issue string, role claim.Role) (plan.PlanRole, bool, error) {
 		for _, defined := range roles {

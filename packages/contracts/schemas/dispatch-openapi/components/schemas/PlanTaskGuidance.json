@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "docs": {
+      "type": "string"
+    },
+    "skills": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "skills",
+    "docs"
+  ],
+  "type": "object"
+}

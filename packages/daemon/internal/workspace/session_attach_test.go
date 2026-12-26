@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestExactAttachmentNewCopyKeepsSparseSharedWork(t *testing.T) {
@@ -46,6 +48,183 @@ func TestExactAttachmentNewCopyKeepsSparseSharedWork(t *testing.T) {
 	}
 }
 
+func TestSharedCheckoutRejectsLinkedOwnerBeforeWriting(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	req := provisionRequest(t)
+	place, err := Location(req.StateDir, req.Repo, req.Issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := filepath.Dir(filepath.Dir(place.Dir))
+	if err := os.MkdirAll(filepath.Dir(owner), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sibling := t.TempDir()
+	if err := os.Symlink(sibling, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ProvisionCheckout(t.Context(), run, req, Checkout{}); err == nil {
+		t.Error("shared checkout accepted a linked owner directory")
+	}
+	entries, err := os.ReadDir(sibling)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("the rejected checkout wrote through the owner link: entries=%v, error=%v", entries, err)
+	}
+}
+
+func TestOutsideRepositoryAttachmentKeepsAnOpenSparseWorkspace(t *testing.T) {
+	t.Parallel()
+	run, req, issue, _, _ := exactCrashFixture(t)
+	runSetup(t, issue.Dir, "jj", "sparse", "set", "--clear")
+	draft := filepath.Join(issue.Dir, "draft.txt")
+	if err := os.WriteFile(draft, []byte("outside draft\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seed := filepath.Join(issue.Dir, "seed.txt")
+	if _, err := os.Lstat(seed); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the sparse control still has its unselected file: %v", err)
+	}
+	before := commitOf(t, issue.Dir, "@-")
+	got, err := ProvisionOutsideRepository(t.Context(), run, req, Checkout{RequestID: "outside-shared"})
+	if err != nil || got.Dir != issue.Dir {
+		t.Fatalf("attach outside shared workspace = %s, %v; want %s", got.Dir, err, issue.Dir)
+	}
+	if _, err := os.Lstat(seed); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("attaching the outside workspace materialized an unselected file: %v", err)
+	}
+	if got := commitOf(t, issue.Dir, "@-"); got != before {
+		t.Errorf("the outside workspace's parent moved from %s to %s", before, got)
+	}
+	if got, err := os.ReadFile(draft); err != nil || string(got) != "outside draft\n" {
+		t.Errorf("the outside draft = %q, %v; want its original bytes", got, err)
+	}
+	if err := os.Rename(filepath.Join(issue.Dir, ".jj"), filepath.Join(issue.Dir, "held-jj")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ProvisionOutsideRepository(t.Context(), run, req, Checkout{RequestID: "outside-shared"}); !errors.Is(err, ErrWorkspaceUnopenable) || !strings.Contains(err.Error(), issue.Dir) {
+		t.Errorf("attach damaged outside shared workspace = %v; want workspace_unopenable for %s", err, issue.Dir)
+	}
+}
+
+func TestConfirmedOutsideRepositoryCreatesItsAbsentSharedWorkspace(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	pushRemoteBranch(t, run.remote, "main", "seed.txt")
+	req := provisionRequest(t)
+	place, err := Location(req.StateDir, req.Repo, req.Issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(place.Dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("before provisioning %s = %v, want an absent copy", place.Dir, err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	got, err := ProvisionOutsideRepository(ctx, run, req, Checkout{RequestID: "outside-shared"})
+	if err != nil || got.Dir != place.Dir {
+		t.Fatalf("provision absent outside shared workspace = %s, %v; want %s", got.Dir, err, place.Dir)
+	}
+	if _, err := os.ReadFile(filepath.Join(got.Dir, "seed.txt")); err != nil {
+		t.Fatalf("the outside shared workspace has no checked-out seed: %v", err)
+	}
+}
+
+func TestConfirmedOutsideRepositoryWaitsForSharedBootstrap(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	pushRemoteBranch(t, run.remote, "main", "seed.txt")
+	req := provisionRequest(t)
+	place, err := Location(req.StateDir, req.Repo, req.Issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	var launches sync.WaitGroup
+	defer func() {
+		cancel()
+		launches.Wait()
+	}()
+	enter, resume := make(chan struct{}), make(chan struct{})
+	first, second := make(chan error, 1), make(chan error, 1)
+	blocked := exactCheckoutFault{Runner: run, dir: place.Dir, interrupt: func(ctx context.Context, command Command) (Result, error) {
+		close(enter)
+		select {
+		case <-ctx.Done():
+			return Result{}, ctx.Err()
+		case <-resume:
+			return run.Run(ctx, command)
+		}
+	}}
+	launches.Add(1)
+	go func() {
+		defer launches.Done()
+		_, err := ProvisionOutsideRepository(ctx, blocked, req, Checkout{RequestID: "outside-first"})
+		first <- err
+	}()
+	select {
+	case <-ctx.Done():
+		t.Fatal("the first launch never reached its checkout")
+	case <-enter:
+	}
+
+	waited := make(chan struct{}, 1)
+	req2 := req
+	req2.Log = func(message string) {
+		if strings.Contains(message, "holds its lock") {
+			select {
+			case waited <- struct{}{}:
+			default:
+			}
+		}
+	}
+	launches.Add(1)
+	go func() {
+		defer launches.Done()
+		_, err := ProvisionOutsideRepository(ctx, run, req2, Checkout{RequestID: "outside-second"})
+		second <- err
+	}()
+	select {
+	case err := <-second:
+		t.Fatalf("the second launch returned while the first was checking out: %v", err)
+	case <-ctx.Done():
+		t.Fatal("the second launch never waited for the working-copy lock")
+	case <-waited:
+		close(resume)
+	}
+	for name, result := range map[string]<-chan error{"first": first, "second": second} {
+		if err := <-result; err != nil {
+			t.Fatalf("the %s launch returned %v", name, err)
+		}
+	}
+	if _, err := os.ReadFile(filepath.Join(place.Dir, "seed.txt")); err != nil {
+		t.Fatalf("the shared workspace has no checked-out seed: %v", err)
+	}
+}
+
+func TestConfirmedOutsideRepositoryKeepsItsSeparateCopyWithoutTheSharedCopy(t *testing.T) {
+	t.Parallel()
+	run, req, issue, _, target := exactCrashFixture(t)
+	copy, err := ProvisionCheckout(t.Context(), run, req, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := filepath.Join(copy.Dir, "draft.txt")
+	if err := os.WriteFile(draft, []byte("outside task draft\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(issue.Dir, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	provisioned, err := ProvisionOutsideRepository(t.Context(), run, req, target)
+	if err != nil || provisioned.Dir != copy.Dir {
+		t.Fatalf("attach outside task without the shared Git pointer = %s, %v; want the existing task copy %s", provisioned.Dir, err, copy.Dir)
+	}
+	if got, err := os.ReadFile(draft); err != nil || string(got) != "outside task draft\n" {
+		t.Fatalf("the separate draft = %q, %v; want its original bytes", got, err)
+	}
+}
+
 func TestExactAttachmentRequiresLinkedGitPointer(t *testing.T) {
 	t.Parallel()
 	run, req, issue, at, target := exactCrashFixture(t)
@@ -55,8 +234,10 @@ func TestExactAttachmentRequiresLinkedGitPointer(t *testing.T) {
 	if err := os.Remove(filepath.Join(at.Dir, ".git")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reopenCrashCase(t.Context(), run, req, issue, target); err == nil || !strings.Contains(err.Error(), ".git") {
-		t.Fatalf("completed attachment without its Git pointer = %v, want an open error naming .git", err)
+	_, err := reopenCrashCase(t.Context(), run, req, issue, target)
+	var unopenable interface{ WorkspaceOpenPath() string }
+	if !errors.As(err, &unopenable) || unopenable.WorkspaceOpenPath() != at.Dir || !strings.Contains(err.Error(), ".git") {
+		t.Fatalf("completed attachment without its Git pointer = %v, want a workspace-open failure for %s naming .git", err, at.Dir)
 	}
 
 	t.Run("missing linked HEAD", func(t *testing.T) {

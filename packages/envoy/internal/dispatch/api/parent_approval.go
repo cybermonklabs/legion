@@ -273,6 +273,9 @@ func (s *server) takeParentApproval(ctx context.Context, key, project string, ac
 			response.Reviews[i] = *document.existing
 			continue
 		}
+		if err := taskApprovalReviewChanged(ctx, tx, document.artifact.ID, document.version, "approved", false); err != nil {
+			return parentApprovalResponse{}, "", err
+		}
 		response.created = true
 		if err := ledger.PlanParentReview(ctx, s.deps.Events, document.artifact, document.version, parent, actor, document.reason, func(review model.ArtifactReview, _ model.Event) {
 			response.Reviews[i] = review

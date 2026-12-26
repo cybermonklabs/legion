@@ -42,6 +42,8 @@ const (
 	configVolume                = "config"
 	providersVolume             = "providers"
 	roleHomesVolume             = "role-homes"
+	roleRuntimeVolume           = "role-runtime"
+	roleSecretsVolume           = "role-secrets"
 	roleProbeVolume             = "role-probe"
 	testPGVolume                = "testpg"
 	workloadIdentityTokenVolume = "workload-identity-token"
@@ -51,6 +53,7 @@ const (
 const (
 	agentSecretsTokenVolume    = "agent-secrets-token"
 	agentSecretsExchangeVolume = "agent-secrets-exchange"
+	roleBrokerKeysVolume       = "role-broker-keys"
 )
 
 const (
@@ -101,6 +104,12 @@ var runtimeOwned = func() map[string]bool {
 	owned[workspace.ReviewHeadEnv] = true
 	owned[workspace.ReviewBaseEnv] = true
 	owned[workspace.ReviewGitExecEnv] = true
+	owned[workspace.TaskCopyBranchEnv] = true
+	owned[workspace.TaskCopyRevisionEnv] = true
+	owned[workspace.TaskCheckoutRequestEnv] = true
+	owned[workspace.TaskCheckoutBaseEnv] = true
+	owned[workspace.TaskRepositoryVariable] = true
+	owned[workspace.TaskDefaultBranchVariable] = true
 	return owned
 }()
 
@@ -170,6 +179,7 @@ func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 		issueVolume, provisionVolume, tempVolume, configVolume, providersVolume, agentSecretsTokenVolume, workloadIdentityTokenVolume,
 		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume, vwsVolume, vwsDiskVolume, vwsGitCacheVolume,
 		poolTokenVolume, storeTokenVolume,
+		roleRuntimeVolume, roleSecretsVolume, roleBrokerKeysVolume,
 	}
 	if exchange {
 		names = append(names, agentSecretsExchangeVolume)
@@ -222,6 +232,7 @@ type launch struct {
 	roles            []claim.Role
 	agentRoles       map[claim.Agent]claim.Role
 	workspace        string
+	taskBranches     []string
 	secrets          map[string]string
 	prompt           string
 	promptArms       string
@@ -248,15 +259,26 @@ func (l launch) reviewRole() bool {
 	return l.spec.PhaseCommits.Known && plan.ReviewWorker(l.spec.Role, l.spec.PhaseCommits.Commits)
 }
 
+func (l launch) reviewObjects() (head, base string) {
+	if l.spec.Checkout.ReviewHead != "" {
+		return l.spec.Checkout.ReviewHead, l.spec.Checkout.Base
+	}
+	if l.reviewRole() {
+		return l.spec.ReviewHead, l.spec.ReviewBase
+	}
+	return "", ""
+}
+
 func (l launch) workingDir() string {
-	if l.virtual != nil {
+	if l.virtual != nil || (l.spec.Place.Kind == runtime.PlacePod && l.spec.Checkout.RequestID != "") {
 		return TreeRoot
 	}
 	return l.workspace
 }
 
 func (l *launch) keepWorkspace() error {
-	if _, issue := l.kind.(issuePod); !issue || l.kept.virtual == (l.virtual != nil) {
+	if _, issue := l.kind.(issuePod); !issue || l.spec.TaskPodUID != "" && l.spec.TaskRepositoryCredential != nil ||
+		l.kept.virtual == (l.virtual != nil) {
 		return nil
 	}
 	dir, err := issueWorkspaceDir(l.spec.Repository, l.spec.Issue, l.kept.virtual)
@@ -484,11 +506,16 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
 	slot, _ := spec.Claim.Slot()
-	l := launch{spec: spec, name: r.sandboxOf(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
+	l := launch{spec: spec, kind: podKindFor(spec.Role), gh: r.tools.GH}
+	if spec.Place.Kind == runtime.PlacePod {
+		l.name = keyedPodName(spec.Claim, spec.Issue, spec.Place.Branch)
+	} else {
+		l.name = r.sandboxOf(spec.Claim)
+	}
 	where := r.sandboxConfig.Controller()
 	if _, issue := l.kind.(issuePod); issue {
 		where = r.sandboxConfig.Of(spec.Issue)
-		if r.sandboxConfig.VirtualWorkspace(spec.Issue, spec.Repository.String()) {
+		if spec.Place.Kind != runtime.PlacePod && r.sandboxConfig.VirtualWorkspace(spec.Issue, spec.Repository.String()) {
 			l.virtual = r.sandboxConfig.Virtual
 		}
 	}
@@ -770,22 +797,20 @@ func kubeletEscape(text string) string {
 func (r *Runtime) volumes(l launch) []corev1.Volume {
 	providers, _ := r.providers()
 	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
-	roleVolumes := make([]corev1.Volume, 0, len(l.roles)*4)
-	for _, role := range l.roles {
+	var roleVolumes []corev1.Volume
+	if _, issue := l.kind.(issuePod); !issue {
+		role := claim.RoleController
 		token := corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 			SecretName: roleSecretName(l.name, role), Items: []corev1.KeyToPath{{Key: LauncherTokenFile, Path: LauncherTokenFile}},
 			DefaultMode: new(int32(0o440)),
 		}}
-		if l.pool {
-			token = memory
-		}
 		roleVolumes = append(roleVolumes,
 			corev1.Volume{Name: roleVolume(claim.SlotVolumeLauncher, role), VolumeSource: token},
 			corev1.Volume{Name: roleVolume(claim.SlotVolumePrivate, role), VolumeSource: memory},
 			corev1.Volume{Name: roleVolume(claim.SlotVolumeState, role), VolumeSource: memory},
 		)
 		gh := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
-		if items := ghItemsOf(l.gitHubDirs[role]); len(items) > 0 && !l.pool {
+		if items := ghItemsOf(l.gitHubDirs[role]); len(items) > 0 {
 			gh = corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 				SecretName:  roleSecretName(l.name, role),
 				Items:       items,
@@ -801,19 +826,40 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 		l.kind.mainVolumes(r, l), r.agentSecretsVolumes(l.kind, l.roles), workloadIdentityVolumes(l), r.sessionWriterVolumes(), providers, r.pod.Volumes)
 }
 
-func ghItemsOf(dirs []string) []corev1.KeyToPath {
-	if len(dirs) == 0 {
-		return nil
+func issueRoleSecrets(l launch) corev1.Volume {
+	sources := make([]corev1.VolumeProjection, 0, len(l.roles))
+	for _, role := range l.roles {
+		dir := string(role)
+		dirs := l.gitHubDirs[role]
+		items := make([]corev1.KeyToPath, 1, 1+2*len(dirs)+2)
+		items[0] = corev1.KeyToPath{Key: LauncherTokenFile, Path: dir + "/" + launcher.RoleLauncherDir + "/" + LauncherTokenFile}
+		items = appendGhItems(items, dirs, dir+"/"+launcher.RoleGHDir+"/")
+		sources = append(sources, corev1.VolumeProjection{Secret: &corev1.SecretProjection{
+			LocalObjectReference: corev1.LocalObjectReference{Name: roleSecretName(l.name, role)}, Items: items,
+		}})
 	}
-	items := make([]corev1.KeyToPath, 0, 2*len(dirs)+2)
+	return corev1.Volume{Name: roleSecretsVolume, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+		DefaultMode: new(int32(0o440)), Sources: sources,
+	}}}
+}
+
+func ghItemsOf(dirs []string) []corev1.KeyToPath {
+	return appendGhItems(nil, dirs, "")
+}
+
+func appendGhItems(items []corev1.KeyToPath, dirs []string, prefix string) []corev1.KeyToPath {
+	if len(dirs) == 0 {
+		return items
+	}
+	items = slices.Grow(items, 2*len(dirs)+2)
 	for _, dir := range dirs {
 		items = append(items,
-			corev1.KeyToPath{Key: GitHubHostsKey(dir), Path: dir + "/" + ghconfig.HostsFile},
-			corev1.KeyToPath{Key: GitHubConfigKey(dir), Path: dir + "/" + ghconfig.ConfigFile},
+			corev1.KeyToPath{Key: GitHubHostsKey(dir), Path: prefix + dir + "/" + ghconfig.HostsFile},
+			corev1.KeyToPath{Key: GitHubConfigKey(dir), Path: prefix + dir + "/" + ghconfig.ConfigFile},
 		)
 	}
-	return append(items, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile},
-		corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile})
+	return append(items, corev1.KeyToPath{Key: GitHubPairsKey, Path: prefix + ghconfig.PairsFile},
+		corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: prefix + ghconfig.PrepushRepositoriesFile})
 }
 
 func (r *Runtime) agentSecretsVolumes(kind podKind, roles []claim.Role) []corev1.Volume {
@@ -825,10 +871,16 @@ func (r *Runtime) agentSecretsVolumes(kind podKind, roles []claim.Role) []corev1
 		DefaultMode: new(int32(0o440)),
 		Sources:     []corev1.VolumeProjection{{ServiceAccountToken: brokerTokenProjection(broker)}},
 	}}}}
-	for _, role := range roles {
-		volumes = append(volumes, corev1.Volume{Name: roleVolume(claim.SlotVolumeAgentSecretsKey, role), VolumeSource: corev1.VolumeSource{
-			EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: resource.NewQuantity(1<<20, resource.BinarySI)},
+	if _, issue := kind.(issuePod); issue {
+		volumes = append(volumes, corev1.Volume{Name: roleBrokerKeysVolume, VolumeSource: corev1.VolumeSource{
+			EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: resource.NewQuantity(int64(len(roles))<<20, resource.BinarySI)},
 		}})
+	} else {
+		for _, role := range roles {
+			volumes = append(volumes, corev1.Volume{Name: roleVolume(claim.SlotVolumeAgentSecretsKey, role), VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: resource.NewQuantity(1<<20, resource.BinarySI)},
+			}})
+		}
 	}
 	if r.exchangeIn() {
 		volumes = append(volumes, corev1.Volume{Name: agentSecretsExchangeVolume, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
@@ -1128,11 +1180,15 @@ func (r *Runtime) initEnvironment(l launch) []corev1.EnvVar {
 			{Name: workspace.GitCacheCAFileVariable, Value: ProvisionDir + "/" + gitCacheCASecretKey},
 		}
 	}
+	var tasks []corev1.EnvVar
+	if len(l.taskBranches) > 0 {
+		tasks = []corev1.EnvVar{{Name: workspace.TaskBranchesEnv, Value: strings.Join(l.taskBranches, "\n")}}
+	}
 	return slices.Concat([]corev1.EnvVar{
 		{Name: "PATH", Value: imagePath},
 		{Name: "TMPDIR", Value: initTempDir},
 		{Name: "LEGION_PROVISION_TOKEN_FILE", Value: ProvisionDir + "/" + provisionTokenKey},
-	}, cache, xdgEnvironment(), r.gitOriginEnvironment())
+	}, cache, tasks, xdgEnvironment(), r.gitOriginEnvironment())
 }
 
 func (r *Runtime) ProvisionBound() time.Duration {
@@ -1247,6 +1303,12 @@ func (r *Runtime) launchEnvironment(l launch) ([]corev1.EnvVar, []string) {
 		} else {
 			plain = append(plain, entry.Name+"="+entry.Value)
 		}
+	}
+	if l.spec.Place.OwnCopy() {
+		plain = append(plain, workspace.TaskCopyBranchEnv+"="+l.spec.Place.Branch, workspace.TaskCopyRevisionEnv+"="+l.spec.Place.At)
+	}
+	if checkout := l.spec.Checkout; checkout.RequestID != "" {
+		plain = append(plain, workspace.TaskCheckoutRequestEnv+"="+checkout.RequestID, workspace.TaskCheckoutBaseEnv+"="+checkout.Base)
 	}
 	return resolved, plain
 }

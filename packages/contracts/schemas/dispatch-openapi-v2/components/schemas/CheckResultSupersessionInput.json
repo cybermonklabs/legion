@@ -1,0 +1,37 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "attest_legacy_branches": {
+      "description": "Attest to missing run branches of measurements recorded before Dispatch captured run branches. Only a signed-in person can attest.",
+      "type": "boolean"
+    },
+    "earlier_context": {
+      "$ref": "#/components/schemas/CheckMeasurementContext"
+    },
+    "later_context": {
+      "$ref": "#/components/schemas/CheckMeasurementContext"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "supersedes": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "supersedes",
+    "reason",
+    "earlier_context",
+    "later_context"
+  ],
+  "type": "object"
+}

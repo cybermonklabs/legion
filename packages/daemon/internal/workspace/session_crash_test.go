@@ -78,6 +78,42 @@ func TestExactCrashTornCreationRecord(t *testing.T) {
 	}
 }
 
+func TestExactCompletedCopyKeepsWorkWithATornCreationRecord(t *testing.T) {
+	t.Parallel()
+	run, req, issue, at, target := exactCrashFixture(t)
+	if _, err := reopenCrashCase(t.Context(), run, req, issue, target); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(at.Dir, "seed.txt")
+	if err := os.WriteFile(path, []byte("local commit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runSetup(t, at.Dir, "jj", "commit", "-m", "Unpublished task work")
+	parent := runSetup(t, at.Dir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id")
+	if parent == "" || strings.TrimSpace(parent) == target.Commit {
+		t.Fatalf("the fixture did not create its unpublished parent: %q", parent)
+	}
+	const draft = "uncommitted draft\n"
+	if err := os.WriteFile(path, []byte(draft), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(filepath.Join(at.Dir, ".jj", createdFile), 0); err != nil {
+		t.Fatal(err)
+	}
+	target.Commit = strings.Repeat("a", len(target.Commit))
+	target.RequestID = "relaunch"
+	copy, err := reopenCrashCase(t.Context(), run, req, issue, target)
+	if err != nil || copy.Dir != at.Dir {
+		t.Fatalf("open the completed copy = %s, %v; want %s with its local work", copy.Dir, err, at.Dir)
+	}
+	if got := runSetup(t, at.Dir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id"); got != parent {
+		t.Errorf("unpublished parent moved from %s to %s", parent, got)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != draft {
+		t.Errorf("retained draft = %q, %v; want %q", got, err, draft)
+	}
+}
+
 func TestExactCrashCompletedSparseCopyKeepsItsPatterns(t *testing.T) {
 	t.Parallel()
 	run, req, issue, at, target := exactCrashFixture(t)

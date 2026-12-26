@@ -169,10 +169,9 @@ it takes a changed role file only at its next fresh session.
 
 ## A file that defines a role of its own
 
-A file at `.legion/roles/<role>.md` whose name is none of Legion's roles, such as `fuzzer.md`,
-defines a role that a step of an issue's plan in that repository may name. Its front matter names
-the role's `type`, one of Legion's five or another label that follows the role grammar.
-If it names a `model`, the deployment must list that model. The text after the front matter is the role's prompt.
+A file at `.legion/roles/<role>.md` such as `fuzzer.md` defines a role for a task in that repository.
+Its front matter gives the role's `type` and may give a `model` that the deployment lists.
+The text after the front matter is the role's prompt.
 Such a file has no `mode`:
 
 ```markdown
@@ -184,9 +183,6 @@ model: <a model the deployment lists>
 Fuzz each parser the change touches for ten minutes, and fail with the inputs that break it.
 ```
 
-When the issue's plan names the role without defining it in a `plan_role` block, `register_plan`
-reads the file and records its definition with that version of the plan. It reads all files for
-one registration at the same commit of the default branch. Later versions reuse a role the
-current plan got from a file rather than reading it again. A file may be at most 64 KiB.
-An invalid file refuses the plan, naming the file and what is wrong
-([Concepts](/legion/legion/concepts/#the-plan-of-an-issue)).
+To assign the role, give the task `role="fuzzer"` in the issue's `plan.md`.
+Use `needs` for its inputs and, for a checking role, `attests` for the tasks whose work it judges.
+See [The plan of an issue](/legion/legion/concepts/#the-plan-of-an-issue) for a complete plan.

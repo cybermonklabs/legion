@@ -399,25 +399,42 @@ func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 	}
 }
 
-func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
-	never := []string{
-		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
-		"planning-merging", "implementing-merging", "testing-merging", "reviewing-merging", "accepting-merging",
-		"retro-merging", "implementing-testing", "implementing-reviewing", "implementing-accepting",
-		"step-retro", "step-merging",
-	}
-	for _, pair := range phase.MovePairs() {
-		from, to, _ := phase.ParsePair(pair)
-		fires := !slices.Contains(never, pair)
-		if can := CanMoveBack(from, to); can != fires {
-			t.Errorf("CanMoveBack(%s, %s) = %t, want %t", from, to, can, fires)
+func TestCanMoveBackDistinguishesEarlierPlacesFromRepeatedRoles(t *testing.T) {
+	t.Parallel()
+	for _, move := range []struct {
+		from, to phase.Phase
+		want     bool
+	}{
+		{phase.Testing, phase.Implementing, true},
+		{phase.Merging, phase.Retro, true},
+		{phase.Step, phase.Step, true},
+		{phase.Testing, phase.Testing, false},
+		{phase.Reviewing, phase.Reviewing, false},
+		{phase.Testing, phase.Merging, false},
+	} {
+		if got := CanMoveBack(move.from, move.to); got != move.want {
+			t.Errorf("CanMoveBack(%s, %s) = %t, want %t", move.from, move.to, got, move.want)
 		}
 	}
-	for _, move := range [][2]phase.Phase{{phase.Testing, phase.Reviewing}, {phase.Planning, phase.Implementing}, {phase.Merging, phase.Retro},
-		{phase.Step, phase.Implementing}, {phase.Implementing, phase.Step}, {phase.Step, phase.Step},
-		{phase.Testing, phase.Testing}, {phase.Reviewing, phase.Reviewing}, {phase.Implementing, phase.Implementing}} {
-		if !CanMoveBack(move[0], move[1]) {
-			t.Errorf("CanMoveBack(%s, %s) = false, want a move back", move[0], move[1])
+}
+
+func TestBackwardHookPhasePairsMatchTheHistoricalLines(t *testing.T) {
+	t.Parallel()
+	expected := map[phase.Phase][]phase.Phase{
+		phase.Planning:     {phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step},
+		phase.Implementing: {phase.Planning, phase.Implementing, phase.Step},
+		phase.Testing:      {phase.Planning, phase.Implementing, phase.Reviewing, phase.Accepting, phase.Step},
+		phase.Reviewing:    {phase.Planning, phase.Implementing, phase.Testing, phase.Accepting, phase.Step},
+		phase.Accepting:    {phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Step},
+		phase.Step:         {phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step},
+		phase.Retro:        {phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step},
+		phase.Merging:      {phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step, phase.Retro},
+	}
+	for _, from := range phase.All {
+		for _, to := range phase.All {
+			if got, want := CanMoveBack(from, to), slices.Contains(expected[from], to); got != want {
+				t.Errorf("CanMoveBack(%s, %s) = %t, want %t", from, to, got, want)
+			}
 		}
 	}
 }

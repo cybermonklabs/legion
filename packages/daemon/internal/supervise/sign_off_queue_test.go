@@ -15,7 +15,7 @@ import (
 
 func (h *harness) startedBy(m *Machine, row int64) {
 	h.t.Helper()
-	if err := m.StartedBy(h.ctx, row, nil, nil); err != nil {
+	if err := m.StartedBy(h.ctx, row, nil); err != nil {
 		h.t.Fatalf("record start row %d against %s: %v", row, m.Claim().Token, err)
 	}
 }
@@ -40,7 +40,7 @@ func pacedHarnessOf(t *testing.T, c Claim) *harness {
 	h.pace = pacedDeps(wakeRate)
 	h.pace(&h.deps)
 	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -59,7 +59,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 	t.Run("a claim with no mark waits in the second queue whatever its role", func(t *testing.T) {
 		for _, role := range []claim.Role{claim.RoleImplementer, claim.RolePlanner, claim.RoleTester, claim.RoleReviewer,
 			claim.RoleArchitect, claim.RoleMerger} {
-			c := wakeClaim(claim.Token("legion-legion-legion-209-"+string(role)), StateSuspended)
+			c := endedClaim(claim.Token("legion-legion-legion-209-" + string(role)))
 			c.Role = role
 			if got := WakeQueue(&c); got != wakepace.Second {
 				t.Errorf("a paced wake of the %s's claim with no mark waits in the %s queue, want the second (other)", role, got)
@@ -68,7 +68,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 	})
 
 	t.Run("a standing message mark and a charged death still wait in the first queue", func(t *testing.T) {
-		messaged := wakeClaim(secondToken, StateSuspended)
+		messaged := endedClaim(secondToken)
 		messaged.MessageMarkAt = epoch
 		died := wakeClaim(thirdToken, StateWorking)
 		died.DeathCharged = true
@@ -104,8 +104,8 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		if c := h.claim(); c.SignOffMarked() {
 			t.Fatalf("the merger's ready at %s left its sign-off mark of %s standing", c.LastReady, c.SignOffMarkAt)
 		}
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its pod was released"})
-		h.must(RequestRuleResume{Claim: h.token, Reason: "a merge forward's start"})
+		h.must(RequestEnd{Claim: h.token, Reason: "its pod was released"})
+		h.must(RequestSpawn{Claim: h.token})
 		h.wantStarts(h.token, 1)
 		h.clock.Advance(wakeInterval + wakePart)
 		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
@@ -126,8 +126,8 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		if c := h.claim(); c.SignOffMarked() {
 			t.Fatalf("the merger's turn at %s left its sign-off mark of %s standing", c.LastTurnStart, c.SignOffMarkAt)
 		}
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its pod was released"})
-		h.must(RequestRuleResume{Claim: h.token, Reason: "a CI settlement's start"})
+		h.must(RequestEnd{Claim: h.token, Reason: "its pod was released"})
+		h.must(RequestSpawn{Claim: h.token})
 		h.wantStarts(h.token, 1)
 		h.clock.Advance(wakeInterval + wakePart)
 		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
@@ -176,7 +176,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 	t.Run("the control: the marked row run again after its record of the row was owed keeps the first queue", func(t *testing.T) {
 		h := pacedHarnessOf(t, mergerClaim(mergerToken, StateQueued))
 		h.store.fail("PutClaim", brokenConnection())
-		if err := h.m.StartedBy(h.ctx, 41, nil, nil); err == nil {
+		if err := h.m.StartedBy(h.ctx, 41, nil); err == nil {
 			t.Fatal("the start row's record was written with the store away; want it owed and the row failed for its retry")
 		}
 		h.store.fail("PutClaim", nil)
@@ -205,8 +205,8 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		h.clock.Advance(wakeInterval + wakePart)
 		h.settle(merger)
 		h.wantStarts(mergerToken, 0)
-		if c := h.claimOf(merger); c.State != StateSuspended || c.SignOffMarked() || c.SignOffMarkRow != 41 || !c.SignOffMarkAt.IsZero() {
-			t.Fatalf("the left start's claim is %s with the mark of row %d at %s, standing %t; want it suspended with the mark of row 41 ended and its row kept",
+		if c := h.claimOf(merger); c.State != StateQueued || c.SignOffMarked() || c.SignOffMarkRow != 41 || !c.SignOffMarkAt.IsZero() {
+			t.Fatalf("the left start's claim is %s with the mark of row %d at %s, standing %t; want it queued with the mark of row 41 ended and its row kept",
 				c.State, c.SignOffMarkRow, c.SignOffMarkAt, c.SignOffMarked())
 		}
 		holds = true
@@ -216,7 +216,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 	t.Run("a re-entry after the marked start's work was left during its wait waits in the second queue", func(t *testing.T) {
 		h, merger, work, _ := leftDuringItsWait(t)
 		h.startedBy(merger, 42)
-		h.mustPostTo(merger, RequestRuleResume{Claim: mergerToken, Reason: "an unsigned re-entry into merging", Start: work})
+		h.mustPostTo(merger, RequestSpawn{Claim: mergerToken, Start: work})
 		h.wantStarts(mergerToken, 0)
 		h.clock.Advance(wakeInterval + wakePart)
 		h.settle(merger)
@@ -228,7 +228,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		h, merger, work, at := leftDuringItsWait(t)
 		h.startedBy(merger, 41)
 		h.mustPostTo(merger, SignOffMarked{Claim: mergerToken, Row: 41, At: at})
-		h.mustPostTo(merger, RequestRuleResume{Claim: mergerToken, Reason: "the left start's row run again", Start: work})
+		h.mustPostTo(merger, RequestSpawn{Claim: mergerToken, Start: work})
 		h.wantStarts(mergerToken, 0)
 		h.clock.Advance(wakeInterval + wakePart)
 		h.settle(merger)
@@ -244,12 +244,12 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		h.must(RequestSpawn{Claim: h.token})
 		h.wantStarts(h.token, 0)
 		stored := h.store.load(h.token)
-		stored.State = StateLaunchUncertain
-		if err := h.store.PutClaim(h.ctx, stored); err != nil {
+		stored.State = StateLaunching
+		if _, err := h.store.PutClaim(h.ctx, stored); err != nil {
 			t.Fatal(err)
 		}
 		h.restart()
-		if released, err := h.m.ReleaseUncertainLaunch(h.ctx); err != nil || !released {
+		if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !released {
 			t.Fatalf("the boot's release = %t, %v; want the uncertain launch released", released, err)
 		}
 		h.must(RequestSpawn{Claim: h.token, Unfinished: true})
@@ -266,7 +266,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		}
 		h.deps.WakePace = WakePace{Pacer: NewPacer(limiter, h.deps.Clock), Interval: interval, Rate: wakeRate, Burst: 1}
 		own := queuedClaim()
-		if err := h.store.PutClaim(h.ctx, own); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, own); err != nil {
 			t.Fatal(err)
 		}
 		h.start(own)
@@ -344,7 +344,7 @@ func TestASignOffMarkMovesAWaitingWakeToTheFirstQueueAndItsLineNamesTheReason(t 
 	h := pacedHarness(t, wakeRate)
 	tester := h.machineFor(wakeClaim(secondToken, StateQueued))
 	merger := h.machineFor(mergerClaim(mergerToken, StateQueued))
-	messaged := h.machineFor(wakeClaim(thirdToken, StateSuspended))
+	messaged := h.machineFor(endedClaim(thirdToken))
 
 	h.must(RequestSpawn{Claim: h.token})
 	h.mustPostTo(tester, RequestSpawn{Claim: secondToken})
@@ -356,7 +356,7 @@ func TestASignOffMarkMovesAWaitingWakeToTheFirstQueueAndItsLineNamesTheReason(t 
 			strings.Join(h.logs.lines("claim="+string(mergerToken)), " | "))
 	}
 	h.markMessage(messaged, h.clock.Now())
-	h.mustPostTo(messaged, RequestRuleResume{Claim: thirdToken, Reason: "it owns its issue's phase"})
+	h.mustPostTo(messaged, RequestSpawn{Claim: thirdToken})
 
 	order := []claim.Token{mergerToken, thirdToken, secondToken}
 	for turn := range order {

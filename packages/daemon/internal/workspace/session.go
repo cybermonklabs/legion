@@ -6,20 +6,52 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// Checkout names a revision or the ref from which to resolve it. With a CopyKey,
-// the revision seeds the copy on creation. A base, when supplied, is pinned independently.
+// Checkout names a revision or the ref from which to resolve it.
+// TaskBranch selects the path already named by task placement. CopyKey selects a separate copy for callers without a task branch.
 type Checkout struct {
-	Ref, Commit, Base, CopyKey, RequestID string
+	Ref, Commit, Base, CopyKey, TaskBranch, RequestID string
 }
 
 func (c Checkout) hasRevision() bool { return c.Ref != "" || c.Commit != "" }
+
+func (c Checkout) separate() bool { return c.CopyKey != "" || c.TaskBranch != "" }
+
+const (
+	TaskCheckoutRequestEnv      = "LEGION_TASK_CHECKOUT_REQUEST_ID"
+	TaskCheckoutBaseEnv         = "LEGION_TASK_CHECKOUT_BASE"
+	InitExitWorkspaceUnopenable = 4
+	InitExitCheckoutMismatch    = 5
+)
+
+var ErrWorkspaceUnopenable = runtime.ErrWorkspaceUnopenable
+
+type workspaceOpenError struct {
+	dir string
+	err error
+}
+
+func (e *workspaceOpenError) Error() string {
+	return fmt.Sprintf("open workspace %s: %v", e.dir, e.err)
+}
+func (e *workspaceOpenError) Unwrap() error             { return e.err }
+func (e *workspaceOpenError) Is(target error) bool      { return target == ErrWorkspaceUnopenable }
+func (e *workspaceOpenError) WorkspaceOpenPath() string { return e.dir }
+
+func workspaceOpenFailure(dir string, err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return &workspaceOpenError{dir: dir, err: err}
+}
 
 // ErrWorkspaceCheckoutPending means attachment found a shared checkout before it finished.
 var ErrWorkspaceCheckoutPending = errors.New("workspace checkout is pending")
@@ -31,12 +63,23 @@ type Copy struct {
 }
 
 func ProvisionCheckout(ctx context.Context, run Runner, req Request, target Checkout) (Copy, error) {
-	if target.CopyKey == "" {
+	if !target.separate() {
 		issue, err := Location(req.StateDir, req.Repo, req.Issue)
 		if err != nil {
 			return Copy{}, err
 		}
 		issue.DefaultBranch = req.DefaultBranch
+		if _, err := guardWorkspace(issue.Dir, issue.Clone, false); err != nil {
+			return Copy{}, workspaceOpenFailure(issue.Dir, err)
+		}
+		if err := os.MkdirAll(filepath.Dir(issue.Dir), 0o700); err != nil {
+			return Copy{}, workspaceOpenFailure(issue.Dir, err)
+		}
+		unlock, err := lockTaskCopy(ctx, issue.Dir, req.Log)
+		if err != nil {
+			return Copy{}, err
+		}
+		defer unlock()
 		exists, err := pathExists(issue.Dir)
 		if err != nil {
 			return Copy{}, err
@@ -55,6 +98,9 @@ func ProvisionCheckout(ctx context.Context, run Runner, req Request, target Chec
 	}
 	issue.DefaultBranch = req.DefaultBranch
 	seed := taskCopySeed{lock: req.StoreLock, prepareClone: func() error {
+		if ready, err := pathExists(filepath.Join(issue.Clone, ".jj")); err != nil || ready {
+			return err
+		}
 		return provisionCloneOnly(ctx, run, issue, req)
 	}}
 	return prepareSeparateCheckout(ctx, run, issue, checkoutOrigin(req, issue), target, seed, req.Log)
@@ -73,32 +119,32 @@ func checkoutOrigin(req Request, issue Workspace) ReviewOrigin {
 }
 
 func PrepareCheckout(ctx context.Context, run Runner, issue Workspace, origin ReviewOrigin, lock sync.Locker, target Checkout, log func(string)) (Copy, error) {
-	if target.CopyKey != "" {
+	if target.separate() {
 		return prepareSeparateCheckout(ctx, run, issue, origin, target, taskCopySeed{lock: lock}, log)
 	}
 	if _, err := guardWorkspace(issue.Dir, issue.Clone, true); err != nil {
-		return Copy{}, err
+		return Copy{}, workspaceOpenFailure(issue.Dir, err)
 	}
 	marked, err := HasCheckoutMarker(issue.Dir)
 	if err != nil {
-		return Copy{}, err
+		return Copy{}, workspaceOpenFailure(issue.Dir, err)
 	}
 	if marked {
-		return Copy{}, fmt.Errorf("open shared workspace %s: %w", issue.Dir, ErrWorkspaceCheckoutPending)
+		return Copy{}, workspaceOpenFailure(issue.Dir, ErrWorkspaceCheckoutPending)
 	}
 	_, recorded, err := Created(issue.Dir)
 	if err != nil {
-		return Copy{}, err
+		return Copy{}, workspaceOpenFailure(issue.Dir, err)
 	}
 	if !recorded {
-		return Copy{}, fmt.Errorf("open shared workspace %s: %w", issue.Dir, ErrWorkspaceCheckoutPending)
+		return Copy{}, workspaceOpenFailure(issue.Dir, ErrWorkspaceCheckoutPending)
 	}
 	if underDirectory(virtualRoot, issue.Dir) {
 		if err := verifyVirtualGitBackend(issue); err != nil {
-			return Copy{}, err
+			return Copy{}, workspaceOpenFailure(issue.Dir, err)
 		}
 	} else if _, err := exactCheckoutGitDir(ctx, run, issue); err != nil {
-		return Copy{}, err
+		return Copy{}, workspaceOpenFailure(issue.Dir, err)
 	}
 	copy := Copy{Workspace: issue}
 	if !target.hasRevision() {
@@ -116,6 +162,21 @@ func PrepareCheckout(ctx context.Context, run Runner, issue Workspace, origin Re
 	return copy, nil
 }
 
+func PreparePodCheckout(ctx context.Context, run Runner, issueDir, gitBase string, target Checkout, log func(string)) (Copy, error) {
+	issue, err := layoutWorkspace(issueDir)
+	if err != nil {
+		return Copy{}, err
+	}
+	var origin GitOrigin
+	if gitBase != "" {
+		if origin.Base, err = ParseGitBaseURL(gitBase); err != nil {
+			return Copy{}, err
+		}
+		origin.CAFile, _ = keptOriginCA(issue.Clone)
+	}
+	return PrepareCheckout(ctx, run, issue, OriginWithHelper(origin.URL(issue.Repo)).Trusting(origin), nil, target, log)
+}
+
 func prepareSeparateCheckout(ctx context.Context, run Runner, issue Workspace, origin ReviewOrigin, target Checkout, seed taskCopySeed, log func(string)) (Copy, error) {
 	copy := Copy{Workspace: issue}
 	if target.hasRevision() {
@@ -129,7 +190,11 @@ func prepareSeparateCheckout(ctx context.Context, run Runner, issue Workspace, o
 			return copy.Head, nil
 		}
 	}
-	placed, err := provisionTaskCopy(ctx, ctx, run, issue.Dir, keyedCopyBranch(issue, target.CopyKey), log, &seed)
+	branch := target.TaskBranch
+	if branch == "" {
+		branch = keyedCopyBranch(issue, target.CopyKey)
+	}
+	placed, err := provisionTaskCopy(ctx, ctx, run, issue.Dir, branch, log, seed)
 	if err != nil {
 		return Copy{}, err
 	}
@@ -169,7 +234,7 @@ func pinCheckout(ctx context.Context, run Runner, issue Workspace, origin Review
 	if base != "" {
 		pins = append(pins, [2]string{"refs/legion/base/" + target.RequestID, base})
 	}
-	if target.CopyKey != "" {
+	if target.separate() {
 		pins = append(pins, [2]string{"refs/remotes/legion-runtime/target/" + target.RequestID, head})
 	}
 	var updates strings.Builder

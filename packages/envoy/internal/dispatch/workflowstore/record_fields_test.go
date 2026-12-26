@@ -20,7 +20,8 @@ func TestEveryNameARecordWriteChangesIsAFieldOfItsRecord(t *testing.T) {
 		Place: new(1), Role: new("implementer"), Type: new("fix"), Agent: new("omp"), Session: new("session-1"),
 		Model: new("model-a"), SetModel: new("model-a"), Profile: new("rebuilt"), Generation: new(int64(1)),
 		Answers: &[]StepAnswer{{Model: "model-a", Calls: 2}}, StartedAt: new(at), EndedAt: new(at.Add(time.Minute)),
-		Result: new(ResultFailed), ReturnedTo: new(1), Report: new(uuid.NewString()),
+		StartOrdinal: new(int64(1)),
+		Result:       new(ResultFailed), ReturnedTo: new(1), Report: new(uuid.NewString()),
 		StartCommit: new(commit), EndCommit: new(commit), FixCheck: new("check-1"),
 		Experiment:  &StepExperiment{Experiment: "exp", Variant: "a"},
 		PullRequest: &StepPullRequest{Repo: "cybermonklabs/legion", Number: 9599},
@@ -43,10 +44,15 @@ func TestEveryNameARecordWriteChangesIsAFieldOfItsRecord(t *testing.T) {
 		Document: PlanDocument{ArtifactID: uuid.NewString(), Version: 2},
 		Tasks:    []PlanTask{{ID: "default", Steps: []string{"implementer"}, Needs: &[]string{}}},
 	}
-	requireEveryFieldStated(t, []any{owner})
+	grouped := PlanWrite{
+		ID: uuid.NewString(), Issue: "LEG-1", Group: "owner", Source: new(PlanSourceOwner), Generation: new(int64(1)),
+		Document: PlanDocument{ArtifactID: uuid.NewString(), Version: 2},
+		Tasks:    []PlanTask{{ID: "default", Role: "implementer"}},
+	}
+	requireEveryFieldStated(t, []any{owner, grouped})
 	defaulted := owner
 	defaulted.Source, defaulted.Document = new(PlanSourceDefault), PlanDocument{}
-	for _, write := range []PlanWrite{owner, defaulted} {
+	for _, write := range []PlanWrite{owner, defaulted, grouped} {
 		_, stated, err := write.attributes()
 		if err != nil {
 			t.Fatalf("state the plan write %+v: %v", write, err)
@@ -74,13 +80,13 @@ func requireRecordFields(t *testing.T, name string, record reflect.Type, stated 
 	names, want := []string{}, []string{}
 	for _, field := range stated {
 		names = append(names, field.name)
-		if field.name != AttributeProject {
+		if field.name != AttributeProject && field.name != AttributeStartOrdinal {
 			want = append(want, field.name)
 		}
 	}
 	changed := RecordFields(names)
 	if !slices.Equal(changed, want) {
-		t.Errorf("RecordFields of %v = %v, want %v: every name the write set but project", names, changed, want)
+		t.Errorf("RecordFields of %v = %v, want %v: every written record field", names, changed, want)
 	}
 	for _, field := range changed {
 		if !slices.Contains(fields, field) {

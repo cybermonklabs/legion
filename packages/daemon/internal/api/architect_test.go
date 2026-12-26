@@ -118,17 +118,11 @@ type writtenHandoff struct {
 type statusRecorder struct {
 	err              error
 	writes           []statusWrite
-	foreignOpen      map[string][]dispatch.ForeignChild
-	acceptances      []string
-	lostAnswer       error
 	lostStatusAnswer error
 	writeBackErr     error
 	keeps            string
 	keys             map[string]keyedAnswer
-	keyedRuns        int
 	statusKeys       []string
-	acceptanceCalls  []dispatch.AcceptanceWrite
-	beforeAcceptance func(write dispatch.AcceptanceWrite, attempt int) (dispatch.Issue, bool, error)
 	beforeRead       func(ctx context.Context, issue string)
 	before           map[string]func()
 	taken            []string
@@ -313,10 +307,6 @@ func (r *statusRecorder) kept(reading dispatch.Issue, status string) (dispatch.I
 	return issue, &dispatch.StatusKept{Asked: status, Issue: issue}
 }
 
-func (r *statusRecorder) SetStatusMarked(ctx context.Context, reading dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
-	return r.SetStatusAt(ctx, reading, status)
-}
-
 func (r *statusRecorder) changedSince(reading dispatch.Issue) error {
 	if r.err != nil {
 		return r.err
@@ -359,71 +349,6 @@ func (r *statusRecorder) eventWithoutStatus(key string) {
 	issue := r.issues[key]
 	issue.LastSeq++
 	r.issues[key] = issue
-}
-
-func (r *statusRecorder) SetAcceptanceStatus(_ context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
-	r.acceptanceCalls = append(r.acceptanceCalls, write)
-	r.actBefore(write.Issue)
-	if r.beforeAcceptance != nil {
-		if issue, handled, err := r.beforeAcceptance(write, len(r.acceptanceCalls)); handled {
-			return issue, err
-		}
-	}
-	if held, ok := r.keys[write.Key]; ok {
-		var refusal *dispatch.Error
-		if errors.As(held.err, &refusal) {
-			replayed := *refusal
-			replayed.Replayed = true
-			return dispatch.Issue{}, &replayed
-		}
-		return held.issue, nil
-	}
-	if r.err != nil {
-		var refusal *dispatch.Error
-		if errors.As(r.err, &refusal) && refusal.Code != "" && refusal.Status/100 == 4 {
-			echoed := *refusal
-			echoed.Echoed = true
-			return dispatch.Issue{}, &echoed
-		}
-		return dispatch.Issue{}, r.err
-	}
-	r.keyedRuns++
-	issue := dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}
-	store := func(written dispatch.Issue, err error) (dispatch.Issue, error) {
-		if r.keys == nil {
-			r.keys = map[string]keyedAnswer{}
-		}
-		var refusal *dispatch.Error
-		if errors.As(err, &refusal) {
-			refusal.Echoed = true
-		}
-		r.keys[write.Key] = keyedAnswer{issue: written, err: err}
-		return written, err
-	}
-	if err := r.changedSince(issue); err != nil {
-		return store(dispatch.Issue{}, err)
-	}
-	if children := r.foreignOpen[issue.Key]; len(children) > 0 {
-		return store(dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ForeignChildOpen,
-			Message: issue.Key + " has an open child of another project", Issues: children})
-	}
-	written := r.write(issue.Key, write.Status)
-	r.acceptances = append(r.acceptances, issue.Key+"="+write.Status)
-	_, _ = store(written, nil)
-	if r.lostAnswer != nil {
-		return dispatch.Issue{}, r.lostAnswer
-	}
-	return written, nil
-}
-
-func (r *statusRecorder) sentKeys() []string {
-	var keys []string
-	for _, call := range r.acceptanceCalls {
-		if !slices.Contains(keys, call.Key) {
-			keys = append(keys, call.Key)
-		}
-	}
-	return keys
 }
 
 type keyedAnswer struct {
@@ -664,20 +589,19 @@ func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *
 	}
 	facts, statuses := &factRecorder{refusal: refusal}, &statusRecorder{issues: map[string]dispatch.Issue{"LEGION-208": {Key: "LEGION-208", LastSeq: 7}}}
 	opts := Options{
-		Supervisor:          h.supervisor,
-		BootTokens:          h.tokens,
-		Project:             testProject,
-		DispatchProject:     testDispatchProject,
-		OperatorToken:       testOperatorToken,
-		Controller:          h.store,
-		Steps:               steps,
-		Grants:              grants,
-		Pool:                h.store.Pool(),
-		Record:              record.NewStore(),
-		Handlers:            []intake.Handler{facts},
-		Dispatch:            statuses,
-		AcceptanceRetryWait: time.Millisecond,
-		Log:                 slog.New(slog.NewTextHandler(h.serverLog, nil)),
+		Supervisor:      h.supervisor,
+		BootTokens:      h.tokens,
+		Project:         testProject,
+		DispatchProject: testDispatchProject,
+		OperatorToken:   testOperatorToken,
+		Controller:      h.store,
+		Steps:           steps,
+		Grants:          grants,
+		Pool:            h.store.Pool(),
+		Record:          record.NewStore(),
+		Handlers:        []intake.Handler{facts},
+		Dispatch:        statuses,
+		Log:             slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}
 	for _, change := range adjust {
 		change(&opts)
@@ -1042,8 +966,8 @@ func TestArchitectureRouteRefusalsExposeTheFactResultAndGrantState(t *testing.T)
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{
 		"grantId": grant, "issue": "LEGION-208",
 	}, nil), http.StatusConflict, "PHASE_HELD")
-	if want := []statusWrite{{"LEGION-208", "retro", 7}, {"LEGION-208", "needs_review", 8}}; !reflect.DeepEqual(statuses.writes, want) {
-		t.Fatalf("Dispatch writes of a sign-off whose fact was refused = %+v, want retro and then needs_review written back: %+v", statuses.writes, want)
+	if len(statuses.writes) != 0 {
+		t.Fatalf("Dispatch writes of a sign-off whose fact was refused = %+v, want none: a sign-off writes no status", statuses.writes)
 	}
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{
 		"grantId": grant, "issue": "LEGION-208",
@@ -1710,7 +1634,7 @@ func TestASecondRegistrationAtOneVersionCarriesWhatItsOwnReadFound(t *testing.T)
 
 const rootArchitect208 = claim.Token("legion-legion-legion-208-architect")
 
-func TestAnArchitectClosesItsAdmittedRoot(t *testing.T) {
+func TestAnArchitectClosesARootOrAChildItOwns(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209")
@@ -1725,17 +1649,22 @@ func TestAnArchitectClosesItsAdmittedRoot(t *testing.T) {
 		Generation: treeGeneration}) {
 		t.Fatalf("close facts = %#v, want the close", got)
 	}
-	if want := []string{"LEGION-208=done"}; !slices.Equal(statuses.acceptances, want) {
-		t.Fatalf("acceptance writes = %q, want %q", statuses.acceptances, want)
+	if len(statuses.writes) != 0 {
+		t.Fatalf("Dispatch status writes = %+v, want none: close_root writes no status", statuses.writes)
 	}
 
-	refused(t, h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
+	if child := h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
 		"grantId": architect.grant(t), "issue": "LEGION-209", "reason": "moot",
-	}, nil), http.StatusForbidden, "ROOT_REQUIRED")
+	}, nil); child.Code != http.StatusOK {
+		t.Fatalf("close of the child it owns = %d: %s", child.Code, child.Body)
+	}
+	if got := facts.recorded(); len(got) != 2 || got[1] != (intake.CloseRoot{Issue: "LEGION-209", Reason: "moot", By: architect.token, Generation: treeGeneration}) {
+		t.Fatalf("close facts = %#v, want the root's close and then the child's", got)
+	}
 	subArchitect := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
 	refused(t, h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
 		"grantId": subArchitect.grant(t), "issue": "LEGION-208", "reason": "a sub-architect closing the root",
-	}, nil), http.StatusForbidden, "ROOT_REQUIRED")
+	}, nil), http.StatusForbidden, "ISSUE_NOT_OWNED")
 	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	refused(t, h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
 		"grantId": worker.grant(t), "issue": "LEGION-208", "reason": "moot",
@@ -1749,8 +1678,8 @@ func TestAnArchitectClosesItsAdmittedRoot(t *testing.T) {
 	if want := "block 1 (text) is 48 characters over the 32000-character block limit"; !strings.Contains(refusal, want) {
 		t.Fatalf("refusal = %q, want it naming %q", refusal, want)
 	}
-	if got := facts.recorded(); len(got) != 1 || len(statuses.acceptances) != 1 {
-		t.Fatalf("the refused close applied %#v and wrote %q, want nothing beyond the first close", got[1:], statuses.acceptances[1:])
+	if got := facts.recorded(); len(got) != 2 || len(statuses.writes) != 0 {
+		t.Fatalf("the refused close left the facts %#v and wrote %+v, want nothing beyond the first two closes", got, statuses.writes)
 	}
 	if rows := outboxRowsOf(t, h, "LEGION-208"); rows != before {
 		t.Fatalf("outbox rows after the refused close = %d, want the %d before it", rows, before)
@@ -1764,7 +1693,7 @@ func TestAnArchitectClosesItsAdmittedRoot(t *testing.T) {
 	if closedLong.Code != http.StatusOK {
 		t.Fatalf("close with a reason of six blocks = %d: %s", closedLong.Code, closedLong.Body)
 	}
-	if got := facts.recorded(); len(got) != 2 || got[1] != (intake.CloseRoot{Issue: "LEGION-208", Reason: long, By: architect.token, Generation: treeGeneration}) {
+	if got := facts.recorded(); len(got) != 3 || got[2] != (intake.CloseRoot{Issue: "LEGION-208", Reason: long, By: architect.token, Generation: treeGeneration}) {
 		t.Fatalf("close facts = %#v, want the 40,000-character reason applied whole", got)
 	}
 }

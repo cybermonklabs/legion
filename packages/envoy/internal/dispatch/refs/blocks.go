@@ -892,10 +892,10 @@ func (b BlockIndexing) Held() BlockIndex {
 // nodes of the blocks it states (graphstore.QueueNodes), then the blocks KeepRespelled kept,
 // which take this text's sha256 and excerpt and keep their changed version and time, then the
 // blocks the version deleted, which document_blocks loses, and the blocks it changed, with their
-// excerpts and their node columns; the text each of those blocks has at this version, recorded in
-// document_block_texts, a deleted block's as no text, after which the edges at it stop resolving
-// until a version holds its id again; the parent of each block it places, with its node columns;
-// the links its blocks hold; and the version recorded as indexed (document_indexed_versions). It
+// excerpts, parents, positions and node columns; the text each of those blocks has at this
+// version, a deleted block's as no text, after which the edges at it stop resolving until a
+// version holds its id again; placements on rows not written above; the links its blocks hold;
+// and the version recorded as indexed (document_indexed_versions). It
 // queues no window of its own. A pass that lost the fence queues nothing of its own: only the node
 // write of what the caller had it state beside it (VersionBlocks.Beside), where there is any. One
 // whose row the fence's statement refuses fails the batch there (queueStand). Whether the stand
@@ -932,22 +932,28 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 		`, artifactID, b.deleted)
 	}
 	if len(b.ids) > 0 {
+		parents, positions := b.takeUpsertPlacements()
 		batch.Queue(fmt.Sprintf("record the blocks version %d of %s changed", version, artifactID), `
-			insert into document_blocks (artifact_id, block_id, node_id, node_kind, node_address, type, text_sha256, excerpt, changed_version, changed_at)
+			insert into document_blocks (artifact_id, block_id, node_id, node_kind, node_address, type, text_sha256, excerpt, changed_version, changed_at, parent_block_id, position)
 			select $1::uuid, b.id, a.ref_key || '#' || b.id,
-			       case when octet_length(a.ref_key || '#' || b.id) <= $9 then $8 end,
-			       case when octet_length(a.ref_key || '#' || b.id) <= $9 then a.ref_key || '#' || b.id end,
-			       b.type, b.sum, b.excerpt, b.since, b.since_at
-			from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::int[], $7::timestamptz[])
-			     as b (id, type, sum, excerpt, since, since_at)
+			       case when b.position is not null or octet_length(a.ref_key || '#' || b.id) <= $9 then $8 end,
+			       case when b.position is not null then $12::text || '#' || b.id
+			            when octet_length(a.ref_key || '#' || b.id) <= $9 then a.ref_key || '#' || b.id end,
+			       b.type, b.sum, b.excerpt, b.since, b.since_at, b.parent, b.position
+			from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::int[], $7::timestamptz[], $10::text[], $11::int[])
+			     as b (id, type, sum, excerpt, since, since_at, parent, position)
 			cross join (select ref_key from artifacts where id = $1::uuid) a
 			on conflict (artifact_id, block_id) do update set
 				type = excluded.type,
 				text_sha256 = excluded.text_sha256,
 				excerpt = excluded.excerpt,
 				changed_version = excluded.changed_version,
-				changed_at = excluded.changed_at
-		`, artifactID, b.ids, b.types, b.sums, b.excerpts, b.since, b.sinceAt, BlockNodeKind, MaxBlockNodeBytes)
+				changed_at = excluded.changed_at,
+				node_kind = case when excluded.position is not null then excluded.node_kind else document_blocks.node_kind end,
+				node_address = case when excluded.position is not null then excluded.node_address else document_blocks.node_address end,
+				parent_block_id = case when excluded.position is not null then excluded.parent_block_id else document_blocks.parent_block_id end,
+				position = coalesce(excluded.position, document_blocks.position)
+		`, artifactID, b.ids, b.types, b.sums, b.excerpts, b.since, b.sinceAt, BlockNodeKind, MaxBlockNodeBytes, parents, positions, b.refKey)
 	}
 	if len(b.textIDs) > 0 {
 		batch.Queue(fmt.Sprintf("record the block texts of version %d of %s", version, artifactID), `
@@ -2001,10 +2007,14 @@ func BlockTargets(
 		own[node.ID] = node.Type
 	}
 	found := make(map[string]pmdoc.BlockTarget, len(pointers))
-	var elsewhere, qualified []string
+	var elsewhere, qualified, issues []string
 	for _, pointer := range pointers {
 		target := pointer.Target
 		nodeID := text.TargetID(target)
+		if target.Kind == "issue" {
+			issues = append(issues, nodeID)
+			continue
+		}
 		// A ref_key holds no '#', so the node id's document part ends at its first one.
 		if document, _, _ := strings.Cut(nodeID, "#"); document != writing.Document {
 			elsewhere = append(elsewhere, nodeID)
@@ -2013,6 +2023,11 @@ func BlockTargets(
 			}
 		} else if typ, ok := own[target.Block]; ok {
 			found[nodeID] = pmdoc.BlockTarget{Types: []string{typ}, Document: writing.Document, Issue: writing.Issue}
+		}
+	}
+	if len(issues) != 0 && writing.Issue != "" && actor.Credential != nil {
+		if err := issueNeedTargets(ctx, q, actor, issues, found); err != nil {
+			return pmdoc.BlockWriting{}, nil, err
 		}
 	}
 	if len(elsewhere) == 0 {
@@ -2084,6 +2099,28 @@ func BlockTargets(
 		return pmdoc.BlockWriting{}, nil, err
 	}
 	return writing, found, nil
+}
+
+func issueNeedTargets(ctx context.Context, q store.Queryer, actor model.Actor, issues []string, found map[string]pmdoc.BlockTarget) error {
+	viewer, err := access.Resolve(ctx, q, actor)
+	if err != nil {
+		return err
+	}
+	rows, err := q.Query(ctx, `select i.key from issues i where i.key = any($1) and `+
+		access.ProjectClause("i.project_key", "$2")+` and `+VisibleKind("issue", "i.key", "$3"),
+		issues, access.VisibilityArgument(viewer), VisibilityArg(actor))
+	if err != nil {
+		return fmt.Errorf("read the issues the plan needs: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var issue string
+		if err := rows.Scan(&issue); err != nil {
+			return err
+		}
+		found[issue] = pmdoc.BlockTarget{Issue: issue}
+	}
+	return rows.Err()
 }
 
 // blockFirstVersion is a left join lateral, aliased alias, over the first version that held block

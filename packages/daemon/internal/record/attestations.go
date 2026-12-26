@@ -62,10 +62,14 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
 	}
-	return p.plannedAttestedInputs(task, position)
+	return p.stepAttestationInputs(task, position, true)
 }
 
 func (p *StoredPlan) plannedAttestedInputs(task string, position int) []string {
+	return p.stepAttestationInputs(task, position, false)
+}
+
+func (p *StoredPlan) stepAttestationInputs(task string, position int, skipEndedUnmerged bool) []string {
 	step, ok := StepAt(p.Steps[task], TaskPlace{Kind: PlaceStep, Position: position})
 	if !ok || !AttestingStep(step) {
 		return nil
@@ -76,7 +80,18 @@ func (p *StoredPlan) plannedAttestedInputs(task string, position int) []string {
 		}
 		return []string{task}
 	}
-	return p.ImplementationInputs(task)
+	inputs := p.ImplementationInputs(task)
+	if !skipEndedUnmerged {
+		return inputs
+	}
+	inputs = slices.DeleteFunc(inputs, func(id string) bool {
+		input, ok := p.TaskOf(id)
+		return ok && input.EndedUnmerged
+	})
+	if len(inputs) == 0 {
+		return nil
+	}
+	return inputs
 }
 
 func (p *StoredPlan) CurrentAttestationPass(a Attestation, passedHead string) bool {
@@ -103,23 +118,98 @@ func (p *StoredPlan) PlanAttesters() map[string][]PlanAttester {
 	return attesters
 }
 
+func (p *StoredPlan) RequiresMergedNeed(task, need string) bool {
+	if !p.TaskMerges(need) {
+		return false
+	}
+	input, _ := p.TaskOf(need)
+	return !input.CarriedUnmerged() && core.RequiresMergedNeed(true, p.Implements(need), p.attestsOtherInputs(task))
+}
+
+func (p *StoredPlan) attestsOtherInputs(task string) bool {
+	return p.TaskAttestations && !p.Implements(task) && slices.ContainsFunc(p.Steps[task], AttestingStep)
+}
+
+func (p *StoredPlan) TaskDelivered(task PlanTask) bool {
+	return core.TaskDelivered(p.TaskMerges(task.Task), settledAtMerge(task))
+}
+
+func settledAtMerge(task PlanTask) bool {
+	return task.State == TaskDone && task.Place.Kind == PlaceMerge
+}
+
+func (p *StoredPlan) WaitsForDelivery(task, need string) bool {
+	return core.WaitsForDelivery(task, need, func(id string) []string {
+		row, _ := p.TaskOf(id)
+		return row.Needs
+	}, func(id string) bool {
+		row, ok := p.TaskOf(id)
+		return ok && p.RequiresMergedNeed(id, need) &&
+			(slices.Contains(row.Needs, need) || slices.Contains(p.ImplementationInputs(id), need))
+	})
+}
+
+func (p *StoredPlan) WaitsAtMergeGate(task PlanTask) bool {
+	return task.State == TaskRunning && p.atMergeGate(task) && p.TaskMerges(task.Task)
+}
+
+func (p *StoredPlan) atMergeGate(task PlanTask) bool {
+	return task.StepWait == StepWaitAttestation && task.Place.Kind == PlaceStep &&
+		task.Place.Position == len(p.Steps[task.Task])
+}
+
+func (p *StoredPlan) ReadyToAttest(need PlanTask) bool {
+	return p.taskInputFacts(need).ReadyToAttest()
+}
+
+func (p *StoredPlan) taskInputFacts(need PlanTask) core.TaskInput {
+	return core.TaskInput{
+		PassedHead: need.PassedHead, JoinedHead: need.JoinedHead,
+		Merges:         p.TaskMerges(need.Task),
+		SettledAtMerge: settledAtMerge(need),
+		Running:        need.State == TaskRunning,
+		StepsPassed:    need.State.StepsPassed(),
+		AtMergeGate:    p.atMergeGate(need),
+		AtRetroOrMerge: need.Place.Kind == PlaceRetro || need.Place.Kind == PlaceMerge,
+	}
+}
+
 func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
 		return nil, false
 	}
+	return p.joinInputs(row)
+}
+
+func (p *StoredPlan) joinInputs(row PlanTask) (map[string]string, bool) {
 	inputs := make(map[string]string, len(row.Needs))
-	for _, id := range slices.Concat(row.Needs, p.ImplementationInputs(task)) {
+	skip := func(id string) bool {
 		need, ok := p.TaskOf(id)
-		if !ok || !need.State.StepsPassed() || need.PassedHead == "" {
-			return nil, false
-		}
-		inputs[id] = need.PassedHead
-		if slices.Contains(row.Needs, id) && need.JoinedHead != "" && need.JoinedHead != need.PassedHead {
-			inputs["work:"+id] = need.JoinedHead
-		}
+		return ok && need.CarriedUnmerged()
+	}
+	direct := slices.DeleteFunc(slices.Clone(row.Needs), skip)
+	inherited := slices.DeleteFunc(p.ImplementationInputs(row.Task), skip)
+	ready := core.ResolveJoinInputs(direct, inherited, p.attestsOtherInputs(row.Task),
+		func(id string) (core.TaskInput, bool) {
+			need, ok := p.TaskOf(id)
+			if !ok {
+				return core.TaskInput{}, false
+			}
+			facts := p.taskInputFacts(need)
+			facts.Implements = p.Implements(id)
+			return facts, true
+		},
+		func(key string) string { return row.JoinedInputs[key] },
+		func(key, head string) { inputs[key] = head })
+	if !ready {
+		return nil, false
 	}
 	return inputs, true
+}
+
+func (t PlanTask) CarriedUnmerged() bool {
+	return t.EndedUnmerged && t.State.StepsPassed()
 }
 
 func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]string, bool) {
@@ -129,28 +219,26 @@ func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]str
 	}
 	var inputs map[string]string
 	if p.Implements(task) {
-		inputs = maps.Clone(row.JoinedInputs)
-		if inputs == nil {
-			inputs = map[string]string{}
-		}
-		for key := range inputs {
-			if strings.HasPrefix(key, "attestation:") || strings.HasPrefix(key, headReadPrefix) || strings.HasPrefix(key, readInputsPrefix) {
-				delete(inputs, key)
+		inputs = make(map[string]string, len(row.JoinedInputs))
+		for key, head := range row.JoinedInputs {
+			if core.CompletionRevisionKey(key) {
+				inputs[key] = head
 			}
 		}
 	} else {
 		var ready bool
-		inputs, ready = p.JoinInputs(task)
+		inputs, ready = p.joinInputs(row)
 		if !ready {
 			return nil, false
 		}
 	}
 	for _, id := range p.AttestedInputs(task, position) {
 		input, _ := p.TaskOf(id)
-		if input.PassedHead == "" || id != task && !input.State.StepsPassed() {
+		head, ready := p.taskInputFacts(input).AttestedRevision(id == task)
+		if !ready {
 			return nil, false
 		}
-		inputs[id] = input.PassedHead
+		inputs[id] = head
 	}
 	return inputs, true
 }
@@ -246,7 +334,7 @@ func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation)
 			continue
 		}
 		input, ok := p.TaskOf(a.Task)
-		if !ok || !p.CurrentAttestationPass(a, input.PassedHead) {
+		if !ok || input.CarriedUnmerged() || p.RequiresMergedNeed(task, a.Task) || !p.CurrentAttestationPass(a, input.PassedHead) {
 			continue
 		}
 		heads[fmt.Sprintf("attestation:%s:%s:%d", a.Task, a.Attester, a.Position)] = a.ReadHead

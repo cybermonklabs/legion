@@ -19,6 +19,20 @@ type Refusal struct {
 	Code      Code
 }
 
+var (
+	CloseInputInvalid         = Condition{"verified close body names no request_id UUID or expected_revision"}
+	CloseCallerNotPermitted   = Condition{"verified close by a caller that is neither the issue's proven daemon nor a person"}
+	CloseRevisionMoved        = Condition{"verified close of an issue whose revision moved since its caller read it"}
+	CloseChildNotDone         = Condition{"verified close of an issue with a child that is not done"}
+	ClosePullRequestStillOpen = Condition{"verified close of an issue with an attributed pull request still open"}
+	CloseDeliveryAbsent       = Condition{"verified close of an issue with a planned merge not delivered, or with no protected merge and no approved check"}
+	CloseCheckStandsFailed    = Condition{"verified close of an issue with a current check whose fail stands"}
+	CloseCheckNotPassed       = Condition{"verified close of an issue with a current check that has no standing pass"}
+	CloseDefectRecorded       = Condition{"verified close of an issue with an open defect"}
+	CloseAskNotSettled        = Condition{"verified close of an issue with an ask neither answered nor resolved"}
+	CloseRequestChanged       = Condition{"verified close whose request_id names another expected_revision or actor"}
+)
+
 // The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or
 // {attempt} names a row Dispatch stores, and that row does not exist. VersionMissing is also the
 // version a Define body names (POST /api/v2/definitions's version) that its document does not
@@ -31,6 +45,14 @@ var (
 	CommentMissing           = Condition{"comment missing"}
 	MessageMissing           = Condition{"message missing"}
 	HandoffMissing           = Condition{"handoff missing"}
+	RunReportInputInvalid    = Condition{"run report input invalid"}
+	RunReportCallerWrong     = Condition{"caller is not the issue daemon or the launch's worker as required"}
+	RunReportAbsent          = Condition{"run, launch binding, or report receipt missing"}
+	RunReportDoesNotStand    = Condition{"launch is stale or the receipt state does not permit this write"}
+	WorkflowWaitAbsent       = Condition{"this issue does not hold the wait"}
+	WorkflowWaitCallerWrong  = Condition{"caller is not the issue's current proven architect"}
+	WorkflowWaitChanged      = Condition{"request does not match the recorded wait or its answer"}
+	WorkflowWaitNotOnPerson  = Condition{"declared ask is not with a person and holds no matching person answer"}
 	BroadcastMissing         = Condition{"broadcast missing"}
 	PriorityMissing          = Condition{"priority missing"}
 	ResultMissing            = Condition{"result missing"}
@@ -370,6 +392,8 @@ var (
 	// does not take, or a list of deploys whose repository is no owner/repo (recordDeploy,
 	// currentDeploysIn).
 	DeployInputInvalid = Condition{"deploy input invalid"}
+	// DeployRecorderRowNotGranted is a deploy-only credential writing outside its assigned rows.
+	DeployRecorderRowNotGranted = Condition{"deploy recorder is not granted the requested repository and program"}
 	// DeployCommitAbsent is a deploy of a commit GitHub proves its repository does not hold.
 	DeployCommitAbsent = Condition{"deploy commit absent from its repository"}
 	// DeployOlderThanCurrent is a deploy older than the program's current deploy.
@@ -614,6 +638,9 @@ var (
 	ResultRetractedBefore            = Condition{"result retracted before"}
 	RetractionByOther                = Condition{"retraction by a caller the result is not open to"}
 	RetractionReasonBlank            = Condition{"retraction reason blank"}
+	ResultSupersessionInvalid        = Condition{"supersession input or pair invalid"}
+	ResultSupersessionReviewer       = Condition{"supersession without independent reviewer identity"}
+	ResultSupersessionAlreadySet     = Condition{"supersession already recorded with different details"}
 	StepInputInvalid                 = Condition{"step input invalid"}
 	StepOfAnotherIssue               = Condition{"step of another issue"}
 	StepWriterNotTheDaemon           = Condition{"step or plan written by another than the project's daemon"}

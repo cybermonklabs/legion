@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "closed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "launches": {
+      "items": {
+        "$ref": "#/components/schemas/LaunchEnd"
+      },
+      "type": "array"
+    },
+    "release_id": {
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "task",
+    "release_id",
+    "launches"
+  ],
+  "type": "object"
+}

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -75,8 +76,9 @@ func TestAMergedIssuesCloseReachesDispatchWhateverTheOrderItsOwnEchoesArriveIn(t
 					closes++
 				}
 			}
-			if closes != 1 {
-				t.Fatalf("the daemon wrote done %d times on the merged child, want once; its log is %+v", closes, r.dispatch.log)
+			if closes != 1 || len(r.dispatch.verifiedCloses) != 1 || slices.Contains(r.dispatch.statuses, record.DoneStatus) {
+				t.Fatalf("the merged child had %d done events, verified close requests %+v and status patches %q; want one verified close and no done patch",
+					closes, r.dispatch.verifiedCloses, r.dispatch.statuses)
 			}
 			if recorded != tc.recorded {
 				t.Fatalf("the child's record held Dispatch status %s before its merge, want %s", recorded, tc.recorded)
@@ -142,15 +144,22 @@ func TestTheEchoOfAnUnsettledAcceptancesSetBack(t *testing.T) {
 	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}
 	r := newOwnerMoveRig(t)
 	r.movesTo(phase.Testing, "testing")
-	read := r.dispatch.append(daemon, "testing").seq
+	r.dispatch.append(daemon, "testing")
 	r.catchUp()
 	r.movesTo(phase.Accepting, "needs_review")
-	r.dispatch.append(daemon, "retro")
-	r.queuesSetBack("testing", "retro", read)
-	r.writesStatuses()
+	read := r.dispatch.append(daemon, "retro")
+	if err := intake.WriteOwnStatus(t.Context(), r.pool, r.records, intake.OwnWrite{
+		Asker: record.OwnWriteAsker{Issue: ownerMoveChild, ReadingSeq: read.seq, Status: "testing", Operation: "retained-acceptance-set-back"},
+		Send: func(_ record.OwnWriteAsker, _ bool) (bool, error) {
+			_, err := r.dispatch.SetStatusAt(t.Context(), dispatch.Issue{Key: ownerMoveChild, Status: read.status, LastSeq: read.seq}, "testing")
+			return false, err
+		},
+	}); err != nil {
+		t.Fatalf("seed a predecessor set-back awaiting its echo: %v", err)
+	}
 	setBack := r.dispatch.last()
-	if setBack.status != "testing" || setBack.actor != daemon {
-		t.Fatalf("the set-back left Dispatch at %+v, want the daemon's testing; its log is %+v", setBack, r.dispatch.log)
+	if setBack.status != "testing" || setBack.actor != daemon || setBack.seq <= r.applied {
+		t.Fatalf("the predecessor set-back left Dispatch at %+v, want its own testing event pending at sequence %d", setBack, r.applied)
 	}
 	r.catchUp()
 	if child := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild); child.Phase != phase.Accepting || child.Status != "needs_review" ||
@@ -201,20 +210,6 @@ func (r *ownerMoveRig) movesTo(at phase.Phase, status string) {
 		return err
 	}); err != nil {
 		r.t.Fatalf("move the child to %s: %v", at, err)
-	}
-}
-
-func (r *ownerMoveRig) queuesSetBack(status, observed string, read int64) {
-	r.t.Helper()
-	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		row, err := record.NewOutboxRow(ownerMoveChild, record.ReassertStatusWrite(status, observed, read), time.Now().UTC())
-		if err != nil {
-			return err
-		}
-		_, err = r.records.EnqueueID(ctx, tx, row)
-		return err
-	}); err != nil {
-		r.t.Fatalf("queue the set-back of the child's %s: %v", observed, err)
 	}
 }
 

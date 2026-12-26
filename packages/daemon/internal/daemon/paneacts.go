@@ -22,6 +22,7 @@ import (
 
 type workspaceActs interface {
 	Provision(ctx context.Context, request workspace.Request, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Workspace, error)
+	ProvisionTask(ctx context.Context, stateDir string, issue workspace.Workspace, place runtime.Place, origin workspace.GitOrigin, store sync.Locker, token func(context.Context) (string, error), log paneuser.Lines) (string, error)
 	PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, log paneuser.Lines) error
 	RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error
 	Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error)
@@ -94,6 +95,22 @@ func (a ownActs) Provision(ctx context.Context, request workspace.Request, token
 	defer relay.End()
 	request.Source, request.Log = workspace.FromGitHub(tokenOf(ctx, token), a.credentialDir(request.StateDir)), relay.Line
 	return workspace.Provision(ctx, a.runner(), request)
+}
+
+func (a ownActs) ProvisionTask(ctx context.Context, stateDir string, issue workspace.Workspace, place runtime.Place, origin workspace.GitOrigin, store sync.Locker, token func(context.Context) (string, error), log paneuser.Lines) (string, error) {
+	relay := paneuser.NewRelay(log)
+	defer relay.End()
+	source := workspace.FromGitHub(tokenOf(ctx, token), a.credentialDir(stateDir))
+	if checkout := runtime.TaskCheckoutFrom(ctx); checkout.RequestID != "" {
+		made, err := workspace.ProvisionCheckout(ctx, a.runner(), workspace.Request{
+			StateDir: stateDir, Repo: issue.Repo, Issue: strings.ToUpper(filepath.Base(issue.Dir)), DefaultBranch: checkout.DefaultBranch,
+			CredentialHelper: workspace.GitHubCredentialHelper, Source: source, Origin: origin,
+			StoreLock: store, Log: relay.Line,
+		}, workspace.Checkout{TaskBranch: place.Branch, Commit: place.At, Base: checkout.Base, RequestID: checkout.RequestID})
+		return made.Dir, err
+	}
+	made, err := workspace.ProvisionTaskAtWithSource(ctx, ctx, a.runner(), issue.Dir, place.Branch, place.At, relay.Line, store, source)
+	return made.Dir, err
 }
 
 func (a ownActs) PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, _ paneuser.Lines) error {
@@ -172,6 +189,60 @@ func (a paneUserActs) Provision(ctx context.Context, request workspace.Request, 
 	return located, nil
 }
 
+func (a paneUserActs) ProvisionTask(ctx context.Context, stateDir string, issue workspace.Workspace, place runtime.Place, origin workspace.GitOrigin, store sync.Locker, token func(context.Context) (string, error), log paneuser.Lines) (string, error) {
+	if checkout := runtime.TaskCheckoutFrom(ctx); checkout.RequestID != "" {
+		return a.provisionCheckout(ctx, stateDir, issue, place, checkout, origin, store, token, log)
+	}
+	task, err := workspace.TaskLocation(issue, place.Branch)
+	if err != nil {
+		return "", err
+	}
+	_, err = PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace, paneuser.WorkspaceRequest{
+		Act: paneuser.ActProvisionTask, Tools: a.tools, Workspace: WorkspaceAt(issue),
+		CredentialDir: a.credentialDir(stateDir), Branch: place.Branch, Revision: place.At,
+	}, PaneAnswers{Store: store, Token: token, Log: log, Located: WorkspaceAt(task)})
+	if err != nil {
+		return "", err
+	}
+	return task.Dir, nil
+}
+
+func (a paneUserActs) provisionCheckout(ctx context.Context, stateDir string, issue workspace.Workspace, place runtime.Place,
+	checkout runtime.TaskCheckout, origin workspace.GitOrigin, store sync.Locker, token func(context.Context) (string, error), log paneuser.Lines) (string, error) {
+	task := issue
+	if place.OwnCopy() {
+		var err error
+		task, err = workspace.TaskLocation(issue, place.Branch)
+		if err != nil {
+			return "", err
+		}
+	}
+	if err := ensureLayout(task, a.pane.Modes()); err != nil {
+		return "", err
+	}
+	ca, err := paneGitCA(origin)
+	if err != nil {
+		return "", err
+	}
+	answer, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace, paneuser.WorkspaceRequest{
+		Act: paneuser.ActOpenTaskCheckout, Tools: a.tools, Workspace: WorkspaceAt(issue),
+		StateDir: stateDir, Repo: issue.Repo.String(), Issue: strings.ToUpper(filepath.Base(issue.Dir)), DefaultBranch: checkout.DefaultBranch,
+		CredentialHelper: workspace.GitHubCredentialHelper, CredentialDir: a.credentialDir(stateDir),
+		Branch: place.Branch, Revision: place.At, Base: checkout.Base, CheckoutRequestID: checkout.RequestID,
+		GitBase: origin.Base, GitCA: ca,
+	}, PaneAnswers{Store: store, Token: token, Log: log, Located: WorkspaceAt(task)})
+	if err != nil && ctx.Err() == nil && answer.WorkspaceUnopenable {
+		return "", fmt.Errorf("%w: %w", workspace.ErrWorkspaceUnopenable, err)
+	}
+	if err != nil && ctx.Err() == nil && answer.MissingHead != "" && answer.MissingHead == place.At {
+		return "", &workspace.MissingReviewHead{Head: answer.MissingHead, Err: err}
+	}
+	if err != nil {
+		return "", err
+	}
+	return task.Dir, nil
+}
+
 func (a paneUserActs) PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, log paneuser.Lines) error {
 	asked := paneuser.WorkspaceRequest{
 		Act: paneuser.ActPrepareReview, Tools: map[string]string{"git": review.git},
@@ -186,7 +257,10 @@ func (a paneUserActs) PrepareReview(ctx context.Context, stateDir string, review
 		asked.OriginURL, asked.CredentialDir, answers.Token = origin.URL, a.credentialDir(stateDir), origin.Token
 		asked.GitBase, asked.GitCA = origin.Git.Base, ca
 	}
-	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace, asked, answers)
+	answer, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace, asked, answers)
+	if err != nil && ctx.Err() == nil && answer.MissingHead != "" && answer.MissingHead == review.head {
+		return &workspace.MissingReviewHead{Head: answer.MissingHead, Err: err}
+	}
 	return err
 }
 

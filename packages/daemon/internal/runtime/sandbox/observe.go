@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -50,6 +51,70 @@ func (r *Runtime) viewOf(name string, s *sandbox) view {
 		v.stranger, v.pod = v.pod, nil
 	}
 	return v
+}
+
+func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
+	shared := r.sandboxOf(token)
+	names := []string{shared}
+	if issue, ok := token.Issue(); ok {
+		selector := labelProject + "=" + r.project + "," + labelIssue + "=" + labelValue(issue)
+		objects, err := r.sandboxClient().List(ctx, metav1.ListOptions{LabelSelector: selector})
+		if err != nil {
+			return runtime.Locator{}, false, fmt.Errorf("find dedicated task Sandboxes of %s: %w", token, err)
+		}
+		for _, object := range objects.Items {
+			if name := object.GetName(); name != shared && KeyedSandbox(token, name) {
+				names = append(names, name)
+			}
+		}
+	}
+	var recovered runtime.Locator
+	var unread []error
+	for _, name := range names {
+		loc, found, err := r.findTaskProcessIn(ctx, name, token, generation)
+		if err != nil {
+			unread = append(unread, err)
+			continue
+		}
+		if !found {
+			continue
+		}
+		if recovered.Incarnation != "" {
+			return runtime.Locator{}, false, fmt.Errorf("more than one pod reported task process %s generation %d", token, generation)
+		}
+		recovered = loc
+	}
+	if recovered.Incarnation == "" {
+		return runtime.Locator{}, false, errors.Join(unread...)
+	}
+	return recovered, true, nil
+}
+
+func (r *Runtime) findTaskProcessIn(ctx context.Context, name string, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
+	s, err := r.readSandbox(ctx, name)
+	if err != nil || s == nil {
+		return runtime.Locator{}, false, err
+	}
+	pod, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, name, metav1.GetOptions{})
+	if fault.Kubernetes(fault.KubePodGet, err).Class == fault.Gone {
+		return runtime.Locator{}, false, nil
+	}
+	if err != nil {
+		return runtime.Locator{}, false, err
+	}
+	if !ownedBy(pod, s.UID) || terminal(pod) {
+		return runtime.Locator{}, false, nil
+	}
+	state, connected := r.launchers.state(token, string(pod.UID))
+	if !connected {
+		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s has not reported its process in pod %s", token, pod.UID)
+	}
+	if state.Child != nil && state.Child.Generation == generation || state.LastExit != nil && state.LastExit.Generation == generation {
+		slot, _ := token.Slot()
+		l := launch{name: name, spec: runtime.SpawnSpec{Claim: token, Role: claim.Role(slot), Generation: generation}}
+		return r.locatorForPod(l, pod.UID), true, nil
+	}
+	return runtime.Locator{}, false, nil
 }
 
 func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
@@ -189,6 +254,9 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		detail, ranOutOfMemory := r.ended(ctx, v, container, role, initName, initExit)
 		ended := observe(runtime.Gone, "%s", detail)
 		ended.initFailed = initExit != nil && pod.DeletionTimestamp == nil
+		if workspaceInitUnopenable(initName, initExit) {
+			ended.Cause.Kind = runtime.DeathWorkspaceUnopenable
+		}
 		ended.markOutOfMemory(pod, ranOutOfMemory)
 		ended.PodEnd = runtime.PodEnd(pod.Status.Reason, pod.Status.Message)
 		return ended
@@ -254,6 +322,16 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	case state.Child != nil:
 		return observe(runtime.NotRecordedProcess, "pod %s (uid %s) role %s runs generation %d, not the recorded %d",
 			name, pod.UID, role, state.Child.Generation, loc.Sandbox.Generation)
+	case state.LastExit != nil && state.LastExit.Generation == loc.Sandbox.Generation && state.LastExit.Code == shimwire.LauncherExitMissingCheckout:
+		ended := observe(runtime.Gone, "pod %s (uid %s) role %s could not prepare the requested checkout for generation %d",
+			name, pod.UID, role, loc.Sandbox.Generation)
+		ended.Cause.Kind = runtime.DeathMissingCheckout
+		return ended
+	case state.LastExit != nil && state.LastExit.Generation == loc.Sandbox.Generation && state.LastExit.Code == shimwire.LauncherExitWorkspaceUnopenable:
+		ended := observe(runtime.Gone, "pod %s (uid %s) role %s could not open its working copy for generation %d; last lines of %s:\n%s",
+			name, pod.UID, role, loc.Sandbox.Generation, role, r.roleLog(ctx, name, container, role, builtRoles(pod.Spec)))
+		ended.Cause.Kind = runtime.DeathWorkspaceUnopenable
+		return ended
 	case state.LastExit != nil && state.LastExit.Generation == loc.Sandbox.Generation && state.LastExit.Code == shimwire.LauncherExitSetupFailed:
 		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d failed setting up its namespaces before its shim started; last lines of %s:\n%s",
 			name, pod.UID, role, state.LastExit.Generation, role, r.roleLog(ctx, name, container, role, builtRoles(pod.Spec)))

@@ -128,6 +128,9 @@ func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if spec.Checkout.RequestID != "" {
+		return dir, nil
+	}
 	if spec.Repository.IsZero() {
 		if err := r.pane.Modes().MakeDirForPaneUser(dir, r.pane.Modes().SharedDir()); err != nil {
 			return "", fmt.Errorf("the workspace: %w", err)
@@ -394,9 +397,19 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
 	}
-	workDir, err := r.workspaceDir(spec)
+	issueDir, err := r.workspaceDir(spec)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+	}
+	workDir := issueDir
+	if spec.Place.Kind == runtime.PlaceWorktree || spec.Checkout.RequestID != "" {
+		if r.provisionTask == nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: the tmux runtime has no task workspace provisioner", spec.Claim)
+		}
+		workDir, err = r.provisionTask(runtime.WithTaskCheckout(ctx, spec.Checkout), issueDir, spec.Place)
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: provision task %s: %w", spec.Claim, spec.Place.Task, err)
+		}
 	}
 	resumedByID := spec.ResumeSession
 	if spec.ResumeSessionFile != "" || spec.ResumeSession != "" {
@@ -470,8 +483,9 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	command := shimShellCommand(shimCommand{
 		tmux: r.tmuxPath, socket: r.socket, path: path, workspace: workDir, legion: r.legion,
 		streamAddress: r.streamAddress, bootTokenFile: files[0].Path, providerEnvDir: r.providerEnvDir,
-		sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner,
+		sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner, taskScope: spec.TaskScope,
 	})
+	command = "export LEGION_GENERATION=" + strconv.FormatUint(spec.Generation, 10) + " && " + command
 	leakCheck, err := resolveLeakCheck(r.ownEnviron)
 	if err != nil {
 		if broken, ok := leakguard.BrokenAt(err); ok {
@@ -483,7 +497,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		}
 	}
 	pairs := panePairs(spec, PaneInputs{
-		StateDir: r.stateDir, PaneStateDir: r.paneStateDir(), Workspace: workDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs,
+		StateDir: r.stateDir, PaneStateDir: r.paneStateDir(), Workspace: issueDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs,
 		DispatchURL: r.dispatchURL, DispatchTokenFile: r.dispatchToken, GHOwnersDir: credential.root, GHDefault: ghDefault, GH: r.gh,
 		SessionDSNFile: r.sessionDSNFile,
 		OperatorEnv:    r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: spec.OwnConfigFiles(r.roleConfigFiles),

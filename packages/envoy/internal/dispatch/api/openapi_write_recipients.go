@@ -47,9 +47,12 @@ func (e *openAPIEmitter) recipientAnswer(schema map[string]any) (map[string]any,
 			return copied, nil
 		}
 	}
-	if own, ok := schema["properties"].(map[string]any); ok {
+	if own, ok := schema["properties"].(map[string]any); ok || schema["type"] == "object" && schema["additionalProperties"] == false {
 		copied := maps.Clone(schema)
 		properties := maps.Clone(own)
+		if properties == nil {
+			properties = make(map[string]any, 1)
+		}
 		properties["write_recipients"] = recipients
 		copied["properties"] = properties
 		return copied, nil

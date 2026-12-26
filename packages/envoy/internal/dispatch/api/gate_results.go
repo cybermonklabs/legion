@@ -86,11 +86,22 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		}
 		applicable = checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks(atHead)), row.Repo, row.ApplicabilityBranch())
 	}
-	passed, err := g.acceptanceAt(ctx, issueKey, head, repo, base, number, row.HeadRef)
+	var taskResult taskGateResult
+	plan, err := workflowstore.NewestPlan(ctx, g.s.deps.Store.Pool, issueKey)
+	if err == nil && plan.TaskForm() {
+		var snapshot issueWorkflowSnapshot
+		snapshot, err = g.s.readIssueWorkflow(ctx, issueKey)
+		if err == nil {
+			taskResult, err = g.taskMergeEvidence(ctx, snapshot.TaskWorkflow, head, repo, base, number)
+		}
+	} else if err == nil {
+		taskResult.accepted, err = g.acceptanceAt(ctx, issueKey, head, repo, base, number, row.HeadRef)
+	}
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
 	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)
+	results.Failing = append(results.Failing, taskResult.failing...)
 	for _, u := range unread {
 		g.s.log().Info("dispatch: merge gate: a read that failed decides a check, so the issue's results are not read",
 			"issue", issueKey, "repo", repo, "number", number, "head", head, "check", u.check, "read", gateReadAtHead, "cause", u.cause())
@@ -98,12 +109,18 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	if len(results.Failing) > 0 {
 		results.StaleHead = stale
 	}
-	results.AcceptanceRequired, results.AcceptancePassed = true, passed
+	results.AcceptanceRequired, results.AcceptancePassed = true, taskResult.accepted
+	if len(taskResult.carried) > 0 && row.Open && row.HeadSHA == head &&
+		results.Read && results.AcceptancePassed && len(results.Failing) == 0 {
+		if err := g.recordTaskCarry(ctx, issueKey, taskResult.sourceTask, repo, number, base, head, taskResult.carried); err != nil {
+			return mergebot.IssueResults{}, err
+		}
+	}
 	return results, nil
 }
 
 func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, number int, claims *gateOpenHeads) (delivery.AttributedHead, error) {
-	heads, err := g.s.deps.Attributor.HeadsAttributedTo(ctx, g.s.deps.Store.Pool, issueKey, delivery.HeadAnswers{}, nil)
+	heads, err := g.s.deps.Attributor.HeadsAttributedTo(ctx, g.s.deps.Store.Pool, issueKey, delivery.HeadAnswers{}, nil, nil)
 	if err == nil {
 		heads, err = claims.heads(ctx, g.s, issueKey, heads)
 	}

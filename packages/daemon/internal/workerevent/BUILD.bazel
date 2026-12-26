@@ -5,4 +5,5 @@ go_library(
     srcs = ["workerevent.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/workerevent",
     visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/envoy/dispatchwire/report"],
 )

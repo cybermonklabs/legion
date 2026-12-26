@@ -71,6 +71,7 @@ type Answered struct {
 	Claim           claim.Token
 	Provider, Model string
 	Generation      uint64
+	ConnSequence    uint64
 }
 
 type FinalTotals struct {

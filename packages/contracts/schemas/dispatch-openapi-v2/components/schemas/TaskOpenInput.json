@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "ended": {
+      "items": {
+        "$ref": "#/components/schemas/LaunchEnd"
+      },
+      "type": "array"
+    },
+    "release_id": {
+      "type": "string"
+    },
+    "team_run": {
+      "type": "string"
+    },
+    "verified_team_stop": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "release_id",
+    "ended"
+  ],
+  "type": "object"
+}

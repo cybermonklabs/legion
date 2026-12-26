@@ -309,6 +309,30 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 				done.Workspace, err = daemon.WorkspaceAt(made), shareWithTheDaemon(made)
 			}
 		}
+	case paneuser.ActOpenTaskCheckout:
+		var request workspace.Request
+		if wanted.CheckoutRequestID == "" {
+			err = errors.New("the workspace checkout request has no launch binding ID")
+		} else if request, err = provisionRequestOf(wanted, origin, daemons); err == nil {
+			var made workspace.Copy
+			made, err = workspace.ProvisionCheckout(ctx, run, request, workspace.Checkout{
+				TaskBranch: wanted.Branch, Commit: wanted.Revision, Base: wanted.Base, RequestID: wanted.CheckoutRequestID,
+			})
+			if err == nil {
+				done.Workspace, err = daemon.WorkspaceAt(made.Workspace), shareWithTheDaemon(made.Workspace)
+			}
+			done.WorkspaceUnopenable = errors.Is(err, workspace.ErrWorkspaceUnopenable)
+		}
+	case paneuser.ActProvisionTask:
+		var located workspace.Workspace
+		if located, err = workspaceOf(wanted.Workspace); err == nil {
+			var made workspace.Workspace
+			store := storeAndCloneLockOf(daemons, located.Clone)
+			source := workspace.FromGitHub(daemons.token, wanted.CredentialDir)
+			if made, err = workspace.ProvisionTaskAtWithSource(ctx, ctx, run, located.Dir, wanted.Branch, wanted.Revision, daemons.log, store, source); err == nil {
+				done.Workspace, err = daemon.WorkspaceAt(made), shareWithTheDaemon(made)
+			}
+		}
 	case paneuser.ActRemoveIssue:
 		var located workspace.Workspace
 		if located, err = workspaceOf(wanted.Workspace); err == nil {
@@ -325,7 +349,11 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 			err = prepareReview(ctx, run, wanted, located, origin, daemons)
 		}
 	default:
-		return fmt.Errorf("the workspace request asks for the act %q, and this helper makes provision, remove-issue, state and prepare-review", wanted.Act)
+		return fmt.Errorf("the workspace request asks for the act %q, and this helper makes provision, provision-task, remove-issue, state and prepare-review", wanted.Act)
+	}
+	var missing *workspace.MissingReviewHead
+	if errors.As(err, &missing) {
+		done.MissingHead = missing.Head
 	}
 	return s.finish(done, daemons.broke(), err)
 }

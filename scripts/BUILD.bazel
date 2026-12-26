@@ -388,6 +388,20 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_several_merges_judge",
+    size = "small",
+    srcs = ["e2e/several-merges-judge.test.ts"],
+    bun_args = ["scripts/e2e/several-merges-judge.test.ts"],
+    data = [
+        "e2e/daemon-writes.ts",
+        "e2e/several-merges-judge.ts",
+        "//scripts/e2e/lib:dispatch-time.ts",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_semantic_line_breaks_guides",
     size = "small",
     srcs = ["semantic-line-breaks.guides.test.ts"],
@@ -436,6 +450,20 @@ bun_test(
     script = None,
 )
 
+bun_test(
+    name = "bun_test_results_many_heads_receipts",
+    size = "small",
+    srcs = ["e2e/results-many-heads-receipts.test.ts"],
+    bun_args = ["scripts/e2e/results-many-heads-receipts.test.ts"],
+    data = [
+        ":e2e_files",
+        "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:all_files",
+    ],
+    directory = "",
+    script = None,
+)
+
 bun_script_test(
     name = "typecheck_guide_layout",
     size = "small",
@@ -464,7 +492,11 @@ filegroup(
 )
 
 exports_files(
-    ["e2e/dispatch-live-stop.sh"],
+    [
+        "e2e/dispatch-live-stop.sh",
+        "e2e/own-worktree-kind.sh",
+        "e2e/task-placement-kind.sh",
+    ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
@@ -516,6 +548,9 @@ exports_files(
     [
         "e2e/daemon-go-job.sh",
         "e2e/daemon-go-job.yaml",
+        "e2e/docs/daemon-go-job.md",
+        "e2e/docs/results-many-heads.md",
+        "e2e/docs/verification-results.md",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
@@ -565,6 +600,7 @@ exports_files(
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//packages/envoy/internal/dispatch/store:__pkg__",
+        "//packages/envoy/internal/dispatch/workflowstore:__pkg__",
     ],
 )
 

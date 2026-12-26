@@ -26,6 +26,11 @@ func wayBackOf(t *testing.T, version int, what string) string {
 	return block
 }
 
+func taskRetrosWayBack(t *testing.T) string {
+	t.Helper()
+	return wayBackOf(t, migrations.TaskRetros, "the release that keeps each task's retro")
+}
+
 type droppedColumn struct {
 	table, column string
 }
@@ -183,6 +188,7 @@ func (s rollBackStore) recordID(place string) string {
 
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
+	s.exec(taskRetrosWayBack(s.t))
 	s.exec(wayBackOf(s.t, noRoundCountVersion, noRoundCountRelease))
 	s.exec(wayBackOf(s.t, generationBoundsVersion, generationBoundsRelease))
 	s.exec(wayBackOf(s.t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
@@ -193,8 +199,8 @@ func (s rollBackStore) wayBack() {
 
 func (s rollBackStore) rollForward() {
 	s.t.Helper()
-	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 6 {
-		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the six the way back re-armed", applied, err)
+	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 7 {
+		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the seven the ways back re-armed", applied, err)
 	}
 }
 

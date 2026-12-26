@@ -61,7 +61,7 @@ func TestTheCloseFromVerifyingKeepsTheOpenRetroBesideTheMerge(t *testing.T) {
 		r.root(t, phase.Admitted)
 		r.runTo(t, key, phase.Merging)
 		agent := treeRoleToken(t, key, claim.RoleImplementer)
-		seedRunClaim(t, r.pool, key, claim.RoleImplementer, run, "working", "", "ses-implementer-"+key)
+		seedRunClaim(t, r.pool, key, claim.RoleImplementer, run, "working", "ses-implementer-"+key)
 		if row, found := runRetroOf(t, r.pool, key, run); !found || !row.open() || row.agent != agent {
 			t.Fatalf("the run_retros row of %s in merging = %+v (found %t), want the retro beside the merge open, run by %s", key, row, found, agent)
 		}
@@ -227,7 +227,7 @@ func leftItsMerge(t *testing.T, r *retroRig, key string, gen uint64, cause recor
 		t.Fatalf("the agent of %s's retro of run %d is %q, want %q, whose launch and report these are: another agent's would be passed over or refused for that alone",
 			key, gen, ended.agent, agent)
 	}
-	seedRunClaim(t, r.pool, key, claim.RoleImplementer, gen, "working", "", "ses-implementer-"+key)
+	seedRunClaim(t, r.pool, key, claim.RoleImplementer, gen, "working", "ses-implementer-"+key)
 	const launch = 2
 	if _, err := r.pool.Exec(t.Context(), `update claims set generation = $2 where token = $1`, agent, launch); err != nil {
 		t.Fatalf("raise the generation of %s's claim to the launch's: %v", agent, err)
@@ -392,10 +392,16 @@ func TestALaterVersionMovingTheMergeAfterItLandedEndsTheRetroBesideIt(t *testing
 	if row, _ := runRetroOf(t, r.pool, key, gen); !row.open() {
 		t.Fatalf("the run_retros row after the merge = %+v, want the retro beside the merge still open", row)
 	}
+	merged := recordedPR(t, r.pool, key)
 
 	mustTake(t, "version 2", r.apply(planID(key, gen, 2), mergeMoved(t, key, gen)))
-	if tasks := tasksOf(t, r.pool, r.engine, key); len(tasks) != 2 || tasks["d"].Task != "d" {
+	tasks := tasksOf(t, r.pool, r.engine, key)
+	if len(tasks) != 2 || tasks["d"].Task != "d" {
 		t.Fatalf("the tasks after version 2 = %+v, want a and d", tasks)
+	}
+	assertTask(t, tasks, "a", record.TaskDone, record.TaskPlace{Kind: record.PlaceMerge})
+	if got := recordedPR(t, r.pool, key); got.State != record.PullRequestMerged || got.MergeSHA != merged.MergeSHA {
+		t.Fatalf("changing which task merges changed a's recorded merge: before %+v, after %+v", merged, got)
 	}
 	leftItsMerge(t, r, key, gen, record.RetroEndMergeMoved, "the move of the merge from a to d after a's merge")
 }

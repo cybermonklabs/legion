@@ -23,7 +23,6 @@ type releaseRecord struct {
 	mergedHeads      []string
 	mergedHeadsErr   error
 	stop             []store.ProjectReleaseClaim
-	takenOver        []store.TakenOverIdleRelease
 	claims           *outboxClaimStore
 	finished         chan json.RawMessage
 	finishFails      int
@@ -49,13 +48,13 @@ type releaseRecord struct {
 
 func (*releaseRecord) PauseRefusesProjectRelease(context.Context, string) error { return nil }
 
-func (s *releaseRecord) StartProjectRelease(_ context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (store.ProjectRelease, []store.TakenOverIdleRelease, []store.ProjectReleaseClaim, error) {
+func (s *releaseRecord) StartProjectRelease(_ context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (store.ProjectRelease, []store.ProjectReleaseClaim, error) {
 	project, err := claim.ProjectToken(dispatchProject)
 	if err != nil {
-		return store.ProjectRelease{}, nil, nil, err
+		return store.ProjectRelease{}, nil, err
 	}
 	startedAt := now().UTC()
-	return store.ProjectRelease{ID: 1, Project: project, StartedAt: startedAt, BoundAt: startedAt.Add(bound)}, s.takenOver, s.stop, nil
+	return store.ProjectRelease{ID: 1, Project: project, StartedAt: startedAt, BoundAt: startedAt.Add(bound)}, s.stop, nil
 }
 
 func (*releaseRecord) RecordProjectRelease(context.Context, int64, json.RawMessage) error { return nil }
@@ -216,7 +215,7 @@ type releasePods struct {
 	lists         int
 }
 
-func (p *releasePods) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
+func (p *releasePods) SuspendIssueSandbox(ctx context.Context, name, _, _ string, authorize func(context.Context) (bool, error),
 	settle ...func(context.Context, runtime.ActRead) error) error {
 	if ok, err := authorize(ctx); err != nil || !ok {
 		return err
@@ -231,7 +230,7 @@ func (p *releasePods) SuspendIssue(ctx context.Context, issue, _ string, authori
 	if p.deleteErr != nil {
 		return p.deleteErr
 	}
-	p.deleted = append(p.deleted, issue)
+	p.deleted = append(p.deleted, name)
 	return nil
 }
 
@@ -247,7 +246,7 @@ func (p *releasePods) readAct(_ context.Context, act runtime.RecordedAct) (runti
 	return runtime.ActUncertain, nil
 }
 
-func (p *releasePods) PodWorkspaceWork(_ context.Context, issue string, _ bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (p *releasePods) PodWorkspaceWork(_ context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.launcherReads = append(p.launcherReads, issue)

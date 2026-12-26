@@ -313,6 +313,12 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 				}
 				return ownWrite{person: "alice", rootID: id}
 			}},
+		{name: "plan dependency notice", site: "api/plan_dependencies.go#queuePlanTaskNotice queueCommentRow",
+			route:  "PUT /api/v1/issues/{key}/plans/{id} and PUT /api/v2/issues/{key}/plans/{id}",
+			reason: "Dispatch starts a comment thread as a system actor when a selected plan removes a task an issue awaits"},
+		{name: "task workflow notice", site: "api/task_dependent_notices.go#appendTaskNoticeMessages insert messages",
+			route:  "PUT /api/v1/issues/{key}/plans/{id}, PUT /api/v2/issues/{key}/plans/{id}, PUT /api/v2/issues/{key}/runs/{run}/report, or check-state settlement",
+			reason: "Dispatch starts a message thread addressed to the affected session as a system actor"},
 		{name: "system message", site: systemMessageSite, route: "no HTTP route",
 			reason: "the internal system-message publisher starts a thread as a system actor"},
 		{name: "rewrite's side question", site: "api/ask_rewrite.go#sendRewriteSideQuestion createStoredMessage",
@@ -487,6 +493,7 @@ func (f *ownDismissFixture) sessionCommentReply(version string) func(*testing.T)
 		root := decodeMentionedComment(t, postMentionedComment(t, f.handler, f.issue, map[string]any{
 			"body": "Can this ship, @s1?", "mentions": []map[string]any{{"target": "session:s1"}},
 		}))
+		settledCommentDeliveries(t, f.database, root.ID)
 		path := "/api/v1/comments/" + root.ID + "/reply"
 		if version == "v2" {
 			path = "/api/v2/comments/" + root.ID + "/replies"

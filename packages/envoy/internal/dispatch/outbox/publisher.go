@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -90,7 +91,8 @@ type Deps struct {
 	Broker *events.Broker
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial): cmd/dispatch passes
 	// store.Pool.Listener.
-	Listen func(ctx context.Context) (*pgx.Conn, error)
+	Listen             func(ctx context.Context) (*pgx.Conn, error)
+	TaskPlanDependents func(ctx context.Context, q store.Queryer, source string) ([]string, error)
 	// StoodBy runs each time a standby tries to take the publisher hold and finds it
 	// held by another process. Nil calls nothing.
 	StoodBy func()
@@ -1236,6 +1238,8 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 // names one role on both roads.
 func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (map[string]roleResolution, error) {
 	var resolvable []*batchEvent
+	dependencySources := make(map[string]struct{})
+	var taskChanges []int64
 	want := newWanted()
 	for _, event := range events {
 		if event.failure != nil || event.owner == "" {
@@ -1253,15 +1257,33 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		}
 		event.item = item
 		resolvable = append(resolvable, event)
+		if taskDependencySource(event.event) {
+			dependencySources[*event.event.IssueKey] = struct{}{}
+			if event.event.Type == report.TaskChangedEvent {
+				taskChanges = append(taskChanges, event.event.ID)
+			}
+		}
 		_, _ = eventDestinations(ctx, deps, event, want)
 	}
 	// The lookups' statements run one after another, and the gate is held from the first to the
 	// last (lanes.statement), so no other batch's statement is run between two of them.
 	var found *lookups
+	var dependentIssues map[string][]taskDependentIssue
+	var grantTargets map[int64]taskDependentIssue
+	var dependencyErr error
 	if err := deps.lanes.statement(func() error {
 		var err error
 		found, err = loadLookups(ctx, deps.Store.Pool, want)
-		return err
+		if err != nil {
+			return err
+		}
+		if len(dependencySources) != 0 {
+			dependentIssues, dependencyErr = readTaskDependentIssues(ctx, deps.Store.Pool, slices.Sorted(maps.Keys(dependencySources)), deps.TaskPlanDependents)
+		}
+		if dependencyErr == nil && len(taskChanges) != 0 {
+			grantTargets, dependencyErr = readTaskGrantWakeTargets(ctx, deps.Store.Pool, taskChanges)
+		}
+		return nil
 	}); err != nil {
 		return nil, err
 	}
@@ -1270,6 +1292,28 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
 	for _, event := range resolvable {
 		to, err := eventDestinations(ctx, deps, event, found)
+		if taskDependencySource(event.event) {
+			if dependencyErr != nil {
+				err = errors.Join(err, dependencyErr)
+			} else {
+				for _, target := range dependentIssues[*event.event.IssueKey] {
+					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
+					if buildErr != nil {
+						err = errors.Join(err, buildErr)
+						break
+					}
+					to.addDestination(dest)
+				}
+				if target, held := grantTargets[event.event.ID]; held {
+					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
+					if buildErr != nil {
+						err = errors.Join(err, buildErr)
+					} else {
+						to.addDestination(dest)
+					}
+				}
+			}
+		}
 		event.destinationsOf, event.mentionPending, event.resolveErr = to.list, to.mentionPending, err
 		event.directRefusals = to.directRefusals
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
@@ -1277,6 +1321,145 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		event.incomplete = errors.As(event.resolveErr, &unanswered)
 	}
 	return resolved, nil
+}
+
+func taskDependencySource(event model.Event) bool {
+	if event.IssueKey == nil || event.ArtifactID != nil {
+		return false
+	}
+	switch event.Type {
+	case report.TaskChangedEvent, report.Event, model.PlanRecordedEventType, "issue.closed", "issue.pull_request_attribution_changed", "pull_request.finalized":
+		return true
+	case "issue.updated":
+		changed := payloadStrings(event.Payload, "changed")
+		return slices.Contains(changed, "status") || slices.Contains(changed, "blocked_by")
+	default:
+		return false
+	}
+}
+
+type taskDependentIssue struct {
+	project string
+	issue   string
+}
+
+// A team can hold a task without depending on it. A delayed event asks the
+// currently executing issue to reread its grants.
+func readTaskGrantWakeTargets(ctx context.Context, db store.Queryer, eventIDs []int64) (map[int64]taskDependentIssue, error) {
+	rows, err := db.Query(ctx, `
+		select e.id, team.project_key, team.key
+		from events e
+		join issues source on source.key = e.issue_key
+		join projects project on project.key = source.project_key
+		cross join lateral (
+			select s.attempt, s.closed_at, s.cancelled from workflow_task_slots s
+			where s.issue_key = e.issue_key and (s.task_key = e.payload->>'task' or s.task_id = e.payload->>'task')
+			order by (s.task_key = e.payload->>'task') desc, s.task_key limit 1
+		) slot
+		join workflow_task_attempts a on a.issue_key = e.issue_key and a.id = slot.attempt
+		join issues team on team.key = a.task->>'team_issue' and team.project_key = a.team_project
+		where e.id = any($1::bigint[]) and slot.closed_at is null and not slot.cancelled
+		  and team.key <> source.key and (team.project_key = source.project_key or project.visibility <> 'private')
+	`, eventIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read task grant wake destinations: %w", err)
+	}
+	defer rows.Close()
+	targets := make(map[int64]taskDependentIssue)
+	for rows.Next() {
+		var id int64
+		var target taskDependentIssue
+		if err := rows.Scan(&id, &target.project, &target.issue); err != nil {
+			return nil, err
+		}
+		targets[id] = target
+	}
+	return targets, rows.Err()
+}
+
+func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources []string,
+	selectedPlanDependents func(context.Context, store.Queryer, string) ([]string, error),
+) (map[string][]taskDependentIssue, error) {
+	var planSources, planIssues []string
+	if selectedPlanDependents != nil {
+		for _, source := range sources {
+			issues, err := selectedPlanDependents(ctx, db, source)
+			if err != nil {
+				return nil, fmt.Errorf("read selected task plan dependents of %s: %w", source, err)
+			}
+			for _, issue := range issues {
+				planSources = append(planSources, source)
+				planIssues = append(planIssues, issue)
+			}
+		}
+	}
+	rows, err := db.Query(ctx, `
+		with recursive ancestry(source, issue_key, parent_key) as (
+			select i.key, i.key, i.parent_key
+			from unnest($1::text[]) as source(key)
+			cross join lateral (
+				select key, parent_key from issues where key = source.key limit 1
+			) i
+			union
+			select a.source, parent.key, parent.parent_key
+			from ancestry a cross join lateral (
+				select key, parent_key from issues where key = a.parent_key limit 1
+			) parent
+		), affected(source, issue_key) as (
+			select source, issue_key from ancestry where issue_key <> source
+			union
+			select a.source, l.issue_key from ancestry a
+			cross join lateral (
+				select issue_key from issue_links where target_key = a.issue_key and kind = 'blocked_by'
+				offset 0
+			) l
+			union
+			select source, issue_key from unnest($2::text[], $3::text[]) as plan(source, issue_key)
+		)
+		select a.source, i.project_key, i.key
+		from affected a cross join lateral (
+			select key, project_key from issues where key = a.issue_key limit 1
+		) i
+		where a.source <> i.key
+		order by a.source, i.key
+	`, sources, planSources, planIssues)
+	if err != nil {
+		return nil, fmt.Errorf("read task dependency wake destinations: %w", err)
+	}
+	defer rows.Close()
+	targets := make(map[string][]taskDependentIssue)
+	for rows.Next() {
+		var source string
+		var target taskDependentIssue
+		if err := rows.Scan(&source, &target.project, &target.issue); err != nil {
+			return nil, fmt.Errorf("read task dependency wake destination: %w", err)
+		}
+		targets[source] = append(targets[source], target)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read task dependency wake destinations: %w", err)
+	}
+	return targets, nil
+}
+
+func taskDependentDestination(source contracts.Envelope, sourceID int64, target taskDependentIssue) (destination, error) {
+	typeName := report.TaskDependencyChangedEvent
+	payload, err := json.Marshal(report.TaskDependencyWake{ID: sourceID, IssueKey: target.issue, Project: target.project, Type: typeName})
+	if err != nil {
+		return destination{}, fmt.Errorf("encode task dependency wake for %s: %w", target.issue, err)
+	}
+	item := contracts.Envelope{
+		EventID:        source.EventID,
+		Source:         source.Source,
+		SourceEventID:  source.SourceEventID,
+		Topic:          contracts.DispatchIssueSubject(target.project, target.issue, typeName),
+		DedupeKey:      source.DedupeKey + ":dependency:" + target.issue,
+		IssuedAt:       source.IssuedAt,
+		Payload:        string(payload),
+		PayloadSummary: target.issue + " task dependency changed",
+		TraceID:        source.TraceID,
+	}
+	return destination{subject: item.Topic, label: "publish task dependency wake", id: target.issue, envelope: &item}, nil
 }
 
 // destinations separates selection from mention effects, so a write answer cannot settle an

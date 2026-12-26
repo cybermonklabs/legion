@@ -211,7 +211,7 @@ func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrde
 			if gotPhase != string(phase.Testing) {
 				t.Fatalf("issue phase = %q, want testing", gotPhase)
 			}
-			assertOutboxKinds(t, pool, []string{"dispatch_status", "supervise", "notice"})
+			assertOutboxKinds(t, pool, []string{"supervise", "notice"})
 		})
 	}
 }
@@ -336,15 +336,17 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	}
 	assertPhase(t, pool, phase.Verifying)
 	assertOutboxCount(t, pool, "linger_close", 0)
-	assertOutboxCount(t, pool, "dispatch_status", 1)
+	assertOutboxCount(t, pool, "dispatch_status", 0)
 
 	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "child-merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the child's merge: %v", err)
 	}
 	read("LEGION-209", 3)
+	closeAskedThenClosed(t, pool, applyFacts(t, pool, engine), "LEGION-209")
 	assertPhase(t, pool, phase.Verifying)
 	read("LEGION-208", 7)
 	assertPhase(t, pool, phase.Done)
+	closeAskedThenClosed(t, pool, applyFacts(t, pool, engine), "LEGION-208")
 	var lingerUntil time.Time
 	if err := pool.QueryRow(ctx, "select linger_until from issues where key = $1", "LEGION-208").Scan(&lingerUntil); err != nil {
 		t.Fatalf("read linger deadline: %v", err)
@@ -358,12 +360,12 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 			everyClaim[issue+"/"+string(role)]++
 		}
 	}
-	suspended := superviseRequests(t, pool, "suspend")
+	suspended := superviseRequests(t, pool, "end_session")
 	if !sameCounts(suspended, everyClaim) {
 		t.Fatalf("linger suspended %v, want each tree claim once: %v", suspended, everyClaim)
 	}
 	assertOutboxCount(t, pool, "linger_close", 1)
-	assertOutboxCount(t, pool, "dispatch_status", 4)
+	assertOutboxCount(t, pool, "dispatch_status", 0)
 	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "timer", "linger-current", intake.LingerExpired{Issue: "LEGION-208", Generation: 7}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact current linger expiry: %v", err)
 	}
@@ -457,14 +459,14 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 			fact: func(t *testing.T, _ *pgxpool.Pool) intake.Fact {
 				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester), Verdict: "pass", HandoffRecord: "test", HandoffVersion: 1}
 			},
-			wantPhase: phase.Reviewing, wantStatus: "needs_review", wantOutbox: []string{"dispatch_status", "supervise", "notice"},
+			wantPhase: phase.Reviewing, wantStatus: "needs_review", wantOutbox: []string{"supervise", "notice"},
 		},
 		{
 			name: "tester fail", current: phase.Testing, role: claim.RoleTester,
 			fact: func(t *testing.T, _ *pgxpool.Pool) intake.Fact {
 				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester), Verdict: "fail", HandoffRecord: "test", HandoffVersion: 1}
 			},
-			wantPhase: phase.Implementing, wantStatus: "in_progress", wantOutbox: []string{"dispatch_status", "supervise", "notice"},
+			wantPhase: phase.Implementing, wantStatus: "in_progress", wantOutbox: []string{"supervise", "notice"},
 		},
 		{
 			name: "approved review", current: phase.Reviewing, role: claim.RoleReviewer,
@@ -490,7 +492,7 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 			fact: func(t *testing.T, pool *pgxpool.Pool) intake.Fact {
 				return rootsSignOff(t, pool, testEngine(config.DesignGateRootIssues, nil), "LEGION-208")
 			},
-			wantPhase: phase.Retro, wantStatus: "retro", wantOutbox: []string{"dispatch_status", "supervise"},
+			wantPhase: phase.Retro, wantStatus: "retro", wantOutbox: []string{"supervise"},
 		},
 	}
 	for _, tc := range cases {
@@ -515,7 +517,7 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 				t.Fatalf("phase/status = %q/%q, want %q/%q", gotPhase, gotStatus, tc.wantPhase, tc.wantStatus)
 			}
 			assertOutboxKinds(t, pool, tc.wantOutbox)
-			if suspended := superviseRequests(t, pool, "suspend"); len(suspended) != 0 {
+			if suspended := superviseRequests(t, pool, "end_session"); len(suspended) != 0 {
 				t.Fatalf("the %s suspended %v, want no worker stopped by a phase change", tc.name, suspended)
 			}
 			assertStartTasksNamePhase(t, pool, tc.wantPhase)
@@ -564,7 +566,7 @@ func TestEveryBackwardEdgeAppliesThroughIntake(t *testing.T) {
 				if got, pass := issuePhase(t, pool), implementerPass(t, pool); got != to || pass != 1 {
 					t.Fatalf("phase = %q, pass %d; want %q and one pass", got, pass, to)
 				}
-				if suspended := superviseRequests(t, pool, "suspend"); len(suspended) != 0 {
+				if suspended := superviseRequests(t, pool, "end_session"); len(suspended) != 0 {
 					t.Fatalf("the move back from %s to %s suspended %v, want the requesting %s left running", from, to, suspended, role)
 				}
 				started := superviseRequests(t, pool, "start")
@@ -597,13 +599,7 @@ func TestAMoveBackIntoPlanningWritesInProgress(t *testing.T) {
 	if gotPhase != string(phase.Planning) || gotStatus != "in_progress" {
 		t.Fatalf("phase/status = %q/%q, want planning/in_progress", gotPhase, gotStatus)
 	}
-	var status, observed string
-	if err := pool.QueryRow(t.Context(), "select payload->>'status', payload->>'observedStatus' from outbox where kind = $1", string(record.OutboxKindDispatchStatus)).Scan(&status, &observed); err != nil {
-		t.Fatalf("read the status write the move queued: %v", err)
-	}
-	if status != "in_progress" || observed != "needs_review" {
-		t.Fatalf("the queued write sets %q over %q, want in_progress over needs_review", status, observed)
-	}
+	assertOutboxCount(t, pool, string(record.OutboxKindDispatchStatus), 0)
 }
 
 func TestABackwardMoveNoRowServesIsRefused(t *testing.T) {

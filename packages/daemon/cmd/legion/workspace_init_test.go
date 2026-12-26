@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
@@ -47,6 +48,200 @@ const winitRepo = "acme/widgets"
 const provisionToken = "ghs_test"
 
 const winitHelper = workspace.GitHubCredentialHelper
+
+func TestWorkspaceInitProvisionsTheTaskCopyAtItsRevision(t *testing.T) {
+	t.Parallel()
+	const issue, branch = "LEGION-42", "legion/LEGION-42.review"
+	v := newIssueVolume(t).withRemote(t, "main")
+	v.provisionEnv()
+	remote := v.env["WINIT_REMOTE"]
+	v.commitAddingAFile(t, remote, "refs/heads/main", "refs/heads/main", "pinned.txt", "pinned\n")
+	at := v.git(t, "--git-dir="+remote, "rev-parse", "refs/heads/main")
+	v.commitAddingAFile(t, remote, at, "refs/heads/"+branch, "later.txt", "later\n")
+	gitHub := fixturegit.NewGitHubStandIn(t, remote, false, provisionToken)
+	v.routedThrough(t, gitHub, "/dev/null", envValue(gitHub.Env, "GIT_SSL_CAINFO"))
+	args := append(v.args(issue), "--task-branch", branch, "--task-revision", at)
+	if code, _, stderr := v.answered(t, "pod workspace init with task flags", args); code != 0 {
+		t.Fatalf("workspace-init with task placement exited %d: %s", code, stderr)
+	}
+	issueDir := v.workspace(issue)
+	taskDir := issueDir + ".review"
+	if _, err := os.Stat(filepath.Join(issueDir, ".jj")); err != nil {
+		t.Errorf("workspace-init did not leave the issue's copy in %s: %v", issueDir, err)
+	}
+	if body, err := os.ReadFile(filepath.Join(taskDir, "pinned.txt")); err != nil || string(body) != "pinned\n" {
+		t.Fatalf("the task copy at %s has pinned.txt = %q, %v; want the requested revision", taskDir, body, err)
+	}
+	if _, err := os.Stat(filepath.Join(taskDir, "later.txt")); !os.IsNotExist(err) {
+		t.Errorf("task copy includes a file from the newer branch tip: %v", err)
+	}
+	args[len(args)-1] = strings.Repeat("f", 40)
+	args[len(args)-3] = "legion/LEGION-42.missing"
+	if code, _, stderr := v.answered(t, "pod workspace init with a missing revision", args); code == 0 {
+		t.Errorf("workspace-init accepted a missing revision: %s", stderr)
+	}
+	if _, err := os.Stat(issueDir + ".missing"); !os.IsNotExist(err) {
+		t.Errorf("workspace-init left a copy for the missing revision: %v", err)
+	}
+	gitHub.TokensPresented(t, provisionToken)
+}
+
+func TestR44WorkspaceInitKeepsThePlacedCopy(t *testing.T) {
+	t.Parallel()
+	const issue, branch = "LEGION-42", "legion/LEGION-42.review"
+	v := newIssueVolume(t).withRemote(t, "main")
+	remote := v.env["WINIT_REMOTE"]
+	remoteGit := "--git-dir=" + remote
+	base := v.git(t, remoteGit, "rev-parse", "refs/heads/main")
+	v.commitAddingAFile(t, remote, base, "refs/heads/confirmed", "pinned.txt", "pinned\n")
+	first := v.git(t, remoteGit, "rev-parse", "refs/heads/confirmed")
+	v.commitAddingAFile(t, remote, first, "refs/heads/"+branch, "later.txt", "later\n")
+	later := v.git(t, remoteGit, "rev-parse", "refs/heads/"+branch)
+	gitHub := fixturegit.NewGitHubStandIn(t, remote, false, provisionToken)
+	v.routedThrough(t, gitHub, "/dev/null", envValue(gitHub.Env, "GIT_SSL_CAINFO"))
+	launch := func(request, revision string) (int, string, string) {
+		args := append(v.args(issue), "--task-branch", branch, "--task-revision", revision,
+			"--task-checkout-id", request, "--task-checkout-base", base)
+		return v.answered(t, request, args)
+	}
+
+	if code, _, stderr := launch("r44-first", first); code != 0 {
+		t.Fatalf("first workspace-init exited %d: %s", code, stderr)
+	}
+	repo, err := ghrepo.Parse("fixture repository", winitRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issueCopy, err := workspace.Location(v.root, repo, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	placed, err := workspace.TaskLocation(issueCopy, branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireOneCopy := func() {
+		t.Helper()
+		copies, err := workspace.TaskCopies(issueCopy)
+		if err != nil || len(copies) != 1 || copies[0].Dir != placed.Dir {
+			t.Fatalf("task copies = %+v, %v; want only %s", copies, err, placed.Dir)
+		}
+	}
+	requireOneCopy()
+	if got := v.git(t, "-C", placed.Dir, "rev-parse", "--verify", "HEAD"); got != first {
+		t.Fatalf("first task checkout = %s, want %s", got, first)
+	}
+	if body, err := os.ReadFile(filepath.Join(placed.Dir, "pinned.txt")); err != nil || string(body) != "pinned\n" {
+		t.Fatalf("first task checkout has pinned.txt = %q, %v; want the requested revision's file", body, err)
+	}
+	if _, err := os.Stat(filepath.Join(placed.Dir, "later.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("later.txt in the first task checkout: %v; want it absent", err)
+	}
+	for _, pin := range []struct{ ref, want string }{
+		{"refs/legion/target/r44-first", first},
+		{"refs/legion/base/r44-first", base},
+	} {
+		if got := v.git(t, "--git-dir="+filepath.Join(placed.Clone, ".git"), "rev-parse", "--verify", pin.ref); got != pin.want {
+			t.Errorf("%s = %s, want %s", pin.ref, got, pin.want)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(placed.Dir, "local.txt"), []byte("unpushed work\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v.jj(t, "commit", "-m", "unpushed work", "-R", placed.Dir)
+	unpushed := v.git(t, "-C", placed.Dir, "rev-parse", "--verify", "HEAD")
+	if unpushed == first || unpushed == later {
+		t.Fatalf("task checkout has no distinct unpushed commit: %s", unpushed)
+	}
+	draftPath := filepath.Join(placed.Dir, "draft.txt")
+	const draft = "a draft beside the unpushed commit\n"
+	if err := os.WriteFile(draftPath, []byte(draft), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, _, stderr := launch("r44-relaunch", later); code != 0 {
+		t.Fatalf("second workspace-init exited %d: %s", code, stderr)
+	}
+	requireOneCopy()
+	if got := v.git(t, "-C", placed.Dir, "rev-parse", "--verify", "HEAD"); got != unpushed {
+		t.Errorf("second launch left task checkout at %s, want unpushed commit %s", got, unpushed)
+	}
+	if body, err := os.ReadFile(draftPath); err != nil || string(body) != draft {
+		t.Errorf("second launch left draft.txt = %q, %v; want %q", body, err, draft)
+	}
+
+	if err := os.Remove(filepath.Join(placed.Dir, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	open := exec.Command(v.env["WINIT_REAL_GIT"], "-C", placed.Dir, "rev-parse", "--absolute-git-dir")
+	open.Env = append(v.runner(t).Env, "GIT_CEILING_DIRECTORIES="+filepath.Dir(placed.Dir))
+	var gitExit *exec.ExitError
+	if output, err := open.CombinedOutput(); !errors.As(err, &gitExit) {
+		t.Fatalf("Git must refuse to open the damaged task checkout at %s: %s (%v)", placed.Dir, output, err)
+	}
+	if code, _, stderr := launch("r44-unopenable", later); code != 4 || !strings.Contains(stderr, placed.Dir) {
+		t.Fatalf("third workspace-init exited %d with %q; want exit 4 naming %s", code, stderr, placed.Dir)
+	}
+	requireOneCopy()
+}
+
+func TestR44WorkspaceInitReportsAnUnavailableConfirmedRevision(t *testing.T) {
+	t.Parallel()
+	v := newIssueVolume(t).withRemote(t, "main")
+	gitHub := fixturegit.NewGitHubStandIn(t, v.env["WINIT_REMOTE"], false, provisionToken)
+	v.routedThrough(t, gitHub, "/dev/null", envValue(gitHub.Env, "GIT_SSL_CAINFO"))
+	missing := strings.Repeat("a", 40)
+	args := append(v.args("LEGION-42"), "--task-branch", "legion/LEGION-42.review", "--task-revision", missing,
+		"--task-checkout-id", "missing-confirmed-revision")
+	code, _, stderr := v.answered(t, "the unavailable confirmed revision", args)
+	if code != 5 || !strings.Contains(stderr, "the requested checkout revision "+missing+" is unavailable") {
+		t.Fatalf("workspace-init returned exit %d, %s; want checkout mismatch for %s", code, stderr, missing)
+	}
+}
+
+func TestR44WorkspaceInitAttachesConfirmedSharedCopy(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-42"
+	v := newIssueVolume(t).withRemote(t, "main")
+	gitHub := fixturegit.NewGitHubStandIn(t, v.env["WINIT_REMOTE"], false, provisionToken)
+	v.routedThrough(t, gitHub, "/dev/null", envValue(gitHub.Env, "GIT_SSL_CAINFO"))
+	if code, _, stderr := v.answered(t, "initial shared workspace", v.args(issue)); code != 0 {
+		t.Fatalf("initial shared workspace-init exited %d: %s", code, stderr)
+	}
+	repo, err := ghrepo.Parse("fixture repository", winitRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared, err := workspace.Location(v.root, repo, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := filepath.Join(shared.Dir, "local.txt")
+	if err := os.WriteFile(local, []byte("unpushed shared work\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v.jj(t, "commit", "-m", "unpushed shared work", "-R", shared.Dir)
+	v.jj(t, "sparse", "set", "--clear", "-R", shared.Dir)
+	unpushed := v.jj(t, "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", shared.Dir)
+	draft := filepath.Join(shared.Dir, "draft.txt")
+	if err := os.WriteFile(draft, []byte("shared draft\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := append(v.args(issue), "--task-checkout-id", "r44-shared")
+	if code, _, stderr := v.answered(t, "attach to the confirmed shared workspace", args); code != 0 {
+		t.Fatalf("confirmed shared workspace-init exited %d: %s", code, stderr)
+	}
+	if _, err := os.Stat(local); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("confirmed shared workspace-init rematerialized the sparse checkout: %v", err)
+	}
+	if got := v.jj(t, "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", shared.Dir); got != unpushed {
+		t.Errorf("shared workspace parent is %s, want unpushed %s", got, unpushed)
+	}
+	if body, err := os.ReadFile(draft); err != nil || string(body) != "shared draft\n" {
+		t.Errorf("confirmed shared workspace-init changed the draft: %q, %v", body, err)
+	}
+}
 
 const fakeJJ = `#!/bin/sh
 pin=

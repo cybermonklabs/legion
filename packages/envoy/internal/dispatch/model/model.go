@@ -150,6 +150,7 @@ type Credential struct {
 	Projects             []string
 	ResultsOnly          bool
 	CI                   *oauthwire.Run
+	DeploysOnly          bool
 	ServiceAccount       bool
 	ServiceAccountIssuer string
 }
@@ -1695,14 +1696,15 @@ type PassStandsSubject struct {
 // place. A `before_merge` check read at one commit a reader named gives PassStandsReasonFail and
 // PassStandsReasonNoResult too, for that commit alone.
 const (
-	PassStandsReasonPassAndFail = "pass_and_fail"
-	PassStandsReasonReadFailed  = "read_failed"
-	PassStandsReasonFail        = "fail"
-	PassStandsReasonNoResult    = "no_result"
-	PassStandsReasonNotPlaced   = "not_placed"
-	PassSubjectReasonFail       = "fail"
-	PassSubjectReasonNoResult   = "no_result"
-	PassSubjectReasonReadFailed = "read_failed"
+	PassStandsReasonPassAndFail      = "pass_and_fail"
+	PassStandsReasonReadFailed       = "read_failed"
+	PassStandsReasonFail             = "fail"
+	PassStandsReasonNoResult         = "no_result"
+	PassStandsReasonNotPlaced        = "not_placed"
+	PassStandsReasonSameRecordedTime = "same_recorded_time"
+	PassSubjectReasonFail            = "fail"
+	PassSubjectReasonNoResult        = "no_result"
+	PassSubjectReasonReadFailed      = "read_failed"
 )
 
 // ResultCommitStands is where one result's commit stands against what its check compared with:
@@ -1995,11 +1997,12 @@ type CheckStateChangedEventPayload struct {
 	Roles           []string `json:"roles"`
 	Results         []string `json:"results"`
 	CICase          string   `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started,ambiguous"`
+	FailedCIRunIDs  []int64  `json:"failed_ci_run_ids,omitempty"`
 	Serial          int64    `json:"serial"`
 	Quiet           bool     `json:"quiet,omitempty"`
 }
 
-// MarshalJSON writes each list a writer left nil as [], never null: every reader of the event
+// MarshalJSON writes each required list a writer left nil as [], never null: every reader of the event
 // reads its lists as arrays, and @legion/contracts' schema refuses null for any of them.
 func (payload CheckStateChangedEventPayload) MarshalJSON() ([]byte, error) {
 	type encoded CheckStateChangedEventPayload
@@ -2515,17 +2518,38 @@ type AskAnsweredEventPayload struct {
 type IssueEventPayload struct {
 	Issue
 	ReferenceChangesPayload
-	Changed                  []string         `json:"changed,omitzero"`
-	Ancestors                []string         `json:"ancestors,omitzero"`
-	ThreadLogins             []string         `json:"thread_logins,omitzero"`
-	Forced                   *ForcedCreate    `json:"forced,omitempty"`
-	P0Role                   string           `json:"p0_role,omitempty"`
-	StatusRights             bool             `json:"status_rights,omitempty"`
-	StatusRole               string           `json:"status_role,omitempty"`
-	WriteID                  string           `json:"write_id,omitempty"`
-	AcceptancePreviousStatus string           `json:"acceptance_previous_status,omitempty"`
-	ClosedByPerson           bool             `json:"closed_by_person,omitempty"`
-	Cause                    *IssueEventCause `json:"cause,omitempty"`
+	Changed                  []string                `json:"changed,omitzero"`
+	Ancestors                []string                `json:"ancestors,omitzero"`
+	ThreadLogins             []string                `json:"thread_logins,omitzero"`
+	Forced                   *ForcedCreate           `json:"forced,omitempty"`
+	P0Role                   string                  `json:"p0_role,omitempty"`
+	StatusRights             bool                    `json:"status_rights,omitempty"`
+	StatusRole               string                  `json:"status_role,omitempty"`
+	LegionLabelChange        string                  `json:"legion_label_change,omitempty" enum:"added,removed"`
+	WriteID                  string                  `json:"write_id,omitempty"`
+	AcceptancePreviousStatus string                  `json:"acceptance_previous_status,omitempty"`
+	ClosedByPerson           bool                    `json:"closed_by_person,omitempty"`
+	Cause                    *IssueEventCause        `json:"cause,omitempty"`
+	OpeningGitHubReference   *OpeningGitHubReference `json:"opening_github_reference,omitempty"`
+	Close                    *IssueCloseMark         `json:"close,omitempty"`
+}
+
+// OpeningGitHubReference records the native import's original repository, number and verified kind.
+type OpeningGitHubReference struct {
+	Repository string `json:"repository"`
+	Number     int    `json:"number"`
+	Kind       string `json:"kind,omitempty"`
+}
+
+const (
+	IssueCloseVerified = "verified"
+	IssueCloseOrdinary = "ordinary"
+)
+
+type IssueCloseMark struct {
+	Disposition string  `json:"disposition"`
+	RequestID   *string `json:"request_id"`
+	Actor       Actor   `json:"actor"`
 }
 
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between
@@ -4220,21 +4244,52 @@ type IssueSteps struct {
 	Tasks []StepTask `json:"tasks"`
 }
 
-// PlanTask is one task of a plan: its id, a slug unique in the plan (`default` for the one task of
-// an issue whose owner gave no plan, or whose experiment's group takes none from its owner), its
-// steps in order, each a role or `role:key` or such steps joined by `+`, which run together
-// (`tester+reviewer`), and the tasks of the plan it needs, each by its id, []
-// for a task that needs none and null where the write that recorded the plan carried no needs.
-// Attesters are the steps of the plan that attest this task's work, each its task and its place in
-// that task: [] where the plan requires no attestation of it, and null where the write that recorded
-// the plan carried none, which no check reads as none required. It has the fields of
-// workflowstore.PlanTask, which the route converts it from.
+// PlanTask describes either a role and its attested tasks or a list of positional steps.
 type PlanTask struct {
-	ID        string          `json:"id"`
-	BlockID   string          `json:"block_id,omitempty"`
-	Steps     []string        `json:"steps"`
-	Needs     *[]string       `json:"needs"`
-	Attesters *[]PlanAttester `json:"attesters"`
+	ID               string                 `json:"id"`
+	BlockID          string                 `json:"block_id,omitempty"`
+	Steps            []string               `json:"steps,omitempty"`
+	Needs            *[]string              `json:"needs"`
+	Attesters        *[]PlanAttester        `json:"attesters"`
+	Role             string                 `json:"role,omitempty"`
+	Type             string                 `json:"type,omitempty"`
+	Agent            string                 `json:"agent,omitempty"`
+	Model            string                 `json:"model,omitempty"`
+	Attests          []string               `json:"attests,omitempty"`
+	Workspace        *string                `json:"workspace,omitempty" enum:"issue,worktree,pod"`
+	Merges           *bool                  `json:"merges,omitempty"`
+	Repository       string                 `json:"repository,omitempty"`
+	PullRequest      int                    `json:"pull_request,omitempty"`
+	ChildIssue       string                 `json:"child_issue,omitempty"`
+	QualifiedNeeds   []TaskNeed             `json:"qualified_needs,omitempty"`
+	DependencyInputs []TaskDependencyResult `json:"dependency_inputs,omitempty"`
+	FixesDefect      string                 `json:"fixes_defect,omitempty" format:"uuid"`
+
+	Text       string           `json:"text,omitempty"`
+	Guidance   PlanTaskGuidance `json:"guidance"`
+	RolePrompt *string          `json:"role_prompt" nullable:"true"`
+}
+
+type PlanTaskGuidance struct {
+	Skills string `json:"skills"`
+	Docs   string `json:"docs"`
+}
+
+// TaskNeed names the original task occurrence, or the issue's delivery when TaskKey is empty.
+type TaskNeed struct {
+	Reference string `json:"reference"`
+	Issue     string `json:"issue"`
+	TaskKey   string `json:"task_key,omitempty"`
+}
+
+// TaskDependencyResult is the exact Dispatch evidence used to grant an attempt.
+type TaskDependencyResult struct {
+	Issue      string `json:"issue"`
+	TaskKey    string `json:"task_key,omitempty"`
+	Attempt    string `json:"attempt,omitempty"`
+	Repository string `json:"repository,omitempty"`
+	Revision   string `json:"revision,omitempty"`
+	Evidence   string `json:"evidence,omitempty"`
 }
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task, by its id,
@@ -4252,17 +4307,28 @@ type PlanAttester struct {
 // (both null for the source default, the default steps of an issue whose owner gave none, or
 // whose experiment's group takes none from its owner), and its tasks.
 type PlanRecord struct {
-	ID         string     `json:"id"`
-	Issue      string     `json:"issue"`
-	Generation int64      `json:"generation"`
-	Source     string     `json:"source" enum:"default,owner"`
-	ArtifactID *string    `json:"artifact_id"`
-	Version    *int       `json:"version"`
-	Tasks      []PlanTask `json:"tasks"`
+	ID                  string               `json:"id"`
+	Issue               string               `json:"issue"`
+	Generation          int64                `json:"generation"`
+	Source              string               `json:"source" enum:"default,owner"`
+	PlanGroup           string               `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
+	ProductionCheckRole string               `json:"production_check_role,omitempty"`
+	ArtifactID          *string              `json:"artifact_id"`
+	Version             *int                 `json:"version"`
+	TextEditBaseVersion *int                 `json:"text_edit_base_version,omitempty"`
+	Tasks               []PlanTask           `json:"tasks"`
+	Attempts            []PlanAttemptSummary `json:"attempts,omitempty"`
+}
+
+type PlanAttemptSummary struct {
+	Task    string `json:"task"`
+	TaskKey string `json:"task_key"`
+	Attempt string `json:"attempt"`
+	State   string `json:"state" enum:"running,waiting"`
 }
 
 // PlanRecordedEventPayload is `plan.recorded`: one write of the plan of one run of an issue. It
-// carries the plan as the write's route answers it (PlanRecord), and Changed, each field of the
+// carries the recorded plan fields (PlanRecord), and Changed, each field of the
 // plan that write set, named as the plan names it and in the order the store states them; the
 // first write of a plan names `issue` among them. A write that sets no field of the plan appends
 // no event, so a write sent again, or one of a version at or below the one the plan holds, is none.

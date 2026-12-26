@@ -272,7 +272,7 @@ func TestASignOffThatLeavesAStaleJoinRejoinsTheTaskInTheSameStep(t *testing.T) {
 			t.Fatalf("%s: u's report: refused %q, u passed %v at %q; want u passed at j0\n%s", c.name, signOffRefusal(effects),
 				stepsPassed(s.Tasks[0]), s.Tasks[0].PassedHead, encoded(effects))
 		}
-		if !joinedCurrent(s.Tasks, s.Tasks[1]) {
+		if !joinedCurrent(s.Tasks, s.Tasks[1], s.Attests) {
 			t.Fatalf("%s: after u passed at j0, t's join is not current; the route needs it current through its joined head", c.name)
 		}
 		s, effects = Step(s, NewSignOff(300, "t"))
@@ -280,7 +280,7 @@ func TestASignOffThatLeavesAStaleJoinRejoinsTheTaskInTheSameStep(t *testing.T) {
 			t.Fatalf("%s: the sign-off was refused %q", c.name, signOffRefusal(effects))
 		}
 		after := s.Tasks[1]
-		current := joinedCurrent(s.Tasks, after)
+		current := joinedCurrent(s.Tasks, after, s.Attests)
 		started := slices.ContainsFunc(effects, func(e Effect) bool {
 			return e.Kind == EffectStartCarriedTask && e.CarriedTask == "t"
 		})
@@ -328,7 +328,7 @@ func TestASettleRejoinsATaskThatNeedsTheTaskTheSignOffPassMoved(t *testing.T) {
 		if !stepsPassed(a) || a.PassedHead != "h2" {
 			t.Fatalf("%s: the settle left a %s at %d, passed at %q; want the sign-off pass to pass it at h2\n%s", c.name, a.State, a.At, a.PassedHead, encoded(effects))
 		}
-		current := joinedCurrent(s.Tasks, b)
+		current := joinedCurrent(s.Tasks, b, s.Attests)
 		started := slices.ContainsFunc(effects, func(e Effect) bool {
 			return e.Kind == EffectStartCarriedTask && e.CarriedTask == "b"
 		})
@@ -353,7 +353,7 @@ func TestAnAgentAvailableJoinsNoStaleTaskAgain(t *testing.T) {
 			{ID: "b", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}}, At: 1, State: TaskPassed, Needs: []string{"a"},
 				PassedHead: "h1", JoinedHead: "h1", JoinedInputs: []Input{{Key: "a", Head: "h1"}}, JoinAttempt: 1},
 		}}
-	if joinedCurrent(s.Tasks, s.Tasks[1]) {
+	if joinedCurrent(s.Tasks, s.Tasks[1], s.Attests) {
 		t.Fatalf("b's join is current before the event; the state is not the one the targeted re-settle left")
 	}
 	got, effects := Step(s, NewAgentAvailable(310, s.Generation))

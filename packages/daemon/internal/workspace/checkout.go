@@ -190,12 +190,12 @@ func resumeExactCheckout(ctx context.Context, run Runner, workspace Workspace) (
 	if err != nil {
 		return false, err
 	}
-	_, recorded, err := Created(workspace.Dir)
-	if err != nil && !((marked || pending) && errors.Is(err, errInvalidCreationRecord)) {
-		return false, err
-	}
 	if !marked && !pending {
 		return false, nil
+	}
+	_, recorded, err := Created(workspace.Dir)
+	if err != nil && !errors.Is(err, errInvalidCreationRecord) {
+		return false, err
 	}
 	complete, err := workspaceRecordExists(workspace.Dir, exactCheckoutCompleteFile)
 	if err != nil {

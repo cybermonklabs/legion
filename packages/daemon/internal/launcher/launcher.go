@@ -125,6 +125,9 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	pids := &pidGuard{}
+	if err := prepareRoleFiles(cfg, AgentSecretsTokenDir+"/"+AgentSecretsTokenFile); err != nil {
+		return err
+	}
 	// A warm pod's launcher holds no role's token until the daemon adopts the pod for an issue:
 	// it serves the pool connection first, and builds its managers from the tokens the adoption
 	// wrote, once the adoption's workspace provision has succeeded (servePool). The pool connection
@@ -395,6 +398,8 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 			commands.answered(command.Generation, next.mark)
 		case shimwire.LauncherStop:
 			answer = m.stop(command)
+		case shimwire.LauncherRefreshGitHub:
+			answer = m.refreshGitHub(command)
 		case shimwire.LauncherLeakCheck:
 			answer = m.check.receive(ctx, command, m.logf)
 		case shimwire.WorkspaceWork:
@@ -656,6 +661,7 @@ type request struct {
 
 type child struct {
 	generation uint64
+	taskScope  bool
 	pid        int
 	agent      string
 	process    *os.Process
@@ -701,6 +707,7 @@ type manager struct {
 	mu                 sync.Mutex
 	child              *child
 	lastExit           *shimwire.LauncherExit
+	lastStop           uint64
 	requests           map[string]request
 	credentialRead     func(matched bool)
 	childStarting      func(mark startMark)
@@ -822,6 +829,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		m.mu.Unlock()
 		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d already exited", command.Generation)}
 	}
+	if command.Generation <= m.lastStop {
+		m.mu.Unlock()
+		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d was stopped", command.Generation)}
+	}
 	m.mu.Unlock()
 	env, err := workspace.RoleGitEnvironment(os.Environ(), command.Env)
 	if err != nil {
@@ -887,6 +898,8 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	var refusal error
 	if ctx.Err() != nil {
 		refusal = errors.New("the launcher's container is stopping; no generation starts")
+	} else if command.Generation <= m.lastStop {
+		refusal = fmt.Errorf("generation %d was stopped", command.Generation)
 	} else if command.GitHubCredential != nil {
 		refusal = m.credentialEnded(command.Generation, *command.GitHubCredential, mark)
 	}
@@ -902,7 +915,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		m.mu.Unlock()
 		return abandon(fmt.Errorf("start child: %w", err))
 	}
-	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper, done: make(chan struct{})}
+	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper, done: make(chan struct{}), taskScope: command.TaskScope}
 	if m.namespaced && m.cfg.MicroVM {
 		user, err := holdRoleNamespace(active.pid)
 		if err != nil {
@@ -1081,19 +1094,25 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if !m.namespaced {
 		m.cleanExitedGeneration()
 	}
-	if err := active.sweep(); err != nil {
-		m.logf("launcher: generation %d of role %s: end what is left of the role: %v", active.generation, m.role, err)
+	sweepErr := active.sweep()
+	if sweepErr != nil {
+		m.logf("launcher: generation %d of role %s: end what is left of the role: %v", active.generation, m.role, sweepErr)
 	}
 	active.release()
 	exit := exitOf(cmd.ProcessState, active.generation)
 	switch {
 	case reported != nil:
 		exit = exitOfStatus(*reported, active.generation)
+	case m.namespaced && cmd.ProcessState != nil && cmd.ProcessState.Exited() && cmd.ProcessState.ExitCode() == RoleInitMissingCheckoutExit:
+		exit = shimwire.LauncherExit{Generation: active.generation, Code: shimwire.LauncherExitMissingCheckout}
+	case m.namespaced && cmd.ProcessState != nil && cmd.ProcessState.Exited() && cmd.ProcessState.ExitCode() == RoleInitWorkspaceUnopenableExit:
+		exit = shimwire.LauncherExit{Generation: active.generation, Code: shimwire.LauncherExitWorkspaceUnopenable}
 	case m.namespaced && cmd.ProcessState != nil && cmd.ProcessState.Exited() && cmd.ProcessState.ExitCode() == RoleInitSetupFailedExit:
 		exit = shimwire.LauncherExit{Generation: active.generation, Code: shimwire.LauncherExitSetupFailed}
 		m.logf("launcher: generation %d of role %s: role-init failed before it started the shim; its own lines above say why",
 			active.generation, m.role)
 	}
+	exit.ScopeEnded = active.taskScope && m.namespaced && cmd.ProcessState != nil && sweepErr == nil
 	m.mu.Lock()
 	end := active.stopBy
 	m.mu.Unlock()
@@ -1130,12 +1149,11 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 		return result
 	}
 	active := m.child
-	m.mu.Unlock()
-	if active == nil {
-		result := shimwire.LauncherStopResult{ID: command.ID, OK: true}
-		m.remember(command.ID, body, result)
-		return result
+	if active == nil || active.generation != command.Generation && m.scopeEndedLocked(command) {
+		defer m.mu.Unlock()
+		return m.stopObeyedLocked(command, body)
 	}
+	m.mu.Unlock()
 	if active.generation != command.Generation {
 		result := shimwire.LauncherStopResult{ID: command.ID, Error: fmt.Sprintf("generation %d is running, not %d", active.generation, command.Generation)}
 		m.remember(command.ID, body, result)
@@ -1146,9 +1164,20 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 		m.remember(command.ID, body, result)
 		return result
 	}
-	result := shimwire.LauncherStopResult{ID: command.ID, OK: true}
-	m.remember(command.ID, body, result)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stopObeyedLocked(command, body)
+}
+
+func (m *manager) stopObeyedLocked(command shimwire.LauncherStop, body []byte) shimwire.LauncherStopResult {
+	result := shimwire.LauncherStopResult{ID: command.ID, OK: true, ScopeEnded: m.scopeEndedLocked(command)}
+	m.lastStop = max(m.lastStop, command.Generation)
+	m.requests[command.ID] = request{body: body, result: result}
 	return result
+}
+
+func (m *manager) scopeEndedLocked(command shimwire.LauncherStop) bool {
+	return command.ProveScope && m.lastExit != nil && m.lastExit.Generation == command.Generation && m.lastExit.ScopeEnded
 }
 
 func (m *manager) stopActive() {

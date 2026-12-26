@@ -25,7 +25,7 @@ func TestATaskMergesWhenItSaysSoAndWhenNoTaskNeedsIt(t *testing.T) {
 		{"tasks out of id order, where d needs c", []Task{{ID: "c"}, {ID: "d", Needs: []string{"c"}}, {ID: "a"}, {ID: "g"}, {ID: "x"}, {ID: "y"}},
 			[]string{"a", "d", "g", "x", "y"}},
 		{"a task that no task needs, whose block writes merges=\"false\"",
-			planOf(t, 1, Block{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"merges": "false"}, Text: "Do it."}).Tasks, []string{"a"}},
+			planOf(t, 1, Block{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"merges": "false"}, Text: "Do it."}).Tasks, nil},
 		{"a needed task whose block writes merges=\"false\"", planOf(t, 1,
 			Block{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"merges": "false"}, Text: "Do it."},
 			Block{ID: "b", Type: TaskBlockType, Attributes: map[string]string{"needs": "a"}, Text: "Do the next thing."},

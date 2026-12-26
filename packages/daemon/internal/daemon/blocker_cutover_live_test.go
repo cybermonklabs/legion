@@ -213,13 +213,19 @@ func TestBlockerMergeOpenLinkedPullWithoutHeadHoldsLive(t *testing.T) {
 	seq := r.patchIssue(t, blocker, map[string]any{
 		"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/pull/62"}},
 	})
+	evidence, err := r.client().BlockerEvidence(cutoverContext(t), blocker)
+	if err != nil || evidence.Issue.LastSeq < seq ||
+		!slices.Contains(evidence.PullRequests, dispatch.BlockerPull{Repo: "acme/widgets", Number: 62}) {
+		t.Fatalf("Dispatch blocker evidence at sequence %d does not name acme/widgets#62: %+v, %v", seq, evidence, err)
+	}
+	r.tick(t)
 	r.awaitMirrored(t, blocker, seq)
 	r.mergeAttributed(t, 61)
 	r.tick(t)
 
 	ctx := cutoverContext(t)
 	var cached bool
-	err := r.dispatchDB.QueryRow(ctx, `select exists (
+	err = r.dispatchDB.QueryRow(ctx, `select exists (
 		select 1 from pull_request_heads where lower(repo) = 'acme/widgets' and number = 62
 	)`).Scan(&cached)
 	if err != nil || cached {
@@ -382,13 +388,29 @@ func TestBlockerMergePullOpenThroughReopenPreventsWindowLive(t *testing.T) {
 	r.wantAcceptance(t, dependent, blocker, "")
 	r.tick(t)
 	r.awaitMirrored(t, blocker, reopened)
-	var known bool
+	var raw json.RawMessage
 	err := r.st.Pool().QueryRow(cutoverContext(t), `
-		select (evidence->>'known')::boolean from blocker_merge_reads
+		select evidence from blocker_merge_reads
 		where project = $1 and issue = $2 and dispatch_seq = $3
-	`, r.cfg.Project, blocker, reopened).Scan(&known)
-	if err != nil || !known {
-		t.Fatalf("no complete merge evidence for %s at reopen %d: known=%v, %v", blocker, reopened, known, err)
+	`, r.cfg.Project, blocker, reopened).Scan(&raw)
+	var read record.BlockerMerge
+	if err != nil {
+		t.Fatalf("read merge evidence for %s at reopen %d: %v", blocker, reopened, err)
+	}
+	if err := json.Unmarshal(raw, &read); err != nil || !read.Known {
+		t.Fatalf("no complete merge evidence for %s at reopen %d: %s, %v", blocker, reopened, raw, err)
+	}
+	since, linked := read.LinkedAt(dependent)
+	if !linked {
+		t.Fatalf("merge evidence for %s at reopen %d omits when %s linked it", blocker, reopened, dependent)
+	}
+	control := read
+	control.Pulls = slices.DeleteFunc(slices.Clone(read.Pulls), func(pull record.BlockerPull) bool { return pull.Number == 45 })
+	if !control.MergedSince(since) {
+		t.Fatalf("merge evidence for %s cannot establish a positive window for #44 even with #45 absent: %s", blocker, raw)
+	}
+	if read.MergedSince(since) {
+		t.Fatalf("merge evidence for %s establishes a window despite #45 being open through the reopen: %s", blocker, raw)
 	}
 	r.wantWaiting(t, dependent, blocker)
 	r.wantAcceptance(t, dependent, blocker, "")

@@ -15,6 +15,9 @@ import (
 )
 
 func (a *Admission) readmitRequest(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, request workflow.Request) error {
+	if a.engine.NeedsTaskRootReopen(stored) && !intake.TaskRootReopened(ctx, stored.Key, o.Seq) {
+		return nil
+	}
 	route, err := a.engine.RouteRequest(ctx, tx, stored, request)
 	if err != nil {
 		return fmt.Errorf("route the request on %s: %w", stored.Key, err)
@@ -30,7 +33,7 @@ func (a *Admission) readmitRequest(ctx context.Context, tx pgx.Tx, stored record
 }
 
 func (a *Admission) readmitHanded(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, request workflow.Request) error {
-	if stored.Phase == phase.Done {
+	if stored.Phase == phase.Done || a.engine.NeedsTaskRootReopen(stored) {
 		return a.readmitRequest(ctx, tx, stored, o, request)
 	}
 	return a.readmit(ctx, tx, stored, o, stored.CarriesRun())
@@ -50,11 +53,14 @@ func requestOn(stored record.Issue, observation intake.DispatchIssue) workflow.R
 }
 
 func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, request workflow.Request) error {
+	carry, err := a.engine.ChangeCarry(ctx, tx, stored)
+	if err != nil {
+		return err
+	}
 	oldTree, oldGeneration := stored.Tree, stored.Generation
 	orphan := !claim.IsTreeRoot(stored.Key, oldTree)
 	var gates map[record.DesignStep]record.DesignGate
 	if orphan {
-		var err error
 		if gates, err = a.leaveTree(ctx, tx, &stored, true); err != nil {
 			return err
 		}
@@ -80,7 +86,7 @@ func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record
 	} else if err := a.endTreeGeneration(ctx, tx, oldTree, oldGeneration); err != nil {
 		return err
 	}
-	started, err := a.engine.StartRequestedChange(ctx, tx, stored.Key, request, workflow.ChangePlace{Tree: stored.Key, Parent: stored.Parent})
+	started, err := a.engine.StartRequestedChange(ctx, tx, stored.Key, request, workflow.ChangePlace{Tree: stored.Key, Parent: stored.Parent, Carry: carry})
 	if err != nil {
 		return fmt.Errorf("start the next change of %s: %w", stored.Key, err)
 	}

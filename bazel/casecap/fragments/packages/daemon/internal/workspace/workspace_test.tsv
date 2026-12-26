@@ -310,7 +310,6 @@
 ["TestStreamCacheTakesNothingFromAnotherRepositorysCache"]	300
 ["TestStreamCacheWaitsForTheRepositoryCacheToBeReady"]	300
 ["TestTaskDirIsBesideTheIssuesWorkspace"]	300
-["TestTheAllHeadReadLeavesOutAMergedHeadOnlyGitHolds"]	300
 ["TestTheBucketDownloadClientRecordsATLSHandshakeTimeout"]	300
 ["TestTheCachesAndTheFillsGitMapPacksInSmallWindows"]	300
 ["TestTheCachesStreamEndsWhenItFallsBelowTheLowSpeedBound"]	300

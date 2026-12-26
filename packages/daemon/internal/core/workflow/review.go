@@ -52,7 +52,8 @@ const (
 	MergeabilityUnknown   = "UNKNOWN"
 	MergeabilityMergeable = "MERGEABLE"
 
-	HeadChecksRunning = "running"
+	HeadChecksRunning   = "running"
+	HeadChecksConcluded = "concluded"
 )
 
 const (
@@ -234,7 +235,7 @@ func mergeOutcomeOf(pr PullRequest, at core.Time) mergeOutcome {
 	switch {
 	case pr.MergeState == MergeStateClean || pr.MergeState == MergeStateUnstable || pr.MergeState == MergeStateHasHooks || pr.MergeState == MergeStateBehind:
 		return mergeEndsRound
-	case pr.MergeState == "", pr.ConflictRead != "" && pr.ConflictRead == pr.Head, pr.Checks == "":
+	case pr.MergeState == "", pr.ConflictRead != "" && pr.ConflictRead == pr.Head, !checkEvidenceOnHead(pr):
 		return mergeWaitsQuietly
 	case pr.MergeState != MergeStateBlocked && pr.MergeState != MergeStateUnknown:
 		return mergeWaitsTold
@@ -254,6 +255,10 @@ func mergeOutcomeOf(pr PullRequest, at core.Time) mergeOutcome {
 		return mergeWaitsToldReviewRequested
 	}
 	return mergeEndsRound
+}
+
+func checkEvidenceOnHead(pr PullRequest) bool {
+	return pr.Checks != "" || pr.EvidenceReadAt == pr.StateReadAt && pr.HeadChecks == HeadChecksConcluded
 }
 
 func nullOutlived(nulls int64, since, last, at core.Time) bool {
@@ -325,18 +330,22 @@ func (st *stepping) approveAttestation(t Task, row Row) bool {
 	var approvals []Attestation
 	for _, id := range inputs {
 		input, _ := taskOf(st.s.Tasks, id)
+		source, ready := attestedRevision(t, input, false)
+		if !ready {
+			return false
+		}
 		a, read := evidenceOf(st.s.Evidence, id, t.ID, t.At)
 		of := a.Entry == entry.Entry && a.Attempt == t.JoinAttempt
 		if read && of && a.Verdict == VerdictFail {
 			return false
 		}
-		read = read && of && a.SourceHead == input.PassedHead && a.ReadHead == head && a.Verdict == VerdictRead
-		constructed := head == input.PassedHead || t.JoinedHead == head && headOf(t.JoinedInputs, id) == input.PassedHead
-		if input.PassedHead == "" || id != t.ID && !stepsPassed(input) || !constructed && !read {
+		read = read && of && a.SourceHead == source && a.ReadHead == head && a.Verdict == VerdictRead
+		constructed := head == source || t.JoinedHead == head && headOf(t.JoinedInputs, id) == source
+		if !constructed && !read {
 			return false
 		}
 		approvals = append(approvals, Attestation{Task: id, Attester: t.ID, Position: t.At, Entry: entry.Entry,
-			Attempt: t.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: VerdictPass, Report: row.Record})
+			Attempt: t.JoinAttempt, SourceHead: source, ReadHead: head, Verdict: VerdictPass, Report: row.Record})
 	}
 	for _, a := range approvals {
 		st.s.Evidence = putAttestation(st.s.Evidence, a)

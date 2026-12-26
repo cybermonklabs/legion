@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -94,11 +93,14 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 			c.TreeEpoch = 0
-			return s.putClaim(ctx, tx, c)
+			var err error
+			c.Over, err = s.putClaim(ctx, tx, c)
+			return err
 		})
 	} else {
-		err = TransactScoped(ctx, s.pool, "admit claim", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-			if supervise.FailedOrRetired(c.State) {
+		checkMovedTree := c.State == supervise.StateFailed || (c.State == supervise.StateQueued && c.Launched())
+		bind := func(ctx context.Context, tx pgx.Tx) error {
+			if checkMovedTree {
 				var tree string
 				err := tx.QueryRow(ctx, `select tree from issues where key = $1 and lower(project) = $2`, c.Issue, c.Project).Scan(&tree)
 				switch {
@@ -119,8 +121,14 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 				return err
 			}
 			c.TreeEpoch = epoch
-			return s.putClaim(ctx, tx, c)
-		})
+			c.Over, err = s.putClaim(ctx, tx, c)
+			return err
+		}
+		if c.Role == claim.RoleArchitect && claim.IsTreeRoot(c.Issue, c.Tree) && !checkMovedTree {
+			err = Transact(ctx, s.pool, bind)
+		} else {
+			err = TransactScoped(ctx, s.pool, "admit claim", treelock.Exclusive(), bind)
+		}
 	}
 	if err != nil {
 		return supervise.Claim{}, fmt.Errorf("admit claim %s: %w", c.Token, err)
@@ -132,12 +140,16 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		return nil
 	}
-	return TransactScoped(ctx, s.pool, "check launch", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	check := func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.CheckWork(ctx, tx, c.Project, c.Tree, c.TreeEpoch); err != nil {
 			return fmt.Errorf("launch claim %s: %w", c.Token, err)
 		}
 		return nil
-	})
+	}
+	if c.Role == claim.RoleArchitect && claim.IsTreeRoot(c.Issue, c.Tree) {
+		return Transact(ctx, s.pool, check)
+	}
+	return TransactScoped(ctx, s.pool, "check launch", treelock.Exclusive(), check)
 }
 
 func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree string, rootGeneration uint64) (treelifecycle.Lifecycle, bool, error) {
@@ -168,7 +180,7 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 		var generation int64
 		var lingering, retroOpen bool
 		if err := tx.QueryRow(ctx, `select generation, linger_until is not null,
-			exists (select 1 from run_retros where tree = $1 and opened_at is not null and ended_at is null)
+			exists (select 1 from retro_lifecycles where tree = $1 and opened_at is not null and ended_at is null)
 			from issues where key = $1 for update`, tree).Scan(&generation, &lingering, &retroOpen); err != nil {
 			return fmt.Errorf("read workflow tree %s: %w", tree, err)
 		}
@@ -205,8 +217,8 @@ func (s *Store) ReserveOperatorTreeCleanup(ctx context.Context, project, tree st
 }
 
 func pendingTreeClaims(ctx context.Context, tx pgx.Tx, project, tree string) ([]string, error) {
-	rows, err := tx.Query(ctx, `select c.token, c.state from claims c where c.project = $1 and c.tree = $2 and not c.retired
-		and not (c.state = any($3) and exists (select 1 from issues i where i.key = c.issue and i.tree <> $2))
+	rows, err := tx.Query(ctx, `select c.token, c.state from claims c where c.project = $1 and c.tree = $2
+		and not c.over and not c.state = any($3)
 		order by c.token`, project, tree, runsNothingStates())
 	if err != nil {
 		return nil, fmt.Errorf("census claims of tree %s: %w", tree, err)
@@ -247,7 +259,7 @@ func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, e
 			return err
 		}
 		if len(pending) > 0 {
-			return wait.Errorf("cleanup of tree %s waits for its claims %s to retire", tree, strings.Join(pending, ", "))
+			return wait.Errorf("cleanup of tree %s waits for its claims %s to stop running", tree, strings.Join(pending, ", "))
 		}
 		return nil
 	})
@@ -258,10 +270,7 @@ func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, e
 		return fmt.Errorf("release the resources of tree %s: %w", tree, err)
 	}
 	return TransactScoped(ctx, s.pool, "confirm tree cleanup", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.ConfirmCleanup(ctx, tx, project, tree, epoch); err != nil {
-			return err
-		}
-		return endTreePausePodHoldsTx(ctx, tx, project, tree, time.Now().UTC())
+		return treelifecycle.ConfirmCleanup(ctx, tx, project, tree, epoch)
 	})
 }
 
@@ -308,7 +317,11 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 			select s.role, s.role from role_steps s
 			join plan_roles r on r.issue = s.issue and r.generation = s.generation and r.role = s.role `+
 				pods.AgentRoleJoinSQL("s")+
-				` where s.agent_key <> 'owner' and (s.agent = '' or `+pods.OfAnotherRoleSQL("s")+`)`),
+				` where s.agent_key <> 'owner' and (s.agent = '' or `+pods.OfAnotherRoleSQL("s")+`)
+			union
+			select c.role, substr(c.token, length('legion-' || c.project || '-' || lower(c.issue) || '-') + 1)
+			from claims c where c.project = $1 and c.issue = $2 and not c.over
+			and exists (select 1 from task_agent_launches l where l.claim_token = c.token and l.ended_at is null)`),
 			project, issue)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
@@ -330,5 +343,23 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 			return nil, fmt.Errorf("%s: %w", what, err)
 		}
 		return agents, nil
+	})
+}
+
+func (s *Store) RunningTaskBranches(ctx context.Context, project, issue string) ([]string, error) {
+	what := fmt.Sprintf("read the branches of the running tasks of %s", issue)
+	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		rows, err := tx.Query(ctx, `select distinct t.branch from plan_tasks t
+			join issues i on i.key = t.issue and i.generation = t.generation
+			where lower(i.project) = $1 and i.key = $2 and t.state = 'running' and t.branch not in ('', $3)
+			order by t.branch`, project, issue, claim.IssueBranch(issue))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		branches, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		return branches, nil
 	})
 }

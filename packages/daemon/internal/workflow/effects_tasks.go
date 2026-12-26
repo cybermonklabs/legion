@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -52,26 +53,18 @@ func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan
 	default:
 		return text, nil
 	}
-	w := Walk{Stored: true, Task: taskID, Branch: row.BranchOf(issue.Key), Steps: steps, Needs: row.Needs}
+	w := Walk{Stored: true, Task: taskID, Branch: row.BranchOf(issue.Key), Steps: steps, Needs: row.Needs, Merges: stored.TaskMerges(taskID)}
 	told, err := planToldOf(issue, stored, taskID)
 	if err != nil {
 		return "", err
 	}
 	told.keepIssueBranchDeleted = keepIssueBranchDeleted(issue, w.Branch, own)
 	told.hasOwnPull = own != nil
-	if !told.implements {
-		merging, _ := stored.MergingTask()
-		w.Merges = taskID == merging
-	}
 	at, err := taskBranchStanding(issue, workPhase, nil, w, place, told)
 	if err != nil {
 		return "", err
 	}
 	if at.offerKind == readInputsOffer {
-		if told.implements {
-			merging, _ := stored.MergingTask()
-			w.Merges = taskID == merging
-		}
 		w.RetroBesideMerge = stored.RetroBesideMerge
 		at.offerHeader = taskStepText(w, plan.Words(record.NamedSteps(steps)), place)
 	}

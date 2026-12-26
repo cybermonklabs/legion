@@ -213,6 +213,16 @@ func fakeOMP() int {
 				return 3
 			}
 			emit(fmt.Sprintf(`{"type":"fake_orphan","pid":%s}`, strings.TrimSpace(string(out))))
+		case "fake_detached_writer":
+			cmd := exec.Command("/bin/sh", "-c", `while printf 'writing\n' >> "$1"; do /bin/sleep 0.05; done`, "writer", frame.Message)
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			if err := cmd.Start(); err != nil {
+				fmt.Fprintf(os.Stderr, "fake omp: start detached writer: %v\n", err)
+				return 3
+			}
+			pid := cmd.Process.Pid
+			_ = cmd.Process.Release()
+			emit(fmt.Sprintf(`{"type":"fake_detached_writer","pid":%d}`, pid))
 		case "fake_exit":
 			code := 0
 			_, _ = fmt.Sscan(frame.Message, &code)

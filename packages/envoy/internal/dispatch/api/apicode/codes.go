@@ -184,6 +184,7 @@ var (
 	DeployCommitUnknown    = both("DEPLOY_COMMIT_UNKNOWN", http.StatusBadRequest)
 	DeployInput            = both("DEPLOY_INPUT", http.StatusBadRequest)
 	DeployNotNewest        = both("DEPLOY_NOT_NEWEST", http.StatusConflict)
+	DeploysOnlyToken       = both("DEPLOYS_ONLY_TOKEN", http.StatusForbidden)
 	// DocNewerContent means the stored tree holds something this build does not know: a node,
 	// mark or typed block that the schema does not name, an undeclared typed-block attribute
 	// or a value its enum does not list. A newer build may have written it during a release.
@@ -683,6 +684,12 @@ var (
 	WebBuildRequired = both("WEB_BUILD_REQUIRED", http.StatusBadRequest)
 )
 
+var (
+	ResultSupersessionConflict  = v2Only("RESULT_SUPERSESSION_CONFLICT", http.StatusConflict)
+	ResultSupersessionForbidden = v2Only("RESULT_SUPERSESSION_FORBIDDEN", http.StatusForbidden)
+	ResultSupersessionInput     = v2Only("RESULT_SUPERSESSION_INPUT", http.StatusBadRequest)
+)
+
 // The refusals of an opened hit, POST /api/v1/search-records/{id}/opened-hits and its /api/v2
 // path, the hit a person opened from a search's answer in the command bar (the api package's
 // search_opened_hits.go). One row serves both versions, so both answer each code alike.
@@ -1029,6 +1036,24 @@ var (
 	// unexpired: none was made for it, it expired, or it was consumed already, once being all a
 	// reservation serves.
 	SessionMoveNotFound = v2Only("SESSION_MOVE_NOT_FOUND", http.StatusNotFound)
+
+	RunReportInput      = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest)
+	RunReportForbidden  = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden)
+	RunReportMissing    = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
+	RunReportConflict   = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
+	WorkflowWaitMissing = v2Only("WORKFLOW_WAIT_NOT_FOUND", http.StatusNotFound)
+
+	CloseInput           = v2Only("CLOSE_INPUT", http.StatusBadRequest)
+	CloseCallerForbidden = v2Only("CLOSE_CALLER_FORBIDDEN", http.StatusForbidden)
+	CloseRevisionStale   = v2Only("CLOSE_REVISION_STALE", http.StatusConflict)
+	CloseChildOpen       = v2Only("CLOSE_CHILD_OPEN", http.StatusConflict)
+	ClosePullRequestOpen = v2Only("CLOSE_PULL_REQUEST_OPEN", http.StatusConflict)
+	CloseDeliveryMissing = v2Only("CLOSE_DELIVERY_MISSING", http.StatusConflict)
+	CloseCheckFailed     = v2Only("CLOSE_CHECK_FAILED", http.StatusConflict)
+	CloseCheckPending    = v2Only("CLOSE_CHECK_PENDING", http.StatusConflict)
+	CloseDefectOpen      = v2Only("CLOSE_DEFECT_OPEN", http.StatusConflict)
+	CloseAskOpen         = v2Only("CLOSE_ASK_OPEN", http.StatusConflict)
+	CloseRequestReused   = v2Only("CLOSE_REQUEST_REUSED", http.StatusConflict)
 
 	RunNeedsPersonCredential = v2Only("RUN_NEEDS_PERSON_CREDENTIAL", http.StatusForbidden)
 	RunModeUnknown           = v2Only("RUN_MODE_UNKNOWN", http.StatusBadRequest)

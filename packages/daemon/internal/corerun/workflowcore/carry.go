@@ -76,6 +76,13 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.JudgeClose(ctx, tx, issue)
 	}},
+	workflow.EffectEnterVerifying: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+		issue, err := c.issue(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		return c.flow.EnterMergedVerification(ctx, tx, issue, f.Step.Task)
+	}},
 	workflow.EffectAwaitChildren: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		on, err := c.owedOn(ctx, tx, subject, f.Owe.Task, f.Owe.Place)
 		if err != nil {
@@ -105,7 +112,7 @@ var carriers = map[workflow.EffectKind]carrier{
 		if f.RestartReason != "" {
 			restart = &record.WaitedStart{StepWaitFrom: phase.Phase(f.RestartFrom), StartMovedBack: true, StartReason: f.RestartReason}
 		}
-		return c.flow.StartCarriedTask(ctx, tx, issue, f.CarriedTask, restart)
+		return c.flow.StartCarriedTask(ctx, tx, issue, f.CarriedTask, restart, f.JoinWaited)
 	}},
 	workflow.EffectTellCloseHolds: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, _ workflow.Effect) error {
 		issue, err := c.issue(ctx, tx, subject)
@@ -365,13 +372,17 @@ func (c Core) queueTakeMerge(ctx context.Context, tx pgx.Tx, subject string, f w
 }
 
 func (c Core) takeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, s start) error {
-	if !s.enters {
-		return fmt.Errorf("take the merge of %s#%d for task %s of %s: the step moved the task into its merge place in no move Save left",
+	if s.on.line.planned && !s.enters {
+		return fmt.Errorf("take the merge of %s#%d for task %s of %s: no matching task move was saved",
 			s.owe.Merge.Repo, s.owe.Merge.Number, s.owe.Step.Task, issue.Key)
 	}
-	_, err := c.flow.EnterStep(ctx, tx, issue, s.owe.Step.Task, s.on.place, s.on.line.phases[s.owe.Step.Place-1], record.PhaseRow{}, false, "", record.ObligationRef{}, 0,
-		time.Time{})
-	return err
+	if err := c.flow.TakeMerge(ctx, tx, issue, s.owe.Step.Task, s.owe.Merge.Repo, int(s.owe.Merge.Number), !s.owe.MergeEarly); err != nil {
+		return err
+	}
+	if s.owe.MergeEarly {
+		return queueReady(ctx, issue.Key, s.owe.Step.Task, claim.RoleMerger)
+	}
+	return nil
 }
 
 func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect, begun record.WaitedStart) error {
@@ -620,6 +631,87 @@ func (e Events) Refused(ctx context.Context, tx pgx.Tx, issue, task string, plac
 		return false, err
 	}
 	return slices.ContainsFunc(refused, func(r refusedStart) bool { return r.on.line.task.Task == task && r.on.place == place }), nil
+}
+
+func (e Events) TaskVerifies(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	_, _, tasks, err := e.loadedTasks(ctx, tx, issue)
+	if err != nil {
+		return false, err
+	}
+	return workflow.ATaskVerifies(tasks), nil
+}
+
+func (e Events) NameVerifyingTask(ctx context.Context, tx pgx.Tx, issue string) error {
+	stood, lines, tasks, err := e.loadedTasks(ctx, tx, issue)
+	if err != nil || stood == nil || stood.OwnState != record.IssueVerifying || len(lines) == 0 || !lines[0].planned ||
+		lines[0].overNamed {
+		return err
+	}
+	var over []string
+	for i, task := range tasks {
+		if task.State == workflow.TaskVerifying {
+			over = append(over, lines[i].task.Task)
+		}
+	}
+	if len(over) != 1 {
+		return nil
+	}
+	return e.core.store.MarkVerifyingOver(ctx, tx, issue, stood.Generation, over[0])
+}
+
+func verifyUnnamedSinks(issue record.Issue, lines []line, tasks []workflow.Task) {
+	if issue.OwnState != record.IssueVerifying || len(lines) == 0 || !lines[0].planned || lines[0].overNamed || workflow.ATaskVerifies(tasks) {
+		return
+	}
+	sinks := doneSinks(lines)
+	for i := range tasks {
+		if slices.Contains(sinks, lines[i].task.Task) {
+			tasks[i].State = workflow.TaskVerifying
+		}
+	}
+}
+
+func doneSinks(lines []line) []string {
+	needed := map[string]bool{}
+	for _, l := range lines {
+		if l.task.State == record.TaskDone {
+			for _, need := range l.task.Needs {
+				needed[need] = true
+			}
+		}
+	}
+	var sinks []string
+	for _, l := range lines {
+		if l.task.State == record.TaskDone && !needed[l.task.Task] {
+			sinks = append(sinks, l.task.Task)
+		}
+	}
+	return sinks
+}
+
+func (e Events) loadedTasks(ctx context.Context, tx pgx.Tx, issue string) (*record.Issue, []line, []workflow.Task, error) {
+	if !claim.IsIssueKey(issue) {
+		return nil, nil, nil, nil
+	}
+	stood, err := e.core.store.Issue(ctx, tx, issue)
+	if err != nil || stood == nil {
+		return nil, nil, nil, err
+	}
+	stored, err := e.core.store.Plan(ctx, tx, issue, stood.Generation)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	lines := linesOf(stored)
+	tasks := make([]workflow.Task, 0, len(lines))
+	for _, l := range lines {
+		task, err := e.core.task(ctx, tx, *stood, l)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		tasks = append(tasks, task)
+	}
+	verifyUnnamedSinks(*stood, lines, tasks)
+	return stood, lines, tasks, nil
 }
 
 func (c Core) oweEntry(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
@@ -977,7 +1069,7 @@ func (c Core) runStarts(ctx context.Context, tx pgx.Tx) (*starts, error) {
 	}
 	for _, task := range slices.Sorted(maps.Keys(q.moves)) {
 		move := q.moves[task]
-		if move.state == workflow.TaskVerifying {
+		if move.state == workflow.TaskDone || move.state == workflow.TaskVerifying {
 			continue
 		}
 		delete(q.moves, task)

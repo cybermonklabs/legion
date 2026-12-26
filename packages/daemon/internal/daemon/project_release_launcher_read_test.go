@@ -21,7 +21,7 @@ func launcherReadRelease(t *testing.T, pods *releasePods, dryRun bool) api.Relea
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
-		Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateRetired}, ""); err != nil {
+		Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateQueued}); err != nil {
 		t.Fatal(err)
 	}
 	pods.sandboxes = []runtime.ProjectSandbox{{Name: launcherReadPod, Kind: runtime.ProjectSandboxIssue, Issue: "LEGION-208",
@@ -78,12 +78,12 @@ func TestProjectReleaseReadsAPodWithNoRunningRoleThroughItsLauncher(t *testing.T
 					t.Errorf("dry run %v: the pod's launcher read %v and a role's shim %d times, want the launcher once and no shim: no role process runs there",
 						dryRun, launcherReads, reads)
 				}
-				if want := []string{"LEGION-208"}; dryRun {
+				if want := []string{launcherReadPod}; dryRun {
 					if len(deleted) != 0 {
-						t.Errorf("the dry run deleted the pods of %v, want none", deleted)
+						t.Errorf("the dry run deleted the Sandboxes %v, want none", deleted)
 					}
 				} else if !slices.Equal(deleted, want) {
-					t.Errorf("the release deleted the pods of %v, want %v", deleted, want)
+					t.Errorf("the release deleted the Sandboxes %v, want %v", deleted, want)
 				}
 			}
 		})
