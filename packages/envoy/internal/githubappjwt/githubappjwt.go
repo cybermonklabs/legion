@@ -59,19 +59,29 @@ func Sign(iss string, key *rsa.PrivateKey, now time.Time) (string, error) {
 }
 
 func SignWith(ctx context.Context, iss string, s Signer, now time.Time) (string, error) {
-	claims, err := json.Marshal(map[string]any{
+	return SignClaimsWith(ctx, map[string]string{"alg": "RS256", "typ": "JWT"}, map[string]any{
 		"iat": now.Add(-time.Minute).Unix(),
 		"exp": Expires(now).Unix(),
 		"iss": iss,
-	})
+	}, s)
+}
+
+// SignClaimsWith encodes the protected header and claims as a compact RS256 JWT and
+// gives s the hash of the signing input.
+func SignClaimsWith(ctx context.Context, header, claims any, s Signer) (string, error) {
+	headerJSON, err := json.Marshal(header)
+	if err != nil {
+		return "", fmt.Errorf("encode JWT header: %w", err)
+	}
+	claimsJSON, err := json.Marshal(claims)
 	if err != nil {
 		return "", fmt.Errorf("encode JWT claims: %w", err)
 	}
-	signing := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`)) +
-		"." + base64.RawURLEncoding.EncodeToString(claims)
+	signing := base64.RawURLEncoding.EncodeToString(headerJSON) +
+		"." + base64.RawURLEncoding.EncodeToString(claimsJSON)
 	signature, err := s.SignRS256(ctx, sha256.Sum256([]byte(signing)))
 	if err != nil {
-		return "", fmt.Errorf("sign app JWT: %w", err)
+		return "", fmt.Errorf("sign JWT: %w", err)
 	}
 	return signing + "." + base64.RawURLEncoding.EncodeToString(signature), nil
 }
