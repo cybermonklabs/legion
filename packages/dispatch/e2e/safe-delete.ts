@@ -137,10 +137,14 @@ export function documentText(doc: Y.Doc): string {
 }
 
 export async function readCompleteStoredDocument(id: string): Promise<Y.Doc> {
-  const { above, doc } = await readStored(id);
+  const { above, doc, rows } = await readStored(id);
   if (above !== 0) {
     doc.destroy();
     throw new Error(`UNKNOWN: ${id} has ${above} stored updates above the checkpoint ceiling`);
+  }
+  if (rows.length === 0) {
+    doc.destroy();
+    throw new Error(`UNKNOWN: doc_updates returned no stored rows for ${id}`);
   }
   return doc;
 }

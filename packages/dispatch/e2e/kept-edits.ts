@@ -37,9 +37,10 @@ export interface StoredEditRow {
 
 const pendingDatabase = "dispatch-pending-edits";
 const editsStore = "edits";
+const keptPrefix = "\u0001";
 
 export function keptKey(id: string): string {
-  return `\u0001${id}`;
+  return `${keptPrefix}${id}`;
 }
 
 export function rowName(row: Pick<StoredEditRow, "clientId" | "seq">): string {
@@ -351,6 +352,29 @@ export async function deleteRows(page: Page, rows: readonly StoredEditRow[]): Pr
   );
 }
 
+export function hasSavedEdit(held: readonly StoredEditRow[], original: StoredEditRow): boolean {
+  const keptId = original.artifactId.startsWith(keptPrefix)
+    ? original.artifactId
+    : keptKey(original.artifactId);
+  return held.some(
+    (row) =>
+      (row.artifactId === original.artifactId || row.artifactId === keptId) &&
+      row.clientId === original.clientId &&
+      row.seq === original.seq &&
+      row.update.length === original.update.length &&
+      row.update.every((byte, index) => byte === original.update[index])
+  );
+}
+
+export async function missingSavedEdits(
+  page: Page,
+  id: string,
+  rows: readonly StoredEditRow[]
+): Promise<string[]> {
+  const held = await storedRows(page, id);
+  return rows.filter((row) => !hasSavedEdit(held, row)).map(rowName);
+}
+
 export async function missingRows(
   page: Page,
   id: string,
@@ -386,7 +410,7 @@ export async function rowsStay(
   why: string
 ): Promise<void> {
   for (const deadline = Date.now() + ROWS_WATCH_MS; Date.now() < deadline; ) {
-    expect(await missingRows(page, id, rows), why).toEqual([]);
+    expect(await missingSavedEdits(page, id, rows), why).toEqual([]);
     await sleep(100);
   }
 }
@@ -622,14 +646,15 @@ export async function rowsNotStored<Row extends Pick<StoredEditRow, "update">>(
 export async function clocksNotKept(
   page: Page,
   id: string,
-  rows: readonly Pick<StoredEditRow, "update">[]
+  rows: readonly StoredEditRow[]
 ): Promise<string[]> {
-  const wanted = rowClocks(rows);
-  const kept = new Set([
-    ...(await storedUpdates(id)).flatMap(itemClocks),
-    ...(await storedRows(page, id)).flatMap((row) => itemClocks(Uint8Array.from(row.update))),
-  ]);
-  return wanted.filter((clock) => !kept.has(clock));
+  if (rows.length === 0) throw new Error("no original saved rows to look for");
+  const held = await storedRows(page, id);
+  const stored = new Set((await storedUpdates(id)).flatMap(itemClocks));
+  return rows.flatMap((row) => {
+    const clocks = rowClocks([row]);
+    return hasSavedEdit(held, row) ? [] : clocks.filter((clock) => !stored.has(clock));
+  });
 }
 
 export function holdDocumentInventory(

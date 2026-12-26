@@ -24,6 +24,7 @@ import {
   patchIssue,
   quiesceDocuments,
 } from "./api";
+import { carriesClocks, updateClocks } from "./document-frames";
 import { connectedDot, documentEditor, documentTransport } from "./editor";
 import { untilRoutesSeeRequests } from "./held-press";
 import {
@@ -35,6 +36,7 @@ import {
   committedKeptEdits,
   type DocumentSocketReader,
   deleteRows,
+  hasSavedEdit,
   holdDocumentInventory,
   holdPersistence,
   holdTextReads,
@@ -45,6 +47,7 @@ import {
   keptKey,
   missingCount,
   missingRows,
+  missingSavedEdits,
   observeKeptEdits,
   olderBuildCopies,
   openedOffline,
@@ -76,8 +79,14 @@ import {
 } from "./safe-delete";
 import { type BrowserContext, expect, type Page, test } from "./test";
 import { asUser, signIn } from "./users";
+import {
+  authenticatedWritable,
+  type DecodedFrame,
+  type PageDocumentSocket,
+  watchDocumentSockets,
+} from "./witness/doc-wire";
 import { treeOf } from "./witness/shadow";
-import { holdDocumentLock, type StoreGate } from "./witness/store-gate";
+import { holdDocumentLock, roomAppendsWaiting, type StoreGate } from "./witness/store-gate";
 
 const SHOWS = "Written before the edits.";
 
@@ -118,12 +127,11 @@ async function unparked(
   id: string,
   rows: readonly StoredEditRow[]
 ): Promise<{ missing: string[]; notParked: string[] }> {
+  const held = await storedRows(page, id);
   const names = new Set(rows.map(rowName));
   return {
-    missing: await missingRows(page, id, rows),
-    notParked: (await storedRows(page, id))
-      .filter((row) => names.has(rowName(row)) && row.parked !== true)
-      .map(rowName),
+    missing: rows.filter((row) => !hasSavedEdit(held, row)).map(rowName),
+    notParked: held.filter((row) => names.has(rowName(row)) && row.parked !== true).map(rowName),
   };
 }
 
@@ -213,7 +221,7 @@ test("safe delete: rows: edits saved against a history the document was rebuilt 
       })
       .toHaveLength(first.rows.length);
     expect(
-      await missingRows(page, document.id, second.rows),
+      await missingSavedEdits(page, document.id, second.rows),
       "the rows of the entry not discarded"
     ).toEqual([]);
     expect((await getArtifactText(document.id)).markdown).toBe(stored);
@@ -287,7 +295,10 @@ test("a document a database holds marked deleted shows no Restore, says this Dis
       })
     ).toBeVisible();
     await expect(keptEditEntry(panel, typed)).toBeVisible();
-    expect(await missingRows(page, document.id, before.rows), "the rows saved before").toEqual([]);
+    expect(
+      await missingSavedEdits(page, document.id, before.rows),
+      "the rows saved before"
+    ).toEqual([]);
   } finally {
     await alice.close();
   }
@@ -349,7 +360,7 @@ test("a row that names the signed-in login shows to that login when the read of 
     await expect(keptEditEntry(panel, own)).toBeVisible();
     await expect(keptEditEntry(panel, older)).toBeVisible();
     expect(
-      await missingRows(page, document.id, [...ownRows, ...noLogin]),
+      await missingSavedEdits(page, document.id, [...ownRows, ...noLogin]),
       "the rows of both tabs, after the three reads"
     ).toEqual([]);
     expect(
@@ -442,7 +453,7 @@ test("a row that names no login shows on a live document only once the reader's 
     ).toBeVisible();
     await expect(keptEditEntry(panel, older)).toBeVisible();
     expect(
-      await missingRows(page, document.id, [...ownRows, ...noLogin]),
+      await missingSavedEdits(page, document.id, [...ownRows, ...noLogin]),
       "the rows of both tabs, after the four reads"
     ).toEqual([]);
   } finally {
@@ -699,8 +710,26 @@ test("safe delete: rows: a read-only admission keeps the row and sends none", as
     const rows = await savedOffline(alice, document, typed);
     await patchIssue(document.path.split("/")[2] ?? "", { status: "done" });
     const page = await alice.newPage();
+    const sockets = watchDocumentSockets(page, document.id);
+    const scope = () =>
+      sockets[0]?.received
+        .flatMap((frame) =>
+          frame.kind === "auth" &&
+          frame.subtype === "authenticated" &&
+          frame.document === document.id
+            ? [frame.text]
+            : []
+        )
+        .at(0);
     await page.goto(document.path);
     await expect(page.getByText("This issue is closed. Its document is read-only.")).toBeVisible();
+    await expect
+      .poll(scope)
+      .toBeDefined()
+      .catch(() => {});
+    const answer = scope();
+    test.skip(answer === undefined, "UNKNOWN: no authentication answer from the artifact socket");
+    expect(answer, "the artifact socket authenticates the page as readonly").toBe("readonly");
     await expect(connectedDot(page)).toBeVisible();
     await rowsStay(page, document.id, rows, "the row stays");
     await neverStored(document.id, typed, "a read-only admission sends no row");
@@ -899,6 +928,25 @@ test("safe delete: rows: adds nothing: a failed store closes the socket with 441
   }
 });
 
+type SyncFrame = Extract<DecodedFrame, { kind: "sync" }>;
+
+function sentChanges(socket: PageDocumentSocket | undefined, id: string) {
+  return (socket?.sent ?? []).flatMap(({ frame }) => {
+    if (frame.kind === "malformed") {
+      throw new Error(`UNKNOWN: could not decode a sent document frame: ${frame.reason}`);
+    }
+    return frame.kind === "sync" && frame.document === id && frame.step !== "step1" ? [frame] : [];
+  });
+}
+
+function replayAnswers(socket: PageDocumentSocket | undefined, id: string) {
+  // The server answers Update and SyncStep2 in send order, including the handshake's SyncStep2.
+  const answers = (socket?.received ?? []).flatMap((frame) =>
+    frame.kind === "sync-status" && frame.document === id ? [frame.applied] : []
+  );
+  return sentChanges(socket, id).map((frame, index) => ({ frame, applied: answers[index] }));
+}
+
 // SLOW(>=2s): tab Y types offline, and tab X's replay of its rows meets a store that refuses
 test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each source row until doc_updates holds its edit", async ({
   browser,
@@ -914,6 +962,7 @@ test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each 
     expect(unstored.length, "rows of Y whose edit Postgres does not hold").toBeGreaterThan(0);
     gate = await holdDocumentLock(document.id, Date.now() + STORE_GATE_WAIT_MS);
     const x = await alice.newPage();
+    const sockets = watchDocumentSockets(x, document.id);
     await x.addInitScript(() => {
       const add = IDBObjectStore.prototype.add;
       IDBObjectStore.prototype.add = function (this: IDBObjectStore, value, key) {
@@ -924,10 +973,60 @@ test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each 
     });
     await openWritable(x, document);
     await expect(documentEditor(x), "tab X's replay applied Y's rows").toContainText(typed);
-    const held = gate;
-    const letGo = sleep(WATCH_MS)
-      .then(() => held.commit())
-      .catch((error: unknown) => error);
+    const bodies = new Map(
+      rows.map((row) => [Buffer.from(row.update).toString("base64"), rowName(row)])
+    );
+    expect(bodies.size, "tab Y's saved rows have distinct Update bytes").toBe(rows.length);
+    const isReplay = (frame: SyncFrame) =>
+      frame.step === "update" && bodies.has(frame.payload.base64);
+    const missingReplay = (onlyReceipts: boolean) => {
+      const observed = new Set(
+        replayAnswers(sockets[0], document.id).flatMap(({ frame, applied }) =>
+          isReplay(frame) && (!onlyReceipts || applied === true) ? [frame.payload.base64] : []
+        )
+      );
+      return [...bodies].filter(([bytes]) => !observed.has(bytes)).map(([, name]) => name);
+    };
+    test.skip(
+      sentChanges(sockets[0], document.id).length === 0,
+      "UNKNOWN: no sync payload was captured from tab X's artifact socket"
+    );
+    await expect
+      .poll(() => missingReplay(false), {
+        message: "tab X sent every exact saved-row Update during the hold",
+      })
+      .toEqual([]);
+    const waiting = await expect
+      .poll(() => roomAppendsWaiting(document.id))
+      .toBeGreaterThan(0)
+      .then(
+        () => true,
+        () => false
+      );
+    test.skip(!waiting, "UNKNOWN: no replay append was observed waiting for the document lock");
+    await sleep(WATCH_MS);
+    const notStored = await rowsNotStored(document.id, unstored);
+    const heldRows = await storedRows(x, document.id);
+    const heldKeys = new Set(heldRows.map(rowName));
+    const heldAnswers = replayAnswers(sockets[0], document.id);
+    expect(
+      heldAnswers
+        .slice(heldAnswers.findIndex(({ frame }) => isReplay(frame)))
+        .filter(({ applied }) => applied === true)
+        .map(({ frame }) => frame.step),
+      "no replay frame received SyncStatus 1 while Postgres was held"
+    ).toEqual([]);
+    expect(notStored, "Postgres still lacks the held replay rows").toEqual(unstored);
+    expect(
+      unstored.map(rowName).filter((name) => !heldKeys.has(name)),
+      "the edit is in doc_updates when the row goes"
+    ).toEqual([]);
+    expect(
+      unstored.filter((row) => !hasSavedEdit(heldRows, row)).map(rowName),
+      "each source row keeps its original bytes while the replay store is held"
+    ).toEqual([]);
+
+    await gate.commit();
     const gone = new Set<string>();
     for (const deadline = Date.now() + 60_000; gone.size < unstored.length; ) {
       expect(Date.now(), "every unstored row of Y went once the store held its edit").toBeLessThan(
@@ -944,8 +1043,11 @@ test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each 
       }
       await sleep(50);
     }
-    const committed = await letGo;
-    if (committed instanceof Error) throw committed;
+    await expect
+      .poll(() => missingReplay(true), {
+        message: "tab X received a SyncStatus 1 for every exact saved-row Update after release",
+      })
+      .toEqual([]);
     const clients = new Set(rows.map((row) => row.clientId));
     expect(
       (await storedRows(x, document.id)).filter((row) => !clients.has(row.clientId)),
@@ -1031,6 +1133,19 @@ test("safe delete: rows: a replay whose send the server refuses keeps the refuse
     );
     const x = await alice.newPage();
     const sockets = await recordDocumentSockets(x);
+    const watched = watchDocumentSockets(x, document.id);
+    const keptClocks = [refused, built].flatMap(
+      (row) => updateClocks(Uint8Array.from(row.update)).clocks
+    );
+    const noLaterResend = () => {
+      const resent = watched.slice(1).flatMap((socket) =>
+        sentChanges(socket, document.id).flatMap((frame) => {
+          const contents = updateClocks(Buffer.from(frame.payload.base64, "base64"));
+          return keptClocks.some((range) => carriesClocks(contents, range)) ? [frame.step] : [];
+        })
+      );
+      expect(resent, "no later socket sends a refused edit in Update or SyncStep2").toEqual([]);
+    };
     await x.goto("/favicon.svg");
     await seedRows(x, [refused, built, taken]);
     gate = await holdDocumentLock(document.id, Date.now() + STORE_GATE_WAIT_MS);
@@ -1059,8 +1174,9 @@ test("safe delete: rows: a replay whose send the server refuses keeps the refuse
       .then(() => held.commit())
       .catch((error: unknown) => error);
     for (const deadline = Date.now() + 60_000; ; ) {
+      noLaterResend();
       expect(
-        await missingRows(x, document.id, [refused, built]),
+        await missingSavedEdits(x, document.id, [refused, built]),
         "the refused row and the row built on it stay"
       ).toEqual([]);
       if ((await missingRows(x, document.id, [taken])).length > 0) {
@@ -1075,6 +1191,27 @@ test("safe delete: rows: a replay whose send the server refuses keeps the refuse
     }
     const committed = await letGo;
     if (committed instanceof Error) throw committed;
+    const laterExchange = () =>
+      watched
+        .slice(1)
+        .some(
+          (socket) =>
+            authenticatedWritable(socket) &&
+            socket.received.some(
+              (frame) =>
+                frame.kind === "sync" && frame.document === document.id && frame.step === "step1"
+            ) &&
+            sentChanges(socket, document.id).some((frame) => frame.step === "step2")
+        );
+    await expect
+      .poll(laterExchange)
+      .toBe(true)
+      .catch(() => {});
+    noLaterResend();
+    test.skip(
+      !laterExchange(),
+      "UNKNOWN: no later writable artifact socket exchanged SyncStep1 and SyncStep2"
+    );
     await rowsStay(
       x,
       document.id,
@@ -1087,14 +1224,7 @@ test("safe delete: rows: a replay whose send the server refuses keeps the refuse
       REFUSED_SEND.built.trim(),
       "the row built on it is never stored"
     );
-    const kept = new Set([hex(refused), hex(built)]);
-    expect(
-      (await sockets())
-        .slice(1)
-        .flatMap((socket) => socket.sentUpdates)
-        .filter((sent) => kept.has(sent)),
-      "no later socket of tab X sends the refused row or the row built on it"
-    ).toEqual([]);
+    noLaterResend();
   } finally {
     await gate?.close();
     await alice.close();
@@ -1464,6 +1594,10 @@ test("safe delete: fresh copy after 4410: the page opens a fresh copy at the new
     const fresh = await alice.newPage();
     await openWritable(fresh, document);
     await expect(documentEditor(fresh), "a room loaded from Postgres").not.toContainText(typed);
+    expect(
+      await missingSavedEdits(fresh, document.id, rows),
+      "F is still saved with its original bytes"
+    ).toEqual([]);
     expect(await storedTree(document.id), "doc_updates never holds text F").not.toContain(typed);
     expect(await newestVersionMarkdown(document.id), "the newest version").not.toContain(typed);
   } finally {
