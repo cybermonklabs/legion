@@ -104,6 +104,32 @@ func sameShape(t *testing.T, tree json.RawMessage) json.RawMessage {
 	return encoded
 }
 
+func TestIssueTreeCarriesNodeDisplayTreesOnlyUnderTheHeader(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createTestProject(t, handler, "TREE")
+	root := createAtCutIssue(t, handler, "TREE", "Root title", nil)
+	createAtCutIssue(t, handler, "TREE", "Child title", map[string]any{"parent": root})
+	createThreadComment(t, handler, root, map[string]any{"body": "Read the **stored** comment."}, "alice")
+
+	path := "/api/v2/issues/" + root + "/tree"
+	for _, tc := range []struct{ name, query, node, text string }{
+		{"root", "", "0", "Root title"},
+		{"comment", "", "1", "Read the **stored** comment."},
+		{"child", "?kind=issue&branch=" + root, "0", "Child title"},
+		{"plan", "?view=plan", "0", "Root title"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := path + tc.query
+			textPath := "nodes." + tc.node + ".text"
+			if got, ok := valueAt(t, treesRequest(t, handler, target, false), textPath); !ok || string(got) != strconv.Quote(tc.text) {
+				t.Fatalf("GET %s: %s = %s, want %q", target, textPath, got, tc.text)
+			}
+			requireDisplayTree(t, handler, target, textPath, "nodes."+tc.node+".text_tree")
+		})
+	}
+}
+
 // Every route class the dashboard reads stored text from carries that text's display tree beside
 // it when, and only when, the request holds `Dispatch-Trees: 1`, and the tree is the one
 // pmdoc.ReadForDisplay makes of exactly that text, and the document the route table emits
