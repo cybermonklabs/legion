@@ -43,6 +43,12 @@ func (s *server) ensureSearchTermStats() {
 	s.refreshStats(s.lifetime)
 	s.refreshTerms(s.lifetime)
 	regressionAllowedOrigin[func(regressionContextCarrier)](s, context.Background())
+	regressionFields.only = context.Background()
+	regressionFields.only = context.WithValue(regressionFields.only, regressionFieldKey{}, 1)
+	regressionFields.only = context.WithValue(regressionFields.only, regressionFieldKey{}, 2)
+	regressionFields.mixed = context.Background()
+	regressionFields.mixed = context.WithValue(regressionFields.mixed, regressionFieldKey{}, 1)
+	regressionFields.mixed = context.WithValue(regressionFields.mixed, regressionFieldKey{}, 2)
 }
 
 // refreshStats is handed a context made in an allowed function and one made in another.
@@ -53,4 +59,8 @@ func (s *server) refreshStats(ctx context.Context) {
 // refreshTerms is handed only the context the allowed function makes.
 func (s *server) refreshTerms(ctx context.Context) {
 	commit(s.pool.Begin(ctx))
+}
+
+func regressionWriteMixedField() {
+	regressionFields.mixed = context.Background()
 }

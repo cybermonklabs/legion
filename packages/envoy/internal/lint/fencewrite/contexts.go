@@ -37,6 +37,21 @@ type root struct {
 	in   *program.Func
 }
 
+type originEvaluation struct {
+	*contexts
+	memo map[fieldDepth]fieldResult
+}
+
+type fieldDepth struct {
+	key   string
+	depth int
+}
+
+type fieldResult struct {
+	reached bool
+	picked  *root
+}
+
 func newContexts(p *program.Program, guard *keyedwrite.Guard, reached []*program.Func) *contexts {
 	c := &contexts{p: p, guard: guard, reached: reached, fields: map[string][]fieldWrite{}, values: map[param][]*program.Func{}, notRequest: map[param]map[*program.Func]*root{}}
 	for _, fn := range p.Functions {
@@ -161,17 +176,46 @@ func (c *contexts) prefer(picked, made *root) *root {
 }
 
 func (c *contexts) origin(pkg *program.Package, origins []program.Origin, env map[param]*root, depth int) *root {
+	evaluation := originEvaluation{contexts: c}
+	return evaluation.origin(pkg, origins, env, depth)
+}
+
+func (e *originEvaluation) origin(pkg *program.Package, origins []program.Origin, env map[param]*root, depth int) *root {
 	var picked *root
 	for _, o := range origins {
-		picked = c.prefer(picked, c.one(pkg, o, env, depth))
-		if picked != nil && !c.guard.Allowed(picked.in) {
+		picked = e.prefer(picked, e.one(pkg, o, env, depth))
+		if picked != nil && !e.guard.Allowed(picked.in) {
 			return picked
 		}
 	}
 	return picked
 }
 
-func (c *contexts) one(pkg *program.Package, o program.Origin, env map[param]*root, depth int) *root {
+func (e *originEvaluation) field(key string, depth int) fieldResult {
+	at := fieldDepth{key: key, depth: depth}
+	if completed, ok := e.memo[at]; ok {
+		return completed
+	}
+	var result fieldResult
+	for _, written := range e.fields[key] {
+		if !e.guard.Reaches(written.fn) {
+			continue
+		}
+		result.reached = true
+		result.picked = e.prefer(result.picked, e.origin(written.fn.Package, written.origins, nil, depth+1))
+		if result.picked != nil && !e.guard.Allowed(result.picked.in) {
+			break
+		}
+	}
+	if e.memo == nil {
+		e.memo = map[fieldDepth]fieldResult{}
+	}
+	e.memo[at] = result
+	return result
+}
+
+func (e *originEvaluation) one(pkg *program.Package, o program.Origin, env map[param]*root, depth int) *root {
+	c := e.contexts
 	if depth > derivations {
 		return c.at(pkg, o, "a derivation too deep to follow")
 	}
@@ -194,30 +238,19 @@ func (c *contexts) one(pkg *program.Package, o program.Origin, env map[param]*ro
 		}
 		return nil
 	case program.FromField:
-		reached := 0
-		var picked *root
-		for _, written := range c.fields[pkg.Strings[o.Var]] {
-			if !c.guard.Reaches(written.fn) {
-				continue
-			}
-			reached++
-			picked = c.prefer(picked, c.origin(written.fn.Package, written.origins, nil, depth+1))
-			if picked != nil && !c.guard.Allowed(picked.in) {
-				break
-			}
-		}
-		if reached == 0 {
+		result := e.field(pkg.Strings[o.Var], depth)
+		if !result.reached {
 			return c.at(pkg, o, "the field "+o.What+", which no reached function fills")
 		}
-		if picked != nil {
-			return &root{c.place(pkg, o.At, "the field "+o.What) + ", filled from " + picked.what, picked.in}
+		if result.picked != nil {
+			return &root{c.place(pkg, o.At, "the field "+o.What) + ", filled from " + result.picked.what, result.picked.in}
 		}
 		return nil
 	case program.FromCall:
 		bodies := c.p.Resolve(pkg, o.Callee)
 		if len(bodies) == 0 {
 			if len(o.Args) > 0 {
-				return c.origin(pkg, o.Args[0].Origins, env, depth+1)
+				return e.origin(pkg, o.Args[0].Origins, env, depth+1)
 			}
 			return c.at(pkg, o, c.p.Callee(pkg, o.Callee)+"(), which takes no context")
 		}
@@ -229,9 +262,9 @@ func (c *contexts) one(pkg *program.Package, o program.Origin, env map[param]*ro
 			} else {
 				inner := map[param]*root{}
 				for _, argument := range o.Args {
-					inner[param{body, argument.Index}] = c.origin(pkg, argument.Origins, env, depth+1)
+					inner[param{body, argument.Index}] = e.origin(pkg, argument.Origins, env, depth+1)
 				}
-				made = c.origin(body.Package, body.Function.ContextResults, inner, depth+1)
+				made = e.origin(body.Package, body.Function.ContextResults, inner, depth+1)
 			}
 			picked = c.prefer(picked, made)
 			if picked != nil && !c.guard.Allowed(picked.in) {
@@ -240,7 +273,7 @@ func (c *contexts) one(pkg *program.Package, o program.Origin, env map[param]*ro
 		}
 		return picked
 	case program.FromStep:
-		if c.origin(pkg, o.Of, env, depth+1) != nil {
+		if e.origin(pkg, o.Of, env, depth+1) != nil {
 			return c.at(pkg, o, "store.WithFenceStep with a step that is not the request's")
 		}
 		return nil

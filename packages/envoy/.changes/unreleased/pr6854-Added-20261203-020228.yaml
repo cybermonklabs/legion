@@ -82,6 +82,8 @@ body: |-
   origins at both method layouts rather than dropping their obligations.
   An exempt context origin cannot hide an independent non-exempt origin; exempt-only origins
   retain their existing treatment.
+  Recursive context-field derivations reuse completed field-and-depth reductions within one
+  origin evaluation, preserving later non-exempt origins without repeating the same branches.
   Every SQL-carrier parameter is checked at its actual invocation, so a later SELECT cannot hide
   an earlier write and handing a callback over is not mistaken for calling it.
   Unresolvable interface-valued route callbacks are reported as unreadable; `fencewriter` reports

@@ -506,3 +506,20 @@ func (s *server) postMixedAllowed(w http.ResponseWriter, r *http.Request) {
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/mixed-allowed", Handler: s.postMixedAllowed, Scope: scopeProject, Versions: onlyV2}
 })
+
+type regressionFieldKey struct{}
+
+var regressionFields struct {
+	only  context.Context
+	mixed context.Context
+}
+
+func (s *server) postRecurringFields(w http.ResponseWriter, r *http.Request) {
+	commit(s.pool.Begin(regressionFields.only))
+	regressionWriteMixedField()
+	commit(s.pool.Begin(regressionFields.mixed))
+}
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/recurring-fields", Handler: s.postRecurringFields, Scope: scopeProject, Versions: onlyV2}
+})

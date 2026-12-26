@@ -173,7 +173,7 @@ func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 		tx("api/sessions.go", 24, "api.server.postSession", background("api/sessions.go", 24)),
 		tx("api/sessions.go", 26, "api.server.postSession", background("api/sessions.go", 26)),
 		tx("api/sessions.go", 29, "api.server.postSession", background("api/sessions.go", 29)),
-		tx("api/sessions.go", 50, "api.server.refreshStats", "the parameter ctx, which api.server.postSession's call at internal/dispatch/api/sessions.go:28, which hands it "+background("api/sessions.go", 28)),
+		tx("api/sessions.go", 56, "api.server.refreshStats", "the parameter ctx, which api.server.postSession's call at internal/dispatch/api/sessions.go:28, which hands it "+background("api/sessions.go", 28)),
 		tx("docs/docs.go", 16, "docs.Service.Apply", "the parameter ctx, which api.server.postSession's call at internal/dispatch/api/sessions.go:22, which hands it "+background("api/sessions.go", 22)),
 		tx("docs/docs.go", 70, "docs.Service.removeRoom", "the parameter ctx, which the function literal at internal/dispatch/docs/docs.go:58 in docs.Service.closeElsewhere's call at internal/dispatch/docs/docs.go:59, "+
 			"which hands it "+background("docs/docs.go", 59)),
@@ -291,6 +291,7 @@ func TestRelevantDatabaseSelectionsAreRefused(t *testing.T) {
 		at("api/method_selections.go", 456, "api.server.beginCarrierContext", "a transaction of the shared pool on a context that is not the request's"),
 		at("api/method_selections.go", 472, "api.regressionUnknownFuncContext", "a transaction of the shared pool on a context that is not the request's"),
 		at("api/method_selections.go", 495, "api.server.regressionMixedAllowed", "a transaction of the shared pool on a context that is not the request's"),
+		at("api/method_selections.go", 520, "api.server.postRecurringFields", "a transaction of the shared pool on a context that is not the request's"),
 	}
 	slices.Sort(want)
 	linttest.Expect(t, got, want...)
