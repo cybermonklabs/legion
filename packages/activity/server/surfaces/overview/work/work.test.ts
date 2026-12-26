@@ -38,6 +38,9 @@ type Snapshot = {
   title: string;
   status: string;
   owner: string;
+  priority: number | null;
+  resolvedPriority: number | null;
+  claimed: boolean;
   ancestors: string[];
   blockers: string[];
   labels: string[];
@@ -64,6 +67,9 @@ const issue = (
   title: `Title for ${key}`,
   status: state,
   owner: "owner@example.test",
+  priority: null,
+  resolvedPriority: null,
+  claimed: false,
   ancestors: options.parents ?? [],
   blockers: options.blocked ?? [],
   labels: options.labels ?? [],
@@ -547,7 +553,22 @@ test("the contract refuses a date without a passing test or with an unavailable 
     },
     prerequisiteChain: [],
     history: null,
-    claims: { counts: claim, series: claim, forecast: claim, workThrough: claim },
+    shouldMove: {
+      checkpoint: iso(from),
+      count: 0,
+      unclaimed: 0,
+      priorityUnknown: 0,
+      note: null,
+      rows: [],
+      next: null,
+    },
+    claims: {
+      counts: claim,
+      series: claim,
+      forecast: claim,
+      shouldMove: claim,
+      workThrough: claim,
+    },
   };
   const passing = { ...validation, covered: 14, coverage: 0.7 };
   const forecast = (value: unknown) => workSchema.safeParse({ ...work, forecast: value }).success;

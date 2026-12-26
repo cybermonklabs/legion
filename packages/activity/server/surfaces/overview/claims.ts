@@ -27,6 +27,8 @@ export interface OverviewSources {
   overview: SourceState;
   /** S5: the Pulls surface. */
   pulls: SourceState;
+  /** S10: the production tables, which say which running builds hold each merge. */
+  deploys?: SourceState;
   /** S9: the Timeline's prepared session hours, set once a read of them has answered. */
   hours?: SourceState;
   /** S7: the host receipts the route reads, read only while the session periods are current. */
@@ -44,6 +46,9 @@ export interface OverviewSources {
    * are not on it. An issue with no record at the cut is unknown to every open-work figure, which
    * the counts already state, so it is not one of these. */
   priorityUnknown?: number;
+  /** S10: the merges of the check-in the production step cannot place, once it has answered,
+   * with how many merges each reason covers. Such a merge is never waiting for a deploy. */
+  productionNotKnown?: { merges: number; reasons: { reason: string; merges: number }[] };
 }
 
 /** What a claim needs from the request besides its sources. */
@@ -328,7 +333,7 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     shouldMove: figure(work, [overview], noIssues ?? missing(overview, workData), [
       workData,
       sources.priorityUnknown
-        ? `${count(sources.priorityUnknown)} issues of the selection have no known priority at ${time(to)}, so this list can miss some of them.`
+        ? `${count(sources.priorityUnknown)} ${sources.priorityUnknown === 1 ? "issue of the selection has" : "issues of the selection have"} no known priority at ${time(to)}, so this list can miss some of them.`
         : null,
     ]),
     // The hosts figure already says once that the lists leave out work on a lagging host, and

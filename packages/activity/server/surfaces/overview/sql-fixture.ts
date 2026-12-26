@@ -71,6 +71,7 @@ type DispatchEvent = {
   payload: Record<string, unknown>;
 };
 
+const held = (at: number) => ({ actor: { id: agent, kind: "session" }, at: seconds(at) });
 const snapshot = (key: string, fields: Record<string, unknown>) => ({
   key,
   project: "DEMO",
@@ -81,6 +82,9 @@ const snapshot = (key: string, fields: Record<string, unknown>) => ({
   ancestors: [root],
   blocked_by: [],
   labels: ["type:task"],
+  priority: null,
+  resolved_priority: null,
+  claim: null,
   ...fields,
 });
 const comment = (id: string, body: string, fields: Record<string, unknown> = {}) => ({
@@ -109,7 +113,13 @@ const dispatch = {
     key: blocker,
     issued: at("09:00:00.000", "2026-12-10"),
     actor: user,
-    payload: snapshot(blocker, { title: "Example prerequisite", status: "in_progress" }),
+    payload: snapshot(blocker, {
+      title: "Example prerequisite",
+      status: "in_progress",
+      priority: 0,
+      resolved_priority: 0,
+      claim: held(at("09:30:00.000", "2026-12-10")),
+    }),
   },
   waitingOpened: {
     id: 1002,
@@ -117,7 +127,7 @@ const dispatch = {
     key: waiting,
     issued: at("10:00:00.000", "2026-12-01"),
     actor: user,
-    payload: snapshot(waiting, {}),
+    payload: snapshot(waiting, { resolved_priority: 1 }),
   },
   linkRecorded: {
     id: 1003,
@@ -125,7 +135,11 @@ const dispatch = {
     key: waiting,
     issued: at("10:00:00.000"),
     actor: session,
-    payload: snapshot(waiting, { blocked_by: [blocker], changed: ["blocked_by"] }),
+    payload: snapshot(waiting, {
+      blocked_by: [blocker],
+      changed: ["blocked_by"],
+      resolved_priority: 1,
+    }),
   },
   titleEdited: {
     id: 1004,
@@ -137,6 +151,8 @@ const dispatch = {
       title: "Example waiting issue, renamed",
       blocked_by: [blocker],
       changed: ["title"],
+      priority: 2,
+      resolved_priority: 1,
     }),
   },
   blockerDoneLate: {
@@ -674,7 +690,8 @@ export function checkWork({ db, reads }: OverviewFixture) {
   assert.deepEqual(
     db
       .query(
-        "SELECT issue_key, at, observed_at, title, state FROM overview_work_snapshot WHERE source = 'dispatch' ORDER BY issue_key, at"
+        `SELECT issue_key, at, observed_at, title, state, priority, resolved_priority, claimed
+        FROM overview_work_snapshot WHERE source = 'dispatch' ORDER BY issue_key, at`
       )
       .all(),
     (
@@ -690,6 +707,9 @@ export function checkWork({ db, reads }: OverviewFixture) {
       observed_at: written(event),
       title,
       state: "open",
+      priority: event.payload.priority ?? null,
+      resolved_priority: event.payload.resolved_priority ?? null,
+      claimed: Number(event.payload.claim !== null),
     }))
   );
   const livesRead = reads.filter(({ name }) => name === "work-lives");

@@ -117,11 +117,15 @@ const snapshot = (
   labels: ["type:task"],
 });
 const snapshots = [
-  snapshot("DEMO-1", 1, created, "todo"),
-  snapshot("DEMO-2", 2, created, "in_progress", { blockers: ["DEMO-6"] }),
-  snapshot("DEMO-3", 3, created, "todo"),
-  snapshot("DEMO-3", 4, to - 2 * hour, "done", { type: "issue.updated" }),
-  snapshot("DEMO-6", 5, created, "todo"),
+  snapshot("DEMO-1", 1, created, "todo", { priority: 2, resolvedPriority: 2 }),
+  snapshot("DEMO-2", 2, created, "in_progress", { blockers: ["DEMO-6"], resolvedPriority: 2 }),
+  snapshot("DEMO-3", 3, created, "todo", { priority: 3, resolvedPriority: 3 }),
+  snapshot("DEMO-3", 4, to - 2 * hour, "done", {
+    type: "issue.updated",
+    priority: 3,
+    resolvedPriority: 3,
+  }),
+  snapshot("DEMO-6", 5, created, "todo", { priority: 2, resolvedPriority: 2 }),
 ];
 
 const record = (

@@ -22,6 +22,7 @@ export const claimsSchema = z.strictObject({
   sessions: coverageSchema,
   hosts: coverageSchema,
   merged: coverageSchema,
+  production: coverageSchema,
   finished: coverageSchema,
   doneThrough: coverageSchema,
   openPulls: coverageSchema,
