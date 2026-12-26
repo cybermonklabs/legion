@@ -690,7 +690,20 @@ test.describe("with touch on, as on a phone", () => {
     await expect(page.getByRole("tab", { exact: true, name: "Artifacts 2" })).toBeVisible();
     const tablist = page.getByRole("tablist", { name: "Issue detail" });
     const tabs = tablist.getByRole("tab");
-    await expect(tabs).toHaveCount(11);
+    const tabNames = [
+      "Dashboard",
+      "Spec",
+      "Verification",
+      "Plan",
+      "Conversation",
+      "Threads",
+      "Children",
+      "Artifacts 2",
+      "Activity",
+      "Decisions",
+      "Collaborators",
+    ];
+    await expect(tabs).toHaveText(tabNames);
     const wholeInTablist = (tab: Locator) =>
       expect
         .poll(async () => {
@@ -713,19 +726,7 @@ test.describe("with touch on, as on a phone", () => {
         .toBe(true);
     const viewport = page.viewportSize();
     await page.setViewportSize({ height: viewport?.height ?? 800, width: 390 });
-    await expect(tabs).toHaveText([
-      "Dashboard",
-      "Spec",
-      "Verification",
-      "Plan",
-      "Steps",
-      "Conversation",
-      "Children",
-      "Artifacts 2",
-      "Activity",
-      "Decisions",
-      "Collaborators",
-    ]);
+    await expect(tabs).toHaveText(tabNames);
     const tops = await tabs.evaluateAll((nodes) =>
       nodes.map((node) => Math.round(node.getBoundingClientRect().top))
     );
@@ -734,17 +735,7 @@ test.describe("with touch on, as on a phone", () => {
     await expect(conversationTab).toHaveAttribute("aria-selected", "true");
     await wholeInTablist(conversationTab);
     await page.getByRole("tab", { name: "Spec" }).focus();
-    for (const label of [
-      "Verification",
-      "Plan",
-      "Steps",
-      "Conversation",
-      "Children",
-      "Artifacts 2",
-      "Activity",
-      "Decisions",
-      "Collaborators",
-    ] as const) {
+    for (const label of tabNames.slice(2)) {
       await page.keyboard.press("ArrowRight");
       const tab = page.getByRole("tab", { exact: true, name: label });
       await expect(tab).toBeFocused();

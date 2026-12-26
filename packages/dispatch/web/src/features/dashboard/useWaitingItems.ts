@@ -229,7 +229,7 @@ export function useWaitingItems(issueKey: string, fullIssue = false): WaitingVie
       ...EVENT_FRESH,
     })),
   });
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH }).data;
+  const coverage = useQuery({ ...issueCoverageQuery(issueKey, false), ...EVENT_FRESH }).data;
   const replies = useQuery({ ...issueUnreadRepliesQuery(issueKey), ...EVENT_FRESH }).data;
   const loaded =
     whoAmI !== undefined &&

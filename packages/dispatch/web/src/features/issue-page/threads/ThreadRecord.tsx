@@ -277,7 +277,7 @@ export function OpenedRecord({
       ref={article}
     >
       <h2
-        className={`text-[15px] font-semibold ${pageInkText}`}
+        className={`text-sm font-semibold ${pageInkText}`}
         {...{ elementtiming: "issue-panel-content" }}
         {...pageChrome}
       >

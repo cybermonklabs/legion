@@ -2161,8 +2161,8 @@ test("the default issue page opens Threads next to Conversation @phone", async (
       const tabs = page.getByRole("tablist", { name: "Issue detail" });
       const threads = tabs.getByRole("tab", { name: /^Threads(?: |$)/ });
       await expect(threads).toHaveAccessibleName(`Threads ${waiting.rows.length}`);
-      await expect(tabs.getByRole("tab").nth(5)).toHaveAccessibleName("Conversation");
-      await expect(tabs.getByRole("tab").nth(6)).toHaveAccessibleName(
+      await expect(tabs.getByRole("tab").nth(4)).toHaveAccessibleName("Conversation");
+      await expect(tabs.getByRole("tab").nth(5)).toHaveAccessibleName(
         `Threads ${waiting.rows.length}`
       );
       await threads.click();

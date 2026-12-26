@@ -1,9 +1,9 @@
 import { type ReactNode, useEffect, useId, useState } from "react";
+import { Timestamp } from "../../components/list/age";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { linkText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
-import { Timestamp } from "../refs/Timestamp";
 import type { DwellRef } from "../shell/useDwell";
 import { AvatarTurn, TurnPin, UnreadMark } from "./ConversationCards";
 import type { Conversation } from "./conversation-model";

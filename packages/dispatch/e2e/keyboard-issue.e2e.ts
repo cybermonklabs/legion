@@ -108,7 +108,7 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     for (const [key, tab] of [
       ["k", "Verification"],
       ["p", "Plan"],
-      ["e", "Steps"],
+      ["t", "Threads"],
       ["h", "Children"],
       ["a", "Artifacts"],
       ["v", "Activity"],
@@ -138,9 +138,9 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     await expect(
       issueSection.getByRole("listitem").filter({ hasText: "Plan tab" }).locator("kbd")
     ).toHaveText(["t", "p"]);
-    await expect(
-      issueSection.getByRole("listitem").filter({ hasText: "Steps tab" }).locator("kbd")
-    ).toHaveText(["t", "e"]);
+    await expect(issueSection.getByRole("listitem").filter({ hasText: "Steps tab" })).toHaveCount(
+      0
+    );
     await expect(issueSection).toContainText("Activity tab");
     await expect(
       issueSection.getByRole("listitem").filter({ hasText: "Activity tab" }).locator("kbd")
