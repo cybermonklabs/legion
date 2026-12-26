@@ -953,9 +953,23 @@ func TestARenewalSettlementErrorStopsTheSession(t *testing.T) {
 	}
 }
 
-type refusingReconcile struct{ executor.Commander }
+type refusingReconcile struct {
+	executor.Commander
+	reached chan<- executor.Reconcile
+	release <-chan struct{}
+}
 
-func (refusingReconcile) Reconcile(context.Context, executor.Reconcile) (executor.Reconciliation, error) {
+func (e refusingReconcile) Reconcile(ctx context.Context, req executor.Reconcile) (executor.Reconciliation, error) {
+	select {
+	case e.reached <- req:
+	case <-ctx.Done():
+		return executor.Reconciliation{}, ctx.Err()
+	}
+	select {
+	case <-e.release:
+	case <-ctx.Done():
+		return executor.Reconciliation{}, ctx.Err()
+	}
 	return executor.Reconciliation{}, errors.New("executor rejected reconciliation")
 }
 
@@ -963,17 +977,59 @@ func TestARejectedAcquireReconcileCannotBlockTheTurn(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	r.agent("coder", "You code.")
 	r.model.script = func(context.Context, request) (agentloop.CallResult, error) { return say("done"), nil }
-	r.start("driver", func(c *Config) {
+	clk := clocktest.New(time.Now())
+	reached, release := make(chan executor.Reconcile, 1), make(chan struct{})
+	d, _ := r.start("driver", func(c *Config) {
+		c.Clock = clk
 		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) {
-			return refusingReconcile{r.exec}, nil
+			return refusingReconcile{Commander: r.exec, reached: reached, release: release}, nil
 		}
 	})
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Workspace: r.ws})
 	r.send(sid, "start", "go")
-	testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "the turn to finish despite the refusal", func() bool {
+	deadline := time.Now().Add(2 * time.Second)
+	req := testwait.ReceiveWithin(t, time.Until(deadline), "acquire reconciliation", "the refusal fixture was not reached", reached)
+	if req.Session != sid || req.Epoch == 0 || len(req.Calls) != 0 {
+		t.Fatalf("acquire reconciliation was %+v, want session %s with a live epoch and no open calls", req, sid)
+	}
+	var held *lease
+	d.renewer.mu.Lock()
+	for l := range d.renewer.held {
+		if l.sid == sid && l.epoch == req.Epoch {
+			held = l
+			break
+		}
+	}
+	d.renewer.mu.Unlock()
+	if held == nil {
+		t.Fatal("acquire reconciliation named a lease the driver does not hold")
+	}
+	// Cross the original Stop while reconciliation is blocked, but only after a renewal lands.
+	// CPU and database scheduling must not spend the synthetic driver deadline.
+	for _, step := range []time.Duration{d.cfg.Renew, d.cfg.Stop - d.cfg.Renew} {
+		next := clk.Now().Add(d.cfg.Renew)
+		testwait.WithinPolling(t, time.Until(deadline), testwait.Poll, "the next renewal timer to arm", func() bool {
+			return slices.ContainsFunc(clk.Armed(), next.Equal)
+		})
+		at := clk.Now().Add(step)
+		clk.Advance(step)
+		// Observe the committed renewal without taking the session loop's notification.
+		testwait.WithinPolling(t, time.Until(deadline), testwait.Poll, "a renewal to land while acquire reconciliation is blocked", func() bool {
+			d.renewer.mu.Lock()
+			defer d.renewer.mu.Unlock()
+			_, active := d.renewer.held[held]
+			return active && held.last.Equal(at)
+		})
+	}
+	close(release)
+	testwait.WithinPolling(t, time.Until(deadline), 20*time.Millisecond, "the turn to finish despite the refusal", func() bool {
 		for _, ev := range r.events(sid) {
 			if turnEnded(1)(ev) {
-				return decode[event.TurnEnded](t, ev).Code == event.CodeDone
+				code := decode[event.TurnEnded](t, ev).Code
+				if code != event.CodeDone || ev.Epoch != req.Epoch {
+					t.Fatalf("turn ended %s at epoch %d; want done after the refusal under epoch %d", code, ev.Epoch, req.Epoch)
+				}
+				return true
 			}
 		}
 		return false
