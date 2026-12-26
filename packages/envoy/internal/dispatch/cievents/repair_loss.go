@@ -280,7 +280,7 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 		}
 		end := len(page) < scanLeft
 		scanLeft -= len(page)
-		processed, started, err := s.processLossReceipts(ctx, page, requestsLeft, seen, 0)
+		processed, started, _, err := s.processLossReceipts(ctx, page, requestsLeft, seen, 0)
 		if err != nil {
 			return err
 		}
@@ -321,15 +321,29 @@ func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stre
 	if err != nil {
 		return 0, 0, err
 	}
-	processed, started, probeErr := s.processLossReceipts(ctx, page, requests, seen, int64(stream.LastSeq))
+	processed, started, unknownStop, probeErr := s.processLossReceipts(ctx, page, requests, seen, int64(stream.LastSeq))
 	next := c.after
+	var wrap bool
 	if probeErr == nil && len(page) < scan && processed == len(page) {
 		through, next = 0, lossPosition{}
 	} else if processed > 0 {
 		r := page[processed-1]
 		next = lossPosition{r.rawSeq, r.receiptSeq, r.delivery}
+	} else if unknownStop && c.after != (lossPosition{}) && ctx.Err() == nil {
+		err = s.Pool.QueryRow(ctx, `select exists (select 1 from ci_receipt_debts
+			where stream_epoch=$1 and raw_stream=$2 and raw_seq between $3 and $4
+				and raw_seq > claimed_through and raw_seq > answered_through and not recovery_checked
+				and (raw_seq,coalesce(receipt_seq,0),delivery_guid) <= ($5,$6,$7))`,
+			c.epoch, s.Publisher.CopyStream(), int64(stream.FirstSeq), through,
+			c.after.raw, c.after.receipt, c.after.guid).Scan(&wrap)
+		if err != nil {
+			return len(page), started, errors.Join(probeErr, err)
+		}
+		if wrap {
+			next = lossPosition{}
+		}
 	}
-	if (probeErr == nil || processed > 0) && (next != c.after || through != c.through) {
+	if (probeErr == nil || processed > 0 || wrap) && (next != c.after || through != c.through) {
 		_, err = s.Pool.Exec(ctx, `insert into ci_loss_interior_scan
 			(stream_epoch,through_seq,after_raw,after_receipt,after_guid) values ($1,$2,$3,$4,$5)
 			on conflict (stream_epoch) do update set through_seq=excluded.through_seq,
@@ -340,9 +354,10 @@ func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stre
 }
 
 func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt, requests int,
-	seen map[lanerepair.Object]bool, interiorThrough int64) (processed, started int, err error) {
+	seen map[lanerepair.Object]bool, interiorThrough int64) (processed, started int, unknownStop bool, err error) {
 	var proofs []bus.SequenceResult
 	var proofIndex []int
+	firstUnknown := len(page)
 	if interiorThrough != 0 {
 		var selected int
 		proofIndex, selected = selectInteriorReceipts(page, seen, interiorThrough)
@@ -357,10 +372,16 @@ func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt
 			if cause := ctx.Err(); cause != nil {
 				for _, proof := range proofs {
 					if errors.Is(proof.Err, cause) {
-						return 0, 0, proof.Err
+						return 0, 0, false, proof.Err
 					}
 				}
-				return 0, 0, cause
+				return 0, 0, false, cause
+			}
+			for i, index := range proofIndex {
+				if index >= 0 && proofs[index].Presence == bus.SequenceUnknown {
+					firstUnknown = i
+					break
+				}
 			}
 		}
 	}
@@ -369,14 +390,12 @@ func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt
 		if ctx.Err() != nil || started == requests {
 			break
 		}
-		if interiorThrough != 0 && proofIndex[i] >= 0 {
-			if proof := proofs[proofIndex[i]]; proof.Presence == bus.SequenceUnknown {
-				return min(processed, retryBefore), started, proof.Err
-			}
+		if i == firstUnknown {
+			return min(processed, retryBefore), started, true, proofs[proofIndex[i]].Err
 		}
 		if r.skippable {
 			if err := s.skipLossReceipt(ctx, r.receiptDebt); err != nil {
-				return min(processed, retryBefore), started, err
+				return min(processed, retryBefore), started, false, err
 			}
 		} else if key := receiptObjectKey(r.object); !seen[key] {
 			if interiorThrough != 0 {
@@ -405,16 +424,12 @@ func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt
 		processed++
 	}
 	if err := ctx.Err(); err != nil {
-		return min(processed, retryBefore), started, err
+		return min(processed, retryBefore), started, false, err
 	}
-	if retryBefore < processed {
-		for _, index := range proofIndex[processed:] {
-			if index >= 0 && proofs[index].Presence == bus.SequenceUnknown {
-				return retryBefore, started, nil
-			}
-		}
+	if retryBefore < processed && firstUnknown < len(page) {
+		return retryBefore, started, false, nil
 	}
-	return processed, started, nil
+	return processed, started, false, nil
 }
 
 func selectInteriorReceipts(page []lossReceipt, seen map[lanerepair.Object]bool, through int64) ([]int, int) {

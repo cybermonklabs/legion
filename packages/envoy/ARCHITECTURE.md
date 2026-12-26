@@ -141,6 +141,13 @@ The three share one module, which pins their dependency versions, and one image;
   Independently proven loss authorizes a canonical GitHub object read; only its matching usable answer applied by the intake covers matching object debts through the read-start boundary.
   That coverage may include another unreadable raw copy of the same object, without proving that copy absent or delivered.
   A claim, failed read, or unusable answer is not coverage, and canonical recovery does not reconstruct every historical webhook field.
+  A legacy interior sweep reads at most 128 exact targets per pass and keeps its upper sequence bound through a blocked cycle.
+  If an Unknown stops a pass without progress, the saved position wraps only when eligible debt remains at or before it.
+  The eligibility check adds no exact read or final observation.
+  Claimed, answered and checked debts stay excluded, but readable debts remain eligible, so the gate does not establish an earlier unsent failure.
+  Even a transient Unknown can rescan earlier eligible pages, and a healed target can wait for that cycle.
+  This rescan does not preserve the exact cursor prefix, and every retry needs a fresh deletion proof.
+  Clean progress, cancellation, database errors and a stall without earlier eligible debt keep their checkpoint behavior.
   The detailed response costs O(B + H log H) server work and O(H) deletion-list bytes for B blocks and H holes, plus lost-data entries; a client deadline does not bound that server work.
   Membership at that observation is not an anti-rollback guarantee.
 

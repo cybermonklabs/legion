@@ -2,5 +2,6 @@ kind: Fixed
 body: |-
     Keep unreadable notification sequences unresolved instead of treating an exact not-found reply as deletion. Listener presence and CI receipt recovery share one batch proof that checks final leader-authoritative stream membership before settling absence.
     Keep unsent legacy CI receipt repairs eligible for retry when the pass exhausts its allowance before a later unresolved copy, while preserving clean-pass and sent progress.
+    Retry earlier eligible legacy CI receipt debts when a later Unknown stops an interior sweep without progress. Wrap the saved position only when debt remains at or before it, retaining the sweep bound and the per-pass limit of 128 exact reads. Claimed, answered and checked debts stay excluded, but readable debts remain eligible, so the gate does not prove an earlier unsent failure. Even a transient Unknown can rescan earlier eligible pages, and a healed target can wait for that cycle. The rescan does not preserve the exact cursor prefix or reuse deletion proof. Keep clean-page progress and existing checkpoint behavior on cancellation, database failure or no earlier eligible debt.
 custom:
     Issue: INFRA-9352
