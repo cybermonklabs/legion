@@ -416,6 +416,7 @@ func uploadTimes(t *testing.T, binaries []string, shapes []costShape) [][]time.D
 					before = costParagraphIDs(t, storedCostFragment(t, servers[side], artifacts[side]), shape.live)
 				}
 				_, took := upload(side, shape.upload)
+				t.Logf("%s: round %d binary %d upload took %s", shape.name, round, side, took)
 				if round == 0 || took < times[side][index] {
 					times[side][index] = took
 				}

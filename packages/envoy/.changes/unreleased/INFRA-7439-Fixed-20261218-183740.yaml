@@ -50,6 +50,9 @@ body: |-
   logs, so a committed row cannot be mistaken for completed publication.
   Cross-build identity and replay tests can run in parallel; upload and corpus measurements
   keep their serial execution with explicit lint reasons.
+  A document's anchor refresh takes each owner's event lock once per write batch, retaining the
+  per-event inserts, metadata updates, error order and valid callback prefix. Each event's
+  statement updates only its own owner's metadata row.
 time: 2026-12-18T18:37:40Z
 custom:
     Issue: INFRA-7439

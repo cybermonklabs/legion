@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -420,6 +421,268 @@ func TestEveryPathGivesAnAnchorTheSameBlockForTheSameFacts(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAnchorRefreshPublishesOnlyAfterCommitAndRollsBackTogether(t *testing.T) {
+	t.Parallel()
+	for _, fail := range []bool{false, true} {
+		name := "commit"
+		if fail {
+			name = "rollback"
+		}
+		t.Run(name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "The quick brown fox")
+			waitForLandedAppends(t, service, artifactID)
+			const id = "00000000-0000-4000-8000-0000000000f1"
+			insertAnchorRow(t, service, artifactID, "comment", id, "missing-mark", "brown")
+			ctx := context.Background()
+			var beforeSeq int
+			var beforeID int64
+			if err := service.store.Pool.QueryRow(ctx, `
+				select last_seq, (select coalesce(max(id), 0) from events) from issues where key = 'DOC-1'
+			`).Scan(&beforeSeq, &beforeID); err != nil {
+				t.Fatalf("read event baseline: %v", err)
+			}
+			subscription, unsubscribe := service.events.Subscribe()
+			defer unsubscribe()
+			nextRefresh := func() (model.Event, bool) {
+				for {
+					select {
+					case event, ok := <-subscription:
+						if !ok {
+							return model.Event{}, false
+						}
+						if payload, ok := event.Payload.(model.CommentEventPayload); ok &&
+							event.Type == "comment.anchor_refreshed" && payload.ID == id {
+							return event, true
+						}
+					default:
+						return model.Event{}, false
+					}
+				}
+			}
+			tx, err := service.store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			joined, ledger := service.Join(ctx, tx)
+			defer ledger.Discard()
+			if err := service.refreshAnchors(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, ""); err != nil {
+				t.Fatalf("queue refresh: %v", err)
+			}
+			prefixCallbacks := 0
+			if fail {
+				if err := ledger.Queue(func(batch *store.WriteBatch) error {
+					batch.Queue("observe anchor event prefix", `select 1`).QueryRow(func(row pgx.Row) error {
+						var one int
+						if err := row.Scan(&one); err != nil {
+							return err
+						}
+						prefixCallbacks = len(ledger.events)
+						return nil
+					})
+					batch.Queue("refuse after anchor events", `select 1 / 0`)
+					return nil
+				}); err != nil {
+					t.Fatalf("queue refusal: %v", err)
+				}
+			}
+			if event, ok := nextRefresh(); ok {
+				t.Fatalf("queued refresh published before commit: %+v", event)
+			}
+			err = ledger.CommitReading(ctx, func(ctx context.Context, pending pgx.Tx) error {
+				if event, ok := nextRefresh(); ok {
+					t.Fatalf("written refresh published before its transaction committed: %+v", event)
+				}
+				var count int
+				if err := pending.QueryRow(ctx, `
+					select count(*) from events where id > $1 and type = 'comment.anchor_refreshed'
+				`, beforeID).Scan(&count); err != nil {
+					return err
+				}
+				if count != 1 {
+					t.Fatalf("uncommitted transaction holds %d refresh events, want one", count)
+				}
+				return nil
+			})
+			if (err != nil) != fail {
+				t.Fatalf("commit error = %v, want failure %t", err, fail)
+			}
+			if fail && (!store.ReadSQLState(err).Is("22012") || prefixCallbacks != 1) {
+				t.Fatalf("rollback error=%v pre-error event callbacks=%d, want division by zero after one callback", err, prefixCallbacks)
+			}
+			var orphaned bool
+			var afterSeq, refreshes int
+			if err := service.store.Pool.QueryRow(ctx, `
+				select coalesce((c.anchor->>'orphaned')::boolean, false), i.last_seq,
+					(select count(*) from events e where e.id > $2 and e.type = 'comment.anchor_refreshed'
+						and e.payload->>'id' = $1)
+				from comments c cross join issues i where c.id = $1::uuid and i.key = 'DOC-1'
+			`, id, beforeID).Scan(&orphaned, &afterSeq, &refreshes); err != nil {
+				t.Fatalf("read refresh outcome: %v", err)
+			}
+			if fail {
+				if orphaned || afterSeq != beforeSeq || refreshes != 0 || len(ledger.events) != 0 {
+					t.Fatalf("rollback left orphaned=%t seq=%d refreshes=%d pending_events=%d", orphaned, afterSeq, refreshes, len(ledger.events))
+				}
+				if event, ok := nextRefresh(); ok {
+					t.Fatalf("rolled back refresh published %+v", event)
+				}
+				return
+			}
+			if !orphaned || afterSeq != beforeSeq+1 || refreshes != 1 {
+				t.Fatalf("committed refresh: orphaned=%t seq=%d refreshes=%d, want true, %d, 1", orphaned, afterSeq, refreshes, beforeSeq+1)
+			}
+			if event, ok := nextRefresh(); ok {
+				if event.Type != "comment.anchor_refreshed" || event.Seq != beforeSeq+1 || event.Notify {
+					t.Fatalf("published refresh = %+v", event)
+				}
+				var stored bool
+				if err := service.store.Pool.QueryRow(ctx, `
+					select exists (select 1 from events where id = $1 and payload->>'id' = $2)
+				`, event.ID, id).Scan(&stored); err != nil || !stored {
+					t.Fatalf("published event %d is not committed: exists=%t error=%v", event.ID, stored, err)
+				}
+			} else {
+				t.Fatal("committed refresh was not published")
+			}
+		})
+	}
+}
+
+func TestPendingAnchorEventsAreBuiltAtTheirQueuedWriteStep(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "The quick brown fox")
+	waitForLandedAppends(t, service, artifactID)
+	const id = "00000000-0000-4000-8000-0000000000f2"
+	insertAnchorRow(t, service, artifactID, "comment", id, "missing-mark", "brown")
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	joined, ledger := service.Join(ctx, tx)
+	defer ledger.Discard()
+	body := "before the queued steps"
+	ledger.RegisterPendingAnchor(PendingAnchor{
+		ID: id, Kind: MarkComment, Open: true,
+		Anchor: model.Anchor{ArtifactID: artifactID, MarkID: "missing-mark", Quote: "brown", Version: 1},
+		Event: func(context.Context, pgx.Tx) (func(AnchorRefresh) (model.Event, error), error) {
+			return func(refresh AnchorRefresh) (model.Event, error) {
+				anchor := refresh.Anchor
+				return model.Event{
+					IssueKey: new("DOC-1"), Type: "comment.anchor_refreshed", Actor: model.Actor{Kind: "user", ID: "alice"},
+					Payload: model.CommentEventPayload{Comment: model.Comment{ID: id, Body: body, Anchor: &anchor}},
+				}, nil
+			}, nil
+		},
+	})
+	if err := ledger.Queue(func(*store.WriteBatch) error {
+		body = "at the anchor write step"
+		return nil
+	}); err != nil {
+		t.Fatalf("queue predecessor: %v", err)
+	}
+	if err := service.refreshAnchors(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, ""); err != nil {
+		t.Fatalf("queue refresh: %v", err)
+	}
+	if err := ledger.Queue(func(*store.WriteBatch) error {
+		body = "after the anchor write step"
+		return nil
+	}); err != nil {
+		t.Fatalf("queue successor: %v", err)
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	var stored string
+	var orphaned bool
+	if err := service.store.Pool.QueryRow(ctx, `
+		select payload->>'body', (payload->'anchor'->>'orphaned')::boolean from events
+		where type = 'comment.anchor_refreshed' and payload->>'id' = $1 order by id desc limit 1
+	`, id).Scan(&stored, &orphaned); err != nil {
+		t.Fatalf("read refreshed payload: %v", err)
+	}
+	if stored != "at the anchor write step" || !orphaned {
+		t.Fatalf("stored body=%q orphaned=%t, want the queued-step body and refreshed anchor", stored, orphaned)
+	}
+}
+
+func TestPendingAnchorBuilderFailureKeepsTheExecutedEventPrefix(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "The quick brown fox")
+	waitForLandedAppends(t, service, artifactID)
+	const first = "00000000-0000-4000-8000-0000000000f3"
+	const second = "00000000-0000-4000-8000-0000000000f4"
+	insertAnchorRow(t, service, artifactID, "comment", first, "first-missing-mark", "brown")
+	insertAnchorRow(t, service, artifactID, "comment", second, "second-missing-mark", "brown")
+	ctx := context.Background()
+	var beforeSeq int
+	var beforeID int64
+	if err := service.store.Pool.QueryRow(ctx, `
+		select last_seq, (select coalesce(max(id), 0) from events) from issues where key = 'DOC-1'
+	`).Scan(&beforeSeq, &beforeID); err != nil {
+		t.Fatalf("read event baseline: %v", err)
+	}
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	joined, ledger := service.Join(ctx, tx)
+	defer ledger.Discard()
+	refused := &ErrInvalidOp{Field: "anchor", Reason: "the pending event builder refused"}
+	ledger.RegisterPendingAnchor(PendingAnchor{
+		ID: second, Kind: MarkComment, Open: true,
+		Anchor: model.Anchor{ArtifactID: artifactID, MarkID: "second-missing-mark", Quote: "brown", Version: 1},
+		Event: func(context.Context, pgx.Tx) (func(AnchorRefresh) (model.Event, error), error) {
+			return func(AnchorRefresh) (model.Event, error) {
+				return model.Event{}, refused
+			}, nil
+		},
+	})
+	if err := service.refreshAnchors(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, ""); err != nil {
+		t.Fatalf("queue refresh: %v", err)
+	}
+	if err := ledger.runQueue(ctx, nil); err != error(refused) {
+		t.Fatalf("write error=%v, want the builder's original refusal %v", err, refused)
+	}
+	if len(ledger.events) != 1 {
+		t.Fatalf("executed %d event callbacks, want the first refresh before the second builder refused", len(ledger.events))
+	}
+	event := ledger.events[0]
+	id, anchor := refreshedAnchor(t, event)
+	if id != first || !anchor.Orphaned || event.Seq != beforeSeq+1 {
+		t.Fatalf("prefix event=%+v anchor=%+v, want the first orphaned anchor at seq %d", event, anchor, beforeSeq+1)
+	}
+	var storedID string
+	if err := tx.QueryRow(ctx, `select payload->>'id' from events where id = $1`, event.ID).Scan(&storedID); err != nil || storedID != first {
+		t.Fatalf("executed prefix event is not stored in its transaction: id=%q error=%v", storedID, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+	ledger.Discard()
+	var count, lastSeq int
+	var orphaned bool
+	if err := service.store.Pool.QueryRow(ctx, `
+		select (select count(*) from events where id > $1),
+			(select last_seq from issues where key = 'DOC-1'),
+			exists (select from comments where id = any($2::uuid[]) and coalesce((anchor->>'orphaned')::boolean, false))
+	`, beforeID, []string{first, second}).Scan(&count, &lastSeq, &orphaned); err != nil {
+		t.Fatalf("read rolled back anchors: %v", err)
+	}
+	if count != 0 || lastSeq != beforeSeq || orphaned || len(ledger.events) != 0 {
+		t.Fatalf("rollback left events=%d seq=%d orphaned=%t callbacks=%d", count, lastSeq, orphaned, len(ledger.events))
 	}
 }
 

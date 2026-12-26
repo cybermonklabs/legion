@@ -3,8 +3,12 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"reflect"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -190,5 +194,266 @@ func TestDerivedAskOpenedPayloadEqualsTheEncodedPayloadWithItsEventID(t *testing
 	}
 	if string(carriedJSON) != string(encoded) {
 		t.Errorf("the appended event's payload encodes as\n %s\nwant\n %s", carriedJSON, encoded)
+	}
+}
+
+func TestOwnerAppendsPreservePayloadsSequencesAndMetadata(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	artifactID := seedEventOwners(t, database)
+	if _, err := database.Pool.Exec(ctx, `
+		update issues set last_seq = 7, updated_at = now() - interval '1 day';
+		update issues set updated_at = now() + interval '1 day' where key = 'PP-2';
+		update artifacts set last_seq = 7;
+		update projects set last_seq = 7;
+	`); err != nil {
+		t.Fatalf("seed owner metadata: %v", err)
+	}
+	broker := NewBroker()
+	for _, owner := range []struct {
+		name, metadata string
+		event          model.Event
+	}{
+		{"issue", `select last_seq, last_event_at_seq, last_event_at, updated_at from issues where key = 'PP-1'`, model.Event{IssueKey: new("PP-1")}},
+		{"future issue", `select last_seq, last_event_at_seq, last_event_at, updated_at from issues where key = 'PP-2'`, model.Event{IssueKey: new("PP-2")}},
+		{"artifact", `select last_seq from artifacts where id = '` + artifactID + `'`, model.Event{ArtifactID: new(artifactID)}},
+		{"project", `select last_seq from projects where key = 'PP'`, model.Event{ProjectKey: new("PP")}},
+	} {
+		t.Run(owner.name, func(t *testing.T) {
+			planned := make([]model.Event, 8)
+			for index := range planned {
+				event := owner.event
+				event.Actor = model.Actor{Kind: "user", ID: "alice"}
+				event.Type = "comment.anchor_refreshed"
+				event.Payload = model.CommentEventPayload{
+					Comment: model.Comment{
+						ID: "00000000-0000-4000-8000-000000000001", Body: fmt.Sprintf("quote %d", index),
+						Anchor: &model.Anchor{ArtifactID: artifactID, MarkID: "mark", Quote: "quote", Orphaned: true},
+					},
+					ArtifactName: "notes.md", ThreadLogins: []string{"alice", "bob"},
+					ClearedBlockID: "old-block", OrphanedBefore: new(false),
+				}
+				if index%2 != 0 {
+					event.Type = "ask.anchor_refreshed"
+					event.Payload = model.AskEventPayload{
+						Ask:          model.Ask{ID: "00000000-0000-4000-8000-000000000002", Question: fmt.Sprintf("Ship item %d?", index), OpenedEventID: new(int64(23))},
+						ThreadLogins: []string{"bob"}, ScopeArtifactID: artifactID,
+						ClearedBlockID: "ask-block", OrphanedBefore: new(true),
+					}
+				}
+				planned[index] = event
+			}
+			planned[0].Type = "test.before"
+			planned[len(planned)-1].Type = "test.after"
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			var previousUpdatedAt time.Time
+			if owner.event.IssueKey != nil {
+				if err := tx.QueryRow(ctx, `select updated_at from issues where key = $1`, owner.event.IssueKey).Scan(&previousUpdatedAt); err != nil {
+					t.Fatalf("read previous updated_at: %v", err)
+				}
+			}
+			written := make([]model.Event, 0, len(planned))
+			collect := func(event model.Event) { written = append(written, event) }
+			checkMetadata := func(row pgx.Row, newest model.Event, wantSeq int) error {
+				var lastSeq, pairSeq int
+				var pairAt, updatedAt time.Time
+				if owner.event.IssueKey == nil {
+					if err := row.Scan(&lastSeq); err != nil {
+						return fmt.Errorf("read last_seq: %w", err)
+					}
+				} else {
+					if err := row.Scan(&lastSeq, &pairSeq, &pairAt, &updatedAt); err != nil {
+						return fmt.Errorf("read issue metadata: %w", err)
+					}
+					wantUpdatedAt := newest.CreatedAt
+					if previousUpdatedAt.After(wantUpdatedAt) {
+						wantUpdatedAt = previousUpdatedAt
+					}
+					if pairSeq != newest.Seq || !pairAt.Equal(newest.CreatedAt) || !updatedAt.Equal(wantUpdatedAt) {
+						return fmt.Errorf("issue metadata = (%d, %s, %s), want (%d, %s, %s)", pairSeq, pairAt, updatedAt, newest.Seq, newest.CreatedAt, wantUpdatedAt)
+					}
+				}
+				if lastSeq != wantSeq || lastSeq != newest.Seq {
+					return fmt.Errorf("owner last_seq = %d, want %d", lastSeq, wantSeq)
+				}
+				return nil
+			}
+			const checkedIndex = 3
+			if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+				if err := broker.QueueAppend(batch, planned[0], collect); err != nil {
+					return err
+				}
+				appends := broker.OwnerAppends(batch)
+				for index := 1; index < len(planned)-1; index++ {
+					if err := appends.Queue(planned[index], collect); err != nil {
+						return err
+					}
+					if index == checkedIndex {
+						batch.Queue("read owner metadata between appends", owner.metadata).QueryRow(func(row pgx.Row) error {
+							if len(written) != checkedIndex+1 {
+								return fmt.Errorf("%d events returned before the metadata read, want %d", len(written), checkedIndex+1)
+							}
+							return checkMetadata(row, written[checkedIndex], 11)
+						})
+					}
+				}
+				return broker.QueueAppend(batch, planned[len(planned)-1], collect)
+			}); err != nil {
+				t.Fatalf("append: %v", err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit: %v", err)
+			}
+			if len(written) != len(planned) {
+				t.Fatalf("returned %d events, want %d", len(written), len(planned))
+			}
+			rows, err := database.Pool.Query(ctx, `
+				select id, seq, type, actor, payload, notify, created_at
+				from events where id >= $1 and id <= $2 order by id
+			`, written[0].ID, written[len(written)-1].ID)
+			if err != nil {
+				t.Fatalf("read events: %v", err)
+			}
+			defer rows.Close()
+			index := 0
+			for rows.Next() {
+				if index >= len(planned) {
+					t.Fatal("stored more events than were appended")
+				}
+				var id int64
+				var seq int
+				var eventType string
+				var actor, payload []byte
+				var notify bool
+				var createdAt time.Time
+				if err := rows.Scan(&id, &seq, &eventType, &actor, &payload, &notify, &createdAt); err != nil {
+					t.Fatalf("scan event: %v", err)
+				}
+				event := written[index]
+				wantNotify := index == 0 || index == len(planned)-1
+				if id != event.ID || seq != index+8 || event.Seq != seq || event.Type != planned[index].Type ||
+					eventType != planned[index].Type || notify != wantNotify || event.Notify != wantNotify ||
+					event.Project != "PP" || !createdAt.Equal(event.CreatedAt) {
+					t.Fatalf("event %d: stored id=%d seq=%d type=%s notify=%t at=%s, returned %+v", index, id, seq, eventType, notify, createdAt, event)
+				}
+				if index > 0 && event.ID <= written[index-1].ID {
+					t.Fatalf("event %d id %d did not follow %d", index, event.ID, written[index-1].ID)
+				}
+				for _, value := range []struct {
+					name   string
+					stored []byte
+					want   any
+				}{
+					{"actor", actor, planned[index].Actor},
+					{"payload", payload, planned[index].Payload},
+				} {
+					encoded, err := json.Marshal(value.want)
+					if err != nil {
+						t.Fatalf("encode expected %s: %v", value.name, err)
+					}
+					var got, want any
+					if err := json.Unmarshal(value.stored, &got); err != nil {
+						t.Fatalf("decode stored %s: %v", value.name, err)
+					}
+					if err := json.Unmarshal(encoded, &want); err != nil {
+						t.Fatalf("decode expected %s: %v", value.name, err)
+					}
+					if !reflect.DeepEqual(got, want) {
+						t.Fatalf("event %d %s = %s, want %s", index, value.name, value.stored, encoded)
+					}
+				}
+				if !reflect.DeepEqual(event.Payload, planned[index].Payload) {
+					t.Fatalf("event %d returned payload %#v, want %#v", index, event.Payload, planned[index].Payload)
+				}
+				index++
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("read events: %v", err)
+			}
+			if index != len(planned) {
+				t.Fatalf("stored %d events, want %d", index, len(planned))
+			}
+			if err := checkMetadata(database.Pool.QueryRow(ctx, owner.metadata), written[len(written)-1], 15); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestOwnerAppendsKeepSpecializedPayloadsAtTheirInputPositions(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedEventOwners(t, database)
+	closedAt := time.Date(2026, 12, 20, 9, 8, 7, 123456000, time.UTC)
+	if _, err := database.Pool.Exec(ctx, `update issues set rank = 'A', closed_at = $1 where key = 'PP-1'`, closedAt); err != nil {
+		t.Fatalf("set rank and close stamp: %v", err)
+	}
+	broker := NewBroker()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	ask := model.NewAskEventPayload(model.Ask{
+		ID: "00000000-0000-4000-8000-000000000001", IssueKey: new("PP-1"), Question: "Ship it?", Author: alice,
+	}, model.ReferenceChanges{}, "")
+	planned := []model.Event{
+		{IssueKey: new("PP-1"), Type: "comment.anchor_refreshed", Actor: alice, Payload: map[string]any{"position": 0}},
+		{IssueKey: new("PP-1"), Type: "ask.opened", Actor: alice, Payload: ask},
+		{IssueKey: new("PP-1"), Type: "comment.anchor_refreshed", Actor: alice, Payload: map[string]any{"position": 2}},
+		{IssueKey: new("PP-1"), Type: "issue.closed", Actor: alice, Payload: model.IssueEventPayload{Issue: model.Issue{Key: "PP-1"}}},
+		{IssueKey: new("PP-1"), Type: "comment.anchor_refreshed", Actor: alice, Payload: map[string]any{"position": 4}},
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var written []model.Event
+	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		appends := broker.OwnerAppends(batch)
+		for _, event := range planned {
+			if err := appends.Queue(event, func(event model.Event) { written = append(written, event) }); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("append specialized events: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	if len(written) != 5 {
+		t.Fatalf("returned %d events, want five", len(written))
+	}
+	for index, event := range written {
+		if event.Type != planned[index].Type || event.Seq != index+1 || (index > 0 && event.ID <= written[index-1].ID) {
+			t.Fatalf("event %d = id %d seq %d type %s, want seq %d type %s in increasing id order", index, event.ID, event.Seq, event.Type, index+1, planned[index].Type)
+		}
+	}
+	opened := written[1].Payload.(model.AskEventPayload)
+	if opened.OpenedEventID == nil || *opened.OpenedEventID != written[1].ID {
+		t.Fatalf("opened payload identity = %v, want %d", opened.OpenedEventID, written[1].ID)
+	}
+	closed := written[3].Payload.(model.IssueEventPayload)
+	if closed.LastSeq != 4 || closed.RankRevision == nil || *closed.RankRevision != 1 ||
+		closed.ClosedAt == nil || !closed.ClosedAt.Equal(closedAt) {
+		t.Fatalf("closed payload = %+v, want last_seq 4 rank_revision 1 closed_at %s", closed, closedAt)
+	}
+	for _, event := range []model.Event{written[1], written[3]} {
+		encoded, err := json.Marshal(event.Payload)
+		if err != nil {
+			t.Fatalf("encode specialized payload: %v", err)
+		}
+		var equal bool
+		if err := database.Pool.QueryRow(ctx, `select payload = $2::jsonb from events where id = $1`, event.ID, string(encoded)).Scan(&equal); err != nil {
+			t.Fatalf("read specialized payload: %v", err)
+		}
+		if !equal {
+			t.Fatalf("stored %s payload differs from the returned payload", event.Type)
+		}
 	}
 }

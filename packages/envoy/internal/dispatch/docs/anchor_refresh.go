@@ -422,12 +422,13 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 				where target.id = refreshed.id
 			`, update.table), update.ids, update.quotes, update.orphaned, update.blocks, update.cleared)
 		}
+		appends := s.events.OwnerAppends(b)
 		for _, anchor := range changed {
 			event, err := anchor.event()
 			if err != nil {
 				return err
 			}
-			if err := s.events.QueueAppend(b, event, sink); err != nil {
+			if err := appends.Queue(event, sink); err != nil {
 				return fmt.Errorf("append anchor refresh event: %w", err)
 			}
 		}
