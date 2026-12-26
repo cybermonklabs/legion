@@ -450,7 +450,7 @@ func applySchemaPermutation(dump string, units []applySchemaUnit) []applySchemaE
 
 func applySchemaEntries(source string, statements []applySchemaStatement, tokens []*pg_query.ScanToken) ([]applySchemaEntry, error) {
 	var boundaries []int
-	headers:
+headers:
 	for i := 1; i+1 < len(tokens); i++ {
 		token := tokens[i]
 		if token.GetToken() != pg_query.Token_SQL_COMMENT {
