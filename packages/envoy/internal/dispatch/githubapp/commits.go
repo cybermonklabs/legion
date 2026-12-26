@@ -121,6 +121,10 @@ var ErrCompareNotFound = errors.New("GitHub cannot compare the pair")
 //
 // [GitHub's compare documentation]: https://docs.github.com/en/rest/commits/commits#compare-two-commits
 func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch, sha string) (bool, error) {
+	return c.commitOnBranch(ctx, token, owner, repo, branch, sha, false)
+}
+
+func (c *Client) commitOnBranch(ctx context.Context, token, owner, repo, branch, sha string, requireMergeBase bool) (bool, error) {
 	if c == nil {
 		return false, ErrNoAppKey
 	}
@@ -147,6 +151,18 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 		return false, fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, branch, sha, ShownErr(err))
 	}
 	holds := comparison.Status == "behind" || comparison.Status == "identical"
+	if requireMergeBase {
+		mergeBase, err := comparisonMergeBase(body, owner, repo, branch, sha)
+		if err != nil {
+			return false, err
+		}
+		if comparison.Status != "ahead" && comparison.Status != "diverged" && !holds {
+			return false, fmt.Errorf("the comparison of %s/%s %s...%s names an unknown status %q", owner, repo, branch, sha, comparison.Status)
+		}
+		if holds && mergeBase != sha {
+			return false, fmt.Errorf("the comparison of %s/%s %s...%s names %s as the merge base, want %s", owner, repo, branch, sha, mergeBase, sha)
+		}
+	}
 	if c.repositoryTokens != nil {
 		if id := accesslog.LogID(ctx); id != "" {
 			slog.InfoContext(ctx, "dispatch: broker-backed GitHub comparison answered",
@@ -169,6 +185,10 @@ func (c *Client) MergeBase(ctx context.Context, token, owner, repo, base, head s
 	if err != nil {
 		return "", err
 	}
+	return comparisonMergeBase(body, owner, repo, base, head)
+}
+
+func comparisonMergeBase(body []byte, owner, repo, base, head string) (string, error) {
 	var comparison struct {
 		MergeBase *struct {
 			SHA string `json:"sha"`
@@ -181,6 +201,99 @@ func (c *Client) MergeBase(ctx context.Context, token, owner, repo, base, head s
 		return "", fmt.Errorf("the comparison of %s/%s %s...%s names no whole merge base commit", owner, repo, base, head)
 	}
 	return comparison.MergeBase.SHA, nil
+}
+
+func (c *Client) JoinedComponentPreserved(ctx context.Context, token, owner, repo, base, input, head string) (bool, error) {
+	if c == nil {
+		return false, ErrNoAppKey
+	}
+	for _, sha := range []string{base, input, head} {
+		if !commitid.Valid(sha) || commitid.Zero(sha) {
+			return false, errors.New("joined component requires whole commit SHAs")
+		}
+	}
+	contained, err := c.commitOnBranch(ctx, token, owner, repo, head, input, true)
+	if err != nil || !contained {
+		return false, err
+	}
+	mergeBase, err := c.MergeBase(ctx, token, owner, repo, base, input)
+	if err != nil {
+		return false, err
+	}
+	if commitid.Zero(mergeBase) {
+		return false, fmt.Errorf("the comparison of %s/%s %s...%s names a zero merge base", owner, repo, base, input)
+	}
+	if mergeBase == input {
+		return base == input, nil
+	}
+	if head == input {
+		return true, nil
+	}
+
+	var roots [3]string
+	for i, sha := range []string{mergeBase, input, head} {
+		root, err := c.CommitTree(ctx, token, owner, repo, sha)
+		if err != nil {
+			return false, err
+		}
+		if commitid.Zero(root) {
+			return false, fmt.Errorf("commit %s: GitHub answered a zero root tree", sha)
+		}
+		roots[i] = root
+	}
+	trees := map[string]map[string]gitTreeObject{"": nil}
+	readTree := func(sha string) (map[string]gitTreeObject, error) {
+		if entries, ok := trees[sha]; ok {
+			return entries, nil
+		}
+		entries, err := c.gitTree(ctx, token, owner, repo, sha)
+		if err != nil {
+			return nil, err
+		}
+		trees[sha] = entries
+		return entries, nil
+	}
+	return joinedTreesPreserved(readTree, roots[0], roots[1], roots[2])
+}
+
+func joinedTreesPreserved(readTree func(string) (map[string]gitTreeObject, error), base, input, head string) (bool, error) {
+	if base == input || input == head {
+		return true, nil
+	}
+	before, err := readTree(base)
+	if err != nil {
+		return false, err
+	}
+	reviewed, err := readTree(input)
+	if err != nil {
+		return false, err
+	}
+	joined, err := readTree(head)
+	if err != nil {
+		return false, err
+	}
+
+	names := make(map[string]struct{}, len(before)+len(reviewed))
+	for name := range before {
+		names[name] = struct{}{}
+	}
+	for name := range reviewed {
+		names[name] = struct{}{}
+	}
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		old, want, got := before[name], reviewed[name], joined[name]
+		if old == want || want == got {
+			continue
+		}
+		if old.leaf() != want.leaf() && want.leaf() != got.leaf() {
+			return false, nil
+		}
+		preserved, err := joinedTreesPreserved(readTree, old.subtree(), want.subtree(), got.subtree())
+		if err != nil || !preserved {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func compareNotAvailable(body []byte) bool {

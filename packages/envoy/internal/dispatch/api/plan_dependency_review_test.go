@@ -78,7 +78,8 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 			if example.carried {
 				writePull(actual, "")
 				gate := &GateReader{s: tour.served}
-				if err := gate.recordTaskCarry(ctx, source.issue.Key, "deliver", repo, 42, base, actual, []string{receipt.ID}); err != nil {
+				plan := readDependencyWorkflow(t, source.taskWorkflowRig).Plan.ID
+				if err := gate.recordTaskCarry(ctx, source.issue.Key, "deliver", plan, repo, 42, base, actual, []string{receipt.ID}); err != nil {
 					t.Fatalf("record the original report's checked head at the protected base: %v", err)
 				}
 			}

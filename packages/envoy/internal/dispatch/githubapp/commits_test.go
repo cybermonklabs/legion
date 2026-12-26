@@ -290,3 +290,153 @@ func TestTheCompareReadNeverAsksForPageOne(t *testing.T) {
 		})
 	}
 }
+
+func TestJoinedComponentPreserved(t *testing.T) {
+	const (
+		mergeBase = 1 + iota
+		protected
+		reviewed
+		join
+		baseRoot
+		reviewedRoot
+		joinRoot
+		baseDocs
+		reviewedDocs
+		joinDocs
+		unchangedTree
+		reviewedReplacement
+		joinReplacement
+		baseRemoved
+		joinRemoved
+		oldBlob
+		newBlob
+		unrelatedBlob
+		oldGitlink
+		newGitlink
+	)
+	const repoPath = "/repos/legion/arch"
+	sha := func(id int) string { return fmt.Sprintf("%040x", id) }
+	comparePath := func(left, right int) string {
+		return repoPath + "/compare/" + sha(left) + "..." + sha(right) + "?per_page=1&page=2"
+	}
+	compare := func(status string, ancestor int) string {
+		return fmt.Sprintf(`{"status":%q,"merge_base_commit":{"sha":%q}}`, status, sha(ancestor))
+	}
+	commitPath := func(id int) string { return repoPath + "/git/commits/" + sha(id) }
+	commit := func(id, root int, parents ...int) string {
+		parentObjects := make([]string, 0, len(parents))
+		for _, parent := range parents {
+			parentObjects = append(parentObjects, fmt.Sprintf(`{"sha":%q}`, sha(parent)))
+		}
+		return fmt.Sprintf(`{"sha":%q,"tree":{"sha":%q},"parents":[%s]}`, sha(id), sha(root), strings.Join(parentObjects, ","))
+	}
+	treePath := func(id int) string { return repoPath + "/git/trees/" + sha(id) }
+	tree := func(id int, entries ...string) string {
+		return fmt.Sprintf(`{"sha":%q,"tree":[%s],"truncated":false}`, sha(id), strings.Join(entries, ","))
+	}
+	entry := func(path, mode, kind string, id int) string {
+		return fmt.Sprintf(`{"path":%q,"mode":%q,"type":%q,"sha":%q}`, path, mode, kind, sha(id))
+	}
+	dir := func(path string, id int) string { return entry(path, "040000", "tree", id) }
+	blob := func(path string, id int) string { return entry(path, "100644", "blob", id) }
+	docs := func(body, script, module string, extra ...string) string {
+		return tree(joinDocs, append([]string{body, script, module, blob("independent", unrelatedBlob)}, extra...)...)
+	}
+
+	reviewedBody := blob("body.md", newBlob)
+	reviewedScript := entry("script", "100755", "blob", oldBlob)
+	reviewedModule := entry("module", "160000", "commit", newGitlink)
+	joinedDocs := docs(reviewedBody, reviewedScript, reviewedModule)
+	joinTree := func(replacement, nowFile string) string {
+		return tree(joinRoot, dir("docs", joinDocs), dir("stable", unchangedTree), replacement,
+			dir("removed", joinRemoved), nowFile, blob("joined-only", unrelatedBlob))
+	}
+	joinedReplacement := dir("replacement", joinReplacement)
+	reviewedFile := blob("now-file", newBlob)
+	ancestryPath := comparePath(join, reviewed)
+	scopePath := comparePath(protected, reviewed)
+	responses := map[string]string{
+		ancestryPath:          compare("behind", reviewed),
+		scopePath:             compare("diverged", mergeBase),
+		commitPath(mergeBase): commit(mergeBase, baseRoot),
+		commitPath(reviewed):  commit(reviewed, reviewedRoot, mergeBase),
+		commitPath(join):      commit(join, joinRoot, protected, reviewed),
+		treePath(baseRoot): tree(baseRoot,
+			dir("docs", baseDocs), dir("stable", unchangedTree), blob("replacement", oldBlob),
+			dir("removed", baseRemoved), dir("now-file", baseRemoved)),
+		treePath(reviewedRoot): tree(reviewedRoot,
+			dir("docs", reviewedDocs), dir("stable", unchangedTree), dir("replacement", reviewedReplacement),
+			blob("now-file", newBlob)),
+		treePath(joinRoot): joinTree(joinedReplacement, reviewedFile),
+		treePath(baseDocs): tree(baseDocs,
+			blob("body.md", oldBlob), blob("script", oldBlob), entry("module", "160000", "commit", oldGitlink),
+			blob("retired", oldBlob)),
+		treePath(reviewedDocs):        tree(reviewedDocs, reviewedBody, reviewedScript, reviewedModule),
+		treePath(joinDocs):            joinedDocs,
+		treePath(reviewedReplacement): tree(reviewedReplacement, blob("added", newBlob)),
+		treePath(joinReplacement):     tree(joinReplacement, blob("added", newBlob), blob("independent", unrelatedBlob)),
+		treePath(baseRemoved):         tree(baseRemoved, blob("deleted", oldBlob)),
+		treePath(joinRemoved):         tree(joinRemoved, blob("independent", unrelatedBlob)),
+	}
+
+	for _, tc := range []struct {
+		name, route, body string
+		status            int
+		compareOnly       bool
+		want              bool
+		wantError         bool
+		wantCause         error
+	}{
+		{name: "contained and preserved", want: true},
+		{name: "contained with a file changed", route: treePath(joinDocs), body: docs(blob("body.md", unrelatedBlob), reviewedScript, reviewedModule)},
+		{name: "contained with a file reverted", route: treePath(joinDocs), body: docs(blob("body.md", oldBlob), reviewedScript, reviewedModule)},
+		{name: "contained with a mode reverted", route: treePath(joinDocs), body: docs(reviewedBody, blob("script", oldBlob), reviewedModule)},
+		{name: "contained with a gitlink reverted", route: treePath(joinDocs), body: docs(reviewedBody, reviewedScript, entry("module", "160000", "commit", oldGitlink))},
+		{name: "contained with a replaced tree restored", route: treePath(joinRoot), body: joinTree(joinedReplacement, dir("now-file", baseRemoved))},
+		{name: "contained with a replaced file restored", route: treePath(joinRoot), body: joinTree(blob("replacement", oldBlob), reviewedFile)},
+		{name: "contained with a type change", route: treePath(joinDocs), body: docs(reviewedBody, entry("script", "120000", "blob", oldBlob), reviewedModule)},
+		{name: "contained with a deleted file restored", route: treePath(joinDocs), body: docs(reviewedBody, reviewedScript, reviewedModule, blob("retired", oldBlob))},
+		{name: "contained with an added file dropped", route: treePath(joinReplacement), body: tree(joinReplacement, blob("independent", unrelatedBlob))},
+		{name: "contained with a deleted directory entry restored", route: treePath(joinRemoved), body: tree(joinRemoved, blob("deleted", oldBlob))},
+		{name: "missing ancestry", route: ancestryPath, body: compare("diverged", mergeBase), compareOnly: true},
+		{name: "ancestry response lacks a merge base", route: ancestryPath, body: `{"status":"behind"}`, compareOnly: true, wantError: true},
+		{name: "ancestry response disagrees with the status", route: ancestryPath, body: compare("behind", mergeBase), compareOnly: true, wantError: true},
+		{name: "scope response lacks a merge base", route: scopePath, body: `{"status":"diverged"}`, compareOnly: true, wantError: true},
+		{name: "reviewed commit already on protected branch", route: scopePath, body: compare("behind", reviewed), compareOnly: true},
+		{name: "a commit has a zero root tree", route: commitPath(join), body: commit(join, 0, protected, reviewed), wantError: true},
+		{name: "a tree is truncated", route: treePath(joinDocs), body: strings.Replace(joinedDocs, `"truncated":false`, `"truncated":true`, 1), wantError: true, wantCause: ErrTreeTruncated},
+		{name: "a tree has no completeness flag", route: treePath(joinDocs), body: strings.TrimSuffix(joinedDocs, `,"truncated":false}`) + "}", wantError: true},
+		{name: "a tree has no entries field", route: treePath(joinRemoved), body: fmt.Sprintf(`{"sha":%q,"truncated":false}`, sha(joinRemoved)), wantError: true},
+		{name: "a tree answers another object", route: treePath(joinDocs), body: tree(reviewedDocs, reviewedBody, reviewedScript, reviewedModule), wantError: true},
+		{name: "a tree answers an unknown entry mode", route: treePath(joinDocs), body: docs(reviewedBody, entry("script", "100700", "blob", oldBlob), reviewedModule), wantError: true},
+		{name: "a nonrecursive tree answers a nested path", route: treePath(joinDocs), body: docs(blob("nested/body.md", newBlob), reviewedScript, reviewedModule), wantError: true},
+		{name: "a tree is unreadable", route: treePath(joinDocs), status: http.StatusNotFound, body: `{"message":"Not Found"}`, wantError: true, wantCause: ErrRepositoryUnreadable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				target := r.URL.RequestURI()
+				body, known := responses[target]
+				if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer ghs_installation" ||
+					!known || tc.compareOnly && target != ancestryPath && target != tc.route {
+					t.Errorf("unexpected GitHub request: %s %s, authorization %q", r.Method, target, r.Header.Get("Authorization"))
+					http.NotFound(w, r)
+					return
+				}
+				if target == tc.route {
+					body = tc.body
+					if tc.status != 0 {
+						w.WriteHeader(tc.status)
+					}
+				}
+				fmt.Fprint(w, body)
+			})
+			got, err := client.JoinedComponentPreserved(t.Context(), "ghs_installation", "legion", "arch", sha(protected), sha(reviewed), sha(join))
+			if got != tc.want || (err != nil) != tc.wantError {
+				t.Fatalf("JoinedComponentPreserved = %v, %v, want %v (error: %v)", got, err, tc.want, tc.wantError)
+			}
+			if tc.wantCause != nil && !errors.Is(err, tc.wantCause) {
+				t.Fatalf("JoinedComponentPreserved error = %v, want %v", err, tc.wantCause)
+			}
+		})
+	}
+}
