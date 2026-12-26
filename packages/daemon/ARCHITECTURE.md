@@ -294,6 +294,7 @@ A fact passes through one pipeline:
 
 - A person's decision on a root in `backlog` or `icebox` does not change its status or notify the controller.
   Dispatch retains the answer for the next architect to read.
+  A root parked while verifying resumes its workflow only when a person moves the root to `todo`.
 
 - A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox can retry the notice until it is delivered or a rule ends it, such as one of `deliverNotice` in `internal/daemon/outbox.go` or of `internal/daemon/notice_exceptions.go`, and a later wake can resume a released claim, as `resumeByRule` in `internal/supervise/table.go` decides.
 
