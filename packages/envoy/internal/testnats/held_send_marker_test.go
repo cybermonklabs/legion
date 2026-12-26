@@ -46,10 +46,25 @@ func startHeldRig(t *testing.T, window time.Duration) heldRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream, err := js.CreateStream(testnats.Context(t), jetstream.StreamConfig{
+	if _, err := js.CreateStream(testnats.Context(t), jetstream.StreamConfig{
 		Name: heldStream, Subjects: []string{"held.copy.>", "held.fence.>"}, Storage: jetstream.FileStorage, Replicas: 3,
 		MaxAge: window, Duplicates: window, Discard: jetstream.DiscardNew, DenyDelete: true, DenyPurge: true,
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return dialHeldRig(t, cluster)
+}
+
+// dialHeldRig opens a new connection to the cluster: a connection of this package's never
+// reconnects, so one to a stopped member stays closed.
+func dialHeldRig(t *testing.T, cluster *testnats.Cluster) heldRig {
+	t.Helper()
+	conn := testnats.Connect(t, cluster.URL())
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := js.Stream(testnats.Context(t), heldStream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +86,7 @@ func (r heldRig) untilAnswered(ctx context.Context, msg *natsgo.Msg) (*jetstream
 		switch {
 		case err == nil:
 			return ack, nil
-		case ctx.Err() != nil:
+		case ctx.Err() != nil || r.conn.IsClosed():
 			return nil, errors.Join(ctx.Err(), err)
 		case errors.As(err, &api) && api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence:
 			return nil, err
@@ -300,6 +315,7 @@ func TestAMarkerFindsAStoredHeldSendOnEveryNewLeader(t *testing.T) {
 			r.cluster.Servers[member].Stop(t)
 			r.cluster.Servers[member].Start(t)
 			r.cluster.AwaitReady(t)
+			r = dialHeldRig(t, r.cluster)
 			r.cluster.MoveAgreedStreamLeader(t, heldStream, member)
 		}
 		stored, err := r.settle(ctx, key, fence)
