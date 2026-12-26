@@ -24,13 +24,18 @@ claude-envoy is the same design for Claude Code.
   A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted; the session-id change undoes every tagged topic in the same synchronous step, before the next visit's first registration reads the followed set.
   That step also empties the followed set, so a session never follows or registers a topic that only the session it left asked for.
   Only what something other than the left session holds may cross a switch: the agent subject of each session this process knows, and a held role's subjects until that hold ends.
-  The session file's delivery clocks date follows but do not name them, since a registration writes its topics there before it is sent.
+
+- The session file's delivery clocks date follows but do not name them, since a registration writes its topics there before it is sent.
   The session file's record of followed topics leaves out a tagged topic until its tag ends, so a return restores one only when the listener's row holds it.
   Persistence classifies a topic for the session whose record it writes, so another session's role opening or pending follow cannot erase that session's recorded or accepted ownership.
+  Saving a private local follow requires that departing session's recorded or accepted-but-unwritten ownership, not shared live membership.
+  These private follows return only within the same process; they are not restored from a cold process's transcript.
   Recovering a qualifying listener-row topic records that session's ownership even when another caller already made the topic live.
   A continuing role hold keeps its subjects live without making them independently owned by the arriving session.
-  Removing a live follow does not cancel ownership; a removal or unsubscribe cancels only the addressed session's pending and accepted rights, even when the follow is already absent, while forgetting an agent subject cancels every session's rights to that subject.
-  A registration settles the pending operations it represented at their call-time owners: acceptance credits its captured subjects, and refusal cancels its refused subjects without cancelling an unrelated accepted interest.
+  Removing a live follow does not cancel ownership; a removal or unsubscribe cancels only the addressed session's pending, accepted and recorded rights, even when the follow is already absent, while forgetting an agent subject cancels every session's rights to that subject.
+  A replayed removal cancels those rights only after its addressed freshness gate accepts it, independently of whether the live set changes.
+  A registration's acceptance settles only the pending operations its send represented, at their call-time owners, for its captured subjects, including qualifying local-only subjects omitted from the wire.
+  A refusal invalidates the refused subjects of every waiting operation told that refusal, including an operation created after the refused send, without cancelling an unrelated accepted interest or a future operation on the same subject.
   An unheld saved opening is restored only after its evidence check and before the first registration.
   On a return with an unknown role holder, that check requires the same listener role identity, with every configured subject present in both that session's saved local follows and its known listener row.
   Restoring that opening grants no independent ownership of its subjects.

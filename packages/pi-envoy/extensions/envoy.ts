@@ -1085,22 +1085,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         subject.startsWith(agentPrefix) && knownSessions.has(subject.slice(agentPrefix.length))
     );
     if (previousSessionID !== "") {
+      const own = new Set(ledger?.state().topics);
+      const owed = owedFollows.get(previousSessionID);
       leftRecords.set(previousSessionID, {
         local: new Set(
           [...followed].filter(
             (subject) =>
               openingWants(previousSessionID, subject) ||
-              (reachesPrivateStreamSubject(
-                legacyAgentSubject(previousSessionID),
-                subject,
-                held === undefined ? [] : [held]
-              ) &&
+              ((own.has(subject) || owed?.has(subject)) &&
+                reachesPrivateStreamSubject(
+                  legacyAgentSubject(previousSessionID),
+                  subject,
+                  held === undefined ? [] : [held]
+                ) &&
                 !roleTopics.names(subject) &&
                 !registrationState.isRoleBound(subject) &&
                 !sessionAgents.includes(subject))
           )
         ),
-        own: new Set(ledger?.state().topics),
+        own,
         openedRole: opened?.sessionID === previousSessionID ? opened.role : undefined,
       });
     }
@@ -3001,7 +3004,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   let hasRelayedSubagentTopics = false;
   const parentFollowSince = new Map<string, number>();
   const pendingSubagentRemovals = new Set<string>();
-  const pendingSubscriptions = new Set<string[]>();
+  const pendingSubscriptions = new Map<PendingFollow, string[]>();
   interface PendingFollow {
     readonly visit: RegistrationVisit;
     readonly owner: string;
@@ -3226,6 +3229,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const closeRemovedSubscriptions = async (frame: ConsumerFrame): Promise<void> => {
     const id = sessionID;
+    const cancelled: string[] = [];
     const closed = await closeReplayedRemoval(frame, {
       sessionID,
       relay:
@@ -3240,7 +3244,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             }
           : undefined,
       close: (topic) => {
-        disown(id, expandSubscriptionTopics([topic]));
+        const expanded = expandSubscriptionTopics([topic]);
+        disown(id, expanded);
+        cancelled.push(...expanded);
         return unfollow(topic);
       },
       unregister: (topics) => {
@@ -3274,9 +3280,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           sharedInterestTurns
         );
       },
-      followedChanged: (topics) => ledgerFollowedChanged(expandSubscriptionTopics(topics)),
+      followedChanged: () => ledgerFollowedChanged(cancelled),
     });
-    if (closed.length === 0) return;
+    if (closed.length === 0) {
+      if (cancelled.length > 0 && sessionOpen(id)) await ledgerFollowedChanged(cancelled);
+      return;
+    }
     void Promise.resolve()
       .then(() => registerSession())
       .catch(() => undefined);
@@ -5156,7 +5165,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         settlePendingFollows(represented, carried, true);
       },
       drop: (topics, reason) => {
-        for (const pending of pendingSubscriptions) pending.push(...topics);
+        for (const [pending, dropped] of pendingSubscriptions) {
+          dropped.push(...topics);
+          settleFollows(pending, topics, false);
+        }
         settlePendingFollows(represented, topics, false);
         if (sessionID !== registeringFor) return;
         const stillFollowed = topics.filter(dropFollow);
@@ -7045,7 +7057,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             let warnings: readonly string[] = [];
             let registrationError: string | undefined;
             const dropped: string[] = [];
-            pendingSubscriptions.add(dropped);
+            pendingSubscriptions.set(pending, dropped);
             try {
               const answer = await registrations.register({
                 send: (sent) => sendRegistration(registrationState.refreshRegistration, sent),
@@ -7055,7 +7067,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             } catch (error) {
               registrationError = messageFor(error);
             } finally {
-              pendingSubscriptions.delete(dropped);
+              pendingSubscriptions.delete(pending);
             }
             if (registrations.visit() !== visit) {
               return subscribedTopics([], already, [], [], registrationError);

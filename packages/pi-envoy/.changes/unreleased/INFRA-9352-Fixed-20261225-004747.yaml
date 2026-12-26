@@ -11,13 +11,21 @@ body: |-
   subscribe belongs to the session the host was on when it was called, also after a move that no
   session event announced, and a role claim that lands after the host left its session takes
   effect for that session, not for the one the host is on.
-  Topic removals and unsubscribes cancel only the addressed session's pending and accepted
-  follows, so a later registration cannot restore a cancelled follow; forgetting an agent
-  subject cancels every session's rights to it. Removing a topic from one session's live follows
-  does not cancel another caller's pending follow, which is credited when the registration
-  carrying it is accepted. Registration acceptance and refusal settle only the pending
-  operations the send represented, at their call-time owners rather than its send-time host.
-  A fresh addressed removal cancels those rights even when the topic is already not live.
+  Topic removals and unsubscribes cancel only the addressed session's pending, accepted and
+  recorded follows, so a later registration cannot restore a cancelled follow; forgetting an
+  agent subject cancels every session's rights to it. Removing a topic from one session's live
+  follows does not cancel another caller's pending follow, which is credited when the
+  registration carrying it is accepted. Registration acceptance settles only the pending
+  operations the send represented, at their call-time owners, for the subjects captured by
+  that send, including qualifying private local-only subjects omitted from the wire. A refusal
+  cancels the refused subjects of every waiting operation told that refusal, including an
+  operation created after the refused send, without cancelling an unrelated accepted follow
+  or a future operation for the same topic. A fresh addressed removal cancels pending,
+  accepted and recorded rights even when the topic is already not live. Private follows
+  saved on departure belong only to the departing session's recorded or accepted interests;
+  another caller's private live follow is not inherited. Genuine
+  private interests still return in the same process and remain excluded from cold-process
+  restoration.
   A role opening changes ownership only for the session it names; a continuing hold keeps
   its topics live without making them independently owned by the arriving session.
   Recording a recovered topic preserves that session's independent topics even while another
