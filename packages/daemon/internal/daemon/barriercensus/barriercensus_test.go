@@ -21,15 +21,19 @@ import (
 type censusReader struct{}
 
 // Discover tables independently of the packages the receipt or Go loader names.
-func censusDirectories(t *testing.T, root string) []string {
+func censusDirectories(t *testing.T, root string, fromCheckout bool) []string {
 	t.Helper()
-	internal := filepath.Join(root, "internal")
+	// Bazel can stage tables from packages that Go's ./... does not load.
+	start := root
+	if fromCheckout {
+		start = filepath.Join(root, "internal")
+	}
 	var dirs []string
-	err := filepath.WalkDir(internal, func(name string, entry fs.DirEntry, err error) error {
+	err := filepath.WalkDir(start, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() && name != internal {
+		if fromCheckout && entry.IsDir() && name != start {
 			if part := entry.Name(); part == "testdata" || strings.HasPrefix(part, ".") || strings.HasPrefix(part, "_") {
 				return filepath.SkipDir
 			}
@@ -50,10 +54,31 @@ func censusDirectories(t *testing.T, root string) []string {
 		return nil
 	})
 	if err != nil || len(dirs) == 0 {
-		t.Fatalf("UNKNOWN: discover barrier census tables at %s: %v (%d packages)", internal, err, len(dirs))
+		t.Fatalf("UNKNOWN: discover barrier census tables at %s: %v (%d packages)", start, err, len(dirs))
 	}
 	slices.Sort(dirs)
 	return dirs
+}
+
+func TestCensusRunfilesIncludeConfiguredOwnersOutsideInternal(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	want := []string{"cmd/tool/testdata/writer", "internal/store"}
+	for _, dir := range want {
+		owner := filepath.Join(root, dir)
+		if err := os.MkdirAll(owner, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(owner, "barrier_census.go"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := censusDirectories(t, root, false); !slices.Equal(got, want) {
+		t.Fatalf("Bazel census owners = %v; want %v", got, want)
+	}
+	if got := censusDirectories(t, root, true); !slices.Equal(got, []string{"internal/store"}) {
+		t.Fatalf("native census owners = %v; want [internal/store]", got)
+	}
 }
 
 func TestEveryTreeWriterTakesTheBarrier(t *testing.T) {
@@ -71,7 +96,7 @@ func TestEveryTreeWriterTakesTheBarrier(t *testing.T) {
 		if err != nil {
 			t.Fatalf("UNKNOWN: read the barrier census validation receipt %q: %v", receipt, err)
 		}
-		dirs := censusDirectories(t, filepath.Join(runfiles, workspace, "packages", "daemon"))
+		dirs := censusDirectories(t, filepath.Join(runfiles, workspace, "packages", "daemon"), false)
 		want := "barriercensus validated\npackages/daemon/" + strings.Join(dirs, "\npackages/daemon/") + "\n"
 		if string(data) != want {
 			t.Fatalf("UNKNOWN: the barrier census validation receipt %q reads %q, want %q", receipt, data, want)
@@ -79,7 +104,7 @@ func TestEveryTreeWriterTakesTheBarrier(t *testing.T) {
 		return
 	}
 	root := testcheckout.In(t, "../../..")
-	dirs := censusDirectories(t, root)
+	dirs := censusDirectories(t, root, true)
 	loaded, err := packages.Load(&packages.Config{
 		Dir:  root,
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedSyntax,
