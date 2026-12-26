@@ -100,16 +100,19 @@ test("a file page ends loading when its frame address fails, then opens on retry
 test("a page address opened outside a frame downloads the file @firefox @webkit", async ({
   browser,
 }) => {
+  test.setTimeout(90_000);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "HTML download" });
   const file = await uploadFixture(issue.key, "dashboard.html");
   await withAlice(browser, async (page) => {
     const address = `/api/v2/artifacts/${encodeURIComponent(file.id)}/versions/1/page`;
     const artifactPath = `/artifacts/${encodeURIComponent(file.id)}/versions/1`;
+    const pageLabels = new WeakMap<Page, string>();
     const observations: string[] = [];
     const context = page.context();
     let nextPage = 0;
     const observePage = (target: Page, label: string) => {
+      pageLabels.set(target, label);
       target.on("download", (download) => {
         observations.push(
           `download page=${label} path=${new URL(download.url()).pathname} name=${download.suggestedFilename()}`
@@ -152,6 +155,23 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
     };
     observePage(page, "original");
     context.on("page", (created) => observePage(created, `new-${++nextPage}`));
+    const snapshotPages = async () =>
+      Promise.all(
+        context.pages().map(async (candidate) => {
+          const label = pageLabels.get(candidate) ?? "unobserved";
+          try {
+            const state = await candidate.evaluate(() => ({
+              path: location.pathname,
+              origin: window.origin,
+              syntheticReady: document.querySelector("#ready")?.textContent ?? null,
+              syntheticParent: document.querySelector("#synthetic-parent-canary")?.textContent ?? null,
+            }));
+            return { label, ...state };
+          } catch (error) {
+            return { label, path: candidate.url(), error: String(error) };
+          }
+        })
+      );
 
     // Verify the real frame's element and response policies before testing the same address in a tab.
     const framedAnswer = page.waitForResponse((response) => {
@@ -182,6 +202,9 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
     await expect(
       page.frameLocator('iframe[title="dashboard.html"]').locator("#parent-access")
     ).toHaveText("blocked");
+    expect(
+      await page.frameLocator('iframe[title="dashboard.html"]').locator("body").evaluate(() => window.origin)
+    ).toBe("null");
     const applicationControl = await page.evaluate(() => {
       const marker = document.createElement("div");
       marker.id = "synthetic-parent-canary";
@@ -222,6 +245,7 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
         ? `direct page.goto: response=${directNavigation.value?.status() ?? "none"}`
         : `direct page.goto navigation failed: ${String(directNavigation.reason)}`
     );
+    observations.push(`after new-tab navigation pages=${JSON.stringify(await snapshotPages())}`);
     await page.evaluate((href) => {
       const link = document.createElement("a");
       link.textContent = "Open file page address";
@@ -230,37 +254,56 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
     }, address);
     const link = page.getByRole("link", { name: "Open file page address" });
     await expect(link).toHaveAttribute("href", address);
-    try {
-      const [saved] = await Promise.all([
-        page.waitForEvent("download", { timeout: 10_000 }),
-        link.click(),
-      ]);
-      expect(saved.suggestedFilename()).toBe("dashboard.html");
+    const [clickedDownload, clickedAction] = await Promise.allSettled([
+      page.waitForEvent("download", { timeout: 10_000 }),
+      link.click({ timeout: 10_000, noWaitAfter: true }),
+    ]);
+    if (clickedDownload.status === "fulfilled") {
+      const saved = clickedDownload.value;
       const path = await saved.path();
       if (path === null) throw new Error("page-address download has no local file");
+      expect(saved.suggestedFilename()).toBe("dashboard.html");
       expect(await readFile(path, "utf8")).toBe(fixtureText("dashboard.html"));
-      if (directDownload.status !== "fulfilled") {
-        throw new Error("direct page.goto did not emit a download on its page");
-      }
-    } catch (error) {
-      const states = await Promise.all(
-        context.pages().map(async (candidate) => {
-          try {
-            return await candidate.evaluate(() => ({
-              path: location.pathname,
-              origin: window.origin,
-              syntheticReady: document.querySelector("#ready")?.textContent ?? null,
-              syntheticParent: document.querySelector("#synthetic-parent-canary")?.textContent ?? null,
-            }));
-          } catch (stateError) {
-            return { path: candidate.url(), error: String(stateError) };
-          }
-        })
-      );
-      throw new Error(
-        `page-address download did not complete: ${observations.join("; ")}; pages=${JSON.stringify(states)}`,
-        { cause: error }
-      );
+      observations.push("link click: downloaded the synthetic bytes");
+    } else {
+      observations.push(`link download: ${String(clickedDownload.reason)}`);
+    }
+    observations.push(
+      clickedAction.status === "fulfilled"
+        ? "link click completed"
+        : `link click failed: ${String(clickedAction.reason)}`
+    );
+    observations.push(`after link click pages=${JSON.stringify(await snapshotPages())}`);
+
+    // Also use page.goto on the already initialized application tab, as the verification names.
+    const [sameTabDownload, sameTabNavigation] = await Promise.allSettled([
+      page.waitForEvent("download", { timeout: 8_000 }),
+      page.goto(new URL(address, baseUrl).href, { timeout: 8_000 }),
+    ]);
+    if (sameTabDownload.status === "fulfilled") {
+      const saved = sameTabDownload.value;
+      const path = await saved.path();
+      if (path === null) throw new Error("same-tab navigation's download has no local file");
+      expect(saved.suggestedFilename()).toBe("dashboard.html");
+      expect(await readFile(path, "utf8")).toBe(fixtureText("dashboard.html"));
+      observations.push("same-tab page.goto: downloaded the synthetic bytes");
+    } else {
+      observations.push(`same-tab page.goto download: ${String(sameTabDownload.reason)}`);
+    }
+    observations.push(
+      sameTabNavigation.status === "fulfilled"
+        ? `same-tab page.goto: response=${sameTabNavigation.value?.status() ?? "none"}`
+        : `same-tab page.goto navigation failed: ${String(sameTabNavigation.reason)}`
+    );
+    observations.push(`after same-tab navigation pages=${JSON.stringify(await snapshotPages())}`);
+    console.log(`file-page download comparison: ${observations.join("; ")}`);
+    if (
+      directDownload.status !== "fulfilled" ||
+      clickedDownload.status !== "fulfilled" ||
+      clickedAction.status !== "fulfilled" ||
+      sameTabDownload.status !== "fulfilled"
+    ) {
+      throw new Error(`page-address download did not complete: ${observations.join("; ")}`);
     }
   });
 });
