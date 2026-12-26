@@ -325,6 +325,7 @@ test("parent-status-choice: a parent's close asks which way its open issues go, 
       });
     expect(epicPosts).toEqual([]);
     await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByRole("toolbar")).toHaveCount(0);
 
     const closingPosts = watchWrites(
       page,

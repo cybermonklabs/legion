@@ -2,6 +2,7 @@
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { setLiveSessions } from "./agents";
 import { createIssue, createProject, publishAgentStreamFrame } from "./api";
+import { classify } from "./doc-links-network";
 import { markdownBody } from "./heavy-bodies-page";
 import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
@@ -26,9 +27,12 @@ function references(line: Locator, key: string): Locator {
 }
 
 function summaryReads(traffic: ApiRequests, key: string) {
-  return traffic.requests.filter(
-    ({ method, path }) => method === "GET" && path === `/api/v1/issues/${key}/summary`
-  );
+  return traffic.requests.flatMap(({ method, path }) => {
+    if (method !== "GET") return [];
+    return classify(new URL(path, "http://reads.invalid"), "").reads.filter(
+      (read) => read.path === `/api/v1/issues/${key}/summary`
+    );
+  });
 }
 
 // SLOW(>=2s): real comment threads, both Inbox subjects selected, and a settled traffic window.
