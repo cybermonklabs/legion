@@ -2,6 +2,46 @@
 
 In this file, a path is from `packages/dispatch` where that directory holds it and from the repository root otherwise, and each command runs where its own text says.
 
+## Machines: deployed session grouping and wake
+
+Use a deployed Dispatch that shows suspended sessions. Prepare five disposable sessions visible
+to the person who will send the message: three running and one suspended with that person's
+machine label, and one running without a machine label. Use real sessions outside tmux.
+The unlabeled session must report a different host. Put the observed registry IDs and titles
+in `machines.json` in a private directory, with this shape:
+
+```json
+{
+  "machine": "example-devpods",
+  "running": [
+    {"id": "first-id", "title": "First"},
+    {"id": "second-id", "title": "Second"},
+    {"id": "third-id", "title": "Third"}
+  ],
+  "suspended": {"id": "suspended-id", "title": "Sleeper"},
+  "unlabeled": {"id": "control-id", "title": "Unlabeled"}
+}
+```
+
+From `packages/dispatch`, set `proof_dir` to that private directory and `DISPATCH_URL` to the
+deployment's HTTPS origin. In the browser opened by
+`bunx playwright codegen --save-storage="$proof_dir/dispatch.json" "$DISPATCH_URL"`, sign in
+through Dispatch's sign-in page, then close the browser. Keep the exported state private; it
+contains sign-in cookies. Run the check while the five sessions still have the states above:
+
+```bash
+DISPATCH_URL="$DISPATCH_URL" \
+DISPATCH_BROWSER_STORAGE_STATE="$proof_dir/dispatch.json" \
+DISPATCH_MACHINES_FIXTURE="$proof_dir/machines.json" \
+  bunx playwright test --config=e2e/acceptance/machines-sessions.config.ts
+```
+
+The test checks the unlabeled session under its own host first. It then follows the suspended
+session's link from the grouped Machines page, sends one message, and waits for a reply with
+that message's unique identifier and for the registry to report the session running. It does
+not start a local server or use a test sign-in. If staging does not offer a person sign-in,
+run this with the production Dispatch sign-in after the production deployment is ready.
+
 ## Acceptance drivers
 
 `e2e/acceptance/block-graph.sh` drives the block graph end to end against a running server, as an
