@@ -1549,23 +1549,26 @@ func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(
 	for _, row := range []struct {
 		name, fixture, sql string
 		want               []string
+		refused            bool
 	}{
 		{"a plain drop index", "create table things (id integer, kind text); create index things_kind on things (kind)",
-			"drop index things_kind;", []string{"things"}},
+			"drop index things_kind;", []string{"things"}, false},
 		{"a drop index of a quoted name that holds a dot, spaces and a comma", `create table things (id integer, kind text); create index "things . kind, now" on things (kind)`,
-			`drop index if exists "things . kind, now";`, []string{"things"}},
+			`drop index if exists "things . kind, now";`, []string{"things"}, false},
 		{"a drop index after a quoted alias that holds the words drop index", "create table things (id integer, kind text); create index things_kind on things (kind)",
-			`select 1 as "drop index "; drop index things_kind; select 1 as "later";`, []string{"things"}},
+			`select 1 as "drop index "; drop index things_kind; select 1 as "later";`, []string{"things"}, false},
 		{"a drop index of an index named if", `create table things (id integer, kind text); create index "if" on things (kind)`,
-			"drop index if;", []string{"things"}},
+			"drop index if;", []string{"things"}, false},
 		{"an alter index of an index named if", `create table things (id integer, words tsvector); create index "if" on things using gin (words)`,
-			"alter index if set (fastupdate = off);", []string{"things"}},
+			"alter index if set (fastupdate = off);", []string{"things"}, false},
 		{"a drop index if exists of a name the reader cannot read beside an index named if", `create table things (id integer, kind text); create index "if" on things (kind)`,
-			`drop index if exists U&"absent";`, []string{}},
+			`drop index if exists U&"absent";`, []string{}, true},
+		{"a drop index of a Unicode-escaped existing name", `create table things (id integer, kind text); create index things_kind on things (kind)`,
+			`drop index if exists U&"th\0069ngs_kind";`, []string{}, true},
 		{"an alter index set (fastupdate = off) on a GIN index", "create table things (id integer, words tsvector); create index things_words on things using gin (words)",
-			"alter index things_words set (fastupdate = off);", []string{"things"}},
+			"alter index things_words set (fastupdate = off);", []string{"things"}, false},
 		{"a drop table", "create table parents (id integer primary key); create table children (id integer, parent integer references parents)",
-			"drop table children;", []string{"children", "parents"}},
+			"drop table children;", []string{"children", "parents"}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1584,7 +1587,18 @@ func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(
 				t.Fatal(err)
 			}
 			defer tx.Rollback(ctx)
-			if err := (Locking{Clock: clocktest.New(time.Unix(0, 0).UTC())}).Exec(ctx, tx, migration, nil); err != nil {
+			err = (Locking{Clock: clocktest.New(time.Unix(0, 0).UTC())}).Exec(ctx, tx, migration, nil)
+			if row.refused {
+				if err == nil || !strings.Contains(err.Error(), "cannot read the index name") {
+					t.Fatalf("Exec error = %v, want an unreadable-index refusal before locking", err)
+				}
+				var remains bool
+				if err := tx.QueryRow(ctx, `select to_regclass('things_kind') is not null or to_regclass('"if"') is not null`).Scan(&remains); err != nil || !remains {
+					t.Fatalf("the refused migration changed its indexes: remains=%t, %v", remains, err)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatalf("Exec: %v", err)
 			}
 			var locked []uint32

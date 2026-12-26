@@ -61,7 +61,10 @@ type historyCommitRow struct {
 	read     *historyCommitRead
 }
 
-const historyCommitAppends = 6
+const (
+	plpgsqlCustomPlans   = 5
+	historyCommitAppends = plpgsqlCustomPlans + 1
+)
 
 func historyCommitTimes(at time.Time) []time.Time {
 	times := make([]time.Time, historyCommitAppends)
@@ -126,28 +129,19 @@ type historyRuleVariant struct {
 	want             any
 }
 
-func (v historyRuleVariant) apply(w world) {
-	if v.vary != nil {
-		v.vary(w)
-	}
-}
-
-func sharedRuleVariants(variants []historyRuleVariant) (shared, alone []historyRuleVariant) {
-	varied := -1
-	for index, variant := range variants {
+func sharedRuleVariants(variants []historyRuleVariant) (readOnly []historyRuleVariant, writer *historyRuleVariant, alone []historyRuleVariant) {
+	for index := range variants {
+		variant := &variants[index]
 		switch {
 		case variant.vary == nil:
-			shared = append(shared, variant)
-		case varied < 0 && !variant.beforeTheTrigger:
-			varied = index
+			readOnly = append(readOnly, *variant)
+		case writer == nil && !variant.beforeTheTrigger:
+			writer = variant
 		default:
-			alone = append(alone, variant)
+			alone = append(alone, *variant)
 		}
 	}
-	if varied >= 0 {
-		shared = append(shared, variants[varied])
-	}
-	return shared, alone
+	return readOnly, writer, alone
 }
 
 type historyShapeColumn struct {
@@ -356,6 +350,18 @@ func openHistoryRun(t *testing.T, entity *historyEntity, start historyStart) *hi
 	t.Helper()
 	versions := requireHistoryVersions(t)
 	return &historyRun{t: t, w: world{t: t, database: start.open(t)}, entity: entity, versions: versions, gate: store.NewHistoryGate()}
+}
+
+func openHistoryRuleRun(t *testing.T, entity *historyEntity, rule historyRuleRow, beforeTheTrigger historyStep) *historyRun {
+	t.Helper()
+	r := openHistoryRun(t, entity, theReleaseBeforeTheHistory)
+	rule.seed(r.w)
+	if beforeTheTrigger != nil {
+		beforeTheTrigger(r.w)
+	}
+	r.applyTriggers()
+	r.applyFill()
+	return r
 }
 
 func (r *historyRun) on(t *testing.T) *historyRun {

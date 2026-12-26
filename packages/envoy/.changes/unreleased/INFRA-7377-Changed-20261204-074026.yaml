@@ -31,6 +31,9 @@ body: |-
   A historical results read keeps the recorded results but leaves out `not_counted` where
   qualification depends on the current deploy or workflow, without reading current workflow
   state. An absent-job result with an empty or acceptance role keeps its role-only reason.
+  Migration first-lock discovery refuses Unicode-escaped index names instead of silently
+  omitting the table PostgreSQL locks. Pool metrics preserve lazy opening and read all
+  document-pool statistics together.
 time: 2026-12-04T07:40:26Z
 custom:
   Issue: INFRA-7377

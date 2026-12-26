@@ -345,16 +345,6 @@ func TestAFencedNullDirectReadAsksForAnotherRefresh(t *testing.T) {
 	}
 }
 
-func windowReconcileLeaseOf(t *testing.T, r *WindowReconcile) duty.Leases {
-	t.Helper()
-	leases := storetest.LeaseCallers(t, r.pool)
-	lease, err := leases.For(windowReconcileLease)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return lease
-}
-
 func windowPassesRead(t *testing.T, r *WindowReconcile) int {
 	t.Helper()
 	var n int
@@ -371,11 +361,13 @@ type windowRunLoop struct {
 
 func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *windowRunLoop {
 	t.Helper()
-	leases := windowReconcileLeaseOf(t, r)
+	callers := storetest.LeaseCallers(t, r.pool)
+	leases, err := callers.For(windowReconcileLease)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var readinessLeases, sweepLeases duty.Leases
 	if len(r.readiness) != 0 {
-		callers := storetest.LeaseCallers(t, r.pool)
-		var err error
 		readinessLeases, err = callers.For(windowReadinessRepairLease)
 		if err != nil {
 			t.Fatal(err)

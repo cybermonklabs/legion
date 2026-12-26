@@ -297,6 +297,8 @@
 // It skips new tables, tables for which the login lacks all of UPDATE, DELETE and TRUNCATE,
 // and tables that a CASCADE reaches only through an inbound foreign key. DML alone takes no
 // first lock. ALTER INDEX can wait on a vacuum of its table, so all its forms get the first lock.
+// [FirstLockTables] refuses a migration that drops or alters an index by a name it cannot read,
+// such as one written with Unicode escapes (U&"…"): write that name plain or quoted.
 //
 // The first lock conflicts with vacuum, ANALYZE (including Dispatch's graphcensus backfill),
 // index builds and some DDL, not plain reads or writes. If [FirstLockTimeout] exceeds

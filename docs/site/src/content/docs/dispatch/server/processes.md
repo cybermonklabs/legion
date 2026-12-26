@@ -489,6 +489,10 @@ A server that closes an idle connection first can close it at the instant the ba
 
 **A stopping process has 30 seconds from its SIGTERM** (`stopGrace`, `cmd/dispatch/shutdown.go`).
 It closes its listener when the signal arrives, so it accepts no new connection after the signal, and it then answers the requests in flight and stops.
+Document room drain runs under `documentShutdownTimeout` (`docs.ShutdownDrainBudget` plus `documentShutdownReserve`, 5 s, in `cmd/dispatch/shutdown.go`).
+The reserve covers `docs.Service.Drain`'s wait for per-room workers whose mid-render or mid-commit settlements continue after the drain budget ends.
+`docs/service_test.go` measured a 1 MiB document settlement taking 4.5 s at load 90 against a 5 s budget, with a 3.4 s overrun.
+A worker still running when `documentShutdownTimeout` ends makes `Drain` return the settlements-unconfirmed error instead of reading back what committed.
 Under `envoy-infra`'s `gcp:Dispatch` the app pod also waits before the signal, and two inputs set that drain:
 
 - `preStopSeconds`, 5 by default and at least 1, is the sleep of the `envoy-dispatch` container's `preStop` hook.

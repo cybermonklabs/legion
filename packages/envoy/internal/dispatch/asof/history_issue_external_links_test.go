@@ -174,7 +174,7 @@ func issueExternalLinksRules() []historyRuleRow {
 			cut:  "2026-11-10T10:00:00Z",
 			read: `select string_agg(url || ' ' || kind, ',') from issue_external_links where issue_key = $1`, args: []any{trackedIssue},
 			variants: []historyRuleVariant{
-				{name: "the row kept", vary: func(world) {}, want: "https://example.com/track/page url"},
+				{name: "the row kept", want: "https://example.com/track/page url"},
 				{name: "the row deleted", vary: func(w world) {
 					w.exec(`delete from issue_external_links where issue_key = $1`, trackedIssue)
 				}, want: "https://example.com/track/page url"},

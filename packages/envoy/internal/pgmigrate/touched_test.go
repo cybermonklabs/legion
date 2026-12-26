@@ -133,16 +133,24 @@ func TestRowWrittenTablesNamesOnlyTheTablesWhoseRowsAStatementWrites(t *testing.
 	}
 }
 
-// A dot joins the parts of a qualified name with the space PostgreSQL allows around it, and never the
-// text of a quoted part: "a . b" and "a.b" name two indexes, and a quoted part keeps its spaces, dots
-// and commas. Only the words drop index and alter index start a name, so a quoted identifier that
-// holds those words starts none. Concurrently and if exists are optional words, and a lone if is the
-// index's own name (drop index if); a name the reader cannot read after them, such as a
-// Unicode-escaped one, names no index.
 func TestIndexMatchesJoinsOnlyTheDotsBetweenNameParts(t *testing.T) {
 	t.Parallel()
-	code, _ := matchedTouches(`drop index if exists "a . b"; drop index public . "a.b"; alter index private /* x */ . i rename to j; drop index "x, y"; select 1 as "drop index "; drop index things_kind; select 1 as "later"; drop index if; alter index if rename to k; drop index concurrently if; drop index if exists U&"absent"; drop index concurrently U&"x";`)
-	if got, want := indexMatches(code), []string{`"a . b"`, `"a.b"`, "private.i", `"x, y"`, "things_kind", "if", "if", "if"}; !slices.Equal(got, want) {
-		t.Errorf("indexMatches = %q, want %q", got, want)
+	code, _ := matchedTouches(`drop index if exists "a . b"; drop index public . "a.b"; alter index private /* x */ . i rename to j; drop index "x, y"; select 1 as "drop index "; drop index things_kind; select 1 as "later"; drop index if; alter index if rename to k; drop index concurrently if; drop index public.one, private."two . three"; alter table things drop index; alter table things drop index, drop kind;`)
+	got, err := indexMatches(code)
+	if want := []string{`"a . b"`, `"a.b"`, "private.i", `"x, y"`, "things_kind", "if", "if", "if", "one", `private."two . three"`}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("indexMatches = %q, %v; want %q", got, err, want)
+	}
+	for _, sql := range []string{
+		`drop index if exists U&"absent";`,
+		`drop index concurrently U&"x";`,
+		`alter index U&"th\0069ngs_kind" rename to other;`,
+		`drop index public.U&"th\0069ngs_kind";`,
+		`drop index U&"public".things_kind;`,
+		`drop index things_kind, U&"other";`,
+	} {
+		code, _ := matchedTouches(sql)
+		if names, err := indexMatches(code); err == nil {
+			t.Errorf("indexMatches(%q) = %q without refusing an unreadable index name", sql, names)
+		}
 	}
 }

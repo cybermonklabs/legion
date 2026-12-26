@@ -396,7 +396,11 @@ An entity's progress-row migration (above) creates its progress table, `<table>_
 Every event with an `id` above `end_id` fired the trigger: an insert into `events` takes `ROW EXCLUSIVE` on it before it draws an `id` (`events/horizon.go`), and the trigger's `create trigger` waited for that lock.
 `store.RunHistoryFills`, which `startStoreLoops` starts beside `RunHistoryGate` with `DISPATCH_MIGRATE_STEP` on as with it off, and which neither the boot, `envoy-dispatch migrate` nor `/readyz` waits for (`cmd/dispatch`'s `TestTheServerServesWhileAHistoryFillRuns`), runs the fills in the order of their migrations (`store.HistoryEntities`) until none is owed; `Store.FillHistory`, which the tests call, runs one fill on its own progress row alone.
 A fill first waits until every transaction at or below its `migration_xid` has ended (`pg_snapshot_xmin(pg_current_snapshot())` past it), as the `priority_members` fill waits.
-Then it walks `events` by `id` up to `end_id`, in ranges of at most 10,000 ids, each one short transaction on the shared pool with no lease.
+Then it walks `events` by `id` up to `end_id`, in ranges of at most 10,000 ids (`historyFillWidth`), each one short transaction on the shared pool with no lease.
+The width bounds how long a range holds back the vacuum horizon of every table.
+On a test server with 60,000 mixed events, a range of 10,000 took about 0.1 s for issues, which writes a row for nearly every event.
+Posts' histories, which read each post's later edits, took at most 0.33 s per range, far inside `historyFillTimeout`.
+A denser stretch that does not fit halves.
 A range of `RunHistoryFills` reads every progress row and works on the first owed fill whose row records no pass; only once every owed fill's row records one does it try a passed fill again, the one passed longest ago first, five minutes after its pass.
 It takes that fill's row `for update skip locked`; a process that finds the row held rests a second and reads the rows again rather than wait, and one that finds the fill done, or recording a pass other than the one its read of the rows found, reads the rows again, so two processes never work on two fills at once.
 A range does not start before the latest `rest_until` of every fill, and each range sets its own fill's to its end plus the time it held its fill's row, a range whose write failed too, in a transaction of its own after its rollback, so the fills rest between ranges about as long as each ran, however many processes fill.
@@ -431,6 +435,34 @@ The document store opens three, each declared in `docs` (`docs.NewPgVersioned`),
 `cmd/dispatch`'s shutdown closes the document service's, the lanes', the lease pool and its own at once, before the shared pool, and the health probe's last, once the shared pool has closed, so the probe answers while the others close.
 `cmd/dispatch` sums what a serving process opens (`connectionsPerProcess`): the shared pool, every purpose pool but the listener pool, the health probe's retirement allowance (`HealthRetirementAllowance`: the backend of a failed health connection still closing while the health pool's replacement connects), the registry's own connection (`processes.RegistryPoolSize`), the HNSW freeze's direct connection (`hnswfreeze.Connections`) and the connections that the listener pool dials and hands off (`listenerConnections`); `testlimits.ConnectionsPerProcess` states that sum for the test suites and `envoy-infra`, and a test of `cmd/dispatch` holds the two equal and holds the sum to the pools their users declare.
 A test process given `DISPATCH_TEST_POOL_BUDGET` opens its pools at the sizes a `Budget` gives them (`NewBudget`): every pool the budget scales starts at its floor, and the connections left are shared in proportion to what each pool gives up from its production size; `Open` takes the shared pool's size from it (`WithBudget`, an `OpenOption`, which `NewPool` does not take), and each user opens its own at `Budget.Of` of its `Purpose`.
+
+**A released pooled connection gives back large encoded arguments.**
+pgx v5.13.0's [extended-query builder](https://github.com/jackc/pgx/blob/v5.13.0/extended_query_builder.go) resets its parameter slice to length zero while retaining a backing array of up to 64 pointers (`keptArgumentSlots`).
+Those pointers can retain an encoded buffer until a later statement overwrites at least as many arguments.
+A zero-argument `Exec` uses the simple protocol and overwrites none.
+In a batch, the last statement's arguments remain.
+An idle pool connection can therefore retain its last large write for pgxpool's 30-minute idle timeout.
+CI's `dispatch-memory` measurement found 396 MiB of live heap at rest against 347 MiB before eight runs, 14.1% higher, in `pgtype.encodePlanJSONCodecEitherFormatByteSlice.Encode`.
+On test Postgres, one 8 MiB argument stayed retained until a one-parameter query overwrote it.
+For three arguments with the second 8 MiB, a one-parameter query left the buffer retained and three `NULL` arguments released it.
+A 100-argument statement retained nothing.
+
+`Open` installs `argumentReleaser` (`large_arguments.go`) on the shared pool's configuration.
+Every purpose pool opened from a copy of that configuration and the process registry's pool inherit it.
+Hijacked listener connections are never released, and `storetest.Traced` replaces the tracer.
+The tracer counts strings, byte slices, raw JSON, pointers to strings and byte slices, and slices of strings, pointers to strings or byte slices (`knownArgumentBytes`).
+A struct that pgx marshals does not count.
+`api`'s `TestNoLargeStoreWritePassesAnArgumentTheReleaseCannotCount` checks the client-text write routes against those counted kinds.
+The dashboard asset publisher, which that test does not drive, binds assets as bytes (`dashboard.storeAssets`).
+A query or batch whose counted arguments exceed `largeArgumentBytes` (64 KiB) marks its connection with up to 64 argument slots.
+At release, the tracer sends that many `NULL` arguments to overwrite every retained pointer.
+An overwrite failure logs a warning and closes the connection, which the pool destroys rather than reuses.
+
+The [pool's `TraceRelease`](https://github.com/jackc/pgx/blob/v5.13.0/pgxpool/conn.go) runs on the releasing caller's goroutine.
+`AfterRelease` instead starts a goroutine for every release and returns the connection only after its callback ends.
+That would make `ConnectionUseOf` count a released connection as still in use.
+Only a marked connection's release waits for the overwrite round trip: measured 0.35 ms mean and 1.2 ms p99 over 1,000 test-Postgres runs.
+`TestAReleasedConnectionKeepsNoLargeArguments` holds live-heap growth within 2 MiB after an 8 MiB argument without destroying the retained connection.
 
 **Each index on `events` built for a read at a cut is a migration of its own.**
 It is marked `-- pgmigrate:non-transactional` and holds one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`.

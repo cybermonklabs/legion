@@ -54,7 +54,30 @@ The budget does not count the broker's test binaries (`internal/cipher/...`, `BR
 `testlimits.PoolBudget` sizes the pools inside each Dispatch process that `cmd/dispatch`'s tests start, while `testdb.TakeSlots` bounds the test binaries sharing one Postgres server and one slot directory.
 At `testlimits.FullSizeServerConnections` or more beyond the superuser reserve, `PoolBudget` returns zero, so the test harness keeps production pool sizes and the test hooks' listener.
 With the default reserve, this takes 8 processes × 139 connections + 20 connections for the suite + 3 reserved for superusers = 1135.
-A pod's `legion-testpg` allows 1119 connections, and CI's Postgres allows 1255.
+A pod's `legion-testpg` allows 1087 connections (so `PoolBudget` gives each process 133 connections), and CI's Postgres allows 1255.
 At `testlimits.ServerConnections` plus reserve (1127), `PoolBudget` gives each process 138 connections, one fewer than with the test hooks' listener.
 On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it gives each process its share of the server, rounded down:
 `testlimits.MinBudget` at that smallest server, the cap of a process's pools there rather than what it uses.
+
+## Production listener connections (`listenerConnections = 5`)
+
+Every listener connection dials through `listenPurpose` (`listenPoolSize = 1` bounds dials in flight; `store.Hijack` and `store.Dedicated` hijack each opened connection out of the pool so the pool holds none between dials).
+A serving process holds at most five connections outside the shared pool (`listenerConnections = 5` in `cmd/dispatch/startup_database.go`):
+
+- **Shared process listener hub** (`startup_application.go` `buildAppContext`, `startup_http.go` `prepareServer`, `store.Dedicated` with `docs.ListenerApplicationPrefix+ProcessID()`, process lifetime): carries up to 36 distinct production channels on one connection:
+
+  - API notices (`internal/dispatch/api/server.go` `register`, via `built.Notices = listenerHub`): `dispatch_delivery_settled` (`model.DeliverySettledChannel`), `dispatch_access_changed` (`store.AccessChangedChannel`), `dispatch_session_access_changed` (`events.SessionAccessChannel`).
+
+  - Background wakes (`cmd/dispatch/startup_wakes.go` `configureWakes`): `dispatch_embeddings` (`embedqueue.WakeChannel`, when `embedder != nil`), `dispatch_excerpts_owed` (`docs.ExcerptsOwedChannel`), `dispatch_edit_notices` (`docs.EditNoticesChannel`), `dispatch_events` (`api.EventsChannel`), `dispatch_check_states_owed` (`api.CheckStatesOwedChannel`), `dispatch_legion_state` (`legion.StateChannel`), `delivery_changes` (`delivery.ChangesChannel`), `dispatch_workflow_plans` (`workflowstore.PlansChannel`, via `legionfacts.ListenForWorkflow`), `dispatch_workflow_runs` (`workflowstore.RunsChannel`, via `legionfacts.ListenForWorkflow`), `dispatch_block_schema` (`schemanodes.Channel`, via `schemanodes.RegisterWake`), `dispatch_delivery_settings` (`delivery.SettingsChannel`, when `natsClient != nil && appCtx.GitHub() != nil`), `dispatch_legion_settings` (`legion.SettingsChannel`, when `natsClient != nil`), `dispatch_github_read_attempts` (`githubreads.Channel`, when `appCfg != nil`), `dispatch_github_authority` (`store.GitHubAuthorityChannel`, when `appCfg != nil`), `dispatch_going_run_events` (`goingrun.EventsChannel`, when `GoingRunEvents != nil`), `dispatch_going_runs` (`goingrun.RunsChannel`, when `GoingRunEvents != nil`), `dispatch_merge_window_refresh` (`delivery.MergeWindowRefreshChannel`, when `len(mergeWindow) > 0`), `dispatch_merge_window` (`mergewindow.MergeWindowChannel`, when `len(mergeWindow) > 0`), `dispatch_merge_group_cancel` (`mergecancel.Channel`, when `len(MergeGroupCancels) > 0 && appCtx.GitHub() != nil`), `dispatch_deploy_fan_out` (`delivery.DeployFanOutChannel`), `dispatch_duty_holds` (`duty.HoldReleasedChannel`), `dispatch_task_progress_owed` (`docs.TaskProgressOwedChannel`), `dispatch_server_processes` (`processes.MembershipChannel`), `dispatch_build_announced` (`startup.AnnouncedChannel`), `dispatch_backlink_marks` (`refs.KeptCountsChannel`), `dispatch_ci_serving` (`cievents.ServingChannel`), plus test-only `dispatch_test_block_index` (`blockIndexTestWakeChannel`, under `DISPATCH_TEST_BLOCK_INDEX_WAKE`).
+
+  - Document room sync (`cmd/dispatch/startup_store_loops.go` `startStoreLoops` -> `internal/dispatch/docs/room_sync.go` `RegisterRoomSync` / `roomSync.handlers`): `dispatch_doc_head`, `dispatch_doc_changed`, `dispatch_doc_awareness`, `dispatch_issue_open_changed`, `dispatch_doc_removed`, `dispatch_doc_query`, `dispatch_doc_answer`.
+
+- **Document room sync NOTIFY sender** (`internal/dispatch/docs/room_sync.go` `newRoomSyncSender`, `startup_services.go` `store.Dedicated` with prefix `dispatch-sender `, lazy open on first `Notify` and kept for process lifetime): sends `pg_notify` only.
+
+- **Events outbox listener** (`internal/dispatch/outbox/lease.go` `Outbox.listen`, `startup_outbox.go` `startOutbox` -> `store.Hijack`, process lifetime once serving): `dispatch_events`, `dispatch_delivery_intents`, `dispatch_duty_holds`.
+
+- **Delivery live hub listener** (`internal/dispatch/api/delivery_live_hub.go` `deliveryHub.startLocked` -> `store.Hijack`, subscriber-gated): `delivery_changes`, `delivery_freshness`, `dispatch_legion_state`, `dispatch_workflow_runs`.
+
+- **Event stream relay listener** (`internal/dispatch/api/event_stream_relay.go` `eventStreamRelay.startLocked` -> `store.Hijack`, subscriber-gated): `dispatch_events`.
+
+Under `DISPATCH_TEST_HOOKS`, a sixth non-production connection (`testHooksListenerConnections = 1`, counted in `testlimits.ConnectionsPerTestProcess`) listens on `dispatch_test_hooks` and `dispatch_test_hook_acks` (`internal/dispatch/api/test_hooks_fanout.go`).

@@ -47,7 +47,7 @@ const MinBudget = 25
 //
 // A server needs 8 x 139 test process connections + 20 suite connections + 3 reserved
 // superuser connections = 1135 to run all eight processes without shrinking their pools.
-// Every CI Postgres service allows 1255 (.github/scripts/postgres-service-settings.sh).
+// Every CI Postgres service allows 1255 (bazel/postgres/pg_server.sh).
 //
 // A test that comes to need more than MaxProcessesAtOnce is refused by name, and
 // MaxProcessesAtOnce is raised to what it runs.
@@ -86,8 +86,9 @@ const RequiredConnections = MaxProcessesAtOnce * ConnectionsPerProcess
 const SuiteHeadroom = 20
 
 // ServerConnections gives the ceiling check a sizing reference for older builds that do not read
-// a pool budget: it leaves out the test hooks' listeners. The pod's legion-testpg allows
-// FullSizeServerConnections plus the superuser reserve, so PoolBudget does not scale down its pools.
+// a pool budget: it leaves out the test hooks' listeners. A pod's legion-testpg sets
+// max_connections=1087 (packages/daemon/docker/legion-testpg), below FullSizeServerConnections plus
+// the superuser reserve (1135), so PoolBudget scales each process there to 133 connections.
 const ServerConnections = RequiredConnections + SuiteHeadroom
 
 // FullSizeServerConnections is the fewest connections beyond its superuser reserve

@@ -178,7 +178,7 @@ func issueLinksRules() []historyRuleRow {
 			cut:  "2026-11-10T10:00:00Z",
 			read: `select ` + clockOf("created_at") + ` from issue_links where issue_key = $1`, args: []any{trackedIssue},
 			variants: []historyRuleVariant{
-				{name: "the link's row", vary: func(world) {}, want: "09:45:00"},
+				{name: "the link's row", want: "09:45:00"},
 				{name: "the row of another target", vary: func(w world) {
 					w.exec(`update issue_links set target_key = $2 where issue_key = $1`, trackedIssue, trackedUnlogged)
 				}, want: "09:30:00"},

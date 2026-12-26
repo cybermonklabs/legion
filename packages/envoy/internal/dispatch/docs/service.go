@@ -830,9 +830,13 @@ func (s *Service) RoomPoolStats() (rooms, roomAppends *pgxpool.Stat) {
 	return s.pools.rooms.Stat(), s.pools.roomAppends.Stat()
 }
 
-// CompactionPool is the compaction pool of the store the service compacts through
-// (CompactionPurpose): a caller that reads the process's pool figures reads its Stat beside the
-// room pools', as cmd/dispatch's pool metrics do.
+// PoolStats reports the rooms, room-appends and compaction pools' statistics.
+// An unopened pool reports nil; reading its statistics opens no pool or connection.
+func (s *Service) PoolStats() (rooms, roomAppends, compaction *pgxpool.Stat) {
+	return s.pools.rooms.Stat(), s.pools.roomAppends.Stat(), s.pools.compaction.Stat()
+}
+
+// CompactionPool returns the pool used for document compaction.
 func (s *Service) CompactionPool() *store.PurposePool { return s.pools.compaction }
 
 // ClosePools closes the purpose pools New declared itself (Service.owned) - the document pools of

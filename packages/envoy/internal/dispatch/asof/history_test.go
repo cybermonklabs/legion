@@ -453,149 +453,133 @@ func TestAPickedEntityReadsItsHistoryAtACut(t *testing.T) {
 	}
 }
 
-// A read at a cut answers what the payload shadow answered before the history (R4): each picked
-// entity's payload derivation, the payload shadow of the release before, which a read binds until
-// the entity's fill is done, and its history reader answer the same rows, column by column, at
-// every cut of each workload row. Each run starts on a database migrated as the release before
-// the history left a deployment (every embedded migration but the history tables, their triggers
-// and the fills' progress rows), writes the row's steps before the history tables and the
-// triggers, between them and the progress rows, around the triggers, or after the fill, and holds
-// the history to one row for each event its selection rule selects, the rows of the events written
-// after the trigger and before the fill to the trigger alone. It reads once the entity's fill
-// (store.FillHistory) records itself done in the gate the reads take. A run that writes nothing
-// before the triggers, or nothing before the fill, starts from a template already migrated through
-// them (historyStart). The cuts are each time T the workload holds, at T - 1µs, T and T + 1µs:
-// each event's created_at and each time the entity's times name; each reader is one statement with
-// the cut its parameter, planned once for each comparison. Then each non-event rule of the shadow
-// holds its payload and its cut fixed, sets the rule's source in each variant, and compares the
-// payload derivation with the history reader in each. Each workload variant runs on a database of
-// its own, beside the others. A rule's variants that leave its source as seeded only read, so they
-// run in turn on one database, and then one variant that sets the source after the fill; each other
-// variant runs on a database of its own. This test runs each entity that no test below runs, and
-// fails where a test below names a table that no registered history holds or two name one table;
-// each test below runs one entity, so that its variants fit a test case's time.
-//
-//nolint:paralleltest // it runs alone, so that its own variants hold the binary's parallel slots and it ends within the 60 s case cap.
+//nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheHistoryAnswersAtItsCut(t *testing.T) {
-	versionsBeforeTheHistoryAnswerAtTheirCut(t, ungroupedHistories(t))
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, versionHistoryEntitiesWithoutOwnTest(t)...)
 }
 
 // TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the asks.
 //
-//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+//nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheAsksHistoryAnswersAtItsCut(t *testing.T) {
-	versionsBeforeTheHistoryAnswerAtTheirCut(t, askHistories)
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, asksHistoryEntity)
 }
 
 // TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the asks' followers.
 //
-//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+//nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheAskFollowersHistoryAnswersAtItsCut(t *testing.T) {
-	versionsBeforeTheHistoryAnswerAtTheirCut(t, askFollowerHistories)
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, askFollowersHistoryEntity)
 }
 
 // TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the issues.
 //
-//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+//nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheIssuesHistoryAnswersAtItsCut(t *testing.T) {
-	versionsBeforeTheHistoryAnswerAtTheirCut(t, issueHistories)
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, issuesHistoryEntity)
 }
 
 // TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the issues' components.
 //
-//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+//nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheIssueComponentsHistoryAnswersAtItsCut(t *testing.T) {
-	versionsBeforeTheHistoryAnswerAtTheirCut(t, issueComponentHistories)
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, issueComponentsHistoryEntity)
 }
 
 // TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the issues' links.
 //
-//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+//nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheIssueLinksHistoryAnswersAtItsCut(t *testing.T) {
-	versionsBeforeTheHistoryAnswerAtTheirCut(t, issueLinkHistories)
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, issueLinksHistoryEntity)
 }
 
 // TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the issues' external links.
 //
-//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+//nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheIssueExternalLinksHistoryAnswersAtItsCut(t *testing.T) {
-	versionsBeforeTheHistoryAnswerAtTheirCut(t, issueExternalLinkHistories)
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, issueExternalLinksHistoryEntity)
 }
 
 // TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the comments.
 //
-//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+//nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheCommentsHistoryAnswersAtItsCut(t *testing.T) {
-	versionsBeforeTheHistoryAnswerAtTheirCut(t, commentHistories)
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, commentsHistoryEntity)
 }
 
 // TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the comments' delivery attempts.
 //
-//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+//nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheCommentDeliveriesHistoryAnswersAtItsCut(t *testing.T) {
-	versionsBeforeTheHistoryAnswerAtTheirCut(t, commentDeliveryHistories)
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, commentDeliveriesHistoryEntity)
 }
 
 // TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the messages.
 //
-//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+//nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheMessagesHistoryAnswersAtItsCut(t *testing.T) {
-	versionsBeforeTheHistoryAnswerAtTheirCut(t, messageHistories)
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, messagesHistoryEntity)
 }
 
 // TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the messages' delivery attempts.
 //
-//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+//nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheMessageDeliveriesHistoryAnswersAtItsCut(t *testing.T) {
-	versionsBeforeTheHistoryAnswerAtTheirCut(t, messageDeliveryHistories)
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, messageDeliveriesHistoryEntity)
 }
 
 // TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the projects.
 //
-//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+//nolint:paralleltest // its workload and rule subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAVersionBeforeTheProjectsHistoryAnswersAtItsCut(t *testing.T) {
-	versionsBeforeTheHistoryAnswerAtTheirCut(t, projectHistories)
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, projectsHistoryEntity)
 }
 
-var (
-	askHistories               = []string{"asks"}
-	askFollowerHistories       = []string{"ask_followers"}
-	issueHistories             = []string{"issues"}
-	issueComponentHistories    = []string{"issue_components"}
-	issueLinkHistories         = []string{"issue_links"}
-	issueExternalLinkHistories = []string{"issue_external_links"}
-	commentHistories           = []string{"comments"}
-	commentDeliveryHistories   = []string{"comment_deliveries"}
-	messageHistories           = []string{"messages"}
-	messageDeliveryHistories   = []string{"message_deliveries"}
-	projectHistories           = []string{"projects"}
+const (
+	asksHistoryEntity               = "asks"
+	askFollowersHistoryEntity       = "ask_followers"
+	issuesHistoryEntity             = "issues"
+	issueComponentsHistoryEntity    = "issue_components"
+	issueLinksHistoryEntity         = "issue_links"
+	issueExternalLinksHistoryEntity = "issue_external_links"
+	commentsHistoryEntity           = "comments"
+	commentDeliveriesHistoryEntity  = "comment_deliveries"
+	messagesHistoryEntity           = "messages"
+	messageDeliveriesHistoryEntity  = "message_deliveries"
+	projectsHistoryEntity           = "projects"
 )
 
-func ungroupedHistories(t *testing.T) []string {
+var versionHistoryEntitiesWithOwnTest = [...]string{
+	asksHistoryEntity, askFollowersHistoryEntity, issuesHistoryEntity, issueComponentsHistoryEntity,
+	issueLinksHistoryEntity, issueExternalLinksHistoryEntity, commentsHistoryEntity, commentDeliveriesHistoryEntity,
+	messagesHistoryEntity, messageDeliveriesHistoryEntity, projectsHistoryEntity,
+}
+
+func versionHistoryEntitiesWithoutOwnTest(t *testing.T) []string {
 	t.Helper()
-	grouped := map[string]bool{}
-	for _, group := range [][]string{askHistories, askFollowerHistories, issueHistories, issueComponentHistories, issueLinkHistories,
-		issueExternalLinkHistories, commentHistories, commentDeliveryHistories, messageHistories, messageDeliveryHistories, projectHistories} {
-		for _, table := range group {
-			if historyEntities[table] == nil {
-				t.Fatalf("a group of TestAVersionBeforeTheHistoryAnswersAtItsCut names %s, which no registered history holds", table)
-			}
-			if grouped[table] {
-				t.Fatalf("two groups of TestAVersionBeforeTheHistoryAnswersAtItsCut name %s, which would run twice", table)
-			}
-			grouped[table] = true
+	separatelyTested := map[string]bool{}
+	for _, table := range versionHistoryEntitiesWithOwnTest {
+		if historyEntities[table] == nil {
+			t.Fatalf("a dedicated version test names %s, which no registered history holds", table)
 		}
+		if separatelyTested[table] {
+			t.Fatalf("two dedicated version tests name %s, which would run twice", table)
+		}
+		separatelyTested[table] = true
 	}
 	var rest []string
-	for _, entity := range registeredHistory() {
-		if !grouped[entity.table] {
-			rest = append(rest, entity.table)
+	for _, table := range store.HistoryEntities {
+		if historyEntities[table] == nil {
+			t.Fatalf("%s registers no history for its version test", table)
+		}
+		if !separatelyTested[table] {
+			rest = append(rest, table)
 		}
 	}
 	return rest
 }
 
-func versionsBeforeTheHistoryAnswerAtTheirCut(t *testing.T, tables []string) {
+func versionsBeforeTheHistoryAnswerAtTheirCut(t *testing.T, tables ...string) {
 	for _, entity := range registeredHistory() {
 		if !slices.Contains(tables, entity.table) {
 			continue
@@ -635,35 +619,39 @@ func versionsBeforeTheHistoryAnswerAtTheirCut(t *testing.T, tables []string) {
 			for _, rule := range entity.rules {
 				t.Run(rule.name, func(t *testing.T) {
 					t.Parallel()
-					shared, alone := sharedRuleVariants(rule.variants)
+					readOnly, writer, alone := sharedRuleVariants(rule.variants)
 					for _, variant := range alone {
 						t.Run(variant.name, func(t *testing.T) {
 							t.Parallel()
-							r := openHistoryRun(t, entity, theReleaseBeforeTheHistory)
-							rule.seed(r.w)
+							var beforeTheTrigger historyStep
 							if variant.beforeTheTrigger {
-								variant.apply(r.w)
+								beforeTheTrigger = variant.vary
 							}
-							r.applyTriggers()
-							r.applyFill()
+							r := openHistoryRuleRun(t, entity, rule, beforeTheTrigger)
 							if !variant.beforeTheTrigger {
-								variant.apply(r.w)
+								variant.vary(r.w)
 							}
 							r.requireTheRule(rule, variant)
 						})
 					}
-					if len(shared) == 0 {
+					if len(readOnly) == 0 && writer == nil {
 						return
 					}
-					base := openHistoryRun(t, entity, theReleaseBeforeTheHistory)
-					rule.seed(base.w)
-					base.applyTriggers()
-					base.applyFill()
-					for _, variant := range shared {
-						t.Run(variant.name, func(t *testing.T) {
+					base := openHistoryRuleRun(t, entity, rule, nil)
+					if len(readOnly) > 0 {
+						t.Run("read-only variants", func(t *testing.T) {
+							for _, variant := range readOnly {
+								t.Run(variant.name, func(t *testing.T) {
+									base.on(t).requireTheRule(rule, variant)
+								})
+							}
+						})
+					}
+					if writer != nil {
+						t.Run(writer.name, func(t *testing.T) {
 							r := base.on(t)
-							variant.apply(r.w)
-							r.requireTheRule(rule, variant)
+							writer.vary(r.w)
+							r.requireTheRule(rule, *writer)
 						})
 					}
 				})

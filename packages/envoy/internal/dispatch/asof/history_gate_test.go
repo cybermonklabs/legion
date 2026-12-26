@@ -36,7 +36,7 @@ const historyGateReread = 30 * time.Second
 // payload after the re-read; a transaction that reads the gate at each statement binds the history
 // reader once B's gate holds the fill, and the second transaction reads the changed row.
 //
-//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+//nolint:paralleltest // its per-entity database and gate-loop subtests need the binary's parallel slots to stay within the 60 s case cap.
 func TestAProcessReadsHistoryWithinOneReReadOfAFillDone(t *testing.T) {
 	for _, entity := range registeredHistory() {
 		t.Run(entity.table, func(t *testing.T) {

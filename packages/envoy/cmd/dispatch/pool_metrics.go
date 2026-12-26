@@ -3,41 +3,17 @@ package main
 import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type metricPools struct {
-	shared       *store.Pool
-	documents    *docs.Service
-	health       *store.HealthProbe
-	listen       *store.PurposePool
-	leases       *store.PurposePool
-	outbox       *store.PurposePool
-	relay        *store.PurposePool
-	horizon      *store.PurposePool
-	textTrees    *store.PurposePool
-	githubLanes  *ratelimit.GraphQLLanes
+	state        *startupState
 	registration *processes.Registration
 }
 
 func (state *startupState) metricPools(registration *processes.Registration) metricPools {
-	return metricPools{
-		shared:       state.database.Pool,
-		documents:    state.documentService,
-		health:       state.health,
-		listen:       state.listen,
-		leases:       state.leasePool,
-		outbox:       state.outboxPurpose,
-		relay:        state.relayPurpose,
-		horizon:      state.horizon,
-		textTrees:    state.textTrees,
-		githubLanes:  state.githubLanes,
-		registration: registration,
-	}
+	return metricPools{state: state, registration: registration}
 }
 
 type poolStat struct {
@@ -77,20 +53,21 @@ func registerPoolMetrics(registry *metrics.Registry, pools metricPools) {
 }
 
 func (p metricPools) stats() []poolStat {
-	rooms, roomAppends := p.documents.RoomPoolStats()
-	bulk, targeted := p.githubLanes.Stats()
+	state := p.state
+	rooms, roomAppends, compaction := state.documentService.PoolStats()
+	bulk, targeted := state.githubLanes.Stats()
 	all := [...]poolStat{
-		{"requests", p.shared.Stat()},
+		{"requests", state.database.Pool.Stat()},
 		{"rooms", rooms},
 		{"room-appends", roomAppends},
-		{"health", p.health.Stat()},
-		{"listen", p.listen.Stat()},
-		{"leases", p.leases.Stat()},
-		{"outbox", p.outbox.Stat()},
-		{"relay", p.relay.Stat()},
-		{"compaction", p.documents.CompactionPool().Stat()},
-		{"horizon", p.horizon.Stat()},
-		{"text-trees", p.textTrees.Stat()},
+		{"health", state.health.Stat()},
+		{"listen", state.listen.Stat()},
+		{"leases", state.leasePool.Stat()},
+		{"outbox", state.outboxPurpose.Stat()},
+		{"relay", state.relayPurpose.Stat()},
+		{"compaction", compaction},
+		{"horizon", state.horizon.Stat()},
+		{"text-trees", state.textTrees.Stat()},
 		{"github-graphql-bulk", bulk},
 		{"github-graphql-targeted", targeted},
 		{"registry", p.registration.PoolStat()},

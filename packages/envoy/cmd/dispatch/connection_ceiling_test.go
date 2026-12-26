@@ -16,12 +16,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 )
@@ -199,20 +201,11 @@ func serverInt(t *testing.T, conn *pgx.Conn, name string) int {
 	return value
 }
 
-// A serving process's connections are the Sizes the Purposes of the pools it opens declare, beside
-// the health probe's retirement allowance (store.HealthRetirementAllowance), the registry's pool, the HNSW
-// freeze's connection and the connections the listener pool dials and hands off
-// (listenerConnections); the listener pool holds none of its own, so its Size is no term.
-// This test sums the pools it lists from the declarations of the packages that use them and holds
-// that sum, and the server's own (connectionsPerProcess), to the counts testlimits states for the
-// test suites and envoy-infra, which no package of the server may import: the connections one
-// process opens (testlimits.ConnectionsPerProcess), with the test hooks' listener
-// (testlimits.ConnectionsPerTestProcess), and the fewest a connection budget may give it
-// (testlimits.MinBudget, minBudget). Each purpose pool it lists is counted once among the pools
-// connectionsPerProcess sums (budgetedPools), the health probe's aside, so a listed pool that it
-// leaves out or counts twice fails here, also one of the same size as another.
 func TestDeclaredPurposePoolsSumToConnectionsPerProcess(t *testing.T) {
 	t.Parallel()
+	if storetest.LeasePoolSize != duty.LeasePoolSize {
+		t.Errorf("storetest.LeasePoolSize = %d, want duty.LeasePoolSize = %d", storetest.LeasePoolSize, duty.LeasePoolSize)
+	}
 	counted := map[string]int{}
 	for _, pool := range budgetedPools {
 		counted[pool.Name]++

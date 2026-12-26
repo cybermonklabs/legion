@@ -199,7 +199,7 @@ func (c *scrubbedCode) token(text string) {
 	c.text.WriteString(text)
 }
 
-func indexMatches(code string) []string {
+func indexMatches(code string) ([]string, error) {
 	var tokens []sqlToken
 	scanSQL(code, func(token sqlToken) error {
 		if token.kind != sqlSpace && token.kind != sqlComment {
@@ -223,11 +223,22 @@ func indexMatches(code string) []string {
 		if r.keyword("if") && !r.keyword("exists") {
 			r.at--
 		}
-		if name := readLockName(&r); name != "" {
+		for {
+			name := readLockName(&r)
+			if name == "" {
+				if r.at < len(tokens) && (tokens[r.at].kind == sqlUnicodeEscape || tokens[r.at].kind == sqlQuotedIdentifier) {
+					return nil, fmt.Errorf("read first-lock tables: cannot read the index name %s: write it as a plain or quoted name without Unicode escapes (U&)",
+						code[tokens[r.at].start:tokens[r.at].end])
+				}
+				break
+			}
 			out = append(out, name)
+			if !drop || !r.punctuation(",") {
+				break
+			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []string {
@@ -393,7 +404,11 @@ func firstLockNames(ctx context.Context, q Querier, code string, matches []touch
 			dropped[touch.name] = true
 		}
 	}
-	for _, index := range indexMatches(code) {
+	indexes, err := indexMatches(code)
+	if err != nil {
+		return nil, err
+	}
+	for _, index := range indexes {
 		table, err := indexTable(ctx, q, index)
 		if err != nil {
 			return nil, err
