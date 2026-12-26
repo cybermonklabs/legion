@@ -338,10 +338,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		parked     = 93
 		launches   = 94
 	)
-	r := newPauseDaemonRig(t, func(cfg *config.Config) {
-		cfg.AdmissionCap = roles + 10
-		cfg.ControllerWakeInterval = time.Hour
-	})
+	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = roles + 10 })
 	worker := func(n int) claim.Token { return r.token(r.issue(n), claim.RoleImplementer) }
 	noticed := []int{1, 2, 3, noticeOnly}
 	for n := 1; n <= roles; n++ {
@@ -396,15 +393,21 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		return len(r.rt.launches())-before+len(r.state().WakesWaiting) == launches
 	})
 	reads := 0
-	notStranded := func(stranded []api.StrandedClaim) {
-		t.Helper()
+	earlyStranded := func(stranded []api.StrandedClaim) string {
 		now := r.clock.Now()
 		for _, c := range stranded {
 			let := r.rt.launchesOf(r.token(c.Issue, c.Role))
 			if len(let) == 0 || !let[len(let)-1].at.After(resumedAt) || now.Sub(let[len(let)-1].at) < 10*time.Minute {
-				t.Fatalf("%s %s is named stranded %s after the resume, less than ten minutes after the pacing let its launch out (launches %+v)",
+				return fmt.Sprintf("%s %s is named stranded %s after the resume, less than ten minutes after the pacing let its launch out (launches %+v)",
 					c.Issue, c.Role, now.Sub(resumedAt), let)
 			}
+		}
+		return ""
+	}
+	notStranded := func(stranded []api.StrandedClaim) {
+		t.Helper()
+		if early := earlyStranded(stranded); early != "" {
+			t.Fatal(early)
 		}
 		reads++
 	}
@@ -495,6 +498,13 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		if !first {
 			r.clock.advance(30 * time.Second)
 			r.awaitWakeTick(trace, r.clock.Now())
+			var early string
+			if testwait.Holds(3*pauseRigTick, pauseRigTick, func() bool {
+				early = earlyStranded(r.state().StrandedClaims)
+				return early != ""
+			}) {
+				t.Fatal(early)
+			}
 		}
 		state := r.state()
 		notStranded(state.StrandedClaims)
@@ -668,22 +678,32 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	for _, token := range []claim.Token{G, H, S, T, R, controller} {
 		r.settled(token)
 	}
+	heldOver := func() string {
+		for _, launch := range r.rt.launches()[restarted:] {
+			if launch.claim != controller {
+				return fmt.Sprintf("the restarted daemon launched %s, want no role launched but the controller", launch.claim)
+			}
+		}
+		if starts := r.startRows(issues[2], claim.RoleImplementer); len(starts) != 0 {
+			return fmt.Sprintf("the restart queued the starts %v for S, the worker the pause stopped with nothing held, want none", starts)
+		}
+		if s := r.claim(S); s.State != supervise.StateSuspended || !s.Released() {
+			return fmt.Sprintf("S after the restart is %s by %s, want it still stopped by the pause", s.State, s.SuspendedBy)
+		}
+		return ""
+	}
+	var broken string
+	if testwait.Holds(time.Second, testwait.Poll, func() bool {
+		broken = heldOver()
+		return broken != ""
+	}) {
+		t.Fatal(broken)
+	}
 	bootLaunches := r.rt.launches()[restarted:]
 
 	state := r.state()
 	if p := state.Paused; p == nil || p.ID != pause.ID || !p.Since.Equal(pause.Since) || p.By != pause.By || p.Reason != pause.Reason {
 		t.Fatalf("the state's pause after the restart = %+v, want pause %+v", p, pause)
-	}
-	for _, launch := range bootLaunches {
-		if launch.claim != controller {
-			t.Fatalf("the restarted daemon launched %s, want no role launched but the controller", launch.claim)
-		}
-	}
-	if starts := r.startRows(issues[2], claim.RoleImplementer); len(starts) != 0 {
-		t.Fatalf("the restart queued the starts %v for S, the worker the pause stopped with nothing held, want none", starts)
-	}
-	if s := r.claim(S); s.State != supervise.StateSuspended || !s.Released() {
-		t.Fatalf("S after the restart is %s by %s, want it still stopped by the pause", s.State, s.SuspendedBy)
 	}
 	if !slices.ContainsFunc(state.Paused.Held, func(row api.PauseHeldView) bool { return row.Claim == H }) {
 		t.Fatalf("H's start is not among the rows the pause holds after the restart: %+v", state.Paused.Held)

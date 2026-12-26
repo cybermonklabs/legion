@@ -170,20 +170,30 @@ func TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld
 			}
 			r.settled(owed)
 			r.settled(idle)
-			if got := len(r.rt.launchesOf(owed)) - owedBefore; got != 1 {
-				t.Fatalf("the spawn owed a launch was launched %d times after the resume, want once", got)
-			}
-			if c := r.claim(idle); c.State != supervise.StateSuspended || len(r.rt.launchesOf(idle)) != idleBefore {
-				t.Fatalf("after the resume the spawn owed nothing is %s, launched %d times since its stop; want it stopped and not launched",
-					c.State, len(r.rt.launchesOf(idle))-idleBefore)
-			}
-			for _, wake := range r.state().WakesWaiting {
-				if wake.Claim == idle {
-					t.Fatalf("the spawn owed nothing waits in the pacing for %+v, want no launch of it", wake)
+			heldOnly := func() string {
+				if got := len(r.rt.launchesOf(owed)) - owedBefore; got != 1 {
+					return fmt.Sprintf("the spawn owed a launch was launched %d times after the resume, want once", got)
 				}
+				if c := r.claim(idle); c.State != supervise.StateSuspended || len(r.rt.launchesOf(idle)) != idleBefore {
+					return fmt.Sprintf("after the resume the spawn owed nothing is %s, launched %d times since its stop; want it stopped and not launched",
+						c.State, len(r.rt.launchesOf(idle))-idleBefore)
+				}
+				for _, wake := range r.state().WakesWaiting {
+					if wake.Claim == idle {
+						return fmt.Sprintf("the spawn owed nothing waits in the pacing for %+v, want no launch of it", wake)
+					}
+				}
+				if got := startsOf(owedIssue); got != 0 {
+					return fmt.Sprintf("start rows keyed %s after the resume = %d, want none", owedIssue, got)
+				}
+				return ""
 			}
-			if got := startsOf(owedIssue); got != 0 {
-				t.Fatalf("start rows keyed %s after the resume = %d, want none", owedIssue, got)
+			var unheld string
+			if testwait.Holds(time.Second, pauseRigTick, func() bool {
+				unheld = heldOnly()
+				return unheld != ""
+			}) {
+				t.Fatal(unheld)
 			}
 
 			idleRows := r.count(`select count(*) from outbox where issue = $1`, idleIssue)
@@ -223,11 +233,8 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const others, left = 8, 30 * time.Second
-			r := newPauseDaemonRig(t, func(cfg *config.Config) {
-				cfg.AdmissionCap = others + 10
-				cfg.ControllerWakeInterval = time.Hour
-			})
-			r.o.orphanSweep = 250 * time.Millisecond
+			r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = others + 10 })
+			r.o.orphanSweep = r.cfg.ControllerWakeInterval
 			P := r.issue(1)
 			worker := func(issue string) claim.Token { return r.token(issue, claim.RoleImplementer) }
 			pausedAt := r.clock.Now().UTC()
@@ -468,17 +475,27 @@ func TestAHeldRoleMessageForARoleAnOperatorSuspendedDuringThePauseEndsUndelivere
 	}
 	r.settled(worker)
 
-	if sent := r.envoy.publishedTo(worker); len(sent) != 0 {
-		t.Fatalf("the role message was taken %d times for a role the operator suspended, want none", len(sent))
+	stillHeld := func() string {
+		if sent := r.envoy.publishedTo(worker); len(sent) != 0 {
+			return fmt.Sprintf("the role message was taken %d times for a role the operator suspended, want none", len(sent))
+		}
+		if launched, waiting := len(r.rt.launches())-before, len(r.state().WakesWaiting); launched != 0 || waiting != 0 {
+			return fmt.Sprintf("the held role message launched %d roles and left %d wakes waiting, want none", launched, waiting)
+		}
+		if wakes := r.count(`select count(*) from pod_resumes where issue = $1 and role = 'implementer'`, issue); wakes != 0 {
+			return fmt.Sprintf("the implementer took %d wakes, want none", wakes)
+		}
+		if c := r.claim(worker); c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByOperator {
+			return fmt.Sprintf("the implementer after the resume is %s by %s, want still suspended by the operator", c.State, c.SuspendedBy)
+		}
+		return ""
 	}
-	if launched := len(r.rt.launches()) - before; launched != 0 || len(r.state().WakesWaiting) != 0 {
-		t.Fatalf("the held role message launched %d roles and left %d wakes waiting, want none", launched, len(r.state().WakesWaiting))
-	}
-	if wakes := r.count(`select count(*) from pod_resumes where issue = $1 and role = 'implementer'`, issue); wakes != 0 {
-		t.Fatalf("the implementer took %d wakes, want none", wakes)
-	}
-	if c := r.claim(worker); c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByOperator {
-		t.Fatalf("the implementer after the resume is %s by %s, want still suspended by the operator", c.State, c.SuspendedBy)
+	var woken string
+	if testwait.Holds(time.Second, pauseRigTick, func() bool {
+		woken = stillHeld()
+		return woken != ""
+	}) {
+		t.Fatal(woken)
 	}
 }
 
@@ -598,15 +615,28 @@ func TestTheResumedSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectA
 		return r.count(`select count(*) from processed_events where source = 'supervise' and event_id = $1`, readyFact) == 1
 	})
 
-	after := rowsOf()
-	if _, kept := after[theirs]; !kept {
-		t.Errorf("the other project's daemon's catch-up row %d keyed %s is gone after the resumed spawn's ready: this daemon deleted a row of another project's issue",
-			theirs, issue)
+	touched := func() []string {
+		var failures []string
+		after := rowsOf()
+		if _, kept := after[theirs]; !kept {
+			failures = append(failures, fmt.Sprintf("the other project's daemon's catch-up row %d keyed %s is gone after the resumed spawn's ready: this daemon deleted a row of another project's issue",
+				theirs, issue))
+		}
+		for id, what := range after {
+			if _, had := before[id]; !had {
+				failures = append(failures, fmt.Sprintf("the resumed spawn's ready queued outbox row %d (%s) keyed %s, want none: this daemon's outbox runs no row of another project's issue, and that project's daemon runs every one",
+					id, what, issue))
+			}
+		}
+		return failures
 	}
-	for id, what := range after {
-		if _, had := before[id]; !had {
-			t.Errorf("the resumed spawn's ready queued outbox row %d (%s) keyed %s, want none: this daemon's outbox runs no row of another project's issue, and that project's daemon runs every one",
-				id, what, issue)
+	var failures []string
+	if testwait.Holds(2*time.Second, testwait.Poll, func() bool {
+		failures = touched()
+		return len(failures) != 0
+	}) {
+		for _, failure := range failures {
+			t.Error(failure)
 		}
 	}
 }
@@ -756,17 +786,30 @@ func TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfTha
 	r.awaitState(token, supervise.StateSuspended, "the pause stops the ready spawn")
 	r.settled(token)
 
-	if n, lease := holderRows(); n != 1 || lease != theirLease {
-		t.Errorf("after the pause's stop of the spawn the role_holders_publish rows keyed %s = %d with lease %q, want the other project's daemon's one row with its lease %q",
-			issue, n, lease, theirLease)
+	touched := func() []string {
+		var failures []string
+		if n, lease := holderRows(); n != 1 || lease != theirLease {
+			failures = append(failures, fmt.Sprintf("after the pause's stop of the spawn the role_holders_publish rows keyed %s = %d with lease %q, want the other project's daemon's one row with its lease %q",
+				issue, n, lease, theirLease))
+		}
+		after := r.outboxRows(issue)
+		if _, kept := after[theirs]; !kept {
+			failures = append(failures, fmt.Sprintf("the other project's daemon's role-holders row %d keyed %s is gone after the pause's stop", theirs, issue))
+		}
+		for id, what := range after {
+			if _, had := before[id]; !had {
+				failures = append(failures, fmt.Sprintf("the pause's stop of the spawn queued outbox row %d (%s) keyed %s, want none", id, what, issue))
+			}
+		}
+		return failures
 	}
-	after := r.outboxRows(issue)
-	if _, kept := after[theirs]; !kept {
-		t.Errorf("the other project's daemon's role-holders row %d keyed %s is gone after the pause's stop", theirs, issue)
-	}
-	for id, what := range after {
-		if _, had := before[id]; !had {
-			t.Errorf("the pause's stop of the spawn queued outbox row %d (%s) keyed %s, want none", id, what, issue)
+	var failures []string
+	if testwait.Holds(time.Second, testwait.Poll, func() bool {
+		failures = touched()
+		return len(failures) != 0
+	}) {
+		for _, failure := range failures {
+			t.Error(failure)
 		}
 	}
 }

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -64,20 +65,30 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 	noRowLeft(t, r, issue, "role_message/", "supervise/start")
 	r.settled(worker)
 
-	if sent := r.envoy.publishedTo(worker); len(sent) != 1 || sent[0].message != body {
-		t.Fatalf("the role message reached the role %d times (%+v), want once with its body", len(sent), sent)
-	}
-	var launchedAfter int
-	for _, launch := range r.rt.launches()[before:] {
-		if launch.claim == worker {
-			launchedAfter++
+	deliveredOnce := func() string {
+		if sent := r.envoy.publishedTo(worker); len(sent) != 1 || sent[0].message != body {
+			return fmt.Sprintf("the role message reached the role %d times (%+v), want once with its body", len(sent), sent)
 		}
+		var launchedAfter int
+		for _, launch := range r.rt.launches()[before:] {
+			if launch.claim == worker {
+				launchedAfter++
+			}
+		}
+		if launchedAfter != 1 {
+			return fmt.Sprintf("the implementer launched %d times after the resume, want once", launchedAfter)
+		}
+		if wakes := r.count(`select count(*) from pod_resumes where issue = $1 and role = 'implementer'`, issue); wakes != 1 {
+			return fmt.Sprintf("the implementer took %d wakes after the resume, want one", wakes)
+		}
+		return ""
 	}
-	if launchedAfter != 1 {
-		t.Fatalf("the implementer launched %d times after the resume, want once", launchedAfter)
-	}
-	if wakes := r.count(`select count(*) from pod_resumes where issue = $1 and role = 'implementer'`, issue); wakes != 1 {
-		t.Fatalf("the implementer took %d wakes after the resume, want one", wakes)
+	var again string
+	if testwait.Holds(time.Second, testwait.Poll, func() bool {
+		again = deliveredOnce()
+		return again != ""
+	}) {
+		t.Fatal(again)
 	}
 	var held, release int64
 	if err := r.pool.QueryRow(r.ctx, `select coalesce(pause_id, 0), release_id from pod_resumes where issue = $1 and role = 'implementer'`,
@@ -117,14 +128,24 @@ func TestARoleMessageThePauseHeldForARoleReleasedBeforeThePauseKeepsMainsRule(t 
 		t.Fatalf("the held role message's end left the starts %v of %s's implementer, want none", starts, issue)
 	}
 	r.settled(worker)
-	if sent := r.envoy.publishedTo(worker); len(sent) != 0 {
-		t.Fatalf("the role message was published %d times to a role released before the pause, want none", len(sent))
+	releasedQuiet := func() string {
+		if sent := r.envoy.publishedTo(worker); len(sent) != 0 {
+			return fmt.Sprintf("the role message was published %d times to a role released before the pause, want none", len(sent))
+		}
+		if launched, waiting := len(r.rt.launches())-before, len(r.state().WakesWaiting); launched != 0 || waiting != 0 {
+			return fmt.Sprintf("the held role message launched %d roles and left %d wakes waiting, want none", launched, waiting)
+		}
+		if wakes := r.count(`select count(*) from pod_resumes where issue = $1 and role = 'implementer'`, issue); wakes != 0 {
+			return fmt.Sprintf("the implementer took %d wakes, want none", wakes)
+		}
+		return ""
 	}
-	if launched := len(r.rt.launches()) - before; launched != 0 || len(r.state().WakesWaiting) != 0 {
-		t.Fatalf("the held role message launched %d roles and left %d wakes waiting, want none", launched, len(r.state().WakesWaiting))
-	}
-	if wakes := r.count(`select count(*) from pod_resumes where issue = $1 and role = 'implementer'`, issue); wakes != 0 {
-		t.Fatalf("the implementer took %d wakes, want none", wakes)
+	var woken string
+	if testwait.Holds(2*time.Second, pauseRigTick, func() bool {
+		woken = releasedQuiet()
+		return woken != ""
+	}) {
+		t.Fatal(woken)
 	}
 }
 
@@ -160,7 +181,11 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesTheGapBetweenItsReadyA
 	r.envoy.hold(worker)
 	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's row to end", func() bool { return attempts() == -1 })
 	noRowLeft(t, r, issue, "role_message/")
-	if sent := r.envoy.publishedTo(worker); len(sent) != 1 || sent[0].message != body {
+	var sent []pauseEnvoyPublish
+	if testwait.Holds(time.Second, testwait.Poll, func() bool {
+		sent = r.envoy.publishedTo(worker)
+		return len(sent) != 1 || sent[0].message != body
+	}) {
 		t.Fatalf("the held role message reached the role %d times once its row ran between the role's ready and its role claim, want once with its body", len(sent))
 	}
 }
@@ -204,7 +229,11 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseBeforeTheR
 	}, func(api.State) {})
 	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's row to end", func() bool { return attempts() == -1 })
 	noRowLeft(t, r, issue, "role_message/")
-	if sent := r.envoy.publishedTo(worker); len(sent) != 1 || sent[0].message != body {
+	var sent []pauseEnvoyPublish
+	if testwait.Holds(time.Second, testwait.Poll, func() bool {
+		sent = r.envoy.publishedTo(worker)
+		return len(sent) != 1 || sent[0].message != body
+	}) {
 		t.Fatalf("the held role message reached the role %d times across a second pause, want once with its body", len(sent))
 	}
 }
@@ -266,7 +295,11 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopI
 	r.envoy.hold(worker)
 	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's row to end", func() bool { return attempts() == -1 })
 	noRowLeft(t, r, issue, "role_message/")
-	if sent := r.envoy.publishedTo(worker); len(sent) != 1 || sent[0].message != body {
+	var sent []pauseEnvoyPublish
+	if testwait.Holds(time.Second, testwait.Poll, func() bool {
+		sent = r.envoy.publishedTo(worker)
+		return len(sent) != 1 || sent[0].message != body
+	}) {
 		t.Fatalf("the held role message reached the role %d times across a second pause whose stop its resume cancelled, want once with its body", len(sent))
 	}
 }

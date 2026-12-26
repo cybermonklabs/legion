@@ -728,6 +728,7 @@ func (r *pauseDaemonRig) advanceTicked(trace *rigTrace, d time.Duration) {
 		return false
 	})
 	r.awaitWakeTick(trace, moved)
+	testwait.Holds(2*pauseRigTick, testwait.Poll, func() bool { return false })
 }
 
 func (r *pauseDaemonRig) awaitWakeTick(trace *rigTrace, at time.Time) {
