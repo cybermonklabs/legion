@@ -13,7 +13,9 @@ import (
 	"math/big"
 	"os"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 
@@ -29,15 +31,79 @@ const (
 	destSecret = "projects/000000000000/secrets/example-key-set"
 )
 
+// memoryState stands in for the broker's database. One destination's row is one entry, and two
+// publishers on one fake share one state, as two replicas share one database.
+type memoryState struct {
+	mu   sync.Mutex
+	held map[string]jwkspublish.Held
+}
+
+func (m *memoryState) Publication(_ context.Context, secret string) (jwkspublish.Held, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.held[secret], nil
+}
+
+func (m *memoryState) Claim(_ context.Context, secret, by, claim string, digest []byte, verified int64, _ time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	held := m.held[secret]
+	if len(held.Intent) > 0 || held.Verified != verified {
+		return false, nil
+	}
+	m.held[secret] = jwkspublish.Held{Verified: held.Verified, Intent: digest, Claim: claim, Against: verified}
+	return true, nil
+}
+
+func (m *memoryState) Resolve(_ context.Context, secret, claim string, against, verified int64, _ time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	held := m.held[secret]
+	next := jwkspublish.Held{Verified: max(held.Verified, verified), Intent: held.Intent, Claim: held.Claim, Against: held.Against}
+	if claim != "" && held.Claim == claim && held.Against == against {
+		next.Intent, next.Claim, next.Against = nil, "", 0
+	}
+	m.held[secret] = next
+	return nil
+}
+
+func (m *memoryState) Refuse(_ context.Context, secret, claim string, against int64, _ time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if held := m.held[secret]; held.Claim == claim && held.Against == against {
+		m.held[secret] = jwkspublish.Held{Verified: held.Verified}
+	}
+	return nil
+}
+
+var states struct {
+	mu sync.Mutex
+	by map[*gcptest.FakeSecretManager]*memoryState
+}
+
+// stateFor is the one state a fake's publishers share, so a restart reads what the start wrote.
+func stateFor(fake *gcptest.FakeSecretManager) *memoryState {
+	states.mu.Lock()
+	defer states.mu.Unlock()
+	if states.by == nil {
+		states.by = map[*gcptest.FakeSecretManager]*memoryState{}
+	}
+	if states.by[fake] == nil {
+		states.by[fake] = &memoryState{held: map[string]jwkspublish.Held{}}
+	}
+	return states.by[fake]
+}
+
 // publisher is a Publisher on a fresh fake Cloud KMS holding versions, and on fake, which stands
-// in for Secret Manager. One per start: a restart is a second publisher on the same fake.
+// in for Secret Manager. One per start: a restart is a second publisher on the same fake, sharing
+// its state as two replicas share one database.
 func publisher(t *testing.T, fake *gcptest.FakeSecretManager, versions map[string]*rsa.PrivateKey) jwkspublish.Publisher {
 	t.Helper()
 	kms := kmssigntest.Start(t)
 	for version, key := range versions {
 		kms.AddVersion(version, key)
 	}
-	return jwkspublish.Publisher{Keys: kms.Client(), Secrets: gcptest.Start(t, fake)}
+	return jwkspublish.Publisher{Keys: kms.Client(), Secrets: gcptest.Start(t, fake), State: stateFor(fake), Replica: t.Name()}
 }
 
 func signingKey(t *testing.T) *rsa.PrivateKey {
@@ -305,7 +371,7 @@ func TestAKeyCloudKMSWillNotGiveWritesNothing(t *testing.T) {
 	fake := emptyDestination(t)
 	kms := kmssigntest.Start(t)
 	kms.AddVersion(versionA, signingKey(t))
-	publish := jwkspublish.Publisher{Keys: kms.Client(), Secrets: gcptest.Start(t, fake)}
+	publish := jwkspublish.Publisher{Keys: kms.Client(), Secrets: gcptest.Start(t, fake), State: stateFor(fake), Replica: t.Name()}
 
 	receipt, err := publish.Publish(t.Context(), one(
 		jwkspublish.Pair{Kid: "a", KeyVersion: versionA},
@@ -420,7 +486,7 @@ func TestTheFixturesAreWhatThePublisherWrites(t *testing.T) {
 				t.Fatalf("%s names %d keys; want %d", name, len(pairs), want)
 			}
 			fake := emptyDestination(t)
-			publish := jwkspublish.Publisher{Keys: keys, Secrets: gcptest.Start(t, fake)}
+			publish := jwkspublish.Publisher{Keys: keys, Secrets: gcptest.Start(t, fake), State: stateFor(fake), Replica: t.Name()}
 			receipt, err := publish.Publish(t.Context(), one(pairs...))
 			if err != nil || receipt.Outcome != jwkspublish.Added {
 				t.Fatalf("publishing %s = %v, %v; want it added", name, receipt.Outcome, err)
@@ -447,7 +513,7 @@ func TestDroppingAKeyFailsTheFixtureComparison(t *testing.T) {
 	t.Parallel()
 	raw, pairs, keys := fixture(t, "two-key.json")
 	fake := emptyDestination(t)
-	publish := jwkspublish.Publisher{Keys: keys, Secrets: gcptest.Start(t, fake)}
+	publish := jwkspublish.Publisher{Keys: keys, Secrets: gcptest.Start(t, fake), State: stateFor(fake), Replica: t.Name()}
 	if _, err := publish.Publish(t.Context(), one(pairs[:1]...)); err != nil {
 		t.Fatalf("publishing one of two keys: %v", err)
 	}
