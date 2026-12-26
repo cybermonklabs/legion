@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -25,6 +26,13 @@ import (
 )
 
 type projectionSample struct{ event, projection string }
+
+type projectionCIRecords map[string]cistore.State
+
+func (records projectionCIRecords) Head(_ context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+	record, present := records[cistore.Key(owner, repo, number, sha)]
+	return record, present, nil
+}
 
 func projectionSeries(t *testing.T, registry *metrics.Registry) (counts, sums map[projectionSample]float64) {
 	t.Helper()
@@ -69,19 +77,6 @@ func encodedEnvelope(t *testing.T, payload map[string]string) *contracts.Envelop
 	return &contracts.Envelope{Payload: string(raw)}
 }
 
-// Each projection write that the intake commits for a webhook is observed once, under the
-// envelope's kind and the write, from the time the stream stored the message - 2 s before the
-// intake handles it here - to the write's commit, so each sample is at least 2 s. Each row routes
-// one envelope and finds exactly the samples it names added: a deploy run's run, its jobs and the
-// production deploys it recorded, then, once a pull request is attributed to it, the same run's
-// issue.deployed; a merged pull request's head and delivery row; an edit of it, which forgets its
-// attribution inputs and writes its head; a merged pull request outside the population, whose
-// delivery row is deleted; an unmerged pull request's head, then a push deleting its branch, which
-// leaves the head unread; a review's window facts and the row of the window's journal it writes.
-// A review of a repository the window does not take, a workflow of a repository the settings do
-// not deliver and a message the intake has no store time for add none. A merged pull request
-// GitHub cannot be read for adds its head alone, a comment adds nothing, and a deploy run whose
-// production deploys' write fails adds no deploy.
 func TestEveryWebhookProjectionWriteIsTimed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -201,7 +196,7 @@ func TestEveryWebhookProjectionWriteIsTimed(t *testing.T) {
 			"head_ref": "feature-7", "head_repo": "acme/widgets", "draft": "false",
 		}, map[projectionSample]float64{{"pr", projectionHead}: 1}},
 		{"a push deleting the open pull request's head branch", nil, true, map[string]string{
-			"kind": "push", "repo": "acme/widgets", "ref": "refs/heads/feature-7", "after": deletedRef,
+			"kind": "push", "repo": "acme/widgets", "ref": "refs/heads/feature-7", "after": strings.Repeat("0", 40),
 		}, map[projectionSample]float64{{"push", projectionClosedHeadsUnread}: 1}},
 		{"a review", func() { intake.windowRepos = []string{"acme/widgets"} }, true, approval,
 			map[projectionSample]float64{{"review", projectionWindowFacts}: 1, {"review", projectionWindowEvents}: 1}},
@@ -278,7 +273,7 @@ func TestEveryWebhookProjectionWriteIsTimed(t *testing.T) {
 		Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z", AppID: keptAppID}
 	lint := unit
 	lint.Name, lint.CheckRunID, lint.URL, lint.ObservedAt = "lint", 9002, "https://github.com/acme/tools/runs/9002", "2026-12-01T09:01:00Z"
-	records := windowKeyedCI{toolsRecord: {Checks: map[string]cistore.Check{"unit": unit}}}
+	records := projectionCIRecords{toolsRecord: {Checks: map[string]cistore.Check{"unit": unit}}}
 	intake.mergedHeadRecords = records
 	intake.ciResults.github = newCIResultsGitHub(t).client
 	intake.cancels = []cancel.Entry{{Repo: "acme/widgets", Workflow: "ci.yaml"}, {Repo: "acme/widgets", Workflow: "e2e.yaml"}}
