@@ -1,0 +1,332 @@
+name: INFRA-8350 output-base planted negative
+'on':
+  push:
+    branches:
+    - scratch/INFRA-8350-output-base-plant-p146-9d3d604943d4
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  narrow:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+        filter: blob:none
+    - name: Verify workflow-only carrier and plant exact F source
+      shell: bash
+      run: |
+        set -euo pipefail
+        out="$RUNNER_TEMP/output-base-plant"
+        mkdir -p "$out"
+        source_sha=9d3d604943d4bcee83a5d4f1587ac60de7002ca2
+        source_tree=3461fd70d731c044937497978e89a48ffe85b4e9
+        source_parent=525e5275149394f122de06027e904ebe464da8f2
+        [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]
+        [[ "$GITHUB_REF" == refs/heads/scratch/INFRA-8350-output-base-plant-p146-9d3d604943d4 ]]
+        [[ -z $(git status --porcelain) ]]
+        carrier=$(git rev-parse HEAD)
+        [[ $(git rev-list --parents -n 1 "$carrier" | wc -w) == 2 ]]
+        [[ $(git rev-parse HEAD^) == "$source_sha" ]]
+        [[ $(git rev-parse "$source_sha^{tree}") == "$source_tree" ]]
+        [[ $(git show -s --format=%P "$source_sha") == "$source_parent" ]]
+        [[ $(git diff --name-status "$source_sha" "$carrier") == $'A\t.github/workflows/infra-8350-output-base-plant.yaml' ]]
+        cp .github/workflows/infra-8350-output-base-plant.yaml "$out/workflow.yaml"
+        printf 'carrier=%s\nsource=%s\nrun=%s\nattempt=%s\n' "$carrier" "$source_sha" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$out/provenance.txt"
+        printf 'cpus=%s\n' "$(nproc)" > "$out/machine.txt"
+        free -m >> "$out/machine.txt"
+        git checkout --detach "$source_sha"
+        [[ $(git rev-parse HEAD^{tree}) == "$source_tree" ]]
+        [[ $(git show -s --format=%P HEAD) == "$source_parent" ]]
+        [[ -z $(git status --porcelain) ]]
+        printf 'TESTED_SHA=%s\n' "$source_sha" >> "$GITHUB_ENV"
+        git archive "$source_sha" > "$out/F-source-inputs.tar"
+        python3 -B - "$out" <<'PY_PAYLOAD'
+        from pathlib import Path
+        import base64
+        import hashlib
+        import json
+        import sys
+        out = Path(sys.argv[1])
+        payload_base64 = 'ewogICJzb3VyY2UiOiAiOWQzZDYwNDk0M2Q0YmNlZTgzYTVkNGYxNTg3YWM2MGRlNzAwMmNhMiIsCiAgInNvdXJjZV90cmVlIjogIjM0NjFmZDcwZDczMWMwNDQ5Mzc0OTc5NzhlODlhNDhmZmU4NWI0ZTkiLAogICJzb3VyY2VfcGFyZW50IjogIjUyNWU1Mjc1MTQ5Mzk0ZjEyMmRlMDYwMjdlOTA0ZWJlNDY0ZGE4ZjIiLAogICJjaGFuZ2VkX3BhdGgiOiAidG9vbHMvbW92ZXMvaW50ZXJuYWwvdHJhbnNmb3JtL2JhemVsZm9ybWF0LmdvIiwKICAicGF0Y2hfc2hhMjU2IjogIjQ1MTMxNDE0OGVjZmNhYmJlZTU2NTAxZWM0ZTEwYTYwNjI0MjM0ZDJiNzdjNzZjYWExMWQwZTE0NDc0YzU1YWIiLAogICJwYXRjaF9iYXNlNjQiOiAiWkdsbVppQXRMV2RwZENCaEwzUnZiMnh6TDIxdmRtVnpMMmx1ZEdWeWJtRnNMM1J5WVc1elptOXliUzlpWVhwbGJHWnZjbTFoZEM1bmJ5QmlMM1J2YjJ4ekwyMXZkbVZ6TDJsdWRHVnlibUZzTDNSeVlXNXpabTl5YlM5aVlYcGxiR1p2Y20xaGRDNW5id290TFMwZ1lTOTBiMjlzY3k5dGIzWmxjeTlwYm5SbGNtNWhiQzkwY21GdWMyWnZjbTB2WW1GNlpXeG1iM0p0WVhRdVoyOEtLeXNySUdJdmRHOXZiSE12Ylc5MlpYTXZhVzUwWlhKdVlXd3ZkSEpoYm5ObWIzSnRMMkpoZW1Wc1ptOXliV0YwTG1kdkNrQkFJQzA1TVN3eE1TQXJPVEVzTVRBZ1FFQUtJQWxwWmlCbGNuSWdPajBnY2k1RGFHVmphMjkxZEZSeVpXVW9ZM1I0TENCaFpuUmxjaXdnWTJobFkydHZkWFFwT3lCbGNuSWdJVDBnYm1sc0lIc0tJQWtKY21WMGRYSnVJQ0lpTENCbGNuSUtJQWw5Q2kwSmIzVjBjSFYwUW1GelpTQTZQU0JtYVd4bGNHRjBhQzVLYjJsdUtITmpjbUYwWTJnc0lDSnZkWFJ3ZFhRdFltRnpaU0lwQ2lBSmMzUmhjblJsWkNBNlBTQm1ZV3h6WlFvZ0NXSmhlbVZzSURvOUlHWjFibU1vWTNSNElHTnZiblJsZUhRdVEyOXVkR1Y0ZEN3Z1lYSm5jeUF1TGk1emRISnBibWNwSUdWeWNtOXlJSHNLSUFrSmMzUmhjblJsWkNBOUlIUnlkV1VLTFFrSlh5d2daWEp5SURvOUlIUnZiMnh6TG5KMWJpaGpkSGdzSUdOb1pXTnJiM1YwTENBaVltRjZaV3dpTENCdWFXd3NJR0Z3Y0dWdVpDaGJYWE4wY21sdVozc2lMUzF2ZFhSd2RYUmZZbUZ6WlQwaUlDc2diM1YwY0hWMFFtRnpaWDBzSUdGeVozTXVMaTRwTGk0dUtRb3JDUWxmTENCbGNuSWdPajBnZEc5dmJITXVjblZ1S0dOMGVDd2dZMmhsWTJ0dmRYUXNJQ0ppWVhwbGJDSXNJRzVwYkN3Z1lYSm5jeTR1TGlrS0lBa0pjbVYwZFhKdUlHVnljZ29nQ1gwS0lBbGtaV1psY2lCbWRXNWpLQ2tnZXdvPSIsCiAgImJlZm9yZV9ibG9iIjogIjhiMDQwY2I2NTQyMDQyODdmNDIyMDJjMjk5ZmZjZmE3ZjViMTAxNzMiLAogICJhZnRlcl9ibG9iIjogImI0ZDZhZTExMWQxOTJlMWQyOWVjY2JjMjAzNmFjNTQ5NjcwMzlkNGUiLAogICJiZWZvcmVfc2hhMjU2IjogIjliMDI0YWIwYTY1NDJiNTk1NGI3ZTBhYjk2NWY0NzIwZTY0NjcwNWEzMWQwZTUwYTVlZGQ5ZmZmNGQ0ZGFjMTAiLAogICJhZnRlcl9zaGEyNTYiOiAiMTNiZDE0NDQ5MGFhOGM3ZmMyN2RjMDBmZTU5ZTNkZTFmODdhOTY4MTNhMjU0NWEyMjFkYTM1NjMyN2M0ZTI0YSIsCiAgImV4cGVjdGVkX3BsYW50ZWRfdHJlZSI6ICJjODU0NTM2MDBlMDg4OTUxYzI3NGNiMGViOTc2Mjc3YTUxYzg4ZTQ3IiwKICAidGFyZ2V0IjogIi8vdG9vbHMvbW92ZXMvY21kL2xlZ2lvbi1jYXJyeTpvdXRwdXRfYmFzZV90ZXN0IiwKICAiY2FzZSI6ICJUZXN0QXBwbHlMZWF2ZXNUaGVPdXRwdXRCYXNlQW5SY05hbWVzIiwKICAic3RhdHVzIjogIlVORVhFQ1VURUQiCn0K'
+        payload_sha256 = '21dc367228c67cd186c07016dcb12fc6557826b009b1cad8a8c65af6d9583402'
+        patch_sha256 = '451314148ecfcabbee56501ec4e10a60624234d2b77c76caa11d0e14474c55ab'
+        raw = base64.b64decode(payload_base64, validate=True)
+        if hashlib.sha256(raw).hexdigest() != payload_sha256:
+            raise SystemExit('The embedded plant payload digest differs.')
+        (out / 'plant-payload.json').write_bytes(raw)
+        payload = json.loads(raw)
+        patch = base64.b64decode(payload['patch_base64'], validate=True)
+        (out / 'dropped-output-base.patch').write_bytes(patch)
+        if hashlib.sha256(patch).hexdigest() != patch_sha256 or payload['patch_sha256'] != patch_sha256:
+            raise SystemExit('The exact historical patch digest differs.')
+        (out / 'patch.sha256').write_text(patch_sha256 + '  dropped-output-base.patch\n')
+        PY_PAYLOAD
+        cat > "$out/source-state.py" <<'PY_STATE'
+        from pathlib import Path
+        import hashlib
+        import json
+        import os
+        import shutil
+        import subprocess
+        import sys
+        
+        out, phase, expected = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+        payload = json.loads((out / 'plant-payload.json').read_text())
+        path = payload['changed_path']
+        folder = out / 'source-state' / phase
+        folder.mkdir(parents=True, exist_ok=True)
+        
+        
+        def git(*args, env=None):
+            return subprocess.check_output(['git', *args], env=env)
+        
+        
+        head = git('rev-parse', 'HEAD').decode().strip()
+        head_tree = git('rev-parse', 'HEAD^{tree}').decode().strip()
+        index_tree = git('write-tree').decode().strip()
+        status = git('status', '--porcelain=v1', '--untracked-files=all')
+        staged = git('diff', '--cached', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', payload['source'])
+        unstaged = git('diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv')
+        combined = git('diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', payload['source'])
+        (folder / 'status.txt').write_bytes(status)
+        (folder / 'staged.diff').write_bytes(staged)
+        (folder / 'unstaged.diff').write_bytes(unstaged)
+        (folder / 'source.diff').write_bytes(combined)
+        (folder / 'index-entries.txt').write_bytes(git('ls-files', '--stage'))
+        source = Path(path).read_bytes()
+        (folder / 'bazelformat.go').write_bytes(source)
+        index = folder / 'working-tree.index'
+        real_index = Path(git('rev-parse', '--git-path', 'index').decode().strip())
+        shutil.copy2(real_index, index)
+        env = dict(os.environ, GIT_INDEX_FILE=str(index))
+        git('add', '-u', env=env)
+        working_tree = git('write-tree', env=env).decode().strip()
+        record = {'phase': phase, 'expected': expected, 'source': head, 'head_tree': head_tree,
+                  'index_tree': index_tree, 'working_tree': working_tree, 'source_path': path,
+                  'source_sha256': hashlib.sha256(source).hexdigest(), 'status': status.decode(),
+                  'staged_diff_sha256': hashlib.sha256(staged).hexdigest(),
+                  'unstaged_diff_sha256': hashlib.sha256(unstaged).hexdigest(),
+                  'combined_diff_sha256': hashlib.sha256(combined).hexdigest()}
+        (folder / 'state.json').write_text(json.dumps(record, indent=2) + '\n')
+        if head != payload['source'] or head_tree != payload['source_tree'] or index_tree != payload['source_tree'] or staged:
+            raise SystemExit('The source HEAD or index differs from clean F. See the retained source state.')
+        if expected == 'clean':
+            if status or unstaged or working_tree != payload['source_tree'] or record['source_sha256'] != payload['before_sha256']:
+                raise SystemExit('The checkout is not clean F. The plant cannot start.')
+        elif expected == 'planted':
+            if (status != (' M ' + path + '\n').encode() or working_tree != payload['expected_planted_tree']
+                    or record['source_sha256'] != payload['after_sha256']):
+                raise SystemExit('The checkout differs from the exact one-file plant. No test starts or qualifies.')
+        else:
+            raise SystemExit('The expected source-state mode is invalid.')
+        print(json.dumps(record))
+        PY_STATE
+        python3 -B "$out/source-state.py" "$out" clean-before-plant clean
+        git apply --check "$out/dropped-output-base.patch"
+        git apply "$out/dropped-output-base.patch"
+        python3 -B "$out/source-state.py" "$out" planted-before-setup planted
+        printf 'PLANTED_SOURCE_TREE=%s\n' 'c85453600e088951c274cb0eb976277a51c88e47' >> "$GITHUB_ENV"
+    - uses: ./.github/actions/setup-bazel
+      with:
+        host-go: 'true'
+        export-go-env: 'true'
+    - name: Detect output-base plant once with normal public wrapper
+      shell: bash
+      run: |
+        set -euo pipefail
+        out="$RUNNER_TEMP/output-base-plant"
+        mkdir -p "$out"
+        source_sha=9d3d604943d4bcee83a5d4f1587ac60de7002ca2
+        [[ $(git rev-parse HEAD) == "$source_sha" ]]
+        python3 -B "$out/source-state.py" "$out" planted-after-setup planted
+        startup=("--output_base=$RUNNER_TEMP/narrow-bazel-output")
+        flags=(--config=ci --flaky_test_attempts=1 --runs_per_test=1)
+        trap 'bazel "${startup[@]}" shutdown' EXIT
+        labels=(
+          //tools/moves/cmd/legion-carry:output_base_test
+        )
+        for label in "${labels[@]}"; do
+          name=${label##*:}
+          bazel "${startup[@]}" query --lockfile_mode=error --output=label "deps($label)" > "$out/$name.deps.txt" 2> "$out/$name.deps.err"
+        done
+        python3 -B - "$out" <<'PY_GATE'
+        from pathlib import Path
+        import json
+        import sys
+        out = Path(sys.argv[1])
+        records = {}
+        for path in sorted(out.glob('*.deps.txt')):
+            labels = path.read_text().splitlines()
+            forbidden = [label for label in labels if 'pulumi' in label.lower() or '/go/gcp/compute' in label.lower()
+                         or 'native_clock_carried' in label or 'native_clock_inputs' in label]
+            records[path.name] = {'labels': len(labels), 'forbidden': forbidden}
+            if not labels or forbidden:
+                raise SystemExit(f'Dependency gate refused {path}: {forbidden}')
+        (out / 'closure-gate.json').write_text(json.dumps(records, indent=2) + '\n')
+        PY_GATE
+        if ! python3 -B "$out/source-state.py" "$out" planted-after-queries planted; then
+          echo "::error::The dependency queries changed the exact plant; no test starts." >&2
+          exit 1
+        fi
+        {
+          printf 'source=%s\nplanted_tree=%s\n' "$source_sha" "$PLANTED_SOURCE_TREE"
+          for tool in bazel go git python3; do
+            tool_path=$(command -v "$tool")
+            printf '%s=%s\n' "$tool" "$tool_path"
+            sha256sum "$(readlink -f "$tool_path")"
+          done
+          printf 'test-command='
+          printf '%q ' bazel "${startup[@]}" test "${flags[@]}" --nocache_test_results --test_output=all "--build_event_json_file=$out/output_base_test.bep.json" "--profile=$out/output_base_test.profile.json.gz" "${labels[@]}"
+          printf '\n'
+        } > "$out/command-identities.txt"
+        status=0
+        for label in "${labels[@]}"; do
+          name=${label##*:}
+          rc=0
+          bazel "${startup[@]}" test "${flags[@]}" --nocache_test_results --test_output=all \
+            "--build_event_json_file=$out/$name.bep.json" "--profile=$out/$name.profile.json.gz" \
+            "$label" > "$out/$name.stdout" 2> "$out/$name.stderr" || rc=$?
+          printf '%s\n' "$rc" > "$out/$name.exit"
+          python3 -B - "$out" "$name" "$label" "$rc" <<'PY_RESULT' || status=1
+        from pathlib import Path
+        import json
+        import re
+        import shutil
+        import sys
+        from urllib.parse import unquote, urlsplit
+        import xml.etree.ElementTree as ET
+        
+        out, name, label, code = Path(sys.argv[1]), *sys.argv[2:]
+        target = '//tools/moves/cmd/legion-carry:output_base_test'
+        case_name = 'TestApplyLeavesTheOutputBaseAnRcNames'
+        rows, parse_errors, retention_errors = [], [], []
+        bep = out / (name + '.bep.json')
+        if bep.is_file():
+            for number, line in enumerate(bep.read_text().splitlines(), 1):
+                try:
+                    rows.append(json.loads(line))
+                except ValueError as error:
+                    parse_errors.append({'line': number, 'error': str(error)})
+        else:
+            parse_errors.append({'error': 'The BEP file is missing.'})
+        attempts = [row for row in rows if 'testResult' in row]
+        summaries = [row for row in rows if 'testSummary' in row]
+        finished = [row for row in rows if 'finished' in row]
+        logs = out / (name + '.testlogs')
+        logs.mkdir(exist_ok=True)
+        for index, row in enumerate(attempts, 1):
+            destination = logs if len(attempts) == 1 else logs / ('attempt-%03d' % index)
+            destination.mkdir(exist_ok=True)
+            seen = set()
+            for artifact in row['testResult'].get('testActionOutput', []):
+                filename = artifact.get('name')
+                if filename not in ('test.log', 'test.xml'):
+                    continue
+                uri = urlsplit(artifact.get('uri', ''))
+                if filename in seen or uri.scheme != 'file' or uri.netloc:
+                    retention_errors.append({'attempt': index, 'artifact': artifact, 'error': 'The artifact identity is invalid.'})
+                    continue
+                seen.add(filename)
+                try:
+                    shutil.copy2(Path(unquote(uri.path)), destination / filename)
+                except OSError as error:
+                    retention_errors.append({'attempt': index, 'artifact': artifact, 'error': str(error)})
+        record = {'label': label, 'exit': int(code), 'attempts': attempts, 'summaries': summaries, 'finished': finished,
+                  'parse_errors': parse_errors, 'retention_errors': retention_errors}
+        (out / (name + '.result.json')).write_text(json.dumps(record, indent=2) + '\n')
+        
+        
+        def require(condition, message):
+            if not condition:
+                raise ValueError(message)
+        
+        
+        def qualify():
+            require(label == target, 'The requested label is not the output-base target.')
+            require(not parse_errors and not retention_errors, 'The failed test evidence is incomplete.')
+            require(int(code) == 3 and (out / (name + '.exit')).read_text().strip() == '3', 'Bazel did not exit 3.')
+            require(len(attempts) == 1, 'The target did not produce exactly one test attempt.')
+            row, = attempts
+            result = row['testResult']
+            identity = row.get('id', {}).get('testResult', {})
+            require(identity.get('label', '').lstrip('@') == target, 'The BEP test label is wrong or missing.')
+            require(all(identity.get(key, 1) == 1 for key in ('run', 'shard', 'attempt')), 'The test attempt identity is not one.')
+            require(result.get('status') == 'FAILED', 'The test did not report FAILED.')
+            require(not result.get('cachedLocally') and not result.get('cachedRemotely'), 'The test result came from a cache.')
+            require(result.get('executionInfo', {}).get('strategy') == 'linux-sandbox', 'The test did not execute in linux-sandbox.')
+            require(len(summaries) == 1, 'The BEP test summary is missing or repeated.')
+            summary_row, = summaries
+            summary = summary_row['testSummary']
+            require(summary_row.get('id', {}).get('testSummary', {}).get('label', '').lstrip('@') == target,
+                    'The BEP summary label is wrong or missing.')
+            require(summary.get('overallStatus') == 'FAILED' and summary.get('totalRunCount') == 1,
+                    'The test summary does not report one failed run.')
+            require(summary.get('totalNumCached', 0) == 0, 'The summary reports a cached test.')
+            require(len(finished) == 1, 'The BEP build-finished record is missing or repeated.')
+            build = finished[0]['finished']
+            require(build.get('exitCode') == {'name': 'TESTS_FAILED', 'code': 3} and not build.get('overallSuccess'),
+                    'The build did not finish with TESTS_FAILED and exit 3.')
+            raw = (logs / 'test.log').read_bytes()
+            text = raw.decode('utf-8')
+            lines = [line[1:] if line.startswith('\x16') else line for line in text.split('\n')]
+            require(not any(line.startswith('\x16') for line in lines), 'The test log has repeated Bazel framing.')
+            failures = [line for line in lines if re.match(r'[ \t]*--- FAIL:', line)]
+            require(len(failures) == 1 and re.fullmatch(r'--- FAIL: ' + re.escape(case_name) + r' \([0-9]+(?:\.[0-9]+)?s\)', failures[0]),
+                    'The test log does not name exactly the preservation case as FAIL.')
+            require(not any(re.match(r'[ \t]*--- (?:SKIP|PASS):', line) for line in lines), 'The test log reports a skip or pass.')
+            require(not any(re.search(r'(?i)(?:test timed out|panic:|fatal error:)', line) for line in lines),
+                    'The test log reports a timeout, panic or fatal error.')
+            missing = re.compile(r'[ \t]+outputbase_test\.go:[1-9][0-9]*: the output base the rc names: open /[^\r\n]+/shared-output-base: no such file or directory')
+            changed = re.compile(r'[ \t]+outputbase_test\.go:[1-9][0-9]*: bazel_format wrote to the output base the rc names: it holds \[[^\r\n]*\]')
+            witnesses = [(kind, line) for line in lines for kind, pattern in (('shared-output-base-missing', missing),
+                          ('shared-output-base-contents-changed', changed)) if pattern.fullmatch(line)]
+            require(len(witnesses) == 1, 'The test log lacks exactly one named output-base preservation assertion.')
+            xml = ET.parse(logs / 'test.xml')
+            testcases = list(xml.getroot().iter('testcase'))
+            require(len(testcases) == 1 and testcases[0].get('name') == case_name, 'The XML testcase is wrong or missing.')
+            require(len(list(xml.getroot().iter('failure'))) == 1 and len(testcases[0].findall('failure')) == 1,
+                    'The XML does not report the named testcase as its sole failure.')
+            require(not list(xml.getroot().iter('error')) and not list(xml.getroot().iter('skipped')),
+                    'The XML reports an error or skip.')
+            for suite in xml.getroot().iter('testsuite'):
+                for key, expected in (('tests', 1), ('failures', 1), ('errors', 0), ('skipped', 0)):
+                    require(int(suite.get(key, expected)) == expected, 'The XML suite counts do not match one failed test.')
+            return {'classification': 'EXPECTED_NEGATIVE', 'workflow_success_means': 'The planted fault was detected.',
+                    'test_status': 'FAILED', 'bazel_exit': 3, 'label': target, 'case': case_name,
+                    'strategy': result['executionInfo']['strategy'], 'cached': False,
+                    'attempt_ms': result.get('testAttemptDurationMillis'), 'witness_kind': witnesses[0][0], 'witness': witnesses[0][1]}
+        
+        
+        try:
+            classification = qualify()
+        except (ValueError, OSError, ET.ParseError) as error:
+            classification = {'classification': 'REJECTED', 'test_status': 'UNQUALIFIED', 'bazel_exit': int(code), 'reason': str(error)}
+            (out / (name + '.classification.json')).write_text(json.dumps(classification, indent=2) + '\n')
+            raise SystemExit(str(error))
+        (out / (name + '.classification.json')).write_text(json.dumps(classification, indent=2) + '\n')
+        print(json.dumps(classification))
+        PY_RESULT
+          if ! python3 -B "$out/source-state.py" "$out" planted-after-test planted; then
+            echo "::error::The checkout changed beyond the exact plant; the negative cannot qualify." >&2
+            status=1
+          fi
+          if [[ $status != 0 ]]; then break; fi
+        done
+        printf '%s\n' "$status" > "$out/overall.exit"
+        exit "$status"
+    - name: Retain complete planted-negative evidence
+      if: always()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: output-base-plant-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/output-base-plant
+        include-hidden-files: true
+        if-no-files-found: error
+        retention-days: 14
