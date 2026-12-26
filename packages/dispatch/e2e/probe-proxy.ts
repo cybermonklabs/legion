@@ -4,7 +4,7 @@ import {
   openUpstream,
   type RelaySocket,
   relayHttp,
-  relaySocketHandler,
+  relayWebSocket,
   requestBody,
   upstreamUrl,
 } from "./http-relay";
@@ -37,21 +37,24 @@ export async function startProbeProxy(origin: string): Promise<{
       if (headers.get("origin") === local.url.origin) headers.set("origin", upstream.origin);
       if (socketRequest) {
         const socketHeaders = Object.fromEntries(headers);
-        const attempt = openUpstream(url.href, socketHeaders);
-        let socket: Awaited<typeof attempt.opened>;
-        try {
-          socket = await attempt.opened;
-        } catch (error) {
-          return new Response(String(error), { status: 502 });
+        const attempt = await openUpstream(url.href, socketHeaders);
+        if ("refused" in attempt) {
+          return new Response(attempt.refused.body, {
+            status: attempt.refused.status,
+            headers:
+              attempt.refused.contentType === undefined
+                ? undefined
+                : { "content-type": attempt.refused.contentType },
+          });
         }
         if (
           local.upgrade(request, {
-            data: { url: url.href, headers: socketHeaders, pending: [], opened: attempt },
+            data: { url: url.href, headers: socketHeaders, pending: [], opened: attempt.opened },
           })
         ) {
           return;
         }
-        socket.close();
+        attempt.opened.socket.close();
         return new Response("socket upgrade failed", { status: 500 });
       }
       const response = await relayHttp(request, url, headers, await requestBody(request));
@@ -80,7 +83,7 @@ export async function startProbeProxy(origin: string): Promise<{
         headers: responseHeaders,
       });
     },
-    websocket: relaySocketHandler(),
+    websocket: relayWebSocket(),
   });
   return {
     origin: server.url.origin,
