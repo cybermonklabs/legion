@@ -15,7 +15,8 @@ The callers keep their own daemon routes, App routes and Envoy settings.
   `pg_url` names the container's address there (`docker inspect`) and Postgres's own port, 5432, which the run's clients, all processes of this machine, dial.
   So the start refuses a `DOCKER_HOST`, or with none set the current Docker context's endpoint, that is not a local socket, and a context whose endpoint it cannot read; it dials that address once before it makes the daemon's database, and fails naming the address where this machine cannot reach it, as with a rootless Docker or one on another machine.
 
-- `pg_dsn DATABASE` prints the URL of one database of the run's Postgres, from `pg_url` and, where a caller sets it, the query `pg_query` in place of `sslmode=disable`.
+- `pg_dsn DATABASE` prints the URL of one database of the run's Postgres, from `pg_url` and the query `pg_query`.
+  Sourcing this file sets `pg_query` to `sslmode=disable`, which `start_postgres` replaces with its socket, and unsets `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`, which libpq would follow in place of the URL.
 
 - `address_answers HOST PORT` succeeds when `HOST:PORT` accepts a TCP connection from this machine within 10 seconds: `start_docker_postgres`'s dial, bounded because a connect to an address nothing routes waits out the kernel's retries, minutes.
 

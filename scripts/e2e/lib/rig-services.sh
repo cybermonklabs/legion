@@ -41,7 +41,10 @@ start_docker_postgres() {
   pg_url="postgres://legion:$(cat "$work/postgres-password")@$address:5432"
 }
 
-pg_dsn() { printf '%s/%s?%s' "$pg_url" "$1" "${pg_query:-sslmode=disable}"; }
+# libpq reads each of these beside a URL, and each can send the connection to another server.
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE
+pg_query=sslmode=disable
+pg_dsn() { printf '%s/%s?%s' "$pg_url" "$1" "$pg_query"; }
 
 address_answers() {
   timeout 10 "$BASH" -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null
