@@ -724,3 +724,13 @@ harness_test(
         "//bazel/sh:test-lib.sh",
     ],
 )
+
+harness_test(
+    name = "telemetry_rig_test",
+    size = "small",
+    src = "telemetry-rig.test.sh",
+    data = [
+        "telemetry-rig.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+)
