@@ -50,10 +50,200 @@ _PROJECT_MOVE = [
     "TestAProjectMovesToAnotherClusterAndBack",
 ]
 
-PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE
+_WALLCLOCK_PARTS = [
+    [
+        "TestTheRecordRouteAnswersAtTheObservedProjectSize",
+    ],
+    [
+        "TestTheCheckStatesCatchUpAtTheLargestProjectsScale",
+    ],
+    [
+        "TestOnlyTheSignOffAndTheMergeWaitForDispatch",
+    ],
+    [
+        "TestRunClosesTheWorkflowsNATSConnectionWhenItsStopBudgetRunsOut",
+    ],
+    [
+        "TestABootServesARecordedDefaultBranchThroughARateLimitAndReadsItAgainAfterTheReset",
+    ],
+    [
+        "TestProjectReleaseWritesAgainAnAskItCouldNotWrite",
+    ],
+    [
+        "TestTheGatewayClassFollowsEachPriorityChangeBooted",
+    ],
+    [
+        "TestADueWorkPointTellsTheOwnerInARunningDaemon",
+    ],
+    [
+        "TestProjectReleaseTakesEachPodOfTheProject",
+    ],
+    [
+        "TestBootBudgetAHeldCatchUpReadThatDoesNotAnswerFailsTheBootAtTheRestoresBound",
+    ],
+    [
+        "TestRunGatesThePluginUnderThePaneEnvironmentBeforeItBoots",
+    ],
+    [
+        "TestABootWhoseOrphanSweepSpendsItsBudgetStillRestoresItsHeldCatchUps",
+    ],
+    [
+        "TestTheOrphanSweepPassesOverTheRepositoryCachesBesideTheClaims",
+    ],
+    [
+        "TestRunStampsItsBootWithoutWaitingOutALaunchThatIgnoresTheStop",
+    ],
+    [
+        "TestTheStateRouteEndsItsTransactionAtItsDeadline",
+    ],
+    [
+        "TestRunStopsInsideAPodGraceWhileItRelaunchesAnUnfinishedLaunch",
+    ],
+    [
+        "TestTheFirstPublishKeepLetsGoWithinItsBound",
+    ],
+    [
+        "TestTheClaimIndexBuildsWhileTheDaemonServes",
+    ],
+    [
+        "TestABootWaitsAsLongAsGitHubAsksAtMostTheMaximum",
+    ],
+    [
+        "TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain",
+    ],
+    [
+        "TestAFrameAShimWritesDuringTheDrainWaitsInItsBacklogForTheNextDaemon",
+    ],
+    [
+        "TestProjectReleaseAsksARoleWhoseSessionTakesItsTopicLate",
+    ],
+    [
+        "TestTheGatewayClassLaneRunsBeforeTheCatchUpEnds",
+    ],
+    [
+        "TestEveryComeBackDeliversOwedWorkWithinTwoMinutes",
+    ],
+    [
+        "TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline",
+    ],
+    [
+        "TestABootThroughASpentRateLimitComesUp",
+    ],
+    [
+        "TestAPodStartsItsRolesOneLoadAtATime",
+    ],
+    [
+        "TestTheStateRouteAnswersWhenThePoolHasOneConnection",
+        "TestTheReadOfAStepsAgentWaitsOnNoCreateThatWaitsOnTheFactLock",
+        "TestABudgetThatPassesWhileTheProbeRunsStopsItsWholeGroup",
+        "TestAGatewayClassRowRetriesAtItsOwnPaceUntilItLandsOrTheSandboxIsGone",
+        "TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord",
+        "TestCleanSessionStopRunsOffTheMachinesDecision",
+        "TestHelloResolverRejectsAnUnknownTokenAtOnceDuringTheBootWait",
+        "TestRunsLastWaitForTheGatewayClassLaneIsBounded",
+        "TestStartFailureRetryDoesNotBlockANewerLaunch",
+        "TestTheReleaseAsksAndWaitsForEachAgentOfOneRole",
+    ],
+    [
+        "TestReconcileOnThePilotsShapeAdmitsOnlyTheLabeledTodoRootQuickly",
+        "TestAHelloTheBootHoldsWhenTheStopComesClosesUnrefused",
+        "TestAPaneHoldingAClonesFlockHoldsNoThreadOfTheDaemon",
+        "TestAStartOfAnIssueInItsOwnTreeWaitsOnNoSiblingsLaunch",
+        "TestAProvisionOfAnotherRepositoryIsNotBlockedByProvisionsWaitingOnOneStoreLock",
+    ],
+    [
+        "TestTheBootsReplayOfAppliedTerminalFactsWaitsBehindNoLiveFact",
+        "TestTheBootReportAnswersWhenThePoolHasOneConnection",
+        "TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken",
+    ],
+    [
+        "TestTheRepairDeadlineEndsADecisionsWaitOnADatabaseThatHasStoppedAnswering",
+        "TestNoDecisionWaitsOnTheClaimWhoseWriteTheDatabaseHasNotTaken",
+    ],
+    [
+        "TestABootEndsWhenItsRateLimitWaitsReachTheirBound",
+        "TestAContextReadStopKeepsBatchAnswersAndLeavesLaterQueriesOwed",
+        "TestPublishingTheHeardSetAgainHoldsNoTransactionAcrossItsStreamCall",
+    ],
+    [
+        "TestARoleChangeDuringASendIsPublishedWhenTheSendEnds",
+        "TestABootStoppedWhileItWaitsOutARateLimitEndsAtOnce",
+        "TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAndAtMostItsBound",
+    ],
+    [
+        "TestBootBudgetAStopWhileTheHeldCatchUpReadWaitsEndsTheBootAtOnce",
+        "TestRunStopsAtOnceWhileItWaitsToOpenItsStore",
+        "TestAConflictNoticesEndDoesNotWaitOnACreateWaitingForItsFactLock",
+        "TestHelloResolverReleasesAKnownTokenWhenTheBootGivesUpRatherThanBecomingReady",
+    ],
+    [
+        "TestABootWaitsOneMinuteThenTwoForRefusalsOfOneCallThatNameNoTime",
+        "TestARefusedHandOverWaitsOnTheFactLockAndAnOrdinaryStatusRowDoesNot",
+        "TestBootBudgetAStopDuringAClaimStepEndsTheBootAtOnce",
+        "TestAnAdmissionsReadOfANameGitHubNeverAnswersIsBounded",
+        "TestCleanSessionStopEndsAtItsOwnBudgetWhenTheListenerNeverAnswers",
+        "TestACreateThatWaitsOnTheStoreHoldsNoOtherClaim",
+    ],
+    [
+        "TestACommitOnABlockedLifecycleLanesIssueReturnsAtOnceAndItsBoardRowRuns",
+        "TestRunExitsAtOnceWhenPostgresRefusesThePassword",
+        "TestANoticeIsRoutedWhileItsArchitectLaunches",
+    ],
+    [
+        "TestTheOperatorListingAnswersWhileRelaunchesWaitOnTheCluster",
+        "TestTheReadOfAStepsAgentWritesNoHoldUnderTheFactLock",
+        "TestAProjectReleaseStartTheStoreDoesNotAnswerGivesUpAtItsOwnDeadline",
+        "TestTheCheckOfAHandOverWaitsOnTheFactLockOnlyToDropACancelledFence",
+    ],
+    [
+        "TestTheOutboxsFirstSweepFiresTheDuePointsOfItsProjectsObligations",
+        "TestABootServesHealthzWhileTheStrandedReportStoreReadWaits",
+        "TestABootWithARecordedDefaultBranchComesUpAtOnceThroughARateLimit",
+        "TestAnOperatorsTreeCloseInFlightAtTheStopStopsTheTreesClaimsOverTheirConnections",
+        "TestAWakeAloneEndsNoFollowWhileAPullRequestIsOwed",
+        "TestTheLoadProbeStopsWithTheDaemon",
+        "TestACreateWritingItsPromptHoldsNoOtherClaim",
+    ],
+    [
+        "TestAnOperatorsStopOfAClaimAnOutboxStartLaunchesHoldsWhenTheOutboxRunsAgain",
+        "TestTheLoadProbePassesOnTheFirstAttemptEvenWhenALingeringChildHoldsTheOutputPipe",
+        "TestALaunchsWordIsTakenAtOnceAndQueuedUntilItLands",
+    ],
+]
+
+_WALLCLOCK = [test for part in _WALLCLOCK_PARTS for test in part]
+
+PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _WALLCLOCK
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
+    for index, tests in enumerate(_WALLCLOCK_PARTS):
+        go_test_part(
+            name = "daemon_wallclock_test" if index == 0 else "daemon_wallclock_%d_test" % (index + 1),
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored(tests),
+            ],
+            deadline = 60,
+            services = [
+                "nats_jetstream_pool",
+                "postgres",
+            ],
+            shared = True,
+            tags = [
+                "cpu:16",
+                "exclusive-if-local",
+                "x86_64",
+            ],
+            tools = [
+                "jj",
+                "tmux",
+            ],
+        )
+
     go_test_part(
         name = "daemon_kept_property_test",
         case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_kept_property_test.tsv",
@@ -88,6 +278,11 @@ def daemon_test_parts(daemon_test_env):
         ],
         deadline = 120,
         shared = True,
+        tags = [
+            "cpu:4",
+            "resources:memory:1756",
+            "x86_64",
+        ],
         tools = [
             "jj",
             "tmux",
