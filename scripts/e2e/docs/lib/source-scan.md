@@ -14,12 +14,12 @@ The header of `lib/source-scan.ts` lists each rule.
 `parseShellFile` and `parseShellText` expose that same cached parser to the start scan.
 
 `assumptions` says what the scan takes as given about the environment its scripts run in.
-`unset` names variables of the environment to read as unset, so a script's `${NAME:-default}` reads its default.
+`unset` names variables of the environment to read as unset, so a script's `${NAME:-default}` reads its default and its `${NAME:+other}` is empty.
 `programs` names variables that name a program to run, so a command named by one is that program and never `source`.
 
 ## What it needs
 
-`//scripts/e2e/lib:bun_test` supplies `shfmt` as a Bazel tool in `LEGION_TEST_SHFMT`.
+The targets `bun_test_source_scan`, `bun_test_start_settings` and `bun_test_start_settings_checkout` of `//scripts/e2e/lib` supply `shfmt` as a Bazel tool in `LEGION_TEST_SHFMT`.
 The scan uses that executable without fetching from the network.
 An invalid path fails the scan.
 
@@ -43,7 +43,9 @@ Its rows are of three kinds.
   The same two starts written with `env -i NAME=value` in their arguments (after `start_process`, or after the `--` of `start_held`) are the controls, which must leak the sentinel, so a clean reading is known to mean something.
   The rows run on Linux with `bash`, `python3`, `env`, `sleep` and `mkfifo`, and a host without them fails each by name under `GITHUB_ACTIONS` and skips outside it.
 
-- The second reads every script of `scripts/e2e` and `scripts/e2e/lib`, and every file a source in one of them reaches, through the scan.
+- The second reads every script under `scripts/e2e`, and every file a source in one of them reaches, through the scan.
+  It also reads every library outside `scripts/e2e` that a source command only names, by the text that ends its word, from the repository's root or from the script's own directory: a function that only a computed name calls is not followed, and neither is text that another shell runs.
+  The rows of this kind that read the checkout run in a target of their own, `bun_test_start_settings_checkout`, which fails when its name pattern leaves one of them out.
   It visits every simple command and assignment in the syntax tree, in functions, branches, loops and substitutions too.
   Its claim has three parts: the forms it reads, the forms it refuses by name, and the [named limits](#limits-and-the-real-scripts) below.
   It is not a complete shell interpreter.
@@ -70,6 +72,7 @@ Substitution output and input data are approximated by the words of their comman
 All scanned files share one variable namespace; a variable declared `local` is its function's own.
 The same walk reads literal shell programs after `bash -c` or `sh -c`, after their `--`, in `trap` or `mapfile -C` text, and in quoted declaration assignments.
 It follows `builtin`, `command` (including `command -p`), and the command positions of `env`, `exec`, `nice`, `nohup`, `setsid` and `timeout`.
+A program's name is what follows the last `/` of its word, so `"$dir/bash"` is a shell.
 It also reads a shell's literal `-c` text among a wrapper's arguments.
 A function argument that names a shell keeps that fact even beside `-c`, since the function may reorder its arguments.
 Parameter defaults and array splices carry the variable's settings.
@@ -112,7 +115,8 @@ An indirect expansion of a function's own argument, `${!N}`, is the variable tha
 A tainted write or declaration with an unread target, an unread nameref target, or unread builtin options is refused.
 A declaration option that may be `-n` makes the declared nameref's target unread.
 A simple-command `coproc` is refused because shfmt can represent its argument settings as prefix assignments.
-A command string that is not literal or does not parse is refused, as is a computed command whose writes name a shell, `eval`, `trap`, `mapfile`, `readarray` or `xargs`.
+A command string that is not literal or does not parse is refused, as is a computed command whose writes name a shell, `eval`, `trap`, `mapfile`, `readarray` or `xargs`, or whose written part an expansion may complete to one of those names, as in `"${x}al"`.
+A `.` or `source` in text that another shell or a callback runs is refused where its word names no file of the repository.
 `env -S` and `--split-string` are refused because env splits their text into words.
 An `xargs` command, and a shell that the reader places and that reads its program from standard input, are refused, rather than interpreting their input as arguments or shell.
 Behind a runner word the reader cannot place, such as an option it cannot read or a setting that may be no word or many, every later word may be the command, so a shell word there that may read its program from standard input is refused too.
@@ -124,7 +128,7 @@ A DSN in a process's arguments is not a `NAME=value` setting, so this check does
 A new refusal or an exception no longer refused fails the row.
 Another row compares each complete finding, its carrier included, with the [no-credential list](#secret-named-settings-whose-value-is-no-credential); a new carrier at a listed line fails it too.
 The source scan reads scripts in name order.
-Its separate row permits only `plan-pointer-drive.sh`'s eval of a stand-in's recorded arguments, so an unread source elsewhere fails.
+Its separate row permits only the commands it names, each with a reason, so an unread source elsewhere fails.
 
 The composed command strings used by `shared-review-kind.sh` are named exceptions, not programs the reader follows.
 The namespace entry comes from `lib/role-namespaces.sh`; `agent_bash` replays the actual captured agent environment and `agent_proc_bash` reads process metadata.
@@ -140,6 +144,7 @@ The real computed clean targets assign ports, pids, timestamps or names; they do
 Command output and file contents are not evaluated.
 A name and `=` assembled only by output, such as `$(printf '%s=%s' NAME "$v")`, or a setting read from a file can therefore be unseen.
 The reader also reads the following forms as clean; in the scanned scripts, none of them carries a secret-named setting or runs a shell.
+A command name built from several expansions and no written text, such as `"$a$b"`, is read by what each variable holds, not by what they spell together.
 A shell behind a command that is not one of the reader's runners, such as `stdbuf -oL bash <<<"…"`, is not read, so its standard input is not refused.
 A shell option that a variable holds, as in `f=-c; bash "$f" '…'`, stops the reader at that word, so the command string after it is not read.
 Standard input that an earlier `exec <<<"…"` sets for later commands is not followed into their `read`.

@@ -250,8 +250,7 @@ function merge(shell: Shell, branches: readonly Shell[]): void {
 
 function mergeBindings(name: string, bindings: readonly (Binding | undefined)[]): Binding {
   const first = bindings[0];
-  if (first !== undefined && bindings.every((binding) => same(binding, first)))
-    return first;
+  if (first !== undefined && bindings.every((binding) => same(binding, first))) return first;
   if (bindings.some((binding) => binding === undefined))
     return unknown(`$${name} is bound on only some of the paths before here`);
   const defined = bindings.filter(isBinding);
@@ -524,16 +523,12 @@ interface Trap {
   key: string;
   tree: Node;
   text: string;
-  /** The top-level script whose walk set it. */
-  script: string;
   shell: Shell;
 }
 
 /** The state of one walk: the tree, what it read and refused, and what it has called. */
 interface Walk {
   tree: string;
-  /** The script given to the scan whose walk is running. */
-  script: string;
   read: Set<string>;
   /** Every command refused, by where it is and what it says, with the first reason: a command the
    *  walk reaches twice, as a loop's body is, names the cause the first time. */
@@ -542,6 +537,7 @@ interface Walk {
   running: string[];
   memo: Map<string, MemoEntry[]>;
   frames: Frame[];
+  /** The traps the running script has set. */
   traps: Map<string, Trap>;
 }
 
@@ -1567,13 +1563,9 @@ function runTrap(
       refuse(walk, file, text, stmt, `a trap's text ${tree.error}`);
       continue;
     }
-    walk.traps.set(key, {
-      key,
-      tree: tree.tree,
-      text: each.text,
-      script: walk.script,
-      shell: copy(shell),
-    });
+    walk.traps.set(key, { key, tree: tree.tree, text: each.text, shell: copy(shell) });
+    // A call kept in the memo sets no trap, so a later script's call would lose this one.
+    noteOpen(walk);
   }
 }
 
@@ -1895,9 +1887,7 @@ function evaluateParam(walk: Walk, file: string, text: string, part: Node, shell
   if (!plain) {
     const why = unknown(`\${${name}…} transforms its value in a way this scan does not follow`);
     // `${!prefix@}` gives names, each with that prefix.
-    return part.Names === undefined
-      ? why
-      : { ...why, shape: `${escapeShape(name)}.*` };
+    return part.Names === undefined ? why : { ...why, shape: `${escapeShape(name)}.*` };
   }
   const special =
     name === "0" ||
@@ -2107,7 +2097,6 @@ export function scanSources(
   const programs = new Set(assumptions.programs ?? []);
   const walk: Walk = {
     tree,
-    script: "",
     read: new Set(),
     refused: new Map(),
     running: [],
@@ -2115,10 +2104,9 @@ export function scanSources(
     frames: [],
     traps: new Map(),
   };
-  const walked = new Set<string>();
   const start = (path: string, runs: boolean): void => {
     walk.read.add(path);
-    walk.script = path;
+    walk.traps.clear();
     const script = parse(path);
     if ("error" in script) {
       walk.refused.set(relative(tree, path), script.error);
@@ -2140,19 +2128,13 @@ export function scanSources(
     run(walk, path, script.text, list(script.tree, "Stmts"), shell);
     // A trap runs when its signal comes: at any point after it is set, and at the latest when the
     // script exits. Its text is walked with what holds both where it was set and at the end.
-    for (let more = true; more; ) {
-      more = false;
-      for (const trap of walk.traps.values()) {
-        if (trap.script !== path || walked.has(trap.key)) continue;
-        walked.add(trap.key);
-        more = true;
-        const when = copy(trap.shell);
-        merge(when, [trap.shell, shell]);
-        when.positional = undefined;
-        when.self = trap.shell.self;
-        when.zero = trap.shell.zero;
-        run(walk, trap.key, trap.text, list(trap.tree, "Stmts"), when);
-      }
+    for (const trap of walk.traps.values()) {
+      const when = copy(trap.shell);
+      merge(when, [trap.shell, shell]);
+      when.positional = undefined;
+      when.self = trap.shell.self;
+      when.zero = trap.shell.zero;
+      run(walk, trap.key, trap.text, list(trap.tree, "Stmts"), when);
     }
   };
   const executable = (path: string): boolean => {

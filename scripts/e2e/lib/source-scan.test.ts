@@ -672,17 +672,13 @@ describe("every shape that hides a source from a line reader is read or refused"
       "on_exit() { trap '. \"$dir/demo.sh\"' EXIT; }\non_exit",
     ]) {
       const script = (name: string) => ({
-        ...entry(
-          bindRoot,
-          `dir=$root/scripts/e2e/${name}`,
-          '. "$root/scripts/e2e/lib/shared.sh"'
-        ),
+        ...entry(bindRoot, `dir=$root/scripts/e2e/${name}`, '. "$root/scripts/e2e/lib/shared.sh"'),
         path: `scripts/e2e/${name}.sh`,
       });
       const { read, refused } = scan([
         script("first"),
         script("second"),
-        library("scripts/e2e/lib/shared.sh", set),
+        { path: "scripts/e2e/lib/shared.sh", text: set },
         library("scripts/e2e/first/demo.sh"),
         library("scripts/e2e/second/demo.sh"),
       ]);

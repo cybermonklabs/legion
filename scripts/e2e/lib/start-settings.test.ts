@@ -826,6 +826,9 @@ interface Unit {
   line: number;
   /** The function whose arguments `$@` is at the unit's top: a script's own, or a `-c` string's. */
   scope: string;
+  /** Whether the source scan follows the sources of this text: it does in a file and in a trap's
+   *  text, and not in text that another shell or a callback runs. */
+  followed: boolean;
 }
 
 /** A source of standard input that encloses a command: a statement whose redirects reach it, or
@@ -1848,6 +1851,7 @@ function unitsOf(files: readonly { file: string; text: string; tree: ShellNode }
     tree,
     line: 0,
     scope: `script ${file}`,
+    followed: true,
   }));
   for (let index = 0; index < units.length; index++) {
     const unit = units[index] as Unit;
@@ -1862,6 +1866,7 @@ function unitsOf(files: readonly { file: string; text: string; tree: ShellNode }
           tree,
           line,
           scope: string.own ? `string ${unit.file}:${line}` : scope,
+          followed: unit.followed && string.command === "trap",
         });
       }
     });
@@ -1985,10 +1990,7 @@ function readCommand(reading: Reading, unit: Unit, call: ShellNode, scope: strin
   }
   for (const program of programsOf(args)) {
     if (program.kind === "word") {
-      if (
-        mayCompleteToRunner(program.word) ||
-        taintOfWord(reading, unit, program.word, scope).runs
-      )
+      if (mayCompleteToRunner(program.word) || taintOfWord(reading, unit, program.word, scope).runs)
         refused.push(
           `"${sourceOf(unit.text, program.word)}": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read`
         );
@@ -2040,28 +2042,35 @@ function readCommand(reading: Reading, unit: Unit, call: ShellNode, scope: strin
  *  script is read as it runs outside Bazel. */
 const assumptions = { programs: ["LEGION_E2E_KIND"], unset: ["TEST_SRCDIR"] } as const;
 
-/** The files outside scripts/e2e that a source command of `units` names by the text that ends its
- *  word, read from the tree's root and from the directory of the unit's file. The source scan
- *  follows a source only where it sees the command run, so a library sourced in a function that
- *  only a computed name calls, or in a command string, would go unread. */
+/** The files of the tree that a source command names by the text that ends its word, read from the
+ *  tree's root and from the directory of the unit's file; undefined for any other command. */
+function filesSourced(tree: string, unit: Unit, node: ShellNode): string[] | undefined {
+  if (node.Type !== "CallExpr") return undefined;
+  const args = nodes(node, "Args");
+  const at = commandAt(args.map(literalWord));
+  if (at === undefined || !/^(\.|source)$/.test(literalWord(args[at]) ?? "")) return undefined;
+  const file = args[at + (literalWord(args[at + 1]) === "--" ? 2 : 1)];
+  if (file === undefined) return undefined;
+  let end = "";
+  for (const token of tokens(file)) end = "char" in token ? end + token.char : "";
+  return [tree, dirname(join(tree, unit.file))]
+    .map((from) => join(from, end))
+    .filter(
+      (path) =>
+        !relative(tree, path).startsWith("..") &&
+        (statSync(path, { throwIfNoEntry: false })?.isFile() ?? false)
+    );
+}
+
+/** The files outside scripts/e2e that a source command of `units` names. The source scan follows
+ *  a source only where it sees the command run, so a library sourced in a function that only a
+ *  computed name calls, or in a command string, would go unread. */
 function librariesNamed(tree: string, units: readonly Unit[]): string[] {
   const named = new Set<string>();
-  const outside = (path: string): boolean =>
-    !relative(tree, path).startsWith("..") &&
-    relative(join(tree, "scripts", "e2e"), path).startsWith("..") &&
-    (statSync(path, { throwIfNoEntry: false })?.isFile() ?? false);
   for (const unit of units)
     commandsOf(unit, (node) => {
-      if (node.Type !== "CallExpr") return;
-      const args = nodes(node, "Args");
-      const at = commandAt(args.map(literalWord));
-      if (at === undefined || !/^(\.|source)$/.test(literalWord(args[at]) ?? "")) return;
-      const file = args[at + (literalWord(args[at + 1]) === "--" ? 2 : 1)];
-      if (file === undefined) return;
-      let end = "";
-      for (const token of tokens(file)) end = "char" in token ? end + token.char : "";
-      for (const from of [tree, dirname(join(tree, unit.file))])
-        if (outside(join(from, end))) named.add(join(from, end));
+      for (const path of filesSourced(tree, unit, node) ?? [])
+        if (relative(join(tree, "scripts", "e2e"), path).startsWith("..")) named.add(path);
     });
   return [...named];
 }
@@ -2139,10 +2148,12 @@ function scannedCommands(tree: string): { at: string; reading: CommandReading }[
   for (const unit of units)
     commandsOf(unit, (node, scope) => {
       if (node.Type !== "CallExpr") return;
-      found.push({
-        at: `${unit.file}:${unit.line + lineOf(node)}`,
-        reading: readCommand(reading, unit, node, scope),
-      });
+      const command = readCommand(reading, unit, node, scope);
+      if (!unit.followed && filesSourced(tree, unit, node)?.length === 0)
+        command.refused.push(
+          `${sourceOf(unit.text, node)}: a source in text another shell runs, whose file this reader cannot name`
+        );
+      found.push({ at: `${unit.file}:${unit.line + lineOf(node)}`, reading: command });
     });
   commandReadings.set(tree, found);
   clearedIn.set(tree, reading.cleared);
@@ -2357,11 +2368,14 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // scan to that list exactly: a listed site the scan no longer finds fails it, and so does a
   // secret-named setting in a process's arguments that the list does not name.
   // A site matches by its file and complete finding, not by its line (withoutLines).
-  checkoutTest("no start writes a secret-named setting in the arguments it gives, but for the doc's no-credential list", () => {
-    const listed = noCredentialSettings();
-    expect(listed.length).toBeGreaterThan(0);
-    expect(withoutLines(secretSettingsFound())).toEqual(withoutLines(listed));
-  });
+  checkoutTest(
+    "no start writes a secret-named setting in the arguments it gives, but for the doc's no-credential list",
+    () => {
+      const listed = noCredentialSettings();
+      expect(listed.length).toBeGreaterThan(0);
+      expect(withoutLines(secretSettingsFound())).toEqual(withoutLines(listed));
+    }
+  );
 
   checkoutTest("every cleared write of the doc stands where the doc says", () => {
     expect(clearedWrites().size).toBeGreaterThan(0);
@@ -2441,6 +2455,27 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         refused: [
           'scripts/e2e/testdata/shared-review/proof.sh:26: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
+      },
+      {
+        why: "Each bash -c names its library in an argument. daemon-go-job.sh:399, :526 and :529 give .github/scripts/ci-tools.sh, of the checkout or of the tested tree. daemon-go-job.sh:493 and :544 and the bucket test give lib/daemon-go-job-run.sh. The scan reads both files.",
+        refused: [
+          ...[399, 526, 529].map(
+            (line) =>
+              `scripts/e2e/daemon-go-job.sh:${line}: . "$0": a source in text another shell runs, whose file this reader cannot name`
+          ),
+          ...[493, 544].map(
+            (line) =>
+              `scripts/e2e/daemon-go-job.sh:${line}: . "$1": a source in text another shell runs, whose file this reader cannot name`
+          ),
+          'scripts/e2e/lib/daemon-go-job-bucket.test.sh:162: . "$1": a source in text another shell runs, whose file this reader cannot name',
+        ],
+      },
+      {
+        why: "tar-pin.sh prints each container's release name from its image's /etc/os-release, which holds assignments and starts nothing.",
+        refused: [112, 152].map(
+          (line) =>
+            `scripts/e2e/tar-pin.sh:${line}: . /etc/os-release: a source in text another shell runs, whose file this reader cannot name`
+        ),
       },
       {
         why: "process-tree.sh:822-839 assigns local batch fixed single-quoted shell text. The sh -c at :908 takes procs_naming as argv[0], then -e patterns and environment-file paths as positional inputs, not shell source. NAMING_SNAP holds the fixed local snap awk program (:844-852), or the literal BEGIN { exit } (:859), and NAMING_MOVED holds the fixed local moved awk program (:853-854). No caller text is interpolated into shell or awk source; these settings hold programs, not credentials.",
@@ -2934,18 +2969,21 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // it, and only an absolute path.
   // tmux-proof.sh's scenario runs the one check function each of its callers' calls names, after
   // `--`; every call names a function of the calling script, and none names `source` or `.`.
-  checkoutTest("every library a script of scripts/e2e sources can be read, but for the sources named here", () => {
-    expect(withoutLines(unreadable())).toEqual(
-      withoutLines([
-        'scripts/e2e/daemon-go-job.sh:30: "$@" 2>&1 1>&3 3>&-: its name may be `source`: the arguments here are not known',
-        "scripts/e2e/lib/pinned-toolchain.sh:20: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
-        'scripts/e2e/lib/rig.sh:265: "$@" </dev/null >>"$evidence/logs/$name.log" 2>&1 &: its name may be `source`: a command substitution this scan does not run',
-        'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
-        'scripts/e2e/lib/tmux-proof.sh:501: "$@": its name may be `source`: the arguments here are not known',
-        'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
-      ])
-    );
-  });
+  checkoutTest(
+    "every library a script of scripts/e2e sources can be read, but for the sources named here",
+    () => {
+      expect(withoutLines(unreadable())).toEqual(
+        withoutLines([
+          'scripts/e2e/daemon-go-job.sh:30: "$@" 2>&1 1>&3 3>&-: its name may be `source`: the arguments here are not known',
+          "scripts/e2e/lib/pinned-toolchain.sh:20: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
+          'scripts/e2e/lib/rig.sh:265: "$@" </dev/null >>"$evidence/logs/$name.log" 2>&1 &: its name may be `source`: a command substitution this scan does not run',
+          'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
+          'scripts/e2e/lib/tmux-proof.sh:501: "$@": its name may be `source`: the arguments here are not known',
+          'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
+        ])
+      );
+    }
+  );
 
   // The first direction: a library sourced by a path the scan resolves is read, so a start that
   // leaks inside it is named.
@@ -3954,6 +3992,19 @@ describe("start settings controls", () => {
       refused: [
         '2: ""${x}al"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         '3: ""ba$x"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+      ],
+    },
+    {
+      title: "a shell program: a source in its text",
+      lines: [
+        'bash -c \'. "$1"\' _ "$library"',
+        "mapfile -C '. \"$library\" #' -c 1 a <<<x",
+        'bash -c \'. "$1/scripts/e2e/refusal-class.sh"\' _ "$root"',
+      ],
+      names: [],
+      refused: [
+        '2: . "$1": a source in text another shell runs, whose file this reader cannot name',
+        '3: . "$library": a source in text another shell runs, whose file this reader cannot name',
       ],
     },
     {
