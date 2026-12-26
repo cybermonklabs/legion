@@ -24,14 +24,6 @@ import (
 // evidence check bounds its own reads.
 const goingSourceLimit = 128
 
-func (a *AgentListener) recordReleasedSources(ctx context.Context, run, tool string, paths []string, args json.RawMessage) *agentwire.Error {
-	if err := recordGoingSources(ctx, a.s.deps.Store.Pool, run, tool, paths, args); err != nil {
-		a.s.log().Error("dispatch: record the source released to the command worker", "run", run, "tool", tool, "error", err)
-		return goingAgentFailed(agentwire.CallCall, err)
-	}
-	return nil
-}
-
 func recordGoingSources(ctx context.Context, q interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }, run, tool string, paths []string, args json.RawMessage) error {

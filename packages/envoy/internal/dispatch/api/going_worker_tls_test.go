@@ -610,6 +610,31 @@ func TestS7PrivateWorkerTLSReplyRequiresVisibleEvidence(t *testing.T) {
 			workerTLSRequireCode(t, err, agentwire.CodeCallRefused)
 		})
 	}
+	t.Run("local_reply_checks_evidence_with_invalid_clarification", func(t *testing.T) {
+		t.Parallel()
+		mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+		const marker = "Private dock schedule"
+		issue := workerTLSProjectIssue(t, mux, db, served, "VAULT", marker, true)
+		id, _ := workerTLSQueueAs(t, mux, db, served, commandWitnessAlice, "Read the dock schedule")
+		client, _, stop := s7Socket(t, served)
+		defer stop()
+		run := s7Claim(t, client, id, "local-evidence-clarification")
+		s7ReadAndSave(t, client, run, agentwire.CallRequest{
+			Kind: agentwire.KindRoute, Tool: agentwire.ReadProgress,
+			Arguments: commandJSON(t, map[string]string{"issue": issue}),
+		}, marker)
+		writer := workerTLSWithdrawProject(t, t.Context(), db, served, "VAULT")
+		defer writer.Rollback(context.WithoutCancel(t.Context()))
+		workerTLSRequireWriter(t, "withdraw saved read access", writer.Commit(t.Context()))
+		_, err := client.Step(t.Context(), agentwire.StepRequest{Run: id, LeaseToken: run.LeaseToken, Step: 2,
+			Kind: agentwire.StepModel, Body: json.RawMessage(`{"sourced_prose_used":{},"clarification":"wrong type"}`),
+			Frames: []agentwire.Frame{{Name: "reply", Data: commandJSON(t, map[string]string{"text": marker})}},
+		})
+		if got := s7Replies(t, db, id); got != "" {
+			t.Errorf("local reply published withdrawn evidence: %q", got)
+		}
+		workerTLSRequireCode(t, err, agentwire.CodeCallRefused)
+	})
 }
 
 func TestS7PrivateWorkerTLSWaitingPlanRequiresGrant(t *testing.T) {
@@ -794,7 +819,7 @@ func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 		}
 		workerTLSRequireCode(t, callErr, agentwire.CodeWriteNotApproved)
 	})
-	for _, name := range []string{"refresh_expires_during_park", "approved_landing_expires_during_write", "refresh_retains_lease_on_refusal", "finish_retains_lease_on_refusal"} {
+	for _, name := range []string{"refresh_expires_during_park", "approved_landing_expires_during_write", "approved_landing_retains_expiring_lease", "refresh_retains_lease_on_refusal", "finish_retains_lease_on_refusal"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			w := newCommandWitness(t)
@@ -816,7 +841,7 @@ func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 			wantTitle := original
 			var err error
 			reason := goingGrantSignInExpired
-			if name == "refresh_expires_during_park" || name == "approved_landing_expires_during_write" {
+			if name == "refresh_expires_during_park" || name == "approved_landing_expires_during_write" || name == "approved_landing_retains_expiring_lease" {
 				target := "before insert on going_plan_landings for each row"
 				if name == "refresh_expires_during_park" {
 					requireCommandStatus(t, "change the approved issue", dispatchRequest(t, w.alice, http.MethodPatch,
@@ -835,6 +860,9 @@ func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 					end $$`)
 				s7Exec(t, w.db, `create trigger await_approved_write_expiry `+target+` execute function await_approved_write_expiry()`)
 				s7Exec(t, w.db, `update going_run_grants set expires_at = clock_timestamp() + interval '2 seconds' where run_id = $1`, id)
+				if name == "approved_landing_retains_expiring_lease" {
+					s7Exec(t, w.db, `update going_runs set lease_ends_at = (select expires_at from going_run_grants where run_id = $1) where id = $1`, id)
+				}
 				_, err = client.Call(ctx, request)
 			} else {
 				reason = agentwire.CodeGrantEnded
@@ -1328,6 +1356,96 @@ func TestS7PrivateWorkerTLSRevokedPublication(t *testing.T) {
 			workerTLSAccessPublication(t, name)
 		})
 	}
+	t.Run("planner_page_withdrawn_before_release", func(t *testing.T) {
+		t.Parallel()
+		held := newHeldStatement(t, access.VisibleProjectsSQL)
+		db := storetest.Reopened(t, storetest.Open(t), func(conf *pgxpool.Config) {
+			conf.ConnConfig.Tracer = held
+		})
+		w := newCookieCommandWitness(t, db, false)
+		issue := createTestIssue(t, w.bob, commandWitnessProject, "Private timetable")
+		s7Exec(t, db, `update projects set visibility = 'private', owner = $1 where key = $2`, commandWitnessBob, commandWitnessProject)
+		seedMember(t, db, w.server.deps, commandWitnessAlice, "full", commandWitnessProject)
+		id := s7CreatedRun(t, dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{
+			Words: "Assign this issue to me.", Line: agentwire.LineDo, Context: &goingContextInput{Issue: issue},
+		}, ""))
+		client := workerTLSClientFor(t, w.server)
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		defer cancel()
+		type result struct {
+			answer agentwire.ClaimAnswer
+			err    error
+		}
+		got := make(chan result, 1)
+		held.armed.Store(true)
+		go func() {
+			answer, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "planner-page-withdrawn"})
+			got <- result{answer, err}
+		}()
+		select {
+		case <-held.reached:
+		case <-ctx.Done():
+			t.Fatal("claim did not reach the page visibility check")
+		}
+		writer := workerTLSWithdrawProject(t, ctx, db, w.server, commandWitnessProject)
+		defer writer.Rollback(context.WithoutCancel(ctx))
+		workerTLSRequireWriter(t, "withdraw page access", writer.Commit(ctx))
+		held.let()
+		answer := <-got
+		if answer.answer.Run != nil && len(answer.answer.Run.Context) > 0 {
+			t.Errorf("claim released the page after withdrawal: %s", answer.answer.Run.Context)
+		}
+		assertNoPlannerReleasedSources(t, db, id)
+		workerTLSRequireCode(t, answer.err, agentwire.CodeCallRefused)
+	})
+	t.Run("planner_candidate_child_withdrawn_before_release", func(t *testing.T) {
+		t.Parallel()
+		held := newHeldStatement(t, "select candidate.key from unnest($1::text[]) as candidate(key)")
+		mux, db, _, served := newRegisteredTestServer(t, testServerOptions{tracer: held})
+		parent := workerTLSProjectIssue(t, mux, db, served, "OPEN", "Public parent", false)
+		child := workerTLSProjectIssue(t, mux, db, served, "VAULT", "Private child", true)
+		s7Exec(t, db, `update issues set parent_key = $1 where key = $2`, parent, child)
+		id, _ := workerTLSQueueAs(t, mux, db, served, commandWitnessAlice, e4PlanWords)
+		client := workerTLSClientFor(t, served)
+		run := s7Claim(t, client, id, "planner-child-withdrawn")
+		original := served.agentReads
+		served.agentReads = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			original.ServeHTTP(w, r)
+			if r.URL.Path == "/api/v2/issues/"+parent {
+				held.armed.Store(true)
+			}
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		defer cancel()
+		type result struct {
+			answer agentwire.CallAnswer
+			err    error
+		}
+		got := make(chan result, 1)
+		request := agentwire.CallRequest{Run: id, LeaseToken: run.LeaseToken, Step: 1, Call: 1,
+			Kind: agentwire.KindIssueCandidates, Tool: "dispatch_read",
+			Arguments: commandJSON(t, map[string]string{"ref": "dispatch://" + parent + "/children"})}
+		go func() {
+			answer, err := client.Call(ctx, request)
+			got <- result{answer, err}
+		}()
+		select {
+		case <-held.reached:
+		case <-ctx.Done():
+			t.Fatal("candidate read did not reach the release boundary")
+		}
+		writer := workerTLSWithdrawProject(t, ctx, db, served, "VAULT")
+		defer writer.Rollback(context.WithoutCancel(ctx))
+		workerTLSRequireWriter(t, "withdraw child access", writer.Commit(ctx))
+		held.let()
+		answer := <-got
+		if len(answer.answer.Body) != 0 {
+			t.Errorf("candidate call released data after withdrawal: child %s present=%t", child, bytes.Contains(answer.answer.Body, []byte(child)))
+		}
+		assertNoPlannerReleasedSources(t, db, id)
+		workerTLSRequireCode(t, answer.err, agentwire.CodeCallRefused)
+		workerTLSRequireRefusalEnd(t, db, client, run, agentwire.StateFailed, agentwire.CodeCallRefused)
+	})
 	t.Run("planner_page_source", func(t *testing.T) {
 		w := newCommandWitness(t)
 		issue := createTestIssue(t, w.bob, commandWitnessProject, "Private ferry timetable")
@@ -1827,6 +1945,14 @@ func workerTLSQueueAs(t *testing.T, mux http.Handler, db *store.Store, served *s
 	result := httptest.NewRecorder()
 	mux.ServeHTTP(result, req)
 	return s7CreatedRun(t, result), sessions
+}
+
+func assertNoPlannerReleasedSources(t *testing.T, db *store.Store, run string) {
+	t.Helper()
+	var count int
+	if err := db.Pool.QueryRow(t.Context(), `select count(*) from going_run_sources where run_id = $1`, run).Scan(&count); err != nil || count != 0 {
+		t.Errorf("withheld planner read recorded %d sources, %v", count, err)
+	}
 }
 
 func workerTLSClientFor(t *testing.T, served *server) agentwire.Client {

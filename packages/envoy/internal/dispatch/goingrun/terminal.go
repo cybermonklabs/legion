@@ -128,39 +128,99 @@ func WithLeasedPublication(ctx context.Context, pool *store.Pool, id, token stri
 }
 
 func withPublicationLocked(ctx context.Context, tx pgx.Tx, id string, publish func(pgx.Tx) error) error {
-	writes, err := tx.Begin(ctx)
+	publication, err := beginPublicationLocked(ctx, tx, id)
 	if err != nil {
 		return err
 	}
-	var check func(context.Context, pgx.Tx) error
+	return publication.finish(ctx, publish(publication.Tx))
+}
+
+// Publication wraps a handler's proposed writes in a savepoint under its run lease.
+type Publication struct {
+	pgx.Tx
+	lease     pgx.Tx
+	run       string
+	check     func(context.Context, pgx.Tx) error
+	confirm   func(context.Context, pgx.Tx) error
+	commitErr error
+}
+
+// BeginLeasedWrite holds the run lease outside the handler's savepoint so an
+// authoritative refusal can settle even when the proposed writes roll back.
+func BeginLeasedWrite(ctx context.Context, tx pgx.Tx, id, token string, confirm func(context.Context, pgx.Tx) error) (*Publication, error) {
+	if err := lockLease(ctx, tx, id, token); err != nil {
+		return nil, err
+	}
+	publication, err := beginPublicationLocked(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	publication.confirm = confirm
+	return publication, nil
+}
+
+func beginPublicationLocked(ctx context.Context, tx pgx.Tx, id string) (*Publication, error) {
+	writes, err := tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p := &Publication{Tx: writes, lease: tx, run: id}
 	if prepare, ok := ctx.Value(publicationCheckKey{}).(func(context.Context, pgx.Tx) (func(context.Context, pgx.Tx) error, error)); ok {
-		check, err = prepare(ctx, writes)
+		p.check, err = prepare(ctx, writes)
+		if err != nil {
+			return nil, err
+		}
 	}
-	if err == nil {
-		err = publish(writes)
+	return p, nil
+}
+
+func (p *Publication) Commit(ctx context.Context) error {
+	var err error
+	if p.confirm != nil {
+		err = p.confirm(ctx, p.Tx)
 	}
-	if err == nil && check != nil {
-		err = check(ctx, writes)
+	return p.complete(ctx, err)
+}
+
+func (p *Publication) Rollback(ctx context.Context) error { return p.lease.Rollback(ctx) }
+
+func (p *Publication) CommitError() error { return p.commitErr }
+
+// Abort discards the handler's writes and settles an authoritative refusal.
+func (p *Publication) Abort(ctx context.Context, err error) error {
+	return p.complete(ctx, err)
+}
+
+func (p *Publication) complete(ctx context.Context, err error) error {
+	p.commitErr = p.finish(ctx, err)
+	return p.commitErr
+}
+
+func (p *Publication) finish(ctx context.Context, err error) error {
+	var refused refusedPublication
+	if p.check != nil && (err == nil || errors.Is(err, pgx.ErrNoRows)) {
+		if authorityErr := p.check(ctx, p.Tx); err == nil || errors.As(authorityErr, &refused) {
+			err = authorityErr
+		}
 	}
 	if err != nil {
-		var refused refusedPublication
 		if !errors.As(err, &refused) {
 			return err
 		}
 		settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
 		defer cancel()
-		if err := writes.Rollback(settle); err != nil {
+		if err := p.Tx.Rollback(settle); err != nil {
 			return fmt.Errorf("discard refused publication: %w", err)
 		}
-		if err := commitEnd(settle, tx, id, refused.end); err != nil {
+		if err := commitEnd(settle, p.lease, p.run, refused.end); err != nil {
 			return fmt.Errorf("settle refused publication: %w", err)
 		}
 		return refused.err
 	}
-	if err := writes.Commit(ctx); err != nil {
+	if err := p.Tx.Commit(ctx); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	return p.lease.Commit(ctx)
 }
 
 func commitEnd(ctx context.Context, tx pgx.Tx, id string, end End) error {

@@ -420,6 +420,10 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	if a.private != nil && claimed.Line == agentwire.LineDo && !hasPlan && caller.hasGoingSignIn() {
 		page, refusal := a.plannerPage(ctx, authority, caller)
 		if refusal != nil {
+			switch refusal.Code {
+			case agentwire.CodeGrantEnded, agentwire.CodeCallRefused, agentwire.CodeStaleLease:
+				return nil, refusal
+			}
 			return nil, a.finishRefusedClaim(ctx, run, refusal)
 		}
 		claimed.Context = page
@@ -478,14 +482,14 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 		}
 	}
 	var prose struct {
-		Used          *agentwire.Budget `json:"sourced_prose_used"`
-		Clarification bool              `json:"clarification"`
+		Used *agentwire.Budget `json:"sourced_prose_used"`
 	}
-	isModelReply := reply && req.Kind == agentwire.StepModel && json.Unmarshal(req.Body, &prose) == nil
+	modelReply := reply && req.Kind == agentwire.StepModel
+	proseReply := modelReply && json.Unmarshal(req.Body, &prose) == nil && prose.Used != nil
 	// A private worker is untrusted, so a reply or a block it publishes is held to the sources
 	// still visible to the person, not to the worker's own claim of what it used: a reply that
 	// omits sourced_prose_used could still quote evidence the person has since lost access to.
-	saved := block || a.private != nil && reply || (isModelReply && prose.Used != nil)
+	saved := block || a.private != nil && reply || proseReply
 	if saved && a.private == nil {
 		if refusal := a.verifyWorkerEvidence(ctx, req.Run, req.LeaseToken); refusal != nil {
 			return agentwire.StepAnswer{}, refusal
@@ -506,7 +510,10 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 		step.PrepareFrames = func(ctx context.Context, tx pgx.Tx, frames []goingrun.Frame) error {
 			return goingKeepLinkWords(ctx, tx, req.Run, goingReadCaller(caller).actor, frames)
 		}
-		if a.private != nil && isModelReply && prose.Clarification {
+		var stepKind struct {
+			Clarification bool `json:"clarification"`
+		}
+		if a.private != nil && modelReply && json.Unmarshal(req.Body, &stepKind) == nil && stepKind.Clarification {
 			confirmSources := step.Confirm
 			var expires *time.Time
 			step.Confirm = func(ctx context.Context, tx pgx.Tx) error {
