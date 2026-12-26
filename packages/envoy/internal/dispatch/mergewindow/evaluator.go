@@ -746,6 +746,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	})
 	cost.questions = len(needed)
 	cost.askBy = by
+	prefetch := prefetchCommits(s.BaseSHA, needed)
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, requestsAtOnce)
@@ -773,9 +774,11 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 			break
 		}
 		sent = append(sent, batch...)
+		request := conflicts.Request{Repo: repo, FetchToken: token, Base: s.BaseSHA, Questions: batch, Deadline: by, Prefetch: prefetch}
+		prefetch = nil
 		wg.Go(func() {
 			defer func() { <-slots }()
-			response, err := e.Worker.Conflicts(ctx, conflicts.Request{Repo: repo, FetchToken: token, Base: s.BaseSHA, Questions: batch, Deadline: by})
+			response, err := e.Worker.Conflicts(ctx, request)
 			cut := errors.Is(err, context.DeadlineExceeded) && passDeadline()
 			mu.Lock()
 			defer mu.Unlock()
@@ -813,6 +816,27 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	}
 	e.served(repo, s.BaseSHA, groups, answers, sent, sendStop || requestCut)
 	return answers, cost.failed == 0
+}
+
+func prefetchCommits(base string, questions []conflicts.Question) []string {
+	if len(questions) <= questionsPerRequest {
+		return nil
+	}
+	seen := make(map[string]bool, min(1+3*len(questions), conflicts.MaxPrefetchCommits))
+	var commits []string
+	for _, q := range questions {
+		for _, sha := range [...]string{base, q.Below, q.Head, q.Protected} {
+			if sha == "" || seen[sha] {
+				continue
+			}
+			seen[sha] = true
+			commits = append(commits, sha)
+			if len(commits) == conflicts.MaxPrefetchCommits {
+				return commits
+			}
+		}
+	}
+	return commits
 }
 
 type askState struct {

@@ -82,6 +82,8 @@ type repository struct {
 	compMu           sync.Mutex
 	compPool         []string
 	landings         *memoCache[landingKey, landing]
+	landingCommits   *memoCache[landingCommitKey, string]
+	commitTrees      *memoCache[string, string]
 	befores          *memoCache[beforeKey, beforeEntry]
 	renames          *memoCache[renameKey, map[string]string]
 	unlabelledHashes *memoCache[string, [32]byte]
@@ -90,6 +92,7 @@ type repository struct {
 	protMeta         *memoCache[beforeKey, *protSummary]
 	shortCircuits    atomic.Int64
 	base             atomic.Pointer[string]
+	olderBase        atomic.Pointer[baseOrder]
 	statsMu          sync.Mutex
 	gitStats         map[string]GitCommandStats
 	passes           []MaintenancePass
@@ -312,6 +315,8 @@ func (h *handler) repository(repo string) (*repository, error) {
 		stall:            h.stall,
 		haveCommits:      make(map[string]bool),
 		landings:         newMemoCache[landingKey, landing](landingCacheSize),
+		landingCommits:   newMemoCache[landingCommitKey, string](landingCacheSize),
+		commitTrees:      newMemoCache[string, string](landingCacheSize),
 		befores:          newMemoCache[beforeKey, beforeEntry](beforeCacheSize),
 		renames:          newMemoCache[renameKey, map[string]string](renameCacheSize),
 		unlabelledHashes: newMemoCache[string, [32]byte](blobHashCacheSize),
@@ -496,6 +501,8 @@ func (r *repository) create(ctx context.Context, named string) error {
 	r.format.Store(&format)
 	clear(r.haveCommits)
 	r.landings.clear()
+	r.landingCommits.clear()
+	r.commitTrees.clear()
 	r.befores.clear()
 	r.renames.clear()
 	r.unlabelledHashes.clear()
@@ -503,6 +510,7 @@ func (r *repository) create(ctx context.Context, named string) error {
 	r.changeDiffs.clear()
 	r.protMeta.clear()
 	r.base.Store(nil)
+	r.olderBase.Store(nil)
 	if err := os.RemoveAll(r.dir); err != nil {
 		return err
 	}
@@ -674,9 +682,16 @@ func (r *repository) enterBase(ctx context.Context, base string) {
 			return
 		}
 		if recorded != "" {
+			known := r.olderBase.Load()
+			if known != nil && known.older == base && known.newer == recorded {
+				return
+			}
 			older, err := r.precedes(ctx, base, recorded)
 			if err != nil && ctx.Err() == nil {
 				slog.Warn("merge window: kept the base, since git could not tell whether the request's base precedes it", "repository", r.dir, "error", err)
+			}
+			if err == nil && older {
+				r.olderBase.Store(&baseOrder{older: base, newer: recorded})
 			}
 			if err != nil || older {
 				return
@@ -777,6 +792,8 @@ func looseDirs(objects string) []string {
 
 func (r *repository) clearKept() {
 	r.landings.clear()
+	r.landingCommits.clear()
+	r.commitTrees.clear()
 	r.befores.clear()
 	r.renames.clear()
 	r.changeDiffs.clear()
@@ -841,6 +858,47 @@ func (r *repository) landOne(ctx context.Context, token string, key landingKey) 
 	_, _ = r.land(ctx, g, key.base, key.below, key.head)
 }
 
+func (r *repository) landBatch(ctx context.Context, token string, keys []landingKey) {
+	r.objects.RLock()
+	defer r.objects.RUnlock()
+	dir, err := r.borrowComparison(ctx)
+	if err != nil {
+		return
+	}
+	defer r.returnComparison(dir)
+	g := &gitRunner{repo: r, dir: dir, via: remote{token: token}, shared: true}
+	var stdin bytes.Buffer
+	stdin.Grow(len(keys) * 130)
+	for _, key := range keys {
+		stdin.WriteString(key.base)
+		stdin.WriteByte(' ')
+		stdin.WriteString(key.head)
+		stdin.WriteByte('\n')
+	}
+	if len(keys) == 0 || ctx.Err() != nil {
+		return
+	}
+	merged, ok := g.mergeTreeFullBatch(ctx, stdin.Bytes())
+	if !ok {
+		return
+	}
+	trees := make([]string, 0, len(merged))
+	for i, result := range merged {
+		if ctx.Err() != nil {
+			return
+		}
+		if result.conflicted {
+			continue
+		}
+		key := keys[i]
+		_, _ = r.landings.get(ctx, key, func() (landing, error) {
+			return landing{parent: key.base, tree: result.tree}, nil
+		})
+		trees = append(trees, result.tree)
+	}
+	r.prepareLandingDiffs(ctx, g, keys[0].base, trees)
+}
+
 func (r *repository) judgeBatch(ctx context.Context, token, base string, questions []Question, finish func(i int, res judgeResult)) {
 	defer r.workedN(ctx, int64(len(questions)))
 	r.objects.RLock()
@@ -874,7 +932,7 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			finish(i, judgeResult{verdict: VerdictChangeConflictsBase, files: l.conflicts})
 			continue
 		}
-		toCheck = append(toCheck, pendingStep{index: i, parent: l.parent, change: l.change})
+		toCheck = append(toCheck, pendingStep{index: i, parent: l.parent, change: l.tree})
 	}
 	if len(toCheck) == 0 {
 		return
@@ -894,6 +952,11 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			}
 		}
 		if err := ctx.Err(); err != nil {
+			finish(item.index, judgeResult{err: err})
+			continue
+		}
+		item.change, err = r.landingCommit(ctx, g, item.parent, item.change)
+		if err != nil {
 			finish(item.index, judgeResult{err: err})
 			continue
 		}

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The merge window sends a bounded commit-prefetch hint on the first request of a multi-request
+  pass, so the conflict worker can fetch those commits together without fetching their blobs.
+  An unfetchable hint leaves ordinary question preparation in place. Direct landings and their
+  raw path diffs use bounded real-Git batches. Disjoint comparisons avoid unnecessary squash
+  commits, and repeated checks of an older base reuse confirmed ancestry. Question order,
+  deadlines, worker slots and verdict semantics stay unchanged.
+time: 2026-12-26T07:45:00Z
+custom:
+  Issue: INFRA-7290

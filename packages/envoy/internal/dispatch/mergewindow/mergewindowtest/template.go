@@ -93,12 +93,8 @@ func Run(run func() int) int {
 	return code
 }
 
-// buildTemplate runs testdata/origin.sh into dir, packs the origin's repository (server/o/r.git),
-// and clones its o/r into dir/work, with the commands Clone runs, under dir/work-home as HOME, and
-// answers the script's commits by name. The script leaves a file for each object and each ref it
-// writes, which each NewOrigin would copy; the repository packed is a few files: one pack of every
-// object, with no bitmap index, which a repack of a bare repository writes by default, and one
-// file of packed refs. It serves the same commits under the same refs.
+// Fast-import's deltas follow write order rather than paths. Recompute them before a fetch can
+// reuse them, and pack the objects and refs so each copied origin contains only a few files.
 func buildTemplate(dir, format string) (map[string]string, error) {
 	shas, err := buildOriginFormat(dir, format)
 	if err != nil {
@@ -109,7 +105,7 @@ func buildTemplate(dir, format string) (map[string]string, error) {
 		return nil, fmt.Errorf("make the HOME of the template clone: %w", err)
 	}
 	o := &Origin{root: dir, home: home, shas: shas}
-	for _, args := range [][]string{{"repack", "-a", "-d", "-n", "-q", "--no-write-bitmap-index"}, {"pack-refs", "--all"}} {
+	for _, args := range [][]string{{"repack", "-a", "-d", "-f", "-n", "-q", "--no-write-bitmap-index"}, {"pack-refs", "--all"}} {
 		if _, err := o.run(context.Background(), o.Repository(), nil, args...); err != nil {
 			return nil, fmt.Errorf("pack the template origin's repository: %w", err)
 		}

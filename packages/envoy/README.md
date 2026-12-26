@@ -174,6 +174,12 @@ the Go client sends any number of forward-merge pairs `maxQuestions` at a time; 
 lowercase hex digits, or 64 in a SHA-256 repository), is refused
 `400` before any git runs.
 Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` route shares the same production `conflicts.Client` instance as the merge window evaluator to answer one pair against a freshly resolved base branch commit.
+A conflicts request may carry `prefetch`, up to `MaxPrefetchCommits` (4,096) whole commit IDs.
+The worker deduplicates the hint and fetches its missing commits with `blob:none` before preparing the request's own questions.
+An unfetchable hint gives no verdict and does not replace normal preparation, cancellation or the disk-space guard.
+For a pass needing multiple requests, Dispatch attaches a bounded prefix of its distinct commits to the first request only.
+This changes no question, send order, request deadline or concurrency limit.
+Older workers ignore `prefetch`, and current workers accept requests without it.
 
 For each forward-merge pair, both rules require `from` to be an ancestor of `to`.
 They examine the commits reachable from `to` that neither `from` nor `base` reaches (`git rev-list from..to ^base`).
@@ -217,12 +223,23 @@ A stacked head is judged only when the layer below it is one of its ancestors; o
 The worker keeps up to `cacheSize` answers in memory, keyed by `MethodVersion` and the commits: every verdict, and that `error`, which is a fact about the commits.
 It keeps no other `error`, so the next request asks git again.
 
-It keeps one bare, blobless clone per repository, made in the object format the repository's commits are named in (40 hex digits, sha1, or 64, sha256: git fetches into no repository of another format), and fetches, once for a request, only the commits it lacks, each under a ref of its own (`refs/fetched/<fetch time>/<sha>`), so the server sends only what the clone does not hold.
+It keeps one bare, blobless clone per repository, made in the object format the repository's commits are named in (40 hex digits, sha1, or 64, sha256: git fetches into no repository of another format), and fetches only missing commits, first from an optional prefetch hint and then once for the request's own questions.
+Each fetched commit has a ref of its own (`refs/fetched/<fetch time>/<sha>`), so the server sends only what the clone does not hold.
 A request that names no commit, a staging-ref delete, makes the clone in the format already known, else sha1; the first request that names commits of the other format replaces that clone while it is still empty, under the objects lock, with its pooled comparison repositories, and a clone that holds objects stays as it is, so a request of the wrong length fails at its fetch.
 The existence probe cannot fetch: it runs without a promisor remote.
 If the batch fetch fails, each question fetches its own commits.
 A commit the origin no longer serves then fails only the questions that name it.
 The worker merges with `git merge-tree` and checks out no tree.
+Missing direct landings are prepared in batches of at most eight real merges per Git process, under the same worker-slot bound.
+Only a complete, successfully parsed batch supplies clean landing trees.
+Conflicted landings and failed batches leave the ordinary per-question judge to compute the named-ref result.
+A landing keeps its parent and tree, and materializes a squash commit only when stacking or a comparison needs it.
+Disjoint-path comparisons use the tree directly, without writing a commit that no merge reads.
+The same landing batch prepares raw path diffs in one `git diff-tree --stdin` process, with at most eight tree pairs.
+It retains summaries only after every pair and raw record is parsed.
+A failed, cancelled or unread batch leaves individual diff preparation in place.
+The base's tree lookup is bounded and cleared with the derived caches.
+The worker retains one confirmed older-base pair to avoid repeating the same immutable ancestry query.
 Every git it runs ignores the system and global configuration and its HOME, so no merge driver, hook or filter that a pull request's tree names can run.
 After every `maintainEvery` fetches, comparisons and forward-merge answers it runs a maintenance pass beside the questions: it rolls a clone's small promisor packs into one, choosing them as git's geometric repack does, and keeps the `keepFetchedRefs` fetched refs of the latest fetches, ordered by fetch time, never by a commit's own dates.
 The clone's own objects are only what its fetches brought. What its comparisons, landings, stagings and forward-merge answers write, and the blobs their merges fetch from the origin, go into a comparison store beside the clone (`comparison-objects/`), an object directory with the clone's objects as its alternate.

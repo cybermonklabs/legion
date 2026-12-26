@@ -214,21 +214,48 @@ func BeforeMisses(h http.Handler) int64 {
 	return sumRepos(h, func(r *repository) int64 { return r.befores.misses.Load() })
 }
 
+func LandingBatchWork(ctx context.Context, t testing.TB, h http.Handler, req Request) func() {
+	t.Helper()
+	r, err := heldRepository(h, req.Repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := make([]landingKey, len(req.Questions))
+	for i, q := range req.Questions {
+		keys[i] = landingKey{base: req.Base, head: q.Head}
+	}
+	return func() { r.landBatch(ctx, req.FetchToken, keys) }
+}
+
+func LandingKept(t testing.TB, h http.Handler, repo, base, head string) bool {
+	t.Helper()
+	r, err := heldRepository(h, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, missing := r.landings.lookupBatch([]landingKey{{base: base, head: head}})
+	return len(missing) == 0
+}
+
 func KeptLandingChange(t testing.TB, h http.Handler, repo, base, below, head string) (string, bool) {
 	t.Helper()
 	r, err := heldRepository(h, repo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := r.landings
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	e := c.items[landingKey{base: base, below: below, head: head}]
-	if e == nil {
+	key := landingKey{base: base, below: below, head: head}
+	landings, _ := r.landings.lookupBatch([]landingKey{key})
+	l, ok := landings[key]
+	if !ok {
 		return "", false
 	}
-	l := e.Value.(memoEntry[landingKey, landing]).val
-	return l.change, l.change != ""
+	made := landingCommitKey{parent: l.parent, tree: l.tree}
+	commits, _ := r.landingCommits.lookupBatch([]landingCommitKey{made})
+	change, ok := commits[made]
+	if !ok {
+		t.Fatal("the kept landing has no materialized commit")
+	}
+	return change, true
 }
 
 func ShortCircuitHits(h http.Handler) int64 {

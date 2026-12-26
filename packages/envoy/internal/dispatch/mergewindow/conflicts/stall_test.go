@@ -270,3 +270,68 @@ func TestAMergeThatStalledOnceIsMergedAgain(t *testing.T) {
 		}
 	}
 }
+
+func TestACancelledLandingBatchKeepsNoPartialResults(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
+	main := o.SHA("main")
+	base := o.Commit(t, work, main, "base edits s9", map[string]string{"s.txt": bodyLines("s", map[int]string{9: "s9 base"})})
+	first := o.Commit(t, work, main, "add first", map[string]string{"first.txt": "first\n"})
+	held := o.Commit(t, work, main, "head edits s1", map[string]string{"s.txt": bodyLines("s", map[int]string{1: "s1 head"})})
+	last := o.Commit(t, work, main, "add last", map[string]string{"last.txt": "last\n"})
+	protected := o.Commit(t, work, main, "add protected", map[string]string{"protected.txt": "protected\n"})
+	origin := o.ServeStalling(t)
+	holding := origin.HoldOnce(o.Git(t, work, "rev-parse", held+":s.txt"))
+	h := conflicts.NewHandler(t.TempDir(), origin.URL, 2)
+	server := httptest.NewServer(h)
+	t.Cleanup(server.Close)
+	client := conflicts.NewClient(server.URL, server.Client())
+	heads := []string{first, held, last}
+	pairs := []conflicts.ForwardMergePair{{From: base, To: base}, {From: protected, To: protected}}
+	req := conflicts.Request{Repo: "o/r", Base: base}
+	for _, head := range heads {
+		pairs = append(pairs, conflicts.ForwardMergePair{From: head, To: head})
+		req.Questions = append(req.Questions, conflicts.Question{Head: head, Protected: protected})
+	}
+	fetched, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: pairs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range fetched.Answers {
+		if a.Error != "" {
+			t.Fatalf("the request that fetches the commits: %+v", a)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	land := conflicts.LandingBatchWork(ctx, t, h, req)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		land()
+	}()
+	testwait.Receive(t, "the landing batch's lazy fetch to reach the origin", holding)
+	cancel()
+	origin.Release()
+	testwait.Receive(t, "the cancelled landing batch to end", done)
+	for _, head := range heads {
+		if conflicts.LandingKept(t, h, "o/r", base, head) {
+			t.Fatalf("the cancelled batch kept a landing for %s", head)
+		}
+	}
+	unchangedServer := httptest.NewServer(conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 2))
+	t.Cleanup(unchangedServer.Close)
+	unchanged := conflicts.NewClient(unchangedServer.URL, unchangedServer.Client())
+	got, err := client.Conflicts(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := unchanged.Conflicts(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !answersEqual(got.Answers, want.Answers) {
+		t.Fatalf("answers after cancellation:\n  got:  %+v\n  want: %+v", got.Answers, want.Answers)
+	}
+}
