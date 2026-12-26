@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -260,6 +261,24 @@ const (
 	tailnetOrderCall     = " cert --cert-file=- --key-file=- " + tailnetRigCertificate
 )
 
+var (
+	tailnetRefusedBackoff = regexp.MustCompile(`backoff=(\d+)\n\s*else\n`)
+	tailnetOrderBackoff   = regexp.MustCompile(`backoff=\$\(\((\d+) \* orders \+ \$\{RANDOM:-0\} % (\d+)\)\)`)
+)
+
+func tailnetCertBackoffs(t *testing.T) (refused, step, jitter int) {
+	t.Helper()
+	r := tailnetRefusedBackoff.FindStringSubmatch(tailnetAdvertiserBody)
+	o := tailnetOrderBackoff.FindStringSubmatch(tailnetAdvertiserBody)
+	if r == nil || o == nil {
+		t.Fatal("the advertiser's script holds no certificate backoff of the form these tests read")
+	}
+	refused, _ = strconv.Atoi(r[1])
+	step, _ = strconv.Atoi(o[1])
+	jitter, _ = strconv.Atoi(o[2])
+	return refused, step, jitter
+}
+
 func TestTailnetServiceAdvertiserExitsOnSIGTERM(t *testing.T) {
 	t.Parallel()
 	realSleep, err := exec.LookPath("sleep")
@@ -416,7 +435,7 @@ func TestTailnetServiceWithACertificateAdvertisesOnlyTheFlaggedNode(t *testing.T
 		if c.flag != "" {
 			r.flag(t, c.flag)
 		}
-		seconds := 120
+		seconds := tailnetAdvertiserPeriodSeconds
 		if c.draining != "" {
 			require.NoError(t, os.WriteFile(r.host.paths.draining(), []byte(c.draining+"\n"), 0o644))
 			seconds = tailnetRigGrace
@@ -434,7 +453,7 @@ func TestTailnetServiceWithACertificateAdvertisesOnlyTheFlaggedNode(t *testing.T
 	r.set(t, "cert-mode", "ok")
 	r.set(t, "approved", "")
 	r.flag(t, tailnetRigNode)
-	ev, out := r.run(t, 60)
+	ev, out := r.run(t, tailnetAdvertiserPeriodSeconds)
 	advertise := tailnetIndexOf(ev, 0, tailnetAdvertiseCall)
 	order := tailnetIndexOf(ev, 0, tailnetOrderCall)
 	if advertise < 0 || order < advertise {
@@ -455,8 +474,9 @@ func TestTailnetServiceWithACertificateIsReadyOnlyApprovedAndHoldingIt(t *testin
 	r := newTailnetRig(t, tailnetRigNode, tailnetWithCertificate)
 	r.set(t, "cert-mode", "ok")
 	r.flag(t, tailnetRigNode)
-	r.hook(t, `if [ "$now" -ge 1090 ] && [ ! -e "$d/approved" ]; then touch "$d/approved"; echo "$now approved" >>"$d/calls"; fi`)
-	ev, out := r.run(t, 200)
+	approveAt := tailnetRigStart + 90
+	r.hook(t, fmt.Sprintf(`if [ "$now" -ge %d ] && [ ! -e "$d/approved" ]; then touch "$d/approved"; echo "$now approved" >>"$d/calls"; fi`, approveAt))
+	ev, out := r.run(t, approveAt-tailnetRigStart+tailnetAdvertiserPeriodSeconds)
 	approved := tailnetIndexOf(ev, 0, "approved")
 	order := tailnetIndexOf(ev, 0, tailnetOrderCall)
 	switch {
@@ -475,7 +495,8 @@ func TestTailnetServiceWithACertificateIsReadyOnlyApprovedAndHoldingIt(t *testin
 	r = newTailnetRig(t, tailnetRigNode, tailnetWithCertificate)
 	r.set(t, "approved", "")
 	r.flag(t, tailnetRigNode)
-	ev, out = r.run(t, 600)
+	refused, _, _ := tailnetCertBackoffs(t)
+	ev, out = r.run(t, (tailnetCertOrderAttempts+1)*refused)
 	if n := tailnetCount(ev, 0, len(ev), tailnetOrderCall); n <= tailnetCertOrderAttempts {
 		t.Errorf("%d refused orders, want them retried past %d, uncounted:\n%s", n, tailnetCertOrderAttempts, tailnetDump(ev))
 	}
@@ -490,7 +511,12 @@ func TestTailnetServiceWithACertificateBoundsItsOrders(t *testing.T) {
 	r.set(t, "cert-mode", "fail")
 	r.set(t, "approved", "")
 	r.flag(t, tailnetRigNode)
-	ev, out := r.run(t, 4000)
+	_, step, jitter := tailnetCertBackoffs(t)
+	seconds := 0
+	for k := 1; k <= tailnetCertOrderAttempts; k++ {
+		seconds += step*k + jitter
+	}
+	ev, out := r.run(t, seconds)
 	orders, last := 0, -1
 	for i, e := range ev {
 		if strings.Contains(e.what, tailnetOrderCall) {

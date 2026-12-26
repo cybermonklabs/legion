@@ -161,7 +161,8 @@ func rewriteRowLockNotFree(t *testing.T) {
 		done <- delivery.storedFilterWrite(ctx, r.writer.harness.registry, r.writer.deps.sessions, r.s.id, filterAfterUnsubscribe)
 	}()
 	until := fake.Now().Add(sendRequestBound(sessionConsumerCallTimeout))
-	fake.AwaitArmedAt(t, "the filter write's wait for the session's lock", until)
+	fake.AwaitArmedAt(t, "the filter write's budget", until)
+	awaitLockUsers(t, &delivery.locks, r.s.id, 2)
 	fake.Set(until)
 	if err := testwait.Receive(t, "the filter write's wait for the session's lock to end", done); err == nil {
 		t.Errorf("the filter write of %s ended nil while the session's lock was held", r.s.id)

@@ -9,7 +9,6 @@ github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub TestFailedTar
 github.com/sjawhar/envoy/internal/cipher/proxyrules FuzzAirlock needs AIRLOCK_MODEL, a built Lean model of the airlock, which the formal-models job builds and runs it with
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestModelAgreesOnHostShapes needs AIRLOCK_MODEL, as FuzzAirlock does
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestTheModelRefusesAHostlessEntry needs AIRLOCK_MODEL, as FuzzAirlock does
-github.com/sjawhar/envoy/internal/dispatch/api TestSearchLatencyOnCorpus needs DISPATCH_BENCH_DATABASE_URL, a restored corpus copy: api_test skips it by name and only api_corpus_measurement_test (manual, ci-excluded) runs it; the line stays as the expected skip that the fixtures of database-skips-report.test.sh and go-test-checks.test.sh hold
 github.com/sjawhar/envoy/internal/dispatch/api TestAskReadsAtProductionSize is a measurement on the seeded database DISPATCH_BENCH_DATABASE_URL names (openReadSize, a restore of a production-size copy); CI leaves DISPATCH_BENCH_DATABASE_URL unset
 github.com/sjawhar/envoy/internal/dispatch/api TestReferenceNodeLoadsAtProductionSize is a measurement on the seeded database DISPATCH_BENCH_DATABASE_URL names (openReadSize, a restore of a production-size copy); CI leaves DISPATCH_BENCH_DATABASE_URL unset
 github.com/sjawhar/envoy/internal/dispatch/api TestDumpTheV1Answers needs V1_ANSWERS_OUT and V1_ANSWERS_DATABASE_URL; only loadtest/compare-answers.sh sets them, and CI leaves both unset

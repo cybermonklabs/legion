@@ -37,7 +37,6 @@ type rowDrive struct {
 	credential      *credentialAnswer
 	expiredLink     bool
 	stored          string
-	sendAfter       []string
 }
 
 func statementOf(pattern string) *regexp.Regexp {
@@ -59,8 +58,6 @@ const searchRecorded = "the id of the search's own record, which each search mak
 const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body,\s*edited_by,\s*edited_at\s+from\s+post_body_history\b`
 
 var projectControllerReadStatement = statementOf(`\bfrom\s+projects\s+p\s+left\s+join\s+project_controllers\b`)
-
-var projectRowRead = statementOf(`\bselect\s+key,\s*name,\s*gated_steps,\s*default_repo,\s*proven_sessions,\s*created_at\s+from\s+projects\s+where\s+key\s*=\s*\$1\b`)
 
 var issueMapReadStatement = statementOf(`\bwith\s+recursive\s+map_subtree\s+as\b`)
 
@@ -102,16 +99,6 @@ var readRowDrives = map[string]rowDrive{
 	},
 	"GET /api/v2/projects/{key}/labels": {target: "/api/v2/projects/$project/labels",
 		statement: statementOf(`\bfrom\s+issues\s+i\s+cross\s+join\s+lateral\s+unnest\(i\.labels\)`)},
-	"GET /api/v2/projects/{key}/delivery": {
-		target:    "/api/v2/projects/$project/delivery?from=2026-12-01T00:00:00Z&to=2026-12-08T00:00:00Z",
-		statement: projectRowRead,
-		volatile:  []volatileMember{{"computed_at", readTime}},
-	},
-	"GET /api/v2/projects/{key}/pipeline": {
-		target:    "/api/v2/projects/$project/pipeline?at=2026-12-07T12:00:00Z",
-		statement: projectRowRead,
-		volatile:  []volatileMember{{"computed_at", readTime}},
-	},
 	"GET /api/v1/projects/{key}/related": {
 		target:    "/api/v1/projects/$relatedProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask",
 		statement: statementOf(`\btext_lexemes\s+as\s*\(`),
@@ -149,8 +136,6 @@ var readRowDrives = map[string]rowDrive{
 		target:    "/api/v1/projects/$project/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z",
 		statement: statementOf(`\bfrom\s+legion_observations\s+where\s+project\b`),
 	},
-	"GET /api/v1/delivery/runs/{id}": {target: "/api/v1/delivery/runs/$pipelineRun",
-		statement: statementOf(`\bfrom\s+delivery_run_jobs\s+where\s+repo\s*=\s*\$1\s+and\s+run_id\s*=\s*\$2\b`)},
 	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": {target: "/api/v1/merge-window/repos/$windowOwner/$windowRepo/tail",
 		statement: statementOf(`\bfrom\s+merge_window_queues\s+where\s+repo\s*=\s*\$1\b`),
 		volatile:  []volatileMember{{"made_at", readTime}}},
@@ -377,23 +362,6 @@ var getWriteDrives = map[string]rowDrive{
 		statement: statementOf(`\binsert\s+into\s+podview_metric_cache\b`),
 		stored:    "select count(*) from podview_metric_cache where session_id = '" + driveSession + "'",
 	},
-	"GET /api/v1/delivery/timeline": {
-		target:   "/api/v1/delivery/timeline?from=$timelineFrom&to=$timelineTo",
-		stored:   "select count(*) from delivery_run_warnings where run_id = $timelineRun",
-		volatile: []volatileMember{{"measures.computed_at", readTime}},
-	},
-	"GET /api/v1/delivery/measures": {
-		target:    "/api/v1/delivery/measures?from=$measuresFrom&to=$measuresTo",
-		stored:    "select count(*) from delivery_run_warnings where run_id = $measuresRun",
-		sendAfter: []string{"GET /api/v1/delivery/timeline"},
-		volatile:  []volatileMember{{"computed_at", readTime}},
-	},
-	"GET /api/v1/delivery/pipeline": {
-		target:    "/api/v1/delivery/pipeline?at=$pipelineAt",
-		stored:    "select count(*) from delivery_run_warnings where run_id = $pipelineRun",
-		sendAfter: []string{"GET /api/v1/delivery/timeline", "GET /api/v1/delivery/measures"},
-		volatile:  []volatileMember{{"computed_at", readTime}},
-	},
 	"GET /api/v2/going-requests/{id}/stream": {
 		target: "/api/v2/going-requests/$going/stream",
 		stored: "select count(*) from going_events where request_id = '$going'::uuid",
@@ -529,12 +497,6 @@ var (
 	refreshedPair = statementOf(`^\s*update\s+github_connections\s+set\s+access_token\s*=\s*\$\d+\s*,\s*refresh_token\s*=`)
 )
 
-// History refuses the read-only credential the general drive traces. Trace a person-scoped
-// request too, so the successful path that receives the host's page cannot write to Postgres.
-// The server's identity cache runs on a clock each version's request moves past the entry the
-// request before it kept (identity.IdentityCacheTTL), so each looks its token up, as the drive's
-// personal pairs do (startPersonalPair).
-// If this test fails because it is brittle, delete it.
 func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 	t.Parallel()
 	const page = `{"v":1,"kind":"history","session_id":"` + plannerSessionID + `","frames":[{"kind":"message","seq":1}],"earlier":"older"}`
@@ -570,65 +532,6 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 	}
 }
 
-// TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter: every read row of the table
-// (readWritesNothing), sent on a seeded store (newDriveWorld) by two pairs of credentials, each
-// a read-only credential and its writer: the golden file's answer of a machine login's narrowed
-// token (read-person, P, session S) and the same answer with the project scope person and no
-// read; and P's personal token holding read and person, and P's holding person. In each pair the
-// read-only credential is sent first, so nothing its writer writes is what the read-only request
-// read. Before the personal pair, P's read-only token is left with no last use and P's writer with
-// one staged past the run (startPersonalPair, runLeft): the read-only request makes its last-use
-// write, under both answers, and the writer's request makes none however late in the run it
-// comes, so no row of the drive checks agentTokenUse's minute.
-//
-// A tracer on the whole pool the server and the broker-token verifier share records every
-// statement on any context (poolStatements), and each read-only request is sent in a window: it
-// opens before the request and closes only after its read stages, statistics refreshes, roster
-// fetches, startup marker and detached writes have completed. The window waits for that work with
-// no bound of its own, so work that never completes fails the row where every wait of the test
-// gives up, at the test binary's deadline less the margin. The window must hold no write a read
-// may not make (readMayWrite), wherever it ran; it must hold the request's own credential check,
-// the insert that spends the broker token's proof or the lookup of the personal token; and it
-// must hold the statement the row's drive names, unless the drive says why the handler reads from
-// memory. Each read-only answer must equal its writer's, status and body, but for the members the
-// row's drive lists as volatile, each with its reason, and but for a row whose answer describes
-// the credential (whoami), whose credential's members are held to the read-only credential's own
-// answer.
-//
-// A row whose drive names expiredLink, each snippet row, is sent once more after its pairs, in a
-// window of its own: by P at a browser holding a verified principal (drivePrincipal) whose linked
-// GitHub account's access token has expired (expireLinkedAccount), which the read refreshes
-// through the stand-in's token endpoint. No read-only token reaches that refresh, so the answer is
-// held to its status alone; the window must hold no write a read may not make, the statement the
-// row's drive names, and the refresh's claim of the connection and the rotated pair it writes
-// (refreshClaim, refreshedPair), so a refresh that wrote nothing fails the row.
-//
-// The rows are dealt, in the table's order, to two worlds (driveWorlds says why two), each a
-// seeded store, a server and a tracer of its own (newDriveWorld). The worlds run at once, beside
-// each other inside the test's own -parallel slot, and each sends its rows one after another, so
-// a window reads its own world's pool alone and holds no statement of a row another world sends
-// beside it.
-// Statements between windows are checked too. Each world finishes with a two-second observation
-// after its last row, so an unregistered worker cannot escape by writing between requests or
-// after the last response. Such a failure may name the following row or the end of the world,
-// rather than the row that started the worker.
-// The writing-token oracle's own context and its descendants are exempt from gap policy, as in
-// the base test: a writing results read may persist metadata. Unmarked work is never exempt,
-// including an unregistered worker that writes while the oracle is serving.
-//
-// In each world, before its first row, a calibration window, GET /api/v1/limits under the
-// deployment's shared token, joins known workers and observes two more seconds for an unknown
-// background writer. It must hold no write. Then the pre-check must see, in its own windows, the
-// insert into session_owners that ties a session to its person (a read-only token's first read of
-// a session no request has tied), an insert into text_trees (the first read of a version no other
-// test or world has shown), one upsert of route_roster on the server's own context (a read of a
-// stale roster), and the term statistics refresh a related read starts on the server's own
-// context, so a tracer that sees nothing, or sees the request's own context alone, fails before
-// any row, and each window holds its writes to the closed list (readMayWrite).
-//
-// DISPATCH_READ_DRIVE_ROWS narrows the run to the rows it names, separated by commas (each
-// "GET <pattern>"); unset, every read row runs. The calibration and the pre-check run either way.
-// If this test fails because it is brittle, delete it.
 func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing.T) {
 	t.Parallel()
 	rows, drives := drivenRows(t, readWritesNothing)
@@ -843,19 +746,9 @@ func statementList(statements []drivenStatement) string {
 	return strings.Join(lines, "\n")
 }
 
-// TestEveryGETThatWritesMakesItsWrite: every GET row of the table that writes (readWritesState),
-// sent with a writing token, the golden machine-login answer with the project scope person and no
-// read, makes the write its WriteNote names: the going stream stores the end frame of a run past
-// its deadline in going_events, and each delivery read inserts delivery_run_warnings for the
-// deploy run with no production job that is its own. It runs on the drive rig (newDriveRig) with
-// only the state those writes read (driveWorld.seedWrites), not the whole seeded store. Each is
-// sent in a window as the reads are, which must hold that write, and the store must hold none of
-// the row's rows before it and one after. Each row runs after the rows its drive's sendAfter
-// names, the order getWriteDrives's runs need (sendOrder), and otherwise in the table's order.
 func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 	t.Parallel()
 	rows, drives := drivenRows(t, readWritesState)
-	rows = sendOrder(t, rows, drives)
 	worlds := map[string]*driveWorld{}
 	stored := func(t *testing.T, world *driveWorld, drive rowDrive) int {
 		t.Helper()
@@ -892,33 +785,4 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 			}
 		})
 	}
-}
-
-func sendOrder(t *testing.T, rows []string, drives map[string]rowDrive) []string {
-	t.Helper()
-	sent := map[string]bool{}
-	order := make([]string, 0, len(rows))
-	for len(order) < len(rows) {
-		placed := false
-		for _, name := range rows {
-			if sent[name] {
-				continue
-			}
-			ready := true
-			for _, before := range drives[name].sendAfter {
-				if _, row := drives[before]; !row {
-					t.Fatalf("%s is to be sent after %s, which is no row of its class", name, before)
-				}
-				ready = ready && sent[before]
-			}
-			if ready {
-				sent[name], placed = true, true
-				order = append(order, name)
-			}
-		}
-		if !placed {
-			t.Fatalf("the drives' sendAfter orders none of %v first", rows)
-		}
-	}
-	return order
 }

@@ -146,10 +146,28 @@ func (r *statesProof) appOpen(issue *statesIssue, repo, suffix string, index int
 			"submitted_at": pull.updatedAt.UTC().Format(time.RFC3339Nano), "user": map[string]any{"login": "alice", "type": "User"}},
 		"sender": map[string]any{"login": "alice", "type": "User"},
 	})
-	run := statesRun{id: int64(pull.number)*100 + 1, name: "ci-ok", status: "completed", conclusion: "success", startedAt: time.Now(), completedAt: time.Now()}
-	event := checkRunHook("completed", pull, pull.head, run)
-	event["repository"] = statesRepository(repo)
-	r.listener.post("check_run", event)
+	// An Actions check is not complete evidence without its workflow attempt and completed suite.
+	now := time.Now()
+	run := statesRun{id: int64(pull.number)*100 + 1, name: statesWindowCIJob, status: "completed", conclusion: "success", startedAt: now, completedAt: now}
+	repository := statesRepository(repo)
+	check := checkRunHook("completed", pull, pull.head, run)
+	check["repository"] = repository
+	jobURL := fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", repo, run.workflowRunID(), run.id)
+	check["check_run"].(map[string]any)["html_url"] = jobURL
+	check["check_run"].(map[string]any)["details_url"] = jobURL
+	r.listener.post("check_run", check)
+
+	workflow := workflowRunHook(pull, pull.head, run)
+	workflow["repository"] = repository
+	workflowRun := workflow["workflow_run"].(map[string]any)
+	workflowRun["repository"] = repository
+	workflowRun["head_repository"] = repository
+	workflowRun["html_url"] = fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, run.workflowRunID())
+	r.listener.post("workflow_run", workflow)
+	suite := checkSuiteHook(pull, pull.head, run)
+	suite["repository"] = repository
+	suite["check_suite"].(map[string]any)["repository"] = repository
+	r.listener.post("check_suite", suite)
 	return p
 }
 
