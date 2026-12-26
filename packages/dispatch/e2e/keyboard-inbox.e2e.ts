@@ -789,7 +789,7 @@ test("k-other-key: nine picks the ninth option and zero picks Other and focuses 
 
 // SLOW(>=2s): create a multiple-choice ask, then activate Other by click and digit.
 test("the Other checkbox still toggles in a multiple-choice Inbox question", async ({ page }) => {
-  await setLiveSessions([session.actor.id]);
+  await setLiveSessions([{ session_id: session.actor.id, title: "Mirror coordinator" }]);
   await createProject({ key: "KEYS", name: "Keyboard controls" });
   const issue = await createIssue({ project: "KEYS", title: "Mirror rollout locations" });
   const ask = await createAsk(
