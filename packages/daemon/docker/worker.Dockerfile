@@ -249,8 +249,9 @@ RUN set -eu; \
 FROM tools-base AS codex
 ARG TARGETARCH
 RUN --mount=type=bind,source=.codex-pin,target=/tmp/codex-pin \
+    --mount=type=bind,source=bazel/tools/tools.MODULE.bazel,target=/tmp/codex-tools.MODULE.bazel \
     --mount=type=bind,source=packages/daemon/docker/install-codex.sh,target=/tmp/install-codex.sh \
-    sh /tmp/install-codex.sh /tmp/codex-pin "$TARGETARCH" /out/codex
+    sh /tmp/install-codex.sh /tmp/codex-pin "$TARGETARCH" /out/codex /tmp/codex-tools.MODULE.bazel
 
 FROM tools AS bazel
 ARG BAZELISK_VERSION

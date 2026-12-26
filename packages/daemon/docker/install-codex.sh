@@ -4,15 +4,26 @@ set -eu
 pin=$1
 arch=$2
 out=$3
-IFS=' ' read -r version arm64 amd64 extra < "$pin"
+tools=${4:-bazel/tools/tools.MODULE.bazel}
+IFS=' ' read -r version arm64 extra < "$pin"
 case "$arch" in
-    amd64) platform=linux-x64; integrity=$amd64 ;;
+    amd64)
+        platform=linux-x64
+        integrity=$(awk -F '"' -v version="$version" '
+            /^[[:space:]]*name = "codex_linux_amd64",$/ { codex = 1 }
+            codex && /^[[:space:]]*integrity = [{]/ {
+                for (i = 2; i + 2 <= NF; i += 4)
+                    if ($i == version && $(i + 1) ~ /^:[[:space:]]*$/) print $(i + 2)
+            }
+            codex && /^[)]$/ { exit }
+        ' "$tools")
+        ;;
     arm64) platform=linux-arm64; integrity=$arm64 ;;
     *) printf 'Codex has no worker build for %s\n' "$arch" >&2; exit 1 ;;
 esac
 if [ -n "$extra" ] || ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' ||
     ! printf '%s\n' "$integrity" | grep -Eq '^sha512-[A-Za-z0-9+/]{86}==$'; then
-    printf 'Invalid Codex version or %s integrity in %s\n' "$platform" "$pin" >&2
+    printf 'Invalid Codex version or %s integrity in the repository tool pins\n' "$platform" >&2
     exit 1
 fi
 
