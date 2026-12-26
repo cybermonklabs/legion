@@ -1495,6 +1495,47 @@ test("another tab's issue.page host swap at a new-page-only address closes a Thr
   }
 });
 
+test("a passive host swap on Spec keeps the same margin Thread without focusing Reply", async () => {
+  const fixture = await closeFixture("Thread", {
+    inDetails: true,
+    path: "/issues/CORE-1/spec",
+  });
+  const priorBack = within(fixture.dialog).getByRole("button", { name: "Back" });
+  act(() => priorBack.focus());
+  const focused: EventTarget[] = [];
+  const recordFocus = (event: FocusEvent) => {
+    if (event.target !== null) focused.push(event.target);
+  };
+  document.addEventListener("focusin", recordFocus);
+  try {
+    expect(document.activeElement).toBe(priorBack);
+    act(() => storeHostChoice("tabs"));
+    expect(fixture.dialog.isConnected, "the stored choice left the Details Thread mounted").toBe(
+      false
+    );
+    const current = screen.getByRole("dialog", { name: "Thread" });
+    expect(current.querySelector("[data-margin-item]")?.getAttribute("data-margin-item")).toBe(
+      comment.id
+    );
+    expect(current.contains(document.activeElement)).toBe(true);
+
+    const back = within(current).getByRole("button", { name: "Back" });
+    const reply = within(current).getByRole("textbox", { name: "Reply" });
+    await nextFrame();
+    expect(focused).not.toContain(reply);
+    expect(document.activeElement).toBe(back);
+    await fixture.user.click(back);
+    await fixture.user.click(screen.getByRole("button", { name: /^Close review panel/ }));
+    expect(
+      document.activeElement,
+      "the replacement returned focus to the removed Details host"
+    ).toBe(document.body);
+  } finally {
+    document.removeEventListener("focusin", recordFocus);
+    fixture.restore();
+  }
+});
+
 for (const cause of ["comments read", "visible document", "block filter"] as const) {
   test(`a ${cause} update removes the selected Thread without returning focus`, async () => {
     const fixture = await closeFixture("Thread", { filtered: cause === "block filter" });
