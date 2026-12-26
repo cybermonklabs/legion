@@ -13,6 +13,10 @@ MANGLE = re.compile(r"[^A-Za-z0-9._-]")
 ENV_TOKEN = re.compile(r"[A-Z][A-Z0-9_]+")
 CASE_FAIL = ("failure", "error")
 ROLES = ("reference", "under-test", "decision", "control")
+# The options of a run that decide which tests it ran. A whole command line can carry a
+# credential, so the reader keeps these and drops the rest.
+TEST_OPTIONS = ("--test_arg", "--test_filter", "--cache_test_results", "--runs_per_test",
+                "--flaky_test_attempts")
 
 
 class Incomplete(Exception):
@@ -134,12 +138,13 @@ def _normalise_label(label):
 
 
 def read_bep(path):
-    """The build event file: its invocation id, commit, each test result (label, run, shard,
-    attempt, status, whether it was a cache hit and its test.xml URI) and each test summary.
+    """The build event file: its invocation id, commit, the test options its own events record,
+    each test result (label, run, shard, attempt, status, whether it was a cache hit and its
+    test.xml URI) and each test summary. The options are None where no event records them.
 
     `.github/scripts/ci-failed-targets.py` reads the same file; this follows its reading of the
     testResult and testSummary events and their identities."""
-    invocation = commit = None
+    invocation = commit = options = None
     results = []
     summaries = {}
     with open(path, "rb") as handle:
@@ -154,6 +159,9 @@ def read_bep(path):
                 continue
             if "started" in ids:
                 invocation = event.get("started", {}).get("uuid") or invocation
+            if "optionsParsed" in ids:
+                options = [word for word in event.get("optionsParsed", {}).get("cmdLine", ())
+                           if word.split("=", 1)[0] in TEST_OPTIONS]
             if "buildMetadata" in ids:
                 found = event.get("buildMetadata", {}).get("metadata", {}).get("COMMIT_SHA")
                 commit = found or commit
@@ -184,7 +192,8 @@ def read_bep(path):
                     "cached": cached,
                     "xml_uri": outputs.get("test.xml"),
                 })
-    return {"invocation": invocation, "commit": commit, "results": results, "summaries": summaries}
+    return {"invocation": invocation, "commit": commit, "options": options,
+            "results": results, "summaries": summaries}
 
 
 def env_tokens(prose):
@@ -380,8 +389,10 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
     return {
         "schema": "legion.inventory.observations.v1",
         "run": run,
+        "invocation": bep["invocation"],
         "commit": named,
         "configuration": configuration,
+        "options": bep["options"],
         "role": role,
         "targets": targets,
         "unknown": sorted(unknown),

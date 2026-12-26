@@ -213,6 +213,30 @@ class BuildEventTests(unittest.TestCase):
                          [("//p:one", False), ("//p:two", True)])
 
 
+class OptionTests(unittest.TestCase):
+    """A run's own events record the options Bazel parsed, so what left tests out by name is
+    read from the run rather than taken from what its caller says about it."""
+
+    def options(self, *words):
+        return {"id": {"optionsParsed": {}}, "optionsParsed": {"cmdLine": list(words)}}
+
+    def test_reads_the_options_of_the_run(self):
+        with TemporaryDirectory() as temp:
+            path = events(Path(temp) / "bep.json", started(),
+                          self.options("--test_arg=-test.skip=^TestA$", "--cache_test_results=0",
+                                       "--remote_header=secret", "--test_filter=TestB"),
+                          result("//p:one"), summary("//p:one"))
+            read = evidence.read_bep(path)
+        self.assertEqual(read["options"], ["--test_arg=-test.skip=^TestA$",
+                                           "--cache_test_results=0", "--test_filter=TestB"])
+
+    def test_a_run_whose_events_record_no_option_has_none(self):
+        with TemporaryDirectory() as temp:
+            path = events(Path(temp) / "bep.json", started(), result("//p:one"),
+                          summary("//p:one"))
+            self.assertIsNone(evidence.read_bep(path)["options"])
+
+
 class ObserveTests(unittest.TestCase):
     def scene(self, temp, *given):
         root = Path(temp)

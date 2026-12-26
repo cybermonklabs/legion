@@ -294,6 +294,22 @@ class ReferenceQualityTests(unittest.TestCase):
         self.assertEqual(document["verdict"], "incomplete")
         self.assertIn("reference-commit", kinds(document))
 
+    def test_a_reference_whose_own_events_name_a_filter_is_incomplete(self):
+        """The configuration is what a run was told to be; the options are what its own events
+        recorded. A filter in the events alone is still a filter."""
+        held = reference()
+        held["options"] = ["--cache_test_results=0", "--test_arg=-test.skip=^TestC$"]
+        document = compare.compare(inventory(), [full()], references=[held])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = named(document, "reference-filtered")
+        self.assertIn("-test.skip", finding["detail"])
+
+    def test_a_reference_whose_events_name_no_filter_passes(self):
+        held = reference()
+        held["options"] = ["--cache_test_results=0"]
+        self.assertEqual(compare.compare(inventory(), [full()], references=[held])["verdict"],
+                         "pass")
+
     def test_a_reference_that_left_tests_out_by_name_is_incomplete(self):
         held = reference(configuration=CONFIGURATION + " --test_arg=-test.skip=^TestC$/^sub1$")
         document = compare.compare(inventory(), [full()], references=[held])
@@ -388,6 +404,40 @@ class TwoReferencesTests(unittest.TestCase):
                                    references=[reference("ref-a"), reference("ref-a")])
         self.assertEqual(document["verdict"], "incomplete")
         self.assertIn("reference-repeated", kinds(document))
+
+    def test_one_run_copied_under_two_names_is_one_reference(self):
+        """A run names itself, so a copy under another name would otherwise read as a second
+        run. The invocation its events carry is the run itself."""
+        first = reference("ref-a")
+        first["invocation"] = "one-invocation"
+        second = reference("ref-b")
+        second["invocation"] = "one-invocation"
+        document = compare.compare(inventory(), [full()], references=[first, second])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = named(document, "reference-repeated")
+        self.assertIn("one-invocation", finding["detail"])
+
+    def test_two_runs_of_their_own_pass(self):
+        first = reference("ref-a")
+        first["invocation"] = "first-invocation"
+        second = reference("ref-b")
+        second["invocation"] = "second-invocation"
+        self.assertEqual(compare.compare(inventory(), [full()],
+                                         references=[first, second])["verdict"], "pass")
+
+    def test_a_reference_that_ran_a_target_and_ended_none_of_it_disagrees(self):
+        """The widest disagreement of all: one reference ended the target's tests and the other
+        ran it and ended none. Dropping it from the comparison would read as a pass."""
+        empty = reference("ref-b")
+        for entry in empty["targets"]:
+            if entry["label"] == "//b:bun_test":
+                entry["tests"] = [{"name": ADDS, "result": "skip", "attempt": attempt()}]
+        document = compare.compare(inventory(conditional=True), [full()],
+                                   references=[reference("ref-a"), empty])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = named(document, "reference-disagrees")
+        self.assertEqual(finding["label"], "//b:bun_test")
+        self.assertIn("ref-a ended it and ref-b did not", finding["detail"])
 
 
 class DoubleResultTests(unittest.TestCase):

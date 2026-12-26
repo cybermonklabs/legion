@@ -436,7 +436,7 @@ def _bun_target(target, *, bun_rows, testlogs_dir, skips, skips_path, hand):
     static = set()
     for path in section["files"]:
         row = bun_rows.get(path)
-        if row is None or "staticRows" not in row:
+        if row is None:
             unknown.append(f"{label}: {path}: no scan of the source, so it names no case")
             continue
         if row["staticRows"] is None:

@@ -130,8 +130,10 @@ def _reference_problems(findings, reference, commit, observed_runs):
             _finding(findings, "reference-cached",
                      "the reference result came from a cache, so no run of it is evidence",
                      run=run, label=target["label"])
-    configuration = reference.get("configuration") or ""
-    named = [word for word in BY_NAME if word in configuration]
+    # The configuration is what the run was told to be; the options are what its own events
+    # recorded, None where they recorded none. A filter in either leaves tests out by name.
+    said = " ".join([reference.get("configuration") or "", *(reference.get("options") or ())])
+    named = [word for word in BY_NAME if word in said]
     if named:
         _finding(findings, "reference-filtered",
                  f"the reference ran with {', '.join(named)}, so tests were left out of it by name",
@@ -142,14 +144,15 @@ def _reference_problems(findings, reference, commit, observed_runs):
                  run=run)
 
 
-def _against_reference(findings, expected, reference):
+def _against_reference(findings, expected, named, reference):
     """Every name the reference run ended in a pass or a failure must be in the inventory: an
     inventory is only as good as the run it was derived from, and a name taken out of it by hand
-    would otherwise agree with a run that never executed the test."""
+    would otherwise agree with a run that never executed the test. A target the inventory names
+    and could not read whole is already UNKNOWN, and its short list is no trimmed one."""
     run = reference.get("run")
     for label, ended in sorted(_ended(reference).items()):
         if label not in expected:
-            if ended:
+            if ended and label not in named:
                 _finding(findings, "inventory-trimmed",
                          f"the reference run ended {len(ended)} tests of it and the inventory "
                          "names it not", run=run, label=label)
@@ -163,19 +166,23 @@ def _against_reference(findings, expected, reference):
 def _reference_agreement(findings, references):
     """Where two reference runs of one target ended different names, the comparison says so: a
     run that executed another subtest would read as complete against a count. A reference that
-    ended no test of a target ran none of it, so it holds that target's names to nothing rather
-    than disagreeing with the reference that did run it."""
+    did not run a target at all holds that target's names to nothing; one that ran it and ended
+    none of its tests disagrees with the reference that ended them, which is the widest
+    disagreement there is."""
     runs = [reference.get("run") for reference in references]
-    for first, run in enumerate(runs):
-        if run in runs[:first]:
+    # A run's id is what its caller named it, so two copies of one run under two names would
+    # otherwise read as two references. The invocation its events carry is the run itself.
+    invocations = [reference.get("invocation") or reference.get("run") for reference in references]
+    for first, invocation in enumerate(invocations):
+        if invocation in invocations[:first]:
             _finding(findings, "reference-repeated",
-                     "two references name the same run, so one of them is a second reading of "
-                     "the other", run=run)
+                     f"two references carry the invocation {invocation}, so one of them is a "
+                     "second reading of the other", run=runs[first])
     ended = [_ended(reference) for reference in references]
     labels = sorted({label for document in ended for label in document})
     for label in labels:
         covering = [(run, document[label]) for run, document in zip(runs, ended)
-                    if document.get(label)]
+                    if label in document]
         if len(covering) < 2:
             continue
         for name in sorted({name for _, names in covering for name in names}):
@@ -243,8 +250,9 @@ def compare(inventory, observations, *, require_uncached=False, references=()):
         _reference_agreement(findings, references)
     expected = {target["label"]: {test["name"] for test in target.get("tests", ())}
                 for target, whole in compared if whole}
+    named = {target["label"] for target in inventory_targets}
     for reference in references:
-        _against_reference(findings, expected, reference)
+        _against_reference(findings, expected, named, reference)
 
     if not observations:
         _finding(findings, "observation-unknown", "no observation file was given")
