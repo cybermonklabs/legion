@@ -145,10 +145,11 @@ const standsFor = 10 * time.Second
 var lagSeries = []string{turnon.PartitionLagSeries, service.EndsLagSeries, service.PartitionsConfiguredSeries, service.CopyUnhandledAgeSeries, listenerwire.FanoutStandingMarksSeries}
 
 type lagScraper struct {
-	mu      sync.Mutex
-	target  *FanoutTarget
-	samples []Sample
-	failed  error
+	operation sync.Mutex
+	mu        sync.Mutex
+	target    *FanoutTarget
+	samples   []Sample
+	failed    error
 }
 
 func startLagScraper(t *testing.T) *lagScraper {
@@ -181,16 +182,27 @@ func startLagScraper(t *testing.T) *lagScraper {
 }
 
 func (s *lagScraper) Watch(t *testing.T, f *Fanout) {
+	s.operation.Lock()
+	defer s.operation.Unlock()
 	var target *FanoutTarget
 	if f != nil {
 		target = NewFanoutTarget(t, f)
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.target = target
+	s.mu.Unlock()
+	if target != nil {
+		s.scrapeUnderOperation()
+	}
 }
 
 func (s *lagScraper) scrape() {
+	s.operation.Lock()
+	defer s.operation.Unlock()
+	s.scrapeUnderOperation()
+}
+
+func (s *lagScraper) scrapeUnderOperation() {
 	s.mu.Lock()
 	target := s.target
 	s.mu.Unlock()
@@ -785,12 +797,14 @@ func TestMarksVLongStop7(t *testing.T) {
 	fanouttest.Reidentify(t, h.r.Ops, native.MarksBucket, identity, "long-stop-"+identity)
 	h.startLate(t, h.quietOptions())
 	h.awaitGate(t, "the start's reconcile gate to hold ends under envoy_session_marks' new identity", false)
+	h.scraper.Watch(t, nil)
+	h.f.Stop(t)
 	fanoutIdentity := h.r.StreamIdentity(t, "KV_"+native.FanoutBucket) + "-empty"
 	fanouttest.RecreateBucket(t, h.r.Ops, native.FanoutBucket, h.r.partitions, fanoutIdentity, "long-stop-empty-"+fanoutIdentity)
 	if since := time.Since(h.stopped); since >= h.l.keep {
 		t.Fatalf("envoy_fanout's empty start came %s after S, not before S + K", since)
 	}
-	h.restart(t, h.quietOptions())
+	h.f = h.start(t, h.quietOptions())
 	h.awaitGate(t, "the restarted replica's gate to hold ends after the empty start", false)
 	h.awaitCollected(t)
 	ended := time.Now()
@@ -867,6 +881,7 @@ func longStopNinth(t *testing.T, restarts int) {
 		sources = append(sources, seq)
 	}
 	retirement := lastRetirementSource(t, h)
+	stored := sourceStoredAt(t, h.r, retirement)
 	writes := &KeyWatch{}
 	h.r.WatchKeys(t, writes, native.FanoutBucket, listenerwire.CheckpointKey(0))
 	listing := newVcopyHold(t)
@@ -893,7 +908,6 @@ func longStopNinth(t *testing.T, restarts int) {
 	vcopyPut(t, h.r, native.MarksBucket, native.MarkRecordKeyPrefix+heldSession, record)
 	h.awaitMarkheld(t, false)
 	h.requireHeldPass(t, ended)
-	stored := sourceStoredAt(t, h.r, retirement)
 	var frontier time.Time
 	for _, w := range checkpointWrites(t, writes, 0) {
 		if !w.At.Before(ended) {
