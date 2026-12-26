@@ -1854,6 +1854,85 @@ func TestARekeyPrunesAnUndatedFormerHeadOnlyUnderACutoff(t *testing.T) {
 	}
 }
 
+func TestARekeyKeepsFormerHeadsOfTheMergedLifetime(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number = 542
+	t0, reopened, pushed, merged, refreshed := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20), formerHeadsAt(30), formerHeadsAt(40)
+	surviving, dropped := collidingSpellings(t, ctx, pool, number, t0)
+
+	write := func(head PullRequestHead) {
+		t.Helper()
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatalf("write %s#%d: %v", head.Repo, number, err)
+		}
+	}
+
+	reopen := foldHead(surviving, number, formerH1)
+	reopen.EventAt, reopen.FromEvent, reopen.Reopened = &reopened, true, true
+	write(reopen)
+	push := foldHead(surviving, number, formerH2)
+	push.EventAt, push.FromEvent, push.Before = &pushed, true, formerH1
+	write(push)
+
+	if _, err := pool.Exec(ctx, `
+		insert into pull_request_former_heads (repo, number, head_sha, event_at)
+		values ($1, $2, $3, $4), ($1, $2, $5, $6)
+	`, dropped, number, formerH0, pushed, formerH3, t0); err != nil {
+		t.Fatalf("store former heads under %s#%d: %v", dropped, number, err)
+	}
+
+	merge := foldHead(surviving, number, formerH2)
+	merge.State, merge.EventAt, merge.FromEvent = "merged", &merged, true
+	write(merge)
+	if got, want := formerHeadsOf(t, ctx, pool, surviving, number), []string{
+		formerAt(formerH0, pushed), formerAt(formerH1, pushed), formerAt(formerH3, t0),
+	}; !slices.Equal(got, want) {
+		t.Fatalf("former heads after the merge, before the rekey = %v, want %v", got, want)
+	}
+
+	read := foldHead(dropped, number, formerH2)
+	read.State, read.EventAt = "merged", &refreshed
+	write(read)
+	if row := lifetimeOf(t, ctx, pool, surviving, number); row.repo != surviving || row.state != "merged" || row.head != formerH2 {
+		t.Fatalf("#%d after the rekey = %+v, want one merged row at %.7s under %s", number, row, formerH2, surviving)
+	}
+	if got, want := formerHeadsOf(t, ctx, pool, surviving, number), []string{
+		formerAt(formerH0, pushed), formerAt(formerH1, pushed),
+	}; !slices.Equal(got, want) {
+		t.Fatalf("former heads after the rekey = %v, want %v", got, want)
+	}
+}
+
+func TestARekeyCopiesFormerHeadsFromTheDroppedMergedRow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number = 543
+	t0, pushed, merged := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20)
+	surviving, dropped := collidingSpellings(t, ctx, pool, number, t0)
+
+	if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, $4)`,
+		dropped, number, formerH0, pushed); err != nil {
+		t.Fatalf("store former head under %s#%d: %v", dropped, number, err)
+	}
+	if _, err := pool.Exec(ctx, `update pull_request_heads set state = 'merged', event_at = $3 where repo = $1 and number = $2`,
+		dropped, number, merged); err != nil {
+		t.Fatalf("merge %s#%d: %v", dropped, number, err)
+	}
+
+	read := foldHead(dropped, number, formerH1)
+	read.State, read.EventAt = "merged", &merged
+	if err := UpsertPullRequestHead(ctx, pool, nil, read); err != nil {
+		t.Fatalf("write %s#%d: %v", dropped, number, err)
+	}
+	if row := lifetimeOf(t, ctx, pool, surviving, number); row.repo != surviving || row.state != "merged" {
+		t.Fatalf("#%d after the rekey = %+v, want one merged row under %s", number, row, surviving)
+	}
+	if got, want := formerHeadsKeyedUnder(t, ctx, pool, number), []string{surviving + "@" + formerH0}; !slices.Equal(got, want) {
+		t.Fatalf("former heads after the rekey = %v, want %v", got, want)
+	}
+}
+
 func formerHeadsKeyedUnder(t *testing.T, ctx context.Context, pool *store.Pool, number int) []string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `

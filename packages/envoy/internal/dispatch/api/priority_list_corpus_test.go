@@ -193,6 +193,7 @@ const listCorpusAnalyzedAfter = 1000
 func writeListCorpus(t *testing.T, database *store.Store) error {
 	t.Helper()
 	ctx := context.Background()
+	holdSpeedCorpusStill(t, database)
 
 	start := time.Now().UTC().Add(-30 * 24 * time.Hour).Truncate(time.Second)
 	corpus := listCorpus{gone: "priority-gone", start: start}

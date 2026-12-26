@@ -341,7 +341,7 @@ func TestDefaultStagesForEachModelKind(t *testing.T) {
 		id     string
 		stages []string
 	}{
-		{"fixture", []string{"typecheck", "test", "simulate", "exhaustive", "go-tests"}},
+		{"fixture", []string{"typecheck", "test", "inductive", "simulate", "exhaustive", "go-tests"}},
 		{"airlock", []string{"build", "axioms", "go-tests", "fuzz"}},
 	} {
 		if got[i].ID != want.id || !slices.Equal(got[i].Stages, want.stages) {

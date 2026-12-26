@@ -39,16 +39,14 @@ func useWatchmanHelper(t *testing.T) string {
 		t.Fatal(err)
 	}
 	tmp := namespaceScratch(t, "")
-	root := roleSystemRoot
-	previous := watchmanLaunch
-	watchmanLaunch = func(cfg WatchmanConfig) ([]string, []string, error) {
-		body, err := json.Marshal(watchmanHelperPlan{Config: cfg, SystemRoot: root})
+	launch := func(cfg WatchmanConfig) ([]string, []string, error) {
+		body, err := json.Marshal(watchmanHelperPlan{Config: cfg, SystemRoot: cfg.systemRoot})
 		if err != nil {
 			return nil, nil, err
 		}
 		return append([]string{self}, reentry(t, "TestWatchmanHelper")...), []string{watchmanHelperEnv + "=" + string(body), "TMPDIR=" + tmp}, nil
 	}
-	t.Cleanup(func() { watchmanLaunch = previous })
+	withLauncher(t, func(cfg *Config) { cfg.watchmanLaunch = launch })
 	return tmp
 }
 
@@ -65,7 +63,7 @@ func TestWatchmanHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "watchman: what this init was given:", err)
 		os.Exit(WatchmanSetupFailedExit)
 	}
-	roleSystemRoot = plan.SystemRoot
+	plan.Config.systemRoot = plan.SystemRoot
 	if _, err := os.Stat(watchmanDefaultStateRoot); err == nil {
 		if err := syscall.Mount("tmpfs", watchmanDefaultStateRoot, "tmpfs", syscall.MS_RDONLY|syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, "size=4k"); err != nil {
 			fmt.Fprintln(os.Stderr, "watchman: cover watchman's default state directory:", err)
@@ -98,8 +96,8 @@ func watchmanClock(t *testing.T, ws string) string {
 	return watchmanClockForm.FindString(string(state))
 }
 
-//nolint:paralleltest // it writes the package variables watchmanLaunch, containerInit, the role layout and watchmanRestartDelay.
 func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	program := requireWatchman(t)
 	tmp := useWatchmanHelper(t)
@@ -126,14 +124,12 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	if entries, err := os.ReadDir(rolesDir); err != nil || len(entries) == 0 {
 		t.Fatalf("control: the roles directory reads %v (%v) from the test, want the implementer's directory", entries, err)
 	}
-	previousDelay := watchmanRestartDelay
-	watchmanRestartDelay = 3 * time.Second
-	t.Cleanup(func() { watchmanRestartDelay = previousDelay })
+	withLauncher(t, func(cfg *Config) { cfg.watchmanRestartDelay = 3 * time.Second })
 	useContainerInit(t, true)
 
 	log := &lockedBuffer{}
 	ctx, cancel := context.WithCancel(context.Background())
-	sock, done := serveWatchman(ctx, Config{RolesDir: rolesDir, Workspace: f.ws, WatchmanDir: stateDir}, &roleLog{stdout: log, stderr: log}, &pidGuard{})
+	sock, done := serveWatchman(ctx, launcherFor(t, Config{RolesDir: rolesDir, Workspace: f.ws, WatchmanDir: stateDir}), &roleLog{stdout: log, stderr: log}, &pidGuard{})
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -293,8 +289,8 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit.
 func TestALauncherServesNoWatchmanWhereThePodHasNoIssueWorkspace(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, says string
 		first      bool
@@ -306,7 +302,7 @@ func TestALauncherServesNoWatchmanWhereThePodHasNoIssueWorkspace(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			useContainerInit(t, tc.first)
 			log := &lockedBuffer{}
-			sock, done := serveWatchman(context.Background(), Config{RolesDir: t.TempDir(), Workspace: tc.workspace, WatchmanDir: t.TempDir()}, &roleLog{stdout: log, stderr: log}, &pidGuard{})
+			sock, done := serveWatchman(context.Background(), launcherFor(t, Config{RolesDir: t.TempDir(), Workspace: tc.workspace, WatchmanDir: t.TempDir()}), &roleLog{stdout: log, stderr: log}, &pidGuard{})
 			select {
 			case <-done:
 			default:
@@ -320,6 +316,7 @@ func TestALauncherServesNoWatchmanWhereThePodHasNoIssueWorkspace(t *testing.T) {
 }
 
 func TestALauncherServesNoWatchmanForAVirtualWorkspace(t *testing.T) {
+	// Not parallel: it writes virtualRoot and virtualStateDir and sets PATH for the process.
 	useContainerInit(t, true)
 	root := namespaceScratch(t, "")
 	home := filepath.Join(root, "home")
@@ -335,7 +332,7 @@ func TestALauncherServesNoWatchmanForAVirtualWorkspace(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	log := &lockedBuffer{}
-	sock, done := serveWatchman(ctx, Config{RolesDir: t.TempDir(), Workspace: f.ws, WatchmanDir: t.TempDir()}, &roleLog{stdout: log, stderr: log}, &pidGuard{})
+	sock, done := serveWatchman(ctx, launcherFor(t, Config{RolesDir: t.TempDir(), Workspace: f.ws, WatchmanDir: t.TempDir()}), &roleLog{stdout: log, stderr: log}, &pidGuard{})
 	select {
 	case <-done:
 	default:

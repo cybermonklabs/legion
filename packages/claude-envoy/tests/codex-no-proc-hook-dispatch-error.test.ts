@@ -1,14 +1,14 @@
 import { beforeAll, describe, expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { noProcFixture } from "./codex-no-proc-fixture"
+import { noProcFixture, UNANSWERED_PS } from "./codex-no-proc-fixture"
 
-const { root, standInPs, runCodexHook } = noProcFixture()
+const { root, standInPs, runTimedPsHook } = noProcFixture()
 
 const hanging = join(root, "ps-hangs")
 
 beforeAll(() => {
-  standInPs("ps-hangs", "exec sleep 60")
+  standInPs("ps-hangs", `case "$2" in lstart=) ${UNANSWERED_PS} ;; esac`)
 })
 
 describe("the SessionStart hook's Dispatch error with no /proc and a ps that never answers", () => {
@@ -21,8 +21,7 @@ describe("the SessionStart hook's Dispatch error with no /proc and a ps that nev
         dispatch: { enabled: true, serverUrl: "http://127.0.0.1:9", token: "a b" },
       }),
     )
-    const { exitCode, stdout } = await runCodexHook(
-      "session-start",
+    const { exitCode, stdout } = await runTimedPsHook(
       {
         cwd: root,
         session_id: "s-note",
@@ -31,10 +30,12 @@ describe("the SessionStart hook's Dispatch error with no /proc and a ps that nev
       },
       hanging,
       data,
+      "lstart",
       { ENVOY_CONFIG_FILE: config },
     )
     expect(exitCode).toBe(0)
-    expect(stdout).toContain("Dispatch authored-ask summary unavailable: ")
     expect(stdout).not.toContain("too little of this hook's time was left to run a command")
+    expect(stdout).toContain("Dispatch authored-ask summary unavailable: ")
+    expect(stdout).toContain(`${config}: dispatch.token holds whitespace or a control character`)
   })
 })

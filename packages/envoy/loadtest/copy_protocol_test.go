@@ -205,7 +205,7 @@ func TestH26GoingFrameCopyPreservesConsumerReadback(t *testing.T) {
 		}
 		if _, err := database.Pool.Exec(ctx, `insert into going_events (request_id, sequence, name, data) values
 			($1::uuid, 1, 'text', jsonb_build_object('text', $2::text)),
-			($1::uuid, 2, 'end', jsonb_build_object('state', 'done'))`, run, answer); err != nil {
+			($1::uuid, 2, 'end', jsonb_build_object('words', 4, 'items', 0))`, run, answer); err != nil {
 			t.Fatal(err)
 		}
 		tx, err := database.Pool.Begin(ctx)
@@ -223,21 +223,26 @@ func TestH26GoingFrameCopyPreservesConsumerReadback(t *testing.T) {
 		var made struct {
 			ID string `json:"id"`
 		}
-		if err := json.Unmarshal(editTestOK(t, handler, http.MethodPost, "/api/v1/going/requests", "alice", map[string]any{"words": question}), &made); err != nil {
+		if err := json.Unmarshal(editTestOK(t, handler, http.MethodPost, "/api/v2/going-requests", "alice", map[string]any{"words": question}), &made); err != nil {
 			t.Fatal(err)
 		}
 		noModel = made.ID
-		stream := httptest.NewRequest(http.MethodGet, "/api/v1/going/requests/"+noModel+"/stream", nil)
+		stream := httptest.NewRequest(http.MethodGet, "/api/v2/going-requests/"+noModel+"/stream", nil)
 		stream.Header.Set("X-Dispatch-User", "alice")
 		streamed := httptest.NewRecorder()
 		handler.ServeHTTP(streamed, stream)
 		if streamed.Code != http.StatusOK {
 			t.Fatalf("the no-model run's stream answered %d: %s", streamed.Code, streamed.Body.String())
 		}
+		if streamed.Header().Get("Content-Type") != "text/event-stream" ||
+			!strings.Contains(streamed.Body.String(), "event: error\n") ||
+			!strings.Contains(streamed.Body.String(), `"code":"NO_MODEL_CONFIGURED"`) {
+			t.Fatalf("the no-model run's stream did not carry its error frame: %s", streamed.Body.String())
+		}
 		var before struct {
 			Node model.GraphNode `json:"node"`
 		}
-		copyProtocolRead(t, handler, "/api/v1/references?to=dispatch://interaction/"+run+"&view=node", "alice", &before)
+		copyProtocolRead(t, handler, "/api/v2/references?to=dispatch://interaction/"+run, "alice", &before)
 		if before.Node.Text != question || len(before.Node.Frames) != 2 || before.Node.Frames[0].Data["text"] != answer {
 			t.Fatalf("the source's references read answers %+v", before.Node)
 		}
@@ -257,7 +262,7 @@ func TestH26GoingFrameCopyPreservesConsumerReadback(t *testing.T) {
 		var read struct {
 			Node model.GraphNode `json:"node"`
 		}
-		copyProtocolRead(t, handler, "/api/v1/references?to=dispatch://interaction/"+id+"&view=node", reader, &read)
+		copyProtocolRead(t, handler, "/api/v2/references?to=dispatch://interaction/"+id, reader, &read)
 		if len(read.Node.Frames) != len(names) {
 			t.Fatalf("the copy's references read of %s holds %d frames, want %d", id, len(read.Node.Frames), len(names))
 		}

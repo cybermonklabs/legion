@@ -41,6 +41,7 @@ import {
   refuseMissingOfRef,
   throughPostCorrections,
 } from "./failures";
+import { planViewRead } from "./plan-view";
 import { messageIdOf, refOwnerName, refTarget, refuseItemOffRef, resolveIdPrefix } from "./refs";
 import {
   askPartNoun,
@@ -92,6 +93,7 @@ export async function readCommand(
   } = context;
   const message = optionalString(args, "message");
   const history = optionalBoolean(args, "history") === true;
+  if (optionalString(args, "view") === "plan") return planViewRead(client, issue());
   const picturesOf = (texts: readonly DatedText[]) =>
     readPictures(client, picturesNewestFirst(texts), shown, cut);
   const showImages = (pictures: PicturesRead) => {

@@ -225,11 +225,13 @@ func TestMergesJSONGivesTheInstantOfTheLastPublish(t *testing.T) {
 	if _, err := js.AddStream(&nats.StreamConfig{Name: "MERGES_JSON", Subjects: []string{contracts.GithubTopicPrefix + ">"}, Storage: nats.MemoryStorage}); err != nil {
 		t.Fatal(err)
 	}
-	publish, transportLastSent, closeNATS, err := jetStreamPublisher(uri)
+	connected := make(chan *nats.Conn, 1)
+	publish, transportLastSent, closeNATS, err := jetStreamPublisher(uri, nats.ConnectHandler(func(nc *nats.Conn) { connected <- nc }))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer closeNATS()
+	publisher := <-connected
 	refused := false
 	sent := 0
 	var firstTaken, finalTaken *time.Time
@@ -248,6 +250,9 @@ func TestMergesJSONGivesTheInstantOfTheLastPublish(t *testing.T) {
 		}
 		select {
 		case ack := <-future.Ok():
+			if _, err := publisher.Buffered(); err != nil {
+				return nil, err
+			}
 			finalTaken = transportLastSent()
 			if firstTaken == nil {
 				firstTaken = finalTaken

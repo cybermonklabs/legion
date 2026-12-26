@@ -419,6 +419,9 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
     console.log(
       `REFETCH-BUDGET [${testInfo.project.name}] GETs under /api/ after a rename: ${renaming.length}`
     );
+    // The windows below are compared with this one, and two empty lists compare equal, so a
+    // rename that read nothing would make each later comparison pass on nothing.
+    expect(issueReads(renaming), "issue reads after a rename").not.toEqual([]);
 
     for (const { before, glyph, status, words } of [
       { before: "Triage", glyph: "◐", status: "in_progress", words: "In progress" },
@@ -801,12 +804,30 @@ test("project default: a project's default moved to this reader reads her Inbox 
   }
 });
 
-// SLOW(>=2s): the 20 writes 250 ms apart the title names: their span is the measurement.
-// If this test fails because it is brittle, delete it.
-test("project board: 20 title writes 250 ms apart send at most 7 list reads and the last title shows within 2 s", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(60_000);
+// The Board draws each column from `GET /api/v2/projects/{key}/issues`, one read for a cell's
+// page and one for its count (`web/src/api/board-reads.ts`). The project page's table reads
+// `GET /api/v1/issues?project=`, which no Board column sends, so a counter on that path counts
+// none of the Board's reads whatever the Board does. The floor below, not the ceiling, is what
+// keeps this row able to fail: the two controls under it move the counter off the Board's path
+// and take the Board off the page, and each must break that floor.
+const BOARD_CELL_READS = 7;
+
+type CountedRead = (url: URL) => boolean;
+
+const boardCellRead: CountedRead = (url) => url.pathname === "/api/v2/projects/CORE/issues";
+
+const projectTableRead: CountedRead = (url) =>
+  url.pathname === "/api/v1/issues" && url.searchParams.get("project") === "CORE";
+
+async function projectBoard(
+  browser: Browser,
+  testInfo: TestInfo,
+  {
+    counted = boardCellRead,
+    drawsBoard = true,
+    saw,
+  }: { counted?: CountedRead; drawsBoard?: boolean; saw?: (reads: number) => void } = {}
+): Promise<void> {
   await createProject({ key: "CORE", name: "Core" });
   const issues = await createIssues(20, (index) => ({
     project: "CORE",
@@ -817,28 +838,24 @@ test("project board: 20 title writes 250 ms apart send at most 7 list reads and 
   try {
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
-    let listReads = 0;
+    let cellReads = 0;
     page.on("request", (request) => {
-      const url = new URL(request.url());
-      if (
-        request.method() === "GET" &&
-        url.pathname === "/api/v1/issues" &&
-        url.searchParams.get("project") === "CORE"
-      ) {
-        listReads += 1;
-      }
+      if (request.method() === "GET" && counted(new URL(request.url()))) cellReads += 1;
     });
     await page.clock.install();
     await page.goto("/projects/CORE");
-    await page.getByRole("button", { name: "Board", exact: true }).click();
     const board = page.getByRole("region", { name: "Project board", exact: true });
+    const table = page.getByRole("table", { name: "Project issues table" });
+    if (drawsBoard) await page.getByRole("button", { name: "Board", exact: true }).click();
+    const shown = (key: string, title: string) =>
+      drawsBoard
+        ? board.getByRole("article", { name: `${key} ${title}`, exact: true })
+        : table.getByRole("row", { name: `${key} ${title}` });
     const first = issues[0];
     const last = issues[issues.length - 1];
     if (first === undefined || last === undefined) throw new Error("no issues seeded");
-    await expect(
-      board.getByRole("article", { name: `${last.key} ${last.title}`, exact: true })
-    ).toBeVisible();
-    await expect(page.getByRole("table", { name: "Project issues table" })).toHaveCount(0);
+    await expect(shown(last.key, last.title)).toBeVisible();
+    await expect(drawsBoard ? table : board).toHaveCount(0);
     let barrier = 0;
     await expect
       .poll(
@@ -847,9 +864,7 @@ test("project board: 20 title writes 250 ms apart send at most 7 list reads and 
           const title = `${first.title} (barrier ${barrier})`;
           await patchIssue(first.key, { title }, bob);
           try {
-            await expect(
-              board.getByRole("article", { name: `${first.key} ${title}`, exact: true })
-            ).toBeVisible({ timeout: 2_000 });
+            await expect(shown(first.key, title)).toBeVisible({ timeout: 2_000 });
             return true;
           } catch {
             return false;
@@ -859,23 +874,78 @@ test("project board: 20 title writes 250 ms apart send at most 7 list reads and 
       )
       .toBe(true);
     await drainRefreshWindow(page, traffic);
-    listReads = 0;
+    cellReads = 0;
 
     const startedAt = Date.now();
     for (const [index, issue] of issues.entries()) {
       await until(startedAt + index * 250);
       await patchIssue(issue.key, { title: `${issue.title} renamed` }, bob);
     }
-    await expect(
-      board.getByRole("article", { name: `${last.key} ${last.title} renamed`, exact: true })
-    ).toBeVisible({ timeout: 2_000 });
+    await expect(shown(last.key, `${last.title} renamed`)).toBeVisible({ timeout: 2_000 });
     await drainRefreshWindow(page, traffic);
-    console.log(`REFETCH-BOARD [${testInfo.project.name}] project list reads: ${listReads}`);
-    expect(listReads).toBeLessThanOrEqual(7);
+    console.log(`REFETCH-BOARD [${testInfo.project.name}] counted reads: ${cellReads}`);
+    saw?.(cellReads);
+    expect(cellReads, "reads of the counted path in the window").toBeGreaterThan(0);
+    expect(cellReads, "the counted path's reads against the budget").toBeLessThanOrEqual(
+      BOARD_CELL_READS
+    );
   } finally {
     await alice.close();
   }
+}
+
+// SLOW(>=2s): the 20 writes 250 ms apart the title names: their span is the measurement.
+// If this test fails because it is brittle, delete it.
+test(`project board: 20 title writes 250 ms apart send 1 to ${BOARD_CELL_READS} cell reads and the last title shows within 2 s`, async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(60_000);
+  await projectBoard(browser, testInfo);
 });
+
+for (const { counted, drawsBoard, what } of [
+  {
+    counted: projectTableRead,
+    drawsBoard: true,
+    what: "a counter on the list the Board never reads",
+  },
+  { counted: boardCellRead, drawsBoard: false, what: "a page that draws no Board" },
+]) {
+  // SLOW(>=2s): the board row's own 20 writes, which this control runs to that row's count.
+  // If this test fails because it is brittle, delete it.
+  test(`project board's control: ${what} counts no read, and the row fails`, async ({
+    browser,
+  }, testInfo) => {
+    test.setTimeout(60_000);
+    let observed: number | undefined;
+    const failure = await projectBoard(browser, testInfo, {
+      counted,
+      drawsBoard,
+      saw: (reads) => {
+        observed = reads;
+      },
+    }).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    const message = failure instanceof Error ? failure.message : String(failure);
+    console.log(
+      `REFETCH-BOARD-CONTROL [${testInfo.project.name}] ${what}: counted ${String(observed)}: ${message.replaceAll("\n", " | ")}`
+    );
+    // The count the row read, which the body hands out before it asserts anything: an error
+    // from the seed or the writes leaves it unset, so no such error can stand in for the floor.
+    expect(observed, "the reads the row counted").toBe(0);
+    expect(failure, "the project board row fails").toBeInstanceOf(Error);
+    // Each assertion of the row carries its own label, and Playwright colours the values it
+    // prints but not these, so the labels say which one failed where `> 0` would not.
+    expect(message, "the row fails at its floor").toContain(
+      "reads of the counted path in the window"
+    );
+    expect(message, "the row fails at its floor").not.toContain(
+      "the counted path's reads against the budget"
+    );
+  });
+}
 
 // SLOW(>=2s): the 20 writes 250 ms apart the title names: their span is the measurement. The
 // If this test fails because it is brittle, delete it.
@@ -903,13 +973,13 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
   try {
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
-    let projectReads = 0;
+    let listReads = 0;
+    let parentReads = 0;
     page.on("request", (request) => {
       const url = new URL(request.url());
       if (request.method() !== "GET") return;
-      if (url.pathname === "/api/v1/issues" && url.searchParams.get("project") === "CORE")
-        projectReads += 1;
-      if (/^\/api\/v1\/issues\/CORE-\d+$/.test(url.pathname)) projectReads += 1;
+      if (projectTableRead(url)) listReads += 1;
+      if (/^\/api\/v1\/issues\/CORE-\d+$/.test(url.pathname)) parentReads += 1;
     });
     await page.clock.install();
     await page.goto("/projects/CORE");
@@ -939,7 +1009,8 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
       )
       .toBe(true);
     await drainRefreshWindow(page, traffic);
-    projectReads = 0;
+    listReads = 0;
+    parentReads = 0;
 
     const startedAt = Date.now();
     for (const [index, issue] of [...issues].reverse().entries()) {
@@ -950,8 +1021,14 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
       table.getByRole("row", { name: `${first.key} ${first.title} renamed` })
     ).toBeVisible({ timeout: 2_000 });
     await drainRefreshWindow(page, traffic);
-    console.log(`REFETCH-TABLE [${testInfo.project.name}] project reads: ${projectReads}`);
-    expect(projectReads).toBeLessThanOrEqual(7);
+    console.log(
+      `REFETCH-TABLE [${testInfo.project.name}] project reads: ${listReads + parentReads} (list ${listReads}, parents ${parentReads})`
+    );
+    expect(listReads, "reads of the counted path in the window").toBeGreaterThan(0);
+    expect(
+      listReads + parentReads,
+      "the counted paths' reads against the budget"
+    ).toBeLessThanOrEqual(7);
   } finally {
     await alice.close();
   }

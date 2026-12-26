@@ -842,7 +842,11 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 	if !l.reviewRole() {
 		return nil
 	}
-	reason, below := r.contracts.ReviewRolesGap(templateContract(s.Spec.PodTemplate.Metadata.Annotations), l.spec.Role)
+	made := templateContract(s.Spec.PodTemplate.Metadata.Annotations)
+	reason, below := r.contracts.ReviewRolesGap(made, l.spec.Role)
+	if !below && len(l.spec.ReviewHead) == 64 {
+		reason, below = r.contracts.SHA256ReviewHeadsGap(made)
+	}
 	if !below {
 		return nil
 	}

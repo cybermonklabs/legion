@@ -1022,6 +1022,12 @@ func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token cl
 		return work, fallbackErr
 	case errors.Is(err, runtime.ErrShimCannotReadWorkspace):
 		return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, []string{shimCannotRead(token, err)})
+	case err != nil && refusedSideHeadWidth(err.Error()):
+		work, fallbackErr := r.launcherWorkspaceRead(ctx, issue, pod, true, mergedHeads)
+		if fallbackErr != nil {
+			return work, fmt.Errorf("read %s's workspace over %s: %w; the all-head read through the pod's launcher: %w", issue, token, err, fallbackErr)
+		}
+		return work, nil
 	case err != nil:
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
 	}

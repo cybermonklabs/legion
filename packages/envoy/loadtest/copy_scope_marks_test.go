@@ -44,7 +44,7 @@ func TestEachReplicaKeepsItsCommentScopeMarks(t *testing.T) {
 	handler := newCopyTestServer(t, database)
 	type commentList struct {
 		owner, comment, document, target, etag string
-		watermark                             int64
+		watermark                              int64
 	}
 	lists := []commentList{
 		{owner: "SCM-1", comment: issueComment, document: spec, target: "/api/v1/issues/SCM-1/comments"},

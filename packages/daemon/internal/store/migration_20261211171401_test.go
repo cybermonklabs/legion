@@ -31,6 +31,9 @@ func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T)
 	applyVersion(t, st, coreAgentWaitVersion)
 	applyVersion(t, st, AttestationBlockIdentityVersion)
 	applyVersion(t, st, startFreshVersion)
+	applyVersion(t, st, endedUnmergedVersion)
+	applyVersion(t, st, verifyingOverVersion)
+	applyVersion(t, st, carriedTaskAttestationsVersion)
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
 		repo, github_repo, default_branch, children_wait_start, children_wait_task, children_wait_reason,
 		children_wait_since, children_wait_owner, children_wait_children)

@@ -73,6 +73,13 @@ const (
 
 func newDocumentSearchFixture(t *testing.T) documentSearchFixture {
 	t.Helper()
+	fixture := seedDocumentSearchFixture(t, "")
+	drainThenAnalyze(t, t.Context(), fixture.database, "analyze")
+	return fixture
+}
+
+func seedDocumentSearchFixture(t *testing.T, sheetMarkdown string) documentSearchFixture {
+	t.Helper()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
 		issueEmbeddingText(documentSearchTitle, documentSearchSpec): angledVector(0.9, 2),
 		documentSearchNotesNew: angledVector(0.8, 3),
@@ -104,26 +111,37 @@ func newDocumentSearchFixture(t *testing.T) documentSearchFixture {
 	}
 	createProjectDocument(t, handler, "OPS", "range-log.md", "# Range log\n\nZebra sightings on the plateau.\n")
 
-	ctx := context.Background()
-	for _, bulk := range []struct{ what, statement string }{
-		{"the other documents", `
-			insert into artifacts (project_key, slug, name, kind, created_by)
-			select 'DOCS', 'sheet-' || n, 'Sheet ' || n || '.md', 'doc', '{"kind":"user","id":"alice"}'
-			from generate_series(1, 2000) n
-		`},
-		{"their versions", `
+	ctx := t.Context()
+	const sheets = 2000
+	if _, err := database.Pool.Exec(ctx, `
+		insert into artifacts (project_key, slug, name, kind, created_by)
+		select 'DOCS', 'sheet-' || n, 'Sheet ' || n || '.md', 'doc', '{"kind":"user","id":"alice"}'
+		from generate_series(1, $1::integer) n`, sheets); err != nil {
+		t.Fatalf("seed the other documents: %v", err)
+	}
+	batchSize := sheets
+	if sheetMarkdown != "" {
+		// Build the larger vectors in batches within the database's statement deadline.
+		batchSize = 250
+	}
+	for first := 1; first <= sheets; first += batchSize {
+		last := min(sheets, first+batchSize-1)
+		written, err := database.Pool.Exec(ctx, `
 			insert into artifact_versions (artifact_id, number, markdown, authors)
-			select a.id, 1, '# ' || a.name || chr(10) || chr(10) || 'Routine survey notes for the northern sector, sheet ' || a.slug || '.' || chr(10), '[]'
-			from artifacts a where a.slug like 'sheet-%'
-		`},
-	} {
-		if _, err := database.Pool.Exec(ctx, bulk.statement); err != nil {
-			t.Fatalf("seed %s: %v", bulk.what, err)
+			select a.id, 1, coalesce(nullif($1::text, ''),
+			       '# ' || a.name || chr(10) || chr(10) || 'Routine survey notes for the northern sector, sheet ' || a.slug || '.' || chr(10)), '[]'
+			from generate_series($2::integer, $3::integer) n
+			join artifacts a on a.project_key = 'DOCS' and a.slug = 'sheet-' || n`,
+			sheetMarkdown, first, last)
+		if err != nil {
+			t.Fatalf("seed sheet versions %d to %d: %v", first, last, err)
+		}
+		if want := int64(last - first + 1); written.RowsAffected() != want {
+			t.Fatalf("seed sheet versions %d to %d: wrote %d versions, want %d", first, last, written.RowsAffected(), want)
 		}
 	}
 
 	processAllPending(t, database, embedder)
-	drainThenAnalyze(t, ctx, database, "analyze")
 	return documentSearchFixture{
 		handler: handler, database: database, embedder: embedder,
 		project: "DOCS", issueKey: issue.Key, spec: issue.PrimaryArtifactID, notes: notes.ID, atlas: atlas.ID,

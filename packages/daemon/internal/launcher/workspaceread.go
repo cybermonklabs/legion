@@ -69,7 +69,8 @@ func (m *manager) workspaceWork(ctx context.Context, request shimwire.WorkspaceW
 	}
 	budget := time.Duration(request.TimeoutMs) * time.Millisecond
 	if m.cfg.RolesDir != "" {
-		return workspaceReadInNamespace(ctx, m.guard, m.cfg.MicroVM, m.cfg.cover(), dir, request.Issue, budget, request.AllHeads, request.MergedHeads)
+		return workspaceReadInNamespace(ctx, m.guard, m.cfg.MicroVM, m.cfg.workspaceReadLaunch, m.cfg.cover(), dir, request.Issue, budget, request.AllHeads,
+			request.MergedHeads)
 	}
 	home, err := os.MkdirTemp("", "legion-workspace-read-")
 	if err != nil {
@@ -79,7 +80,9 @@ func (m *manager) workspaceWork(ctx context.Context, request shimwire.WorkspaceW
 	return readWith(ctx, m.guard.starter(), dir, request.Issue, home, budget, request.AllHeads, request.MergedHeads)
 }
 
-var workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) (argv, env []string, err error) {
+type workspaceReadLauncher func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) (argv, env []string, err error)
+
+func workspaceReadLaunch(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) (argv, env []string, err error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, nil, fmt.Errorf("find this binary: %w", err)
@@ -112,12 +115,15 @@ type workspaceReadAnswer struct {
 	Error    string   `json:"error,omitempty"`
 }
 
-func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool, cover RoleCover, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) (string, bool, []string, error) {
+func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool, launch workspaceReadLauncher, cover RoleCover, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) (string, bool, []string, error) {
 	attr, err := roleNamespaceAttr(microVM)
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: the workspace read's own namespace: %w", err)
 	}
-	argv, extra, err := workspaceReadLaunch(cover, microVM, dir, issue, budget, allHeads, mergedHeads)
+	if launch == nil {
+		launch = workspaceReadLaunch
+	}
+	argv, extra, err := launch(cover, microVM, dir, issue, budget, allHeads, mergedHeads)
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: the workspace read's own process: %w", err)
 	}

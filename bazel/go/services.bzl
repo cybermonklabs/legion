@@ -137,12 +137,30 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_volume_timeline": struct(
+        label = "//bazel/clickhouse:server_volume_timeline",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_timeline.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_timeline.http}",
+        },
+        data = [],
+    ),
     "clickhouse_ci_wait_volume": struct(
         label = "//bazel/clickhouse:server_volume_ci_wait_volume",
         env = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_ci_wait_volume.native}",
             "TELEMETRY_CLICKHOUSE_STATE": "migrated, CI volume filled",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_ci_wait_volume.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_github_use_volume": struct(
+        label = "//bazel/clickhouse:server_volume_github_use",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_github_use.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated, GitHub-use volume filled",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_github_use.http}",
         },
         data = [],
     ),

@@ -2,6 +2,7 @@ kind: Fixed
 body: |-
   Load-test copies preserve typed frames, role identities, proved holders and
   resumable private-key renames while removing private prose.
+  Replica comment lists keep local scope-invalidation histories and validators.
   Replay targets retain eligible source and replica identities, caller kinds,
   outcome shares, document types and aggregate tail weights.
   Deploy writes use copied live-check repositories and programs.

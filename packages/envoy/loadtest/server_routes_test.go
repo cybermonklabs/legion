@@ -491,10 +491,6 @@ func TestEveryWriteOfTheServerHasABodyItsSchemaHoldsOrIsLeftOut(t *testing.T) {
 	}
 }
 
-// The results family (R11) is every read whose handler reads an issue's checks with their results
-// (readIssueChecks), and the deploy write family (R14) every write whose handler records a deploy
-// (recordDeploy), read from the server's route declarations and handlers; resultsRoutes and
-// deployRoutes are exactly those.
 func TestTheResultsAndDeployFamiliesAreTheServersRoutesByHandler(t *testing.T) {
 	t.Parallel()
 	declarations := serverDeclarations(t)
@@ -505,19 +501,32 @@ func TestTheResultsAndDeployFamiliesAreTheServersRoutesByHandler(t *testing.T) {
 	}
 	for _, family := range []struct {
 		name, reads string
+		read        bool
 		listed      []struct{ method, pattern string }
 	}{
-		{"resultsRoutes", "readIssueChecks", resultsRoutes},
-		{"deployRoutes", "recordDeploy", deployRoutes},
+		{"resultsRoutes", "readIssueChecksView", true, resultsRoutes},
+		{"deployRoutes", "recordDeploy", false, deployRoutes},
 	} {
+		callers := map[string]bool{family.reads: true}
+		pending := []string{family.reads}
+		for len(pending) > 0 {
+			callee := pending[len(pending)-1]
+			pending = pending[:len(pending)-1]
+			for caller, calls := range src.calls {
+				if calls[callee] && !callers[caller] {
+					callers[caller] = true
+					pending = append(pending, caller)
+				}
+			}
+		}
 		want := map[string]bool{}
 		for _, name := range sortedKeys(declarations) {
-			if decl := declarations[name]; workload[name] && src.calls[decl.handler][family.reads] {
+			if decl := declarations[name]; workload[name] && (decl.method == http.MethodGet) == family.read && callers[decl.handler] {
 				want[name] = true
 			}
 		}
 		if len(want) == 0 {
-			t.Fatalf("UNKNOWN: no handler of a workload route calls %s", family.reads)
+			t.Fatalf("UNKNOWN: no handler of a workload route calls %s through its helpers", family.reads)
 		}
 		got := map[string]bool{}
 		for _, r := range family.listed {
@@ -525,12 +534,12 @@ func TestTheResultsAndDeployFamiliesAreTheServersRoutesByHandler(t *testing.T) {
 		}
 		for name := range want {
 			if !got[name] {
-				t.Errorf("%s's handler %s calls %s, and %s does not list it", name, declarations[name].handler, family.reads, family.name)
+				t.Errorf("%s's handler %s calls %s through its helpers, and %s does not list it", name, declarations[name].handler, family.reads, family.name)
 			}
 		}
 		for name := range got {
 			if !want[name] {
-				t.Errorf("%s lists %s, whose handler does not call %s", family.name, name, family.reads)
+				t.Errorf("%s lists %s, whose handler does not call %s through its helpers as a matching read or write", family.name, name, family.reads)
 			}
 		}
 	}

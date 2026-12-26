@@ -494,6 +494,7 @@ go_test(
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy:go_tree",  # keep
         "//packages/envoy/cmd/listener",  # keep
+        "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
         "//packages/envoy/infra/core:go_files",  # keep
         "//packages/envoy/infra/gcp:go_files",  # keep
     ],
@@ -502,10 +503,19 @@ go_test(
         "ENVOY_TEST_BINARIES": json.encode([
             {
                 "command": "envoy-listener",
-                "binaries": [{
-                    "flags": [],
-                    "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-                }],
+                "binaries": [
+                    {
+                        "flags": [],
+                        "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                    },
+                    {
+                        "flags": [
+                            "-ldflags",
+                            "-X main.identityGiveUpBuild=none",
+                        ],
+                        "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
+                    },
+                ],
             },
         ]),
         "WIRECHECK_EXPORTS": "$(rlocationpath :loadtest_exports)",
@@ -1118,15 +1128,23 @@ go_test(
 go_test_part(
     name = "loadtest_copy_protocol_test",
     of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_COPY_PROTOCOL_CASES),
+    ],
+    deadline = 60,
     shared = True,
-    args = ["-test.run", anchored(_COPY_PROTOCOL_CASES)],
 )
 
 # keep
 go_test_part(
     name = "loadtest_mix_identity_test",
     of = "loadtest_mix_test",
-    args = ["-test.run", anchored(_MIX_TARGET_IDENTITY_CASES)],
+    args = [
+        "-test.run",
+        anchored(_MIX_TARGET_IDENTITY_CASES),
+    ],
+    deadline = 60,
     shared = True,
 )
 

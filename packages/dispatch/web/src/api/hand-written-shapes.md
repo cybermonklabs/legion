@@ -83,7 +83,7 @@ Each is in `packages/contracts/src/dispatch-api.ts`:
   `DeliveryLive*` and `EventsLive*` families). They travel `GET /ws/live`, which is no row of the
   route table the document is emitted from, and `packages/contracts/fixtures/live/` with the Go
   diff (`delivery_live_diff_test.go`) already holds them against the server.
-- **The Going SSE frames** of `GET /api/v1/going/requests/{id}/stream`. A frame union is not an
+- **The Going SSE frames** of `GET /api/v2/going-requests/{id}/stream`. A frame union is not an
   OpenAPI response, and `packages/contracts/src/going.ts` holds them.
 - **`DispatchEvent` and the event payloads.** Go's `model.Event.Payload` is bytes, so the
   document can only say `payload: unknown`; `DispatchEvent` is the union over the same bytes,

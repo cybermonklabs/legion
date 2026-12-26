@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import codexHooks from "../codex/hooks/hooks.json" with { type: "json" }
 import {
   AFTER_READS_MS,
   hookDeadline,
@@ -8,14 +9,14 @@ import {
 } from "../hooks/codex-hook-bounds"
 import { codexSessionRecordFile } from "../src/codex/codex-session-record"
 import { shellWord } from "../src/send-arguments"
-import { noProcFixture } from "./codex-no-proc-fixture"
+import { noProcFixture, UNANSWERED_PS } from "./codex-no-proc-fixture"
 
-const { root, standInPs, runCodexHook } = noProcFixture()
+const { root, standInPs, runTimedPsHook } = noProcFixture()
 
 const hookHanging = join(root, "ps-hangs-hook")
 
 beforeAll(() => {
-  standInPs("ps-hangs-hook", "exec sleep 60")
+  standInPs("ps-hangs-hook", `case "$2" in lstart=) ${UNANSWERED_PS} ;; esac`)
 })
 
 describe("the SessionStart hook with no /proc and a ps that never answers", () => {
@@ -33,8 +34,7 @@ describe("the SessionStart hook with no /proc and a ps that never answers", () =
         },
       }),
     )
-    const { exitCode, stdout, stderr } = await runCodexHook(
-      "session-start",
+    const { exitCode, stdout, stderr } = await runTimedPsHook(
       {
         cwd: root,
         session_id: "s-budget",
@@ -43,6 +43,7 @@ describe("the SessionStart hook with no /proc and a ps that never answers", () =
       },
       hookHanging,
       data,
+      "lstart",
       { ENVOY_CONFIG_FILE: config },
     )
     expect(exitCode).toBe(0)
@@ -62,4 +63,15 @@ describe("the SessionStart hook with no /proc and a ps that never answers", () =
       : 0
     expect(calls).toBeLessThanOrEqual(1)
   })
+})
+
+test("the bundled SessionStart hook keeps its production deadline and initial process-read budget", () => {
+  const sessionStart = codexHooks.hooks.SessionStart.flatMap(({ hooks }) => hooks).filter((hook) =>
+    hook.command.endsWith('codex-hook.js" session-start'),
+  )
+  expect(sessionStart.map(({ timeout }) => timeout)).toEqual([20])
+  expect(SESSION_START_HOOK_TIMEOUT_MS).toBe(20_000)
+  const deadline = hookDeadline(SESSION_START_HOOK_TIMEOUT_MS)
+  expect(deadline).toBe(19_000)
+  expect(deadline - AFTER_READS_MS).toBe(12_500)
 })
