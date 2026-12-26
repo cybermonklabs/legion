@@ -78,27 +78,12 @@ type projectPlansQuery struct {
 	Limit          int    `query:"limit"`
 }
 
-type deliveryWindowQuery struct {
-	From        string   `query:"from"`
-	To          string   `query:"to"`
-	Q           string   `query:"q"`
-	Repo        []string `query:"repo"`
-	ParentAgent []string `query:"parent_agent"`
-	Issue       []string `query:"issue"`
-	Priority    []string `query:"priority"`
-	Component   []string `query:"component"`
-	Author      []string `query:"author"`
-	Rework      []string `query:"rework"`
-	Deployed    []string `query:"deployed"`
-}
-
 type issueResultsQuery struct {
-	At   string `query:"at"`
-	AsOf string `query:"as_of"`
-}
-
-type deliveryPipelineQuery struct {
-	At string `query:"at"`
+	At          string `query:"at"`
+	AsOf        string `query:"as_of"`
+	Results     string `query:"results" enum:"standing"`
+	Check       string `query:"check"`
+	Comparisons string `query:"comparisons" enum:"none"`
 }
 
 type issueListQuery struct {
@@ -271,7 +256,7 @@ type handoffBodiesQuery struct {
 type issueAsksQuery struct {
 	State            string `query:"state"`
 	Thread           string `query:"thread" enum:"1"`
-	Order            string `query:"order" enum:"activity,conversation"`
+	Order            string `query:"order" enum:"activity"`
 	Limit            int    `query:"limit"`
 	Before           string `query:"before"`
 	Author           string `query:"author"`
@@ -322,7 +307,7 @@ type openAsksQuery struct {
 
 type issueCommentsQuery struct {
 	Artifact string `query:"artifact"`
-	Order    string `query:"order" enum:"activity,conversation"`
+	Order    string `query:"order" enum:"activity"`
 	Limit    int    `query:"limit"`
 	Before   string `query:"before"`
 	Author   string `query:"author"`

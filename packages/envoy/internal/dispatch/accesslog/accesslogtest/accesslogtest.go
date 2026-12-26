@@ -33,30 +33,6 @@ func linesOf(logged, message string) []string {
 	return lines
 }
 
-var statusField = regexp.MustCompile(` status=(\d+) `)
-
-// Status is the status an access-log line names, and whether it names one.
-func Status(line string) (int, bool) {
-	match := statusField.FindStringSubmatch(line)
-	if match == nil {
-		return 0, false
-	}
-	status, err := strconv.Atoi(match[1])
-	return status, err == nil
-}
-
-// FaultLines are the access-log lines of logged, as Lines reads them, whose status is a 5xx: what
-// a server's fault writes, and what a client's leaving, logged 499, does not.
-func FaultLines(logged string) []string {
-	var faults []string
-	for _, line := range Lines(logged) {
-		if status, named := Status(line); named && status >= 500 && status < 600 {
-			faults = append(faults, line)
-		}
-	}
-	return faults
-}
-
 func ShareLine(minute time.Time, kind, caller string, milliseconds int64, share string, total int64) string {
 	return fmt.Sprintf(`msg="%s" minute=%s caller_kind=%s caller=%s db_ms=%d share=%s process_db_ms=%d`,
 		ShareMessage, minute.UTC().Format(time.RFC3339), kind, caller, milliseconds, share, total)

@@ -243,9 +243,6 @@ export const CheckResultEventPayloadSchema = z
     verdict: z.enum(["pass", "fail"]),
     role: z.string(),
     commit_sha: z.string(),
-    request_id: z.string().optional(),
-    attempt_id: z.string().optional(),
-    ran: z.boolean().optional(),
   })
   .readonly();
 
@@ -304,6 +301,7 @@ export const CheckStateChangedEventPayloadSchema = z
     roles: z.array(z.string()),
     results: z.array(z.string()),
     ci_case: z.enum(["", ...CHECK_CI_CASES_ENDED, ...CHECK_CI_CASES_NOT_ENDED]),
+    failed_ci_run_ids: z.array(z.number().int().positive()).optional(),
     serial: z.number().int(),
     quiet: z.literal(true).optional(),
   })

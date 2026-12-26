@@ -16,7 +16,7 @@ func TestApplyReturnsTheActualComposedEffects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var owed, table int
+	var owed, points int
 	for _, effect := range result.Effects {
 		switch effect.Part {
 		case composed.PartWorkflow:
@@ -24,14 +24,16 @@ func TestApplyReturnsTheActualComposedEffects(t *testing.T) {
 				owed++
 			}
 		case composed.PartTable:
-			table++
+			if effect.Table.Kind == composed.AskPoint {
+				points++
+			}
 		}
 	}
-	if owed != 1 || table != 0 {
-		t.Fatalf("composed output has %d owed tasks and %d table effects, want 1 and none", owed, table)
+	if owed != 1 || points != 3 {
+		t.Fatalf("composed output has %d owed tasks and %d table points, want 1 and 3", owed, points)
 	}
-	if n := r.count(`select count(*) from outbox where kind = 'core_point' and project = 'LEGION' and payload->>'core' = 'workflow'`); n != 0 {
-		t.Fatalf("the committed project has %d scheduled points, want none", n)
+	if n := r.count(`select count(*) from outbox where kind = 'core_point' and project = 'LEGION' and payload->>'core' = 'workflow'`); n != 3 {
+		t.Fatalf("the committed project has %d scheduled points, want 3", n)
 	}
 	if n := r.count(`select count(*) from core_live_obligations where core = 'workflow' and project = 'LEGION'
 		and issue = $1 and generation = 7 and kind = 'step' and subject = 'LEGION-208/default/2/implementer/1' and episode = 1`, issueKey); n != 1 {

@@ -3,19 +3,44 @@ set -euo pipefail
 
 runfiles=${RUNFILES_DIR:-${TEST_SRCDIR:?}}
 dir="${TEST_TMPDIR:?}/clickhouse-${CLICKHOUSE_HTTP_PORT:?}"
-export CLICKHOUSE_DATA="$dir/data/"
-export CLICKHOUSE_ACCESS="$dir/access/"
-export CLICKHOUSE_KEEPER_LOG="$dir/keeper/log"
-export CLICKHOUSE_KEEPER_SNAPSHOTS="$dir/keeper/snapshots"
+runtime=${CLICKHOUSE_RUNTIME_DIR:-$dir}
+restored="$runtime/.restored"
+export CLICKHOUSE_DATA="$runtime/data/"
+export CLICKHOUSE_ACCESS="$runtime/access/"
+export CLICKHOUSE_KEEPER_LOG="$runtime/keeper/log"
+export CLICKHOUSE_KEEPER_SNAPSHOTS="$runtime/keeper/snapshots"
 mkdir -p "$dir/config.d" "$dir/users.d"
+restore=
 if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
-  cp -RL "$runfiles/$CLICKHOUSE_STATE/." "$dir/"
-  chmod -R u+w "$dir"
+  export CLICKHOUSE_BACKUP_ROOT="$runfiles/$CLICKHOUSE_STATE"
+  if [[ "$runtime" != "$dir" ]]; then
+    ln -sfnT -- "$restored" "$dir/.restored"
+  elif [[ -L "$restored" ]]; then
+    rm -- "$restored"
+  fi
+  if [[ ! -f "$restored" ]]; then
+    restore=1
+  fi
 fi
 cp "$runfiles/$CLICKHOUSE_CONFIG" "$dir/config.xml"
 cp "$runfiles/$CLICKHOUSE_BASE_USERS" "$dir/users.xml"
 cp "$runfiles/$CLICKHOUSE_FIXTURE_CONFIG" "$dir/config.d/legion.xml"
 cp "$runfiles/$CLICKHOUSE_FIXTURE_USERS" "$dir/users.d/legion.xml"
+if [[ -n ${CLICKHOUSE_BACKUP_ROOT:-} ]]; then
+  export CLICKHOUSE_PAUSE_VIEWS=${CLICKHOUSE_PAUSE_VIEWS:-0}
+  cat > "$dir/config.d/fixture-backup.xml" <<'XML'
+<clickhouse>
+    <backups><allowed_path from_env="CLICKHOUSE_BACKUP_ROOT"/></backups>
+</clickhouse>
+XML
+  cat > "$dir/users.d/fixture-backup.xml" <<'XML'
+<clickhouse>
+    <profiles>
+        <default><stop_refreshable_materialized_views_on_startup from_env="CLICKHOUSE_PAUSE_VIEWS"/></default>
+    </profiles>
+</clickhouse>
+XML
+fi
 if [[ -n $LEGION_REPLICA ]]; then
   cp "$runfiles/$CLICKHOUSE_FIXTURE_REPLICA" "$dir/config.d/replica.xml"
   cat > "$dir/config.d/zz-service.xml" <<'XML'
@@ -54,29 +79,30 @@ else
 </clickhouse>
 XML
 fi
-if [[ -n ${CLICKHOUSE_STATE:-} || ${CLICKHOUSE_COMPACT_PROBES:-} == 1 ]]; then
-  command -v awk >/dev/null
-  exec 2> >(awk '
-    skipping && (/^[[:space:]]*$/ || /^[0-9]+\.[[:space:]]/ || /^Job.s origin stack trace:/ || /^ \(version /) { next }
-    { skipping = 0 }
-    /<Error> executeQuery: Code: (159|529)\./ &&
-      (/\(in query: SYSTEM SYNC DATABASE REPLICA events\)/ ||
-       /\(in query: CREATE TABLE IF NOT EXISTS events\.legion_schema_versions \(version UInt64\) ENGINE = ReplicatedReplacingMergeTree ORDER BY version\)/) &&
-      match($0, /\{[^}]+\}/) {
-        probe[substr($0, RSTART, RLENGTH)] = 1
-        match($0, /Code: (159|529)\./)
-        print substr($0, 1, index($0, " <Error>")) "<Information> Readiness probe: " substr($0, RSTART, RLENGTH)
-        fflush()
-        skipping = index($0, "Stack trace (") > 0
-        next
-      }
-    /<Error> DynamicQueryHandler: Code: (159|529)\./ && match($0, /\{[^}]+\}/) && (substr($0, RSTART, RLENGTH) in probe) {
-      delete probe[substr($0, RSTART, RLENGTH)]
-      skipping = index($0, "Stack trace (") > 0
-      next
-    }
-    { print; fflush() }
-  ' >&2)
-fi
 cd "$dir"
-exec "$runfiles/$CLICKHOUSE" server --config-file=config.xml
+if [[ -z $restore ]]; then
+  exec "$runfiles/$CLICKHOUSE" server --config-file=config.xml
+fi
+"$runfiles/$CLICKHOUSE" server --config-file=config.xml &
+server=$!
+restorer=
+stop() {
+  if [[ -n $restorer ]]; then
+    kill "$restorer" 2>/dev/null || true
+    wait "$restorer" || true
+  fi
+  kill "$server" 2>/dev/null || true
+  wait "$server" || true
+}
+trap 'stop; exit 143' TERM
+trap 'stop; exit 130' INT
+"$runfiles/$CLICKHOUSE_STATE_TOOL" -restore "$CLICKHOUSE_BACKUP_ROOT" -url "http://127.0.0.1:$CLICKHOUSE_HTTP_PORT" &
+restorer=$!
+status=0
+wait "$restorer" || status=$?
+restorer=
+if ((status != 0)) || ! touch "$restored"; then
+  stop
+  exit 1
+fi
+wait "$server"

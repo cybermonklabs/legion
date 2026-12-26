@@ -188,16 +188,17 @@ func TestMemberKindReadsAnAnswerWithNoHeld(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestConcurrentAsksForOnePersonShareOneCall(t *testing.T) {
-	entered, release := make(chan struct{}, 16), make(chan struct{})
+	release := make(chan struct{})
 	var releaseOnce sync.Once
 	free := func() { releaseOnce.Do(func() { close(release) }) }
 	server, calls := personServer(t, func(person string, _ int) (int, string) {
-		entered <- struct{}{}
 		<-release
 		return http.StatusOK, `{"person":"` + person + `","member_kind":"full","held":false,"as_of":"2026-11-16T00:00:05Z"}`
 	})
 	t.Cleanup(free)
 	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
+	var joined atomic.Int32
+	projectaccess.SetJoined(client, func() { joined.Add(1) })
 	errs := make(chan error, 8)
 	var wg sync.WaitGroup
 	for i := range 8 {
@@ -217,12 +218,9 @@ func TestConcurrentAsksForOnePersonShareOneCall(t *testing.T) {
 			errs <- err
 		})
 	}
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("no ask reached Dispatch")
-	}
-	time.Sleep(200 * time.Millisecond)
+	// The stand-in holds the first call until the other seven asks have joined it, or until a
+	// second call reaches Dispatch, which only asks that do not share make.
+	awaitJoined(t, &joined, calls, 7)
 	free()
 	wg.Wait()
 	close(errs)

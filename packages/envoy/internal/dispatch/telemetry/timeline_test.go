@@ -274,6 +274,7 @@ func TestTheTimelineOfStepsAReopenAndAnOpenVisit(t *testing.T) {
 
 func TestTheTimelinesFiguresByIssueType(t *testing.T) {
 	store := fixtureStore(t)
+	admin := store.Client(telemetrytest.Admin)
 	const window = "issues = 'TL-%', since = '2026-12-10 00:00:00', until = '2026-12-13 00:00:00'"
 
 	finishedQuery := "SELECT issue_type, period, period_start, finished, round(p50_hours, 4), round(p90_hours, 4) FROM events.issues_finished(" + window + ") ORDER BY issue_type, period, period_start"
@@ -288,17 +289,31 @@ func TestTheTimelinesFiguresByIssueType(t *testing.T) {
 		"unknown\tday\t2026-12-12\t1\t1\t1",
 		"unknown\tweek\t2026-12-07\t1\t1\t1",
 	}, "\n")
+	const markFigures = "INSERT INTO events.timeline_changes (project, issue_key) SELECT DISTINCT project, issue_key FROM events.issue_facts"
+	refreshFigures := func(phase string) {
+		t.Helper()
+		if err := admin.Exec(t.Context(), markFigures); err != nil {
+			t.Fatalf("mark finish times for %s: %v", phase, err)
+		}
+		// This fixture fits in one batch. Compare its rows instead of aging the marks.
+		refreshTimeline(t, store)
+		const stored = "SELECT issue_key, life.done_at FROM events.issue_timeline_rows FINAL WHERE project = 'TL' AND life.done_at IS NOT NULL ORDER BY issue_key"
+		const live = "SELECT issue_key, done_at FROM events.issue_lives WHERE project = 'TL' AND done_count > 0 AND done_at IS NOT NULL ORDER BY issue_key"
+		if got, want := timelineRows(t, store, stored), timelineRows(t, store, live); got != want {
+			t.Errorf("finish times differ after %s:\nstored %s\n  live %s", phase, got, want)
+		}
+	}
 	if got := timelineRows(t, store, finishedQuery); got != wantFinished {
 		t.Errorf("events.issues_finished:\n got %s\nwant %s", got, wantFinished)
 	}
 	restore := changedView(t, store, "issue_lives", "toNullable(status_at[-1]), first_closed) AS done_at",
 		"toNullable(status_at[indexOf(status_to, 'done')]), first_closed) AS done_at")
-	restoreAll(t, store)
+	refreshFigures("first completion")
 	if got := timelineRows(t, store, finishedQuery); got == wantFinished {
 		t.Errorf("control: events.issues_finished over a first move to done still gives %s", got)
 	}
 	restore()
-	restoreAll(t, store)
+	refreshFigures("restored completion")
 
 	statsQuery := "SELECT issue_type, kind, segment, ended, round(p50_minutes, 4), round(p90_minutes, 4), round(hours, 4), round(share, 4) " +
 		"FROM events.stage_stats(" + window + ") WHERE (issue_type, kind, segment) IN (('spec-change', 'stage', 'implementer'), " +
@@ -341,7 +356,7 @@ func TestTheTimelinesFiguresByIssueType(t *testing.T) {
 	if got := timelineRows(t, store, summaryQuery); got != wantSummary {
 		t.Errorf("events.issue_type_summaries:\n got %s\nwant %s", got, wantSummary)
 	}
-	restore = changedView(t, store, "issue_type_summaries", "AND v.open AND v.started_at IS NOT NULL AND NOT v.issue_done", "AND v.open AND v.started_at IS NOT NULL")
+	restore = changedView(t, store, "issue_type_summaries", "AND open AND started_at IS NOT NULL AND NOT issue_done", "AND open AND started_at IS NOT NULL")
 	if got := timelineRows(t, store, summaryQuery); got == wantSummary {
 		t.Errorf("control: events.issue_type_summaries that counts an open visit of a done issue as stuck still gives %s", got)
 	}

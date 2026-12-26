@@ -19,7 +19,8 @@ go_library(
         "gap.go",
         "header.go",
         "json.go",
-        "leaseread.go",
+        "marks.go",
+        "marks_generated.go",
         "position.go",
         "presence.go",
         "receipt.go",
@@ -27,7 +28,6 @@ go_library(
         "records_generated.go",
         "role_chain.go",
         "role_chain_generated.go",
-        "roles_generated.go",
         "sizes.go",
         "subjects.go",
         "subjects_generated.go",
@@ -50,11 +50,13 @@ go_test(
         "envelope_vectors_test.go",
         "fanout_marker_vectors_test.go",
         "frames_vectors_test.go",
+        "marks_encode_refusals_test.go",
+        "marks_fuzz_test.go",
+        "marks_vectors_test.go",
         "position_vectors_test.go",
         "presence_vectors_test.go",
         "receipts_vectors_test.go",
         "role_chain_vectors_test.go",
-        "role_lease_read_vectors_test.go",
         "sizes_test.go",
         "sourced_head_test.go",
         "subjects_vectors_test.go",
@@ -72,12 +74,12 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/envelope.json",  # keep
         "//packages/contracts:fixtures/envoy-native/frames.json",  # keep
         "//packages/contracts:fixtures/envoy-native/inherited-read.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/marks.json",  # keep
         "//packages/contracts:fixtures/envoy-native/position.json",  # keep
         "//packages/contracts:fixtures/envoy-native/presence.json",  # keep
         "//packages/contracts:fixtures/envoy-native/receipts.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-catchup.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-chain.json",  # keep
-        "//packages/contracts:fixtures/envoy-native/role-lease-read.json",  # keep
         "//packages/contracts:fixtures/envoy-native/subjects.json",  # keep
         "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
     ],
@@ -107,9 +109,9 @@ filegroup(
     srcs = [
         "envelope_generated.go",
         "frames_generated.go",
+        "marks_generated.go",
         "records_generated.go",
         "role_chain_generated.go",
-        "roles_generated.go",
         "subjects_generated.go",
     ],
     visibility = ["//packages/contracts:__pkg__"],

@@ -34,14 +34,7 @@ func TestAKnownRowKeepsEveryFieldOfItsRecord(t *testing.T) {
 		case reflect.Bool:
 			field.SetBool(true)
 		case reflect.Pointer:
-			switch field.Type() {
-			case reflect.TypeFor[*KnownScope]():
-				field.Set(reflect.ValueOf(NewKnownScope(record.Principal, built)))
-			case reflect.TypeFor[*pendingRegistrationMove]():
-				field.Set(reflect.ValueOf(&pendingRegistrationMove{PriorPrincipal: "service:example", Principal: "person:ada@example.com", SandboxUID: "example-sandbox"}))
-			default:
-				t.Fatalf("KnownSession.%s has unexpected pointer type %s", value.Type().Field(i).Name, field.Type())
-			}
+			field.Set(reflect.ValueOf(NewKnownScope(record.Principal, built)))
 		default:
 			t.Fatalf("KnownSession.%s is a %s, which this test sets no value of", value.Type().Field(i).Name, field.Kind())
 		}

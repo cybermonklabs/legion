@@ -17,7 +17,7 @@ import { asUser } from "./users";
 function commentPageRead(url: URL, issueKey: string): boolean {
   return (
     url.pathname === `/api/v1/issues/${issueKey}/comments` &&
-    url.searchParams.get("order") === "conversation" &&
+    url.searchParams.get("order") === "activity" &&
     !url.searchParams.has("artifact")
   );
 }
@@ -42,7 +42,7 @@ test("older ask and handoff controls keep their original elements and local stat
     { summary: "The reader expanded this handoff." },
     actor
   );
-  await tenAtATime(25, (index) => createComment(issue.key, { body: `Newer root ${index}` }));
+  await tenAtATime(100, (index) => createComment(issue.key, { body: `Newer root ${index}` }));
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1_440 } });
   const nextCaptured = Promise.withResolvers<CommentThreadPage>();
   const releaseNext = Promise.withResolvers<void>();
@@ -60,7 +60,7 @@ test("older ask and handoff controls keep their original elements and local stat
     );
     await page.goto(`/issues/${issue.key}/conversation`);
     const cards = page.getByRole("list", { name: "Conversation turns" }).locator(":scope > li");
-    await expect(cards).toHaveCount(27);
+    await expect(cards).toHaveCount(102);
     await expect(page.getByText("Loading older comments…", { exact: true })).toHaveCount(0);
     expect(
       traffic.gets.filter((path) => commentPageRead(new URL(path, page.url()), issue.key))
@@ -84,9 +84,7 @@ test("older ask and handoff controls keep their original elements and local stat
     await hold.focus();
     await expect(hold).toBeFocused();
 
-    await createComment(issue.key, { body: "A new root makes another page." }, { login: "bob" });
-    const older = page.getByRole("button", { name: "Load older conversations" });
-    await older.evaluate((button: HTMLButtonElement) => button.click());
+    await createComment(issue.key, { body: "Root 101 makes another page." }, { login: "bob" });
     const next = await nextCaptured.promise;
     expect(next.before).toBeNull();
     expect(next.threads).toHaveLength(1);
@@ -107,7 +105,7 @@ test("older ask and handoff controls keep their original elements and local stat
     );
 
     releaseNext.resolve();
-    await expect(cards).toHaveCount(28);
+    await expect(cards).toHaveCount(103);
     expect(await originalChoice.evaluate((node) => node.isConnected)).toBe(true);
     expect(await originalSummary.evaluate((node) => node.isConnected)).toBe(true);
     await expect(hold).toBeChecked();
@@ -131,7 +129,7 @@ test("a thread omitted by a complete non-atomic refetch keeps its original Reply
   const oldest = await createComment(issue.key, {
     body: "Keep this thread while its activity moves.",
   });
-  await tenAtATime(25, (index) => createComment(issue.key, { body: `Standing root ${index}` }));
+  await tenAtATime(100, (index) => createComment(issue.key, { body: `Standing root ${index}` }));
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1_440 } });
   const laterAsked = Promise.withResolvers<void>();
   const releaseLaterRead = Promise.withResolvers<void>();
@@ -179,8 +177,7 @@ test("a thread omitted by a complete non-atomic refetch keeps its original Reply
     );
     await page.goto(`/issues/${issue.key}/conversation`);
     const cards = page.getByRole("list", { name: "Conversation turns" }).locator(":scope > li");
-    await page.getByRole("button", { name: "Load older conversations" }).click();
-    await expect(cards).toHaveCount(26);
+    await expect(cards).toHaveCount(101);
     await expect(page.getByText("Loading older comments…", { exact: true })).toHaveCount(0);
     expect(
       traffic.gets.filter((path) => commentPageRead(new URL(path, page.url()), issue.key))
@@ -201,7 +198,7 @@ test("a thread omitted by a complete non-atomic refetch keeps its original Reply
     );
     const first = await firstCaptured.promise;
     expect(first.before).not.toBeNull();
-    expect(first.threads).toHaveLength(25);
+    expect(first.threads).toHaveLength(100);
     expect(first.threads?.some((row) => row.comment.id === oldest.id)).toBe(false);
     expect(first.threads?.some((row) => row.comment.id === trigger.id)).toBe(true);
     await laterAsked.promise;
@@ -238,7 +235,7 @@ test("a thread omitted by a complete non-atomic refetch keeps its original Reply
     expect(await original.evaluate((node) => node.isConnected)).toBe(true);
     await expect(field).toBeFocused();
     await expect(field).toHaveValue("Keep these words and keep typing");
-    await expect(cards).toHaveCount(27);
+    await expect(cards).toHaveCount(102);
   } finally {
     releaseLaterRead.resolve();
     releaseFinal.resolve();

@@ -53,6 +53,7 @@ go_library(
         "legacy_subjects_log.go",
         "legion_agents.go",
         "legion_handoff.go",
+        "legion_key_policy.go",
         "listener_durable_names.go",
         "main.go",
         "merge_state.go",
@@ -225,6 +226,7 @@ _LISTENER_DEFS = {
     "default": [],
     "prompt": _PROMPT_DEFS,
     "silent_cut": _PROMPT_DEFS + [("main.silentCutPingIntervalBuild", "250ms")],
+    "held_interest_scan": _PROMPT_DEFS + [("main.interestScanIdleBuild", "1000h")],
     "short_grant": _PROMPT_DEFS + [("main.copiedBucketNoGrantBackoffBuild", "100ms")],
     "short_budget": _PROMPT_DEFS + [("main.sendRequestBudgetBuild", "350ms")],
     "held_windows": _PROMPT_DEFS + [
@@ -396,6 +398,14 @@ go_binary(
 
 # keep
 go_binary(
+    name = "listener_test_held_interest_scan",
+    embed = [":listener_lib"],
+    race = "off",
+    x_defs = {key: value for key, value in _LISTENER_DEFS["held_interest_scan"]},
+)
+
+# keep
+go_binary(
     name = "listener_test_short_grant",
     embed = [":listener_lib"],
     race = "off",
@@ -558,6 +568,7 @@ _LISTENER_TEST_DATA = glob(
     ":listener_test_armed",
     ":listener_test_fast_health_held_windows",
     ":listener_test_held_bounds",
+    ":listener_test_held_interest_scan",
     ":listener_test_held_request_wait",
     ":listener_test_held_windows",
     ":listener_test_observation",
@@ -573,6 +584,8 @@ _LISTENER_TEST_DATA = glob(
     "//packages/contracts:fixtures/dispatch-targeted-delivery.json",
     "//packages/contracts:fixtures/envoy-session-no-interests.json",
     "//packages/contracts:fixtures/relay-too-large-notice.json",
+    "//packages/contracts:fixtures/takeover-host-frames.json",
+    "//packages/daemon/internal/notify:testdata/publish/403-reserved-key.json",
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
@@ -603,6 +616,10 @@ go_test(
         "brokerauth_rig_test.go",
         "brokerauth_test.go",
         "bucket_age_warn_test.go",
+        "caller_key_family_test.go",
+        "caller_key_policy_test.go",
+        "caller_key_takeover_test.go",
+        "caller_key_test.go",
         "caller_loss_test.go",
         "caller_record_test.go",
         "callers_loss_recovery_test.go",
@@ -709,6 +726,7 @@ go_test(
         "grant_test.go",
         "healthz_close_ping_test.go",
         "healthz_hook_stall_test.go",
+        "healthz_incomplete_read_test.go",
         "healthz_jetstream_stall_test.go",
         "healthz_readyz_gate_test.go",
         "healthz_readyz_test.go",
@@ -1100,6 +1118,7 @@ go_test(
         "stream_replicas_test.go",
         "subject_not_deployed_routes_test.go",
         "sweep_phase_test.go",
+        "takeover_host_fixture_test.go",
         "task_subagent_send_test.go",
         "test_build_test.go",
         "testmain_test.go",
@@ -1260,6 +1279,7 @@ go_tagged_test(
     name = "listener_serverchange_test",
     size = "medium",
     of = "listener_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_serverchange_test.tsv",
     deadline = 150,
     services = [],
     tag = "serverchange",

@@ -26,10 +26,7 @@ def _fault_test(name, binaries, package, data, tests, env):
         ],
         data = [binaries] + data,
         env = env,
-        tags = [
-            "block-network",
-            "merge-group-placement",
-        ],
+        tags = ["block-network"],
         test = ":forced-order.sh",
         tools = ["jq"],
     )

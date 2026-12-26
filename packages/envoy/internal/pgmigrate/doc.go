@@ -28,8 +28,7 @@
 // time under -race. The stores' tests run [Load] on the embedded sets. At boot
 // [ExecNonTransactional] reads a pending marked statement with this package's own scanner of
 // Postgres's SQL (scanConcurrentIndex) when its turn comes, so a bad statement can fail at its
-// turn after earlier pending Dispatch migrations have applied. When a marked broker migration is
-// pending, the broker parses the set with [Load] before applying any migration.
+// turn after earlier pending migrations have applied.
 //
 // Both stores embed with all:, which includes names starting with an underscore or a dot.
 // An embedded editor swap file therefore fails the load until it is removed and the binary is
@@ -180,7 +179,7 @@
 // or directive line that differs, with the base's where it has one, asks for a new migration and
 // offers no replaces line. So a marker line that changes from a line feed to CRLF is refused,
 // although the runner reads both as marked: it reads line 1 up to its line feed less one carriage
-// return ([NonTransactionalHeader]), so a second carriage return, or another byte after one on that
+// return (nonTransactionalHeader), so a second carriage return, or another byte after one on that
 // line, makes it read the file as unmarked. The broker's store keeps the replaces rule alone
 // ([ReplacesRule]), so an edit there passes with its replaces lines. Edits of Dispatch migrations
 // that changed a statement and took replaces lines, such as

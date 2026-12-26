@@ -474,11 +474,6 @@ stop working at once.
   check's words moved after the result was recorded. Adding, changing or removing only the check's
   `branches` does not move its words.
   A retracted result shows as retracted with its reason, and counts as no evidence.
-  A result can name the request its attempt answered (`dispatch result --request-id step/<id>` or
-  `delivery/<id>`); Dispatch then numbers the attempt under that request and check
-  (`attempt_id`, `<request id>/<check issue>/<check block id>/<n>`). A result recorded with
-  `--no-ran` says the check did not run: its verdict is fail and it carries `ran: false`.
-  `result.recorded` carries each of these where the result has it.
   If the project requires approval and Verification has an approved version, the list uses the latest approved version. Checks in a later draft count only after approval.
   These same answers decide whether an issue with merged work can [close](#statuses).
 
@@ -518,34 +513,19 @@ stop working at once.
     fixed.
 - **Plan** is the issue's plan document, the plan review's approval, and each plan task the
   document marks, with the requirements that task serves and the tasks it needs.
-- **Steps** lists each task of the issue: first the tasks of the issue's newest plan, in the plan's
-  order, then each other task that ran, in the order each first ran. Where the records of the
-  issue's newest run name an experiment, the tab shows `Experiment <experiment>: variant <variant>`
-  once above its tasks. A task of the plan shows the tasks it needs, or **Needs not recorded**
-  where the plan Dispatch holds does not record them. It shows each step the plan gives it, with
-  where that step stands: **not started**, **running**, **passed**, **failed**, **stopped**, or
-  Dispatch's own word for a state this page does not know. Under that, each task has one table of
-  its runs: each run of a step with its role, type, agent, model, attempt, start, end and result.
-  A task none of whose steps has run says so in place of the table, for example **No step of task
-  b has run yet.** A step that ran twice, after a review sent its task back, has a row for each
-  run, and the second reads attempt 2; a run that failed or stopped and sent its task back says
-  which step it returned to. A run that has not ended reads **running**, and a field Legion did
-  not record reads `—`. Legion's daemon writes these records, and the tab only reads them. An
-  issue with no plan and no run reads **No step of this issue has run in Legion.**
+  Open **Steps and runs** inside a task to see its planned steps, their current states, and one
+  table row for every run. The table shows the role, agent, model, attempt, start, end, and
+  result. A task with no runs says so. Open **Other task runs** to see records that do not match
+  a card in the current plan. A saved Steps address opens Plan at the task it names or at the
+  task of the newest run.
 - **Conversation** is the issue's conversations, one card each: every ask with its replies and
   its answer, every comment thread with its replies, every message thread with its replies. The
-  conversation with the newest reply is at the top, so a thread rises when someone answers it.
-  Scroll to the oldest card shown to load older conversations. **All**, **Open** and **Closed**
-  filter the cards: an ask is Closed once it is answered, resolved or retracted, a comment thread once
+  conversation with the newest reply is at the top, so a thread rises when someone answers it,
+  and the whole list is there however old a conversation is. **All**, **Open** and **Closed**
+  filter it: an ask is Closed once it is answered, resolved or retracted, a comment thread once
   it is resolved or its suggestion is accepted or rejected, and a message thread is never
   closed. The filter opens on **All** every visit. A conversation holding something you have
   not read is marked **New**, and **Jump to latest** counts those and takes you to the top.
-- **Threads** lists the issue's discussions by their latest activity.
-  Filter the list with **Mine**, **Waiting on me**, **All**, or **Agents**.
-  The number next to Threads counts the discussions in **Waiting on me**.
-  Open a thread to read it, reply, or answer its question.
-  On a phone, use **Back to the list** to choose another thread.
-  Use **New thread** to send an agent a new message.
 - **Children** lists the issue's child issues, each with its status, how much of its own tree is
   done, and its latest activity.
 - **Artifacts** lists the issue's documents and files, with a count. Pick a file, or drop one on the
@@ -569,9 +549,8 @@ stop working at once.
   instead of listing nothing. An issue nobody has worked reads **No one has worked this issue
   yet.**
 
-Press `t` and then `s`, `k`, `p`, `e`, `c`, `t`, `h`, `a`, `v`, `d`, or `o` to switch to Spec,
-Verification, Plan, Steps, Conversation, Threads, Children, Artifacts, Activity, Decisions, or
-Collaborators.
+Press `t` and then `s`, `k`, `p`, `c`, `h`, `a`, `v`, `d`, or `o` to switch to Spec,
+Verification, Plan, Conversation, Children, Artifacts, Activity, Decisions, or Collaborators.
 
 An issue with no Verification document, or no plan document, shows on that tab the
 `dispatch artifact` command that makes one.

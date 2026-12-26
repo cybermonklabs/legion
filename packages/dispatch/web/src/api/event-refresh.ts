@@ -1417,8 +1417,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { queryKey: ["artifacts", key] },
       { queryKey: ["comments", key] },
       issueSummaryOf(key, event),
-      { exact: true, queryKey: ["issue", key, "coverage"] },
-      { exact: true, queryKey: ["issue", key, "results"] }
+      { queryKey: ["issue", key, "coverage"] },
+      { queryKey: ["issue", key, "results"] }
     );
     if (event.type === "artifact.version") {
       const artifactId = event.payload.artifact_id;
@@ -1481,18 +1481,18 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (event.type === "result.recorded" || event.type === "result.retracted") {
-    targets.push({ exact: true, queryKey: ["issue", key, "results"] });
+    targets.push({ queryKey: ["issue", key, "results"] });
     if (event.payload.issue && event.payload.issue !== key) {
-      targets.push({ exact: true, queryKey: ["issue", event.payload.issue, "results"] });
+      targets.push({ queryKey: ["issue", event.payload.issue, "results"] });
     }
     return targets;
   }
   if (event.type === "check.state_changed") {
-    targets.push({ exact: true, queryKey: ["issue", key, "results"] });
+    targets.push({ queryKey: ["issue", key, "results"] });
     return targets;
   }
   if (event.type === "issue.pull_request_attribution_changed" || event.type === "deploy.recorded") {
-    targets.push({ exact: true, queryKey: ["issue", key, "results"] });
+    targets.push({ queryKey: ["issue", key, "results"] });
     return targets;
   }
   if (isAskEvent(event)) {
@@ -1505,10 +1505,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     if (event.type === "ask.follower_added" || event.type === "ask.follower_removed") {
       return targets;
     }
-    targets.push(
-      { queryKey: ["asks", key] },
-      { queryKey: ["comments", key, "conversation-unread"] }
-    );
+    targets.push({ queryKey: ["asks", key] });
     targets.push({ queryKey: ["decisions", key] });
     if (movesOpenAsks(event)) {
       targets.push({ queryKey: projectsKey }, pinnedRow(key));
@@ -1525,7 +1522,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "block.repaired" || event.type === "block.invalid") {
     targets.push(
       { queryKey: ["asks", key] },
-      { queryKey: ["comments", key, "conversation-unread"] },
       { queryKey: projectsKey },
       ...INBOX_AND_ASK_COUNTS,
       pinnedRow(key)

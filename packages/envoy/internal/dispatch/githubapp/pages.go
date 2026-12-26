@@ -271,35 +271,20 @@ func (c *Client) WorkflowPath(ctx context.Context, token, owner, repo, workflow 
 	return answer.Path, nil
 }
 
-// WorkflowRunsPageSize is the page size of a listing of workflow runs whose caller names no other.
-const WorkflowRunsPageSize = 10
-
-// MaxWorkflowRunsPage is the largest page a listing of workflow runs asks for. One run's object is
-// about 13 KB on average and more with a long commit message, so a listing of pages larger than
-// WorkflowRunsPageSize reads each page within PollResponseLimit rather than the 1 MiB bound.
-const MaxWorkflowRunsPage = 50
+const workflowRunsPageSize = 10
 
 // ListWorkflowRuns lists runs in a created window, of the runs event started where event is not
-// empty and of every event where it is, perPage runs to a page (WorkflowRunsPageSize where perPage
-// is not positive, and at most MaxWorkflowRunsPage). When splitAt is nonnegative and the first page
-// reports more runs, it stops after that page so the caller can narrow the window without paying
-// to fetch the remaining pages. before, where it is not nil, runs before each page's token is
-// minted, and an error it answers ends the listing as a failed page does, with no mint for that
-// page.
-func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow, event string, since, until time.Time, perPage, splitAt int, before func() error, retry PageRetry, decode ActionsPageDecode) (int, error) {
+// empty and of every event where it is. When splitAt is nonnegative and the first page reports
+// more runs, it stops after that page so the caller can narrow the window without paying to fetch
+// the remaining pages. before, where it is not nil, runs before each page's token is minted, and
+// an error it answers ends the listing as a failed page does, with no mint for that page.
+func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow, event string, since, until time.Time, splitAt int, before func() error, retry PageRetry, decode ActionsPageDecode) (int, error) {
 	created := since.UTC().Format(time.RFC3339) + ".." + until.UTC().Format(time.RFC3339)
 	path := RepoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow) + "/runs?created=" + url.QueryEscape(created)
 	if event != "" {
 		path += "&event=" + url.QueryEscape(event)
 	}
-	if perPage <= 0 {
-		perPage = WorkflowRunsPageSize
-	}
-	var limit int64
-	if perPage > WorkflowRunsPageSize {
-		limit = PollResponseLimit
-	}
-	return c.listActionsPages(ctx, owner, repo, path, "workflow runs", min(perPage, MaxWorkflowRunsPage), splitAt, limit, false, before, retry, decode)
+	return c.listActionsPages(ctx, owner, repo, path, "workflow runs", workflowRunsPageSize, splitAt, false, before, retry, decode)
 }
 
 // ListWorkflowRunsAtHead lists the runs of workflow that event started at headSHA, and requires a
@@ -307,7 +292,7 @@ func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow, ev
 func (c *Client) ListWorkflowRunsAtHead(ctx context.Context, owner, repo, workflow, event, headSHA string, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow) + "/runs?event=" + url.QueryEscape(event) + "&head_sha=" + url.QueryEscape(headSHA)
 	what := fmt.Sprintf("%s runs of %s/%s at %s", event, owner, repo, headSHA)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, WorkflowRunsPageSize, -1, 0, true, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, workflowRunsPageSize, -1, true, nil, retry, decode)
 	return err
 }
 
@@ -315,7 +300,7 @@ func (c *Client) ListWorkflowRunsAtHead(ctx context.Context, owner, repo, workfl
 func (c *Client) ListWorkflowRunJobs(ctx context.Context, owner, repo string, runID int64, perPage int, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/jobs?filter=latest", runID)
 	what := fmt.Sprintf("jobs of %s/%s run %d", owner, repo, runID)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, false, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, false, nil, retry, decode)
 	return err
 }
 
@@ -323,7 +308,7 @@ func (c *Client) ListWorkflowRunJobs(ctx context.Context, owner, repo string, ru
 func (c *Client) ListWorkflowRunAttemptJobs(ctx context.Context, owner, repo string, runID int64, attempt, perPage int, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/attempts/%d/jobs", runID, attempt)
 	what := fmt.Sprintf("jobs of %s/%s run %d attempt %d", owner, repo, runID, attempt)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, true, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, true, nil, retry, decode)
 	return err
 }
 
@@ -336,7 +321,7 @@ func (c *Client) ListWorkflowRunArtifacts(ctx context.Context, owner, repo strin
 		path += "?name=" + url.QueryEscape(name)
 		what += fmt.Sprintf(" named %q", name)
 	}
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, true, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, true, nil, retry, decode)
 	return err
 }
 
@@ -346,7 +331,7 @@ type ActionsPageStatusError struct{ *StatusError }
 
 func (e *ActionsPageStatusError) Unwrap() error { return e.StatusError }
 
-func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what string, perPage, splitAt int, limit int64, whole bool, before func() error, retry PageRetry, decode ActionsPageDecode) (int, error) {
+func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what string, perPage, splitAt int, whole bool, before func() error, retry PageRetry, decode ActionsPageDecode) (int, error) {
 	if c == nil {
 		return 0, ErrNoAppKey
 	}
@@ -362,7 +347,7 @@ func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what s
 		if err != nil {
 			return nil, false, fmt.Errorf("mint installation token for %s (page %d): %w", what, page, err)
 		}
-		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: limit}, retry)
+		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, retry)
 		if err == nil && status != http.StatusOK {
 			err = &ActionsPageStatusError{&StatusError{Status: status, Body: string(body)}}
 		}
@@ -485,49 +470,90 @@ func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha st
 	})
 }
 
-// ErrCommitPageUndecodable marks a page of a pull request's commits whose body does not decode as
-// GitHub's commit list: PullRequestCommitMessages wraps it beside the decoder's error, and its
-// words open that error's text ("decode commits of PR #<n> page <p>: <the decoder's error>"). The
-// same read meets the same body again, so the delivery attribution counts it among the commit
-// reads GitHub refuses for good.
+// ErrCommitPageUndecodable marks a page of commits whose body does not decode as GitHub's commit
+// list or comparison: PullRequestCommits and CompareCommits wrap it beside the decoder's error,
+// and its words open that error's text ("decode commits of PR #<n> page <p>: <the decoder's
+// error>"). The same read meets the same body again, so the delivery attribution counts it among
+// the commit reads GitHub refuses for good.
 var ErrCommitPageUndecodable = errors.New("decode commits")
 
-// PullRequestCommitMessages reads messages in commit order. The request count
-// includes a page that failed to read, but not a token mint that failed before it.
-func (c *Client) PullRequestCommitMessages(ctx context.Context, owner, repo string, number, maxPages int, limit int64, token func() (string, error), retry PageRetry) ([]string, int, error) {
-	if c == nil {
-		return nil, 0, ErrNoAppKey
+// CommitList is the commits one read of GitHub listed, in commit order: their messages, the SHA
+// of the last (Last), "" where it listed none, and the pages it read, a page that failed to read
+// included but not a token mint that failed before it.
+type CommitList struct {
+	Messages []string
+	Last     string
+	Pages    int
+}
+
+type listedCommit struct {
+	SHA    string `json:"sha"`
+	Commit struct {
+		Message string `json:"message"`
+	} `json:"commit"`
+}
+
+func (l *CommitList) add(commits []listedCommit) {
+	for _, commit := range commits {
+		l.Messages = append(l.Messages, commit.Commit.Message)
+		l.Last = commit.SHA
 	}
-	path := RepoPath(owner, repo) + fmt.Sprintf("/pulls/%d/commits", number)
-	var messages []string
-	var read int
+}
+
+// PullRequestCommits reads the commits GitHub lists for pull request number, the commits of its
+// current head, at most maxPages pages of 100.
+func (c *Client) PullRequestCommits(ctx context.Context, owner, repo string, number, maxPages int, limit int64, token func() (string, error), retry PageRetry) (CommitList, error) {
+	return c.readCommits(ctx, RepoPath(owner, repo)+fmt.Sprintf("/pulls/%d/commits", number), fmt.Sprintf("PR #%d", number), maxPages, limit, token, retry,
+		func(body []byte) ([]listedCommit, error) {
+			var commits []listedCommit
+			err := json.Unmarshal(body, &commits)
+			return commits, err
+		})
+}
+
+// CompareCommits reads the commits of head that base does not hold, GitHub's three-dot comparison
+// (`GET /repos/{o}/{r}/compare/{base}...{head}`), at most maxPages pages of 100: the commits of a
+// pull request whose head is head and whose base branch is base, named by the head itself, which
+// a pull request's own list (PullRequestCommits) is not. GitHub pages a comparison only when asked
+// for pages, and answers at most 250 commits otherwise.
+func (c *Client) CompareCommits(ctx context.Context, owner, repo, base, head string, maxPages int, limit int64, token func() (string, error), retry PageRetry) (CommitList, error) {
+	path := RepoPath(owner, repo) + "/compare/" + url.PathEscape(base) + "..." + url.PathEscape(head)
+	return c.readCommits(ctx, path, base+"..."+head, maxPages, limit, token, retry,
+		func(body []byte) ([]listedCommit, error) {
+			var comparison struct {
+				Commits []listedCommit `json:"commits"`
+			}
+			err := json.Unmarshal(body, &comparison)
+			return comparison.Commits, err
+		})
+}
+
+func (c *Client) readCommits(ctx context.Context, path, what string, maxPages int, limit int64, token func() (string, error), retry PageRetry, decode func([]byte) ([]listedCommit, error)) (CommitList, error) {
+	if c == nil {
+		return CommitList{}, ErrNoAppKey
+	}
+	var list CommitList
 	err := c.walkPages(path, pageWalk{perPage: 100, maxPages: maxPages}, func(target string, page int) (*github.Response, bool, error) {
 		current, err := token()
 		if err != nil {
-			return nil, false, fmt.Errorf("mint installation token for %s/%s PR #%d commits page %d: %w", owner, repo, number, page, err)
+			return nil, false, fmt.Errorf("mint installation token for the commits of %s page %d: %w", what, page, err)
 		}
-		read++
+		list.Pages++
 		body, status, _, response, err := c.readListPage(ctx, current, target, restOptions{scope: c.TokenScope(current), limit: limit}, retry)
 		if err == nil {
 			err = checkStatus(status, body)
 		}
 		if err != nil {
-			return nil, false, fmt.Errorf("fetch commits of PR #%d page %d: %w", number, page, err)
+			return nil, false, fmt.Errorf("fetch commits of %s page %d: %w", what, page, err)
 		}
-		var commits []struct {
-			Commit struct {
-				Message string `json:"message"`
-			} `json:"commit"`
+		commits, err := decode(body)
+		if err != nil {
+			return nil, false, fmt.Errorf("%w of %s page %d: %w", ErrCommitPageUndecodable, what, page, ShownErr(err))
 		}
-		if err := json.Unmarshal(body, &commits); err != nil {
-			return nil, false, fmt.Errorf("%w of PR #%d page %d: %w", ErrCommitPageUndecodable, number, page, ShownErr(err))
-		}
-		for _, commit := range commits {
-			messages = append(messages, commit.Commit.Message)
-		}
+		list.add(commits)
 		return response, false, nil
 	})
-	return messages, read, err
+	return list, err
 }
 
 // ReviewRule is what a branch's pull_request rules require of reviews: the most approvals any of

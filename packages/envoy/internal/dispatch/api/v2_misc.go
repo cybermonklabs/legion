@@ -3,7 +3,6 @@ package api
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -13,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -21,10 +19,7 @@ import (
 )
 
 var (
-	sessionGroupMissingRefusal = apicode.Refusal{Condition: apicode.SessionGroupMissing, Code: apicode.SessionGroupNotFound}
 	goingRequestMissingRefusal = apicode.Refusal{Condition: apicode.GoingRequestMissing, Code: apicode.GoingRequestNotFound}
-	deployRunMissingRefusal    = apicode.Refusal{Condition: apicode.DeployRunMissing, Code: apicode.DeployRunNotFound}
-	runIDMalformedRefusal      = apicode.Refusal{Condition: apicode.RunIDMalformed, Code: apicode.RunIDInput}
 )
 
 var (
@@ -38,213 +33,18 @@ var (
 	goingAskerNamesNobodyRefusal    = apicode.Refusal{Condition: apicode.CredentialNamesNobody, Code: apicode.GoingAskerNamesNobody}
 	goingWordsBlankRefusal          = apicode.Refusal{Condition: apicode.GoingWordsBlank, Code: apicode.GoingInput}
 	bodyProjectMalformedRefusal     = apicode.Refusal{Condition: apicode.BodyProjectMalformed, Code: apicode.InvalidProject}
-	sessionGroupInvalidRefusal      = apicode.Refusal{Condition: apicode.SessionGroupInvalid, Code: apicode.SessionGroupInput}
-	sessionAlreadyGroupedRefusal    = apicode.Refusal{Condition: apicode.SessionAlreadyGrouped, Code: apicode.SessionInGroup}
-	sessionGroupNameHeldRefusal     = apicode.Refusal{Condition: apicode.SessionGroupNameHeld, Code: apicode.SessionGroupNameTaken}
-	sessionGroupNameTitledRefusal   = apicode.Refusal{Condition: apicode.SessionGroupNameTitled, Code: apicode.SessionGroupNameIsSessionTitle}
 )
-
-func sessionGroupWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(more, sessionGroupInvalidRefusal, sessionAlreadyGroupedRefusal, sessionGroupNameHeldRefusal, sessionGroupNameTitledRefusal)
-}
-
-var deliveryUnconfiguredRefusal = apicode.Refusal{Condition: apicode.DeliveryUnconfigured, Code: apicode.DeliveryNotConfigured}
-
-const sessionGroupText = "The Delivery page " +
-	"shows it as the Parent agent of every pull request whose first session it holds. Any signed-in person or " +
-	"agent writes one, a bearer naming its session in actor, and no event is appended; a credential scoped to " +
-	"one project is refused, since a group belongs to none."
-
-func v2SessionGroupIDs() *idRoute { return &idRoute{Reason: "a Delivery session group id"} }
 
 type agentsV2Query struct {
 	pageQuery
-	After  *string `query:"after"`
-	Before *string `query:"before"`
-}
-
-var lastSeenPosition = positionField{Field: "last_seen,session_id", Type: positionTimeAndID, Moves: true}
-
-type agentPosition struct {
-	lastSeen  int64
-	sessionID string
-}
-
-func readAgentPosition(name string, raw *string) (*agentPosition, error) {
-	if raw == nil {
-		return nil, nil
-	}
-	at, id, found := strings.Cut(*raw, ",")
-	when, err := time.Parse(time.RFC3339Nano, at)
-	if !found || err != nil {
-		return nil, errorf(apicode.PositionInvalid,
-			"%s reads the agents' %s, an RFC3339 time and a session id joined by a comma; %q is none", name, lastSeenPosition.Field, *raw)
-	}
-	return &agentPosition{lastSeen: when.UnixMilli(), sessionID: id}, nil
-}
-
-var agentRosterNotStoredRefusal = apicode.Refusal{Condition: apicode.AgentRosterNotStored, Code: apicode.DatabaseUnavailable}
-
-const agentRosterNotStoredRetryAfter = int(routeRosterTTL / time.Second)
-
-func agentsPageStatement(order, seen string, ranges ...string) string {
-	reads := make([]string, 0, len(ranges)+1)
-	page := make([]string, len(ranges))
-	source, total := "agent_roster", "coalesce(kept.sessions, 0)"
-	if seen != "" {
-		reads = append(reads, `seen as materialized (
-		select r.session_id, r.last_seen from agent_roster r where `+seen+`
-	)`)
-		source, total = "seen", "(select count(*) from seen)"
-	}
-	left := "$1::bigint"
-	for index, condition := range ranges {
-		name := fmt.Sprintf("range%d", index+1)
-		where := ""
-		if condition != "" {
-			where = "where " + condition
-		}
-		reads = append(reads, name+` as materialized (
-		select r.session_id, r.last_seen from `+source+` r `+where+`
-		order by `+order+`
-		limit `+left+`
-	)`)
-		page[index] = `select session_id, last_seen from ` + name
-		left += ` - (select count(*) from ` + name + `)`
-	}
-	return `
-	with ` + strings.Join(reads, `,
-	`) + `
-	select kept.sent_at, ` + total + `, listed.session, coalesce(listed.state, ''),
-	       coalesce(listed.open_asks, 0), listed.last_activity
-	from (values (true)) as one (present)
-	left join agent_roster_state kept on true
-	left join lateral (
-		select page.last_seen, page.session_id, roster.session, roster.state,
-		       activity.open_asks, activity.last_activity
-		from (` + strings.Join(page, ` union all `) + `) page
-		cross join lateral (
-			select k.session, k.state from agent_roster k where k.session_id = page.session_id offset 0
-		) roster
-		left join lateral (
-			select a.open_asks, a.last_activity from agent_activity a where a.session_id = page.session_id offset 0
-		) activity on true
-	) listed on true
-	order by listed.last_seen desc, listed.session_id collate "C"`
-}
-
-const (
-	agentsListOrder    = `r.last_seen desc, r.session_id collate "C"`
-	agentsReverseOrder = `r.last_seen, r.session_id collate "C" desc`
-)
-
-type agentsPageStatements struct {
-	every, seen string
-}
-
-func agentsPages(order string, params int, ranges ...string) agentsPageStatements {
-	return agentsPageStatements{
-		every: agentsPageStatement(order, "", ranges...),
-		seen:  agentsPageStatement(order, agentsSeenClause(params+1), ranges...),
-	}
-}
-
-var (
-	agentsFirstPage = agentsPages(agentsListOrder, 1, "")
-	agentsPageAfter = agentsPages(agentsListOrder, 3,
-		`r.last_seen = $2::bigint and r.session_id collate "C" > $3::text`,
-		`r.last_seen < $2::bigint`)
-	agentsPageBefore = agentsPages(agentsReverseOrder, 3,
-		`r.last_seen = $2::bigint and r.session_id collate "C" < $3::text`,
-		`r.last_seen > $2::bigint`)
-	agentsPageBetween = agentsPages(agentsListOrder, 5,
-		`r.last_seen = $2::bigint and r.session_id collate "C" > $3::text and r.session_id collate "C" < $5::text and $2::bigint = $4::bigint`,
-		`r.last_seen = $2::bigint and r.session_id collate "C" > $3::text and $2::bigint > $4::bigint`,
-		`r.last_seen < $2::bigint and r.last_seen > $4::bigint`,
-		`r.last_seen = $4::bigint and r.session_id collate "C" < $5::text and $2::bigint > $4::bigint`)
-)
-
-func pageOfAgents(limit int, after, before *agentPosition, seen *agentsSeen) (string, []any) {
-	var statements agentsPageStatements
-	var binds []any
-	switch {
-	case after != nil && before != nil:
-		statements, binds = agentsPageBetween, []any{limit, after.lastSeen, after.sessionID, before.lastSeen, before.sessionID}
-	case after != nil:
-		statements, binds = agentsPageAfter, []any{limit, after.lastSeen, after.sessionID}
-	case before != nil:
-		statements, binds = agentsPageBefore, []any{limit, before.lastSeen, before.sessionID}
-	default:
-		statements, binds = agentsFirstPage, []any{limit}
-	}
-	if seen == nil {
-		return statements.every, binds
-	}
-	return statements.seen, append(binds, seen.viewer, seen.podIDs, seen.podOwners, seen.person)
 }
 
 func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
-	query := v2Query[agentsV2Query](r)
-	after, err := readAgentPosition("after", query.After)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	before, err := readAgentPosition("before", query.Before)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	roster, ok := s.agentsRoster(w, r, true)
+	rows, ok := s.agentRows(w, r)
 	if !ok {
 		return
 	}
-	seen, err := s.agentsPageSeen(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	statement, binds := pageOfAgents(query.Limit, after, before, seen)
-	rows, err := s.deps.Store.Pool.Query(r.Context(), statement, binds...)
-	if err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read a page of agent_roster: %w", err))
-		return
-	}
-	defer rows.Close()
-	var kept *time.Time
-	var total int
-	items := make([]agentResponse, 0, query.Limit)
-	for rows.Next() {
-		var session []byte
-		var state string
-		var activity agentActivity
-		if err := rows.Scan(&kept, &total, &session, &state, &activity.openAsks, &activity.lastActivity); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("scan a page of agent_roster: %w", err))
-			return
-		}
-		if session == nil {
-			continue
-		}
-		var listed envoy.Session
-		if err := json.Unmarshal(session, &listed); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("decode a session of agent_roster: %w", err))
-			return
-		}
-		listed.State = state
-		items = append(items, agentAnswerRow(listed, activity))
-	}
-	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read a page of agent_roster: %w", err))
-		return
-	}
-	if kept == nil || kept.Before(roster.sent) {
-		refusal := errorf(apicode.DatabaseUnavailable,
-			"the agent list the listener answered could not be stored; try again in a moment")
-		refusal.retryAfter = agentRosterNotStoredRetryAfter
-		s.writeHandlerError(w, r, refusal)
-		return
-	}
-	WriteJSON(w, http.StatusOK, newPage(items, total, query.pageQuery))
+	WriteJSON(w, http.StatusOK, pageOf(rows, v2Query[agentsV2Query](r).pageQuery))
 }
 
 type sessionAnswersV2Query struct {
@@ -385,7 +185,14 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"the reader's visibility, counted up to %d (a q with neither counts none), and the reachable hits that "+
 	"count leaves out, an issue named by key or a meaning hit, so total may exceed the cap (total_capped says "+
 	"the count stopped at its cap, so more match), and reachable, how many the pages can reach "+
-	"(each list's best %d of each kind). A comment's, a message's and an ask's hit carries author, "+
+	"(each list's best %d of each kind, and each issue added above its own document). A search of the "+
+	"present, keywords_only=true too, ranks an issue directly above the highest-ranked of its own documents "+
+	"that are hits, unless it already ranks higher, and, where the server sets DISPATCH_SEARCH_ADDED_ISSUES=on "+
+	"(off by default), adds there, as a row of kind issue, an issue that is "+
+	"not itself a hit, where the issue meets status=, author=, from and to and q writes no \"phrase\", -word "+
+	"or OR, since the issue's own text is not read to test it against them; where one or more of those "+
+	"documents are on the page, the issue's snippet is the matched passage of the highest-ranked of them on "+
+	"the page, not its title. A comment's, a message's and an ask's hit carries author, "+
 	"the actor that wrote it. Only items of the projects the caller's credential may read now match at all: an "+
 	"item of a project it may not read is in no page, no total and no ranking. A q that is one issue key - "+
 	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
@@ -592,29 +399,6 @@ func (s *server) listDashboardBuildsV2(w http.ResponseWriter, r *http.Request) {
 		builds[index] = dashboardBuildV2{Entry: entry, Serving: entry == s.deps.DashboardEntry}
 	}
 	WriteJSON(w, http.StatusOK, pageOf(builds, v2Query[dashboardBuildsV2Query](r).pageQuery))
-}
-
-func (s *server) createSessionGroupV2(w http.ResponseWriter, r *http.Request) {
-	s.createDeliverySessionGroupFrom(w, r, v2Body[createDeliverySessionGroupInput](r))
-}
-
-func (s *server) requireSessionGroupV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "session group", `select exists (select 1 from delivery_session_groups where id = $1::uuid)`,
-		errorf(apicode.SessionGroupNotFound, "no session group %s", id))
-}
-
-func (s *server) deleteSessionGroupV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireSessionGroupV2(w, r, r.PathValue("id")) {
-		return
-	}
-	s.deleteDeliverySessionGroupAs(w, r, v2Body[actorInput](r))
-}
-
-func (s *server) updateSessionGroupV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireSessionGroupV2(w, r, r.PathValue("id")) {
-		return
-	}
-	s.updateDeliverySessionGroupFrom(w, r, v2Body[updateDeliverySessionGroupInput](r))
 }
 
 func (s *server) postMarkdownRoundTripV2(w http.ResponseWriter, r *http.Request) {

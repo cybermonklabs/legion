@@ -3,7 +3,6 @@ import {
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
-import { Button } from "@legion/design/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { runningBuild } from "../../api/build";
@@ -11,7 +10,15 @@ import { REQUEST_DEADLINE_MS } from "../../api/client";
 import { subscribeReload } from "../../api/event-compatibility";
 import { useFootInset } from "../../hooks/useFootInset";
 import { beginRead, endRead } from "../../lib/read-observation";
-import { borderStrong, surfaceBg, textSecondaryOnSurface } from "../../theme/shell-classes";
+import {
+  borderStrong,
+  dismissButtonText,
+  focusVisibleRing,
+  primaryButtonBg,
+  primaryButtonHoverBg,
+  surfaceBg,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import { writeStorage } from "../writes/write-storage";
 import { reloadAfterSave, UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
 
@@ -29,6 +36,12 @@ interface NavigateEvent extends Event {
 interface Navigation {
   addEventListener(type: "navigate", listener: (event: NavigateEvent) => void): void;
   removeEventListener(type: "navigate", listener: (event: NavigateEvent) => void): void;
+}
+
+declare global {
+  interface Window {
+    readonly navigation?: Navigation;
+  }
 }
 
 async function deploymentChanged(): Promise<boolean> {
@@ -196,7 +209,7 @@ declare global {
 }
 
 export function installChunkFailureRecovery(): () => void {
-  const { navigation }: Window & { readonly navigation?: Navigation } = window;
+  const navigation = window.navigation;
   window.addEventListener("beforeunload", markPageLeaving);
   navigation?.addEventListener("navigate", markPageLeavingForAnotherDocument);
   window.addEventListener("pagehide", spendAskedChunkReload);
@@ -331,7 +344,7 @@ export function DeploymentResilience(): ReactNode {
   return (
     <section
       aria-label="A new version is available"
-      className={`fixed right-4 bottom-[calc(var(--foot-layer-inset,0px)_+_1rem)] left-4 z-(--layer-notice) mx-auto flex max-w-md items-center justify-between gap-3 rounded-lg border p-3 shadow-lg ${surfaceBg} ${borderStrong}`}
+      className={`fixed right-4 bottom-[calc(var(--foot-layer-inset,0px)_+_1rem)] left-4 z-50 mx-auto flex max-w-md items-center justify-between gap-3 rounded-xl border p-3 shadow-lg ${surfaceBg} ${borderStrong}`}
       ref={bannerRef}
       role="status"
     >
@@ -341,20 +354,24 @@ export function DeploymentResilience(): ReactNode {
           : "A new version is available - Reload to receive all updates"}
       </p>
       <div className="flex shrink-0 items-center gap-2">
-        <Button onClick={reload.press} type="button" variant="primary">
+        <button
+          className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
+          onClick={reload.press}
+          type="button"
+        >
           Reload
-        </Button>
-        <Button
+        </button>
+        <button
           aria-label="Dismiss update notice"
+          className={`rounded-lg p-1.5 text-sm ${dismissButtonText} focus-visible:ring-2 ${focusVisibleRing}`}
           onClick={() => {
             dismissed.current = true;
             setUpdateAvailable(false);
           }}
           type="button"
-          variant="ghost"
         >
           Dismiss
-        </Button>
+        </button>
       </div>
     </section>
   );

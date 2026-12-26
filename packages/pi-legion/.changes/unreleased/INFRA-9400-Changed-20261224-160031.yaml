@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-    A vendor base trial file may list one arm: every issue of the assignee then gets it. It may also set `holdbackEndsAt`: from that time until `endsAt` every issue of the assignee gets the vendor arm, so a holdback ends on its date with no edit. A request that gets the vendor prompt when its run started without it, as after the holdback end, adds a journal entry with the vendor arm; a run that started with the vendor prompt keeps it, and its record, to the run's end.
-time: 2026-12-24T16:00:31Z
-custom:
-    Issue: INFRA-9400

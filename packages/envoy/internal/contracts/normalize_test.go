@@ -2881,22 +2881,13 @@ func TestSlackSummary(t *testing.T) {
 func TestSlackPayload(t *testing.T) {
 	t.Parallel()
 	longText := strings.Repeat("a", 3000)
-	elevenFiles := make([]any, 11)
-	wantTen := make([]map[string]string, 10)
-	for i := range elevenFiles {
-		id := fmt.Sprintf("F%010d", i)
-		elevenFiles[i] = map[string]any{"id": id}
-		if i < 10 {
-			wantTen[i] = map[string]string{"id": id}
-		}
-	}
 	tests := []struct {
 		name        string
 		body        map[string]any
 		want        map[string]string
 		omitted     []string
 		wantTextLen int
-		wantFiles   []map[string]string
+		wantFiles   int
 	}{
 		{
 			name: "bot message captures bot files and attachments",
@@ -2907,14 +2898,8 @@ func TestSlackPayload(t *testing.T) {
 					"bot_id": "B01234567", "bot_profile": map[string]any{"name": "fallback-name"}, "username": "build-bot",
 					"ts": "123.456", "event_ts": "123.457", "thread_ts": "123.000", "text": "Build passed",
 					"files": []any{
-						map[string]any{
-							"id": "F01234567", "name": "first.txt", "filetype": "text", "mimetype": "text/plain",
-							"url_private": "https://files.slack.com/files-pri/T01234567-F01234567/first.txt",
-						},
-						map[string]any{
-							"id": "F01234568", "name": "second.pdf", "filetype": "pdf", "mimetype": "application/pdf",
-							"url_private": "https://files.slack.com/files-pri/T01234567-F01234568/second.pdf",
-						},
+						map[string]any{"name": "first.txt", "filetype": "text"},
+						map[string]any{"name": "second.pdf", "filetype": "pdf"},
 					},
 					"attachments": []any{map[string]any{}, map[string]any{}},
 				},
@@ -2925,64 +2910,8 @@ func TestSlackPayload(t *testing.T) {
 				"ts": "123.456", "event_ts": "123.457", "thread_ts": "123.000", "text": "Build passed",
 				"file_count": "2", "attachment_count": "2",
 			},
-			omitted: []string{"user_id", "root_ts"},
-			wantFiles: []map[string]string{
-				{
-					"id": "F01234567", "name": "first.txt", "mimetype": "text/plain",
-					"url_private": "https://files.slack.com/files-pri/T01234567-F01234567/first.txt",
-				},
-				{
-					"id": "F01234568", "name": "second.pdf", "mimetype": "application/pdf",
-					"url_private": "https://files.slack.com/files-pri/T01234567-F01234568/second.pdf",
-				},
-			},
-		},
-		{
-			name: "a mention with an image names the file and where to fetch it, and nothing else of it",
-			body: map[string]any{
-				"team_id": "T01234567",
-				"event": map[string]any{
-					"type": "app_mention", "channel": "C01234567", "user": "U01234567", "ts": "123.456",
-					"thread_ts": "123.000", "text": "<@U0LEGION> what does this show?",
-					"files": []any{map[string]any{
-						"id": "F0IMAGE01", "name": "screenshot.png", "title": "screenshot", "mimetype": "image/png",
-						"filetype": "png", "size": 48213, "mode": "hosted", "is_external": false,
-						"url_private":          "https://files.slack.com/files-pri/T01234567-F0IMAGE01/screenshot.png",
-						"url_private_download": "https://files.slack.com/files-pri/T01234567-F0IMAGE01/download/screenshot.png",
-						"thumb_360":            "https://files.slack.com/files-tmb/T01234567-F0IMAGE01-0a1b2c3d4e/screenshot_360.png",
-						"permalink":            "https://example.slack.com/files/U01234567/F0IMAGE01/screenshot.png",
-					}},
-				},
-			},
-			want: map[string]string{"kind": "mention", "channel_id": "C01234567", "user_id": "U01234567", "file_count": "1"},
-			wantFiles: []map[string]string{{
-				"id": "F0IMAGE01", "name": "screenshot.png", "mimetype": "image/png",
-				"url_private": "https://files.slack.com/files-pri/T01234567-F0IMAGE01/screenshot.png",
-			}},
-		},
-		{
-			name: "a file Slack sent without its details is listed by its id alone",
-			body: map[string]any{
-				"team_id": "T01234567",
-				"event": map[string]any{
-					"type": "app_mention", "channel": "C01234567", "user": "U01234567", "ts": "123.456", "text": "see this",
-					"files": []any{map[string]any{"id": "F0HIDDEN1", "file_access": "check_file_info"}},
-				},
-			},
-			want:      map[string]string{"file_count": "1"},
-			wantFiles: []map[string]string{{"id": "F0HIDDEN1"}},
-		},
-		{
-			name: "past ten files the count names them all and the list the first ten",
-			body: map[string]any{
-				"team_id": "T01234567",
-				"event": map[string]any{
-					"type": "message", "channel": "C01234567", "user": "U01234567", "ts": "123.456", "text": "many",
-					"files": elevenFiles,
-				},
-			},
-			want:      map[string]string{"file_count": "11"},
-			wantFiles: wantTen,
+			omitted:   []string{"user_id", "root_ts"},
+			wantFiles: 2,
 		},
 		{
 			name: "changed message uses nested message fields",
@@ -3035,7 +2964,7 @@ func TestSlackPayload(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			payload, files := decodeSlackPayload(t, SlackEnvelope(SlackEnvelopeInput{Body: tt.body, EventID: "event", TraceID: "trace"}).Payload)
+			payload := decodePayload(t, SlackEnvelope(SlackEnvelopeInput{Body: tt.body, EventID: "event", TraceID: "trace"}).Payload)
 			for key, want := range tt.want {
 				if got := payload[key]; got != want {
 					t.Fatalf("payload[%q] = %q, want %q", key, got, want)
@@ -3049,35 +2978,11 @@ func TestSlackPayload(t *testing.T) {
 			if tt.wantTextLen != 0 && len([]rune(payload["text"])) != tt.wantTextLen {
 				t.Fatalf("text has %d runes, want %d", len([]rune(payload["text"])), tt.wantTextLen)
 			}
-			if !reflect.DeepEqual(files, tt.wantFiles) {
-				t.Fatalf("files = %v, want %v", files, tt.wantFiles)
+			if tt.wantFiles != 0 && len(strings.Split(payload["files"], ",")) != tt.wantFiles {
+				t.Fatalf("files = %q, want %d pairs", payload["files"], tt.wantFiles)
 			}
 		})
 	}
-}
-
-func decodeSlackPayload(t *testing.T, raw string) (map[string]string, []map[string]string) {
-	t.Helper()
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
-		t.Fatalf("invalid payload JSON: %v", err)
-	}
-	var files []map[string]string
-	if listed, found := fields["files"]; found {
-		if err := json.Unmarshal(listed, &files); err != nil {
-			t.Fatalf("files is not a list of objects of strings: %s", listed)
-		}
-		delete(fields, "files")
-	}
-	payload := make(map[string]string, len(fields))
-	for key, value := range fields {
-		var text string
-		if err := json.Unmarshal(value, &text); err != nil {
-			t.Fatalf("payload[%q] is not a string: %s", key, value)
-		}
-		payload[key] = text
-	}
-	return payload, files
 }
 
 func TestSlackDeliveredText(t *testing.T) {

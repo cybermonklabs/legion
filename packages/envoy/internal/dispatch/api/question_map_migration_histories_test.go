@@ -53,7 +53,6 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 				t.Fatalf("migrate as the next release's boot does: %v", err)
 			}
 			qmRequireHistoryAnswers(t, database)
-			qmRequireUnreadHistoryAnswers(t, database)
 
 			down, err := fs.ReadFile(store.Migrations(), "migrations/20261203165018_question_map_revisions.down.sql")
 			if err != nil {
@@ -153,35 +152,4 @@ func qmRequireHistoryAnswers(t *testing.T, database *store.Store) {
 	if changed.Document != document || len(changed.Questions) != 1 || changed.Questions[0].BlockID != "after" {
 		t.Fatalf("document after new version map=%+v, want its after question", changed)
 	}
-}
-
-func qmRequireUnreadHistoryAnswers(t *testing.T, database *store.Store) {
-	t.Helper()
-	root, reply := uuid.NewString(), uuid.NewString()
-	seedExec(t, database, "direct message after migration", `
-		insert into messages (id, author, body, target)
-		values ($1::uuid, '{"kind":"user","id":"alice"}'::jsonb, 'Status?', 'session:qm-history-first')
-	`, root)
-	seedExec(t, database, "session reply after migration", `
-		insert into messages (id, author, body, target, in_reply_to)
-		values ($1::uuid, '{"kind":"session","id":"qm-history-first"}'::jsonb,
-		        'All clear', 'session:qm-history-first', $2::uuid)
-	`, reply, root)
-	requireCounts := func(what string, first, next int) {
-		t.Helper()
-		live := liveUnread(t, database)
-		if live[unreadPair{"alice", "qm-history-first"}] != first || live[unreadPair{"alice", "qm-history-next"}] != next {
-			t.Fatalf("after %s, live unread = %v, want alice/qm-history-first = %d and alice/qm-history-next = %d", what, live, first, next)
-		}
-		requireUnreadKept(t, database, what)
-	}
-	requireCounts("a session reply after migration", 1, 0)
-
-	seedExec(t, database, "retarget direct message after migration", `
-		update messages set target = 'session:qm-history-next' where id = $1::uuid
-	`, root)
-	requireCounts("retargeting a direct message after migration", 0, 1)
-
-	seedExec(t, database, "delete session reply after migration", `delete from messages where id = $1::uuid`, reply)
-	requireCounts("deleting a session reply after migration", 0, 0)
 }

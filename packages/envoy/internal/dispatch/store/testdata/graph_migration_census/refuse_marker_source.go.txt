@@ -1,3 +1,0 @@
-package hiddenwriter
-
-const setting = "dispatch.migration_file"

@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
 const backfillWindowsPerPass = 24
@@ -71,7 +69,7 @@ func (r *Reconcile) backfillCheckWindow(ctx context.Context, owner, repo, repoFu
 		runs = append(runs, window...)
 		return nil
 	}
-	if err := ListWorkflowRuns(ctx, r.clock, r.github, owner, repo, workflowPath, since, last, githubResultCap, githubapp.WorkflowRunsPageSize, nil, collect); err != nil {
+	if err := ListWorkflowRuns(ctx, r.clock, r.github, owner, repo, workflowPath, since, last, githubResultCap, nil, collect); err != nil {
 		return fmt.Errorf("list PR-checks workflow runs: %w", err)
 	}
 	skipJobs, err := ListRunIDsSkippingJobs(ctx, r.pool, repoFull, runs)

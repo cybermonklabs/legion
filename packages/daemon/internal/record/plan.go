@@ -646,22 +646,62 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		v.Issue, int64(v.Generation), given); err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
+	if err := putSteps(ctx, tx, v.Issue, v.Generation, steps); err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+func (s *Postgres) PutTaskSteps(ctx context.Context, tx pgx.Tx, task TaskID, steps []PlanStep) error {
+	describe := fmt.Sprintf("put the steps of task %s of %s at generation %d", task.id, task.issue, task.generation)
+	if task.zero() {
+		return fmt.Errorf("%s: %w", describe, errNoTask)
+	}
+	for _, step := range steps {
+		if step.Issue != task.issue || step.Generation != task.generation || step.Task != task.id {
+			return fmt.Errorf("%s: step %d is of task %s of %s at generation %d", describe, step.Position, step.Task, step.Issue, step.Generation)
+		}
+	}
+	if _, err := tx.Exec(ctx, `delete from plan_steps where issue = $1 and generation = $2 and task = $3`,
+		task.issue, int64(task.generation), task.id); err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if err := putSteps(ctx, tx, task.issue, task.generation, steps); err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+func putSteps(ctx context.Context, tx pgx.Tx, issue string, generation uint64, steps []PlanStep) error {
 	for _, step := range steps {
 		if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent, together)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-			v.Issue, int64(v.Generation), step.Task, step.Position, step.Role, step.Type, step.AgentKey, string(step.Agent), step.Together); err != nil {
-			return fmt.Errorf("%s: step %d of task %s: %w", describe, step.Position, step.Task, err)
+			issue, int64(generation), step.Task, step.Position, step.Role, step.Type, step.AgentKey, string(step.Agent), step.Together); err != nil {
+			return fmt.Errorf("step %d of task %s: %w", step.Position, step.Task, err)
 		}
 		if name := step.AgentName(); step.AgentKey != "" && name != "" {
 			if _, err := tx.Exec(ctx, `insert into plan_key_names (issue, name, agent_key, generation) values ($1, $2, $3, $4)
 				on conflict (issue, name) do update set agent_key = excluded.agent_key,
-				generation = greatest(plan_key_names.generation, excluded.generation)`, v.Issue, string(name), step.AgentKey, int64(v.Generation)); err != nil {
-				return fmt.Errorf("%s: the name %s of key %s: %w", describe, name, step.AgentKey, err)
+				generation = greatest(plan_key_names.generation, excluded.generation)`, issue, string(name), step.AgentKey, int64(generation)); err != nil {
+				return fmt.Errorf("the name %s of key %s: %w", name, step.AgentKey, err)
 			}
 		}
 	}
-	noteRecordWrite(ctx)
 	return nil
+}
+
+func (s *Postgres) TaskRan(ctx context.Context, tx pgx.Tx, task TaskID) (bool, error) {
+	if task.zero() {
+		return false, fmt.Errorf("read whether a task ran: %w", errNoTask)
+	}
+	var ran bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from step_starts where issue = $1 and generation = $2 and task = $3)`,
+		task.issue, int64(task.generation), task.id).Scan(&ran); err != nil {
+		return false, fmt.Errorf("read whether task %s of %s at generation %d ran: %w", task.id, task.issue, task.generation, err)
+	}
+	return ran, nil
 }
 
 func (s *Postgres) PutPlanRoles(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, roles []PlanRole) error {
@@ -846,6 +886,31 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	return plan, nil
+}
+
+func (s *Postgres) PlanVersionsInUse(ctx context.Context, tx pgx.Tx, keys []string) (map[string]PlanVersion, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `select i.key, i.generation, p.version, p.artifact_id, p.source
+		from issues i
+		cross join lateral (
+			select version, artifact_id, source from issue_plans
+			where issue = i.key and generation = i.generation order by version desc limit 1
+		) p
+		where i.key = any($1)`, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read the current plan versions: %w", err)
+	}
+	plans := make(map[string]PlanVersion, len(keys))
+	var version PlanVersion
+	if _, err := pgx.ForEachRow(rows, []any{&version.Issue, &version.Generation, &version.Version, &version.ArtifactID, &version.Source}, func() error {
+		plans[version.Issue] = version
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the current plan versions: %w", err)
+	}
+	return plans, nil
 }
 
 func (s *Postgres) PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]*StoredPlan, error) {

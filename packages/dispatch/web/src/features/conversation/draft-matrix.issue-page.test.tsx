@@ -13,7 +13,6 @@ import {
   BODY,
   commentA,
   commentB,
-  everyTurnMounted,
   expectedBack,
   HELD,
   type Held,
@@ -138,7 +137,7 @@ async function openIssuePage(
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    spyOn(api, "listAskThreads").mockResolvedValue({ before: null, remaining: 0, threads: [] }),
+    spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listComments").mockImplementation(async (key) =>
       key === issue.key
         ? [commentA, commentB]
@@ -208,7 +207,6 @@ async function listed(): Promise<void> {
   await waitFor(() =>
     expect(document.querySelector('[data-turn="comment:comment-b"]')).not.toBe(null)
   );
-  await everyTurnMounted();
 }
 
 async function leaveTheIssueAndComeBack(user: UserEvent, ownerRedirect = false): Promise<void> {

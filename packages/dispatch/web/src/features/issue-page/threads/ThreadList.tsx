@@ -17,13 +17,13 @@ import {
 
 import { isNotOfferedYet } from "../../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
-import type { IssueDetails, MyReplyRow } from "../../../api/types";
+import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
+import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
 import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
-import { issueUnreadRepliesQuery, waitingRows } from "../../threads/waiting-rows";
 import { agentRoleWord } from "../agent-role";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
@@ -62,6 +62,23 @@ export function useRowNames(
     }),
     [project, text]
   );
+}
+
+function waitingRows(
+  replies: Pick<MyRepliesResponse, "rows"> | undefined,
+  project: string
+): readonly MyReplyRow[] | undefined {
+  return replies === undefined
+    ? undefined
+    : (replies.rows ?? []).filter((row) => !isDaemon(row.root_author, project));
+}
+
+export function useWaitingCount(issueKey: string, project: string): number | undefined {
+  return useQuery({
+    ...dashboardRepliesQuery(issueKey),
+    ...EVENT_FRESH,
+    select: (replies) => waitingRows(replies, project)?.length,
+  }).data;
 }
 
 interface FailedRead {
@@ -268,7 +285,7 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
 
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const login = viewer.data?.login;
-  const replies = useQuery({ ...issueUnreadRepliesQuery(key), ...EVENT_FRESH });
+  const replies = useQuery({ ...dashboardRepliesQuery(key), ...EVENT_FRESH });
   const state = useQuery({ ...userStateQuery(), ...EVENT_FRESH });
   const events = useInfiniteQuery({ ...threadEventsQuery(key), ...EVENT_FRESH });
 
@@ -425,11 +442,7 @@ export function ThreadList({
       ) : null}
       {view.rows === undefined || marks === undefined ? null : view.rows.length === 0 ? (
         view.failed.length === 0 ? (
-          <p
-            className={`text-sm ${pageMutedText}`}
-            {...{ elementtiming: "issue-panel-empty" }}
-            {...pageChrome}
-          >
+          <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
             {EMPTY_LINES[choice]}
           </p>
         ) : null
