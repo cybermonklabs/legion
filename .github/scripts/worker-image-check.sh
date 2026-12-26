@@ -23,12 +23,18 @@ python=(--entrypoint /usr/bin/python3 "$image" /tool-namespace-check.py)
 
 silent=$(mktemp -d)
 trap 'rm -rf "$silent"' EXIT
-printf '#!/bin/sh\nexec sleep 600\n' >"$silent/legion-toolwrap"
+marker="worker image check: silent legion-toolwrap started as UID"
+printf '#!/bin/sh\necho "%s $(id -u)" >&2\nexec sleep 600\n' "$marker" >"$silent/legion-toolwrap"
 chmod 755 "$silent" "$silent/legion-toolwrap"
+stat -c 'worker image check: silent fixture %n owner %u:%g mode %a' "$silent" "$silent/legion-toolwrap"
 started=$SECONDS
 if planted=$(timeout 120 docker "${sandbox[@]}" --volume "$silent:/silent:ro" \
 	--env PATH=/silent:/usr/local/bin:/usr/bin:/bin --env TOOL_NAMESPACE_PHASE_SECONDS=5 "${python[@]}" 2>&1); then
 	echo "worker image check: the shutdown check passed with a wrapper that never answers" >&2
+	exit 1
+fi
+if ! grep -Fxq "$marker 1000" <<<"$planted"; then
+	printf 'worker image check: the silent wrapper did not start as UID 1000 from /silent:\n%s\n' "$planted" >&2
 	exit 1
 fi
 if ! grep -Fq "tool shutdown check: no ready line within 5 s" <<<"$planted"; then

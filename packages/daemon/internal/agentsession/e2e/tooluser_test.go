@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -124,19 +125,107 @@ func TestCredentialFilesUnreadableOnOneHost(t *testing.T) {
 		if len(results) != 1 {
 			t.Fatalf("got %d tool results, want one", len(results))
 		}
-		lines := strings.Split(strings.TrimSpace(resultText(decode[event.ToolResult](t, results[0]))), "\n")
-		if len(lines) != 1+len(files) || lines[0] != unprivileged.Uid {
-			t.Fatalf("the credential probe did not run as UID %s and report each read: %q", unprivileged.Uid, lines)
-		}
+		names := make([]string, len(files))
 		for i, file := range files {
-			name := file.Name
-			switch lines[i+1] {
-			case name + ": read":
-				t.Errorf("a tool read %s", name)
-			case name + ": denied":
-			default:
-				t.Errorf("wanted permission denied for %s, got %q", name, lines[i+1])
-			}
+			names[i] = file.Name
+		}
+		for _, problem := range credentialProbeProblems(decode[event.ToolResult](t, results[0]), unprivileged.Uid, names) {
+			t.Error(problem)
 		}
 	})
+}
+
+// separateUserNotice is the executor's notice on a session's first tool result when a separate
+// Unix tool user is configured (executor.go), sent as its own content part after the output.
+var separateUserNotice = event.HarnessNotice("Only process-group cleanup is available on this executor: " +
+	"a separate Unix tool user is configured. Tools that leave the group can survive a stop.")
+
+// credentialProbeProblems compares the e2e-credential-fixtures tool result with the tool user's
+// UID, one status line per fixture in names' order, and then the separate-user notice. Each
+// fixture's line is checked even when another line is wrong, so a readable fixture is reported
+// by name.
+func credentialProbeProblems(res event.ToolResult, uid string, names []string) []string {
+	var problems []string
+	parts := res.Result.Content
+	if len(parts) != 2 || parts[0].Type != "text" || parts[1].Type != "text" {
+		problems = append(problems, fmt.Sprintf("the tool result has parts %+v; want the probe's text and the separate-user notice", parts))
+	}
+	if len(parts) == 0 {
+		return problems
+	}
+	if len(parts) == 2 && parts[1].Text != separateUserNotice {
+		problems = append(problems, fmt.Sprintf("the notice part is %q; want %q", parts[1].Text, separateUserNotice))
+	}
+	output, complete := strings.CutSuffix(parts[0].Text, "\n")
+	if !complete {
+		problems = append(problems, fmt.Sprintf("the credential probe's output does not end its last line: %q", parts[0].Text))
+	}
+	lines := strings.Split(output, "\n")
+	if lines[0] != uid {
+		problems = append(problems, fmt.Sprintf("the credential probe did not run as UID %s: got %q", uid, lines[0]))
+	}
+	for i, name := range names {
+		if i+1 >= len(lines) {
+			problems = append(problems, fmt.Sprintf("the credential probe reported no status for %s", name))
+			continue
+		}
+		switch lines[i+1] {
+		case name + ": read":
+			problems = append(problems, "a tool read "+name)
+		case name + ": denied":
+		default:
+			problems = append(problems, fmt.Sprintf("wanted permission denied for %s, got %q", name, lines[i+1]))
+		}
+	}
+	if extra := lines[min(len(lines), 1+len(names)):]; len(extra) > 0 {
+		problems = append(problems, fmt.Sprintf("the credential probe printed lines after the statuses: %q", extra))
+	}
+	return problems
+}
+
+// TestCredentialProbeProblems holds credentialProbeProblems to the exact result shape; it needs
+// no container, so it runs with the e2e package's other tests.
+func TestCredentialProbeProblems(t *testing.T) {
+	names := []string{"executor-dsn", "driver-dsn"}
+	text := func(s string) event.Content { return event.Content{Type: "text", Text: s} }
+	notice := text(separateUserNotice)
+	clean := "21003\nexecutor-dsn: denied\ndriver-dsn: denied\n"
+	for _, tc := range []struct {
+		name  string
+		parts []event.Content
+		want  []string
+	}{
+		{"exact", []event.Content{text(clean), notice}, nil},
+		{"wrong UID", []event.Content{text("0\nexecutor-dsn: denied\ndriver-dsn: denied\n"), notice},
+			[]string{`the credential probe did not run as UID 21003: got "0"`}},
+		{"read", []event.Content{text("21003\nexecutor-dsn: denied\ndriver-dsn: read\n"), notice},
+			[]string{"a tool read driver-dsn"}},
+		{"wrong status", []event.Content{text("21003\nexecutor-dsn: No such file or directory\ndriver-dsn: denied\n"), notice},
+			[]string{`wanted permission denied for executor-dsn, got "executor-dsn: No such file or directory"`}},
+		{"swapped order", []event.Content{text("21003\ndriver-dsn: denied\nexecutor-dsn: denied\n"), notice},
+			[]string{`wanted permission denied for executor-dsn, got "driver-dsn: denied"`,
+				`wanted permission denied for driver-dsn, got "executor-dsn: denied"`}},
+		{"missing status", []event.Content{text("21003\nexecutor-dsn: denied\n"), notice},
+			[]string{"the credential probe reported no status for driver-dsn"}},
+		{"extra status", []event.Content{text(clean + "driver-dsn: denied\n"), notice},
+			[]string{`the credential probe printed lines after the statuses: ["driver-dsn: denied"]`}},
+		{"unexpected output", []event.Content{text(clean + "\n" + separateUserNotice + "\n"), notice},
+			[]string{`the credential probe printed lines after the statuses: ["" "` + separateUserNotice + `"]`}},
+		{"unended output", []event.Content{text(strings.TrimSuffix(clean, "\n")), notice},
+			[]string{`the credential probe's output does not end its last line: "21003\nexecutor-dsn: denied\ndriver-dsn: denied"`}},
+		{"missing notice", []event.Content{text(clean)},
+			[]string{fmt.Sprintf("the tool result has parts %+v; want the probe's text and the separate-user notice", []event.Content{text(clean)})}},
+		{"other notice", []event.Content{text(clean), text("[Harness notice: something else]")},
+			[]string{fmt.Sprintf("the notice part is %q; want %q", "[Harness notice: something else]", separateUserNotice)}},
+		{"extra part", []event.Content{text(clean), notice, text("more")},
+			[]string{fmt.Sprintf("the tool result has parts %+v; want the probe's text and the separate-user notice", []event.Content{text(clean), notice, text("more")})}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := event.ToolResult{Result: event.CallToolResult{Content: tc.parts}}
+			got := credentialProbeProblems(res, "21003", names)
+			if strings.Join(got, "\n") != strings.Join(tc.want, "\n") || len(got) != len(tc.want) {
+				t.Errorf("got problems %q\nwant %q", got, tc.want)
+			}
+		})
+	}
 }
