@@ -858,6 +858,9 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 		switch send.state {
 		case reached:
 			result.reached = append(result.reached, send.dest.subject)
+			if send.dest.coalescedSubject != "" {
+				result.reached = append(result.reached, send.dest.coalescedSubject)
+			}
 		case refused:
 			result.refused = append(result.refused, refusedDestination{subject: send.dest.subject, err: send.err.Error()})
 		case failed:
@@ -1276,7 +1279,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	}
 	// What the attempts that name no session yet hold back, which the destinations below read
 	// of every session they would send a copy to (unpinnedRoleMentions, mentionHolds).
-	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
+	resolved := prepareRecipientRoles(ctx, deps, want, found)
 	for _, event := range resolvable {
 		to, err := eventDestinations(ctx, deps, event, found)
 		event.destinationsOf, event.mentionPending, event.resolveErr = to.list, to.mentionPending, err
@@ -1301,6 +1304,9 @@ type destinations struct {
 	mentionPending    bool
 	awaitingArchitect bool
 	directRefusals    map[string]struct{}
+	controllerRecipients
+	want    *wanted
+	copyErr error
 	// hasIntents is true when this event has delivery_intents rows committed for it (D4):
 	// no mentionPending wait, no comment_fallback_copies row, no unnamedForwardBound wait;
 	// non-intent copies of the comment go on their chain behind the intent and decide
@@ -1505,7 +1511,7 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 
 // selectEventDestinations reads routing and attempt state without settling attempts or keeping
 // fallback copies. The publisher executes actions and selects again. Write answers do neither.
-func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
+func selectEventDestinations(item *batchEvent, look lookup) (_ *destinations, routeErr error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
 	if event.Type == model.ControllerFeedEventType {
@@ -1516,6 +1522,17 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 	var err error
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
 		payloadString(event.Payload, "target") != ""
+	switch l := look.(type) {
+	case *wanted:
+		d.want = l
+	case *lookups:
+		d.controllerRecipients = l.controllerRecipients
+	}
+	defer func() {
+		if d.copyErr != nil {
+			routeErr = errors.Join(routeErr, d.copyErr)
+		}
+	}()
 	var eventIntents []eventIntent
 	if targeted || ((event.Type == "comment.created" || event.Type == "comment.edited") && payloadHasMentions(event.Payload)) {
 		eventIntents = look.intentsOfEvent(event.ID)
@@ -1574,10 +1591,18 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 			return d, err
 		}
 	}
+	if !targeted {
+		if err := addControllerReply(event, look, d); err != nil {
+			return d, err
+		}
+	}
 	if err := addFollowerRoutes(event, look, d); err != nil {
 		return d, err
 	}
 	addAnswerParties(event, d)
+	if event.Type == "ask.answered" && len(d.holders) != 0 {
+		d.dedupeControllerAnswer(item)
+	}
 	addPreviousClaimant(event, d)
 	return d, addIssueArchitect(item, look, d)
 }
@@ -1604,9 +1629,11 @@ func addRoute(d *destinations, route *string) error {
 	}
 	switch parsed.Kind {
 	case "role":
-		d.addRole(parsed.ID, "publish route", *route)
+		d.addRoutineRole(parsed.ID, *route)
 	case "session":
-		d.addWorkingSession(parsed.ID, "publish route", *route)
+		if d.allowsRoutineSession(parsed.ID) {
+			d.addWorkingSession(parsed.ID, "publish route", *route)
+		}
 	default:
 		return fmt.Errorf("unsupported route %q", *route)
 	}
@@ -1641,7 +1668,7 @@ func (d *destinations) addRole(role, label, id string) {
 // Whether the route applies at all - a person's event, on an issue a session claims, of a type a
 // claimant is told about - is takesClaimantRoute, the one predicate addAuthorRoutes reads too.
 func addClaimantRoute(event model.Event, claimant string, d *destinations) {
-	if !takesClaimantRoute(event, claimant) {
+	if !takesClaimantRoute(event, claimant) || !d.allowsRoutineSession(claimant) {
 		return
 	}
 	d.addWorkingSession(claimant, "publish claimant route to", claimant)
@@ -1657,10 +1684,10 @@ func addPreviousClaimant(event model.Event, d *destinations) {
 		return
 	}
 	sessionID := payloadPreviousClaimSession(event.Payload)
-	if sessionID == "" || event.Actor.SameAs(model.Actor{Kind: "session", ID: sessionID}) {
+	if sessionID == "" || event.Actor.SameAs(model.Actor{Kind: "session", ID: sessionID}) || !d.allowsRoutineSession(sessionID) {
 		return
 	}
-	d.addSessions([]string{sessionID}, "publish claim change to")
+	d.addSession(sessionID, "publish claim change to", sessionID)
 }
 
 // payloadPreviousClaimSession reads the session id out of an event payload's previous claim,
@@ -1685,25 +1712,6 @@ func payloadPreviousClaimSession(payload any) string {
 	return id
 }
 
-// addFollowerRoutes delivers an ask's answer, edit, hand-back, resolution, and every reply on it
-// to each session following the ask (the asker, every session that replied, and any session a
-// human added), on the session's own topic, in the order they followed it. Unlike the route and
-// author routes this ignores Notify: an agent's reply on an ask must still reach the other
-// followers, who otherwise learn of it only by subscribing to the whole issue. A quiet ask.edited
-// (model.AskEditEventPayload.Quiet: a version move of an approval request that an earlier version
-// already moved since it was opened or last handed back, or a settlement's move that keeps the
-// request waiting on the human because the new version, which a settlement wrote, holds byte for
-// byte the text of the version it names, docs.MoveApprovalAsk) reaches no follower, and neither
-// does a quiet ask.resolved (model.AskEventPayload.Quiet: on a closed issue, a document's delete or
-// restore rewriting the resolution of an ask the close left closed, which was closed before the
-// event and stays closed after it). While a release rolls, a process of the build before this one
-// does not know that mark: when it publishes such an ask.resolved from the outbox, it marks the
-// envelope `quiet: false` (envelope) and sends the event to the ask's followers, and the stored
-// `notify` false still wakes no route, claimant or author. The event's own actor is skipped, and a
-// follower whose own mention of a new comment delivers it is left to that mention
-// (destinations.addSession, the mention rule); a follower whose mention failed gets this copy
-// instead. Only the reply's creation is left to the mention; its edit, delete, resolution and
-// reopening reach every follower. A topic the route already reaches is not added twice.
 func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 	var askID string
 	switch event.Type {
@@ -1719,19 +1727,44 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 	if askID == "" {
 		return nil
 	}
+	if d.want != nil {
+		d.want.copyPolicy = true
+	}
 	followers, err := look.followers(askID)
 	if err != nil {
 		return err
 	}
-	var sessionIDs []string
+	var author, answered string
+	switch {
+	case event.Type == "comment.created":
+		author = look.askAuthor(askID)
+		answered, err = answeredCommentSession(event, look)
+		if err != nil {
+			return err
+		}
+	case newAskAnswer(event):
+		author = look.askAuthor(askID)
+	}
 	for _, follower := range followers {
 		if event.Actor.SameAs(model.Actor{Kind: "session", ID: follower}) {
 			continue
 		}
-		sessionIDs = append(sessionIDs, follower)
+		if follower == author || follower == answered || d.allowsRoutineSession(follower) {
+			d.addSession(follower, "publish follower route to", follower)
+		}
 	}
-	d.addSessions(sessionIDs, "publish follower route to")
+	for _, recipient := range [2]string{author, answered} {
+		if !slices.Contains(followers, recipient) && !event.Actor.SameAs(model.Actor{Kind: "session", ID: recipient}) &&
+			d.addressedController(recipient) {
+			d.addSession(recipient, "publish addressed ask reply to", recipient)
+		}
+	}
 	return nil
+}
+
+func newAskAnswer(event model.Event) bool {
+	return event.Type == "ask.answered" && !payloadBool(event.Payload, "restored") &&
+		!payloadBool(event.Payload, "carried_approval")
 }
 
 // addAnswerParties delivers an answer to each agent and each role its text names, as the answer
@@ -1742,14 +1775,8 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 // asker, a follower or the route gets one copy: destinations adds a subject once per event. The
 // event's published_destinations record each copy, and a copy that is not sent is sent again
 // with the outbox's back-off, as every destination is.
-//
-// The text is not read again here, so an event that records no party - an answer written before
-// the field, an approve-only token's answer, the review route's answer of an approval request, a
-// settlement's restored answer and a carried approval - goes where it went before. A route that
-// does not parse names nobody, as it would have named nobody in the text: the answer route records
-// none such.
 func addAnswerParties(event model.Event, d *destinations) {
-	if event.Type != "ask.answered" {
+	if !newAskAnswer(event) {
 		return
 	}
 	for _, target := range payloadStrings(event.Payload, "named_targets") {
@@ -1759,8 +1786,9 @@ func addAnswerParties(event model.Event, d *destinations) {
 		}
 		switch route.Kind {
 		case "session":
-			d.addSessions([]string{route.ID}, "publish answer party route to")
+			d.addSession(route.ID, "publish answer party route to", route.ID)
 		case "role":
+			d.noteCopyRole(route.ID)
 			d.addRole(route.ID, "publish answer party route to", target)
 		}
 	}
@@ -1795,7 +1823,7 @@ func addPrimaryDocumentAuthors(event model.Event, routing routing, look lookup, 
 	filter := newRecipientFilter(event)
 	var targets []string
 	for _, sessionID := range authors {
-		if leave.keeps(sessionID) && filter.keep(sessionID) {
+		if leave.keeps(sessionID) && filter.keep(sessionID) && d.allowsRoutineSession(sessionID) {
 			targets = append(targets, sessionID)
 		}
 	}
@@ -1931,7 +1959,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 	var failedMentions map[string]string
 	var targets []string
 	consider := func(sessionID string) {
-		if filter.keep(sessionID) {
+		if filter.keep(sessionID) && d.allowsRoutineSession(sessionID) {
 			targets = append(targets, sessionID)
 		}
 	}

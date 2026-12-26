@@ -3,62 +3,109 @@
 package daemon
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func init() {
-	controllerInboundScenarios["keep-person-contact"] = func(t *testing.T) {
+	controllerInboundScenarios["keep-addressed-contact"] = func(t *testing.T) {
 		r := startControllerInboundRig(t, controllerInboundScript, "INBOUNDA", nil)
-		r.keepPersonContact()
+		r.keepAddressedContact()
 	}
 }
 
-func (r *controllerInboundRig) keepPersonContact() {
+func (r *controllerInboundRig) keepAddressedContact() {
+	t := r.t
 	session := r.controllerSession()
+	architect := r.inboundRoleSession(r.architect)
+	agent := r.agent(architect)
 	observer := r.observe(r.controller)
 	comments := "/api/v2/issues/" + r.rootIssue + "/comments"
 	direct := "/api/v2/agents/" + session + "/messages"
-	prefix := "inbound-keep-" + randomSuffix(r.t) + "-"
-	markers := []string{prefix + "direct", prefix + "mention", prefix + "reply"}
+	roleTopic := "notifications.role." + string(r.controller)
+	prefix := "inbound-keep-" + randomSuffix(t) + "-"
 	wrong := prefix + "invalid-mode"
 
-	r.step("reject-invalid-direct-delivery", func() {
-		r.person.request(r.t, http.MethodPost, direct,
-			map[string]string{"body": wrong, "delivery": "not-a-mode"}, http.StatusBadRequest, nil)
-	})
-	r.step("person-direct-message", func() {
-		r.awaitInboundIdle(r.controller)
-		r.person.request(r.t, http.MethodPost, direct,
-			map[string]string{"body": markers[0], "delivery": "steer"}, http.StatusCreated, nil)
-		observer.await(r.t, controllerInboundTurnWith(markers[0]))
-	})
-	r.step("person-comment-mention", func() {
-		r.awaitInboundIdle(r.controller)
-		r.person.request(r.t, http.MethodPost, comments, map[string]any{
-			"body": markers[1], "mentions": []map[string]string{{"target": "role:" + string(r.controller)}},
+	var thread struct {
+		ID     string `json:"id"`
+		Author struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		} `json:"author"`
+	}
+	r.agent(session).request(t, http.MethodPost, comments,
+		map[string]string{"body": prefix + "thread-root"}, http.StatusCreated, &thread)
+	if thread.ID == "" || thread.Author.Kind != "session" || thread.Author.ID != session {
+		t.Fatalf("Dispatch thread %q author = %+v, want controller session %s", thread.ID, thread.Author, session)
+	}
+
+	r.person.request(t, http.MethodPost, direct,
+		map[string]string{"body": wrong, "delivery": "not-a-mode"}, http.StatusBadRequest, nil)
+	mention := func(t *testing.T, client controllerInboundClient, marker string) {
+		client.request(t, http.MethodPost, comments, map[string]any{
+			"body": marker, "mentions": []map[string]string{{"target": "role:" + string(r.controller)}},
 		}, http.StatusCreated, nil)
-		observer.await(r.t, controllerInboundTurnWith(markers[1]))
+	}
+	reply := func(t *testing.T, client controllerInboundClient, marker string) {
+		client.request(t, http.MethodPost, comments, map[string]string{
+			"body": marker, "reply_to": thread.ID,
+		}, http.StatusCreated, nil)
+	}
+	var markers []string
+	deliver := func(name string, send func(*testing.T, string)) bool {
+		marker := prefix + name
+		passed := t.Run(name, func(t *testing.T) {
+			r.awaitInboundIdle(r.controller)
+			send(t, marker)
+			observer.await(t, controllerInboundTurnWith(marker))
+		})
+		if passed {
+			markers = append(markers, marker)
+		}
+		return passed
+	}
+	for _, tc := range []struct {
+		name string
+		send func(*testing.T, string)
+	}{
+		{"listener-send", func(t *testing.T, marker string) {
+			r.sendInboundAgentMessage(t, architect, "/v1/messages/send", "target_session", session, marker)
+		}},
+		{"listener-publish", func(t *testing.T, marker string) {
+			r.sendInboundAgentMessage(t, architect, "/v1/messages/publish", "topic", roleTopic, marker)
+		}},
+		{"agent-task", func(t *testing.T, marker string) {
+			if out, err := r.legionClaimsTry("deliver", "--claim", string(r.controller), "--task", marker); err != nil {
+				t.Fatalf("deliver the addressed task: %v\n%s", err, out)
+			}
+		}},
+		{"dispatch-agent-mention", func(t *testing.T, marker string) { mention(t, agent, marker) }},
+		{"dispatch-agent-reply", func(t *testing.T, marker string) { reply(t, agent, marker) }},
+		{"dispatch-person-mention", func(t *testing.T, marker string) { mention(t, r.person, marker) }},
+		{"dispatch-person-reply", func(t *testing.T, marker string) { reply(t, r.person, marker) }},
+	} {
+		deliver(tc.name, tc.send)
+	}
+	var probes [2]string
+	staged := t.Run("settle-dispatch-copy-probes", func(t *testing.T) {
+		probes = r.stageDispatchCopyProbes(t, session, agent, prefix)
 	})
-	r.step("person-reply-to-controller-thread", func() {
-		var thread struct {
-			ID     string `json:"id"`
-			Author struct {
-				Kind string `json:"kind"`
-				ID   string `json:"id"`
-			} `json:"author"`
+	directTurn := deliver("dispatch-person-direct", func(t *testing.T, marker string) {
+		r.person.request(t, http.MethodPost, direct,
+			map[string]string{"body": marker, "delivery": "steer"}, http.StatusCreated, nil)
+	})
+	t.Run("no-dispatch-automatic-copies", func(t *testing.T) {
+		if !staged || !directTurn {
+			t.Fatal("silence requires both settled copy probes and a subsequent direct message that starts a turn")
 		}
-		r.agent(session).request(r.t, http.MethodPost, comments,
-			map[string]string{"body": prefix + "thread-root"}, http.StatusCreated, &thread)
-		if thread.ID == "" || thread.Author.Kind != "session" || thread.Author.ID != session {
-			r.fails("thread-author", "Dispatch thread %q author = %+v, want controller session %s", thread.ID, thread.Author, session)
-		}
-		r.awaitInboundIdle(r.controller)
-		r.person.request(r.t, http.MethodPost, comments,
-			map[string]string{"body": markers[2], "reply_to": thread.ID}, http.StatusCreated, nil)
-		observer.await(r.t, controllerInboundTurnWith(markers[2]))
+		r.checkDispatchCopySilence(t, observer, session, probes)
 	})
 	r.step("keep-copies-are-not-repeated", func() {
 		deadline := time.Now().Add(6 * time.Second)
@@ -87,6 +134,98 @@ func (r *controllerInboundRig) keepPersonContact() {
 			time.Sleep(100 * time.Millisecond)
 		}
 	})
+}
+
+func (r *controllerInboundRig) stageDispatchCopyProbes(t *testing.T, session string, agent controllerInboundClient, prefix string) [2]string {
+	t.Helper()
+	db, err := pgxpool.New(t.Context(), r.scratch.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	settled := func(kind, id string) {
+		t.Helper()
+		if id == "" {
+			t.Fatalf("Dispatch returned no ID for %s", kind)
+		}
+		r.await("Dispatch outbox to settle "+kind+" "+id, paneReady, func() bool {
+			var published bool
+			if err := db.QueryRow(t.Context(), `
+				select exists (select 1 from events
+				where issue_key = $1 and type = $2 and payload->>'id' = $3 and published_at is not null)
+			`, r.rootIssue, kind, id).Scan(&published); err != nil {
+				t.Fatal(err)
+			}
+			return published
+		})
+		t.Logf("Dispatch settled %s %s on %s", kind, id, r.rootIssue)
+	}
+	routed, followed := prefix+"automatic-route", prefix+"automatic-follower"
+	root := "/api/v2/issues/" + r.rootIssue
+	r.person.request(t, http.MethodPatch, root, map[string]string{"route": "role:" + string(r.controller)}, http.StatusOK, nil)
+	var post struct{ ID string }
+	r.person.request(t, http.MethodPost, root+"/comments",
+		map[string]string{"body": routed}, http.StatusCreated, &post)
+	settled("comment.created", post.ID)
+	r.person.request(t, http.MethodPatch, root, map[string]any{"route": nil}, http.StatusOK, nil)
+
+	var ask struct{ ID string }
+	agent.request(t, http.MethodPost, root+"/asks", map[string]string{
+		"question": prefix + "question", "asked_of": controllerInboundPerson,
+	}, http.StatusCreated, &ask)
+	if ask.ID == "" {
+		t.Fatal("Dispatch opened a test ask without an ID")
+	}
+	askPath := "/api/v1/asks/" + ask.ID
+	r.person.request(t, http.MethodPut, askPath+"/followers/"+session, nil, http.StatusNoContent, nil)
+	r.person.request(t, http.MethodPost, askPath+"/answer", map[string]any{
+		"text": followed, "expected_edited_at": nil,
+	}, http.StatusOK, nil)
+	settled("ask.answered", ask.ID)
+	r.observe(r.architect).await(t, func(input controllerInboundInput) bool { return strings.Contains(input.Text, followed) })
+	return [2]string{routed, followed}
+}
+
+func (r *controllerInboundRig) checkDispatchCopySilence(t *testing.T, observer controllerInboundObserver, session string, probes [2]string) {
+	t.Helper()
+	inputs, stored := observer.snapshot(t), r.storedFor(session)
+	for _, marker := range probes {
+		for _, input := range inputs {
+			if strings.Contains(input.Text, marker) {
+				t.Errorf("controller transcript includes automatic copy %q", marker)
+			}
+		}
+		for _, msg := range stored {
+			if strings.Contains(string(msg.data), marker) {
+				t.Errorf("controller inbox stores automatic copy %q", marker)
+			}
+		}
+	}
+}
+
+func (r *controllerInboundRig) sendInboundAgentMessage(t *testing.T, source, path, field, address, marker string) {
+	t.Helper()
+	body, err := json.Marshal(map[string]string{
+		field: address, "source": "agent", "source_session": source, "message": marker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, r.listenerURL+path, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+r.listenerToken)
+	response, err := rigListenerClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		detail, _ := io.ReadAll(response.Body)
+		t.Fatalf("%s to controller returned %d: %s", path, response.StatusCode, detail)
+	}
 }
 
 func controllerInboundTurnWith(marker string) func(controllerInboundInput) bool {

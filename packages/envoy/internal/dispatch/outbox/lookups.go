@@ -27,8 +27,11 @@ import (
 // answers no author, found false.
 type lookup interface {
 	followers(askID string) ([]string, error)
+	askAuthor(askID string) string
+	answeredCommentAuthor(commentID string) (string, error)
 	rootComment(commentID string) (threadRoot, error)
 	messageAuthor(messageID string) (model.Actor, bool, error)
+	rootMessageAuthor(messageID string) (string, error)
 	documentAuthors(artifactID string) ([]string, error)
 	commentRecipients(commentID string) ([]threadRecipient, error)
 	primaryDocumentAuthors(issueKey string) ([]string, error)
@@ -59,6 +62,8 @@ type wanted struct {
 	asks, comments, messages, documents, threads, issues, mentions, editMentions, leaves map[string]struct{}
 	events                                                                               map[int64]struct{}
 	architects                                                                           map[string]struct{}
+	answeredComments, messageRoots, copyRoles                                            map[string]struct{}
+	copyPolicy                                                                           bool
 }
 
 func newWanted() *wanted {
@@ -76,6 +81,16 @@ func (w *wanted) followers(askID string) ([]string, error) {
 	return nil, nil
 }
 
+func (w *wanted) askAuthor(string) string { return "" }
+
+func (w *wanted) answeredCommentAuthor(commentID string) (string, error) {
+	if w.answeredComments == nil {
+		w.answeredComments = make(map[string]struct{})
+	}
+	w.answeredComments[commentID] = struct{}{}
+	return "", nil
+}
+
 func (w *wanted) rootComment(commentID string) (threadRoot, error) {
 	w.comments[commentID] = struct{}{}
 	return threadRoot{}, nil
@@ -84,6 +99,14 @@ func (w *wanted) rootComment(commentID string) (threadRoot, error) {
 func (w *wanted) messageAuthor(messageID string) (model.Actor, bool, error) {
 	w.messages[messageID] = struct{}{}
 	return model.Actor{}, false, nil
+}
+
+func (w *wanted) rootMessageAuthor(messageID string) (string, error) {
+	if w.messageRoots == nil {
+		w.messageRoots = make(map[string]struct{})
+	}
+	w.messageRoots[messageID] = struct{}{}
+	return "", nil
 }
 
 func (w *wanted) documentAuthors(artifactID string) ([]string, error) {
@@ -153,16 +176,18 @@ type threadRoot struct {
 // or an id whose recipient read failed (loadRecipients) - keyed by its kind and that same key,
 // with the error the event's destinations then report.
 type lookups struct {
-	asks         map[string][]string
-	roots        map[string]threadRoot
-	messages     map[string]json.RawMessage
-	documents    map[string][]string
-	threads      map[string][]threadRecipient
-	primaries    map[string][]string
-	architects   map[string]architectRoute
-	mentions     map[string]mentionDeliveries
-	leaves       map[string][]string
-	eventIntents map[int64][]eventIntent
+	asks                                            map[string][]string
+	roots                                           map[string]threadRoot
+	messages                                        map[string]json.RawMessage
+	documents                                       map[string][]string
+	threads                                         map[string][]threadRecipient
+	primaries                                       map[string][]string
+	architects                                      map[string]architectRoute
+	mentions                                        map[string]mentionDeliveries
+	leaves                                          map[string][]string
+	eventIntents                                    map[int64][]eventIntent
+	askAuthors, answeredAuthors, messageRootAuthors map[string]string
+	controllerRecipients
 	// editOnly names each comment only an edit asked for (wanted.editMentions): its reading is
 	// read and kept whole like every other, and readings leaves it out.
 	editOnly map[string]struct{}
@@ -175,6 +200,15 @@ func (l *lookups) followers(askID string) ([]string, error) {
 		return nil, err
 	}
 	return l.asks[id], nil
+}
+
+func (l *lookups) askAuthor(askID string) string {
+	return l.askAuthors[canonicalID(askID)]
+}
+
+func (l *lookups) answeredCommentAuthor(commentID string) (string, error) {
+	id := canonicalID(commentID)
+	return l.answeredAuthors[id], l.failed["answer-comment:"+id]
 }
 
 func (l *lookups) rootComment(commentID string) (threadRoot, error) {
@@ -195,6 +229,11 @@ func (l *lookups) messageAuthor(messageID string) (model.Actor, bool, error) {
 		return model.Actor{}, false, nil
 	}
 	return decodeAuthor(author, "message", messageID)
+}
+
+func (l *lookups) rootMessageAuthor(messageID string) (string, error) {
+	id := canonicalID(messageID)
+	return l.messageRootAuthors[id], l.failed["message:"+id]
 }
 
 func (l *lookups) documentAuthors(artifactID string) ([]string, error) {
@@ -303,6 +342,7 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 	asks := validIDs(want.asks, "ask", "load followers of ask %q", found.failed)
 	comments := validIDs(want.comments, "comment", "load comment root %q", found.failed)
 	messages := validIDs(want.messages, "message", "load message author %q", found.failed)
+	messageRoots := validIDs(want.messageRoots, "message", "load message root author %q", found.failed)
 	documents := validIDs(want.documents, "document", "load document %q session authors", found.failed)
 	mentions := validIDs(want.mentions, "mention", "load mention deliveries of comment %q", found.failed)
 	editMentions := validIDs(want.editMentions, "mention", "load mention deliveries of comment %q", found.failed)
@@ -315,7 +355,11 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 	if err := loadRootComments(ctx, db, comments, found); err != nil {
 		return nil, err
 	}
-	if err := loadMessageAuthors(ctx, db, messages, found); err != nil {
+	if ids := validIDs(want.answeredComments, "answer-comment", "load answered comment %q", found.failed); len(ids) > 0 {
+		found.answeredAuthors = make(map[string]string, len(ids))
+		_ = loadRecipients(ctx, db, loadAnsweredCommentAuthors, ids, "answer-comment", found.answeredAuthors, found.failed)
+	}
+	if err := loadMessageAuthors(ctx, db, messages, messageRoots, found); err != nil {
 		return nil, err
 	}
 	_ = loadRecipients(ctx, db, loadDocumentSessionAuthors, documents, "document", found.documents, found.failed)
@@ -456,22 +500,47 @@ func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *l
 		return nil
 	}
 	rows, err := db.Query(ctx, `
-		select ask_id::text, session_id from ask_followers
-		where ask_id = any($1::text[]::uuid[])
-		order by ask_id, since, session_id
+		select a.id::text, coalesce(f.session_id, ''),
+		       case when a.author->>'kind' = 'session' then coalesce(a.author->>'id', '') else '' end
+		from asks a left join ask_followers f on f.ask_id = a.id
+		where a.id = any($1::text[]::uuid[])
+		order by a.id, f.since, f.session_id
 	`, ids)
 	if err != nil {
 		return fmt.Errorf("load the batch's ask followers: %w", err)
 	}
-	var askID, sessionID string
-	_, err = pgx.ForEachRow(rows, []any{&askID, &sessionID}, func() error {
-		found.asks[askID] = append(found.asks[askID], sessionID)
+	found.askAuthors = make(map[string]string)
+	var askID, sessionID, author string
+	_, err = pgx.ForEachRow(rows, []any{&askID, &sessionID, &author}, func() error {
+		if sessionID != "" {
+			found.asks[askID] = append(found.asks[askID], sessionID)
+		}
+		if author != "" {
+			found.askAuthors[askID] = author
+		}
 		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("load the batch's ask followers: %w", err)
 	}
 	return nil
+}
+
+func loadAnsweredCommentAuthors(ctx context.Context, db store.Queryer, ids []string) (map[string]string, error) {
+	rows, err := db.Query(ctx, `
+		select id::text, coalesce(author->>'id', '')
+		from comments where id = any($1::text[]::uuid[]) and author->>'kind' = 'session'
+	`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("load answered comment authors: %w", err)
+	}
+	authors := make(map[string]string, len(ids))
+	var id, author string
+	_, err = pgx.ForEachRow(rows, []any{&id, &author}, func() error {
+		authors[id] = author
+		return nil
+	})
+	return authors, err
 }
 
 func loadRootComments(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
@@ -526,18 +595,41 @@ func loadThreadLeaves(ctx context.Context, db store.Queryer, ids []string) (map[
 	return loadKeyedSessions(ctx, db, "load the batch's thread leaves", threadreach.LeavesQuery, ids, threadreach.MaxDepth)
 }
 
-func loadMessageAuthors(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
-	if len(ids) == 0 {
+func loadMessageAuthors(ctx context.Context, db store.Queryer, ids, rootIDs []string, found *lookups) error {
+	if len(ids) == 0 && len(rootIDs) == 0 {
 		return nil
 	}
-	rows, err := db.Query(ctx, `select id::text, author from messages where id = any($1::text[]::uuid[])`, ids)
+	rows, err := db.Query(ctx, `
+		with recursive chain as (
+			select id as start, id, in_reply_to, author
+			from messages where id = any($2::text[]::uuid[])
+			union
+			select c.start, m.id, m.in_reply_to, m.author
+			from messages m join chain c on m.id = c.in_reply_to
+		)
+		select id::text, author, false from messages where id = any($1::text[]::uuid[])
+		union all
+		select start::text, author, true from chain where in_reply_to is null and author->>'kind' = 'session'
+	`, ids, rootIDs)
 	if err != nil {
 		return fmt.Errorf("load the batch's message authors: %w", err)
 	}
 	var id string
 	var author []byte
-	_, err = pgx.ForEachRow(rows, []any{&id, &author}, func() error {
-		found.messages[id] = json.RawMessage(slices.Clone(author))
+	var root bool
+	if len(rootIDs) > 0 {
+		found.messageRootAuthors = make(map[string]string, len(rootIDs))
+	}
+	_, err = pgx.ForEachRow(rows, []any{&id, &author, &root}, func() error {
+		if !root {
+			found.messages[id] = json.RawMessage(slices.Clone(author))
+			return nil
+		}
+		actor, _, err := decodeAuthor(author, "message thread root", id)
+		if err != nil {
+			return err
+		}
+		found.messageRootAuthors[id] = actor.ID
 		return nil
 	})
 	if err != nil {
@@ -691,6 +783,13 @@ func loadMentionDeliveries(ctx context.Context, db store.Queryer, ids []string, 
 		func() error {
 			deliveries := of(commentID)
 			state := mentionStateOf(sent, resending, sending, abandoned)
+			if sessionID == nil {
+				if deliveries.unpinnedTargets == nil {
+					deliveries.unpinnedTargets = make(map[string]struct{})
+					found.mentions[commentID] = deliveries
+				}
+				deliveries.unpinnedTargets[target] = struct{}{}
+			}
 			if sessionID == nil && (state == mentionSending || state == mentionResending) {
 				// An attempt of this target names no session and its send is still coming:
 				// only the role's holder says whose copies it decides, the mention's own

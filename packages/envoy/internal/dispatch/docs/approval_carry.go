@@ -502,7 +502,10 @@ func answerApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, ar
 		if err := broker.QueueAppendWithLogins(b, model.Event{
 			IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
 			Type: "ask.answered", Actor: actor,
-			Payload: model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(answered, changes, refs.AskScopeOf(answered, spec))},
+			Payload: model.AskAnsweredEventPayload{
+				AskEventPayload: model.NewAskEventPayload(answered, changes, refs.AskScopeOf(answered, spec)),
+				CarriedApproval: true,
+			},
 		}, events.ThreadLoginsOf(ask.ID), sink); err != nil {
 			return fmt.Errorf("append approval ask answer: %w", err)
 		}

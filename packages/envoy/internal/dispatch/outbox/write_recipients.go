@@ -74,7 +74,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	if err != nil {
 		return nil, err
 	}
-	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
+	resolved := prepareRecipientRoles(ctx, deps, want, found)
 	if resolved == nil {
 		resolved = map[string]roleResolution{}
 	}

@@ -39,6 +39,128 @@ func appendFeedCopy(t *testing.T, rig *roleRig, actor model.Actor) model.Event {
 	})
 }
 
+func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	const issue = "TT-1"
+	person := model.Actor{Kind: "user", ID: "alice"}
+	controller := model.Actor{Kind: "session", ID: feedHolder}
+	agent := model.Actor{Kind: "session", ID: "ses_asking_architect"}
+	seedIssue(t, rig.database, issue, new("role:"+feedRole))
+	rig.claim(t, feedRole, feedHolder, session.SessionEntry{Delivery: session.DeliveryConsumer})
+	claimIssue(t, rig.database, issue, controller)
+	recv := rig.receiver(t, feedHolder)
+	controllerAsk := seedAsk(t, rig.database, issue, controller, "Which change should we make?")
+	followedAsk := seedAsk(t, rig.database, issue, agent, "Which log should I read?")
+	seedFollower(t, rig.database, followedAsk, feedHolder)
+	seedFollower(t, rig.database, controllerAsk, agent.ID)
+	root := seedComment(t, rig.database, issue, controller, "Controller thread", nil)
+	unrelatedRoot := seedComment(t, rig.database, issue, person, "Other thread", nil)
+	answered := seedComment(t, rig.database, issue, controller, "Controller reply", &unrelatedRoot)
+	rootMessage := seedMessage(t, rig.database, issue, controller, "Controller message", nil)
+	messageReply := seedMessage(t, rig.database, issue, person, "Person's reply", &rootMessage)
+	doc := seedDocument(t, rig.database, new(issue), "notes", controller, []model.Actor{controller, agent})
+
+	outbox := holding(t, rig.deps())
+	for _, tc := range []struct {
+		name, kind string
+		actor      model.Actor
+		notify     bool
+		payload    map[string]any
+		copies     int
+	}{
+		{"issue route", "comment.created", person, true, nil, 0},
+		{"document credit", "artifact.human_edited", person, true, map[string]any{"artifact_id": doc}, 0},
+		{"subscription change", "subscription.removed", person, true, map[string]any{"session_id": feedHolder}, 0},
+		{"followed answer", "ask.answered", person, true, map[string]any{"id": followedAsk}, 0},
+		{"restored answer", "ask.answered", person, false, map[string]any{"id": controllerAsk, "restored": true}, 0},
+		{"carried approval", "ask.answered", person, false, map[string]any{"id": controllerAsk, "carried_approval": true}, 0},
+		{"real answer", "ask.answered", person, true, map[string]any{"id": controllerAsk}, 1},
+		{"agent ask reply", "comment.created", agent, false, map[string]any{"ask_id": controllerAsk}, 1},
+		{"agent named answer", "ask.answered", agent, false, map[string]any{"id": followedAsk, "named_targets": []string{"role:" + feedRole}}, 1},
+		{"agent named role and session once", "ask.answered", agent, false, map[string]any{"id": followedAsk, "named_targets": []string{"role:" + feedRole, "session:" + feedHolder}}, 1},
+		{"person thread reply", "comment.created", person, true, map[string]any{"reply_to": root}, 1},
+		{"agent thread reply", "comment.created", agent, false, map[string]any{"reply_to": root}, 1},
+		{"answer to a specific comment", "comment.created", agent, false, map[string]any{"reply_to": unrelatedRoot, "answers": answered}, 1},
+		{"agent reply in a controller message thread", "message.created", agent, false, map[string]any{"in_reply_to": messageReply}, 1},
+		{"another reply in a thread the controller joined", "comment.created", person, true, map[string]any{"reply_to": unrelatedRoot}, 0},
+		{"claim change", "issue.released", person, false, map[string]any{"previous_claim": map[string]any{"actor": controller}}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := appendEvent(t, rig.database, rig.broker, model.Event{
+				IssueKey: new(issue), Type: tc.kind, Actor: tc.actor, Notify: tc.notify, Payload: tc.payload,
+			})
+			outbox.scan(t.Context(), unfenced{})
+			if publishedAt(t, rig.database, event.ID) == nil {
+				attempts, failure, _ := eventState(t, rig.database, event.ID)
+				t.Fatalf("event %d not published after %d attempts: %s", event.ID, attempts, publishFailure(failure))
+			}
+			key := fmt.Sprintf("dispatch-%d", event.ID)
+			copies := 0
+			for _, item := range recv.receivedNow(t, rig.client) {
+				if item.EventID == key {
+					copies++
+				}
+			}
+			if copies != tc.copies {
+				t.Errorf("controller received %d copies of %s, want %d", copies, key, tc.copies)
+			}
+		})
+	}
+}
+
+func TestControllerAnswerRetryKeepsTheOtherAddress(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	const issue = "TT-1"
+	person := model.Actor{Kind: "user", ID: "alice"}
+	seedIssue(t, rig.database, issue, nil)
+	rig.claim(t, feedRole, feedHolder, session.SessionEntry{Delivery: session.DeliveryConsumer})
+	recv := rig.receiver(t, feedHolder)
+	ask := seedAsk(t, rig.database, issue, person, "Which change should we make?")
+	direct := contracts.LegacyAgentSubject(feedHolder)
+	for _, tc := range []struct {
+		name, want string
+		delivered  []string
+		refused    map[string]string
+		both       bool
+	}{
+		{"role forwarded before its holder changed", direct, []string{feedTopic}, nil, false},
+		{"direct address was refused", feedTopic, nil, map[string]string{direct: "refused"}, false},
+		{"a single forward reached both pending addresses", feedTopic, nil, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := appendEvent(t, rig.database, rig.broker, model.Event{
+				IssueKey: new(issue), Type: "ask.answered", Actor: person,
+				Payload: map[string]any{"id": ask, "named_targets": []string{"role:" + feedRole, "session:" + feedHolder}},
+			})
+			if _, err := rig.database.Pool.Exec(t.Context(), `
+				update events set published_destinations = coalesce($2::text[], '{}'),
+				refused_destinations = coalesce($3::jsonb, '{}'), attempt_count = 1 where id = $1
+			`, answer.ID, tc.delivered, tc.refused); err != nil {
+				t.Fatal(err)
+			}
+			holding(t, rig.deps()).scan(t.Context(), unfenced{})
+			id := fmt.Sprintf("dispatch-%d", answer.ID)
+			var addresses []string
+			for _, item := range recv.receivedNow(t, rig.client) {
+				if item.EventID == id {
+					addresses = append(addresses, item.Topic)
+				}
+			}
+			if !slices.Equal(addresses, []string{tc.want}) {
+				t.Fatalf("%s reached %v; want exactly one answer on %s", id, addresses, tc.want)
+			}
+			if tc.both {
+				reached, _ := publishedDestinations(t, rig.database, answer.ID)
+				if !slices.Contains(reached, direct) || !slices.Contains(reached, feedTopic) {
+					t.Fatalf("successful forward recorded %v; want both %s and %s", reached, direct, feedTopic)
+				}
+			}
+		})
+	}
+}
+
 func TestAFeedSummaryNormalizesAndBoundsTheFirstLineWithoutChangingThePayload(t *testing.T) {
 	t.Parallel()
 	body := "  Wrap\tthis  " + strings.Repeat("界", 160) + "\nOther detail"

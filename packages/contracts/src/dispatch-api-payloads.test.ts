@@ -149,6 +149,13 @@ describe("an ask event reads the same with and without the document of its quest
       expect(rest).toEqual(unscoped.data as Record<string, unknown>);
     });
   }
+
+  test("a carried approval remains readable to a consumer that ignores its delivery marker", () => {
+    const carried = { ...answered, carried_approval: true };
+    expect(AskAnsweredEventPayloadSchema.parse(carried).carried_approval).toBe(true);
+    expect(AskAnsweredEventPayloadSchema.parse(answered).carried_approval).toBeUndefined();
+    expect(AskEventPayloadSchema.parse(carried)).toEqual(AskEventPayloadSchema.parse(answered));
+  });
 });
 
 test("message rows and written events accept deliveries with or without withdrawn_at", () => {

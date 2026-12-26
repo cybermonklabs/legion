@@ -19,6 +19,7 @@ const namedPartiesText = "REST first. [@Planner](dispatch://agent/session-planne
 
 type answeredEvent struct {
 	restored bool
+	carried  bool
 	text     string
 	targets  []string
 	present  bool
@@ -27,8 +28,9 @@ type answeredEvent struct {
 func answeredEvents(t *testing.T, database *store.Store, askID string) []answeredEvent {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select coalesce((payload->>'restored')::boolean, false), coalesce(payload->'answer'->>'text', ''),
-		       payload->'named_targets'
+		select coalesce((payload->>'restored')::boolean, false),
+		       coalesce((payload->>'carried_approval')::boolean, false),
+		       coalesce(payload->'answer'->>'text', ''), payload->'named_targets'
 		from events where type = 'ask.answered' and payload->>'id' = $1 order by id
 	`, askID)
 	if err != nil {
@@ -39,7 +41,7 @@ func answeredEvents(t *testing.T, database *store.Store, askID string) []answere
 	for rows.Next() {
 		var event answeredEvent
 		var raw []byte
-		if err := rows.Scan(&event.restored, &event.text, &raw); err != nil {
+		if err := rows.Scan(&event.restored, &event.carried, &event.text, &raw); err != nil {
 			t.Fatalf("scan an ask.answered event of ask %s: %v", askID, err)
 		}
 		if raw != nil {
@@ -182,7 +184,7 @@ func TestACarriedApprovalTellsNoNamedParty(t *testing.T) {
 		t.Fatalf("commit the carry: %v", err)
 	}
 	found := answeredEvents(t, database, askID)
-	if len(found) != 1 || !strings.Contains(found[0].text, "dispatch://agent/session-planner") || found[0].present {
-		t.Fatalf("the carry's ask.answered events = %+v, want one whose text names the planner and that records no party", found)
+	if len(found) != 1 || !found[0].carried || found[0].restored || !strings.Contains(found[0].text, "dispatch://agent/session-planner") || found[0].present {
+		t.Fatalf("the carry's ask.answered events = %+v, want one marked as carried whose text names the planner without recording a recipient", found)
 	}
 }

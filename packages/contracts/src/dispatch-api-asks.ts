@@ -230,6 +230,7 @@ export const AskAnsweredEventPayloadSchema = z
   .strictObject({
     ...askEventPayloadFields,
     previous_answer: AskAnswerSchema.optional(),
+    carried_approval: z.boolean().optional(),
     named_targets: z.array(z.string()).optional(),
   })
   .readonly();

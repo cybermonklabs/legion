@@ -1,0 +1,5 @@
+kind: Changed
+body: Dispatch stops sending project controllers copies based only on issue routes, claims, document credit, thread participation, or ask follows. People and agents can still address the controller directly, mention it, or reply to its threads.
+time: 2026-12-26T07:01:05Z
+custom:
+  Issue: INFRA-9487

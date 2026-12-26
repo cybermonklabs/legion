@@ -1,16 +1,16 @@
 # controller-inbound-rig.sh
 
-This proof sends three Dispatch inputs to the controller of a scratch Legion project:
+This proof sends eight inputs to the controller of a scratch Legion project.
 
-1. A person's direct message to the controller session.
+- An agent sends a session message and a role message through the listener, delivers a task, mentions the controller in Dispatch, and replies to its Dispatch thread.
 
-2. A person's comment that mentions the controller role explicitly.
-
-3. A person's reply to an issue comment that the controller session authored.
-   The reply names no mention or delivery target.
+- A person sends a direct Dispatch message, mentions the controller role in a comment, and replies to its Dispatch thread.
 
 The test asserts one transcript input per send, with a model reply on that input's branch.
 It also checks that an invalid direct-message mode returns HTTP 400 and does not reach the session.
+Dispatch settles a comment on an issue routed to the controller and an answer on a different agent's ask that the controller follows.
+The person then sends the direct message and the same controller starts a turn before the test checks for copies.
+Neither copy appears in the controller's inbox or transcript, and the ask's author receives the answer.
 A direct message can appear as typed input rather than as an Envoy card.
 
 ## Run
