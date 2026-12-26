@@ -140,7 +140,7 @@ begin prerequisites
 for tool in go bun curl jq openssl psql python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
-[ -d "$root/node_modules/nats" ] ||
+[ -d "$root/node_modules/@nats-io/transport-node" ] ||
   fail "the checkout's Bun dependencies are not installed: run bun install --frozen-lockfile --ignore-scripts at $root"
 for binary in "$listener_bin" "$dispatch_bin"; do
   [ -z "$binary" ] || [ -x "$binary" ] || fail "$binary is not an executable file"

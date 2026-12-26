@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, jest, test } from "bun:test";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { settled } from "@legion/test-fixtures/wait";
-import { connect, Events, StringCodec } from "nats";
+import { connect } from "@nats-io/transport-node";
 import {
   type EnvoyStack,
   envoyStackEnabled,
@@ -14,8 +14,6 @@ import {
 import { startStallProxy } from "../../test/stall-proxy";
 import { RECOVERY_BOUND_MS } from "../../test/stall-scenario";
 import { natsConnectionOptions } from "../nats-connection";
-
-const codec = StringCodec();
 
 const stackDirectory = useEnvoyStackDirectory();
 
@@ -94,20 +92,20 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
       client.subscribe(subject, {
         callback: (error, message) => {
           if (error !== null) return;
-          const body = codec.decode(message.data);
+          const body = message.string();
           if (body === "before") arrivedBefore = true;
           if (body === "after") arrivedAt = Date.now();
         },
       });
       await client.flush();
-      publisher.publish(subject, codec.encode("before"));
+      publisher.publish(subject, "before");
       await publisher.flush();
       await turnsUntil("the message published before the freeze", () => arrivedBefore);
 
       let reconnectedAt: number | undefined;
       void (async () => {
         for await (const status of client.status()) {
-          if (status.type === Events.Reconnect) reconnectedAt ??= Date.now();
+          if (status.type === "reconnect") reconnectedAt ??= Date.now();
         }
       })();
       proxy.stallNext(stalledRedials);
@@ -148,7 +146,7 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
 
       await waitFor("the session's reconnect notification", () => reconnectedAt !== undefined);
       await client.flush();
-      publisher.publish(subject, codec.encode("after"));
+      publisher.publish(subject, "after");
       await publisher.flush();
       await waitFor("the message after reconnection", () => arrivedAt !== undefined);
       expect((reconnectedAt ?? Number.POSITIVE_INFINITY) - frozenAt).toBeLessThan(

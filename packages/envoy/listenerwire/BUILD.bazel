@@ -15,6 +15,8 @@ go_library(
         "recovery.go",
         "retirements.go",
         "retirements_generated.go",
+        "role_claim.go",
+        "role_claim_generated.go",
         "stored_header_block.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
@@ -30,6 +32,7 @@ go_test(
     size = "small",
     srcs = [
         "catchup_live_test.go",
+        "envelope_blank_fields_test.go",
         "expects_reply_test.go",
         "fixtures_test.go",
         "health_live_test.go",
@@ -40,12 +43,15 @@ go_test(
         "outage_test.go",
         "recovery_live_test.go",
         "retirements_test.go",
+        "role_claim_test.go",
         "stored_header_block_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//packages/contracts:fixtures/envelope-blank-fields.json",  # keep
         "//packages/contracts:fixtures/envoy-native/context-records.json",  # keep
         "//packages/contracts:fixtures/envoy-native/frames.json",  # keep
         "//packages/contracts:fixtures/envoy-native/inherited-read.json",  # keep
+        "//packages/contracts:fixtures/role-claim.json",  # keep
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",  # keep
     ],
     embed = [":listenerwire"],
@@ -56,8 +62,6 @@ go_test(
     ],
 )
 
-# The tests of listenerwire_test's //go:build natslive files, in its build with that tag. Each
-# starts its NATS server in the test process (internal/testnats), on localhost, and dials it.
 # keep
 go_tagged_test(
     name = "listenerwire_natslive_test",
@@ -78,6 +82,7 @@ filegroup(
         "envelope_generated.go",
         "legion_project_token_generated.go",
         "retirements_generated.go",
+        "role_claim_generated.go",
         ":catchup_vectors",
         ":retirement_vectors",
     ],
@@ -105,4 +110,13 @@ filegroup(
     name = "reads_contextstate",
     srcs = ["testdata/catchup/CatchupResolutionVector.json"],
     visibility = ["//packages/envoy/internal/contextstate:__pkg__"],
+)
+
+# The catch-up vectors, from which src/__tests__/native-library-codecs.test.ts of
+# //packages/envoy-client lists the forms its codec swap covers.
+# keep
+filegroup(
+    name = "reads_envoy_client",
+    srcs = glob(["testdata/catchup/*.json"]),
+    visibility = ["//packages/envoy-client:__pkg__"],
 )

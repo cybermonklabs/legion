@@ -442,13 +442,16 @@ func (v roleCatchupRequestVector) native() native.RoleCatchupRequest {
 
 type roleCatchupAnswerVector struct {
 	Request         string            `json:"request"`
+	Outcome         string            `json:"outcome"`
+	RetryAfterMs    uint64            `json:"retry_after_ms"`
 	MailboxStreamID string            `json:"mailbox_stream_id"`
 	LastSeq         uint64            `json:"last_seq,string"`
+	Frames          int               `json:"frames"`
 	Gaps            []native.FrameGap `json:"gaps"`
 }
 
 func (v roleCatchupAnswerVector) native() native.RoleCatchupAnswer {
-	return native.RoleCatchupAnswer{Request: v.Request, MailboxStreamID: v.MailboxStreamID, LastSeq: v.LastSeq, Gaps: v.Gaps}
+	return native.RoleCatchupAnswer{Request: v.Request, Outcome: v.Outcome, RetryAfterMs: v.RetryAfterMs, MailboxStreamID: v.MailboxStreamID, LastSeq: v.LastSeq, Frames: v.Frames, Gaps: v.Gaps}
 }
 
 func TestRoleCatchupVectors(t *testing.T) {
@@ -464,16 +467,21 @@ func TestRoleCatchupVectors(t *testing.T) {
 		RequestRefusals []catchupRefusalVector `json:"request_refusals"`
 		Frames          []catchupFrameVector   `json:"frames"`
 		Answers         []struct {
-			Name    string                  `json:"name"`
-			Encoded string                  `json:"encoded"`
-			Answer  roleCatchupAnswerVector `json:"answer"`
+			Name    string                    `json:"name"`
+			Request *roleCatchupRequestVector `json:"request"`
+			Encoded string                    `json:"encoded"`
+			Answer  roleCatchupAnswerVector   `json:"answer"`
 		} `json:"answers"`
-		AnswerRefusals []catchupRefusalVector `json:"answer_refusals"`
+		AnswerRefusals  []catchupRefusalVector `json:"answer_refusals"`
+		EncoderRefusals []struct {
+			Name   string                  `json:"name"`
+			Answer roleCatchupAnswerVector `json:"answer"`
+		} `json:"encoder_refusals"`
 	}
 	readVectors(t, "role-catchup", &vectors)
 	atLeast(t, "role requests", len(vectors.Requests), 2)
 	atLeast(t, "role frames", len(vectors.Frames), 3)
-	atLeast(t, "role answers", len(vectors.Answers), 2)
+	atLeast(t, "role answers", len(vectors.Answers), 5)
 	for _, v := range vectors.Requests {
 		t.Run(v.Name, func(t *testing.T) {
 			if subject, err := native.RoleCatchupSubject(v.Session, v.Context); err != nil || subject != v.Subject {
@@ -499,11 +507,15 @@ func TestRoleCatchupVectors(t *testing.T) {
 			previous = frame.Sequence
 		})
 	}
-	if previous != vectors.Answers[0].Answer.LastSeq {
-		t.Fatal("the answer does not name its last frame's sequence")
+	if a := vectors.Answers[0].Answer; a.Frames != len(vectors.Frames) || a.LastSeq != previous {
+		t.Fatalf("the answer counts %d frames and ends at %d, want the chain's %d and %d", a.Frames, a.LastSeq, len(vectors.Frames), previous)
 	}
 	for _, v := range vectors.Answers {
 		t.Run(v.Name, func(t *testing.T) {
+			req := req
+			if v.Request != nil {
+				req = v.Request.native()
+			}
 			want := v.Answer.native()
 			got, err := native.DecodeRoleCatchupAnswer([]byte(v.Encoded), req)
 			if err != nil || !reflect.DeepEqual(got, want) {
@@ -511,6 +523,9 @@ func TestRoleCatchupVectors(t *testing.T) {
 			}
 			if raw, err := native.EncodeRoleCatchupAnswer(want, req); err != nil || string(raw) != v.Encoded {
 				t.Fatalf("role answer bytes = %s (%v), want %s", raw, err, v.Encoded)
+			}
+			if got.Outcome == "unavailable" {
+				return
 			}
 			for _, gap := range got.Gaps {
 				if gap.Form == native.GapFormRange {
@@ -540,6 +555,13 @@ func TestRoleCatchupVectors(t *testing.T) {
 			}
 		})
 	}
+	for _, v := range vectors.EncoderRefusals {
+		t.Run("refuses encoding "+v.Name, func(t *testing.T) {
+			if raw, err := native.EncodeRoleCatchupAnswer(v.Answer.native(), req); err == nil {
+				t.Fatalf("encoded %s, want a refusal", raw)
+			}
+		})
+	}
 }
 
 func TestRoleCatchupPageBoundVectors(t *testing.T) {
@@ -558,6 +580,7 @@ func TestRoleCatchupPageBoundVectors(t *testing.T) {
 				Encoded string                   `json:"encoded"`
 				Answer  roleCatchupAnswerVector  `json:"answer"`
 			} `json:"answers"`
+			AnswerRefusals []catchupRefusalVector `json:"answer_refusals"`
 		} `json:"page_bounds"`
 	}
 	readVectors(t, "role-catchup", &vectors)
@@ -571,9 +594,9 @@ func TestRoleCatchupPageBoundVectors(t *testing.T) {
 	slices.Sort(frameBounds)
 	slices.Sort(byteBounds)
 	if !slices.Equal(frameBounds, []int{1, native.StoredReadPageMaxItems}) || !slices.Equal(byteBounds, []int64{native.RoleServiceFrameMaxBytes, native.JSONSequenceMax}) ||
-		len(bounds.RequestRefusals) != 6 || len(bounds.Answers) != 1 {
-		t.Fatalf("frame bounds %v, byte bounds %v, %d refusals and %d answers; want 1 and %d, %d and %d, 6 refusals and 1 answer",
-			frameBounds, byteBounds, len(bounds.RequestRefusals), len(bounds.Answers), native.StoredReadPageMaxItems, native.RoleServiceFrameMaxBytes, int64(native.JSONSequenceMax))
+		len(bounds.RequestRefusals) != 6 || len(bounds.Answers) != 1 || len(bounds.AnswerRefusals) != 7 {
+		t.Fatalf("frame bounds %v, byte bounds %v, %d request refusals, %d answers and %d answer refusals; want 1 and %d, %d and %d, 6, 1 and 7",
+			frameBounds, byteBounds, len(bounds.RequestRefusals), len(bounds.Answers), len(bounds.AnswerRefusals), native.StoredReadPageMaxItems, native.RoleServiceFrameMaxBytes, int64(native.JSONSequenceMax))
 	}
 	for _, v := range bounds.Requests {
 		t.Run(v.Name, func(t *testing.T) {
@@ -628,8 +651,8 @@ func TestRoleCatchupPageBoundVectors(t *testing.T) {
 				}
 			}
 			last, tail := page[len(page)-1].Input.Stored.Sequence, vectors.Frames[len(vectors.Frames)-1].Input.Stored.Sequence
-			if got.LastSeq != last || got.LastSeq >= tail {
-				t.Fatalf("last_seq = %d, want the page's last frame %d, below the tail %d", got.LastSeq, last, tail)
+			if got.Frames != len(page) || got.LastSeq != last || got.LastSeq >= tail {
+				t.Fatalf("frames = %d and last_seq = %d, want the page's %d frames and its last %d, below the tail %d", got.Frames, got.LastSeq, len(page), last, tail)
 			}
 			for i, gap := range got.Gaps {
 				highest := gap.CoveredSeq
@@ -639,6 +662,27 @@ func TestRoleCatchupPageBoundVectors(t *testing.T) {
 				if highest == nil || *highest > got.LastSeq {
 					t.Fatalf("gap %d is above last_seq %d", i, got.LastSeq)
 				}
+			}
+		})
+	}
+	answered := bounds.Answers[0].Request.native()
+	for _, v := range bounds.AnswerRefusals {
+		t.Run("refuses "+v.Name, func(t *testing.T) {
+			if _, err := native.DecodeRoleCatchupAnswer(v.body(), answered); !refusedFor(err, v.Reason) {
+				t.Fatalf("decoded (%v), want a refusal %s", err, v.Reason)
+			}
+			var fields struct {
+				Request         string `json:"request"`
+				MailboxStreamID string `json:"mailbox_stream_id"`
+				LastSeq         uint64 `json:"last_seq"`
+				Frames          *int   `json:"frames"`
+			}
+			if err := json.Unmarshal([]byte(v.Encoded), &fields); err != nil || fields.Frames == nil {
+				return
+			}
+			answer := native.RoleCatchupAnswer{Request: fields.Request, MailboxStreamID: fields.MailboxStreamID, LastSeq: fields.LastSeq, Frames: *fields.Frames}
+			if raw, err := native.EncodeRoleCatchupAnswer(answer, answered); err == nil {
+				t.Fatalf("encoded %s, want the refusal its decoder gives", raw)
 			}
 		})
 	}

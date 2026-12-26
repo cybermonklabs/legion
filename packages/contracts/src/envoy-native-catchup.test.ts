@@ -23,6 +23,7 @@ import {
   inheritedReadPageTake,
   type PredecessorSeq,
   progressReportWithin,
+  type RoleCatchupAnswer,
   type RoleCatchupRequest,
 } from "./envoy-native-catchup";
 import { gapRangeDigest, SEQUENCE_MAX } from "./envoy-native-digest";
@@ -166,14 +167,16 @@ const role = read<{
     request: RoleRequestVector;
     encoded: string;
   }[];
+  encoder_refusals: { name: string; answer: unknown }[];
   request_refusals: RefusalVector[];
   frames: FrameVector[];
-  answers: { name: string; encoded: string; answer: unknown }[];
+  answers: { name: string; request?: RoleRequestVector; encoded: string; answer: unknown }[];
   answer_refusals: RefusalVector[];
   page_bounds: {
     requests: { name: string; request: RoleRequestVector; encoded: string }[];
     request_refusals: RefusalVector[];
     answers: { name: string; request: RoleRequestVector; encoded: string; answer: unknown }[];
+    answer_refusals: RefusalVector[];
   };
 }>("role-catchup");
 const restored = read<{
@@ -444,7 +447,7 @@ describe("TestRoleCatchupVectors", () => {
       expect(asVector(decodeRoleCatchupRequest(textBytes(vector.encoded)))).toEqual(vector.request);
     });
   }
-  test("the frames of the request keep one catch-up chain and the answer names its last frame", () => {
+  test("the frames of the request keep one catch-up chain and the answer counts them all", () => {
     const first = role.requests[0];
     if (first === undefined) throw new Error("no role request");
     let previous = BigInt(first.request.position);
@@ -458,21 +461,25 @@ describe("TestRoleCatchupVectors", () => {
     }
     const last = role.answers[0];
     if (last === undefined) throw new Error("no role answer");
-    expect(decodeRoleCatchupAnswer(last.encoded, roleRequest(first.request)).last_seq).toBe(
-      previous
-    );
+    const decoded = decodeRoleCatchupAnswer(last.encoded, roleRequest(first.request));
+    if (decoded.outcome === "unavailable") throw new Error("no role page");
+    expect({ frames: decoded.frames, last_seq: decoded.last_seq }).toEqual({
+      frames: role.frames.length,
+      last_seq: previous,
+    });
   });
   for (const vector of role.answers) {
     test(vector.name, () => {
       const first = role.requests[0];
       if (first === undefined) throw new Error("no role request");
-      const req = roleRequest(first.request);
+      const req = roleRequest(vector.request ?? first.request);
       const decoded = decodeRoleCatchupAnswer(vector.encoded, req);
       expect(asVector(decoded)).toEqual(vector.answer);
       expect(asVector(decodeRoleCatchupAnswer(textBytes(vector.encoded), req))).toEqual(
         vector.answer
       );
       expect(encodeRoleCatchupAnswer(decoded, req)).toBe(vector.encoded);
+      if (decoded.outcome === "unavailable") return;
       for (const gap of decoded.gaps) {
         expect(gap).not.toHaveProperty("copy");
         expect(gap).not.toHaveProperty("publication_digest");
@@ -507,6 +514,18 @@ describe("TestRoleCatchupVectors", () => {
       );
     });
   }
+  for (const vector of role.encoder_refusals) {
+    test(`refuses encoding ${vector.name}`, () => {
+      const first = role.requests[0];
+      if (first === undefined) throw new Error("no role request");
+      const value = vector.answer as Record<string, unknown>;
+      const answer = {
+        ...value,
+        ...("last_seq" in value ? { last_seq: BigInt(value.last_seq as string) } : {}),
+      } as unknown as RoleCatchupAnswer;
+      expect(() => encodeRoleCatchupAnswer(answer, roleRequest(first.request))).toThrow();
+    });
+  }
 });
 
 describe("TestRoleCatchupPageBoundVectors", () => {
@@ -517,11 +536,13 @@ describe("TestRoleCatchupPageBoundVectors", () => {
       bytes: bounds.requests.map((vector) => vector.request.max_bytes).sort((a, b) => a - b),
       refusals: bounds.request_refusals.length,
       answers: bounds.answers.length,
+      answerRefusals: bounds.answer_refusals.length,
     }).toEqual({
       frames: [1, STORED_READ_PAGE_MAX_ITEMS],
       bytes: [ROLE_SERVICE_FRAME_MAX_BYTES, JSON_SEQUENCE_MAX],
       refusals: 6,
       answers: 1,
+      answerRefusals: 7,
     });
   });
   for (const vector of bounds.requests) {
@@ -549,11 +570,13 @@ describe("TestRoleCatchupPageBoundVectors", () => {
       const decoded = decodeRoleCatchupAnswer(vector.encoded, req);
       expect(asVector(decoded)).toEqual(vector.answer);
       expect(encodeRoleCatchupAnswer(decoded, req)).toBe(vector.encoded);
+      if (decoded.outcome === "unavailable") throw new Error("no bounded role page");
       const page = role.frames.slice(0, req.max_frames);
       const tail = role.frames[role.frames.length - 1];
       if (tail === undefined) throw new Error("no role frame");
       expect({
         framesOfTheRequest: page.every((frame) => frame.input.request_id === req.request),
+        framesCounted: decoded.frames,
         lastFrame: page[page.length - 1]?.input.stored.sequence,
         belowTheTail: decoded.last_seq < BigInt(tail.input.stored.sequence),
         gapsAboveIt: decoded.gaps
@@ -561,10 +584,26 @@ describe("TestRoleCatchupPageBoundVectors", () => {
           .filter((seq) => seq === undefined || seq > decoded.last_seq),
       }).toEqual({
         framesOfTheRequest: true,
+        framesCounted: page.length,
         lastFrame: decoded.last_seq.toString(),
         belowTheTail: true,
         gapsAboveIt: [],
       });
+    });
+  }
+  for (const vector of bounds.answer_refusals) {
+    test(`refuses ${vector.name}`, () => {
+      const answered = bounds.answers[0];
+      if (answered === undefined) throw new Error("no answer to a bounded request");
+      const req = roleRequest(answered.request);
+      const body = vectorBody(vector.encoded, vector.splice);
+      expect(refusalOf(() => decodeRoleCatchupAnswer(body, req))).toEndWith(vector.reason ?? "");
+      const fields = JSON.parse(vector.encoded);
+      if (typeof fields.frames === "number") {
+        expect(() =>
+          encodeRoleCatchupAnswer({ ...fields, last_seq: BigInt(fields.last_seq) }, req)
+        ).toThrow();
+      }
     });
   }
 });

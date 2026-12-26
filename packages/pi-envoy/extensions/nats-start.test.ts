@@ -7,13 +7,8 @@ import { natsFailureReason } from "@legion/envoy-client/errors";
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage";
 import { NATS_DIAL_PLAN } from "@legion/envoy-client/nats-connection";
 import { until } from "@legion/test-fixtures/wait";
-import {
-  type ConnectionOptions,
-  ErrorCode,
-  NatsError,
-  nkeys,
-  type connect as realConnect,
-} from "nats";
+import { type ConnectionOptions, errors, nkeys } from "@nats-io/nats-core";
+import type { connect as realConnect } from "@nats-io/transport-node";
 import { version as packageVersion } from "../package.json" with { type: "json" };
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -77,7 +72,7 @@ describe("envoy OMP extension", () => {
       ).toBe(false);
       expect(
         notifications.some((message) =>
-          message.includes("because its relay subject could not be opened: CONNECTION_REFUSED")
+          message.includes("because its relay subject could not be opened: connection refused")
         )
       ).toBe(true);
       expect(natsState.subscriptions.has("notifications.envoy.deliver.ses_retry")).toBe(false);
@@ -147,8 +142,7 @@ describe("envoy OMP extension", () => {
         responseWithRegistration(input, init, {})
       );
       natsState.failConnects = 1;
-      natsState.failError = () =>
-        new NatsError("'Authentication Timeout'", ErrorCode.AuthenticationTimeout);
+      natsState.failError = () => new errors.AuthorizationError("Authentication Timeout");
       setNatsConnectForTests(natsStandIn, { firstDelayMs: 5, maxDelayMs: 5, budgetMs: 5_000 });
       try {
         const notifications: string[] = [];
@@ -197,8 +191,7 @@ describe("envoy OMP extension", () => {
         return responseWithRegistration(input, init, {});
       });
       natsState.failConnects = 1;
-      natsState.failError = () =>
-        new NatsError("'Authentication Timeout'", ErrorCode.AuthenticationTimeout);
+      natsState.failError = () => new errors.AuthorizationError("Authentication Timeout");
       setNatsConnectForTests(natsStandIn, { firstDelayMs: 5, maxDelayMs: 5, budgetMs: 5_000 });
       try {
         const notifications: string[] = [];
@@ -326,7 +319,7 @@ describe("envoy OMP extension", () => {
       const id = "ses_relay_lost";
       const relay = deliverSubject(id);
       const control = `agentstream.${id}.control`;
-      const reason = "because its relay subject could not be opened: CONNECTION_REFUSED";
+      const reason = "because its relay subject could not be opened: connection refused";
       const warnings: string[] = [];
       const infos: string[] = [];
       const stopSink = rowLogSink((entry) => {
@@ -611,7 +604,7 @@ describe("envoy OMP extension", () => {
         const session = await relayLossSession(id, "start-dial-failed-reason");
         try {
           expect(await session.follow("team.start-dial-failed")).toContain(
-            "because its relay subject could not be opened: CONNECTION_REFUSED"
+            "because its relay subject could not be opened: connection refused"
           );
         } finally {
           await session.stop();
@@ -630,7 +623,7 @@ describe("envoy OMP extension", () => {
         responseWithRegistration(input, init, [])
       );
       const id = "ses_relay_closed_error";
-      const closeError = NatsError.errorForCode(ErrorCode.AuthenticationExpired);
+      const closeError = new errors.UserAuthenticationExpiredError("User Authentication Expired");
       await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
         const session = await relayLossSession(id, "relay-closed-error");
         const parked = Promise.withResolvers<void>();
@@ -673,13 +666,13 @@ describe("envoy OMP extension", () => {
           const first = natsState.controls.get(relay);
           await onPassClock(async (clock) => {
             natsState.failSubscribes = 1;
-            first?.fail(NatsError.errorForCode(ErrorCode.Disconnect));
+            first?.fail(new errors.RequestError("connection disconnected"));
             await stepUntil(
               clock,
               () => natsState.failSubscribes <= 0,
               "the relay did not resubscribe"
             );
-            const reason = "because its relay subject could not be opened: DISCONNECT";
+            const reason = "because its relay subject could not be opened: connection disconnected";
             expect(await clock.run("the follow", session.follow("team.relay-errored"))).toContain(
               reason
             );
@@ -762,7 +755,7 @@ describe("envoy OMP extension", () => {
           setNatsConnectForTests(
             (async (options: ConnectionOptions) => {
               bounds.push(options.timeout ?? Number.NaN);
-              throw NatsError.errorForCode(ErrorCode.ConnectionRefused);
+              throw new errors.ConnectionError("connection refused");
             }) as unknown as typeof realConnect,
             NATS_DIAL_PLAN
           );
@@ -792,7 +785,7 @@ describe("envoy OMP extension", () => {
         setNatsConnectForTests(
           (async (options: ConnectionOptions) => {
             names.push(options.name ?? "");
-            throw NatsError.errorForCode(ErrorCode.ConnectionRefused);
+            throw new errors.ConnectionError("connection refused");
           }) as unknown as typeof realConnect,
           NATS_DIAL_PLAN
         );
@@ -852,7 +845,7 @@ describe("envoy OMP extension", () => {
   for (const { row, error, shown, withheld } of [
     {
       row: "names the NATS failure in the refused registration and in every part of the notice",
-      error: () => new NatsError("'Authentication Timeout'", ErrorCode.AuthenticationTimeout),
+      error: () => new errors.AuthorizationError("Authentication Timeout"),
       shown: "Authentication Timeout",
       withheld: [] as string[],
     },

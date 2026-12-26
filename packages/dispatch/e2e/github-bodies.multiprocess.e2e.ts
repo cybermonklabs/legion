@@ -6,7 +6,7 @@
  *  @stack real the real webhook listener verifies each signed delivery and publishes it on the
  *  stack's own JetStream, which the rows read back */
 import { randomBytes } from "node:crypto";
-import type { NatsConnection } from "nats";
+import type { NatsConnection } from "@nats-io/nats-core";
 
 import {
   deliveryEnvelopes,

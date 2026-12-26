@@ -30,7 +30,8 @@ import {
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { endsWhole, writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, timeLeft, until as waitUntil } from "@legion/test-fixtures/wait";
-import { connect, createInbox, headers, type NatsConnection, StringCodec } from "nats";
+import { createInbox, errors, headers, type NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 import { readCardLines } from "./card-entries";
 
@@ -558,7 +559,7 @@ export default function (pi) {
   const connection: NatsConnection = await connect({ servers: nats });
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
+  const encoder = new TextEncoder();
   const stored = (): string => `notifications.agent.${sid}`;
 
   let streamSeq = 0;
@@ -576,7 +577,7 @@ export default function (pi) {
         newHeaders: headers,
         sessionID: sid,
         subject,
-        payload: codec.encode(envelope),
+        payload: encoder.encode(envelope),
         seq: streamSeq,
         ...(storedAt === undefined ? {} : { storedAt }),
         withinMs: within,
@@ -647,9 +648,11 @@ export default function (pi) {
       );
     },
     async expectNoNativeRelay(id) {
-      await expect(connection.request(deliverSubject(id), codec.encode(""))).rejects.toMatchObject({
-        code: "503",
-      });
+      const refusal = await connection.request(deliverSubject(id), "").then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      expect(refusal instanceof errors.RequestError && refusal.isNoResponders()).toBe(true);
     },
     async send(label, message = personMessage("SEND", label), sendOptions = {}) {
       const { mode = "steer", storedAt } = sendOptions;
@@ -721,11 +724,11 @@ export default function (pi) {
       const answers = connection.subscribe(inbox);
       const words: string[] = [];
       void (async () => {
-        for await (const word of answers) words.push(codec.decode(word.data));
+        for await (const word of answers) words.push(word.string());
       })();
       connection.publish(
         deliverSubject(sid),
-        codec.encode(dispatchMessageEnvelope(sid, randomUUID(), body, label, "btw")),
+        encoder.encode(dispatchMessageEnvelope(sid, randomUUID(), body, label, "btw")),
         { headers: frame, reply: inbox }
       );
       await until(

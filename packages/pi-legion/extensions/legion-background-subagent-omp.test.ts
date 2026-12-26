@@ -36,6 +36,7 @@ import {
 } from "@legion/test-fixtures/timer-record";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { timeLeft, until } from "@legion/test-fixtures/wait";
+import { errors } from "@nats-io/nats-core";
 
 const { skip, setup } = ompNatsGuard();
 
@@ -199,7 +200,11 @@ async function natsRelay(
       waiting.set(reply, ({ word, noResponders }) => {
         clearTimeout(timer);
         if (noResponders) {
-          answered.reject(Object.assign(new Error(`no responder on ${subject}`), { code: "503" }));
+          answered.reject(
+            new errors.RequestError(`no responders: '${subject}'`, {
+              cause: new errors.NoRespondersError(subject),
+            })
+          );
           return;
         }
         answered.resolve({ data: new TextEncoder().encode(word) });

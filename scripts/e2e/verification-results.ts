@@ -6,7 +6,7 @@ import type {
   CheckResultRecorded,
   IssuePullRequestAttributionEventPayload,
 } from "@legion/contracts";
-import { connect } from "nats";
+import { connect } from "@nats-io/transport-node";
 import {
   awaitDeliveryIntake,
   type DispatchRun,
@@ -358,11 +358,7 @@ async function seedRepositories(
       [repo]: {
         actions: "read",
         branch_commits: {
-          main: [
-            commits.comparedOnMain,
-            commits.mainHead,
-            commits.comparedLandingMerge,
-          ],
+          main: [commits.comparedOnMain, commits.mainHead, commits.comparedLandingMerge],
           [commits.comparedLandingHead]: [commits.comparedMergeCommit],
           [commits.comparedOnMain]: [commits.comparedLandingMerge],
         },

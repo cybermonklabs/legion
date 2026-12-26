@@ -8,6 +8,8 @@
         "@biomejs/biome": "2.5.15",
         "@legion/dispatch-e2e": "workspace:*",
         "@legion/test-fixtures": "workspace:*",
+        "@nats-io/jetstream": "3.5.0",
+        "@nats-io/transport-node": "3.5.0",
         "@types/bun": "1.4.2",
         "@types/spdx-expression-parse": "3.0.0",
         "@typescript/native-preview": "7.0.0-dev.20260707.2",
@@ -73,9 +75,10 @@
         "@legion/pi-shared": "workspace:*",
         "@legion/test-fixtures": "workspace:*",
         "@modelcontextprotocol/sdk": "^1.30.0",
+        "@nats-io/nats-core": "3.5.0",
+        "@nats-io/transport-node": "3.5.0",
         "bun-types": "latest",
         "compound-engineering": "https://codeload.github.com/EveryInc/compound-engineering-plugin/legacy.tar.gz/bea80fcea450cae35de947d0e35494c80a62d81d",
-        "nats": "^2.29.2",
         "superpowers": "https://codeload.github.com/obra/superpowers/legacy.tar.gz/c62ffea8267a70de07583e153544d355b6748a56",
         "typescript": "^5.3.0",
         "zod": "4.3.6",
@@ -199,8 +202,11 @@
         "@datadog/browser-rum-slim": "7.19.0",
         "@legion/cipher-client": "workspace:*",
         "@legion/design": "workspace:*",
+        "@nats-io/jetstream": "3.5.0",
+        "@nats-io/kv": "3.5.0",
+        "@nats-io/nats-core": "3.5.0",
+        "@nats-io/transport-node": "3.5.0",
         "@playwright/test": "^1.64.1",
-        "nats": "^2.29.2",
       },
     },
     "packages/envoy-client": {
@@ -209,15 +215,17 @@
       "dependencies": {
         "@legion/cipher-client": "workspace:*",
         "@legion/contracts": "workspace:*",
+        "@nats-io/jetstream": "3.5.0",
+        "@nats-io/nats-core": "3.5.0",
+        "@nats-io/transport-node": "3.5.0",
         "@toon-format/toon": "^4.1.1",
         "entities": "^8.1.0",
-        "nats": "^2.29.2",
-        "nats.ws": "1.30.3",
         "zod": "4.3.6",
       },
       "devDependencies": {
         "@biomejs/biome": "2.5.15",
         "@legion/test-fixtures": "workspace:*",
+        "@nats-io/kv": "3.5.0",
         "@types/bun": "1.4.2",
         "ajv": "8.20.0",
         "recheck": "4.6.2",
@@ -245,11 +253,13 @@
         "@legion/envoy-client": "workspace:*",
         "@legion/pi-shared": "workspace:*",
         "@legion/test-fixtures": "workspace:*",
+        "@nats-io/kv": "3.5.0",
+        "@nats-io/nats-core": "3.5.0",
+        "@nats-io/transport-node": "3.5.0",
         "@oh-my-pi/pi-tui": "^18.6.0",
         "@oh-my-pi/pi-utils": "^18.6.0",
         "@toon-format/toon": "^4.1.1",
         "@types/bun": "1.4.2",
-        "nats": "^2.29.2",
         "typescript": "^5.3.0",
         "zod": "4.3.6",
       },
@@ -268,9 +278,11 @@
         "@legion/envoy-client": "workspace:*",
         "@legion/pi-shared": "workspace:*",
         "@legion/test-fixtures": "workspace:*",
+        "@nats-io/jetstream": "3.5.0",
+        "@nats-io/nats-core": "3.5.0",
+        "@nats-io/transport-node": "3.5.0",
         "@oh-my-pi/pi-utils": "^18.6.0",
         "@types/bun": "1.4.2",
-        "nats": "^2.29.2",
         "recheck": "4.6.2",
         "typescript": "^5.3.0",
         "zod": "4.3.6",
@@ -284,6 +296,7 @@
         "@legion/contracts": "workspace:*",
         "@legion/envoy-client": "workspace:*",
         "@legion/test-fixtures": "workspace:*",
+        "@nats-io/nats-core": "3.5.0",
         "@oh-my-pi/pi-utils": "^18.1.15",
         "@types/bun": "1.4.2",
         "@xterm/headless": "^6.0.0",
@@ -360,8 +373,11 @@
       "name": "@legion/scripts",
       "version": "0.1.0",
       "dependencies": {
+        "@nats-io/jetstream": "3.5.0",
+        "@nats-io/kv": "3.5.0",
+        "@nats-io/nats-core": "3.5.0",
+        "@nats-io/transport-node": "3.5.0",
         "@toon-format/toon": "^4.1.1",
-        "nats": "^2.29.2",
         "zod": "4.3.6",
       },
       "devDependencies": {
@@ -372,13 +388,13 @@
   "patchedDependencies": {
     "micromark-core-commonmark@2.0.3": "patches/micromark-core-commonmark@2.0.3.patch",
     "mdast-util-from-markdown@2.0.3": "patches/mdast-util-from-markdown@2.0.3.patch",
-    "@assistant-ui/react@0.15.22": "patches/@assistant-ui%2Freact@0.15.22.patch",
+    "@nats-io/transport-node@3.5.0": "patches/@nats-io%2Ftransport-node@3.5.0.patch",
     "@biomejs/biome@2.5.15": "patches/@biomejs%2Fbiome@2.5.15.patch",
+    "@assistant-ui/react@0.15.22": "patches/@assistant-ui%2Freact@0.15.22.patch",
     "micromark@4.0.2": "patches/micromark@4.0.2.patch",
     "playwright@1.64.1": "patches/playwright@1.64.1.patch",
     "prosemirror-view@1.42.3": "patches/prosemirror-view@1.42.3.patch",
-    "nats.ws@1.30.3": "patches/nats.ws@1.30.3.patch",
-    "nats@2.29.3": "patches/nats@2.29.3.patch",
+    "@nats-io/nats-core@3.5.0": "patches/@nats-io%2Fnats-core@3.5.0.patch",
     "micromark-extension-gfm-footnote@2.1.0": "patches/micromark-extension-gfm-footnote@2.1.0.patch",
     "@milkdown/prose@7.22.1": "patches/@milkdown%2Fprose@7.22.1.patch",
     "prosemirror-tables@1.8.5": "patches/prosemirror-tables@1.8.5.patch",
@@ -880,6 +896,18 @@
     "@mswjs/interceptors": ["@mswjs/interceptors@0.45.11", "", { "dependencies": { "@open-draft/until": "^3.0.1", "@types/debug": "^4.1.13", "debug": "^4.4.3", "is-node-process": "^1.2.0", "outvariant": "^1.4.3", "rettime": "^0.11.12" } }, "sha512-+ISPERIRIHhSVnFQRGCP9jDJXxn0/z2+pWWbXUym6JUfpUCRW2Pvro4P9RBKGYUKTKAULszKurKMTQIsaJUIgQ=="],
 
     "@napi-rs/wasm-runtime": ["@napi-rs/wasm-runtime@1.2.4", "", { "dependencies": { "@tybys/wasm-util": "^0.10.3" }, "peerDependencies": { "@emnapi/core": "^1.7.1 || ^2.0.0-alpha.4", "@emnapi/runtime": "^1.7.1 || ^2.0.0-alpha.4" } }, "sha512-AJxoUD2/15ESHbvpcyjU274nsAPLuOtPHCk0vKJM5pj//Fg/B1FXNWjPnXTT9PymCYYiHo4zPj0ZomXBKhoy7g=="],
+
+    "@nats-io/jetstream": ["@nats-io/jetstream@3.5.0", "", { "dependencies": { "@nats-io/nats-core": "3.5.0" } }, "sha512-+auzo9mYvcsqq+H1ZBdSslkiPF96W4zbqpAT9Ni6ComcaA+j9cLpGGYYWpDqJCRrArZ8AxVAYvd7IxukZ/9z7w=="],
+
+    "@nats-io/kv": ["@nats-io/kv@3.5.0", "", { "dependencies": { "@nats-io/jetstream": "3.5.0", "@nats-io/nats-core": "3.5.0" } }, "sha512-uxTiE79FxSYwvRZtW4B+rKc48ZR6VMyMkDCzhHQovQGL/6o6JJ10kQTxuenFwPmeTh6jC/kt75SjgPxuoX3Ftg=="],
+
+    "@nats-io/nats-core": ["@nats-io/nats-core@3.5.0", "", { "dependencies": { "@nats-io/nkeys": "2.1.0", "@nats-io/nuid": "3.1.0" } }, "sha512-iHsKhlzINdpL27pxvbHhBLRs4mnAKDfYrXMReBDNqvhKb/yVxz+Vz2rXujBAUiMsfOXFzixUK4Uu/qNnDRjZvA=="],
+
+    "@nats-io/nkeys": ["@nats-io/nkeys@2.1.0", "", { "dependencies": { "tweetnacl": "^1.0.3" } }, "sha512-vLMgwfPouG2Utp3hHUfdmMVEGEQ202tLES/pOAOfTJR5hwWGymm2mKuo3UMYv9kNw7awpcTBfEAljFqZcFm1lA=="],
+
+    "@nats-io/nuid": ["@nats-io/nuid@3.1.0", "", {}, "sha512-NC+JksVZl0zwpwsO6aIvsivqcqzgI2db0gCris/bSdZx56CdyniphijTfcjieUpR4HwZEiiid67NEviQ16sveA=="],
+
+    "@nats-io/transport-node": ["@nats-io/transport-node@3.5.0", "", { "dependencies": { "@nats-io/nats-core": "3.5.0", "@nats-io/nkeys": "2.1.0", "@nats-io/nuid": "3.1.0" } }, "sha512-5Ebt62tnQsrrb3p+aHJt0+zRHAkxbUhhD+8HnHNBTYRgXJ2X2LgvOD19EiiAISdW7yR4IQSmsdvpfX+I5oG5ew=="],
 
     "@nodelib/fs.scandir": ["@nodelib/fs.scandir@2.1.5", "", { "dependencies": { "@nodelib/fs.stat": "2.0.5", "run-parallel": "^1.1.9" } }, "sha512-vq24Bq3ym5HEQm2NKCr3yXDwjc7vTsEThRDnkp2DK9p1uqLR+DHurm/NOTo0KG7HYHU7eppKZj3MyqYuMBf62g=="],
 
@@ -2351,15 +2379,9 @@
 
     "napi-build-utils": ["napi-build-utils@2.0.0", "", {}, "sha512-GEbrYkbfF7MoNaoh2iGG84Mnf/WZfB0GdGEsM8wz7Expx/LlWf5U8t9nvJKXSp3qr5IsEbK04cBGhol/KwOsWA=="],
 
-    "nats": ["nats@2.29.3", "", { "dependencies": { "nkeys.js": "1.1.0" } }, "sha512-tOQCRCwC74DgBTk4pWZ9V45sk4d7peoE2njVprMRCBXrhJ5q5cYM7i6W+Uvw2qUrcfOSnuisrX7bEx3b3Wx4QA=="],
-
-    "nats.ws": ["nats.ws@1.30.3", "", { "optionalDependencies": { "nkeys.js": "1.1.0" } }, "sha512-aM77V2SEc+B6lbxCMZK3qfRy4jg8pmHj+wZzQKDiDIQYhLPj6U2NSHHBex0syj72Ayzl4uR5Lp3aKXTaVLbRpw=="],
-
     "negotiator": ["negotiator@1.0.0", "", {}, "sha512-8Ofs/AUQh8MaEcrlq5xOX0CQ9ypTF5dl78mjlMNfOK08fzpgTHQRQPBxcPlEtIw0yRpws+Zo/3r+5WRby7u3Gg=="],
 
     "neotraverse": ["neotraverse@1.0.1", "", {}, "sha512-WmmLty1YWwJl9yZi77v2dVIV6X2kuYV8YYBI/G3LWGKdGHmHUvL1z7FW0iDvEvGAwNEoc5x1tOOOyDnf5jJw/w=="],
-
-    "nkeys.js": ["nkeys.js@1.1.0", "", { "dependencies": { "tweetnacl": "1.0.3" } }, "sha512-tB/a0shZL5UZWSwsoeyqfTszONTt4k2YS0tuQioMOD180+MbombYVgzDUYHlx+gejYK6rgf08n/2Df99WY0Sxg=="],
 
     "nlcst-to-string": ["nlcst-to-string@4.0.0", "", { "dependencies": { "@types/nlcst": "^2.0.0" } }, "sha512-YKLBCcUYKAg0FNlOBT6aI91qFmSiFKiluk655WzPF+DDMA02qIyy8uiRqI8QXtcFpEvll12LpL5MXqEmAZ+dcA=="],
 

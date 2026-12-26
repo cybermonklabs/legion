@@ -38,6 +38,7 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/my-answers-v1-head.json",
     "fixtures/project-tokens.json",
     "fixtures/references-sections.json",
+    "fixtures/role-claim.json",
 ]
 
 bun_test(
@@ -121,6 +122,7 @@ bun_script_test(
         "schemas/block-schema.schema.json",
         "schemas/dispatch-frame.schema.json",
         "schemas/envelope.schema.json",
+        "schemas/role-claim.schema.json",
         "scripts/dispatch-frame-corpus.ts",
         "scripts/gen-envelope.ts",
         ":srcs",
@@ -212,6 +214,8 @@ filegroup(
 
 filegroup(
     name = "reads_envoy_client",
+    # The glob holds every shared vector file of the native wire forms, which
+    # src/__tests__/native-library-codecs.test.ts lists its forms from.
     srcs = [
         "fixtures/approval-readers/events.json",
         "fixtures/approval-readers/v1-artifact.json",
@@ -226,12 +230,13 @@ filegroup(
         "fixtures/dispatch-frame-verdicts.json",
         "fixtures/dispatch-public-url.json",
         "fixtures/dispatch-targeted-delivery.json",
+        "fixtures/envelope-blank-fields.json",
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/github-named-only-follow.json",
         "fixtures/relay-too-large-notice.json",
         "fixtures/session-grant.json",
-    ],
+    ] + glob(["fixtures/envoy-native/*.json"]),
     visibility = ["//packages/envoy-client:__pkg__"],
 )
 
@@ -316,6 +321,14 @@ exports_files(
 exports_files(
     ["fixtures/approval-readers/daemon-approval-reads.json"],
     visibility = ["//packages/daemon/internal/dispatch:__pkg__"],
+)
+
+# The role claim's shared vectors, which src/role-claim.test.ts and listenerwire's
+# TestRoleClaimVectorsDecodeAsInTypeScript both decode.
+# keep
+exports_files(
+    ["fixtures/role-claim.json"],
+    visibility = ["//packages/envoy/listenerwire:__pkg__"],
 )
 
 # keep
@@ -471,9 +484,12 @@ exports_files(
         "fixtures/envoy-native/lane-message-id.json",
         "fixtures/envoy-native/position.json",
         "fixtures/envoy-native/presence.json",
+        "fixtures/envoy-native/publisher-source.json",
         "fixtures/envoy-native/receipts.json",
         "fixtures/envoy-native/role-catchup.json",
         "fixtures/envoy-native/role-chain.json",
+        "fixtures/envoy-native/role-lease-read.json",
+        "fixtures/envoy-native/role-receipt-request.json",
         "fixtures/envoy-native/scope-permits.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/token-answer.json",
@@ -582,6 +598,18 @@ exports_files(
         "//packages/daemon/internal/record:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/dispatch/telemetry:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test: the blank-field
+# envelope vectors Envelope.Validate runs.
+# keep
+exports_files(
+    [
+        "fixtures/envelope-blank-fields.json",
+    ],
+    visibility = [
+        "//packages/envoy/listenerwire:__pkg__",
     ],
 )
 

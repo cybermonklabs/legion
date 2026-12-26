@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A role catch-up answer carries a required field, `frames`, after `last_seq`: the number of frames,
+  of any kind, that the service sent for the answer's request, a whole number from 0 to
+  `STORED_READ_PAGE_MAX_ITEMS` (100). A gap that `gaps` names and no frame carried does not count.
+  `decodeRoleCatchupAnswer` and `encodeRoleCatchupAnswer` refuse an answer without it, and one whose
+  `frames` is above its `last_seq`. `last_seq` is the end of the range that the page read, which can
+  be above its last frame.
+time: 2026-12-25T15:35:00Z
+custom:
+    Issue: INFRA-9024

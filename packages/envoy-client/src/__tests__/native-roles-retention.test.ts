@@ -1,0 +1,3142 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { roleSubject } from "@legion/contracts";
+import {
+  ENVOY_MAILBOXES_STREAM,
+  type FrameGap,
+  gapDigest,
+  gapRangeDigest,
+  JSON_SEQUENCE_MAX,
+  msgIdPublicationId,
+  publicationDigest,
+  ROLE_SERVICE_FRAME_MAX_BYTES,
+  sessionLiveSubject,
+  sessionMailboxSubject,
+  type TokenAnswer,
+  tokenAnswerContextId,
+} from "@legion/contracts/envoy-native";
+import { hostGate } from "@legion/test-fixtures/host-tools";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled, until } from "@legion/test-fixtures/wait";
+import { jetstreamManager } from "@nats-io/jetstream";
+import type { Msg, NatsConnection } from "@nats-io/nats-core";
+import { connect as natsConnect } from "@nats-io/transport-node";
+import { catchupRigMissing, catchupService } from "../../test/native/catchup-service";
+import {
+  type NativeSessionUser,
+  nativeCluster,
+  STREAM_ID_METADATA_KEY,
+  useNativeClusterDirectory,
+} from "../../test/native/cluster";
+import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
+import { mintingStart, writeGenerationKey } from "../../test/native/generation-key";
+import { gapKey, type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
+import { refuseTails } from "../../test/native/refused-tails";
+import {
+  catchupFrame,
+  grantedRoleClaim,
+  pageFrameBytes,
+  type RoleReadPage,
+  type RoleReadStandIn,
+  type RoleReadStandInOptions,
+  roleReadStandIn,
+} from "../../test/native/role-read-stand-in";
+import {
+  type RoleCopy,
+  type RoleStandIn,
+  roleStandIn,
+  type StoredRoleItem,
+} from "../../test/native/role-stand-in";
+import { takesServiceRows } from "../../test/native/row-kinds";
+import {
+  clusterHooks,
+  copyEnvelope,
+  type Minter,
+  PRESENCE,
+  PROJECT,
+  readPosition,
+  requestsAnswered,
+  START_MS,
+  sessionOptions,
+  sessionUser,
+  storeCopy,
+  TOKEN,
+} from "../../test/native/session-harness";
+import { rowDrivesRetries } from "../../test/native/unavailable-retries";
+import { type StallProxy, startStallProxy } from "../../test/stall-proxy";
+import { NATIVE_TIMER_MAX_MS, type NativePeriods, nativePeriods } from "../native/clock";
+import type { LiveBufferBound, RolePageBound } from "../native/frame-acceptance";
+import type { HandleOutcome, NativeGapReport, NativeHost, RoleGapKind } from "../native/host";
+import { randomId128 } from "../native/ids";
+import type { RoleDropReason, RoleEpochPair } from "../native/roles";
+import { changeNativeScope } from "../native/scope";
+import { type NativeSession, startNativeSession } from "../native/session";
+
+// The role-retention families use real NATS for the declared ordered read, its catch-up frames,
+// lease reads and receipts, on role-service stand-ins; each session's own registration and tail
+// checks go to the catch-up service (test/native/catchup-service.ts). The durable host records keep
+// handled copies apart from gap identities. Labels such as 10 and 30 name stored copies, not
+// literal stream sequences. Run it alone:
+// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-roles-retention.test.ts`.
+
+const clusterDirectory = useNativeClusterDirectory();
+const hostDirectory = temporaryDirectories("native-roles-host");
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
+
+const ONE = sessionUser("sess-roles-one");
+const TWO = {
+  expired: sessionUser("sess-roles-two-expired"),
+  lost: sessionUser("sess-roles-two-lost"),
+  retention: sessionUser("sess-roles-two-retention"),
+} as const satisfies Record<RoleGapKind, NativeSessionUser>;
+const THREE = sessionUser("sess-roles-three");
+const THREE_AT_FORTY = sessionUser("sess-roles-three-at-forty");
+const FOUR = sessionUser("sess-roles-four");
+const FIVE = sessionUser("sess-roles-five");
+/** The session that takes case 5's role from FIVE; it never connects. */
+const FIVE_OTHER = sessionUser("sess-roles-five-other");
+const SIX = {
+  frame: sessionUser("sess-roles-six-frame"),
+  read: sessionUser("sess-roles-six-read"),
+} as const;
+const SEVEN = sessionUser("sess-roles-seven");
+const EIGHT = sessionUser("sess-roles-eight");
+const EIGHT_RECONNECT = sessionUser("sess-roles-eight-reconnect");
+const EIGHT_READ = sessionUser("sess-roles-eight-read");
+const NINE = sessionUser("sess-roles-nine");
+const NINE_ABOVE = sessionUser("sess-roles-nine-above");
+const CLAIMS = sessionUser("sess-roles-claims");
+/** The sessions of case 10's runs: a backlog of three pages read beside live frames, pages within
+ *  the byte bound, a page of gap markers alone, the first run's backlog read by the hold's owed
+ *  read, live frames past the reserve of a small page, frames the full buffer discards while no
+ *  stream identity is held, and the start's refusal of a buffer too small. */
+const TEN = {
+  pages: sessionUser("sess-roles-ten-pages"),
+  bytes: sessionUser("sess-roles-ten-bytes"),
+  markers: sessionUser("sess-roles-ten-markers"),
+  owed: sessionUser("sess-roles-ten-owed"),
+  reserve: sessionUser("sess-roles-ten-reserve"),
+  identity: sessionUser("sess-roles-ten-identity"),
+  start: sessionUser("sess-roles-ten-start"),
+} as const;
+/** The session of case 11, whose role read follows a full live buffer. */
+const ELEVEN = sessionUser("sess-roles-eleven");
+/** The sessions of case 12's runs: a first hold, then holds again at the same pair, and a hold at
+ *  a newer pair of a mailbox held at an older one. */
+const TWELVE = {
+  first: sessionUser("sess-roles-twelve-first"),
+  newer: sessionUser("sess-roles-twelve-newer"),
+} as const;
+/** The project cases 12 and 13 name beside PROJECT. */
+const OTHER_PROJECT = "OPS";
+/** The token of a change of scope's new context, which sees both projects. */
+const THIRTEEN_TOKEN: TokenAnswer = { ...TOKEN, projects: [PROJECT, OTHER_PROJECT] };
+/** The context `old`'s change of scope moves its session to. */
+function scopedFrom(old: NativeSessionUser): NativeSessionUser {
+  return { sid: old.sid, ctx: tokenAnswerContextId(THIRTEEN_TOKEN, old.sid) };
+}
+/** The session of case 13, and the context its change of scope moves it to. */
+const THIRTEEN_OLD = sessionUser("sess-roles-thirteen");
+const THIRTEEN_NEW = scopedFrom(THIRTEEN_OLD);
+/** The session of case 13's change of scope whose new context cannot dial, and that context. */
+const THIRTEEN_FAILED_OLD = sessionUser("sess-roles-thirteen-failed");
+const THIRTEEN_FAILED_NEW = scopedFrom(THIRTEEN_FAILED_OLD);
+/** A mailbox no session reads, whose copies only move the stream's sequence. */
+const FILLER = sessionUser("sess-roles-filler");
+const LANE = {
+  reconnect: sessionUser("sess-roles-lane-reconnect"),
+  identity: sessionUser("sess-roles-lane-identity"),
+  back: sessionUser("sess-roles-lane-back"),
+  expired: sessionUser("sess-roles-lane-expired"),
+  lost: sessionUser("sess-roles-lane-lost"),
+  late: sessionUser("sess-roles-lane-late"),
+  hold: sessionUser("sess-roles-lane-hold"),
+} as const;
+const UNAVAILABLE = {
+  short: sessionUser("sess-roles-unavailable-short"),
+  progress: sessionUser("sess-roles-unavailable-progress"),
+  long: sessionUser("sess-roles-unavailable-long"),
+  stale: sessionUser("sess-roles-unavailable-stale"),
+} as const;
+const UNAVAILABLE_STAGED = sessionUser("sess-roles-unavailable-staged");
+
+/** The epoch pair every case's lease starts at. */
+const PAIR: RoleEpochPair = { holder_generation: 1n, holder_epoch: 1n };
+/** The `Retry-After` the stand-in answers a retried receipt with. */
+const RETRY_MS = 2_000;
+
+/** One item a host was handed and its answer: a copy by its digest, a gap by its record key and
+ *  the kind it was reported under. */
+interface Handed {
+  readonly item: "copy" | "gap";
+  readonly key: string;
+  readonly kind?: string;
+  readonly answer: HandleOutcome;
+}
+
+/** What an answer gate recorded before one page's answer: the page, the key of each item whose
+ *  host call had started by then, and the role adapter's drops. */
+interface GateRecord {
+  readonly page: RoleReadPage;
+  readonly handed: readonly string[];
+  readonly drops: Readonly<Record<RoleDropReason, number>>;
+}
+
+/** A host that logs each item it is handed, with its answer, beside the stand-in's durable
+ *  record, and the key of each item as its call starts: a copy's digest, a gap's record key. A gap
+ *  of the context's own mailbox, which holds no copy in these cases, is no role item and goes to
+ *  the record alone: catch-up's read under a new mailbox identity, with no watermark under it yet,
+ *  carries a retention gap. A copy's handling waits for `beforeHandle` when given, and the report
+ *  of any other gap for `beforeReport`. */
+function recording(
+  host: HostStandIn,
+  beforeHandle?: (copy: Parameters<NativeHost["handle"]>[0]) => Promise<void>,
+  beforeReport?: (gap: NativeGapReport) => Promise<void>
+): {
+  readonly host: NativeHost & Minter;
+  readonly log: Handed[];
+  readonly started: string[];
+} {
+  const log: Handed[] = [];
+  const started: string[] = [];
+  return {
+    log,
+    started,
+    host: {
+      handle: async (copy) => {
+        started.push(copy.publicationDigest);
+        await beforeHandle?.(copy);
+        const answer = await host.handle(copy);
+        log.push({ item: "copy", key: copy.publicationDigest, answer });
+        return answer;
+      },
+      reportGap: async (gap) => {
+        if (gap.mailbox === "session") return host.reportGap(gap);
+        started.push(gapKey(gap));
+        await beforeReport?.(gap);
+        const answer = await host.reportGap(gap);
+        log.push({ item: "gap", key: gapKey(gap), kind: gap.kind, answer });
+        return answer;
+      },
+      follows: () => host.follows(),
+      waitsForNewerReader: (copy) => host.waitsForNewerReader(copy),
+      withheldCopies: (session, ctx, count) => host.withheldCopies(session, ctx, count),
+      contextIsNew: (session, ctx, seen) => host.contextIsNew(session, ctx, seen),
+      mint: (session) => host.mint(session),
+    },
+  };
+}
+
+/** A role copy the stand-in stored, and its publication digest. */
+interface RoleCopyStored extends StoredRoleItem {
+  readonly digest: string;
+}
+
+/** Each receipt the stand-in received, as a row compares them. */
+function receiptLog(standIn: RoleStandIn) {
+  return standIn.receipts.map((receipt) => ({
+    seq: receipt.request?.receipt_seq,
+    epoch: receipt.request?.holder_epoch,
+    fate: receipt.fate,
+    outcome: receipt.answer?.outcome,
+    ...(receipt.answer?.outcome === "success" ? { position: receipt.answer.position } : {}),
+  }));
+}
+
+(takesServiceRows ? catchupGate.describe : describe.skip)(
+  "the native session's role retention cases",
+  () => {
+    const service = catchupService(clusterDirectory);
+    const cluster = nativeCluster(clusterDirectory, {
+      catchup: service,
+      sessions: [
+        ONE,
+        ...Object.values(TWO),
+        THREE,
+        THREE_AT_FORTY,
+        FOUR,
+        FIVE,
+        ...Object.values(SIX),
+        SEVEN,
+        EIGHT,
+        EIGHT_RECONNECT,
+        EIGHT_READ,
+        NINE,
+        NINE_ABOVE,
+        CLAIMS,
+        ...Object.values(TEN),
+        ELEVEN,
+        ...Object.values(TWELVE),
+        THIRTEEN_OLD,
+        THIRTEEN_NEW,
+        THIRTEEN_FAILED_OLD,
+        THIRTEEN_FAILED_NEW,
+        ...Object.values(LANE),
+        ...Object.values(UNAVAILABLE),
+        UNAVAILABLE_STAGED,
+      ],
+    });
+    const periods = nativePeriods();
+    const sessions: NativeSession[] = [];
+    const standIns: RoleStandIn[] = [];
+    const readStandIns: RoleReadStandIn[] = [];
+    const proxies: StallProxy[] = [];
+    let harness: NatsConnection;
+    let roles: NatsConnection;
+    /** Where each row's driven clock starts: its host mints the session id there, after the
+     *  generation key, so the first registration of its new context is answered new. */
+    let origin = START_MS;
+
+    async function closeCase(): Promise<void> {
+      await Promise.all(sessions.splice(0).map((session) => session.close()));
+      await Promise.all(readStandIns.splice(0).map((standIn) => standIn.close()));
+      await Promise.all(standIns.splice(0).map((standIn) => standIn.close()));
+      await Promise.all(proxies.splice(0).map((proxy) => proxy.close()));
+    }
+
+    clusterHooks(cluster, {
+      async ready(store) {
+        harness = await store("harness");
+        origin = mintingStart(await writeGenerationKey(harness));
+        roles = await store("roles");
+      },
+      async close() {
+        await closeCase().catch(() => {});
+      },
+    });
+
+    afterEach(closeCase);
+
+    /** A role stand-in for `project`'s mailbox of `role`, PROJECT's unless given, its lease held
+     *  by `user`'s context at PAIR. */
+    async function standInFor(
+      user: NativeSessionUser,
+      role: string,
+      project = PROJECT
+    ): Promise<RoleStandIn> {
+      const standIn = await roleStandIn({
+        connection: roles,
+        project,
+        role,
+        lease: {
+          kind: "held",
+          sid: user.sid,
+          ctx: user.ctx,
+          generation: PAIR.holder_generation,
+          epoch: PAIR.holder_epoch,
+        },
+      });
+      standIns.push(standIn);
+      return standIn;
+    }
+
+    /** The role copy labelled `label` for `standIn`'s mailbox under `publicationId`, its envelope's
+     *  summary padded so the envelope is `envelopeBytes` bytes when given. */
+    function roleCopyOf(
+      standIn: RoleStandIn,
+      label: string,
+      publicationId: string,
+      envelopeBytes?: number
+    ): RoleCopy {
+      const originSubject = roleSubject(standIn.project, standIn.role);
+      const plain = copyEnvelope(originSubject, label);
+      const pad = (envelopeBytes ?? plain.byteLength) - plain.byteLength;
+      return {
+        originSubject,
+        sender: "sender-session",
+        publicationId,
+        originProject: standIn.project,
+        envelope: new TextEncoder().encode(
+          JSON.stringify({
+            ...JSON.parse(new TextDecoder().decode(plain)),
+            payload_summary: label.padEnd(label.length + pad, "."),
+          })
+        ),
+      };
+    }
+
+    /** Stores a role copy labelled `label` on `standIn`'s mailbox, under `publicationId`: a fresh
+     *  one unless given, as a restore stores an earlier copy again under its own. Its envelope is
+     *  `envelopeBytes` bytes when given. */
+    async function roleCopy(
+      standIn: RoleStandIn,
+      label: string,
+      publicationId: string = randomId128(),
+      envelopeBytes?: number
+    ): Promise<RoleCopyStored> {
+      const copy = roleCopyOf(standIn, label, publicationId, envelopeBytes);
+      const stored = await standIn.storeCopy(copy);
+      const digest = publicationDigest(
+        copy.sender,
+        msgIdPublicationId(publicationId),
+        copy.originSubject
+      );
+      return { ...stored, digest };
+    }
+
+    /** Starts a holder on the declared role wire, optionally through a reconnecting proxy, with
+     *  the harness's live buffer and role page unless `bounds` gives others, the role-read
+     *  stand-in reading `standIn` and `more`, running `beforeAnswer` before each answer, holding
+     *  back `withhold`'s evidence and losing or delaying frames and answers by `frameFate`,
+     *  `loseAnswer` and `unavailable` when given, and the host's handling of each copy waiting for
+     *  `beforeHandle` and its report of each gap but its own mailbox's for `beforeReport` when
+     *  given. */
+    async function begin(
+      user: NativeSessionUser,
+      standIn: RoleStandIn,
+      options: {
+        readonly reconnects?: boolean;
+        readonly initialRole?: boolean;
+        readonly bounds?: {
+          readonly liveBuffer: LiveBufferBound;
+          readonly rolePage: RolePageBound;
+        };
+        readonly more?: readonly RoleStandIn[];
+        readonly beforeAnswer?: RoleReadStandInOptions["beforeAnswer"];
+        readonly withhold?: RoleReadStandInOptions["withhold"];
+        readonly frameFate?: RoleReadStandInOptions["frameFate"];
+        readonly loseAnswer?: RoleReadStandInOptions["loseAnswer"];
+        readonly unavailable?: RoleReadStandInOptions["unavailable"];
+        readonly retryAfterMs?: RoleReadStandInOptions["retryAfterMs"];
+        readonly retryAfterPageMs?: RoleReadStandInOptions["retryAfterPageMs"];
+        readonly rawAnswer?: RoleReadStandInOptions["rawAnswer"];
+        readonly periods?: NativePeriods;
+        readonly connect?: Parameters<typeof startNativeSession>[0]["connect"];
+        readonly beforeHandle?: (copy: Parameters<NativeHost["handle"]>[0]) => Promise<void>;
+        readonly beforeReport?: (gap: NativeGapReport) => Promise<void>;
+      } = {}
+    ) {
+      const reads = await roleReadStandIn({
+        connection: roles,
+        standIns: [standIn, ...(options.more ?? [])],
+        ...(options.beforeAnswer === undefined ? {} : { beforeAnswer: options.beforeAnswer }),
+        ...(options.withhold === undefined ? {} : { withhold: options.withhold }),
+        ...(options.frameFate === undefined ? {} : { frameFate: options.frameFate }),
+        ...(options.loseAnswer === undefined ? {} : { loseAnswer: options.loseAnswer }),
+        ...(options.unavailable === undefined ? {} : { unavailable: options.unavailable }),
+        ...(options.retryAfterMs === undefined ? {} : { retryAfterMs: options.retryAfterMs }),
+        ...(options.retryAfterPageMs === undefined
+          ? {}
+          : { retryAfterPageMs: options.retryAfterPageMs }),
+        ...(options.rawAnswer === undefined ? {} : { rawAnswer: options.rawAnswer }),
+      });
+      readStandIns.push(reads);
+      const clock = drivenClock(origin);
+      const record = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
+      const shown = recording(record, options.beforeHandle, options.beforeReport);
+      let proxy: StallProxy | undefined;
+      let servers: readonly string[] | undefined;
+      if (options.reconnects === true) {
+        const [first, second] = cluster.urls as [string, string];
+        proxy = await startStallProxy(first.replace(/^nats:\/\//, ""));
+        proxies.push(proxy);
+        servers = [proxy.url, second];
+      }
+      const session = await startNativeSession({
+        ...sessionOptions({
+          cluster,
+          user,
+          clock,
+          host: shown.host,
+          periods: options.periods ?? periods,
+          ...(servers === undefined ? {} : { servers }),
+          ...(options.connect === undefined ? {} : { connect: options.connect }),
+        }),
+        ...options.bounds,
+        ...(options.initialRole === true
+          ? {
+              roles: [
+                {
+                  role: standIn.role,
+                  claim: grantedRoleClaim(standIn, user.sid, PRESENCE.clientInstanceId ?? ""),
+                },
+              ],
+            }
+          : {}),
+      });
+      sessions.push(session);
+      await until("the context's first read", () => service.requestsOf("catchup", user).length > 0);
+      /** Cuts the session's connection through the proxy, so it reconnects to server 1. */
+      const cut = async () => {
+        if (proxy === undefined) throw new Error("the session dialed no proxy");
+        await proxy.close();
+      };
+      return {
+        clock,
+        record,
+        host: shown.host,
+        log: shown.log,
+        started: shown.started,
+        session,
+        cut,
+        reads,
+      };
+    }
+
+    function hold(session: NativeSession, standIn: RoleStandIn, pair: RoleEpochPair = PAIR): void {
+      session.holdRole(
+        standIn.role,
+        JSON.stringify(
+          grantedRoleClaim(standIn, session.session, PRESENCE.clientInstanceId ?? "", pair)
+        )
+      );
+    }
+
+    function queued(session: NativeSession, standIn: RoleStandIn, seq: bigint): boolean {
+      return session.roleReceiptQueue(PROJECT, standIn.role)?.queued.includes(seq) === true;
+    }
+
+    /** Waits until `session` took every message the role stand-ins' connection published so far:
+     *  a message with no header block published after them comes back as one more `not_a_frame`
+     *  drop, and an answer that came before it has been acted on. */
+    async function taken(session: NativeSession, what: string): Promise<void> {
+      const dropped = session.counters().frames.not_a_frame;
+      roles.publish(sessionLiveSubject(session.session, session.context), new Uint8Array());
+      await until(what, () => session.counters().frames.not_a_frame > dropped);
+    }
+
+    function heartbeat(clock: DrivenClock): void {
+      const next = clock.pending().find((timer) => timer.ms === periods.heartbeatMs);
+      if (next === undefined) throw new Error("no heartbeat is armed on the session's clock");
+      clock.advance(next.dueAt - clock.now());
+    }
+
+    async function setMailboxesIdentity(identity: string): Promise<void> {
+      const jsm = await jetstreamManager(harness, { checkAPI: false });
+      const { config } = await jsm.streams.info(ENVOY_MAILBOXES_STREAM);
+      await jsm.streams.update(ENVOY_MAILBOXES_STREAM, {
+        metadata: { ...config.metadata, [STREAM_ID_METADATA_KEY]: identity },
+      });
+    }
+
+    /**
+     * Holds `standIn`'s role at `pair` and waits until the ordered read the hold owes has ended
+     * and the session acted on its answer: the role-read stand-in served it one page, from the
+     * claim's handled position, with no frame, since the mailbox holds nothing above that
+     * position yet. Each case stores what it sends after the claim only from here, and that read's
+     * request counts toward none of its pass conditions.
+     */
+    async function holdAndRead(
+      run: { readonly session: NativeSession; readonly reads: RoleReadStandIn },
+      standIn: RoleStandIn,
+      pair: RoleEpochPair = PAIR
+    ): Promise<void> {
+      const served = run.reads.pages.length;
+      const position = standIn.position;
+      hold(run.session, standIn, pair);
+      const page = await until("the hold's read served", () => run.reads.pages[served]);
+      expect([page.request.position, page.frames]).toEqual([position, []]);
+      await taken(run.session, "the session took the hold's read's answer");
+    }
+
+    /**
+     * A gate the role-read stand-in runs before each answer, bound to a session once it started.
+     * It runs `before`, then waits until the session took every message the stand-in's connection
+     * published so far, the page's frames among them: a message with no header block published
+     * after them comes back as one more `not_a_frame` drop. It then records the page, the key of
+     * each item whose host call had started by then and the role adapter's drops. A page served
+     * before it is bound, the read a hold owes, it lets through unrecorded.
+     */
+    function answerGate(before?: (page: RoleReadPage, index: number) => Promise<void>) {
+      const seen: GateRecord[] = [];
+      let bound:
+        | { readonly session: NativeSession; readonly started: readonly string[] }
+        | undefined;
+      return {
+        seen,
+        bind(session: NativeSession, started: readonly string[]): void {
+          bound = { session, started };
+        },
+        async beforeAnswer(page: RoleReadPage): Promise<void> {
+          if (bound === undefined) return;
+          const { session, started } = bound;
+          await before?.(page, seen.length);
+          const dropped = session.counters().frames.not_a_frame;
+          roles.publish(sessionLiveSubject(page.sid, page.ctx), new Uint8Array());
+          await until(
+            "the session took the page's frames",
+            () => session.counters().frames.not_a_frame > dropped
+          );
+          seen.push({ page, handed: [...started], drops: session.counters().roles });
+        },
+      };
+    }
+
+    /**
+     * The pass of cases 1, 2, 6 and 7: the host showed one gap for 20, of `firstKind`, before copy
+     * 30, and every later report of 20 answered already-applied; no handled-message record names a
+     * copy but 15, 30 and 40 where the case stored them, and no receipt names 20 or the marker 25.
+     */
+    async function expectOneGapFor20(
+      run: { readonly log: readonly Handed[]; readonly record: HostStandIn },
+      standIn: RoleStandIn,
+      user: NativeSessionUser,
+      copies: {
+        readonly c15?: RoleCopyStored;
+        readonly c20: StoredRoleItem;
+        readonly c30: RoleCopyStored;
+        readonly c40?: RoleCopyStored;
+      },
+      firstKind: RoleGapKind,
+      unreceipted: readonly bigint[] = []
+    ): Promise<void> {
+      // The host showed one gap within the stream incarnation, the one for 20.
+      expect(
+        run.log.filter((handed) => handed.item === "gap" && handed.answer === "applied")
+      ).toHaveLength(1);
+      const key = gapDigest(standIn.mailbox, await cluster.mailboxStreamId(), copies.c20.sequence);
+      const reports = run.log.filter((handed) => handed.item === "gap" && handed.key === key);
+      expect(reports[0]).toEqual({ item: "gap", key, kind: firstKind, answer: "applied" });
+      expect(reports.slice(1).map((report) => report.answer)).toEqual(
+        reports.slice(1).map(() => "already-applied")
+      );
+      const copy30 = run.log.findIndex(
+        (handed) => handed.item === "copy" && handed.key === copies.c30.digest
+      );
+      expect(run.log.indexOf(reports[0] as Handed)).toBeLessThan(copy30);
+      const handled = [copies.c15, copies.c30, copies.c40].flatMap((copy) =>
+        copy === undefined ? [] : [copy.digest]
+      );
+      expect(Object.keys(run.record.record().sessions[user.sid]?.copies ?? {}).sort()).toEqual(
+        handled.sort()
+      );
+      expect(Object.keys(run.record.record().sessions[user.sid]?.gaps ?? {})).toEqual([key]);
+      const named = standIn.receipts.map((receipt) => receipt.request?.receipt_seq);
+      for (const seq of [copies.c20.sequence, ...unreceipted]) expect(named).not.toContain(seq);
+    }
+
+    /** The receipts of cases 1 and 2: 30 answered retry, the same receipt again committed, then 40
+     *  committed, and no receipt of 40 before 30 completed. */
+    function expectRetriedThenCommitted(
+      standIn: RoleStandIn,
+      c30: StoredRoleItem,
+      c40: StoredRoleItem
+    ): void {
+      expect(receiptLog(standIn)).toEqual([
+        { seq: c30.sequence, epoch: 1n, fate: "sent", outcome: "retry" },
+        { seq: c30.sequence, epoch: 1n, fate: "sent", outcome: "success", position: c30.sequence },
+        { seq: c40.sequence, epoch: 1n, fate: "sent", outcome: "success", position: c40.sequence },
+      ]);
+      expect(standIn.receipts[1]?.body).toBe(standIn.receipts[0]?.body);
+    }
+
+    /** Answers receipt 30 retry, sends live frame 40 while it waits, then lets the retry interval
+     *  pass so 30 and 40 commit. */
+    async function retryThenForty(
+      run: { readonly clock: DrivenClock; readonly session: NativeSession },
+      standIn: RoleStandIn
+    ): Promise<RoleCopyStored> {
+      const { clock, session } = run;
+      await until("receipt 30's retry", () => session.counters().receipts.retried === 1);
+      const c40 = await roleCopy(standIn, "40");
+      await standIn.sendFrame(c40.sequence);
+      await until("receipt 40 queued behind 30", () => queued(session, standIn, c40.sequence));
+      expect(standIn.receipts).toHaveLength(1);
+      clock.advance(RETRY_MS);
+      await until(
+        "receipts 30 and 40 completed",
+        () => session.counters().receipts.completed === 2
+      );
+      return c40;
+    }
+
+    test("canonical initial and refreshed claims bind the process and an empty project set reads no mailbox", async () => {
+      const standIn = await standInFor(CLAIMS, "claims");
+      const c10 = await roleCopy(standIn, "10");
+      standIn.setPosition(c10.sequence);
+      const run = await begin(CLAIMS, standIn, { initialRole: true });
+      // The initial claim's read from 10 ends on its first answer once the context holds the
+      // stream's identity, before the copies after it are stored.
+      const page = await until("the initial claim's read served", () => run.reads.pages[0]);
+      expect([page.request.position, page.frames]).toEqual([c10.sequence, []]);
+      await taken(run.session, "the session took the initial claim's read's answer");
+      const c20 = await roleCopy(standIn, "20");
+      const c30 = await roleCopy(standIn, "30");
+      const claim = grantedRoleClaim(standIn, CLAIMS.sid, PRESENCE.clientInstanceId ?? "");
+      for (const holder of [
+        { session: "another-session", client_instance_id: PRESENCE.clientInstanceId },
+        { session: CLAIMS.sid, client_instance_id: "another-process" },
+      ]) {
+        expect(() =>
+          run.session.holdRole(standIn.role, JSON.stringify({ ...claim, holder }))
+        ).toThrow(TypeError);
+      }
+      expect(() => run.session.holdRole(standIn.role, new Uint8Array([0xff]))).toThrow(TypeError);
+      expect(() =>
+        run.session.holdRole(standIn.role, JSON.stringify({ error: "refused" }))
+      ).toThrow();
+      await standIn.sendFrame(c20.sequence);
+      await until(
+        "the initial claim's receipt",
+        () => run.session.counters().receipts.completed === 1
+      );
+      run.session.holdRole(standIn.role, JSON.stringify({ ...claim, projects: {} }));
+      expect(run.session.roleReceiptQueue(PROJECT, standIn.role)).toBeUndefined();
+      const dropped = run.session.counters().frames.unreadable_mailbox;
+      await standIn.sendFrame(c30.sequence);
+      await until(
+        "the empty claim refuses the mailbox",
+        () => run.session.counters().frames.unreadable_mailbox > dropped
+      );
+      expect(
+        run.log.filter((handed) => handed.item === "copy").map((handed) => handed.key)
+      ).toEqual([c20.digest]);
+      // The mailbox, let go and named again, owes a read from 20, which brings 30.
+      hold(run.session, standIn);
+      await until(
+        "the refreshed claim's receipt",
+        () => run.session.counters().receipts.completed === 2
+      );
+      expect(run.reads.requests.at(1)?.request.position).toBe(c20.sequence);
+      expect(
+        run.log.filter((handed) => handed.item === "copy").map((handed) => handed.key)
+      ).toEqual([c20.digest, c30.digest]);
+    });
+
+    test("(1) copy 30, whose predecessor 20 expired, waits while role catch-up answers an expired gap for 20; the gap reaches the host before 30, and receipt 30 is sent again after its retry, before receipt 40", async () => {
+      const standIn = await standInFor(ONE, "case-one");
+      const c10 = await roleCopy(standIn, "10");
+      standIn.setPosition(c10.sequence);
+      const run = await begin(ONE, standIn);
+      standIn.retryNext(RETRY_MS);
+      await holdAndRead(run, standIn);
+      const c20 = await roleCopy(standIn, "20");
+      const c30 = await roleCopy(standIn, "30");
+      await standIn.expire(c20.sequence, "expired");
+      await standIn.sendFrame(c30.sequence);
+      const c40 = await retryThenForty(run, standIn);
+      expect(standIn.catchupReads.slice(1).map((read) => read.after)).toEqual([c10.sequence]);
+      await expectOneGapFor20(run, standIn, ONE, { c20, c30, c40 }, "expired");
+      expectRetriedThenCommitted(standIn, c30, c40);
+    });
+
+    for (const kind of ["expired", "lost", "retention"] as const) {
+      test(`(2) 20's gap sent live as ${kind} ahead of 30 reaches the host once, before 30${kind === "expired" ? ", and role catch-up's later retention gap for the same 20 answers already-applied" : ""}; receipt 30 is sent again after its retry, before receipt 40`, async () => {
+        const user = TWO[kind];
+        const standIn = await standInFor(user, `case-two-${kind}`);
+        const c10 = await roleCopy(standIn, "10");
+        standIn.setPosition(c10.sequence);
+        const run = await begin(user, standIn);
+        standIn.retryNext(RETRY_MS);
+        await holdAndRead(run, standIn);
+        const c20 = await roleCopy(standIn, "20");
+        // In the expired run a stored retention marker for the same 20 stands between 20 and 30,
+        // so 30 waits on it and role catch-up reports it.
+        const marker =
+          kind === "expired"
+            ? await standIn.storeGapMarker({ kind: "retention", covered: c20.sequence })
+            : undefined;
+        const c30 = await roleCopy(standIn, "30");
+        await standIn.expire(c20.sequence, kind);
+        await standIn.sendGapFrame({
+          sequence: c20.sequence,
+          predecessor: c10.sequence,
+          marker: kind === "lost" ? { kind } : { kind, covered: c20.sequence },
+        });
+        await standIn.sendFrame(c30.sequence);
+        const c40 = await retryThenForty(run, standIn);
+        await expectOneGapFor20(
+          run,
+          standIn,
+          user,
+          { c20, c30, c40 },
+          kind,
+          marker === undefined ? [] : [marker.sequence]
+        );
+        if (marker === undefined) {
+          expect(standIn.catchupReads.slice(1)).toEqual([]);
+        } else {
+          // Role catch-up reported the same 20 again, as retention, and the host's record answered.
+          expect(standIn.catchupReads.slice(1).map((read) => read.after)).toEqual([c20.sequence]);
+          const key = gapDigest(standIn.mailbox, await cluster.mailboxStreamId(), c20.sequence);
+          expect(
+            run.log
+              .filter((handed) => handed.item === "gap" && handed.key === key)
+              .map((handed) => `${handed.kind} ${handed.answer}`)
+          ).toEqual(["expired applied", "retention already-applied"]);
+        }
+        expectRetriedThenCommitted(standIn, c30, c40);
+      });
+    }
+
+    for (const atForty of [false, true]) {
+      test(`(3${atForty ? ", position 40" : ""}) receipt 30 committed with its answer dropped on a live connection: the timeout reads the lease, the same receipt is sent again, and the same-pair duplicate success${atForty ? " at position 40" : ""} completes it with no lease write; receipt 40 then completes${atForty ? " through duplicate success too" : ""}`, async () => {
+        const user = atForty ? THREE_AT_FORTY : THREE;
+        const standIn = await standInFor(user, atForty ? "case-three-at-forty" : "case-three");
+        const c10 = await roleCopy(standIn, "10");
+        standIn.setPosition(c10.sequence);
+        const run = await begin(user, standIn);
+        const { clock, log, session } = run;
+        standIn.commitAndDropNext();
+        await holdAndRead(run, standIn);
+        const c30 = await roleCopy(standIn, "30");
+        const c40 = await roleCopy(standIn, "40");
+        await standIn.sendFrame(c30.sequence);
+        await until(
+          "receipt 30 committed, its answer dropped",
+          () => standIn.receipts.length === 1
+        );
+        await standIn.sendFrame(c40.sequence);
+        await until("receipt 40 queued behind 30", () => queued(session, standIn, c40.sequence));
+        expect(session.roleReceiptQueue(PROJECT, standIn.role)).toEqual({
+          pair: PAIR,
+          pending: c30.sequence,
+          queued: [c40.sequence],
+          ended: false,
+        });
+        if (atForty) standIn.setPosition(c40.sequence);
+        expect(standIn.leaseReads).toHaveLength(0);
+        expect(standIn.leaseWrites).toBe(1);
+        // Only the receipt's own timeout, on the connection that stays up, starts the recovery.
+        clock.advance(periods.requestTimeoutMs);
+        await until(
+          "receipts 30 and 40 completed",
+          () => session.counters().receipts.completed === 2
+        );
+        expect(standIn.leaseReads).toHaveLength(1);
+        expect(receiptLog(standIn)).toEqual([
+          {
+            seq: c30.sequence,
+            epoch: 1n,
+            fate: "dropped",
+            outcome: "success",
+            position: c30.sequence,
+          },
+          {
+            seq: c30.sequence,
+            epoch: 1n,
+            fate: "sent",
+            outcome: "success",
+            position: atForty ? c40.sequence : c30.sequence,
+          },
+          {
+            seq: c40.sequence,
+            epoch: 1n,
+            fate: "sent",
+            outcome: "success",
+            position: c40.sequence,
+          },
+        ]);
+        expect(standIn.receipts[1]?.body).toBe(standIn.receipts[0]?.body);
+        // The resent 30 wrote nothing; 40 wrote once, or not at all when the position was 40.
+        expect(standIn.leaseWrites).toBe(atForty ? 1 : 2);
+        expect(log.map((handed) => `${handed.item} ${handed.answer}`)).toEqual([
+          "copy applied",
+          "copy applied",
+        ]);
+      });
+    }
+
+    test("(4) the connection drops while receipt 30 is pending: after the reconnect the lease read names the same holder and pair, the same receipt is sent again and completes, and receipt 40 then commits", async () => {
+      const standIn = await standInFor(FOUR, "case-four");
+      const c10 = await roleCopy(standIn, "10");
+      standIn.setPosition(c10.sequence);
+      const run = await begin(FOUR, standIn, { reconnects: true });
+      const { session, cut } = run;
+      standIn.holdNext();
+      await holdAndRead(run, standIn);
+      const c30 = await roleCopy(standIn, "30");
+      const c40 = await roleCopy(standIn, "40");
+      await standIn.sendFrame(c30.sequence);
+      await until("receipt 30 held", () => standIn.receipts.length === 1);
+      await standIn.sendFrame(c40.sequence);
+      await until("receipt 40 queued behind 30", () => queued(session, standIn, c40.sequence));
+      expect(standIn.leaseReads).toHaveLength(0);
+      const tails = service.requestsOf("tail", FOUR).length;
+      await cut();
+      await until(
+        "the reconnect's tail check",
+        () => service.requestsOf("tail", FOUR).length > tails
+      );
+      await until(
+        "receipts 30 and 40 completed",
+        () => session.counters().receipts.completed === 2
+      );
+      expect(standIn.leaseReads.length).toBeGreaterThanOrEqual(1);
+      expect(receiptLog(standIn)).toEqual([
+        { seq: c30.sequence, epoch: 1n, fate: "held", outcome: undefined },
+        { seq: c30.sequence, epoch: 1n, fate: "sent", outcome: "success", position: c30.sequence },
+        { seq: c40.sequence, epoch: 1n, fate: "sent", outcome: "success", position: c40.sequence },
+      ]);
+      expect(standIn.receipts[1]?.body).toBe(standIn.receipts[0]?.body);
+    });
+
+    test("(5) a refusal for the old pair ends receipt 30 and its queue with nothing marked handled; at the newer pair the replayed copies answer already-applied, the old pair's late success changes nothing, and only the newer pair's own answer to 30 releases 40", async () => {
+      const standIn = await standInFor(FIVE, "case-five");
+      const c20 = await roleCopy(standIn, "20");
+      standIn.setPosition(c20.sequence);
+      const run = await begin(FIVE, standIn);
+      const { clock, log, session } = run;
+      const inboxDrops = () => session.counters().inbox.no_pending_request;
+      // The old pair's first receipt of 30 stays unanswered, so an answer can still reach it late;
+      // its timeout reads the lease, which names this session at the old pair, and the stand-in
+      // refuses the receipt sent again: another session took the role.
+      standIn.holdNext();
+      standIn.refuseNext("other_holder");
+      await holdAndRead(run, standIn);
+      const c30 = await roleCopy(standIn, "30");
+      const c40 = await roleCopy(standIn, "40");
+      await standIn.sendFrame(c30.sequence);
+      await standIn.sendFrame(c40.sequence);
+      await until("receipt 30 held and 40 queued", () => queued(session, standIn, c40.sequence));
+      expect(standIn.receipts).toHaveLength(1);
+      clock.advance(periods.requestTimeoutMs);
+      await until("receipt 30 and its queue ended", () => session.counters().receipts.ended === 2);
+      standIn.setLease({
+        kind: "held",
+        sid: FIVE_OTHER.sid,
+        ctx: FIVE_OTHER.ctx,
+        generation: 1n,
+        epoch: 2n,
+      });
+      expect(standIn.leaseReads).toHaveLength(1);
+      expect(session.roleReceiptQueue(PROJECT, standIn.role)).toEqual({
+        pair: PAIR,
+        queued: [],
+        ended: true,
+      });
+      expect(standIn.position).toBe(c20.sequence);
+      expect(standIn.leaseWrites).toBe(0);
+      const handledBefore = log.length;
+      // This session claims the role again at a newer pair, whose committed position is still 20:
+      // the read that hold owes from 20 replays 30 and 40.
+      const newer: RoleEpochPair = { holder_generation: 1n, holder_epoch: 3n };
+      standIn.setLease({ kind: "held", sid: FIVE.sid, ctx: FIVE.ctx, generation: 1n, epoch: 3n });
+      standIn.holdNext();
+      hold(session, standIn, newer);
+      await until(
+        "the newer pair's receipt 30 held and 40 queued",
+        () => standIn.receipts.length === 3 && queued(session, standIn, c40.sequence)
+      );
+      expect(standIn.receipts).toHaveLength(3);
+      const old = standIn.receipts[0];
+      if (old === undefined) throw new Error("no receipt of the old pair");
+      const drops = inboxDrops();
+      standIn.answerLate(old, {
+        outcome: "success",
+        receipt_seq: c30.sequence,
+        position: c30.sequence,
+      });
+      await until("the old pair's late success taken", () => inboxDrops() > drops);
+      expect(session.roleReceiptQueue(PROJECT, standIn.role)).toEqual({
+        pair: newer,
+        pending: c30.sequence,
+        queued: [c40.sequence],
+        ended: false,
+      });
+      expect(standIn.receipts).toHaveLength(3);
+      expect(standIn.position).toBe(c20.sequence);
+      expect(session.counters().receipts.completed).toBe(0);
+      expect(standIn.releaseHeld()).toBe(1);
+      await until(
+        "receipts 30 and 40 completed",
+        () => session.counters().receipts.completed === 2
+      );
+      expect(receiptLog(standIn)).toEqual([
+        { seq: c30.sequence, epoch: 1n, fate: "sent", outcome: "success", position: c30.sequence },
+        { seq: c30.sequence, epoch: 1n, fate: "sent", outcome: "refused" },
+        { seq: c30.sequence, epoch: 3n, fate: "sent", outcome: "success", position: c30.sequence },
+        { seq: c40.sequence, epoch: 3n, fate: "sent", outcome: "success", position: c40.sequence },
+      ]);
+      expect(log.slice(0, handledBefore).map((handed) => `${handed.key} ${handed.answer}`)).toEqual(
+        [`${c30.digest} applied`, `${c40.digest} applied`]
+      );
+      expect(log.slice(handledBefore).map((handed) => `${handed.key} ${handed.answer}`)).toEqual([
+        `${c30.digest} already-applied`,
+        `${c40.digest} already-applied`,
+      ]);
+    });
+
+    for (const via of ["frame", "read"] as const) {
+      test(`(6) after a reconnect at an authoritative position of 20 that an expiry decision moved, which the reconnect's own receipt recovery brings, the gap for 20 still owed reaches the host ${via === "frame" ? "from a live gap frame" : "from role catch-up's answer at the requested position 20"}, and copy 30 then reaches it and commits`, async () => {
+        const user = SIX[via];
+        const standIn = await standInFor(user, `case-six-${via}`);
+        const c10 = await roleCopy(standIn, "10");
+        standIn.setPosition(c10.sequence);
+        const reconnectAnswer = Promise.withResolvers<void>();
+        let reconnecting = false;
+        const run = await begin(user, standIn, {
+          reconnects: true,
+          beforeAnswer: async () => {
+            if (reconnecting) await reconnectAnswer.promise;
+          },
+        });
+        standIn.commitAndDropNext();
+        await holdAndRead(run, standIn);
+        const c15 = await roleCopy(standIn, "15");
+        const c20 = await roleCopy(standIn, "20");
+        const c30 = await roleCopy(standIn, "30");
+        const c40 = via === "read" ? await roleCopy(standIn, "40") : undefined;
+        await standIn.sendFrame(c15.sequence);
+        await until(
+          "receipt 15 committed, its answer dropped",
+          () => standIn.receipts.length === 1
+        );
+        await standIn.expire(c20.sequence, "expired");
+        standIn.setPosition(c20.sequence);
+        rowDrivesRetries(run.clock);
+        const tails = await refuseTails(service, user);
+        reconnecting = true;
+        try {
+          await run.cut();
+          await tails.refused();
+          await until(
+            "receipt 15 sent again after the reconnect's lease read and completed at position 20",
+            () => run.session.counters().receipts.completed === 1
+          );
+          expect(standIn.leaseReads.length).toBeGreaterThanOrEqual(1);
+          expect(await tails.release(run.clock)).toBe(1);
+          const page = await until("the reconnect's role page served", () => run.reads.pages[1]);
+          expect(page.request.position).toBe(c20.sequence);
+          if (c40 === undefined) {
+            await standIn.sendGapFrame({
+              sequence: c20.sequence,
+              predecessor: c15.sequence,
+              marker: { kind: "expired", covered: c20.sequence },
+            });
+            await standIn.sendFrame(c30.sequence);
+            await until(
+              "receipt 30 completed before the role page's answer",
+              () => run.session.counters().receipts.completed === 2
+            );
+            await expectOneGapFor20(run, standIn, user, { c15, c20, c30 }, "expired");
+          } else {
+            await standIn.sendFrame(c40.sequence);
+            await taken(run.session, "live 40 waits for the role page's predecessor evidence");
+            expect(run.log).toEqual(applied([c15]));
+            expect(run.session.counters().receipts.completed).toBe(1);
+          }
+        } finally {
+          reconnectAnswer.resolve();
+        }
+        const last = c40 ?? c30;
+        await until(
+          "every receipt after the reconnect completed",
+          () => run.session.counters().receipts.completed === (c40 === undefined ? 2 : 3)
+        );
+        await until("the reconnect's closing role page served", () => run.reads.pages[2]);
+        await run.reads.flush();
+        await taken(run.session, "the reconnect's closing role page answered");
+        expect(standIn.catchupReads.slice(1).map((read) => read.after)).toEqual([
+          c20.sequence,
+          last.sequence,
+        ]);
+        expect(
+          run.reads.pages.slice(1).map(({ request, frames, answer }) => ({
+            position: request.position,
+            frames: [...frames],
+            last: answer.last_seq,
+            counted: answer.frames,
+            gaps: answer.gaps,
+          }))
+        ).toEqual([
+          {
+            position: c20.sequence,
+            frames: [c30.sequence, ...(c40 === undefined ? [] : [c40.sequence])],
+            last: last.sequence,
+            counted: c40 === undefined ? 1 : 2,
+            gaps: [{ form: "scalar", kind: "expired", covered_seq: c20.sequence }],
+          },
+          { position: last.sequence, frames: [], last: last.sequence, counted: 0, gaps: [] },
+        ]);
+        await expectOneGapFor20(run, standIn, user, { c15, c20, c30, c40 }, "expired");
+        expect(receiptLog(standIn)).toEqual([
+          {
+            seq: c15.sequence,
+            epoch: 1n,
+            fate: "dropped",
+            outcome: "success",
+            position: c15.sequence,
+          },
+          {
+            seq: c15.sequence,
+            epoch: 1n,
+            fate: "sent",
+            outcome: "success",
+            position: c20.sequence,
+          },
+          {
+            seq: c30.sequence,
+            epoch: 1n,
+            fate: "sent",
+            outcome: "success",
+            position: c30.sequence,
+          },
+          ...(c40 === undefined
+            ? []
+            : [
+                {
+                  seq: c40.sequence,
+                  epoch: 1n,
+                  fate: "sent" as const,
+                  outcome: "success" as const,
+                  position: c40.sequence,
+                },
+              ]),
+        ]);
+        expect(standIn.receipts[1]?.body).toBe(standIn.receipts[0]?.body);
+      });
+    }
+
+    test("(7) a gap marker 25 for copy 20 counts as passed once the host recorded it and releases copy 30 whose predecessor is 25, with no receipt of its own", async () => {
+      const standIn = await standInFor(SEVEN, "case-seven");
+      const c20 = await roleCopy(standIn, "20");
+      standIn.setPosition(c20.sequence);
+      const run = await begin(SEVEN, standIn);
+      await holdAndRead(run, standIn);
+      const marker = await standIn.storeGapMarker({ kind: "expired", covered: c20.sequence });
+      const c30 = await roleCopy(standIn, "30");
+      expect(c30.predecessor).toBe(marker.sequence);
+      await standIn.sendFrame(marker.sequence);
+      await standIn.sendFrame(c30.sequence);
+      await until("receipt 30 completed", () => run.session.counters().receipts.completed === 1);
+      await expectOneGapFor20(run, standIn, SEVEN, { c20, c30 }, "expired", [marker.sequence]);
+      expect(standIn.catchupReads.slice(1)).toEqual([]);
+      expect(receiptLog(standIn)).toEqual([
+        { seq: c30.sequence, epoch: 1n, fate: "sent", outcome: "success", position: c30.sequence },
+      ]);
+    });
+
+    /**
+     * The pass of case 8: the host showed each descriptor in `shown` once under its range digest,
+     * every replay of one answered already-applied, all before copy 40; nothing but 40 is a handled
+     * record or a receipt, and only receipt 40 wrote the lease.
+     */
+    async function expectDescriptorsBeforeForty(
+      run: { readonly log: readonly Handed[]; readonly record: HostStandIn },
+      standIn: RoleStandIn,
+      user: NativeSessionUser,
+      descriptors: readonly (readonly [bigint, bigint])[],
+      c40: RoleCopyStored
+    ): Promise<void> {
+      const identity = await cluster.mailboxStreamId();
+      const keys = descriptors.map(([from, through]) =>
+        gapRangeDigest(standIn.mailbox, identity, from, through)
+      );
+      expect(
+        run.log
+          .filter((handed) => handed.answer === "applied")
+          .map((handed) => `${handed.item} ${handed.key}`)
+      ).toEqual([...keys.map((key) => `gap ${key}`), `copy ${c40.digest}`]);
+      expect(Object.keys(run.record.record().sessions[user.sid]?.copies ?? {})).toEqual([
+        c40.digest,
+      ]);
+      expect(Object.keys(run.record.record().sessions[user.sid]?.gaps ?? {}).sort()).toEqual(
+        [...keys].sort()
+      );
+      expect(receiptLog(standIn)).toEqual([
+        { seq: c40.sequence, epoch: 1n, fate: "sent", outcome: "success", position: c40.sequence },
+      ]);
+      expect(standIn.leaseWrites).toBe(1);
+      // The session's own position record holds no gap of the role mailbox: its last write is its
+      // registration's, or one its own mailbox's marker or watermark makes, which handles nothing,
+      // so it names no source.
+      const own = (await readPosition(harness, user))?.position;
+      expect(["registered", "accounted"]).toContain(own?.outcome ?? "no record");
+      expect(own).toMatchObject({ source_stream_id: "", source_seq: 0 });
+    }
+
+    test("(8) decided copies 20 and 30 compacted under the descriptor (10, 30] once the claim's read has ended: the descriptor reaches the host as one retention gap before copy 40, whose deleted predecessor 30 it passes, and receipt 40 commits", async () => {
+      const standIn = await standInFor(EIGHT, "case-eight");
+      const c10 = await roleCopy(standIn, "10");
+      standIn.setPosition(c10.sequence);
+      const run = await begin(EIGHT, standIn);
+      await holdAndRead(run, standIn);
+      // A descriptor's frame stands at its interval's first sequence, so only the descriptor's
+      // interval, not the frame's own sequence, passes predecessor 30.
+      const c20 = await roleCopy(standIn, "20");
+      const c30 = await roleCopy(standIn, "30");
+      const c40 = await roleCopy(standIn, "40");
+      expect(c40.predecessor).toBe(c30.sequence);
+      await standIn.compact(c10.sequence, c30.sequence);
+      await standIn.sendGapFrame({
+        sequence: c20.sequence,
+        predecessor: c10.sequence,
+        marker: { kind: "retention", from: c10.sequence, through: c30.sequence },
+      });
+      await standIn.sendFrame(c40.sequence);
+      await until("receipt 40 completed", () => run.session.counters().receipts.completed === 1);
+      await expectDescriptorsBeforeForty(run, standIn, EIGHT, [[c10.sequence, c30.sequence]], c40);
+    });
+
+    test("(8, reconnect) a descriptor replayed after a reconnect answers already-applied, and the wider descriptor (10, 35], a new identity, reaches the host as a second gap before copy 40, which commits", async () => {
+      const standIn = await standInFor(EIGHT_RECONNECT, "case-eight-reconnect");
+      const c10 = await roleCopy(standIn, "10");
+      standIn.setPosition(c10.sequence);
+      const run = await begin(EIGHT_RECONNECT, standIn, { reconnects: true });
+      await holdAndRead(run, standIn);
+      const c20 = await roleCopy(standIn, "20");
+      const c30 = await roleCopy(standIn, "30");
+      await standIn.compact(c10.sequence, c30.sequence);
+      const narrow = {
+        sequence: c20.sequence,
+        predecessor: c10.sequence,
+        marker: { kind: "retention", from: c10.sequence, through: c30.sequence },
+      } as const;
+      await standIn.sendGapFrame(narrow);
+      await until("the descriptor (10, 30] shown", () => run.log.length === 1);
+      const tails = service.requestsOf("tail", EIGHT_RECONNECT).length;
+      await run.cut();
+      await until(
+        "the reconnect's tail check",
+        () => service.requestsOf("tail", EIGHT_RECONNECT).length > tails
+      );
+      const page = await until(
+        "the reconnect's empty owed role page served",
+        () => run.reads.pages[1]
+      );
+      expect([page.request.position, page.frames, page.answer]).toEqual([
+        c30.sequence,
+        [],
+        {
+          request: page.request.request,
+          mailbox_stream_id: await cluster.mailboxStreamId(),
+          last_seq: c30.sequence,
+          frames: 0,
+          gaps: [],
+        },
+      ]);
+      await requestsAnswered(run.clock, periods);
+      await taken(run.session, "the reconnect's empty owed role page answered");
+      expect(standIn.catchupReads.slice(1).map((read) => read.after)).toEqual([c30.sequence]);
+      await standIn.sendGapFrame(narrow);
+      await until("the replayed descriptor answered", () => run.log.length === 2);
+      expect(run.log[1]?.answer).toBe("already-applied");
+      const c35 = await roleCopy(standIn, "35");
+      const c40 = await roleCopy(standIn, "40");
+      expect(c40.predecessor).toBe(c35.sequence);
+      await standIn.compact(c10.sequence, c35.sequence);
+      await standIn.sendGapFrame({
+        sequence: c20.sequence,
+        predecessor: c10.sequence,
+        marker: { kind: "retention", from: c10.sequence, through: c35.sequence },
+      });
+      await standIn.sendFrame(c40.sequence);
+      await until("receipt 40 completed", () => run.session.counters().receipts.completed === 1);
+      expect(run.log.map((handed) => `${handed.item} ${handed.answer}`)).toEqual([
+        "gap applied",
+        "gap already-applied",
+        "gap applied",
+        "copy applied",
+      ]);
+      await expectDescriptorsBeforeForty(
+        run,
+        standIn,
+        EIGHT_RECONNECT,
+        [
+          [c10.sequence, c30.sequence],
+          [c10.sequence, c35.sequence],
+        ],
+        c40
+      );
+    });
+
+    test("(8, read) a role catch-up read while the descriptor (10, 30] and the wider (10, 35] are owed: the answer's two descriptors reach the host as two retention gaps before copy 40, whose deleted predecessor 35 the wider one passes, and receipt 40 commits", async () => {
+      const standIn = await standInFor(EIGHT_READ, "case-eight-read");
+      const c10 = await roleCopy(standIn, "10");
+      standIn.setPosition(c10.sequence);
+      const run = await begin(EIGHT_READ, standIn);
+      await holdAndRead(run, standIn);
+      await roleCopy(standIn, "20");
+      const c30 = await roleCopy(standIn, "30");
+      const c35 = await roleCopy(standIn, "35");
+      const c40 = await roleCopy(standIn, "40");
+      expect(c40.predecessor).toBe(c35.sequence);
+      // The stand-in compacts 20 and 30 under (10, 30], then 35 under the wider (10, 35], and
+      // sends neither descriptor live.
+      await standIn.compact(c10.sequence, c30.sequence);
+      await standIn.compact(c10.sequence, c35.sequence);
+      // Live copy 40 waits on its deleted predecessor 35, so the session reads from position 10.
+      await standIn.sendFrame(c40.sequence);
+      await until("receipt 40 completed", () => run.session.counters().receipts.completed === 1);
+      expect(standIn.catchupReads.slice(1).map((read) => read.after)).toEqual([c10.sequence]);
+      expect(run.log.map((handed) => `${handed.item} ${handed.answer}`)).toEqual([
+        "gap applied",
+        "gap applied",
+        "copy applied",
+      ]);
+      await expectDescriptorsBeforeForty(
+        run,
+        standIn,
+        EIGHT_READ,
+        [
+          [c10.sequence, c30.sequence],
+          [c10.sequence, c35.sequence],
+        ],
+        c40
+      );
+    });
+
+    /** Case 10's copies: `count` copies on `standIn`'s mailbox, labelled from `first`. */
+    async function backlog(
+      standIn: RoleStandIn,
+      count: number,
+      first = 1
+    ): Promise<RoleCopyStored[]> {
+      const copies: RoleCopyStored[] = [];
+      for (let label = first; label < first + count; label += 1) {
+        copies.push(await roleCopy(standIn, `${label}`));
+      }
+      return copies;
+    }
+
+    /** Stores a role copy labelled `label` on `standIn`'s mailbox whose catch-up frame, as a page
+     *  counts it, is `frameBytes` bytes when its stored time's fraction has nine digits. */
+    async function copyOfFrame(
+      standIn: RoleStandIn,
+      label: string,
+      frameBytes: number
+    ): Promise<RoleCopyStored> {
+      const publicationId = randomId128();
+      const next = await standIn.nextCopy(roleCopyOf(standIn, label, publicationId));
+      const headers = catchupFrame(
+        next.stored,
+        await cluster.mailboxStreamId(),
+        randomId128(),
+        next.predecessor
+      );
+      return roleCopy(standIn, label, publicationId, frameBytes - pageFrameBytes(headers, 0));
+    }
+
+    /** Throws once the role adapter's full live buffer discarded frames, or one of `requests`
+     *  repeats an earlier one's position, neither of which a read of case 10 does, so a wait on a
+     *  read that overflows or loops ends there. */
+    function readsInPages(session: NativeSession, requests: RoleReadStandIn["requests"]): void {
+      const overflowed = session.counters().roles.buffer_full;
+      if (overflowed > 0) {
+        throw new Error(`the full live buffer discarded ${overflowed} role frames`);
+      }
+      const positions = requests.map(({ request }) => request.position);
+      if (new Set(positions).size < positions.length) {
+        throw new Error(`a role read asked a position again: ${positions.join(", ")}`);
+      }
+    }
+
+    /** The host log's entries of `copies`, each handled once. */
+    function applied(copies: readonly RoleCopyStored[]): Handed[] {
+      return copies.map((copy) => ({ item: "copy", key: copy.digest, answer: "applied" }));
+    }
+
+    /** The keys among `keys` of each page whose host call had started before that page's answer. */
+    function startedEarly(
+      seen: readonly GateRecord[],
+      keys: readonly (readonly string[])[]
+    ): string[][] {
+      return seen.map(({ handed }, index) =>
+        handed.filter((key) => keys[index]?.includes(key) === true)
+      );
+    }
+
+    /** Case 10's stated bounds: pages of 100 frames beside a reserve of 20 in a live buffer of 120,
+     *  with bytes enough that the frame bound ends each page. */
+    const TEN_PAGES = {
+      liveBuffer: { frames: 120, bytes: 5 << 18 },
+      rolePage: { frames: 100, bytes: 1 << 20, reserve: { frames: 20, bytes: 1 << 18 } },
+    };
+
+    /**
+     * Case 10's backlog of three pages on `user`'s session, of role `role`: 251 copies whose 101st
+     * is decided a retention gap, read in pages of 100 frames beside a reserve of 20 in a live
+     * buffer of 120, the tail's live frame waiting, while one live frame of the mailbox comes during
+     * each of the read's first four requests and 25 during the third. The first run stores the
+     * backlog only once the hold's read has ended on its first, empty answer, and the tail's live
+     * frame then starts the case's read; that read's requests and pages are the case's, the hold's
+     * counting toward none of its checks. The fourth (`owed`) stores the backlog before the hold,
+     * whose owed read is the case's read, the tail's live frame coming during its first request: it
+     * reads the same pages, then asks once more from the head the last of them left, which brings
+     * no frame, and ends.
+     */
+    async function tenBacklog(user: NativeSessionUser, role: string, owed: boolean): Promise<void> {
+      const standIn = await standInFor(user, role);
+      // The claim's handled position is the mailbox's tail, below the backlog.
+      const start = standIn.position;
+      let stored: RoleCopyStored[] = [];
+      const store = async () => {
+        stored = await backlog(standIn, 251);
+        expect(stored[0]?.predecessor).toBe(start);
+        await standIn.expire((stored[100] as RoleCopyStored).sequence, "retention");
+      };
+      const tail = () => (stored.at(-1) as RoleCopyStored).sequence;
+      // During each of the first four requests, once its page's frames are out, the role service
+      // stores copies above the tail and sends each live: one, and 25 during the third, when the
+      // tail's live frame and the two earlier ones already hold 3 of the reserve's 20 places.
+      const during: RoleCopyStored[][] = [];
+      const gate = answerGate(async (_page, index) => {
+        if (index > 3) return;
+        if (owed && index === 0) await standIn.sendFrame(tail());
+        const first = stored.length + during.flat().length + 1;
+        const added = await backlog(standIn, index === 2 ? 25 : 1, first);
+        during.push(added);
+        for (const copy of added) await standIn.sendFrame(copy.sequence);
+      });
+      if (owed) await store();
+      const run = await begin(user, standIn, {
+        bounds: TEN_PAGES,
+        beforeAnswer: gate.beforeAnswer,
+      });
+      if (owed) {
+        gate.bind(run.session, run.started);
+        hold(run.session, standIn);
+      } else {
+        await holdAndRead(run, standIn);
+        gate.bind(run.session, run.started);
+        await store();
+        await standIn.sendFrame(tail());
+      }
+      const retained = stored[100] as RoleCopyStored;
+      const copies = stored.filter((copy) => copy !== retained);
+      const requests = () => run.reads.requests.slice(owed ? 0 : 1);
+      await until("every copy's receipt", () => {
+        readsInPages(run.session, requests());
+        return (
+          gate.seen.length === requests().length &&
+          run.session.counters().receipts.completed === copies.length + during.flat().length
+        );
+      });
+      if (owed) {
+        await until("the owed backlog read's closing page served", () => run.reads.pages[4]);
+        await requestsAnswered(run.clock, periods);
+        await taken(run.session, "the owed backlog read's closing page answered");
+      }
+      expect(during.map((added) => added.length)).toEqual([1, 1, 25, 1]);
+      const [first, second, burst, fourth] = during as [
+        RoleCopyStored[],
+        RoleCopyStored[],
+        RoleCopyStored[],
+        RoleCopyStored[],
+      ];
+      const kept = burst.slice(0, 17);
+      const discarded = burst.slice(17);
+      const last = (page: readonly RoleCopyStored[]) => (page.at(-1) as RoleCopyStored).sequence;
+      // The owed read's last page, from the head that the fourth page and live copy 4 left, holds
+      // no frame.
+      const pages: RoleCopyStored[][] = [
+        copies.slice(0, 100),
+        copies.slice(100, 200),
+        [...copies.slice(200), ...first, ...second],
+        discarded,
+        ...(owed ? [[]] : []),
+      ];
+      const gap: FrameGap = { form: "scalar", kind: "retention", covered_seq: retained.sequence };
+      expect(
+        run.reads.pages.slice(owed ? 0 : 1).map((page) => ({
+          frames: [...page.frames],
+          counted: page.answer.frames,
+          last: page.answer.last_seq,
+          gaps: page.answer.gaps,
+        }))
+      ).toEqual(
+        pages.map((page, index) => ({
+          frames: page.map((copy) => copy.sequence),
+          counted: page.length,
+          last: index === 4 ? last(fourth) : last(page),
+          gaps: index === 1 ? [gap] : [],
+        }))
+      );
+      // The fourth request goes from the head that the third page and the 17 live frames that
+      // waited on it left, past that answer's LastSeq and below the last discarded frame. Once the
+      // head has passed that frame, only an owed read asks again.
+      expect(requests().map(({ request }) => request)).toEqual(
+        [
+          start,
+          last(pages[0] ?? []),
+          last(pages[1] ?? []),
+          last(kept),
+          ...(owed ? [last(fourth)] : []),
+        ].map((position) => ({
+          request: expect.any(String),
+          project: PROJECT,
+          role: standIn.role,
+          position,
+          max_frames: 100,
+          max_bytes: 1 << 20,
+        }))
+      );
+      expect(
+        startedEarly(
+          gate.seen,
+          pages.map((page) => page.map((copy) => copy.digest))
+        )
+      ).toEqual(pages.map(() => []));
+      expect(gate.seen.map(({ drops }) => [drops.reserve_full, drops.buffer_full])).toEqual([
+        [0, 0],
+        [0, 0],
+        [8, 0],
+        [8, 0],
+        ...(owed ? [[8, 0]] : []),
+      ]);
+      const key = gapDigest(standIn.mailbox, await cluster.mailboxStreamId(), retained.sequence);
+      expect(run.log).toEqual([
+        ...applied(copies.slice(0, 100)),
+        { item: "gap", key, kind: "retention", answer: "applied" },
+        ...applied([...copies.slice(100), ...first, ...second, ...burst, ...fourth]),
+      ]);
+      expect(receiptLog(standIn)).toEqual(
+        [...copies, ...during.flat()].map((copy) => ({
+          seq: copy.sequence,
+          epoch: 1n,
+          fate: "sent",
+          outcome: "success",
+          position: copy.sequence,
+        }))
+      );
+      expect(run.session.counters().roles).toMatchObject({ buffer_full: 0, reserve_full: 8 });
+    }
+
+    test("(10, run 1) a role backlog of three pages, 250 copies with a retention gap between pages one and two, is read in pages of 100 frames beside a reserve of 20 in a live buffer of 120 while one live frame of the mailbox comes during each request and 25 during the third: the first three requests go from the position and each answer's LastSeq, each page reaches the host only after its answer, the gap before the first copy above it, and the 8 live frames that found the reserve full reach the host from a fourth page, which reads on past the last of them", async () => {
+      await tenBacklog(TEN.pages, "case-ten-pages", false);
+    });
+
+    test("(10, run 4) the first run's backlog, retention gap, live frames and reserve discards, with the backlog stored before the hold: the read the hold owes reads it in the first run's pages, from the released head past the last discarded live frame, then sends exactly one more request from that head, whose answer sends no frame above its position, and ends; the host gets each copy and the gap once, in stored order", async () => {
+      await tenBacklog(TEN.owed, "case-ten-owed", true);
+    });
+
+    test("(10, run 2) a role backlog is read in pages within a byte bound of twice the largest role service frame beside a frame bound of 100: frames of 66,000 bytes end each page on its byte bound, three to a page, and the copy whose frame is the largest role service frame reaches the host from a page that holds it whole beside one of them; each request goes from the answer's LastSeq, and each page reaches the host only after its answer", async () => {
+      const largest = ROLE_SERVICE_FRAME_MAX_BYTES;
+      const standIn = await standInFor(TEN.bytes, "case-ten-bytes");
+      const bounds = {
+        liveBuffer: { frames: 120, bytes: 3 * largest },
+        rolePage: { frames: 100, bytes: 2 * largest, reserve: { frames: 20, bytes: largest } },
+      };
+      // The claim's handled position is the mailbox's tail, below the copies stored after the
+      // claim's read ended.
+      const start = standIn.position;
+      const gate = answerGate();
+      const run = await begin(TEN.bytes, standIn, { bounds, beforeAnswer: gate.beforeAnswer });
+      await holdAndRead(run, standIn);
+      gate.bind(run.session, run.started);
+      // Three frames of 66,000 bytes fit twice the largest frame, 203,642 bytes, and a fourth
+      // would pass it; the largest fits beside one of them and not beside two.
+      const planned = [66_000, 66_000, 66_000, 66_000, largest, 66_000, 66_000, 66_000];
+      const copies: RoleCopyStored[] = [];
+      for (const [index, frameBytes] of planned.entries()) {
+        copies.push(await copyOfFrame(standIn, `${index + 1}`, frameBytes));
+      }
+      expect(copies[0]?.predecessor).toBe(start);
+      const pages = [copies.slice(0, 3), copies.slice(3, 5), copies.slice(5)];
+      await standIn.sendFrame((copies.at(-1) as RoleCopyStored).sequence);
+      await until("every copy's receipt", () => {
+        readsInPages(run.session, run.reads.requests.slice(1));
+        return run.session.counters().receipts.completed === copies.length;
+      });
+      const read = run.reads.pages.slice(1);
+      const last = (page: readonly RoleCopyStored[]) => (page.at(-1) as RoleCopyStored).sequence;
+      expect(
+        read.map((page) => ({ frames: [...page.frames], last: page.answer.last_seq }))
+      ).toEqual(
+        pages.map((page) => ({ frames: page.map((copy) => copy.sequence), last: last(page) }))
+      );
+      expect(run.reads.requests.slice(1).map(({ request }) => request)).toEqual(
+        [start, last(pages[0] ?? []), last(pages[1] ?? [])].map((position) => ({
+          request: expect.any(String),
+          project: PROJECT,
+          role: standIn.role,
+          position,
+          max_frames: 100,
+          max_bytes: 2 * largest,
+        }))
+      );
+      // Each frame is its planned size, short only by the zeros NATS drops from the end of its
+      // stored time's fraction: at most a dot and nine digits.
+      const sizes = read.flatMap((page) => page.sizes);
+      expect(
+        sizes
+          .map((size, index) => (planned[index] as number) - size)
+          .filter((short) => short < 0 || short > 10)
+      ).toEqual([]);
+      // Each page holds its frames whole within the byte bound, and the first frame of the next
+      // page would have passed it.
+      const bytes = read.map((page) => page.bytes);
+      expect(bytes).toEqual(read.map((page) => page.sizes.reduce((sum, size) => sum + size, 0)));
+      expect(bytes.filter((page) => page > 2 * largest)).toEqual([]);
+      expect(
+        read
+          .slice(1)
+          .map((page, index) => (bytes[index] as number) + (page.sizes[0] as number) > 2 * largest)
+      ).toEqual([true, true]);
+      expect(
+        startedEarly(
+          gate.seen,
+          pages.map((page) => page.map((copy) => copy.digest))
+        )
+      ).toEqual([[], [], []]);
+      expect(run.log).toEqual(applied(copies));
+      expect(run.session.counters().roles).toMatchObject({ buffer_full: 0, reserve_full: 0 });
+    });
+
+    test("(10, run 3) a page of gap evidence alone, the 100 expired markers that follow a first page of 100 copies, moves no lease position: the request after it names that page's LastSeq and gets the next page, not the same one, and each page reaches the host only after its answer", async () => {
+      const standIn = await standInFor(TEN.markers, "case-ten-markers");
+      // The role service decided copies 1 to 100 expired and moved its position past them, and
+      // stored their markers, as case 7's marker follows the copy it covers, after the 100 copies of
+      // page one.
+      const expired = await backlog(standIn, 100);
+      const last = (page: readonly StoredRoleItem[]) => (page.at(-1) as StoredRoleItem).sequence;
+      standIn.setPosition(last(expired));
+      let leaseAtThird: bigint | undefined;
+      const gate = answerGate(async (_page, index) => {
+        if (index === 2) leaseAtThird = standIn.position;
+      });
+      const run = await begin(TEN.markers, standIn, {
+        bounds: TEN_PAGES,
+        beforeAnswer: gate.beforeAnswer,
+      });
+      await holdAndRead(run, standIn);
+      gate.bind(run.session, run.started);
+      const copies = await backlog(standIn, 100, 101);
+      const markers: StoredRoleItem[] = [];
+      for (const copy of expired) {
+        markers.push(await standIn.storeGapMarker({ kind: "expired", covered: copy.sequence }));
+      }
+      const after = await backlog(standIn, 2, 201);
+      await standIn.sendFrame(last(after));
+      await until("every copy's receipt", () => {
+        readsInPages(run.session, run.reads.requests.slice(1));
+        return run.session.counters().receipts.completed === copies.length + after.length;
+      });
+      const pages = [copies, markers, after];
+      expect(
+        run.reads.pages.slice(1).map((page) => ({
+          frames: [...page.frames],
+          last: page.answer.last_seq,
+          gaps: page.answer.gaps,
+        }))
+      ).toEqual(
+        pages.map((page) => ({
+          frames: page.map((item) => item.sequence),
+          last: last(page),
+          gaps: [],
+        }))
+      );
+      expect(run.reads.requests.slice(1).map(({ request }) => request.position)).toEqual([
+        last(expired),
+        last(copies),
+        last(markers),
+      ]);
+      // When the third request came, no receipt had moved the lease past page one's last copy.
+      expect(leaseAtThird !== undefined && leaseAtThird <= last(copies)).toBe(true);
+      const identity = await cluster.mailboxStreamId();
+      const gaps = expired.map((copy) => gapDigest(standIn.mailbox, identity, copy.sequence));
+      expect(
+        startedEarly(gate.seen, [
+          copies.map((copy) => copy.digest),
+          gaps,
+          after.map((copy) => copy.digest),
+        ])
+      ).toEqual([[], [], []]);
+      expect(run.log).toEqual([
+        ...applied(copies),
+        ...gaps.map((key): Handed => ({ item: "gap", key, kind: "expired", answer: "applied" })),
+        ...applied(after),
+      ]);
+      expect(receiptLog(standIn)).toEqual(
+        [...copies, ...after].map((copy) => ({
+          seq: copy.sequence,
+          epoch: 1n,
+          fate: "sent",
+          outcome: "success",
+          position: copy.sequence,
+        }))
+      );
+      expect(standIn.leaseWrites).toBe(copies.length + after.length);
+    });
+
+    test("(10, reserve) live frames that arrive while a page is in flight and find the reserve full are discarded and counted, never a frame of the page: the read is not restarted, and a later page reads them", async () => {
+      const standIn = await standInFor(TEN.reserve, "case-ten-reserve");
+      // The claim's handled position is the mailbox's tail, below the copies stored after the
+      // claim's read ended.
+      const start = standIn.position;
+      let copies: RoleCopyStored[] = [];
+      const copy = (label: number) => copies[label - 1] as RoleCopyStored;
+      const bounds = {
+        liveBuffer: { frames: 6, bytes: 1 << 20 },
+        rolePage: { frames: 4, bytes: 3 << 18, reserve: { frames: 2, bytes: 1 << 18 } },
+      };
+      // While the first page is in flight, live frames 6, 7 and 8 come after 5, which started the
+      // read: 6 takes the reserve's last place, and 7 and 8 find it full.
+      const gate = answerGate(async (_page, index) => {
+        if (index > 0) return;
+        for (const label of [6, 7, 8]) await standIn.sendFrame(copy(label).sequence);
+      });
+      const run = await begin(TEN.reserve, standIn, { bounds, beforeAnswer: gate.beforeAnswer });
+      await holdAndRead(run, standIn);
+      gate.bind(run.session, run.started);
+      copies = await backlog(standIn, 8);
+      expect(copy(1).predecessor).toBe(start);
+      await standIn.sendFrame(copy(5).sequence);
+      await until("every copy's receipt", () => {
+        readsInPages(run.session, run.reads.requests.slice(1));
+        return run.session.counters().receipts.completed === copies.length;
+      });
+      expect(gate.seen[0]).toMatchObject({
+        handed: [],
+        drops: { reserve_full: 2, buffer_full: 0 },
+      });
+      const sequences = (labels: readonly number[]) => labels.map((label) => copy(label).sequence);
+      expect(run.reads.pages.slice(1).map((page) => [...page.frames])).toEqual([
+        sequences([1, 2, 3, 4]),
+        sequences([7, 8]),
+      ]);
+      // The first page was asked once; the second goes on from the head that page and the live
+      // frames 5 and 6 it released left.
+      expect(run.reads.requests.slice(1).map(({ request }) => request.position)).toEqual([
+        copy(1).predecessor,
+        copy(6).sequence,
+      ]);
+      expect(
+        run.log.filter((handed) => handed.item === "copy").map((handed) => handed.key)
+      ).toEqual(copies.map((stored) => stored.digest));
+      expect(run.session.counters().roles).toMatchObject({ reserve_full: 2, buffer_full: 0 });
+    });
+
+    test("(10, start) a live buffer smaller than the role page and its reserve, in frames or in bytes, and a byte bound below the largest role service frame each fail the session's start before it dials; a buffer that holds both exactly starts", async () => {
+      const largest = ROLE_SERVICE_FRAME_MAX_BYTES;
+      const rolePage: RolePageBound = {
+        frames: 100,
+        bytes: 2 * largest,
+        reserve: { frames: 20, bytes: largest },
+      };
+      const fits: LiveBufferBound = { frames: 120, bytes: 3 * largest };
+      const clock = drivenClock(origin);
+      const { host } = recording(
+        hostStandIn({ directory: hostDirectory(), now: () => clock.now() })
+      );
+      let dials = 0;
+      const start = (liveBuffer: LiveBufferBound, page: RolePageBound) =>
+        startNativeSession({
+          ...sessionOptions({
+            cluster,
+            user: TEN.start,
+            clock,
+            host,
+            periods,
+            connect: (options) => {
+              dials += 1;
+              return natsConnect(options);
+            },
+          }),
+          liveBuffer,
+          rolePage: page,
+        });
+      const refusals: readonly (readonly [LiveBufferBound, RolePageBound, string])[] = [
+        [
+          { ...fits, frames: 119 },
+          rolePage,
+          "the live buffer holds 119 frames, fewer than the 120 that a role page of 100 and its reserve of 20 need",
+        ],
+        [
+          { ...fits, bytes: 3 * largest - 1 },
+          rolePage,
+          `the live buffer holds ${3 * largest - 1} bytes, fewer than the ${3 * largest} that a role page of ${2 * largest} and its reserve of ${largest} need`,
+        ],
+        [
+          fits,
+          { ...rolePage, bytes: largest - 1 },
+          `the role page's byte bound ${largest - 1} is not from the largest role service frame, ${largest}, to ${JSON_SEQUENCE_MAX}`,
+        ],
+      ];
+      for (const [liveBuffer, page, refusal] of refusals) {
+        const error = await start(liveBuffer, page).catch((failure: unknown) => failure);
+        expect(error).toBeInstanceOf(RangeError);
+        expect((error as RangeError).message).toBe(refusal);
+      }
+      expect(dials).toBe(0);
+      sessions.push(await start(fits, rolePage));
+      expect(dials).toBe(1);
+    });
+
+    test("(10, no stream identity) role frames that frame acceptance's full live buffer discards while the context holds no stream identity are read again: once the reconnect's tail answer gives it one, the role mailbox is read on from its head past the last of them, and copy 20 reaches the host and commits with no later live frame of its mailbox", async () => {
+      const standIn = await standInFor(TEN.identity, "case-ten-identity");
+      const c10 = await roleCopy(standIn, "10");
+      standIn.setPosition(c10.sequence);
+      // A page of one frame beside a reserve of one: the live buffer holds two frames.
+      const bounds = {
+        liveBuffer: { frames: 2, bytes: 1 << 20 },
+        rolePage: { frames: 1, bytes: 3 << 18, reserve: { frames: 1, bytes: 1 << 18 } },
+      };
+      const run = await begin(TEN.identity, standIn, { reconnects: true, bounds });
+      const { reads, session } = run;
+      // No read of the session's own is under way: no frame but the row's reaches the live buffer
+      // while the context holds no identity.
+      await requestsAnswered(run.clock, periods);
+      // Handled through 10: the hold's read from 10 ends on its first answer.
+      await holdAndRead(run, standIn);
+      const c20 = await roleCopy(standIn, "20");
+      rowDrivesRetries(run.clock);
+      const tails = await refuseTails(service, TEN.identity);
+      await run.cut();
+      await tails.refused();
+      // Until a tail answer gives the identity, frame acceptance holds every frame: the third, past
+      // its two, makes it discard all three, and the role adapter gets none of them.
+      for (const copy of [c10, c20, c20]) await standIn.sendFrame(copy.sequence);
+      await taken(session, "the session took the frames");
+      expect(session.counters().frames.buffer_full).toBe(3);
+      expect(session.counters().roles.buffer_full).toBe(0);
+      expect(reads.requests).toHaveLength(1);
+      expect(await tails.release(run.clock)).toBe(1);
+      await until("receipt 20 completed", () => session.counters().receipts.completed === 1);
+      await until("the reconnect's zero-frame role page served", () => reads.pages[2]);
+      await requestsAnswered(run.clock, periods);
+      await taken(session, "the reconnect's zero-frame role page answered");
+      expect(reads.requests.slice(1).map(({ request }) => request.position)).toEqual([
+        c10.sequence,
+        c20.sequence,
+      ]);
+      expect(
+        reads.pages.slice(1).map(({ request, frames, answer }) => ({
+          position: request.position,
+          frames: [...frames],
+          last: answer.last_seq,
+          counted: answer.frames,
+          gaps: answer.gaps,
+        }))
+      ).toEqual([
+        {
+          position: c10.sequence,
+          frames: [c20.sequence],
+          last: c20.sequence,
+          counted: 1,
+          gaps: [],
+        },
+        { position: c20.sequence, frames: [], last: c20.sequence, counted: 0, gaps: [] },
+      ]);
+      expect(run.log).toEqual([{ item: "copy", key: c20.digest, answer: "applied" }]);
+      expect(receiptLog(standIn)).toEqual([
+        { seq: c20.sequence, epoch: 1n, fate: "sent", outcome: "success", position: c20.sequence },
+      ]);
+    });
+
+    /**
+     * Holds that the context's ordered role read sent `sent` requests and asks the next only once
+     * the retry interval has passed: the wait is armed, and once the clock stands 1 ms short of its
+     * end the wait is still armed and no request more was made. Then the clock moves the last 1 ms
+     * and the next request goes out.
+     */
+    async function readsAgainAfterTheInterval(
+      run: { readonly clock: DrivenClock; readonly reads: RoleReadStandIn },
+      sent: number
+    ): Promise<void> {
+      const { clock, reads } = run;
+      // The row times this retry itself.
+      rowDrivesRetries(clock);
+      const ms = periods.unavailableRetryMs;
+      await until(
+        "the read's retry armed on the injected clock",
+        () =>
+          reads.requests.length > sent ||
+          clock.pending().some((timer) => timer.ms === ms && timer.dueAt === clock.now() + ms)
+      );
+      expect(reads.requests).toHaveLength(sent);
+      clock.advance(ms - 1);
+      expect(clock.pending()).toContainEqual({ dueAt: clock.now() + 1, ms });
+      expect(reads.requests).toHaveLength(sent);
+      clock.advance(1);
+      await until("the read asked again", () => reads.requests.length > sent);
+    }
+
+    test("(11) after a full live buffer discarded its waiting frames, each page's first frame is copy 30, past the tail 20 the read started from, and its predecessor 20's gap is held back through two answers: each next request names the released head 10, below the answer's LastSeq 30, and goes out only after the retry interval; the read goes on while the head is below 30, and the gap for 20, then 30, reach the host once, after the third answer brings the gap", async () => {
+      const standIn = await standInFor(ELEVEN, "case-eleven");
+      // The holder handled 9 and 10, whose frames the role service sends again after a reconnect.
+      const c9 = await roleCopy(standIn, "9");
+      const c10 = await roleCopy(standIn, "10");
+      standIn.setPosition(c10.sequence);
+      // A page of one frame beside a reserve of one: the live buffer holds two frames.
+      const bounds = {
+        liveBuffer: { frames: 2, bytes: 1 << 20 },
+        rolePage: { frames: 1, bytes: 3 << 18, reserve: { frames: 1, bytes: 1 << 18 } },
+      };
+      // The first page's answer waits until the read after the full buffer is asked.
+      const first = Promise.withResolvers<void>();
+      const gate = answerGate(async (_page, index) => {
+        if (index === 0) await first.promise;
+      });
+      // The copy whose predecessor's evidence is held back is 30, set once it is stored.
+      const withhold = { copy: 0n, answers: 2 };
+      const run = await begin(ELEVEN, standIn, {
+        reconnects: true,
+        bounds,
+        beforeAnswer: gate.beforeAnswer,
+        withhold,
+      });
+      const { reads, session } = run;
+      await holdAndRead(run, standIn);
+      gate.bind(run.session, run.started);
+      const c20 = await roleCopy(standIn, "20");
+      const c30 = await roleCopy(standIn, "30");
+      expect(c30.predecessor).toBe(c20.sequence);
+      withhold.copy = c30.sequence;
+      // A claim at the same pair puts copy 20 at the expiry floor, so it waits for its gap evidence.
+      session.holdRole(
+        standIn.role,
+        JSON.stringify(
+          grantedRoleClaim(standIn, ELEVEN.sid, PRESENCE.clientInstanceId ?? "", PAIR, c20.sequence)
+        )
+      );
+      // Live 20 waits on the floor, and the first page from 10 brings 20 alone, with no gap for it.
+      // 20 expires only then, so no page before the drop sends 30.
+      await standIn.sendFrame(c20.sequence);
+      await until("the first page served", () => reads.pages.length === 2);
+      await taken(session, "the session took the first page's frame");
+      await standIn.expire(c20.sequence, "expired");
+      // The drop ends the first page unanswered, and live 20 still waits. The role service sends 9
+      // and 10 again while the reconnect's tail check gets no answer that gives the identity, so
+      // they wait for the next one, which hands the paused role adapter both: three frames, past the
+      // live buffer's two.
+      // The row counts the tail checks the service answers `unavailable`.
+      rowDrivesRetries(run.clock);
+      const tails = await refuseTails(service, ELEVEN);
+      await run.cut();
+      await tails.refused();
+      for (const copy of [c9, c10]) await standIn.sendFrame(copy.sequence);
+      await taken(session, "the session took the frames sent again");
+      expect(await tails.release(run.clock)).toBe(1);
+      await until("the read after the full buffer", () => reads.requests.length === 3);
+      expect(session.counters().roles).toMatchObject({ buffer_full: 3, reserve_full: 0 });
+      expect(session.counters().frames.buffer_full).toBe(0);
+      first.resolve();
+      // No live frame waits, and each answer that holds back the gap leaves 30 waiting: the read is
+      // asked again from the released head after the interval. The hold's read is the first
+      // request, which no count below takes.
+      for (const sent of [2, 3]) {
+        await readsAgainAfterTheInterval(run, sent + 1);
+        expect(reads.requests.slice(1, sent + 2).map(({ request }) => request.position)).toEqual(
+          Array.from({ length: sent + 1 }, () => c10.sequence)
+        );
+      }
+      await until("receipt 30 completed", () => session.counters().receipts.completed === 1);
+      await until("the reconnect read's closing zero-frame page served", () => reads.pages[5]);
+      await reads.flush();
+      await taken(session, "the reconnect read's closing zero-frame page answered");
+      const gap20: FrameGap = { form: "scalar", kind: "expired", covered_seq: c20.sequence };
+      expect(
+        reads.pages.slice(1).map((page) => ({
+          frames: [...page.frames],
+          counted: page.answer.frames,
+          last: page.answer.last_seq,
+          gaps: page.answer.gaps,
+          withheld: page.withheld,
+        }))
+      ).toEqual([
+        { frames: [c20.sequence], counted: 1, last: c20.sequence, gaps: [], withheld: [] },
+        { frames: [c30.sequence], counted: 1, last: c30.sequence, gaps: [], withheld: [gap20] },
+        { frames: [c30.sequence], counted: 1, last: c30.sequence, gaps: [], withheld: [gap20] },
+        { frames: [c30.sequence], counted: 1, last: c30.sequence, gaps: [gap20], withheld: [] },
+        { frames: [], counted: 0, last: c30.sequence, gaps: [], withheld: [] },
+      ]);
+      expect(reads.requests.slice(1).map(({ request }) => request.position)).toEqual([
+        c10.sequence,
+        c10.sequence,
+        c10.sequence,
+        c10.sequence,
+        c30.sequence,
+      ]);
+      expect(gate.seen).toHaveLength(5);
+      expect(gate.seen.slice(0, 4).map(({ handed }) => handed)).toEqual([[], [], [], []]);
+      const key = gapDigest(standIn.mailbox, await cluster.mailboxStreamId(), c20.sequence);
+      expect(run.log).toEqual([
+        { item: "gap", key, kind: "expired", answer: "applied" },
+        { item: "copy", key: c30.digest, answer: "applied" },
+      ]);
+      const record = run.record.record().sessions[ELEVEN.sid];
+      expect(Object.keys(record?.copies ?? {})).toEqual([c30.digest]);
+      expect(Object.keys(record?.gaps ?? {})).toEqual([key]);
+      expect(receiptLog(standIn)).toEqual([
+        { seq: c30.sequence, epoch: 1n, fate: "sent", outcome: "success", position: c30.sequence },
+      ]);
+    });
+
+    test("(12) a hold at a new pair reads the mailbox from the claim's handled position 10 with no host call and no live frame: copy 20, stored after 10 before the context subscribed and followed by nothing, reaches the host once and its receipt commits; a hold again at the same pair with the same projects reads nothing, and one at the same pair that names one more project reads that project's mailbox alone", async () => {
+      const user = TWELVE.first;
+      const standIn = await standInFor(user, "case-twelve");
+      const other = await standInFor(user, "case-twelve", OTHER_PROJECT);
+      const c10 = await roleCopy(standIn, "10");
+      const c20 = await roleCopy(standIn, "20");
+      standIn.setPosition(c10.sequence);
+      const run = await begin(user, standIn, { more: [other] });
+      hold(run.session, standIn);
+      await until("receipt 20 completed", () => run.session.counters().receipts.completed === 1);
+      await until("the read's second page served", () => run.reads.pages.length === 2);
+      await taken(run.session, "the session took the second page's answer");
+      // One read: its first page, from 10, brings 20, and the next, from 20, brings nothing.
+      expect(
+        run.reads.pages.map(({ request, frames }) => ({
+          project: request.project,
+          position: request.position,
+          frames: [...frames],
+        }))
+      ).toEqual([
+        { project: PROJECT, position: c10.sequence, frames: [c20.sequence] },
+        { project: PROJECT, position: c20.sequence, frames: [] },
+      ]);
+      expect(run.log).toEqual([{ item: "copy", key: c20.digest, answer: "applied" }]);
+      expect(receiptLog(standIn)).toEqual([
+        { seq: c20.sequence, epoch: 1n, fate: "sent", outcome: "success", position: c20.sequence },
+      ]);
+      // The session sends its requests in order, so a read the hold with the same projects asked
+      // would come before the one the hold naming one more project asks.
+      const before = run.reads.requests.length;
+      hold(run.session, standIn);
+      const claim = grantedRoleClaim(standIn, user.sid, PRESENCE.clientInstanceId ?? "");
+      const added = grantedRoleClaim(other, user.sid, PRESENCE.clientInstanceId ?? "");
+      run.session.holdRole(
+        standIn.role,
+        JSON.stringify({ ...claim, projects: { ...claim.projects, ...added.projects } })
+      );
+      await until("the newly named project's read served", () =>
+        run.reads.pages.some(({ request }) => request.project === OTHER_PROJECT)
+      );
+      expect(
+        run.reads.requests.slice(before).map(({ request }) => [request.project, request.position])
+      ).toEqual([[OTHER_PROJECT, other.position]]);
+    });
+
+    test("(12, newer pair) a mailbox held at an older pair whose read has ended is read again at a newer pair's hold, from that claim's handled position 10: copy 20, stored after 10, pushed to no context and followed by nothing, reaches the host once, and its receipt commits at the newer pair", async () => {
+      const user = TWELVE.newer;
+      const standIn = await standInFor(user, "case-twelve-newer");
+      const c10 = await roleCopy(standIn, "10");
+      standIn.setPosition(c10.sequence);
+      const run = await begin(user, standIn);
+      await holdAndRead(run, standIn);
+      const newer: RoleEpochPair = { holder_generation: 1n, holder_epoch: 2n };
+      standIn.setLease({ kind: "held", sid: user.sid, ctx: user.ctx, generation: 1n, epoch: 2n });
+      const c20 = await roleCopy(standIn, "20");
+      const before = run.reads.requests.length;
+      hold(run.session, standIn, newer);
+      await until("receipt 20 completed", () => run.session.counters().receipts.completed === 1);
+      expect(run.reads.requests.slice(before)[0]?.request.position).toBe(c10.sequence);
+      expect(run.log).toEqual([{ item: "copy", key: c20.digest, answer: "applied" }]);
+      expect(receiptLog(standIn)).toEqual([
+        { seq: c20.sequence, epoch: 2n, fate: "sent", outcome: "success", position: c20.sequence },
+      ]);
+    });
+
+    test("(13) a change of scope while the old context holds the role mailbox with copy 30 with its host and receipt 20 owed: the new context takes the claim of its start options at once and reads its own mailbox and the claim's other project, but sends no read and writes no receipt of the held mailbox, its clock past any retry, until receipts 20 and 30 are durable from the old context; it then reads that mailbox from the claim's handled position 10, and the old context retires only once it has handed the mailbox over", async () => {
+      const standIn = await standInFor(THIRTEEN_OLD, "case-thirteen");
+      // The other project's lease names the new context, whose claim alone names it.
+      const other = await standInFor(THIRTEEN_NEW, "case-thirteen", OTHER_PROJECT);
+      const c10 = await roleCopy(standIn, "10");
+      standIn.setPosition(c10.sequence);
+      // The host's handling of 30 waits until the row lets it go on.
+      const thirty = Promise.withResolvers<void>();
+      let c30: RoleCopyStored | undefined;
+      const run = await begin(THIRTEEN_OLD, standIn, {
+        more: [other],
+        beforeHandle: async (copy) => {
+          if (copy.publicationDigest === c30?.digest) await thirty.promise;
+        },
+      });
+      await holdAndRead(run, standIn);
+      const c20 = await roleCopy(standIn, "20");
+      c30 = await roleCopy(standIn, "30");
+      // Receipt 20 stays undecided until the row releases it.
+      standIn.holdNext();
+      await standIn.sendFrame(c20.sequence);
+      await until("receipt 20 held", () => standIn.receipts.length === 1);
+      await standIn.sendFrame(c30.sequence);
+      await until("copy 30 with the host", () => run.started.includes(c30?.digest ?? ""));
+      /** The new context's pages of the other project, its reads of the held mailbox, and the
+       *  held mailbox's receipts, in the order they arrived. */
+      const otherPages = () =>
+        run.reads.pages.filter(
+          ({ ctx, request }) => ctx === THIRTEEN_NEW.ctx && request.project === OTHER_PROJECT
+        );
+      const heldReads = () =>
+        run.reads.requests.filter(
+          ({ ctx, request }) => ctx === THIRTEEN_NEW.ctx && request.project === PROJECT
+        );
+      const receipts = () => standIn.receipts.filter(({ request }) => request?.project === PROJECT);
+      // The new context runs on a clock of its own, so the row moves it alone.
+      const clock = drivenClock(origin);
+      const claim = grantedRoleClaim(standIn, THIRTEEN_OLD.sid, PRESENCE.clientInstanceId ?? "");
+      const added = grantedRoleClaim(other, THIRTEEN_OLD.sid, PRESENCE.clientInstanceId ?? "");
+      const changing = changeNativeScope(
+        run.session,
+        sessionOptions({
+          cluster,
+          user: THIRTEEN_NEW,
+          token: THIRTEEN_TOKEN,
+          clock,
+          host: run.host,
+          periods,
+          roles: [
+            {
+              role: standIn.role,
+              claim: { ...claim, projects: { ...claim.projects, ...added.projects } },
+            },
+          ],
+        })
+      );
+      await until("the new context registered", () =>
+        service.requestsOf("register", THIRTEEN_NEW).some(({ answer }) => answer !== undefined)
+      );
+      thirty.resolve();
+      const change = await settled("the change of scope", changing);
+      sessions.push(change.context);
+      expect(change.context.roleReceiptQueue(PROJECT, standIn.role)).toEqual({
+        pair: PAIR,
+        queued: [],
+        ended: false,
+      });
+      expect(run.session.roleReceiptQueue(PROJECT, standIn.role)).toEqual({
+        pair: PAIR,
+        pending: c20.sequence,
+        queued: [c30.sequence],
+        ended: false,
+      });
+      // The new context asks one page at a time, and the held mailbox's turn comes before the
+      // other project's: a read of the held mailbox would have been asked, and served, before the
+      // other project's read from its handled position was asked.
+      await until("the other project's read served", () => otherPages().length === 1);
+      expect(heldReads()).toEqual([]);
+      // Once the new context's clock has passed any retry it could take, a live copy of the other
+      // project that waits on its predecessor has that mailbox read again, which waits on any read
+      // a retry asked.
+      await requestsAnswered(clock, periods);
+      clock.advance(periods.unavailableRetryMs);
+      const o1 = await roleCopy(other, "o1");
+      const o2 = await roleCopy(other, "o2");
+      await other.sendFrame(o2.sequence);
+      await until("the other project's second read served", () => otherPages().length === 2);
+      expect(otherPages().map(({ frames }) => [...frames])).toEqual([
+        [],
+        [o1.sequence, o2.sequence],
+      ]);
+      expect(heldReads()).toEqual([]);
+      expect(receipts().filter(({ ctx }) => ctx === THIRTEEN_NEW.ctx)).toEqual([]);
+      expect(service.requestsOf("retire", THIRTEEN_OLD)).toEqual([]);
+      expect(standIn.releaseHeld()).toBe(1);
+      await until(
+        "the new context's receipts of 20 and 30",
+        () => receipts().filter(({ ctx }) => ctx === THIRTEEN_NEW.ctx).length === 2
+      );
+      const retirement = await settled("the old context's retirement", change.retirement);
+      expect(retirement.retired).toBe(true);
+      expect(heldReads()[0]?.request.position).toBe(c10.sequence);
+      expect(
+        receipts().map(({ ctx, request, answer }) => ({
+          ctx,
+          seq: request?.receipt_seq,
+          outcome: answer?.outcome,
+        }))
+      ).toEqual([
+        { ctx: THIRTEEN_OLD.ctx, seq: c20.sequence, outcome: "success" },
+        { ctx: THIRTEEN_OLD.ctx, seq: c30.sequence, outcome: "success" },
+        { ctx: THIRTEEN_NEW.ctx, seq: c20.sequence, outcome: "success" },
+        { ctx: THIRTEEN_NEW.ctx, seq: c30.sequence, outcome: "success" },
+      ]);
+      expect(
+        run.log
+          .filter(({ key }) => key === c20.digest || key === c30.digest)
+          .map(({ key, answer }) => [key, answer])
+      ).toEqual([
+        [c20.digest, "applied"],
+        [c30.digest, "applied"],
+        [c20.digest, "already-applied"],
+        [c30.digest, "already-applied"],
+      ]);
+    });
+
+    test("(13, failed start) a change of scope whose new context cannot dial, while the old context holds the role mailbox, leaves the old context working it: of copies 20 and 30 stored after, 30 alone comes live and waits, the read from 10 brings both to the host and their receipts commit; a change of scope again, whose new context dials, takes the mailbox over and reads it from the handled position 30, and the old context retires and closes", async () => {
+      const standIn = await standInFor(THIRTEEN_FAILED_OLD, "case-thirteen-failed");
+      const c10 = await roleCopy(standIn, "10");
+      standIn.setPosition(c10.sequence);
+      const run = await begin(THIRTEEN_FAILED_OLD, standIn);
+      await holdAndRead(run, standIn);
+      /** The new context's start options, holding the role mailbox as the role service grants it
+       *  now; with `dials` false, each of its dials is refused. */
+      const scopeTo = (dials: boolean) =>
+        sessionOptions({
+          cluster,
+          user: THIRTEEN_FAILED_NEW,
+          token: THIRTEEN_TOKEN,
+          clock: drivenClock(origin),
+          host: run.host,
+          periods,
+          roles: [
+            {
+              role: standIn.role,
+              claim: grantedRoleClaim(
+                standIn,
+                THIRTEEN_FAILED_OLD.sid,
+                PRESENCE.clientInstanceId ?? ""
+              ),
+            },
+          ],
+          ...(dials
+            ? {}
+            : { connect: () => Promise.reject(new Error("the new context cannot dial")) }),
+        });
+      const failed = await changeNativeScope(run.session, scopeTo(false)).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      expect(failed).toBeInstanceOf(Error);
+      const c20 = await roleCopy(standIn, "20");
+      const c30 = await roleCopy(standIn, "30");
+      await standIn.sendFrame(c30.sequence);
+      await until("receipts 20 and 30", () => run.session.counters().receipts.completed === 2);
+      expect(run.reads.requests.slice(1).map(({ request }) => request.position)).toEqual([
+        c10.sequence,
+      ]);
+      expect(run.log).toEqual(applied([c20, c30]));
+      expect(receiptLog(standIn)).toEqual(
+        [c20, c30].map((copy) => ({
+          seq: copy.sequence,
+          epoch: 1n,
+          fate: "sent",
+          outcome: "success",
+          position: copy.sequence,
+        }))
+      );
+      const change = await settled(
+        "the change of scope again",
+        changeNativeScope(run.session, scopeTo(true))
+      );
+      sessions.push(change.context);
+      const retirement = await settled("the old context's retirement", change.retirement);
+      expect(retirement.retired).toBe(true);
+      expect(await settled("the old context closed", run.session.ended)).toEqual({
+        reason: "ended",
+      });
+      const read = await until("the new context's read served", () =>
+        run.reads.pages.find(({ ctx }) => ctx === THIRTEEN_FAILED_NEW.ctx)
+      );
+      expect([read.request.position, read.frames]).toEqual([c30.sequence, []]);
+    });
+
+    /** What a role-lane case's mailbox holds: the copies the host gets, in stored order, and how
+     *  many gap reports come before the first of them. */
+    interface LaneBacklog {
+      readonly copies: readonly RoleCopyStored[];
+      readonly gaps: number;
+    }
+
+    /** A role-lane case: its backlog, stored while the context can read none of it, and how the
+     *  role-read stand-in serves the lane's read, by the place of each of its requests from the
+     *  read's first (0). `drive` runs at each look at the read, with the requests asked so far. */
+    interface Lane {
+      readonly store: (standIn: RoleStandIn) => Promise<LaneBacklog>;
+      readonly frameFate?: (request: number, frame: number) => "send" | "drop" | "hold";
+      readonly incompletePages?: number;
+      readonly loseAnswer?: (request: number) => boolean;
+      readonly unavailableRetryMs?: number;
+      readonly drive?: (clock: DrivenClock, reads: RoleReadStandIn, requests: number) => void;
+    }
+
+    /** `count` copies on `standIn`'s mailbox decided expired, which role catch-up names as gaps
+     *  with no frame, as copies at or below their project's expiry floor. */
+    async function expiredCopies(standIn: RoleStandIn, count: number): Promise<RoleCopyStored[]> {
+      const copies = await backlog(standIn, count, 1_000);
+      for (const copy of copies) await standIn.expire(copy.sequence, "expired");
+      return copies;
+    }
+
+    /** Moves `clock` past a read the role adapter delays to its retry interval, once one waits. */
+    function passDelay(clock: DrivenClock): void {
+      const delayed = clock.pending().find((timer) => timer.ms === periods.unavailableRetryMs);
+      if (delayed !== undefined) clock.advance(delayed.dueAt - clock.now());
+    }
+
+    /**
+     * Runs a role-lane case on `user`'s session of role `role`: `lane`'s backlog is stored after
+     * the context's connection dropped and before the reconnect's tail answer gives it an identity
+     * again (`reconnect`), under a new ENVOY_MAILBOXES identity before a heartbeat's tail answer
+     * names it (`identity`), or before the hold, whose owed read reads it (`hold`). None of it is
+     * sent live. The case passes when the host gets each of its gaps and then each copy once, in
+     * stored order, every receipt commits, and the lane's last request is answered with frames 0
+     * and a last_seq not above its position, with no role read request after it.
+     */
+    async function laneRead(
+      user: NativeSessionUser,
+      role: string,
+      via: "reconnect" | "identity" | "hold",
+      lane: Lane
+    ): Promise<void> {
+      const standIn = await standInFor(user, role);
+      const start = standIn.position;
+      let first = Number.POSITIVE_INFINITY;
+      const gate = answerGate();
+      const lanePeriods =
+        lane.unavailableRetryMs === undefined
+          ? periods
+          : nativePeriods({
+              heartbeatMs: NATIVE_TIMER_MAX_MS,
+              presenceMs: NATIVE_TIMER_MAX_MS,
+            });
+      const allowUnavailable = Promise.withResolvers<void>();
+      let interceptUnavailable:
+        | ((message: Msg, deliver: (message: Msg) => void) => boolean)
+        | undefined;
+      const run = await begin(user, standIn, {
+        reconnects: via === "reconnect",
+        periods: lanePeriods,
+        bounds: TEN_PAGES,
+        beforeAnswer: gate.beforeAnswer,
+        frameFate: (request, frame) =>
+          request < first ? "send" : (lane.frameFate?.(request - first, frame) ?? "send"),
+        loseAnswer: (request) => request >= first && lane.loseAnswer?.(request - first) === true,
+        retryAfterMs: (request) => (request === first ? lane.unavailableRetryMs : undefined),
+        connect: async (options) => {
+          const connection = await natsConnect(options);
+          const subscribe = connection.subscribe.bind(connection);
+          connection.subscribe = (subject, options) => {
+            const callback = options?.callback;
+            if (callback === undefined) return subscribe(subject, options);
+            const subscription = subscribe(subject, {
+              ...options,
+              callback(error, message) {
+                if (
+                  error === null &&
+                  interceptUnavailable?.(message, (answer) => {
+                    if (!subscription.isClosed()) callback(null, answer);
+                  })
+                ) {
+                  return;
+                }
+                callback(error, message);
+              },
+            });
+            return subscription;
+          };
+          return connection;
+        },
+      });
+      const { reads, session } = run;
+      let staleDropped: number | undefined;
+      interceptUnavailable = (message, deliver) => {
+        const pending = reads.requests[first];
+        if (pending === undefined || message.data.length === 0) return false;
+        let answer: { readonly request?: string; readonly outcome?: string };
+        try {
+          answer = JSON.parse(new TextDecoder().decode(message.data));
+        } catch {
+          return false;
+        }
+        if (answer.outcome !== "unavailable" || answer.request !== pending.request.request) {
+          return false;
+        }
+        const earlier = reads.requests[first - 1];
+        if (earlier === undefined) throw new Error("the hold's earlier role read is missing");
+        staleDropped = session.counters().inbox.undecodable_answer;
+        const data = new TextEncoder().encode(
+          JSON.stringify({
+            v: 1,
+            request: earlier.request.request,
+            outcome: "unavailable",
+            retry_after_ms: periods.unavailableRetryMs,
+          })
+        );
+        deliver(
+          new Proxy(message, {
+            get: (target, key) => (key === "data" ? data : Reflect.get(target, key, target)),
+          })
+        );
+        void allowUnavailable.promise.then(() => deliver(message));
+        return true;
+      };
+      await requestsAnswered(run.clock, lanePeriods);
+      let stored: LaneBacklog;
+      let reports: Handed[] = [];
+      if (via === "hold") {
+        stored = await lane.store(standIn);
+        first = reads.requests.length;
+        gate.bind(session, run.started);
+        hold(session, standIn);
+      } else {
+        await holdAndRead(run, standIn);
+        first = reads.requests.length;
+        gate.bind(session, run.started);
+        if (via === "reconnect") {
+          rowDrivesRetries(run.clock);
+          const tails = await refuseTails(service, user);
+          await run.cut();
+          await tails.refused();
+          stored = await lane.store(standIn);
+          expect(run.started).toEqual([]);
+          await tails.release(run.clock);
+        } else {
+          const identity = await cluster.replaceMailboxes();
+          standIn.streamReplaced();
+          stored = await lane.store(standIn);
+          expect(run.started).toEqual([]);
+          heartbeat(run.clock);
+          const subject = sessionMailboxSubject(user.sid, user.ctx);
+          reports = [
+            {
+              item: "gap",
+              key: `stream ${subject} ${identity} stream_replaced`,
+              kind: "stream_replaced",
+              answer: "applied",
+            },
+          ];
+          await until("the new identity's report handled", () => run.log.length > 0);
+        }
+      }
+      const { copies, gaps } = stored;
+      await until("the lane's first role read", () => {
+        passDelay(run.clock);
+        return reads.requests[first];
+      });
+      const initialPosition = via === "identity" ? 0n : start;
+      const retryMs = lane.unavailableRetryMs;
+      let unavailableDeadline: number | undefined;
+      const tailsAfterReconnect = service.requestsOf("tail", user).length;
+      if (retryMs !== undefined) {
+        const { clock } = run;
+        const pending = reads.requests[first];
+        if (pending === undefined) throw new Error("the reconnect's role read is missing");
+        unavailableDeadline = clock.now() + lanePeriods.catchupAnswerWaitMs;
+        const expectUnreleased = () => {
+          expect(reads.requests).toHaveLength(first + 1);
+          expect(reads.pages).toHaveLength(first);
+          expect(gate.seen).toEqual([]);
+          expect(run.started).toEqual([]);
+          expect(run.log).toEqual([]);
+          expect(standIn.receipts).toEqual([]);
+          expect(service.requestsOf("tail", user)).toHaveLength(tailsAfterReconnect);
+        };
+        try {
+          expect(pending.request.position).toBe(initialPosition);
+          expect(pending.request.request).not.toBe(reads.requests[first - 1]?.request.request);
+          expect(retryMs).toBeGreaterThan(periods.unavailableRetryMs);
+          expect(retryMs).toBeLessThan(lanePeriods.catchupAnswerWaitMs / 2);
+          await until(
+            "the earlier request's unavailable answer dropped",
+            () =>
+              staleDropped !== undefined &&
+              session.counters().inbox.undecodable_answer === staleDropped + 1
+          );
+          expectUnreleased();
+          expect(clock.pending()).toContainEqual({
+            dueAt: unavailableDeadline,
+            ms: lanePeriods.catchupAnswerWaitMs,
+          });
+          clock.advance(periods.unavailableRetryMs);
+          await taken(
+            session,
+            "the stale unavailable interval elapsed with the active read pending"
+          );
+          expectUnreleased();
+          expect(clock.pending()).toContainEqual({
+            dueAt: unavailableDeadline,
+            ms: lanePeriods.catchupAnswerWaitMs,
+          });
+          expect(clock.pending().some((timer) => timer.ms === retryMs)).toBe(false);
+        } finally {
+          allowUnavailable.resolve();
+        }
+        const retryAt = clock.now() + retryMs;
+        await until(
+          "the matching unavailable cancelled its answer wait and armed the wire interval",
+          () =>
+            clock.pending().some((timer) => timer.ms === retryMs && timer.dueAt === retryAt) &&
+            !clock.pending().some((timer) => timer.ms === lanePeriods.catchupAnswerWaitMs)
+        );
+        await taken(session, "the matching unavailable answer handled without releasing a page");
+        expectUnreleased();
+        clock.advance(retryMs - 1);
+        await taken(session, "the full unavailable interval has not yet elapsed");
+        expectUnreleased();
+        clock.advance(1);
+        const retry = await until(
+          "the reconnect's role read retried at the full wire deadline",
+          () => reads.requests[first + 1]
+        );
+        expect(clock.now()).toBe(retryAt);
+        expect(clock.now()).toBeLessThan(unavailableDeadline);
+        expect(retry.request.position).toBe(initialPosition);
+        expect(retry.request.request).not.toBe(pending.request.request);
+        expect(service.requestsOf("tail", user)).toHaveLength(tailsAfterReconnect);
+      } else {
+        expect(reads.requests[first]?.request.position).toBe(initialPosition);
+      }
+      await until("every copy's receipt and a last page with no frame and no range past it", () => {
+        lane.drive?.(run.clock, reads, reads.requests.length - first);
+        passDelay(run.clock);
+        if (lane.incompletePages !== undefined) {
+          for (const { handed } of gate.seen.slice(0, lane.incompletePages + 1)) {
+            expect(handed).toEqual([]);
+          }
+        }
+        const last = reads.pages.at(-1);
+        return (
+          session.counters().receipts.completed === copies.length &&
+          reads.pages.length > first &&
+          last !== undefined &&
+          last.answer.frames === 0 &&
+          last.answer.last_seq <= last.request.position
+        );
+      });
+      await requestsAnswered(run.clock, lanePeriods);
+      await taken(session, "the session took the last page's answer");
+      const asked = reads.requests.length;
+      passDelay(run.clock);
+      await taken(session, "the session acted on any read it delayed");
+      expect(reads.requests).toHaveLength(asked);
+      expect(reads.requests.at(-1)?.request).toEqual(reads.pages.at(-1)?.request);
+      if (retryMs !== undefined && unavailableDeadline !== undefined) {
+        expect(reads.requests).toHaveLength(first + 5);
+        expect(reads.pages.slice(first).map((page) => page.answer.frames)).toEqual([
+          100, 100, 50, 0,
+        ]);
+        expect(reads.pages.slice(first).map((page) => page.request.position)).toEqual([
+          start,
+          copies[99]?.sequence,
+          copies[199]?.sequence,
+          copies[249]?.sequence,
+        ]);
+        expect(reads.requests.slice(first).map(({ request }) => request.max_frames)).toEqual([
+          100, 100, 100, 100, 100,
+        ]);
+        expect(
+          startedEarly(gate.seen, [
+            copies.slice(0, 100).map((copy) => copy.digest),
+            copies.slice(100, 200).map((copy) => copy.digest),
+            copies.slice(200).map((copy) => copy.digest),
+            [],
+          ])
+        ).toEqual([[], [], [], []]);
+        expect(run.clock.now()).toBeLessThan(unavailableDeadline);
+        run.clock.advance(unavailableDeadline - run.clock.now() + retryMs);
+        await taken(
+          session,
+          "the completed reconnect read stayed ended past its original answer deadline"
+        );
+        expect(reads.requests).toHaveLength(asked);
+        expect(service.requestsOf("tail", user)).toHaveLength(tailsAfterReconnect);
+      }
+      if (lane.incompletePages !== undefined) {
+        const attempts = lane.incompletePages + 1;
+        const requests = reads.requests.slice(first, first + attempts);
+        expect(requests.map(({ request }) => request.position)).toEqual(
+          Array(attempts).fill(start)
+        );
+        expect(new Set(requests.map(({ request }) => request.request)).size).toBe(attempts);
+        expect(gate.seen.slice(0, attempts).map(({ handed }) => handed)).toEqual(
+          Array.from({ length: attempts }, () => [])
+        );
+      }
+      expect(run.log.slice(0, reports.length)).toEqual(reports);
+      const handed = run.log.slice(reports.length);
+      expect(handed.slice(0, gaps).map((entry) => entry.item)).toEqual(Array(gaps).fill("gap"));
+      expect(handed.slice(gaps)).toEqual(applied(copies));
+      expect(receiptLog(standIn)).toEqual(
+        copies.map((copy) => ({
+          seq: copy.sequence,
+          epoch: 1n,
+          fate: "sent",
+          outcome: "success",
+          position: copy.sequence,
+        }))
+      );
+      expect(session.counters().roles).toMatchObject({ buffer_full: 0, reserve_full: 0 });
+    }
+
+    test("(role lane, 10) 250 copies stored on a held role mailbox after its context's connection dropped and before the reconnect's tail answer gave it an identity again, none of them sent live, are read once that answer comes, the read's first request answered unavailable: from the released head in pages of 100 until a whole page brings no frame and no range past its position, every copy reaches the host in stored order and commits", async () => {
+      await laneRead(LANE.reconnect, "lane-reconnect", "reconnect", {
+        store: async (standIn) => ({ copies: await backlog(standIn, 250), gaps: 0 }),
+        unavailableRetryMs: 2_000,
+      });
+    });
+
+    async function unavailableRead(user: NativeSessionUser, role: string, retryMs: number) {
+      const standIn = await standInFor(user, role);
+      const start = standIn.position;
+      const copies = await backlog(standIn, 2);
+      const timedPeriods = nativePeriods({
+        heartbeatMs: NATIVE_TIMER_MAX_MS,
+        presenceMs: NATIVE_TIMER_MAX_MS,
+      });
+      const run = await begin(user, standIn, {
+        periods: timedPeriods,
+        retryAfterMs: (request) => (request === 0 ? retryMs : undefined),
+      });
+      await requestsAnswered(run.clock, timedPeriods);
+      rowDrivesRetries(run.clock);
+      const tails = service.requestsOf("tail", user).length;
+      const inbox = run.session.counters().inbox;
+      hold(run.session, standIn);
+      const first = await until("the unavailable role read sent", () => run.reads.requests[0]);
+      const arm = Math.min(retryMs, NATIVE_TIMER_MAX_MS);
+      await until("the unavailable role retry armed", () => {
+        const pending = run.clock.pending();
+        return (
+          pending.some((timer) => timer.ms === arm && timer.dueAt === run.clock.now() + arm) &&
+          !pending.some((timer) => timer.ms === timedPeriods.catchupAnswerWaitMs)
+        );
+      });
+      await taken(run.session, "the unavailable answer handled");
+      expect(run.reads.requests).toHaveLength(1);
+      expect(run.reads.pages).toEqual([]);
+      expect(run.started).toEqual([]);
+      expect(run.log).toEqual([]);
+      expect(standIn.receipts).toEqual([]);
+      expect(run.session.counters().inbox).toEqual(inbox);
+      expect(service.requestsOf("tail", user)).toHaveLength(tails);
+      expect(
+        run.clock.pending().some((timer) => timer.ms === timedPeriods.catchupAnswerWaitMs)
+      ).toBe(false);
+      expect(first.request.position).toBe(start);
+      return { ...run, standIn, start, copies, timedPeriods, first, tails };
+    }
+
+    for (const withLiveProgress of [false, true]) {
+      test(`(role unavailable, ${withLiveProgress ? "live progress" : "wire"}) retries only after the full wire interval from the then-current released head under a new id, without a tail check, and drains without further live mail`, async () => {
+        const user = withLiveProgress ? UNAVAILABLE.progress : UNAVAILABLE.short;
+        const role = withLiveProgress ? "unavailable-progress" : "unavailable-wire";
+        const retryMs = 2_000;
+        expect(retryMs).toBeGreaterThan(periods.unavailableRetryMs);
+        expect(retryMs).toBeLessThan(periods.catchupAnswerWaitMs / 2);
+        const run = await unavailableRead(user, role, retryMs);
+        const { clock, reads, session, standIn, copies } = run;
+        const firstCopy = copies[0] as RoleCopyStored;
+        if (withLiveProgress) {
+          await standIn.sendFrame(firstCopy.sequence);
+          await until(
+            "the independent live copy committed during the unavailable wait",
+            () => session.counters().receipts.completed === 1
+          );
+          expect(run.log).toEqual(applied([firstCopy]));
+        }
+        clock.advance(retryMs - 1);
+        await taken(session, "all role traffic before the retry deadline handled");
+        expect(reads.requests).toHaveLength(1);
+        expect(reads.pages).toEqual([]);
+        expect(run.log).toEqual(withLiveProgress ? applied([firstCopy]) : []);
+        expect(service.requestsOf("tail", user)).toHaveLength(run.tails);
+        clock.advance(1);
+        const second = await until(
+          "the role retry sent at the wire deadline",
+          () => reads.requests[1]
+        );
+        expect(second.request.position).toBe(withLiveProgress ? firstCopy.sequence : run.start);
+        expect(second.request.request).not.toBe(run.first.request.request);
+        await until(
+          "every stored role copy committed without another live frame",
+          () => session.counters().receipts.completed === copies.length
+        );
+        await requestsAnswered(clock, run.timedPeriods);
+        await taken(session, "the final role page answered");
+        expect(run.log).toEqual(applied(copies));
+        expect(reads.requests).toHaveLength(3);
+        expect(service.requestsOf("tail", user)).toHaveLength(run.tails);
+        const asked = reads.requests.length;
+        clock.advance(run.timedPeriods.catchupAnswerWaitMs + retryMs);
+        await taken(session, "the ended attempt's old answer deadline passed");
+        expect(reads.requests).toHaveLength(asked);
+        expect(run.log).toEqual(applied(copies));
+        expect(service.requestsOf("tail", user)).toHaveLength(run.tails);
+      });
+    }
+
+    test("(role unavailable, above timer ceiling) the first bounded timer arm sends no request and the remaining interval must elapse before one fresh attempt reads the owed head", async () => {
+      const retryMs = NATIVE_TIMER_MAX_MS + 7_000;
+      const run = await unavailableRead(UNAVAILABLE.long, "unavailable-long", retryMs);
+      const { clock, reads, session } = run;
+      clock.advance(NATIVE_TIMER_MAX_MS);
+      await taken(session, "the first bounded role retry arm ended");
+      expect(reads.requests).toHaveLength(1);
+      expect(run.log).toEqual([]);
+      expect(clock.pending()).toContainEqual({ dueAt: clock.now() + 7_000, ms: 7_000 });
+      await requestsAnswered(clock, run.timedPeriods);
+      clock.advance(6_999);
+      await taken(session, "the role retry remained held before the full interval");
+      expect(reads.requests).toHaveLength(1);
+      expect(run.log).toEqual([]);
+      clock.advance(1);
+      const second = await until(
+        "one role request after the full interval",
+        () => reads.requests[1]
+      );
+      expect(second.request.position).toBe(run.start);
+      expect(second.request.request).not.toBe(run.first.request.request);
+      await until(
+        "the oversized-interval read delivered every stored copy",
+        () => session.counters().receipts.completed === run.copies.length
+      );
+      await requestsAnswered(clock, run.timedPeriods);
+      await taken(session, "the oversized-interval read ended");
+      expect(run.log).toEqual(applied(run.copies));
+      expect(reads.requests).toHaveLength(3);
+    });
+
+    test("(role unavailable, stale request) an unavailable answer naming another attempt preserves the pending read and its original deadline", async () => {
+      const user = UNAVAILABLE.stale;
+      const standIn = await standInFor(user, "unavailable-stale");
+      const start = standIn.position;
+      const copies = await backlog(standIn, 2);
+      const timedPeriods = nativePeriods({
+        heartbeatMs: NATIVE_TIMER_MAX_MS,
+        presenceMs: NATIVE_TIMER_MAX_MS,
+      });
+      const run = await begin(user, standIn, {
+        periods: timedPeriods,
+        rawAnswer: (request) =>
+          request === 0
+            ? JSON.stringify({
+                v: 1,
+                request: "f".repeat(32),
+                outcome: "unavailable",
+                retry_after_ms: 2_000,
+              })
+            : undefined,
+      });
+      await requestsAnswered(run.clock, timedPeriods);
+      rowDrivesRetries(run.clock);
+      const tails = service.requestsOf("tail", user).length;
+      const dropped = run.session.counters().inbox.undecodable_answer;
+      hold(run.session, standIn);
+      const first = await until("the stale-answer role request sent", () => run.reads.requests[0]);
+      const dueAt = run.clock.now() + timedPeriods.catchupAnswerWaitMs;
+      await until(
+        "the stale unavailable answer dropped",
+        () => run.session.counters().inbox.undecodable_answer === dropped + 1
+      );
+      expect(run.clock.pending()).toContainEqual({ dueAt, ms: timedPeriods.catchupAnswerWaitMs });
+      run.clock.advance(2_000);
+      await taken(run.session, "the stale interval passed without retrying");
+      expect(run.reads.requests).toHaveLength(1);
+      expect(run.log).toEqual([]);
+      expect(service.requestsOf("tail", user)).toHaveLength(tails);
+      expect(run.clock.pending()).toContainEqual({ dueAt, ms: timedPeriods.catchupAnswerWaitMs });
+      run.clock.advance(timedPeriods.catchupAnswerWaitMs - 2_001);
+      expect(run.reads.requests).toHaveLength(1);
+      run.clock.advance(1);
+      await until("the unanswered attempt's ordinary retry armed", () =>
+        run.clock.pending().some((timer) => timer.ms === timedPeriods.unavailableRetryMs)
+      );
+      run.clock.advance(timedPeriods.unavailableRetryMs);
+      const second = await until("the timed-out role attempt retried", () => run.reads.requests[1]);
+      expect(second.request.position).toBe(start);
+      expect(second.request.request).not.toBe(first.request.request);
+      await until(
+        "the stale-answer read eventually delivered every copy",
+        () => run.session.counters().receipts.completed === copies.length
+      );
+      await requestsAnswered(run.clock, timedPeriods);
+      await taken(run.session, "the stale-answer role read ended");
+      expect(run.log).toEqual(applied(copies));
+      expect(service.requestsOf("tail", user)).toHaveLength(tails);
+    });
+
+    test("(role unavailable, staged page) an expired-only whole page advances the released head without committing, and a later unavailable page releases neither its staged gap nor its frames before a new attempt reads from that head", async () => {
+      const user = UNAVAILABLE_STAGED;
+      const standIn = await standInFor(user, "unavailable-staged");
+      const c10 = await roleCopy(standIn, "10");
+      standIn.setPosition(c10.sequence);
+      const c20 = await roleCopy(standIn, "20");
+      await standIn.expire(c20.sequence, "expired");
+      let expired25: RoleCopyStored | undefined;
+      let marker: StoredRoleItem | undefined;
+      let copies: RoleCopyStored[] = [];
+      const gate = answerGate(async (_page, index) => {
+        if (index !== 0) return;
+        expired25 = await roleCopy(standIn, "25");
+        await standIn.expire(expired25.sequence, "expired");
+        marker = await standIn.storeGapMarker({ kind: "expired", covered: expired25.sequence });
+        copies = [await roleCopy(standIn, "30"), await roleCopy(standIn, "40")];
+      });
+      const retryMs = 2_000;
+      const run = await begin(user, standIn, {
+        beforeAnswer: gate.beforeAnswer,
+        retryAfterPageMs: (request) => (request === 1 ? retryMs : undefined),
+      });
+      await requestsAnswered(run.clock, periods);
+      rowDrivesRetries(run.clock);
+      const tails = service.requestsOf("tail", user).length;
+      gate.bind(run.session, run.started);
+      hold(run.session, standIn);
+      await until(
+        "the second role page answered unavailable after its frames arrived",
+        () => gate.seen.length === 2 && run.clock.pending().some((timer) => timer.ms === retryMs)
+      );
+      await until("the first expired-only page's gap recorded", () => run.log.length >= 1);
+      if (marker === undefined || expired25 === undefined) {
+        throw new Error("the second page's gap marker was not stored");
+      }
+      const identity = await cluster.mailboxStreamId();
+      const gap20: Handed = {
+        item: "gap",
+        key: gapDigest(standIn.mailbox, identity, c20.sequence),
+        kind: "expired",
+        answer: "applied",
+      };
+      const gap25: Handed = {
+        item: "gap",
+        key: gapDigest(standIn.mailbox, identity, expired25.sequence),
+        kind: "expired",
+        answer: "applied",
+      };
+      await taken(run.session, "the unavailable staged page ended");
+      expect(run.reads.pages[0]?.answer).toMatchObject({
+        frames: 0,
+        last_seq: c20.sequence,
+        gaps: [{ form: "scalar", kind: "expired", covered_seq: c20.sequence }],
+      });
+      expect(run.reads.pages[1]?.frames).toEqual([
+        marker.sequence,
+        ...copies.map((copy) => copy.sequence),
+      ]);
+      expect(run.reads.pages[1]?.answer.gaps).toMatchObject([
+        { form: "scalar", kind: "expired", covered_seq: expired25.sequence },
+      ]);
+      expect(run.reads.requests.map(({ request }) => request.position)).toEqual([
+        c10.sequence,
+        c20.sequence,
+      ]);
+      expect(run.log).toEqual([gap20]);
+      expect(standIn.position).toBe(c10.sequence);
+      expect(standIn.receipts).toEqual([]);
+      expect(service.requestsOf("tail", user)).toHaveLength(tails);
+      expect(run.clock.pending().some((timer) => timer.ms === periods.catchupAnswerWaitMs)).toBe(
+        false
+      );
+      run.clock.advance(retryMs - 1);
+      await taken(run.session, "the staged page remained unreleased before the retry interval");
+      expect(run.reads.requests).toHaveLength(2);
+      expect(run.log).toEqual([gap20]);
+      run.clock.advance(1);
+      const retry = await until(
+        "the staged role page retried from the released head",
+        () => run.reads.requests[2]
+      );
+      expect(retry.request.position).toBe(c20.sequence);
+      expect(retry.request.request).not.toBe(run.reads.requests[1]?.request.request);
+      await until(
+        "the staged role copies committed after a whole success page",
+        () => run.session.counters().receipts.completed === copies.length
+      );
+      await requestsAnswered(run.clock, periods);
+      await taken(run.session, "the staged role read completed");
+      expect(run.log).toEqual([
+        gap20,
+        gap25,
+        { ...gap25, answer: "already-applied" },
+        ...applied(copies),
+      ]);
+      expect(standIn.receipts.map((receipt) => receipt.request?.receipt_seq)).toEqual(
+        copies.map((copy) => copy.sequence)
+      );
+      expect(service.requestsOf("tail", user)).toHaveLength(tails);
+    });
+
+    test("(role lane, 13) a backlog of 100 copies decided expired, a stored expired marker and 50 copies: the read's first page holds the 100 gaps, frames 0 and a last_seq at the hundredth copy, and the read goes on, so the host gets the 100 gaps and the marker's gap and then the 50 copies, which commit", async () => {
+      await laneRead(LANE.expired, "lane-expired", "reconnect", {
+        store: async (standIn) => {
+          const expired = await expiredCopies(standIn, 100);
+          await standIn.storeGapMarker({
+            kind: "expired",
+            covered: (expired.at(-1) as RoleCopyStored).sequence,
+          });
+          return { copies: await backlog(standIn, 50), gaps: 101 };
+        },
+      });
+    });
+
+    test("(role lane, 14) a backlog of one expired copy and 40 copies whose first page loses its 40 frames while its answer, with the expired gap, frames 40 and a last_seq at the last copy, arrives: nothing of the page is released, it is asked again, and the host gets the gap and then the 40 copies, which commit", async () => {
+      await laneRead(LANE.lost, "lane-lost", "reconnect", {
+        incompletePages: 1,
+        store: async (standIn) => {
+          await expiredCopies(standIn, 1);
+          return { copies: await backlog(standIn, 40), gaps: 1 };
+        },
+        frameFate: (request) => (request === 0 ? "drop" : "send"),
+      });
+    });
+
+    test("(role lane, 15) the first page of 250 copies loses its answer and its hundredth frame while its ninety-ninth comes only during the second attempt, which loses its own hundredth frame: no page is released before every frame of one attempt has arrived, and every copy reaches the host in stored order and commits", async () => {
+      let answerLost = false;
+      let lostWaited = false;
+      await laneRead(LANE.late, "lane-late", "reconnect", {
+        store: async (standIn) => ({ copies: await backlog(standIn, 250), gaps: 0 }),
+        incompletePages: 2,
+        frameFate: (request, frame) =>
+          request < 2 && frame === 99 ? "drop" : request === 0 && frame === 98 ? "hold" : "send",
+        loseAnswer: (request) => {
+          if (request !== 0) return false;
+          answerLost = true;
+          return true;
+        },
+        drive: (clock, reads, requests) => {
+          if (
+            lostWaited ||
+            !answerLost ||
+            requests !== 1 ||
+            reads.pages.at(-1)?.request !== reads.requests.at(-1)?.request
+          ) {
+            return;
+          }
+          const wait = clock.pending().find((timer) => timer.ms === periods.catchupAnswerWaitMs);
+          if (wait === undefined) return;
+          lostWaited = true;
+          clock.advance(wait.dueAt - clock.now());
+        },
+      });
+    });
+
+    test("(role lane, hold) the read a hold owes, with no live frame, whose first page holds 100 expired gaps, frames 0 and a last_seq above its requested position, goes on: the host gets the 100 gaps and then the 50 copies behind them, which commit", async () => {
+      await laneRead(LANE.hold, "lane-hold", "hold", {
+        store: async (standIn) => {
+          await expiredCopies(standIn, 100);
+          return { copies: await backlog(standIn, 50), gaps: 100 };
+        },
+      });
+    });
+
+    test("(9) after a restore to tail 30 under a new identity, the stream_replaced path comes first, then the lost gap of marker 31 under the new identity's scalar digest, then copy 32 as a new message, and receipt 32 commits", async () => {
+      const standIn = await standInFor(NINE, "case-nine");
+      const c10 = await roleCopy(standIn, "10");
+      standIn.setPosition(c10.sequence);
+      const run = await begin(NINE, standIn);
+      await holdAndRead(run, standIn);
+      const c20 = await roleCopy(standIn, "20");
+      const c30 = await roleCopy(standIn, "30");
+      // The descriptor reaches past the sequences the restored stream reuses above its tail 30.
+      for (let i = 0; i < 4; i += 1) await storeCopy(cluster, harness, FILLER, { label: "spacer" });
+      const c35 = await roleCopy(standIn, "35");
+      await standIn.compact(c10.sequence, c35.sequence);
+      await standIn.sendGapFrame({
+        sequence: c20.sequence,
+        predecessor: c10.sequence,
+        marker: { kind: "retention", from: c10.sequence, through: c35.sequence },
+      });
+      await until("the descriptor (10, 35] recorded", () => run.log.length === 1);
+      const before = await cluster.mailboxStreamId();
+      // The restore: a new identity, the stream back to tail 30, which ends in the retention
+      // descriptor (10, 30] the restore recovered, a lost marker 31 for the coverage above it and a
+      // new copy 32 after the marker.
+      const tail = c30.sequence;
+      const identity = await cluster.replaceMailboxes();
+      standIn.streamReplaced();
+      while (
+        BigInt((await storeCopy(cluster, harness, FILLER, { label: "restored" })).seq) <
+        tail - 1n
+      ) {
+        // Each filler moves the restored stream's sequence alone.
+      }
+      const recovered = await standIn.storeGapMarker({
+        kind: "retention",
+        from: c10.sequence,
+        through: tail,
+      });
+      expect(recovered.sequence).toBe(tail);
+      standIn.setPosition(tail);
+      const lost = await standIn.storeGapMarker({ kind: "lost" });
+      const c32 = await roleCopy(standIn, "32");
+      expect([lost.sequence, c32.sequence, c32.predecessor]).toEqual([
+        tail + 1n,
+        tail + 2n,
+        tail + 1n,
+      ]);
+      expect(c32.sequence).toBeLessThanOrEqual(c35.sequence);
+      await standIn.sendFrame(lost.sequence);
+      await standIn.sendFrame(c32.sequence);
+      await until("receipt 32 completed", () => run.session.counters().receipts.completed === 1);
+      const displayed = run.log.filter((handed) => handed.answer === "applied");
+      // Marker 31 waits on its predecessor 30, so the read under the new identity reports the
+      // recovered descriptor under that identity's digest before it.
+      expect(displayed.map((handed) => `${handed.item} ${handed.key} ${handed.answer}`)).toEqual([
+        `gap ${gapRangeDigest(standIn.mailbox, before, c10.sequence, c35.sequence)} applied`,
+        `gap stream ${sessionMailboxSubject(NINE.sid, NINE.ctx)} ${identity} stream_replaced applied`,
+        `gap ${gapRangeDigest(standIn.mailbox, identity, c10.sequence, tail)} applied`,
+        `gap ${gapDigest(standIn.mailbox, identity, lost.sequence)} applied`,
+        `copy ${c32.digest} applied`,
+      ]);
+      expect(displayed[3]?.kind).toBe("lost");
+      expect(receiptLog(standIn)).toEqual([
+        { seq: c32.sequence, epoch: 1n, fate: "sent", outcome: "success", position: c32.sequence },
+      ]);
+    });
+
+    test("(9, position above the tail) after a restore to tail 30 under a new identity, below the committed position and the expiry floor 35, the role mailbox is read again from its first copy: the restored copy 30 answers already-applied, the new copies 31 and 32 at sequences the old position passed reach the host, and every receipt completes", async () => {
+      const standIn = await standInFor(NINE_ABOVE, "case-nine-above");
+      // The claim's handled position is the mailbox's tail, copy 30's predecessor once it is
+      // stored after the claim's read ended.
+      const start = standIn.position;
+      const run = await begin(NINE_ABOVE, standIn);
+      await holdAndRead(run, standIn);
+      const id30 = randomId128();
+      const c30 = await roleCopy(standIn, "30", id30);
+      expect(c30.predecessor).toBe(start);
+      // Copy 35 stands past the sequences the restored stream reuses above its tail 30.
+      for (let i = 0; i < 4; i += 1) await storeCopy(cluster, harness, FILLER, { label: "spacer" });
+      const c35 = await roleCopy(standIn, "35");
+      await standIn.sendFrame(c30.sequence);
+      await standIn.sendFrame(c35.sequence);
+      await until(
+        "receipts 30 and 35 completed",
+        () => run.session.counters().receipts.completed === 2
+      );
+      // A claim at the same pair raises the expiry floor to 35 as well.
+      run.session.holdRole(
+        standIn.role,
+        JSON.stringify(
+          grantedRoleClaim(
+            standIn,
+            NINE_ABOVE.sid,
+            PRESENCE.clientInstanceId ?? "",
+            PAIR,
+            c35.sequence
+          )
+        )
+      );
+      // The restore: a new identity and the stream back to tail 30, which holds copy 30 again; the
+      // role service's position goes back to that tail, and a new copy 31 follows it.
+      const tail = c30.sequence;
+      // Counted before the restore: the session can learn of the new identity, and report it, from
+      // an answer of its own that crosses the restore, before copy 31's frame.
+      const shownBefore = run.log.length;
+      const identity = await cluster.replaceMailboxes();
+      standIn.streamReplaced();
+      // Fillers move the restored stream's sequence alone, up to just below copy 30's.
+      for (let last = 0n; last < tail - 1n; ) {
+        last = BigInt((await storeCopy(cluster, harness, FILLER, { label: "restored" })).seq);
+      }
+      const restored = await roleCopy(standIn, "30", id30);
+      expect([restored.sequence, restored.digest]).toEqual([tail, c30.digest]);
+      standIn.setPosition(tail);
+      const c31 = await roleCopy(standIn, "31");
+      expect([c31.sequence, c31.predecessor]).toEqual([tail + 1n, tail]);
+      expect(c31.sequence).toBeLessThan(c35.sequence);
+      await standIn.sendFrame(c31.sequence);
+      await until(
+        "the receipts of the restored 30 and of 31 completed",
+        () => run.session.counters().receipts.completed === 4
+      );
+      const page = await until(
+        "the new identity's closing role page served",
+        () => run.reads.pages[2]
+      );
+      expect([page.request.position, page.frames, page.answer]).toEqual([
+        c31.sequence,
+        [],
+        {
+          request: page.request.request,
+          mailbox_stream_id: identity,
+          last_seq: c31.sequence,
+          frames: 0,
+          gaps: [],
+        },
+      ]);
+      await requestsAnswered(run.clock, periods);
+      await taken(run.session, "the new identity's closing role page answered");
+      // Copy 32 comes after those receipts' successes, which name positions of the new identity.
+      const c32 = await roleCopy(standIn, "32");
+      expect(c32.sequence).toBeLessThan(c35.sequence);
+      await standIn.sendFrame(c32.sequence);
+      await until("receipt 32 completed", () => run.session.counters().receipts.completed === 5);
+      expect(standIn.catchupReads.slice(1).map((read) => read.after)).toEqual([0n, c31.sequence]);
+      expect(
+        run.log.slice(shownBefore).map((handed) => `${handed.item} ${handed.key} ${handed.answer}`)
+      ).toEqual([
+        `gap stream ${sessionMailboxSubject(NINE_ABOVE.sid, NINE_ABOVE.ctx)} ${identity} stream_replaced applied`,
+        `copy ${c30.digest} already-applied`,
+        `copy ${c31.digest} applied`,
+        `copy ${c32.digest} applied`,
+      ]);
+      expect(receiptLog(standIn).slice(2)).toEqual([
+        { seq: tail, epoch: 1n, fate: "sent", outcome: "success", position: tail },
+        { seq: c31.sequence, epoch: 1n, fate: "sent", outcome: "success", position: c31.sequence },
+        { seq: c32.sequence, epoch: 1n, fate: "sent", outcome: "success", position: c32.sequence },
+      ]);
+    });
+
+    test("(role lane, 11) 250 copies stored on a held role mailbox under a new ENVOY_MAILBOXES identity, none of them sent live, are read once a heartbeat's tail answer names that identity, from its first copy in pages of 100 until a whole page brings no frame and no range past its position: the stream_replaced report, then every copy, reaches the host in stored order, and each commits", async () => {
+      await laneRead(LANE.identity, "lane-identity", "identity", {
+        store: async (standIn) => ({ copies: await backlog(standIn, 250), gaps: 0 }),
+      });
+    });
+
+    test("(role lane, identity back) the read a hold owes under identity A, its page served and its answer not yet sent, then a tail answer naming identity B and a later one naming A again while the host has not answered B's stream_replaced report: the mailbox is read again under A, and its two copies reach the host after both reports and commit, with no reconnect and no live frame", async () => {
+      const user = LANE.back;
+      const standIn = await standInFor(user, "lane-back");
+      const copies = await backlog(standIn, 2);
+      const answer = Promise.withResolvers<void>();
+      const report = Promise.withResolvers<void>();
+      const reported = Promise.withResolvers<void>();
+      let other = "";
+      let answers = 0;
+      const run = await begin(user, standIn, {
+        beforeAnswer: async () => {
+          answers += 1;
+          if (answers === 1) await answer.promise;
+        },
+        beforeReport: async (gap) => {
+          if (gap.kind !== "stream_replaced" || gap.mailboxStreamId !== other) return;
+          reported.resolve();
+          await report.promise;
+        },
+      });
+      const { reads, session } = run;
+      await requestsAnswered(run.clock, periods);
+      const identity = await cluster.mailboxStreamId();
+      hold(session, standIn);
+      const read = await until("the hold's read served its page", () => reads.pages[0]);
+      expect([read.request.position, [...read.frames]]).toEqual([
+        0n,
+        copies.map((copy) => copy.sequence),
+      ]);
+      await taken(session, "the session took the page's frames");
+      other = randomId128();
+      await setMailboxesIdentity(other);
+      await until(
+        "no write waits for its answer",
+        () => !run.clock.pending().some((timer) => timer.ms === periods.requestTimeoutMs)
+      );
+      heartbeat(run.clock);
+      await settled("the host handed B's stream_replaced report", reported.promise);
+      await until("every catch-up read answered", () =>
+        service.requestsOf("catchup", user).every((request) => request.answer !== undefined)
+      );
+      const catchups = service.requestsOf("catchup", user).length;
+      await setMailboxesIdentity(identity);
+      await until(
+        "no write waits for its answer",
+        () => !run.clock.pending().some((timer) => timer.ms === periods.requestTimeoutMs)
+      );
+      heartbeat(run.clock);
+      await until("the context's view read again under A", () =>
+        service
+          .requestsOf("catchup", user)
+          .slice(catchups)
+          .some(
+            (request) =>
+              (request.body as { readonly mailbox_stream_id?: unknown } | undefined)
+                ?.mailbox_stream_id === identity
+          )
+      );
+      expect(run.log).toEqual([]);
+      report.resolve();
+      answer.resolve();
+      await until("the mailbox read again", () => reads.requests.length > 1);
+      await until(
+        "both copies' receipts",
+        () => session.counters().receipts.completed === copies.length
+      );
+      expect(reads.requests.slice(1).map(({ request }) => request.position)).toContain(0n);
+      const subject = sessionMailboxSubject(user.sid, user.ctx);
+      expect(run.log).toEqual([
+        {
+          item: "gap",
+          key: `stream ${subject} ${other} stream_replaced`,
+          kind: "stream_replaced",
+          answer: "applied",
+        },
+        {
+          item: "gap",
+          key: `stream ${subject} ${identity} stream_replaced`,
+          kind: "stream_replaced",
+          answer: "applied",
+        },
+        ...applied(copies),
+      ]);
+      expect(receiptLog(standIn)).toEqual(
+        copies.map((copy) => ({
+          seq: copy.sequence,
+          epoch: 1n,
+          fate: "sent",
+          outcome: "success",
+          position: copy.sequence,
+        }))
+      );
+    });
+  }
+);

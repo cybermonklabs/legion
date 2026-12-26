@@ -22,6 +22,7 @@ import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
+import { errors } from "@nats-io/nats-core"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { sessionAdmission } from "../src/channel-connection"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement } from "../src/claude-placement"
@@ -3039,10 +3040,11 @@ test("a control subscription that ends on a live connection is taken again a sec
   const cleared = agentStreamControlSubject(CLEARED)
   const takes = (taken: string): number =>
     live.nats.calls.filter((call) => call === `nats.subscribe ${taken}`).length
-  const refusal = Object.assign(new Error("Permissions Violation for Subscription"), {
-    name: "NatsError",
-    code: "PERMISSIONS_VIOLATION",
-  })
+  const refusal = new errors.PermissionViolationError(
+    "Permissions Violation for Subscription",
+    "subscription",
+    subject,
+  )
   await settle()
   expect(takes(subject)).toBe(1)
 

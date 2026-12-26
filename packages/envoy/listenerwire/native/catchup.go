@@ -52,9 +52,19 @@ type RoleCatchupRequest struct {
 
 type RoleCatchupAnswer struct {
 	Request         string
+	Outcome         string
+	RetryAfterMs    uint64
 	MailboxStreamID string
-	LastSeq         uint64
-	Gaps            []FrameGap
+	// LastSeq is the end of the range that the page read, its markers and its expired copies
+	// included, so it can be above the page's last frame.
+	LastSeq uint64
+	// Frames is the number of frames, of any kind, that the service sent for this request: a stored
+	// gap marker's frame counts, and a gap that Gaps names and no frame carried does not. Each ask has
+	// a request id of its own, also one made again after a page that was not whole. A reader counts
+	// the distinct sequences of the frames whose CatchupRequestID is Request, so that a late frame of
+	// an earlier attempt never counts.
+	Frames int
+	Gaps   []FrameGap
 }
 
 func readPredecessorSeqs(r *recordReader, what string, raw json.RawMessage, least uint64) []PredecessorSeq {
@@ -436,7 +446,20 @@ func DecodeRoleCatchupAnswer(raw []byte, req RoleCatchupRequest) (RoleCatchupAns
 		return RoleCatchupAnswer{}, fmt.Errorf("native: role catch-up answer: the request names no role mailbox: %w", err)
 	}
 	r := readRecord("role catch-up answer", raw, 0)
-	r.keys([]string{"v", "request", "mailbox_stream_id", "last_seq", "gaps"})
+	if r.has("outcome") {
+		answer := RoleCatchupAnswer{
+			Outcome: r.matching("outcome", func(outcome string) bool { return outcome == "unavailable" }, "unavailable"),
+		}
+		r.keys([]string{"v", "request", "outcome", "retry_after_ms"})
+		r.version(CatchupFormVersion)
+		answer.Request = r.matching("request", func(id string) bool { return id == req.Request }, "the request's id "+req.Request)
+		answer.RetryAfterMs = r.integerWithin("retry_after_ms", 1, JSONSequenceMax)
+		if err := r.failed(); err != nil {
+			return RoleCatchupAnswer{}, err
+		}
+		return answer, nil
+	}
+	r.keys([]string{"v", "request", "mailbox_stream_id", "last_seq", "frames", "gaps"})
 	r.version(CatchupFormVersion)
 	answer := RoleCatchupAnswer{
 		Request:         r.matching("request", func(id string) bool { return id == req.Request }, "the request's id "+req.Request),
@@ -446,6 +469,11 @@ func DecodeRoleCatchupAnswer(raw []byte, req RoleCatchupRequest) (RoleCatchupAns
 	if r.failed() == nil && answer.LastSeq < req.Position {
 		r.fail("last_seq %d is below the requested position %d", answer.LastSeq, req.Position)
 	}
+	frames := r.integer("frames", StoredReadPageMaxItems)
+	if r.failed() == nil && frames > answer.LastSeq {
+		r.fail("frames %d is above last_seq %d", frames, answer.LastSeq)
+	}
+	answer.Frames = int(frames)
 	values := r.array("gaps")
 	if r.failed() == nil {
 		answer.Gaps = make([]FrameGap, 0, len(values))
@@ -464,6 +492,24 @@ func DecodeRoleCatchupAnswer(raw []byte, req RoleCatchupRequest) (RoleCatchupAns
 }
 
 func EncodeRoleCatchupAnswer(a RoleCatchupAnswer, req RoleCatchupRequest) ([]byte, error) {
+	if a.Outcome != "" {
+		if a.Outcome != "unavailable" {
+			return nil, fmt.Errorf("native: role catch-up answer: unknown outcome %q", a.Outcome)
+		}
+		if a.MailboxStreamID != "" || a.LastSeq != 0 || a.Frames != 0 || len(a.Gaps) != 0 {
+			return nil, fmt.Errorf("native: role catch-up answer: success fields beside unavailable")
+		}
+		out := append(appendFormHead(a.Request), `,"outcome":"unavailable","retry_after_ms":`...)
+		out = strconv.AppendUint(out, a.RetryAfterMs, 10)
+		out = append(out, '}')
+		if _, err := DecodeRoleCatchupAnswer(out, req); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+	if a.RetryAfterMs != 0 {
+		return nil, fmt.Errorf("native: role catch-up answer: retry_after_ms beside success")
+	}
 	out := append(appendFormHead(a.Request), `,"mailbox_stream_id":`...)
 	out = AppendJSONString(out, a.MailboxStreamID)
 	out = append(out, `,"last_seq":`...)
@@ -471,6 +517,8 @@ func EncodeRoleCatchupAnswer(a RoleCatchupAnswer, req RoleCatchupRequest) ([]byt
 	if err != nil {
 		return nil, err
 	}
+	out = append(out, `,"frames":`...)
+	out = strconv.AppendInt(out, int64(a.Frames), 10)
 	out = append(out, `,"gaps":[`...)
 	for i, gap := range a.Gaps {
 		if i > 0 {

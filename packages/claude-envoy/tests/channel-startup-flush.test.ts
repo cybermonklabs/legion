@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { settled } from "@legion/test-fixtures/wait"
+import { errors } from "@nats-io/nats-core"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
 import {
@@ -136,12 +137,7 @@ test("with a way to replace it, a connection closed for good while the startup f
   const reopened = Promise.withResolvers<void>()
   const identity = new SessionIdentity("ses_start_replaced", "/tmp")
   setTimeout(() => {
-    void nats.closeForGood(
-      Object.assign(new Error("'Authorization Violation'"), {
-        name: "NatsError",
-        code: "AUTHORIZATION_VIOLATION",
-      }),
-    )
+    void nats.closeForGood(new errors.AuthorizationError("Authorization Violation"))
   }, 100)
   const session = await startChannelSession(
     sessionOptions(identity, scratchState(), {

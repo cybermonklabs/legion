@@ -1,8 +1,6 @@
-import { type Authenticator, nkeyAuthenticator, nkeys } from "nats";
+import { type Authenticator, nkeyAuthenticator, nkeys } from "@nats-io/nats-core";
 import { messageFor } from "./errors";
 import type { NatsCredential } from "./nats-credential";
-
-const seedKeys: { fromSeed(seed: Uint8Array): { getPublicKey(): string } } = nkeys;
 
 export function natsAuthOptions(credential: NatsCredential): {
   readonly authenticator?: Authenticator;
@@ -17,7 +15,7 @@ export function natsAuthOptions(credential: NatsCredential): {
       const bytes = new TextEncoder().encode(seed.value);
       let publicKey: string;
       try {
-        publicKey = seedKeys.fromSeed(bytes).getPublicKey();
+        publicKey = nkeys.fromSeed(bytes).getPublicKey();
       } catch (error) {
         throw new Error(`${seed.source} does not hold a valid nkey seed: ${messageFor(error)}`);
       }

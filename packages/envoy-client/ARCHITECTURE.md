@@ -8,13 +8,17 @@ pi-envoy, pi-legion, pi-shared and claude-envoy (the Claude Code and Codex hosts
 
 - Listener access: the client of the listener's `/v1` contracts, the role reads, and the NATS connection options every session plugin dials with.
 
-- Inbound delivery: the envelope renderer, the session end of the listener's consumer relay ("Session consumers" in `packages/envoy/docs/architecture.md`), the delivery ledger, and the topic policy the hosts share.
+- Inbound delivery: the envelope renderer, divided into named steps (the envelope read, the Dispatch frame, the event card, its record and the bounded encoding), the session end of the listener's consumer relay ("Session consumers" in `packages/envoy/docs/architecture.md`), the delivery ledger, and the topic policy the hosts share.
   A host keeps only how it shows a card, warns and persists.
 
 - Dispatch access: the HTTP client, the `dispatch` command, and what a host adds to a session's context.
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.
+
+- Native sessions: the session API that connects directly to NATS in the session account, with no listener between.
+  It accepts frames, catches up, hands copies to its host, writes presence, positions and receipts, charges the sender budget, sends, changes scope and ends a session.
+  Its periods and clocks are injected, and its wire forms come only from `@legion/contracts/envoy-native`.
 
 - The Envoy tools' descriptions, one wording for every host; the Envoy skill (`skills/envoy/` at the repository root) supplies the working guidance they leave out.
 
@@ -36,6 +40,52 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - `roleHeldBy` and `mayActOnRoleRecord` are the one role rule of every client: a lookup confirms a hold only for this session and for this process, or for a claim that names no process, and a record another process wrote is acted on only while this process holds no role.
   The listener frees on a release only the claims of the process that sent it, so a second client on a live session's id can neither renew nor release the first one's claim.
 
+- A native session acts on no read position until the stream's leader confirms it, and writes each position by compare-and-set on the revision it read.
+  A session holds no role subscription: the role service publishes a held role's frames to the holder context, and only the role service moves a role mailbox's position, so a held role's receipts go through it.
+
+- A native context has up to 16 handle calls of its own copies out at once, started in stored order, and writes their positions in stored order, a refused copy's only once its dead letter is durable.
+  A host makes each copy's record durable in the order its call started and answers only once it is, so the position moves over a recorded prefix alone.
+  After a `wait`, no later copy starts until the retry period, and the calls go again from the waiting copy; role receipts stay one at a time.
+  A refused copy's dead letter names the copy's sequence, its frame's mailbox stream identity and its stored time to the nanosecond; `copy_not_found`, for a copy gone from the stream or under another identity, or `bad_request` ends it, counted by its code and logged as an error, and the copy passes with no record, since none can exist.
+  `retired` and `unknown` speak of the context, not the copy: no copy passes, the context registers again, and the drain meets the copy again from there.
+  Once the session holds another mailbox identity than the frame's, the dead letter ends with no outcome, asks no more and takes no later answer, since catch-up keeps no record of a stream it no longer serves and the new stream's read brings the copy again.
+  A terminally refused inherited copy counts as excluded in the successful read's completed contiguous prefix, so it cannot permanently block later mail in a bounded read.
+  Reporting that prefix changes neither session's own position, records no handled outcome and passes no pending earlier work or unsuccessful read.
+  Progress remains reportable until a successful answer acknowledges it, since a lost request may never have reached storage.
+
+- A native session hands its host no copy whose envelope's source the contracts' `publisherSourceAllowed` refuses from the copy's `Envoy-Origin-Subject`, and keeps no lane list of its own.
+  A session publishes directly and its grant decides only the subject, so a source that only its publishers send is taken only from their subjects, never from a field the publisher writes.
+
+- A native session replaces no recovery state before its host has reported that state's gap, or has answered `new` over a missing head for that context in this run.
+  A challenge withholds the registration until then, and only the registration that acknowledges the challenge's binding replaces the state.
+  An acknowledged registration whose context another registration took since is refused `registration_moved` and commits nothing, and the library registers again only after a tail check flagged `registration_set` reads the context anew, so it never takes a state its challenge no longer binds.
+  A challenge over the creation record of the context's own acknowledged registration in that run takes neither the question nor a report, since a commit catch-up refused under its fence leaves that record with nothing delivered under the context.
+  The library keeps none of this across runs, so a later run asks its host again.
+
+- A native context activates only at a registration marker of its pair in force stored above the `mailbox_seq` that its last write setting `read_seq` to 0 kept and, after a mailbox restore, above `restored_through`; never at a `rebuild_complete`, a marker at or below that bound, a marker the restore kept or a marker of another pair.
+  Before it activates it reads its merged view, every mailbox of its session, so a copy of another mailbox that its own mailbox has no twin of yet reaches it first.
+  The write that activates it sets the record's `activated` and moves `mailbox_seq` to the marker, and a start takes that field only where the start's tail answer names the record's identity and pair, so no record of another pair or identity skips a view.
+  Its view starts again, with a write of the pair a tail answer names, that answer's first watermark, `read_seq` 0 and no `activated`, and the `mailbox_seq` it held: when an activated context reads its own pair's marker again, since fan-out stores the marker again after the pair moved away and back and a copy stored for the session meanwhile has no twin in the context's mailbox; when the start's tail answer names another pair than the record; and when a marker of another pair's tail check names another pair.
+  The view's read goes only once that write is durable, since catch-up reads the durable record's watermark, and an older first watermark is what makes catch-up tell a copy that expired meanwhile as a gap.
+  Each installation or reset takes the current answer's first watermark; an ordinary same-identity, same-pair tail answer preserves the running view and its accounted progress.
+  A sibling copy excluded after activation still reports its retention gap before later host work or completed-read accounting; excluding the payload does not exclude evidence of missing mail.
+
+- A fully accounted read or a quiet tail check refreshes the watermark from the service's returned time, at most once an hour.
+  Its newest mailbox item can be below an earlier merged read's watermark, so that refresh keeps the higher `accounted_seq` and moves `accounted_at` alone.
+  An inherited read moves neither field, since its predecessor mail does not account for this context's mailbox.
+
+- An ordered role read asks one page at a time, bounded to fit the live buffer less a reserve that live frames keep, and releases a page only once it is whole: frames of as many sequences of its own request as its answer counts have arrived.
+  A page's frames travel apart from its answer, and its gaps can come with no frame, so only that count tells a page of gaps alone from one whose frames were lost; of a page that is not whole nothing is released, no gap either, and the mailbox is asked again under a new request id.
+  A live frame that finds the reserve full is discarded and read by a later page, never a frame of the page, so a backlog larger than the buffer is read in pages and never loops.
+  Each role mailbox a claim gives a context at a pair it does not hold it at is read once from the claim's handled position, with no host call, since a message stored just before the claim moved the live push reaches no subject the session listens on; a reconnect and a new mailbox identity each owe such a read too.
+  An owed read ends only at a whole page with no frame whose `last_seq` is not above the head it was asked from, since a page of expired copies alone sends no frame and the mailbox goes on past it.
+  An unavailable page releases no staged frames or gaps and cancels its answer wait.
+  Its full retry interval is preserved across bounded timer arms, then the mailbox is read under a new request id from its released head at that time, so live progress made meanwhile is kept.
+
+- Two contexts never work one role mailbox at once.
+  A change of scope's new context holds a mailbox the old one still works at once, but reads, decides and receipts nothing of it until the old context has handed it over: no copy of it with the host, and each receipt the old context owes for it durable or ended.
+  The old context's receipt queue of that mailbox outlives its handover, and the old context retires only after it has handed over each mailbox the new context holds, unless the session ends first.
+
 - A session process registers only through its one `registrationLane` (`src/registration-lane.ts`): one registration at a time, in the order asked for, and a session's DELETE after that session's registration in flight.
   So the outcome the lane reads last is always that of the newest registration, and the retry it keeps never has to work out which of several overlapping registrations an outcome belongs to.
   The retry it owes is one registration, never a heartbeat tick, so it does not depend on a tick having started or on the steps a tick takes before it registers.
@@ -54,6 +104,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - A client never leaves a topic out of a registration for being outside the stream subjects it was built with; the listener judges each topic against the deployed stream.
   During a roll that stream can capture subjects a newer build added, and a topic left out would drop out of the session's consumer filter.
 
+- NATS connections use nats.js v3: `@nats-io/transport-node` and `@nats-io/nats-core` for connections, `@nats-io/jetstream` for JetStream.
+  `@nats-io/kv` is a test-only dependency, since a native session writes its permitted keys through their subjects rather than opening the store account's bucket.
+
 ## Build and deploy
 
 It has no release of its own: the plugins inline it in their bundles (`README.md`).
@@ -63,6 +116,8 @@ Run the suite through the package's `test` script, which sets the guard; the pac
 ## Where to start
 
 - `src/delivery.ts` and `src/consumer-delivery.ts`: how a frame reaches a session.
+
+- `src/native.ts`: the native session API, and `src/native/session.ts`, which drives it.
 
 - `src/transport.ts`: the listener client and the role reads.
 

@@ -62,10 +62,31 @@ export interface RoleCatchupRequest {
   readonly max_bytes: number;
 }
 
-export interface RoleCatchupAnswer {
+export type RoleCatchupAnswer =
+  | RoleCatchupPage
+  | {
+      readonly request: string;
+      readonly outcome: "unavailable";
+      readonly retry_after_ms: number;
+    };
+
+export interface RoleCatchupPage {
+  readonly outcome?: never;
   readonly request: string;
   readonly mailbox_stream_id: string;
+  /**
+   * The end of the range that the page read, its markers and its expired copies included, so it can
+   * be above the page's last frame.
+   */
   readonly last_seq: bigint;
+  /**
+   * The number of frames, of any kind, that the service sent for this request: a stored gap
+   * marker's frame counts, and a gap that `gaps` names and no frame carried does not. Each ask has a
+   * request id of its own, also one made again after a page that was not whole. A reader counts the
+   * distinct sequences of the frames whose `catchup_request_id` is `request`, so that a late frame
+   * of an earlier attempt never counts.
+   */
+  readonly frames: number;
   readonly gaps: readonly FrameGap[];
 }
 
@@ -94,8 +115,10 @@ const ROLE_CATCHUP_ANSWER_FIELDS = [
   "request",
   "mailbox_stream_id",
   "last_seq",
+  "frames",
   "gaps",
 ] as const;
+const ROLE_CATCHUP_UNAVAILABLE_FIELDS = ["v", "request", "outcome", "retry_after_ms"] as const;
 const SCALAR_GAP_FIELDS = ["kind", "covered_seq"] as const;
 const RANGE_GAP_FIELDS = ["kind", "from", "through"] as const;
 
@@ -344,7 +367,23 @@ export function decodeRoleCatchupAnswer(
   request: RoleCatchupRequest
 ): RoleCatchupAnswer {
   const subject = roleMailboxSubject(request.project, request.role);
-  const reader = RecordReader.parse(ROLE_CATCHUP_ANSWER, body).keys(ROLE_CATCHUP_ANSWER_FIELDS);
+  const reader = RecordReader.parse(ROLE_CATCHUP_ANSWER, body);
+  if (reader.has("outcome")) {
+    const outcome = reader.oneOf("outcome", ["unavailable"] as const);
+    reader.keys(ROLE_CATCHUP_UNAVAILABLE_FIELDS);
+    reader.version(CATCHUP_FORM_VERSION);
+    reader.matching(
+      "request",
+      (id) => id === request.request,
+      `the request's id ${request.request}`
+    );
+    return {
+      request: request.request,
+      outcome,
+      retry_after_ms: reader.integer("retry_after_ms", JSON_SEQUENCE_MAX, 1),
+    };
+  }
+  reader.keys(ROLE_CATCHUP_ANSWER_FIELDS);
   reader.version(CATCHUP_FORM_VERSION);
   reader.matching("request", (id) => id === request.request, `the request's id ${request.request}`);
   const streamId = reader.streamIdentity("mailbox_stream_id");
@@ -352,6 +391,8 @@ export function decodeRoleCatchupAnswer(
   if (lastSeq < request.position) {
     reader.fail(`last_seq ${lastSeq} is below the requested position ${request.position}`);
   }
+  const frames = reader.integer("frames", STORED_READ_PAGE_MAX_ITEMS);
+  if (frames > lastSeq) reader.fail(`frames ${frames} is above last_seq ${lastSeq}`);
   const gaps = reader
     .array("gaps")
     .map((gap, i) =>
@@ -362,7 +403,7 @@ export function decodeRoleCatchupAnswer(
         lastSeq
       )
     );
-  return { request: request.request, mailbox_stream_id: streamId, last_seq: lastSeq, gaps };
+  return { request: request.request, mailbox_stream_id: streamId, last_seq: lastSeq, frames, gaps };
 }
 
 function roleGapText(gap: FrameGap): string {
@@ -380,7 +421,23 @@ export function encodeRoleCatchupAnswer(
   answer: RoleCatchupAnswer,
   request: RoleCatchupRequest
 ): string {
-  const text = `{"v":${CATCHUP_FORM_VERSION},"request":${jsonText(answer.request)},"mailbox_stream_id":${jsonText(answer.mailbox_stream_id)},"last_seq":${seqText(answer.last_seq)},"gaps":[${answer.gaps.map(roleGapText).join(",")}]}`;
+  if ("outcome" in answer) {
+    if (answer.outcome !== "unavailable") {
+      return refuse(ROLE_CATCHUP_ANSWER, `unknown outcome ${JSON.stringify(answer.outcome)}`);
+    }
+    RecordReader.of(ROLE_CATCHUP_ANSWER, answer).keys(["request", "outcome", "retry_after_ms"]);
+    const text = `{"v":${CATCHUP_FORM_VERSION},"request":${jsonText(answer.request)},"outcome":"unavailable","retry_after_ms":${wholeNumberText(answer.retry_after_ms, JSON_SEQUENCE_MAX)}}`;
+    decodeRoleCatchupAnswer(text, request);
+    return text;
+  }
+  RecordReader.of(ROLE_CATCHUP_ANSWER, answer).keys([
+    "request",
+    "mailbox_stream_id",
+    "last_seq",
+    "frames",
+    "gaps",
+  ]);
+  const text = `{"v":${CATCHUP_FORM_VERSION},"request":${jsonText(answer.request)},"mailbox_stream_id":${jsonText(answer.mailbox_stream_id)},"last_seq":${seqText(answer.last_seq)},"frames":${wholeNumberText(answer.frames, JSON_SEQUENCE_MAX)},"gaps":[${answer.gaps.map(roleGapText).join(",")}]}`;
   decodeRoleCatchupAnswer(text, request);
   return text;
 }

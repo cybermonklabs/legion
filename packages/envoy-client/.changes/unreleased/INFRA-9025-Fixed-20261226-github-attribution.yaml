@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Keep GitHub pull request attribution inputs out of cards and foreign-session warnings when rendering through the named inbound steps, while preserving the original envelope for intake.
+time: 2026-12-26T14:00:00Z
+custom:
+  Issue: INFRA-9025

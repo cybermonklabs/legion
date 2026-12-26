@@ -6,8 +6,10 @@ import {
   canonicalRole,
   canonicalTopic,
   claimProject,
+  type IssueReloadHint,
   issueEventKey,
   issueProject,
+  issueReloadHints,
   legacyTwin,
   parseRoleClaimKey,
   roleClaimKey,
@@ -29,6 +31,7 @@ const fixture = JSON.parse(
   roleClaimKey: { project: string; role: string; key: string }[];
   issueEventKey: { subject: string; key: string; legacy: boolean; ok: boolean }[];
   claimProject: { role: string; requested: string; project?: string; error?: boolean }[];
+  issueReloadHints: { name: string; follows: string[]; want: IssueReloadHint[] }[];
 };
 
 test("an issue key names its project, and nothing else does", () => {
@@ -125,3 +128,10 @@ test("a claim's project is its role's, or the one it asks for when the name has 
     expect(answer, `${row.role} asking for ${row.requested}`).toBe(row.project as string);
   }
 });
+
+for (const row of fixture.issueReloadHints) {
+  test(`issue reload hints: ${row.name}`, () => {
+    expect(issueReloadHints(row.follows)).toEqual(row.want);
+    expect(issueReloadHints([...row.follows].reverse())).toEqual(row.want);
+  });
+}

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Native restore tests wait until the catch-up stand-in releases a held tail answer.
+  Recording its request alone no longer lets the test leave the answer held indefinitely.
+  The recovery assertions and deadlines are unchanged.
+time: 2026-12-26T08:00:00Z
+custom:
+  Issue: INFRA-9025

@@ -19,13 +19,9 @@ import { restartRowGuard, useRowGuard } from "@legion/test-fixtures/deadline";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, span } from "@legion/test-fixtures/wait";
-import {
-  connect,
-  type JetStreamManager,
-  type Msg,
-  headers as natsHeaders,
-  StringCodec,
-} from "nats";
+import { type JetStreamManager, jetstreamManager } from "@nats-io/jetstream";
+import { type Msg, headers as natsHeaders } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import {
   BUSY_FIRST_DELAY_MS,
   COLD_PANE_GUARD_MS,
@@ -63,7 +59,7 @@ test.skipIf(natsUrl === undefined && !onActions)(
     const connection = await connect({ servers: natsUrl ?? "" });
     cleanup.push(() => connection.close());
     await deleteRelayCapturingStreams(connection);
-    const codec = StringCodec();
+    const encoder = new TextEncoder();
     const subject = `${ROLE_TOPIC_PREFIX}${controllerToken(PROJECT)}`;
     const send = (sid: string) =>
       sendRelayFrame({
@@ -71,7 +67,7 @@ test.skipIf(natsUrl === undefined && !onActions)(
         newHeaders: natsHeaders,
         sessionID: sid,
         subject,
-        payload: codec.encode(JSON.stringify({ event_id: `evt-${randomUUID()}` })),
+        payload: encoder.encode(JSON.stringify({ event_id: `evt-${randomUUID()}` })),
         seq: 1,
         storedAt: new Date().toISOString(),
         delivered: 1,
@@ -83,7 +79,8 @@ test.skipIf(natsUrl === undefined && !onActions)(
           "-e",
           `import { sendRelayFrame } from "@legion/pi-shared/test/omp-harness";
 import { timeLeft } from "@legion/test-fixtures/wait";
-import { connect, headers, StringCodec } from "nats";
+import { headers } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 const connection = await connect({ servers: ${JSON.stringify(natsUrl)} });
 const send = (bound) =>
   sendRelayFrame({
@@ -91,7 +88,7 @@ const send = (bound) =>
     newHeaders: headers,
     sessionID: ${JSON.stringify(sid)},
     subject: ${JSON.stringify(subject)},
-    payload: StringCodec().encode(JSON.stringify({ event_id: "evt-alone" })),
+    payload: new TextEncoder().encode(JSON.stringify({ event_id: "evt-alone" })),
     seq: 1,
     storedAt: new Date().toISOString(),
     delivered: 1,
@@ -123,7 +120,7 @@ await connection.close();`,
       void (async () => {
         for await (const message of frames) {
           if (message.headers?.get(RelayHeader.probe) === "1") {
-            if (message.reply) message.respond(codec.encode("done"));
+            if (message.reply) message.respond("done");
             continue;
           }
           answer(message);
@@ -132,7 +129,7 @@ await connection.close();`,
       await session.flush();
     };
     const answers = (sid: string, word: string): Promise<void> =>
-      listens(sid, (frame) => frame.respond(codec.encode(word)));
+      listens(sid, (frame) => frame.respond(word));
 
     const heard = `heard-${randomUUID()}`;
     await answers(heard, "received");
@@ -153,26 +150,27 @@ await connection.close();`,
     );
 
     const unheard = `nobody-${randomUUID()}`;
-    const sid = `silent-503-${randomUUID()}`;
+    const sid = `silent-no-responders-${randomUUID()}`;
     await listens(sid, () => undefined);
     const [[unheardOutcome, unheardBounded], [silentOutcome, silentBounded]] = await Promise.all([
       sentAlone(unheard),
       sentAlone(sid),
     ]);
 
-    expect(unheardOutcome).toMatch(new RegExp(`${unheard} took no relay frame on \\S+: .*503`));
+    expect(unheardOutcome).toMatch(
+      new RegExp(`${unheard} took no relay frame on \\S+: .*no responders`)
+    );
     expect(unheardBounded).toMatch(
-      new RegExp(`${unheard} took no relay frame .* within \\d+ ms: .*503`)
+      new RegExp(`${unheard} took no relay frame .* within \\d+ ms: .*no responders`)
     );
 
     expect(silentOutcome).toMatch(
       new RegExp(`${sid} took no relay frame on \\S+: .*still unanswered`)
     );
-    const noRespondersCause =
-      /took no relay frame on \S+(?: within \d+ ms)?: .*(?:\b503\b|no responders)/i;
+    const noRespondersCause = /took no relay frame on \S+(?: within \d+ ms)?: .*no responders/i;
     expect(silentOutcome).not.toMatch(noRespondersCause);
     expect(silentBounded).toMatch(
-      new RegExp(`${sid} took no relay frame .* within \\d+ ms: .*TIMEOUT`)
+      new RegExp(`${sid} took no relay frame .* within \\d+ ms: .*TimeoutError: timeout`)
     );
     expect(silentBounded).not.toMatch(noRespondersCause);
   },
@@ -186,10 +184,10 @@ const jetStreamUrl =
 async function runsJetStream(url: string): Promise<boolean> {
   const probe = await connect({ servers: url });
   try {
-    await probe.jetstreamManager();
+    await jetstreamManager(probe);
     return true;
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "503") return false;
+    if (error instanceof Error && error.name === "JetStreamNotEnabled") return false;
     throw error;
   } finally {
     await probe.close();
@@ -228,7 +226,7 @@ jetStream.test(
     useRowGuard(OWN_STREAM_ROW_GUARD_MS);
     const connection = await connect({ servers: jetStreamUrl ?? "" });
     cleanup.push(() => connection.close());
-    const manager = await connection.jetstreamManager();
+    const manager = await jetstreamManager(connection);
     const stream = ownRelayStream(manager, "TWO_CALLS");
     for (let attempt = 1; ; attempt += 1) {
       await deleteRelayCapturingStreams(connection);
@@ -291,7 +289,7 @@ jetStream.test(
     useRowGuard(OWN_STREAM_ROW_GUARD_MS);
     const connection = await connect({ servers: jetStreamUrl ?? "" });
     cleanup.push(() => connection.close());
-    const manager = await connection.jetstreamManager();
+    const manager = await jetstreamManager(connection);
     const stream = ownRelayStream(manager, "REMADE");
     for (let attempt = 1; ; attempt += 1) {
       await deleteRelayCapturingStreams(connection);

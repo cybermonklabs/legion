@@ -1,3 +1,6 @@
+export * from "./envoy-catchup";
+export * from "./envoy-catchup-codec";
+export * from "./envoy-catchup-shapes";
 export * from "./envoy-native-catchup";
 export * from "./envoy-native-context";
 export * from "./envoy-native-context-records";
@@ -9,5 +12,7 @@ export * from "./envoy-native-marks";
 export * from "./envoy-native-receipts";
 export * from "./envoy-native-records";
 export * from "./envoy-native-role-chain";
+export * from "./envoy-native-roles";
 export * from "./envoy-native-subjects";
 export * from "./envoy-native-token";
+export * from "./publisher-source";

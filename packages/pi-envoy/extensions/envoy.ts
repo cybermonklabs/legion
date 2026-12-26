@@ -278,11 +278,11 @@ import {
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
+import { connect } from "@nats-io/transport-node";
 import * as omp from "@oh-my-pi/pi-coding-agent";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger as hostLogger, postmortem, procmgr, VERSION } from "@oh-my-pi/pi-utils";
 import { encode } from "@toon-format/toon";
-import { connect, Events, StringCodec } from "nats";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
@@ -437,7 +437,9 @@ function liveSessionSettings(live: LiveAgentSession | undefined): AgentStreamSet
   };
 }
 
-const codec = StringCodec();
+/** The UTF-8 bytes of what the plugin publishes, and the text of what it reads. */
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 
 const NATS_CONNECT = Symbol.for("legion.pi-envoy.nats-connect");
 
@@ -1262,7 +1264,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     try {
       for await (const status of watched.status()) {
         if (connection !== watched) return;
-        if (status.type !== Events.Reconnect) continue;
+        if (status.type !== "reconnect") continue;
         unanswered.delete(watched);
         renewRelayEpoch();
       }
@@ -3415,7 +3417,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       },
       publish: (reply, body) => {
         if (connection === undefined) throw new Error("no NATS connection");
-        connection.publish(reply, codec.encode(body));
+        connection.publish(reply, encoder.encode(body));
       },
       persist: (snapshot) => {
         if (relay?.delivery !== delivery || transcriptSessionID() !== id) return false;
@@ -3587,7 +3589,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       ring = new AgentStreamPublisher({
         now: () => Date.now(),
         journalOrder: true,
-        publish: (subject, payload) => connection?.publish(subject, codec.encode(payload)),
+        publish: (subject, payload) => connection?.publish(subject, encoder.encode(payload)),
         failed: (error) =>
           logger.warn("envoy: the agent stream could not order the whole transcript", {
             error: messageFor(error),
@@ -4162,7 +4164,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (!current()) return;
     const answer = await ring.history(session, before);
     if (answer !== undefined && current()) {
-      transport.publish(reply, codec.encode(JSON.stringify(answer)));
+      transport.publish(reply, encoder.encode(JSON.stringify(answer)));
     }
   };
 
@@ -4188,7 +4190,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const encodeAgentStreamInterruptAnswer = (answer: AgentStreamInterruptAnswer): Uint8Array =>
-    codec.encode(JSON.stringify(answer));
+    encoder.encode(JSON.stringify(answer));
 
   const answerAgentStreamInterrupt = (
     session: string,
@@ -4467,7 +4469,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     try {
       for await (const message of subscription) {
         try {
-          const parsed: unknown = JSON.parse(codec.decode(message.data));
+          const parsed: unknown = JSON.parse(decoder.decode(message.data));
           if (typeof parsed !== "object" || parsed === null) continue;
           const interrupt = parseAgentStreamInterrupt(parsed);
           if (interrupt !== null) {
@@ -4541,7 +4543,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           if (arming || firstWatch) ring.publishReplacement(subject);
           firstWatch = false;
           if (answer === undefined || reply === undefined) continue;
-          transport.publish(reply, codec.encode(answer));
+          transport.publish(reply, encoder.encode(answer));
         } catch (error) {
           warn(error);
         }

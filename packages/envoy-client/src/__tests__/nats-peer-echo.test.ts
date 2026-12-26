@@ -1,12 +1,21 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { connect } from "nats";
+import { connect } from "@nats-io/transport-node";
 import { natsConnectionOptions } from "../nats-connection";
 import type { BrokerNatsCredential } from "../nats-credential";
 import { holdNatsTimers } from "./held-nats-timers";
 
-const printed: string[] = [];
+/** Each console method, with the stream it writes to: stdout is the MCP stream in Claude Code's
+ *  channel server, so what reaches it is read on its own. */
+const streams = {
+  log: "stdout",
+  info: "stdout",
+  debug: "stdout",
+  error: "stderr",
+  warn: "stderr",
+} as const;
+const printed: { readonly stream: "stdout" | "stderr"; readonly text: string }[] = [];
 const originals = {
   log: console.log,
   error: console.error,
@@ -17,13 +26,18 @@ const originals = {
 function capture(): void {
   for (const name of Object.keys(originals) as (keyof typeof originals)[]) {
     console[name] = (...args: unknown[]) => {
-      printed.push(
-        args
+      printed.push({
+        stream: streams[name],
+        text: args
           .map((arg) => (arg instanceof Error ? `${arg.message}\n${arg.stack ?? ""}` : String(arg)))
-          .join(" ")
-      );
+          .join(" "),
+      });
     };
   }
+}
+/** What the console methods of `stream` printed, a line for each call. */
+function printedOn(stream: "stdout" | "stderr"): string[] {
+  return printed.filter((one) => one.stream === stream).map((one) => one.text);
 }
 afterEach(() => {
   Object.assign(console, originals);
@@ -77,7 +91,7 @@ describe("a peer that is no nats-server", () => {
         .then((connection) => connection.close())
         .catch(() => undefined);
       await until("nats.js's reader loop to print at the reply it could not parse", () =>
-        printed.some((line) => line.startsWith("reader closed"))
+        printedOn("stderr").some((line) => line.startsWith("reader closed"))
       );
       nats.runOldest();
       await settled("the dial once its handshake timer ran", dial);
@@ -87,6 +101,13 @@ describe("a peer that is no nats-server", () => {
       peer.stop(true);
     }
     expect(received.join("\n")).toContain(token);
-    expect(printed.join("\n")).not.toContain(token);
+    expect(printed.map((one) => one.text).join("\n")).not.toContain(token);
+    // Nothing at all reaches stdout, the MCP stream in Claude Code's channel server, and the
+    // reader loop's line is on stderr, naming the error's name alone: nats.js throws a parse
+    // error as a plain `Error`.
+    expect(printedOn("stdout")).toEqual([]);
+    expect(printedOn("stderr").filter((line) => line.startsWith("reader closed"))).toEqual([
+      "reader closed Error",
+    ]);
   });
 });

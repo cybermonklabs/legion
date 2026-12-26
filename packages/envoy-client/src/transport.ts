@@ -22,6 +22,7 @@ import { credentialDeadline, type RequestCredential } from "./bearer";
 import { messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
 import { machineID, machineLabel } from "./machine";
+import { randomId128 } from "./native/ids";
 import { taskSubagentOwner } from "./task-subagent-address";
 import type { TmuxPlace } from "./tmux-place";
 
@@ -382,9 +383,7 @@ export type SubscribeInput = {
 };
 
 export function newClientInstanceID(): string {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
-    byte.toString(16).padStart(2, "0")
-  ).join("");
+  return randomId128();
 }
 
 export type UnsubscribeInput = {

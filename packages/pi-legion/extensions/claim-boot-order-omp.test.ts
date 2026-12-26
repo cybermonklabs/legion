@@ -24,7 +24,8 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { connect, headers, StringCodec } from "nats";
+import { headers } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 
 const omp = process.env.LEGION_TEST_OMP;
@@ -139,7 +140,7 @@ async function startWorker(options: {
   const connection = await connect({ servers: nats });
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
+  const encoder = new TextEncoder();
   let receipt: Promise<unknown> | undefined;
   let relayedSeq = 0;
   const handOver = (sid: string): void => {
@@ -152,7 +153,7 @@ async function startWorker(options: {
       sessionID: sid,
       subject: `notifications.agent.${sid}`,
       seq: relayedSeq,
-      payload: codec.encode(
+      payload: encoder.encode(
         JSON.stringify({
           event_id: `evt-${key}`,
           source: "envoy",

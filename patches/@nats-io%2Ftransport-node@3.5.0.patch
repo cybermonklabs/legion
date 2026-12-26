@@ -1,0 +1,30 @@
+diff --git a/lib/esm/node_transport.js b/lib/esm/node_transport.js
+index 98bfefcad110901f961c5863fe44e44e3bd9fc87..07f4a42fe1c2507d4b42035308f4f8b1644518b8 100644
+--- a/lib/esm/node_transport.js
++++ b/lib/esm/node_transport.js
+@@ -466,7 +466,9 @@ export class NodeTransport {
+             }
+         }
+         catch (err) {
+-            console.log(err);
++            // The error's name alone, and on stderr, as the reader loop's (nats-core's
++            // protocol.js): stdout is the MCP stream in Claude Code's channel server.
++            console.error("transport close", err && err.name);
+         }
+         this.done = true;
+         this.closedNotification.resolve(this.closeError);
+diff --git a/lib/node_transport.js b/lib/node_transport.js
+index 03ad82738d4af1fd5fe2f268368279602af31a4f..e1cf2ba780d4f22e9c7f21a362971a1aad9a1745 100644
+--- a/lib/node_transport.js
++++ b/lib/node_transport.js
+@@ -473,7 +473,9 @@ class NodeTransport {
+             }
+         }
+         catch (err) {
+-            console.log(err);
++            // The error's name alone, and on stderr, as the reader loop's (nats-core's
++            // protocol.js): stdout is the MCP stream in Claude Code's channel server.
++            console.error("transport close", err && err.name);
+         }
+         this.done = true;
+         this.closedNotification.resolve(this.closeError);

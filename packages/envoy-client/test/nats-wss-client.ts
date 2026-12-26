@@ -1,5 +1,11 @@
-import { connect, type NatsConnection, StringCodec } from "nats";
-import { NatsConnectionImpl } from "nats/lib/nats-base-client/nats";
+import type { NatsConnection } from "@nats-io/nats-core";
+import {
+  Kind,
+  NatsConnectionImpl,
+  type ParserEvent,
+  ProtocolHandler,
+} from "@nats-io/nats-core/internal";
+import { connect } from "@nats-io/transport-node";
 import { connectNats, NATS_DIAL_PLAN, natsConnectionOptions } from "../src/nats-connection";
 
 const { NATS_TEST_URL: url, NATS_TEST_URL2: secondUrl, NATS_TEST_SEED: testSeed } = process.env;
@@ -7,6 +13,27 @@ if (url === undefined || testSeed === undefined) {
   throw new Error("NATS_TEST_URL and NATS_TEST_SEED are required");
 }
 const seed: string = testSeed;
+
+/**
+ * The `connect_urls` of every INFO each connection's server sent, read as the parser hands the
+ * INFO over: nats.js drops them from the INFO it keeps for a connection that ignores cluster
+ * updates (protocol.js `parseInfo`), so `nc.info` never shows what such a session was told.
+ */
+const advertisements = new WeakMap<ProtocolHandler, Set<string>>();
+const dispatch = ProtocolHandler.prototype.push;
+ProtocolHandler.prototype.push = function (this: ProtocolHandler, event: ParserEvent): void {
+  if (event.kind === Kind.INFO && event.data !== undefined) {
+    const info: unknown = JSON.parse(new TextDecoder().decode(event.data));
+    if (typeof info === "object" && info !== null && "connect_urls" in info) {
+      const told = advertisements.get(this) ?? new Set<string>();
+      if (Array.isArray(info.connect_urls)) {
+        for (const listen of info.connect_urls) told.add(listen);
+      }
+      advertisements.set(this, told);
+    }
+  }
+  dispatch.call(this, event);
+};
 
 async function open(server: string): Promise<NatsConnection> {
   return connectNats(
@@ -47,15 +74,18 @@ async function deliver(nc: NatsConnection): Promise<void> {
   await nc.flush();
   const advertised = process.env.NATS_TEST_ADVERTISEMENT;
   if (advertised !== undefined) {
-    const deadline = performance.now() + 10_000;
-    while (nc.info?.connect_urls?.includes(advertised) !== true && performance.now() < deadline) {
-      await Bun.sleep(25);
-    }
-    if (nc.info?.connect_urls?.includes(advertised) !== true) {
-      throw new Error("the server did not advertise its alternate address");
-    }
     if (!(nc instanceof NatsConnectionImpl)) {
       throw new Error("the NATS connection has no server list");
+    }
+    const deadline = performance.now() + 10_000;
+    while (
+      advertisements.get(nc.protocol)?.has(advertised) !== true &&
+      performance.now() < deadline
+    ) {
+      await Bun.sleep(25);
+    }
+    if (advertisements.get(nc.protocol)?.has(advertised) !== true) {
+      throw new Error("the server did not advertise its alternate address");
     }
     const listed = nc.protocol.servers.getServers().some((server) => server.listen === advertised);
     if (listed !== (process.env.NATS_TEST_DISCOVERY === "1")) {
@@ -81,13 +111,13 @@ async function deliver(nc: NatsConnection): Promise<void> {
       throw new Error("NATS reconnected to a different server");
     }
   }
-  nc.publish(subject, StringCodec().encode("delivered"));
+  nc.publish(subject, "delivered");
   const received = await within(
     sub[Symbol.asyncIterator]().next(),
     2_000,
     "NATS message was not delivered"
   );
-  if (received.done || StringCodec().decode(received.value.data) !== "delivered") {
+  if (received.done || received.value.string() !== "delivered") {
     throw new Error("NATS returned the wrong message");
   }
   sub.unsubscribe();

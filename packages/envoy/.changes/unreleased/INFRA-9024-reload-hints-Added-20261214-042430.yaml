@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `contracts.IssueReloadHints` classifies a context's applied follows as one issue, one project's
+  issues, or the issues its scope permits. It reads old-form issue follows through
+  `CanonicalTopic` and `LegacyIssueFilter`, includes event-type filters, and returns distinct
+  hints sorted by project then key. Its untagged test and the TypeScript twin run the same
+  shared vectors. The list is a reload hint, not recovery of lost events.
+time: 2026-12-14T04:24:30Z
+custom:
+    Issue: INFRA-9024-reload-hints

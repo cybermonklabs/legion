@@ -1,7 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { DELIVERY_CAPABILITIES, EnvelopeSchema, legacyAgentSubject } from "@legion/contracts";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { connect, Events, type KV, type NatsConnection, StringCodec } from "nats";
+import { type KV, Kvm } from "@nats-io/kv";
+import type { NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 import { createConsumerDelivery } from "../src/consumer-delivery";
 import { createDeliveryLedger } from "../src/delivery-ledger";
@@ -96,7 +98,6 @@ async function runSessionChild(config: ChildConfig): Promise<never> {
   const client = createEnvoyClient({ baseUrl: config.envoyUrl, fetch });
   const subject = legacyAgentSubject(config.sessionID);
   const nats = await connect({ servers: [config.natsUrl], name: config.sessionID });
-  const codec = StringCodec();
   const ledger = createDeliveryLedger({
     host: {
       sessionID: () => config.sessionID,
@@ -123,7 +124,7 @@ async function runSessionChild(config: ChildConfig): Promise<never> {
       gap: (notice) => say({ event: "gap", message: notice.message }),
       log: (message, error) => say({ event: "failed", what: message, error: String(error) }),
     },
-    publish: (reply, body) => nats.publish(reply, codec.encode(body)),
+    publish: (reply, body) => nats.publish(reply, body),
     persist: () => true,
   });
   const relay = nats.subscribe(delivery.subject);
@@ -132,7 +133,7 @@ async function runSessionChild(config: ChildConfig): Promise<never> {
   })();
   void (async () => {
     for await (const status of nats.status()) {
-      if (status.type === Events.Reconnect) delivery.beginEpoch();
+      if (status.type === "reconnect") delivery.beginEpoch();
     }
   })();
   const register = async (): Promise<void> => {
@@ -338,7 +339,7 @@ async function roleAnswer(envoyUrl: string, role: string, ended: AbortSignal): P
 async function roleClaim(claims: KV, role: string): Promise<RoleClaim | undefined> {
   const entry = await claims.get(role);
   if (entry === null || entry.operation !== "PUT") return undefined;
-  return RoleClaimSchema.parse(JSON.parse(entry.string()));
+  return RoleClaimSchema.parse(entry.json());
 }
 
 describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
@@ -401,7 +402,7 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
     child = childStart.session;
     await childStart.started;
     nats = await connect({ servers: [started.natsUrl], name: "session-stall-observer" });
-    claims = await nats.jetstream().views.kv(ROLE_CLAIM_BUCKET, { bindOnly: true });
+    claims = await new Kvm(nats).open(ROLE_CLAIM_BUCKET);
   });
 
   afterAll(async () => {

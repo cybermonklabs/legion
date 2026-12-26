@@ -24,7 +24,7 @@ function natsImage(): string {
   return loaded;
 }
 
-const NATS_AUTH_TIMEOUT_SECONDS = 30;
+export const NATS_AUTH_TIMEOUT_SECONDS = 30;
 
 export interface NatsServer {
   readonly name: string;
@@ -85,7 +85,7 @@ export function sessionReplySubject(inbox: string, sessionID: string): string {
   return `${inbox}.${sessionID}.${token}`;
 }
 
-async function docker(
+export async function docker(
   deadline: number,
   whose: string,
   ...args: string[]
@@ -110,7 +110,7 @@ async function docker(
   return { stdout: stdout.trim(), stderr: stderr.trim() };
 }
 
-function reason(error: unknown): string {
+export function reason(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
@@ -132,7 +132,7 @@ const NATS_CLIENTS_READ_MS = 30_000;
 
 export const NATS_STOP_HOOK_MS = NATS_CLIENTS_READ_MS + NATS_REMOVAL_MS + HOOK_ROOM_MS;
 
-async function connectedClients(monitor: string, window: AbortSignal): Promise<string[]> {
+export async function connectedClients(monitor: string, window: AbortSignal): Promise<string[]> {
   let last: string[] | undefined;
   for (;;) {
     let open: string[];

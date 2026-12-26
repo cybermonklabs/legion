@@ -35,12 +35,19 @@ Claude Code and Codex keep the ledger in `stale-asks.json` in the directory the 
 
 ## Running the suite
 
-`bun run test` runs two `bun test` commands, each with the row-deadline preload (which
+`bun run test` runs three `bun test` commands, each with the row-deadline preload (which
 `bunfig.toml` loads for every `bun test` here) and one
-`--timeout`, the command's guard: 45000 ms for the first, and 120000 ms for the second, which runs
-the two files whose rows take far longer than the rest once they set no guard of their own
-(`broker-credential-signins.test.ts` and `dispatch-write-outcomes.test.ts`); the first runs every
-other file. A wait of
+`--timeout`, the command's guard: 45000 ms for the first, test:main; 120000 ms for the second,
+test:long, which runs the two files whose rows take far longer than the rest once they set no
+guard of their own (`broker-credential-signins.test.ts` and `dispatch-write-outcomes.test.ts`);
+and 45000 ms for the third, test:native, which runs the native session library's files
+(`src/__tests__/native-*.test.ts`), most of them each on a NATS cluster of its own
+(`test/native/cluster.ts`: under Docker with `LEGION_E2E=1`, or from the nats-server binary
+`LEGION_NATS_SERVER_BIN` names). test:main runs every other file, leaving the `native-*` files
+out. `LEGION_TEST_NATIVE_ROWS=service` makes test:native run only the rows on the catch-up
+service, and `other` only the rest (`test/native/row-kinds.ts`); Bazel runs the two as the suites
+`:bun_test_native_service` and `:bun_test_native`, each of small parts that run whole files or the
+rows of one file a name pattern picks, each inside a short timeout. A wait of
 `@legion/test-fixtures/wait` (`until`, `settled`, `span`) ends before its declared guard, with a
 failure that names what it waited for, and it cannot infer a row's own timeout argument; the
 command supplies that guard by default.
@@ -89,6 +96,9 @@ reads the scan's own count of what it read (`fenceColonsReads`, `trailingPunctua
 block with recognized routing and delivery fields. The renderer includes `to` only for a direct
 message to the reader, formats sender identity and reply metadata, renders structured payloads
 once as `message`, and marks unknown sources or fields with `unrecognised`.
+
+A GitHub card omits the payload's top-level `body_inputs` attribution metadata from its message
+and foreign-session scan. The returned envelope keeps that metadata for intake.
 
 A payload the TOON encoder cannot lay out is shown as the text its sender sent, under `message`:
 one nested deeper than the encoder's recursion reaches, and one whose layout passes the card's
@@ -318,7 +328,9 @@ after each admission (`BrokerNatsCredential.admitted`). A seed or no credential 
 A `wss://` server uses TLS WebSocket with the runtime's trusted certificate authorities; its
 default port is 443. WSS and TCP addresses cannot be mixed in one server list. WSS reconnects to
 the configured addresses, not server-advertised addresses, so a private load balancer remains the
-route after a hub restart. TCP discovery and connection options are unchanged.
+route after a hub restart. TCP discovery and connection options are unchanged. `connectNats`
+dials options that hold every dial to WSS (`wssOnly`, which `natsConnectionOptions` sets for a
+`wss://` list) through nats-core's `wsconnect` in place of the `connect` it is handed.
 
 A plugin opens its connection with
 `connectNats(connect, options, plan, hooks)`: one bound around the whole `connect()` (the name
@@ -335,7 +347,8 @@ clock it drives, and so are the waits, the broker-token backoff's included, unle
 `hooks.delay`, which then waits each of them in place of the clock's `sleep`. A server that
 closes a dial during its handshake, as
 nats-server does to a CONNECT that comes more than 2 s after its INFO, fails it at once
-(`patches/nats@2.29.3.patch`). A failed connect is logged as
+(nats.js's `ProtocolHandler.prepare`), naming that dial's own failure and never an earlier
+server's refusal (`patches/@nats-io%2Fnats-core@3.5.0.patch`). A failed connect is logged as
 `natsDialFailure(named, error, presenting)`: `could not connect to NATS at <servers> presenting
 <credential>: <reason>`, built once for every caller (pi-envoy and the channel server). The
 servers are named by the setting that holds them
@@ -346,13 +359,18 @@ reason (`natsFailureReason`, `./errors`) is an allowlist, since nats.js passes t
 errors on and those quote what they were handed, and keeps a server's `-ERR` text whole, which a
 peer that is no nats-server can fill with the CONNECT it was sent: nats-server's fixed words for its
 refusals (`Authorization Violation`, `User Authentication Expired`, `Account Authentication
-Expired`, `Authentication Timeout`) and otherwise that the server's text is withheld, nats.js's code
-for its other errors (`CONNECTION_REFUSED`, `TIMEOUT`), the syscall and code of a runtime error
-(`getaddrinfo EAI_AGAIN`, `ERR_SOCKET_BAD_PORT`, `ERR_INVALID_URL`), the message of a
-`LoggableError` (this package's own reasons and a caller's; it keeps no cause), and for anything
-else its type and `(message withheld)`. `natsDialedAddress(server)` is the host and port nats.js
-itself dials (its own `hostPort`), which a caller that checks where a server leads reads, never a
-log.
+Expired`, `Authentication Timeout`) and otherwise that the server's text is withheld, the text
+nats.js writes in fixed words for its other errors (`connection refused`, `timeout`, `closed
+connection`, `connection disconnected`, its refusal of a websocket server), `no responders` for a
+request no one answers, the syscall and code of a runtime error (`getaddrinfo EAI_AGAIN`,
+`ERR_SOCKET_BAD_PORT`, `ERR_INVALID_URL`), the message of a `LoggableError` (this package's own
+reasons and a caller's; it keeps no cause), and for anything else its type and `(message
+withheld)`. nats.js tells its errors apart by class, read by name (`AuthorizationError`,
+`ConnectionError`, `TimeoutError`, …); a server's refusal of a CONNECT by its text as well
+(`natsRefusal`), since one class holds an authorization violation, an account's expired
+authentication and an authentication timeout. `natsDialedAddress(server)` is the host and port
+nats.js itself dials (the entry its own server list makes with its `hostPort`), which a caller
+that checks where a server leads reads, never a log.
 
 A session's NATS credential (`@legion/envoy-client/nats-credential`) is one of three: the nkey user
 a seed names, the session's broker token, or none. The broker token is the session's own, the one
@@ -386,9 +404,9 @@ that fails is retried at 2 s doubling to a minute, while the token in hand is li
 half of what is left of it apart, and warned about once, then every 30 minutes, never naming the
 token. The auth service answers a session's user with ten minutes at most,
 whatever the token's life, so the server also closes the connection then
-(`AUTHENTICATION_EXPIRED`), and nats.js reconnects, decided again; that close is no refusal of
+(`User Authentication Expired`), and nats.js reconnects, decided again; that close is no refusal of
 the token. The keeper reads the connection's status too: a server that refuses the live token in
-hand (`AUTHORIZATION_VIOLATION`) is warned of at once, and at that token's second refusal the
+hand (`Authorization Violation`) is warned of at once, and at that token's second refusal the
 keeper drops it (`BrokerNatsCredential.refused`, here and in the token client) and trades for
 another. Refusals are counted per token (`tokenGeneration`), and a drop is made once per session
 until the connection is back (`tokenSession`), so a session switched to has its revoked token
@@ -402,21 +420,37 @@ closes that subscription). It takes at most `boundMs`, `FOLLOW_DEADLINE_MS` (28 
 the trade all of it but the connection's share, 8 s or half the bound.
 The module imports nats.js's types alone, since every bundle that reads `envoySettings` imports it.
 
-nats.js 2.29.3, the last 2.x release, leaves a redial's socket open when it gives up on that dial
-at its dial timeout (a TCP connect that hangs, or a server that never sends `INFO`): it closes
-only a transport that finished connecting, so the socket keeps the process alive and a channel
-server never exits on SIGTERM. Its stale-connection close (two unanswered pings) flushes the
-transport before it destroys the socket, and behind data a dead path never acknowledged that flush
-never completes, so the transport never closes and a client that wrote since the path froze never
-redials. `patches/nats@2.29.3.patch` (root `package.json`'s `patchedDependencies`, applied by bun
-at install and so carried by both plugins' bundles) makes `NodeTransport` keep the socket from the
-moment it dials and destroy it when a transport that never connected is closed, and makes the
-stale-connection close skip the flush (`transport.close()` in place of `transport.disconnect()`
-in `ProtocolHandler.disconnect()`, which the stale-connection close after two unanswered pings and
-`handleAuthError` with no `connectError` handler both call, while a client-initiated `reconnect()`
-still flushes); `src/__tests__/nats-stall.test.ts` fails without either. Bun ignores a
-`patchedDependencies` entry for a version that is not installed without a word, so moving nats
-means carrying the patch to the new version.
+The plugins run nats.js 3 (`@nats-io/transport-node` and `@nats-io/nats-core`). `@nats-io/jetstream`
+is a runtime dependency too, for the native library's JetStream codes (`src/native/kv-record.ts`),
+and `@nats-io/kv` is for the tests alone; the tests and the e2e drivers read streams with both.
+nats.js destroys the socket of a transport that never finished connecting when the dial gives up
+on it at its dial timeout (a TCP connect that hangs, or a server that never sends `INFO`), so no
+such socket keeps a channel server alive past SIGTERM; its stale-connection close (two unanswered
+pings) and every other disconnect close the transport without flushing it, so data a dead path never
+acknowledged cannot hold the close back (`ProtocolHandler.disconnect` marks the transport stale,
+which `NodeTransport._closed` reads); a transport a later dial replaced closes nothing of the
+connection's; and a `close()` during a handshake, a name's lookup or an address's dial leaves the
+client closed, with no further address dialed. `src/__tests__/nats-stall.test.ts` fails where a
+stale close flushes, and `src/__tests__/nats-handshake.test.ts` holds the rest.
+Two patches (root `package.json`'s `patchedDependencies`, applied by bun at install and so carried
+by both plugins' bundles) add what nats.js 3 lacks, each in both of a package's builds (`lib/` and
+`lib/esm/`). `patches/@nats-io%2Fnats-core@3.5.0.patch` makes a dial whose transport closes
+during the handshake fail naming the `-ERR` that dial was told, else the transport's own error,
+never an earlier server's refusal; makes a dial whose caller aborted `abandonSignal` (the option
+`connectNats` passes, `src/nats-connection.ts`) look up no further name and dial no further
+address or server; keeps the server's authentication timeout, which says a CONNECT came late,
+out of the rule that closes a connection for good on a second authorization error; and makes the
+reader loop print only an error's name, on stderr, since a parse error's message can hold the
+CONNECT a peer echoed and stdout is the MCP stream in Claude Code's channel server. In the
+WebSocket transport (`ws_transport.js`) it verifies a `wss://` server's certificate whatever
+`NODE_TLS_REJECT_UNAUTHORIZED` says, fails a dial at once when the socket closes before the
+server's INFO, reports a socket's own error (a TLS refusal) as the dial's or the disconnect's, and
+drops a closed socket with Bun's `terminate()`, since a peer that is gone never answers the close
+handshake.
+`patches/@nats-io%2Ftransport-node@3.5.0.patch` makes the transport's close print only an
+error's name, on stderr, for the same reasons. Bun ignores a `patchedDependencies` entry for a
+version that is not installed without a word, so moving nats.js means carrying the patches to the
+new version.
 
 `@legion/envoy-client/test/stall-proxy`, `@legion/envoy-client/test/envoy-stack` and
 `@legion/envoy-client/test/stall-scenario` (Bun only, not built, in `test/`) are what the stall
@@ -527,6 +561,163 @@ drops its database on that server. It does not use the CI job's database.
 The manual real-Actions probe uses the same Dispatch process and database lifecycle without starting brokers.
 Its driver and candidate checkouts are pinned separately.
 [`docs/ci-results.md`](docs/ci-results.md#real-actions-result-proof) gives its inputs, command, receipts and cleanup.
+
+## Native session library
+
+`@legion/envoy-client/native` runs one context of a session on NATS itself, on a connection in the
+session account, with no listener relay. `startNativeSession(options)` dials (`connectNats`, with
+the context inbox `sessionReplyPrefix(sid, ctx)` as the connection's inbox prefix), reads the
+context's position and has the stream's leader confirm it, subscribes its live subject, the
+session's agent-stream control subject and its inbox, and resolves; the rest runs on from there.
+It registers the context with the follow set it holds, the host's `follows()` at its first
+registration, through catch-up's session verbs (`CatchupClient`), decides each live frame's
+acceptance (`FrameAcceptance`), reads through catch-up from the durable cursor whenever its
+mailboxes' newest item passed what the context accounted for, hands each accepted copy and gap to
+its host in delivery order, writes the context's position and presence keys (`PositionKeeper`,
+`putPresence`), and checks the tail on each heartbeat. Each view installation or reset takes its
+current answer's first watermark, including a later registration marker of the context's own pair
+above activation, while an ordinary same-identity, same-pair tail answer keeps the running view
+and its accounted progress. A fully accounted read or a quiet tail check refreshes `accounted_at`
+from the service's returned time at most once an hour. If its `tail_seq` is below the watermark of
+an earlier merged read, `accounted_seq` stays at that higher value; an inherited read moves neither
+watermark field. A sibling copy excluded after activation still reports its retention gap before
+later delivery or completed-read accounting, and waits for the host to apply it without exposing
+the sibling payload. Held roles come from canonical granted claims (`HeldRole`): the requested
+role name accompanies the `RoleClaimAnswer`, whose holder must
+match this session and its presence's client instance. The initial `roles` option and live
+`holdRole(role, rawClaimAnswer)` use the same snapshot; `releaseRole(role)` ends it. Each project's
+handled position, traversal position and expiry floor stay separate. The ordered role read uses
+the declared role catch-up endpoint on NATS; each copy's receipt goes to the role service
+(`RoleReceipts`). Each mailbox a claim gives the context at a pair it does not hold it at, a
+project newly named at the same pair and a mailbox let go and named again among them, is read
+once from the claim's handled position with no host call, so a message stored just before the
+claim moved the live push to this context still reaches the host; a reconnect and a new mailbox
+identity each owe that read again. A page of the read is released only once it is whole: frames of
+as many sequences of its own request as its answer's `frames` counts arrived; otherwise nothing of
+it is released, no gap either, and it is asked again under a new request id. The owed read ends at
+a whole page with no frame whose `last_seq` is not above the position it was asked from, so a page
+of expired copies alone, which sends no frame, does not end it.
+An `unavailable` answer cancels the page's answer wait and releases none of its frames or gaps.
+The next attempt uses a new request id after the full `retry_after_ms`, from the released head
+then current, including progress made by live traffic meanwhile. Intervals longer than one
+runtime timer arm use successive bounded arms without retrying early.
+A copy the host must never see reaches no host: an agent-input copy the origin rule refuses
+(`agent_input_refused`); a copy whose body holds no envelope (`envelope_refused`): one the
+contracts' format-first `decodeEnvelope` refuses, or one whose text field Go's
+`listenerwire.Envelope.Validate` reads as blank, a one-line message whose `payload_summary` is only
+white space among them; and a copy whose envelope's `source` the contracts' publisher-source table
+refuses from the copy's `Envoy-Origin-Subject` (`publisherSourceAllowed`, `forged_source`, counted
+as `forgedSource`), since a native session publishes directly and its grant decides only the
+subject, so a source that only its publishers send is taken only from their subjects; the library
+keeps no lane list of its own. Such a copy is dead-lettered through catch-up, by its sequence,
+its frame's `mailbox_stream_id` and its exact `Nats-Time-Stamp` as `stored_at`, without rounding
+to milliseconds. Its position passes it only once the dead letter is durable. `copy_not_found`
+(a copy gone from the stream or under another identity) or `bad_request` ends the dead letter:
+it is counted by its code (`deadLetterRefusals`) and logged as an error, and the copy passes with
+no `refused` record, since none can exist.
+For an inherited copy, either explicit terminal code counts that copy as excluded in the
+successful read's completed contiguous prefix, which can then be reported as predecessor progress.
+Reporting it moves neither session's own position, creates no handled record or role receipt, and
+passes no pending earlier work or unprocessed answer tail. Progress remains reportable until a
+successful answer acknowledges it. A lost, retryable or recovery answer, an unsupported newer
+format and a late answer from another mailbox identity permit no such progress.
+`retired` and `unknown` pass no copy: the context registers again and meets the copy again.
+Once the session holds another mailbox identity than
+the frame's, the dead letter ends with no outcome, asks no more and takes no later answer: the
+new stream's read brings the copy again. A held role's copy goes to the role service as a refusal
+receipt instead. A copy whose envelope names a newer `format` waits for a newer reader: no
+receipt, no dead letter and no position move, with nothing after it handed over, counted once
+(`newerFormat`) and reported once to the host's `waitsForNewerReader`.
+`prepareSend(subject, body)` reads a send's body once and draws its
+publication id; each `publish()` of it stores one message in ENVOY_NOTIFICATIONS under that id.
+Each `publish()` of an `agent` send first takes one charge of the sender budget through
+catch-up's `charge`, whether or not the deployment sets a rate, which only catch-up knows; nothing
+gives a charge back, and a send past the server's max payload is refused before its charge. A
+charge with no answer makes `publish()` answer `unavailable` with a one-second retry, and one the
+sender's empty budget refuses makes it answer `unavailable` with the reason `sender_rate_limited`
+and the wait until the budget holds one message again (`retryAfterMs`): nothing is published,
+and a `publish()` again after the wait goes under the same id, takes a charge of its own and is
+decided again. A stream at one of its limits that discards new messages makes `publish()` answer
+`refused` with the reason `store_full` and the `limit` it is at (`bytes`, `messages` or
+`messages_per_subject`): nothing is sent again and nothing the stream holds is dropped, and a
+`publish()` again once the stream has room stores the message under the same id.
+`follow(topics)` and `unfollow(topics)` change the context's follow set, each one change on the
+context's catch-up endpoint under one change id for retries after a lost answer, `unavailable` or
+recovery. Changes
+run in call order. A commit answer changes the library's follow set only once any registration
+under way has answered, since that registration sends the set it read at its start.
+
+A change refused `retired` or `unknown` takes a tail check first. A challenge is reported before
+the context registers again with its follow set still without the pending change. A registered
+tail answer needs no gap report. When a returned own commit belongs to a registration that was
+replaced, or an `unknown` refusal meets a registered tail answer, the library retries under a new
+change id. It retries only the topics that no later opposite call reversed.
+If none remain, a known own commit resolves the call unchanged, without applying its topics or
+adopting its historical registration pair. With an actual `unknown` refusal and no known operation
+commit, the call instead rejects with `NativeChangeRefused`, preserving that refusal. The refusal
+does not prove that the operation never committed historically. Other non-retry refusals and
+Services errors also reject with `NativeChangeRefused`.
+
+A tail check or a registration over a head that holds no registration answers a challenge. The context replaces
+no such state before its host reported it: the library hands its host the report and only after
+`applied` or `already-applied` registers again, under a new change id with `acknowledges` set to
+the challenge's binding. A registration refused `registration_moved`, which catch-up answers when
+another registration took the context since, commits nothing: the library reads a tail check
+flagged `registration_set`, then registers again under a new change id, acknowledging that
+check's challenge after its report, or with no `acknowledges` where the context is registered or
+gone. `endNativeSession` is the one operation that ends a session: it retires
+every context it is given and closes each connection, and reports a retirement refused `retired`
+or `unknown` with no tail check, no report and no registration again, while a context's `close()`
+only suspends it.
+`changeNativeScope(from, to)` moves a session to a new context, which reads its merged view up to
+its activation point while the old one is retired, a retirement refused either word taking the
+tail check and the registration again as a change does. A role mailbox the new context holds
+while the old one still works it is held at once but waits: the old context sends on the receipts
+it owes for it, and only once each is durable or ended does the new context read it from its
+claim's handled position and send receipts of it, while the new context's other mailboxes go on;
+the old context retires only after that, unless `endNativeSession` ends the session first.
+`returnToLegacy(contexts, delivery)` stops native delivery and builds the legacy relay's
+registration. Every time the library reads and every wait it arms goes through the `NativeClock`
+and `NativePeriods` its caller hands it (`systemClock` and `nativePeriods()` outside tests), so
+its tests drive a clock and wait on no real period, and every wire fact it uses comes from
+`@legion/contracts`.
+
+A host hands `startNativeSession` a `NativeHost`: `handle(copy)` shows and records one copy
+through the host's durable record and answers `applied`, `already-applied` or `wait`, only once
+that record is durable; the library has up to 16 such calls of the context's own copies out at
+once, started in stored order, writes their positions in that order, and after a `wait` starts no
+later copy until the retry period, when it calls again from the waiting copy. One inherited read
+can go out while the host waits, and no other until the host takes an item, so a same-principal
+predecessor's copy answered `wait` can come again in it and get a second `handle` call, which the
+record answers `already-applied`.
+`reportGap(gap)` does the same for a gap; its `reload` field does not make lost agent mail readable
+from Dispatch. A predecessor's retention gap item, which an inherited read sends in the place of
+that predecessor's copy that is not this session's, is reported once within a run as a
+`retention` gap of the predecessor's mailbox at the item's sequence, and the predecessor's progress
+passes it only after `applied` or `already-applied`; a run that stopped before catch-up stored
+that progress reports it again, with the same fields, and the host's record answers
+`already-applied`.
+A context's gap, a challenge's report or a `context_unknown` marker's, names the context (`ctx`)
+and the record key the host keeps it under (`recordKey`), and `context_retired` the retirement's
+sequence and stream; a challenge's report that answers `wait`, throws or is not answered within
+`hostAnswerWaitMs` is asked again after `hostRetryMs`. `contextIsNew(session, ctx, generationSeen)`
+is asked over a challenge over a missing head (a head key with no value, or the creation record),
+with the challenge's `generation_seen` or none: `new` lets the context register with no report,
+and the host records the begun registration before it answers so; `known` has the library report
+`context_unknown`; a call that throws or gets no answer is asked again. Once the host answered
+`new` in a run and the context sent the registration that followed, a challenge over the creation
+record in that run is over the one that registration wrote, which a commit catch-up refused leaves
+standing: the library asks nothing, reports nothing and registers again acknowledging it. A later
+run remembers none of it and asks again.
+`withheldCopies(session, ctx, count)` is told how many `withheld` gap items one catch-up request's
+frames held, in the place of copies whose project the context's token no longer lists.
+`waitsForNewerReader(copy)` is told of a copy that waits for a newer reader, and `follows()` names
+the topics the context's first registration takes as its follow set. The
+rest of `NativeSessionOptions` is the session id, the decoded token answer (`decodeTokenAnswer`), the
+connection's servers and credential, the clock, the periods, the random source, the live buffer's
+bound, the presence metadata, the handler of agent-stream control messages
+(`onAgentStreamControl`) and the granted role snapshots (`roles`). `counters()` counts every
+message the context dropped and every refusal it made.
 
 ## The listener's relay socket
 

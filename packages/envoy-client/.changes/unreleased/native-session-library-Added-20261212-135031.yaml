@@ -1,0 +1,88 @@
+kind: Added
+body: |-
+  `@legion/envoy-client/native`, the native session library: one session context on NATS, on a
+  connection in the session account. `startNativeSession` accepts the context's live frames,
+  reads through catch-up, writes its position and presence, and sends role receipts for the roles
+  it holds. Held roles use canonical claim snapshots bound to the session and process; their
+  ordered catch-up reads use the declared NATS wire rather than caller-supplied read callbacks.
+  Lease recovery refuses held or vacant answers at holder generation 0, retaining the pending
+  request until its timeout rather than acting on an unset generation.
+  Each copy and gap reaches the host's `NativeHost`; a copy the host must never see,
+  an agent-input copy the origin rule refuses (`agent_input_refused`) or one whose body holds no
+  envelope (`envelope_refused`: the format-first `decodeEnvelope` refuses it, or Go's
+  `Envelope.Validate` reads one of its text fields as blank), is dead-lettered, by its sequence,
+  its frame's `mailbox_stream_id` and its stored time to the nanosecond as `stored_at`, before its
+  position passes it; `copy_not_found` or
+  `bad_request` ends the dead letter, counted by its code and logged, and the copy passes with no
+  record; `retired` or `unknown` passes no copy, and the context registers again and meets it
+  again; and one whose session holds another mailbox identity than the frame's ends with no
+  outcome. A held role's is refused to the role service.
+  Explicit terminal refusals of inherited copies count as excluded in the successful read's
+  completed contiguous prefix, with no handled record or session position change, so a bounded
+  read can reach later good mail. A lost progress request leaves that prefix reportable.
+  A copy whose envelope names a newer
+  `format` waits for a newer reader with no receipt, dead letter or position move, counted and
+  reported once to `waitsForNewerReader`. A copy whose envelope's `source` the contracts'
+  `publisherSourceAllowed` refuses from its `Envoy-Origin-Subject` is refused the same way, with
+  the reason `forged_source`, and counted (`forgedSource`). Up to 16 of the context's own copies
+  are with the host at once, their `handle` calls started and their receipts written in stored
+  order; after a
+  `wait`, no later copy starts, and after the retry period the calls start again from the copy
+  that waited; one inherited read can go meanwhile, so a predecessor's copy answered `wait` can get
+  a second `handle` call, which the host answers `already-applied`. A catch-up `withheld` item
+  moves the position past the copy it stands for with no host call but one `withheldCopies` count
+  per request. A same-principal predecessor's retention gap item in an inherited read is reported
+  once within a run as a `retention` gap of that predecessor's mailbox at its sequence, and the
+  predecessor's progress passes it only after the host's `applied` or `already-applied`.
+  `prepareSend` refuses a body of no bytes (`empty`) and one that holds no such envelope or names
+  a newer format (`envelope`) before anything is charged
+  or published, and stores a send in ENVOY_NOTIFICATIONS under one publication id, each publish of
+  an `agent` send first taking one charge of the sender budget through catch-up's `charge`, which
+  nothing gives back, a charge with no answer or one the empty budget refuses answering the
+  retryable `unavailable`, the latter with the reason `sender_rate_limited` and its wait, and
+  publishing nothing, and a send to a stream at its limits is refused `store_full`, naming the
+  limit, with nothing retried, so the same send is stored under its id once the stream has room;
+  `follow` and `unfollow` change a context's follow set, each one change under a change id every
+  retry keeps, applied when its commit answer comes and one at a time in call order, and a change
+  refused `retired` or `unknown` runs the tail check before any registration again; a context
+  takes no live copy of its own subject before its activation point, the first registration
+  marker of its pair in force above the `mailbox_seq` its last `read_seq`-0 write kept and, after
+  a mailbox restore, above `restored_through`, never a `rebuild_complete`, and reads every
+  mailbox of its session through catch-up's merged view until then. A sibling copy excluded after
+  activation still reports its retention gap before later delivery or completed-read accounting,
+  waiting for the host without exposing the sibling payload. The position record's
+  `activated` lets a start whose tail answer names the record's identity and pair skip that view,
+  and an activated context that reads its own pair's marker again, a start whose tail answer
+  names another pair, and a tail check that names another pair start the view again, with a tail
+  check first, a write of the answer's pair and current first watermark at `read_seq` 0, and the
+  view's read only once that write is durable; an ordinary same-identity, same-pair tail answer
+  preserves the running view and its accounted progress. Fully accounted reads and quiet tail
+  checks refresh the service's returned `accounted_at` at most hourly while keeping the higher
+  `accounted_seq` from an earlier merged read; inherited reads move neither field;
+  `endNativeSession` retires every context of an ending session; and `changeNativeScope` and
+  `returnToLegacy` move a session to a new context or back to the legacy relay. A challenge over
+  the creation record that a context's own acknowledged registration wrote, after its host answered
+  `contextIsNew` with `new` in the same run, is neither asked about nor reported, and the context
+  registers again acknowledging it. A registration refused `registration_moved`, as an
+  acknowledged one is when another registration took its context since, reads a tail check
+  flagged `registration_set` and registers again under a new change id: acknowledging that
+  check's challenge after its report, or with no `acknowledges` where the context is registered or
+  gone. A held role's
+  ordered catch-up reads its mailbox in pages that fit the live buffer less a reserve for live
+  frames (`rolePage`), and a session whose live buffer cannot hold a page and its reserve is
+  refused at its start. Each hold at a new pair reads its mailbox once from the claim's handled
+  position with no host call, as do a reconnect and a new mailbox identity; a page is released only
+  once frames of as many sequences of its request as its answer's `frames` arrived, and the read
+  ends at a whole page with no frame whose `last_seq` is not above its position.
+  An unavailable page releases nothing and cancels its answer wait, then retries under a new id
+  from the released head after the full wire interval, using bounded timer arms without losing
+  live progress made during the wait.
+  A change of scope's new context reads and receipts a role
+  mailbox the old context still holds only once the old context has handed it over with each of
+  its receipts durable or ended; the old context retires after that. Every period and clock it
+  uses is its caller's (`NativeClock`, `nativePeriods`).
+  The codec-coverage census includes nested typed vector tables as well as flat sections and
+  checks that unused forms have no library-local codec path.
+time: 2026-12-12T13:50:31Z
+custom:
+  Issue: pr9105

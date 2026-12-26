@@ -9,11 +9,11 @@ import { leastAnswerFor } from "@legion/envoy-client/test/route-answers";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import {
   type ConnectionOptions,
-  ErrorCode,
+  errors,
   type NatsConnection,
-  NatsError,
-  connect as realConnect,
-} from "nats";
+  type Status,
+} from "@nats-io/nats-core";
+import { connect as realConnect } from "@nats-io/transport-node";
 
 type MessageHeaders = { readonly get: (name: string) => string };
 
@@ -178,23 +178,23 @@ export const natsState = {
   closedNames: [] as string[],
   connections: [] as { readonly close: () => Promise<void> }[],
   failConnects: 0,
-  failError: (): unknown => NatsError.errorForCode(ErrorCode.ConnectionRefused),
+  failError: (): unknown => new errors.ConnectionError("connection refused"),
   closeError: undefined as Error | undefined,
   connectionsClosed: false,
   realConnect: false,
   heldConnect: undefined as Promise<void> | undefined,
   drainHangs: false,
   drainStarted: false,
-  statusReaders: [] as ((status: { readonly type: string; readonly data: unknown }) => void)[],
+  statusReaders: [] as ((status: Status) => void)[],
   flushes: [] as string[][],
   heldFlush: undefined as Promise<void> | undefined,
   failFlushOnSubject: undefined as string | undefined,
   failFlushClosesConnection: false,
 };
 
-export function pushNatsStatus(type: string): void {
+export function pushNatsStatus(type: "reconnect" | "disconnect"): void {
   if (fromEndedRow()) return;
-  for (const read of natsState.statusReaders) read({ type, data: "" });
+  for (const read of natsState.statusReaders) read({ type, server: "stand-in" });
 }
 
 export const natsStandInConnect = async (options: {
@@ -256,9 +256,9 @@ export const natsStandInConnect = async (options: {
       }, 0);
     },
     status: () => {
-      const queued: { readonly type: string; readonly data: unknown }[] = [];
+      const queued: Status[] = [];
       let wake: (() => void) | undefined;
-      const reader = (status: { readonly type: string; readonly data: unknown }) => {
+      const reader = (status: Status) => {
         queued.push(status);
         wake?.();
         wake = undefined;
@@ -266,9 +266,7 @@ export const natsStandInConnect = async (options: {
       if (sameRow()) natsState.statusReaders.push(reader);
       return {
         [Symbol.asyncIterator]: () => ({
-          next: async (): Promise<
-            IteratorResult<{ readonly type: string; readonly data: unknown }>
-          > => {
+          next: async (): Promise<IteratorResult<Status>> => {
             for (;;) {
               if (closed) return { done: true, value: undefined };
               const status = queued.shift();
@@ -482,7 +480,7 @@ export function resetNatsStandIn(): void {
   relaySeq = 0;
   natsState.controlsByTopic.clear();
   natsState.failConnects = 0;
-  natsState.failError = () => NatsError.errorForCode(ErrorCode.ConnectionRefused);
+  natsState.failError = () => new errors.ConnectionError("connection refused");
   natsState.closeError = undefined;
   natsState.connectionsClosed = false;
   natsState.failSubscribes = 0;

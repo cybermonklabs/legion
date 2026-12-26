@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  The publisher-source lane table, which says from which subjects a copy whose envelope names a
+  source that only its publishers send may come: `publisherSourceAllowed(source, originSubject)`
+  (`@legion/contracts/envoy-native`) and its Go twin `native.PublisherSourceAllowed` take `agent`
+  and an envelope with no source from any subject, `dispatch` only from `notifications.dispatch.`
+  and `envoy.roles.v1.send.dispatch.`, `github` only from `notifications.github.` and
+  `notifications.ci.`, and a source with no row in `PUBLISHER_SOURCE_LANES` from none.
+  `FORGED_SOURCE_REASON` (`forged_source`) is the reason a library refuses such a copy with, and
+  `PUBLISHER_SOURCE_TABLE_VERSION` (1), which each change of a row raises, is the table's version.
+  Both languages run `fixtures/envoy-native/publisher-source.json`, which names the version it is
+  written for.
+time: 2026-12-23T01:00:02Z
+custom:
+    Issue: pr9105
