@@ -162,6 +162,29 @@ func TestCurrentSingleJobInventory(t *testing.T) {
 	if problems := singleJobInventoryProblems(t, text, RequiredChecks); len(problems) != 0 {
 		t.Fatalf("current ci.yaml and RequiredChecks disagree:\n%s", strings.Join(problems, "\n"))
 	}
+	const oomCheck = "name: Check for runner out-of-memory kills"
+	for _, row := range []struct {
+		name, old, replacement string
+		want                   []string
+	}{
+		{"wait for a different step", "wait: free-disk", "wait: never-started", []string{
+			`ci: step "wait never-started" has no RequiredChecks entry`,
+			`ci: RequiredChecks entry setup names absent step "wait free-disk"`,
+		}},
+		{"ignore a runner OOM", oomCheck, oomCheck + "\n        continue-on-error: true", []string{
+			`ci: RequiredChecks entry oom fails the group but step "Check for runner out-of-memory kills" continues on error`,
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			changed := strings.Replace(text, row.old, row.replacement, 1)
+			if changed == text {
+				t.Fatalf("control could not find %q in the current workflow", row.old)
+			}
+			if problems := singleJobInventoryProblems(t, changed, RequiredChecks); !slices.Equal(problems, row.want) {
+				t.Fatalf("inventory problems %q, want %q", problems, row.want)
+			}
+		})
+	}
 }
 
 func singleJobInventoryProblems(t *testing.T, text string, checks []Check) []string {
