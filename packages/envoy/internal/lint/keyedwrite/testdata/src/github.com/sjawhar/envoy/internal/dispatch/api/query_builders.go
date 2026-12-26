@@ -436,3 +436,14 @@ func queueDependentOption[T any](ctx context.Context, s *server, option dependen
 	promoted.Queue("select id from notes", wrapper{option})
 	_ = s.pool.SendBatchInOneTrip(ctx, &promoted)
 }
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/ci-attesters", Handler: (*server).oweCIAttesters})
+
+func (s *server) oweCIAttesters(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	stmt := "select check_states_owe_ci_attesters(array['P-1'])"
+	_ = s.pool.Exec(ctx, stmt)
+	var batch pgx.Batch
+	batch.Queue("select check_states_owe_ci_attesters(array['P-1'])")
+	_ = s.pool.SendBatchInOneTrip(ctx, &batch)
+}

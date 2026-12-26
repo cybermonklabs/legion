@@ -92,7 +92,10 @@ func NewPool(pool *pgxpool.Pool) *Pool {
 }
 
 func newPool(pool *pgxpool.Pool, sizes PoolSizes) *Pool {
-	tracer, _ := pool.Config().ConnConfig.Tracer.(pgx.BatchTracer)
+	var tracer pgx.BatchTracer
+	if pool != nil {
+		tracer, _ = pool.Config().ConnConfig.Tracer.(pgx.BatchTracer)
+	}
 	return &Pool{pool: pool, batchTracer: tracer, sizes: sizes}
 }
 

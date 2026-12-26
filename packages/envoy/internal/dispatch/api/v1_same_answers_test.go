@@ -502,6 +502,12 @@ func v1AnswerTargets(t *testing.T, world *driveWorld, state v1AnswerState, patte
 func dumpV1Row(t *testing.T, world *driveWorld, state v1AnswerState, route apiRoute, drive rowDrive, encoder *json.Encoder) int {
 	t.Helper()
 	row := "GET " + route.Pattern
+	cutVolatile := drive.volatile
+	if route.Pattern == "/api/v1/asks/open" {
+		cutVolatile = slices.DeleteFunc(slices.Clone(cutVolatile), func(member volatileMember) bool {
+			return member.path == "as_of" || member.path == "asks.*.age_seconds"
+		})
+	}
 	forms := []string{drive.target}
 	if route.Pattern == "/api/v1/inbox" {
 		forms = append(forms, drive.target+"?assignee=me", drive.target+"?project=$project")
@@ -537,6 +543,10 @@ func dumpV1Row(t *testing.T, world *driveWorld, state v1AnswerState, route apiRo
 			}
 			for _, credential := range credentials {
 				for _, cut := range []bool{false, true} {
+					volatile := drive.volatile
+					if cut {
+						volatile = cutVolatile
+					}
 					path := target.path
 					if cut {
 						separator := "?"
@@ -561,7 +571,7 @@ func dumpV1Row(t *testing.T, world *driveWorld, state v1AnswerState, route apiRo
 							}
 							deployRepos[got.Repo] = true
 						}
-						body, masked := maskV1Answer(t, response.Body.Bytes(), drive.volatile)
+						body, masked := maskV1Answer(t, response.Body.Bytes(), volatile)
 						if body == nil {
 							body = []byte{}
 						}

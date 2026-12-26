@@ -92,6 +92,8 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 			option(414, "queueOptions"),
 			option(430, "queueDependentOption"),
 			option(437, "queueDependentOption"),
+			fmt.Sprintf("%s: internal/dispatch/api/query_builders.go:445: keyedwrite: a keyed route's handler reaches, in api.server.oweCIAttesters, a bare write: select check_states_owe_ci_attesters(array['p-1'])", root),
+			fmt.Sprintf("%s: internal/dispatch/api/query_builders.go:448: keyedwrite: a keyed route's handler reaches, in api.server.oweCIAttesters, a bare write: select check_states_owe_ci_attesters(array['p-1'])", root),
 		)
 	}
 	slices.Sort(want)
