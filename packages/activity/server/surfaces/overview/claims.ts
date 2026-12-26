@@ -7,6 +7,7 @@ import {
   readHostCoverage,
   type SelectionRead,
 } from "../../selection";
+import { deploysSurface } from "./deploys";
 import { type Claims, laggingHost } from "./figures";
 
 /**
@@ -134,6 +135,7 @@ export function readOverviewSources(
     sessions,
     overview: preparationState(preparation, read, observedAt),
     pulls: preparationState(surfacePreparation(db, "pulls"), read, observedAt),
+    deploys: preparationState(surfacePreparation(db, deploysSurface), read, observedAt),
     hosts: sessions.state === "current" && hosts ? readHostCoverage(db, read, hosts()) : [],
     refreshError: read.receipt.refreshError,
   };
@@ -206,12 +208,17 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     state: "missing",
     reason: "the issue rows that hold them were not read",
   };
+  const deploys: SourceState = sources.deploys ?? {
+    state: "missing",
+    reason: "the last refresh did not prepare it",
+  };
   const { to, checkpoint, retainedFrom } = context;
   const listsStart = Math.min(context.from, checkpoint ?? context.from);
   const workData = gap(overview, "The work data", to);
   const checkinData = gap(overview, "The check-in data", to, listsStart);
   const pullData = gap(pulls, "The pull request data", to);
   const pullLists = gap(pulls, "The pull request data", to, listsStart);
+  const productionData = gap(deploys, "The production data", to, listsStart);
   const hourData = gap(hours, "The agent hours", to, listsStart);
   const noSessions =
     sessions.state === "current"
@@ -251,6 +258,12 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     ]
       .filter((text) => text !== null)
       .join(" ") || null;
+  const notPlaced =
+    sources.productionNotKnown && sources.productionNotKnown.merges > 0
+      ? `${count(sources.productionNotKnown.merges)} merges are not known: ${sources.productionNotKnown.reasons
+          .map((entry) => `${entry.reason} (${count(entry.merges)})`)
+          .join("; ")}.`
+      : null;
 
   const figure = (
     source: string,
@@ -311,6 +324,12 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
       pullLists,
       unknownPulls,
     ]),
+    production: figure(
+      `${pullRequests} and deploy records`,
+      [pulls, deploys],
+      noIssues ?? missing(pulls, pullData) ?? missing(deploys, productionData),
+      [pullLists, productionData, notPlaced]
+    ),
     finished: pageRecords,
     records: pageRecords,
     checkpoint: figure(
