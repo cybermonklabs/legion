@@ -347,6 +347,8 @@ def _require_barrier_census_source(name, srcs, importpath):
     # A dropped source is not in nogo's typed or ignored files.
     table = "barrier_census.go"
     if native.glob([table], allow_empty = True):
+        # The census label names this file, not a rule with the same name.
+        native.exports_files([table], visibility = ["//visibility:private"])
         label = native.package_relative_label(":" + table)
         if type(srcs) not in ("list", "tuple") or not any([native.package_relative_label(src) == label for src in srcs]):
             fail("%s must include its barrier_census.go in srcs unconditionally" % _label(name))
