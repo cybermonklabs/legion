@@ -185,29 +185,43 @@ BOARD_TELEMETRY = [
     "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
 ]
 
+ISSUE_SURFACE_GROUPS = {
+    "api_issue_surface_test": ["TestIssueSurfaceHidesUnseenIssuesUnderRLS"],
+    "api_issue_write_refusals_test": [
+        "TestForeignChildRefusalHidesPrivateKeysFromViewerWithoutProject",
+        "TestIssueWriteBodyTargetsStayMissingBeforeOtherInvalidFields",
+        "TestIssueWriteOwnerRulesAreRequired",
+        "TestIssueWriteSurfaceHidesUnseenTargetsUnderRLS",
+    ],
+    "api_issue_ancestor_events_test": ["TestIssueAndClaimWriteEventsKeepTheWholeHiddenAncestorChain"],
+    "api_issue_stored_inheritance_test": ["TestIssueWriterVisibilityDoesNotChangeStoredInheritance"],
+    "api_issue_owner_effects_test": [
+        "TestHiddenIssueEdgesRemainInEventsAndLeaveProjectedChangeAnswers",
+        "TestIssueOwnerOperationsPreserveHiddenChecksAndEffects",
+        "TestIssueRankMovesKeepHiddenGlobalNeighboursAndTiedRows",
+        "TestListedIssueCloseKeepsItsAdmittedPrechecks",
+        "TestNewIssueRankCountsVisibleDescendantsAcrossAHiddenBranch",
+        "TestStatusChangeConflictsAndCascadesProjectHiddenBranches",
+        "TestStatusChangeReplayProjectsRelationshipsWithTheCurrentViewer",
+    ],
+    "api_issue_read_inheritance_test": [
+        "TestARowSecurityRefusalAnswersAsAMissingRow",
+        "TestIssueAdvancesKeepHiddenInheritanceUnderRLS",
+        "TestIssueHistoryKeepsHiddenInheritanceUnderRLS",
+        "TestIssueMapLinksHaveTwoVisibleEnds",
+        "TestIssueProjectionPreservesTheCallersRelationshipSlices",
+    ],
+    "api_issue_kept_relationships_test": ["TestKeptIssueRepliesFilterRelationshipsMadePrivate"],
+    "api_issue_kept_projection_test": [
+        "TestKeptIssueRepliesOmitUnverifiedRelationshipArrays",
+        "TestKeptStatusChangeRepliesOmitChildrenMadePrivate",
+    ],
+}
+
 ISSUE_SURFACE = [
-    "TestARowSecurityRefusalAnswersAsAMissingRow",
-    "TestForeignChildRefusalHidesPrivateKeysFromViewerWithoutProject",
-    "TestHiddenIssueEdgesRemainInEventsAndLeaveProjectedChangeAnswers",
-    "TestIssueAdvancesKeepHiddenInheritanceUnderRLS",
-    "TestIssueAndClaimWriteEventsKeepTheWholeHiddenAncestorChain",
-    "TestIssueHistoryKeepsHiddenInheritanceUnderRLS",
-    "TestIssueMapLinksHaveTwoVisibleEnds",
-    "TestIssueOwnerOperationsPreserveHiddenChecksAndEffects",
-    "TestIssueProjectionPreservesTheCallersRelationshipSlices",
-    "TestIssueRankMovesKeepHiddenGlobalNeighboursAndTiedRows",
-    "TestIssueSurfaceHidesUnseenIssuesUnderRLS",
-    "TestIssueWriteBodyTargetsStayMissingBeforeOtherInvalidFields",
-    "TestIssueWriteOwnerRulesAreRequired",
-    "TestIssueWriteSurfaceHidesUnseenTargetsUnderRLS",
-    "TestIssueWriterVisibilityDoesNotChangeStoredInheritance",
-    "TestKeptIssueRepliesFilterRelationshipsMadePrivate",
-    "TestKeptIssueRepliesOmitUnverifiedRelationshipArrays",
-    "TestKeptStatusChangeRepliesOmitChildrenMadePrivate",
-    "TestListedIssueCloseKeepsItsAdmittedPrechecks",
-    "TestNewIssueRankCountsVisibleDescendantsAcrossAHiddenBranch",
-    "TestStatusChangeConflictsAndCascadesProjectHiddenBranches",
-    "TestStatusChangeReplayProjectsRelationshipsWithTheCurrentViewer",
+    test
+    for tests in ISSUE_SURFACE_GROUPS.values()
+    for test in tests
 ]
 
 ISSUE_SNAPSHOT = [
@@ -703,8 +717,7 @@ go_test_part(
         shared = True,
         tags = _API_PART_TAGS,
     )
-    for name, tests in [
-        ("api_issue_surface_test", ISSUE_SURFACE),
+    for name, tests in ISSUE_SURFACE_GROUPS.items() + [
         ("api_issue_snapshot_test", ISSUE_SNAPSHOT),
     ] + REQUEST_COMPATIBILITY.items()
 ]

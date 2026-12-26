@@ -568,7 +568,7 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v1/issues/{key}/references", kinds: every(),
 			target: func(f *scopedReadFixture) string { return "/api/v1/issues/" + f.target + "/references" },
 			texts:  []scopedTextAt{{path: "links[].node"}, {path: "linked_from[].node"}}, expect: mentioning, etag: true},
-		{route: "/api/v1/issues/{key}/references", form: "incoming disclosure", kinds: every(),
+		{route: "/api/v1/issues/{key}/references", form: "paged incoming links", kinds: every(),
 			target: func(f *scopedReadFixture) string {
 				return "/api/v1/issues/" + f.target + "/references?direction=in&limit=200"
 			},
@@ -668,7 +668,7 @@ var scopedReadForms = map[string][]string{
 	"GET /api/v1/search":                  {"", "at a cut"},
 	"GET /api/v1/search/results":          {"", "one kind", "at a cut"},
 	"GET /api/v2/search-results":          {"", "one kind"},
-	"GET /api/v1/issues/{key}/references": {"", "incoming disclosure"},
+	"GET /api/v1/issues/{key}/references": {"", "paged incoming links"},
 	"GET /api/v2/issues/{key}/references": {"linked from"},
 	"GET /api/v1/people/{login}/nodes":    {""},
 	"GET /api/v2/nodes":                   {"a person"},

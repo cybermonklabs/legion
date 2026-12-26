@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -55,7 +56,7 @@ func TestLegionCIRunAloneDoesNotPassACheck(t *testing.T) {
 		for _, job := range []string{"ci", "lint"} {
 			block := ciOKCheckOf(issue.Key, job)
 			derived := ciOKDerived(t, served, issue.Key, block)
-			states, err := checkStatesCIAt(t.Context(), served.deps.ciEvidence(), served.deps.DispatchChecks, checkStateHead{
+			states, err := checkStatesCIAt(store.WithSystemWork(t.Context()), served.deps.ciEvidence(), served.deps.DispatchChecks, checkStateHead{
 				repo: repo, sha: headCommit, checks: []displaymodel.CheckBlock{block}, pullRequests: []checkStatePullRequest{{number: 70}},
 			})
 			if err != nil {
