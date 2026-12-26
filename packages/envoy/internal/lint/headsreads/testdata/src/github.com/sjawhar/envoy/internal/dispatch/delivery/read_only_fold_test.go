@@ -64,6 +64,12 @@ var resultsHeadsReads = []resultsHeadsRead{
 	{read: "privatePlainCanonicalQuery", function: "privatePlainCanonicalOwner", statement: "privatePlainCanonicalQuery"},
 	{read: "OmittedOwnerCanonical", function: "OmittedOwnerCanonical", statement: "omittedOwnerCanonicalQuery"},
 	{read: "omittedOwnerDerivedQuery", function: "OmittedOwnerComposition", statement: "omittedOwnerDerivedQuery"},
+	{read: "blankSiblingCanonicalQuery", function: "blankSiblingCanonicalOwner", statement: "blankSiblingCanonicalQuery"},
+	{read: "BlankClosureCanonical", function: "BlankClosureCanonical", statement: "blankClosureCanonicalQuery"},
+	{read: "blankClosureDerivedQuery", function: "BlankClosureOwner", statement: "blankClosureDerivedQuery"},
+	{read: "omittedPlainCanonicalQuery", function: "omittedPlainCanonicalOwner", statement: "omittedPlainCanonicalQuery"},
+	{read: "MixedInheritedCanonical", function: "MixedInheritedCanonical", statement: "mixedInheritedCanonicalQuery"},
+	{read: "mixedInheritedDerivedQuery", function: "mixedInheritedOwner", statement: "mixedInheritedDerivedQuery"},
 	{read: "NoSuchRead", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery"}, // want `^headsreads: resultsHeadsReads names the read NoSuchRead, which the package does not declare$`
 	{read: "landingQuery", function: "NoSuchFunction", statement: "landingQuery"},                     // want `^headsreads: the read landingQuery names its function NoSuchFunction, which is no function of the package$`
 	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "noStatement"},                        // want `^headsreads: the read HeadStoredAt names its statement "noStatement", which is no constant or variable of the package$`
