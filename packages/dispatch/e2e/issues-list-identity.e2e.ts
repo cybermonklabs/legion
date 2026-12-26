@@ -143,7 +143,9 @@ test("returning to the Issues page reads one page, however deep the reader scrol
 
   reads.length = 0;
   await page.getByRole("link", { name: /^Priorities/ }).click();
-  await expect(page).toHaveURL(/\/priorities$/);
+  // The reader has left only once the page they asked for is drawn: a reader who turns back inside
+  // the same frame never left, and keeps what they had.
+  await expect(page.getByRole("heading", { name: "Priorities", level: 1 })).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(/\/issues$/);
   await expect(page.getByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
@@ -154,12 +156,12 @@ test("returning to the Issues page reads one page, however deep the reader scrol
   await expect(page.getByText("101 open issues in board order.", { exact: true })).toBeVisible();
   reads.length = 0;
   await page.getByRole("link", { name: /^Priorities/ }).click();
-  await expect(page).toHaveURL(/\/priorities$/);
+  await expect(page.getByRole("heading", { name: "Priorities", level: 1 })).toBeVisible();
   await page
     .getByRole("navigation", { name: "Navigation" })
     .getByRole("link", { name: /^Issues\b/ })
     .click();
   await expect(page).toHaveURL(/\/issues$/);
   await expect(page.getByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
-  expect(reads).toEqual(["0", "100", "0"]);
+  expect(reads).toEqual(["0"]);
 });

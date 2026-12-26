@@ -127,7 +127,7 @@ test("an identity read that fails after an account change never draws the reader
     queryClient,
     whoAmI: async () => {
       whoAmICalls += 1;
-      if (whoAmICalls > 1) throw new ApiError(503, "INTERNAL", "Read failed");
+      if (whoAmICalls > 1) throw new ApiError(503, { code: "INTERNAL", error: "Read failed" });
       return { event_head: "0", kind: "user", login: "alice" };
     },
   });
