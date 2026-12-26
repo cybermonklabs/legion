@@ -222,3 +222,67 @@ test("an identity refresh that learns the new reader before the signal arrives d
     app.teardown();
   }
 });
+
+test("neither an answer kept from before the change nor one that lands after it shows a row of the reader who left", async () => {
+  window.localStorage.setItem(ALICE_PREVIEW, "on");
+  window.localStorage.setItem(BOB_PREVIEW, "on");
+  let login = "alice";
+  const late = Promise.withResolvers<void>();
+  const landed: string[] = [];
+  answerRequests(
+    http.get("/api/v2/issues", async () => {
+      const who = login;
+      // Alice's second read is still on its way when Bob signs in, and lands after he is drawn.
+      if (who === "alice" && landed.length === 1) await late.promise;
+      landed.push(who);
+      return Response.json({ items: ROWS[who], limit: 100, offset: 0, total: ROWS[who].length });
+    })
+  );
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const app = renderApp({
+    at: "/issues",
+    queryClient,
+    whoAmI: async () => ({ event_head: "0", kind: "user", login }),
+  });
+  const tab = new BroadcastChannel("dispatch-sign-in");
+  try {
+    expect(await screen.findByText("2 open issues in board order.")).toBeVisible();
+
+    // An account-dependent read of Alice's that no page of hers cleans up, kept from before.
+    queryClient.setQueryData(["inbox"], { items: ["Alice's inbox row"] });
+    // A second read of Alice's list, held on its way.
+    await act(async () => {
+      void queryClient.refetchQueries({ queryKey: ["issues-across", "alice", "open-rank"] });
+      await Promise.resolve();
+    });
+
+    login = "bob";
+    act(() => {
+      tab.postMessage("bob");
+    });
+    expect(await screen.findByText("1 open issue in board order.")).toBeVisible();
+
+    // Now Alice's held read lands, under her name, after Bob is drawn.
+    await act(async () => {
+      late.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(landed).toContain("alice"));
+
+    expect(screen.queryByText("2 open issues in board order.")).toBeNull();
+    expect(screen.queryByText("Work AA-1")).toBeNull();
+    expect(screen.queryByText("Work AA-2")).toBeNull();
+    expect(queryClient.getQueryData(["inbox"])).toBeUndefined();
+    expect(
+      queryClient
+        .getQueryCache()
+        .findAll()
+        .map((query) => query.queryKey)
+        .filter((key) => key[0] === "issues-across" && key[1] === "alice")
+    ).toEqual([]);
+  } finally {
+    late.resolve();
+    tab.close();
+    app.teardown();
+  }
+});
