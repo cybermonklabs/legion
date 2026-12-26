@@ -156,7 +156,9 @@ describe("readDocumentBlocks", () => {
 
   test("a project with no document of that name has none: a first upload", async () => {
     const { fetchImpl } = dispatch((path) =>
-      path === "/api/v1/projects/CORE/artifacts?unlinked=true" ? json([]) : undefined
+      path.startsWith("/api/v2/projects/CORE/artifacts?")
+        ? json({ items: [], limit: 200, offset: 0, total: 0 })
+        : undefined
     );
     const client = new DispatchClient(SERVER, CREDENTIAL, fetchImpl);
     expect(await readDocumentBlocks(client, { project: "CORE", artifact: "new.md" }, context)).toBe(

@@ -427,7 +427,16 @@ const TABLE: readonly TableRow[] = [
   {
     routes: ["GET /api/v1/projects/{key}/artifacts"],
     kind: "answers",
-    calledBy: [
+    calledAtACutBy: [
+      "read: --project",
+      "read: a project document's summary",
+      "doc-read: a project document",
+    ],
+  },
+  {
+    routes: ["GET /api/v2/projects/{key}/artifacts"],
+    kind: "no history",
+    calledAtThePresentBy: [
       "read: --project",
       "read: a project document's summary",
       "doc-read: a project document",
@@ -772,6 +781,29 @@ function answerFor(
       return answer(ISSUE_ARTIFACTS.find((candidate) => candidate.slug === params.slug));
     case "GET /api/v1/projects/{key}/artifacts":
       return Response.json(PROJECT_ARTIFACTS);
+    case "GET /api/v2/projects/{key}/artifacts": {
+      const reference = query.get("reference");
+      const matching = PROJECT_ARTIFACTS.filter(
+        (artifact) =>
+          reference === null ||
+          artifact.id === reference ||
+          artifact.slug === reference ||
+          artifact.name === reference
+      );
+      return Response.json({
+        items: matching.map(({ versions, ...artifact }) => ({
+          ...artifact,
+          latest_version: 1,
+          latest_version_at: AT,
+          latest_version_size: null,
+          version_count: versions.length,
+          unsettled: null,
+        })),
+        limit: 200,
+        offset: 0,
+        total: matching.length,
+      });
+    }
     case "GET /api/v1/projects/{key}/artifacts/{slug}":
       return answer(
         PROJECT_ARTIFACTS.find((candidate) => candidate.slug === params.slug) ??

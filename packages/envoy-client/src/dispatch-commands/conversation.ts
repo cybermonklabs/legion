@@ -56,11 +56,14 @@ export async function resolveCommentArgument(
   tool: string,
   reference: string,
   client: DispatchClient
-): Promise<{ readonly id: string; readonly document?: Artifact }> {
+): Promise<{
+  readonly id: string;
+  readonly document?: Pick<Artifact, "id" | "project" | "slug">;
+}> {
   const ref = reference.startsWith("dispatch://") ? parseDispatchRef(reference) : null;
   if (ref === null) return { id: reference };
   let id = reference;
-  let document: Artifact | undefined;
+  let document: Pick<Artifact, "id" | "project" | "slug"> | undefined;
   if (ref.owner.kind === "issue") {
     const issueKey = ref.owner.issue;
     id = await resolveIdPrefix(tool, "comment", ref.id, refOwnerName(ref), () =>

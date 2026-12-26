@@ -379,7 +379,7 @@ function ActionsGroup({
 export interface ApprovalChipProps {
   actionsDocument?: string;
   approve?: boolean;
-  artifact: Artifact;
+  artifact: Pick<Artifact, "approval" | "id" | "issue_key" | "name" | "project" | "slug">;
   variant?: "header" | "list";
   showActions?: boolean;
   layout?: "contents" | "inline";
@@ -391,7 +391,7 @@ export interface ApprovalChipProps {
 }
 
 interface DocumentReview {
-  readonly artifact: Artifact;
+  readonly artifact: ApprovalChipProps["artifact"];
   readonly input: CreateArtifactReviewInput;
   readonly refusalKey: string;
   readonly at?: FormRefusalPress;

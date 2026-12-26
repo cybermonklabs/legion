@@ -1421,9 +1421,14 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   );
   const api = createApiClient(stub.fetch);
 
-  await api.listProjectArtifacts("CORE");
-  await api.listProjectArtifacts("CORE", { unlinked: true });
-  await api.listProjectArtifacts("CORE", { include_deleted: true });
+  await api.listProjectArtifacts("CORE", { issue: "none", limit: 200, offset: 0 });
+  await api.listProjectArtifacts("CORE", { issue: "none", limit: 200, offset: 200 });
+  await api.listProjectArtifacts("CORE", {
+    issue: "none",
+    include_deleted: true,
+    limit: 200,
+    offset: 0,
+  });
   await api.uploadArtifact(
     { project: "CORE" },
     { content: "# Design notes\n", name: "Design notes" },
@@ -1440,9 +1445,9 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   await api.getIssueReferences("CORE-1");
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["GET", "/api/v1/projects/CORE/artifacts"],
-    ["GET", "/api/v1/projects/CORE/artifacts?unlinked=true"],
-    ["GET", "/api/v1/projects/CORE/artifacts?include_deleted=true"],
+    ["GET", "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=0"],
+    ["GET", "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=200"],
+    ["GET", "/api/v2/projects/CORE/artifacts?issue=none&include_deleted=true&limit=200&offset=0"],
     ["POST", "/api/v1/projects/CORE/artifacts"],
     ["GET", "/api/v1/projects/CORE/artifacts/design-notes"],
     ["GET", "/api/v1/projects/CORE/artifacts/design%20notes.md/summary"],

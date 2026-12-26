@@ -9,7 +9,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { Artifact, ArtifactUploadResponse } from "../../api/types";
+import type { Artifact, ArtifactUploadResponse, ArtifactV2 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DocumentList } from "./DocumentList";
 
@@ -43,6 +43,19 @@ function document(overrides: Partial<Artifact> = {}): Artifact {
   };
 }
 
+function summary(overrides: Partial<ArtifactV2> = {}): ArtifactV2 {
+  const { versions, ...artifact } = document();
+  return {
+    ...artifact,
+    latest_version: 1,
+    latest_version_at: "2026-09-10T00:05:00Z",
+    latest_version_size: null,
+    version_count: versions?.length ?? 0,
+    unsettled: null,
+    ...overrides,
+  };
+}
+
 function Location() {
   return <output data-testid="location">{useLocation().pathname}</output>;
 }
@@ -56,8 +69,19 @@ function uploadResponse() {
   return { artifact, version };
 }
 
-function renderList(artifacts: Artifact[]) {
-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue(artifacts);
+function renderList(artifacts: ArtifactV2[]) {
+  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockImplementation(
+    async (_key, query) => {
+      const offset = query.offset ?? 0;
+      const limit = query.limit ?? 50;
+      return {
+        items: artifacts.slice(offset, offset + limit),
+        limit,
+        offset,
+        total: artifacts.length,
+      };
+    }
+  );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
@@ -70,18 +94,38 @@ function renderList(artifacts: Artifact[]) {
   return { listProjectArtifacts, queryClient, view };
 }
 
-test("Documents requests unlinked project artifacts and links a document to its project page", async () => {
-  const { listProjectArtifacts, view } = renderList([document()]);
+test("Documents reads every project page and links a document to its project page", async () => {
+  const documents = [
+    ...Array.from({ length: 200 }, (_, index) =>
+      summary({ id: `other-${index}`, slug: `other-${index}`, name: `Other ${index}` })
+    ),
+    summary({
+      approval: { state: "approved", latest_version: 2, version: 2, carries_version: null },
+      latest_version: 2,
+      latest_version_at: "2026-09-11T00:05:00Z",
+      version_count: 2,
+    }),
+  ];
+  const { listProjectArtifacts, view } = renderList(documents);
 
   try {
     const unlinked = await screen.findByRole("listitem", { name: /Design notes/ });
     expect(unlinked).toHaveTextContent("doc");
     expect(unlinked.querySelector("time")).not.toBeNull();
+    expect(unlinked.querySelector("time")).toHaveAttribute("dateTime", "2026-09-11T00:05:00Z");
+    expect(unlinked).toHaveTextContent("Approved");
+    expect(screen.getAllByRole("listitem").map((row) => row.getAttribute("aria-label"))).toEqual([
+      ...Array.from({ length: 200 }, (_, index) => `Other ${index}`),
+      "Design notes",
+    ]);
     expect(screen.getByRole("link", { name: "Design notes" })).toHaveAttribute(
       "href",
       "/projects/CORE/documents/design-notes"
     );
-    expect(listProjectArtifacts).toHaveBeenCalledWith("CORE", { unlinked: true });
+    expect(listProjectArtifacts.mock.calls).toEqual([
+      ["CORE", { issue: "none", limit: 200, offset: 0 }],
+      ["CORE", { issue: "none", limit: 200, offset: 200 }],
+    ]);
   } finally {
     view.unmount();
     listProjectArtifacts.mockRestore();
@@ -89,19 +133,33 @@ test("Documents requests unlinked project artifacts and links a document to its 
 });
 
 test("a document's row names its latest version's stored size", async () => {
-  const [first] = document().versions ?? [];
-  if (first === undefined) {
-    throw new Error("document fixture requires a version");
-  }
-  const latest = { ...first, number: 2, size: 1_048_475 };
   const { listProjectArtifacts, view } = renderList([
-    document({ versions: [{ ...latest, number: 1, size: 12 }, latest] }),
+    summary({ latest_version: 2, version_count: 2, latest_version_size: 1_048_475 }),
   ]);
 
   try {
     const row = await screen.findByRole("listitem", { name: /Design notes/ });
     expect(row).toHaveTextContent("1023.9 KB");
     expect(row.textContent).not.toContain("12 B");
+  } finally {
+    view.unmount();
+    listProjectArtifacts.mockRestore();
+  }
+});
+
+test("a document without a latest version uses its creation time and omits a size", async () => {
+  const { listProjectArtifacts, view } = renderList([
+    summary({
+      latest_version: null,
+      latest_version_at: null,
+      latest_version_size: null,
+      version_count: 0,
+    }),
+  ]);
+  try {
+    const row = await screen.findByRole("listitem", { name: /Design notes/ });
+    expect(row.querySelector("time")).toHaveAttribute("dateTime", "2026-09-10T00:00:00Z");
+    expect(row).not.toHaveTextContent(" · ");
   } finally {
     view.unmount();
     listProjectArtifacts.mockRestore();
@@ -165,7 +223,6 @@ test("New document answered KEY_COMMITTED closes the form, says it was made, and
 
     await user.click(screen.getByRole("button", { name: "New document" }));
     expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Title" }).value).toBe("");
-    // An empty form submitted on its own, which no control of it offers: Create is disabled.
     fireEvent.submit(screen.getByRole("form", { name: "New document" }));
     await tick(20);
     expect(uploadArtifact).toHaveBeenCalledTimes(1);
@@ -179,7 +236,7 @@ test("New document answered KEY_COMMITTED closes the form, says it was made, and
 
 test("New document refuses a title the project already holds, as a name and as a slug", async () => {
   const user = userEvent.setup();
-  const { listProjectArtifacts, view } = renderList([document()]);
+  const { listProjectArtifacts, view } = renderList([summary()]);
   const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(uploadResponse());
 
   try {
@@ -210,7 +267,6 @@ test("New document refuses a title the project already holds, as a name and as a
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a New document over a title Dispatch holds reads the blank write's refusal", async () => {
   const user = userEvent.setup();
   const { listProjectArtifacts, view } = renderList([]);
@@ -238,7 +294,6 @@ test("a New document over a title Dispatch holds reads the blank write's refusal
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a New document the reader stopped says what pressing Create again does", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();

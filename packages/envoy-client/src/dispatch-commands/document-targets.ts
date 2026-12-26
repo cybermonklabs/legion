@@ -1,6 +1,6 @@
 import type { Artifact, ArtifactBlock } from "@legion/contracts";
 import { commandLine } from "../dispatch-command";
-import type { AsOfRead, DispatchClient, DocumentRead } from "../dispatch-http";
+import type { AsOfRead, DispatchClient, DocumentArtifact, DocumentRead } from "../dispatch-http";
 import { dispatchDocumentRef, type Owner } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
 import { orLeftOut, type Reading } from "./as-of";
@@ -19,11 +19,11 @@ import { normalizeUUID } from "./refs";
 import { newestVersion } from "./uploaded-file";
 
 function artifactByReference(
-  artifacts: readonly Artifact[],
+  artifacts: readonly DocumentArtifact[],
   artifactReference: string,
   owner: Owner,
   canonical: boolean
-): Artifact {
+): DocumentArtifact {
   const bySlug = artifacts.find((candidate) => candidate.slug === artifactReference);
   if (canonical && bySlug !== undefined) return bySlug;
   const byId = artifacts.find((candidate) => candidate.id === artifactReference);
@@ -42,23 +42,23 @@ function artifactByReference(
 
 async function liveOrDeletedByReference(
   client: DispatchClient,
-  artifacts: readonly Artifact[],
+  artifacts: readonly DocumentArtifact[],
   reference: string,
   owner: Owner,
   { canonical, deleted, read }: { canonical: boolean; deleted: boolean; read: AsOfRead },
-  withDeleted: () => Promise<readonly Artifact[]>
-): Promise<Artifact> {
+  withDeleted: () => Promise<readonly DocumentArtifact[]>
+): Promise<DocumentArtifact> {
   try {
     return artifactByReference(artifacts, reference, owner, canonical);
   } catch (error) {
     if (!(error instanceof DocumentNotFoundError)) throw error;
-    let listed: readonly Artifact[];
+    let listed: readonly DocumentArtifact[];
     try {
       listed = await withDeleted();
     } catch (failed) {
       throw deleted ? failed : error;
     }
-    let found: Artifact;
+    let found: DocumentArtifact;
     try {
       found = artifactByReference(listed, reference, owner, canonical);
     } catch (unfound) {
@@ -71,20 +71,23 @@ async function liveOrDeletedByReference(
 export function listWithDeleted(
   client: DispatchClient,
   owner: Owner,
-  read: AsOfRead = {}
-): Promise<readonly Artifact[]> {
+  read: AsOfRead = {},
+  reference?: string
+): Promise<readonly DocumentArtifact[]> {
   const withDeleted = { includeDeleted: true };
   return owner.kind === "project"
-    ? client.listProjectArtifacts(owner.project, true, read, withDeleted)
+    ? read.asOf === undefined
+      ? client.listProjectDocuments(owner.project, { ...withDeleted, reference })
+      : client.listProjectArtifacts(owner.project, true, read, withDeleted)
     : client.listIssueArtifacts(owner.issue, read, withDeleted);
 }
 
 interface FoundDocument {
-  readonly artifact: Artifact;
+  readonly artifact: DocumentArtifact;
   readonly retired: boolean;
 }
 
-function listedDocument(artifact: Artifact): FoundDocument {
+function listedDocument(artifact: DocumentArtifact): FoundDocument {
   return { artifact, retired: false };
 }
 
@@ -123,7 +126,7 @@ async function documentByWholeId(
   client: DispatchClient,
   reference: string,
   read: AsOfRead,
-  owns: (artifact: Artifact) => boolean
+  owns: (artifact: Pick<Artifact, "issue_key" | "project">) => boolean
 ): Promise<FoundDocument | undefined> {
   if (normalizeUUID(reference) !== reference) return undefined;
   const found = await readOneDocument(
@@ -188,7 +191,10 @@ function resolvedDocument(
   };
 }
 
-function routeSettlesBareReference(routed: Artifact, reference: string): boolean {
+function routeSettlesBareReference(
+  routed: Pick<Artifact, "id" | "slug">,
+  reference: string
+): boolean {
   return (
     routed.id === reference || (routed.slug === reference && normalizeUUID(reference) === undefined)
   );
@@ -227,7 +233,10 @@ export async function resolveArtifact(
     ) {
       return resolvedDocument(owner, routed);
     }
-    const unlinked = await client.listProjectArtifacts(owner.project, true, read);
+    const unlinked =
+      read.asOf === undefined
+        ? await client.listProjectDocuments(owner.project, { reference: artifactReference })
+        : await client.listProjectArtifacts(owner.project, true, read);
     const artifacts =
       routed === undefined
         ? unlinked
@@ -245,17 +254,33 @@ export async function resolveArtifact(
         )
       : undefined;
     const candidates = identified === undefined ? artifacts : [identified.artifact, ...artifacts];
-    const artifact =
-      checkedWholeId && !deleted
-        ? artifactByReference(candidates, artifactReference, owner, canonical)
-        : await liveOrDeletedByReference(
-            client,
-            candidates,
-            artifactReference,
-            owner,
-            { canonical, deleted, read },
-            () => listWithDeleted(client, owner, read)
-          );
+    let artifact: DocumentArtifact;
+    try {
+      artifact =
+        checkedWholeId && !deleted
+          ? artifactByReference(candidates, artifactReference, owner, canonical)
+          : await liveOrDeletedByReference(
+              client,
+              candidates,
+              artifactReference,
+              owner,
+              { canonical, deleted, read },
+              () => listWithDeleted(client, owner, read, artifactReference)
+            );
+    } catch (error) {
+      if (read.asOf !== undefined || !(error instanceof DocumentNotFoundError)) throw error;
+      const ordinary = await client.listProjectDocuments(owner.project);
+      const documents =
+        routed === undefined
+          ? ordinary
+          : [
+              routed.artifact,
+              ...ordinary.filter((candidate) => candidate.id !== routed.artifact.id),
+            ];
+      throw new DocumentNotFoundError(
+        documentReferenceProblem(artifactReference, documents, owner)
+      );
+    }
     const found =
       [routed, identified].find((candidate) => candidate?.artifact.id === artifact.id) ??
       listedDocument(artifact);
@@ -464,7 +489,7 @@ function boundedEditDistance(a: readonly string[], b: readonly string[], limit: 
   return Math.min(previous[b.length] as number, limit + 1);
 }
 export function anchor(
-  artifact: Artifact,
+  artifact: Pick<Artifact, "id">,
   args: Record<string, unknown>
 ): { artifact: string; quote: string; occurrence?: number } | undefined {
   const quote = optionalString(args, "quote");
@@ -554,7 +579,7 @@ export interface LiveBlocks {
 
 export async function liveBlocks(
   client: DispatchClient,
-  artifact: Artifact,
+  artifact: Pick<Artifact, "id" | "name">,
   read: AsOfRead = {}
 ): Promise<LiveBlocks> {
   const text = await client.docReadWithBlocks(artifact.id, read);

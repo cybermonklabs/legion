@@ -178,8 +178,8 @@ async function executeWrite(
         )
       );
     }
-    if (target.pathname === "/api/v1/projects/DSP/artifacts" && method === "GET")
-      return response([]);
+    if (target.pathname === "/api/v2/projects/DSP/artifacts" && method === "GET")
+      return response({ items: [], limit: 200, offset: 0, total: 0 });
     if (target.pathname === "/api/v1/projects/DSP/artifacts/spec" && method === "GET") {
       return response({
         id: "artifact-42",
@@ -1523,8 +1523,27 @@ describe("a document write that superseded a person's approval", () => {
         if (target.pathname === "/api/v1/issues/DSP-42/artifacts" && method === "GET") {
           return response([roleLessPlan]);
         }
-        if (target.pathname === "/api/v1/projects/DSP/artifacts" && method === "GET") {
-          return response([projectPlan]);
+        if (target.pathname === "/api/v2/projects/DSP/artifacts" && method === "GET") {
+          return response({
+            items: [
+              {
+                ...projectPlan,
+                session_id: null,
+                ref_key: "DSP/plan-md",
+                kind: "doc",
+                created_by: { kind: "user", id: "alice" },
+                created_at: "2026-09-27T00:00:00Z",
+                latest_version: 1,
+                latest_version_at: "2026-09-27T00:00:00Z",
+                latest_version_size: 12,
+                version_count: 1,
+                unsettled: null,
+              },
+            ],
+            limit: 200,
+            offset: 0,
+            total: 1,
+          });
         }
         if (
           (target.pathname === "/api/v1/projects/DSP/artifacts/plan-md" ||
