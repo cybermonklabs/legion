@@ -104,8 +104,22 @@ test("an account change signalled by another tab drops the reader who left at on
     expect(await screen.findByText("1 open issue in board order.")).toBeVisible();
     expect(screen.queryByText("2 open issues in board order.")).toBeNull();
 
+    // No word of Alice's rows is on screen under Bob's count.
+    expect(screen.queryByText("Work AA-1")).toBeNull();
+    expect(screen.queryByText("Work AA-2")).toBeNull();
+
     // Each reader's list was read under their own identity; Bob's read is a fresh one.
     expect(reads.map((read) => read.login)).toEqual(["alice", "bob"]);
+
+    // The list Dispatch holds is keyed by the reader it belongs to, so Alice's list could not
+    // have been shown under Bob's name even if it had stayed in the cache.
+    expect(
+      queryClient
+        .getQueryCache()
+        .findAll()
+        .map((query) => query.queryKey)
+        .filter((key) => key[0] === "issues-across")
+    ).toEqual([["issues-across", "bob", "open-rank"]]);
   } finally {
     tab.close();
     app.teardown();

@@ -1284,17 +1284,20 @@ export function AuthGate(): ReactNode {
   // An account change puts the identity in doubt until Dispatch has been told anew who is signed
   // in. Only an answer counts: a read that fails, retries or pauses tells nothing, so the shell
   // stays down rather than come back for the reader who left.
-  const [identityAnswers, setIdentityAnswers] = useState(0);
+  // The count advances the moment an answer reaches the cache, not when React draws it: an answer
+  // that landed before the signal must never release the hold the signal put on.
+  const identityAnswers = useRef(0);
+  const [, identityAnswered] = useState(0);
   const [askedAfterAnswer, setAskedAfterAnswer] = useState<number>();
-  const identityAnswersNow = useRef(0);
-  identityAnswersNow.current = identityAnswers;
-  const identityInDoubt = askedAfterAnswer !== undefined && identityAnswers <= askedAfterAnswer;
+  const identityInDoubt =
+    askedAfterAnswer !== undefined && identityAnswers.current <= askedAfterAnswer;
   useEffect(() => {
     const hash = hashKey(whoAmIQuery().queryKey);
     return queryClient.getQueryCache().subscribe((event) => {
       if (event.query.queryHash !== hash) return;
       if (event.type === "updated" && event.action.type === "success") {
-        setIdentityAnswers((answers) => answers + 1);
+        identityAnswers.current += 1;
+        identityAnswered((drawn) => drawn + 1);
       }
     });
   }, [queryClient]);
@@ -1322,7 +1325,7 @@ export function AuthGate(): ReactNode {
         // A tab announcing the reader already drawn changes nothing drawn: the shell and the words
         // typed in it stay, and Dispatch still asks who is signed in.
         if (announced === undefined || announced !== drawnFor.current) {
-          setAskedAfterAnswer(identityAnswersNow.current);
+          setAskedAfterAnswer(identityAnswers.current);
         }
         void askSignInAgain(queryClient);
       },
