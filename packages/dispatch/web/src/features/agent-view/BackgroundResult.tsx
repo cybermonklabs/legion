@@ -8,13 +8,11 @@ import {
   disclosureButtonText,
   focusVisibleRing,
   linkText,
-  surfaceMutedBg,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import type { BackgroundCommand } from "./conversation";
 
 const JOB_STATUS = {
   cancelled: { label: "Cancelled", tone: textSecondaryOnCanvas },
@@ -96,13 +94,13 @@ function JobSummary({
 /** The jobs and provenance label, then the disclosure chevron. */
 export function BackgroundResult({
   body,
-  commands,
   jobs,
+  jobsTruncated,
   source,
 }: {
   body: string;
-  commands: readonly BackgroundCommand[];
   jobs: readonly AgentStreamBackgroundJob[];
+  jobsTruncated?: boolean;
   source: string;
 }): ReactNode {
   const [expanded, setExpanded] = useState(false);
@@ -161,20 +159,11 @@ export function BackgroundResult({
             </ReferenceHostIs>
           ) : null}
         </div>
-        {expanded
-          ? commands.map(({ command, jobId }) => (
-              <div className="mt-2" key={jobId}>
-                <p className={`text-xs font-semibold ${textSecondaryOnCanvas}`}>
-                  Bash tool call {jobId}
-                </p>
-                <pre
-                  className={`overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap [overflow-wrap:anywhere] ${surfaceMutedBg}`}
-                >
-                  {command}
-                </pre>
-              </div>
-            ))
-          : null}
+        {expanded && jobsTruncated ? (
+          <p className={`mt-2 text-xs ${textSecondaryOnCanvas}`}>
+            Some background job details were truncated.
+          </p>
+        ) : null}
       </div>
     </>
   );

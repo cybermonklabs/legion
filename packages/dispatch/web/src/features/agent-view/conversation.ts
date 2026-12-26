@@ -9,7 +9,6 @@ import type {
   AgentStreamTurnFrame,
 } from "@legion/contracts";
 import {
-  AGENT_STREAM_TRUNCATION_SUFFIX,
   type AgentStreamBackgroundJob,
   agentStreamDeliveredHeading,
   compareAgentStreamHistoryPosition,
@@ -324,22 +323,12 @@ export type StreamMessage = KeyedMessage & { readonly stream: StreamPosition };
 
 export const AGENT_EVENT_PART = "agent-event";
 
-export interface BackgroundCommand {
-  readonly jobId: string;
-  readonly command: string;
-}
-
-interface BackgroundStart {
-  readonly argsText: string;
-  readonly at: number;
-}
-
 export interface AgentEventData {
   readonly source: string;
   readonly body: string;
   readonly code: boolean;
   readonly backgroundJobs?: readonly AgentStreamBackgroundJob[];
-  readonly backgroundCommands?: readonly BackgroundCommand[];
+  readonly backgroundJobsTruncated?: boolean;
 }
 
 function fencedCardWords(text: string): string | undefined {
@@ -358,28 +347,7 @@ function messageTexts(message: AgentStreamMessage): string[] {
   return message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []));
 }
 
-function backgroundCommand(argsText: string, body: string): string | undefined {
-  if (argsText.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)) return undefined;
-  let args: unknown;
-  try {
-    args = JSON.parse(argsText);
-  } catch {
-    return undefined;
-  }
-  if (typeof args !== "object" || args === null || !("command" in args)) return undefined;
-  const { command } = args;
-  return typeof command === "string" &&
-    command.trim() !== "" &&
-    !command.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX) &&
-    !body.includes(command)
-    ? command
-    : undefined;
-}
-
-function eventParts(
-  message: AgentStreamMessage,
-  backgroundStarts: Map<string, BackgroundStart>
-): ThreadPart[] | undefined {
+function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
   if (message.role !== "user") return undefined;
   const card = isAgentStreamPiCardId(message.id);
   if (
@@ -419,16 +387,13 @@ function eventParts(
       ) {
         const backgroundJobs =
           jobs?.flatMap((job) => readAgentStreamBackgroundJob(job) ?? []) ?? [];
-        const backgroundCommands = backgroundJobs.flatMap(({ jobId, toolName }) => {
-          if (jobId === undefined) return [];
-          const start = backgroundStarts.get(jobId);
-          if (start === undefined || start.at >= message.at) return [];
-          backgroundStarts.delete(jobId);
-          if (toolName !== "bash") return [];
-          const command = backgroundCommand(start.argsText, body);
-          return command === undefined ? [] : [{ command, jobId }];
-        });
-        data = { backgroundCommands, backgroundJobs, body, code: false, source };
+        data = {
+          backgroundJobs,
+          backgroundJobsTruncated: message.backgroundJobsTruncated === true,
+          body,
+          code: false,
+          source,
+        };
       } else {
         data = { body, code: false, source };
       }
@@ -440,26 +405,14 @@ function eventParts(
 export function toThreadMessages(
   state: Pick<AgentConversation, "messages" | "results">
 ): StreamMessage[] {
-  const backgroundStarts = new Map<string, BackgroundStart>();
   return state.messages.map((message) => ({
     content:
-      eventParts(message, backgroundStarts) ??
+      eventParts(message) ??
       message.parts.flatMap<ThreadPart>((part) => {
         if (part.type === "text") return [{ text: part.text, type: "text" as const }];
         if (message.role !== "assistant") return [];
         if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
         const result = state.results[part.toolCallId];
-        if (
-          !message.streaming &&
-          part.toolName === "bash" &&
-          result?.toolName === "bash" &&
-          typeof result.backgroundJobId === "string" &&
-          result.backgroundJobId !== "" &&
-          Number.isFinite(result.at) &&
-          result.at >= message.at
-        ) {
-          backgroundStarts.set(result.backgroundJobId, { argsText: part.argsText, at: result.at });
-        }
         return [
           {
             argsText: part.argsText,

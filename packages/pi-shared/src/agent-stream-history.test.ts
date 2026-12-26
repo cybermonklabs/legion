@@ -25,7 +25,11 @@ import {
   SESSION,
 } from "../test/history-pages";
 import { olderEvents } from "../test/slow-events";
-import { type AgentStreamHistoryRead, AgentStreamPublisher } from "./agent-stream";
+import {
+  type AgentStreamEvent,
+  type AgentStreamHistoryRead,
+  AgentStreamPublisher,
+} from "./agent-stream";
 import { HistoryFrames } from "./agent-stream-history";
 
 const SUBJECT = "agentstream.session.frames";
@@ -106,6 +110,143 @@ test.each(["restore", "record"])(
     expect(reads).toBe(0);
   },
   210_000
+);
+
+const wireBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+
+test.each(["replay", "ring page"])(
+  "background facts alone defer a complete event from %s",
+  async (surface) => {
+    const origin = "Source supplied by the fixture 🔭";
+    const notice = "Recorded output 🚀\nCommand exited with code 42";
+    const job = { durationMs: 4_739, jobId: "bg_42", status: "failed", toolName: "bash" } as const;
+    const event = (id: string, timestamp: number, content: string): AgentStreamEvent => ({
+      content,
+      id,
+      origin,
+      role: "event",
+      timestamp,
+    });
+    const reads: string[] = [];
+    const fixture = async (padding: number, typed: boolean) => {
+      const result = event("result", 9, notice);
+      const rows = [
+        typed
+          ? {
+              ...result,
+              readBackgroundJobs: () => {
+                reads.push(result.id);
+                return [job];
+              },
+            }
+          : result,
+        event("filler", 11, "界" + "x".repeat(padding)),
+      ];
+      if (surface === "ring page") rows.push(event("anchor", 13, "z".repeat(historyBytes)));
+      const stream = publisher();
+      stream.attachHistory(SESSION, { read: () => materializedHistory([]) });
+      stream.restore(rows);
+      stream.noteViewer();
+      expect(reads).toEqual([]);
+      const replay = stream.replay(SESSION);
+      if (surface === "replay") return { first: replay, stream };
+      expect(ids(replay.frames)).toEqual(["e:anchor"]);
+      expect(reads).toEqual([]);
+      return { first: await older(stream, replay.earlier), stream };
+    };
+    const { first: sizing } = await fixture(1, false);
+    const padding = historyBytes - wireBytes(sizing.frames) + 1;
+    const { first: control } = await fixture(padding, false);
+    expect(ids(control.frames)).toEqual(["e:result", "e:filler"]);
+    expect(wireBytes(control.frames)).toBe(historyBytes);
+    expect(JSON.stringify(control.frames).length).toBeLessThan(historyBytes);
+
+    const { first, stream } = await fixture(padding, true);
+    expect(ids(first.frames)).toEqual(["e:filler"]);
+    expect(wireBytes(first.frames)).toBe(wireBytes(control.frames.slice(1)));
+    expect(reads).toEqual(["result"]);
+    const next = await older(stream, first.earlier);
+    expect(ids([...next.frames, ...first.frames])).toEqual(["e:result", "e:filler"]);
+    expect(next.earlier).toBeUndefined();
+    expect(messagesOf(next.frames)[0]).toMatchObject({
+      backgroundJobs: [job],
+      parts: [
+        { type: "text", text: `${origin}:` },
+        { type: "text", text: notice },
+      ],
+    });
+    expect(messagesOf(next.frames)[0]).not.toHaveProperty("backgroundJobsTruncated");
+    expect(wireBytes(next.frames)).toBe(
+      wireBytes(control.frames.slice(0, 1)) + wireBytes({ backgroundJobs: [job] }) - 1
+    );
+  }
+);
+
+test.each(["complete", "oversized"])(
+  "an oversized background fact list keeps whole jobs and a %s notice in the first frame",
+  async (bodySize) => {
+    const { published, stream } = recordingPublisher();
+    const origin = "Fixture runtime — exact source";
+    const notice = "Native output 🚀\n";
+    const body = bodySize === "complete" ? notice : notice + "x".repeat(historyBytes);
+    const jobs = Array.from({ length: 24 }, (_, index) => ({
+      durationMs: index + 1,
+      jobId: `bg_${index + 1}_${"界".repeat(8_192)}`,
+      status: "completed" as const,
+      toolName: "bash",
+    }));
+    const earlier = "界".repeat(170_000);
+    stream.attachHistory(SESSION, { read: () => materializedHistory([]) });
+    stream.record(
+      SUBJECT,
+      { content: earlier, id: "older", origin, role: "event", timestamp: 10 },
+      false
+    );
+    stream.noteViewer();
+    stream.setTurn(SUBJECT, { running: true, stoppable: true, turnId: "fixture" });
+    stream.record(
+      SUBJECT,
+      {
+        content: body,
+        id: "big",
+        origin,
+        readBackgroundJobs: () => jobs,
+        role: "event",
+        timestamp: 11,
+      },
+      false
+    );
+    const replay = stream.replay(SESSION);
+    expect(replay.frames.map(({ kind }) => kind)).toEqual(["message", "turn"]);
+    const live = published.slice(-1);
+    for (const frames of [live, replay.frames]) {
+      expect(wireBytes(frames)).toBeLessThanOrEqual(historyBytes);
+      expect(ids(frames)).toEqual(["e:big"]);
+      const [message] = messagesOf(frames);
+      expect(message).toMatchObject({
+        backgroundJobs: jobs.slice(0, 21),
+        backgroundJobsTruncated: true,
+      });
+      const [heading, words] = message?.parts ?? [];
+      expect(heading).toEqual({ type: "text", text: `${origin}:` });
+      expect(message?.parts).toHaveLength(2);
+      if (words?.type !== "text") throw new Error("Expected the native notice");
+      if (bodySize === "complete") expect(words.text).toBe(body);
+      else {
+        expect(words.text.startsWith(notice)).toBe(true);
+        expect(words.text.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
+        expect(words.text.split(AGENT_STREAM_TRUNCATION_SUFFIX)).toHaveLength(2);
+        expect(wireBytes(frames)).toBe(historyBytes);
+      }
+    }
+    const page = await older(stream, replay.earlier);
+    expect(page.earlier).toBeUndefined();
+    expect(ids([...page.frames, ...replay.frames])).toEqual(["e:older", "e:big"]);
+    expect(messagesOf(page.frames)[0]?.parts).toEqual([
+      { type: "text", text: `${origin}:` },
+      { type: "text", text: earlier },
+    ]);
+  }
 );
 
 test("the first watch of a replacement publisher can recover a turn it never recorded", async () => {

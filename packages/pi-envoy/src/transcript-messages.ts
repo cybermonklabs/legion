@@ -588,8 +588,10 @@ function typedSkillMessage(entry: Record<string, unknown>, message: Record<strin
   };
 }
 
-const asyncResultJobs = readOnce((raw: object): AgentStreamBackgroundJob[] => {
-  const jobs = fields(fields(raw)?.details)?.jobs;
+const asyncResultJobs = readOnce((stored: object): AgentStreamBackgroundJob[] => {
+  const entry = fields(stored);
+  const custom = entry?.type === "message" ? fields(entry.message) : entry;
+  const jobs = fields(custom?.details)?.jobs;
   if (!Array.isArray(jobs)) return [];
   return jobs.flatMap((value) => {
     const job = fields(value);
@@ -720,7 +722,7 @@ function transcriptEvent(
   return {
     ...event,
     ...(custom?.customType === "async-result" && {
-      readBackgroundJobs: () => asyncResultJobs(custom) ?? [],
+      readBackgroundJobs: () => asyncResultJobs(entry) ?? [],
     }),
     get content(): ConversationContent {
       return readContent();

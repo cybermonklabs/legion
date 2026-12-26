@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import type { AgentStreamFrame } from "@legion/contracts";
-import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
+import { AGENT_STREAM_LIMITS, type AgentStreamFrame } from "@legion/contracts";
+import { type AgentStreamEvent, AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
 import { until } from "@legion/test-fixtures/wait";
 import {
   DISPATCH_FIRST_ENTRY,
@@ -17,7 +17,6 @@ type Projected = { readonly origin?: unknown; readonly content?: unknown } | und
 
 const GENERIC = "Oh My Pi plug-in or hook context";
 
-// If this test fails because it is brittle, delete it.
 test("a message another agent sends over IRC names that agent and carries its words", () => {
   const words = "Use a dedicated Chromium context and report the timings.";
   const projected = transcriptMessage({
@@ -65,7 +64,6 @@ for (const [customType, origin] of [
   ["todo-error-reminder", "Oh My Pi todo error reminder"],
   ["legion-cyber-policy-retry", "Legion cyber policy retry"],
 ] as const) {
-  // If this test fails because it is brittle, delete it.
   test(`a ${customType} row names its known sender, not a plug-in or hook`, () => {
     const projected = transcriptMessage({
       content: `Fixture words for ${customType}.`,
@@ -135,6 +133,7 @@ test("native async results carry recorded jobs and their original words to the s
     },
     type: "message",
   };
+  const shellDetailReads: string[] = [];
   const starts = [
     ["bg_10", "call-2"],
     ["bg_9", "call-1"],
@@ -143,7 +142,10 @@ test("native async results carry recorded jobs and their original words to the s
     id: `start-${jobId}`,
     message: {
       content: [{ text: `Background job ${jobId} started.`, type: "text" }],
-      details: { async: { jobId, state: "running", type: "bash" } },
+      get details() {
+        shellDetailReads.push(toolCallId);
+        return { async: { jobId, state: "running", type: "bash" } };
+      },
       role: "toolResult",
       timestamp: at - 9_000 + index,
       toolCallId,
@@ -160,7 +162,10 @@ test("native async results carry recorded jobs and their original words to the s
       id,
       message: {
         content: [{ text: "ordinary result", type: "text" }],
-        details: { async: { jobId: id, state, type } },
+        get details() {
+          shellDetailReads.push(id);
+          return { async: { jobId: id, state, type } };
+        },
         role: "toolResult",
         timestamp: at - 1_000,
         toolCallId: id,
@@ -189,6 +194,10 @@ test("native async results carry recorded jobs and their original words to the s
     publisher.record(subject, message, false, undefined, "journal");
   }
 
+  const nativeParts = [
+    { text: expect.stringMatching(/^Oh My Pi (?!plug-in or hook context)/), type: "text" },
+    { text: content, type: "text" },
+  ];
   const expected = [
     expect.objectContaining({
       kind: "message",
@@ -203,15 +212,16 @@ test("native async results carry recorded jobs and their original words to the s
           { jobId: "bg_10", status: "failed", toolName: "bash" },
         ],
         id: "e:omp:native",
-        parts: [
-          { text: "Oh My Pi background result:", type: "text" },
-          { text: content, type: "text" },
-        ],
+        parts: nativeParts,
       }),
     }),
     expect.objectContaining({
       kind: "message",
-      message: expect.objectContaining({ backgroundJobs: [], id: "e:omp:no-details" }),
+      message: expect.objectContaining({
+        backgroundJobs: [],
+        id: "e:omp:no-details",
+        parts: nativeParts,
+      }),
     }),
     expect.objectContaining({
       kind: "message",
@@ -224,18 +234,22 @@ test("native async results carry recorded jobs and their original words to the s
   ];
   const messages = (frames: readonly AgentStreamFrame[]) =>
     frames.filter((frame) => frame.kind === "message" && frame.message.id !== `a${at - 10_000}`);
-  const backgroundStarts = (frames: readonly AgentStreamFrame[]) =>
+  const toolResults = (frames: readonly AgentStreamFrame[]) =>
     frames.flatMap((frame) => {
       if (frame.kind !== "tool-result") return [];
-      const { backgroundJobId, toolCallId } = frame.result;
-      return backgroundJobId === undefined ? [] : [[toolCallId, backgroundJobId]];
+      expect(frame.result).not.toHaveProperty("backgroundJobId");
+      return [[frame.result.toolCallId, frame.result.toolName, frame.result.output]];
     });
-  const expectedStarts = [
-    ["call-2", "bg_10"],
-    ["call-1", "bg_9"],
-    ["call-3", "bg_other"],
+  const expectedResults = [
+    ["call-2", "bash", "Background job bg_10 started."],
+    ["call-1", "bash", "Background job bg_9 started."],
+    ["call-3", "bash", "Background job bg_other started."],
+    ["bash-already-done", "bash", "ordinary result"],
+    ["other-tool", "python", "ordinary result"],
+    ["other-job", "bash", "ordinary result"],
   ];
-  expect(backgroundStarts(published)).toEqual(expectedStarts);
+  expect(shellDetailReads.splice(0)).toEqual(expectedResults.map(([id]) => id));
+  expect(toolResults(published)).toEqual(expectedResults);
   expect(messages(published)).toEqual(expected);
   const pastedFrame = messages(published).at(-1);
   expect(pastedFrame?.kind === "message" && pastedFrame.message).not.toHaveProperty(
@@ -243,7 +257,8 @@ test("native async results carry recorded jobs and their original words to the s
   );
   const replayed = publisher.replay("s1").frames;
   expect(messages(replayed)).toEqual(expected);
-  expect(backgroundStarts(replayed)).toEqual(expectedStarts);
+  expect(toolResults(replayed)).toEqual(expectedResults);
+  expect(shellDetailReads).toEqual([]);
 
   for (const retainResult of [true, false]) {
     const restored = new AgentStreamPublisher({
@@ -270,13 +285,169 @@ test("native async results carry recorded jobs and their original words to the s
     await until("the whole journal to arm replay", () => restored.watched);
     const replay = restored.replay("s1");
     expect(replay.frames).toEqual(retainResult ? expected : [expected[2]]);
-    expect(backgroundStarts(replay.frames)).toEqual([]);
+    expect(toolResults(replay.frames)).toEqual([]);
     if (typeof replay.earlier !== "string") throw new Error("Expected a page of earlier turns");
     const earlier = await restored.history("s1", replay.earlier);
     if (earlier === undefined) throw new Error("Expected earlier transcript frames");
-    expect(backgroundStarts(earlier.frames)).toEqual(expectedStarts);
+    expect(shellDetailReads).toEqual([]);
+    expect(toolResults(earlier.frames)).toEqual(expectedResults);
     if (!retainResult) expect(earlier.frames).toContainEqual(expected[0]);
+    const retry = await restored.history("s1", replay.earlier);
+    expect(retry).toEqual(earlier);
+    expect(shellDetailReads).toEqual([]);
   }
+});
+
+test("cold background facts are read once across a metadata boundary and a history retry", async () => {
+  const { historyBytes } = AGENT_STREAM_LIMITS;
+  const job = { durationMs: 4_739, jobId: "bg_42", status: "failed", toolName: "bash" } as const;
+  const earlierNotice = "界".repeat(174_640);
+  const notice = "Recorded notice 🚀\nCommand exited with code 42";
+  const wireBytes = (frames: readonly AgentStreamFrame[]) =>
+    Buffer.byteLength(JSON.stringify(frames));
+  const messageIds = (frames: readonly AgentStreamFrame[]) =>
+    frames.flatMap((frame) => (frame.kind === "message" ? [frame.message.id] : []));
+
+  const fixture = async (padding: number, typed: boolean) => {
+    const detailReads: string[] = [];
+    const bodyReads: string[] = [];
+    const stored = (id: string, at: number, content: string, jobId: string) => ({
+      id,
+      get message() {
+        return {
+          attribution: "agent",
+          get content() {
+            bodyReads.push(id);
+            return content;
+          },
+          customType: "async-result",
+          get details() {
+            detailReads.push(id);
+            return { jobs: [{ durationMs: 4_739, jobId, status: "failed", type: "bash" }] };
+          },
+          role: "custom",
+        };
+      },
+      timestamp: new Date(at).toISOString(),
+      type: "message",
+    });
+    const oldest = stored("old", 1, earlierNotice, "bg_41");
+    const boundary = stored("probe", 2, notice, job.jobId);
+    const olderRow = transcriptMessage(oldest);
+    const boundaryRow = transcriptMessage(boundary);
+    const filler = {
+      content: `界${"x".repeat(padding)}`,
+      id: "filler",
+      origin: "Fixture filler",
+      role: "event",
+      timestamp: 3,
+    } satisfies AgentStreamEvent;
+    const anchor = {
+      content: "x".repeat(historyBytes),
+      id: "anchor",
+      origin: "Fixture anchor",
+      role: "event",
+      timestamp: 4,
+    } satisfies AgentStreamEvent;
+    const messages = [olderRow, boundaryRow, filler, anchor];
+    let requests = 0;
+    const publisher = new AgentStreamPublisher({ now: () => 10, publish: () => undefined });
+    publisher.attachHistory(
+      "s1",
+      {
+        read: () => {
+          const origin = ++requests % 2 === 0 ? "legion-controller" : undefined;
+          return {
+            messages,
+            withMessageBodies: (use) =>
+              use(async (row) => {
+                const raw = row === boundaryRow ? boundary : row === olderRow ? oldest : undefined;
+                if (raw === undefined) return row;
+                const event = transcriptMessage(raw, origin) as AgentStreamEvent;
+                if (typed) return event;
+                const { readBackgroundJobs: _read, ...untyped } = event;
+                return untyped;
+              }),
+          };
+        },
+      },
+      () => true
+    );
+    publisher.restore([anchor]);
+    publisher.noteViewer();
+    const replay = publisher.replay("s1");
+    expect(messageIds(replay.frames)).toEqual(["e:anchor"]);
+    expect(detailReads).toEqual([]);
+    expect(bodyReads).toEqual([]);
+    const page = async (before: string | null | undefined) => {
+      if (typeof before !== "string") throw new Error("Expected a cursor for the earlier rows");
+      const value = await publisher.history("s1", before);
+      if (value === undefined) throw new Error("Expected a page of earlier rows");
+      expect(wireBytes(value.frames)).toBeLessThanOrEqual(historyBytes);
+      return value;
+    };
+    return { bodyReads, detailReads, first: await page(replay.earlier), page };
+  };
+
+  const sizing = await fixture(1, false);
+  const sizedPair = sizing.first.frames.slice(-2);
+  expect(messageIds(sizedPair)).toEqual(["e:omp:probe", "e:filler"]);
+  const padding = historyBytes - wireBytes(sizedPair) + 1;
+  const control = await fixture(padding, false);
+  expect(messageIds(control.first.frames)).toEqual(["e:omp:probe", "e:filler"]);
+  expect(wireBytes(control.first.frames)).toBe(historyBytes);
+  expect(control.detailReads).toEqual([]);
+
+  const { bodyReads, detailReads, first, page } = await fixture(padding, true);
+  expect(messageIds(first.frames)).toEqual(["e:filler"]);
+  expect(wireBytes(first.frames)).toBe(wireBytes(control.first.frames.slice(1)));
+  expect(bodyReads).toEqual(["probe"]);
+  expect(detailReads).toEqual(["probe"]);
+  const second = await page(first.earlier);
+  expect(messageIds(second.frames)).toEqual(["e:omp:probe"]);
+  expect(second.frames[0]).toMatchObject({
+    kind: "message",
+    message: {
+      backgroundJobs: [job],
+      parts: [
+        {
+          text: expect.stringMatching(/^Oh My Pi (?!plug-in or hook context)/),
+          type: "text",
+        },
+        { text: notice, type: "text" },
+      ],
+    },
+  });
+  expect(bodyReads).toEqual(["probe", "probe", "old"]);
+  expect(detailReads).toEqual(["probe"]);
+  expect(await page(first.earlier)).toEqual(second);
+  expect(bodyReads).toEqual(["probe", "probe", "old", "probe", "old"]);
+  expect(detailReads).toEqual(["probe"]);
+  const third = await page(second.earlier);
+  expect(third.earlier).toBeUndefined();
+  expect(messageIds([...third.frames, ...second.frames, ...first.frames])).toEqual([
+    "e:omp:old",
+    "e:omp:probe",
+    "e:filler",
+  ]);
+  expect(third.frames[0]).toMatchObject({
+    kind: "message",
+    message: {
+      backgroundJobs: [{ ...job, jobId: "bg_41" }],
+      parts: [
+        { text: expect.stringMatching(/^Oh My Pi\b/), type: "text" },
+        { text: earlierNotice, type: "text" },
+      ],
+    },
+  });
+  const earlierFrame = third.frames[0];
+  if (earlierFrame?.kind !== "message") throw new Error("Expected the older native result");
+  const { backgroundJobs: _jobs, ...untypedOlder } = earlierFrame.message;
+  expect(wireBytes([{ ...earlierFrame, message: untypedOlder }, ...second.frames])).toBeGreaterThan(
+    historyBytes
+  );
+  expect(bodyReads).toEqual(["probe", "probe", "old", "probe", "old", "old"]);
+  expect(detailReads).toEqual(["probe", "old"]);
 });
 
 test("a user turn the transcript holds with no time reaches the live view a millisecond after the row before it", () => {

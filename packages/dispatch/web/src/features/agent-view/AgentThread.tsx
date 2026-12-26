@@ -273,7 +273,7 @@ const EventPart: DataMessagePartComponent<AgentEventData> = ({ data }) =>
   ) : (
     <BackgroundResult
       body={data.body}
-      commands={data.backgroundCommands ?? []}
+      jobsTruncated={data.backgroundJobsTruncated}
       jobs={data.backgroundJobs}
       source={data.source}
     />

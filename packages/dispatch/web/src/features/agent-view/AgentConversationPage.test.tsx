@@ -1614,68 +1614,76 @@ test.each(["live", "on replay", "in earlier turns"])(
   "Oh My Pi background results remain compact %s",
   async (where) => {
     const source = "Oh My Pi async delivery:";
-    const originalCommand = `printf 'build output %s' '${"x".repeat(420)}'`;
-    const unloadedCommand = `printf 'earlier %s' '${"y".repeat(420)}'`;
-    const nearbyCommand = `printf 'nearby %s' '${"z".repeat(420)}'`;
+    const command = (word: string) => `printf '%s' '${"x".repeat(212)}${word}${"y".repeat(212)}'`;
+    const staleCommand = command("CANCELLED-MANAGER");
+    const newCommand = command("FRESH-MANAGER");
+    const failedCommand = command("FAILED-JOB");
     const clipped = (command: string) => `${command.slice(0, 200)}…${command.slice(-200)}`;
     const body = [
       "<system-notice>",
-      "4 background jobs have completed. Resume your work using the results below.",
+      "3 background jobs have completed. Resume your work using the results below.",
       "",
-      `── Job bg_9 (${clipped(originalCommand)}) ──`,
+      `── Job bg_1 (${clipped(newCommand)}) ──`,
       "build output",
-      `── Job bg_10 (${clipped(unloadedCommand)}) ──`,
+      `── Job bg_10 (${clipped(failedCommand)}) ──`,
       "build error",
       "Command exited with code 7",
       "── Job bg_11 ──",
       "last result",
-      "── Job bg_12 (printf …) ──",
-      "large result",
       "</system-notice>",
     ].join("\n");
-    const launch = {
-      ...userFrame(1, 90, ""),
-      message: {
-        at: 90,
-        id: "a90",
-        parts: [
-          {
-            argsText: JSON.stringify({ async: true, command: originalCommand }),
-            toolCallId: "bash-original",
-            toolName: "bash",
-            type: "tool-call",
-          },
-          {
-            argsText: JSON.stringify({ async: true, command: nearbyCommand }),
-            toolCallId: "bash-nearby",
-            toolName: "bash",
-            type: "tool-call",
-          },
-          {
-            argsText: JSON.stringify({ command: "printf incomplete\n… truncated" }),
-            toolCallId: "bash-capped",
-            toolName: "bash",
-            type: "tool-call",
-          },
-        ],
-        role: "assistant",
-        streaming: false,
-      },
-    } as const satisfies AgentStreamFrame;
-    const start = (seq: number, at: number, toolCallId: string, backgroundJobId: string) =>
+    const call = (seq: number, at: number, toolCallId: string, command: string) =>
+      ({
+        ...userFrame(seq, at, ""),
+        message: {
+          at,
+          id: `a${at}`,
+          parts: [
+            {
+              argsText: JSON.stringify({ async: true, command }),
+              toolCallId,
+              toolName: "bash",
+              type: "tool-call",
+            },
+          ],
+          role: "assistant",
+          streaming: false,
+        },
+      }) as const satisfies AgentStreamFrame;
+    const start = (seq: number, at: number, toolCallId: string) =>
       ({
         kind: "tool-result",
-        result: { at, backgroundJobId, isError: false, output: "", toolCallId, toolName: "bash" },
+        result: {
+          at,
+          backgroundJobId: "bg_1",
+          isError: false,
+          output: "Background job bg_1 started.",
+          toolCallId,
+          toolName: "bash",
+        },
         seq,
         v: 1,
       }) as const;
-    const launched = [
-      launch,
-      start(2, 91, "bash-original", "bg_9"),
-      start(3, 92, "bash-missing", "bg_10"),
-      start(4, 93, "bash-nearby", "bg_other"),
-      start(5, 94, "bash-capped", "bg_12"),
+    const cancelled = userFrame(3, 93, "");
+    const journal = [
+      call(1, 90, "bash-old-manager", staleCommand),
+      start(2, 91, "bash-old-manager"),
+      {
+        ...cancelled,
+        message: {
+          ...cancelled.message,
+          backgroundJobs: [{ jobId: "bg_1", status: "cancelled", toolName: "bash" }],
+          id: "e:omp:cancelled",
+          parts: [
+            { text: source, type: "text" },
+            { text: "The original job was cancelled.", type: "text" },
+          ],
+        },
+      } as const satisfies AgentStreamFrame,
+      call(4, 95, "bash-new-manager", newCommand),
+      start(5, 96, "bash-new-manager"),
     ];
+    const retainedLaunch = journal.slice(0, 2);
     const base = userFrame(6, 101, "");
     const result = {
       ...base,
@@ -1684,14 +1692,14 @@ test.each(["live", "on replay", "in earlier turns"])(
         backgroundJobs: [
           {
             durationMs: 8_712,
-            jobId: "bg_9",
+            jobId: "bg_1",
             status: "completed",
             toolName: "bash",
           },
           { jobId: "bg_10", status: "failed", toolName: "bash" },
           { jobId: "bg_11" },
-          { jobId: "bg_12", status: "completed", toolName: "bash" },
         ] as const,
+        ...(where === "in earlier turns" && { backgroundJobsTruncated: true as const }),
         id: "e:omp:result",
         parts: [
           { text: source, type: "text" as const },
@@ -1702,14 +1710,14 @@ test.each(["live", "on replay", "in earlier turns"])(
     const pasted = userFrame(7, 102, `${source}\n${body}`);
     const user = userEvent.setup();
     if (where === "live") {
-      const live = answeringView(launched);
+      const live = answeringView(retainedLaunch);
       live.frame(result);
       live.frame(pasted);
     } else if (where === "on replay") {
-      answeringView([...launched, result, pasted]);
+      answeringView([...retainedLaunch, result, pasted]);
     } else {
       const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
-        frames: [...launched, result],
+        frames: [...journal, result],
         kind: "history",
         session_id: SESSION,
         v: 1,
@@ -1729,7 +1737,12 @@ test.each(["live", "on replay", "in earlier turns"])(
       expect(read.mock.calls.map((call) => call[1])).toEqual(["before pasted"]);
     }
 
-    const row = await screen.findByTestId("agent-message-event");
+    const thread = await screen.findByTestId("agent-thread");
+    const row = await waitFor(() => {
+      const result = thread.querySelector('[data-message-id="e:omp:result"]');
+      if (!(result instanceof HTMLElement)) throw new Error("Missing exact native result");
+      return result;
+    });
     const chat = screen.getByTestId("agent-message-user");
     expect(row.compareDocumentPosition(chat) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(chat.textContent).toContain("Command exited with code 7");
@@ -1738,7 +1751,7 @@ test.each(["live", "on replay", "in earlier turns"])(
     expect(within(row).getByText("Oh My Pi", { exact: true })).toBeVisible();
     expect(within(row).getByTestId("agent-event-source")).toHaveClass("sr-only");
     const toggle = within(row).getByRole("button", {
-      name: /^Oh My Pi Completed \[bash\] bg_9 8\.7s/,
+      name: /^Oh My Pi Completed \[bash\] bg_1 8\.7s/,
     });
     expect(toggle).toHaveAccessibleName(
       /Background job completed.*Background job failed.*Background job result/
@@ -1747,11 +1760,12 @@ test.each(["live", "on replay", "in earlier turns"])(
     const success = within(toggle).getAllByTestId("agent-background-job-summary")[0];
     expect(success).toHaveTextContent("Completed");
     expect(success).toHaveTextContent("[bash]");
-    expect(success).toHaveTextContent("bg_9");
+    expect(success).toHaveTextContent("bg_1");
     expect(success).toHaveTextContent("8.7s");
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(row.textContent).not.toContain("printf");
     expect(row.textContent).not.toContain("<system-notice>");
+    expect(within(row).queryByText(/background job details were truncated/i)).toBeNull();
     const detail = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
     expect(detail).not.toBeVisible();
 
@@ -1760,10 +1774,13 @@ test.each(["live", "on replay", "in earlier turns"])(
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(detail).toBeVisible();
     await waitFor(() => expect(within(row).getByTestId("agent-event-body").textContent).toBe(body));
-    expect(within(row).getByText(originalCommand)).toBeVisible();
-    expect(within(row).queryByText(nearbyCommand)).toBeNull();
-    expect(within(row).queryByText(unloadedCommand)).toBeNull();
-    expect(within(row).queryByText("Bash tool call bg_12")).toBeNull();
+    expect(row.textContent).not.toMatch(/CANCELLED-MANAGER|FRESH-MANAGER|FAILED-JOB/);
+    const truncated = within(row).queryByText(/background job details were truncated/i);
+    if (where === "in earlier turns") {
+      expect(truncated).toBeVisible();
+    } else {
+      expect(truncated).toBeNull();
+    }
   }
 );
 

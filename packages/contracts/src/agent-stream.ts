@@ -189,6 +189,7 @@ export interface AgentStreamMessage {
   readonly dispatchMessageId?: string;
   readonly sender?: string;
   readonly backgroundJobs?: readonly AgentStreamBackgroundJob[];
+  readonly backgroundJobsTruncated?: true;
   readonly model?: string;
 }
 
@@ -198,7 +199,6 @@ export interface AgentStreamToolResult {
   readonly at: number;
   readonly output: string;
   readonly isError: boolean;
-  readonly backgroundJobId?: string;
 }
 
 export interface AgentStreamCommand {
