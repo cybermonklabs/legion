@@ -159,14 +159,29 @@ export function closeList(): void {
   cleanup = undefined;
 }
 
-export function openList(form: Form, reads: Reads, client = newClient()) {
-  const tree = (open: boolean) => (
-    <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <Panel form={form} open={open} />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+export function openList(
+  form: Form,
+  reads: Reads,
+  client = newClient(),
+  options?: { readonly dialog?: boolean }
+) {
+  const dialog = options?.dialog ?? false;
+  const tree = (open: boolean) => {
+    const panel = <Panel form={form} open={open} />;
+    return (
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          {dialog ? (
+            <div aria-label="Details" role="dialog">
+              {panel}
+            </div>
+          ) : (
+            panel
+          )}
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+  };
   const view = render(tree(true));
   cleanup = () => {
     view.unmount();

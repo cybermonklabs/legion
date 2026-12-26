@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
-import { holdHandOff, pressLive, pressOfWrite } from "../components/focus-place";
+import { holdHandOff, pressLive, pressOfWrite, useFocusLossOwner } from "../components/focus-place";
 import { focusEntry, watchFocusLeaving } from "../features/shell/roving";
 
 export interface Press<T> {
@@ -18,6 +18,13 @@ export interface PressAndFocus {
 export function usePressAndFocus(): PressAndFocus {
   const [busy, setBusy] = useState(false);
   const pressing = useRef(false);
+  const originOfLoss = useRef<Element | null>(null);
+  const loss = useRef<{ active: boolean; left: boolean; origin: Element | null } | null>(null);
+  const held = loss.current;
+  useFocusLossOwner(
+    originOfLoss,
+    () => held !== null && held.active && held.left && held.origin?.isConnected === false
+  );
   return {
     busy,
     press: async <T>({ draw, focusTarget, read }: Press<T>) => {
@@ -25,16 +32,16 @@ export function usePressAndFocus(): PressAndFocus {
       const owned = pressOfWrite();
       const answered = holdHandOff(owned);
       const origin = document.activeElement;
-      let left = false;
-      const stopWatching =
-        owned === null
-          ? watchFocusLeaving(
-              (into) => into === origin,
-              () => {
-                left = true;
-              }
-            )
-          : () => undefined;
+      const departure = { active: true, left: false, origin };
+      loss.current = departure;
+      originOfLoss.current = origin;
+      const stopWatching = watchFocusLeaving(
+        (into, by) => into === origin || (by === "focus" && origin?.isConnected === false),
+        () => {
+          departure.left = true;
+          answered();
+        }
+      );
       try {
         let answer: T | undefined;
         if (read !== undefined) {
@@ -43,14 +50,23 @@ export function usePressAndFocus(): PressAndFocus {
           answer = await read().catch(() => undefined);
           pressing.current = false;
         }
+        stopWatching();
         flushSync(() => {
           setBusy(false);
           draw?.();
         });
-        if (owned === null ? !left : pressLive(owned)) focusEntry(focusTarget(answer));
+        if (!departure.left && (owned === null || pressLive(owned))) {
+          focusEntry(focusTarget(answer));
+        }
       } finally {
         stopWatching();
         answered();
+        queueMicrotask(() => {
+          departure.active = false;
+          if (loss.current !== departure) return;
+          loss.current = null;
+          originOfLoss.current = null;
+        });
       }
     },
   };

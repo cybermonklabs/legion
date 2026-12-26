@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { disarm } from "../__tests__/armed-press";
+import { afterFrameAndTasks } from "../__tests__/frames";
 import { armHeldClick } from "../components/held-press";
 import { usePressAndFocus } from "./usePressAndFocus";
 
@@ -11,36 +13,49 @@ afterEach(disarm);
 
 function List({
   armed = false,
+  dialog = false,
+  remove = false,
   read,
 }: {
   armed?: boolean;
+  dialog?: boolean;
+  remove?: boolean;
   read: () => Promise<unknown>;
 }): ReactNode {
   const [rows, setRows] = useState(0);
   const { busy, press } = usePressAndFocus();
-  return (
+  const contents = (
     <>
       {Array.from({ length: rows }, (_, index) => (
         <button key={`row-${index}`} type="button">
           Row {index}
         </button>
       ))}
-      <button
-        aria-disabled={busy || undefined}
-        onClick={(event) => {
-          if (armed) armHeldClick(event);
-          void press({
-            draw: () => setRows(rows + 1),
-            focusTarget: () => screen.queryByRole("button", { name: `Row ${rows}` }),
-            read,
-          });
-        }}
-        type="button"
-      >
-        Show more
-      </button>
-      <button type="button">Elsewhere</button>
+      <a href="#elsewhere">Elsewhere</a>
+      {remove && rows > 0 ? null : (
+        <button
+          aria-disabled={busy || undefined}
+          onClick={(event) => {
+            if (armed) armHeldClick(event);
+            void press({
+              draw: () => setRows(rows + 1),
+              focusTarget: () => screen.queryByRole("button", { name: `Row ${rows}` }),
+              read,
+            });
+          }}
+          type="button"
+        >
+          Show more
+        </button>
+      )}
     </>
+  );
+  return dialog ? (
+    <div aria-label="Details" role="dialog">
+      {contents}
+    </div>
+  ) : (
+    contents
   );
 }
 
@@ -73,70 +88,127 @@ test("two presses of Show more before a render send one read, and its row is dra
   }
 });
 
-for (const armed of [false, true]) {
-  const control = armed ? "a held control" : "an unarmed control";
+for (const dialog of [false, true]) {
+  for (const armed of [false, true]) {
+    const control = `${armed ? "a held control" : "an unarmed control"}${dialog ? " in a dialog" : ""}`;
 
-  test(`${control}: a reader who moves out while the read is pending keeps the row's arrival but not its focus`, async () => {
+    test(`${control}: Shift+Tab while the read is pending keeps the row's arrival but not its focus`, async () => {
+      const user = userEvent.setup();
+      const next = Promise.withResolvers<void>();
+      const view = render(<List armed={armed} dialog={dialog} read={() => next.promise} />);
+      try {
+        const more = screen.getByRole("button", { name: "Show more" });
+        const elsewhere = screen.getByRole("link", { name: "Elsewhere" });
+        act(() => more.focus());
+        await user.keyboard("{Enter}");
+        await user.tab({ shift: true });
+        expect(elsewhere).toHaveFocus();
+
+        await act(async () => next.resolve());
+        expect(screen.getByRole("button", { name: "Row 0" })).toBeInTheDocument();
+        expect(elsewhere).toHaveFocus();
+        expect(more).not.toHaveAttribute("aria-disabled");
+      } finally {
+        view.unmount();
+      }
+    });
+
+    test(`${control}: Shift+Tab and returning while the read is pending permanently leaves the press`, async () => {
+      const user = userEvent.setup();
+      const next = Promise.withResolvers<void>();
+      const view = render(<List armed={armed} dialog={dialog} read={() => next.promise} />);
+      try {
+        const more = screen.getByRole("button", { name: "Show more" });
+        const elsewhere = screen.getByRole("link", { name: "Elsewhere" });
+        act(() => more.focus());
+        await user.keyboard("{Enter}");
+        await user.tab({ shift: true });
+        expect(elsewhere).toHaveFocus();
+        await user.tab();
+        expect(more).toHaveFocus();
+
+        await act(async () => next.resolve());
+        expect(screen.getByRole("button", { name: "Row 0" })).toBeInTheDocument();
+        expect(more).toHaveFocus();
+        expect(more).not.toHaveAttribute("aria-disabled");
+      } finally {
+        view.unmount();
+      }
+    });
+
+    test(`${control}: a rejected read after Shift+Tab draws the row without taking focus`, async () => {
+      const user = userEvent.setup();
+      const next = Promise.withResolvers<void>();
+      const view = render(<List armed={armed} dialog={dialog} read={() => next.promise} />);
+      try {
+        const more = screen.getByRole("button", { name: "Show more" });
+        const elsewhere = screen.getByRole("link", { name: "Elsewhere" });
+        act(() => more.focus());
+        await user.keyboard("{Enter}");
+        await user.tab({ shift: true });
+        expect(elsewhere).toHaveFocus();
+
+        await act(async () => next.reject(new Error("the next page is down")));
+        expect(screen.getByRole("button", { name: "Row 0" })).toBeInTheDocument();
+        expect(elsewhere).toHaveFocus();
+        expect(more).not.toHaveAttribute("aria-disabled");
+      } finally {
+        view.unmount();
+      }
+    });
+
+    test(`${control}: staying on the control while the read is pending hands focus to the arriving row`, async () => {
+      const user = userEvent.setup();
+      const next = Promise.withResolvers<void>();
+      const view = render(<List armed={armed} dialog={dialog} read={() => next.promise} />);
+      try {
+        const more = screen.getByRole("button", { name: "Show more" });
+        act(() => more.focus());
+        await user.keyboard("{Enter}");
+        expect(more).toHaveFocus();
+        expect(more).toHaveAttribute("aria-disabled", "true");
+
+        await act(async () => next.resolve());
+        expect(screen.getByRole("button", { name: "Row 0" })).toHaveFocus();
+        expect(more).not.toHaveAttribute("aria-disabled");
+      } finally {
+        view.unmount();
+      }
+    });
+  }
+}
+
+for (const settles of ["success", "failure"] as const) {
+  test(`a held control in a dialog: Shift+Tab and immediate return before a microtask ${settles} never hands focus from its removed control`, async () => {
+    const user = userEvent.setup({ delay: null });
     const next = Promise.withResolvers<void>();
-    const view = render(<List armed={armed} read={() => next.promise} />);
+    const view = render(<List armed dialog read={() => next.promise} remove />);
     try {
       const more = screen.getByRole("button", { name: "Show more" });
-      const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
-      act(() => {
-        more.focus();
-        more.click();
-        elsewhere.focus();
-      });
-      expect(document.activeElement).toBe(elsewhere);
+      const elsewhere = screen.getByRole("link", { name: "Elsewhere" });
+      act(() => more.focus());
+      await user.keyboard("{Enter}");
+      let left = false;
+      elsewhere.addEventListener(
+        "focus",
+        () => {
+          left = document.activeElement === elsewhere;
+          more.focus();
+          queueMicrotask(() => {
+            if (settles === "success") next.resolve();
+            else next.reject(new Error("the next page is down"));
+          });
+        },
+        { once: true }
+      );
 
-      await act(async () => next.resolve());
+      await user.tab({ shift: true });
+      await act(async () => {});
+      await afterFrameAndTasks();
+      expect(left).toBe(true);
       expect(screen.getByRole("button", { name: "Row 0" })).toBeInTheDocument();
-      expect(document.activeElement).toBe(elsewhere);
-      expect(more).not.toHaveAttribute("aria-disabled");
-    } finally {
-      view.unmount();
-    }
-  });
-
-  test(`${control}: a reader who moves out and back while the read is pending has left the press`, async () => {
-    const next = Promise.withResolvers<void>();
-    const view = render(<List armed={armed} read={() => next.promise} />);
-    try {
-      const more = screen.getByRole("button", { name: "Show more" });
-      const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
-      act(() => {
-        more.focus();
-        more.click();
-        elsewhere.focus();
-        more.focus();
-      });
-      expect(document.activeElement).toBe(more);
-
-      await act(async () => next.resolve());
-      expect(screen.getByRole("button", { name: "Row 0" })).toBeInTheDocument();
-      expect(document.activeElement).toBe(more);
-      expect(more).not.toHaveAttribute("aria-disabled");
-    } finally {
-      view.unmount();
-    }
-  });
-
-  test(`${control}: a rejected read after the reader moves out draws the row without taking focus`, async () => {
-    const next = Promise.withResolvers<void>();
-    const view = render(<List armed={armed} read={() => next.promise} />);
-    try {
-      const more = screen.getByRole("button", { name: "Show more" });
-      const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
-      act(() => {
-        more.focus();
-        more.click();
-        elsewhere.focus();
-      });
-
-      await act(async () => next.reject(new Error("the next page is down")));
-      expect(screen.getByRole("button", { name: "Row 0" })).toBeInTheDocument();
-      expect(document.activeElement).toBe(elsewhere);
-      expect(more).not.toHaveAttribute("aria-disabled");
+      expect(more.isConnected).toBe(false);
+      expect(document.activeElement).toBe(document.body);
     } finally {
       view.unmount();
     }

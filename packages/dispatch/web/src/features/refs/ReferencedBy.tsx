@@ -22,6 +22,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { watchFocusLeaving } from "../shell/roving";
 import { blockFragment } from "./block-reference";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -386,24 +387,41 @@ function PagedList({
   const readNext = async (wanted: number): Promise<number | false> => {
     const owned = pressOfWrite();
     const pressedFrom = document.activeElement;
-    const before = queryClient.getQueryData(pagesRead.queryKey)?.pages.length ?? 0;
-    let answer = await query.fetchNextPage({ cancelRefetch: false });
-    if (
-      !answer.isFetchNextPageError &&
-      (answer.data?.pages.length ?? 0) <= before &&
-      answer.hasNextPage &&
-      (heldReferencedByRows(answer.data)?.length ?? 0) < wanted
-    ) {
-      answer = await query.fetchNextPage({ cancelRefetch: false });
+    let left = false;
+    const stopWatching = watchFocusLeaving(
+      (into) => into === pressedFrom,
+      () => {
+        left = true;
+      }
+    );
+    try {
+      const before = queryClient.getQueryData(pagesRead.queryKey)?.pages.length ?? 0;
+      let answer = await query.fetchNextPage({ cancelRefetch: false });
+      if (
+        !answer.isFetchNextPageError &&
+        (answer.data?.pages.length ?? 0) <= before &&
+        answer.hasNextPage &&
+        (heldReferencedByRows(answer.data)?.length ?? 0) < wanted
+      ) {
+        answer = await query.fetchNextPage({ cancelRefetch: false });
+      }
+      stopWatching();
+      if (!answer.isFetchNextPageError) {
+        return answer.data?.pages.reduce((slots, page) => slots + (page.items?.length ?? 0), 0) ?? 0;
+      }
+      flushSync(() => setFailedAt(answer.data?.pages.length ?? 0));
+      if (
+        !left &&
+        pressLive(owned) &&
+        pressedFrom instanceof HTMLElement &&
+        !pressedFrom.isConnected
+      ) {
+        nextRetry.current?.focus();
+      }
+      return false;
+    } finally {
+      stopWatching();
     }
-    if (!answer.isFetchNextPageError) {
-      return answer.data?.pages.reduce((slots, page) => slots + (page.items?.length ?? 0), 0) ?? 0;
-    }
-    flushSync(() => setFailedAt(answer.data?.pages.length ?? 0));
-    if (pressLive(owned) && pressedFrom instanceof HTMLElement && !pressedFrom.isConnected) {
-      nextRetry.current?.focus();
-    }
-    return false;
   };
   const pressOwn = (rowAt: RowAt) => {
     const first = ownDrawn;

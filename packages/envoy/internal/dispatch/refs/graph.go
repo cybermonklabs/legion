@@ -1283,11 +1283,11 @@ func (scopes nodeScopes) reader(args *[]any) func() string {
 	return readerArgument(binder(args), *scopes.viewer)
 }
 
-func (scopes nodeScopes) column(column func() string, viewer func() string, accessible func() string) string {
+func (scopes nodeScopes) column(column func() string, _ func() string, accessible func() string) string {
 	if !scopes.include {
 		return `null::text`
 	}
-	if viewer == nil {
+	if scopes.viewer == nil {
 		return column()
 	}
 	return accessible()
