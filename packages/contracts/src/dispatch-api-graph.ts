@@ -27,6 +27,8 @@ export type GraphEdgeKind =
   | "constrained_by"
   | "prevented_by"
   | "authored_by"
+  | "of_issue"
+  | "serves"
   | (string & {});
 
 export type IssueReferencesAnswer = Omit<IssueReferences, "links" | "linked_from"> &

@@ -116,6 +116,9 @@ function renderIssuePage(path = "/issues/CORE-1") {
 
 function stubIssueApi() {
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+  const listConversationNodes = spyOn(api, "listConversationNodes").mockResolvedValue({
+    nodes: [],
+  });
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
@@ -142,6 +145,7 @@ function stubIssueApi() {
     patchIssue,
     restore: () => {
       getIssue.mockRestore();
+      listConversationNodes.mockRestore();
       getIssueEvents.mockRestore();
       getInbox.mockRestore();
       getIssueSubscribers.mockRestore();

@@ -14,7 +14,7 @@ var _ = declareRoute(routeDecl{
 	WriteClass:  scopeProject,
 	ID:          &idRoute{Reason: "a node's store address under the issue, which FindNodeUnderIssue decodes and no prefix shortens"},
 	Shape: routeShape{
-		Status: http.StatusOK, Response: nodeStateWritten{}, Request: actorInput{}, OptionalRequest: true,
+		Status: http.StatusOK, Response: nodeStateWritten{}, Request: nodeSettleInput{}, OptionalRequest: true,
 		Refusals: []routeAnswer{{Status: http.StatusGone, Body: artifactDeletedBody{}}},
 	},
 })
