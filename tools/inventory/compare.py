@@ -275,15 +275,28 @@ def _inventory_problems(findings, inventory, observed, *, subset):
                  "a full run must run")
     # The subtests a run names at run time are in the inventory because its evidence run reported
     # them. By design that run is a reference: an inventory made from the run under test expects
-    # of it what it did.
-    source = (inventory.get("evidence_run") or {}).get("invocation")
+    # of it what it did, and one made from a run that left tests out by name holds a list that
+    # run could not have filled.
+    run = inventory.get("evidence_run") or {}
+    source = run.get("invocation")
     if not source:
         _finding(findings, "inventory-unknown",
                  "the inventory does not say which run its evidence came from")
-    elif source in observed:
-        _finding(findings, "inventory-is-observed",
-                 f"the inventory was made from the run under test ({source}), so it holds that "
-                 "run to its own names")
+    else:
+        if source in observed:
+            _finding(findings, "inventory-is-observed",
+                     f"the inventory was made from the run under test ({source}), so it holds "
+                     "that run to its own names")
+        options, words = run.get("options"), run.get("option_words")
+        if options is None or type(words) is not int or words < max(1, len(options)):
+            _finding(findings, "inventory-unknown",
+                     f"the inventory keeps {len(options or ())} options of its evidence run out "
+                     f"of {words} words read, so nothing says whether that run left tests out by "
+                     "name")
+        elif filters(options):
+            _finding(findings, "inventory-filtered",
+                     "the run the inventory's evidence came from ran with "
+                     f"{', '.join(filters(options))}, so tests were left out of the list it made")
 
 
 def compare(inventory, observations, *, require_uncached=False, references=(), subset=False):

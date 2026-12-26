@@ -770,10 +770,33 @@ class FilteredRunTests(unittest.TestCase):
         self.assertIn("TESTBRIDGE_TEST_ONLY", finding["detail"])
 
     def test_a_run_with_no_filter_is_no_finding(self):
-        self.assertEqual(compare.compare(inventory(), [full()], references=[reference()]),
-                         compare.compare(inventory(), [full()], references=[reference()]))
-        self.assertEqual(named(compare.compare(inventory(), [full()], references=[reference()]),
-                               "observation-filtered"), [])
+        document = compare.compare(inventory(), [full()], references=[reference()])
+        self.assertEqual(document["verdict"], "pass")
+        self.assertEqual(named(document, "observation-filtered"), [])
+
+    def test_an_inventory_whose_evidence_run_left_tests_out_by_name_is_a_finding(self):
+        """The names a run alone can give are in the list because that run reported them, so a
+        filtered evidence run holds a list it could not have filled."""
+        held = inventory()
+        held["evidence_run"] = {"invocation": "reference-run-invocation",
+                                "options": ["--test_filter=TestC"], "option_words": 48}
+        document = compare.compare(held, [full()], references=[reference()])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = named(document, "inventory-filtered")
+        self.assertIn("--test_filter", finding["detail"])
+
+    def test_an_inventory_whose_evidence_run_does_not_say_what_it_read_is_unknown(self):
+        """A document a hand wrote gets a clean-looking evidence run by replacing a value rather
+        than dropping the key, which is the hole the word count closes on every other run."""
+        for options, words in ((None, 48), ([], None), (["--test_filter=TestC"], 0)):
+            with self.subTest(options=options, option_words=words):
+                held = inventory()
+                held["evidence_run"] = {"invocation": "reference-run-invocation",
+                                        "options": options, "option_words": words}
+                document = compare.compare(held, [full()], references=[reference()])
+                self.assertEqual(document["verdict"], "incomplete")
+                self.assertTrue([row for row in named(document, "inventory-unknown")
+                                 if "its evidence run" in row["detail"]])
 
 
 class OptionCountTests(unittest.TestCase):

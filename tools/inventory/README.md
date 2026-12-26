@@ -41,6 +41,7 @@ It needs everything `collect.sh` gathers: the lists the test binaries declare, t
 Some of the expected tests exist only because a run reported them, so the inventory records in `evidence_run` the run whose events `--bep` names, with the options that run was given: an inventory made from the run under test expects of that run what it did, and `compare` refuses it for that.
 It carries over the `restricted` list of the plan, and `--unreadable` brings in what the gatherer itself could not read, so a judgement over the saved files reads a gathering that reported UNKNOWN as one, not as a gathering that found everything.
 Both routes to a Go target's declared tests are read: the unchanged binary's own `-test.list` and the lists the run left. Where the runner's lists are the only route, nothing confirms what the runner under test wrote, and the target is UNKNOWN.
+The inventory to judge a run by is the one a **reference** gather wrote, never the one gathered in the run under test: `collect.sh` builds both documents of a run from that run's own events, so an inventory from the run under test records it as its evidence run, and `compare` refuses it for that. A filtered evidence run is refused as well: the names only a run can give are in the list because that run reported them.
 
 ### `observe`
 
@@ -68,7 +69,7 @@ Where the events record no command line at all, the run says nothing about wheth
 The inventory and one or more observation files give the verdict.
 
 ```
-python3 tools/inventory/cli.py compare --inventory out/inventory.json --reference out/reference-a/observations.json --reference out/reference-b/observations.json --observed out/observations.json
+python3 tools/inventory/cli.py compare --inventory out/reference-a/inventory.json --reference out/reference-a/observations.json --reference out/reference-b/observations.json --observed out/observations.json
 ```
 
 It judges each observation file against the inventory, so two runs that agree with each other and both lack an expected test are incomplete, not a pass.
