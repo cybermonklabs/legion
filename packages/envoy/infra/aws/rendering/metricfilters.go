@@ -161,9 +161,10 @@ var ListenerLogSignals = []LogSignal{
 			"envoy_interests missing while the session is not gone, so the consumer keeps the filter it " +
 			"had and starts no pull, skipping no followed-topic message. The line is logged at the held " +
 			"rebuild and each minute while the session stays held, so the alarm stays raised meanwhile. " +
-			"The hold ends when a leader read finds its row stored or the session gone. Many sessions at once mean " +
-			"envoy_interests lost rows (a restore, an expiry, damage). Read the session's registration " +
-			"errors and the interest bucket's health, and %s for the line's session_id, writer and cause.",
+			"The hold ends when a leader read finds its row stored or the session gone. For many held " +
+			"sessions, check whether envoy_interests lost rows (a restore, an expiry, damage), and " +
+			"inspect cause for undecodable rows. Read the session's registration errors and the " +
+			"interest bucket's health, and %s for the line's session_id, writer and cause.",
 	},
 	{
 		alarm:  "handover-pending",

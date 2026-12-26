@@ -378,9 +378,8 @@ A later delivery that the same record refuses is a new delivery, counted again.
 Each description names `logGroupName` as the log to read, and assumes the wiring of the deployment the alarms were written for: that GitHub deliveries come from Dispatch's GitHub App (`legion-envoy`), whose redelivery sweep retries them, and that Slack retries an event three times.
 A listener fed otherwise pages the same way, with descriptions that overstate what is retried.
 CloudWatch takes an alarm description of at most 1,024 characters, so the component refuses a
-`logGroupName` over 100 characters, a length every description fits with
-(`reconnect-hooks-stalled`'s, the longest, leaves room for a few more), and one that would still
-make any of these descriptions longer, naming the alarm, before it registers anything.
+`logGroupName` over 100 characters, a length every description fits with, and one that would still
+make any description longer, naming the alarm, before it registers anything.
 
 Its outputs are `serviceArn`, `serviceName`, `logGroupName`, `taskDefinitionArn`, `internalUrl`,
 `http://<cloudMapServiceName>.<cloudMapNamespaceName>:9020`, what it runs on (`vpcId`, `subnetIds`,
