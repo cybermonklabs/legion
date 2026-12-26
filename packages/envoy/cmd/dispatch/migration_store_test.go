@@ -215,8 +215,8 @@ func TestConfiguredStorePreservesUnsetRolesAndServingLeaseCallers(t *testing.T) 
 				t.Fatal(err)
 			}
 			t.Cleanup(database.Pool.Close)
-			if got := database.Pool.Config().MaxConns; got != 51 {
-				t.Errorf("unset roles shared ceiling = %d, want 51", got)
+			if got, want := database.Pool.Config().MaxConns, int32(*store.DefaultPoolSizes(roles.All).Shared); got != want {
+				t.Errorf("unset roles shared ceiling = %d, want %d", got, want)
 			}
 			outbox, err := database.Pool.Outbox()
 			if err != nil {

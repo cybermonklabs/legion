@@ -4780,12 +4780,17 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		}
 		d := startTaggedRole(t, database, "fill-take-d", "worker", successor)
 		d.waitHealthy(t)
+		kept := keywordRowsThrough(t, database, left)
 		killed := c.signal(t, syscall.SIGKILL)
 		takeoverDeadline := killed.Add(keywordFillTakeOverWithin)
-		c.WaitExit(t, "SIGKILL")
-		kept := keywordRowsThrough(t, database, left)
-		second := keywordFillHolder(t, d, time.Until(takeoverDeadline))
-		if !time.Now().Before(takeoverDeadline) {
+		takeoverCtx, cancel := context.WithDeadline(testwait.Context(t), takeoverDeadline)
+		defer cancel()
+		waitDeadline, _ := takeoverCtx.Deadline()
+		if _, exited := testwait.Within(c.Exited, time.Until(waitDeadline)); !exited || takeoverCtx.Err() != nil || !time.Now().Before(waitDeadline) {
+			t.Fatalf("C did not exit after SIGKILL within the keyword takeover deadline:\n%s", c.Output.String())
+		}
+		second := keywordFillHolder(t, d, time.Until(waitDeadline))
+		if takeoverCtx.Err() != nil || !time.Now().Before(waitDeadline) {
 			t.Fatalf("D did not take the keyword fill within %v of C's SIGKILL", keywordFillTakeOverWithin)
 		}
 		step.release(t)
@@ -4855,19 +4860,24 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		}
 		d := startTaggedRole(t, database, "fill-take-d", "worker", successor)
 		d.waitHealthy(t)
+		progress := readWorkerFillProgress(t, database)
+		observedAt, observationPhase := time.Now(), "before C's SIGKILL"
 		killed := c.signal(t, syscall.SIGKILL)
 		takeoverDeadline := killed.Add(keywordFillTakeOverWithin)
 		takeoverCtx, cancel := context.WithDeadline(testwait.Context(t), takeoverDeadline)
 		defer cancel()
-		c.WaitExit(t, "SIGKILL")
-		rig.cancelStagedWaiters(takeoverCtx, gate, "fill-take-c")
 		waitDeadline, _ := takeoverCtx.Deadline()
+		if _, exited := testwait.Within(c.Exited, time.Until(waitDeadline)); !exited || takeoverCtx.Err() != nil || !time.Now().Before(waitDeadline) {
+			t.Fatalf("C did not exit after SIGKILL within the BM25 takeover deadline:\n%s", c.Output.String())
+		}
+		rig.cancelStagedWaiters(takeoverCtx, gate, "fill-take-c")
 		remaining := time.Until(waitDeadline)
 		if remaining <= 0 || !testwait.Holds(remaining, 10*time.Millisecond, func() bool {
-			if takeoverCtx.Err() != nil || !time.Now().Before(takeoverDeadline) {
+			if takeoverCtx.Err() != nil || !time.Now().Before(waitDeadline) {
 				return false
 			}
 			var held, waiting bool
+			var current workerFillProgress
 			if err := database.Pool.QueryRow(takeoverCtx, `select
 				exists (select from pg_locks l join pg_stat_activity a using (pid)
 					where a.application_name = 'fill-take-d/dispatch-leases' and a.datname = current_database()
@@ -4875,17 +4885,27 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 					  and l.classid = $2::int::oid and l.objid = hashtext($3::text)::oid),
 				exists (select from pg_stat_activity
 					where datname = current_database() and application_name = 'fill-take-d'
-					  and $1 = any(pg_blocking_pids(pid)))`,
-				blocker, duty.LeaseNamespace, lease.name).Scan(&held, &waiting); err != nil {
-				if takeoverCtx.Err() != nil {
+					  and $1 = any(pg_blocking_pids(pid))),
+				coalesce((select event_id from search_text_versions_fill where id = 1), 0),
+				f.kind, f.id, f.done,
+				exists (select from search_items_bm25_terms where kind = 'comment' and id = $4)
+				from search_items_bm25_terms_fill f`,
+				blocker, duty.LeaseNamespace, lease.name, bm25OwedItem).
+				Scan(&held, &waiting, &current.keyword, &current.kind, &current.id, &current.done, &current.counted); err != nil {
+				if takeoverCtx.Err() != nil || !time.Now().Before(waitDeadline) {
 					return false
 				}
-				t.Fatalf("read D's BM25 lease and outstanding batch: %v", err)
+				t.Fatalf("read D's BM25 lease, outstanding batch and committed progress: %v", err)
 			}
-			return held && waiting && time.Now().Before(takeoverDeadline)
-		}) || !time.Now().Before(waitDeadline) {
-			t.Fatalf("D did not resume the BM25 counts fill within %v of C's SIGKILL: progress %+v, where C left (comment, bm25-take-01)",
-				keywordFillTakeOverWithin, readWorkerFillProgress(t, database))
+			observed := time.Now()
+			if takeoverCtx.Err() != nil || !observed.Before(waitDeadline) {
+				return false
+			}
+			progress, observedAt, observationPhase = current, observed, "during the takeover wait"
+			return held && waiting
+		}) || takeoverCtx.Err() != nil || !time.Now().Before(waitDeadline) {
+			t.Fatalf("D did not resume the BM25 counts fill within %v of C's SIGKILL: progress %+v, last observed %s at %s, where C left (comment, bm25-take-01)",
+				keywordFillTakeOverWithin, progress, observationPhase, observedAt.Format(time.RFC3339Nano))
 		}
 		if err := gate.Rollback(t.Context()); err != nil {
 			t.Fatal(err)

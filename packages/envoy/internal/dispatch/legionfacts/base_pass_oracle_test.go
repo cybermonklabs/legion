@@ -207,7 +207,7 @@ func readBasePass(t *testing.T) mainPass {
 	t.Helper()
 	raw, err := os.ReadFile(basePassFile)
 	if err != nil {
-		t.Fatalf("read the base's pass (record it as this file's header says): %v", err)
+		t.Fatalf("read the base's pass: %v\nPrepare commit fa1a7917 as docs/testing/independent-legion-facts-baselines.md#independent-legion-facts-base-baseline describes. Do not record this head.\nIn the prepared baseline's packages/envoy, set DISPATCH_TEST_DATABASE_URL to an isolated test database. Run:\nLEGIONFACTS_RECORD_BASE_PASS=1 GOWORK=off go test -count=1 -run '^TestAPassWritesTheBasesFactsAndFilings$' -v ./internal/dispatch/legionfacts/", err)
 	}
 	var pass mainPass
 	if err := json.Unmarshal(raw, &pass); err != nil {

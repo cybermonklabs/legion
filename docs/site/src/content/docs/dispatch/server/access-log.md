@@ -14,6 +14,13 @@ It records the caller and request timing without logging token or cookie values,
 See “Field names in the order write emits them” in [`accesslog.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/accesslog/accesslog.go) for the meaning of each field.
 From `packages/envoy`, run `go doc ./internal/dispatch/accesslog` for the full coverage rules.
 
+Access records must contain no token, cookie, query string, request body or response body.
+Search records use a non-reversible keyed hash and controlled shape labels, never raw search text.
+The `web_build` field may come from the live socket's named query parameter; no other query text belongs in the record.
+The method, path, caller ID, host, address and user agent are limited to 256 bytes without a partial rune.
+A caller-supplied session name does not prove that the credential owns the session; only a broker token proves that binding.
+Keep `user_agent`, `status`, `elapsed_ms` and `bytes` adjacent and in that order: `packages/dispatch/e2e/acceptance/priorities-production.sh` parses that sequence.
+
 Dispatch can use short-lived, repository-scoped tokens from the secrets broker to read GitHub for check result comparisons without a GitHub App key.
 Architecture reads and the App's background jobs still use the configured App.
 

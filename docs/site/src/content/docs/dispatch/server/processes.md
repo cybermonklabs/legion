@@ -18,8 +18,6 @@ refused, a process logs at WARN which live process refuses it and waits up to th
 the process logs `msg="dispatch: stopped while waiting for admission to the registry of live server processes"` at INFO and exits 0).
 So a restart after a kill, whose dead process's row still counts as live, starts once that row lapses, while a live process, heartbeating at the [registry's heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), keeps refusing.
 `DISPATCH_TEST_PROCESS_HEARTBEAT` replaces the [default heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) for an end-to-end test, the live window staying three beats of it, and a deployment never sets it.
-Only serial tests in `packages/envoy/internal/dispatch/processes` or `cmd/dispatch`'s test-hook setup before readers start may shorten the registry package's interval variables.
-Tests in other packages pass their own windows instead of changing shared variables while another goroutine can read them.
 A process with a minted key therefore refuses beside any live process, and a process refuses beside it;
 processes that share one data directory share its key and start.
 A pod rolled with a changed secret beside pods that hold only the old key refuses the same way, so the roll stalls on the new pod while the old ones keep serving.
@@ -971,13 +969,4 @@ Other known callers' unpriced or unanswered attempts remain separately unknown a
 An interval whose upper amount exceeds budget while its lower does not is unknown rather than a measured exceedance.
 The reader checks evidence consistency, not the authenticity or completeness of a supplied process census or its approval.
 Run its binary directly to preserve those exits; sampled installation usage is not a caller's charge, and reading-only historical inputs stay unknown.
-
-## Request record constraints
-
-Access records must contain no token, cookie, query string, request body or response body.
-Search records use a non-reversible keyed hash and controlled shape labels, never raw search text.
-The `web_build` field may come from the live socket's named query parameter; no other query text belongs in the record.
-The method, path, caller ID, host, address and user agent are limited to 256 bytes without a partial rune.
-A caller-supplied session name does not prove that the credential owns the session; only a broker token proves that binding.
-Keep `user_agent`, `status`, `elapsed_ms` and `bytes` adjacent and in that order: `packages/dispatch/e2e/acceptance/priorities-production.sh` parses that sequence.
 

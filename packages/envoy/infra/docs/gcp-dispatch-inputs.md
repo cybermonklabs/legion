@@ -289,7 +289,7 @@ No two of the canonical address, the front door's name, `servedOrigins` and `for
 Dispatch refuses to start on each such pair, and on an entry spelt otherwise, so the component refuses each of them first, naming the input it resolves later, and renders no pod with a setting that stops it.
 Each list is refused beside `clusterOnly`, as every input that configures Dispatch is, and an entry that holds an nkey seed is refused without echoing it.
 With both unset, and no `publicOrigin` beside the front door, the component renders exactly what it rendered before they existed.
-An `envoyImage` whose `envoy-dispatch` predates the two settings ignores them, and serves its canonical address alone.
+Use an `envoyImage` that recognizes both settings; the migrate command refuses unknown `DISPATCH_` settings.
 
 `trustedProxyRanges`, unset by default, lists the proxies whose `X-Forwarded-For` Dispatch trusts, such as an internal Application Load Balancer's proxy-only subnet.
 It renders `DISPATCH_TRUSTED_PROXY_RANGES` on the app's container, the entries comma-joined in the order given, after `DISPATCH_SERVER_URL` and any served or former origin lists.
@@ -302,7 +302,7 @@ An IPv4-mapped IPv6 prefix (`::ffff:10.129.0.0/119`) is refused too: Dispatch re
 A range of `/0` (`0.0.0.0/0` or `::/0`) would trust every peer's `X-Forwarded-For`, so any caller would pick its own address.
 Each refusal names `trustedProxyRanges` and the entry's index, and `clusterOnly` refuses the input.
 Unset, it renders nothing, and Dispatch trusts no proxy.
-An `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
+Use an `envoyImage` that recognizes the setting before configuring the input.
 
 `conversationFrameOrigins`, unset by default, lists the sites that may frame an issue's conversation page (`/issues/<key>/conversation`), such as a dashboard that shows that page in a panel.
 It renders `DISPATCH_CONVERSATION_FRAME_ORIGINS` on the app's container, the entries comma-joined in the order given with one trailing slash trimmed, in every mode that runs the app, right after `DISPATCH_TRUSTED_PROXY_RANGES`, or after the last of Dispatch's address settings where no range renders.
@@ -310,7 +310,7 @@ That page then answers `Content-Security-Policy: frame-ancestors` with these ori
 Each entry is an `https` origin written as a browser writes it, on a host of none of Dispatch's own addresses (the canonical address, the front door's name, `servedOrigins` and `formerOrigins`, compared by name at any port), as Dispatch refuses to start on any other.
 Each refusal names `conversationFrameOrigins` and the entry's index, and `clusterOnly` refuses the input.
 Unset, it renders nothing, and the conversation page carries no frame protection, as before the input existed.
-An `envoyImage` whose `envoy-dispatch` predates the setting ignores it, and sends no frame protection on any page.
+Use an `envoyImage` that recognizes the setting before relying on the configured frame protection.
 
 `loadBalancerSourceRanges` and `networkEndpointGroupName`, unset by default, describe the entrance that serves `publicOrigin` without the tailnet group, and each needs `publicOrigin`.
 Beside the tailnet group or in the sandbox each is refused,
@@ -378,8 +378,8 @@ lowercase, taken by IDNA lookup, written in Unicode
 or more, each of at most 63 characters, at most 253 characters in all
 (`packages/envoy/cmd/dispatch/testdata/signin-domain-vectors.json` lists entries the rule takes
 and refuses). The entries render trimmed. An empty entry, or any other, is refused naming its
-index. With it unset the component renders exactly what it rendered before it existed. An
-`envoyImage` whose `envoy-dispatch` predates the setting ignores it.
+index. With it unset the component renders exactly what it rendered before it existed.
+Use an `envoyImage` whose configuration commands recognize the setting.
 
 ### PostgreSQL version and extension
 
@@ -702,7 +702,7 @@ The Web Push key has a fixed length and no inputs that cause Pulumi to replace i
 Turning off that protection for a deliberate teardown allows Pulumi to delete the key.
 A new key invalidates every existing push subscription.
 If Dispatch rejects `DISPATCH_PUSH_VAPID_KEY` on the first rollout, before anyone turns on notifications, run `pulumi state unprotect <urn>` for the key resource and then `pulumi up --replace <urn>` to generate a new key.
-An `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
+Use an `envoyImage` that recognizes the setting before deploying the rendered environment.
 
 `sharedAgentToken`, `true` by default, gives Dispatch the shared agent token: the `RandomPassword`
 `<hostname>-agent-token`, which the Secret `<hostname>-dispatch` holds as `DISPATCH_AGENT_TOKEN`,
@@ -865,7 +865,8 @@ The app's NetworkPolicy admits traffic in and fences none out, so the store's ow
 `clusterOnly` refuses `eventStore`.
 Unset, no store setting or password key is rendered.
 Setting, changing or unsetting the store or its read login replaces the app's pods as any change to its pod template does, and a password change rolls them by the Secret's checksum.
-An `envoyImage` whose `envoy-dispatch` predates these settings ignores those it does not know.
+Use an `envoyImage` that recognizes every rendered setting and supports role-scoped schema credentials.
+The migrate command refuses unknown `DISPATCH_` settings, and a server image without role-scoped schema validation requires a schema user beside the URL even when it runs no `worker`.
 
 ### Issue policies and cleanup
 
@@ -901,14 +902,16 @@ Holding neither scope, or `issue-create` without `person` on a credential that n
 Every other access, P0 and parent rule still applies.
 False leaves the variable unset and existing pods unchanged; `clusterOnly` refuses it because that mode runs no Dispatch.
 Leave it false until the rollout prerequisites in `packages/envoy/cmd/dispatch/settings_issue_create.go` hold.
-An image predating the setting ignores it, so deploying the input alone does not establish enforcement.
+Use an image that reads the setting; configuring the input alone does not establish enforcement.
 
 `issueCreateOutageProjects` renders `DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS` on the `envoy-dispatch` container in every mode that runs Dispatch. It lists project keys separated by spaces.
 While `issueCreateScope` is on, a named project's proven Legion daemon can open its own outage issue through `POST /api/v2/projects/{key}/legion-outages`. The grant does not allow either issue-create API or any other project. The daemon's broker token does not hold `issue-create`. If the project is absent, the daemon cannot open the outage issue and retries the join.
-The component refuses invalid or duplicate project keys, and refuses this input in `clusterOnly` mode. An empty list leaves the variable unset. An image that predates the setting ignores it.
+The component refuses invalid or duplicate project keys, and refuses this input in `clusterOnly` mode.
+An empty list leaves the variable unset.
+Use an image that recognizes the setting before configuring the input.
 
 `nativeRemovalStep`, `false` by default, renders `DISPATCH_NATIVE_REMOVAL_STEP` on the `envoy-dispatch` container in every mode that runs Dispatch: `on` when true, `off` otherwise.
-The variable is never absent, so that a later Dispatch build that refuses to start without the setting can reach a stack that already renders it; an image that does not read the setting ignores it.
+The variable is never absent, so use an image whose configuration commands recognize it before deploying the component's rendered environment.
 An unset input renders `off` too, so the first update that renders the variable replaces the app's pods once, as any change to its pod template does.
 `clusterOnly` refuses it, since that mode runs no Dispatch.
 
