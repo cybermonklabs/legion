@@ -1,0 +1,25 @@
+singleton_previous_build(
+    name = "singleton_previous37_build",
+    testonly = True,
+    archive = ":singleton-previous37.tar",
+)
+
+dispatch_build_test(
+    name = "singleton_tc2_test",
+    size = "medium",
+    builds = {"DISPATCH_PREVIOUS_BUILD": ":singleton_previous37_build"},
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
+    data = _CURRENT_DATA,
+    deadline = 120,
+    declare = {"DISPATCH_CURRENT_CLI": _CURRENT_DECLARE["DISPATCH_CURRENT_CLI"]},
+    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
+    tags = [
+        "cpu:5",
+        "manual",
+        "x86_64",
+    ],
+    test = "TestTwoBuildsReadAndEditEachOthersDocuments",
+    tools = ["bun", "jq"],
+)
