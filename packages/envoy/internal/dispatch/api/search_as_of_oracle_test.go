@@ -345,7 +345,9 @@ func cutScenarioName(crossing bool) string {
 }
 
 func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[string]map[string]map[string]int) {
+	started := time.Now()
 	database := storetest.OpenFilled(t, cutScenarioFilled(t, crossing))
+	scratchPhase(t, &started, "case: open the filled database")
 	project := readCutReadsCorpus(t, database).project
 	written := readCutScenario(t, database, crossing)
 	cut, documentAsk, eventless := written.cut, written.documentAsk, written.eventless
@@ -379,6 +381,7 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 			}
 		}
 	}
+	scratchPhase(t, &started, "case: scoped search and raw counts")
 	scoped.routes = newRoutes()
 	var others, filtered []cutSearch
 	var beforeFill cutSearch
@@ -401,14 +404,18 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 				searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, false)
 		}
 	}
+	scratchPhase(t, &started, "case: other searches and servers")
 	cutReadsCaseChanges(t, database, c)
 	sampler := cutReadsSampler{database: database}
 	if !crossing {
 		sampler = holdCutPlannerInputs(t, database)
 	}
+	scratchPhase(t, &started, "case: changes and planner inputs")
 	label := cutScenarioName(crossing) + " " + c.label()
 	holdScoped := func(t *testing.T) {
+		started := time.Now()
 		arms, pages := cutSearchHolds(t, database, cut, scoped, label)
+		scratchPhase(t, &started, "scoped: cutSearchHolds")
 		switch {
 		case controls && crossing:
 			message := arms["message"]
@@ -424,17 +431,24 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 			}
 			cutControlPage(t, pages[0])
 			cutKeepsEventlessIssuePosts(t, arms, eventless, label)
+			scratchPhase(t, &started, "scoped: controls of ties and page")
 			cutControlEventlessIssue(t, database, scoped, arms, cut, label)
+			scratchPhase(t, &started, "scoped: control of the eventless issue")
 			beforeFillAsk := cutBeforeFillKeepsOtherProjectAsk(t, database, beforeFill, eventless, label)
 			cutControlBeforeFill(t, database, beforeFill, beforeFillAsk, eventless, label)
 		}
+		scratchPhase(t, &started, "scoped: before-fill check and control")
 		headReads, mainReads := cutReadsHold(t, sampler, scoped.live, scoped.main, label)
+		scratchPhase(t, &started, "scoped: cutReadsHold")
 		if controls {
 			cutKeepsDocumentAsk(t, arms["ask"], documentAsk, label)
 			cutControlReadsMainAsHead(t, sampler, scoped.main, mainReads, label)
+			scratchPhase(t, &started, "scoped: control main as head")
 			cutControlReadsExtraScan(t, sampler, scoped.live, mainReads, label)
+			scratchPhase(t, &started, "scoped: control extra scan")
 		}
 		cutControlReadsDoubledCheck(t, sampler, scoped.live, headReads, label)
+		scratchPhase(t, &started, "scoped: control doubled check")
 	}
 	if crossing {
 		holdScoped(t)
@@ -447,8 +461,10 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 	for _, other := range others {
 		t.Run(other.name, func(t *testing.T) {
 			t.Parallel()
+			started := time.Now()
 			caseLabel := label + " " + other.name
 			arms, _ := cutSearchHolds(t, database, cut, other, caseLabel)
+			scratchPhase(t, &started, other.name+": cutSearchHolds")
 			statusFiltered := other.query.Get("status") != ""
 			if controls && slices.ContainsFunc(filtered, func(search cutSearch) bool { return search.name == other.name }) {
 				cutControlPostFilters(t, database, other, arms, cut, caseLabel)
@@ -456,7 +472,9 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 			if controls && statusFiltered {
 				cutControlReadsVersion(t, sampler, other.live, cut, caseLabel)
 			}
+			scratchPhase(t, &started, other.name+": controls")
 			headReads, _ := cutReadsHold(t, sampler, other.live, other.main, caseLabel)
+			scratchPhase(t, &started, other.name+": cutReadsHold")
 			if statusFiltered {
 				cutReadsVersionHolds(t, headReads, "issue", caseLabel)
 			}
@@ -472,6 +490,7 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 	corpus := cutReadsCorpusFilled(t, counts, true)
 	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), From: &corpus,
 		Fill: func(_ context.Context, database *store.Store) error {
+			started := time.Now()
 			project := readCutReadsCorpus(t, database).project
 			embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 			handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
@@ -480,8 +499,11 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 			if crossing {
 				written.cut = cutReadsCrossingFixture(t, database, handler, embedder, project)
 			} else {
+				scratchPhase(t, &started, "scenario: server and the document ask")
 				written.eventless = cutReadsEventlessIssue(t, database, handler, served, embedder, project)
+				scratchPhase(t, &started, "scenario: the eventless issue")
 				written.cut = cutReadsCutNow(t, database)
+				scratchPhase(t, &started, "scenario: fill text versions, vacuum analyze")
 			}
 			stop()
 			recordCutScenario(t, database, written)

@@ -454,6 +454,7 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the load of the windows: %v", err)
 	}
+	t.Logf("PHASE         ... windows copied and committed; vacuum full starts")
 	if _, err := database.Pool.Exec(ctx, `vacuum full public.embeddings`); err != nil {
 		t.Fatalf("rewrite embeddings after the load of the windows: %v", err)
 	}
@@ -501,12 +502,20 @@ func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 	return cutReadsCorpus{database: database, cut: asof.CutAt(newest.Add(time.Hour)), project: project, issues: issues}
 }
 
+func scratchPhase(t *testing.T, started *time.Time, name string) {
+	t.Logf("PHASE %7.2f %s", time.Since(*started).Seconds(), name)
+	*started = time.Now()
+}
+
 func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) {
 	t.Helper()
+	started := time.Now()
 	ctx := t.Context()
 	database.TextVersionsReachMargin = asOfReachMargin
 	corpus := newAsOfSyntheticCorpus(t, counts.scaled(1))
+	scratchPhase(t, &started, "build: make the corpus in Go")
 	corpus.copyEvents(t, database)
+	scratchPhase(t, &started, "build: copy events")
 	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
 	}
@@ -514,10 +523,13 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	if err := database.Pool.QueryRow(ctx, `select project_key from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project); err != nil {
 		t.Fatalf("read the project with the most issues: %v", err)
 	}
+	scratchPhase(t, &started, "build: derive")
 	cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
 	dropAsOfSyntheticVectorIndexes(t, database)
 	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
+	scratchPhase(t, &started, "build: drop vector indexes, disable triggers")
 	loadCutReadsWindows(t, database, corpus, (&fakeEmbedder{}).Identity())
+	scratchPhase(t, &started, "build: load windows and vacuum full")
 	if ties {
 		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 			if _, err := database.Pool.Exec(t.Context(), `update public.embeddings set embedding = $2::vector
@@ -529,9 +541,14 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		}
 	}
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
+	scratchPhase(t, &started, "build: ties, enable triggers")
 	// Nothing serves the template while it fills, so the production rest would protect no readers.
 	fillOfflineTextVersionsPast(t, database, cut)
-	asOfSyntheticFinish(t, database, "128MB", 0)
+	scratchPhase(t, &started, "build: fill text versions")
+	for _, step := range asOfSyntheticFinish(t, database, "128MB", 0) {
+		t.Logf("STEP %s", step)
+	}
+	scratchPhase(t, &started, "build: finish, all")
 	var retiredGraphPresent bool
 	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_index
 		where indexrelid = to_regclass('public.embeddings_cosine') and indrelid = 'public.embeddings'::regclass)`).Scan(&retiredGraphPresent); err != nil {
@@ -557,6 +574,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the corpus database: %v", err)
 	}
+	scratchPhase(t, &started, "build: fill record, autovacuum off, vacuum analyze")
 }
 
 var cutReadsMirrorTriggers = []string{"meaning_vectors_insert", "meaning_vectors_update", "meaning_vectors_clear"}

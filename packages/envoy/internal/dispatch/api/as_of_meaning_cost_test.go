@@ -246,7 +246,9 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 		if present {
 			continue
 		}
+		reading := time.Now()
 		statement := asOfMigrationIndex(t, index)
+		steps = append(steps, fmt.Sprintf("find %s in the migrations %v", index, time.Since(reading).Round(time.Millisecond)))
 		started := time.Now()
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			t.Fatalf("build %s: %v", index, err)
