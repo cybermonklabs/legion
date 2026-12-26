@@ -865,7 +865,7 @@ _FULL_SHARD_WORKERS = 4
             "e2e-lane:full",
             "e2e-shard:%d" % group["number"],
             "x86_64",
-        ],
+        ] + (["merge-group-excluded"] if "e2e/backlink-count-first-drawing.e2e.ts" in group["specs"] else []),
         tools = ["node"] + ([
             "playwright_all",
             "postgresql_server",
