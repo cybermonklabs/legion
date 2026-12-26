@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 from collections import defaultdict
@@ -20,6 +21,19 @@ RELATIVE = {"LEGION_TEST_POSTGRES16", "LEGION_TEST_POSTGRES18", "LEGION_TEST_PGB
 NON_EXECUTABLE = {"LEGION_TEST_DISPATCH_JS", "DISPATCH_MIGRATION_BASE_STATE"}
 STANDALONE_NAMES = {"GH_PILOT_TEST_RUNFILES": "GH_PILOT_TEST_BIN", "QUALITY_TEST_BINARY_RUNFILE": "QUALITY_TEST_BINARY"}
 RUNFILE = re.compile(r"\$\(rlocationpath ([^\s)]+)\)")
+BUILD_TIMEOUT = 1800
+BAZEL_TIMEOUT = 300
+STOP_TIMEOUT = 60
+
+
+class Notices(list):
+    def __init__(self, path):
+        super().__init__()
+        self.path = path
+
+    def append(self, notice):
+        super().append(notice)
+        self.path.write_text(" ".join(dict.fromkeys(self)) + "\n")
 
 
 def step_packages(steps):
@@ -49,12 +63,25 @@ def step_packages(steps):
     return groups
 
 
+def runfile_label(label, package):
+    if label.startswith(("@//", "@@//")):
+        label = label[label.index("//"):]
+    if not label.startswith(("//", "@")):
+        return f"{package}:{label.removeprefix(':')}"
+    repository, separator, path = label.partition("//")
+    if not separator:
+        return f"{label}//:{label.lstrip('@')}"
+    if ":" in path:
+        return label
+    return f"{label}:{path.rsplit('/', 1)[-1] or repository.lstrip('@')}"
+
+
 def fixture_labels(graph, packages, notices):
     catalogs = defaultdict(lambda: defaultdict(set))
     relevant = packages & {CLI}
     cli_declared = False
     for test, rule in sorted(graph.rules.items()):
-        if rule.kind != "go_test":
+        if rule.kind not in ("go_test", "go_test_binary"):
             continue
         package = test.split(":", 1)[0]
         data = set(values(rule.attrs.get("data")))
@@ -73,8 +100,7 @@ def fixture_labels(graph, packages, notices):
             if not matches or ":".join(match[0] for match in matches) != expression:
                 notices.append(f"{test} does not name Bazel runfiles for {key}.")
                 continue
-            labels = tuple(label if label.startswith(("//", "@")) else f"{package}:{label.removeprefix(':')}"
-                           for label in (match[1] for match in matches))
+            labels = tuple(runfile_label(match[1], package) for match in matches)
             missing = [label for label in labels if label not in data]
             if missing:
                 notices.append(f"{test} names {', '.join(missing)} for {key} but does not include it in data.")
@@ -86,17 +112,86 @@ def fixture_labels(graph, packages, notices):
     return catalogs, relevant
 
 
-def build_outputs(bazel, config, targets, env):
+def bazel_info(bazel, key):
+    try:
+        answer = subprocess.run([*bazel, "info", key], stdout=subprocess.PIPE, text=True, check=True,
+                                timeout=BAZEL_TIMEOUT).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return answer or None
 
-    subprocess.run([*bazel, "build", *config, "--spawn_strategy=local", "--keep_going", *targets],
-                   stdout=sys.stderr, check=False, env=env)
+
+def bazel_output(command, env):
+    try:
+        return subprocess.run(command, stdout=subprocess.PIPE, text=True, check=False, env=env,
+                              timeout=BAZEL_TIMEOUT).stdout
+    except subprocess.TimeoutExpired:
+        return ""
+
+
+def stop_server(bazel, output_base, notices):
+    try:
+        subprocess.run([*bazel, "shutdown"], stdout=sys.stderr, check=False, timeout=STOP_TIMEOUT)
+        return
+    except OSError:
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    if output_base is None:
+        return
+    try:
+        pid = int((Path(output_base) / "server" / "server.pid.txt").read_text())
+    except (OSError, ValueError):
+        return
+    marker = f"--output_base={output_base}".encode()
+    try:
+        command_line = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0") if pid > 0 else []
+    except OSError:
+        command_line = []
+    if marker not in command_line:
+        notices.append(f"Bazel's server did not stop, and the Job killed nothing: process {pid}, which "
+                       f"{output_base}/server/server.pid.txt names, has no {marker.decode()} argument.")
+        return
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def run_build(bazel, command, phase, env, notices, output_base):
+    client = subprocess.Popen(command, stdout=sys.stderr, env=env)
+    try:
+        status = client.wait(timeout=BUILD_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        client.send_signal(signal.SIGINT)
+        try:
+            client.wait(timeout=STOP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            client.kill()
+            client.wait()
+        notices.append(f"Bazel's {phase} build of the fixtures did not finish in {BUILD_TIMEOUT} s and was stopped.")
+        stop_server(bazel, output_base, notices)
+        return
+    if status:
+        notices.append(f"Bazel's {phase} build of the fixtures exited {status}; "
+                       "a fixture it did not build may be missing or left from an earlier build.")
+
+
+def build_outputs(bazel, config, targets, env, notices, output_base=None):
+    if output_base is None:
+        output_base = bazel_info(bazel, "output_base")
+    build = [*bazel, "build", *config, "--spawn_strategy=local", "--keep_going"]
+    run_build(bazel, [*build, "--output_groups=compilation_outputs", *targets], "parallel", env, notices, output_base)
+    run_build(bazel, [*build, "--jobs=1", *targets], "one-at-a-time", env, notices, output_base)
     wanted = "set(" + " ".join(map(json.dumps, targets)) + ")"
 
     expr = '"\\t".join([str(target.label)] + [file.path for file in target.files.to_list()])'
     cquery = [*bazel, "cquery", *config, "--keep_going"]
-    files = subprocess.run([*cquery, "--output=starlark", f"--starlark:expr={expr}", wanted],
-                           stdout=subprocess.PIPE, text=True, check=False, env=env).stdout
-    root = Path(subprocess.check_output([*bazel, "info", "execution_root"], text=True).strip())
+    files = bazel_output([*cquery, "--output=starlark", f"--starlark:expr={expr}", wanted], env)
+    execution_root = bazel_info(bazel, "execution_root")
+    if execution_root is None:
+        raise OSError("bazel info execution_root gave no answer")
+    root = Path(execution_root)
     by_label = {}
     for row in files.splitlines():
         label, *outputs = row.split("\t")
@@ -105,9 +200,7 @@ def build_outputs(bazel, config, targets, env):
     for label in targets:
         outputs = by_label.get(label)
         if outputs is None:
-
-            outputs = subprocess.run([*cquery, "--output=files", label], stdout=subprocess.PIPE,
-                                     text=True, check=False, env=env).stdout.splitlines()
+            outputs = bazel_output([*cquery, "--output=files", label], env).splitlines()
         candidates = (root / name for name in outputs)
         matches = [path for path in candidates if path.exists()]
         if len(matches) == 1:
@@ -182,9 +275,9 @@ def prepare(directory, config, daemon_helper):
     patterns = [f"{package}:*" for package in sorted(packages)
                 if any((Path(package[2:]) / file).is_file() for file in ("BUILD.bazel", "BUILD"))]
     bazel = [os.environ.get("BAZEL", "bazel")]
-    notices = []
+    notices = Notices(directory / "notice")
     relevant = packages & {CLI}
-    paths, root = {}, None
+    paths, root, output_base = {}, None, None
     bindings = [{} for _ in groups]
     try:
         graph = RuleGraph.load(pattern="set(" + " ".join(map(json.dumps, patterns)) + ")") if patterns else RuleGraph(())
@@ -204,20 +297,19 @@ def prepare(directory, config, daemon_helper):
         if targets:
             env = migration_build_env(config.get("ref"), notices, directory / "change-base") if any(
                 "DISPATCH_MIGRATION_BASE_STATE" in step for step in bindings) else None
-            paths, root = build_outputs(bazel, ["--config=race"] if config.get("race") else [], targets, env)
+            output_base = bazel_info(bazel, "output_base")
+            paths, root = build_outputs(bazel, ["--config=race"] if config.get("race") else [], targets, env, notices,
+                                        output_base)
     except QueryFailed as error:
         print(error.stderr, file=sys.stderr, end="")
         relevant = packages
         notices.append(f"Bazel could not read fixture declarations or CI-only test selectors: {error.reason}.")
-    except (OSError, subprocess.CalledProcessError) as error:
+    except (OSError, subprocess.SubprocessError) as error:
         print(error, file=sys.stderr)
         notices.append("Bazel could not locate the built fixtures. The fixture steps run without them.")
     finally:
         if patterns:
-            try:
-                subprocess.run([*bazel, "shutdown"], stdout=sys.stderr, check=False)
-            except FileNotFoundError:
-                pass
+            stop_server(bazel, output_base, notices)
     for n, (group, step) in enumerate(zip(groups, bindings), start=1):
         if relevant.intersection(group.values()):
             helper = daemon_helper if config["steps"][n - 1]["dir"] == "packages/daemon" else ""

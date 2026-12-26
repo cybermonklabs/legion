@@ -14,7 +14,9 @@ expect() {
 # daemon_go_fakes NAME sets lib and e2e to this directory and its parent, makes the test's scratch
 # directory and puts fakes of gcloud, kubectl, go and Bazel first on PATH. gcloud keeps its bucket
 # under FAKE_GCS; kubectl's create copies the files of FAKE_POD (daemon_go_pod) into the Job's
-# output there; go and Bazel log to FAKE_CALLS, Bazel its working directory in bazel-pwd. go test
+# output there; go and Bazel log to FAKE_CALLS, Bazel its working directory in bazel-pwd and each
+# of its command lines in FAKE_GCS/bazel, and it plants a read-only directory in the output base a
+# caller names. go test
 # takes the tests its -run names, or else those of FAKE_GO_TESTS (|-separated), less those its -skip
 # names: -list lists them in example.test/mod, and a run passes them in the package FAKE_GO_PACKAGE,
 # example.test/mod by default, as JSON events with -json and as Go's text without it.
@@ -23,7 +25,7 @@ daemon_go_fakes() {
   e2e=$(cd -- "$lib/.." && pwd -P)
   scratch=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/$1.XXXXXXXX")
   scratch=$(cd -- "$scratch" && pwd -P)
-  trap 'rm -rf -- "$scratch"' EXIT
+  trap 'chmod -R u+w -- "$scratch" 2>/dev/null; rm -rf -- "$scratch"' EXIT
   mkdir "$scratch/bin" "$scratch/tmp" "$scratch/gcs" "$scratch/calls"
   # shellcheck disable=SC2034 # expect sets it, and the test exits with it.
   failed=0
@@ -177,8 +179,12 @@ BASH
   cat >"$scratch/bin/bazel" <<'BASH'
 #!/usr/bin/env bash
 set -euo pipefail
+printf '%s\n' "$*" >>"$FAKE_GCS/bazel"
 for arg in "$@"; do
   if [[ $arg == --query_file=* ]]; then query=${arg#*=}; fi
+  if [[ $arg == --output_base=* ]]; then
+    mkdir -p "${arg#*=}/external/repo" && : >"${arg#*=}/external/repo/BUILD.bazel" && chmod a-w "${arg#*=}/external/repo"
+  fi
 done
 printf '%s\n' "$(<"$query")" >"$FAKE_CALLS/bazel-query"
 printf '%s\n' "$PWD" >"$FAKE_CALLS/bazel-pwd"
