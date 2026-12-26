@@ -219,11 +219,10 @@ func (r *scopedCostRig) measure(t *testing.T, target string, trees bool, etag st
 	return response, count, [2]int{trips, trips + len(exchanges)}
 }
 
-func (r *scopedCostRig) logExchanges(t *testing.T, name, pass string) {
+func (r *scopedCostRig) logExchanges(t *testing.T, name, pass string, exchanges []storetest.RoundTrip) {
 	t.Helper()
 	span := r.exchanges[name][pass]
-	exchanges := r.sent.RoundTripsSince(span[0])[:span[1]-span[0]]
-	for index, trip := range exchanges {
+	for index, trip := range exchanges[span[0]:span[1]] {
 		t.Logf("%s %s exchange %d: kind=%s connection=%d application=%q prepared=%q closes=%d refused=%+v",
 			name, pass, index+1, trip.Kind, trip.Connection, trip.ApplicationName, trip.Prepared, trip.Closes, trip.Refused)
 		for _, statement := range trip.Statements {
@@ -405,6 +404,8 @@ func compareScopedReadCosts(t *testing.T, reads []scopedRead, costs map[string]m
 	if err := json.Unmarshal(data, &golden); err != nil {
 		t.Fatalf("decode %s: %v", scopedReadCostsGolden, err)
 	}
+	var exchanges []storetest.RoundTrip
+	exchangesRead := false
 	for _, name := range slices.Sorted(maps.Keys(costs)) {
 		budget, ok := golden[name]
 		if !ok {
@@ -418,7 +419,11 @@ func compareScopedReadCosts(t *testing.T, reads []scopedRead, costs map[string]m
 			case !ok:
 				t.Errorf("%s %s: %d statements and %d round trips, and the budget holds no such pass", name, pass, count.Statements, count.RoundTrips)
 			case count != want:
-				rig.logExchanges(t, name, pass)
+				if !exchangesRead {
+					exchanges = rig.sent.RoundTrips()
+					exchangesRead = true
+				}
+				rig.logExchanges(t, name, pass, exchanges)
 				t.Errorf("%s %s: %d statements and %d round trips, the budget holds %d and %d: a change that intends to "+
 					"move a count writes %s again with -update-text-read-costs and gives the reason in its pull request, "+
 					"and every other change must match it", name, pass,
