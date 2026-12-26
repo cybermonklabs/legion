@@ -102,7 +102,14 @@ func (trace *originTrace) origins(ctx context.Context, r *gitx.Repo, before, aft
 	if err != nil {
 		return Origins{}, err
 	}
-	old, err := readOriginTree(ctx, r, before)
+	entries, err := r.LsTree(ctx, before)
+	if err != nil {
+		return Origins{}, err
+	}
+	if err := refuseSymlinkImporters(entries, eligible); err != nil {
+		return Origins{}, err
+	}
+	old, err := readOriginEntries(ctx, r, entries)
 	if err != nil {
 		return Origins{}, err
 	}
@@ -230,12 +237,19 @@ func RemovedBetween(ctx context.Context, r *gitx.Repo, before, after string, eli
 	if err != nil {
 		return Removals{}, err
 	}
+	entries, err := r.LsTree(ctx, before)
+	if err != nil {
+		return Removals{}, err
+	}
+	if err := refuseSymlinkImporters(entries, eligible); err != nil {
+		return Removals{}, err
+	}
 	if !slices.ContainsFunc(changed, func(file string) bool {
 		return strings.HasSuffix(file, ".go") || path.Base(file) == "go.mod" || file == "go.work"
 	}) {
 		return Removals{}, nil
 	}
-	old, err := readOriginTree(ctx, r, before)
+	old, err := readOriginEntries(ctx, r, entries)
 	if err != nil {
 		return Removals{}, err
 	}
@@ -371,11 +385,24 @@ type originTree struct {
 	workReplacements []*modfile.Replace
 }
 
+func refuseSymlinkImporters(entries []gitx.Entry, eligible func(string) bool) error {
+	for _, entry := range entries {
+		if entry.Mode == "120000" && eligible(entry.Path) {
+			return fmt.Errorf("provenance source %s is not a regular file", entry.Path)
+		}
+	}
+	return nil
+}
+
 func readOriginTree(ctx context.Context, r *gitx.Repo, tree string) (*originTree, error) {
 	entries, err := r.LsTree(ctx, tree)
 	if err != nil {
 		return nil, err
 	}
+	return readOriginEntries(ctx, r, entries)
+}
+
+func readOriginEntries(ctx context.Context, r *gitx.Repo, entries []gitx.Entry) (*originTree, error) {
 	out := &originTree{
 		entries:      map[string]gitx.Entry{},
 		packages:     map[string][]originPackage{},
@@ -462,6 +489,11 @@ func (tree *originTree) packageDir(file, imported string) string {
 		return ""
 	}
 	if tree.modules[root] == "" {
+		for _, replacement := range tree.replacements[root] {
+			if replacement.Old.Version != "" && manifest.Under(imported, replacement.Old.Path) {
+				return ""
+			}
+		}
 		return tree.replacedPackageDir(root, imported)
 	}
 	candidates := tree.packages[imported]

@@ -490,6 +490,11 @@ func TestStandaloneLocalImportRefusals(t *testing.T) {
 			replacement: "replace example.com/m => ../../../../outside\n",
 		},
 		{
+			name: "standalone version-specific replacement outranks wildcard",
+			file: "packages/envoy/_dir/reader.go", imported: "example.com/m/p",
+			replacement: "replace example.com/m v1.0.0 => ../../..\n\nreplace example.com/m => ../../../mirror\n",
+		},
+		{
 			name: "workspace caller cannot import an unselected module",
 			file: "packages/envoy/caller/reader.go", imported: "example.com/reader/p",
 		},
@@ -501,9 +506,11 @@ func TestStandaloneLocalImportRefusals(t *testing.T) {
 				r, dir, tree := repo(t, map[string]string{
 					"go.work":                    "go 1.27\n\nuse .\n",
 					"go.mod":                     "module example.com/m\n\ngo 1.27\n",
-					"packages/envoy/_dir/go.mod": "module example.com/reader\n\ngo 1.27\n\nrequire example.com/m v0.0.0\n\n" + tc.replacement,
+					"packages/envoy/_dir/go.mod": "module example.com/reader\n\ngo 1.27\n\nrequire example.com/m v1.0.0\n\n" + tc.replacement,
 					"packages/envoy/_dir/p/p.go": "package p\n",
 					"p/p.go":                     "package p\n",
+					"mirror/go.mod":              "module example.com/m\n\ngo 1.27\n",
+					"mirror/p/p.go":              "package p\n",
 					"marker":                     "marker\n",
 					tc.file:                      imported,
 				})
@@ -536,18 +543,27 @@ func TestStandaloneLocalImportRefusals(t *testing.T) {
 }
 
 func TestPreexistingSymlinkImporterIsRefused(t *testing.T) {
-	for _, route := range []string{"ordinary retarget", "ordinary remove", "patch retarget", "patch remove", "pure kind"} {
+	for _, route := range []string{
+		"ordinary retarget", "ordinary remove", "patch retarget", "patch remove", "pure kind",
+		"ordinary unchanged Go referent", "ordinary unchanged nonGo referent",
+		"patch unchanged Go referent", "patch unchanged nonGo referent",
+	} {
 		t.Run(route, func(t *testing.T) {
 			ctx := testrepo.Context(t.Context())
 			const file = "packages/envoy/_dir/reader.go"
+			const imported = "package reader\n\nimport _ \"example.com/m/p\"\n"
+			referent := "_with.go"
+			if strings.HasSuffix(route, "nonGo referent") {
+				referent = "with.txt"
+			}
 			r, dir, tree := repo(t, map[string]string{
 				"go.mod":                          "module example.com/m\n\ngo 1.27\n",
-				"packages/envoy/_dir/_with.go":    "package reader\n\nimport _ \"example.com/m/p\"\n",
+				"packages/envoy/_dir/" + referent: imported,
 				"packages/envoy/_dir/_without.go": "package reader\n",
 				"p/p.go":                          "package p\n",
 				"marker":                          "marker\n",
 			})
-			targets, err := r.HashBlobs(ctx, [][]byte{[]byte("_with.go"), []byte("_without.go")})
+			targets, err := r.HashBlobs(ctx, [][]byte{[]byte(referent), []byte("_without.go")})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -557,6 +573,13 @@ func TestPreexistingSymlinkImporterIsRefused(t *testing.T) {
 			}
 			before = testrepo.Git(t, dir, "commit-tree", before, "-p", "HEAD", "-m", "symlink importer")
 			edit := gitx.Edit{Path: file, Mode: "120000", OID: targets[1], Delete: strings.HasSuffix(route, "remove")}
+			if strings.Contains(route, "unchanged") {
+				without, hashErr := r.HashBlob(ctx, []byte("package reader\n"))
+				if hashErr != nil {
+					t.Fatal(hashErr)
+				}
+				edit = gitx.Edit{Path: "packages/envoy/_dir/" + referent, Mode: "100644", OID: without}
+			}
 			after, err := r.EditTree(ctx, before, []gitx.Edit{edit})
 			if err != nil {
 				t.Fatal(err)
@@ -573,7 +596,7 @@ func TestPreexistingSymlinkImporterIsRefused(t *testing.T) {
 						t.Fatalf("newly restored symlink = %+v, %v; want no preexisting importer", restored, restoreErr)
 					}
 				} else if restoreErr == nil || !strings.Contains(restoreErr.Error(), file) || !strings.Contains(restoreErr.Error(), "not a regular file") {
-					t.Fatalf("retargeted symlink restoration = %v; want a nonregular-source refusal naming %s", restoreErr, file)
+					t.Fatalf("preexisting symlink restoration = %v; want a nonregular-source refusal naming %s", restoreErr, file)
 				}
 				return
 			}
@@ -602,7 +625,7 @@ func TestPreexistingSymlinkImporterIsRefused(t *testing.T) {
 			if route == "pure kind" {
 				destination += ".txt"
 			}
-			if testrepo.Show(t, dir, got, destination) != "_with.go" {
+			if testrepo.Show(t, dir, got, destination) != referent {
 				t.Fatal("fixture must retain the original symlink target after the move or restoration")
 			}
 			_, _, err = transform.ApplyWithOrigins(ctx, r, before, m, eligible)
