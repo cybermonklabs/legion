@@ -47,6 +47,24 @@ harness_test(
     ],
 )
 
+# The export resolver, held to Bun's own: every generated manifest is resolved by Bun here.
+tool_harness_test(
+    name = "bun_exports_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "casecap.bun_exports_test",
+    ],
+    data = [
+        "bun_exports_test.py",
+        "bun_timeouts.py",
+        "graph.py",
+        "//bazel:bazel_patterns.py",
+    ],
+    tools = ["bun"],
+)
+
 # Graph controls using the pinned TypeScript syntax tree reader.
 tool_harness_test(
     name = "bun_timeouts_test",

@@ -138,17 +138,23 @@ def export_target(value, conditions=BUN_CONDITIONS):
     """The `./` string target a package export's value resolves to for a reader whose active
     conditions are `conditions`, or None where it resolves to nothing.
 
-    What Bun resolves, read from Bun 1.4.5 on 2026-12-26 by importing a package whose exports
-    hold each shape (`bun -e 'import("probe")'`):
+    This is Bun's own conditional resolution, read from Bun 1.4.5 on this box by importing a
+    package whose exports hold each shape (`bun -e 'import("probe")'`), and held to it by a
+    differential case of the harness, which asks Bun for every shape it generates:
 
-    * a condition object resolves by its own declared order: the first key in the active set is
-      the answer, and a key outside that set is passed over. `{"node": null, "default": "./x.js"}`
-      with node active is blocked, not "./x.js": a null is an explicit block, never a miss.
-    * an object with no active key at all is no match, and a fallback array goes on to its next
-      entry: `[{"types": "./t.ts"}, "./x.js"]` resolves "./x.js".
-    * a fallback array stops at the first entry that is not a miss: `[null, "./x.js"]` and
-      `[{"node": null}, "./x.js"]` are both blocked, where `[{"types": ...}, "./x.js"]` is not.
-    * a value that is no string, object, array or null, a number among them, resolves to nothing.
+    * a condition object is read in its declared order, and each key of the active set is an
+      alternative: the first that resolves to a target or a block answers, and one that resolves
+      to no match at all, a nested object with no active key among them, goes on to the next,
+      the enclosing object's later keys included.
+    * a null is a block, never a miss: `{"node": null, "default": "./x.js"}` with node active
+      resolves to nothing.
+    * a fallback array is read in its own order, and an empty one blocks, as Bun's resolver
+      does; a string that is no relative path blocks; a number or a boolean blocks.
+    * only an object with no active key, and nothing else, is no match.
+
+    The inventory does not ask Bun itself: a manifest of the change base names files that this
+    working tree does not hold, and Bun's resolver answers only for a file that exists, so the
+    base's exports could not be resolved by it at all.
 
     An explicit stack walks it, so no nesting can overflow a call stack, and nothing here refuses
     a manifest or raises: the rule is strict only in the target it reads."""
@@ -160,13 +166,13 @@ def export_target(value, conditions=BUN_CONDITIONS):
         if current is None:
             return None
         if isinstance(current, dict):
-            chosen = next((held for name, held in current.items()
-                           if isinstance(name, str) and (name == "default" or name in conditions)), NO_MATCH)
-            if chosen is NO_MATCH:
-                continue
-            stack.insert(0, chosen)
+            matched = [held for name, held in current.items()
+                       if isinstance(name, str) and (name == "default" or name in conditions)]
+            stack[0:0] = matched
             continue
         if isinstance(current, list):
+            if not current:
+                return None
             stack[0:0] = current
             continue
         return None

@@ -933,6 +933,10 @@ named = [
     # r37: node is active and its value is null, which Bun reads as a block, not a miss: the
     # export resolves to nothing, not to the later default.
     {'.': {'node': None, 'default': './d.ts'}},
+    # r38: a nested condition object misses, so Bun falls through to the outer default.
+    {'.': {'bun': {'types': './t.ts'}, 'default': './d.ts'}},
+    # r38: an empty array blocks, as Bun's resolver does.
+    {'.': []},
 ]
 deep = './i.ts'
 for _ in range(9000):
@@ -975,6 +979,10 @@ order = [
      {'node': './node.ts', 'default': './d.ts'}, './node.ts'),
     ("node-addons is active", {'node-addons': './na.ts', 'default': './d.ts'}, './na.ts'),
     ("module-sync is not active, so only it finds no target", {'module-sync': './m.ts'}, None),
+    # r38: a nested condition object that misses keeps the outer default; an empty array blocks.
+    ("a nested miss keeps the outer default", {'bun': {'types': './t.ts'}, 'default': './d.ts'}, './d.ts'),
+    ("an empty array blocks", [], None),
+    ("an empty array inside an array blocks", [[], './x.ts'], None),
     ("require is not active, so the reader falls to default",
      {'require': './r.ts', 'default': './d.ts'}, './d.ts'),
     # Bun reads a matched key whose value is null as an explicit block, not a miss: it resolves
@@ -1008,8 +1016,8 @@ in_order = [which for which, exports, want in order if export_target(exports) !=
 print(len(exports_values), raised, refused_over_exports, lost, in_order, mutation_blocked, sep='|')
 INNER
 ) || status=$?
-check "over 1007 exports values of every shape resolve as Bun does, and a matched null blocks not falls through" \
-  "$(is "$status:$out" '0:1007|0|0|0|[]|True')"
+check "over 1009 exports values of every shape resolve as Bun does, and a matched null blocks not falls through" \
+  "$(is "$status:$out" '0:1009|0|0|0|[]|True')"
 
 echo "case: two group files read end to end, framed as the inventory reads them, with a NUL in one file's bytes"
 printf 'GROUPS = [\n    "TestGoneCarried",\n]\nX = "a\000b" + unread\n' > "$root/$dir/test_groups.bzl"
