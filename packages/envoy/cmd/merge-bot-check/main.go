@@ -44,7 +44,7 @@ type subcommand struct {
 	liveArgs      func(*options, *flag.FlagSet) error
 	newRecord     func() any
 	collect       func(context.Context, *apiClient, options, any) error
-	prepareReplay func(any, options) error
+	prepareReplay func(any, options, *flag.FlagSet) error
 	check         func(any, options) result
 	failFirst     bool
 }
@@ -174,7 +174,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 3
 		}
 		if command.prepareReplay != nil && collection.ReadError == "" {
-			if err := command.prepareReplay(data, o); err != nil {
+			if err := command.prepareReplay(data, o, fs); err != nil {
 				collection.ReadError = err.Error()
 			}
 		}

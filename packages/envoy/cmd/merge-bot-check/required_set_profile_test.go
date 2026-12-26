@@ -291,6 +291,8 @@ func TestRequiredSetRecordsTheDispatchApp(t *testing.T) {
 	fixture := readFixture[requiredSetRecord](t, "required-set", "profile-cutover")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/repos/acme/widgets":
+			_, _ = fmt.Fprint(w, `{"full_name":"acme/widgets","default_branch":"main"}`)
 		case "/repos/acme/widgets/rulesets/12331919":
 			_ = json.NewEncoder(w).Encode(fixture.Ruleset)
 		case "/repos/acme/widgets/rules/branches/main":

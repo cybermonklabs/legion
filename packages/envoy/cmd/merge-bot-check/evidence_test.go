@@ -163,6 +163,8 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 			fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
+				case r.URL.Path == "/repos/acme/widgets":
+					_, _ = fmt.Fprint(w, `{"full_name":"acme/widgets","default_branch":"main"}`)
 				case strings.Contains(r.URL.Path, "/rulesets/"):
 					_, _ = fmt.Fprint(w, `{}`)
 				case strings.Contains(r.URL.Path, "/contents/"):

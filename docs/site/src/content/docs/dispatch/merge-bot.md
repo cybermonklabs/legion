@@ -959,7 +959,9 @@ retains the collected evidence, including an unsuccessful check.
 - `required-set` checks the selected ruleset, the rules GitHub applies to the selected branch,
   and the workflow file at that branch. For a live read, pass `--repo`, `--profile`, `--before`,
   `--workflow`, `--ci-app-id` and `--merge-bot-app-id`. `--branch` defaults to the repository's
-  default branch, and `--ruleset-id` defaults to the ID in the before record. `cutover`
+  default branch, and `--ruleset-id` defaults to the ID in the before record.
+  The summary and recording use GitHub's canonical repository name and identify the expected App IDs.
+  Replay uses the recorded target and rejects conflicting target flags. `cutover`
   checks that the write replaced `ci` with `merge-bot` and that the workflow's push trigger
   for `automation/merge-bot/**` stays. `trigger-removed` checks the same
   change, with no push trigger. `cutover-rollback`: the write replaced `merge-bot` with `ci`, and

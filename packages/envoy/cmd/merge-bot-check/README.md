@@ -49,8 +49,8 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `--branch` defaults to the GitHub repository's default branch.
   `--ruleset-id` defaults to the `id` in the `--before` ruleset JSON.
   `--ci-app-id` and `--merge-bot-app-id` give the expected GitHub App IDs for `ci` and `merge-bot`.
-  The audit names the selected ruleset and branch. It fails if GitHub returns no active rules for
-  the branch or returns rules from any other ruleset.
+  The summary names GitHub's canonical repository, the branch, ruleset, workflow and expected App IDs.
+  The audit fails if GitHub returns no active rules for the branch or returns rules from any other ruleset.
   A profile names the one change the write made and whether the workflow has a staging push trigger.
 
   For Legion, run the audit with these inputs and the appropriate profile and before record.
@@ -719,6 +719,8 @@ go run ./cmd/merge-bot-check required-set --from-file ruleset.json
 A record preserves the API facts and downloaded files the checker reads.
 The same checker evaluates live inputs and recorded inputs. A failed collection
 keeps its partial input and read error, so replay remains UNKNOWN.
+`required-set` replays the saved target. Any target flags supplied on replay must match the recording.
+Use target flags to supply the audit inputs for an older recording with no saved target.
 Recordings can contain private repository or issue information. Files created
 by `--record` have mode 0600. Review their contents before sharing them.
 

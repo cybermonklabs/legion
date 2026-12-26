@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha1"
 	"encoding/base64"
@@ -38,7 +37,7 @@ Every rule GitHub applies to the branch must come from the selected ruleset. The
 Classic branch protection must require no status check. A 404 "Branch not protected" or a disabled protection is none, and any other answer but a 200 is UNKNOWN.
 The pull-request workflow must trigger on pull_request. Under cutover, cutover-rollback and cutover-rollback-unwritten it also triggers on pushes to automation/merge-bot/**, with branches: ['automation/merge-bot/**'] as the push trigger's whole filter. The merge bot judges the run of each group it pushes there, so a missing staging trigger fails, as does a push trigger for any other branch, tag or path. Under trigger-removed any push trigger fails. GitHub lists a skipped job in a run and the bot judges a staging run only when it lists ci alone, so ci is the one job. ci waits for no job and runs on every staging push and every pull request that is ready for review, at each of its heads. Under the name ci, or with no name, it has no if, and its pull_request types include opened, synchronize and reopened (GitHub's default when types is left out). To skip a draft, the job must use the name ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}, which GitHub evaluates only when the job runs, with if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft, and types that also include ready_for_review, since a draft marked ready with no new commit starts only a ready_for_review run. Any other if fails. GitHub reports a skipped job as a passing check, so the draft if under the name ci fails, and so does the draft name with any other if. A pull_request filter applies to the whole workflow, and ci must run for every pull request into the selected branch, so any branches, branches-ignore, paths or paths-ignore filter fails. The check does not read filter patterns. A pull_request trigger or types the check cannot read is UNKNOWN, as is any other key under the trigger.
 The checker resolves YAML aliases. A record with another file or ref, or text whose Git blob hash is not its sha, fails. A live read whose text and sha differ is UNKNOWN, as is an unreadable workflow.
-Evidence includes the GitHub ruleset, the before record, the branch's rules and classic protection, and the workflow at that branch. A new recording keeps the audit inputs for replay. For a recording with no audit inputs, pass the target flags when replaying it.`,
+Evidence includes the GitHub ruleset, the before record, the branch's rules and classic protection, and the workflow at that branch. The audit uses GitHub's canonical repository name. Replay uses the recorded audit inputs and rejects conflicting target flags. For a recording with no audit inputs, pass the target flags when replaying it.`,
 		collectRequiredSet, checkRequiredSet)
 	command.flags = func(fs *flag.FlagSet, o *options) {
 		fs.StringVar(&o.profile, "profile", "", "the required-set profile, one of "+requiredSetProfileNames())
@@ -57,15 +56,7 @@ Evidence includes the GitHub ruleset, the before record, the branch's rules and 
 		}
 		return nil
 	}
-	command.prepareReplay = func(data any, o options) error {
-		record := data.(*requiredSetRecord)
-		if o.repo != "" && !strings.EqualFold(o.repo, record.Repo) {
-			return fmt.Errorf("--repo names %s, but the record is for %q", o.repo, record.Repo)
-		}
-		target := o.requiredSet.withRecord(record.Target)
-		record.Target = &target
-		return nil
-	}
+	command.prepareReplay = prepareRequiredSetReplay
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
 		profile, known := requiredSetProfiles[o.profile]
 		switch {
@@ -123,15 +114,34 @@ func (target *requiredSetTarget) readRulesetID(before json.RawMessage) error {
 	return nil
 }
 
-func (target requiredSetTarget) withRecord(record *requiredSetTarget) requiredSetTarget {
-	if record != nil {
-		target.RulesetID = cmp.Or(target.RulesetID, record.RulesetID)
-		target.Branch = cmp.Or(target.Branch, record.Branch)
-		target.Workflow = cmp.Or(target.Workflow, record.Workflow)
-		target.CIAppID = cmp.Or(target.CIAppID, record.CIAppID)
-		target.MergeBotAppID = cmp.Or(target.MergeBotAppID, record.MergeBotAppID)
+func prepareRequiredSetReplay(data any, o options, fs *flag.FlagSet) error {
+	record := data.(*requiredSetRecord)
+	supplied := make(map[string]string)
+	fs.Visit(func(f *flag.Flag) { supplied[f.Name] = f.Value.String() })
+	if repo, explicit := supplied["repo"]; explicit && !strings.EqualFold(repo, record.Repo) {
+		return fmt.Errorf("--repo names %s, but the record is for %q", repo, record.Repo)
 	}
-	return target
+	if record.Target == nil {
+		record.Target = &o.requiredSet
+		return nil
+	}
+	target := *record.Target
+	if err := target.readRulesetID(record.Before); err != nil {
+		return err
+	}
+	for _, flag := range []struct{ name, recorded string }{
+		{"ruleset-id", strconv.FormatInt(target.RulesetID, 10)},
+		{"branch", target.Branch},
+		{"workflow", target.Workflow},
+		{"ci-app-id", strconv.FormatInt(target.CIAppID, 10)},
+		{"merge-bot-app-id", strconv.FormatInt(target.MergeBotAppID, 10)},
+	} {
+		if value, explicit := supplied[flag.name]; explicit && value != flag.recorded {
+			return fmt.Errorf("--%s=%q differs from recorded %q", flag.name, value, flag.recorded)
+		}
+	}
+	record.Target = &target
+	return nil
 }
 
 func (target requiredSetTarget) checkApp(check string) int64 {
@@ -320,16 +330,21 @@ func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *require
 	if err := target.readRulesetID(r.Before); err != nil {
 		return err
 	}
-	repoPath := "/repos/" + o.repo
+	var repo struct {
+		FullName      string `json:"full_name"`
+		DefaultBranch string `json:"default_branch"`
+	}
+	if err := c.get(ctx, "/repos/"+o.repo, &repo); err != nil {
+		return err
+	}
+	if !repoName.MatchString(repo.FullName) {
+		return fmt.Errorf("GitHub did not name the canonical repository for %s", o.repo)
+	}
+	r.Repo = repo.FullName
+	repoPath := "/repos/" + r.Repo
 	if target.Branch == "" {
-		var repo struct {
-			DefaultBranch string `json:"default_branch"`
-		}
-		if err := c.get(ctx, repoPath, &repo); err != nil {
-			return err
-		}
 		if repo.DefaultBranch == "" {
-			return fmt.Errorf("GitHub did not name a default branch for %s. Give --branch to select one", o.repo)
+			return fmt.Errorf("GitHub did not name a default branch for %s. Give --branch to select one", r.Repo)
 		}
 		target.Branch = repo.DefaultBranch
 	}
@@ -357,7 +372,7 @@ func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *require
 		rules = []branchRule{}
 	}
 	r.MainRules = &rules
-	protection, err := readBranchProtection(ctx, c, o.repo, target.Branch)
+	protection, err := readBranchProtection(ctx, c, r.Repo, target.Branch)
 	if err != nil {
 		return err
 	}
@@ -452,7 +467,8 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 		out.unread("%v", err)
 		return out
 	}
-	out.summary = append(out.summary, fmt.Sprintf("ruleset: %d on %s (%s)", target.RulesetID, target.Branch, r.Repo))
+	out.summary = append(out.summary, fmt.Sprintf("ruleset: %d on %s (%s)", target.RulesetID, target.Branch, r.Repo),
+		"profile: "+r.Profile, "workflow: "+target.Workflow, "required checks: "+strings.Join(contexts, ", "))
 	switch {
 	case r.Ruleset.ID != target.RulesetID:
 		out.fail("the record holds ruleset %d, not %d", r.Ruleset.ID, target.RulesetID)
@@ -462,6 +478,12 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 		out.fail("ruleset %d enforcement is %s, not active, so GitHub requires none of its checks", target.RulesetID, r.Ruleset.Enforcement)
 	}
 	var dispatchApp int64
+	dispatchAppInput := "unset"
+	if r.DispatchAppID != nil {
+		dispatchAppInput = strconv.FormatInt(*r.DispatchAppID, 10)
+	}
+	out.summary = append(out.summary, fmt.Sprintf("expected Apps: --ci-app-id=%d --merge-bot-app-id=%d DISPATCH_APP_ID=%s",
+		target.CIAppID, target.MergeBotAppID, dispatchAppInput))
 	switch {
 	case r.DispatchAppID != nil && *r.DispatchAppID <= 0:
 		out.unread("the record's dispatch_app_id %d is not an App id", *r.DispatchAppID)
@@ -480,7 +502,6 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	checkBypassActors(&out, r.Ruleset)
 	target.checkBranchProtection(&out, r.MainProtection)
 	target.checkBefore(&out, r, profile, dispatchApp)
-	out.summary = append(out.summary, "profile: "+r.Profile, "required checks: "+strings.Join(contexts, ", "))
 	blob := gitBlobSHA(r.CIWorkflow.Text)
 	switch {
 	case strings.TrimSpace(r.CIWorkflow.Text) == "":
@@ -601,10 +622,13 @@ func (target requiredSetTarget) checkBefore(out *result, r *requiredSetRecord, p
 	case r.Ruleset.UpdatedAt.After(*before.UpdatedAt):
 		out.fail("ruleset %d was written at %s, after the --before record's %s, so it is not the ruleset of a rollback that wrote nothing", target.RulesetID, r.Ruleset.UpdatedAt.Format(time.RFC3339), before.UpdatedAt.Format(time.RFC3339))
 	}
-	switch {
-	case r.BeforeTaken == nil || r.RollbackStarted == nil:
+	if r.BeforeTaken == nil || r.RollbackStarted == nil {
 		out.unread("the record holds no time the --before record was taken or the rollback started")
-	case r.BeforeTaken.After(*r.RollbackStarted):
+		return
+	}
+	out.summary = append(out.summary, fmt.Sprintf("--before-taken=%s --rollback-started=%s",
+		r.BeforeTaken.Format(time.RFC3339Nano), r.RollbackStarted.Format(time.RFC3339Nano)))
+	if r.BeforeTaken.After(*r.RollbackStarted) {
 		out.fail("the --before record was taken at %s, after the rollback started at %s, so it is not the record of the cutover's start", r.BeforeTaken.Format(time.RFC3339), r.RollbackStarted.Format(time.RFC3339))
 	}
 }
