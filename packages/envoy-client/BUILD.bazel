@@ -100,10 +100,7 @@ _STACK_TESTS = glob(["src/__tests__/*.live.test.ts"]) + [
     "src/__tests__/standalone-nkey.test.ts",
 ]
 
-_DISPATCH_CLI = [
-    "src/__tests__/dispatch-cli.test.ts",
-    "src/__tests__/dispatch-proxy-process.test.ts",
-]
+_DISPATCH_CLI = ["src/__tests__/dispatch-cli.test.ts"]
 
 _DISPATCH_IO = [
     "src/__tests__/dispatch-api.test.ts",
@@ -120,11 +117,13 @@ _DISPATCH_PROXY = [
     "src/__tests__/dispatch-proxy.test.ts",
 ]
 
+_DISPATCH_PROXY_PROCESS = ["src/__tests__/dispatch-proxy-process.test.ts"]
+
 _PACKAGE_EXPORTS = ["src/__tests__/package-exports.test.ts"]
 
 _DISPATCH_TESTS = glob(
     ["src/__tests__/dispatch-*.test.ts"],
-    exclude = _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _LONG + _STACK_TESTS,
+    exclude = _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _LONG + _STACK_TESTS,
 )
 
 _SETTINGS_TESTS = glob(["src/__tests__/envoy-*.test.ts"])
@@ -189,7 +188,7 @@ _DISPATCH_SUBCOMMANDS = [
             "bun_test",
             glob(
                 ["**/*.test.ts"],
-                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _PACKAGE_EXPORTS + _STACK_TESTS,
+                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _PACKAGE_EXPORTS + _STACK_TESTS,
             ),
         ),
         ("bun_test_connections", _CONNECTION_TESTS),
@@ -204,6 +203,21 @@ _DISPATCH_SUBCOMMANDS = [
         ("bun_test_dispatch_subcommands", _DISPATCH_SUBCOMMANDS),
     ]
 ]
+
+envoy_bun_test(
+    name = "bun_test_dispatch_proxy_process",
+    size = "small",
+    srcs = _DISPATCH_PROXY_PROCESS,
+    bun_args = [
+        "--timeout",
+        "45000",
+    ] + ["./" + file for file in _DISPATCH_PROXY_PROCESS],
+    candidates = _TEST_SUPPORT,
+    data = _SETTINGS + _WORKSPACE_DATA,
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
 
 envoy_bun_test(
     name = "bun_test_nats_auth",
