@@ -39,7 +39,6 @@ type rowDrive struct {
 	credential      *credentialAnswer
 	expiredLink     bool
 	stored          string
-	sendAfter       []string
 }
 
 func statementOf(pattern string) *regexp.Regexp {
@@ -61,8 +60,6 @@ const searchRecorded = "the id of the search's own record, which each search mak
 const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body,\s*edited_by,\s*edited_at\s+from\s+post_body_history\b`
 
 var projectControllerReadStatement = statementOf(`\bfrom\s+projects\s+p\s+left\s+join\s+project_controllers\b`)
-
-var projectRowRead = statementOf(`\bselect\s+key,\s*name,\s*gated_steps,\s*default_repo,\s*proven_sessions,\s*created_at\s+from\s+projects\s+where\s+key\s*=\s*\$1\b`)
 
 var issueMapReadStatement = statementOf(`\bwith\s+recursive\s+map_subtree\s+as\b`)
 
@@ -104,16 +101,6 @@ var readRowDrives = map[string]rowDrive{
 	},
 	"GET /api/v2/projects/{key}/labels": {target: "/api/v2/projects/$project/labels",
 		statement: statementOf(`\bfrom\s+issues\s+i\s+cross\s+join\s+lateral\s+unnest\(i\.labels\)`)},
-	"GET /api/v2/projects/{key}/delivery": {
-		target:    "/api/v2/projects/$project/delivery?from=2026-12-01T00:00:00Z&to=2026-12-08T00:00:00Z",
-		statement: projectRowRead,
-		volatile:  []volatileMember{{"computed_at", readTime}},
-	},
-	"GET /api/v2/projects/{key}/pipeline": {
-		target:    "/api/v2/projects/$project/pipeline?at=2026-12-07T12:00:00Z",
-		statement: projectRowRead,
-		volatile:  []volatileMember{{"computed_at", readTime}},
-	},
 	"GET /api/v1/projects/{key}/related": {
 		target:    "/api/v1/projects/$relatedProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask",
 		statement: statementOf(`\btext_lexemes\s+as\s*\(`),
@@ -151,8 +138,6 @@ var readRowDrives = map[string]rowDrive{
 		target:    "/api/v1/projects/$project/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z",
 		statement: statementOf(`\bfrom\s+legion_observations\s+where\s+project\b`),
 	},
-	"GET /api/v1/delivery/runs/{id}": {target: "/api/v1/delivery/runs/$pipelineRun",
-		statement: statementOf(`\bfrom\s+delivery_run_jobs\s+where\s+repo\s*=\s*\$1\s+and\s+run_id\s*=\s*\$2\b`)},
 	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": {target: "/api/v1/merge-window/repos/" + driveWindowRepo + "/tail",
 		statement: statementOf(`\bfrom\s+merge_window_queues\s+where\s+repo\s*=\s*\$1\b`),
 		volatile:  []volatileMember{{"made_at", readTime}}},
@@ -202,7 +187,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v2/issues/{key}/tree": {target: "/api/v2/issues/$issue/tree",
 		statement: statementOf(`\bfrom\s+comments\s+c\s+where\s+c\.issue_key\s*=\s*\$1\s+and\s+c\.deleted_at\s+is\s+null`)},
 	"GET /api/v1/issues/{key}/summary":    {target: "/api/v1/issues/$issue/summary", statement: statementOf(`\bselect\s+key,\s*project_key,\s*title,\s*status\s+from\s+issues\b`)},
-	"GET /api/v1/issues/{key}/events":     {target: "/api/v1/issues/$issue/events", statement: statementOf(`\bselect\s+last_seq,\s*created_at\s+from\s+issues\b`)},
+	"GET /api/v1/issues/{key}/events":     {target: "/api/v1/issues/$issue/events", statement: statementOf(`\bselect\s+i\.last_seq,\s*i\.created_at,.*\bfrom\s+issues\s+i\s+where\s+i\.key\s*=\s*\$1\b`)},
 	"GET /api/v1/issues/{key}/references": {target: "/api/v1/issues/$issue/references", statement: statementOf(regexp.QuoteMeta(refs.ClosureTag))},
 	"GET /api/v1/issues/{key}/collaborators": {target: "/api/v1/issues/$issue/collaborators",
 		statement: statementOf(`\bselect\s+assignee\s+from\s+issues\s+where\s+key\b`)},
@@ -314,7 +299,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/asks/{id}/rewrites/stream": {target: "/api/v1/asks/$ask/rewrites/stream", statement: askRewriteDraftRead},
 	"GET /api/v2/asks/{id}/rewrites/stream": {target: "/api/v2/asks/$ask/rewrites/stream", statement: askRewriteDraftRead},
 	"GET /api/v1/issues/{key}/comments":     {target: "/api/v1/issues/$issue/comments", statement: statementOf(`\bfrom\s+comment_watermarks\b`)},
-	"GET /api/v1/comments/{id}":             {target: "/api/v1/comments/$comment", statement: statementOf(`\bfrom\s+comment_mentions\s+where\s+comment_id\b`)},
+	"GET /api/v1/comments/{id}":             {target: "/api/v1/comments/$comment", statement: statementOf(`\bfrom\s+comment_mentions\s+where\s+comment_id\s*=\s*any\(\$1::uuid\[\]\)\s+union\s+all\s+select\s+ids\.id::text\b`)},
 	"GET /api/v1/comments/{id}/blocks":      {target: "/api/v1/comments/$comment/blocks", statement: statementOf(`\bleft\s+join\s+comment_block_state\b`)},
 	"GET /api/v1/comments/{id}/followers": {target: "/api/v1/comments/$comment/followers",
 		statement: statementOf(`\bjoin\s+comment_thread_follows\s+f\s+on\s+f\.comment_id\s*=\s*r\.id\s+and\s+f\.follows\b`)},
@@ -393,22 +378,8 @@ var getWriteDrives = map[string]rowDrive{
 		statement: statementOf(`\binsert\s+into\s+podview_metric_cache\b`),
 		stored:    "select count(*) from podview_metric_cache where session_id = '" + driveSession + "'",
 	},
-	"GET /api/v1/delivery/timeline": {
-		target: "/api/v1/delivery/timeline?from=$timelineFrom&to=$timelineTo",
-		stored: "select count(*) from delivery_run_warnings where run_id = $timelineRun",
-	},
-	"GET /api/v1/delivery/measures": {
-		target:    "/api/v1/delivery/measures?from=$measuresFrom&to=$measuresTo",
-		stored:    "select count(*) from delivery_run_warnings where run_id = $measuresRun",
-		sendAfter: []string{"GET /api/v1/delivery/timeline"},
-	},
-	"GET /api/v1/delivery/pipeline": {
-		target:    "/api/v1/delivery/pipeline?at=$pipelineAt",
-		stored:    "select count(*) from delivery_run_warnings where run_id = $pipelineRun",
-		sendAfter: []string{"GET /api/v1/delivery/timeline", "GET /api/v1/delivery/measures"},
-	},
-	"GET /api/v1/going/requests/{id}/stream": {
-		target: "/api/v1/going/requests/$going/stream",
+	"GET /api/v2/going-requests/{id}/stream": {
+		target: "/api/v2/going-requests/$going/stream",
 		stored: "select count(*) from going_events where request_id = '$going'::uuid",
 	},
 }
@@ -864,16 +835,13 @@ func statementList(statements []drivenStatement) string {
 // TestEveryGETThatWritesMakesItsWrite: every GET row of the table that writes (readWritesState),
 // sent with a writing token, the golden machine-login answer with the project scope person and no
 // read, makes the write its WriteNote names: the going stream stores the end frame of a run past
-// its deadline in going_events, and each delivery read inserts delivery_run_warnings for the
-// deploy run with no production job that is its own. It runs on the drive rig (newDriveRig) with
+// its deadline in going_events. It runs on the drive rig (newDriveRig) with
 // only the state those writes read (driveWorld.seedWrites), not the whole seeded store. Each is
 // sent in a window as the reads are, which must hold that write, and the store must hold none of
-// the row's rows before it and one after. Each row runs after the rows its drive's sendAfter
-// names, the order getWriteDrives's runs need (sendOrder), and otherwise in the table's order.
+// the row's rows before it and one after.
 func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 	t.Parallel()
 	rows, drives := drivenRows(t, readWritesState)
-	rows = sendOrder(t, rows, drives)
 	worlds := map[string]*driveWorld{}
 	stored := func(t *testing.T, world *driveWorld, drive rowDrive) int {
 		t.Helper()
@@ -910,33 +878,4 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 			}
 		})
 	}
-}
-
-func sendOrder(t *testing.T, rows []string, drives map[string]rowDrive) []string {
-	t.Helper()
-	sent := map[string]bool{}
-	order := make([]string, 0, len(rows))
-	for len(order) < len(rows) {
-		placed := false
-		for _, name := range rows {
-			if sent[name] {
-				continue
-			}
-			ready := true
-			for _, before := range drives[name].sendAfter {
-				if _, row := drives[before]; !row {
-					t.Fatalf("%s is to be sent after %s, which is no row of its class", name, before)
-				}
-				ready = ready && sent[before]
-			}
-			if ready {
-				sent[name], placed = true, true
-				order = append(order, name)
-			}
-		}
-		if !placed {
-			t.Fatalf("the drives' sendAfter orders none of %v first", rows)
-		}
-	}
-	return order
 }

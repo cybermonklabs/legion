@@ -40,7 +40,8 @@ type issueLogEntry struct {
 
 type issueLogDispatch struct {
 	outboxDispatch
-	log []issueLogEntry
+	log           []issueLogEntry
+	closeRequests int
 }
 
 func (d *issueLogDispatch) last() issueLogEntry { return d.log[len(d.log)-1] }
@@ -100,6 +101,19 @@ func (d *issueLogDispatch) SetStatusAt(_ context.Context, read dispatch.Issue, s
 	}
 	d.append(dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}, status)
 	return d.IssueRow(context.Background(), ownerMoveChild)
+}
+
+func (d *issueLogDispatch) requestClose(_ context.Context, issue string, request dispatch.CloseRequest) (dispatch.CloseRecord, error) {
+	if issue != ownerMoveChild || request.RequestID == "" {
+		return dispatch.CloseRecord{}, fmt.Errorf("unexpected close request for %s with key %q", issue, request.RequestID)
+	}
+	if request.ExpectedRevision != d.last().seq {
+		return dispatch.CloseRecord{}, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.CloseRevisionStale}
+	}
+	d.closeRequests++
+	entry := d.append(dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}, record.DoneStatus)
+	return dispatch.CloseRecord{Issue: issue, RequestID: request.RequestID, ExpectedRevision: request.ExpectedRevision,
+		Outcome: closedOutcome, Revision: entry.seq}, nil
 }
 
 func (d *issueLogDispatch) EventsAfter(_ context.Context, _ string, after int64) ([]json.RawMessage, error) {
@@ -173,7 +187,7 @@ func newOwnerMoveRig(t *testing.T) *ownerMoveRig {
 		actor: dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}, status: "in_progress", changed: []string{"status"}}}}
 	logs := &testlog.Buffer{}
 	return &ownerMoveRig{t: t, pool: pool, records: records, engine: engine, admission: admission, dispatch: fake, logs: logs, applied: 1,
-		runner: &outbox{pool: pool, records: records, dispatch: fake, handlers: []intake.Handler{engine, admission},
+		runner: &outbox{pool: pool, records: records, dispatch: fake, requestClose: fake.requestClose, handlers: []intake.Handler{engine, admission},
 			dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}}
 }
 
@@ -186,8 +200,13 @@ func (r *ownerMoveRig) write(session, status string) int64 {
 
 func (r *ownerMoveRig) catchUp() {
 	r.t.Helper()
+	r.catchUpThrough(r.dispatch.last().seq)
+}
+
+func (r *ownerMoveRig) catchUpThrough(last int64) {
+	r.t.Helper()
 	for _, entry := range r.dispatch.log {
-		if entry.seq <= r.applied {
+		if entry.seq <= r.applied || entry.seq > last {
 			continue
 		}
 		fact, _, err := intake.DecodeDispatchEvent("LEGION", ownerMoveChild, r.dispatch.raw(entry))
@@ -205,10 +224,15 @@ func (r *ownerMoveRig) catchUp() {
 
 func (r *ownerMoveRig) run() {
 	r.t.Helper()
+	r.writesStatuses()
+	r.catchUp()
+}
+
+func (r *ownerMoveRig) writesStatuses() {
+	r.t.Helper()
 	if drained, _ := r.runner.drain(context.Background(), ownerMoveChild, []record.OutboxKind{record.OutboxKindDispatchStatus}); !drained {
 		r.t.Fatalf("the child's status lane did not drain: %s", r.logs.String())
 	}
-	r.catchUp()
 }
 
 func (r *ownerMoveRig) statusWritesLeft() []record.StatusWrite {

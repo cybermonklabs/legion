@@ -948,7 +948,7 @@ const (
 	slotTakenMessage = "admission: slot taken"
 )
 
-func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing.T) {
+func TestAHeldRootKeepsItsPlaceOnTheRuntimeWhileTheRootBehindItTakesAFreeSlot(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	js := workflowJetStream(t, workflowNATS(t))
@@ -964,7 +964,7 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 	}
 
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
+	admission := admit.New(record.NewStore(), engine, 2, "CAPTURE", log)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, seed := range []struct{ key, rank string }{{"LEGION-HELD", "A"}, {"LEGION-NEXT", "B"}} {
 			if err := recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
@@ -987,15 +987,12 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 	if !admission.Held() {
 		t.Fatal("Held() = false after the boot read of a record behind Dispatch, want it held")
 	}
-	if slotted := tickSlotted(t, pool); len(slotted) > 0 {
-		t.Fatalf("slots after the boot pass = %v, want none: the held root keeps its place and nothing behind it takes the slot", slotted)
+	if slotted := strings.Join(tickSlotted(t, pool), ","); slotted != "LEGION-NEXT" {
+		t.Fatalf("slots after the boot pass = %q, want LEGION-NEXT alone: the held root keeps its place and the root behind it takes a free slot", slotted)
 	}
 	booted := logged.String()
 	if !strings.Contains(booted, holdingMessage) {
 		t.Fatalf("the boot pass logged no hold:\n%s", booted)
-	}
-	if strings.Contains(booted, slotTakenMessage) {
-		t.Fatalf("the boot pass took a slot while a root was held:\n%s", booted)
 	}
 
 	w := &workflowRuntime{
@@ -1016,33 +1013,30 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 
 	text := logged.String()
 	var releaseLine string
-	var takenLines []string
-	takenBeforeRelease := false
+	var takenBefore, takenAfter []string
 	for _, line := range strings.Split(text, "\n") {
 		switch {
 		case strings.Contains(line, releaseMessage):
 			releaseLine = line
+		case strings.Contains(line, slotTakenMessage) && releaseLine == "":
+			takenBefore = append(takenBefore, line)
 		case strings.Contains(line, slotTakenMessage):
-			takenLines = append(takenLines, line)
-			takenBeforeRelease = takenBeforeRelease || releaseLine == ""
+			takenAfter = append(takenAfter, line)
 		}
 	}
 	if releaseLine == "" {
 		t.Fatalf("the log names no release of the hold:\n%s", text)
 	}
-	if takenBeforeRelease {
-		t.Fatalf("a slot was taken before the release: a root behind the held one took the slot:\n%s", text)
+	if len(takenBefore) != 1 || !strings.Contains(takenBefore[0], "issue=LEGION-NEXT") {
+		t.Fatalf("slot taken lines before the release = %v, want LEGION-NEXT's alone: the held root takes no slot while it is held", takenBefore)
 	}
 	if !strings.Contains(releaseLine, "admitted=1") {
 		t.Fatalf("release line = %q, want admitted=1: the release itself admits the root it held", releaseLine)
 	}
-	if len(takenLines) != 1 {
-		t.Fatalf("slot taken lines = %v, want exactly one: only the held root may take the one slot", takenLines)
+	if len(takenAfter) != 1 || !strings.Contains(takenAfter[0], "issue=LEGION-HELD") {
+		t.Fatalf("slot taken lines after the release = %v, want LEGION-HELD's alone", takenAfter)
 	}
-	if !strings.Contains(takenLines[0], "issue=LEGION-HELD") {
-		t.Fatalf("slot taken line = %q, want issue=LEGION-HELD", takenLines[0])
-	}
-	if slotted := strings.Join(tickSlotted(t, pool), ","); slotted != "LEGION-HELD" {
-		t.Fatalf("slots after the release = %q, want LEGION-HELD alone: the lower-ranked root still waits", slotted)
+	if slotted := strings.Join(tickSlotted(t, pool), ","); slotted != "LEGION-HELD,LEGION-NEXT" {
+		t.Fatalf("slots after the release = %q, want LEGION-HELD and LEGION-NEXT", slotted)
 	}
 }

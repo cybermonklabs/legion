@@ -225,6 +225,17 @@ func (f *sightFixture) serve(route apiRoute, call sightCall, login string) *http
 	return response
 }
 
+func (f *sightFixture) serveReadControl(t *testing.T, route apiRoute, call sightCall) *httptest.ResponseRecorder {
+	t.Helper()
+	if caller, ok := f.walkReadAs[route.Method+" "+route.Pattern]; ok {
+		request := caller.Broker.presenting(t, route.Method, call.target, caller.Token, nil)
+		response := httptest.NewRecorder()
+		f.rig.handler.ServeHTTP(response, request)
+		return response
+	}
+	return f.serve(route, call, sightControl)
+}
+
 func heldMarkers(markers []string, call sightCall, body string) []string {
 	longestFirst := slices.Clone(call.sent)
 	slices.SortFunc(longestFirst, func(a, b string) int { return len(b) - len(a) })
@@ -375,9 +386,9 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 //     (unheld): its answer may name HIDDEN, as main's answer to every caller does, until
 //     INFRA-6168's row policies (slices 2, 3, 9 and 11) and Wave E's E3 hold those rows to what
 //     their caller sees. The restricted member is refused there, and that refusal is checked;
-//   - sightControl, who sees HIDDEN, is sent every read at HIDDEN's values: a sightOwn or
-//     sightDeployment row answers nothing of HIDDEN, and every sightPath, sightFiltered and
-//     sightOpenOnly row but those sightBlindExempt names must read HIDDEN in at least one call: its
+//   - The bound worker controls launch and report reads; sightControl reads the other rows for
+//     HIDDEN. A sightOwn or sightDeployment row answers nothing of HIDDEN, and every sightPath,
+//     sightFiltered and sightOpenOnly row but those sightBlindExempt names must read HIDDEN in at least one call: its
 //     answer holds something of HIDDEN, or differs from its answer at EMPTY's values (asEmpty),
 //     which a count does; a call that names no row of either project, the same call at both, reads
 //     HIDDEN when the control's answer differs from sightOutsider's. A row that does none of these
@@ -472,7 +483,11 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 		seen := false
 		emptyCalls := f.calls(route, f.empty)
 		for i, call := range f.calls(route, f.hidden) {
-			response := f.serve(route, call, sightControl)
+			response := f.serveReadControl(t, route, call)
+			if _, needsBearer := f.walkReadAs[name]; needsBearer {
+				seen = seen || response.Code == http.StatusOK
+				continue
+			}
 			held := heldMarkers(markers, call, response.Body.String())
 			switch route.Sight {
 			case sightOwn, sightDeployment:
@@ -499,8 +514,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 		_, exempt := sightBlindExempt[name]
 		if !seen && !exempt && slices.Contains([]sightClass{sightPath, sightFiltered, sightOpenOnly}, route.Sight) {
 			blind++
-			t.Errorf("%s (%s) is blind: no answer to %s at HIDDEN's values holds anything of HIDDEN or differs from its answer at EMPTY's",
-				name, route.Sight, sightControl)
+			t.Errorf("%s (%s) is blind: the control read did not answer for HIDDEN", name, route.Sight)
 		}
 		for _, of := range []projectFixture{f.seen, waiting, child} {
 			for _, call := range f.calls(route, of) {

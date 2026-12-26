@@ -21,7 +21,6 @@ type Store struct {
 	pool                    *Pool
 	roleHoldersQueued       atomic.Pointer[func(issue string)]
 	controllerPublish       atomic.Pointer[controllerPublication]
-	idleRecords             atomic.Pointer[IdleRecords]
 	leftSessionsQueued      atomic.Pointer[func(issue string)]
 	stateQueued             atomic.Pointer[statePublication]
 	workerEvents            atomic.Pointer[func(context.Context, pgx.Tx, workerevent.Event) error]

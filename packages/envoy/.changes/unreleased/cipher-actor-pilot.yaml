@@ -1,0 +1,5 @@
+kind: Added
+body: Cipher can pin a pilot actor's session to the key its registrar recorded, and to the person and project the registrar granted it within the pilot's settings. Each token of the binding carries that recorded grant. The session renews with its key alone, and ending its binding generation makes all access tokens of that generation inactive.
+time: 2026-12-23T07:37:08Z
+custom:
+  Issue: INFRA-9380

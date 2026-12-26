@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read what blocks the issue's verified close now (POST /api/v2/issues/{key}/close) and how it closed. The answer is {issue, revision, state, blockers, disposition, request}: revision is the issue's last_seq; state is open or closed; blockers lists, for an open issue, each rule of the verified close that refuses it now, in the route's order, as {rule, keys, count}, where keys names only what the reader may read and count counts all it found. A delivery blocker lists the IDs of undelivered tasks that merge separately, or else the merged pull requests (owner/repo#N) with no recorded merge commit into the default branch, or nothing when nothing merged and no check can deliver document-only work. A check blocker lists check block IDs, and the generated production check's task key where that check holds the close. Dispatch uses the live Verification checks for an issue with no parent in its project when the project gates no step. Other issues use the approved Verification version. If approval is required and no version is approved, no checks count. Dispatch reads the standing check verdicts before the database snapshot used for the other close facts. Disposition is verified or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), and null for an open one; request is the record of the issue's newest close request, its reason naming only the issues the reader may read, or null where it has none. 404 ISSUE_NOT_FOUND.",
+    "description": "Read what blocks the issue's verified close now (POST /api/v2/issues/{key}/close) and how it closed. The answer is {issue, revision, state, blockers, disposition, request}: revision is the issue's last_seq; state is open or closed; blockers lists, for an open issue, each rule of the verified close that refuses it now, in the route's order, as {rule, keys, count}, where keys names only what the reader may read and count counts all it found. A delivery blocker lists the IDs of undelivered tasks that merge separately, or else the merged pull requests (owner/repo#N) with no recorded merge commit into the default branch, or nothing when nothing merged and no check can deliver document-only work. A check blocker lists check block IDs, and the generated production check's task key where that check holds the close. Dispatch uses the live Verification checks for an issue with no parent in its project when the project gates no step. Other issues use the approved Verification version. If approval is required and no version is approved, no checks count. Dispatch reads the standing check verdicts before the database snapshot used for the other close facts. Disposition is verified or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), and null for an open one. Request is the record of the issue's newest close request or null where it has none. Its reason names open children and joining pull requests the reader may read and counts the rest. 404 ISSUE_NOT_FOUND.",
     "operationId": "getApiV2IssuesByKeyClose",
     "parameters": [
       {
@@ -75,6 +75,7 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "DEPLOYS_ONLY_TOKEN": 403,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
       "INVALID_QUERY": 400,
@@ -207,6 +208,7 @@
       "CLOSE_REQUEST_REUSED": 409,
       "CLOSE_REVISION_STALE": 409,
       "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
       "DOCUMENT_UNLOADABLE": 409,
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,

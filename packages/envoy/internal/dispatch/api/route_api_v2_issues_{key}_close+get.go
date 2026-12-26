@@ -25,8 +25,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"the close. " + closeVerificationDescription +
 			"Dispatch reads the standing check verdicts before the database snapshot used for the other close facts. Disposition is " +
 			"verified or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), and null " +
-			"for an open one; request is the record of the issue's newest close request, its reason naming only the issues the " +
-			"reader may read, or null where it has none. 404 ISSUE_NOT_FOUND.",
+			"for an open one. Request is the record of the issue's newest close request or null where it has none. Its reason " +
+			"names open children and joining pull requests the reader may read and counts the rest. 404 ISSUE_NOT_FOUND.",
 		Handler: s.readIssueClose, Resource: "close", Kind: kindSingleton, Key: "{key}",
 		Shape:     routeShape{Status: http.StatusOK, Response: issueCloseState{}},
 		NoCommand: "program-only:verified-close",
@@ -51,7 +51,7 @@ func (s *server) readIssueClose(w http.ResponseWriter, r *http.Request) {
 	}
 	var checks []displaymodel.CheckBlock
 	if status != "done" {
-		if checks, err = s.readCloseChecks(ctx, key); err != nil {
+		if checks, err = s.readVerifiedCloseChecks(ctx, key); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -76,7 +76,7 @@ func (s *server) readIssueClose(w http.ResponseWriter, r *http.Request) {
 			answer.Disposition = &disposition
 		} else {
 			answer.State = "open"
-			blocks, err := closeBlockers(ctx, tx, issue, checks, sees)
+			blocks, err := closeBlockers(ctx, tx, issue, checks, sees, nil)
 			if err != nil {
 				return err
 			}

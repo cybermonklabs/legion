@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `dispatch search` counts a page against the larger of an answer's `total` and `reachable`, so
+  an answer whose reachable rows outnumber its total, as when Dispatch adds an issue above its own
+  matching document, no longer prints more results than it says there are (`showing 1-2 of 1`).
+time: 2026-12-20T05:40:45.000000000Z
+custom:
+  Issue: INFRA-5540

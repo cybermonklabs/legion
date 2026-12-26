@@ -14,7 +14,7 @@ import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { textSourceOf } from "../refs/text-references";
+import { documentSourceOf } from "../refs/text-references";
 import type { StepEntry } from "./gated-steps";
 
 const VALUE_WRAPS = "max-w-full [overflow-wrap:anywhere]";
@@ -150,7 +150,7 @@ function StepReason({ entry }: { entry: StepEntry }): ReactNode {
       <MarkdownBody
         taskComments={WHOLE_TEXT}
         markdown={reason}
-        source={textSourceOf("artifact", entry.document?.id, entry.document?.issue_key)}
+        source={documentSourceOf(entry.document?.id, entry.document?.issue_key)}
         surface="approval-review-reason"
         tree={approval.reason_tree}
         variant="inline"
