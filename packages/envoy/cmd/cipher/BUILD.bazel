@@ -280,9 +280,10 @@ go_binary(
 # keep
 go_binary(
     name = "cipher_test_time_unit",
+    testonly = True,
     embed = [":cipher_lib"],
-    gotags = ["cipher_test_time_unit"],
     visibility = ["//packages/envoy/cmd/cipherd:__pkg__"],
+    x_defs = {"main.renewTestSecondFlag": "enabled"},
 )
 
 _CIPHER_BINARIES = [
