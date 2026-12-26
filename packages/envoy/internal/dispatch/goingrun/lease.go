@@ -257,60 +257,54 @@ func lockLease(ctx context.Context, tx pgx.Tx, id, token string) error {
 // confirm rechecks the caller's grant after any blocking append and before commit.
 // If park is set, a new draft and its review wait become visible together.
 func WithLeasedPlan(ctx context.Context, pool *store.Pool, id, token string, park *Used, keep func(pgx.Tx) (int, error), confirm func(pgx.Tx) error) error {
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if err := lockLease(ctx, tx, id, token); err != nil {
-		return err
-	}
-	plan, err := keep(tx)
-	if err != nil {
-		return err
-	}
-	if err := lockLease(ctx, tx, id, token); err != nil {
-		return err
-	}
-	if plan != 0 {
-		var data []byte
-		if err := tx.QueryRow(ctx, `
-			select jsonb_build_object('plan', plan, 'state', state) from going_plans
-			where run_id = $1::uuid and plan = $2`, id, plan).Scan(&data); err != nil {
-			return err
-		}
-		if _, err := appendFrames(ctx, tx, id, []Frame{{Name: framePlan, Data: data}}); err != nil {
-			return err
-		}
-	}
-	if err := lockLease(ctx, tx, id, token); err != nil {
-		return err
-	}
-	if err := confirm(tx); err != nil {
-		return err
-	}
-	if err := lockLease(ctx, tx, id, token); err != nil {
-		return err
-	}
-	if park != nil {
-		if plan == 0 {
-			return errors.New("only a new plan can park in its storage transaction")
-		}
-		tag, err := tx.Exec(ctx, `update going_runs set state = 'waiting', lease_owner = null,
-			lease_token = null, lease_ends_at = null, `+addBudgetUsed+`
-			where id = $1::uuid and lease_token = $8::uuid and state = 'working' and lease_ends_at > clock_timestamp()`,
-			id, park.Calls, park.WorkingMS, park.Tokens, park.ModelMS, park.PaceMS, park.ToolMS, token)
+	return withLeasedPublication(ctx, pool, id, token, func(tx pgx.Tx) error {
+		plan, err := keep(tx)
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return pgx.ErrNoRows
-		}
-		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, RunsChannel, id); err != nil {
+		if err := lockLease(ctx, tx, id, token); err != nil {
 			return err
 		}
-	}
-	return tx.Commit(ctx)
+		if plan != 0 {
+			var data []byte
+			if err := tx.QueryRow(ctx, `
+			select jsonb_build_object('plan', plan, 'state', state) from going_plans
+			where run_id = $1::uuid and plan = $2`, id, plan).Scan(&data); err != nil {
+				return err
+			}
+			if _, err := appendFrames(ctx, tx, id, []Frame{{Name: framePlan, Data: data}}); err != nil {
+				return err
+			}
+		}
+		if err := lockLease(ctx, tx, id, token); err != nil {
+			return err
+		}
+		if err := confirm(tx); err != nil {
+			return err
+		}
+		if err := lockLease(ctx, tx, id, token); err != nil {
+			return err
+		}
+		if park != nil {
+			if plan == 0 {
+				return errors.New("only a new plan can park in its storage transaction")
+			}
+			tag, err := tx.Exec(ctx, `update going_runs set state = 'waiting', lease_owner = null,
+			lease_token = null, lease_ends_at = null, `+addBudgetUsed+`
+			where id = $1::uuid and lease_token = $8::uuid and state = 'working' and lease_ends_at > clock_timestamp()`,
+				id, park.Calls, park.WorkingMS, park.Tokens, park.ModelMS, park.PaceMS, park.ToolMS, token)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				return pgx.ErrNoRows
+			}
+			if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, RunsChannel, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // NewStep is a worker's persisted model or tool step and the frames it produced. Whole, when
@@ -340,20 +334,14 @@ func Step(ctx context.Context, pool *store.Pool, id, token string, step NewStep)
 	if err := validateWorkerFrames(step.Frames); err != nil {
 		return 0, err
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback(ctx)
-	if err := lockLease(ctx, tx, id, token); err != nil {
-		return 0, err
-	}
-	if step.Confirm != nil {
-		if err := step.Confirm(ctx, tx); err != nil {
-			return 0, err
+	var sequence int64
+	err := withLeasedPublication(ctx, pool, id, token, func(tx pgx.Tx) error {
+		if step.Confirm != nil {
+			if err := step.Confirm(ctx, tx); err != nil {
+				return err
+			}
 		}
-	}
-	tag, err := tx.Exec(ctx, `
+		tag, err := tx.Exec(ctx, `
 		with saved as (
 			insert into going_run_steps (run_id, step, kind, body, note, whole, created_at)
 			values ($1::uuid, $2, $3, $4::jsonb, $5, $6::text, statement_timestamp())
@@ -365,27 +353,36 @@ func Step(ctx context.Context, pool *store.Pool, id, token string, step NewStep)
 		)
 		select created_at from saved
 	`, id, step.Number, step.Kind, []byte(step.Body), step.Note, step.Whole)
+		if err != nil {
+			return err
+		}
+		frames := step.Frames
+		if tag.RowsAffected() == 0 {
+			frames = nil
+		} else if step.PrepareFrames != nil && len(frames) != 0 {
+			if err := step.PrepareFrames(ctx, tx, frames); err != nil {
+				return err
+			}
+		}
+		written, err := appendFrames(ctx, tx, id, frames)
+		if err != nil {
+			return err
+		}
+		if step.CheckExpiry != nil {
+			if err := step.CheckExpiry(); err != nil {
+				return err
+			}
+		}
+		if err := lockLease(ctx, tx, id, token); err != nil {
+			return err
+		}
+		sequence = written
+		return nil
+	})
 	if err != nil {
 		return 0, err
 	}
-	frames := step.Frames
-	if tag.RowsAffected() == 0 {
-		frames = nil
-	} else if step.PrepareFrames != nil && len(frames) != 0 {
-		if err := step.PrepareFrames(ctx, tx, frames); err != nil {
-			return 0, err
-		}
-	}
-	sequence, err := appendFrames(ctx, tx, id, frames)
-	if err != nil {
-		return 0, err
-	}
-	if step.CheckExpiry != nil {
-		if err := step.CheckExpiry(); err != nil {
-			return 0, err
-		}
-	}
-	return sequence, tx.Commit(ctx)
+	return sequence, nil
 }
 
 // Append saves frames without a step, for example the start of a tool call. It uses the same
@@ -394,24 +391,27 @@ func Append(ctx context.Context, pool *store.Pool, id, token string, frames []Fr
 	if err := validateWorkerFrames(frames); err != nil {
 		return 0, err
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback(ctx)
-	if err := lockLease(ctx, tx, id, token); err != nil {
-		return 0, err
-	}
-	if confirm != nil {
-		if err := confirm(ctx, tx); err != nil {
-			return 0, err
+	var sequence int64
+	err := withLeasedPublication(ctx, pool, id, token, func(tx pgx.Tx) error {
+		if confirm != nil {
+			if err := confirm(ctx, tx); err != nil {
+				return err
+			}
 		}
-	}
-	sequence, err := appendFrames(ctx, tx, id, frames)
+		written, err := appendFrames(ctx, tx, id, frames)
+		if err != nil {
+			return err
+		}
+		if err := lockLease(ctx, tx, id, token); err != nil {
+			return err
+		}
+		sequence = written
+		return nil
+	})
 	if err != nil {
 		return 0, err
 	}
-	return sequence, tx.Commit(ctx)
+	return sequence, nil
 }
 
 // ActiveLease is the authority and work window attached to a live lease.

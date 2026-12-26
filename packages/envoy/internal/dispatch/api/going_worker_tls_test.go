@@ -228,19 +228,45 @@ func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
 		d.LeaseToken = r.LeaseToken
 		refuse(t, r, d, agentwire.CodeStaleLease)
 	})
-	t.Run("wrong-person", func(t *testing.T) {
-		s7Exec(t, db, `update going_run_grants set login = 'bob' where run_id = $1`, id)
-		refuse(t, read, decision, agentwire.CodeGrantEnded)
-		err := good.End(ctx, agentwire.EndRequest{Run: id, LeaseToken: claim.LeaseToken, State: agentwire.StateDone})
-		workerTLSRequireCode(t, err, agentwire.CodeGrantEnded)
-	})
-	t.Run("ended-person-grant", func(t *testing.T) {
-		s7Exec(t, db, `delete from going_run_grants where run_id = $1`, id)
-		refuse(t, read, decision, agentwire.CodeGrantEnded)
-	})
+	if err := good.End(ctx, agentwire.EndRequest{Run: id, LeaseToken: claim.LeaseToken, State: agentwire.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+	newLease := func(t *testing.T) *agentwire.ClaimedRun {
+		t.Helper()
+		id, _ := s7SignedInQueue(t, mux, db, served, "Check the worker grant")
+		return s7Claim(t, good, id, instance)
+	}
+	s7Exec(t, db, `insert into user_sessions (login, generation) select 'bob', generation from user_sessions where login = 'alice'`)
+	for _, tc := range []struct{ name, write string }{
+		{"wrong-person", `update going_run_grants set login = 'bob' where run_id = $1`},
+		{"ended-person-grant", `delete from going_run_grants where run_id = $1`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, request := range []agentwire.CallRequest{read, decision} {
+				run := newLease(t)
+				s7Exec(t, db, tc.write, run.ID)
+				lease := agentwire.Lease{Run: run.ID, LeaseToken: run.LeaseToken}
+				token, err := good.Chat(ctx, lease)
+				workerTLSRequireCode(t, err, agentwire.CodeGrantEnded)
+				if token != "" {
+					t.Error("refused leased chat authorization returned a credential")
+				}
+				beforeRoutes, beforeDecisions := routes.Load(), decisions.Load()
+				request.Run, request.LeaseToken = run.ID, run.LeaseToken
+				answer, err := good.Call(ctx, request)
+				workerTLSRequireCode(t, err, agentwire.CodeGrantEnded)
+				if len(answer.Body) != 0 || answer.Decision != nil || routes.Load() != beforeRoutes || decisions.Load() != beforeDecisions {
+					t.Error("refused request reached a route or decision provider or returned data")
+				}
+				workerTLSRequireRefusalEnd(t, db, good, run, agentwire.StateStopped, agentwire.CodeGrantEnded)
+			}
+		})
+	}
 	t.Run("expired-lease", func(t *testing.T) {
-		s7Exec(t, db, `insert into going_run_grants (run_id, kind, login) values ($1, 'header', 'alice')`, id)
-		s7Exec(t, db, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, id)
+		run := newLease(t)
+		s7Exec(t, db, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, run.ID)
+		read.Run, read.LeaseToken = run.ID, run.LeaseToken
+		decision.Run, decision.LeaseToken = run.ID, run.LeaseToken
 		refuse(t, read, decision, agentwire.CodeStaleLease)
 	})
 }
@@ -528,7 +554,7 @@ func TestS7PrivateWorkerTLSWaitingPlanRequiresGrant(t *testing.T) {
 		wantState string
 	}{
 		{name: "live-grant", wantState: agentwire.StateWaiting},
-		{name: "ended-grant", revoke: true, wantState: "working"},
+		{name: "ended-grant", revoke: true, wantState: agentwire.StateStopped},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -554,6 +580,7 @@ func TestS7PrivateWorkerTLSWaitingPlanRequiresGrant(t *testing.T) {
 			}
 			if tc.revoke {
 				workerTLSRequireCode(t, err, agentwire.CodeGrantEnded)
+				workerTLSRequireRefusalEnd(t, db, client, run, agentwire.StateStopped, agentwire.CodeGrantEnded)
 			} else if err != nil {
 				t.Fatalf("park the waiting plan with a live grant: %v", err)
 			}
@@ -1323,18 +1350,18 @@ func workerTLSAccessPublication(t *testing.T, name string) {
 	}))
 	testcleanup.Add(t, envoy.Close)
 	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: envoy.URL})
-	const title, project, secondProject = "Complete ferry timetable", "VAULT", "ZEBRA"
+	const title, project, secondProject = "Complete ferry timetable", "VAULT", "WHARF"
 	roster := name == "roster_projection_after_access_loss" || name == "roster_after_revocation"
 	priorities := name == "priorities_after_demotion" || name == "demotion_during_publication"
 	private := name == "revocation_during_publication" || name == "cross_project_revocation" || roster
 	issue := workerTLSProjectIssue(t, mux, db, served, project, title, private)
 	var other string
-	if name == "cross_project_revocation" || name == "lock_order_no_cycle" {
+	if roster || name == "cross_project_revocation" || name == "lock_order_no_cycle" {
 		other = workerTLSProjectIssue(t, mux, db, served, secondProject, "Secondary ferry timetable", private)
 	}
 	if roster {
 		s7Exec(t, db, `insert into session_projects_filled default values on conflict do nothing`)
-		s7Exec(t, db, `insert into session_projects (session_id, project_key) values ('ses_ferry_claim', $1)`, project)
+		s7Exec(t, db, `insert into session_projects (session_id, project_key) values ('ses_ferry_claim', $1)`, secondProject)
 		s7Exec(t, db, `update issues set claimed_by = '{"kind":"session","id":"ses_ferry_claim"}', claimed_at = now() where key = $1`, issue)
 	}
 	id, _ := workerTLSQueueAs(t, mux, db, served, commandWitnessAlice, "Read the ferry timetable")
@@ -1357,6 +1384,9 @@ func workerTLSAccessPublication(t *testing.T, name string) {
 	switch {
 	case roster:
 		read(1, agentwire.ReadRoster, nil, "ses_ferry_claim", issue)
+		if err := workerTLSText(t.Context(), client, run, "The published roster still grants access"); err != nil {
+			t.Fatalf("publish while the issued roster remains visible: %v", err)
+		}
 	case priorities:
 		read(1, "dispatch_priorities", nil)
 	default:
@@ -1379,7 +1409,7 @@ func workerTLSAccessPublication(t *testing.T, name string) {
 		case "priorities_after_demotion", "demotion_during_publication", "lock_order_no_cycle":
 			_, err := access.SetMemberKind(ctx, tx, commandWitnessAlice, model.MemberRestricted)
 			return err
-		case "cross_project_revocation":
+		case "cross_project_revocation", "roster_projection_after_access_loss":
 			return workerTLSRemoveProjectAccess(ctx, tx, served, secondProject)
 		default:
 			return workerTLSRemoveProjectAccess(ctx, tx, served, project)
@@ -1408,6 +1438,10 @@ func workerTLSAccessPublication(t *testing.T, name string) {
 			restricted <- err
 		}()
 		storetest.WaitForLockWaiters(t, writer, 1)
+		held, probeErr := store.TryLockOwners(ctx, writer, store.ProjectOwner(project))
+		if probeErr != nil || len(held) != 0 {
+			t.Fatalf("restriction must hold %s before waiting on %s: acquired %v, error %v", project, secondProject, held, probeErr)
+		}
 		err = workerTLSPublishWhileLocked(t, ctx, writer, 2, client, run, marker)
 		workerTLSRequireWriter(t, "restriction", <-restricted)
 		finishRaces()

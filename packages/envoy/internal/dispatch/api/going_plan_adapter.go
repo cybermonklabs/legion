@@ -32,7 +32,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		body []byte
 		plan *goingplan.Plan
 	)
-	err := goingrun.WithLeasedPlan(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken, park, func(tx pgx.Tx) (int, error) {
+	err := goingrun.WithLeasedPlan(a.storeContext(ctx), a.s.deps.Store.Pool, request.Run, request.LeaseToken, park, func(tx pgx.Tx) (int, error) {
 		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
 		if refused != nil {
 			return 0, a.markDeniedPublication(refused)
@@ -74,12 +74,12 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		if refused != nil {
 			return a.markDeniedPublication(refused)
 		}
-		// A plan carries the worker's own summary and proposed values, so a private worker's
-		// plan is held to the sources the server released to the run, as its other
-		// publications are, under the grant this transaction holds.
-		if confirm := a.workerPublicationConfirm(request.Run, request.LeaseToken); confirm != nil {
-			if err := confirm(ctx, tx); err != nil {
+		if a.private != nil {
+			if err := recordGoingSources(ctx, tx, request.Run, agentwire.KindPlan, goingPlanSources(plan), nil); err != nil {
 				return err
+			}
+			if err := confirmReleasedWorkerSources(ctx, tx, caller, request.Run); err != nil {
+				return a.markDeniedPublication(err)
 			}
 		}
 		reader, err := a.s.goingPlanReader(ctx, tx, caller.actor)
@@ -102,7 +102,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		var invalid goingplan.Refusal
 		switch {
 		case errors.As(err, &refused):
-			return agentwire.CallAnswer{}, a.workerPublicationError(ctx, agentwire.CallCall, request.Run, request.LeaseToken, err)
+			return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 		case errors.As(err, &invalid):
 			return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallRefused, "%v", err)
 		default:

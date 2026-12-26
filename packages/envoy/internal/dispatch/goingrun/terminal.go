@@ -3,6 +3,7 @@ package goingrun
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -73,6 +74,40 @@ func Finish(ctx context.Context, pool *store.Pool, id, token string, end End, co
 			return fmt.Errorf("invalid terminal offer %q", offer)
 		}
 	}
+	var record modelrun.Record
+	err := withLeasedPublication(ctx, pool, id, token, func(tx pgx.Tx) error {
+		if confirm != nil {
+			if err := confirm(ctx, tx); err != nil {
+				return err
+			}
+			if err := lockLease(ctx, tx, id, token); err != nil {
+				return err
+			}
+		}
+		var err error
+		record, err = endRun(ctx, tx, id, end)
+		return err
+	})
+	if err == nil {
+		logRecord(ctx, record)
+	}
+	return err
+}
+
+type refusedPublication struct {
+	err error
+	end End
+}
+
+func (r refusedPublication) Error() string { return r.err.Error() }
+func (r refusedPublication) Unwrap() error { return r.err }
+
+// RefusePublication requests a server-owned end under the lease that admitted the publication.
+func RefusePublication(err error, end End) error {
+	return refusedPublication{err: err, end: end}
+}
+
+func withLeasedPublication(ctx context.Context, pool *store.Pool, id, token string, publish func(pgx.Tx) error) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -81,12 +116,29 @@ func Finish(ctx context.Context, pool *store.Pool, id, token string, end End, co
 	if err := lockLease(ctx, tx, id, token); err != nil {
 		return err
 	}
-	if confirm != nil {
-		if err := confirm(ctx, tx); err != nil {
+	writes, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	if err := publish(writes); err != nil {
+		var refused refusedPublication
+		if !errors.As(err, &refused) {
 			return err
 		}
+		settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+		defer cancel()
+		if err := writes.Rollback(settle); err != nil {
+			return fmt.Errorf("discard refused publication: %w", err)
+		}
+		if err := commitEnd(settle, tx, id, refused.end); err != nil {
+			return fmt.Errorf("settle refused publication: %w", err)
+		}
+		return refused.err
 	}
-	return commitEnd(ctx, tx, id, end)
+	if err := writes.Commit(ctx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func commitEnd(ctx context.Context, tx pgx.Tx, id string, end End) error {

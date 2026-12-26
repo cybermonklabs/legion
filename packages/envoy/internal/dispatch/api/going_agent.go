@@ -487,12 +487,12 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 	// omits sourced_prose_used could still quote evidence the person has since lost access to.
 	if block || (a.private != nil && reply) || (isModelReply && prose.Used != nil) {
 		if refusal := a.verifyWorkerEvidence(ctx, req.Run, req.LeaseToken); refusal != nil {
-			return agentwire.StepAnswer{}, refusal
+			return agentwire.StepAnswer{}, a.workerPreflightError(ctx, agentwire.CallStep, req.Run, req.LeaseToken, refusal)
 		}
 	}
 	if a.private != nil && !reply && !block {
 		if _, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken}); refusal != nil {
-			return agentwire.StepAnswer{}, refusal
+			return agentwire.StepAnswer{}, a.workerPreflightError(ctx, agentwire.CallStep, req.Run, req.LeaseToken, refusal)
 		}
 	}
 	var whole *string
@@ -505,7 +505,7 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 	if reply {
 		caller, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken})
 		if refusal != nil {
-			return agentwire.StepAnswer{}, refusal
+			return agentwire.StepAnswer{}, a.workerPreflightError(ctx, agentwire.CallStep, req.Run, req.LeaseToken, refusal)
 		}
 		step.PrepareFrames = func(ctx context.Context, tx pgx.Tx, frames []goingrun.Frame) error {
 			return goingKeepLinkWords(ctx, tx, req.Run, goingReadCaller(caller).actor, frames)
@@ -531,7 +531,7 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 			}
 			step.CheckExpiry = func() error {
 				if expires != nil {
-					if refusal := plannerSignInExpiry(expires); refusal != nil {
+					if refusal := goingCookieExpiry(expires); refusal != nil {
 						return a.markDeniedPublication(refusal)
 					}
 				}
@@ -539,8 +539,8 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 			}
 		}
 	}
-	seq, err := goingrun.Step(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, step)
-	return agentwire.StepAnswer{Sequence: seq}, a.workerPublicationError(ctx, agentwire.CallStep, req.Run, req.LeaseToken, err)
+	seq, err := goingrun.Step(a.storeContext(ctx), a.s.deps.Store.Pool, req.Run, req.LeaseToken, step)
+	return agentwire.StepAnswer{Sequence: seq}, goingWorkerError(agentwire.CallStep, req.Run, err)
 }
 
 func (a *AgentListener) frames(ctx context.Context, req agentwire.FramesRequest) (agentwire.FramesAnswer, *agentwire.Error) {
@@ -556,12 +556,12 @@ func (a *AgentListener) frames(ctx context.Context, req agentwire.FramesRequest)
 		return f.Name == goingBlockFrame || isWorkerDraft(f)
 	}) {
 		if refusal := a.verifyWorkerEvidence(ctx, req.Run, req.LeaseToken); refusal != nil {
-			return agentwire.FramesAnswer{}, refusal
+			return agentwire.FramesAnswer{}, a.workerPreflightError(ctx, agentwire.CallFrames, req.Run, req.LeaseToken, refusal)
 		}
 	}
-	seq, err := goingrun.Append(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingFrames(req.Frames),
+	seq, err := goingrun.Append(a.storeContext(ctx), a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingFrames(req.Frames),
 		a.workerPublicationConfirm(req.Run, req.LeaseToken))
-	return agentwire.FramesAnswer{Sequence: seq}, a.workerPublicationError(ctx, agentwire.CallFrames, req.Run, req.LeaseToken, err)
+	return agentwire.FramesAnswer{Sequence: seq}, goingWorkerError(agentwire.CallFrames, req.Run, err)
 }
 
 func isWorkerDraft(frame agentwire.Frame) bool {
@@ -592,12 +592,12 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 	}
 	if a.private != nil {
 		if _, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken}); refusal != nil {
-			return agentwire.EndAnswer{}, refusal
+			return agentwire.EndAnswer{}, a.workerPreflightError(ctx, agentwire.CallEnd, req.Run, req.LeaseToken, refusal)
 		}
 	}
 	if req.State == agentwire.StateWaiting {
-		err := goingrun.ParkPlan(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, a.workerPublicationConfirm(req.Run, req.LeaseToken))
-		return agentwire.EndAnswer{}, a.workerPublicationError(ctx, agentwire.CallEnd, req.Run, req.LeaseToken, err)
+		err := goingrun.ParkPlan(a.storeContext(ctx), a.s.deps.Store.Pool, req.Run, req.LeaseToken, a.workerPublicationConfirm(req.Run, req.LeaseToken))
+		return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
 	}
 	if !goingrun.Ended(req.State) {
 		return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "an end names a terminal run state")
@@ -612,16 +612,8 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 		Used: goingrun.Used{Calls: req.Used.Calls, WorkingMS: req.Used.WorkingMS, Tokens: req.Used.Tokens,
 			ModelMS: req.Used.ModelMS, PaceMS: req.Used.PaceMS, ToolMS: req.Used.ToolMS},
 	}, a.workerPublicationConfirm(req.Run, req.LeaseToken))
-	return agentwire.EndAnswer{}, a.workerPublicationError(ctx, agentwire.CallEnd, req.Run, req.LeaseToken, err)
+	return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
 }
-
-type deniedWorkerPublication struct {
-	refusal *agentwire.Error
-	end     goingrun.End
-}
-
-func (d deniedWorkerPublication) Error() string { return d.refusal.Error() }
-func (d deniedWorkerPublication) Unwrap() error { return d.refusal }
 
 func workerRefusalEnd(refusal *agentwire.Error) (goingrun.End, bool) {
 	switch refusal.Code {
@@ -642,24 +634,23 @@ func (a *AgentListener) markDeniedPublication(err error) error {
 	var refusal *agentwire.Error
 	if a.private != nil && errors.As(err, &refusal) {
 		if end, denied := workerRefusalEnd(refusal); denied {
-			return deniedWorkerPublication{refusal: refusal, end: end}
+			return goingrun.RefusePublication(refusal, end)
 		}
 	}
 	return err
 }
 
-func (a *AgentListener) workerPublicationError(ctx context.Context, call, run, token string, err error) *agentwire.Error {
-	var denied deniedWorkerPublication
-	if !errors.As(err, &denied) {
-		return goingWorkerError(call, run, err)
+func (a *AgentListener) workerPreflightError(ctx context.Context, call, run, token string, refusal *agentwire.Error) *agentwire.Error {
+	if a.private != nil {
+		if end, denied := workerRefusalEnd(refusal); denied {
+			finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), goingClaimWait)
+			defer cancel()
+			if err := goingrun.Finish(a.storeContext(finish), a.s.deps.Store.Pool, run, token, end, nil); err != nil {
+				return goingWorkerError(call, run, err)
+			}
+		}
 	}
-	// The publication rolled back. Finish under the same lease even if the worker has disconnected.
-	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), goingClaimWait)
-	defer cancel()
-	if err := goingrun.Finish(a.storeContext(finish), a.s.deps.Store.Pool, run, token, denied.end, nil); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		a.s.log().Error("dispatch: finish a command run after a publication refusal", "run", run, "error", err)
-	}
-	return denied.refusal
+	return refusal
 }
 
 func goingWorkerError(call, run string, err error) *agentwire.Error {

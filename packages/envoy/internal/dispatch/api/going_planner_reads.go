@@ -26,6 +26,9 @@ func (a *AgentListener) plannerPage(ctx context.Context, lease agentwire.CallReq
 	_, status := a.readableProject(ctx, goingReadCaller(caller), agentReadRoute{issue: page.Issue})
 	switch status {
 	case http.StatusOK:
+		if refusal := a.recordReleasedSources(ctx, lease.Run, agentwire.ReadProgress, []string{"/api/v2/issues/" + page.Issue}, nil); refusal != nil {
+			return nil, refusal
+		}
 		body, err := json.Marshal(struct {
 			Issue string `json:"issue"`
 		}{page.Issue})

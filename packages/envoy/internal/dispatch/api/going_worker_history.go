@@ -85,7 +85,7 @@ func (a *AgentListener) carryPriorWorkerSources(ctx context.Context, run *goingr
 	}
 	kept := turns[:0]
 	for _, turn := range turns {
-		if err := checkReleasedWorkerSources(ctx, tx, caller, turn.Run, turn.Issue); err != nil {
+		if err := checkReleasedWorkerSources(ctx, tx, caller, turn.Run, turn.Issue, false); err != nil {
 			var denied *agentwire.Error
 			if errors.As(err, &denied) && denied.Code == agentwire.CodeCallRefused {
 				continue

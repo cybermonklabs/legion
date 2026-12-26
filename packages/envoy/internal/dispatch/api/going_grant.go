@@ -156,28 +156,32 @@ func holdPlannerSignIn(ctx context.Context, q queryer, run string, caller resolv
 	if !caller.hasGoingSignIn() {
 		return nil, goingAgentRefusal(agentwire.CodeGrantEnded, "typed planning needs a live sign-in")
 	}
-	if caller.goingGrantKind != goingGrantSignIn {
-		return nil, nil
-	}
+	return holdGoingCookie(ctx, q, run)
+}
+
+func holdGoingCookie(ctx context.Context, q queryer, run string) (*time.Time, *agentwire.Error) {
 	var matches bool
 	var expires *time.Time
 	err := q.QueryRow(ctx, `
-		select coalesce(g.generation = s.generation, false), g.expires_at
-		from going_run_grants g join user_sessions s on s.login = g.login
-		where g.run_id = $1::uuid and g.kind = 'sign_in' and g.login = $2
-		for share of s`, run, caller.actor.ID).Scan(&matches, &expires)
+		select coalesce(g.generation = (
+			select generation from user_sessions where login = g.login for share
+		), false), g.expires_at
+		from going_run_grants g where g.run_id = $1::uuid and g.kind = 'sign_in'
+	`, run).Scan(&matches, &expires)
 	switch {
-	case errors.Is(err, pgx.ErrNoRows), err == nil && !matches:
-		ended := goingGrantEnded{Reason: goingGrantSessionEnded}
-		return nil, &agentwire.Error{Code: agentwire.CodeGrantEnded, Reason: ended.Reason, Message: ended.Error()}
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, nil
 	case err != nil:
 		return nil, goingAgentFailed(agentwire.CallCall, err)
+	case !matches:
+		ended := goingGrantEnded{Reason: goingGrantSessionEnded}
+		return nil, &agentwire.Error{Code: agentwire.CodeGrantEnded, Reason: ended.Reason, Message: ended.Error()}
 	default:
-		return expires, plannerSignInExpiry(expires)
+		return expires, goingCookieExpiry(expires)
 	}
 }
 
-func plannerSignInExpiry(expires *time.Time) *agentwire.Error {
+func goingCookieExpiry(expires *time.Time) *agentwire.Error {
 	if expires == nil || !time.Now().Before(*expires) {
 		ended := goingGrantEnded{Reason: goingGrantSignInExpired}
 		return &agentwire.Error{Code: agentwire.CodeGrantEnded, Reason: ended.Reason, Message: ended.Error()}

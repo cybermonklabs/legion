@@ -3,13 +3,20 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -17,24 +24,61 @@ import (
 // evidence check bounds its own reads.
 const goingSourceLimit = 128
 
-// recordReleasedSources keeps what the server released to a worker. The worker's own steps are no
-// record of a read: it can receive an answer and never describe it, which is why a publication is
-// held to these rows and not to the history the worker chose to write.
 func (a *AgentListener) recordReleasedSources(ctx context.Context, run, tool string, paths []string, args json.RawMessage) *agentwire.Error {
-	if run == "" || len(paths) == 0 {
-		return nil
-	}
-	if _, err := a.s.deps.Store.Pool.Exec(ctx, `
-		insert into going_run_sources (run_id, tool, arguments, path)
-		select $1::uuid, $2, $3::jsonb, path from unnest($4::text[]) source(path)
-		on conflict (run_id, tool, path) do nothing
-	`, run, tool, argumentsOrNull(args), paths); err != nil {
-		// A read whose source the server could not record would be a read no later publication
-		// is held to, so the answer is withheld rather than released without its record.
+	if err := recordGoingSources(ctx, a.s.deps.Store.Pool, run, tool, paths, args); err != nil {
 		a.s.log().Error("dispatch: record the source released to the command worker", "run", run, "tool", tool, "error", err)
 		return goingAgentFailed(agentwire.CallCall, err)
 	}
 	return nil
+}
+
+func recordGoingSources(ctx context.Context, q interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, run, tool string, paths []string, args json.RawMessage) error {
+	if run == "" || len(paths) == 0 {
+		return nil
+	}
+	_, err := q.Exec(ctx, `
+		insert into going_run_sources (run_id, tool, arguments, path)
+		select $1::uuid, $2, $3::jsonb, path from unnest($4::text[]) source(path)
+		on conflict (run_id, tool, path) do nothing
+	`, run, tool, argumentsOrNull(args), paths)
+	return err
+}
+
+const emptyRosterSource = "/api/v1/agents?empty=1"
+
+func goingRosterSources(body []byte) ([]string, error) {
+	var roster goingRoster
+	if err := json.Unmarshal(body, &roster); err != nil {
+		return nil, err
+	}
+	if len(roster.Sessions) == 0 {
+		return []string{emptyRosterSource}, nil
+	}
+	paths := make([]string, 0, len(roster.Sessions))
+	for _, session := range roster.Sessions {
+		paths = append(paths, "/api/v1/agents/"+url.PathEscape(session.SessionID))
+		for _, claim := range session.Claims {
+			paths = append(paths, "/api/v2/issues/"+url.PathEscape(claim.Issue))
+		}
+	}
+	return paths, nil
+}
+
+func goingPlanSources(plan *goingplan.Plan) []string {
+	paths := make([]string, 0, len(plan.Rows))
+	for _, row := range plan.Rows {
+		switch {
+		case row.Issue != "":
+			paths = append(paths, "/api/v2/issues/"+url.PathEscape(row.Issue))
+		case row.Class == goingtools.CreatePlain:
+			paths = append(paths, "/api/v2/projects/"+url.PathEscape(row.Item)+"/issues")
+		case row.Class == goingtools.Link:
+			paths = append(paths, "/api/v2/asks/"+url.PathEscape(row.Item))
+		}
+	}
+	return paths
 }
 
 func argumentsOrNull(args json.RawMessage) any {
@@ -51,10 +95,20 @@ func (a *AgentListener) confirmWorkerPublication(ctx context.Context, tx pgx.Tx,
 	if refusal != nil {
 		return refusal
 	}
-	return checkReleasedWorkerSources(ctx, tx, caller, run, "")
+	return confirmReleasedWorkerSources(ctx, tx, caller, run)
 }
 
-func checkReleasedWorkerSources(ctx context.Context, tx pgx.Tx, caller resolvedCaller, run, savedIssue string) error {
+func confirmReleasedWorkerSources(ctx context.Context, tx pgx.Tx, caller resolvedCaller, run string) error {
+	if err := checkReleasedWorkerSources(ctx, tx, caller, run, "", true); err != nil {
+		return err
+	}
+	if _, refusal := holdGoingCookie(ctx, tx, run); refusal != nil {
+		return refusal
+	}
+	return nil
+}
+
+func checkReleasedWorkerSources(ctx context.Context, tx pgx.Tx, caller resolvedCaller, run, savedIssue string, hold bool) error {
 	rows, err := tx.Query(ctx, `
 		select tool, path from going_run_sources
 		where run_id = $1::uuid order by released_at limit $2
@@ -76,16 +130,31 @@ func checkReleasedWorkerSources(ctx context.Context, tx pgx.Tx, caller resolvedC
 	if len(sources) > goingSourceLimit {
 		return goingAgentRefusal(agentwire.CodeCallRefused, "too many released sources to recheck")
 	}
-	var issues, projects, people []string
+	var issues, projects, people, sessions, asks []string
+	var needsFullMember bool
 	if savedIssue != "" {
 		issues = append(issues, savedIssue)
 	}
 	for _, source := range sources {
 		switch source.tool {
 		case agentwire.ReadRoster:
-			// The roster projection is compared separately when there is saved roster evidence.
+			if source.path == emptyRosterSource {
+				continue
+			}
+			if encoded, ok := strings.CutPrefix(source.path, "/api/v1/agents/"); ok {
+				if session, err := url.PathUnescape(encoded); err == nil && session != "" {
+					sessions = append(sessions, session)
+					continue
+				}
+			}
+			if issue, ok := strings.CutPrefix(source.path, "/api/v2/issues/"); ok && text.IsIssueKey(issue) {
+				issues = append(issues, issue)
+				continue
+			}
+		case "dispatch_whoami", "dispatch_limits":
 			continue
-		case "dispatch_whoami", "dispatch_limits", "dispatch_priorities":
+		case "dispatch_priorities":
+			needsFullMember = true
 			continue
 		case "dispatch_read":
 			path, _, _ := strings.Cut(source.path, "?")
@@ -101,9 +170,15 @@ func checkReleasedWorkerSources(ctx context.Context, tx pgx.Tx, caller resolvedC
 					continue
 				}
 			}
-		case agentwire.ReadProgress, agentwire.ReadArchitecture:
+		case agentwire.KindPlan, agentwire.ReadProgress, agentwire.ReadArchitecture:
+			if id, ok := strings.CutPrefix(source.path, "/api/v2/asks/"); ok && source.tool == agentwire.KindPlan {
+				if _, valid := postgresUUID(id); valid {
+					asks = append(asks, id)
+					continue
+				}
+			}
 			if issue, ok := strings.CutPrefix(source.path, "/api/v2/issues/"); ok &&
-				source.tool == agentwire.ReadProgress && text.IsIssueKey(issue) {
+				source.tool != agentwire.ReadArchitecture && text.IsIssueKey(issue) {
 				issues = append(issues, issue)
 				continue
 			}
@@ -120,10 +195,53 @@ func checkReleasedWorkerSources(ctx context.Context, tx pgx.Tx, caller resolvedC
 		}
 		return goingAgentRefusal(agentwire.CodeCallRefused, "a released source has no supported read target")
 	}
-	if len(issues)+len(projects)+len(people) == 0 {
+	actor := goingReadCaller(caller).actor
+	if hold {
+		if err := lockGoingSourceProjects(ctx, tx, issues, projects, sessions, asks); err != nil {
+			return err
+		}
+	}
+	if hold || needsFullMember {
+		lock := ""
+		if hold {
+			lock = " for share"
+		}
+		var memberKind string
+		if err := tx.QueryRow(ctx, `select member_kind from people where email = $1`+lock, model.CanonicalLogin(actor.ID)).Scan(&memberKind); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if needsFullMember && memberKind == string(model.MemberRestricted) {
+			return goingAgentRefusal(agentwire.CodeCallRefused, "a released source requires full membership")
+		}
+	}
+	if len(issues)+len(projects)+len(people) > 0 {
+		visible, err := access.ReleasedSourcesVisible(ctx, tx, actor, issues, projects, people)
+		if err != nil {
+			return err
+		}
+		if !visible {
+			return goingAgentRefusal(agentwire.CodeCallRefused, "a saved evidence source is no longer readable")
+		}
+	}
+	if len(sessions)+len(asks) == 0 {
 		return nil
 	}
-	visible, err := access.ReleasedSourcesVisible(ctx, tx, goingReadCaller(caller).actor, issues, projects, people)
+	credential, err := access.CredentialArgument(actor)
+	if err != nil {
+		return err
+	}
+	var visible bool
+	err = tx.QueryRow(ctx, `
+		with viewer as materialized (select `+access.ResolveArgumentSQL("$1")+` as argument)
+		select not exists (
+			select from unnest($2::text[]) as sessions(id), viewer
+			where not `+access.SessionClause("sessions.id", "viewer.argument")+`
+			union all
+			select from unnest($3::text[]) as requested(id) cross join viewer
+			left join asks a on a.id = requested.id::uuid
+			where a.id is null or not `+access.ItemOwnerClause("a.issue_key", "a.artifact_id", "viewer.argument")+`
+		)
+	`, credential, sessions, asks).Scan(&visible)
 	if err != nil {
 		return err
 	}
@@ -131,6 +249,43 @@ func checkReleasedWorkerSources(ctx context.Context, tx pgx.Tx, caller resolvedC
 		return goingAgentRefusal(agentwire.CodeCallRefused, "a saved evidence source is no longer readable")
 	}
 	return nil
+}
+
+func lockGoingSourceProjects(ctx context.Context, tx pgx.Tx, issues, projects, sessions, asks []string) error {
+	if len(issues)+len(projects)+len(sessions)+len(asks) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `
+		with asked as (
+			select coalesce(i.project_key, artifact.project_key) as project_key,
+				artifact.session_id
+			from asks a left join issues i on i.key = a.issue_key
+			left join artifacts artifact on artifact.id = a.artifact_id
+			where a.id in (select id::uuid from unnest($4::text[]) as ids(id))
+		), sessions as (
+			select unnest($3::text[]) as id
+			union select session_id from asked where session_id is not null
+		)
+		select unnest($1::text[])
+		union select project_key from issues where key = any($2::text[])
+		union select project_key from asked where project_key is not null
+		union select pairs.project_key from session_projects pairs join sessions on sessions.id = pairs.session_id
+		union select project.key from sessions cross join route_roster_session_projects roster
+		cross join lateral jsonb_array_elements_text(roster.projects -> sessions.id) as project(key)
+	`, projects, issues, sessions, asks)
+	if err != nil {
+		return err
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	slices.Sort(keys)
+	owners := make([]store.Owner, len(keys))
+	for i, key := range keys {
+		owners[i] = store.ProjectOwner(key)
+	}
+	return store.LockOwners(ctx, tx, owners...)
 }
 
 // workerPublicationConfirm is the confirmation a private worker's publication carries, and nil for
