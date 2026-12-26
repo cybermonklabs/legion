@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/modelcall/images.go
 +++ b/packages/daemon/internal/agentsession/modelcall/images.go
-@@ -84,13 +84,13 @@ func (p *imagePolicy) blocks(blocks []agentloop.Block) ([]agentloop.Block, bool)
+@@ -80,13 +80,13 @@ func (p *imagePolicy) blocks(blocks []agentloop.Block) ([]agentloop.Block, bool)
  func (p *imagePolicy) omission(data string) string {
  	p.seen++
  	entry := p.route.Entry

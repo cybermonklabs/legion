@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/core/agentsession/step.go
 +++ b/packages/daemon/internal/core/agentsession/step.go
-@@ -302,6 +302,11 @@ func toolResult(s State, e ToolResult, reuseCalls bool) (State, []Effect) {
+@@ -295,6 +295,11 @@ func toolResult(s State, e ToolResult, reuseCalls bool) (State, []Effect) {
  		}
  		return c
  	})

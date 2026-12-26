@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/gateway/conn.go
 +++ b/packages/daemon/internal/agentsession/gateway/conn.go
-@@ -343,7 +343,7 @@ func (c *conn) Authenticate(_ context.Context, params acp.AuthenticateRequest) (
+@@ -322,7 +322,7 @@ func (c *conn) Authenticate(_ context.Context, params acp.AuthenticateRequest) (
  	if !directActor(actor) {
  		return acp.AuthenticateResponse{}, authRequired("the token does not match an eligible caller")
  	}

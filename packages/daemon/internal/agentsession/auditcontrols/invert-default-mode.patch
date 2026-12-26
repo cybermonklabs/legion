@@ -9,7 +9,7 @@ diff --git a/packages/daemon/cmd/legion-harness/harness_driver.go b/packages/dae
  	"os/user"
  	"path/filepath"
  	"regexp"
-@@ -485,7 +486,24 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
+@@ -519,7 +520,24 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
  		return err
  	}
  	err = runBeside(ctx, d.Run, func(ctx context.Context) error {

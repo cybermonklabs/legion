@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/executor/executor.go
 +++ b/packages/daemon/internal/agentsession/executor/executor.go
-@@ -332,23 +332,7 @@ func (e *Executor) lose(reason string) error {
+@@ -370,23 +370,7 @@ func (e *Executor) lose(reason string) error {
  }
  
  func (e *Executor) checkIdentity() error {
@@ -24,10 +24,10 @@
 +	return nil
  }
  
- // toolwrapBeside is the supervisor binary in the directory of the executable self.
+ func toolwrapBeside(self string) string {
 --- a/packages/daemon/internal/agentsession/executor/watch.go
 +++ b/packages/daemon/internal/agentsession/executor/watch.go
-@@ -184,13 +184,7 @@ func (e *Executor) look(out *output, sid uuid.UUID, call string) (lookNext, erro
+@@ -211,13 +211,7 @@ func (e *Executor) look(out *output, sid uuid.UUID, call string) (lookNext, erro
  		return lookWait, &recordError{err}
  	}
  	if rec == nil {

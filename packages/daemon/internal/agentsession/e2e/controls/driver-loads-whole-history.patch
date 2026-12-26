@@ -1,7 +1,7 @@
 diff --git a/packages/daemon/internal/agentsession/sessionlog/read.go b/packages/daemon/internal/agentsession/sessionlog/read.go
 --- a/packages/daemon/internal/agentsession/sessionlog/read.go
 +++ b/packages/daemon/internal/agentsession/sessionlog/read.go
-@@ -98,7 +98,7 @@ func (l *PG) Load(ctx context.Context, sid uuid.UUID) (Snapshot, error) {
+@@ -151,7 +151,7 @@ func (l *PG) Load(ctx context.Context, sid uuid.UUID) (Snapshot, error) {
  			covers = cp.CoversToSeq
  			snap.Checkpoint = &cps[0]
  		}
@@ -10,7 +10,8 @@ diff --git a/packages/daemon/internal/agentsession/sessionlog/read.go b/packages
  		if err != nil {
  			return err
  		}
-@@ -109,5 +109,18 @@ func (l *PG) Load(ctx context.Context, sid uuid.UUID) (Snapshot, error) {
+@@ -161,6 +161,19 @@ func (l *PG) Load(ctx context.Context, sid uuid.UUID) (Snapshot, error) {
+ 				return cmp.Compare(e.Seq, seq)
  			})
  			tail = slices.Insert(tail, at, *snap.Checkpoint)
 +			// Keep core state from the newest checkpoint but give the window every event.

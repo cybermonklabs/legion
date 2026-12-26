@@ -1,7 +1,7 @@
 diff --git a/packages/daemon/internal/agentsession/sessionlog/read.go b/packages/daemon/internal/agentsession/sessionlog/read.go
 --- a/packages/daemon/internal/agentsession/sessionlog/read.go
 +++ b/packages/daemon/internal/agentsession/sessionlog/read.go
-@@ -97,6 +97,11 @@ func (l *PG) Load(ctx context.Context, sid uuid.UUID) (Snapshot, error) {
+@@ -150,6 +150,11 @@ func (l *PG) Load(ctx context.Context, sid uuid.UUID) (Snapshot, error) {
  			}
  			covers = cp.CoversToSeq
  			snap.Checkpoint = &cps[0]

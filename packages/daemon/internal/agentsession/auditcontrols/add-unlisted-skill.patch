@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/agentdef/agentdef.go
 +++ b/packages/daemon/internal/agentsession/agentdef/agentdef.go
-@@ -432,6 +432,9 @@ func LoadSkills(dirs, names []string) ([]Skill, error) {
+@@ -409,6 +409,9 @@ func LoadSkills(dirs, names []string) ([]Skill, error) {
  		}
  		out = append(out, skill)
  	}

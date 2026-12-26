@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/sessionlog/append.go
 +++ b/packages/daemon/internal/agentsession/sessionlog/append.go
-@@ -363,7 +363,7 @@ func lockHead(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64) (*lock
+@@ -368,7 +368,7 @@ func lockHead(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64) (*lock
  			child_end_published, compact_pending, close_pending, owner, ancestors, root_id,
  			case when lease_expires_at > clock_timestamp() then coalesce(lease_owner, '') else '' end,
  			case when quarantined then fault_reason else '' end

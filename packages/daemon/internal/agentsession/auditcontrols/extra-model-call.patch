@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/core/agentsession/step.go
 +++ b/packages/daemon/internal/core/agentsession/step.go
-@@ -320,7 +320,8 @@ func afterClose(s State) (State, []Effect) {
+@@ -310,7 +310,8 @@ func afterClose(s State) (State, []Effect) {
  		return endTurn(s, s.Code)
  	}
  	if by, ok := endsBy(s.Calls, s.Turn); ok {

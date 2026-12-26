@@ -1,19 +1,19 @@
 --- a/packages/daemon/internal/agentsession/driver/session.go
 +++ b/packages/daemon/internal/agentsession/driver/session.go
-@@ -25,6 +25,8 @@ import (
- // releaseBound bounds the Release a leaving session sends, also when the driver shuts down.
+@@ -24,6 +24,8 @@ import (
+ 
  const releaseBound = 5 * time.Second
  
 +var kept []*session
 +
- // session is one session this driver holds the lease of: the core's State and what the driver
- // needs to carry out its effects, rebuilt from the log on each acquire and dropped on release.
  type session struct {
-@@ -262,6 +264,7 @@ func (s *session) runHeld(run context.Context) (err error) {
+ 	d     *Driver
+ 	entry *entry
+@@ -246,6 +248,7 @@ func (s *session) runHeld(run context.Context) (err error) {
  		}
  		if s.idle() {
  			if d.leave(e, s.fed) {
 +				kept = append(kept, s)
  				return nil
  			}
- 			// A notice names work this loop has not read, or asks for a recovery read.
+ 			if err := s.catchUp(); err != nil {

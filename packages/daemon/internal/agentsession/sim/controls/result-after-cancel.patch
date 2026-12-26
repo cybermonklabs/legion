@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/core/agentsession/step.go
 +++ b/packages/daemon/internal/core/agentsession/step.go
-@@ -316,9 +316,6 @@ func afterClose(s State) (State, []Effect) {
+@@ -306,9 +306,6 @@ func afterClose(s State) (State, []Effect) {
  	if s.Phase != Running || s.Calling || anyOpen(s.Calls) {
  		return s, nil
  	}

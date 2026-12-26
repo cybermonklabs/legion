@@ -1,5 +1,4 @@
 diff --git a/packages/daemon/internal/agentsession/driver/children.go b/packages/daemon/internal/agentsession/driver/children.go
-index 09d13010eb8..c4b3cb6941b 100644
 --- a/packages/daemon/internal/agentsession/driver/children.go
 +++ b/packages/daemon/internal/agentsession/driver/children.go
 @@ -8,9 +8,11 @@ import (
@@ -14,7 +13,7 @@ index 09d13010eb8..c4b3cb6941b 100644
  	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
  	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
  	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
-@@ -28,8 +30,9 @@
+@@ -26,8 +28,9 @@ func (r *refusal) Error() string { return r.err.Error() }
  // commits the child, its pinned agent definition reference and its first wake input together.
  func (s *session) StartChild(ctx context.Context, c tools.Child, start func() error) (uuid.UUID, error) {
  	body, path, err := s.d.cfg.Agents(c.Agent)
@@ -25,7 +24,7 @@ index 09d13010eb8..c4b3cb6941b 100644
  	}
  	if err != nil {
  		return uuid.Nil, &refusal{fmt.Errorf("agent %q: %w", c.Agent, err)}
-@@ -47,6 +50,17 @@
+@@ -45,6 +48,17 @@ func (s *session) StartChild(ctx context.Context, c tools.Child, start func() er
  	if err := start(); err != nil {
  		return uuid.Nil, err
  	}

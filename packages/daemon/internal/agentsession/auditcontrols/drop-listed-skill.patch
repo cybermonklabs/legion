@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/agentdef/agentdef.go
 +++ b/packages/daemon/internal/agentsession/agentdef/agentdef.go
-@@ -424,6 +424,9 @@ type Skill struct {
+@@ -401,6 +401,9 @@ type Skill struct {
  // LoadSkills finds each named skill as <dir>/<name>/SKILL.md in the first install root that
  // holds it. A skill definition cannot read outside that root, including via a symbolic link.
  func LoadSkills(dirs, names []string) ([]Skill, error) {

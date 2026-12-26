@@ -1,7 +1,7 @@
 diff --git a/packages/daemon/internal/agentsession/executor/executor.go b/packages/daemon/internal/agentsession/executor/executor.go
 --- a/packages/daemon/internal/agentsession/executor/executor.go
 +++ b/packages/daemon/internal/agentsession/executor/executor.go
-@@ -540,6 +540,7 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
+@@ -605,6 +605,7 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
  		e.removeCall(r.Session, r.Call, spec.Output)
  		return fmt.Errorf("%w: start in workspace directory %q: %w", ErrNotStarted, r.Dir, err)
  	}
@@ -9,7 +9,7 @@ diff --git a/packages/daemon/internal/agentsession/executor/executor.go b/packag
  	started, err := event.New(event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
  		CallID: r.Call, ExecutorID: e.cfg.ID, PID: sup.pid, PGID: sup.pid,
  		WorkspaceDir: r.Dir, ExecutorIncarnation: e.incarnation,
-@@ -556,7 +557,7 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
+@@ -622,7 +623,7 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
  		}
  		return fmt.Errorf("executor: tool_started for %s, so the tool did not run: %w", r.Call, err)
  	}

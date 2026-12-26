@@ -1,6 +1,7 @@
 --- a/packages/daemon/internal/agentsession/agentdef/agentdef.go
 +++ b/packages/daemon/internal/agentsession/agentdef/agentdef.go
-@@ -161,8 +161,5 @@ func Parse(data []byte) (Definition, error) {
+@@ -147,9 +147,6 @@ func Parse(data []byte) (Definition, error) {
+ 		}
  		def.Tools = dedupe(tools)
  	}
 -	if len(def.Models) == 0 {
@@ -9,7 +10,7 @@
  	for _, sel := range def.Models {
  		if _, err := ParseSelector(sel); err != nil {
  			return Definition{}, fmt.Errorf("model %q: %w", sel, err)
-@@ -313,7 +310,7 @@ func (d Deployment) Entry(r Route) ModelEntry {
+@@ -290,7 +287,7 @@ func (d Deployment) Entry(r Route) ModelEntry {
  // route comes from anywhere else.
  func (d Deployment) Resolve(def Definition) ([]Route, error) {
  	if len(def.Models) == 0 {

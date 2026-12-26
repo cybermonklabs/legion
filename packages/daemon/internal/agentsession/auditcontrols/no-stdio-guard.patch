@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/gateway/gateway.go
 +++ b/packages/daemon/internal/agentsession/gateway/gateway.go
-@@ -205,9 +205,6 @@ func (g *Gateway) offer(session uuid.UUID, l live) {
+@@ -202,9 +202,6 @@ func (g *Gateway) offer(session uuid.UUID, l live) {
  // process, so it needs no token. It returns when the client disconnects or ctx ends, or with
  // ErrNoticesStopped when the log's commit notices stop.
  func (g *Gateway) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) error {

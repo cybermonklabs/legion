@@ -1,14 +1,14 @@
 --- a/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json
 +++ b/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json
-@@ -64,11 +64,6 @@
+@@ -63,11 +63,6 @@
+       "module": "Cores.AgentSession.Proofs",
        "test": "TestLean_noStaleWrite"
      },
-     {
+-    {
 -      "name": "AgentSession.endsTurnAfterAllResults",
 -      "module": "Cores.AgentSession.Proofs",
 -      "test": "TestLean_endsTurnAfterAllResults"
 -    },
--    {
+     {
        "name": "AgentSession.limitKillsRunning",
        "module": "Cores.AgentSession.Proofs",
-       "test": "TestLean_limitKillsRunning"

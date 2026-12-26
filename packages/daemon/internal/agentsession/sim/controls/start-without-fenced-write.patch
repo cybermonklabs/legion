@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/executor/executor.go
 +++ b/packages/daemon/internal/agentsession/executor/executor.go
-@@ -546,7 +546,7 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
+@@ -612,7 +612,7 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
  	})
  	if err == nil {
  		started.Epoch = r.Epoch

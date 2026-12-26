@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/model.go
 +++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -551,7 +551,7 @@ func (c *compaction) choose(ctx context.Context, run func(context.Context, event
+@@ -606,7 +606,7 @@ func (c *compaction) choose(ctx context.Context, run func(context.Context, event
  		current := candidate{method, items, usage, after, len(c.attempts)}
  		// As Oh My Pi's auto-shake, a method's result settles the compaction only inside the
  		// recovery band, 80% of the compaction size, so the next request does not compact again.

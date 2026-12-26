@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/facts.go
 +++ b/packages/daemon/internal/agentsession/driver/facts.go
-@@ -179,7 +179,6 @@ func refusalFingerprint(plan event.ToolPlanned) (sum [32]byte) {
+@@ -172,7 +172,6 @@ func refusalFingerprint(plan event.ToolPlanned) (sum [32]byte) {
  	h := sha256.New()
  	h.Write([]byte(plan.Name))
  	h.Write([]byte{0})

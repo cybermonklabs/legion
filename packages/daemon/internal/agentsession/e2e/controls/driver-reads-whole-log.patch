@@ -1,8 +1,8 @@
 --- a/packages/daemon/internal/agentsession/driver/session.go
 +++ b/packages/daemon/internal/agentsession/driver/session.go
-@@ -672,6 +672,9 @@ func (s *session) forget(coversTo int64) {
- // catchUp reads the log after the newest seq fed and feeds each event in order. While a model call
- // runs it feeds nothing, and a cancel or close request it reads cancels the call.
+@@ -819,6 +819,9 @@ func (s *session) forget(coversTo int64) {
+ }
+ 
  func (s *session) catchUp() error {
 +	if _, err := s.log().Range(s.ctx(), s.id, 1, math.MaxInt64); err != nil {
 +		return err

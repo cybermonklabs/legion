@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/gateway/conn.go
 +++ b/packages/daemon/internal/agentsession/gateway/conn.go
-@@ -242,7 +242,7 @@ func (c *conn) actorOf(meta acp.Meta) (event.Actor, error) {
+@@ -205,7 +205,7 @@ func (c *conn) actorOf(meta acp.Meta) (event.Actor, error) {
  		return actor, err
  	}
  	target, err := event.ParseActor(name)

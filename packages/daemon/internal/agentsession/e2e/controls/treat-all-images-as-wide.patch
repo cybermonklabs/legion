@@ -1,9 +1,11 @@
 --- a/packages/daemon/internal/agentsession/modelcall/images.go
 +++ b/packages/daemon/internal/agentsession/modelcall/images.go
-@@ -99,5 +99,5 @@ func (p *imagePolicy) omission(data string) string {
+@@ -94,7 +94,7 @@ func (p *imagePolicy) omission(data string) string {
+ 	}
  	if anthropicImages(p.route.Model.Endpoint.Kind) {
  		cfg, err := imageConfig(data)
 -		wide := err != nil || max(cfg.Width, cfg.Height) > manyImageMaxSide
 +		wide := true || err != nil || max(cfg.Width, cfg.Height) > manyImageMaxSide
  		if p.sent >= manyImageThreshold && (p.wide || wide) {
  			return "would exceed Anthropic's many-image dimension limit"
+ 		}

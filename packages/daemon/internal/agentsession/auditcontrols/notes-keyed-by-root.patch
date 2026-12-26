@@ -9,7 +9,7 @@ diff --git a/packages/daemon/internal/agentsession/driver/model.go b/packages/da
  	"slices"
  	"strings"
  	"sync/atomic"
-@@ -76,8 +77,25 @@ func (s *session) callModel(e core.CallModel) error {
+@@ -89,8 +90,25 @@ func (s *session) callModel(e core.CallModel) error {
  	}
  	sid, turn, step := s.id, int(e.Turn), int(e.Step)
  	live := s.d.live

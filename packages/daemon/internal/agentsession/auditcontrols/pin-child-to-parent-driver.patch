@@ -1,7 +1,9 @@
 diff --git a/packages/daemon/internal/agentsession/sessionlog/pg.go b/packages/daemon/internal/agentsession/sessionlog/pg.go
 --- a/packages/daemon/internal/agentsession/sessionlog/pg.go
 +++ b/packages/daemon/internal/agentsession/sessionlog/pg.go
-@@ -446,3 +446,6 @@ func (l *PG) acquire(ctx context.Context, sid uuid.UUID, owner string, alone, re
+@@ -454,7 +454,10 @@ func (l *PG) acquire(ctx context.Context, sid uuid.UUID, owner string, alone, re
+ 		var epoch *int64
+ 		err := tx.QueryRow(ctx, pg.Write(`with prior as materialized (
  				select id, lease_epoch, lease_build, quarantined, h.driver_head,
 -					(lease_expires_at is null or lease_expires_at <= clock_timestamp()) and `+eligibleBuild("$4", "$5", "$6", reader)+` as free,
 +					(lease_expires_at is null or lease_expires_at <= clock_timestamp()) and `+eligibleBuild("$4", "$5", "$6", reader)+`
@@ -9,3 +11,5 @@ diff --git a/packages/daemon/internal/agentsession/sessionlog/pg.go b/packages/d
 +							select 1 from sessions parent where parent.id = sessions.parent_id
 +							and parent.lease_owner = $2 and parent.lease_expires_at > clock_timestamp())) as free,
  					`+uncleanLease+` as unclean,
+ 					`+uncleanLease+` or (fault_head = h.driver_head
+ 						and coalesce((fault_builds -> $4::text ->> 'crashes')::int, 0) > 0) as suspect

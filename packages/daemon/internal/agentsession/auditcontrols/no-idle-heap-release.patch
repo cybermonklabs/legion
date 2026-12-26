@@ -1,6 +1,6 @@
 --- a/packages/daemon/cmd/legion-harness/heap.go
 +++ b/packages/daemon/cmd/legion-harness/heap.go
-@@ -20,7 +20,7 @@
+@@ -20,7 +20,7 @@ import (
  // that the turns which ended meanwhile left, and without it the process would hold the most it
  // ever held for as long as it works.
  func releaseIdleHeap(ctx context.Context, logger *slog.Logger) (activity func(int), stop func()) {

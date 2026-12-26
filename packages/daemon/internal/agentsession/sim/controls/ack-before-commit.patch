@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/gateway/legion.go
 +++ b/packages/daemon/internal/agentsession/gateway/legion.go
-@@ -133,20 +133,8 @@
+@@ -131,20 +131,8 @@ func (c *conn) submit(ctx context.Context, actor event.Actor, p legionacp.Submit
  		return legionacp.SubmitResult{}, err
  	}
  	c.own(in.DeliveryID)
@@ -22,4 +22,4 @@
 +	return legionacp.SubmitResult{}, nil
  }
  
- // closeSession asks the session's driver to end it: the driver cancels an open turn, ends the
+ func (c *conn) closeSession(ctx context.Context, actor event.Actor, p legionacp.CloseParams) (legionacp.Committed, error) {

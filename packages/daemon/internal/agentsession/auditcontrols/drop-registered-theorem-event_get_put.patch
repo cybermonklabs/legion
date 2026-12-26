@@ -1,14 +1,14 @@
 --- a/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json
 +++ b/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json
-@@ -84,11 +84,6 @@
+@@ -83,11 +83,6 @@
+       "module": "Cores.AgentSession.Wire",
        "test": "TestLean_state_get_put"
      },
-     {
+-    {
 -      "name": "AgentSession.event_get_put",
 -      "module": "Cores.AgentSession.Wire",
 -      "test": "TestLean_event_get_put"
 -    },
--    {
+     {
        "name": "AgentSession.effect_get_put",
        "module": "Cores.AgentSession.Wire",
-       "test": "TestLean_effect_get_put"

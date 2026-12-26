@@ -1,7 +1,7 @@
 diff --git a/packages/daemon/internal/agentsession/driver/effects.go b/packages/daemon/internal/agentsession/driver/effects.go
 --- a/packages/daemon/internal/agentsession/driver/effects.go
 +++ b/packages/daemon/internal/agentsession/driver/effects.go
-@@ -30,6 +30,12 @@ func (s *session) do(eff core.Effect) error {
+@@ -32,6 +32,12 @@ func (s *session) do(eff core.Effect) error {
  	case core.RunTool:
  		return s.runTool(e.Call)
  	case core.KillTool:

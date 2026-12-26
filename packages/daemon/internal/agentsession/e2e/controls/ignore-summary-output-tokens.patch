@@ -1,7 +1,7 @@
 diff --git a/packages/daemon/internal/agentsession/driver/model.go b/packages/daemon/internal/agentsession/driver/model.go
 --- a/packages/daemon/internal/agentsession/driver/model.go
 +++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -787,7 +787,7 @@ func (s *session) summarizer(summaryRoutes []modelcall.Route) func(context.Conte
+@@ -769,7 +769,7 @@ func (s *session) summarizer(summaryRoutes []modelcall.Route) func(context.Conte
  			return "", event.Usage{}, setupErr
  		}
  		req.Time = bound

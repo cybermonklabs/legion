@@ -1,7 +1,9 @@
 diff --git a/packages/daemon/cmd/legion-harness/harness.go b/packages/daemon/cmd/legion-harness/harness.go
 --- a/packages/daemon/cmd/legion-harness/harness.go
 +++ b/packages/daemon/cmd/legion-harness/harness.go
-@@ -172,21 +172,5 @@ func (f harnessFlags) readCallers() ([]access.Caller, error) {
+@@ -158,24 +158,8 @@ func (f harnessFlags) readCallers() ([]access.Caller, error) {
+ }
+ 
  func newHarnessGatewayCommand(stdout, stderr io.Writer) *cobra.Command {
 -	cmd := &cobra.Command{
 -		Use:   "gateway",
@@ -25,10 +27,14 @@ diff --git a/packages/daemon/cmd/legion-harness/harness.go b/packages/daemon/cmd
 +	cmd.Use = "gateway"
  	return cmd
  }
+ 
 diff --git a/packages/daemon/cmd/legion-harness/harness_driver.go b/packages/daemon/cmd/legion-harness/harness_driver.go
 --- a/packages/daemon/cmd/legion-harness/harness_driver.go
 +++ b/packages/daemon/cmd/legion-harness/harness_driver.go
-@@ -544,8 +544,4 @@ func newHarnessDriverCommand(_, stderr io.Writer) *cobra.Command {
+@@ -573,11 +573,7 @@ func newHarnessDriverCommand(_, stderr io.Writer) *cobra.Command {
+ 	df.register(cmd)
+ 	df.registerConfig(cmd, nil)
+ 	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 -		logger := slog.New(slog.NewTextHandler(stderr, nil))
 -		if err := runHarnessDriver(ctx, dsnFile, df, toolUser, logger); err != nil && ctx.Err() == nil {
 -			fmt.Fprintf(stderr, "legion-harness driver: %v\n", err)
@@ -38,7 +44,10 @@ diff --git a/packages/daemon/cmd/legion-harness/harness_driver.go b/packages/dae
  		return 0
  	})
  	return cmd
-@@ -606,8 +602,4 @@ func newHarnessExecutorCommand(_, stderr io.Writer) *cobra.Command {
+@@ -638,11 +634,7 @@ func newHarnessExecutorCommand(_, stderr io.Writer) *cobra.Command {
+ 	ef.register(cmd)
+ 	registerHarnessConfig(cmd, nil, nil)
+ 	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 -		logger := slog.New(slog.NewTextHandler(stderr, nil))
 -		if err := runHarnessExecutor(ctx, dsnFile, id, listen, tokenFile, url, ef, logger); err != nil && ctx.Err() == nil {
 -			fmt.Fprintf(stderr, "legion-harness executor: %v\n", err)

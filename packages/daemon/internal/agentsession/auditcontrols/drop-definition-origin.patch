@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/gateway/legion.go
 +++ b/packages/daemon/internal/agentsession/gateway/legion.go
-@@ -253,7 +253,7 @@ func (c *conn) state(ctx context.Context, actor event.Actor, p legionacp.Session
+@@ -244,7 +244,7 @@ func (c *conn) state(ctx context.Context, actor event.Actor, p legionacp.Session
  		QuarantineReason: h.QuarantineReason,
  	}
  	if h.DefinitionOrigin != "" {
