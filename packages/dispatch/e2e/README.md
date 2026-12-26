@@ -605,6 +605,23 @@ The Bazel target supplies it; for a direct run, use the selected release build's
 To check that an older executable refuses the migrated database, set `DISPATCH_E2E_VERSIONS_BINARY` to its absolute path and select only `safe delete: rollback`.
 The row runs both executables' `versions` against the same database before any process restarts.
 
+A rollback result needs the per-row outcome of Rollback, Pages, and Unknown type. An exit code of
+zero alone does not establish that a row ran. A skipped or missing required row is not a pass.
+
+For the safe-delete fault controls, run the named row with its real earlier build and set only the
+variable for that control:
+
+| Variable | Row and fault |
+| --- | --- |
+| `DISPATCH_E2E_EARLIER_INPUT_CONTROL=replay` | `safe delete: earlier page keeps its rows`, with v44.1.0. Disable both earlier-socket admission checks. |
+| `DISPATCH_E2E_EARLIER_INPUT_CONTROL=4410` | The same row. Close the earlier page with `4410` on delete. |
+| `DISPATCH_E2E_RESTORE_REPLAY_CONTROL=1` | `safe delete: three texts`, with v44.1.0. Admit its count-zero replay. |
+| `DISPATCH_E2E_GENERATION_CONTROL=1` | `safe delete: flag and capability: returning tab` or `safe delete: pages`. Allow the queued count-zero edit after restore. |
+| `DISPATCH_E2E_OPEN_FLAG_CONTROL=1` | `safe delete: flag and capability: already open`. Skip the count check for a socket opened before the flag changed. |
+
+A fault control counts only if the row reaches the assertion for that fault. In particular, an
+absent replay, missing earlier page, or failed stack setup is not a successful control.
+
 The `e2e_multiprocess_two_builds_*` targets use only the declared previous release's web app for B,
 served by this tree's server. To supply B's web app outside Bazel:
 

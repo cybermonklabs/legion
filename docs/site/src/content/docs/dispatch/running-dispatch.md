@@ -544,7 +544,8 @@ check the release prerequisites again, and neither NATS nor the file store decid
 
 Use `GET /healthz` for dependency and build diagnostics. Before a step-on server opens
 application routes, `/healthz` and those routes answer `503 NOT_READY`, a body with none of the
-fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers:
+fields below. `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers.
+This example has no live roster available:
 
 ```json
 {"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"fleet_pods":null,"fleet_pods_age_ms":null,"schema_version":121,"outbox_publisher":false,"idempotency_keys":true,"document_delete":"off"}
@@ -573,9 +574,9 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
 - `fleet_commit` is the commit every running server was last found serving, the latest announced
   build, or `null` before any was found. It is read from the database, so it is reported while NATS
   is down too. It can trail by a few seconds.
-- `fleet_pods` lists the live Dispatch pods with their `pod` name, `commit`, and
-  `document_delete` value, even while the fleet runs more than one commit.
-  The server reads the live registry for each response.
+- `fleet_pods` lists the latest live registration for each reported pod name, with its `pod` name,
+  `commit`, and `document_delete` value. It can include more than one commit.
+  The server reads live membership for each response and takes the name and flag from its latest report.
   The registry counts a pod as live until its last heartbeat expires (15 seconds by default).
   If the roster read fails, the list is `null`, not `[]`.
   An entry uses the process registration ID if its pod report is missing or expired.

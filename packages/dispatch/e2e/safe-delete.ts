@@ -159,7 +159,10 @@ export async function observeStoredText(
   const deadline = Date.now() + 5_000;
   for (;;) {
     const text = await storedText(id);
-    if (found(text) || Date.now() >= deadline) return text;
+    if (found(text)) return text;
+    if (Date.now() >= deadline) {
+      throw new Error(`UNKNOWN: the expected edit for ${id} did not appear in doc_updates`);
+    }
     await sleep(100);
   }
 }

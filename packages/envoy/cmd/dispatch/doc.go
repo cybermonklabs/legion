@@ -56,6 +56,8 @@
 // announcement's insert wakes every process's announcer, which reads it then.
 //
 // fleet_pods reads live registrations for each response, independently of fleet_commit.
+// For each pod name it keeps the latest live registration. When no fresh report names the
+// pod, that registration is listed under its ID.
 // fleet_pods_age_ms measures from the start of that read to the response. Both fields are null
 // if the roster cannot be read.
 // An individual document_delete value is null if the pod's report is missing or has expired.
@@ -627,9 +629,9 @@
 //     LockOwnersAndRead and QueueLockOwner), and so docs' lockArtifactOwner and api's
 //     lockIssueOwners. A try (TryLockOwners) waits for nothing.
 //   - The decision step's boot lock (docs/decision_step.go), a room's append lock
-//     (docs/room_appends.go) and lockRoom's waiting room lock (docs/persistence.go, for
-//     withRoomLock writers and a failed room's eviction through passRoomLock or writeCompaction),
-//     all session-level.
+//     (docs/room_appends.go) and a waiting writer's room lock (docs/persistence.go, withRoomLock)
+//     are session-level. Waiting compaction takes its room lock inside the bounded transaction
+//     (docs/compaction.go, withCompactionRoomTx).
 //   - In docs: a document's room (lockDocumentRoom), a project's documents (LockProjectArtifacts), a
 //     project's copied asks (lockProjectCopies), a document's conditional edit queue
 //     (lockConditionalEditQueue) and a settlement's take of the document's revision fence row

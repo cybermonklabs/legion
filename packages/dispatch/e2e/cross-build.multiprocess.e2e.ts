@@ -4765,12 +4765,14 @@ test("safe delete: pages", async ({ browser }) => {
         previous = { page, key, release: held.end };
       }
       const transport = await documentTransport(page);
-      const capability = page.waitForRequest(
-        (request) =>
+      const capability = page.waitForRequest((request) => {
+        const advertised = request.headers()[DISPATCH_WEB_CAPABILITIES_HEADER.toLowerCase()];
+        return (
           new URL(request.url()).pathname === `/api/v1/artifacts/${document.id}/text` &&
-          request.headers()[DISPATCH_WEB_CAPABILITIES_HEADER.toLowerCase()] ===
-            WEB_CAPABILITY_DOCUMENT_DELETE
-      );
+          advertised?.split(",").some((token) => token.trim() === WEB_CAPABILITY_DOCUMENT_DELETE) ===
+            true
+        );
+      });
       await page.goto(document.path);
       const entry = entryChunkOf(webDistOf(target));
       await expect(page.locator('head > script[type="module"][src^="/assets/"]')).toHaveAttribute(

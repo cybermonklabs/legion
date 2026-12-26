@@ -64,8 +64,8 @@ The three share one module, which pins their dependency versions, and one image;
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
   A timer stays only to check liveness at constant cost, never to rescan or rebuild what a change source can name.
 
-- The `/healthz` roster reads only the indexed live registrations when it answers a request.
-  A cached list can match the expected count while still omitting a newly registered pod.
+- The `/healthz` roster gets membership from the indexed live registrations on each request.
+  A cached list can match the expected count while omitting a newly registered pod. Cached reports supply a registration's name and flag, not its membership.
 
 - A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`).
   Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.

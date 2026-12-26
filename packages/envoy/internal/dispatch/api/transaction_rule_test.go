@@ -163,6 +163,8 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 			}
 		})
 
+		// Leave less than one full statement timeout for the second lock. A timeout
+		// that restarts at each statement would let this backend outlive the call.
 		t.Run(write.name+": late lock wait", func(t *testing.T) {
 			ctx := t.Context()
 			handler, database, deps, issueKey, document := transactionRuleFixture(t, write.markWrite, write.restore, "A write whose last lock wait starts late")
