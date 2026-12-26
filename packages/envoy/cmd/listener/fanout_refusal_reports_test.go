@@ -152,7 +152,7 @@ func TestTheFanoutReportsItsOwnRefusalsForTheSessionsItDeliversTo(t *testing.T) 
 			if logs := harness.logs.String(); !strings.Contains(logs, tc.wantLog) {
 				t.Fatalf("the fan-out never logged %q:\n%s", tc.wantLog, logs)
 			}
-			if got := ledgerAttempted(t, harness.config, item.DedupeKey, sessionID); got != tc.wantAttempt {
+			if got := ledgerAttempted(t, harness.config, bus.MsgIDKey(item).String(), sessionID); got != tc.wantAttempt {
 				t.Fatalf("an attempt of %s stands in the delivery ledger: %t, want %t", sessionID, got, tc.wantAttempt)
 			}
 		})
@@ -181,7 +181,7 @@ func TestTheFanoutRecordsARecipientItCannotReachBeforeItsException(t *testing.T)
 	message := marshalListenerEnvelope(t, item)
 	harness.coreHandler(&natsgo.Msg{Data: message})
 	requireFanoutException(t, exceptionFramesThroughMarker(t, harness.client, probe, topic), item, sessionID)
-	if !ledgerAttempted(t, harness.config, item.DedupeKey, sessionID) {
+	if !ledgerAttempted(t, harness.config, bus.MsgIDKey(item).String(), sessionID) {
 		t.Fatalf("the fan-out published the exception of %s and recorded no attempt for it: every redelivery inside the window raises another", sessionID)
 	}
 
@@ -234,7 +234,7 @@ func TestTheFanoutReportsARefusalOfASessionOnConsumerDelivery(t *testing.T) {
 			if reasons := deliveryExceptionsFor(t, rig.harness.client, exceptions, topic, relayed); len(reasons) != 1 || reasons[0] != "delivery_failed" {
 				t.Fatalf("the exception lanes carried %v for the session on consumer delivery, want one delivery_failed: its relay judges nothing, so the fan-out reports the refusal", reasons)
 			}
-			if ledgerAttempted(t, rig.harness.config, item.DedupeKey, relayed) {
+			if ledgerAttempted(t, rig.harness.config, bus.MsgIDKey(item).String(), relayed) {
 				t.Fatalf("the fan-out left an attempt for %s in the delivery ledger, which it handed the message to nobody for", relayed)
 			}
 		})
@@ -262,7 +262,7 @@ func TestTheRelaySendsAFollowedTopicTheDurablePathAlsoReads(t *testing.T) {
 		t.Fatalf("store the message: %v", err)
 	}
 	awaitFanoutFinished(t, rig, durable, ack.Sequence)
-	if ledgerAttempted(t, rig.harness.config, item.DedupeKey, relayed) || ledgerDelivered(t, rig.harness.config, item.DedupeKey, relayed) {
+	if ledgerAttempted(t, rig.harness.config, bus.MsgIDKey(item).String(), relayed) || ledgerDelivered(t, rig.harness.config, bus.MsgIDKey(item).String(), relayed) {
 		t.Fatalf("the fan-out recorded the message for %s, which it never sent it", relayed)
 	}
 
@@ -299,7 +299,7 @@ func TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublished
 	awaitFanoutFinished(t, rig, durable, ack.Sequence)
 
 	for _, sessionID := range []string{sender, other} {
-		if ledgerDelivered(t, rig.harness.config, item.DedupeKey, sessionID) || ledgerAttempted(t, rig.harness.config, item.DedupeKey, sessionID) {
+		if ledgerDelivered(t, rig.harness.config, bus.MsgIDKey(item).String(), sessionID) || ledgerAttempted(t, rig.harness.config, bus.MsgIDKey(item).String(), sessionID) {
 			t.Fatalf("the fan-out recorded %s, which it handed the message to nobody for", sessionID)
 		}
 	}

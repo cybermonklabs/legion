@@ -170,7 +170,7 @@ func (r *holdRig) requireWake(t *testing.T) {
 		if err := json.Unmarshal(msg.Data, &item); err != nil {
 			t.Fatalf("decode the wake report of %s: %v", r.target, err)
 		}
-		if want := agentWakeID(r.target, r.item.DedupeKey); item.DedupeKey != want {
+		if want := agentWakeID(r.target, bus.MsgIDKey(r.item)); item.DedupeKey != want {
 			t.Fatalf("the wake report of %s is keyed %q, want the copy's own key %q", r.target, item.DedupeKey, want)
 		}
 		break
@@ -266,7 +266,7 @@ func (r *holdRig) decidedByAnotherPod(t *testing.T) {
 func (r *holdRig) anotherPodIsDeciding(t *testing.T) {
 	t.Helper()
 	r.anotherPodsAttempt(t)
-	if verdict := ledgerVerdict(t, r.harness.config, r.item.DedupeKey, r.target); verdict != dedupe.Deferred {
+	if verdict := ledgerVerdict(t, r.harness.config, bus.MsgIDKey(r.item).String(), r.target); verdict != dedupe.Deferred {
 		t.Fatalf("the listener's delivery ledger answers %s for pod A's attempt of the copy to %s, want %s", verdict, r.target, dedupe.Deferred)
 	}
 }
@@ -274,7 +274,7 @@ func (r *holdRig) anotherPodIsDeciding(t *testing.T) {
 func (r *holdRig) anotherPodsAttempt(t *testing.T) (*dedupe.KV, dedupe.Attempt) {
 	t.Helper()
 	podA := testDeliveryLedger(t, r.harness.client.Conn, "test-machine", "boot-pod-a")
-	attempt, err := podA.Attempt(r.item.DedupeKey, r.target)
+	attempt, err := podA.Attempt(bus.MsgIDKey(r.item).String(), r.target)
 	if err != nil || attempt.Verdict != dedupe.Proceed {
 		t.Fatalf("pod A's attempt of the copy to %s = %v, %v; want it to proceed", r.target, attempt.Verdict, err)
 	}
@@ -476,13 +476,13 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 			t.Parallel()
 			rig := startHold(t, "ses_hold_ledger_recorded_"+id.New(), holdOptions{})
 			first := rig.requireHeld(t, 1)
-			if verdict := ledgerVerdict(t, rig.harness.config, rig.item.DedupeKey, rig.target); verdict != dedupe.Proceed {
+			if verdict := ledgerVerdict(t, rig.harness.config, bus.MsgIDKey(rig.item).String(), rig.target); verdict != dedupe.Proceed {
 				t.Fatalf("the delivery ledger holds %s for the held copy to %s, want nothing: the hold writes nothing", verdict, rig.target)
 			}
 			rig.acks.redeliverNow(t, first)
 			rig.requireAcknowledged(t, 2)
 			rig.requireWake(t)
-			if !ledgerDelivered(t, rig.harness.config, rig.item.DedupeKey, rig.target) {
+			if !ledgerDelivered(t, rig.harness.config, bus.MsgIDKey(rig.item).String(), rig.target) {
 				t.Fatalf("the delivery ledger holds no delivered record of the wake reported for the held copy to %s: another pod of the machine would report it again", rig.target)
 			}
 		})
@@ -681,7 +681,7 @@ func TestTheGonePathDoesNotWakeASessionWhoseConsumerTookTheMessage(t *testing.T)
 		t.Parallel()
 		rig := gone(t, "ses_gone_taken_"+id.New(), true)
 		rig.requireNoWake(t)
-		if verdict := ledgerVerdict(t, rig.harness.config, rig.item.DedupeKey, rig.target); verdict != dedupe.Proceed {
+		if verdict := ledgerVerdict(t, rig.harness.config, bus.MsgIDKey(rig.item).String(), rig.target); verdict != dedupe.Proceed {
 			t.Fatalf("the delivery ledger holds %s for the copy to %s, which its consumer took, want nothing: the gone path's attempt stands", verdict, rig.target)
 		}
 	})
@@ -689,7 +689,7 @@ func TestTheGonePathDoesNotWakeASessionWhoseConsumerTookTheMessage(t *testing.T)
 		t.Parallel()
 		rig := gone(t, "ses_gone_untaken_"+id.New(), false)
 		rig.requireWake(t)
-		if !ledgerDelivered(t, rig.harness.config, rig.item.DedupeKey, rig.target) {
+		if !ledgerDelivered(t, rig.harness.config, bus.MsgIDKey(rig.item).String(), rig.target) {
 			t.Fatalf("the delivery ledger holds no delivered record of the wake reported for the copy to %s", rig.target)
 		}
 	})
@@ -754,7 +754,7 @@ func TestTheStreamsLastDeliveryReportsTheWakeWhateverTheLedgerAnswers(t *testing
 				if lines := linesIn(rig.harness.logs.String(), lastDeliveryDecidesLine, map[string]any{"session_id": target, "ledger": dedupe.Deferred.String(), "level": "WARN"}); len(lines) != 1 {
 					t.Errorf("want one WARN %q naming %s and the other pod's attempt, got %v", lastDeliveryDecidesLine, target, lines)
 				}
-				if verdict := ledgerVerdict(t, rig.harness.config, rig.item.DedupeKey, target); verdict != dedupe.Deferred {
+				if verdict := ledgerVerdict(t, rig.harness.config, bus.MsgIDKey(rig.item).String(), target); verdict != dedupe.Deferred {
 					t.Errorf("the delivery ledger holds %s for the copy to %s after the last delivery, want pod A's attempt still standing (%s): the listener decides it under no attempt of its own", verdict, target, dedupe.Deferred)
 				}
 			})

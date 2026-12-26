@@ -56,14 +56,14 @@ func TestAStalledResultCommittedAfterALaterPromptStillPairsBySend(t *testing.T) 
 		}
 	}
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
 	h.reach(StateReady)
 	handle(RequestDeliver{Claim: h.token, Task: "the task", Reason: "operator task"})
 	earlier := waitFor(t, "the stalled result", stalled)
-	handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+	handle(RequestEnd{Claim: h.token})
 	handle(StreamLateRefusal{Claim: h.token, DeliveryID: runtime.SendDelivery(earlier), SendID: earlier, Error: "agent busy",
 		Outcome: runtime.OutcomeAgentBusy, ConnSequence: h.conn.Sequence()})
 	relaunched := make(chan string, 1)
@@ -77,7 +77,7 @@ func TestAStalledResultCommittedAfterALaterPromptStillPairsBySend(t *testing.T) 
 		}
 	}
 	h.store.mu.Unlock()
-	handle(RequestResume{Claim: h.token, By: SuspendedByOperator})
+	handle(RequestSpawn{Claim: h.token, Exempt: true})
 	waitFor(t, "the relaunch to record its process", relaunched)
 	if c := h.m.Claim(); c.State != StateLaunching || c.Locator == nil {
 		t.Fatalf("after relaunch: claim state %s, locator %v", c.State, c.Locator)
@@ -110,7 +110,7 @@ func TestASendWhoseWaitRanOutAndWasTakenReadsDelivered(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -142,7 +142,7 @@ func TestASendWhoseWaitRanOutAndIsNeverConfirmedReadsUnknown(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -171,7 +171,7 @@ func TestAConfirmationNamesTheSendTheShimForwardedNotTheNewest(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -225,7 +225,7 @@ func TestAConfirmationAfterARestartNamesTheEarlierDaemonsSend(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -260,7 +260,7 @@ func TestAResultThatRanNoTurnConfirmsNothing(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)

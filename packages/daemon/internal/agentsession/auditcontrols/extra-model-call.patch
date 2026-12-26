@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/core/agentsession/step.go
++++ b/packages/daemon/internal/core/agentsession/step.go
+@@ -268,7 +268,8 @@ func afterClose(s State) (State, []Effect) {
+ 		return endTurn(s, s.Code)
+ 	}
+ 	if by, ok := endsBy(s.Calls, s.Turn); ok {
+-		return endTurnBy(s, CodeDone, by)
++		next, end := endTurnBy(s, CodeDone, by)
++		return next, append(end, CallModel{Turn: s.Turn, Step: s.Step + 1})
+ 	}
+ 	return callModel(s)
+ }

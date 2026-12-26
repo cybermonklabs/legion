@@ -96,7 +96,7 @@ func TestFanoutLeavesATopicOnlyTheDeployedStreamCapturesToTheSessionsConsumer(t 
 		t.Fatalf("%s = %d, want no series at all - the session's consumer relays the message:\n%s", deliveredSeries("failed"), got, body)
 	}
 	noException(t, probe)
-	if ledgerDelivered(t, harness.config, item.DedupeKey, sessionID) || ledgerAttempted(t, harness.config, item.DedupeKey, sessionID) {
+	if ledgerDelivered(t, harness.config, bus.MsgIDKey(item).String(), sessionID) || ledgerAttempted(t, harness.config, bus.MsgIDKey(item).String(), sessionID) {
 		t.Fatalf("the fan-out recorded %s, which it handed the message to nobody for", sessionID)
 	}
 }

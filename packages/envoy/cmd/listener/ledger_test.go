@@ -98,7 +98,7 @@ func TestAPodTakingOverDoesNotForwardARoleMessageTheOldPodDelivered(t *testing.T
 	if podAForwards != 1 {
 		t.Fatalf("pod A forwarded %d times, want 1", podAForwards)
 	}
-	if !ledgerDelivered(t, harness.config, item.DedupeKey, holder) {
+	if !ledgerDelivered(t, harness.config, bus.MsgIDKey(item).String(), holder) {
 		t.Fatal("pod A's forward left no delivered record in the machine's ledger")
 	}
 
@@ -129,7 +129,7 @@ func TestADurableMessageAnotherPodIsAttemptingIsRetriedOnceItCanBeTakenOver(t *t
 	item.Payload = `{"delivery":{"mode":"btw"}}`
 
 	podA := testDeliveryLedger(t, harness.client.Conn, "test-machine", "boot-pod-a")
-	if attempt, err := podA.Attempt(item.DedupeKey, "ses_deferred"); err != nil || attempt.Verdict != dedupe.Proceed {
+	if attempt, err := podA.Attempt(bus.MsgIDKey(item).String(), "ses_deferred"); err != nil || attempt.Verdict != dedupe.Proceed {
 		t.Fatalf("pod A's attempt = %v, %v; want it to proceed", attempt.Verdict, err)
 	}
 
@@ -242,10 +242,10 @@ func TestAFanoutRefusalIsReportedAtTheStreamsLastDeliveryWhateverTheLedgerAnswer
 	anotherPodIsReporting := func(t *testing.T, r *rig) {
 		t.Helper()
 		podA := testDeliveryLedger(t, r.harness.client.Conn, "test-machine", "boot-pod-a")
-		if attempt, err := podA.Attempt(r.item.DedupeKey, r.sessionID); err != nil || attempt.Verdict != dedupe.Proceed {
+		if attempt, err := podA.Attempt(bus.MsgIDKey(r.item).String(), r.sessionID); err != nil || attempt.Verdict != dedupe.Proceed {
 			t.Fatalf("pod A's attempt = %v, %v; want it to proceed", attempt.Verdict, err)
 		}
-		if verdict := ledgerVerdict(t, r.cfg, r.item.DedupeKey, r.sessionID); verdict != dedupe.Deferred {
+		if verdict := ledgerVerdict(t, r.cfg, bus.MsgIDKey(r.item).String(), r.sessionID); verdict != dedupe.Deferred {
 			t.Fatalf("the listener's delivery ledger answers %s for pod A's attempt, want %s", verdict, dedupe.Deferred)
 		}
 	}
@@ -265,7 +265,7 @@ func TestAFanoutRefusalIsReportedAtTheStreamsLastDeliveryWhateverTheLedgerAnswer
 		if lines := linesIn(r.harness.logs.String(), lastDeliveryDecidesLine, map[string]any{"session_id": r.sessionID, "ledger": dedupe.Deferred.String(), "level": "WARN"}); len(lines) != 1 {
 			t.Errorf("want one WARN %q naming %s and the other pod's attempt, got %v", lastDeliveryDecidesLine, r.sessionID, lines)
 		}
-		if verdict := ledgerVerdict(t, r.cfg, r.item.DedupeKey, r.sessionID); verdict != dedupe.Deferred {
+		if verdict := ledgerVerdict(t, r.cfg, bus.MsgIDKey(r.item).String(), r.sessionID); verdict != dedupe.Deferred {
 			t.Errorf("the delivery ledger holds %s for %s after the last delivery, want pod A's attempt still standing (%s): the listener reports under no attempt of its own", verdict, r.sessionID, dedupe.Deferred)
 		}
 	})
@@ -360,7 +360,7 @@ func TestARoleMessageAnotherPodIsAttemptingIsSkippedOnTheRoleLane(t *testing.T) 
 	item.Payload = `{"type":"worker-queued"}`
 
 	podA := testDeliveryLedger(t, harness.client.Conn, "test-machine", "boot-pod-a")
-	if attempt, err := podA.Attempt(item.DedupeKey, holder); err != nil || attempt.Verdict != dedupe.Proceed {
+	if attempt, err := podA.Attempt(bus.MsgIDKey(item).String(), holder); err != nil || attempt.Verdict != dedupe.Proceed {
 		t.Fatalf("pod A's attempt = %v, %v; want it to proceed", attempt.Verdict, err)
 	}
 
@@ -461,7 +461,7 @@ func TestAnAgentMessageThisListenerHandsToNobodyIsAckedWithoutAskingTheLedger(t 
 		{"ses_elsewhere", "other-machine"},
 	}
 	for _, recipient := range recipients {
-		if _, err := harness.registry.Upsert(store.Interest{SessionID: recipient.sessionID, MachineID: recipient.machineID}, nil); err != nil {
+		if _, err := harness.registry.Upsert(store.Interest{SessionID: recipient.sessionID, MachineID: recipient.machineID}, []string{contracts.LegacyAgentSubject(recipient.sessionID)}); err != nil {
 			t.Fatalf("register %s's stored subscription: %v", recipient.sessionID, err)
 		}
 		if err := harness.sessions.Put(recipient.sessionID, session.SessionEntry{SelfSubscribed: true, MachineID: recipient.machineID, Delivery: session.DeliveryConsumer, Epoch: "e"}); err != nil {

@@ -35,6 +35,7 @@ type Reads struct {
 	writer   *writerApp
 	clock    clock.Clock
 	attempts *completedAttempts
+	ownCI    *ownCIKept
 	staging  bool
 	log      *slog.Logger
 }
@@ -50,7 +51,7 @@ var _ mergebot.LandReads = Reads{}
 
 // New is the reads on client, waiting between a page's tries on the real clock.
 func New(client *githubapp.Client) Reads {
-	return Reads{client: client, clock: clock.Real(), attempts: &completedAttempts{runs: map[attemptKey]completedAttempt{}}}
+	return Reads{client: client, clock: clock.Real(), attempts: &completedAttempts{runs: map[attemptKey]completedAttempt{}}, ownCI: &ownCIKept{}}
 }
 
 // ForStaging adds staging-only failure classification while preserving the
@@ -160,9 +161,8 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 // them. A producer must upload each file as the artifact named
 // mergebot.FailedTargetsArtifactPrefix plus the job's check run id. The attempt's
 // jobs list supplies that id in check_run_url (delivery.FetchedJob.CheckRunID).
-// The test legs of ci.yaml upload it on a merge group and on the bot's staging run, after a
-// failed verdict (.github/scripts/ci-leg.sh failed-targets); a run of any other CI has none, and
-// missing files leave causes unknown. Each conclusion is read by its class in the one table of
+// Historical split CI runs upload it after a failed test leg. Missing files leave causes
+// unknown. Each conclusion is read by its class in the one table of
 // conclusion classes (cievidence.Conclusion.Class). Only a pass or no result (success,
 // neutral and skipped) counts as passed: they carry no failed work to explain. Other
 // conclusions, including missing or unrecognized values, retain an unexplained entry.

@@ -493,7 +493,7 @@ func TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing(t *testi
 	if reports := deliveryRecords(t, harness.logs.String(), "listener agent wake reported"); len(reports) != 1 || reports[0].SessionID != "ses_self_subscribed" {
 		t.Fatalf("want one wake line naming the copy's session ses_self_subscribed, which has no record, got %+v", reports)
 	}
-	if !ledgerDelivered(t, harness.config, forwardCopy.DedupeKey, "ses_self_subscribed") {
+	if !ledgerDelivered(t, harness.config, bus.MsgIDKey(forwardCopy).String(), "ses_self_subscribed") {
 		t.Fatalf("the delivery ledger holds no delivered record of the wake reported for the copy to ses_self_subscribed: another pod would report it again")
 	}
 }
