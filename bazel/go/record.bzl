@@ -127,9 +127,10 @@ def record_selects(name, srcs, deps, importpath = None, library = None, external
             RECORD_SETTING: [":" + rewritten],
             "//conditions:default": srcs,
         }),
-        "deps": select({
-            RECORD_SETTING: list(deps) + RECORD_HOOKS,
-            "//conditions:default": list(deps),
+        # deps can itself be a select, which no branch of another select may hold, so add to it.
+        "deps": deps + select({
+            RECORD_SETTING: RECORD_HOOKS,
+            "//conditions:default": [],
         }),
     }
 
