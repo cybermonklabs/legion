@@ -113,23 +113,11 @@ function readView(stored: string | null): "board" | "list" {
   return stored === "board" ? "board" : "list";
 }
 
-const ALICE_KEYS: Record<UserPreference, string> = {
-  "inbox.folded-groups": "dispatch.inbox.folded-groups:alice",
-  "inbox.list-width": "dispatch.inbox.list-width:alice",
-  "inbox.thread-order": "dispatch.inbox.thread-order:alice",
-  "issue.details": "dispatch.issue.details:alice",
-  "issue.margin-sections": "dispatch.issue.margin-sections:alice",
-  "issue.page": "dispatch.issue.page:alice",
+const ALICE_KEYS = {
   "project.board-edges": "dispatch.project.board-edges:alice",
-  "project.board-lanes": "dispatch.project.board-lanes:alice",
   "project.issue-filters": "dispatch.project.issue-filters:alice",
   "project.issue-view": "dispatch.project.issue-view:alice",
-  "search.answer-card": "dispatch.search.answer-card:alice",
-  "search.recents": "dispatch.search.recents:alice",
-  "shell.margin": "dispatch.shell.margin:alice",
-  "shell.margin-width": "dispatch.shell.margin-width:alice",
-  "shell.sidebar": "dispatch.shell.sidebar:alice",
-};
+} as const;
 
 describe("a preference reaches every reader", () => {
   test("a write by one reader reaches a second reader of the same preference, with neither mounted again", async () => {

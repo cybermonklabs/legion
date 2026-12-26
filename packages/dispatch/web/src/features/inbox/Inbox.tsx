@@ -1612,7 +1612,6 @@ function InboxBody({
     );
   /** The search box, so `f` can land the reader's focus in it from anywhere on the page. */
   const searchRef = useRef<HTMLInputElement>(null);
-  useSearchFocusAcrossLayouts(phonePage, searchRef, phoneSearching, setPhoneSearching);
   const words = searchWords(capSearchQuery(filter.q ?? ""));
   const typeQuery = (typed: string) => {
     // One cut, here as well as by the box's own `maxLength`: what the box writes and what the
@@ -2292,6 +2291,13 @@ function InboxBody({
         ? "list"
         : "reading";
   const phoneReading = mode === "reading";
+  useSearchFocusAcrossLayouts(
+    phonePage,
+    searchRef,
+    phoneSearching,
+    setPhoneSearching,
+    phoneReading ? paneRef : undefined
+  );
   const keysOnShownRow = mode === "columns" || mode === "reading";
   /** The reader's pick of a row: beside the list it selects the row, and below that width it
    *  opens the row's reading view and takes the reader to a target in it (`ReadingView`). */
@@ -2854,7 +2860,7 @@ function InboxBody({
           return;
         }
       } else if (
-        !/^[1-9abdhlnoqrwy]$/.test(event.key) ||
+        !/^[0-9abdhlnoqrwy]$/.test(event.key) ||
         (target !== document.body &&
           target !== paneScroller() &&
           !listRef.current?.contains(target))

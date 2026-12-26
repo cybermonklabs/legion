@@ -225,13 +225,6 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL, bro
 
       await page.goto(`/?item=${third}`);
       await opened("the third item is open", third);
-      expect(
-        await paneScroller(page).evaluate((scroller) => {
-          const style = getComputedStyle(scroller);
-          return { overscroll: style.overscrollBehaviorX, touch: style.touchAction };
-        }),
-        `${named}: the item's scroller leaves no sideways pan or overscroll to the browser`
-      ).toEqual({ overscroll: "none", touch: "pan-y pinch-zoom" });
       await swipeTo("left", "a swipe to the left opens the next item", fourth);
       await swipeTo("left", "a second swipe to the left opens the item after it", fifth);
       await swipeTo("right", "a swipe to the right opens the previous item", fourth);

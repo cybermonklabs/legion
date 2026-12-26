@@ -2165,6 +2165,8 @@ test("a search typed over a row opened below the split width keeps its way back:
     await waitFor(() => expect(address()).toBe("/?item=ask-a&q=approach"));
     act(() => width.setWidth(PHONE_LAYOUT_WIDTH));
     const view = await screen.findByTestId("inbox-reading-view");
+    expect(within(view).getByTestId("inbox-pane-scroller")).toHaveFocus();
+    expect(address()).toBe("/?item=ask-a&q=approach");
 
     await user.click(within(view).getByRole("button", { name: "Back to the Inbox list" }));
     await waitFor(() => expect(address()).toBe("/"));
