@@ -155,7 +155,7 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	}
 	submitted := record.SubmittedReview{Issue: grant.Issue, Repo: target.Repo, Number: target.Number, Head: target.HeadSHA, Event: req.Event,
 		Claim: grant.Claim, Session: c.Session, Entry: entry, RecordedAt: s.now().UTC()}
-	submitted.Request = reviewRequestKey(submitted, req)
+	submitted.Request = reviewRequestKey(submitted, req, false)
 	defer s.reviewSubmissions.Lock(strings.ToLower(target.Repo) + ":" + fmt.Sprint(target.Number))()
 	if err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -224,7 +224,7 @@ func (s *server) completedNamedReview(ctx context.Context, req *ReviewSubmitRequ
 		return ReviewSubmitResponse{}, nil
 	}
 	key := reviewRequestKey(record.SubmittedReview{Claim: c.Token, Entry: entry,
-		Repo: req.PullRequest.Repo, Number: req.PullRequest.Number, Head: head}, *req)
+		Repo: req.PullRequest.Repo, Number: req.PullRequest.Number, Head: head}, *req, false)
 	var id int64
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -253,7 +253,15 @@ func reviewRequestRefusal(req ReviewSubmitRequest) *intake.Refusal {
 	return nil
 }
 
-func reviewRequestKey(submitted record.SubmittedReview, req ReviewSubmitRequest) string {
+// reviewRequestKey is the idempotency key of a review submission. A stopped reviewer's approval
+// carries its session, so one claim's live and stopped submissions of the same review are separate
+// records. The field is omitted when empty, so a live submission encodes exactly as before this
+// feature and every key already stored still matches (TestALiveReviewKeepsItsStoredKey).
+func reviewRequestKey(submitted record.SubmittedReview, req ReviewSubmitRequest, stopped bool) string {
+	var session string
+	if stopped {
+		session = submitted.Session
+	}
 	encoded, err := json.Marshal(struct {
 		Claim    claim.Token        `json:"claim"`
 		Repo     string             `json:"repo"`
@@ -263,7 +271,8 @@ func reviewRequestKey(submitted record.SubmittedReview, req ReviewSubmitRequest)
 		Event    record.ReviewEvent `json:"event"`
 		Body     string             `json:"body"`
 		Comments []ReviewComment    `json:"comments"`
-	}{submitted.Claim, strings.ToLower(submitted.Repo), submitted.Number, submitted.Head, submitted.Entry, req.Event, req.Body, req.Comments})
+		Session  string             `json:"stoppedSession,omitempty"`
+	}{submitted.Claim, strings.ToLower(submitted.Repo), submitted.Number, submitted.Head, submitted.Entry, req.Event, req.Body, req.Comments, session})
 	if err != nil {
 		panic(fmt.Sprintf("api: encode a review submission's key: %v", err))
 	}
