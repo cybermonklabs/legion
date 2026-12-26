@@ -339,7 +339,7 @@ func (r *run) awaitWrites(ctx context.Context, readers []*instance) error {
 	}
 	return r.within(ctx, 1, func(ctx context.Context) error {
 		for {
-			missing, err := r.missing(asked, readers)
+			missing, err := r.missing(asked, readers, false)
 			if err != nil || len(missing) == 0 {
 				return err
 			}
@@ -350,12 +350,15 @@ func (r *run) awaitWrites(ctx context.Context, readers []*instance) error {
 	})
 }
 
-func (r *run) missing(asked map[write]int, readers []*instance) (missing []string, err error) {
+func (r *run) missing(asked map[write]int, readers []*instance, successOnly bool) (missing []string, err error) {
 	answers := map[write][]string{}
 	for _, event := range r.observer.Events() {
-		of, _, err := writeOf(event)
+		of, refusal, err := writeOf(event)
 		if err != nil {
 			return nil, err
+		}
+		if successOnly && refusal != nil {
+			continue
 		}
 		answers[of] = append(answers[of], event.ID)
 	}
@@ -576,7 +579,33 @@ func (r *run) oneServerDown(ctx context.Context, readers []*instance) error {
 	if err := r.ends("the server "+names[server], func() { r.hub.StopServers(server) }); err != nil {
 		return err
 	}
+	if err := r.within(ctx, 1, func(ctx context.Context) error {
+		if err := r.hub.AwaitReady(ctx); err != nil {
+			return err
+		}
+		return r.observer.Ready(ctx)
+	}); err != nil {
+		return err
+	}
 	if err := r.ask(ctx, conn, of, "create", outageStream, configuration(outageStream, 1, 10)); err != nil {
+		return err
+	}
+	created := r.steps.steps[len(r.steps.steps)-1]
+	if created.Answer != "success" {
+		return fmt.Errorf("the create of %s as %s was refused with %d: %s", outageStream, of.user, created.ErrorCode, created.Error)
+	}
+	if err := r.within(ctx, 1, func(ctx context.Context) error {
+		asked := map[write]int{{of.user, "create", outageStream}: 1}
+		for {
+			missing, err := r.missing(asked, readers[1:], true)
+			if err != nil || len(missing) == 0 {
+				return err
+			}
+			if err := sleep(ctx, 20*time.Millisecond); err != nil {
+				return fmt.Errorf("within %s, the surviving readers did not read the successful create of %s: %s: %w", r.limit, outageStream, strings.Join(missing, "; "), err)
+			}
+		}
+	}); err != nil {
 		return err
 	}
 	r.steps.write(step{Step: "start", Server: names[server]})

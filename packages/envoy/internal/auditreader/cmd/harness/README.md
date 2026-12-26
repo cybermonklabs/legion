@@ -27,7 +27,7 @@ It gives each reader its own `--servers`, `--service-token-file` and `--listen`,
 Each reader connects to a server of its own first, and can read on through the others.
 Before the measured requests, and after each server restart, the hub waits for its reply wildcards on every peer's system-account route.
 A restricted internal identity initializes those wildcards with `$SYS.REQ.USER.INFO`, which produces no JetStream audit event.
-It also waits for the JetStream leader's statistics-backed online peer view to include every running server.
+It also waits for the JetStream leader's statistics-backed online peer view to match the running servers exactly.
 
 1. It waits until both readers are ready.
 
@@ -39,11 +39,13 @@ It also waits for the JetStream leader's statistics-backed online peer view to i
    A client receiving its answer is not proof that either reader received the event.
 
 4. It stops the server of the reader `a`, creates a stream as the `dispatch` service, and starts the server again.
+   Before that create, it waits for that peer view to exclude the stopped server and confirms the observer's subscription on a surviving server.
+   It restarts the server only after reader `b` writes the successful create event that the independent observer read, matched by event ID.
 
 5. Once both readers are ready again, it stops all three servers for `--outage`, starts them, and runs on for `--after` (3 minutes each by default).
 
 A stop shuts a server down with no lame-duck notice, since a reader leaves a server that gives one with no gap.
-One client sends the hub a JetStream request every 50 milliseconds throughout, so the readers always have an event to read.
+One client sends the hub a JetStream request every 50 milliseconds throughout, but a server transition can interrupt its replies and leave a zero-read heartbeat.
 
 `--services` takes a deployment's `BROKER_NATS_SERVICES` or a part of it, one entry of each kind that the harness connects as: `webhook-listener`, `dispatch`, `listener`, `audit-read`, `audit-drill` and `audit-drill-control`.
 The callout then names each service as that deployment does.

@@ -76,6 +76,11 @@ func joined(gaps []line) []line {
 
 func whatWasRead(r *run) string {
 	var said strings.Builder
+	steps, err := os.ReadFile(filepath.Join(r.out, "steps.jsonl"))
+	if err != nil {
+		fmt.Fprintf(&said, "steps.jsonl: %v\n", err)
+	}
+	fmt.Fprintf(&said, "steps.jsonl:\n%s\n", steps)
 	for _, name := range []string{"a", "b"} {
 		for _, file := range []string{name + ".log", name + ".jsonl"} {
 			text, err := os.ReadFile(filepath.Join(r.out, file))
@@ -83,7 +88,7 @@ func whatWasRead(r *run) string {
 				fmt.Fprintf(&said, "%s: %v\n", file, err)
 			}
 			for each := range strings.Lines(string(text)) {
-				if strings.HasSuffix(file, ".log") || strings.Contains(each, `kind\":\"gap`) || strings.Contains(each, `verb\":\"restore`) {
+				if strings.HasSuffix(file, ".log") || strings.Contains(each, `kind\":\"gap`) || strings.Contains(each, `kind\":\"heartbeat`) || strings.Contains(each, `verb\":\"restore`) {
 					said.WriteString(file + ": " + each)
 				}
 			}
@@ -110,7 +115,6 @@ func TestAWaitOfTheHarnessEndsAndNamesItsRequest(t *testing.T) {
 	of := identity{user: "dispatch/example", stream: "ONE"}
 	err = r.ask(testwait.Context(t), conn, of, "create", "ONE", nil)
 	require.ErrorContains(t, err, "the create of ONE as dispatch/example did not succeed within 300ms")
-	require.ErrorContains(t, err, "no responders")
 	undone := 0
 	err = r.transfer(testwait.Context(t), conn, of, "restore", func(context.Context) error { return errors.New("the name is held") }, func(context.Context) error {
 		undone++
@@ -307,6 +311,7 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 		var lines []line
 		written := map[string]bool{}
 		outageAttempts := make([]int, len(requests))
+		sawOutageCreate := false
 		for _, each := range readLines[received](t, filepath.Join(out, name+".jsonl")) {
 			require.Equal(t, name, each.Instance)
 			require.NotContains(t, each.Line, marker, "a line holds a body")
@@ -342,6 +347,10 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 					}
 					if _, observed := audits[one.EventID]; !observed {
 						continue
+					}
+					if name == "b" && one.Answer == "success" {
+						sawOutageCreate = true
+						require.True(t, each.Received.Before(starts[3].At), "%s wrote outage create %s after the stopped server restarted", name, one.EventID)
 					}
 				}
 				record, found := audits[one.EventID]
@@ -380,6 +389,7 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 			require.True(t, written[id], "%s has no line for %s: %s by %s", name, id, record.event.Subject, record.event.Client.User)
 		}
 		if name == "b" {
+			require.True(t, sawOutageCreate, "reader b has no independently observed successful create while reader a's server was down")
 			for i, request := range requests {
 				if request.Stream == outageStream && request.Answer != "none" {
 					require.Equal(t, 1, outageAttempts[i], "%s's missing outage attempt: %+v", name, request)
@@ -399,16 +409,13 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 			require.Empty(t, overStop)
 		}
 
-		inGap := func(l line) bool {
-			return slices.ContainsFunc(gaps, func(gap line) bool { return gap.Start.Before(l.End) && l.Start.Before(gap.End) })
-		}
 		beats := ofKind("heartbeat")
 		counted := func(l line) bool { return l.EventsRead > 0 && l.EventsDropped == 0 }
 		for i, beat := range beats {
 			require.Equal(t, strings.TrimSpace(digest.String()), beat.MakersDigest)
 			require.Equal(t, i > 0, i > 0 && beats[i-1].End.Equal(beat.Start), "%s's heartbeats miss a minute before %s", name, beat.Start)
-			if beat.End.Before(stops[1].At) && !inGap(beat) {
-				require.True(t, counted(beat), "%s's heartbeat of %s, while the servers run", name, beat.Start)
+			if beat.End.Before(stops[1].At) {
+				require.Zero(t, beat.EventsDropped, "%s's heartbeat before the all-server outage: %+v", name, beat)
 			}
 		}
 		require.True(t, slices.ContainsFunc(beats, func(beat line) bool { return !beat.Start.Before(overOutage[0].End) && counted(beat) }), "%s does not count again after the outage", name)

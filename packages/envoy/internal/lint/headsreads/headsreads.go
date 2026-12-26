@@ -6,6 +6,7 @@ import (
 	"go/types"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -146,6 +147,16 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 	}
 
+	compositions := map[string]map[string]bool{}
+	for _, read := range reads {
+		if source.composed[read.statement] && source.function(read.function) != nil && source.reaches(read.function, read.statement, "", nil) {
+			if compositions[read.function] == nil {
+				compositions[read.function] = map[string]bool{}
+			}
+			compositions[read.function][read.statement] = true
+		}
+	}
+
 	for _, name := range answered {
 		if source.function(name.name) == nil {
 			report.Reportf(pass, name.at, "%s names %s, which is no function or method of the package", answeredCensus, name.name)
@@ -163,14 +174,14 @@ func run(pass *analysis.Pass) (any, error) {
 			report.Reportf(pass, read.statementAt, "the read %s names its statement %q, which is no constant or variable of the package", read.read, read.statement)
 			continue
 		}
-		if function != nil && !source.reaches(read.function, read.statement, "") {
+		if function != nil && !source.reaches(read.function, read.statement, "", compositions) {
 			report.Absence(pass, function.decl.Pos(), "%s does not run %s, the one statement of the read %s", read.function, read.statement, read.read)
 		}
 		for _, other := range source.functions {
 			if other.key == read.function || !token.IsExported(other.decl.Name.Name) {
 				continue
 			}
-			if source.reaches(other.key, read.statement, read.function) {
+			if source.reaches(other.key, read.statement, read.function, compositions) {
 				report.Reportf(pass, other.decl.Pos(), "%s runs %s, the one statement of the read %s, and not through %s: "+
 					"it is a second entry point of the read, which a caller can pick in place of the other. "+
 					"Give the read one function, which a writer calls with no answers",
@@ -284,6 +295,7 @@ func readRows(pass *analysis.Pass, value ast.Expr) ([]headsRead, bool) {
 type source struct {
 	functions []packageFunction
 	values    map[string]bool
+	composed  map[string]bool
 	types     map[string]*ast.TypeSpec
 	refers    map[string]map[string]bool
 	declared  map[string][]string
@@ -297,6 +309,7 @@ type packageFunction struct {
 func readSource(files []*ast.File) *source {
 	s := &source{
 		values:   map[string]bool{},
+		composed: map[string]bool{},
 		types:    map[string]*ast.TypeSpec{},
 		refers:   map[string]map[string]bool{},
 		declared: map[string][]string{},
@@ -330,6 +343,12 @@ func readSource(files []*ast.File) *source {
 							continue
 						}
 						s.values[name.Name] = true
+						if len(spec.Names) == 1 && len(spec.Values) == 1 {
+							expr := ast.Unparen(spec.Values[0])
+							if binary, ok := expr.(*ast.BinaryExpr); ok && binary.Op == token.ADD {
+								s.composed[name.Name] = hasSQLText(expr)
+							}
+						}
 						s.declare(name.Name, name.Name, spec)
 					}
 				}
@@ -337,6 +356,81 @@ func readSource(files []*ast.File) *source {
 		}
 	}
 	return s
+}
+
+func hasSQLText(expr ast.Expr) bool {
+	leading, read := leadingLiteral(expr)
+	return read && startsSQLStatement(leading) && namedOperands(expr)
+}
+
+func leadingLiteral(expr ast.Expr) (string, bool) {
+	for {
+		switch leading := ast.Unparen(expr).(type) {
+		case *ast.BinaryExpr:
+			if leading.Op != token.ADD {
+				return "", false
+			}
+			expr = leading.X
+		case *ast.BasicLit:
+			if leading.Kind != token.STRING {
+				return "", false
+			}
+			text, err := strconv.Unquote(leading.Value)
+			return text, err == nil
+		default:
+			return "", false
+		}
+	}
+}
+
+func namedOperands(expr ast.Expr) bool {
+	switch operand := ast.Unparen(expr).(type) {
+	case *ast.BinaryExpr:
+		return operand.Op == token.ADD && namedOperands(operand.X) && namedOperands(operand.Y)
+	case *ast.BasicLit:
+		return operand.Kind == token.STRING
+	case *ast.Ident:
+		return true
+	}
+	return false
+}
+
+func startsSQLStatement(text string) bool {
+	for {
+		text = strings.TrimLeft(text, " \t\r\n\f;()")
+		switch {
+		case strings.HasPrefix(text, "--"):
+			_, text, _ = strings.Cut(text, "\n")
+		case strings.HasPrefix(text, "/*"):
+			text = text[2:]
+			depth := 1
+			for len(text) > 0 && depth > 0 {
+				switch {
+				case strings.HasPrefix(text, "/*"):
+					depth++
+					text = text[2:]
+				case strings.HasPrefix(text, "*/"):
+					depth--
+					text = text[2:]
+				default:
+					text = text[1:]
+				}
+			}
+			if depth != 0 {
+				return false
+			}
+		default:
+			end := 0
+			for end < len(text) && ((text[end] >= 'a' && text[end] <= 'z') || (text[end] >= 'A' && text[end] <= 'Z')) {
+				end++
+			}
+			switch strings.ToLower(text[:end]) {
+			case "select", "with", "values", "table":
+				return true
+			}
+			return false
+		}
+	}
 }
 
 func (s *source) declare(name, key string, node ast.Node) {
@@ -399,7 +493,7 @@ func (s *source) function(key string) *packageFunction {
 	return nil
 }
 
-func (s *source) reaches(from, target, avoid string) bool {
+func (s *source) reaches(from, target, avoid string, compositions map[string]map[string]bool) bool {
 	seen := map[string]bool{from: true, avoid: true}
 	next := []string{from}
 	for len(next) > 0 {
@@ -409,6 +503,9 @@ func (s *source) reaches(from, target, avoid string) bool {
 			for _, referred := range s.declared[name] {
 				if referred == target {
 					return true
+				}
+				if compositions[key][referred] {
+					continue
 				}
 				if !seen[referred] {
 					seen[referred] = true

@@ -198,7 +198,16 @@ func (h *Hub) StartServers(ctx context.Context, which ...int) error {
 		h.mu.Unlock()
 		go server.Start()
 	}
-	err := h.until(ctx, "the hub's full route pools and system routes, clients, and one current JetStream leader whose online peer view includes every running server", func() bool {
+	return h.awaitReady(ctx, poolSize, which)
+}
+
+// AwaitReady waits for the running servers' routes, reply interests and current JetStream leader.
+func (h *Hub) AwaitReady(ctx context.Context) error {
+	return h.awaitReady(ctx, natsserver.DEFAULT_ROUTE_POOL_SIZE, nil)
+}
+
+func (h *Hub) awaitReady(ctx context.Context, poolSize int, which []int) error {
+	err := h.until(ctx, "the hub's full route pools and system routes, clients, and one current JetStream leader whose online peer view contains exactly the running servers", func() bool {
 		leaders, running := 0, h.running()
 		for _, server := range running {
 			if !server.ReadyForConnections(poll) || !server.JetStreamIsCurrent() {
@@ -231,7 +240,7 @@ func (h *Hub) StartServers(ctx context.Context, which ...int) error {
 			if server.JetStreamIsLeader() {
 				leaders++
 				online := server.JetStreamClusterPeers()
-				if slices.ContainsFunc(running, func(peer *natsserver.Server) bool { return !slices.Contains(online, peer.Name()) }) {
+				if len(online) != len(running) || slices.ContainsFunc(running, func(peer *natsserver.Server) bool { return !slices.Contains(online, peer.Name()) }) {
 					return false
 				}
 			}
@@ -534,6 +543,7 @@ func ObserverUser() testnats.StaticUser {
 // Observer reads the hub's audit events on a connection of its own, so what a reader wrote is
 // compared with what the hub sent.
 type Observer struct {
+	hub    *Hub
 	conn   *nats.Conn
 	mu     sync.Mutex
 	events []natsserver.JSAPIAudit
@@ -566,7 +576,7 @@ func (h *Hub) Observe(ctx context.Context) (*Observer, error) {
 	if err != nil {
 		return nil, err
 	}
-	o := &Observer{conn: conn}
+	o := &Observer{hub: h, conn: conn}
 	_, err = conn.Subscribe(natsgrant.AuditSubject, func(msg *nats.Msg) {
 		var event natsserver.JSAPIAudit
 		if err := json.Unmarshal(msg.Data, &event); err != nil {
@@ -580,16 +590,27 @@ func (h *Hub) Observe(ctx context.Context) (*Observer, error) {
 		}
 	})
 	if err == nil {
-		err = conn.FlushWithContext(ctx)
-	}
-	if err == nil {
-		err = h.AwaitAuditInterest(ctx, conn.ConnectedServerName())
+		err = o.Ready(ctx)
 	}
 	if err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("observe the hub's audit events: %w", err)
 	}
 	return o, nil
+}
+
+// Ready confirms the observer's audit subscription and its routed interest on a running server.
+func (o *Observer) Ready(ctx context.Context) error {
+	if err := o.hub.until(ctx, "the observer's connection on a running server", func() bool {
+		server := o.conn.ConnectedServerName()
+		return o.conn.IsConnected() && slices.ContainsFunc(o.hub.running(), func(s *natsserver.Server) bool { return s.Name() == server })
+	}); err != nil {
+		return err
+	}
+	if err := o.conn.FlushWithContext(ctx); err != nil {
+		return fmt.Errorf("flush the observer's audit subscription: %w", err)
+	}
+	return o.hub.AwaitAuditInterest(ctx, o.conn.ConnectedServerName())
 }
 
 func (o *Observer) Close() { o.conn.Close() }
@@ -650,9 +671,8 @@ const (
 	flowSubject = "$JS.API.INFO"
 )
 
-// KeepAsking sends the hub a JetStream API request every 50 ms until the function it returns is
-// called, so there is always an audit event to read while the hub has a leader. It outlives any
-// stop of the servers.
+// KeepAsking maintains background API traffic across server stops without guaranteeing replies during a transition.
+// The function it returns stops the traffic.
 func (h *Hub) KeepAsking() (stop func(), err error) {
 	conn, err := nats.Connect(strings.Join(h.URLs(0), ","), AsStatic(FlowUser), nats.Name("audithub "+FlowUser),
 		nats.MaxReconnects(-1), nats.ReconnectWait(askEvery), nats.IgnoreAuthErrorAbort(), nats.ReconnectBufSize(-1),
