@@ -213,9 +213,6 @@ var carryTranslations = map[SiteKey]Translation{
 			"docs.Ledger.Discard":                                "d627b78a81f98893",
 			"docs.LoggedError":                                   "3d5b2b6bbcbefaa2",
 			"docs.Service.Join":                                  "8668e9e132cb631c",
-			"docs.Service.finishLiveWrite":                       "70d1a1784f57e28a",
-			"docs.Service.scheduleSettleAfterLocked":             "cd0b74a237da6cf8",
-			"docs.Service.scheduleSettleLocked":                  "7139b77bd34a2e1a",
 			"docs.withLedger":                                    "00cf7c921499231b",
 			"inbox.Record.Scan":                                  "0b8685037a107dd2",
 			"poolguard.Check":                                    "4991905434ae0223",
@@ -419,15 +416,15 @@ var carryTranslations = map[SiteKey]Translation{
 		"reads, answer the same", Code: "7e5db08fc59f5c4b"},
 	{Function: "api.checkWordsMemo.recordedCheckText", Form: "api.storedCheckVersionTree", Ordinal: 1}: {Reason: "the judge and write reach the same " +
 		"fallback for a result's recorded text: an unreadableCheckVersion supplies no tree and no recovered evidence; any other read error is returned " +
-		"unchanged, and a tree that renders supplies text only where its digest equals the recorded digest"},
+		"unchanged, and a tree that renders supplies text only where its digest equals the recorded digest", Code: "bd5c5bea154450d2"},
 	{Function: "api.checkWordsMemo.recordedCheckText", Form: "pmdoc.RenderWithBlockOffsets", Ordinal: 1}: {Reason: "a render that fails supplies no recovered " +
-		"check text; the judge and write both keep no evidence from it, and accept recovered text only where its digest equals the recorded digest"},
+		"check text; the judge and write both keep no evidence from it, and accept recovered text only where its digest equals the recorded digest", Code: "bd5c5bea154450d2"},
 	{Function: "api.server.resolveResultCheckForStep", Form: "api.server.resolveCheckRows", Ordinal: 2}: {Reason: "for a listed project the caller cannot " +
-		"read, the caller-view resolution's non-api error is returned unchanged; a refusal is kept for comparison with the write-view resolution and " +
-		"is returned only where both refuse identically, otherwise the helper answers errStepTargetUnreadable"},
+		"read, the caller-view error is mapped by handlerRefusalOf; a 5xx result is returned unchanged, while a client or document refusal is " +
+		"kept for comparison with the write-view resolution"},
 	{Function: "api.server.resolveResultCheckForStep", Form: "api.server.resolveCheckRows", Ordinal: 3}: {Reason: "for a listed project the caller cannot " +
-		"read, a write-view resolution is returned only where the caller-view resolution names the same check; identical refusals return the " +
-		"caller-view error, non-refusal read failures propagate, and every other mismatch answers errStepTargetUnreadable"},
+		"read, a write-view resolution is returned only where the caller-view resolution names the same check; a 5xx write-view error propagates, " +
+		"identical mapped refusals return the caller-view error, and every other mismatch answers errStepTargetUnreadable"},
 }
 
 var carryResults = map[SiteKey]ResultCarry{

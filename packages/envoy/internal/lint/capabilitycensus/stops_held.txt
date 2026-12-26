@@ -118,6 +118,8 @@ atcall docs.Service.AcceptSuggestion	docs.Service.rejectUnindexedTableMarks 400 
 atcall docs.Service.AcceptSuggestion	docs.Service.retiredWriteRefusal 409 DECISIONS_ARE_NODES	1
 atcall docs.Service.AcceptSuggestion	docs.Service.retiredWriteRefusal 409 DOCUMENT_RETIRED	1
 atcall docs.Service.AcceptSuggestion	docs.acceptSpliceRefusal 400 INVALID_OP	4
+atcall docs.Service.AcceptSuggestion	docs.acceptedSuggestionTree 400 INVALID_MARKDOWN	1
+atcall docs.Service.AcceptSuggestion	docs.acceptedSuggestionTree 400 INVALID_OP	1
 atcall docs.Service.AcceptSuggestion	docs.anchorOf 400 INVALID_OP	1
 atcall docs.Service.AcceptSuggestion	docs.anchorWatch.refusal 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.AcceptSuggestion	docs.anchoredPreconditionBlocks 400 INVALID_PRECONDITION	1
@@ -216,10 +218,9 @@ atcall docs.Service.AcceptSuggestion	pmdoc.selectRange 404 TARGET_NOT_FOUND	1
 atcall docs.Service.AcceptSuggestion	pmdoc.spliceInline 404 TARGET_NOT_FOUND	1
 atcall docs.Service.AcceptSuggestion	pmdoc.storedRefusalClass 400 INVALID_MARKDOWN	1
 atcall docs.Service.AcceptSuggestion	pmdoc.tableAt 404 TARGET_NOT_FOUND	1
-atcall docs.Service.AcceptSuggestion	the function literal #1 in docs.Service.applySuggestion 400 INVALID_MARKDOWN	1
 atcall docs.Service.AcceptSuggestion	the function literal #1 in docs.Service.applySuggestion 409 ANCHOR_ORPHANED	1
 atcall docs.Service.AcceptSuggestion	the function literal #1 in docs.Service.applySuggestion 409 DOC_SCHEMA	1
-atcall docs.Service.AcceptSuggestion	the function literal #7 in docs.Service.applySuggestion 400 INVALID_OP	1
+atcall docs.Service.AcceptSuggestion	the function literal #6 in docs.Service.applySuggestion 400 INVALID_OP	1
 atcall docs.Service.ApplyOps	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
 atcall docs.Service.ApplyOps	docs.Service.coldFork 409 DOCUMENT_UNLOADABLE	1
 atcall docs.Service.ApplyOps	docs.Service.flushThrough 409 ISSUE_CLOSED	1
@@ -290,6 +291,7 @@ atcall docs.Service.ApplyOps	docs.removedBlockError 400 INVALID_OP	1
 atcall docs.Service.ApplyOps	docs.replacementMarkdown 400 INVALID_OP	2
 atcall docs.Service.ApplyOps	docs.requirePreconditionCoverage 400 INVALID_PRECONDITION	1
 atcall docs.Service.ApplyOps	docs.requirePreconditionCoverage 409 PRECONDITION_FAILED	1
+atcall docs.Service.ApplyOps	docs.reviewedDocumentChanged 409 PRECONDITION_FAILED	1
 atcall docs.Service.ApplyOps	docs.settleBatchTree 400 INVALID_ASK_BLOCK	1
 atcall docs.Service.ApplyOps	docs.uploadedInput 400 INVALID_MARKDOWN	1
 atcall docs.Service.ApplyOps	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
@@ -495,6 +497,7 @@ atcall docs.Service.MarkQuote	docs.removedBlockError 400 INVALID_OP	1
 atcall docs.Service.MarkQuote	docs.replacementMarkdown 400 INVALID_OP	2
 atcall docs.Service.MarkQuote	docs.requirePreconditionCoverage 400 INVALID_PRECONDITION	1
 atcall docs.Service.MarkQuote	docs.requirePreconditionCoverage 409 PRECONDITION_FAILED	1
+atcall docs.Service.MarkQuote	docs.reviewedDocumentChanged 409 PRECONDITION_FAILED	1
 atcall docs.Service.MarkQuote	docs.uploadedInput 400 INVALID_MARKDOWN	1
 atcall docs.Service.MarkQuote	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.MarkQuote	docs.weigh 413 REQUEST_TOO_LARGE	2
@@ -585,6 +588,8 @@ atcall docs.Service.RejectDeletedCommentSuggestion	docs.Service.rejectUnindexedT
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.Service.retiredWriteRefusal 409 DECISIONS_ARE_NODES	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.Service.retiredWriteRefusal 409 DOCUMENT_RETIRED	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.acceptSpliceRefusal 400 INVALID_OP	4
+atcall docs.Service.RejectDeletedCommentSuggestion	docs.acceptedSuggestionTree 400 INVALID_MARKDOWN	1
+atcall docs.Service.RejectDeletedCommentSuggestion	docs.acceptedSuggestionTree 400 INVALID_OP	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.anchorOf 400 INVALID_OP	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.anchorWatch.refusal 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.anchoredPreconditionBlocks 400 INVALID_PRECONDITION	1
@@ -683,10 +688,9 @@ atcall docs.Service.RejectDeletedCommentSuggestion	pmdoc.selectRange 404 TARGET_
 atcall docs.Service.RejectDeletedCommentSuggestion	pmdoc.spliceInline 404 TARGET_NOT_FOUND	1
 atcall docs.Service.RejectDeletedCommentSuggestion	pmdoc.storedRefusalClass 400 INVALID_MARKDOWN	1
 atcall docs.Service.RejectDeletedCommentSuggestion	pmdoc.tableAt 404 TARGET_NOT_FOUND	1
-atcall docs.Service.RejectDeletedCommentSuggestion	the function literal #1 in docs.Service.applySuggestion 400 INVALID_MARKDOWN	1
 atcall docs.Service.RejectDeletedCommentSuggestion	the function literal #1 in docs.Service.applySuggestion 409 ANCHOR_ORPHANED	1
 atcall docs.Service.RejectDeletedCommentSuggestion	the function literal #1 in docs.Service.applySuggestion 409 DOC_SCHEMA	1
-atcall docs.Service.RejectDeletedCommentSuggestion	the function literal #7 in docs.Service.applySuggestion 400 INVALID_OP	1
+atcall docs.Service.RejectDeletedCommentSuggestion	the function literal #6 in docs.Service.applySuggestion 400 INVALID_OP	1
 atcall docs.Service.RejectSuggestion	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
 atcall docs.Service.RejectSuggestion	docs.Service.coldFork 409 DOCUMENT_UNLOADABLE	1
 atcall docs.Service.RejectSuggestion	docs.Service.flushThrough 409 ISSUE_CLOSED	1
@@ -696,6 +700,8 @@ atcall docs.Service.RejectSuggestion	docs.Service.rejectUnindexedTableMarks 400 
 atcall docs.Service.RejectSuggestion	docs.Service.retiredWriteRefusal 409 DECISIONS_ARE_NODES	1
 atcall docs.Service.RejectSuggestion	docs.Service.retiredWriteRefusal 409 DOCUMENT_RETIRED	1
 atcall docs.Service.RejectSuggestion	docs.acceptSpliceRefusal 400 INVALID_OP	4
+atcall docs.Service.RejectSuggestion	docs.acceptedSuggestionTree 400 INVALID_MARKDOWN	1
+atcall docs.Service.RejectSuggestion	docs.acceptedSuggestionTree 400 INVALID_OP	1
 atcall docs.Service.RejectSuggestion	docs.anchorOf 400 INVALID_OP	1
 atcall docs.Service.RejectSuggestion	docs.anchorWatch.refusal 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.RejectSuggestion	docs.anchoredPreconditionBlocks 400 INVALID_PRECONDITION	1
@@ -794,10 +800,9 @@ atcall docs.Service.RejectSuggestion	pmdoc.selectRange 404 TARGET_NOT_FOUND	1
 atcall docs.Service.RejectSuggestion	pmdoc.spliceInline 404 TARGET_NOT_FOUND	1
 atcall docs.Service.RejectSuggestion	pmdoc.storedRefusalClass 400 INVALID_MARKDOWN	1
 atcall docs.Service.RejectSuggestion	pmdoc.tableAt 404 TARGET_NOT_FOUND	1
-atcall docs.Service.RejectSuggestion	the function literal #1 in docs.Service.applySuggestion 400 INVALID_MARKDOWN	1
 atcall docs.Service.RejectSuggestion	the function literal #1 in docs.Service.applySuggestion 409 ANCHOR_ORPHANED	1
 atcall docs.Service.RejectSuggestion	the function literal #1 in docs.Service.applySuggestion 409 DOC_SCHEMA	1
-atcall docs.Service.RejectSuggestion	the function literal #7 in docs.Service.applySuggestion 400 INVALID_OP	1
+atcall docs.Service.RejectSuggestion	the function literal #6 in docs.Service.applySuggestion 400 INVALID_OP	1
 atcall docs.Service.SetAskBlockText	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
 atcall docs.Service.SetAskBlockText	docs.Service.coldFork 409 DOCUMENT_UNLOADABLE	1
 atcall docs.Service.SetAskBlockText	docs.Service.flushThrough 409 ISSUE_CLOSED	1
@@ -1268,6 +1273,7 @@ notfound api.findWrittenNode	refs.OwedBlockNode 404 NOT_FOUND	1
 notfound api.insertCheckResult	api.insertCheckResult 404 NOT_FOUND	1
 notfound api.lockIssueOwner	api.lockIssueOwner 404 NOT_FOUND	1
 notfound api.outageEndWrite.prepare	api.outageEndWrite.prepare 404 NOT_FOUND	1
+notfound api.prepareCarryResult	api.storedCheckVersionTree 404 NOT_FOUND	1
 notfound api.prepareResultCarry	api.storedCheckVersionTree 404 NOT_FOUND	1
 notfound api.readCommentBody	api.readItemBlockRows 404 NOT_FOUND	1
 notfound api.resultRetractionRefusal	api.standingRetraction 404 NOT_FOUND	1
@@ -1551,9 +1557,25 @@ returns api.SpecForm.approvedSpecTexts	pmdoc.nestingRefusal returns local refuse
 returns api.SpecForm.approvedSpecTexts	pmdoc.parseMarkdownSource returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
 returns api.SpecForm.approvedSpecTexts	pmdoc.refuseBlocks returns call github.com/yuin/goldmark/ast.Walk error	1
 returns api.decodeV2Body	api.decodeJSONValue returns call internal/dispatch/api.memberCheckedBody.validateJSONBody error	1
+returns api.goingRouteMutation.keepEffect	goingplan.readPlanItem returns call encoding/json.Unmarshal error	1
+returns api.goingRouteMutation.keepEffect	peoplestore.PgPeopleStore.MembershipOn returns row q.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email)	1
+returns api.goingRouteMutation.keepEffect	peoplestore.PgSessionStore.CurrentSessionGenerationOn returns row q.QueryRow(ctx, `select generation from user_sessions where login = $1`, login)	1
+returns api.goingRouteMutation.keepFollower	goingplan.readPlanItem returns call encoding/json.Unmarshal error	1
+returns api.goingRouteMutation.keepFollower	peoplestore.PgPeopleStore.MembershipOn returns row q.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email)	1
+returns api.goingRouteMutation.keepFollower	peoplestore.PgSessionStore.CurrentSessionGenerationOn returns row q.QueryRow(ctx, `select generation from user_sessions where login = $1`, login)	1
+returns api.goingRouteMutation.keepIssue	goingplan.readPlanItem returns call encoding/json.Unmarshal error	1
+returns api.goingRouteMutation.keepIssue	peoplestore.PgPeopleStore.MembershipOn returns row q.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email)	1
+returns api.goingRouteMutation.keepIssue	peoplestore.PgSessionStore.CurrentSessionGenerationOn returns row q.QueryRow(ctx, `select generation from user_sessions where login = $1`, login)	1
 returns api.lockIssueOwner	store.lockOwnersAt returns call internal/dispatch/store.OwnerLocker.Query (pgx.Rows, error)	1
 returns api.outageEndWrite.prepare	api.requestKeyRecoveryArgs returns call encoding/json.Marshal error	1
 returns api.outageEndWrite.prepare	store.lockOwnersAt returns call internal/dispatch/store.OwnerLocker.Query (pgx.Rows, error)	1
+returns api.prepareCarryResult	api.prepareResultCarry returns row the census cannot follow	1
+returns api.prepareCarryResult	pmdoc.browserListSpacing returns call github.com/yuin/goldmark/ast.Walk error	1
+returns api.prepareCarryResult	pmdoc.inlineNesting returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
+returns api.prepareCarryResult	pmdoc.markdownReader.parse returns local err error	1
+returns api.prepareCarryResult	pmdoc.nestingRefusal returns local refused pmdoc.nestingError	1
+returns api.prepareCarryResult	pmdoc.parseMarkdownSource returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
+returns api.prepareCarryResult	pmdoc.refuseBlocks returns call github.com/yuin/goldmark/ast.Walk error	1
 returns api.server.lockIssue	store.lockOwnersAt returns call internal/dispatch/store.OwnerLocker.Query (pgx.Rows, error)	1
 returns api.server.optionalActor	identity.Cache.joinOnce returns call context.Context.Err error	1
 returns api.server.optionalActor	identity.Cache.joinOnce returns field singleflight.Result.Err error	1
@@ -1562,10 +1584,28 @@ returns api.server.optionalActor	identity.Membership.confirm returns call golang
 returns api.server.optionalActor	identity.Membership.confirm returns field singleflight.Result.Err error	1
 returns api.server.optionalActor	oidc.IAPVerifier.Verify returns built github.com/sjawhar/envoy/internal/oidc.IAPExpiredError	1
 returns api.server.optionalActor	oidc.Verifier.verify returns field oidc.keySetError.err error	1
+returns api.server.optionalActor	peoplestore.PgPeopleStore.MembershipOn returns row q.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email)	1
+returns api.server.optionalActor	peoplestore.PgSessionStore.CurrentSessionGenerationOn returns row q.QueryRow(ctx, `select generation from user_sessions where login = $1`, login)	1
 returns api.server.queueIssueComment	api.encodeJSON returns call encoding/json.Marshal error	1
 returns api.server.queueIssueComment	events.Broker.QueueAppendWithLogins returns call encoding/json.Marshal error	1
 returns api.server.queueIssueComment	graphstore.encodeAttributes returns call encoding/json/v2.Marshal error	1
 returns api.server.queueIssueComment	refs.ReplyBlocks returns row the census cannot follow	1
+returns api.server.readFreshResultRequest	githubapp.Client.installation returns call encoding/json.Unmarshal error	1
+returns api.server.readFreshResultRequest	githubapp.Client.newRESTRequest returns call github.com/google/go-github/v93/github.Client.NewRequest (*http.Request, error)	1
+returns api.server.readFreshResultRequest	githubapp.Client.readRESTResponse returns call github.com/google/go-github/v93/github.Client.Do (*github.Response, error)	1
+returns api.server.readFreshResultRequest	githubapp.Client.token returns call github.com/google/go-github/v93/github.Client.Do (*github.Response, error)	1
+returns api.server.readFreshResultRequest	githubapp.restCall.result returns built net/url.Error	1
+returns api.server.readFreshResultRequest	githubapp.restCall.result returns field githubapp.restAnswer.limited *githubapp.RateLimitError	1
+returns api.server.readFreshResultRequest	githubapp.restCall.result returns field githubapp.restCall.readErr error	1
+returns api.server.readFreshResultRequest	githubapp.restCall.result returns field githubapp.restReadError.error error	1
+returns api.server.readFreshResultRequest	githubapp.shownErr returns built encoding/json.UnmarshalTypeError	1
+returns api.server.readFreshResultRequest	githubapp.shownErr returns built net/url.Error	1
+returns api.server.readFreshResultRequest	githubapp.shownErr returns built time.ParseError	1
+returns api.server.readFreshResultRequest	githubapp.ttlCache.get returns call context.Context.Err error	1
+returns api.server.readFreshResultRequest	githubapp.ttlCache.get returns field singleflight.Result.Err error	1
+returns api.server.readFreshResultRequest	githubappjwt.SignWith returns call encoding/json.Marshal error	1
+returns api.server.readFreshResultRequest	githubappjwt.keySigner.SignRS256 returns call crypto/rsa.SignPKCS1v15 error	1
+returns api.server.readFreshResultRequest	the function literal #1 in githubapp.Client.installationGrant returns call encoding/json.Unmarshal error	1
 returns asks.Follow	graphstore.encodeAttributes returns call encoding/json/v2.Marshal error	1
 returns asks.Follow	graphstore.queueRefusal returns parameter a function literal captures	1
 returns asks.PlannedFollow.Queue	graphstore.encodeAttributes returns call encoding/json/v2.Marshal error	1
@@ -1917,15 +1957,15 @@ route PATCH /api/v2/issues/{key} api.writeIDTaken	api.writeIDTaken 409 WRITE_ID_
 route PATCH /api/v2/issues/{key} api.writeIDTaken	caller api.server.writeIssueAttempt	1
 route PATCH /api/v2/issues/{key} asks.Settled.Queue	caller api.server.recordWithdrawnAsksTx	1
 route PATCH /api/v2/issues/{key} docs.Ledger.Commit	caller api.server.sweepClosedIssueAsksTx	1
-route PATCH /api/v2/issues/{key} docs.Ledger.Commit	caller api.server.writeIssueAttempt	2
 route PATCH /api/v2/issues/{key} docs.Ledger.Commit	caller api.statusChangeRun.finish	1
-route PATCH /api/v2/issues/{key} docs.Ledger.Commit	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
-route PATCH /api/v2/issues/{key} docs.Ledger.Commit	docs.documentSchemaError 409 DOC_SCHEMA	1
-route PATCH /api/v2/issues/{key} docs.Ledger.Commit	docs.itemCapRefusal 413 REQUEST_TOO_LARGE	1
-route PATCH /api/v2/issues/{key} docs.Ledger.Commit	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
-route PATCH /api/v2/issues/{key} docs.Ledger.Commit	docs.newerContent 409 DOC_NEWER_CONTENT	1
-route PATCH /api/v2/issues/{key} docs.Ledger.Commit	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
-route PATCH /api/v2/issues/{key} docs.Ledger.Commit	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+route PATCH /api/v2/issues/{key} docs.Ledger.CommitReading	caller api.server.writeIssueAttempt	2
+route PATCH /api/v2/issues/{key} docs.Ledger.CommitReading	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
+route PATCH /api/v2/issues/{key} docs.Ledger.CommitReading	docs.documentSchemaError 409 DOC_SCHEMA	1
+route PATCH /api/v2/issues/{key} docs.Ledger.CommitReading	docs.itemCapRefusal 413 REQUEST_TOO_LARGE	1
+route PATCH /api/v2/issues/{key} docs.Ledger.CommitReading	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
+route PATCH /api/v2/issues/{key} docs.Ledger.CommitReading	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route PATCH /api/v2/issues/{key} docs.Ledger.CommitReading	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+route PATCH /api/v2/issues/{key} docs.Ledger.CommitReading	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route PATCH /api/v2/issues/{key} docs.Service.ClosedIssueVersions	caller api.server.prepareRestoration	1
 route PATCH /api/v2/issues/{key} docs.Service.FollowClosedIssueVersions	api.specFormRefusal.heldFrom 409 SPEC_FORM	1
 route PATCH /api/v2/issues/{key} docs.Service.FollowClosedIssueVersions	api.specFormResult.refusal 409 SPEC_FORM	1
@@ -2352,14 +2392,14 @@ route POST /api/v2/issues api.server.outageJoin	the function literal #1 in api.p
 route POST /api/v2/issues api.server.outageJoin	the function literal #1 in api.parseIssuePriority 400 INVALID_PRIORITY	1
 route POST /api/v2/issues api.server.outageJoin	the function literal #1 in docs.Service.ReplaceText 400 INVALID_ASK_BLOCK	2
 route POST /api/v2/issues api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
-route POST /api/v2/issues docs.Ledger.Commit	caller api.server.createIssueFrom	1
-route POST /api/v2/issues docs.Ledger.Commit	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
-route POST /api/v2/issues docs.Ledger.Commit	docs.documentSchemaError 409 DOC_SCHEMA	1
-route POST /api/v2/issues docs.Ledger.Commit	docs.itemCapRefusal 413 REQUEST_TOO_LARGE	1
-route POST /api/v2/issues docs.Ledger.Commit	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
-route POST /api/v2/issues docs.Ledger.Commit	docs.newerContent 409 DOC_NEWER_CONTENT	1
-route POST /api/v2/issues docs.Ledger.Commit	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
-route POST /api/v2/issues docs.Ledger.Commit	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+route POST /api/v2/issues docs.Ledger.CommitReading	caller api.server.createIssueFrom	1
+route POST /api/v2/issues docs.Ledger.CommitReading	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
+route POST /api/v2/issues docs.Ledger.CommitReading	docs.documentSchemaError 409 DOC_SCHEMA	1
+route POST /api/v2/issues docs.Ledger.CommitReading	docs.itemCapRefusal 413 REQUEST_TOO_LARGE	1
+route POST /api/v2/issues docs.Ledger.CommitReading	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
+route POST /api/v2/issues docs.Ledger.CommitReading	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route POST /api/v2/issues docs.Ledger.CommitReading	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+route POST /api/v2/issues docs.Ledger.CommitReading	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/issues docs.documentOwner	caller docs.shownAskAnswers	1
 route POST /api/v2/issues graphstore.QueueCaused	caller the function literal #2 in api.server.createIssueFrom	2
 route POST /api/v2/issues graphstore.QueueCaused	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
@@ -2545,6 +2585,24 @@ route POST /api/v2/issues/{key}/messages graphstore.QueueNodes	caller the functi
 route POST /api/v2/issues/{key}/messages graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/issues/{key}/messages graphstore.QueueNodes	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route POST /api/v2/issues/{key}/messages graphstore.QueueNodes	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
+route POST /api/v2/issues/{key}/result-carries api.prepareFreshResult	api.refuseCheckProvedByCI 409 CHECK_PROVED_BY_CI	1
+route POST /api/v2/issues/{key}/result-carries api.prepareFreshResult	caller api.server.recordResultUnderOwnerLocks	1
+route POST /api/v2/issues/{key}/result-carries api.refuseMissingNegativeControl	api.refuseMissingNegativeControl 400 NEGATIVE_CONTROL_REQUIRED	1
+route POST /api/v2/issues/{key}/result-carries api.refuseMissingNegativeControl	caller api.server.recordResultUnderOwnerLocks	1
+route POST /api/v2/issues/{key}/result-carries api.server.readFreshResultRequest	api.refuseCheckProvedByCI 409 CHECK_PROVED_BY_CI	1
+route POST /api/v2/issues/{key}/result-carries api.server.readFreshResultRequest	api.refuseHiddenResultCheck 400 UNKNOWN_CHECK	1
+route POST /api/v2/issues/{key}/result-carries api.server.readFreshResultRequest	api.refuseHiddenResultProject 400 UNKNOWN_CHECK	1
+route POST /api/v2/issues/{key}/result-carries api.server.readFreshResultRequest	api.seesAnswerProject 404 (access.CredentialCovers)	1
+route POST /api/v2/issues/{key}/result-carries api.server.readFreshResultRequest	api.server.refuseUnknownCommit 400 RESULT_COMMIT_UNKNOWN	1
+route POST /api/v2/issues/{key}/result-carries api.server.readFreshResultRequest	caller api.server.readResultRequest	1
+route POST /api/v2/issues/{key}/results api.prepareCarryResult	api.prepareResultCarry 409 CARRY_SOURCE_HAS_NO_PASS	1
+route POST /api/v2/issues/{key}/results api.prepareCarryResult	api.prepareResultCarry 409 CARRY_SOURCE_NOT_IN_PULL_REQUEST	1
+route POST /api/v2/issues/{key}/results api.prepareCarryResult	api.prepareResultCarry 409 CHECK_CANNOT_BE_CARRIED	1
+route POST /api/v2/issues/{key}/results api.prepareCarryResult	api.prepareResultCarry 409 CHECK_PROVED_BY_CI	1
+route POST /api/v2/issues/{key}/results api.prepareCarryResult	caller api.server.recordResultUnderOwnerLocks	1
+route POST /api/v2/issues/{key}/results api.prepareCarryResult	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route POST /api/v2/issues/{key}/results api.prepareCarryResult	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+route POST /api/v2/issues/{key}/results api.prepareCarryResult	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/messages/{id}/replies api.server.answerDefinitionFrame	api.server.answerDefinitionFrame 403 REPLY_FORBIDDEN	2
 route POST /api/v2/messages/{id}/replies api.server.answerDefinitionFrame	api.server.answerDefinitionFrame 409 DEFINITION_ANSWER_LATE	1
 route POST /api/v2/messages/{id}/replies api.server.answerDefinitionFrame	caller api.server.answerMessageDelivery	1
@@ -2825,6 +2883,7 @@ unread call encoding/json/v2.Unmarshal	graphstore.decodeAttributes call encoding
 unread call github.com/google/go-github/v93/github.Client.Do	githubapp.Client.readRESTResponse call github.com/google/go-github/v93/github.Client.Do (*github.Response, error)	1
 unread call github.com/google/go-github/v93/github.Client.Do	githubapp.Client.token call github.com/google/go-github/v93/github.Client.Do (*github.Response, error)	1
 unread call github.com/google/go-github/v93/github.Client.NewRequest	githubapp.Client.newRESTRequest call github.com/google/go-github/v93/github.Client.NewRequest (*http.Request, error)	1
+unread call github.com/jackc/pgx/v5.Rows.Scan	api.scanCommentSideTables call github.com/jackc/pgx/v5.Rows.Scan error	5
 unread call github.com/jackc/pgx/v5.Rows.Scan	refs.loadReasoningNodes call github.com/jackc/pgx/v5.Rows.Scan error	1
 unread call github.com/jackc/pgx/v5/pgxpool.NewWithConfig	store.Pool.openPoolLocked call github.com/jackc/pgx/v5/pgxpool.NewWithConfig error	12
 unread call github.com/reearth/ygo/crdt.ApplyUpdateV1	docs.Service.mergedSinceRead call github.com/reearth/ygo/crdt.ApplyUpdateV1 error	5
@@ -2887,13 +2946,14 @@ unread local refused pmdoc.nestingError	pmdoc.nestingRefusal local refused pmdoc
 unread parameter a function literal captures	graphstore.queueRefusal parameter a function literal captures	33
 unread row scanned into destinations its call does not give inert	versions.scanVersion row scanned into destinations its call does not give inert	6
 unread row the census cannot follow	api.loadCheckResults row the census cannot follow	2
+unread row the census cannot follow	api.prepareResultCarry row the census cannot follow	1
 unread row the census cannot follow	api.readIssueRows row the census cannot follow	2
 unread row the census cannot follow	api.scanAskReads row the census cannot follow	1
 unread row the census cannot follow	api.scanAskV2Rows row the census cannot follow	8
 unread row the census cannot follow	api.scanCommentSideTables row the census cannot follow	5
 unread row the census cannot follow	api.server.loadMessageDeliveries row the census cannot follow	2
 unread row the census cannot follow	api.server.loadVersions row the census cannot follow	1
-unread row the census cannot follow	api.server.readReplyChain row the census cannot follow	5
+unread row the census cannot follow	api.server.readReplyChainFor row the census cannot follow	5
 unread row the census cannot follow	delivery.CurrentDeploys row the census cannot follow	2
 unread row the census cannot follow	docs.asksOfBlocks row the census cannot follow	13
 unread row the census cannot follow	docs.loadAnchorRefreshedAsks row the census cannot follow	15
@@ -2997,6 +3057,61 @@ walk api.drainingWriter.begin	api.drainingWriter.begin a code it cannot read	1
 walk api.drainingWriter.begin	caller api.drainingWriter.Flush	1
 walk api.drainingWriter.begin	caller api.drainingWriter.Write	1
 walk api.drainingWriter.begin	caller api.drainingWriter.WriteHeader	1
+walk api.goingRouteMutation.checkFollower	api.goingRouteMutation.checkFollower 409 ISSUE_CHANGED	1
+walk api.goingRouteMutation.checkFollower	caller api.server.writeAskFollower	1
+walk api.goingRouteMutation.checkIssue	api.goingRouteMutation.checkIssue 409 ISSUE_CHANGED	1
+walk api.goingRouteMutation.checkIssue	caller api.server.claimWrite	1
+walk api.goingRouteMutation.checkIssue	caller api.server.keepUnchangedGoingUndo	1
+walk api.goingRouteMutation.checkIssue	caller api.server.writeIssueAttempt	1
+walk api.goingRouteMutation.guardDocument	caller api.server.applyEdits	1
+walk api.goingRouteMutation.guardDocument	caller api.server.resolveAnchor	1
+walk api.goingRouteMutation.keepEffect	api.artifactDeletedError 410 ARTIFACT_DELETED	1
+walk api.goingRouteMutation.keepEffect	api.externalRef 400 INVALID_ISSUE_REF	1
+walk api.goingRouteMutation.keepEffect	api.parseArtifactID 404 ARTIFACT_NOT_FOUND	1
+walk api.goingRouteMutation.keepEffect	api.scanArtifactOrNotFound 404 ARTIFACT_NOT_FOUND	1
+walk api.goingRouteMutation.keepEffect	api.server.confirmGoingSignInOn 409 GOING_PLAN_CHANGED	1
+walk api.goingRouteMutation.keepEffect	api.server.readAnchorArtifact 400 INVALID_ANCHOR	1
+walk api.goingRouteMutation.keepEffect	api.server.readAnchorArtifact 400 OWNER_INVALID	1
+walk api.goingRouteMutation.keepEffect	caller the function literal #1 in api.server.commentActionAs	1
+walk api.goingRouteMutation.keepEffect	caller the function literal #2 in api.server.applyEdits	1
+walk api.goingRouteMutation.keepEffect	caller the function literal #6 in api.server.writeComment	1
+walk api.goingRouteMutation.keepEffect	identity.Membership.ConfirmCurrent 401 NO_IDENTITY	2
+walk api.goingRouteMutation.keepEffect	refs.choosePrefixCandidate 404 NOT_FOUND	1
+walk api.goingRouteMutation.keepEffect	refs.choosePrefixCandidate 409 ID_AMBIGUOUS	1
+walk api.goingRouteMutation.keepEffect	the function literal #3 in api.server.undoGoingEffect 409 GOING_PLAN_CHANGED	2
+walk api.goingRouteMutation.keepEffect	the function literal #3 in api.server.undoGoingEffect 409 GOING_RUN_NOT_ENDED	1
+walk api.goingRouteMutation.keepFollower	api.artifactDeletedError 410 ARTIFACT_DELETED	1
+walk api.goingRouteMutation.keepFollower	api.externalRef 400 INVALID_ISSUE_REF	1
+walk api.goingRouteMutation.keepFollower	api.parseArtifactID 404 ARTIFACT_NOT_FOUND	1
+walk api.goingRouteMutation.keepFollower	api.scanArtifactOrNotFound 404 ARTIFACT_NOT_FOUND	1
+walk api.goingRouteMutation.keepFollower	api.server.confirmGoingSignInOn 409 GOING_PLAN_CHANGED	1
+walk api.goingRouteMutation.keepFollower	api.server.readAnchorArtifact 400 INVALID_ANCHOR	1
+walk api.goingRouteMutation.keepFollower	api.server.readAnchorArtifact 400 OWNER_INVALID	1
+walk api.goingRouteMutation.keepFollower	caller api.server.writeAskFollower	2
+walk api.goingRouteMutation.keepFollower	identity.Membership.ConfirmCurrent 401 NO_IDENTITY	2
+walk api.goingRouteMutation.keepFollower	refs.choosePrefixCandidate 404 NOT_FOUND	1
+walk api.goingRouteMutation.keepFollower	refs.choosePrefixCandidate 409 ID_AMBIGUOUS	1
+walk api.goingRouteMutation.keepFollower	the function literal #3 in api.server.undoGoingEffect 409 GOING_PLAN_CHANGED	2
+walk api.goingRouteMutation.keepFollower	the function literal #3 in api.server.undoGoingEffect 409 GOING_RUN_NOT_ENDED	1
+walk api.goingRouteMutation.keepIssue	api.artifactDeletedError 410 ARTIFACT_DELETED	1
+walk api.goingRouteMutation.keepIssue	api.externalRef 400 INVALID_ISSUE_REF	1
+walk api.goingRouteMutation.keepIssue	api.parseArtifactID 404 ARTIFACT_NOT_FOUND	1
+walk api.goingRouteMutation.keepIssue	api.scanArtifactOrNotFound 404 ARTIFACT_NOT_FOUND	1
+walk api.goingRouteMutation.keepIssue	api.server.confirmGoingSignInOn 409 GOING_PLAN_CHANGED	1
+walk api.goingRouteMutation.keepIssue	api.server.readAnchorArtifact 400 INVALID_ANCHOR	1
+walk api.goingRouteMutation.keepIssue	api.server.readAnchorArtifact 400 OWNER_INVALID	1
+walk api.goingRouteMutation.keepIssue	caller api.server.claimWrite	1
+walk api.goingRouteMutation.keepIssue	caller api.server.goingIssueCommit	1
+walk api.goingRouteMutation.keepIssue	identity.Membership.ConfirmCurrent 401 NO_IDENTITY	2
+walk api.goingRouteMutation.keepIssue	refs.choosePrefixCandidate 404 NOT_FOUND	1
+walk api.goingRouteMutation.keepIssue	refs.choosePrefixCandidate 409 ID_AMBIGUOUS	1
+walk api.goingRouteMutation.keepIssue	the function literal #3 in api.server.undoGoingEffect 409 GOING_PLAN_CHANGED	2
+walk api.goingRouteMutation.keepIssue	the function literal #3 in api.server.undoGoingEffect 409 GOING_RUN_NOT_ENDED	1
+walk api.goingRouteMutation.prepareIssueWrite	caller api.server.claimWrite	1
+walk api.goingRouteMutation.prepareIssueWrite	caller api.server.commentActionAs	1
+walk api.goingRouteMutation.prepareIssueWrite	caller api.server.keepUnchangedGoingUndo	1
+walk api.goingRouteMutation.prepareIssueWrite	caller api.server.writeIssueAttempt	1
+walk api.goingRouteMutation.prepareIssueWrite	the function literal #2 in api.server.undoGoingEffect 409 ISSUE_CHANGED	1
 walk api.judgedDisplayExact	caller the function literal #2 in api.displayTreeReader.fill	1
 walk api.judgedDisplayExact	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 walk api.judgedDisplayExact	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
@@ -3033,16 +3148,34 @@ walk api.server.anchorBlock	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	
 walk api.server.asOfGate	caller api.server.routeLayers	1
 walk api.server.asOfGate	the function literal #1 in api.server.asOfGate 400 AS_OF_NOT_SERVED	1
 walk api.server.asOfGate	the function literal #1 in api.server.asOfGate 400 INVALID_AS_OF	4
+walk api.server.goingIssueCommit	api.scanIssueRow 404 NOT_FOUND	1
+walk api.server.goingIssueCommit	caller the function literal #10 in api.server.writeIssueAttempt	1
+walk api.server.goingIssueCommit	caller the function literal #2 in api.server.writeIssueAttempt	1
+walk api.server.goingIssueCommit	caller the function literal #4 in api.server.createIssueFrom	1
+walk api.server.keyedWrites	api.actingPersonOf 403 ACTOR_SESSION_MISMATCH	1
+walk api.server.keyedWrites	api.artifactDeletedError 410 ARTIFACT_DELETED	1
+walk api.server.keyedWrites	api.externalRef 400 INVALID_ISSUE_REF	1
 walk api.server.keyedWrites	api.missingCommentV2 404 COMMENT_NOT_FOUND	1
 walk api.server.keyedWrites	api.missingMessageV2 404 MESSAGE_NOT_FOUND	1
 walk api.server.keyedWrites	api.missingResultV2 404 RESULT_NOT_FOUND	1
 walk api.server.keyedWrites	api.missingRowV1 404 NOT_FOUND	1
+walk api.server.keyedWrites	api.parseArtifactID 404 ARTIFACT_NOT_FOUND	1
 walk api.server.keyedWrites	api.requestKeyHeader 400 KEY_INVALID	1
+walk api.server.keyedWrites	api.requireAbsentReversalBody 400 GOING_PLAN_REVIEW_INPUT	1
+walk api.server.keyedWrites	api.routeScopeRefusal 403 OAUTH_SCOPE_REQUIRED	1
+walk api.server.keyedWrites	api.scanArtifactOrNotFound 404 ARTIFACT_NOT_FOUND	1
 walk api.server.keyedWrites	api.scanComment 404 NOT_FOUND	1
 walk api.server.keyedWrites	api.scanMessage 404 NOT_FOUND	1
 walk api.server.keyedWrites	api.server.answerFromKeyAlone a code it cannot read	1
 walk api.server.keyedWrites	api.server.answerHeldKey 422 KEY_REUSED	1
+walk api.server.keyedWrites	api.server.authorizeStoredGoingPlan 404 GOING_PLAN_NOT_FOUND	3
+walk api.server.keyedWrites	api.server.authorizeStoredGoingPlan a code it cannot read	2
 walk api.server.keyedWrites	api.server.claimRequestKey 404 NOT_FOUND	1
+walk api.server.keyedWrites	api.server.goingGrantFor 403 RUN_NEEDS_PERSON_CREDENTIAL	4
+walk api.server.keyedWrites	api.server.goingReplayReader 403 OAUTH_SCOPE_REQUIRED	1
+walk api.server.keyedWrites	api.server.goingReplayReader a code it cannot read	1
+walk api.server.keyedWrites	api.server.readAnchorArtifact 400 INVALID_ANCHOR	1
+walk api.server.keyedWrites	api.server.readAnchorArtifact 400 OWNER_INVALID	1
 walk api.server.keyedWrites	api.server.refuseAnswerNotKept ANSWER_NOT_KEPT (status from its call)	2
 walk api.server.keyedWrites	api.server.replayAnswer a code it cannot read	1
 walk api.server.keyedWrites	api.server.replayStoredAnswer a code it cannot read	2
@@ -3050,12 +3183,18 @@ walk api.server.keyedWrites	api.server.rereadComment a code it cannot read	1
 walk api.server.keyedWrites	api.server.rereadDeletedComment a code it cannot read	1
 walk api.server.keyedWrites	api.server.rereadMessage a code it cannot read	1
 walk api.server.keyedWrites	api.server.rereadMessageReply a code it cannot read	1
+walk api.server.keyedWrites	api.server.signedGoingPerson 401 NO_IDENTITY	1
+walk api.server.keyedWrites	api.server.signedGoingPerson 403 OAUTH_SCOPE_REQUIRED	1
 walk api.server.keyedWrites	api.server.writeKeyCommitted 409 KEY_COMMITTED	1
 walk api.server.keyedWrites	api.server.writeKeyFreed 409 KEY_IN_FLIGHT	1
 walk api.server.keyedWrites	api.server.writeKeyInFlight 409 KEY_IN_FLIGHT	1
 walk api.server.keyedWrites	api.server.writeRefreshed a code it cannot read	1
 walk api.server.keyedWrites	api.writeGoingRequestNotFound 404 GOING_REQUEST_NOT_FOUND	1
+walk api.server.keyedWrites	api.writeGoingRunNotFound 404 GOING_RUN_NOT_FOUND	1
 walk api.server.keyedWrites	caller api.server.routeLayers	1
+walk api.server.keyedWrites	identity.Membership.ConfirmCurrent 401 NO_IDENTITY	2
+walk api.server.keyedWrites	refs.choosePrefixCandidate 404 NOT_FOUND	1
+walk api.server.keyedWrites	refs.choosePrefixCandidate 409 ID_AMBIGUOUS	1
 walk api.server.keyedWrites	the function literal #1 in api.replayRecovered a code it cannot read	1
 walk api.server.keyedWrites	the function literal #1 in route_api_v1_results_{id}_retract+post.go of package api 404 RESULT_NOT_FOUND	1
 walk api.server.keyedWrites	the function literal #2 in api.server.keyedWrites 400 REQUEST_BODY_UNREADABLE	1

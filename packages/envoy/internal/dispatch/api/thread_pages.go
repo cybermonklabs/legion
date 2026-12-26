@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const threadActivityTime = "2006-01-02T15:04:05.000000Z"
@@ -353,7 +354,7 @@ var (
 	askThreadPageQueryAll      = askThreadPageStatement("")
 	askThreadPageQueryOpen     = askThreadPageStatement(" and " + asks.NodeStateOf("a") + " = 'open'")
 	askThreadPageQueryAnswered = askThreadPageStatement(" and " + asks.NodeStateOf("a") + " = 'answered'")
-	askThreadRowsQuery         = `select ` + inboxsql.AskReadColumns + `, ` + askReaderScopeColumn(2) + ` ` + inboxsql.AskReadFrom + `
+	askThreadRowsQuery         = `select ` + inboxsql.AskReadColumns + `, ` + refs.ScopeColumn("ask", "a.id", "$2") + ` ` + inboxsql.AskReadFrom + `
   join unnest($1::uuid[]) with ordinality picked(thread_id, pos) on a.id = picked.thread_id
   order by picked.pos`
 )

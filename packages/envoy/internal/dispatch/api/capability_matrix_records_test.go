@@ -1,8 +1,10 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -116,6 +118,92 @@ func TestCapabilityMatrixRecords(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestResultCheckMappedRefusalsRespectTheOriginalViewer(t *testing.T) {
+	t.Parallel()
+	matrix := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), capabilityMatrixFamilies["records"], "project-scoped-unseen")
+	rig, caller := matrix.capabilityRig, matrix.class
+	browser := rig.class(t, "browser")
+	parent, child := matrixRecordsPrivate+"-1", matrixUnlinked(matrixUnlinkedChecks)
+	var order []string
+	if err := rig.check.database.Pool.QueryRow(t.Context(), `select array_agg(key order by key) from issues where key = any($1)`,
+		[]string{parent, child}).Scan(&order); err != nil || len(order) != 2 || order[0] != parent {
+		t.Fatalf("the check candidates sort as %v (%v), want the private parent %s first", order, err, parent)
+	}
+	for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+		seedExec(t, twin.database, "the public child's private parent", `update issues set parent_key = $2 where key = $1`, child, parent)
+		seedExec(t, twin.database, "the Verification approval gates", `update projects set gated_steps = $2 where key = any($1)`,
+			[]string{matrixRecordsPrivate, matrixRecordsUnlinked}, []string{model.GatedStepCriteria})
+		for _, key := range []string{parent, child} {
+			var artifact string
+			if err := twin.database.Pool.QueryRow(t.Context(), `select a.id::text from artifacts a
+				join document_blocks b on b.artifact_id = a.id and b.block_id = 'k1' and b.type = 'check'
+				where a.issue_key = $1 and a.slug = 'verification-md'`, key).Scan(&artifact); err != nil {
+				t.Fatalf("read %s's indexed check document: %v", key, err)
+			}
+			requireTaken(t, "approve "+key+"'s Verification", twin.serve(browser.request(t, http.MethodPost,
+				"/api/v1/artifacts/"+artifact+"/reviews", map[string]any{"state": "approved"})), http.StatusCreated)
+		}
+	}
+	for _, schemas := range []struct {
+		name          string
+		parent, child int
+		hidden        bool
+	}{
+		{name: "different newer schemas", parent: pmdoc.SchemaVersion() + 2, child: pmdoc.SchemaVersion() + 1, hidden: true},
+		{name: "identical newer schemas", parent: pmdoc.SchemaVersion() + 1, child: pmdoc.SchemaVersion() + 1},
+	} {
+		t.Run(schemas.name, func(t *testing.T) {
+			for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+				for _, declaration := range []struct {
+					issue   string
+					version int
+				}{{parent, schemas.parent}, {child, schemas.child}} {
+					seedExec(t, twin.database, "the approved schema declaration of "+declaration.issue, `
+						insert into artifact_version_forms (version_id, schema_version)
+						select v.id, $2::integer from artifact_versions v join artifacts a on a.id = v.artifact_id
+						where a.issue_key = $1 and a.slug = 'verification-md'
+						  and v.number = (select max(number) from artifact_versions where artifact_id = a.id)
+						on conflict (version_id) do update set schema_version = excluded.schema_version`, declaration.issue, declaration.version)
+				}
+			}
+			for _, route := range []struct {
+				name, pattern string
+				policy        map[string]any
+			}{
+				{name: "ordinary", pattern: "/api/v2/issues/{key}/results",
+					policy: map[string]any{"check": "k1", "verdict": "fail", "commit": newHeadCommit}},
+				{name: "carry", pattern: "/api/v2/issues/{key}/result-carries",
+					policy: map[string]any{"check": "k1", "commit": newHeadCommit, "carried_from": formerA, "reason": carryReason}},
+			} {
+				t.Run(route.name, func(t *testing.T) {
+					targets := map[string]string{"issue": child}
+					answer := rig.tracedAsk(t, caller, "dispatch_result", targets, route.policy)
+					step := oneStep(t, route.name, answer)
+					call := rig.makeCall(t, caller, "dispatch_result", callArguments(targets, route.policy), nil)
+					var refusal refusalAnswer
+					if err := json.Unmarshal([]byte(call.body), &refusal); err != nil {
+						t.Fatalf("read the paired call's refusal: %v", err)
+					}
+					if call.status != http.StatusConflict || call.code != "DOC_NEWER_CONTENT" ||
+						!strings.Contains(refusal.Error, fmt.Sprintf("the version declares schema version %d,", schemas.parent)) ||
+						!strings.Contains(refusal.Error, fmt.Sprintf("this build reads schema version %d and below", pmdoc.SchemaVersion())) {
+						t.Fatalf("the paired call answered %d %s, want 409 DOC_NEWER_CONTENT for the private parent's schema %d",
+							call.status, call.body, schemas.parent)
+					}
+					if schemas.hidden {
+						requireUnreadableStep(t, route.name, answer, http.MethodPost, route.pattern)
+					} else if answer.Decision != "denied" || len(answer.Gaps) != 0 ||
+						step.Method != http.MethodPost || step.Route != route.pattern ||
+						step.Path != strings.ReplaceAll(route.pattern, "{key}", child) ||
+						step.Verdict != "denied" || step.Code != refusal.Code || step.Message != refusal.Error {
+						t.Errorf("the check answered %+v, want the paired call's identical refusal %d %s", answer, call.status, call.body)
+					}
+				})
+			}
+		})
+	}
 }
 
 func matrixRecordsServers(t *testing.T, calls *atomic.Int64) testServerOptions {
@@ -407,7 +495,7 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 	{tool: "dispatch_result", state: "a-check-its-private-parent-shares", route: "POST /api/v2/issues/{key}/results", traced: true,
 		targets: map[string]string{"issue": matrixRecord(matrixSharedCheck)}, policy: map[string]any{"check": "k1", "verdict": "fail", "commit": headCommit},
 		want:   matrixRecordsWant(wantRuleAtCall("CHECK_PROVED_BY_CI"), map[string]matrixWant{"browser": wantDenied("CHECK_AMBIGUOUS")}),
-		unseen: &matrixWant{verdict: "at-call", reason: "TARGET_NOT_READABLE", status: http.StatusConflict, writable: true}},
+		unseen: &matrixWant{verdict: "at-call", reason: "TARGET_NOT_READABLE", status: http.StatusConflict, callCode: "CHECK_AMBIGUOUS", writable: true}},
 	{tool: "dispatch_result", state: "a-private-parents-pinned-check", route: "POST /api/v2/issues/{key}/results", traced: true,
 		targets: map[string]string{"issue": matrixRecord(matrixPrivateCheckResults)},
 		policy:  map[string]any{"check": matrixPrivateCarry, "verdict": "fail", "commit": newHeadCommit},
@@ -444,7 +532,7 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 	{tool: "dispatch_result", state: "carry-an-unapproved-unpinned-check", route: "POST /api/v2/issues/{key}/result-carries",
 		targets: map[string]string{"issue": matrixRecord(matrixCarryResults)},
 		policy:  map[string]any{"check": "k1", "commit": newHeadCommit, "carried_from": formerA, "reason": carryReason},
-		want:    matrixRecordsWant(wantRuleAtCall("CHECK_PROVED_BY_CI"))},
+		want:    matrixRecordsWant(matrixWant{verdict: "at-call", reason: "RULE_AT_CALL", code: "CHECK_PROVED_BY_CI", status: http.StatusCreated})},
 	{tool: "dispatch_result", state: "carry-a-pinned-ci-check", route: "POST /api/v2/issues/{key}/result-carries",
 		targets: map[string]string{"issue": matrixRecord(matrixCIChecks)},
 		policy: map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-c1@v1",
@@ -490,7 +578,7 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 		targets: map[string]string{"issue": matrixRecord(matrixSharedCheck)},
 		policy:  map[string]any{"check": "k1", "commit": newHeadCommit, "carried_from": formerA, "reason": carryReason},
 		want:    matrixRecordsWant(wantRuleAtCall("CHECK_PROVED_BY_CI"), map[string]matrixWant{"browser": wantDenied("CHECK_AMBIGUOUS")}),
-		unseen:  &matrixWant{verdict: "at-call", reason: "TARGET_NOT_READABLE", status: http.StatusConflict, writable: true}},
+		unseen:  &matrixWant{verdict: "at-call", reason: "TARGET_NOT_READABLE", status: http.StatusConflict, callCode: "CHECK_AMBIGUOUS", writable: true}},
 	{tool: "dispatch_result", state: "carry-an-unknown-check", route: "POST /api/v2/issues/{key}/result-carries", traced: true,
 		targets: map[string]string{"issue": matrixRecord(matrixSharedCheck)},
 		policy:  map[string]any{"check": "k9", "commit": newHeadCommit, "carried_from": formerA, "reason": carryReason},

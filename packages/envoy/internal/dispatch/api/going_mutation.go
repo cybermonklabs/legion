@@ -72,18 +72,15 @@ func (m *goingRouteMutation) guardDocument(ctx context.Context, artifact model.A
 	return docs.WithReviewedDocument(ctx, m.document.Token), nil
 }
 
-func (s *server) goingIssueCommit(ctx context.Context, kind string, before model.Issue, key string, status int) func(context.Context, pgx.Tx) error {
-	m := goingMutation(ctx)
+func (s *server) goingIssueCommit(ctx context.Context, tx pgx.Tx, m *goingRouteMutation, kind string, before model.Issue, key string, status int) error {
 	if m == nil {
 		return nil
 	}
-	return func(ctx context.Context, tx pgx.Tx) error {
-		after, err := s.loadIssue(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		return m.keepIssue(ctx, tx, kind, before, after, status)
+	after, err := s.loadIssue(ctx, tx, key)
+	if err != nil {
+		return err
 	}
+	return m.keepIssue(ctx, tx, kind, before, after, status)
 }
 
 func (m *goingRouteMutation) keepIssue(ctx context.Context, tx pgx.Tx, kind string, before, after model.Issue, status int) error {

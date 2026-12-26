@@ -205,6 +205,7 @@ func restrictedCredentialClass(t *testing.T, project string, rigs ...*brokerToke
 
 type matrixWant struct {
 	verdict, code, reason, gap, message string
+	callCode                            string
 	status                              int
 	writable                            bool
 }
@@ -384,7 +385,8 @@ func (rig capabilityMatrixRig) run(t *testing.T, each capabilityMatrixCase) {
 	body := capabilityRequest(rig.class, each.tool, targets, each.policy)
 	request := rig.class.request(t, http.MethodPost, capabilityChecksPath, body)
 	trace := &capabilityTrace{}
-	if each.traced {
+	traced := each.traced || each.route == "POST /api/v2/issues/{key}/result-carries"
+	if traced {
 		request = request.WithContext(context.WithValue(request.Context(), capabilityTraceKey{}, trace))
 	}
 	response := rig.check.serve(request)
@@ -393,12 +395,16 @@ func (rig capabilityMatrixRig) run(t *testing.T, each capabilityMatrixCase) {
 		return
 	}
 	answer := decodeBody[capabilityAnswerForTest](t, response)
-	if each.traced {
+	if traced {
 		requireCapabilityReadOnlyTransaction(t, trace.read())
 	}
+	if answer.Command != each.tool {
+		t.Errorf("%s: the check names command %q, want %q", what, answer.Command, each.tool)
+	}
 	if want.gap != "" {
-		if len(answer.Steps) != 0 || !slices.ContainsFunc(answer.Gaps, func(gap capabilityGapForTest) bool { return gap.Reason == want.gap }) {
-			t.Errorf("%s: the check answered %+v, want %s and no step", what, answer, want)
+		if answer.Decision != "at-call" || len(answer.Steps) != 0 || len(answer.Gaps) != 1 ||
+			answer.Gaps[0].Reason != want.gap || answer.Gaps[0].Input != "" || answer.Gaps[0].Message == "" {
+			t.Errorf("%s: the check answered %+v, want at-call, no step and one %s gap with no input", what, answer, want.gap)
 		}
 		return
 	}
@@ -426,6 +432,9 @@ func (rig capabilityMatrixRig) run(t *testing.T, each capabilityMatrixCase) {
 	}
 	if want.reason == "RULE_AT_CALL" && step.Message == "" {
 		t.Errorf("%s: the at-call step names no rule: %+v", what, step)
+	}
+	if want.reason == "TARGET_NOT_READABLE" {
+		requireUnreadableStep(t, what, answer, step.Method, step.Route)
 	}
 	arguments := callArguments(targets, each.policy)
 	delete(arguments, "actor")
@@ -459,6 +468,9 @@ func requireStepAsCall(t *testing.T, what string, step capabilityStepForTest, ca
 		refused := call.status >= http.StatusBadRequest && call.status < http.StatusInternalServerError
 		if want.status != 0 && (call.status != want.status || (refused && call.code != "" && step.Code != "" && call.code != step.Code)) {
 			t.Errorf("%s: the step is at-call %s %s, and its call answered %d %s, want %d", what, step.Reason, step.Code, call.status, call.body, want.status)
+		}
+		if want.callCode != "" && call.code != want.callCode {
+			t.Errorf("%s: the step is at-call %s, and its call answered %d %s, want the code %s", what, step.Reason, call.status, call.body, want.callCode)
 		}
 	}
 }

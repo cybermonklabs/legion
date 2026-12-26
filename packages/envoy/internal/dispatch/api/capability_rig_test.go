@@ -507,12 +507,12 @@ func requireCapabilityReadOnlyTransaction(t *testing.T, statements []capabilityS
 	if begun < 0 {
 		t.Fatalf("the check began no transaction: %+v", statements)
 	}
-	if begin := strings.ToLower(statements[begun].sql); !strings.Contains(begin, "repeatable read") || !strings.Contains(begin, "read only") {
-		t.Errorf("the check began %q, want a repeatable read, read only transaction", statements[begun].sql)
+	if begin := normalizedStatement(statements[begun].sql); begin != "begin isolation level repeatable read read only" || !statements[begun].inTx {
+		t.Errorf("the check began %q (in transaction %t), want a repeatable read, read only transaction", statements[begun].sql, statements[begun].inTx)
 	}
 	for _, statement := range statements[:begun] {
-		if writeStatement.MatchString(strings.ToLower(statement.sql)) && !callerResolutionWrite(statement.sql) {
-			t.Errorf("before its transaction the check wrote %q, which is no write of the caller's resolution", statement.sql)
+		if statement.inTx || !callerResolutionStatement(statement.sql) {
+			t.Errorf("before its transaction the check ran %q (in transaction %t), which is no statement of the caller's resolution", statement.sql, statement.inTx)
 		}
 	}
 	ended := false
@@ -522,6 +522,9 @@ func requireCapabilityReadOnlyTransaction(t *testing.T, statements []capabilityS
 		case ended:
 			t.Errorf("after its transaction the check ran %q", statement.sql)
 		case lower == "rollback" || lower == "commit":
+			if statement.inTx {
+				t.Errorf("the check ended its transaction with %q but remained in a transaction", statement.sql)
+			}
 			ended = true
 		case !statement.inTx:
 			t.Errorf("the check ran %q outside its transaction", statement.sql)
@@ -529,7 +532,7 @@ func requireCapabilityReadOnlyTransaction(t *testing.T, statements []capabilityS
 			t.Errorf("the check began a second transaction: %q", statement.sql)
 		case writeStatement.MatchString(lower):
 			t.Errorf("the check wrote: %q", statement.sql)
-		case strings.Contains(lower, "pg_advisory") || strings.Contains(lower, "owner_lock"):
+		case capabilityLockStatement.MatchString(lower):
 			t.Errorf("the check took a lock: %q", statement.sql)
 		}
 	}

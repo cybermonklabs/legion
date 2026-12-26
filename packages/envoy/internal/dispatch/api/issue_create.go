@@ -543,7 +543,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	if err := ledger.CommitReading(r.Context(), s.goingIssueCommit(r.Context(), "create", model.Issue{}, key, http.StatusCreated)); err != nil {
+	var keep func(context.Context, pgx.Tx) error
+	if mutation := goingMutation(r.Context()); mutation != nil {
+		keep = func(ctx context.Context, tx pgx.Tx) error {
+			return s.goingIssueCommit(ctx, tx, mutation, "create", model.Issue{}, key, http.StatusCreated)
+		}
+	}
+	if err := ledger.CommitReading(r.Context(), keep); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

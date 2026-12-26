@@ -1034,16 +1034,18 @@ func (s *server) queryDocumentIssueAsks(ctx context.Context, who model.Actor, ke
 	for _, copy := range copies {
 		sources = append(sources, copy.Ask)
 	}
-	return queryAskReads(ctx, q, who, `
-		select `+inboxsql.AskReadColumns+`, `+askReaderScopeColumn(6)+` `+inboxsql.AskReadFrom+`
+	return queryAskReads(ctx, q, who, documentIssueAsksQuery, key, document, sources, state, withOpen)
+}
+
+var documentIssueAsksQuery = `
+		select ` + inboxsql.AskReadColumns + `, ` + refs.ScopeColumn("ask", "a.id", "$6") + ` ` + inboxsql.AskReadFrom + `
 		where a.issue_key = $1
 		  and exists (select 1 from artifacts doc where doc.id = $2::uuid and doc.issue_key = $1 and doc.kind = 'doc')
 		  and (coalesce(a.block_artifact_id, (a.anchor->>'artifact_id')::uuid) = $2::uuid
-		       or a.id = any($3::uuid[]) or ($5::boolean and `+asks.NodeStateOf("a")+` = 'open'))
-		  and ($4::text = 'all' or `+asks.NodeStateOf("a")+` = $4)
+		       or a.id = any($3::uuid[]) or ($5::boolean and ` + asks.NodeStateOf("a") + ` = 'open'))
+		  and ($4::text = 'all' or ` + asks.NodeStateOf("a") + ` = $4)
 		order by a.created_at, a.id
-	`, key, document, sources, state, withOpen)
-}
+	`
 
 func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, rows []issueAskRow, reader *displayTreeReader) error {
 	askIDs := make([]string, len(rows))

@@ -103,7 +103,9 @@ A failing local run names the failing step and prints the directory that holds i
 Each negative control runs in a scratch copy, built and set as `DISPATCH_BIN`, and stops at the head's tests.
 For a worker-removal control, disable only the outer sight hold on that route in both the normal and mutant scratch builds; otherwise it masks removal of the worker's read check.
 Keep credential, project, prefix, decoder and keyed layers unchanged, and keep that shared setup patch separate from the worker-removal mutation.
-The unmodified native proof uses neither scratch patch.
+Run the worker's affected pairs directly with `UNREADABLE_ROWS_OUTER_SIGHT=bypassed go -C packages/envoy test -tags e2e -count=1 -v -run '^TestUnreadableRowsLiveTester$/^hidden$/^v1-comment-edit$' ./cmd/dispatch`, with the test's other required settings and the corresponding scratch `DISPATCH_BIN`.
+Use the same mode for the normal and worker-removal scratch builds; the wrapper unsets inherited `UNREADABLE_ROWS_*` settings, so it cannot carry this control mode.
+The unmodified native proof uses neither scratch patch nor this mode.
 Without the read check of the comment edit's worker (`requireCommentReads` in `editCommentAs`, `packages/envoy/internal/dispatch/api/comment_actions.go`), `hidden-rows` fails on PATCH `/api/v1/comments/{id}` for the browser, the personal token and the restricted member's token, each hidden comment answered 403 NOT_AUTHOR naming its author.
 The same build fails `TestUnreadableRowsLiveTester` in the same `go test`: `hidden/v1-comment-edit` fails for the browser and the personal token, the private project's comment answered 403 NOT_AUTHOR where an id that no row holds answers 404 NOT_FOUND, and the FAIL line names both tests.
 Without the read check of the approve-only gate (`readSightRow` in `approveOnlyAskAnswerRefusal`, `approve_policy.go`), `hidden-rows` fails on POST `/api/v1/asks/{id}/answer` and PUT `/api/v2/asks/{id}/state` answered for the approve-only token under an Idempotency-Key, each hidden question answered 403 APPROVE_ONLY_TOKEN naming the ask's kind.

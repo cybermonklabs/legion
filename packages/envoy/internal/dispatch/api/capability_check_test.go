@@ -25,6 +25,8 @@ import (
 var writeStatement = regexp.MustCompile(
 	`\b(?:insert into|delete from|merge into|truncate)\b|\bupdate [a-z_."]+(?: (?:as )?[a-z_]+)? set\b`)
 
+var capabilityLockStatement = regexp.MustCompile(`\b(?:pg_advisory\w*|owner_lock)\b|\bfor\s+(?:(?:no\s+key|key)\s+)?(?:update|share)\b|^\s*lock\b`)
+
 func TestTheCapabilityRouteNamesNoDeclarationForAToolTheCatalogueLeavesOut(t *testing.T) {
 	t.Parallel()
 	rig := newCapabilityRig(t, testServerOptions{})
@@ -289,20 +291,43 @@ func TestAnIdempotencyKeyOnACapabilityCheckStoresNothing(t *testing.T) {
 	}
 }
 
-var callerResolutionWrites = []resolutionWrite{
-	{table: "dpop_proofs", columns: []string{"expires_at", "htu", "jti"}},
-	{table: "agent_tokens", columns: []string{"last_used_at"}},
-	{table: "agent_read_tokens", columns: []string{"last_used_at"}},
-	{table: "people", columns: []string{"last_request_at"}},
-	{table: "people", columns: []string{"confirmed_at", "refresh_token"}},
-	{table: "user_sessions", columns: []string{"generation", "login"}},
-}
-
 var sessionTieStatement = sync.OnceValue(func() string {
 	var sent statementRecorder
 	_ = access.TieSession(context.Background(), &sent, "", "")
 	return normalizedStatement(sent.sql)
 })
+
+var sessionMoveStatement = sync.OnceValue(func() string {
+	var sent statementRecorder
+	_, _ = currentSessionMove(context.Background(), &sent, "")
+	return normalizedStatement(sent.sql)
+})
+
+var callerResolutionStatements = []string{
+	normalizedStatement(`select generation from user_sessions where login = $1`),
+	normalizedStatement(`select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`),
+	normalizedStatement(`
+		select id::text, name, owner, scopes, projects, revoked_at is not null, expires_at, expires_at - now(),
+		       last_used_at is null or last_used_at < now() - interval '1 minute', false
+		from agent_tokens
+		where token_hash = $1
+		union all
+		select id::text, name, owner, scopes, null::text[], revoked_at is not null, expires_at, expires_at - now(),
+		       last_used_at is null or last_used_at < now() - interval '1 minute', true
+		from agent_read_tokens
+		where token_hash = $1`),
+	normalizedStatement(`insert into dpop_proofs (jti, htu, expires_at) values ($1, $2, $3)
+		on conflict (jti, htu) do update set expires_at = excluded.expires_at
+		where dpop_proofs.expires_at <= coalesce($4::timestamptz, now())
+		returning true`),
+	normalizedStatement(`update agent_tokens ` + agentTokenUse),
+	normalizedStatement(`update agent_read_tokens ` + agentTokenUse),
+	normalizedStatement(`update people set last_request_at = now() where email = $1
+		and (last_request_at is null or last_request_at < now() - interval '1 hour')`),
+	normalizedStatement(`update people set refresh_token = $2, confirmed_at = now() where email = $1`),
+	normalizedStatement(`update people set refresh_token = $2, confirmed_at = now() where email = $1
+		and sub is not distinct from $3`),
+}
 
 var personRecordStatement = regexp.MustCompile(`(?is)^\s*with\s+stale\s+as\s*\(\s*update\s+people\s+set\s+last_request_at\s*=\s*now\(\)\s+where\s+email\s*=\s*\$1\s+and\s+\(last_request_at\s+is\s+null\s+or\s+last_request_at\s*<\s*now\(\)\s*-\s*interval\s+'1 hour'\)\s+returning\s+1\s*\)\s*` +
 	`insert\s+into\s+people\s*\(\s*email\s*,\s*last_request_at\s*\)\s+select\s+\$1\s*,\s*now\(\)\s+where\s+not\s+exists\s*\(\s*select\s+1\s+from\s+stale\s*\)\s+on\s+conflict\s*\(\s*email\s*\)\s+do\s+nothing\s*$`)
@@ -325,66 +350,10 @@ func checkBegins(statements []capabilityStatement) int {
 	})
 }
 
-type resolutionWrite struct {
-	table   string
-	columns []string
-}
-
-var (
-	insertedColumns = regexp.MustCompile(`^insert into (?:public\.)?(\w+)(?: as \w+)? \(([^)]*)\)`)
-	updatedColumns  = regexp.MustCompile(`^update (?:public\.)?(\w+)(?: as \w+)? set (.*?)(?: where | returning |$)`)
-	conflictColumns = regexp.MustCompile(` do update set (.*?)(?: where | returning |$)`)
-)
-
-func callerResolutionWrite(sql string) bool {
+func callerResolutionStatement(sql string) bool {
 	normalized := normalizedStatement(sql)
-	if normalized == sessionTieStatement() || personRecordStatement.MatchString(sql) {
-		return true
-	}
-	var table string
-	var columns []string
-	if match := insertedColumns.FindStringSubmatch(normalized); match != nil {
-		table = match[1]
-		for _, column := range strings.Split(match[2], ",") {
-			columns = append(columns, strings.TrimSpace(column))
-		}
-		if conflict := conflictColumns.FindStringSubmatch(normalized); conflict != nil {
-			columns = append(columns, assignedColumns(conflict[1])...)
-		}
-	} else if match := updatedColumns.FindStringSubmatch(normalized); match != nil {
-		table, columns = match[1], assignedColumns(match[2])
-	} else {
-		return false
-	}
-	slices.Sort(columns)
-	columns = slices.Compact(columns)
-	return slices.ContainsFunc(callerResolutionWrites, func(write resolutionWrite) bool {
-		return write.table == table && slices.Equal(write.columns, columns)
-	})
-}
-
-func assignedColumns(list string) []string {
-	var columns []string
-	depth, start := 0, 0
-	assigned := func(assignment string) {
-		column, _, _ := strings.Cut(strings.TrimSpace(assignment), "=")
-		columns = append(columns, strings.TrimSpace(column))
-	}
-	for index, char := range list {
-		switch char {
-		case '(':
-			depth++
-		case ')':
-			depth--
-		case ',':
-			if depth == 0 {
-				assigned(list[start:index])
-				start = index + 1
-			}
-		}
-	}
-	assigned(list[start:])
-	return columns
+	return normalized == sessionTieStatement() || normalized == sessionMoveStatement() ||
+		personRecordStatement.MatchString(sql) || slices.Contains(callerResolutionStatements, normalized)
 }
 
 func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {

@@ -14,7 +14,9 @@ var walkStops = map[string]WalkStop{
 	"api.goingRouteMutation.keepIssue":         {Kind: Holds, Reason: noGoingMutationReason},
 	"api.goingRouteMutation.checkFollower":     {Kind: Holds, Reason: noGoingMutationReason},
 	"api.goingRouteMutation.keepFollower":      {Kind: Holds, Reason: noGoingMutationReason},
-	"api.server.goingIssueCommit":              {Kind: Holds, Reason: noGoingMutationReason},
+	"api.server.goingIssueCommit": {Kind: Holds, Reason: "createIssueFrom and both writeIssueAttempt commit paths construct their local " +
+		"CommitReading callback only for a non-nil goingMutation; an ordinary step passes nil, and this helper also returns before loadIssue " +
+		"or keepIssue where its mutation is nil. " + noGoingMutationReason},
 	"api.server.asOfGate":                      {Kind: Holds, Reason: "it answers an as_of query, which the going call never sends"},
 	"api.server.optionalActor":                 {Kind: Holds, Reason: "the caller's own resolution, which runs for the capability request itself"},
 	"api.server.queueIssueComment": {Kind: Holds, Reason: "the comment a write of this process leaves on an issue, at a visibility the code fixes: on a route a step can be " +
@@ -177,10 +179,10 @@ var siteStops = map[string]map[string]SiteStop{
 		"(accesslog.ClosedByClient)"}},
 	"api.server.answerIssueWrite":                 {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.answerMessageDelivery":            {"": {Count: 12, Reason: unreadOriginsReason}},
-	"api.server.applyEdits":                       {"": {Count: 11, Reason: unreadOriginsReason}},
+	"api.server.applyEdits":                       {"": {Count: 12, Reason: unreadOriginsReason}},
 	"api.server.changeIssueStatusFrom":            {"": {Count: 2, Reason: unreadOriginsReason}},
 	"api.server.claimCycle":                       {"": {Count: 1, Reason: unreadOriginsReason}},
-	"api.server.commentActionAs":                  {"": {Count: 20, Reason: unreadOriginsReason}},
+	"api.server.commentActionAs":                  {"": {Count: 22, Reason: unreadOriginsReason}},
 	"api.server.deleteCommentAs":                  {"": {Count: 12, Reason: unreadOriginsReason}},
 	"api.server.deleteMessageAs":                  {"": {Count: 5, Reason: unreadOriginsReason}},
 	"api.server.editCommentAs":                    {"": {Count: 7, Reason: unreadOriginsReason}},
@@ -308,9 +310,9 @@ var unreadOrigins = map[string]string{
 		"structs (decodeAttributes), none of whose fields has an unmarshal method, which writeHandlerError maps none of",
 	"call github.com/google/go-github/v93/github.Client.Do":         githubappReason,
 	"call github.com/google/go-github/v93/github.Client.NewRequest": githubappReason,
-	"call github.com/jackc/pgx/v5.Rows.Scan": "the Scan of a row of a Query (refs.loadReasoningNodes), which answers pgx's own scan and decode " +
-		"errors and never pgx.ErrNoRows, into destinations of built-in types and model fields, of which the module declares no Scan method: " +
-		"writeHandlerError maps none of them",
+	"call github.com/jackc/pgx/v5.Rows.Scan": "the Scan of a row of a Query (refs.loadReasoningNodes and api.scanCommentSideTables), which answers " +
+		"pgx's own scan and decode errors and never pgx.ErrNoRows, into destinations of built-in types, model fields with no Scan method, and " +
+		"pgtype.Bool, whose Scan returns only its own conversion error: writeHandlerError maps none of them",
 	"call github.com/jackc/pgx/v5/pgxpool.NewWithConfig": "pgxpool's refusal of its config, puddle's errors.New of a MaxSize below one: it " +
 		"connects nowhere, since its idle connections are made on a goroutine of its own, so it runs no connect hook of the module, and " +
 		"writeHandlerError maps none of it",
@@ -413,12 +415,6 @@ var unreadOrigins = map[string]string{
 		"declares no Scan method: pgx's own scan and decode errors, and SQLSTATE XX001 wrapped in versions.ErrCorruptVersion, which " +
 		"writeHandlerError maps none of; pgx.ErrNoRows, a version no row holds, the origin pins hold under the stop of each holder, whose " +
 		"reason gives why the version it reads stands (docs.Service.ClosedIssueVersions)",
-	"row q.QueryRow(ctx, `select generation from user_sessions where login = $1`, login)": "CurrentSessionGenerationOn reads one int64 from the " +
-		"caller's queryer and consumes pgx.ErrNoRows as found false; what remains is pgx's scan or database error, which writeHandlerError maps " +
-		"to no refusal",
-	"row q.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email)": "MembershipOn " +
-		"reads the caller's membership into nullable strings, a duration and a string, consumes pgx.ErrNoRows as found false and drops seal.open's " +
-		"error after logging it; what remains is pgx's scan or database error, which writeHandlerError maps to no refusal",
 	"row the census cannot follow": "the Scan of a pgx.Rows of a Query, or of the pgx.CollectableRow pgx.CollectRows hands its callback, that each " +
 		"holder passes as the row: it answers pgx's own scan and decode errors and never pgx.ErrNoRows, into destinations of built-in and model " +
 		"types, of which the module declares no Scan method",

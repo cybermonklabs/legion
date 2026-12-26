@@ -555,10 +555,35 @@ var builtReads = map[SiteKey]BuiltRead{
 	{Function: "api.queryAskReads", Form: "Query", Ordinal: 1}: {Code: "f8272f79fc13eef5",
 		Reason: "it reads the asks of an issue, a document or a thread page: the select of inboxsql.AskReadColumns from inboxsql.AskReadFrom " +
 			"(inbox/inboxsql/asks.go) each readerIssueAsksQuery and readerArtifactAsksQuery variable (asks.go), the open and answered ones with " +
-			"asks.NodeStateOf's state, queryDocumentIssueAsks's select of the issue's asks of one document, filtered by asks.NodeStateOf's state " +
-			"(asks.go), and askThreadRowsQuery (thread_pages.go) hold. Their reader-scope column is refs.ScopeColumn's select expression; " +
-			"asks.answerKindsList quotes each answer kind AnswerKinds names, a list of constants, so the text is a select whatever that leaf holds",
-		Leaves: []string{"strings.Join of a slice that is no literal in " + dispatchPath + "/asks.answerKindsList"}},
+			"asks.NodeStateOf's state, documentIssueAsksQuery's select of the issue's asks of one document, filtered by asks.NodeStateOf's state " +
+			"(asks.go), and askThreadRowsQuery (thread_pages.go) hold. Their reader-scope column is refs.ScopeColumn's select expression. " +
+			"scopeVisibleAt supplies VisibleKind alone to scopeVisibility.of and scopeVisibility.and: visibleWhere builds a scalar select, " +
+			"comparison.authorIs builds boolean comparisons through graphstore's author SQL helpers, and notStaleOfLiteralKind builds true or " +
+			"StaleSQL's exists over standingWalkSQL's recursive select. StoredKindOf and storedKindSQL use the registry's literal kind rewrites; " +
+			"QuoteLiterals quotes the standing kinds. commentStepTests supplies only these predicates to commentScopeWalk's select columns " +
+			"and where clauses. The entry pins those builders behind the function-valued and multi-result leaves. " +
+			"asks.answerKindsList quotes each answer kind AnswerKinds names, a list of constants, so the text is a select whatever those leaves hold",
+		Functions: []string{
+			dispatchPath + "/refs.scopeVisibility.and", dispatchPath + "/refs.scopeVisibility.of", dispatchPath + "/refs.commentStepTests",
+			dispatchPath + "/refs.VisibleKind", dispatchPath + "/refs.visibleWhere", dispatchPath + "/refs.StoredKindOf",
+			dispatchPath + "/refs.comparison.authorIs", dispatchPath + "/refs.notStaleOfLiteralKind",
+			dispatchPath + "/refs.StaleSQL", dispatchPath + "/refs.standingWalkSQL", dispatchPath + "/refs.CurrentFarEndSQL",
+			dispatchPath + "/refs.storedKindSQL",
+			dispatchPath + "/graphstore.AuthorIsSQL", dispatchPath + "/graphstore.AuthorKeySQL",
+			dispatchPath + "/graphstore.BoundAuthorKeySQL", dispatchPath + "/graphstore.authorSQL", dispatchPath + "/graphstore.authorKeySQL",
+			dispatchPath + "/graphstore.AuthorCredentialIsSQL", dispatchPath + "/graphstore.namesCredentialSQL",
+			dispatchPath + "/graphstore.authorNameSQL", dispatchPath + "/graphstore.actingCredentialSQL",
+			dispatchPath + "/graphstore.AddressKindSQL", dispatchPath + "/graphstore.FindingIDSQL",
+			dispatchPath + "/graphstore.CurrentTupleRead", dispatchPath + "/graphstore.CurrentTupleReadIn",
+			dispatchPath + "/store.QuoteLiterals", dispatchPath + "/store.QuoteLiteral",
+		},
+		Leaves: []string{
+			"strings.Join of a slice that is no literal in " + dispatchPath + "/asks.answerKindsList",
+			"the call visible in " + dispatchPath + "/refs.scopeVisibility.and",
+			"the call visible in " + dispatchPath + "/refs.scopeVisibility.of",
+			"the local commentVisible, which a result of a call gives in " + dispatchPath + "/refs.commentScopeWalk",
+			"the local specVisible, which a result of a call gives in " + dispatchPath + "/refs.commentScopeWalk",
+		}},
 	{Function: "refs.QueueAskBacklinkCounts", Form: "Queue", Ordinal: 1}: {Code: "113ecc2554b22a1c",
 		Reason: "it counts the edges into each asked ask: a select of the count backlink_counts stores for each ask whose row is exact, and, behind a " +
 			"filter on the stored rows, the live count backlinkCountStatement builds for every other (keptAskCountStatementWith, kept_counts.go), a " +

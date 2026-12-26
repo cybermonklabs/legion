@@ -159,21 +159,25 @@ func (s *server) resolveResultCheckForStep(ctx context.Context, q queryer, calle
 		return s.resolveCheckRows(ctx, q, key, caller.project, value)
 	}
 	read, readErr := s.resolveCheckRows(withHeldViewer(ctx, caller.viewer), q, key, caller.project, value)
-	var readRefusal *apiError
-	if readErr != nil && !errors.As(readErr, &readRefusal) {
-		return resolvedCheck{}, readErr
+	var readRefusal handlerRefusal
+	if readErr != nil {
+		readRefusal = s.handlerRefusalOf(nil, readErr)
+		if readRefusal.status >= http.StatusInternalServerError {
+			return resolvedCheck{}, readErr
+		}
 	}
 	check, err := s.resolveCheckRows(ctx, q, key, caller.project, value)
 	if readErr == nil && err == nil && read.checkBlockRef == check.checkBlockRef {
 		return check, nil
 	}
-	var refusal *apiError
-	if errors.As(err, &refusal) && readRefusal != nil && *refusal == *readRefusal {
-		return resolvedCheck{}, readErr
-	}
-	var unreadable *unreadableCheckVersion
-	if err != nil && refusal == nil && !errors.As(err, &unreadable) {
-		return resolvedCheck{}, err
+	if err != nil {
+		refusal := s.handlerRefusalOf(nil, err)
+		if refusal.status >= http.StatusInternalServerError {
+			return resolvedCheck{}, err
+		}
+		if readErr != nil && refusal == readRefusal {
+			return resolvedCheck{}, readErr
+		}
 	}
 	return resolvedCheck{}, errStepTargetUnreadable
 }

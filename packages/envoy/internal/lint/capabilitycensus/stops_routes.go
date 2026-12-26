@@ -372,14 +372,16 @@ var issuePatchCommitStop = RouteStop{Kind: Holds, Reason: "the ledger's commit o
 	"whose settlement can open the issue's first ask (issueAskStatesAtCall), and which write nothing where neither holds, but for an edit that " +
 	"no stored row shows yet, which is outside the check; of the close's sweep of its asks' blocks, which runs once the close has committed " +
 	"and logs its failure, so it is never the call's answer (sweepClosedIssueAsks); of a status change's comment of Dispatch's system actor, " +
-	"which has no anchor and writes no document (statusChangeRun.finish, queueIssueComment); CommitReading's callback is nil without a " +
-	"command-run mutation (goingIssueCommit), so an ordinary step adds no read there; and " + newerContentReason + "; " + ledgerPublishReason,
+	"which has no anchor and writes no document (statusChangeRun.finish, queueIssueComment); writeIssueAttempt constructs each CommitReading " +
+	"callback as a local literal only for a non-nil command-run mutation, and each literal calls goingIssueCommit with the commit transaction, " +
+	"so an ordinary step passes nil and adds no read there; and " + newerContentReason + "; " + ledgerPublishReason,
 	Facts: ledgerPublishFacts}
 
 var issueCreateCommitStop = RouteStop{Kind: Holds, Reason: "it commits an empty document for a create whose body holds no spec, which it " +
 	"cannot refuse, and for one whose body holds a spec the spec's seed, whose refusals the judge answers at-call with this commit " +
-	"(judgeIssueCreateWrite, which names docs.Service.SeedText and docs.Ledger.Commit); CommitReading's callback is nil without a command-run " +
-	"mutation (goingIssueCommit), so an ordinary step adds no read there; and " + newerContentReason + "; " + ledgerPublishReason,
+	"(judgeIssueCreateWrite, which names docs.Service.SeedText and docs.Ledger.CommitReading); createIssueFrom constructs its CommitReading " +
+	"callback as a local literal only for a non-nil command-run mutation, and the literal calls goingIssueCommit with the commit transaction, " +
+	"so an ordinary step passes nil and adds no read there; and " + newerContentReason + "; " + ledgerPublishReason,
 	Facts: ledgerPublishFacts}
 
 var commentNodeWrites = map[string]RouteStop{

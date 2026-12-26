@@ -817,7 +817,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 				return issueWriteResult{}, err
 			}
 		}
-		if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
+		var keep func(context.Context, pgx.Tx) error
+		if mutation != nil {
+			keep = func(ctx context.Context, tx pgx.Tx) error {
+				return s.goingIssueCommit(ctx, tx, mutation, "field", before, key, http.StatusOK)
+			}
+		}
+		if err := ledger.CommitReading(ctx, keep); err != nil {
 			return issueWriteResult{}, err
 		}
 		return issueWriteResult{issue: before, advice: advice, previousLastSeq: before.LastSeq, needsChange: needsChange}, nil
@@ -1051,7 +1057,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
+	var keep func(context.Context, pgx.Tx) error
+	if mutation != nil {
+		keep = func(ctx context.Context, tx pgx.Tx) error {
+			return s.goingIssueCommit(ctx, tx, mutation, "field", before, key, http.StatusOK)
+		}
+	}
+	if err := ledger.CommitReading(ctx, keep); err != nil {
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
 	after.LastSeq = appendedIssueLastSeq(key, appended)
