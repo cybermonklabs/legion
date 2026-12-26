@@ -244,7 +244,12 @@ import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
 import { usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
-import { type InboxNarrowing, useRememberedView, withRemembered } from "./remembered-view";
+import {
+  type InboxNarrowing,
+  narrowingOf,
+  useRememberedView,
+  withRemembered,
+} from "./remembered-view";
 import { ReadingPane } from "./ReadingPane";
 import { type HeadReviews, HeadReviewsContext } from "./ReadingPaneHead";
 import {
@@ -1634,7 +1639,10 @@ function InboxBody({
       const owner = remembered ? viewer : savedBy;
       const fields = owner === savedBy ? (savedEntry.inboxRememberedFields ?? []) : [];
       const changed = remembered
-        ? changedInboxViewFields(buildInboxPath(filter).slice(1), buildInboxPath(next).slice(1))
+        ? changedInboxViewFields(
+            buildInboxPath(narrowingOf(filter)).slice(1),
+            buildInboxPath(narrowingOf(next)).slice(1)
+          )
         : [];
       const state =
         owner === undefined
@@ -4365,6 +4373,8 @@ function InboxBody({
               answeredBy: undefined,
               assignees: undefined,
               filters: undefined,
+              group: filter.group ?? (rememberedView.group === undefined ? undefined : groupBy),
+              sort: filter.sort ?? (rememberedView.sort === undefined ? undefined : sort),
             },
             { assignees: undefined, filters: undefined }
           );
@@ -4458,7 +4468,12 @@ function InboxBody({
         label: "Sort by",
         onChange: (next) => {
           const picked = pick(INBOX_SORTS, next);
-          if (picked !== undefined) changeView({ ...filter, sort: picked }, { sort: picked });
+          if (picked !== undefined) {
+            changeView(
+              { ...filter, sort: picked === "newest" ? undefined : picked },
+              { sort: picked }
+            );
+          }
         },
         options: menuOptions(INBOX_SORTS, SORT_LABELS),
         value: sort,
@@ -4468,7 +4483,12 @@ function InboxBody({
         label: "Group by",
         onChange: (next) => {
           const picked = pick(INBOX_GROUP_BYS, next);
-          if (picked !== undefined) changeView({ ...filter, group: picked }, { group: picked });
+          if (picked !== undefined) {
+            changeView(
+              { ...filter, group: picked === "priority" ? undefined : picked },
+              { group: picked }
+            );
+          }
         },
         options: menuOptions(INBOX_GROUP_BYS, GROUP_LABELS),
         value: groupBy,

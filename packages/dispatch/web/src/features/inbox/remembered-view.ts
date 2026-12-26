@@ -21,7 +21,14 @@ const VIEW_PARAMS = [
 
 export function narrowingOf(route: InboxRoute): InboxNarrowing {
   const { assignees, filters, group, sort } = route;
-  return parseInboxSearch(buildInboxPath({ assignees, filters, group, sort }).slice(1));
+  return parseInboxSearch(
+    buildInboxPath({
+      assignees,
+      filters,
+      group: group === "priority" ? undefined : group,
+      sort: sort === "newest" ? undefined : sort,
+    }).slice(1)
+  );
 }
 
 export function withRemembered(
@@ -37,6 +44,8 @@ export function withRemembered(
     route.q !== undefined ||
     route.show !== undefined ||
     route.answeredBy !== undefined ||
+    route.sort !== undefined ||
+    route.group !== undefined ||
     Object.keys(narrowingOf(route)).length !== 0
   ) {
     return route;
