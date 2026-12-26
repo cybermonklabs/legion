@@ -761,7 +761,7 @@ var scopedCommentSideTablesQuery = `
 	union all
 	select ` + inboxsql.CommentMentionColumns + `, true, null::text, null::text, null::boolean
 	from comment_mentions
-	where comment_id = any($1::uuid[]) and ` + inboxsql.CommentMentionAtCut + `
+	where comment_id = any($1::uuid[]) and ($2::timestamptz is null or added_at <= $2)
 	union all
 	select ` + commentScopeRowColumns + `, null::boolean, ids.body_scope, ids.block_scope,
 		` + refs.CommentScopesReaderBound("ids.id", "ids.replies_to_block") + `
