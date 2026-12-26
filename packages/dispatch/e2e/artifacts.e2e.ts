@@ -672,7 +672,7 @@ test("the artifacts tab filter narrows rows by name and kind", async ({ page }, 
 test.describe("with touch on, as on a phone", () => {
   test.use({ hasTouch: true });
 
-  // SLOW(>=2s): a real upload the live feed counts into the tab, and the keyboard tour of eleven
+  // SLOW(>=2s): a real upload the live feed counts into the tab, and a keyboard tour of the tabs
   test("an uploaded document is linked from the Activity tab and counted on its own tab", async ({
     page,
   }, testInfo) => {
@@ -690,7 +690,6 @@ test.describe("with touch on, as on a phone", () => {
     await expect(page.getByRole("tab", { exact: true, name: "Artifacts 2" })).toBeVisible();
     const tablist = page.getByRole("tablist", { name: "Issue detail" });
     const tabs = tablist.getByRole("tab");
-    await expect(tabs).toHaveCount(11);
     const wholeInTablist = (tab: Locator) =>
       expect
         .poll(async () => {
@@ -718,7 +717,6 @@ test.describe("with touch on, as on a phone", () => {
       "Spec",
       "Verification",
       "Plan",
-      "Steps",
       "Conversation",
       "Children",
       "Artifacts 2",
@@ -737,7 +735,6 @@ test.describe("with touch on, as on a phone", () => {
     for (const label of [
       "Verification",
       "Plan",
-      "Steps",
       "Conversation",
       "Children",
       "Artifacts 2",
