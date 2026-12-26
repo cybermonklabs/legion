@@ -179,6 +179,7 @@ go_test(
     ],
     data = glob(["testdata/page-scenario/**"]) + ["routes-polls.txt"],  # keep
     embed = [":loadtest_lib"],
+    deps = ["//packages/envoy/internal/testwait"],
 )
 
 # gazelle:exclude main_test.go

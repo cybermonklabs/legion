@@ -569,8 +569,10 @@ func scopedReadInventory() []scopedRead {
 			target: func(f *scopedReadFixture) string { return "/api/v1/issues/" + f.target + "/references" },
 			texts:  []scopedTextAt{{path: "links[].node"}, {path: "linked_from[].node"}}, expect: mentioning, etag: true},
 		{route: "/api/v1/issues/{key}/references", form: "linked from", kinds: every(),
-			target: func(f *scopedReadFixture) string { return "/api/v1/issues/" + f.target + "/references?direction=in&limit=200" },
-			texts:  []scopedTextAt{{path: "items[].row.node"}}, expect: mentioning, etag: true},
+			target: func(f *scopedReadFixture) string {
+				return "/api/v1/issues/" + f.target + "/references?direction=in&limit=200"
+			},
+			texts: []scopedTextAt{{path: "items[].row.node"}}, expect: mentioning, etag: true},
 		{route: "/api/v2/issues/{key}/references", form: "linked from", kinds: every(),
 			target: func(f *scopedReadFixture) string {
 				return "/api/v2/issues/" + f.target + "/references?relation=linked_from&limit=200"
