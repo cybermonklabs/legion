@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -18,33 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// allPublicVolatile is the members of a GET row's answer, beside its drive's own volatile members,
-// in which two servers' answers on one state differ: each delivery read stamps the moment it
-// computed its answer, at /api/v1 and at /api/v2 alike. The read drive reads each of these rows once
-// a world, so its drives name no such member.
-var allPublicVolatile = map[string][]volatileMember{
-	"GET /api/v1/delivery/timeline": {{"measures.computed_at", readTime}},
-	"GET /api/v1/delivery/measures": {{"computed_at", readTime}},
-	"GET /api/v1/delivery/pipeline": {{"computed_at", readTime}},
-	"GET /api/v2/delivery/timeline": {{"measures.computed_at", readTime}},
-	"GET /api/v2/delivery/measures": {{"computed_at", readTime}},
-	"GET /api/v2/delivery/pipeline": {{"computed_at", readTime}},
-}
-
-// allPublicPair is the two servers TestAllPublicDeploymentUnchanged compares on one seeded
-// database: the baseline, whose request store sends the viewer's settings as the owner and so
-// meets no policy (storetest.RequestAsOwner), and the server production builds, whose request
-// store runs as dispatch_app (storetest.Request, as buildTestServer builds it).
 type allPublicPair struct {
 	baseline, request *rlsServer
 }
 
-// newAllPublicPair builds the pair on the drive world's database, each from the drive rig's own
-// dependencies with its two stores replaced, so both serve the GitHub, the listener, the broker and
-// the identity the world was written with, and neither holds what the rig's own server kept in
-// memory while it seeded. NewDeps builds the merge bot's records on the request store, so each
-// server's are built again on its own: the baseline sends no statement through the rig's request
-// store, which runs as dispatch_app.
 func newAllPublicPair(t *testing.T, world *driveWorld) allPublicPair {
 	t.Helper()
 	return newAllPublicPairOn(t, world.rig.deps, world.raw)
@@ -71,16 +47,6 @@ func newAllPublicPairOn(t *testing.T, shared Deps, system *store.Store) allPubli
 	}
 }
 
-// TestAllPublicDeploymentUnchanged: in a deployment with no private project and no limited member,
-// the server on the request store answers every GET row of the table as a server whose request
-// store meets no policy answers it on the same state. The state is the read drive's seeded store
-// (newDriveWorld), every kind of state a GET row reads. Each row is read at its drive's target
-// (readRowDrives, getWriteDrives) with the drive's writing token, from the baseline and then from
-// the request store's server, each server's work awaited after its read, in the order the GETs
-// that write need (sendOrder). It fails, naming the row, for a row whose two answers differ in
-// status or in any member but those its drive and allPublicVolatile name; for a row whose baseline
-// answers another status than its drive reads, since two refusals alike prove nothing; and for a
-// GET row with no drive.
 func TestAllPublicDeploymentUnchanged(t *testing.T) {
 	t.Parallel()
 	world := newDriveWorld(t)
@@ -103,7 +69,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 	if len(names) == 0 {
 		t.Fatal("the server mounts no GET row with a drive, so the walk compared nothing")
 	}
-	for _, name := range sendOrder(t, names, drives) {
+	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
 			drive := drives[name]
 			target := world.fill(t, drive.target)
@@ -115,7 +81,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 				t.Fatalf("%s at %s: the baseline answered %d %s, and the drive's state answers %d, so the comparison proves nothing",
 					name, target, baseline.Code, cutBody(baseline.Body.String()), want)
 			}
-			if difference := allPublicDifference(request, baseline, append(slices.Clone(drive.volatile), allPublicVolatile[name]...)); difference != "" {
+			if difference := allPublicDifference(request, baseline, drive.volatile); difference != "" {
 				t.Errorf("%s at %s: %s", name, target, difference)
 			}
 		})
