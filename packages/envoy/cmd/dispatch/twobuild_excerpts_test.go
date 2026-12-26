@@ -141,13 +141,15 @@ func (s *excerptSide) startIndexDrain(t *testing.T, release func(), sameSource b
 func (s *excerptSide) rebuildRefs(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
-	cmd := exec.CommandContext(testwait.Context(t), s.binary.path, "rebuild-refs")
+	ctx := testwait.Context(t)
+	admission := newTwoBuildRebuildAdmission(t, ctx, s.binary)
+	cmd := exec.CommandContext(ctx, s.binary.path, "rebuild-refs")
 	cmd.Dir = home
 	cmd.Env = []string{
 		"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home,
 		"DATABASE_URL=" + s.databaseURL, "DISPATCH_SERVER_URL=" + referenceServerURL,
 	}
-	output, err := runTwoBuildCommand(t, s.binary, cmd)
+	output, err := runTwoBuildRebuildCommand(t, s.binary, cmd, admission)
 	if err != nil {
 		t.Fatalf("%s: rebuild-refs: %v\n%s", s.name, err, output)
 	}

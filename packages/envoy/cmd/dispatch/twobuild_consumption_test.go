@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -286,6 +288,169 @@ func runTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.C
 	output, runErr := command.CombinedOutput()
 	recordTwoBuildCommand(t, binary, file, command)
 	return output, runErr
+}
+
+type twoBuildRebuildAdmission struct {
+	context      context.Context
+	origin       time.Time
+	binary       twoBuildExecutable
+	test         string
+	invocationID string
+	directory    string
+	bindings     map[string]string
+}
+
+func newTwoBuildRebuildAdmission(t *testing.T, ctx context.Context, binary twoBuildExecutable) *twoBuildRebuildAdmission {
+	t.Helper()
+	if os.Getenv("I7396_REBUILD_ADMISSION") != "1" || t.Name() != "TestEachBuildAloneAnswersTheReferencesRoutesAlike" {
+		return nil
+	}
+	admission := &twoBuildRebuildAdmission{
+		context: ctx, origin: time.Now(), binary: binary, test: t.Name(),
+		invocationID: uuid.NewString(), bindings: make(map[string]string),
+	}
+	entry := admission.snapshot("context-entry", nil, nil, nil)
+	for _, name := range []string{
+		"I7396_REBUILD_INTEGRATED_HEAD", "I7396_REBUILD_INTEGRATED_TREE",
+		"I7396_REBUILD_TWIN_HEAD", "I7396_REBUILD_TWIN_TREE",
+		"I7396_REBUILD_DIAGNOSTIC_HEAD", "I7396_REBUILD_DIAGNOSTIC_TREE",
+		"I7396_REBUILD_WRITER_DELTA_SHA256", "I7396_REBUILD_DIAGNOSTIC_DELTA_SHA256",
+		"I7396_REBUILD_SOURCE_MANIFEST_SHA256", "I7396_REBUILD_PREVIOUS_PIN",
+	} {
+		admission.bindings[name] = os.Getenv(name)
+	}
+	root := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if root == "" {
+		t.Log("rebuild admission diagnostic incomplete: TEST_UNDECLARED_OUTPUTS_DIR is absent or empty")
+		return nil
+	}
+	var err error
+	admission.directory, err = os.MkdirTemp(root, "twobuild-rebuild-admission-")
+	if err != nil {
+		t.Logf("rebuild admission diagnostic incomplete: %v", err)
+		return nil
+	}
+	admission.keepJSON(t, "context-entry.json", entry)
+	return admission
+}
+
+func runTwoBuildRebuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.Cmd, admission *twoBuildRebuildAdmission) ([]byte, error) {
+	t.Helper()
+	if admission == nil {
+		return runTwoBuildCommand(t, binary, command)
+	}
+	admission.keepJSON(t, "before-openTwoBuildCommand.json", admission.snapshot("before-openTwoBuildCommand", nil, command, nil))
+	file := openTwoBuildCommand(t, binary, command)
+	admission.keepJSON(t, "after-openTwoBuildCommand.json", admission.snapshot("after-openTwoBuildCommand", file, command, nil))
+	admission.keepJSON(t, "before-CombinedOutput.json", admission.snapshot("before-CombinedOutput", file, command, nil))
+	output, runErr := command.CombinedOutput()
+	admission.keepJSON(t, "after-CombinedOutput.json", admission.snapshot("after-CombinedOutput", file, command, runErr))
+	digest := sha256.Sum256(output)
+	outputRecord := map[string]any{
+		"schema": 1, "test": admission.test, "run_id": twoBuildConsumptionRun,
+		"invocation_id": admission.invocationID, "artifact": "combined-output.bin",
+		"bytes": len(output), "sha256": fmt.Sprintf("%x", digest), "persisted": false,
+	}
+	outputRecord["persisted"] = admission.keep(t, "combined-output.bin", output, os.O_CREATE|os.O_EXCL|os.O_WRONLY)
+	admission.keepJSON(t, "combined-output.json", outputRecord)
+	recordTwoBuildCommand(t, binary, file, command)
+	return output, runErr
+}
+
+func (admission *twoBuildRebuildAdmission) snapshot(boundary string, file *twoBuildFile, command *exec.Cmd, runErr error) map[string]any {
+	now := time.Now()
+	deadline, hasDeadline := admission.context.Deadline()
+	var absoluteDeadline *time.Time
+	var remaining *int64
+	if hasDeadline {
+		utc, nanos := deadline.UTC(), deadline.Sub(now).Nanoseconds()
+		absoluteDeadline, remaining = &utc, &nanos
+	}
+	executable := map[string]any{
+		"path": admission.binary.path, "stamp": admission.binary.stamp,
+		"earlier": admission.binary.earlier, "input": admission.binary.input,
+		"measurement": "unknown-before-openTwoBuildCommand", "sha256": nil,
+		"bytes": nil, "mode": nil, "mod_time_utc": nil, "file_system_identity": nil,
+	}
+	if file != nil {
+		executable["measurement"], executable["sha256"] = "openTwoBuildCommand-existing-measurement", file.sha256
+		executable["bytes"], executable["mode"] = file.info.Size(), file.info.Mode().String()
+		executable["mod_time_utc"] = file.info.ModTime().UTC()
+		executable["file_system_identity"] = file.info.Sys()
+	}
+	record := map[string]any{
+		"schema": 1, "test": admission.test, "run_id": twoBuildConsumptionRun,
+		"invocation_id": admission.invocationID, "parent_pid": os.Getpid(),
+		"parent_monotonic_origin_utc": admission.origin.UTC(), "elapsed_ns": now.Sub(admission.origin).Nanoseconds(),
+		"observed_utc": now.UTC(), "boundary": boundary, "deadline_present": hasDeadline,
+		"deadline_utc": absoluteDeadline, "signed_remaining_ns": remaining,
+		"context_error": twoBuildRebuildError(admission.context.Err()),
+		"executable":    executable, "test_binary_path": os.Args[0],
+		"supplied_bindings_not_byte_proof": admission.bindings,
+		"returned_error":                   twoBuildRebuildError(runErr), "returned": boundary == "after-CombinedOutput",
+		"command_present": command != nil,
+		"process_nil":     true, "pid": nil, "process_state_nil": true,
+		"exit_code": nil, "exited": nil, "success": nil, "process_state": nil,
+	}
+	if command != nil {
+		record["command_path"] = command.Path
+		if command.Process != nil {
+			record["process_nil"], record["pid"] = false, command.Process.Pid
+		}
+		if command.ProcessState != nil {
+			state := command.ProcessState
+			record["process_state_nil"], record["exit_code"] = false, state.ExitCode()
+			record["exited"], record["success"], record["process_state"] = state.Exited(), state.Success(), state.String()
+		}
+	}
+	return record
+}
+
+func twoBuildRebuildError(err error) any {
+	if err == nil {
+		return nil
+	}
+	return map[string]string{"type": fmt.Sprintf("%T", err), "text": err.Error()}
+}
+
+func (admission *twoBuildRebuildAdmission) keepJSON(t *testing.T, name string, record map[string]any) {
+	t.Helper()
+	body, err := json.Marshal(record)
+	if err != nil {
+		t.Logf("rebuild admission diagnostic incomplete: %v", err)
+		return
+	}
+	admission.keep(t, name, append(body, '\n'), os.O_CREATE|os.O_EXCL|os.O_WRONLY)
+}
+
+func (admission *twoBuildRebuildAdmission) keep(t *testing.T, name string, body []byte, flags int) bool {
+	t.Helper()
+	path := filepath.Join(admission.directory, name)
+	file, err := os.OpenFile(path, flags, 0o600)
+	if err == nil {
+		var n int
+		n, err = file.Write(body)
+		if err == nil && n != len(body) {
+			err = io.ErrShortWrite
+		}
+		err = errors.Join(err, file.Sync(), file.Close())
+	}
+	for _, path := range []string{admission.directory, filepath.Dir(admission.directory)} {
+		if err != nil {
+			break
+		}
+		var directory *os.File
+		directory, err = os.Open(path)
+		if err == nil {
+			err = errors.Join(directory.Sync(), directory.Close())
+		}
+	}
+	if err != nil {
+		t.Logf("rebuild admission diagnostic incomplete: %s: %v", name, err)
+		return false
+	}
+	t.Log(twoBuildEvidenceLine(filepath.Join(filepath.Base(admission.directory), name), body, true))
+	return true
 }
 
 func openTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.Cmd) *twoBuildFile { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
