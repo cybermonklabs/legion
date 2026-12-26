@@ -282,7 +282,6 @@ export interface ControlRowProps<TData = unknown> {
   readonly columns?: ColumnsMenuProps<TData>;
   readonly display?: DisplayMenuProps;
   readonly hint?: ViewPanelProps;
-  readonly lead?: ReactNode;
   readonly main?: BarActionProps;
   readonly narrowDisplayInMore?: boolean;
   readonly phone?: ControlRowPhone;
@@ -302,7 +301,6 @@ export function ControlRow<TData = unknown>({
   columns,
   display,
   hint,
-  lead,
   main,
   narrowDisplayInMore = false,
   phone,
@@ -693,7 +691,7 @@ export function ControlRow<TData = unknown>({
       {phone === undefined ? (
         <>
           {searchSlot}
-          <Slot>{lead}</Slot>
+          <Slot>{children?.("lead")}</Slot>
           {switchSlot}
           {segments === undefined ? null : (
             <span
@@ -719,7 +717,7 @@ export function ControlRow<TData = unknown>({
           onDismiss={() => setOptionsOpen(false)}
           role="dialog"
         >
-          {lead ?? children?.("lead")}
+          {children?.("lead")}
           {}
           <div className="flex flex-col items-start gap-2" ref={lineRef}>
             {switchSlot}

@@ -12,7 +12,8 @@ export function InboxCountBadge({
   if (count === 0) return null;
   return (
     <span
-      className={`rounded-full text-xs ${onScale ? "p-1" : "px-1.5 py-0.5"} ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
+      className={`rounded-full px-1.5 py-0.5 text-xs ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
+      data-inbox-count-on-scale={onScale ? "" : undefined}
     >
       {count}
     </span>

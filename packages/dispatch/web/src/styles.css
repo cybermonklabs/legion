@@ -684,6 +684,10 @@ html[data-issue-page-drawn] {
   font-size: 0.875rem;
 }
 
+[data-inbox-count-on-scale] {
+  padding: 4px;
+}
+
 .inbox-split-list {
   --inbox-mark-gutter: 1.25rem;
 }

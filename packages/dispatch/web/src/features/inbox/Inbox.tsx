@@ -1,4 +1,5 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
+import { Button } from "@legion/design/ui";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -312,7 +313,7 @@ const MARK_ALL_GLYPH = textGlyph("✓");
 /** **New message**'s glyph, drawn before its words and alone below 640 px of the bar's width,
  *  where its words stay its name. */
 const NEW_MESSAGE_GLYPH = (
-  <span aria-hidden="true" className="text-sm leading-none">
+  <span aria-hidden="true" className="text-sm">
     ✎
   </span>
 );
@@ -1643,7 +1644,11 @@ function InboxBody({
       columns ? (
         <div className={tightHead ? "mb-2" : "mb-4"} data-inbox-head="">
           <h1 className="sr-only">Inbox</h1>
-          {controls ?? <ControlRow lead={doneControl} search={pageSearch} searchGivesWay />}
+          {controls ?? (
+            <ControlRow search={pageSearch} searchGivesWay>
+              {(place) => (place === "lead" ? doneControl : null)}
+            </ControlRow>
+          )}
         </div>
       ) : phonePage ? null : (
         <h1 className="sr-only">Inbox</h1>
@@ -1651,7 +1656,7 @@ function InboxBody({
     ) : (
       <div className="mb-2 flex flex-nowrap justify-between gap-3" data-inbox-header-line="">
         <h2
-          className={`flex shrink-0 items-center text-base font-semibold ${textPrimaryOnSurface}`}
+          className={`flex shrink-0 items-center text-sm font-semibold ${textPrimaryOnSurface}`}
         >
           Inbox
         </h2>
@@ -1669,14 +1674,9 @@ function InboxBody({
         />
         <span className="flex shrink-0 items-center gap-2">
           <DoneControl done={done} onPress={toggleDone} />
-          <button
-            className={`min-h-11 shrink-0 rounded-lg px-3 text-sm font-medium ${textMutedOnSurface}`}
-            onClick={header.onClose}
-            ref={header.closeRef}
-            type="button"
-          >
+          <Button onClick={header.onClose} ref={header.closeRef} variant="ghost">
             Close
-          </button>
+          </Button>
         </span>
       </div>
     );
@@ -4664,7 +4664,6 @@ function InboxBody({
       chips={chips}
       clear={phonePage ? undefined : clearFilters}
       display={displayMenu}
-      lead={header.kind === "page" ? doneControl : undefined}
       main={{ icon: NEW_MESSAGE_GLYPH, label: "New message", onPress: onCompose }}
       narrowDisplayInMore
       phone={phonePage ? { label: "Inbox options" } : undefined}
@@ -4692,7 +4691,7 @@ function InboxBody({
             onOpenSearch={openPhoneSearch}
             searching={phoneSearching}
           />
-        ) : null
+        ) : header.kind === "page" ? doneControl : null
       }
     </ControlRow>
   );
