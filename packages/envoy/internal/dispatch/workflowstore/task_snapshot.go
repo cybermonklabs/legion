@@ -694,11 +694,21 @@ func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
 		pull, _ := w.legacyDeliveryPull(attempt)
 		return pull
 	}
+	pending := !attempt.identityChecked
+	if pending {
+		if _, ambiguous := w.namedDeliveryPull(attempt.ResultPullRequest()); ambiguous {
+			return nil
+		}
+	}
 	var match *TaskPull
 	for i := range w.PullRequests {
 		pull := &w.PullRequests[i]
 		if pull.repositoryID == attempt.pullRepositoryID && pull.pullRequestID == attempt.pullRequestID {
-			if pull.DeliveryMerge() != "" {
+			if pending {
+				if match != nil {
+					return nil
+				}
+			} else if pull.DeliveryMerge() != "" {
 				return pull
 			}
 			match = pull
@@ -719,8 +729,19 @@ func (w *TaskWorkflow) legacyDeliveryPull(attempt *TaskAttempt) (*TaskPull, *rep
 		return nil, nil
 	}
 	reported := attempt.ResultPullRequest()
-	if reported == nil {
+	match, ambiguous := w.namedDeliveryPull(reported)
+	if ambiguous {
+		return nil, reported
+	}
+	if match == nil || match.repositoryID <= 0 || match.pullRequestID <= 0 {
 		return nil, nil
+	}
+	return match, nil
+}
+
+func (w *TaskWorkflow) namedDeliveryPull(reported *report.ResultPullRequest) (*TaskPull, bool) {
+	if reported == nil {
+		return nil, false
 	}
 	var match *TaskPull
 	for i := range w.PullRequests {
@@ -729,14 +750,11 @@ func (w *TaskWorkflow) legacyDeliveryPull(attempt *TaskAttempt) (*TaskPull, *rep
 			continue
 		}
 		if match != nil {
-			return nil, reported
+			return nil, true
 		}
 		match = pull
 	}
-	if match == nil || match.repositoryID <= 0 || match.pullRequestID <= 0 {
-		return nil, nil
-	}
-	return match, nil
+	return match, false
 }
 
 func (attempt *TaskAttempt) ResultPullRequest() *report.ResultPullRequest {

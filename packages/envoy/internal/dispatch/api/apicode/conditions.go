@@ -49,6 +49,7 @@ var (
 	RunReportCallerWrong     = Condition{"caller is not the issue daemon or the launch's worker as required"}
 	RunReportAbsent          = Condition{"run, launch binding, or report receipt missing"}
 	RunReportDoesNotStand    = Condition{"launch is stale or the receipt state does not permit this write"}
+	RunReportPullUnproved    = Condition{"Dispatch cannot confirm the original repository and pull request IDs yet"}
 	BroadcastMissing         = Condition{"broadcast missing"}
 	PriorityMissing          = Condition{"priority missing"}
 	ResultMissing            = Condition{"result missing"}

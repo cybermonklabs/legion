@@ -1,13 +1,17 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -74,7 +78,7 @@ func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T
 				"commit": taskWorkflowHead, "body": "{}",
 			}
 			if tc.named {
-				body["pull_request"] = map[string]any{"repository": repo, "number": pull}
+				body["pull_request"] = map[string]any{"repository": repo, "number": pull, "repository_id": 31, "pull_id": pull}
 			}
 			response := rig.call(t, http.MethodPut, "/runs/"+attempt+"/report", worker, body)
 			if tc.delivered || !tc.named {
@@ -110,6 +114,207 @@ func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T
 			assertDelivery(false)
 			read("merged")
 			assertDelivery(tc.delivered)
+		})
+	}
+}
+
+func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) {
+	const repo, number, repositoryID = "acme/widgets", 70, int64(31)
+	pullID := testPullID(repositoryID, number)
+	for _, tc := range []struct {
+		name          string
+		ambiguous     bool
+		reused        bool
+		cached        bool
+		outage        bool
+		unidentified  bool
+		replaced      bool
+		stopped       bool
+		wantDelivered bool
+	}{
+		{name: "exact pull", wantDelivered: true},
+		{name: "unique observed pull", cached: true, wantDelivered: true},
+		{name: "outage and exact retry", outage: true, wantDelivered: true},
+		{name: "stop during outage", outage: true, stopped: true},
+		{name: "missing original identity", unidentified: true},
+		{name: "replacement returned by GitHub", replaced: true},
+		{name: "ambiguous attribution", ambiguous: true},
+		{name: "different repository at the same name", reused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newTaskWorkflowRig(t)
+			f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
+			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
+			seedExec(t, f.database, "record the protected default branch", `insert into merge_window_repositories
+				(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, repo)
+			f.setPlan(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
+				map[string]any{"id": "dependent", "role": "implementer", "needs": []string{"source"}})
+			attempt := f.take(t, "source", f.team)
+			worker := f.worker(t, "session-0123456789abcdef")
+			binding := f.confirm(t, attempt, f.team, worker)
+
+			url := fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
+			now := time.Now().UTC()
+			answer := func(status int, body any) http.HandlerFunc {
+				return func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, status, body) }
+			}
+			f.github.answer(http.MethodGet, "/repos/"+repo+"/installation", answer(http.StatusOK,
+				map[string]any{"id": tourInstallation, "app_slug": "dispatch-tour", "permissions": map[string]string{"pull_requests": "read"}}))
+			f.github.answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", tourInstallation), answer(http.StatusCreated,
+				map[string]any{"token": "ghs_tour", "expires_at": now.Add(time.Hour).Format(time.RFC3339)}))
+			var reads atomic.Int32
+			var providerDown atomic.Bool
+			providerDown.Store(tc.outage || tc.cached)
+			f.github.answer(http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), func(w http.ResponseWriter, _ *http.Request) {
+				reads.Add(1)
+				if providerDown.Load() {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				id := repositoryID
+				if tc.replaced {
+					id++
+				}
+				WriteJSON(w, http.StatusOK, map[string]any{
+					"id": testPullID(id, number), "number": number, "state": "open", "html_url": url, "title": f.issue.Key + ": source",
+					"created_at": now, "updated_at": now,
+					"base": map[string]any{"ref": "main", "repo": map[string]any{"id": id, "full_name": repo}},
+					"head": map[string]any{"ref": "legion/work", "sha": taskWorkflowHead, "repo": map[string]any{"id": id, "full_name": repo}},
+				})
+			})
+			var observed bool
+			if err := f.database.Pool.QueryRow(t.Context(), `select exists (select from pull_request_heads where repo = $1 and number = $2)`,
+				repo, number).Scan(&observed); err != nil || observed {
+				t.Fatalf("the pull must exist at GitHub before Dispatch has observed it: observed=%t err=%v", observed, err)
+			}
+			if tc.cached {
+				if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, f.served.deps.Events, delivery.PullRequestHead{
+					Repo: repo, Number: number, PullRepositoryID: repositoryID, PullRequestID: pullID,
+					HeadSHA: taskWorkflowHead, HeadRef: "legion/work", BaseRef: "main", State: "open",
+					URL: url, EventAt: &now, CheckedAt: &now,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			facts := report.Facts{
+				Summary: "Finished the source task", Commit: taskWorkflowHead, Body: "{}",
+				PullRequest: &report.ResultPullRequest{Repository: repo, Number: number},
+			}
+			if !tc.unidentified {
+				facts.PullRequest.RepositoryID, facts.PullRequest.PullID = repositoryID, pullID
+			}
+			if tc.outage || tc.unidentified || tc.replaced {
+				requireRefused(t, f.submit(t, attempt, binding, worker, facts), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+				if taskAttemptIn(t, f.workflow(t), attempt).Report != nil {
+					t.Fatal("unproved identity left an accepted receipt")
+				}
+				if tc.unidentified {
+					writeKnownMergeOnBase(t, f.database, repo, number, taskWorkflowHead, f.issue.Key, "main", strings.Repeat("d", 40))
+					requireRefused(t, f.submit(t, attempt, binding, worker, facts), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+					if taskAttemptIn(t, f.workflow(t), attempt).Report != nil {
+						t.Fatal("a later attributed row gave an unidentified submission a receipt")
+					}
+					return
+				}
+				if tc.replaced {
+					return
+				}
+				if tc.stopped {
+					wantStatus(t, "retire the original launch while GitHub is unavailable",
+						f.call(t, http.MethodDelete, "/runs/"+attempt+"/launches/1?cancel=true", f.daemon, nil), http.StatusOK)
+					history := decodeBody[report.Receipt](t, wantStatus(t, "replay a stopped launch as history",
+						f.submit(t, attempt, binding, worker, facts), http.StatusOK))
+					if history.Status != report.Historical || !reflect.DeepEqual(history.Facts, facts) {
+						t.Fatalf("the stopped launch's pending report returned %+v", history)
+					}
+					return
+				}
+				providerDown.Store(false)
+			}
+			receipt := f.reportFor(t, attempt, binding, worker, facts)
+			var checked bool
+			var savedRepo, savedPull int64
+			if err := f.database.Pool.QueryRow(t.Context(), `select pull_identity_checked,
+				coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0) from workflow_run_reports where id = $1`,
+				receipt.ID).Scan(&checked, &savedRepo, &savedPull); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("accepted receipt %s before attribution: identity checked=%t, repository ID=%d, pull ID=%d",
+				receipt.ID, checked, savedRepo, savedPull)
+			if checked || savedRepo != repositoryID || savedPull != pullID {
+				t.Fatal("the receipt did not preserve its immutable IDs while attribution was pending")
+			}
+			requireDelivery := func(want bool) {
+				t.Helper()
+				workflow := f.workflow(t)
+				source := taskAttemptIn(t, workflow, attempt)
+				ready := taskSlotIn(t, workflow, "dependent").Ready
+				if source.Report == nil || source.Report.ID != receipt.ID || source.Delivered != want || ready != want {
+					t.Fatalf("receipt %s: source delivered=%t and dependent ready=%t, want both %t",
+						receipt.ID, source.Delivered, ready, want)
+				}
+			}
+			requireDelivery(false)
+			recordMerge := func(repository string, id int64) {
+				t.Helper()
+				now := time.Now().UTC()
+				if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, f.served.deps.Events, delivery.PullRequestHead{
+					Repo: repository, Number: number, PullRepositoryID: id, PullRequestID: testPullID(id, number),
+					HeadSHA: taskWorkflowHead, HeadRef: "legion/work", BaseRef: "main", State: "merged",
+					IssueKey: &f.issue.Key, AttributionSource: "title", AttributionComplete: true, URL: url,
+					MergedAt: &now, EventAt: &now, CheckedAt: &now, MergeCommitSHA: strings.Repeat("c", 40),
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			observedRepositoryID := repositoryID
+			if tc.reused {
+				observedRepositoryID++
+			}
+			recordMerge(repo, observedRepositoryID)
+			if tc.ambiguous {
+				// Use the same name and number with different provider IDs to model duplicate attribution.
+				alternate := strings.ToUpper(repo)
+				writeKnownMergeOnBase(t, f.database, alternate, number, taskWorkflowHead, f.issue.Key, "main", strings.Repeat("d", 40))
+			}
+			wantPulls := 1
+			if tc.ambiguous {
+				wantPulls = 2
+			}
+			if got := len(f.workflow(t).PullRequests); got != wantPulls {
+				t.Fatalf("workflow sees %d attributed pulls, want %d", got, wantPulls)
+			}
+			readsBeforeReplay := reads.Load()
+			if tc.cached && readsBeforeReplay != 0 {
+				t.Fatalf("a uniquely observed pair still made %d provider reads", readsBeforeReplay)
+			}
+			providerDown.Store(true)
+			if replay := f.reportFor(t, attempt, binding, worker, facts); !reflect.DeepEqual(replay, receipt) {
+				t.Fatalf("report replay returned %+v, want original receipt %+v", replay, receipt)
+			}
+			if reads.Load() != readsBeforeReplay {
+				t.Fatal("receipt replay read GitHub")
+			}
+			requireDelivery(tc.wantDelivered)
+			if tc.wantDelivered {
+				path := "/tasks/dependent/take"
+				input := takeTaskBody(f.team, uuid.NewString(), f.revision(t, "dependent"))
+				grant := decodeBody[taskTakeResult](t, wantStatus(t, "take the released dependent",
+					f.call(t, http.MethodPost, path, f.daemon, input), http.StatusOK))
+				recordMerge(repo, observedRepositoryID)
+				f.reportFor(t, attempt, binding, worker, facts)
+				repeated := decodeBody[taskTakeResult](t, wantStatus(t, "replay that take after duplicate delivery",
+					f.call(t, http.MethodPost, path, f.daemon, input), http.StatusOK))
+				if repeated != grant {
+					t.Fatalf("take replay granted %+v, want %+v", repeated, grant)
+				}
+				wantStatus(t, "the dependent cannot be taken again with a new request",
+					f.call(t, http.MethodPost, path, f.daemon, takeTaskBody(f.team, uuid.NewString(), f.revision(t, "dependent"))), http.StatusConflict)
+				snapshot := f.workflow(t)
+				if len(snapshot.Attempts) != 2 || taskSlotIn(t, snapshot, "dependent").Ready {
+					t.Fatalf("replaying %s released the dependent more than once: %+v", receipt.ID, snapshot.Attempts)
+				}
+			}
 		})
 	}
 }

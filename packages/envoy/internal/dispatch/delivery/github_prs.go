@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // ErrPullRequestNotFound is a 404 or 410 from GitHub fetching a specific pull request: the pull
@@ -149,6 +150,26 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 		HeadRepo:       headRepositoryOf(payload, owner+"/"+repo),
 		FirstCommitAt:  &firstCommitAt,
 	}, nil
+}
+
+// ReadPullIdentity reads the IDs from GitHub without attributing the pull or recording a head.
+func (a *Attributor) ReadPullIdentity(ctx context.Context, client *githubapp.Client, repository string, number int) (repositoryID, pullID int64, err error) {
+	owner, repo, err := refs.SplitGitHubRepo(repository)
+	if err != nil {
+		return 0, 0, err
+	}
+	token, err := client.RepositoryToken(ctx, owner, repo)
+	if err != nil {
+		return 0, 0, err
+	}
+	pull, err := fetchPullRequestPayload(ctx, a.waits, client, token, owner, repo, number)
+	if err != nil {
+		return 0, 0, err
+	}
+	if !strings.EqualFold(pull.Base.Repo.FullName, repository) || pull.Number != number || pull.Base.Repo.ID <= 0 || pull.ID <= 0 {
+		return 0, 0, fmt.Errorf("GitHub did not identify the requested pull %s#%d", repository, number)
+	}
+	return pull.Base.Repo.ID, pull.ID, nil
 }
 
 func fetchPullRequestPayload(ctx context.Context, waits pageClock, client *githubapp.Client, token, owner, repo string, number int) (pullRequestPayload, error) {
