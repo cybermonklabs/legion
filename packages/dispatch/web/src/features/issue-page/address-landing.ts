@@ -34,7 +34,7 @@ export function useLandingLifecycle({
     if (row === null) return;
     taken.current = landingKey;
     if (acts?.current?.signal.aborted === true) return;
-    place(row);
+    if (row === null) place(row);
   }, [acts, drawing, drawn, find, following, id, place]);
 }
 
