@@ -30,21 +30,12 @@ func (s stubHours) TreeHours(context.Context, Selection, []string) (map[string]i
 	return s, nil
 }
 
-// readWith answers an Overview whose issue figures come from pass, with no store behind them.
+// readWith answers an Overview from the reader's own rules, with the counts a pass would have
+// left: the test runs assemble, never a copy of what it does.
 func readWith(t *testing.T, reader *Reader, pass Source) Overview {
 	t.Helper()
-	answer := Overview{Checkpoint: start, AsOf: cut, Rows: []IssueRow{}, DoneByIssue: []DoneIssue{}}
-	issueData := gap(pass, "The issue data", noStart, cut)
-	answer.Claims.Counts = figure("Dispatch issues", cut, []Source{pass}, missing(pass, issueData), []string{issueData})
-	answer.Claims.Finished, answer.Claims.ShouldMove = answer.Claims.Counts, answer.Claims.Counts
-	if !pass.Missing {
-		answer.OpenWork = &OpenWork{Open: 3, Blocked: 1}
-		answer.Done = &Done{Finished: 2}
-		answer.ShouldMove = &ShouldMove{Count: 2, Unclaimed: 3}
-	}
-	reader.readPulls(context.Background(), Selection{Checkpoint: start, To: cut}, pass, &answer)
-	reader.readHours(context.Background(), Selection{Checkpoint: start, To: cut}, &answer)
-	return answer
+	return reader.assemble(context.Background(), Selection{Checkpoint: start, To: cut}, pass,
+		counts{Total: 6, Open: 3, Done: 2, Blocked: 1})
 }
 
 func TestWithNoPullSourceEveryPullFigureIsUnknownAndShowsNoNumber(t *testing.T) {
@@ -129,14 +120,15 @@ func TestAPlacedProductionFigureKeepsItsCountsAndReasons(t *testing.T) {
 func TestARowWhoseTimeIsNotMeasuredKeepsNoneRatherThanAZero(t *testing.T) {
 	rows := []IssueRow{{Key: "DEMO-1"}, {Key: "DEMO-2"}}
 	answer := readWith(t, &Reader{Pulls: stubPulls{rows: rows}, Hours: stubHours{"DEMO-1": 3_600_000}}, current())
-	if len(answer.Rows) != 2 {
-		t.Fatalf("rows = %d, want the two the merges name", len(answer.Rows))
+	if answer.Rows == nil || len(*answer.Rows) != 2 {
+		t.Fatalf("rows = %v, want the two the merges name", answer.Rows)
 	}
-	if answer.Rows[0].AgentMs == nil || *answer.Rows[0].AgentMs != 3_600_000 {
-		t.Errorf("DEMO-1 agentMs = %v, want its measured time", answer.Rows[0].AgentMs)
+	read := *answer.Rows
+	if read[0].AgentMs == nil || *read[0].AgentMs != 3_600_000 {
+		t.Errorf("DEMO-1 agentMs = %v, want its measured time", read[0].AgentMs)
 	}
-	if answer.Rows[1].AgentMs != nil {
-		t.Errorf("DEMO-2 agentMs = %v, want none: an unmeasured tree shows no time", *answer.Rows[1].AgentMs)
+	if read[1].AgentMs != nil {
+		t.Errorf("DEMO-2 agentMs = %v, want none: an unmeasured tree shows no time", *read[1].AgentMs)
 	}
 }
 
@@ -151,5 +143,74 @@ func TestAPassThatSaysNothingShowsNoIssueFigureAtAll(t *testing.T) {
 		if claim.State != Unknown || claim.Through != nil {
 			t.Errorf("%s = %+v, want unknown with no read-through time", name, claim)
 		}
+	}
+}
+
+// A claim is computed from the payload it describes, never alongside it: a claim that reads
+// finished over a Done card with no numbers tells a reader the figure is answered when the page
+// shows nothing, which is the empty answer this page exists to replace.
+func TestNoClaimSaysFinishedOverAnEmptyDonePayload(t *testing.T) {
+	answer := readWith(t, &Reader{}, current())
+	if answer.Done != nil {
+		t.Skip("the Done card carries numbers; this test is about the claim over an empty one")
+	}
+	for name, claim := range map[string]Coverage{
+		"finished": answer.Claims.Finished, "merged": answer.Claims.Merged,
+	} {
+		if claim.State != Unknown {
+			t.Errorf("done is empty and claims.%s reads %q: a claim must follow the payload it describes, so with no payload it is unknown with its reason",
+				name, claim.State)
+		}
+		if claim.State == Unknown && (claim.Detail == nil || *claim.Detail == "") {
+			t.Errorf("claims.%s is unknown and says nothing; an unknown figure names why", name)
+		}
+	}
+}
+
+// The Should move card names a rule: the unclaimed issues of resolved priority 0 or 1, not done
+// or closed, waiting on no open prerequisite, that nothing has moved since the checkpoint. A
+// number computed another way under that heading is a false clear, because a reader trusts it
+// for what the heading says it counts.
+func TestShouldMoveIsUnknownUntilItsOwnRuleIsBuilt(t *testing.T) {
+	answer := readWith(t, &Reader{}, current())
+	if answer.ShouldMove != nil {
+		t.Errorf("shouldMove = %+v, want none: this branch applies none of the card's conditions, so it shows no count",
+			answer.ShouldMove)
+	}
+	claim := answer.Claims.ShouldMove
+	if claim.State != Unknown {
+		t.Fatalf("claims.shouldMove = %q, want unknown while the rule is not built here", claim.State)
+	}
+	if claim.Detail == nil || *claim.Detail == "" {
+		t.Fatal("an unknown figure names why, got no words")
+	}
+	// The reason names the mechanism, not only the absence.
+	for _, word := range []string{"priority", "claim"} {
+		if !strings.Contains(*claim.Detail, word) {
+			t.Errorf("detail = %q, want it to name %q among the conditions it cannot apply", *claim.Detail, word)
+		}
+	}
+}
+
+// An empty list says "none exist"; data that was never read must say so instead, as agentMs
+// does, or a reader takes a section nobody filled for a quiet week.
+func TestTheRowsAndTheDoneListTellNoneExistFromNotRead(t *testing.T) {
+	unread := readWith(t, &Reader{}, current())
+	if unread.Rows != nil {
+		t.Errorf("rows = %v, want none: with no source they are not read, which an empty list would hide", *unread.Rows)
+	}
+	if unread.DoneByIssue != nil {
+		t.Errorf("doneByIssue = %v, want none: with no source it is not read", *unread.DoneByIssue)
+	}
+	if unread.RowsTotal != nil {
+		t.Errorf("rowsTotal = %d, want none: a total of zero over rows nobody read is a number that says more than the data", *unread.RowsTotal)
+	}
+	// A source that answers with nothing is the other case: the lists are empty, not absent.
+	quiet := readWith(t, &Reader{Pulls: stubPulls{}}, current())
+	if quiet.Rows == nil || len(*quiet.Rows) != 0 {
+		t.Errorf("rows = %v, want an empty list: the source answered, and it names no row", quiet.Rows)
+	}
+	if quiet.RowsTotal == nil || *quiet.RowsTotal != 0 {
+		t.Errorf("rowsTotal = %v, want 0: the source answered", quiet.RowsTotal)
 	}
 }

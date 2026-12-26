@@ -144,11 +144,14 @@ type Overview struct {
 	OpenWork   *OpenWork   `json:"openWork"`
 	ShouldMove *ShouldMove `json:"shouldMove"`
 
-	Rows         []IssueRow  `json:"rows"`
-	RowsTotal    int         `json:"rowsTotal"`
-	RowsHaveMore bool        `json:"rowsHaveMore"`
-	DoneByIssue  []DoneIssue `json:"doneByIssue"`
-	DoneHaveMore bool        `json:"doneHaveMore"`
+	// Rows, RowsTotal and DoneByIssue are null where nothing read them, and an empty list where
+	// a source answered and named no row: an empty list says none exist, and absent data must
+	// say that it was not read, which its claim then explains.
+	Rows         *[]IssueRow  `json:"rows"`
+	RowsTotal    *int         `json:"rowsTotal"`
+	RowsHaveMore bool         `json:"rowsHaveMore"`
+	DoneByIssue  *[]DoneIssue `json:"doneByIssue"`
+	DoneHaveMore bool         `json:"doneHaveMore"`
 }
 
 // Selection is one read: the project the page shows, the checkpoint its lists start from and the
@@ -186,11 +189,20 @@ type HoursReader interface {
 // Reasons a figure is unknown where this deployment has no source of it. Each names what is
 // missing rather than leaving a zero that reads as a fact.
 const (
-	pullsAbsent = "this deployment reads no pull request rows for the Overview yet"
+	// pullsAbsent says why, not only that: the rows exist, in a store this server does not read.
+	pullsAbsent = "no source in Dispatch: the pull requests credited to these issues, what holds each open one " +
+		"and which running builds hold each merge are rows of the event store that this server does not read yet"
 	// hoursAbsent says why, not only that: an unexplained unknown reads as a fault, and the next
 	// reader goes looking for a reader of the transcript store that Dispatch does not have.
 	hoursAbsent = "no source in Dispatch: agent session times are in the transcript store, " +
 		"another database, which Dispatch's server does not read"
+	// shouldMoveAbsent names the conditions the derived rows cannot apply. The card counts the
+	// unclaimed issues of resolved priority 0 or 1, not done or closed, waiting on no open
+	// prerequisite, that nothing has moved since the checkpoint; these rows carry an issue's
+	// state and whether it waits on another issue, and none of the other three conditions.
+	shouldMoveAbsent = "not built in this branch: the card counts the unclaimed issues of resolved priority 0 " +
+		"or 1 that nothing has moved since the checkpoint, and the Overview's derived rows carry neither an " +
+		"issue's resolved priority, nor its live claims, nor when it last changed"
 )
 
 // Read answers one Overview. It reads the derived tables once, so every figure of one answer
@@ -204,27 +216,27 @@ func (r *Reader) Read(ctx context.Context, selection Selection) (Overview, error
 	if err != nil {
 		return Overview{}, fmt.Errorf("read the overview's issue counts: %w", err)
 	}
+	return r.assemble(ctx, selection, pass, counts), nil
+}
+
+// assemble is the whole answer from one pass and its counts: every claim, every card and the
+// lists. It holds the rules, so a test of a rule runs this and not a copy of it.
+func (r *Reader) assemble(ctx context.Context, selection Selection, pass Source, counts counts) Overview {
 	issueData := gap(pass, "The issue data", time.Time{}, selection.To)
-	answer := Overview{
-		Checkpoint:  selection.Checkpoint,
-		AsOf:        selection.To,
-		Rows:        []IssueRow{},
-		DoneByIssue: []DoneIssue{},
-	}
+	answer := Overview{Checkpoint: selection.Checkpoint, AsOf: selection.To}
 	answer.Claims.Counts = figure("Dispatch issues", selection.To, []Source{pass},
 		missing(pass, issueData), []string{issueData})
 	answer.Claims.Finished = answer.Claims.Counts
-	answer.Claims.ShouldMove = answer.Claims.Counts
 	if !pass.Missing {
 		answer.OpenWork = &OpenWork{Open: counts.Open, Blocked: counts.Blocked}
 		answer.Done = &Done{Finished: counts.Done}
-		// Every issue of the selection whose rows name no state is unknown to this card, and the
-		// count says so rather than counting it as one that could move.
-		answer.ShouldMove = &ShouldMove{Count: counts.Open - counts.Blocked, Unclaimed: counts.Open}
 	}
+	// The Should move card's own rule is not built here, so it shows no count at all: a number
+	// reached another way under that heading would be trusted for what the heading says.
+	answer.Claims.ShouldMove = figure("Dispatch issues", selection.To, nil, shouldMoveAbsent, nil)
 	r.readPulls(ctx, selection, pass, &answer)
 	r.readHours(ctx, selection, &answer)
-	return answer, nil
+	return answer
 }
 
 // readPulls fills the pull request figures, or leaves each unknown with the reason it is.
@@ -233,22 +245,26 @@ func (r *Reader) readPulls(ctx context.Context, selection Selection, pass Source
 		for _, claim := range []*Coverage{&answer.Claims.Merged, &answer.Claims.OpenPulls, &answer.Claims.Production} {
 			*claim = figure("GitHub pull requests", selection.To, nil, pullsAbsent, nil)
 		}
-		// The Done card counts merges too, so with no pull request source its merged half is
-		// unknown and the card shows no merge count at all.
-		answer.Done = nil
-		answer.Claims.Merged = figure("GitHub pull requests", selection.To, nil, pullsAbsent, nil)
+		answer.dropDone(selection.To, pullsAbsent)
 		return
 	}
 	merged, rows, err := r.Pulls.Merged(ctx, selection)
 	if err != nil {
 		answer.Claims.Merged = figure("GitHub pull requests", selection.To, nil, err.Error(), nil)
-		answer.Done = nil
+		answer.dropDone(selection.To, err.Error())
 	} else {
 		answer.Claims.Merged = figure("GitHub pull requests", selection.To, []Source{pass}, "", nil)
 		if answer.Done != nil {
 			answer.Done.Merged = merged
 		}
-		answer.Rows, answer.RowsTotal = rows, len(rows)
+		// The source answered, so the lists are what it names, empty where it names nothing.
+		if rows == nil {
+			rows = []IssueRow{}
+		}
+		total := len(rows)
+		answer.Rows, answer.RowsTotal = &rows, &total
+		done := make([]DoneIssue, 0, len(rows))
+		answer.DoneByIssue = &done
 	}
 	open, err := r.Pulls.Open(ctx, selection)
 	if err != nil {
@@ -271,6 +287,17 @@ func (r *Reader) readPulls(ctx context.Context, selection Selection, pass Source
 	}
 }
 
+// dropDone takes the Done card away and makes both its claims unknown with `reason`. The card
+// carries one payload for two halves, the merges and the issues done, so a claim is computed from
+// that payload and never alongside it: with no payload neither half may read finished, which
+// would tell a reader the figure is answered while the card shows nothing.
+func (o *Overview) dropDone(to time.Time, reason string) {
+	o.Done = nil
+	o.Claims.Merged = figure("GitHub pull requests", to, nil, reason, nil)
+	o.Claims.Finished = figure("GitHub pull requests and Dispatch issues", to, nil,
+		"the Done card counts the merges and the issues done together, and "+reason, nil)
+}
+
 // readHours fills each row's agent time, or leaves the figure unknown with its reason. A row
 // whose time is not measured keeps a nil time, never a zero.
 func (r *Reader) readHours(ctx context.Context, selection Selection, answer *Overview) {
@@ -278,8 +305,15 @@ func (r *Reader) readHours(ctx context.Context, selection Selection, answer *Ove
 		answer.Claims.AgentHours = figure("session hours", selection.To, nil, hoursAbsent, nil)
 		return
 	}
-	keys := make([]string, 0, len(answer.Rows))
-	for _, row := range answer.Rows {
+	if answer.Rows == nil {
+		// Nothing read the rows, so there is no tree to measure and the figure says why.
+		answer.Claims.AgentHours = figure("session hours", selection.To, nil,
+			"no row was read to measure: "+pullsAbsent, nil)
+		return
+	}
+	rows := *answer.Rows
+	keys := make([]string, 0, len(rows))
+	for _, row := range rows {
 		keys = append(keys, row.Key)
 	}
 	hours, err := r.Hours.TreeHours(ctx, selection, keys)
@@ -288,9 +322,9 @@ func (r *Reader) readHours(ctx context.Context, selection Selection, answer *Ove
 		return
 	}
 	answer.Claims.AgentHours = figure("session hours", selection.To, nil, "", nil)
-	for i := range answer.Rows {
-		if ms, ok := hours[answer.Rows[i].Key]; ok {
-			answer.Rows[i].AgentMs = &ms
+	for i := range rows {
+		if ms, ok := hours[rows[i].Key]; ok {
+			rows[i].AgentMs = &ms
 		}
 	}
 }

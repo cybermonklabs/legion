@@ -27,8 +27,8 @@
         "$ref": "#/components/schemas/DoneIssue"
       },
       "type": [
-        "array",
-        "null"
+        "null",
+        "array"
       ]
     },
     "doneHaveMore": {
@@ -69,15 +69,18 @@
         "$ref": "#/components/schemas/IssueRow"
       },
       "type": [
-        "array",
-        "null"
+        "null",
+        "array"
       ]
     },
     "rowsHaveMore": {
       "type": "boolean"
     },
     "rowsTotal": {
-      "type": "integer"
+      "type": [
+        "null",
+        "integer"
+      ]
     },
     "shouldMove": {
       "anyOf": [
