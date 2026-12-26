@@ -32,8 +32,12 @@ pids=()
 case $mode in
 controls)
 	ref=${1:?$usage}
+	# --store-key: controls.sh puts each stage and each control's verdict there as it finishes
+	# (RT_STORE), so a reader sees how far a Job that holds its output has come:
+	# gcloud storage ls gs://theorem-build-io/out/legion/scored/storedfresh-controls-<ref>/
 	"$runner" "${common[@]}" --ref "$ref" --cpus 8 --mem 16Gi --work-disk 64Gi \
 		--deadline 10800 --expect-secs 5400 --out "$logs/controls-${ref:0:12}.log" --tail 250 \
+		--store-key "storedfresh-controls-${ref:0:12}" \
 		--script tools/testkeys/check/storedfresh/controls.sh "${@:2}" || failed=1
 	;;
 arms)

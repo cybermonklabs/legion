@@ -82,18 +82,22 @@ def test_files(repo, commit, package):
                              capture_output=True, text=True)
     if listing.returncode == 0:
         names = [p for p in listing.stdout.split() if p.endswith("_test.go")]
-        batch = subprocess.run(["git", "-C", repo, "cat-file", "--batch"], capture_output=True, text=True,
-                               input="".join("%s:%s/%s\n" % (commit, package, n) for n in names))
+        # In bytes: `cat-file --batch` gives each blob's size in bytes, and files of this
+        # repository hold characters that are more than one byte. Slicing a decoded string by a
+        # byte count moves every later blob of the answer along, and the tests of a tag are then
+        # read out of the wrong file. A control against an independent reading caught that.
+        batch = subprocess.run(["git", "-C", repo, "cat-file", "--batch"], capture_output=True,
+                               input="".join("%s:%s/%s\n" % (commit, package, n) for n in names).encode())
         if batch.returncode == 0:
             answer, rest = {}, batch.stdout
             for name in names:
-                header, _, rest = rest.partition("\n")
+                header, _, rest = rest.partition(b"\n")
                 parts = header.split()
-                if len(parts) != 3 or parts[1] != "blob":
+                if len(parts) != 3 or parts[1] != b"blob":
                     answer = None
                     break
                 size = int(parts[2])
-                answer[name] = rest[:size]
+                answer[name] = rest[:size].decode("utf-8", "replace")
                 rest = rest[size + 1:]
     _files[commit, package] = answer
     return answer

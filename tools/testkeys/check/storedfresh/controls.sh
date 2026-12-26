@@ -96,35 +96,59 @@ build_tool() { # name sed-expression
 		diff -r -q "$root/tools/testkeys/internal/keys" "$copy/testkeys/internal/keys" &&
 			say "$name: the copy of internal/keys is identical to the head's"
 	fi
+	# A bound on every step that can wait: six controls Jobs of this check have each sat at about
+	# 25 millicores and 12 MiB for hours with nothing readable (a --script pod holds its output),
+	# where the other pods of that cluster ran at 200 to 7000 millicores. A step that waits now
+	# ends and says so, instead of spending the Job's deadline in silence.
+	local bound=(timeout -k 30 "${SF_STEP_TIMEOUT:-2400}")
 	# build-traced-testkeys.sh names the commit of the tree it builds, so the copy needs a HEAD.
-	(cd "$copy" && git init -q . && git -c user.email=controls@legion -c user.name=controls commit -q --allow-empty -m "the copy the control builds") >/dev/null 2>&1 || true
+	(cd "$copy" && "${bound[@]}" git init -q . && "${bound[@]}" git -c user.email=controls@legion -c user.name=controls commit -q --allow-empty -m "the copy the control builds") >/dev/null 2>&1 || true
 	# Both builds share one patched Go toolchain under $D/traced: the script keeps the patched copy
 	# when the Go version, the source toolchain and the patch are the same, and they are, since the
 	# two tool copies differ in one line of testkeys and in nothing of the toolchain. Patching the
 	# toolchain twice is the longest step of these controls and buys nothing.
 	mkdir -p "$D/$name"
-	"$copy/testkeys/check/trace/build-traced-testkeys.sh" "$D/traced" >"$D/$name.build.out" 2>&1 ||
-		{ say "FATAL: cannot build $name"; tail -n 20 "$D/$name.build.out"; return 1; }
+	"${bound[@]}" "$copy/testkeys/check/trace/build-traced-testkeys.sh" "$D/traced" >"$D/$name.build.out" 2>&1 ||
+		{ say "FATAL: cannot build $name (exit $?; 124 is the ${SF_STEP_TIMEOUT:-2400}s bound)"; tail -n 20 "$D/$name.build.out"; return 1; }
 	mv "$D/traced/testkeys-traced" "$D/$name/testkeys-traced" ||
 		{ say "FATAL: $name built no binary"; return 1; }
 	say "$name: built $D/$name/testkeys-traced ($(sha256sum "$D/$name/testkeys-traced" | cut -c1-12))"
 }
-stage 00-start "the two builds of the tool begin; the patched Go toolchain is the longest step"
+# SF_ONLY names one control to run first, by itself: a Job that holds its output is readable only
+# by its stage files, so the shortest path that exercises the build and one run of two commits is
+# run alone before the five are run together. The order below is c2, c1, c3, c4, c5, and the run
+# stops after the one SF_ONLY names.
+last_one() { # NAME
+	[ "${SF_ONLY:-}" = "$1" ] || return 0
+	say "SF_ONLY=$1: this run stops after it; $fired fired or stayed quiet as required, $missed did not"
+	printf 'only %s: fired %s, missed %s\n' "$1" "$fired" "$missed" >"$D/controls.result"
+	publish result "$D/controls.result"
+	exit $((missed > 0))
+}
+
+stage 00-start "the builds of the tool begin; the patched Go toolchain is the longest step"
 build_tool control "" || { stage 01-build-failed "the unchanged tool did not build"; exit 70; }
 stage 01-control-built "the unchanged tool is built"
-build_tool mutant 's#r.e.Analyser, r.variant, st.inputs#r.e.Analyser, r.variant, st.pkg.ID#' ||
-	{ stage 02-build-failed "the changed tool did not build"; exit 70; }
-stage 02-mutant-built "both tools are built; c2's run of two commits begins"
+if [ "${SF_ONLY:-}" != c2 ]; then
+	build_tool mutant 's#r.e.Analyser, r.variant, st.inputs#r.e.Analyser, r.variant, st.pkg.ID#' ||
+		{ stage 02-build-failed "the changed tool did not build"; exit 70; }
+fi
+stage 02-built "the tools this run needs are built; c2's run of two commits begins"
 
 judge() { # workdir
 	python3 "$here/compare.py" "$1" "$D/commits.txt" "$D/programs.tsv" 2>&1
 }
 
+# A run of two commits is bounded too, so a control that waits ends and says so.
+run_arms() { # OUT BIN
+	timeout -k 30 "${SF_RUN_TIMEOUT:-3600}" env SF_OUT="$1" SF_BIN="$2" SF_COMMITS="$D/commits.txt" \
+		SF_PROGRAMS="$D/programs.tsv" SF_JOBS=1 "$here/run.sh" 0 1
+}
+
 # ------------------------------------------------------------------ c2 first: the tool that refuses
 say "######## c2: a tool that refuses the old summary and computes the right key"
 if [ ! -f "$D/c2/done/$slug.$variant" ]; then
-	SF_OUT=$D/c2 SF_BIN=$D/control/testkeys-traced SF_COMMITS=$D/commits.txt SF_PROGRAMS=$D/programs.tsv SF_JOBS=1 \
-		"$here/run.sh" 0 1 >"$D/c2.run.out" 2>&1
+	run_arms "$D/c2" "$D/control/testkeys-traced" >"$D/c2.run.out" 2>&1
 	say "c2 run exit $?; tail:"
 	tail -n 5 "$D/c2.run.out"
 fi
@@ -151,11 +175,11 @@ fi
 
 publish c2 "$D/c2.verdict"
 stage 03-c2-done "c2 is judged; c1's run of two commits begins"
+last_one c2
 # ------------------------------------------------------------------ c1: the tool that takes it
 say "######## c1: a changed tool that takes an old summary as current and uses it"
 if [ ! -f "$D/c1/done/$slug.$variant" ]; then
-	SF_OUT=$D/c1 SF_BIN=$D/mutant/testkeys-traced SF_COMMITS=$D/commits.txt SF_PROGRAMS=$D/programs.tsv SF_JOBS=1 \
-		"$here/run.sh" 0 1 >"$D/c1.run.out" 2>&1
+	run_arms "$D/c1" "$D/mutant/testkeys-traced" >"$D/c1.run.out" 2>&1
 	say "c1 run exit $?; tail:"
 	tail -n 5 "$D/c1.run.out"
 fi
@@ -165,6 +189,7 @@ grep -E "^FAIL +$newer" "$D/c1.verdict" | grep -q 'key(s) differ'
 fire c1 $? "the changed tool gives another key at $newer and the row fails"
 publish c1 "$D/c1.verdict"
 stage 04-c1-done "c1 is judged; c3, c4 and c5 work on copies of c2's files"
+last_one c1
 
 # ------------------------------------------------------------------ c3: a planted stored summary
 say "######## c3: a read-nothing run that reads a planted stored summary"
@@ -206,6 +231,7 @@ fi
 
 publish c3 "$D/c3.verdict"
 stage 05-c3-done "c3 is judged"
+last_one c3
 # ------------------------------------------------------------------ c4: one key removed from both
 say "######## c4: one test's key removed from both outputs"
 rm -rf "$D/c4"
@@ -230,6 +256,7 @@ fi
 
 publish c4 "$D/c4.verdict"
 stage 06-c4-done "c4 is judged"
+last_one c4
 # ------------------------------------------------------------------ c5: one run's trace removed
 say "######## c5: the record of the reads of one run removed"
 rm -rf "$D/c5"

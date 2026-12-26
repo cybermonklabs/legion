@@ -19,7 +19,7 @@
 //packages/envoy/cmd/cipher:cipher_github_session_test	^(TestGitHubSessionDoesNotStartWithoutAnAirlockGrant|TestGitHubSessionFixtureRejectsUnsafeTempBase|TestGitHubSessionRenewsOrStopsAtExpiry|TestGitHubSessionReportsUnreleasedGrantDecisions|TestGitHubSessionRequiresAPrivateRuntimeDirectory|TestGitHubSessionStockCLI)$$		
 //packages/envoy/cmd/cipher:cipher_modules_test	.*		
 //packages/envoy/cmd/cipher:cipher_test			its inner keeps no args: the target is sharded or shares its binary, and the query answer of this commit holds no public rule
-//packages/envoy/cmd/cipherd:cipherd_multiprocess_test			no _test.go file of packages/envoy/cmd/cipherd is constrained by //go:build multiprocess alone
+//packages/envoy/cmd/cipherd:cipherd_multiprocess_test	^(TestABrokerFleetDerivesItsRereadRate|TestAFixedSessionNameAcrossARollout|TestAPendingRequestFollowsItsSessionToTheNewBroker|TestTheBrokerFleetActivatesAGenerationAtEveryAddress|TestTheBrokerFleetActivatesNoGenerationForAProcessThatCannotServe|TestTheBrokerFleetDecidesARequestOnce|TestTheBrokerFleetExportsPolicyGauges|TestTheBrokerFleetFencesStaleProfiles|TestTheBrokerFleetFencesStaleStorePolicy|TestTheBrokerFleetLogsTheExportedConfigurationDigest|TestTheBrokerFleetRecordsEachPolicyChangeOnce|TestTheBrokerFleetRetainsTheHeldValueBoundary|TestTheBrokerFleetReusesACoveringGrant|TestTheBrokerFleetTreatsARetryAsANewRelease|TestTheBrokerFleetUsesSharedFullValidation|TestTwoBrokers)$		
 //packages/envoy/cmd/cipherd:cipherd_test			its inner keeps no args: the target is sharded or shares its binary, and the query answer of this commit holds no public rule
 //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test	.*		
 //packages/envoy/cmd/dev-proxy-stands:dev-proxy-stands_test	.*		
