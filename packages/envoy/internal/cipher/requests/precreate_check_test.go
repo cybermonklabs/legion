@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -23,9 +24,25 @@ import (
 // owner and its profile is checked at GitHub first; and a google-session secret, agent tier,
 // which the policy grants at once and whose deployment binding is checked first.
 const (
-	mixedApp     = "MIXED_APP_KEY"
-	mixedSession = "MIXED_SESSION_KEY"
+	mixedApp      = "MIXED_APP_KEY"
+	mixedSession  = "MIXED_SESSION_KEY"
+	mixedSession2 = "MIXED_SESSION_KEY_2"
 )
+
+// endingReader ends the context after a read that SUCCEEDED, which is where the store answers but
+// the caller's time is already gone: the check then holds a value it may not use.
+type endingReader struct {
+	inner secretstore.Reader
+	after func(source string)
+}
+
+func (r endingReader) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, error) {
+	value, err := r.inner.Read(ctx, source, opts)
+	if err == nil && r.after != nil {
+		r.after(source)
+	}
+	return value, err
+}
 
 // mixedFixture is a broker holding both, with a minter of each kind the checks reach.
 // gitHubRefusal is what the github-app minter answers the check mint, nil for a profile GitHub
@@ -40,6 +57,12 @@ type mixedFixture struct {
 	// endDuringProfileCheck, where a test sets it, runs inside the github-app minter, so the
 	// context ends where the profile check holds it rather than on a clock the test waits out.
 	endDuringProfileCheck func()
+	// endDuringSessionCheck runs inside the google-session minter, so the context ends between
+	// two session names, after one of them has been checked.
+	endDuringSessionCheck func()
+	// afterRead runs after a stored value is read successfully, so the context ends during a read
+	// that answered rather than one that failed.
+	afterRead func(source string)
 }
 
 func newMixedFixture(t *testing.T, keyVersion string) *mixedFixture {
@@ -49,8 +72,9 @@ func newMixedFixture(t *testing.T, keyVersion string) *mixedFixture {
 	retag(t, m,
 		requestTypeSecret(mixedApp, policy.TypeGitHubApp, policy.TierHuman, ""),
 		requestTypeSecret(mixedSession, policy.TypeGoogleSession, policy.TierAgent, ""),
+		requestTypeSecret(mixedSession2, policy.TypeGoogleSession, policy.TierAgent, ""),
 	)
-	session := secrets.GoogleSession{KeyVersions: map[string]string{mixedSession: keyVersion}}
+	session := secrets.GoogleSession{KeyVersions: map[string]string{mixedSession: keyVersion, mixedSession2: keyVersion}}
 	m.Minters = map[string]TypeMinter{
 		policy.TypeGitHubApp: {Mint: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
 			f.gitHubChecks++
@@ -67,18 +91,32 @@ func newMixedFixture(t *testing.T, keyVersion string) *mixedFixture {
 		}},
 		policy.TypeGoogleSession: {Mint: func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 			f.sessionChecks++
+			if f.endDuringSessionCheck != nil {
+				f.endDuringSessionCheck()
+			}
 			return session.Mint(ctx, req)
 		}},
 	}
+	m.Secrets = endingReader{inner: m.Secrets, after: func(source string) {
+		if f.afterRead != nil {
+			f.afterRead(source)
+		}
+	}}
 	return f
 }
 
 // create asks for names as this session does, for the hour the google-session max-grant allows.
-// Create's fourth argument is the request body's session-id override, which this session sends
-// none of, and not the request's reason: the reason is in the signed object.
 func (f *mixedFixture) create(t *testing.T, names ...string) (Request, error) {
 	t.Helper()
-	return f.m.Create(t.Context(), fixturePrincipal(t, f.m, f.enrollmentID), signRequestFor(t, f.m, f.key, 60*60, names...), "")
+	return f.createOn(t, t.Context(), names...)
+}
+
+// createOn is create with a context of the caller's own, for a test that ends it mid-check.
+// Create's fourth argument is the request body's session-id override, which this session sends
+// none of, and not the request's reason: the reason is in the signed object.
+func (f *mixedFixture) createOn(t *testing.T, ctx context.Context, names ...string) (Request, error) {
+	t.Helper()
+	return f.m.Create(ctx, fixturePrincipal(t, f.m, f.enrollmentID), signRequestFor(t, f.m, f.key, 60*60, names...), "")
 }
 
 // rowsWritten counts the request and credential-request rows the broker holds: a refusal before
@@ -228,77 +266,137 @@ func TestAReadingTheCheckCannotMakeSkipsTheProfileAndRefusesTheSession(t *testin
 	}
 }
 
-// createOn is create with a context of the caller's own, for a test that ends it mid-check.
-func (f *mixedFixture) createOn(t *testing.T, ctx context.Context, names ...string) (Request, error) {
-	t.Helper()
-	return f.m.Create(ctx, fixturePrincipal(t, f.m, f.enrollmentID), signRequestFor(t, f.m, f.key, 60*60, names...), "")
-}
-
-// TestAContextThatEndsDuringTheProfileCheckFailsTheRequestNotTheSecret: a mixed request whose
-// context ends while the GitHub profile check runs is refused with that context's own error. It
-// reaches no google-session minter, writes no row, and writes no MintFailedMessage line: an
-// ended context is the request's failure, and a mint nothing attempted is no mint failure for an
-// operator to read. The context ends inside the check by the check's own call -- the profile
-// minter cancels it, or moves the package's fake clock past the deadline it was given -- so
-// neither row waits on a real clock.
+// TestOnlyAnAttemptedMintIsAnsweredAsAMintFailure: a mint failure, and the MintFailedMessage line
+// an operator reads, belong to a minter that was actually asked. Each row ends the request's
+// context at a different stage of the pre-create checks and asks what Create answers: the
+// context's own error, with no mint failure and no line, for every stage at which no minter ran;
+// and, for the last row, the real binding refusal with its line, which is what the others must
+// not look like. Each row ends the context from inside the call that holds it, so none waits on a
+// real clock, and every assertion is non-fatal so one wrong answer cannot hide the rest.
 // If this test fails because it is brittle, delete it.
-func TestAContextThatEndsDuringTheProfileCheckFailsTheRequestNotTheSecret(t *testing.T) {
+func TestOnlyAnAttemptedMintIsAnsweredAsAMintFailure(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
+		name string
+		// stage ends the request's context, from inside whichever call the row names.
+		stage func(f *mixedFixture, cancel context.CancelFunc, fake *clocktest.Fake)
+		names []string
+		// ended is the context error Create must answer, or nil where the row expects no
+		// context failure at all.
 		ended error
+		// mintFailure is whether Create's error must be a classified mint failure, and lines the
+		// MintFailedMessage lines an operator must read.
+		mintFailure bool
+		lines       int
+		// profileMints and sessionMints are how many times each minter must have been asked, so a
+		// row pins the stage its context ended at and not only the answer.
+		profileMints int
+		sessionMints int
+		keyVersion   string
 	}{
-		{"the caller goes away", context.Canceled},
-		{"the request passes its deadline", context.DeadlineExceeded},
-		{"CONTROL the context stays live", nil},
+		{
+			name:         "the caller goes away during the profile check",
+			stage:        func(f *mixedFixture, cancel context.CancelFunc, _ *clocktest.Fake) { f.endDuringProfileCheck = cancel },
+			names:        []string{mixedApp, mixedSession},
+			ended:        context.Canceled,
+			profileMints: 1,
+			keyVersion:   policytest.FixtureGoogleSessionKeyVersion,
+		},
+		{
+			name: "the deadline passes during the profile check",
+			stage: func(f *mixedFixture, _ context.CancelFunc, fake *clocktest.Fake) {
+				f.endDuringProfileCheck = func() { fake.Advance(2 * time.Minute) }
+			},
+			names:        []string{mixedApp, mixedSession},
+			ended:        context.DeadlineExceeded,
+			profileMints: 1,
+			keyVersion:   policytest.FixtureGoogleSessionKeyVersion,
+		},
+		{
+			name: "the caller goes away during a read of the stored value that SUCCEEDED",
+			stage: func(f *mixedFixture, cancel context.CancelFunc, _ *clocktest.Fake) {
+				f.afterRead = func(string) { cancel() }
+			},
+			names:      []string{mixedSession},
+			ended:      context.Canceled,
+			keyVersion: policytest.FixtureGoogleSessionKeyVersion,
+		},
+		{
+			name: "the caller goes away between two session names",
+			stage: func(f *mixedFixture, cancel context.CancelFunc, _ *clocktest.Fake) {
+				f.endDuringSessionCheck = cancel
+			},
+			names:        []string{mixedSession, mixedSession2},
+			ended:        context.Canceled,
+			sessionMints: 1,
+			keyVersion:   policytest.FixtureGoogleSessionKeyVersion,
+		},
+		{
+			name:         "CONTROL the context stays live",
+			names:        []string{mixedApp, mixedSession},
+			profileMints: 1,
+			sessionMints: 1,
+			keyVersion:   policytest.FixtureGoogleSessionKeyVersion,
+		},
+		{
+			name:         "CONTROL a mint the minter DID answer keeps its failure and its line",
+			names:        []string{mixedSession},
+			mintFailure:  true,
+			lines:        1,
+			sessionMints: 1,
+			keyVersion:   "projects/acme/locations/global/keyRings/sessions/cryptoKeys/oidc/cryptoKeyVersions/2",
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			f := newMixedFixture(t, policytest.FixtureGoogleSessionKeyVersion)
+			f := newMixedFixture(t, row.keyVersion)
 			capture := captureRecords(f.m)
+			fake := clocktest.New(time.Now())
+			f.m.Clock = fake
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			if row.ended == context.DeadlineExceeded {
-				fake := clocktest.New(time.Now())
-				f.m.Clock = fake
-				bounded, stop := fake.WithTimeout(ctx, time.Minute)
-				defer stop()
-				ctx = bounded
-				f.endDuringProfileCheck = func() { fake.Advance(2 * time.Minute) }
-			} else if row.ended == context.Canceled {
-				f.endDuringProfileCheck = cancel
+			bounded, stop := fake.WithTimeout(ctx, time.Minute)
+			defer stop()
+			if row.stage != nil {
+				row.stage(f, cancel, fake)
 			}
-			request, err := f.createOn(t, ctx, mixedApp, mixedSession)
-			if f.gitHubChecks != 1 {
-				t.Fatalf("the profile check made %d mints; want one, so the context ended inside the check", f.gitHubChecks)
+			request, err := f.createOn(t, bounded, row.names...)
+
+			if row.ended != nil && !errors.Is(err, row.ended) {
+				t.Errorf("Create = %v; want the context's own %v", err, row.ended)
 			}
-			failed := loggedLines(t, capture, MintFailedMessage)
-			if row.ended == nil {
-				if err != nil || request.State != "pending" || f.sessionChecks != 1 {
-					t.Fatalf("the control = %+v, %v with %d session checks; want a pending request whose session was checked", request, err, f.sessionChecks)
+			if got := errors.Is(err, ErrMintFailed); got != row.mintFailure {
+				t.Errorf("Create = %v, a classified mint failure: %t; want %t", err, got, row.mintFailure)
+			}
+			if lines := loggedLines(t, capture, MintFailedMessage); len(lines) != row.lines {
+				t.Errorf("the run logged %d %q lines; want %d: only a minter that was asked may write one", len(lines), MintFailedMessage, row.lines)
+			}
+			if f.gitHubChecks != row.profileMints {
+				t.Errorf("the github-app minter was asked %d times; want %d: the row pins the stage, not only the answer", f.gitHubChecks, row.profileMints)
+			}
+			if f.sessionChecks != row.sessionMints {
+				t.Errorf("the google-session minter was asked %d times; want %d", f.sessionChecks, row.sessionMints)
+			}
+			if row.mintFailure {
+				if class := secrets.MintErrorClass(err); class != "binding" {
+					t.Errorf("the refusal's class is %q; want binding, the refusal the minter answered", class)
 				}
-				if len(failed) != 0 {
-					t.Fatalf("the control logged %d %q lines; want none", len(failed), MintFailedMessage)
+				if !errors.Is(err, secrets.ErrMintNotBound) {
+					t.Errorf("the refusal = %v; want the minter's own %v", err, secrets.ErrMintNotBound)
 				}
 				return
 			}
-			if !errors.Is(err, row.ended) {
-				t.Fatalf("Create whose context ended = %v; want %v", err, row.ended)
-			}
-			if errors.Is(err, ErrMintFailed) {
-				t.Fatalf("Create whose context ended = %v; want the context's error and NOT %v: nothing attempted a mint", err, ErrMintFailed)
-			}
-			if f.sessionChecks != 0 {
-				t.Fatalf("the session minter was reached %d times under an ended context; want none", f.sessionChecks)
-			}
-			if len(failed) != 0 {
-				t.Fatalf("an ended context logged %d %q lines; want none: no mint was attempted", len(failed), MintFailedMessage)
+			if row.ended == nil {
+				if err != nil || request.State != "pending" {
+					t.Errorf("the live control = %+v, %v; want a request waiting on its person", request, err)
+				}
+				return
 			}
 			if request.RecordID != nil || request.GrantID != nil {
-				t.Fatalf("Create whose context ended = %+v; want no record and no grant", request)
+				t.Errorf("Create whose context ended = %+v; want no record and no grant", request)
 			}
 			if rows := rowsWritten(t, f.m); rows != 0 {
-				t.Fatalf("Create whose context ended wrote %d rows; want none", rows)
+				t.Errorf("Create whose context ended wrote %d rows; want none", rows)
 			}
 		})
 	}

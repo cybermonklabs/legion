@@ -206,6 +206,11 @@ func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, n
 	}
 }
 
+// errCheckNotAttempted is a check that asked no minter, because the context had already ended when
+// checkMint was called. It wraps the context's own error, which a caller still matches. A caller
+// that classifies a mint's failure (typeRefused) must not be handed it: no mint was attempted.
+var errCheckNotAttempted = errors.New("the check asked no minter")
+
 // checkMint is one mint of the check, of scope: the calls the release makes, in the same order,
 // with every token GitHub answers revoked at once and none released, answering the error the
 // release would have answered (secrets.MintRequest.Check). The request is the one Machine.release
@@ -221,7 +226,7 @@ func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, n
 // trouble to the caller, which lets the request through.
 func (m *Machine) checkMint(ctx context.Context, mint Minter, name string, served policy.Secret, value string, scope *secrets.GitHubScope) error {
 	if err := ctx.Err(); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errCheckNotAttempted, err)
 	}
 	bounded, cancel := m.clock().WithTimeout(ctx, m.narrowingCheckMintBound())
 	defer cancel()

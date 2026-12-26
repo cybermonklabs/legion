@@ -75,11 +75,11 @@ func (m *Machine) checkBeforeCreate(ctx context.Context, principal SessionPrinci
 		}
 	}
 	if sessions && e.state != "denied" {
-		// An ended context is the REQUEST's failure, not this secret's, and only a live one may
-		// reach the check. checkMint answers an ended context as a failed mint, so without this
-		// the caller would read ErrMintFailed, and the operator a MintFailedMessage line, for a
-		// mint that nothing attempted. A live context reaches checkMint as always, so a real mint
-		// failure is still answered and still logged.
+		// A request whose context has already ended needs no stored value read for it: nothing
+		// can use what the read answers. What an ended context must not become is a mint failure,
+		// and that belongs to checkMint, the one stage that knows whether it asked a minter: the
+		// context can end after this line and before any mint, during a read that answered or
+		// between two of these names.
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}

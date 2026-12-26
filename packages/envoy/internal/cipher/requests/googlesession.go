@@ -3,6 +3,7 @@ package requests
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -75,6 +76,11 @@ func (m *Machine) checkGoogleSessionGrants(ctx context.Context, set *policy.Set,
 			return fmt.Errorf("check %s: %w", decision.Name, err)
 		}
 		if err := m.checkMint(ctx, mint, decision.Name, served, m.trimmedValue(value, decision.Name), nil); err != nil {
+			// No minter was asked, so this is the request's failure and not this secret's. A
+			// failure a minter did answer goes to typeRefused, whatever the context did after it.
+			if errors.Is(err, errCheckNotAttempted) {
+				return err
+			}
 			return m.typeRefused(ctx, decision.Name, policy.TypeGoogleSession, set.ValueVersion(decision.Name), err)
 		}
 	}
