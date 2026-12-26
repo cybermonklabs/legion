@@ -19,24 +19,24 @@ import (
 
 type Inputs struct {
 	cedarconvert.Inputs
-	Revision           int64
-	Served             func(credential string) bool
-	NotCompared        map[string]string
-	Persons            []string
-	PersonGroup        string // Bare address, if the persons source is a group.
-	RosterGroups       []string
-	Principals         []policy.Requester
-	SourcesCount       map[string]Count
-	Unknown            []string
-	AllowUnknown       bool
-	Groups             record.Groups
-	GitHubAppFieldOff  bool
-	JudgeEnabled       bool
+	Revision          int64
+	Served            func(credential string) bool
+	NotCompared       map[string]string
+	Persons           []string
+	PersonGroup       string // Bare address, if the persons source is a group.
+	RosterGroups      []string
+	Principals        []policy.Requester
+	SourcesCount      map[string]Count
+	Unknown           []string
+	AllowUnknown      bool
+	Groups            record.Groups
+	GitHubAppFieldOff bool
+	JudgeEnabled      bool
 	// RequestHost is the GitHub API host the request cases are built for. Empty is
 	// githubname.APIHost, which is what a production start uses: the broker's local stack names
 	// its stand-in with BROKER_AIRLOCK_TEST_GITHUB_API_HOST, and without it every case of a
 	// proxied profile stops at that kind's host check before either side decides anything.
-	RequestHost string
+	RequestHost        string
 	RegisteredServices []string
 	Projects           func(context.Context, policy.Requester, []string) (policy.Requester, error)
 	Repositories       func(ctx context.Context, credential, owner string) (RepositorySample, error)

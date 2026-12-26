@@ -42,6 +42,33 @@ func TestPolicyGateRejectsNonlocalGitHubTestBases(t *testing.T) {
 	}
 }
 
+// The host override takes the same refusal as the base one, on the host alone and with no base
+// set: the broker's own start refuses the setting outside a development store, and the gate
+// subcommand does not take that path, so it applies the guard itself. A development store with a
+// host the proxy could bind is the near miss that must be accepted, or the refusal above would
+// pass for any reason at all.
+func TestPolicyGateRejectsTheGitHubTestHostOutsideADevelopmentStore(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		store, host string
+		accepted    bool
+	}{
+		{"aws", "api.github.test", false},
+		{"memory", "API.GitHub.Test", false},
+		{"memory", "*.github.test", false},
+		{"memory", "api.github.test:443", false},
+		{"memory", "api.github.test", true},
+	} {
+		host, err := gateTestGitHubHost(tc.store, func(string) string { return tc.host })
+		switch {
+		case tc.accepted && (err != nil || host != tc.host):
+			t.Errorf("gate test host %s for %s = %q, %v; want it accepted", tc.host, tc.store, host, err)
+		case !tc.accepted && err == nil:
+			t.Errorf("gate test host %s accepted for %s", tc.host, tc.store)
+		}
+	}
+}
+
 func TestPolicyGateOwnersOnly(t *testing.T) {
 	t.Parallel()
 	const listing = `[{"name":"TAG_APP","type":"github-app","owner":" Group:Eng@Example.com ","has_value":true},
