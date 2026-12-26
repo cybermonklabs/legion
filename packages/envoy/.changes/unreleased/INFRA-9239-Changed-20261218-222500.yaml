@@ -16,7 +16,8 @@ body: |-
   Search reach tests bind the query's full argument list. Architecture shape checks include
   embedded JSON fields without requiring omitted members; kept-list tests require one
   sight-gate read before comparing the remaining statements with the direct basis.
-  Browser tests use the current issue tabs and exact document-scoped issue read. Agent delivery
+  Browser tests use the current issue tabs and exact document-scoped issue reads on issue pages and
+  reply panes. Agent delivery
   checks follow the same attempt from the pending send response to its queued record. The skip
   reader recognizes the restored-corpus search measurement without exempting behavior tests.
   Test tracing records actual batch completions, and stream timing waits for its real terminal
