@@ -9,8 +9,14 @@ import { gitEnvironment } from "../change-effect";
 import { systemGit } from "../change-effect/mirror";
 import { readPullHolds } from "../pulls/holds";
 import { readActivitySummary, selectionMembers } from "./activity";
-import { checkinMigrations, checkinRefresh, checkinRoutes, readIssueHours } from "./checkin";
-import { claimContext, claimsFor, readOverviewSources } from "./claims";
+import {
+  checkinMigrations,
+  checkinRefresh,
+  checkinRoutes,
+  defaultCheckpoint,
+  readIssueHours,
+} from "./checkin";
+import { claimContext, claimsFor, readOverviewSources, tablesObserved } from "./claims";
 import { overviewSchema } from "./contract";
 import { deploysMigrations, deploysStep } from "./deploys";
 import { githubRepository } from "./deploys-github";
@@ -54,7 +60,7 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
         { name: "observedAt", description: "Optional UTC cutoff for source receipts." },
         { name: "generation", description: "Require the named read model generation." },
       ],
-      handle({ selection, url }) {
+      handle({ selection, url, caller }) {
         const observation = param(url, "observedAt", timestampSchema);
         const generation = param(url, "generation", identifier);
         return withSelection(
@@ -74,12 +80,25 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
               hosts: () => selectionMembers(model.db, read),
             });
             const claims = claimsFor(sources, claimContext(read));
+            const checkpoint = defaultCheckpoint(
+              model.db,
+              read,
+              sources,
+              caller,
+              tablesObserved(sources, observedAt),
+              dispatchOrigin
+            );
             return {
               receipt: { ...read.receipt, coverage: [...read.receipt.coverage, ...sources.hosts] },
               observedAt: iso(observedAt),
               claims: { issues: claims.issues, sessions: claims.sessions },
               activity: readActivitySummary(model.db, read, { sources, claims, observedAt }),
-              work: readWork(model.db, read, { observedAt, dispatchOrigin, sources }),
+              work: readWork(model.db, read, {
+                observedAt,
+                dispatchOrigin,
+                sources,
+                since: checkpoint.at,
+              }),
             };
           },
           generation

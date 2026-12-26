@@ -169,6 +169,45 @@ function checkinHosts(db: Database, selection: SelectionRead) {
   };
 }
 
+/**
+ * The default check-in checkpoint: the caller's newest surviving scoped comment before the cut,
+ * else the window start, with the comment it came from. Read only when the checkpoint claim is
+ * known. The should-move card on `/api/overview` reads the same checkpoint, so its "no change
+ * since" period matches the rest of the page.
+ */
+export function defaultCheckpoint(
+  db: Database,
+  read: SelectionRead,
+  sources: OverviewSources,
+  caller: string,
+  observed: number,
+  dispatchOrigin: string | undefined
+): Checkin["checkpoint"] {
+  const known = claimsFor(sources, claimContext(read)).checkpoint.state !== "unknown";
+  const comment = known
+    ? db
+        .query<CommentRow, Bindings>(`WITH ${read.scoped}
+      SELECT d.* FROM checkin_dispatch d JOIN scoped s USING (issue_key)
+      WHERE d.kind = 'comment.created' AND d.actor_kind = 'user' AND d.actor = $caller
+        AND d.object_id IS NOT NULL AND d.at < $to AND d.observed < $observed
+        AND NOT EXISTS (SELECT 1 FROM checkin_dispatch n WHERE n.issue_key = d.issue_key AND n.object_id = d.object_id
+          AND n.kind = 'comment.deleted' AND (n.at,n.seq) > (d.at,d.seq) AND n.at < $to AND n.observed < $observed)
+      ORDER BY d.at DESC,d.seq DESC LIMIT 1`)
+        .get({ ...read.bindings, observed, caller })
+    : null;
+  return comment
+    ? {
+        kind: "comment",
+        at: iso(comment.at),
+        comment: {
+          id: comment.object_id,
+          issueKey: comment.issue_key,
+          href: dispatchLink(dispatchOrigin, comment.issue_key, "comment", comment.object_id),
+        },
+      }
+    : { kind: "window_start", at: iso(read.from), comment: null };
+}
+
 class CheckinRead {
   readonly observed: number;
   readonly checkpoint: Checkin["checkpoint"];
@@ -222,30 +261,15 @@ class CheckinRead {
       this.bindings.since = start;
       return;
     }
-    const known = claimsFor(this.sources, claimContext(selection)).checkpoint.state !== "unknown";
-    const last = known
-      ? this.db
-          .query<CommentRow, Bindings>(`WITH ${this.scope}
-      SELECT d.* FROM checkin_dispatch d JOIN scoped s USING (issue_key)
-      WHERE d.kind = 'comment.created' AND d.actor_kind = 'user' AND d.actor = $caller
-        AND d.object_id IS NOT NULL AND d.at < $to AND d.observed < $observed
-        AND NOT EXISTS (SELECT 1 FROM checkin_dispatch n WHERE n.issue_key = d.issue_key AND n.object_id = d.object_id
-          AND n.kind = 'comment.deleted' AND (n.at,n.seq) > (d.at,d.seq) AND n.at < $to AND n.observed < $observed)
-      ORDER BY d.at DESC,d.seq DESC LIMIT 1`)
-          .get({ ...this.bindings, caller })
-      : null;
-    this.bindings.since = last?.at ?? selection.from;
-    this.checkpoint = last
-      ? {
-          kind: "comment",
-          at: iso(last.at),
-          comment: {
-            id: last.object_id,
-            issueKey: last.issue_key,
-            href: dispatchLink(dispatchOrigin, last.issue_key, "comment", last.object_id),
-          },
-        }
-      : { kind: "window_start", at: iso(selection.from), comment: null };
+    this.checkpoint = defaultCheckpoint(
+      this.db,
+      selection,
+      this.sources,
+      caller,
+      this.observed,
+      dispatchOrigin
+    );
+    this.bindings.since = Date.parse(this.checkpoint.at);
   }
 
   claims(): Claims {
@@ -349,6 +373,9 @@ class CheckinRead {
                 merges: this.pullRead.production.counts.notKnown,
                 reasons: this.pullRead.production.reasons,
               },
+              ...(this.pullRead.production.unknownReason
+                ? { productionUnknown: this.pullRead.production.unknownReason }
+                : {}),
             }
           : {}),
       };
@@ -643,7 +670,7 @@ function invalidCursor() {
 /** The production card of these merges, with every time in the response's own shape. */
 function productionOf(pulls: CheckinPulls | null): Checkin["production"] {
   const production = pulls?.production;
-  if (!production) return null;
+  if (!production || production.unknownReason !== null) return null;
   return {
     ...production.counts,
     reasons: production.reasons,
