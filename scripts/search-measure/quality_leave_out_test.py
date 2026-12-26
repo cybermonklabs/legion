@@ -1102,8 +1102,9 @@ class LeaveOutGateTest(unittest.TestCase):
                 self.assertEqual(self.records, {})
 
 
-    def _check_copy_tuning_attribution(self, expected_judge):
-        self.version_three()
+    def _check_copy_tuning_attribution(self, expected_judge, expected_item):
+        second_item = "issue:acme-3"
+        self.version_three(extra_tuning_pool=(second_item,))
         index = f"/api/v1/issues/{ISSUE}/artifacts"
         query_set = read_set(self.client.routes[f"{index}/set-v3-jsonl-gz/versions/1"], ISSUE)
         prompt = JudgePrompt.parse(PROMPT)
@@ -1130,7 +1131,8 @@ class LeaveOutGateTest(unittest.TestCase):
                                 else grade)) + "\n"
             for query in query_set.queries for key, grade in query.pool.items()), encoding="utf-8")
         self.client.routes[f"{index}/second-judgments/versions/1"] = (
-            "".join(json.dumps(judgment(second, qid, ITEM, None)) + "\n" for qid in (tuning, held)).encode())
+            "".join(json.dumps(judgment(second, qid, key, None)) + "\n"
+                    for qid, key in ((tuning, second_item), (held, ITEM))).encode())
         copy_run = copy_run_test.copy_run
         direct, output = [], []
 
@@ -1152,19 +1154,20 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertEqual(output[-1:], ["Gate verdict: pass"])
         self.assertIn("  refused pairs, held-out: 2", direct)
         direct_attribution = [line.strip() for line in direct if line.lstrip().startswith("refused tuning pair ")]
-        self.assertIn(f"refused tuning pair {tuning}|{ITEM} ({expected_judge})", direct_attribution)
+        self.assertIn(f"refused tuning pair {tuning}|{expected_item} ({expected_judge})", direct_attribution)
         prefix = "Tuning judgment: "
         records = [json.loads(line.removeprefix(prefix)) for line in output if line.startswith(prefix)]
-        self.assertIn({"result": "refused", "judge": expected_judge, "query_id": tuning, "item_key": ITEM}, records,
+        self.assertIn({"result": "refused", "judge": expected_judge, "query_id": tuning, "item_key": expected_item},
+                      records,
                       f"direct scorer: {direct_attribution!r}\nprotected copy: {output!r}")
         self.assertNotIn(held, "\n".join(output))
         self.assertNotIn(reason, "\n".join(output))
 
     def test_v3_copy_reports_primary_judge_tuning_attribution(self):
-        self._check_copy_tuning_attribution(OTHER_MODEL)
+        self._check_copy_tuning_attribution(OTHER_MODEL, ITEM)
 
     def test_v3_copy_reports_second_judge_tuning_attribution(self):
-        self._check_copy_tuning_attribution("kimi-k3.1-pro")
+        self._check_copy_tuning_attribution("kimi-k3.1-pro", "issue:ACME-3")
 
     def test_v3_copy_refuses_unchecked_tuning_judgment_rows(self):
         copy_run = copy_run_test.copy_run

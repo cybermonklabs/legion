@@ -564,12 +564,13 @@ class JudgingResult:
                     out.line(message("  {} pairs, held-out: {}", label, len(rows) - len(pairs)))
                 out.line(message("  {} pairs, tuning: {}", label, len(pairs)))
                 for qid, key, judge in sorted(pairs):
+                    item = diagnostic_item_key(key)
                     out.line(message("  {} tuning pair {}|{} ({})", label,
                                      diagnostic_id(qid, blind_gate=True, query_ids=tuning),
-                                     diagnostic_item_key(key), public_model(judge)))
+                                     item, public_model(judge)))
                     if structured_tuning:
                         try:
-                            line = tuning_judgment_line(result=category, judge=judge, query_id=qid, item_key=key)
+                            line = tuning_judgment_line(result=category, judge=judge, query_id=qid, item_key=item)
                         except OutputRefused:
                             continue
                         out.line(line)
