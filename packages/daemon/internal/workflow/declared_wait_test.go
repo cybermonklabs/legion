@@ -347,7 +347,7 @@ func TestAnArchitectsAcceptanceWaitWakesItsTreeGeneration(t *testing.T) {
 		TreeGeneration: treeGeneration}
 	seedAt(t, pool, issue, phase.Accepting)
 	seedSlot(t, pool, record.Slot{Issue: root, Index: 0})
-	seedRunClaim(t, pool, root, claim.RoleArchitect, treeGeneration, string(supervise.StateIdle), "", session)
+	seedRunClaim(t, pool, root, claim.RoleArchitect, treeGeneration, string(supervise.StateIdle), session)
 	owner := wakeTokenOf(t, root, claim.RoleArchitect)
 	run := claimRunOf(t, pool, root, changeGeneration, owner)
 	declaration := declareWaitOn(t, pool, engine, run, session, "owner-wait-time", clock.now)
