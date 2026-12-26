@@ -44,6 +44,7 @@ go_test(
         "define_test.go",
         "delegation_test.go",
         "helpers_test.go",
+        "input_hooks_test.go",
         "input_test.go",
         "instructions_test.go",
         "model_test.go",

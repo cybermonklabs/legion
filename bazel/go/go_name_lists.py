@@ -423,15 +423,23 @@ def top_level_spans(code: str, path) -> list:
     return spans
 
 
+# The constraints of a file of the race-free build that also uses a test hook, read as `!race`: the
+# envoy module's tests always build with testhooks under Bazel, and its race targets build on linux.
+RACE_FREE_WITH_HOOKS = ("!race && testhooks", "linux && !race && testhooks")
+
+
 def race_impossible_tests_of(path: Path) -> set:
     """The tests of one _test.go file that only a plain run covers: every test of a file the race
-    build does not compile (`//go:build !race`), and every test whose own body reads raceEnabled.
-    The constant's declaration, and a mention in a comment or a string, count for nothing. A
-    `//go:build` that names race in another form, and a raceEnabled no top-level test encloses (a
-    helper's, which a later test may be the one caller of), are problems of the file."""
+    build does not compile (`//go:build !race`, or one of RACE_FREE_WITH_HOOKS), and every test whose
+    own body reads raceEnabled. The constant's declaration, and a mention in a comment or a string,
+    count for nothing. A `//go:build` that names race in another form, and a raceEnabled no
+    top-level test encloses (a helper's, which a later test may be the one caller of), are problems
+    of the file."""
     text = path.read_text(errors="replace")
     found = GO_BUILD_LINE.search(text)
     constraint = found.group(1) if found else ""
+    if constraint in RACE_FREE_WITH_HOOKS:
+        constraint = "!race"
     if constraint not in ("", "race", "!race") and re.search(r"\brace\b", constraint):
         raise ValueError(f"{path}: `//go:build {constraint}` names race in a form this check does not read; "
                          "teach race_impossible_tests_of() the form, or the plain run loses the file's tests")
@@ -915,7 +923,7 @@ def build_of(attributes: dict) -> tuple:
     any of them are two programs, so a test may run in each: pmdoc's tables with inlining and
     without it, the merge-order shape tests stamped and unstamped, a two-build scenario's inner
     under the scenario's tag."""
-    return (tuple(sorted(set(strings(attributes, "gotags")))), tuple(strings(attributes, "gc_goopts")),
+    return (tuple(sorted(set(bazel_patterns.built_gotags(strings(attributes, "gotags"))))), tuple(strings(attributes, "gc_goopts")),
             tuple(sorted(string_dict(attributes, "x_defs").items())))
 
 

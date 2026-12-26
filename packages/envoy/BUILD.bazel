@@ -16,6 +16,8 @@ load(":image_targets.bzl", "envoy_images")  # keep
 # gazelle:exclude intake_root_test.go
 # gazelle:exclude intake_inventory_test.go
 
+# gazelle:build_tags testhooks
+
 all_files()
 
 workspace_sources(name = "tree")

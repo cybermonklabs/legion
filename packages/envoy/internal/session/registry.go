@@ -300,6 +300,12 @@ type SessionRegistry struct {
 	leaderSeam storedByWriterSeam
 }
 
+type storedByWriterResult struct {
+	entry   SessionEntry
+	written bool
+	err     error
+}
+
 // Change is one change of a session's cached entry, as OnChange reports it: the session, the entry
 // the cache held for it before the change, nil where it held none (an entry it first loads), and
 // the entry the change left, nil where the change removed it. Both point into rows the cache no

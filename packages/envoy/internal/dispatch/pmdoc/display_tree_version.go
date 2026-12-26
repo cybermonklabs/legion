@@ -11,8 +11,3 @@ var displayTreeVersionNow = func() *atomic.Int64 {
 }()
 
 func DisplayTreeVersionNow() int { return int(displayTreeVersionNow.Load()) }
-
-func SetDisplayTreeVersionForTest(version int) (restore func()) {
-	previous := displayTreeVersionNow.Swap(int64(version))
-	return func() { displayTreeVersionNow.Store(previous) }
-}

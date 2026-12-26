@@ -1837,6 +1837,16 @@ check "the control names the two parts" \
   "$(contains "$out" "^//$dir: TestSmoke is in the -test.run of both $pkg:daemon_group2_test and $pkg:daemon_group3_test")"
 extra=
 
+echo "case: a race-free file that also uses a test hook is read as !race, and another form still fails"
+race_free() {
+  printf '//go:build %s\n\npackage daemon\n\nimport "testing"\n\nfunc TestHooked(t *testing.T) {}\n' "$1" > "$work/hooked_test.go"
+  (cd "$root" && PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys; from pathlib import Path; sys.path.insert(0, "bazel/go"); import go_name_lists; print(sorted(go_name_lists.race_impossible_tests_of(Path(sys.argv[1]))))' "$work/hooked_test.go" 2>&1)
+}
+check "!race && testhooks: its test runs only in a plain build" "$(is "$(race_free '!race && testhooks')" "['TestHooked']")"
+check "linux && !race && testhooks: the same" "$(is "$(race_free 'linux && !race && testhooks')" "['TestHooked']")"
+check "the control: race && testhooks is a form the check does not read" \
+  "$(contains "$(race_free 'race && testhooks' || true)" "names race in a form this check does not read")"
+
 echo "case: each telemetry container part reserves 1,500 MB or more on its public target"
 telemetry_dir=packages/envoy/internal/dispatch/telemetry
 telemetry_pkg="//$telemetry_dir"
