@@ -67,6 +67,7 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 	s.forgetLaunchRounds(byIssue)
 	s.reviewRolePods.keepOnly(byIssue)
 	s.forgetBootRounds(byIssue)
+	s.forgetPodUpdateNotices(byIssue)
 	var replacements []podReplacement
 	for _, issue := range issues {
 		if ctx.Err() != nil {
@@ -2001,6 +2002,35 @@ type updateStall struct {
 	group   []supervise.Claim
 }
 
+type podUpdateNotice struct {
+	round    string
+	openings map[claim.Token]time.Time
+	enqueued bool
+}
+
+func (n *podUpdateNotice) matches(group []supervise.Claim, round string) bool {
+	if n.round != round {
+		return false
+	}
+	for _, c := range group {
+		if opened, ok := n.openings[c.Token]; ok && c.UpdateRound == round && c.UpdateOpenedAt != nil &&
+			opened.Equal(c.UpdateOpenedAt.Truncate(time.Microsecond)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *supervision) forgetPodUpdateNotices(byIssue map[string][]supervise.Claim) {
+	s.podUpdateNoticesMu.Lock()
+	defer s.podUpdateNoticesMu.Unlock()
+	for issue, notice := range s.podUpdateNotices {
+		if !notice.matches(byIssue[issue], notice.round) {
+			delete(s.podUpdateNotices, issue)
+		}
+	}
+}
+
 type stallReason func() string
 
 func fixedReason(why string) stallReason {
@@ -2011,10 +2041,43 @@ func (s *supervision) tellUpdateStalled(ctx context.Context, stall updateStall) 
 	if roundTold(stall.group, stall.round) {
 		return true
 	}
+	s.podUpdateNoticesMu.Lock()
+	if notice := s.podUpdateNotices[stall.issue]; notice != nil && notice.matches(stall.group, stall.round) {
+		enqueued := notice.enqueued
+		s.podUpdateNoticesMu.Unlock()
+		if enqueued {
+			s.markUpdateTold(ctx, stall.group, stall.round)
+		}
+		return enqueued
+	}
+	notice := &podUpdateNotice{round: stall.round, openings: make(map[claim.Token]time.Time)}
+	for _, c := range stall.group {
+		if c.UpdateRound == stall.round && c.UpdateOpenedAt != nil {
+			notice.openings[c.Token] = c.UpdateOpenedAt.Truncate(time.Microsecond)
+		}
+	}
+	if s.podUpdateNotices == nil {
+		s.podUpdateNotices = make(map[string]*podUpdateNotice)
+	}
+	s.podUpdateNotices[stall.issue] = notice
+	s.podUpdateNoticesMu.Unlock()
+	queued := false
+	defer func() {
+		s.podUpdateNoticesMu.Lock()
+		defer s.podUpdateNoticesMu.Unlock()
+		if s.podUpdateNotices[stall.issue] == notice {
+			if queued {
+				notice.enqueued = true
+			} else {
+				delete(s.podUpdateNotices, stall.issue)
+			}
+		}
+	}()
 	reason := stall.reason()
 	if s.plan.enqueue == nil {
 		s.log.Warn("supervise: an update round is held past its bound, and this deployment has no workflow to tell the controller through",
 			"issue", stall.issue, "round", stall.round, "reason", reason)
+		queued = true
 		return true
 	}
 	written, err := s.plan.enqueue(ctx, stall.issue, record.ControllerNotice{
@@ -2036,21 +2099,18 @@ func (s *supervision) tellUpdateStalled(ctx context.Context, stall updateStall) 
 		s.log.Warn("supervise: an update round is held past its bound; its issue is another project's, whose rows this daemon writes none of, so the controller is told nothing and this line is the whole of the telling",
 			"issue", stall.issue, "round", stall.round, "pod", stall.pod, "reason", reason, "waiting", stall.waiting)
 	}
+	queued = true
 	s.markUpdateTold(ctx, stall.group, stall.round)
 	return true
 }
 
 func (s *supervision) markUpdateTold(ctx context.Context, group []supervise.Claim, round string) {
+	if ctx.Err() != nil || s.plan.release.held() {
+		return
+	}
 	for _, c := range group {
-		if c.UpdateRound != round {
-			continue
-		}
-		m, ok := s.supervisor.Machine(c.Token)
-		if !ok {
-			continue
-		}
-		if _, err := m.PodUpdateTold(ctx, round); err != nil && !errors.Is(err, supervise.ErrMachineBusy) && ctx.Err() == nil {
-			s.log.Error("supervise: record that this claim's update round was told", "claim", c.Token, "round", round, "error", err)
+		if c.UpdateRound == round {
+			s.supervisor.markTold(c)
 		}
 	}
 }

@@ -1655,46 +1655,48 @@ func TestPodUpdateAnOpenRoundHoldsATaskOnlyFromAWorkerThatAnsweredIt(t *testing.
 	}
 }
 
-// The told mark settles no claim write the machine owes. Settling it runs the acts and the reports
-// the failed decisions held back, behind the workflow's fact gate and with no bound, and the mark
-// is made on the pod-update walk, which decides every issue after it. So with a write owed the
-// mark answers ErrMachineBusy, stamps nothing and settles nothing, as PublishUpdateAsk answers; once
-// a decision of the claim has landed the write, the mark is made.
-//
-// The negative control is the mark that writes over the owed write: its write settles it, and the
-// owed report is made on the mark's caller.
-func TestThePodUpdateToldMarkSettlesNoOwedClaimWrite(t *testing.T) {
+func TestPodUpdateToldFencesTheOpeningAndLifecycle(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.openUpdate(testRound, testReasons)
-	reports := watchReports(h)
-	h.store.fail("PutClaim", brokenConnection())
-	if err := h.handle(StreamTurnStart{Claim: testToken}); err == nil {
-		t.Fatal("the turn start whose write failed returned no error")
-	}
-	if h.m.owedWrite == nil {
-		t.Fatal("the turn start whose write failed left no write owed, which this test needs")
-	}
-	h.store.fail("PutClaim", nil)
-
-	told, err := h.m.PodUpdateTold(h.ctx, testRound)
-	if told || !errors.Is(err, ErrMachineBusy) {
-		t.Fatalf("the told mark over an owed write answered %t, %v; want false and ErrMachineBusy", told, err)
-	}
-	if seen := reports(); len(seen) != 0 {
-		t.Fatalf("the told mark made the reports %v, want none: the owed write is not the mark's to settle", states(seen))
-	}
-	if h.m.owedWrite == nil || h.claim().UpdateToldAt != nil {
-		t.Fatalf("after the told mark the write is owed %t and the claim records told at %v, want it still owed and no mark",
-			h.m.owedWrite != nil, h.claim().UpdateToldAt)
-	}
-
-	h.must(StreamTurnEnd{Claim: testToken})
-	if h.m.owedWrite != nil {
-		t.Fatal("the turn end whose write landed left the write owed")
-	}
-	if told, err := h.m.PodUpdateTold(h.ctx, testRound); !told || err != nil {
-		t.Fatalf("the told mark after the write landed answered %t, %v; want true and no error", told, err)
+	for _, scenario := range []string{"same stored opening", "previous opening", "different round", "cancelled", "project release", "already marked"} {
+		t.Run(scenario, func(t *testing.T) {
+			h := readyHarness(t)
+			h.openUpdate(testRound, testReasons)
+			opened := *h.claim().UpdateOpenedAt
+			round, ctx := testRound, h.ctx
+			switch scenario {
+			case "same stored opening":
+				opened = opened.Truncate(time.Microsecond)
+			case "previous opening":
+				opened = opened.Add(-time.Second)
+			case "different round":
+				round += "-old"
+			case "cancelled":
+				cancelled, cancel := context.WithCancel(h.ctx)
+				cancel()
+				ctx = cancelled
+			case "project release":
+				h.m.deps.ProjectReleaseHolds = func() bool { return true }
+			case "already marked":
+				if marked, err := h.m.PodUpdateTold(ctx, round, opened); !marked || err != nil {
+					t.Fatalf("setup: first mark = %t, %v", marked, err)
+				}
+			}
+			before := h.claim().UpdateToldAt
+			marked, err := h.m.PodUpdateTold(ctx, round, opened)
+			if scenario == "cancelled" {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancelled mark = %v, want context.Canceled", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if marked != (scenario == "same stored opening") {
+				t.Fatalf("mark = %t for %s", marked, scenario)
+			}
+			after := h.claim().UpdateToldAt
+			if scenario != "same stored opening" && ((before == nil) != (after == nil) || before != nil && !before.Equal(*after)) {
+				t.Fatalf("refused or redundant mark changed durable time from %v to %v", before, after)
+			}
+		})
 	}
 }

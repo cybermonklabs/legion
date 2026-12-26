@@ -367,7 +367,7 @@ func TestPodUpdateDecisionLogFollowsFreshHoldsAndPrecedesWorkspaceRead(t *testin
 				done := make(chan struct{})
 				go func() {
 					defer close(done)
-					rig.s.makePodReplacement(rig.ctx, podReplacement{
+					rig.s.makePodReplacement(pg.Worker(rig.ctx, pg.ClassSupervise), podReplacement{
 						issue: podUpdateIssue, round: podUpdateRound, pod: podUpdatePod,
 						reasons: recordedReasons(podUpdateDrift), by: by,
 					})
@@ -375,7 +375,10 @@ func TestPodUpdateDecisionLogFollowsFreshHoldsAndPrecedesWorkspaceRead(t *testin
 				t.Cleanup(func() { letGo(); <-done })
 				testwait.Eventually(t, "the replacement's "+wait.name+" read to wait on its lock", func() bool {
 					_, waiting, err := waiterOn(rig.ctx, rig.pool, wait.query, lock)
-					return err == nil && waiting
+					if err != nil {
+						t.Fatalf("observe the replacement's %s lock wait: %v", wait.name, err)
+					}
+					return waiting
 				})
 				pause.id.Store(1)
 				letGo()
@@ -780,7 +783,6 @@ type seamCase struct {
 	a, c    claim.Token
 	rewalk  chan struct{}
 	request chan error
-	reread  chan struct{}
 }
 
 func (sc *seamCase) updateStalledOf() []string {
@@ -870,16 +872,14 @@ func TestThePodUpdateSchedulerWaitsOnNoSeam(t *testing.T) {
 				})
 			},
 			held: func(sc *seamCase) {
-				go func() {
-					defer close(sc.reread)
-					sc.rig.clock.fireKind(supervise.TimerReread)
-				}()
-				testwait.Eventually(sc.t, "A's machine to read its claim again at its reread timer after the refused mark", func() bool {
+				testwait.Eventually(sc.t, "A's member consumer to synchronously rebuild after the refused mark", func() bool {
 					return sc.store.readCount() > 0
 				})
 			},
 			after: func(sc *seamCase) {
-				testwait.Receive(sc.t, "A's machine to end its rebuild once the runtime stopped the process its row does not record", sc.reread)
+				if err := sc.rig.sup.awaitUpdateTold(sc.rig.ctx); err != nil {
+					sc.t.Fatal(err)
+				}
 				sc.rig.clock.advance(time.Second)
 				sc.toldMarkLands("a walk after A's machine rebuilt over its row to write the told mark")
 			},
@@ -979,7 +979,7 @@ func TestThePodUpdateSchedulerWaitsOnNoSeam(t *testing.T) {
 				return store
 			}, limitIssue(1, fleetIssueA), limitIssue(2, fleetIssueB), limitIssue(3, fleetIssueC))
 			sc := &seamCase{t: t, rig: rig, store: store, a: rig.token(fleetIssueA, claim.RoleArchitect), c: rig.token(fleetIssueC, claim.RoleArchitect),
-				rewalk: make(chan struct{}, 1), request: make(chan error, 1), reread: make(chan struct{})}
+				rewalk: make(chan struct{}, 1), request: make(chan error, 1)}
 			rig.drifts(fleetIssueA, limitDrift)
 			rig.drifts(fleetIssueB, limitDrift)
 			rig.tick()
@@ -1299,5 +1299,171 @@ func TestPodUpdateALaunchReplacedRoundEndsBesideAStandingLaunchRecord(t *testing
 				}
 			}
 		})
+	}
+}
+
+func TestPodUpdateToldSubmissionDoesNotWaitForTheFirstMember(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, onRecord(readyWorker(claim.RoleImplementer)), onRecord(readyWorker(claim.RoleTester)))
+	rig.settleAll()
+	release := rig.holdInDecision(claim.RoleImplementer)
+	defer release()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rig.s.markUpdateTold(rig.ctx, rig.snapshot(), podUpdateRound)
+	}()
+	testwait.Receive(t, "the scheduler to submit marks without waiting on the first member", done)
+	rig.awaitClaim(claim.RoleTester, "the free member's durable told mark while the first member is held",
+		func(c supervise.Claim) bool { return c.UpdateToldAt != nil })
+	if c := rig.claimOf(claim.RoleImplementer); c.UpdateToldAt != nil {
+		t.Fatal("the held member acquired a durable mark before its decision ended")
+	}
+}
+
+func TestPodUpdateToldSubmissionCoalescesUntilTheMemberFinishes(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, onRecord(readyWorker(claim.RoleImplementer)))
+	rig.settleAll()
+	release := rig.holdInDecision(claim.RoleImplementer)
+	defer release()
+	group := rig.snapshot()
+	for range 100 {
+		rig.s.markUpdateTold(rig.ctx, group, podUpdateRound)
+	}
+	member, ok := rig.sup.supervisedMember(rig.tokens[claim.RoleImplementer])
+	if !ok {
+		t.Fatal("the held round member is not supervised")
+	}
+	member.inbox.mu.Lock()
+	queued := 0
+	for _, item := range member.inbox.items {
+		if item.told != nil {
+			queued++
+		}
+	}
+	pending := member.inbox.told
+	member.inbox.mu.Unlock()
+	if pending == nil || queued > 1 {
+		t.Fatalf("repeated scheduling left %d queued marks and pending=%t, want one queued or executing mark", queued, pending != nil)
+	}
+	release()
+	rig.awaitClaim(claim.RoleImplementer, "the coalesced durable told mark",
+		func(c supervise.Claim) bool { return c.UpdateToldAt != nil })
+	testwait.Receive(t, "the complete coalesced mark operation", pending.done)
+}
+
+func TestPodUpdateToldMarkRetriesWithoutRepeatingTheControllerNotice(t *testing.T) {
+	t.Parallel()
+	wrapped := &seamStore{}
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{claimStore: func(st supervise.Store) supervise.Store {
+		wrapped.Store = st
+		return wrapped
+	}}, onRecord(readyWorker(claim.RoleImplementer)))
+	rig.settleAll()
+	token := rig.tokens[claim.RoleImplementer]
+	wrapped.set(func(s *seamStore) {
+		s.token, s.putOnce = token, true
+		s.putErr = &pgconn.PgError{Code: "23514", Message: "the mark violates the claim constraint", ConstraintName: "claims_state_check"}
+	})
+	stall := updateStall{issue: podUpdateIssue, round: podUpdateRound, pod: podUpdatePod,
+		reasons: recordedReasons(podUpdateDrift), reason: unreadPodReason, group: rig.snapshot()}
+	if !rig.s.tellUpdateStalled(rig.ctx, stall) {
+		t.Fatal("the controller notice was not enqueued")
+	}
+	if err := rig.sup.awaitUpdateTold(rig.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if c := rig.claimOf(claim.RoleImplementer); c.UpdateToldAt != nil || wrapped.readCount() != 1 {
+		t.Fatalf("the refused mark did not finish its synchronous reread: told=%v reads=%d", c.UpdateToldAt, wrapped.readCount())
+	}
+	rig.clock.advance(time.Second)
+	for range 3 {
+		if !rig.s.tellUpdateStalled(rig.ctx, stall) {
+			t.Fatal("the already-enqueued notice was forgotten")
+		}
+	}
+	rig.awaitClaim(claim.RoleImplementer, "the refused told mark to be retried",
+		func(c supervise.Claim) bool { return c.UpdateToldAt != nil })
+	if notices := rig.notices(); len(notices) != 1 {
+		t.Fatalf("mark retries enqueued %d controller notices, want one", len(notices))
+	}
+}
+
+func TestPodUpdateToldQueueCloseKeepsExecutingWorkPending(t *testing.T) {
+	t.Parallel()
+	for _, executing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("executing=%t", executing), func(t *testing.T) {
+			queue := newInbox()
+			if !queue.tell(podUpdateRound, podUpdateStart) {
+				t.Fatal("the open inbox refused its mark")
+			}
+			mark := queue.told
+			if executing {
+				if item, ok := queue.take(); !ok || item.told != mark {
+					t.Fatal("the consumer did not take the queued mark")
+				}
+			}
+			queue.close()
+			select {
+			case <-mark.done:
+				if executing {
+					t.Fatal("queue close advertised an executing mark as complete")
+				}
+			default:
+				if !executing {
+					t.Fatal("queue close left dropped work pending")
+				}
+			}
+			if executing {
+				queue.toldFinished(mark)
+				testwait.Receive(t, "the executing operation's own completion", mark.done)
+			}
+			if queue.tell(podUpdateRound, podUpdateStart) {
+				t.Fatal("the closed inbox accepted another mark")
+			}
+		})
+	}
+}
+
+func TestPodUpdateStalledNoticeRetriesOnlyUnenqueuedAndNewOpenings(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, onRecord(readyWorker(claim.RoleImplementer)))
+	rig.settleAll()
+	enqueue := rig.s.plan.enqueue
+	attempts := 0
+	rig.s.plan.enqueue = func(ctx context.Context, issue string, notices ...record.OutboxPayload) (bool, error) {
+		attempts++
+		if attempts == 1 {
+			return false, errors.New("the notice transaction was refused")
+		}
+		return enqueue(ctx, issue, notices...)
+	}
+	stall := updateStall{issue: podUpdateIssue, round: podUpdateRound, pod: podUpdatePod,
+		reasons: recordedReasons(podUpdateDrift), reason: unreadPodReason, group: rig.snapshot()}
+	if rig.s.tellUpdateStalled(rig.ctx, stall) {
+		t.Fatal("the refused notice enqueue was recorded as delivered")
+	}
+	if !rig.s.tellUpdateStalled(rig.ctx, stall) {
+		t.Fatal("the refused notice enqueue was not retried")
+	}
+	if err := rig.sup.awaitUpdateTold(rig.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !rig.s.tellUpdateStalled(rig.ctx, stall) || attempts != 2 {
+		t.Fatalf("the successfully queued notice was repeated: attempts=%d", attempts)
+	}
+	token := rig.tokens[claim.RoleImplementer]
+	m, _ := rig.sup.Machine(token)
+	if err := m.Handle(rig.ctx, supervise.PodUpdateEnded{Claim: token, Round: podUpdateRound}); err != nil {
+		t.Fatal(err)
+	}
+	rig.clock.advance(time.Second)
+	if err := m.Handle(rig.ctx, supervise.PodUpdateOpen{Claim: token, Round: podUpdateRound, Reasons: recordedReasons(podUpdateDrift)}); err != nil {
+		t.Fatal(err)
+	}
+	stall.group = rig.snapshot()
+	if !rig.s.tellUpdateStalled(rig.ctx, stall) || attempts != 3 {
+		t.Fatalf("the reused round ID's new opening was suppressed: attempts=%d", attempts)
 	}
 }

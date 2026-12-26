@@ -174,11 +174,8 @@ func UpdateTask(round, reasons string, endsAt time.Time) string {
 	return updateTask(round, reasons, endsAt, keepingRead, heldToRelaunchOrKeep)
 }
 
-// UnreadUpdateTask is UpdateTask for a round whose terms the daemon has not read yet: a round found
-// open at the boot whose pod's drift no walk has read (internal/daemon's bootRoundUnread). That
-// reading can mark the round's drift as one that breaks the pod, after which the pod goes whatever
-// the workspace holds, or end the round. So the text promises no keep: it tells the role to do the
-// steps as if the pod goes, which is safe whatever the reading finds.
+// UnreadUpdateTask is UpdateTask before a restored round's drift is known, so its
+// instructions cannot promise that unpushed work keeps the pod.
 func UnreadUpdateTask(round, reasons string, endsAt time.Time) string {
 	return updateTask(round, reasons, endsAt, unreadRead, heldToRelaunchOrKeep)
 }
@@ -1111,7 +1108,6 @@ func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 		}
 	}
 	m.forgetOutstanding()
-	m.promptResultsTurnEnded(&publishedView{ClaimView: ClaimView{Claim: m.claim}}, m.deps.Clock.Now())
 	return turnEnded(m, ctx, ev)
 }
 
@@ -1150,18 +1146,11 @@ func acked(m *Machine, ctx context.Context, ev Event) (err error) {
 }
 
 func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded bool, err error) {
-	if !m.recordSessionAgentMemory(p) {
+	if m.claim.SessionAgent != "" || p.Agent == "" {
 		return false, nil
 	}
-	return true, m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
-}
-
-func (m *Machine) recordSessionAgentMemory(p *Delivery) bool {
-	if m.claim.SessionAgent != "" || p.Agent == "" {
-		return false
-	}
 	m.claim.SessionAgent = p.Agent
-	return true
+	return true, m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
 }
 
 func (m *Machine) takeAck(ev Event) *Delivery {
@@ -1565,7 +1554,12 @@ func (m *Machine) busyTurnBegun(delivery string) {
 }
 
 func turnEnded(m *Machine, ctx context.Context, _ Event) error {
-	m.finishTurn(m.deps.Clock.Now())
+	m.clearTurnUndo()
+	m.endTurn()
+	m.asked = askedTask{}
+	m.claim.LastTurnEnd = m.deps.Clock.Now()
+	m.claim.Budgets.Deaths = 0
+	m.claim.SessionRun.Ends, m.claim.SessionRun.Endings, m.claim.SessionRun.TurnFinished = 0, nil, true
 	if m.compacting != nil {
 		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
 		m.compacting.inTurn, m.compacting.back = false, StateIdle
@@ -1573,10 +1567,6 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	}
 	m.askFirst, m.busyTurn = false, false
 	m.lostCompaction = nil
-	if !m.resultWorking && m.hasPromptResults() {
-		m.claim.State = StateIdle
-		return m.persist(ctx)
-	}
 	m.claim.State = StateIdle
 	if err := m.persist(ctx); err != nil {
 		return err
@@ -1588,15 +1578,6 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 		return nil
 	}
 	return m.afterTurn(ctx)
-}
-
-func (m *Machine) finishTurn(at time.Time) {
-	m.clearTurnUndo()
-	m.endTurn()
-	m.asked = askedTask{}
-	m.claim.LastTurnEnd = at
-	m.claim.Budgets.Deaths = 0
-	m.claim.SessionRun.Ends, m.claim.SessionRun.Endings, m.claim.SessionRun.TurnFinished = 0, nil, true
 }
 
 func (m *Machine) afterTurn(ctx context.Context) error {
@@ -1637,14 +1618,7 @@ func (m *Machine) noTurnResulted(ctx context.Context, r StreamPromptResult) erro
 		return nil
 	}
 	outcome := m.agentRefusalOutcome(ctx, r.Outcome)
-	if origin := m.ordinaryResult; origin != nil {
-		origin.receipt.outcome, origin.receipt.outcomeKnown = outcome, true
-	}
 	a.failed = outcome != runtime.OutcomeAgentBusy
-	m.requireResultStages(resultSilence)
-	if a.failed && a.issued {
-		m.requireResultStages(resultAnswer)
-	}
 	m.noteSendAnswered(a, false)
 	if m.unansweredPrompt.delivery == r.DeliveryID {
 		m.unansweredPrompt = unansweredSend{}
@@ -1659,7 +1633,6 @@ func (m *Machine) noTurnResulted(ctx context.Context, r StreamPromptResult) erro
 	}
 	m.answered(r.DeliveryID)
 	if a.failed {
-		m.requireResultStages(resultFailure)
 		m.log.Warn("supervise: acknowledged, and Oh My Pi ran no turn for the prompt",
 			"delivery", r.DeliveryID, "outcome", string(outcome), "error", r.Error)
 		return m.promptAnswered(ctx, taskRead, r.Error, a)
@@ -1673,29 +1646,6 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(StreamPromptResult)
 	if !r.AgentInvoked {
 		return m.noTurnResulted(ctx, r)
-	}
-	clean := r.Error == ""
-	if clean {
-		if !m.claim.Pending.Ran {
-			m.requireResultStages(resultRan)
-		}
-		if m.claim.Pending.ConfirmedAt.IsZero() {
-			m.requireResultStages(resultConfirmation | resultSilence)
-		}
-	}
-	endsProvider := clean && !m.refusedTurnAfter(r.TurnSequence)
-	beforeClean := !clean && r.TurnSequence != 0 &&
-		m.cleanTurnAfter(TurnOutcome{Generation: m.claim.Generation, Sequence: r.TurnSequence})
-	class := providerErrorClass{}
-	if !clean {
-		class = classifyProviderError(r.HTTPStatus, r.Code)
-		m.requireResultStages(resultTakeback)
-		if class.fails == "" {
-			m.requireResultStages(resultRetry)
-		}
-	}
-	if endsProvider || !clean && !beforeClean {
-		m.requireResultStages(resultProvider)
 	}
 	m.noteSendAnswered(taskAnswer{delivery: r.DeliveryID, request: r.SendID}, false)
 	if m.unansweredPrompt.delivery == r.DeliveryID {
@@ -1712,7 +1662,7 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		m.completedTask = m.claim.Pending.ID
 	}
 	if r.Error != "" {
-		return m.providerErrored(ctx, r, beforeClean, class)
+		return m.providerErrored(ctx, r)
 	}
 	m.ranTask = m.claim.Pending.ID
 	again := m.claim.EndedWork.SentAgain == m.ranTask
@@ -1720,7 +1670,7 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		m.claim.EndedWork.SentAgain = ""
 	}
 	ended := false
-	if endsProvider {
+	if !m.refusedTurnAfter(r.TurnSequence) {
 		ended = m.providerErrorRunOver("supervise: a turn of this task ended with no provider error; the run of provider errors is over",
 			"delivery", r.DeliveryID)
 	}
@@ -1741,9 +1691,7 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	}
 	var unsaved error
 	if p := m.claim.Pending; !p.Ran {
-		m.invalidateResultStages(p.ID, resultTakeback)
 		p.Ran = true
-		m.resultStage(resultRan)
 		if unsaved = m.markDeliveryRan(ctx); unsaved != nil && m.refusal != nil {
 			return unsaved
 		}
@@ -1772,9 +1720,6 @@ func (m *Machine) waitedOutOf(id string) bool {
 }
 
 func (m *Machine) waitedOutAnswer(ctx context.Context, a taskAnswer, read bool, o runtime.Outcome, why string) error {
-	if p := m.claim.Pending; !p.ConfirmedAt.IsZero() && !m.sendUnanswered() {
-		m.requireResultStages(resultTakeback)
-	}
 	m.answered(a.delivery)
 	m.waitedOut = waitedOut{}
 	m.disarm(TimerTurn)
@@ -1815,9 +1760,6 @@ func (m *Machine) waitedOutTask(ctx context.Context, id string, read bool, o run
 }
 
 func (m *Machine) resultPending() bool {
-	if !m.resultWorking && m.hasPromptResults() {
-		return true
-	}
 	p := m.claim.Pending
 	if p == nil {
 		return false
@@ -2226,12 +2168,8 @@ func (m *Machine) treeClosable(ctx context.Context) (bool, error) {
 }
 
 func (m *Machine) end(ctx context.Context, kind endKind) error {
-	takesResults := m.takesPromptResults(m.Deciding())
 	if err := m.release(ctx); err != nil {
 		return err
-	}
-	if takesResults {
-		m.acceptPromptResults(ctx, false)
 	}
 	return m.ended(ctx, kind, stopMade)
 }

@@ -496,3 +496,57 @@ func TestProjectReleaseConfirmsSettlementOfAnEvictedClaim(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectReleaseWaitsForMemberMarksAfterACancelledWait(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, onRecord(readyWorker(claim.RoleImplementer)))
+	rig.settleAll()
+	mark := &projectRelease{}
+	rig.s.plan.release = mark
+	rig.sup.deps.ProjectReleaseHolds = mark.held
+	releaseMachine := rig.holdInDecision(claim.RoleImplementer)
+	defer releaseMachine()
+	rig.s.markUpdateTold(rig.ctx, rig.snapshot(), podUpdateRound)
+	member, ok := rig.sup.supervisedMember(rig.tokens[claim.RoleImplementer])
+	if !ok {
+		t.Fatal("the round member is not supervised")
+	}
+	pending := member.inbox.pendingTold()
+	if pending == nil {
+		t.Fatal("the mark was not registered before the scheduler returned")
+	}
+	releaser := rig.roundReleaser(rig.ctx, mark)
+	request, cancel := context.WithCancel(rig.ctx)
+	defer cancel()
+	answered := make(chan error, 1)
+	go func() {
+		_, _, err := releaser.Start(request, time.Second, false)
+		answered <- err
+	}()
+	testwait.Eventually(t, "the release to exclude scheduling", mark.held)
+	if testwait.Holds(inFlightWindow, testwait.Poll, func() bool { return len(answered) != 0 }) {
+		t.Fatal("the release recorded before the member's mark finished")
+	}
+	cancel()
+	if err := testwait.Receive(t, "the cancelled release's answer", answered); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled release = %v, want context.Canceled", err)
+	}
+	select {
+	case <-pending.done:
+		t.Fatal("cancelling the release wait completed an executing mark")
+	default:
+	}
+	if _, found, err := rig.st.ReadProjectRelease(rig.ctx, podUpdateProject); err != nil || found {
+		t.Fatalf("cancelled release recorded state: found=%t err=%v", found, err)
+	}
+	waited := make(chan error, 1)
+	go func() { waited <- rig.s.awaitPodUpdates(rig.ctx) }()
+	if testwait.Holds(inFlightWindow, testwait.Poll, func() bool { return len(waited) != 0 }) {
+		t.Fatal("a second waiter forgot the unfinished member mark")
+	}
+	releaseMachine()
+	if err := testwait.Receive(t, "the member mark's own completion", waited); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the registered mark to finish", pending.done)
+}

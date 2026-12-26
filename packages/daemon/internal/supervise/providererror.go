@@ -23,7 +23,8 @@ func promptRetryDelay(attempt int) time.Duration {
 	return min(promptRetryFirst<<min(max(attempt-1, 0), 5), promptRetryMax)
 }
 
-func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult, beforeClean bool, class providerErrorClass) error {
+func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) error {
+	beforeClean := r.TurnSequence != 0 && m.cleanTurnAfter(TurnOutcome{Generation: m.claim.Generation, Sequence: r.TurnSequence})
 	cause, failed, err := m.providerErrorTurnEnded(ctx, providerErrorTurn{
 		status: r.HTTPStatus, code: r.Code, model: r.Model, beforeCleanTurn: beforeClean,
 		line:   "supervise: the turn this task's prompt ran ended in a provider error; the task is kept and sent again",
@@ -31,7 +32,7 @@ func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult, bef
 		turn:   "this claim's turn",
 		next:   fmt.Sprintf("the daemon keeps the task and sends it again every %s at most", promptRetryMax),
 		before: func(ctx context.Context) error { return m.takeBackPending(ctx, taskRead) },
-	}, class)
+	})
 	if err != nil || failed {
 		return err
 	}
@@ -57,7 +58,7 @@ func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome)
 		turn.next = fmt.Sprintf("the last of them carried a task its plugin was answered, which the daemon keeps and sends again every %s at most", promptRetryMax)
 		turn.before = func(ctx context.Context) error { return m.takeBackAsked(ctx, back) }
 	}
-	cause, failed, err := m.providerErrorTurnEnded(ctx, turn, classifyProviderError(turn.status, turn.code))
+	cause, failed, err := m.providerErrorTurnEnded(ctx, turn)
 	m.turnOutcomeFailed = failed
 	if err != nil || failed {
 		return err
@@ -80,15 +81,13 @@ type providerErrorTurn struct {
 	beforeCleanTurn bool
 }
 
-func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTurn, class providerErrorClass) (string, bool, error) {
-	notice := m.applyProviderError(t, class)
-	if notice != nil {
-		if r := m.ordinaryResult; r != nil {
-			notice.result = &r.receipt
-			r.receipt.notice = notice
-		}
-		m.awaitRecord(afterRecord{told: notice})
+func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTurn) (string, bool, error) {
+	class := classifyProviderError(t.status, t.code)
+	if !t.beforeCleanTurn {
+		m.claim.ProviderErrorRun++
+		m.tellOfProviderErrors(t.model, class.cause, t.next)
 	}
+	m.log.Warn(t.line, append(t.attrs, "httpStatus", t.status, "model", t.model, "providerErrorRun", m.claim.ProviderErrorRun)...)
 	if t.before != nil {
 		if err := t.before(ctx); err != nil {
 			return class.cause, false, err
@@ -103,20 +102,7 @@ func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTur
 	return class.cause, true, m.fail(ctx, class.fails, "a provider error that cannot clear ended "+t.turn+": "+class.cause)
 }
 
-func (m *Machine) applyProviderError(t providerErrorTurn, class providerErrorClass) *providerErrorNotice {
-	var notice *providerErrorNotice
-	if !t.beforeCleanTurn {
-		m.claim.ProviderErrorRun++
-		m.resultStage(resultProvider)
-		notice = m.providerErrorsNotice(t.model, class.cause, t.next)
-	}
-	m.log.Warn(t.line, append(t.attrs, "httpStatus", t.status, "model", t.model, "providerErrorRun", m.claim.ProviderErrorRun)...)
-	return notice
-}
-
 func (m *Machine) providerErrorRunOver(line string, attrs ...any) bool {
-	m.invalidateResultStages("", resultProvider)
-	m.resultStage(resultProvider)
 	if m.claim.ProviderErrorRun == 0 {
 		return false
 	}
@@ -141,7 +127,8 @@ func classifyProviderError(status int, code string) providerErrorClass {
 
 func (m *Machine) providerErrorClears(ctx context.Context, cause string) error {
 	p := m.claim.Pending
-	m.prepareProviderRetry(cause)
+	p.ProviderErrorRetries++
+	p.ProviderErrorNote = providerErrorTask(cause)
 	written := m.putClaimAndDelivery(ctx, m.stored(), *p)
 	m.recorded(ctx, written)
 	if err := m.saved(m.claimWriteFailed("PutClaimAndDelivery", written)); err != nil {
@@ -152,16 +139,6 @@ func (m *Machine) providerErrorClears(ctx context.Context, cause string) error {
 	m.log.Info("supervise: this provider error can clear; the task goes to the same session again after a wait",
 		"delivery", p.ID, "attempt", p.ProviderErrorRetries, "wait", after, "cause", cause)
 	return nil
-}
-
-func (m *Machine) prepareProviderRetry(cause string) {
-	m.recordProviderRetry()
-	m.claim.Pending.ProviderErrorNote = providerErrorTask(cause)
-}
-
-func (m *Machine) recordProviderRetry() {
-	m.claim.Pending.ProviderErrorRetries++
-	m.resultStage(resultRetry)
 }
 
 func promptRetryDue(m *Machine, ctx context.Context, _ Event) error {
@@ -176,30 +153,26 @@ func providerErrorTask(cause string) string {
 		"issue's branch. Then continue the task."
 }
 
-func (m *Machine) providerErrorsNotice(model, cause, next string) *providerErrorNotice {
+func (m *Machine) tellOfProviderErrors(model, cause, next string) {
 	if m.claim.ProviderErrorRun != providerErrorRunTold || m.deps.ProviderErrorRunReached == nil {
-		return nil
+		return
 	}
 	on := ""
 	if model != "" {
 		on = " on " + model
 	}
 	reason := fmt.Sprintf("%d turns in a row%s ended in %s; %s", m.claim.ProviderErrorRun, on, cause, next)
-	return &providerErrorNotice{claim: m.current(), model: model, reason: reason}
+	m.awaitRecord(afterRecord{told: &providerErrorNotice{claim: m.current(), model: model, reason: reason}})
 }
 
 type providerErrorNotice struct {
 	claim         Claim
 	model, reason string
-	result        *promptResultReceipt
 }
 
 func (m *Machine) tellProviderErrorRun(n providerErrorNotice) {
 	if m.deps.ProviderErrorRunReached == nil {
 		return
-	}
-	if n.result != nil {
-		n.result.noticeTold = true
 	}
 	m.log.Warn("supervise: a run of turns that ended in a provider error; it is handed to ProviderErrorRunReached",
 		"providerErrorRun", n.claim.ProviderErrorRun, "model", n.model, "reason", n.reason)

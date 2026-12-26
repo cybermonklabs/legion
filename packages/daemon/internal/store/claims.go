@@ -1689,17 +1689,15 @@ type storedAnsweredFailures struct {
 }
 
 type storedIssuedSend struct {
-	Request       string `json:"request"`
-	Generation    uint64 `json:"generation"`
-	Answered      bool   `json:"answered,omitempty"`
-	ResultApplied bool   `json:"resultApplied,omitempty"`
+	Request    string `json:"request"`
+	Generation uint64 `json:"generation"`
+	Answered   bool   `json:"answered,omitempty"`
 }
 
 func (s storedAnsweredFailures) issuedSends() []supervise.IssuedSend {
 	var sends []supervise.IssuedSend
 	for _, send := range s.Sends {
-		sends = append(sends, supervise.IssuedSend{Request: send.Request, Generation: send.Generation,
-			Answered: send.Answered, ResultApplied: send.ResultApplied})
+		sends = append(sends, supervise.IssuedSend{Request: send.Request, Generation: send.Generation, Answered: send.Answered})
 	}
 	return sends
 }
@@ -1713,8 +1711,7 @@ func answeredFailuresColumn(d supervise.Delivery) ([]byte, error) {
 	}
 	stored := storedAnsweredFailures{Delivery: d.ID, Failures: d.AnsweredFailures, Told: d.AnsweredTold}
 	for _, send := range d.IssuedSends {
-		stored.Sends = append(stored.Sends, storedIssuedSend{Request: send.Request, Generation: send.Generation,
-			Answered: send.Answered, ResultApplied: send.ResultApplied})
+		stored.Sends = append(stored.Sends, storedIssuedSend{Request: send.Request, Generation: send.Generation, Answered: send.Answered})
 	}
 	return json.Marshal(stored)
 }

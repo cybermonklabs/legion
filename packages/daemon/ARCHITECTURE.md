@@ -256,13 +256,6 @@ A fact passes through one pipeline:
   The worker lane's tick deletes ids a week old, longer than a machine keeps any owed result, so no id is forgotten while its result can still be written.
   Like an owed claim write, an owed result lives in the daemon's process, so a daemon that restarts before the store takes it loses it.
 
-- A terminal prompt result received while a refused claim write is being recovered stays with its claim's machine, separately from worker-lane audit events.
-  Its accounting and terminal-send mark share one claim-and-delivery checkpoint; an owed write keeps the applied state, while a refused write rebuilds from the stored checkpoint before applying anything again.
-  Retry timing, completion and notices remain unfinished continuations until they complete, so a committed accounting mark does not imply that the result's work is finished.
-  An accepted operator stop, end or close takes precedence over those continuations and carries received accounting in its own write.
-  Recovery checks the original generation, session, process and delivery; the operator's intentional removal of that process does not discard accounting it accepted.
-  These retained results survive machine rebuilds within the daemon process, not a daemon restart before their checkpoint is stored.
-
 - Before an update round suspends a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID, because shutdown can report a turn's end before the runtime sees the pod displaced, and that end must not retire the task the resumed session still needs.
   The claim's state machine restores the record when it is built, before a timer or event can settle the task, even after a refused write; claim writes within the daemon's process keep it, and letting the held process go clears it.
   The sweep reconciles it apart from the replacement notices, which a success may already have deleted.
@@ -283,22 +276,9 @@ A fact passes through one pipeline:
   An ask is written only for a claim whose stored state records the round; a claim that starts in the round's pod is only sent the round's open, by the ask pass or by a walk that holds the round, and the next pass asks it.
   A join and a round's end take one lock, and the end sets its mark and sends the end to every supervised claim of the issue under that lock, so a machine that takes a join's open first takes the end after it.
   A project release holds the scheduler apart from the sweep, so that no sweep step holds a round: each pass reads the release's mark under the walk's turn and does nothing while it holds, and a release that has set its mark takes that turn and waits for each registered operation to end before it records, reads or deletes anything, so no replacement record is written over a pod the release deleted.
-
-- A terminal prompt result received during unread claim recovery keeps its original process, task and send identity until its accounting and remaining work finish.
-  Arrival captures published identity and local unread-episode provenance before waiting for the machine lock, so recovery cannot rebind or discard the result while it waits.
-  Ordinary synchronous results retain their own handling; a write cooldown alone does not select retained recovery.
-  An ordinary result counts as handled for later replay only once its accounting is stored; a replay during later unread recovery applies what the stored row does not yet hold and finishes its pending confirmation or notice without repeating one already sent.
-  The result's journal preserves each storage attempt's original atomic scope and the exact stages and supersessions it contains; a partial match cannot prove a combined write committed, and a refused retry cannot erase an earlier ambiguous commit.
-  A later successful write may include or supersede an older effect without proving the older attempt committed; established resets, including zero resets, cannot clear a later failure run.
-  A surviving counter from an uncertain overwritten attempt stays provisional until an ordered checkpoint includes it; it cannot establish another result's supersession.
-  Issued-send history retains an accepted unfinished result's identity until its checkpoint completes; resolved ordinary accounting releases capacity independently of pending callbacks and duplicate fencing.
-  A retained result checkpoints its accounting with the claim and delivery before a later send or silent charge; its retry, retirement and notices finish separately, without applying the accounting twice.
-  Completed ownership only deduplicates, and a later rebuild never revives its continuation; historical accounting cannot revoke a newer send's confirmation, result obligation or turn ownership.
-  A stored no-turn answer completes its accounting prefix, not any takeback that its original branch still owes.
-  An accepted cut preserves received accounting and its keyed terminal mark while leaving the interrupted task unconfirmed for resend; a possibly committed confirmation is interrupted durably before stopping the process, including after a non-result takeback.
-  An independently deleted operator-owned delivery leaves only its claim accounting to repair, without recreating the delivery, requiring a deleted delivery's terminal mark or running the suppressed continuation.
-  An actionable turn end retains its matching ownership and ingress timestamp before preliminary recovery, including while an ordinary result is unfinished, until the restored claim can apply normal end bookkeeping.
-  An accepted end suppresses result-driven continuation, not its own task retirement or the errors from that retirement.
+  The controller's stalled-round notice and its durable told marks are separate: a successful notice enqueue is remembered for that opening while marks retry, and each member's existing inbox holds at most one queued or executing mark.
+  Mark execution validates the round and member opening under the claim lock and completes synchronous refused-write recovery before signaling completion.
+  A project release waits those completions after replacement operations, while other rounds wait for none of them.
 
 - `git_base_url` is a deployment's defence, not a boundary: a role can rewrite its clone's remotes.
   A `git_ca_file` bundle is trusted only for that base's scheme, host, port and path prefix.

@@ -20,11 +20,11 @@ body: |-
   before a walk has read its pod's drift, by the ask-only pass or while a standing record holds
   the issue, promises no keep and tells the role to push as if the pod goes, since that reading
   can still mark the drift as one that breaks the pod. A walk that tells the controller of a round
-  held past its bound waits for no claim's machine that is busy in a decision, such as a
-  relaunch, or whose claim writes are held back or owed: that claim takes no told mark, and the
-  round is told again at each walk while no claim of it carries one; a told mark the store
-  refuses is read back and rebuilt on the claim's own machine, not on the walk. The walk reads no
-  Secret of a narrowed-GitHub pod itself: the runtime reads each slot's owners off the walk, the
+  held past its bound submits the told mark independently to each member's existing inbox and
+  waits for none. Each member coalesces queued and running marks, validates the round and its
+  opening, and finishes refused-write recovery synchronously before completing the operation.
+  A successfully queued controller notice is not repeated while its durable marks are retried.
+  The walk reads no Secret of a narrowed-GitHub pod itself: the runtime reads each slot's owners off the walk, the
   walk takes the last answer, and a pod with no answer yet decides nothing, opens or ends no round
   and tells nobody until its first answer asks for a walk. Each walk that reads the pod starts the
   next read of every slot, also after another slot's read failed, so slots that failed together
@@ -36,8 +36,8 @@ body: |-
   protected from recovery through completion and round-end posts. Existing holds, opening limits
   and runtime last-word checks remain in force. While a project release holds the
   project, the scheduler asks, opens, decides and replaces nothing, and the release waits for a
-  pass in flight and for each replacement and finish it started before it records anything; a
-  controller request that meets the release's mark while it waits answers 409 PROJECT_RELEASED,
+  pass in flight, each replacement and finish it started, and member told-mark operations before
+  it records anything; a controller request that meets the release's mark while it waits answers 409 PROJECT_RELEASED,
   as the route does. A replacement checks the replacement repository's cache first, through the
   informer and a live check bounded at 10 seconds, and only then reads the claims and writes its
   decision: a cache that is not ready holds the round with no decision line and tells the
@@ -50,37 +50,6 @@ body: |-
   in an open round's pod is sent the round's open by the next pass, a walk that holds the round
   included, and asked by the pass after it; a round's end reaches every claim of the issue under
   the lock that guards those opens.
-  Terminal prompt results received during unread, deferred claim-write recovery retain their
-  original process and send identity, including recovery that crosses their wait for the lock.
-  Ordinary results keep their existing handling; a replay during later unread recovery reconciles
-  unfinished ordinary accounting and completion work instead of discarding it or counting stored
-  progress again. Each storage attempt preserves the exact result stages it contains, including an
-  ambiguous commit before a refused internal retry; completed resets preserve later failure runs.
-  Confirmation and provider-error notices finish once and retain only their originating stored stages.
-  Recovery accounting and its terminal mark share one checkpoint, including notice-triggering
-  observations and combined legacy results. Remaining retry, completion and notice work is retried
-  separately, so a received answer ends the silent-failure run without spending it twice. Recovery
-  keeps RPC completion bookkeeping and accepted stop deadlines, including clean results whose
-  confirmation has not committed. Legacy checkpoint comparisons include stored read marks and
-  the prompted flag. A full issued-send history retains accepted unfinished result identities.
-  A later turn end supersedes a deferred busy action, whose unrelated turn cannot confirm the
-  rejected task; a refused resend write retains its post-turn work. An unsuccessful runtime stop
-  or close does not suppress the result's remaining work.
-  Zero resets and committed supersessions preserve later provider failures, and completed ordinary
-  accounting releases issued-send capacity. Keyed checkpoints require their raw terminal mark.
-  Accepted cuts retain received accounting without reconfirming interrupted tasks, including after
-  refused end writes; independently deleted tasks repair invoked claim accounting without returning.
-  Combined write attempts retain their atomic scope through later partial overwrites, and an older
-  retry cannot take back a newer successful delivery. Promotion preserves later genuine silence
-  after ordinary provider accounting has committed. Durable confirmation is interrupted before
-  runtime stop even when live state has already taken it back. Actionable turn ends survive unread
-  recovery with normal bookkeeping, and accepted daemon ends finish their own task retirement.
-  Historical results preserve a newer send's outstanding result, timers and confirmed turn.
-  No-turn answers retain their original branch and finish owed takebacks after stored answer
-  accounting. Uncertain overwritten counter increments are included in a new checkpoint without
-  counting them again or proving a superseded reset. Deleted-delivery claim-only checkpoints no
-  longer require the deleted task's terminal mark. Non-result takebacks retain durable confirmation
-  safety, and unfinished ordinary results keep matching turn ends before preliminary recovery.
   Pause-proof observations record claim-read completion separately from runtime-probe completion.
   A slow probe cannot hide a contradictory pre-decision claim read, and a valid matching claim
   read remains valid when its later probe completes after the decision.

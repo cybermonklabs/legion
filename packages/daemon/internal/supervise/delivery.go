@@ -129,13 +129,16 @@ type Delivery struct {
 	StartAt                 StartAt
 }
 
-// IssuedSend records an issued send. Answered marks its RPC or late-refusal answer;
-// ResultApplied marks terminal-result accounting committed with the full claim and delivery.
+// IssuedSend is a send of its delivery this daemon issued, kept with the delivery so that a daemon
+// started after it counts the send's first answer and no repeat of it. The machine sets a
+// delivery's IssuedSends, at most maxIssuedSends of them, each time it writes the delivery, and
+// reads them back when it is built from the row. A send is written before its prompt goes out,
+// and its Answered mark only in the write that carries its answer's count and the end of the
+// silent run.
 type IssuedSend struct {
-	Request       string
-	Generation    uint64
-	Answered      bool
-	ResultApplied bool
+	Request    string
+	Generation uint64
+	Answered   bool
 }
 
 type StartAt struct {
@@ -459,9 +462,6 @@ func (m *Machine) sendPending(ctx context.Context) error {
 }
 
 func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Context, runtime.Conn) error, asking bool) error {
-	if !m.resultWorking && m.hasPromptResults() {
-		return nil
-	}
 	if _, holds := m.pauseHolds(); holds {
 		return nil
 	}
@@ -1003,7 +1003,6 @@ func (m *Machine) retirePending(ctx context.Context) error {
 
 func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed bool) error {
 	p := m.claim.Pending
-	m.promptResultsDeleting(p.ID)
 	m.disarm(TimerPromptRetry)
 	retired := m.stored()
 	var completion PhaseCompletion
@@ -1035,11 +1034,8 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	}
 	retired.Budgets.Deaths = 0
 	retired.EndedWork.SentAgain = ""
-	origins := m.promptWrite(&retired, nil, resultClaimStages, 0)
 	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) {
-		over, err := m.deps.Store.RetireDelivery(ctx, retired, p.ID)
-		promptWriteWritten(origins, err)
-		return over, err
+		return m.deps.Store.RetireDelivery(ctx, retired, p.ID)
 	})
 	if errors.Is(err, ErrOtherDelivery) {
 		m.unsaved = true
@@ -1066,7 +1062,6 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	}
 	if err == nil {
 		m.confirmWork(writtenWork)
-		m.promptResultCheckpointed(retired, nil)
 	}
 	m.completedTask = ""
 	m.forgetOutstanding()
@@ -1131,18 +1126,10 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	token, generation := m.claim.Token, m.claim.Generation
 	prompted := runtime.NewSend(d.ID)
 	live := m.issued
-	next := m.issuedWith(d.ID, prompted.ID, generation)
-	if next == nil {
-		m.log.Info("supervise: the task waits for unfinished results to release room in its issued-send history", "delivery", d.ID)
-		return errResultHistoryFull
-	}
-	m.issued = next
+	m.issued = m.issuedWith(d.ID, prompted.ID, generation)
 	if err := m.putPending(ctx); err != nil {
 		m.issued = live
 		m.logStoreFailure(ctx, err, slog.LevelWarn, sendUnstored, "delivery", d.ID, "send", prompted.ID)
-		if m.resultWorking {
-			return err
-		}
 		return nil
 	}
 	prompt := m.composePrompt(d)
@@ -1284,50 +1271,33 @@ func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
 }
 
 func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
-	m.confirmCarryingMemory(news, m.carried)
-	method := m.pendingWriteMethod()
-	if err := m.saved(m.claimWriteFailed(method, m.putClaimAndPending(ctx))); err != nil {
-		return err
-	}
-	if m.deps.TaskConfirmed != nil {
-		if r := m.ordinaryResult; r != nil && r.receipt.confirmed {
-			r.receipt.confirmationTold = true
-		}
-		m.deps.TaskConfirmed(m.current())
-	}
-	return nil
-}
-
-func (m *Machine) confirmCarryingMemory(news []byte, carried sentences) {
 	p := m.claim.Pending
-	m.invalidateResultStages(p.ID, resultTakeback)
-	m.invalidateResultStages("", resultSilence)
 	p.ConfirmedAt = m.deps.Clock.Now()
-	if r := m.ordinaryResult; r != nil && r.receipt.delivery == p.ID {
-		r.receipt.confirmed = true
-		r.confirmationAt = p.ConfirmedAt.Truncate(time.Microsecond)
-		r.required |= resultConfirmation | resultSilence
-		r.superseded &^= resultConfirmation | resultSilence
-		r.applied |= resultConfirmation | resultSilence
-	}
 	p.credit(news)
 	m.claim.Handshake = m.claim.Handshake.confirmed(*p)
 	m.disarm(TimerTurn)
 	m.askFirst = false
 	m.clearRestoredDoubt()
 	m.claim.Budgets.PromptFailures, m.claim.Budgets.PromptRetires = 0, 0
-	m.invalidateResultStages(p.ID, resultFailure)
 	p.SendFailures, p.LastSendFailureAt, p.LastSendError = 0, time.Time{}, ""
-	if a := &m.claim.Abandoned; carried.abandoned && a.Tells() {
+	if a := &m.claim.Abandoned; m.carried.abandoned && a.Tells() {
 		a.Told, a.ToldBy = true, p.ID
 		m.log.Info("supervise: a turn took the prompt that told the agent of the session its claim abandoned",
 			"delivery", p.ID, "session", a.Session)
 	}
-	if e := &m.claim.EndedWork; carried.ended && e.Tells() {
+	if e := &m.claim.EndedWork; m.carried.ended && e.Tells() {
 		e.Told, e.ToldBy = true, p.ID
 		m.log.Info("supervise: a turn took the prompt that told the agent what its relaunch ended",
 			"delivery", p.ID, "cause", e.Cause, "ended", e.Generation)
 	}
+	method := m.pendingWriteMethod()
+	if err := m.saved(m.claimWriteFailed(method, m.putClaimAndPending(ctx))); err != nil {
+		return err
+	}
+	if m.deps.TaskConfirmed != nil {
+		m.deps.TaskConfirmed(m.current())
+	}
+	return nil
 }
 
 type turnBasis int
@@ -1444,7 +1414,6 @@ func (m *Machine) promptFailed(ctx context.Context, o runtime.Outcome, read bool
 func (m *Machine) promptAnswered(ctx context.Context, read bool, why string, a taskAnswer) error {
 	p := m.claim.Pending
 	p.failedSend(m.deps.Clock.Now(), storetext.FarSideError(why))
-	m.resultStage(resultFailure)
 	err := m.takeBackPending(ctx, read)
 	m.disownTurn()
 	return errors.Join(err, m.settleAnswer(ctx, a))
@@ -1547,7 +1516,7 @@ func (m *Machine) interrupted(ctx context.Context, why string, outOfMemory bool)
 
 func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemory bool) (string, error) {
 	p := m.claim.Pending
-	if p == nil || p.ConfirmedAt.IsZero() && !m.promptResultTakebackPending(p.ID) {
+	if p == nil || p.ConfirmedAt.IsZero() {
 		return "", nil
 	}
 	m.log.Warn("supervise: "+why+"; the task is taken back from that turn", "delivery", p.ID)
@@ -1576,9 +1545,7 @@ func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemo
 	}
 	method := "PutDelivery"
 	var err error
-	if !m.promptResultTakebackPending(p.ID) && m.promptResultConfirmationUnwritten(p.ID) && m.takesPromptResults(m.Deciding()) {
-		m.carryPending = true
-	} else if untold || handshakeMoved || keptEarlier {
+	if untold || handshakeMoved || keptEarlier {
 		method = "PutClaimAndDelivery"
 		err = m.putClaimAndDelivery(ctx, stored, next)
 		m.recorded(ctx, err)
@@ -1589,7 +1556,6 @@ func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemo
 		return method, err
 	}
 	*p = next
-	m.invalidateResultStages(p.ID, resultConfirmation)
 	m.claim.Handshake, m.claim.EndedWork.TookBack = stored.Handshake, stored.EndedWork.TookBack
 	m.claim.EndedWork.TookBackEarlierTask = stored.EndedWork.TookBackEarlierTask
 	m.claim.EndedWork.TookBackEarlierOutOfMemory = stored.EndedWork.TookBackEarlierOutOfMemory
@@ -1819,11 +1785,15 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 	if m.awaitsResult() {
 		return nil
 	}
-	cleared, changed := m.takeBackPendingMemory(read)
 	p := m.claim.Pending
+	cleared, handshakeMoved := m.takeBackConfirmation(p)
+	if !read {
+		m.clearReadMark(p)
+	}
+	untold := m.untellBy(p.ID)
 	method := "PutDelivery"
 	var err error
-	if changed {
+	if untold || handshakeMoved {
 		method = "PutClaimAndDelivery"
 		err = m.putClaimAndDelivery(ctx, m.stored(), *p)
 		m.recorded(ctx, err)
@@ -1837,39 +1807,10 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 	return nil
 }
 
-func (m *Machine) takeBackPendingMemory(read bool) (cleared, changed bool) {
-	p := m.claim.Pending
-	cleared, changed = m.takeBackConfirmation(p)
-	if !read {
-		m.clearReadMark(p)
-	}
-	return cleared, m.untellBy(p.ID) || changed
-}
-
 func (m *Machine) takeBackConfirmation(p *Delivery) (cleared, handshakeMoved bool) {
-	if !p.ConfirmedAt.IsZero() && !m.promptResultConfirmationUnwritten(p.ID) {
-		remember := func(r *promptResultOrigin) {
-			if r != nil && r.receipt.delivery == p.ID && r.receipt.holds(m.claim) {
-				r.takebackPending = true
-			}
-		}
-		remember(m.ordinaryResult)
-		for _, r := range m.unfinishedResults {
-			remember(r)
-		}
-		for _, r := range m.resultReceipts {
-			if r.phase != resultFinished {
-				remember(r.origin)
-			}
-		}
-	}
-	if r := m.ordinaryResult; r != nil && r.receipt.delivery == p.ID {
-		m.resultStage(resultTakeback)
-	}
 	cleared = !p.ConfirmedAt.IsZero()
 	handshake, handshakeMoved := m.claim.Handshake.unconfirmed(*p)
 	p.ConfirmedAt = time.Time{}
-	m.invalidateResultStages(p.ID, resultConfirmation)
 	m.clearRestoredDoubt()
 	m.copyTurnNews(p)
 	if handshakeMoved {

@@ -269,7 +269,7 @@ func (s *supervision) awaitPodUpdates(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	return nil
+	return s.supervisor.awaitUpdateTold(ctx)
 }
 
 func (s *supervision) podOperationMarks() (active, marked map[string]bool) {

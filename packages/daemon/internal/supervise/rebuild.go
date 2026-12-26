@@ -38,7 +38,7 @@ func (m *Machine) withheld() error {
 	if err := m.refused(); err != nil {
 		return err
 	}
-	if _, waits := m.writesWait(); waits && !asksAnEnd(m.Deciding()) && !(m.hasPromptResults() && m.takesPromptResults(m.Deciding())) {
+	if _, waits := m.writesWait(); waits && !asksAnEnd(m.Deciding()) {
 		return errWritesWait
 	}
 	return nil
@@ -89,15 +89,12 @@ func (m *Machine) writesWait() (time.Time, bool) {
 }
 
 func (m *Machine) armWindowEnd() {
-	if m.owedWrite == nil && !m.hasPromptResults() {
+	if m.owedWrite == nil {
 		return
 	}
 	until, waits := m.writesWait()
 	if !waits {
-		if !m.hasPromptResults() {
-			return
-		}
-		until = m.deps.Clock.Now().Add(m.deps.Timeouts.Probe)
+		return
 	}
 	if _, armed := m.timers[TimerWindowEnd]; armed {
 		return
@@ -105,14 +102,10 @@ func (m *Machine) armWindowEnd() {
 	m.armAt(TimerWindowEnd, until, "")
 }
 
-func (m *Machine) oweRead(store string) {
-	if m.rereadOwed == "" {
-		m.readEpisode++
-		view := *m.view.Load()
-		view.readEpisode = m.readEpisode
-		m.view.Store(&view)
+func (m *Machine) windowEnded(timer Timer) {
+	if a, armed := m.timers[TimerWindowEnd]; armed && a.seq == timer.Seq {
+		delete(m.timers, TimerWindowEnd)
 	}
-	m.rereadOwed = store
 }
 
 func (m *Machine) settleRefusal(ctx context.Context) {
@@ -125,32 +118,18 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 	m.reread(ctx, refusal.store)
 }
 
-func (m *Machine) deferRefusal() {
-	refusal := m.refusal
-	if refusal == nil {
-		return
-	}
-	m.refusal = nil
-	m.giveBackHeld()
-	m.oweRead(refusal.store)
-	m.arm(TimerReread, 0, "")
-}
-
 func (m *Machine) reread(ctx context.Context, store string) {
 	reading, cancel := m.bounded(ctx)
 	row, found, err := m.deps.Store.ReadClaim(reading, m.claim.Token)
 	cancel()
 	probe := m.deps.Timeouts.Probe
 	if err != nil || !found {
-		m.oweRead(store)
+		m.rereadOwed = store
 		m.arm(TimerReread, probe, "")
 		m.logStoreFailure(ctx, err, slog.LevelWarn, rereadFailed, "store", store, "found", found, "retry", probe)
 		return
 	}
 	owed, dropped := m.rereadOwed != "", m.rereadDropped
-	if owed {
-		m.readEpisode++
-	}
 	m.rereadOwed, m.rereadDropped = "", nil
 	advance := m.rereadWork(&row)
 	m.rebuild(ctx, row)
@@ -171,25 +150,13 @@ func (m *Machine) reread(ctx context.Context, store string) {
 	m.log.Info(RereadLine, attrs...)
 }
 
-func (m *Machine) awaitRead(ctx context.Context, ev Event, matchedEnd bool) error {
+func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 	if timer, ok := ev.(Timer); ok && timer.Kind == TimerReread {
 		if pass, err := m.fence(ctx, ev); !pass {
 			return err
 		}
 		m.reread(ctx, m.rereadOwed)
-		if m.rereadOwed == "" {
-			_, err := m.settlePromptResults(ctx, true)
-			return err
-		}
 		return nil
-	}
-	switch ev.(type) {
-	case StreamPromptResult:
-		return nil
-	case StreamTurnEnd:
-		if matchedEnd {
-			return nil
-		}
 	}
 	_, request := requestName(ev)
 	if _, ending := ev.(CompactEnded); request || ending {
@@ -227,7 +194,6 @@ func (m *Machine) giveBackHeld() {
 
 func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	process, enrollment := m.claim.Locator, m.claim.Enrollment
-	m.rebuildPromptResults(row)
 	m.keepRowsProcess(row)
 	if enrollment != nil && (row.Enrollment == nil || *row.Enrollment != *enrollment) {
 		m.revoke(*enrollment)

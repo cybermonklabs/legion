@@ -116,12 +116,7 @@ func (m *Machine) repairRetirement(ctx context.Context) {
 		c.CompletedPhase = completion
 		c.CompletionWrite = completion
 	}
-	origins := m.promptWrite(&c, nil, resultClaimStages, 0)
-	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) {
-		over, err := m.deps.Store.RetireDelivery(ctx, c, id)
-		promptWriteWritten(origins, err)
-		return over, err
-	})
+	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) { return m.deps.Store.RetireDelivery(ctx, c, id) })
 	switch {
 	case err == nil:
 		m.confirmWork(c.WorkAdvance)

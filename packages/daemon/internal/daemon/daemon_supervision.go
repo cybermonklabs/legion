@@ -63,6 +63,8 @@ type supervision struct {
 	podUpdateActiveMu       sync.Mutex
 	podUpdateActive         map[string]chan struct{}
 	podUpdateFinished       map[string]bool
+	podUpdateNoticesMu      sync.Mutex
+	podUpdateNotices        map[string]*podUpdateNotice
 	podRoundRecordBound     time.Duration
 	podUpdateRoundsMu       sync.Mutex
 	podUpdateRounds         api.PodUpdateRounds

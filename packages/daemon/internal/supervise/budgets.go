@@ -388,7 +388,6 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 		m.log.Info("supervise: the turn's outcome charges nothing", "outcome", string(o))
 		return nil
 	}
-	m.invalidateResultStages("", resultSilence)
 	failures := m.claim.Budgets.PromptFailures + 1
 	if failures < m.deps.Limits.PromptFailures {
 		m.claim.Budgets.PromptFailures = failures
@@ -420,8 +419,6 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 }
 
 func (m *Machine) endSilentRun() bool {
-	m.invalidateResultStages("", resultSilence)
-	m.resultStage(resultSilence)
 	b := &m.claim.Budgets
 	if b.PromptFailures == 0 {
 		return false
@@ -433,30 +430,38 @@ func (m *Machine) endSilentRun() bool {
 }
 
 type taskAnswer struct {
-	delivery      string
-	request       string
-	issued        bool
-	failed        bool
-	why           string
-	silenceStored bool
+	delivery string
+	request  string
+	issued   bool
+	failed   bool
+	why      string
 }
 
 func (m *Machine) settleAnswer(ctx context.Context, a taskAnswer) error {
+	if a.failed && m.answersOutstanding(a) {
+		m.disarm(TimerTurn)
+	}
+	ended := m.endSilentRun()
+	i := -1
+	if a.issued {
+		i = m.issuedAt(a.delivery, a.request)
+	}
+	if i >= 0 {
+		m.issued[i].Answered = true
+	}
 	p := m.claim.Pending
-	var kept Delivery
-	if p != nil {
-		kept = *p
-	}
-	var applied promptResultStages
-	if r := m.ordinaryResult; r != nil {
-		applied = r.applied
-	}
-	ended, i := m.applyAnswer(a)
 	if i < 0 || p == nil || p.ID != a.delivery {
 		if ended {
 			return m.persist(ctx)
 		}
 		return nil
+	}
+	kept := *p
+	if a.failed {
+		if a.why != "" {
+			p.failedSend(m.deps.Clock.Now(), storetext.FarSideError(a.why))
+		}
+		p.AnsweredFailures++
 	}
 	if err := m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx))); err != nil {
 		if j := m.issuedAt(a.delivery, a.request); j >= 0 {
@@ -464,40 +469,12 @@ func (m *Machine) settleAnswer(ctx context.Context, a taskAnswer) error {
 		}
 		p.AnsweredFailures, p.SendFailures = kept.AnsweredFailures, kept.SendFailures
 		p.LastSendFailureAt, p.LastSendError = kept.LastSendFailureAt, kept.LastSendError
-		if r := m.ordinaryResult; r != nil {
-			r.applied = r.applied&^(resultAnswer|resultFailure) | applied&(resultAnswer|resultFailure)
-		}
 		return err
 	}
 	if a.failed {
 		m.tellAnsweredFailures(ctx)
 	}
 	return nil
-}
-
-func (m *Machine) applyAnswer(a taskAnswer) (ended bool, i int) {
-	if a.failed && m.answersOutstanding(a) {
-		m.disarm(TimerTurn)
-	}
-	i = -1
-	if !a.silenceStored {
-		ended = m.endSilentRun()
-	}
-	if a.issued {
-		i = m.issuedAt(a.delivery, a.request)
-	}
-	if i >= 0 {
-		m.issued[i].Answered = true
-	}
-	if p := m.claim.Pending; i >= 0 && p != nil && p.ID == a.delivery && a.failed {
-		if a.why != "" {
-			p.failedSend(m.deps.Clock.Now(), storetext.FarSideError(a.why))
-			m.resultStage(resultFailure)
-		}
-		p.AnsweredFailures++
-		m.resultStage(resultAnswer)
-	}
-	return ended, i
 }
 
 func (m *Machine) answersOutstanding(a taskAnswer) bool {
@@ -518,50 +495,14 @@ func (s issuedSend) same(other issuedSend) bool {
 }
 
 func (m *Machine) issuedWith(delivery, request string, generation uint64) []issuedSend {
-	sends := m.capIssued(slices.Clone(m.issued))
-	for i := 0; len(sends) >= maxIssuedSends && i < len(sends); {
-		if m.protectsIssued(sends[i]) {
-			i++
-			continue
-		}
-		sends = slices.Delete(sends, i, i+1)
-	}
-	if len(sends) >= maxIssuedSends {
-		return nil
-	}
-	return append(sends, issuedSend{delivery: delivery, IssuedSend: IssuedSend{Request: request, Generation: generation}})
+	return capIssued(append(slices.Clone(m.issued), issuedSend{delivery: delivery, IssuedSend: IssuedSend{Request: request, Generation: generation}}))
 }
 
-func (m *Machine) capIssued(sends []issuedSend) []issuedSend {
-	for i := 0; len(sends) > maxIssuedSends && i < len(sends); {
-		s := sends[i]
-		if m.protectsIssued(s) {
-			i++
-			continue
-		}
-		sends = slices.Delete(sends, i, i+1)
+func capIssued(sends []issuedSend) []issuedSend {
+	if extra := len(sends) - maxIssuedSends; extra > 0 {
+		return slices.Delete(sends, 0, extra)
 	}
 	return sends
-}
-
-func (m *Machine) protectsIssued(s issuedSend) bool {
-	matches := func(id promptResultIdentity) bool {
-		return id.delivery == s.delivery && id.send == s.Request && id.generation == s.Generation
-	}
-	if slices.ContainsFunc(m.resultReceipts, func(r *promptResultReceipt) bool {
-		return r.phase < resultAccounted && matches(r.promptResultIdentity)
-	}) || slices.ContainsFunc(m.unfinishedResults, func(r *promptResultOrigin) bool {
-		return r.receipt.holds(m.claim) && r.accountingOwed() && matches(r.receipt.promptResultIdentity)
-	}) || m.ordinaryResult != nil && m.ordinaryResult.accountingOwed() && matches(m.ordinaryResult.receipt.promptResultIdentity) {
-		return true
-	}
-	protected := false
-	m.resultIngress.Range(func(_, value any) bool {
-		arrival := value.(promptResultArrival)
-		protected = arrival.valid && matches(arrival.id)
-		return !protected
-	})
-	return protected
 }
 
 func (m *Machine) issuedOf(delivery string) []IssuedSend {
@@ -592,7 +533,7 @@ func (m *Machine) restoreIssued(row *Delivery) {
 			merged = append(merged, s)
 		}
 	}
-	m.issued = m.capIssued(merged)
+	m.issued = capIssued(merged)
 }
 
 func (m *Machine) issuedAt(delivery, request string) int {
@@ -643,10 +584,10 @@ var answeredNoticeUnwritten = storeFailureLines{
 	stopped: "supervise: the daemon's stop cut short the notice that the far side keeps answering the pending task's sends with a failure; it is told at the next sweep after the start",
 }
 
-func (m *Machine) tellAnsweredFailures(ctx context.Context) error {
+func (m *Machine) tellAnsweredFailures(ctx context.Context) {
 	p := m.claim.Pending
-	if p == nil || m.resultCheckpointOwed(p.ID) || p.AnsweredTold || p.AnsweredFailures < m.deps.Limits.PromptFailures || m.deps.PromptAnswersReached == nil || m.refusal != nil {
-		return nil
+	if p == nil || p.AnsweredTold || p.AnsweredFailures < m.deps.Limits.PromptFailures || m.deps.PromptAnswersReached == nil || m.refusal != nil {
+		return
 	}
 	reason := fmt.Sprintf("The %s claim %s did not get its task %s: %d sends of this task have failed with an answer since it was queued. "+
 		"A worker that answers is not stopped, so the daemon keeps the worker and sends the task again at each sweep.",
@@ -665,12 +606,11 @@ func (m *Machine) tellAnsweredFailures(ctx context.Context) error {
 	})
 	if err != nil {
 		m.logStoreFailure(ctx, err, slog.LevelWarn, answeredNoticeUnwritten, "delivery", p.ID, "answeredFailures", p.AnsweredFailures)
-		return err
+		return
 	}
 	p.AnsweredTold = true
 	if told {
 		m.log.Warn("supervise: the far side keeps answering the pending task's sends with a failure; the issue's architect is told",
 			"delivery", p.ID, "answeredFailures", p.AnsweredFailures)
 	}
-	return nil
 }

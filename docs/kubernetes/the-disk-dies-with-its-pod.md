@@ -493,12 +493,12 @@ A pod the runtime cannot read decides nothing, so the round waits for a read tha
 The walk reads no Secret of a pod made under the narrowed-GitHub window: the runtime reads each slot's owners off the walk, and a pod with no answer yet decides nothing and tells nobody until that answer lands, which asks for a walk at once.
 Each walk that reads the pod starts the next read of every slot that has none in flight, also where another slot's last answer was a failure, so slots that failed together recover together; and an answer belongs to the pod it was read for, so a pod the Agent Sandbox controller recreates under the same Sandbox decides nothing until its own answer lands.
 Once a claim of the round carries the mark that it was told (`roundTold`), no later sweep tells it again.
-The walk waits for no claim's machine to write that mark: a machine busy in a decision, such as a relaunch waiting on the runtime, or one whose claim writes are held back or owed, takes no mark, and while no claim of the round carries one, the round is told again at each walk (`markUpdateTold`).
-A refused told-mark write schedules the claim's reread on its own machine, outside the walk.
-A prompt result received during that recovery is retained with its original process, session and send identity; it is not treated as silence.
-Its answer accounting is stored once before another silent prompt can consume the budget, and unfinished retry or completion work is retried separately.
-An accepted operator stop or end still takes effect and preserves received answer accounting without sending another prompt first.
-This retention survives recovery within the daemon process; it is not a durable queue of result payloads across daemon restarts.
+The walk submits the mark separately to each supervised member's existing inbox and waits for none (`markUpdateTold`).
+Each inbox holds at most one queued or executing mark; repeated walks retry only after it finishes.
+The member validates the round and its opening under the claim lock, writes the mark, and completes refused-write recovery before signaling that the operation ended.
+A successfully enqueued controller notice is remembered for that opening while its durable marks retry, so the asynchronous interval produces no repeated notice.
+A cancelled or refused enqueue remains owed.
+Queue shutdown completes dropped marks but not executing ones, and a project release waits member marking operations after replacement operations before recording the release.
 A round that waits for its roles before its bound is told to nobody, since the bound ends that wait by itself.
 A pod that goes before its round is over, replaced where it stood for a failure of its own, has the daemon write on the issue which roles had not answered and that the work they did not push went with the disk.
 Where that disk is a kept volume that is still there, the comment says that this work is still on the volume, and the issue's next pod mounts it ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
