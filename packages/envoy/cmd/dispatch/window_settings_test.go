@@ -141,12 +141,12 @@ func TestMergeBotModesSetting(t *testing.T) {
 			refusal: `DISPATCH_MERGE_BOT_MODES: entry "acme/widgets=off": acme/widgets is named twice`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			boot, err := resolveBootConfig(bootEnvironment(map[string]string{
+			boot, err := resolveBootConfig(bootEnvironment(withLegionStagingEnv(map[string]string{
 				"DISPATCH_MERGE_WINDOW_REPOS":      row.repos,
 				"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
 				"DISPATCH_MERGE_BOT_MODES":         row.value,
 				"DISPATCH_MERGE_BOT_GROUP_SIZES":   "acme/widgets=4",
-			}))
+			})))
 			if row.refusal != "" {
 				if err == nil || !strings.Contains(err.Error(), row.refusal) {
 					t.Fatalf("resolveBootConfig(%q) = %v; want the refusal %q", row.value, err, row.refusal)
