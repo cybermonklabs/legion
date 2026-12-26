@@ -1191,10 +1191,18 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       const scope = where === "spec" ? margin(page) : page.locator("#issue-decisions-panel");
       const card = scope.locator(CARD).filter({ hasText: data.decisions.second.heading });
       await expectNothingLater(page, traffic, () => expect(card).toBeVisible());
-      const reads = getPaths(traffic);
+      const initialReads = getPaths(traffic);
       expectReads(traffic, data, where);
       const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
-      if (where !== "spec") expect(reads).not.toContain(text);
+      if (where !== "spec") expect(initialReads).not.toContain(text);
+      if (where === "spec") {
+        const everyAsk = `/api/v1/issues/${data.key}/asks?state=all`;
+        await margin(page).getByRole("tab", { exact: true, name: "Comments" }).click();
+        await page.mouse.move(0, 0);
+        await expectNothingLater(page, traffic, () => expect(card).toBeVisible());
+        expect(getPaths(traffic)).toEqual([...initialReads, everyAsk].sort());
+      }
+      const reads = getPaths(traffic);
       await button(card, "Change").click();
       await page.mouse.move(0, 0);
       await card.getByRole("textbox", { name: "Your change" }).fill(CHANGE);
@@ -1312,6 +1320,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const specSurface =
     surface === "document ask block" || surface === "comments margin" || surface === "spec";
   const decisionsTab = surface === "decisions";
+  const decisionsRead = `${issue}/decisions${specSurface ? "?view=spec-marks" : ""}`;
   const citedByPersonAnswer = (sent: URL, path: string) =>
     path === askRead(data.asks.answered) ||
     (sent.pathname === `${api}/references` &&
@@ -1356,7 +1365,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (specSurface && document.has(path)) return true;
     if (specSurface && path === askRead(data.decisions.person)) return true;
     if (specSurface || decisionsTab) {
-      if (path === `${issue}/decisions`) return true;
+      if (path === decisionsRead) return true;
       if (sent.pathname === `${api}/reference-targets`) return true;
       const target = sent.searchParams.get("to");
       if (
@@ -1407,7 +1416,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   }
   if (surface === "ThreadBody") expect(paths).toContain(askRead(data.records.thread));
   if (done) expect(paths).toContain(askRead(data.records.changed));
-  if (decisionsTab || specSurface) expect(paths).toContain(`${issue}/decisions`);
+  if (decisionsTab || specSurface) expect(paths).toContain(decisionsRead);
 }
 
 interface Control {
