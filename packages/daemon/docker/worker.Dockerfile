@@ -175,7 +175,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
     t=/tmp/mise; mkdir -p "$t"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/mise.tar.gz" \
+    timeout 420 curl --retry 7 --retry-all-errors --connect-timeout 15 --max-time 300 -fsSLo "$t/mise.tar.gz" \
       "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64.tar.gz"; \
     printf '%s  %s\n' "$MISE_SHA256" "$t/mise.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
@@ -213,7 +213,7 @@ RUN set -eu; \
     fetch() { \
       tool=$1; arg=$2; want=$3; url=$4; file=$5; \
       printf '%s\n' "$want" | grep -Eqx '[0-9a-f]{64}' || { echo "tools: $tool: ARG $arg is '$want', which is no 64-hex sha256, so the archive at $url is not fetched" >&2; exit 1; }; \
-      curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$file" "$url" || { echo "tools: $tool: the archive did not download from $url (curl exit $?)" >&2; exit 1; }; \
+      timeout 420 curl --retry 7 --retry-all-errors --connect-timeout 15 -fsSL --max-time 300 -o "$file" "$url" || { echo "tools: $tool: the archive did not download from $url (curl exit $?)" >&2; exit 1; }; \
       got=$(sha256sum "$file"); got=${got%% *}; \
       [ "$got" = "$want" ] || { echo "tools: $tool: the archive from $url has sha256 $got, and ARG $arg pins $want" >&2; exit 1; }; \
       echo "tools: $tool: $url, sha256 $got"; \
@@ -249,9 +249,9 @@ ARG BAZEL_VERSION
 ARG BAZEL_SHA256
 RUN set -eu; \
     t=/tmp/bazel; mkdir -p "$t"; \
-    curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$t/bazelisk" \
+    timeout 420 curl --retry 7 --retry-all-errors --connect-timeout 15 -fsSL --max-time 300 -o "$t/bazelisk" \
       "https://github.com/bazelbuild/bazelisk/releases/download/v${BAZELISK_VERSION}/bazelisk-linux-amd64"; \
-    curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$t/bazel" \
+    timeout 420 curl --retry 7 --retry-all-errors --connect-timeout 15 -fsSL --max-time 300 -o "$t/bazel" \
       "https://github.com/bazelbuild/bazel/releases/download/${BAZEL_VERSION}/bazel-${BAZEL_VERSION}-linux-x86_64"; \
     printf '%s  %s\n' "$BAZELISK_SHA256" "$t/bazelisk" "$BAZEL_SHA256" "$t/bazel" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
@@ -367,13 +367,13 @@ COPY packages/daemon/docker/language-servers/package.json packages/daemon/docker
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     set -eu; \
     t=/tmp/toolchain; mkdir -p "$t" /out/bin /opt/node; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/uv.tar.gz" \
+    timeout 420 curl --retry 7 --retry-all-errors --connect-timeout 15 --max-time 300 -fsSLo "$t/uv.tar.gz" \
       "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/awscli.zip" "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWS_CLI_VERSION}.zip"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/go.tar.gz" "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/yq" \
+    timeout 420 curl --retry 7 --retry-all-errors --connect-timeout 15 --max-time 300 -fsSLo "$t/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
+    timeout 420 curl --retry 7 --retry-all-errors --connect-timeout 15 --max-time 300 -fsSLo "$t/awscli.zip" "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWS_CLI_VERSION}.zip"; \
+    timeout 420 curl --retry 7 --retry-all-errors --connect-timeout 15 --max-time 300 -fsSLo "$t/go.tar.gz" "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"; \
+    timeout 420 curl --retry 7 --retry-all-errors --connect-timeout 15 --max-time 300 -fsSLo "$t/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
+    timeout 420 curl --retry 7 --retry-all-errors --connect-timeout 15 --max-time 300 -fsSLo "$t/yq" \
       "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64"; \
     printf '%s  %s\n' "$UV_SHA256" "$t/uv.tar.gz" "$NODE_SHA256" "$t/node.tar.xz" \
       "$AWS_CLI_SHA256" "$t/awscli.zip" "$GO_SHA256" "$t/go.tar.gz" \
@@ -409,7 +409,7 @@ ARG GCLOUD_SHA256
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     set -eu; \
     t=/tmp/gcloud; mkdir -p "$t"; export CLOUDSDK_CONFIG="$t/config"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/sdk.tar.gz" \
+    timeout 420 curl --retry 7 --retry-all-errors --connect-timeout 15 --max-time 300 -fsSLo "$t/sdk.tar.gz" \
       "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-${GCLOUD_VERSION}-linux-x86_64.tar.gz"; \
     printf '%s  %s\n' "$GCLOUD_SHA256" "$t/sdk.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
@@ -445,9 +445,9 @@ ARG AGENT_BROWSER_SHA256
 ARG AGENT_BROWSER_PACKAGE_SHA512
 RUN set -eu; \
     t=/tmp/agent-browser; mkdir -p "$t" /opt/agent-browser/bin; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/agent-browser" \
+    timeout 420 curl --retry 7 --retry-all-errors --connect-timeout 15 --max-time 300 -fsSLo "$t/agent-browser" \
       "https://github.com/vercel-labs/agent-browser/releases/download/v${AGENT_BROWSER_VERSION}/agent-browser-linux-x64"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/package.tgz" \
+    timeout 420 curl --retry 7 --retry-all-errors --connect-timeout 15 --max-time 300 -fsSLo "$t/package.tgz" \
       "https://registry.npmjs.org/agent-browser/-/agent-browser-${AGENT_BROWSER_VERSION}.tgz"; \
     printf '%s  %s\n' "$AGENT_BROWSER_SHA256" "$t/agent-browser" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
@@ -479,7 +479,7 @@ ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
 # hadolint ignore=DL3008
 RUN install -d -m 0755 /etc/apt/keyrings \
     && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
-    && curl --retry 1 --retry-all-errors -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && timeout 420 curl --retry 7 --retry-all-errors --connect-timeout 15 --max-time 300 -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
     && printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
     && sha256sum --check --strict /tmp/pgdg-key.sha256 \
     && rm -f /tmp/pgdg-key.sha256 \
@@ -646,11 +646,11 @@ ARG PGVECTOR_SHA256
 # hadolint ignore=DL3008
 RUN install -d -m 0755 /etc/apt/keyrings \
     && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
-    && curl --retry 1 --retry-all-errors -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && timeout 420 curl --retry 7 --retry-all-errors --connect-timeout 15 --max-time 300 -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
     && printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
     && sha256sum --check --strict /tmp/pgdg-key.sha256 \
     && rm -f /tmp/pgdg-key.sha256 \
-    && curl --retry 1 --retry-all-errors -fsSL -o /tmp/postgresql-18-pgvector.deb \
+    && timeout 420 curl --retry 7 --retry-all-errors --connect-timeout 15 --max-time 300 -fsSL -o /tmp/postgresql-18-pgvector.deb \
       "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-18-pgvector_${PGVECTOR_VERSION}_amd64.deb" \
     && printf '%s  %s\n' "$PGVECTOR_SHA256" /tmp/postgresql-18-pgvector.deb > /tmp/pgvector.sha256 \
     && sha256sum --check --strict /tmp/pgvector.sha256 \
