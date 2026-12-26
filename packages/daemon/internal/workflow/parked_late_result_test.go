@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"cmp"
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -147,13 +148,31 @@ func TestALastLookThatEndsWhileItsIssueIsParkedStartsAgainAtTheResume(t *testing
 	}
 }
 
+// The old controller path left verifying parks with no stop. Seed that stored
+// state because a controller's park now always records one.
+func (r *waitRig) legacyPark(key, status string, seq int64) {
+	r.t.Helper()
+	onStored(r.t, r.pool, r.engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		if err := r.engine.store.DropStatusWrites(ctx, tx, key); err != nil {
+			return err
+		}
+		if err := r.engine.store.EndFlowRun(ctx, tx, issue, r.now, status); err != nil {
+			return err
+		}
+		issue.Status, issue.DispatchStatus, issue.LastDispatchSeq = status, status, seq
+		return r.engine.WriteIssue(ctx, tx, issue)
+	})
+	if got := r.issue(key); !record.VerificationParked(got) || got.Status != status || got.StoppedBy != "" {
+		r.t.Fatalf("%s: want legacy verifying/%s with no stop, got %s/%s stopped by %q", key, status, got.Phase, got.Status, got.StoppedBy)
+	}
+}
+
 func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testing.T) {
 	t.Parallel()
 	lastLookEndedIn := func(parkedIn string) func(rig *waitRig) {
 		return func(rig *waitRig) {
 			rig.lastLook(waitChild)
-			rig.controllerMoves(parkedIn, 2)
-			rig.stands(waitChild, phase.Verifying, parkedIn)
+			rig.legacyPark(waitChild, parkedIn, 2)
 			check := rig.check(waitChild)
 			rig.fact(intake.CheckLookEnded{Issue: waitChild, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
 		}
@@ -162,12 +181,17 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 	reopenedByAResult := func(rig *waitRig) {
 		rig.lastLook(waitChild)
 		rig.report(waitChild, 2, "pending", "the check is due after the bound", nil)
-		rig.controllerMoves("backlog", 2)
-		rig.stands(waitChild, phase.Verifying, "backlog")
+		rig.legacyPark(waitChild, "backlog", 2)
 		rig.fact(intake.DispatchResultChanged{Key: waitChild, Seq: 50, ResultID: "result-late", Check: "c-after", Verdict: "fail"})
 	}
 	wakeAndBoundCameDue := func(rig *waitRig) {
-		check := rig.parkedWithAWake()
+		wake := rig.now.Add(3 * time.Hour)
+		rig.report(waitChild, 1, "pending", parkedPending, &wake)
+		rig.legacyPark(waitChild, "backlog", 2)
+		check := rig.check(waitChild)
+		if check.WakeAt == nil {
+			rig.t.Fatalf("the legacy park lost %s's pending check wake", waitChild)
+		}
 		rig.now = *check.WakeAt
 		rig.fact(intake.CheckWakeDue{Issue: waitChild, Look: 1, OpenedAt: check.OpenedAt, WakeAt: *check.WakeAt, Reason: parkedPending})
 		rig.now = check.BoundAt.Add(time.Second)
@@ -179,12 +203,12 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 		claimed, reasserts   bool
 		parks                func(rig *waitRig)
 	}{
-		{name: "its last look ended, then a person's done", kind: "issue.closed", status: "done", parks: lastLookEnded},
-		{name: "its last look ended, then a person's triage", kind: "issue.updated", status: "triage", parks: lastLookEnded},
-		{name: "its last look ended, then a person's icebox", kind: "issue.updated", status: "icebox", parks: lastLookEnded},
-		{name: "its last look ended parked in icebox, then a person's backlog", kind: "issue.updated", status: "backlog", parks: lastLookEndedIn("icebox")},
-		{name: "a result opened it after a not-run close, then a person's done", kind: "issue.closed", status: "done", parks: reopenedByAResult},
-		{name: "look 1's wake and its bound came due, then a person's done", kind: "issue.closed", status: "done", parks: wakeAndBoundCameDue},
+		{name: "its last look ended, then an unattributed done", kind: "issue.closed", status: "done", parks: lastLookEnded},
+		{name: "its last look ended, then an unattributed triage", kind: "issue.updated", status: "triage", parks: lastLookEnded},
+		{name: "its last look ended, then an unattributed icebox", kind: "issue.updated", status: "icebox", parks: lastLookEnded},
+		{name: "its last look ended parked in icebox, then an unattributed backlog", kind: "issue.updated", status: "backlog", parks: lastLookEndedIn("icebox")},
+		{name: "a result opened it after a not-run close, then an unattributed done", kind: "issue.closed", status: "done", parks: reopenedByAResult},
+		{name: "look 1's wake and its bound came due, then an unattributed done", kind: "issue.closed", status: "done", parks: wakeAndBoundCameDue},
 		{name: "its last look ended, then a person's in_progress", kind: "issue.updated", status: "in_progress", parks: lastLookEnded},
 		{name: "its last look ended, then a person's testing", kind: "issue.updated", status: "testing", parks: lastLookEnded},
 		{name: "its last look ended, then a person's needs_review", kind: "issue.updated", status: "needs_review", parks: lastLookEnded},
@@ -218,8 +242,12 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 				t.Fatalf("the parked check of %s = %+v, want it open with no look", waitChild, got)
 			}
 			looks, reasserted := len(rig.lookStarts(waitChild)), rig.statusWrites(waitChild, PhaseStatus(phase.Verifying))
-			rig.observe(intake.DispatchIssue{Key: waitChild, Seq: 3, Type: tc.kind, Status: tc.status, Title: waitChild, Parent: waitRoot, Rank: "V",
-				ActorSession: tc.session})
+			move := intake.DispatchIssue{Key: waitChild, Seq: 3, Type: tc.kind, Status: tc.status, Title: waitChild, Parent: waitRoot, Rank: "V",
+				ActorSession: tc.session, StatusChanged: true}
+			if tc.session == "" && !record.OutOfWorkflow(tc.status) {
+				move.PersonActor = "a-person"
+			}
+			rig.observe(move)
 			left := rig.issue(waitChild)
 			if tc.claimed {
 				if !record.VerificationParked(left) || left.Status != parked.Status || len(rig.lookStarts(waitChild)) != looks {
@@ -246,15 +274,68 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 	}
 }
 
+func TestARecordedVerificationStopHoldsALateResultUntilAuthorizedTodo(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, kind, status, person, session string
+	}{
+		{name: "a person's display move", kind: "issue.updated", status: "in_progress", person: "a-person"},
+		{name: "a session that claims no tree writes todo", kind: "issue.updated", status: "todo", session: "ses-outside"},
+		{name: "a person's close", kind: "issue.closed", status: "done", person: "a-person"},
+		{name: "a person's icebox", kind: "issue.updated", status: "icebox", person: "a-person"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := parkedCheckRig(t)
+			rig.lastLook(waitChild)
+			rig.report(waitChild, 2, "pending", "the check is due after the bound", nil)
+			rig.controllerMoves("backlog", 2)
+			if got := rig.issue(waitChild); !record.VerificationParked(got) || got.StoppedBy != waitChild {
+				t.Fatalf("controller's park left %s at %s/%s stopped by %q; want a marked verification stop",
+					waitChild, got.Phase, got.Status, got.StoppedBy)
+			}
+			starts := len(superviseRowsOf(t, rig.pool, waitChild, "start"))
+			rig.fact(intake.DispatchResultChanged{Key: waitChild, Seq: 50, ResultID: "result-late", Check: "c-after", Verdict: "fail"})
+			before := rig.check(waitChild)
+			if !before.Open() || before.LookOpen || before.RelookSeq != 50 || before.LastWakeKind != wakeResult {
+				t.Fatalf("the result after the controller's stop left check %+v, want the result at seq 50 with no running look", before)
+			}
+			rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 3, Type: tc.kind, Status: tc.status, Title: waitChild, Parent: waitRoot,
+				Rank: "V", ActorSession: tc.session, PersonActor: tc.person, StatusChanged: true})
+			if got := rig.issue(waitChild); got.StoppedBy != waitChild {
+				t.Fatalf("%s after %s is stopped by %q, want the child's stop retained", waitChild, tc.name, got.StoppedBy)
+			}
+			if got := len(superviseRowsOf(t, rig.pool, waitChild, "start")); got != starts {
+				t.Fatalf("starts after %s = %d, want %d while the stop holds", tc.name, got, starts)
+			}
+			if got := rig.check(waitChild); got.LookOpen || got.Looks != before.Looks ||
+				got.RelookSeq != before.RelookSeq || got.LastWakeKind != before.LastWakeKind || got.LastWakeDetail != before.LastWakeDetail {
+				t.Fatalf("the check after %s = %+v, want the received result %+v retained without another look", tc.name, got, before)
+			}
+			if record.OutOfWorkflow(tc.status) {
+				return
+			}
+			todo := todoBy("person", 4)
+			todo.StatusChanged = true
+			rig.fact(todo)
+			if got := rig.issue(waitChild); got.StoppedBy != "" || got.Phase != phase.Verifying || got.Status != PhaseStatus(phase.Verifying) {
+				t.Fatalf("person todo left %s at %s/%s stopped by %q, want verifying and no stop", waitChild, got.Phase, got.Status, got.StoppedBy)
+			}
+			if got := rig.check(waitChild); !got.LookOpen || got.Looks != before.Looks+1 || got.RelookSeq != before.RelookSeq ||
+				len(superviseRowsOf(t, rig.pool, waitChild, "start")) != starts+1 {
+				t.Fatalf("check after authorized todo = %+v, want exactly one look for its retained result", got)
+			}
+		})
+	}
+}
+
 func TestAParkedRootsCheckStartsAgainWhenASessionThatClaimsNoTreeMovesItIntoTheWorkflow(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
 	mergedRoot(t, rig)
 	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 	rig.lastLook(waitRoot)
-	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U",
-		DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: 2})
-	rig.stands(waitRoot, phase.Verifying, "backlog")
+	rig.legacyPark(waitRoot, "backlog", 2)
 	check := rig.check(waitRoot)
 	rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
 	looks := len(rig.lookStarts(waitRoot))
@@ -281,15 +362,18 @@ func TestAStatusAPersonGaveAVerifyingIssueOutOfItsParkStandsThroughTheStatusRepa
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := parkedCheckRig(t)
-			rig.controllerMoves("backlog", 2)
-			rig.stands(waitChild, phase.Verifying, "backlog")
+			rig.legacyPark(waitChild, "backlog", 2)
 			seq := int64(3)
 			if tc.todoFirst {
-				rig.observe(intake.DispatchIssue{Key: waitChild, Seq: seq, Type: "issue.updated", Status: "todo", Title: waitChild, Parent: waitRoot, Rank: "V"})
+				move := todoBy("person", seq)
+				move.StatusChanged = true
+				rig.observe(move)
 				rig.stands(waitChild, phase.Verifying, PhaseStatus(phase.Verifying))
 				seq++
 			}
-			rig.observe(intake.DispatchIssue{Key: waitChild, Seq: seq, Type: "issue.updated", Status: "needs_review", Title: waitChild, Parent: waitRoot, Rank: "V"})
+			move := todoBy("person", seq)
+			move.Status, move.StatusChanged = "needs_review", true
+			rig.observe(move)
 			rig.stands(waitChild, phase.Verifying, "needs_review")
 			rig.ranOut(waitChild, "dispatch_status")
 			rig.fact(intake.ControllerTick{})

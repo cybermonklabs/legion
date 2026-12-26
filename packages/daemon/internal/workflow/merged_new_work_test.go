@@ -621,7 +621,9 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		backlog := todoBy("person", 3)
 		backlog.Status = "backlog"
 		rig.observe(backlog)
-		rig.observe(todoBy("person", 4))
+		move := todoBy("person", 4)
+		move.StatusChanged = true
+		rig.observe(move)
 		if got := rig.issue(waitChild); got.Generation != changeGeneration || got.Phase != phase.Admitted || got.NextChange != 0 || got.NextChanges != 0 {
 			t.Fatalf("%s after a-person's backlog and todo stands at generation %d in %s, change %d of %d; want today's rerun at generation %d at admitted, no change",
 				waitChild, got.Generation, got.Phase, got.NextChange, got.NextChanges, changeGeneration)
@@ -749,6 +751,40 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		})
 	}
 
+	retainedCheck := func(rig *waitRig) record.ProductionCheck {
+		rig.seedCheck(waitChild, waitGeneration, waitChildMerge, "")
+		check := rig.check(waitChild)
+		check.RelookSeq, check.LastWakeKind, check.LastWakeDetail = 20, wakeResult, "a retained result from c-after"
+		seedRecord(rig.t, rig.pool, func(tx pgx.Tx) error { return record.NewStore().PutProductionCheck(rig.t.Context(), tx, check) })
+		return check
+	}
+	assertCheckStopped := func(rig *waitRig, before record.ProductionCheck, ends, pods, starts int) {
+		rig.t.Helper()
+		rows := superviseRowsOf(rig.t, rig.pool, waitChild, "end_session")
+		if len(rows) < ends {
+			rig.t.Fatalf("the person's stop removed queued ends for %s: got %d after %d", waitChild, len(rows), ends)
+		}
+		var released int
+		for _, row := range rows[ends:] {
+			if row.Role == claim.RoleTester && row.Release && row.CutsTurn {
+				released++
+			}
+		}
+		if released != 1 {
+			rig.t.Errorf("the person's stop queued %d releases with a cut turn for %s's checker, want one: %+v", released, waitChild, rows[ends:])
+		}
+		if got := len(issueSuspensions(rig.t, rig.pool, waitChild)); got != pods+1 {
+			rig.t.Errorf("the person's stop left %d pod suspensions for %s, want %d", got, waitChild, pods+1)
+		}
+		if got := rig.check(waitChild); !got.Open() || !got.OpenedAt.Equal(before.OpenedAt) || got.MergeSHA != before.MergeSHA ||
+			got.RelookSeq != before.RelookSeq || got.LastWakeKind != before.LastWakeKind || got.LastWakeDetail != before.LastWakeDetail {
+			rig.t.Errorf("the person's stop left check %+v, want its standing merge and the recorded result %+v retained", got, before)
+		}
+		if got := len(superviseRowsOf(rig.t, rig.pool, waitChild, "start")); got != starts {
+			rig.t.Errorf("the person's stop left %d starts for %s, want the original %d", got, waitChild, starts)
+		}
+	}
+
 	t.Run("after another person's done the asker's icebox, then done ends the request and starts no change", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, claim.RoleTester)
@@ -756,7 +792,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		rig.seedChild(waitChild, phase.Merging, "retro")
 		rig.mergeChild()
 		rig.stands(waitChild, phase.Verifying, "testing")
-		rig.seedCheck(waitChild, waitGeneration, waitChildMerge, "")
+		check := retainedCheck(rig)
 		request := keptBy(t, rig, todoBy("person", 2))
 		rig.observe(closedBy("b-person", 3))
 		if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != "" {
@@ -766,28 +802,12 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		if act := "setting " + waitChild + " to icebox, then to done"; !strings.Contains(body, act) {
 			t.Fatalf("the message of the close of %s = %q, want it to name the asker's act %q", waitChild, body, act)
 		}
-		checkerEnds := func() int {
-			count := 0
-			for _, row := range superviseRowsOf(t, rig.pool, waitChild, "end_session") {
-				if row.Role == claim.RoleTester {
-					count++
-				}
-			}
-			return count
-		}
-		ended, pods := checkerEnds(), len(issueSuspensions(t, rig.pool, waitChild))
+		ended := len(superviseRowsOf(t, rig.pool, waitChild, "end_session"))
+		pods, starts := len(issueSuspensions(t, rig.pool, waitChild)), len(superviseRowsOf(t, rig.pool, waitChild, "start"))
 		icebox := closedBy("a-person", 4)
-		icebox.Status, icebox.Type = "icebox", "issue.updated"
+		icebox.Status, icebox.Type, icebox.StatusChanged = "icebox", "issue.updated", true
 		rig.observe(icebox)
-		if got := checkerEnds(); got != ended {
-			t.Errorf("the session ends of %s's checking role after a-person's icebox = %d, want %d: the icebox keeps its running check", waitChild, got, ended)
-		}
-		if got := len(issueSuspensions(t, rig.pool, waitChild)); got != pods {
-			t.Errorf("the issue suspensions of %s after a-person's icebox = %d, want %d: the running check keeps the pod", waitChild, got, pods)
-		}
-		if check := rig.check(waitChild); !check.Open() {
-			t.Errorf("the check of %s after a-person's icebox = %+v, want it open", waitChild, check)
-		}
+		assertCheckStopped(rig, check, ended, pods, starts)
 		rig.observe(closedBy("a-person", 5))
 		if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != record.DefectClosedByPerson {
 			t.Fatalf("the request after a-person's icebox and done = %+v, want it ended %s", got, record.DefectClosedByPerson)
@@ -796,42 +816,36 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		closeMessage(t, rig, waitChild, request, "a-person", true)
 	})
 
-	t.Run("a merged child parked in verifying while its check runs keeps its checking role and its pod", func(t *testing.T) {
+	t.Run("a person's backlog releases a verifying child's checker but retains the result", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, claim.RoleTester)
 		lingeringRoot(t, rig)
 		rig.seedChild(waitChild, phase.Merging, "retro")
 		rig.mergeChild()
 		rig.stands(waitChild, phase.Verifying, "testing")
-		rig.seedCheck(waitChild, waitGeneration, waitChildMerge, "")
-		sessionEnds := func(checker bool) int {
+		check := retainedCheck(rig)
+		otherEnds := func() int {
 			count := 0
 			for _, row := range superviseRowsOf(t, rig.pool, waitChild, "end_session") {
-				if (row.Role == claim.RoleTester) == checker {
+				if row.Role != claim.RoleTester {
 					count++
 				}
 			}
 			return count
 		}
-		checkers, others, pods := sessionEnds(true), sessionEnds(false), len(issueSuspensions(t, rig.pool, waitChild))
+		ended, others := len(superviseRowsOf(t, rig.pool, waitChild, "end_session")), otherEnds()
+		pods, starts := len(issueSuspensions(t, rig.pool, waitChild)), len(superviseRowsOf(t, rig.pool, waitChild, "start"))
 		backlog := closedBy("a-person", 2)
-		backlog.Status, backlog.Type = "backlog", "issue.updated"
+		backlog.Status, backlog.Type, backlog.StatusChanged = "backlog", "issue.updated", true
 		rig.observe(backlog)
-		if got := rig.issue(waitChild); got.Phase != phase.Done || got.Status != "backlog" {
-			t.Fatalf("%s after a-person's backlog stands in %s with status %s, want it parked at done", waitChild, got.Phase, got.Status)
+		if got := rig.issue(waitChild); got.Phase != phase.Done || got.Status != "backlog" || got.StoppedBy != waitChild {
+			t.Fatalf("%s after a-person's backlog stands in %s/%s stopped by %q, want done/backlog stopped by itself",
+				waitChild, got.Phase, got.Status, got.StoppedBy)
 		}
-		if got := sessionEnds(true); got != checkers {
-			t.Errorf("the session ends of %s's checking role after a-person's backlog = %d, want %d: the park keeps its running check", waitChild, got, checkers)
+		if got := otherEnds(); got <= others {
+			t.Errorf("the session ends of %s's other roles after a-person's backlog = %d, want more than %d", waitChild, got, others)
 		}
-		if got := sessionEnds(false); got <= others {
-			t.Errorf("the session ends of %s's other roles after a-person's backlog = %d, want more than %d: a park ends their sessions", waitChild, got, others)
-		}
-		if got := len(issueSuspensions(t, rig.pool, waitChild)); got != pods {
-			t.Errorf("the issue suspensions of %s after a-person's backlog = %d, want %d: the running check keeps the pod", waitChild, got, pods)
-		}
-		if check := rig.check(waitChild); !check.Open() {
-			t.Errorf("the check of %s after a-person's backlog = %+v, want it open", waitChild, check)
-		}
+		assertCheckStopped(rig, check, ended, pods, starts)
 	})
 }
 

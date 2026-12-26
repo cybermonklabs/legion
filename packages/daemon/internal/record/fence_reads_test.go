@@ -77,6 +77,10 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			}
 			return records.BaselineAgentTold(ctx, tx, "A-1", ToldAgent{Name: "agent-a", Session: "session-a"}, "A", time.Now())
 		},
+		"record Postgres.ClaimStopSeen": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.ClaimStopSeen(ctx, tx, "A-1", "OTHER-1", 1, time.Now())
+			return err
+		},
 		"record Postgres.AncestorsOf": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.AncestorsOf(ctx, tx, "TEST", []string{"TEST-1"})
 			return err
@@ -546,6 +550,45 @@ func checkFenceRead(t *testing.T, st *store.Store, trace *sqlcheck.Tracer, name 
 		t.Errorf("%s with nothing taken: %v, want no refusal", name, err)
 	}
 	return fenced
+}
+
+func TestStopClaimUsesTheRecipientsTreeAndRefusesInvalidSourceSequencesBeforeSQL(t *testing.T) {
+	t.Parallel()
+	st, trace, _ := fenceReadCalls(t)
+	records := NewStore()
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := tx.Exec(t.Context(), fenceSeed)
+		must(t, err)
+	})
+	claim := func(seq int64, claimed *bool) readCall {
+		return func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			*claimed, err = records.ClaimStopSeen(ctx, tx, "A-1", "OTHER-1", seq, time.Now())
+			return err
+		}
+	}
+	exclusive := treelock.Exclusive()
+	for _, seq := range []int64{0, -1} {
+		var claimed bool
+		sent, err := readUnder(st, trace, &exclusive, claim(seq, &claimed))
+		if sent != 0 || err == nil || claimed {
+			t.Fatalf("claim at %d: %d statements, claimed=%t, err=%v; want a refusal before SQL", seq, sent, claimed, err)
+		}
+	}
+	for _, scope := range []treelock.Scope{exclusive, treelock.ForTrees("A")} {
+		var claimed bool
+		sent, err := readUnder(st, trace, &scope, claim(1, &claimed))
+		if sent != 1 || err != nil || !claimed {
+			t.Fatalf("positive claim under %v: %d statements, claimed=%t, err=%v; want one successful SQL statement", scope, sent, claimed, err)
+		}
+	}
+	other := treelock.ForTrees("B")
+	var claimed bool
+	sent, err := readUnder(st, trace, &other, claim(1, &claimed))
+	if why := fenceVerdict(err, false); why != "" || sent != 1 || claimed {
+		t.Fatalf("claim outside its recipient's tree: %d statements, claimed=%t, err=%v; want the table's fence refusal: %s", sent, claimed, err, why)
+	}
+	t.Log("positive sequence: one statement under Exclusive and its recipient's tree; another tree refused it. Zero and negative sequences sent no SQL.")
 }
 
 func readUnder(st *store.Store, trace *sqlcheck.Tracer, scope *treelock.Scope, read readCall) (sent int, err error) {
