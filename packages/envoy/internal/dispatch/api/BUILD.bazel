@@ -469,6 +469,23 @@ _API_PART_TAGS = ["resources:memory:2500"]
 
 # keep
 go_test_part(
+    name = "api_walk_scratch_test",
+    size = "large",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(["TestPerKindMeaningWalksKeepExactSortReach"]),
+        "-test.v",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 900,
+    services = ["postgres"],
+    shared = True,
+    tags = ["resources:memory:9600"],
+)
+
+# keep
+go_test_part(
     name = "api_access_plan_test",
     size = "medium",
     timeout = "moderate",
