@@ -490,17 +490,27 @@ func contextFull(s State, method string) (State, []Effect) {
 	if s.Compacting {
 		return s, nil
 	}
-	if blocked(s) {
-		return s, []Effect{CompactSkipped{Reason: ReasonStopping}}
-	}
-	b := boundary(s)
-	if b <= s.Floor || b > s.Seq || b > s.Shown || !validBoundary(s.Calls, b) {
-		return s, []Effect{CompactSkipped{Reason: ReasonNothingToCompact}}
+	b, reason := CompactionBoundary(s)
+	if reason != "" {
+		return s, []Effect{CompactSkipped{Reason: reason}}
 	}
 	s.Compacting = true
 	s.Method = method
 	s.CoversTo = b
 	return s, []Effect{Compact{Method: method, CoversTo: b}}
+}
+
+// CompactionBoundary is a pure query for the manual scheduler: it neither reserves a boundary nor
+// changes an automatic compaction's state.
+func CompactionBoundary(s State) (coversTo int64, reason string) {
+	if blocked(s) {
+		return 0, ReasonStopping
+	}
+	b := boundary(s)
+	if b <= s.Floor || b > s.Seq || b > s.Shown || !validBoundary(s.Calls, b) {
+		return 0, ReasonNothingToCompact
+	}
+	return b, ""
 }
 
 func splits(c Call, b int64) bool {

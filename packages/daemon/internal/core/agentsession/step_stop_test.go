@@ -177,6 +177,51 @@ func TestStoppingCompactionPreservesTurnReason(t *testing.T) {
 	}
 }
 
+func TestCompactionBoundaryIsAPureQuery(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		state  State
+		cut    int64
+		reason string
+	}{
+		{name: "shown cut", state: State{Seq: 10, Shown: 10}, cut: 10},
+		{
+			name:  "automatic compaction reserves nothing for manual query",
+			state: State{Seq: 10, Shown: 10, Compacting: true, Method: "soft", CoversTo: 4, Waiting: []int64{9}},
+			cut:   10,
+		},
+		{
+			name:   "stop takes precedence over active automatic compaction",
+			state:  State{Seq: 10, Shown: 10, Compacting: true, Method: "soft", CoversTo: 4, Stops: []Stop{{Seq: 7}}},
+			reason: ReasonStopping,
+		},
+		{name: "ancestor hold", state: State{Seq: 10, Shown: 10, Held: []string{"root"}}, reason: ReasonStopping},
+		{name: "no shown prefix", state: State{Seq: 10}, reason: ReasonNothingToCompact},
+		{name: "already covered", state: State{Seq: 10, Shown: 10, Floor: 10}, reason: ReasonNothingToCompact},
+		{
+			name:  "unanswered request stays after cut",
+			state: State{Seq: 10, Shown: 10, Phase: Running, Calling: true, Step: 1, Started: []int64{4}},
+			cut:   3,
+		},
+		{
+			name:  "unseen tool result keeps its reply",
+			state: State{Seq: 10, Shown: 6, Calls: []Call{{ID: "c", Opened: 5, Closed: 8, Status: Done}}},
+			cut:   4,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := EncodeState(tc.state)
+			cut, reason := CompactionBoundary(tc.state)
+			if cut != tc.cut || reason != tc.reason {
+				t.Fatalf("boundary = %d, %q; want %d, %q", cut, reason, tc.cut, tc.reason)
+			}
+			if !reflect.DeepEqual(EncodeState(tc.state), before) {
+				t.Fatal("boundary query changed the core state")
+			}
+		})
+	}
+}
+
 func TestAutomaticTerminalRebuildsRecoveredSettlement(t *testing.T) {
 	before, _ := steps(State{},
 		Input{Seq: 1, Wake: true}, TurnStarted{Seq: 2, Turn: 1},
