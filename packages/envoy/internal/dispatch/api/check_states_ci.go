@@ -51,11 +51,6 @@ type checkStateCI struct {
 	cannotDecide cichecks.Answer
 }
 
-func (h checkStateHead) usesBridge(check displaymodel.CheckBlock) bool {
-	return validCICheck(check, hasOrdinaryResult(check.Results)) &&
-		(cichecks.IsWholeSuiteJob(docs.CheckAttributesOfBlock(check).CICheck) || hasCIAbsenceAt(&check, h.repo, h.sha))
-}
-
 type ciExpiry struct {
 	byPR map[checkStatePRRow]prExpiry
 }

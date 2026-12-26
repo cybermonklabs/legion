@@ -155,6 +155,23 @@ func runtimeResultsReads(t *testing.T) {
 		runtimeSeedResultsFallbacks(h, gateGap, gateOverflow, gateBranchGap, gateBranchOverflow)
 		holdRuntimeLease(h, fmt.Sprintf("check-states:ACME-%d", gateIssue))
 		holdRuntimeLease(h, cireconcile.Lease)
+		conn := testnats.Connect(t, h.nats)
+		defer conn.Close()
+		js, err := conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader, err := cistore.OpenReader(conn, js)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, number := range []int{gateGap, gateBranchGap} {
+			state, held, err := reader.Head(t.Context(), runtimeOwner, runtimeName, strconv.Itoa(number), h.pulls[number-1].Head)
+			if err != nil || !held || !state.RunsWhole || len(state.SuiteFacts) != 0 ||
+				state.SettledHash != "" && state.SettledHash == state.Hash() {
+				t.Fatalf("#%d's fixture is not a whole, unsettled record with no suite facts: held=%t state=%+v err=%v", number, held, state, err)
+			}
+		}
 		creates = watchRuntimeConsumerCreates(h)
 	}
 	h, records := runResultsRuntime(t, scenario, gateGap)
@@ -244,7 +261,7 @@ func runtimeResultsReads(t *testing.T) {
 	undecided := groupCancelLines(output, runtimeListenerUndecidedLine)
 	unlogged := map[int]string{}
 	for _, number := range []int{gateGap, gateOverflow, gateBranchGap, gateBranchOverflow} {
-		fact, missing := "suite facts missing", fmt.Sprintf("[%d]", suiteOf(number))
+		fact, missing := "settlement not verified", fmt.Sprintf("[%d]", suiteOf(number))
 		if number == gateOverflow || number == gateBranchOverflow {
 			fact, missing = "record overflowed", "[]"
 		}

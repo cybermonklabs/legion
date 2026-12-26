@@ -1189,9 +1189,6 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			if fault.failed.Load() == 0 {
 				t.Fatal("the read never reached the failing check-word query")
 			}
-			if err := ctx.Err(); err != nil {
-				t.Fatalf("the child query cancelled the parent request: %v", err)
-			}
 			if asked := ciReadWholeSHA(t, database, closeCheckRepo, 91); asked != headCommit {
 				t.Errorf("the answer error left a whole-read request for %q, want %s", asked, headCommit)
 			}

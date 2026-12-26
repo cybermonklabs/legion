@@ -253,7 +253,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 			if beginErr != nil {
 				return beginErr
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			if execErr := delivery.RequestCIWholeReads(ctx, tx, reader.wholeReads); execErr != nil {
 				return execErr
 			}

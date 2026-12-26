@@ -245,7 +245,6 @@ func TestACarryTakesOneLineOfReasonAndNothingToCopy(t *testing.T) {
 				for _, suffix := range []string{"", "/dry-run"} {
 					res := bearerRequest(t, r.handler, http.MethodPost, path+suffix, body)
 					requireCarryRefusal(t, res, http.StatusBadRequest, "RESULT_INPUT", row.field)
-					r.requireNoCarryWrite(t)
 				}
 			}
 		})

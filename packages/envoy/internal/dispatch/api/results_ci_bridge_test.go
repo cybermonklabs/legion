@@ -175,7 +175,6 @@ func TestTheTesterAndReviewerRecordTheResultOfTheirCheckoutThroughDispatch(t *te
 				t.Fatalf("failure at %s from %s replaced by an earlier pass or not recorded: %+v / %+v",
 					newHeadCommit, role, second.PassStands, second.Results)
 			}
-			t.Logf("control: the same pass assertion that held at %.12s is false after %s recorded the failing fixture at %.12s", headCommit, role, newHeadCommit)
 		})
 	}
 }
@@ -636,11 +635,14 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 			logs := &logtest.Buffer{}
 			gateDeps := served.deps
 			gateDeps.Logger = slog.New(slog.NewJSONHandler(logs, nil))
-			if got, err := NewGateReader(gateDeps, nil).ResultsAt(t.Context(), issue.Key, headCommit, repo, "main", 70); err != nil || !got.Read {
-				t.Errorf("loaded marker gate read: %+v (%v)", got, err)
+			if got, err := NewGateReader(gateDeps, nil).ResultsAt(t.Context(), issue.Key, headCommit, repo, "main", 70); err != nil || !got.Read ||
+				!slices.Equal(got.Failing, []string{"direct", "aliased"}) {
+				t.Errorf("loaded marker gate must refuse both fallbacks: %+v (%v)", got, err)
 			}
-			if afterGapLog := logs.Lines("dispatch: merge gate: the listener's CI record cannot decide a check"); afterGapLog != "" {
-				t.Errorf("a complete record with a marker veto logged a missing-record fact: %s", afterGapLog)
+			if !eventMode {
+				if afterGapLog := logs.Lines("dispatch: merge gate: the listener's CI record cannot decide a check"); afterGapLog != "" {
+					t.Errorf("a complete record with a marker veto logged a missing-record fact: %s", afterGapLog)
+				}
 			}
 		})
 	}

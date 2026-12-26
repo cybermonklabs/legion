@@ -7,9 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -133,7 +130,6 @@ func legacyBridgeRun(sha string, held ...map[string]any) gitHubRoute {
 func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
-	headCommit := runBridgeCheckoutTests(t)
 	f := &listenerBridgeFixture{commit: headCommit}
 	options := resultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" },
@@ -1104,6 +1100,8 @@ func TestFallbackReadsEveryPullRequestSharingTheCommit(t *testing.T) {
 	missingSuite.Checks["runme"] = run
 	missingSuite.SuiteFacts = nil
 	missingSuite.SettledHash = missingSuite.Hash()
+	unsettledMissingSuite := missingSuite
+	unsettledMissingSuite.SettledHash = ""
 	for _, row := range []struct {
 		name, fact string
 		err        error
@@ -1118,6 +1116,7 @@ func TestFallbackReadsEveryPullRequestSharingTheCommit(t *testing.T) {
 		{name: "current ambiguity and former overflow", fact: "record overflowed", current: ambiguous, err: &cistore.OverflowError{}},
 		{name: "former-only attempts unrecorded", fact: "earlier attempts not recorded", former: ambiguous, ambiguous: true},
 		{name: "former-only suite facts missing", fact: "suite facts missing", former: missingSuite, missing: []any{float64(300)}},
+		{name: "former-only suite facts missing and unsettled", fact: "settlement not verified", former: unsettledMissingSuite, missing: []any{float64(300)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f.mu.Lock()
@@ -1157,7 +1156,7 @@ func TestFallbackReadsEveryPullRequestSharingTheCommit(t *testing.T) {
 			line := diagnostics[0]
 			pulls, _ := line["pull_requests"].([]any)
 			missing, _ := line["missing_suites"].([]any)
-			if line["head"] != headCommit || line["repo"] != repo || line["fact"] != row.fact ||
+			if line["level"] != "INFO" || line["head"] != headCommit || line["repo"] != repo || line["fact"] != row.fact ||
 				!slices.Equal(pulls, []any{float64(70), float64(71)}) || !slices.Equal(missing, row.missing) {
 				t.Errorf("former-only gap diagnostic has the wrong final provenance: %v; want PRs [70,71], fact %q, missing %v", line, row.fact, row.missing)
 			}
@@ -1304,49 +1303,4 @@ func TestLegacyListedRunSupersedesAnAbsentJobResult(t *testing.T) {
 			}
 		})
 	}
-}
-
-func runBridgeCheckoutTests(t *testing.T) string {
-	t.Helper()
-	checkout, git := resultGitFixture(t)
-	write := func(path, text string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(checkout, path), []byte(text), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("test-fixture.sh", `test "$(sh program.sh version)" = "1.0"`+"\n")
-	write("test-ci-failed.sh", `test "$(sh program.sh readiness)" = "ready"`+"\n")
-	program := func(version, readiness string) string {
-		t.Helper()
-		write("program.sh", "case \"$1\" in\nversion) echo "+version+";;\nreadiness) echo "+readiness+";;\n*) exit 2;;\nesac\n")
-		git("add", "program.sh", "test-fixture.sh", "test-ci-failed.sh")
-		git("commit", "-qm", "Fixture "+version+" "+readiness)
-		return git("rev-parse", "HEAD")
-	}
-	check := func(commit string, want int) {
-		t.Helper()
-		for _, path := range []string{"test-fixture.sh", "test-ci-failed.sh"} {
-			cmd := exec.CommandContext(t.Context(), "sh", path)
-			cmd.Dir = checkout
-			code := 0
-			if err := cmd.Run(); err != nil {
-				status, ok := err.(*exec.ExitError)
-				if !ok {
-					t.Fatalf("run %s on %s: %v", path, commit, err)
-				}
-				code = status.ExitCode()
-			}
-			if code != want {
-				t.Fatalf("%s on %s exited %d, want %d", path, commit, code, want)
-			}
-			t.Logf("%s on %s exited %d", path, commit, code)
-		}
-	}
-	healthy := program("1.0", "ready")
-	broken := program("0.0", "not-ready")
-	check(broken, 1)
-	git("checkout", "-q", "--detach", healthy)
-	check(healthy, 0)
-	return healthy
 }
