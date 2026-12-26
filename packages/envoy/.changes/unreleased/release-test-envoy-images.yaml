@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  The manual release workflow publishes the Listener, merge-window, intake-receiver and NATS hub images for the selected commit under test tags only.
+custom:
+  Issue: release-test-envoy-images

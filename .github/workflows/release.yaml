@@ -1,12 +1,22 @@
 name: Release Packages
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: Full commit SHA to build. Run this workflow from main.
+        required: true
+        type: string
+      request_id:
+        description: Optional identifier to find this run.
+        type: string
 
 permissions: {}
 
 concurrency:
-  group: release-production
+  group: ${{ github.event_name == 'push' && 'release-production' || format('release-test-{0}', github.run_id) }}
   cancel-in-progress: false
 
 env:
@@ -109,7 +119,36 @@ env:
     .github/go-release-targets.json .github/agent-secrets-client-targets.json
 
 jobs:
+  image_source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    cache-mode: none
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - name: Select the image source
+        id: source
+        shell: bash
+        env:
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+        run: |
+          # GitHub expression equality is case-insensitive; this check is not.
+          if [[ $GITHUB_WORKFLOW_REF != "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main" ]]; then
+            echo "::error::Run Release Packages from main, and select the source with source_commit."
+            exit 1
+          fi
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            SOURCE_COMMIT=$GITHUB_SHA
+          fi
+          if [[ ! $SOURCE_COMMIT =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::source_commit must be a full lowercase commit SHA."
+            exit 1
+          fi
+          printf 'commit=%s\n' "$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
+          printf "Workflow revision: \`%s\`\n\nImage source: \`%s\`\n" "$GITHUB_WORKFLOW_SHA" "$SOURCE_COMMIT" >> "$GITHUB_STEP_SUMMARY"
+
   legion_build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -202,6 +241,7 @@ jobs:
 
 
   pi_envoy_build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -275,6 +315,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   pi_legion_build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -349,6 +390,7 @@ jobs:
 
 
   claude_envoy_build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -453,10 +495,14 @@ jobs:
 
 
   worker_image:
+    needs: image_source
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    cache-mode: read
     permissions:
       contents: read
+    env:
+      RELEASE_SHA: &image_source_sha ${{ needs.image_source.outputs.commit }}
     outputs:
       image: ${{ steps.image.outputs.name }}
       digest: ${{ steps.archive.outputs.digest }}
@@ -465,7 +511,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.RELEASE_SHA }}
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -478,11 +524,11 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           image=$(.github/scripts/repo-paths.sh worker_image)
-          printf 'name=%s\nlabel=%s\n' "$image" "${VERSION:-sha-${GITHUB_SHA::12}}" >> "$GITHUB_OUTPUT"
+          printf 'name=%s\nlabel=%s\n' "$image" "${VERSION:-sha-${RELEASE_SHA::12}}" >> "$GITHUB_OUTPUT"
       - name: Read the contract rank
         id: contract_order
         run: |
-          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$GITHUB_SHA")
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$RELEASE_SHA")
           printf 'stamp=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/worker-notice-sources
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -501,10 +547,10 @@ jobs:
           provenance: false
           outputs: type=oci,dest=${{ runner.temp }}/worker.oci.tar
           labels: |
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ env.RELEASE_SHA }}
             org.opencontainers.image.version=${{ steps.image.outputs.label }}
           build-args: |
-            LEGION_REVISION=${{ github.sha }}
+            LEGION_REVISION=${{ env.RELEASE_SHA }}
             LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
             PI_LEGION_VERSION=${{ steps.plugins.outputs.pi_legion }}
             PI_ENVOY_VERSION=${{ steps.plugins.outputs.pi_envoy }}
@@ -522,6 +568,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   envoy_image_build:
+    needs: image_source
     name: Listener binary and image (${{ matrix.arch }})
     strategy: &image_platforms
       fail-fast: true
@@ -533,12 +580,14 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 80
+    cache-mode: read
     permissions:
       contents: read
     env:
+      RELEASE_SHA: *image_source_sha
       OCI_ARCHIVE: envoy
       OCI_ARTIFACT: envoy-image-oci
-      ENVOY_SMOKE_IMAGE: legion-envoy-smoke:${{ github.sha }}
+      ENVOY_SMOKE_IMAGE: legion-envoy-smoke:${{ needs.image_source.outputs.commit }}
       # The runner VM is discarded. Ryuk adds another image pull to the smoke test.
       TESTCONTAINERS_RYUK_DISABLED: "true"
     steps:
@@ -567,6 +616,7 @@ jobs:
         run: bun run gen:go
         working-directory: packages/contracts
       - name: Build the Listener archive
+        if: github.event_name == 'push'
         env:
           SHA: ${{ env.RELEASE_SHA }}
           GOOS: linux
@@ -580,11 +630,13 @@ jobs:
           tar czf "legion-envoy-$GOARCH.tar.gz" -C out envoy-listener THIRD_PARTY_NOTICES
         working-directory: packages/envoy
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: github.event_name == 'push'
         with:
           name: legion-envoy-${{ matrix.arch }}
           path: packages/envoy/legion-envoy-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
       - name: Build the merge-bot-check archive
+        if: github.event_name == 'push'
         env:
           SHA: ${{ env.RELEASE_SHA }}
           GOOS: linux
@@ -605,6 +657,7 @@ jobs:
           tar czf "merge-bot-check-$GOARCH.tar.gz" -C out/merge-bot-check merge-bot-check THIRD_PARTY_NOTICES
         working-directory: packages/envoy
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: github.event_name == 'push'
         with:
           name: legion-envoy-merge-bot-check-${{ matrix.arch }}
           path: packages/envoy/merge-bot-check-${{ matrix.arch }}.tar.gz
@@ -650,13 +703,16 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   merge_window_docker:
+    needs: image_source
     name: merge window docker (${{ matrix.arch }})
     strategy: *image_platforms
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
+    cache-mode: read
     permissions:
       contents: read
     env:
+      RELEASE_SHA: *image_source_sha
       OCI_ARCHIVE: envoy-merge-window
       OCI_ARTIFACT: merge-window-image-oci
     steps:
@@ -678,16 +734,19 @@ jobs:
       - *image_credential_tripwire
 
   intake_receiver_docker:
+    needs: image_source
     name: intake receiver docker (${{ matrix.arch }})
     strategy: *image_platforms
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
+    cache-mode: read
     permissions:
       contents: read
     env:
+      RELEASE_SHA: *image_source_sha
       OCI_ARCHIVE: envoy-intake-receiver
       OCI_ARTIFACT: intake-receiver-image-oci
-      INTAKE_RECEIVER_IMAGE: legion-intake-receiver:${{ github.sha }}
+      INTAKE_RECEIVER_IMAGE: legion-intake-receiver:${{ needs.image_source.outputs.commit }}
     steps:
       - *image_checkout
       - *image_buildx
@@ -739,6 +798,7 @@ jobs:
       - *image_credential_tripwire
 
   envoy_archive_build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -800,6 +860,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   infra_build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -852,10 +913,14 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   nats_hub_build:
+    needs: image_source
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    cache-mode: read
     permissions:
       contents: read
+    env:
+      RELEASE_SHA: *image_source_sha
     outputs:
       digest: ${{ steps.archive.outputs.digest }}
     steps:
@@ -894,6 +959,10 @@ jobs:
 
   envoy_publish:
     needs: [envoy_image_build, merge_window_docker, intake_receiver_docker, envoy_archive_build]
+    if: >-
+      always() && !cancelled() && github.event_name == 'push' &&
+      needs.envoy_image_build.result == 'success' && needs.merge_window_docker.result == 'success' &&
+      needs.intake_receiver_docker.result == 'success' && needs.envoy_archive_build.result == 'success'
     uses: ./.github/workflows/release-envoy-listener.yaml
     secrets:
       PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
@@ -911,7 +980,7 @@ jobs:
   infra_publish:
     needs: [infra_build, nats_hub_build]
     if: >-
-      !cancelled() && (needs.nats_hub_build.result == 'success' ||
+      always() && !cancelled() && github.event_name == 'push' && (needs.nats_hub_build.result == 'success' ||
       (needs.infra_build.result == 'success' && needs.infra_build.outputs.version != ''))
     uses: ./.github/workflows/release-envoy-infra.yaml
     permissions:
@@ -927,7 +996,7 @@ jobs:
 
   publish:
     needs: [legion_build, pi_envoy_build, pi_legion_build, claude_envoy_build, worker_image]
-    if: ${{ !cancelled() }}
+    if: ${{ always() && !cancelled() && github.event_name == 'push' }}
     uses: ./.github/workflows/worker-image.yaml
     permissions:
       contents: write
@@ -938,3 +1007,74 @@ jobs:
       PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
     with:
       builds: ${{ toJSON(needs) }}
+
+  publish_test_images:
+    needs: [image_source, worker_image, envoy_image_build, merge_window_docker, intake_receiver_docker, nats_hub_build]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    cache-mode: none
+    permissions:
+      packages: write
+    steps:
+      # This job runs only the workflow from main. The source contributes OCI archives, not code to run.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: '*-oci*'
+          path: ${{ runner.temp }}/oci
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish only commit-tagged test images
+        shell: bash
+        env:
+          RELEASE_SHA: *image_source_sha
+        run: |
+          digest_of() {
+            tar -xOf "$RUNNER_TEMP/oci/$1" "$2" |
+              jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))'
+          }
+          copy_image() {
+            skopeo copy --all --preserve-digests \
+              "oci-archive:$RUNNER_TEMP/oci/$1" "docker://$2"
+          }
+          record() {
+            local image=$1 tag=$2 expected=$3 stored
+            stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image:$tag")
+            if [[ $stored != "$expected" ]]; then
+              printf '%s holds digest %s; expected %s.\n' "$image:$tag" "$stored" "$expected" >&2
+              return 1
+            fi
+            printf "\`%s\` → \`%s@%s\`\n\n" "$image:$tag" "$image" "$stored" >> "$GITHUB_STEP_SUMMARY"
+          }
+          publish_archive() {
+            local image=$1 archive=$2 index=$3 digest
+            digest=$(digest_of "$archive" "$index")
+            copy_image "$archive" "$image:$tag"
+            record "$image" "$tag" "$digest"
+          }
+          publish_index() {
+            local image=$1 artifact=$2 archive=$3 arch path digest annotation manifest sum
+            local -a refs=()
+            for arch in amd64 arm64; do
+              path="$artifact-$arch/$archive-$arch.oci.tar"
+              digest=$(digest_of "$path" index.json)
+              refs+=("$image@$digest")
+              copy_image "$path" "$image@$digest"
+            done
+            annotation="index:org.opencontainers.image.revision=$RELEASE_SHA"
+            manifest=$(docker buildx imagetools create --dry-run --annotation "$annotation" "${refs[@]}")
+            sum=$(printf '%s' "$manifest" | sha256sum)
+            docker buildx imagetools create --tag "$image:$tag" --annotation "$annotation" "${refs[@]}"
+            record "$image" "$tag" "sha256:${sum%% *}"
+          }
+
+          tag="test-$RELEASE_SHA"
+          registry="ghcr.io/$GITHUB_REPOSITORY"
+          publish_archive "$registry-worker" worker-oci/worker.oci.tar index.json
+          publish_index "$registry/envoy" envoy-image-oci envoy
+          publish_index "$registry/envoy-merge-window" merge-window-image-oci envoy-merge-window
+          publish_index "$registry/envoy-intake-receiver" intake-receiver-image-oci envoy-intake-receiver
+          publish_archive "$registry/ci" nats-hub-oci/nats-hub.oci.tar ./index.json

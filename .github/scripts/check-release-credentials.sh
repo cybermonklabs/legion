@@ -34,6 +34,7 @@
 #    them) sets `persist-credentials: false` (the boolean), so no token is left in the checkout for
 #    a later step.
 # 4. Native pushes to main alone use the production queue; the newest waiting run takes its slot.
+#    Manual test runs use a separate concurrency group and do not call the release publishers.
 #    The packages workflow calls both other publishers with the run's event SHA, only their existing
 #    scopes, and exactly the release Environment secrets their jobs read, each passed by its own name.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
@@ -956,7 +957,7 @@ def check_production() -> None:
     }
     publishing_scopes = {"contents": "write", "packages": "write", "attestations": "write", "id-token": "write"}
     signer_label = {LISTENER: "Listener", WORKER: "worker"}
-    for path, events in {RELEASE: {"push"}, **dict.fromkeys(signer_secrets, {"workflow_call"})}.items():
+    for path, events in {RELEASE: {"push", "workflow_dispatch"}, **dict.fromkeys(signer_secrets, {"workflow_call"})}.items():
         if path not in loaded:
             continue
         doc, _ = loaded[path]
@@ -979,7 +980,9 @@ def check_production() -> None:
         if not isinstance(on, Mapping) or on.get("push") != {"branches": ["main"]}:
             problem(RELEASE, doc.lines.get("on", 1), "production must start with a native push filter for main alone")
         concurrency = doc.get("concurrency")
-        if concurrency != {"group": "release-production", "cancel-in-progress": False}:
+        group = ("${{ github.event_name == 'push' && 'release-production' || "
+                 "format('release-test-{0}', github.run_id) }}")
+        if concurrency != {"group": group, "cancel-in-progress": False}:
             problem(RELEASE, doc.lines.get("concurrency", 1),
                     "production concurrency must use release-production with cancel-in-progress: false and the default queue")
 

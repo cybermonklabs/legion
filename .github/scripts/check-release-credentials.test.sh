@@ -115,9 +115,14 @@ name: Release Packages
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        required: true
+        type: string
 permissions: {}
 concurrency:
-  group: release-production
+  group: ${{ github.event_name == 'push' && 'release-production' || format('release-test-{0}', github.run_id) }}
   cancel-in-progress: false
 jobs:
   pi_envoy_build:
@@ -1020,7 +1025,7 @@ mutate "$root/$RELEASE" $'  push:\n    branches: [main]\n' \
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "forbids CI completion as a production trigger" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^on:$'): producer may only declare these triggers: push$")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^on:$'): producer may only declare these triggers: push, workflow_dispatch$")"
 check "reports that one problem only" "$(contains "$out" '^1 release credential problem(s)$')"
 
 echo "case: cancel a running production release"
