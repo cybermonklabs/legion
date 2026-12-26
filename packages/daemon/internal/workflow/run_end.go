@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type runAt struct {
@@ -21,6 +22,7 @@ type runAt struct {
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
+	lingered      map[string]bool
 	handOffs      []handOff
 	after         []afterStart
 	settled       bool
@@ -30,6 +32,8 @@ type factRuns struct {
 	carried       map[string][]record.Defect
 	slotStarts    []string
 	backward      map[string]string
+	totalsAgents  []claim.Token
+	endReads      map[endReadKey]uint64
 }
 
 type afterStart struct {
@@ -96,7 +100,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	}
 	runs.settled = true
 	settled := map[string]bool{}
-	lingered := map[string]bool{}
+	runs.lingered = map[string]bool{}
 	for {
 		var own []string
 		for _, key := range slices.Concat(record.IssuesWritten(ctx), runs.named(), runs.handedOffIssues()) {
@@ -104,10 +108,10 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 				own = append(own, key)
 			}
 		}
-		if len(own) == 0 && !runs.closedUnread(lingered) {
+		if len(own) == 0 && !runs.closedUnread(runs.lingered) {
 			return e.giveStarts(ctx, tx, runs, "")
 		}
-		if err := e.settleBeside(ctx, tx, runs, own, settled, lingered); err != nil {
+		if err := e.settleBeside(ctx, tx, runs, own, settled, runs.lingered); err != nil {
 			return err
 		}
 		for _, key := range own {
@@ -355,6 +359,13 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 		return err
 	}
 	plans := map[runGeneration]*record.StoredPlan{}
+	type ending struct {
+		row  record.Run
+		now  *record.Issue
+		plan *record.StoredPlan
+	}
+	var endings []ending
+	var counted []claim.Token
 	for _, row := range stored {
 		run := runAt{issue: row.Ref.Issue(), generation: row.Ref.Generation(), place: row.Ref.Place()}
 		now, err := read(run.issue)
@@ -372,7 +383,16 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 		if !ended {
 			continue
 		}
-		if err := e.endOpenRun(ctx, tx, runs, row, now, ranPlan); err != nil {
+		endings = append(endings, ending{row, now, ranPlan})
+		if agent := e.countedRunClaim(row); agent != "" {
+			counted = append(counted, agent)
+		}
+	}
+	if err := store.RequireStepClaimFences(ctx, e.cfg.Project, counted...); err != nil {
+		return err
+	}
+	for _, end := range endings {
+		if err := e.endOpenRun(ctx, tx, runs, end.row, end.now, end.plan); err != nil {
 			return err
 		}
 	}

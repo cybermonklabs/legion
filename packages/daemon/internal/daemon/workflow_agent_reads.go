@@ -76,20 +76,52 @@ func storedClaimIn(ctx context.Context, tx pgx.Tx, claims *store.Store, project 
 	return c, found, nil
 }
 
-func (w *workflowRuntime) finalWriteStarted(key record.LaunchKey) bool {
+func (w *workflowRuntime) finalSeen(key record.LaunchKey) bool {
 	r := w.outboxWake.Load()
-	return r != nil && r.supervisor != nil && r.supervisor.finals.started(key)
+	return r != nil && r.supervisor != nil && r.supervisor.finals.seen(key)
 }
 
 const noTotalsLine = "workflow: a read of an agent's calls gave no totals"
 
-func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) (workflow.FactReads, workflow.FactPendingFinals) {
+func (w *workflowRuntime) openTotals(ctx context.Context) workflow.TotalsWindow {
+	clock := w.readClock()
+	var bounded context.Context
+	var stop func()
+	return workflow.TotalsWindow{
+		Read: func(agents []claim.Token) (workflow.FactReads, workflow.FactPendingFinals) {
+			return w.readTotalsWithin(clock, agents, func() context.Context {
+				if bounded == nil {
+					var cancel context.CancelCauseFunc
+					bounded, cancel = context.WithCancelCause(ctx)
+					bound := clock.AfterFunc(streamDrainBound, func() { cancel(errTotalsBound) })
+					stop = func() {
+						bound.Stop()
+						cancel(nil)
+					}
+				}
+				return bounded
+			})
+		},
+		Close: func() {
+			if stop != nil {
+				stop()
+			}
+		},
+		Err: func() error {
+			if bounded != nil {
+				return bounded.Err()
+			}
+			return ctx.Err()
+		},
+	}
+}
+
+func (w *workflowRuntime) readTotalsWithin(clock supervise.Clock, agents []claim.Token, bound func() context.Context) (workflow.FactReads, workflow.FactPendingFinals) {
 	r := w.outboxWake.Load()
 	if r == nil || r.supervisor == nil {
 		return nil, nil
 	}
 	sup := r.supervisor
-	clock := w.readClock()
 	started := clock.Now()
 	type launchRead struct {
 		token      claim.Token
@@ -122,10 +154,7 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 	reads := workflow.FactReads{}
 	var pending workflow.FactPendingFinals
 	if len(launches) > 0 || len(gone) > 0 || len(under) > 0 {
-		bounded, cancel := context.WithCancelCause(ctx)
-		defer cancel(nil)
-		bound := clock.AfterFunc(streamDrainBound, func() { cancel(errTotalsBound) })
-		defer bound.Stop()
+		bounded := bound()
 		var read sync.WaitGroup
 		for _, launch := range launches {
 			read.Go(func() {

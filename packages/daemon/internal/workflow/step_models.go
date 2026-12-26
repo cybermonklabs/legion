@@ -24,10 +24,27 @@ type FactReads map[record.LaunchKey]record.LaunchRead
 
 type FactPendingFinals map[record.LaunchKey]bool
 
+type TotalsWindow struct {
+	Read  func([]claim.Token) (FactReads, FactPendingFinals)
+	Close func()
+	Err   func() error
+}
+
+type endReadKey struct {
+	run    record.StepRef
+	launch record.LaunchKey
+}
+
 type appliedFact struct {
 	fact    intake.Fact
 	reads   FactReads
 	pending FactPendingFinals
+	ends    map[endReadKey]*record.LaunchRead
+	window  TotalsWindow
+}
+
+func (w TotalsWindow) canRead() bool {
+	return w.Read != nil && (w.Err == nil || w.Err() == nil)
 }
 
 type appliedFactKey struct{}
@@ -43,41 +60,63 @@ func appliedFactOf(ctx context.Context) (appliedFact, bool) {
 
 var _ intake.Reader = (*Engine)(nil)
 
-func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
+func (e *Engine) ReadFact(ctx context.Context, _ store.TxPool, fact intake.Fact) context.Context {
+	return withAppliedFact(ctx, fact, nil, nil)
+}
+
+func (e *Engine) ReadPreflight(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
 	switch fact.(type) {
 	case intake.ClaimLaunched, intake.DispatchResultChanged, intake.DispatchCheckState:
-		return withAppliedFact(ctx, fact, nil, nil)
+		return withAppliedFact(ctx, fact, FactReads{}, nil)
 	}
-	var reads FactReads
-	var pending FactPendingFinals
-	if e.cfg.ReadTotals != nil {
-		agents, err := store.ReadOnly(ctx, pool, "read the agents of the steps a fact can start or end", func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
-			issues, err := e.factIssues(ctx, tx, fact)
-			if err != nil || len(issues) == 0 {
+	if e.cfg.OpenTotals == nil {
+		return withAppliedFact(ctx, fact, FactReads{}, nil)
+	}
+	agents, err := store.ReadOnly(ctx, pool, "read the agents of the steps a fact can start or end", func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
+		issues, err := e.factIssues(ctx, tx, fact)
+		if err != nil {
+			return nil, err
+		}
+		var agents []claim.Token
+		for _, issue := range issues {
+			agents, err = e.addIssueAgents(ctx, tx, agents, issue)
+			if err != nil {
 				return nil, err
 			}
-			var all []claim.Token
-			for _, issue := range issues {
-				claims, err := e.store.StepAgentClaims(ctx, tx, issue)
-				if err != nil {
-					return nil, err
-				}
-				for _, c := range claims {
-					if !slices.Contains(all, c) {
-						all = append(all, c)
-					}
-				}
-			}
-			return all, nil
-		})
-		switch {
-		case err != nil:
-			e.log.Warn("workflow: a fact reads no agent's calls, since the read of its issue's agents failed", "error", err)
-		case len(agents) > 0:
-			reads, pending = e.cfg.ReadTotals(ctx, agents)
+		}
+		return agents, nil
+	})
+	if err != nil {
+		e.log.Warn("workflow: a fact reads no agent's calls, since the read of its issue's agents failed", "error", err)
+	}
+	if len(agents) == 0 {
+		return withAppliedFact(ctx, fact, FactReads{}, nil)
+	}
+	window := e.cfg.OpenTotals(ctx)
+	defer window.Close()
+	reads, pending := window.sample(agents)
+	return withAppliedFact(ctx, fact, reads, pending)
+}
+
+func (w TotalsWindow) sample(agents []claim.Token) (FactReads, FactPendingFinals) {
+	reads, pending := w.Read(agents)
+	if reads == nil {
+		reads = FactReads{}
+	}
+	return reads, pending
+}
+
+func (e *Engine) addIssueAgents(ctx context.Context, tx pgx.Tx, agents []claim.Token, issue string) ([]claim.Token, error) {
+	claims, err := e.store.StepAgentClaims(ctx, tx, issue)
+	if err != nil {
+		return agents, err
+	}
+	for _, c := range claims {
+		if !slices.Contains(agents, c) {
+			agents = append(agents, c)
 		}
 	}
-	return withAppliedFact(ctx, fact, reads, pending)
+	return agents, nil
 }
 
 func (e *Engine) factIssues(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, error) {
@@ -133,6 +172,116 @@ func pullRequestOf(fact intake.Fact) (string, int, bool) {
 	return "", 0, false
 }
 
+func (e *Engine) requestTotals(ctx context.Context, agent claim.Token) {
+	applied, _ := appliedFactOf(ctx)
+	if _, launched := applied.fact.(intake.ClaimLaunched); launched || applied.reads != nil {
+		return
+	}
+	runs, _ := factRunsOf(ctx)
+	if runs == nil || slices.Contains(runs.totalsAgents, agent) {
+		return
+	}
+	runs.totalsAgents = append(runs.totalsAgents, agent)
+}
+
+func (e *Engine) ReadFromSettlement(ctx context.Context) intake.SettlementRead {
+	runs, _ := factRunsOf(ctx)
+	applied, _ := appliedFactOf(ctx)
+	if runs == nil {
+		return nil
+	}
+	if len(runs.endReads) != 0 && applied.window.canRead() {
+		return func(ctx context.Context, _ store.TxPool) (context.Context, func()) {
+			return context.WithValue(ctx, appliedFactKey{}, applied.refreshEnds(runs.endReads)), nil
+		}
+	}
+	if len(runs.totalsAgents) == 0 || applied.reads != nil {
+		return nil
+	}
+	return func(ctx context.Context, pool store.TxPool) (context.Context, func()) {
+		agents := runs.totalsAgents
+		if len(runs.lingered) != 0 {
+			agents = e.closingTreeAgents(ctx, pool, agents, runs.lingered)
+		}
+		applied.window = e.cfg.OpenTotals(ctx)
+		applied.reads, applied.pending = applied.window.sample(agents)
+		applied = applied.bindEnds(runs.endReads, applied.reads)
+		return context.WithValue(ctx, appliedFactKey{}, applied), applied.window.Close
+	}
+}
+
+func (applied appliedFact) refreshEnds(requested map[endReadKey]uint64) appliedFact {
+	var agents []claim.Token
+	for key := range requested {
+		if !slices.Contains(agents, key.launch.Claim) {
+			agents = append(agents, key.launch.Claim)
+		}
+	}
+	slices.Sort(agents)
+	reads, pending := applied.window.sample(agents)
+	applied = applied.bindEnds(requested, reads)
+	if len(pending) != 0 {
+		applied.pending = maps.Clone(applied.pending)
+		if applied.pending == nil {
+			applied.pending = FactPendingFinals{}
+		}
+		maps.Copy(applied.pending, pending)
+	}
+	return applied
+}
+
+func (applied appliedFact) bindEnds(requested map[endReadKey]uint64, reads FactReads) appliedFact {
+	if len(requested) == 0 {
+		return applied
+	}
+	applied.ends = maps.Clone(applied.ends)
+	if applied.ends == nil {
+		applied.ends = make(map[endReadKey]*record.LaunchRead, len(requested))
+	}
+	byWorker := make(map[claim.Token][]endReadKey, len(requested))
+	for key := range requested {
+		applied.ends[key] = nil
+		byWorker[key.launch.Claim] = append(byWorker[key.launch.Claim], key)
+	}
+	for launch, read := range reads {
+		for _, key := range byWorker[launch.Claim] {
+			if launch.Generation < key.launch.Generation || launch == key.launch && read.Totals.Read < requested[key] {
+				continue
+			}
+			applied.ends[endReadKey{run: key.run, launch: launch}] = &read
+		}
+	}
+	return applied
+}
+
+func (e *Engine) closingTreeAgents(ctx context.Context, pool store.TxPool, agents []claim.Token, trees map[string]bool) []claim.Token {
+	candidates, err := store.ReadOnly(ctx, pool, "read candidate step agents in closing trees", func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
+		var candidates []claim.Token
+		for tree := range trees {
+			members, err := e.store.TreeIssues(ctx, tx, tree)
+			if err != nil {
+				return nil, err
+			}
+			for _, member := range members {
+				candidates, err = e.addIssueAgents(ctx, tx, candidates, member.Key)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		return candidates, nil
+	})
+	if err != nil {
+		e.log.Warn("workflow: could not read candidate step agents in closing trees", "error", err)
+	}
+	for _, agent := range candidates {
+		if !slices.Contains(agents, agent) {
+			agents = append(agents, agent)
+		}
+	}
+	return agents
+}
+
 func factReads(ctx context.Context) FactReads {
 	applied, _ := appliedFactOf(ctx)
 	return applied.reads
@@ -143,7 +292,7 @@ func factPending(ctx context.Context) FactPendingFinals {
 	return applied.pending
 }
 
-func usedRead(reads FactReads, key record.LaunchKey, launch *record.Launch) *record.LaunchRead {
+func (reads FactReads) usedRead(key record.LaunchKey, launch *record.Launch) *record.LaunchRead {
 	read, ok := reads[key]
 	if !ok {
 		return nil
@@ -157,7 +306,7 @@ func usedRead(reads FactReads, key record.LaunchKey, launch *record.Launch) *rec
 
 func (e *Engine) keepStartTotals(ctx context.Context, tx pgx.Tx, ref record.StepRef, start *record.StepRecord) error {
 	agent := claim.Token(start.Agent)
-	if agent == "" || e.cfg.ReadTotals == nil {
+	if agent == "" || e.cfg.OpenTotals == nil {
 		return nil
 	}
 	launches, err := e.store.AgentLaunchNow(ctx, tx, agent)
@@ -167,7 +316,8 @@ func (e *Engine) keepStartTotals(ctx context.Context, tx pgx.Tx, ref record.Step
 	key := record.LaunchKey{Claim: agent, Generation: launches.Generation}
 	var used *record.LaunchRead
 	if launches.Live {
-		used = usedRead(factReads(ctx), key, launches.At(key.Generation))
+		e.requestTotals(ctx, agent)
+		used = factReads(ctx).usedRead(key, launches.At(key.Generation))
 	}
 	if err := e.store.KeepStartTotals(ctx, tx, ref, launches.StartTotals(used)); err != nil {
 		return err
@@ -193,7 +343,9 @@ type spanRead struct {
 	final bool
 }
 
-func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaunches, starting bool, reads FactReads, pending FactPendingFinals) (spans []launchSpan, used []spanRead, awaits []record.AwaitedEnd) {
+func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaunches, starting bool,
+	readEnd func(record.LaunchKey, *record.Launch) *record.LaunchRead, pending FactPendingFinals,
+) (spans []launchSpan, used []spanRead, awaits []record.AwaitedEnd) {
 	var generations []uint64
 	if began.Live {
 		generations = append(generations, began.Generation)
@@ -221,13 +373,13 @@ func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaun
 		final := false
 		liveNow := now.Live && generation == now.Generation
 		if liveNow {
-			end = usedRead(reads, key, launch)
+			end = readEnd(key, launch)
 		}
 		if end == nil && launch != nil && launch.Final != nil {
 			end, final = launch.Final, true
 		}
 		if end == nil && !liveNow {
-			end = usedRead(reads, key, launch)
+			end = readEnd(key, launch)
 		}
 		var endTotals *shimwire.Totals
 		if end != nil {
@@ -379,6 +531,49 @@ func countStep(spans []launchSpan) (string, *[]record.ModelCalls, string) {
 	return setModel, &answers, ""
 }
 
+func (e *Engine) endReads(ctx context.Context, run record.Run, now record.AgentLaunches) func(record.LaunchKey, *record.Launch) *record.LaunchRead {
+	applied, _ := appliedFactOf(ctx)
+	began := *run.StartTotals
+	if applied.reads != nil && applied.window.Read == nil {
+		return func(key record.LaunchKey, launch *record.Launch) *record.LaunchRead {
+			read, ok := applied.reads[key]
+			if !ok || began.Live && began.Read != nil && key.Generation == began.Generation && read.Totals.Read < began.Read.Totals.Read {
+				return nil
+			}
+			return applied.reads.usedRead(key, launch)
+		}
+	}
+
+	if applied.reads == nil {
+		e.requestTotals(ctx, run.Claim)
+	}
+	launch := record.LaunchKey{Claim: run.Claim, Generation: now.Generation}
+	key := endReadKey{run: run.Ref, launch: launch}
+	if _, sampled := applied.ends[key]; !sampled && now.Live && (applied.reads == nil || applied.window.canRead()) {
+		held := now.At(now.Generation)
+		if runs, _ := factRunsOf(ctx); runs != nil && (held == nil || held.Final == nil) {
+			if runs.endReads == nil {
+				runs.endReads = map[endReadKey]uint64{}
+			}
+			var baseline uint64
+			if began.Live && began.Generation == now.Generation && began.Read != nil {
+				baseline = began.Read.Totals.Read
+			}
+			runs.endReads[key] = baseline
+		}
+	}
+	return func(launch record.LaunchKey, _ *record.Launch) *record.LaunchRead {
+		return applied.ends[endReadKey{run: run.Ref, launch: launch}]
+	}
+}
+
+func (e *Engine) countedRunClaim(run record.Run) claim.Token {
+	if e.cfg.OpenTotals == nil || run.StartTotals == nil {
+		return ""
+	}
+	return run.Claim
+}
+
 func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, run record.Run, before uint64, write *record.StepRecord) error {
 	agent := run.Claim
 	if agent == "" {
@@ -398,20 +593,24 @@ func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, run record.Run, bef
 	if profile := runProfile(*run.StartTotals, now); profile != "" {
 		write.Profile = &profile
 	}
-	if e.cfg.ReadTotals == nil {
+	if e.cfg.OpenTotals == nil {
 		return nil
 	}
+	readEnd := factReads(ctx).usedRead
+	if before == 0 {
+		readEnd = e.endReads(ctx, run, now)
+	}
 	pending := factPending(ctx)
-	if now.Live && e.cfg.FinalWriteStarted != nil {
+	if now.Live && e.cfg.FinalSeen != nil {
 		key := record.LaunchKey{Claim: agent, Generation: now.Generation}
-		if !pending[key] && e.cfg.FinalWriteStarted(key) {
+		if !pending[key] && e.cfg.FinalSeen(key) {
 			refreshed := make(FactPendingFinals, len(pending)+1)
 			maps.Copy(refreshed, pending)
 			refreshed[key] = true
 			pending = refreshed
 		}
 	}
-	spans, used, awaits := stepSpans(agent, *run.StartTotals, now, starting, factReads(ctx), pending)
+	spans, used, awaits := stepSpans(agent, *run.StartTotals, now, starting, readEnd, pending)
 	setModel, answers, _ := countStep(spans)
 	if setModel != "" {
 		write.SetModel = &setModel

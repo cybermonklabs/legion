@@ -329,8 +329,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	engineCfg.ReadBaseMergeStates, engineCfg.BasePushed = w.queueBaseMergeStates, w.roleFiles.pushed
 	w.keptFactsConfig(&engineCfg)
 	engineCfg.StepAgent = w.stepAgent
-	engineCfg.ReadTotals = w.readTotals
-	engineCfg.FinalWriteStarted = w.finalWriteStarted
+	engineCfg.OpenTotals = w.openTotals
+	engineCfg.FinalSeen = w.finalSeen
 	if pacer != nil {
 		engineCfg.HoldCatchUp = w.catchUps.hold
 	}
