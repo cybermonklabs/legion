@@ -29,7 +29,7 @@ func TestEachStepOfARunIsCutAtWhatIsLeftOfItsBudget(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			fake := clocktest.New(time.Unix(0, 0).UTC())
-			run := Locking{RetryBudget: budget, Clock: fake}.ForRun()
+			run := Locking{RetryBudget: budget, Clock: fake, Deadline: giveUp(t)}.ForRun()
 			start := fake.Now()
 			step1 := make(chan error, 1)
 			go func() {
