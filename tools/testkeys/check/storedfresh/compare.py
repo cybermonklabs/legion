@@ -187,6 +187,57 @@ def packages_of(path):
     return out or None
 
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+# The label and filter lists of the window. The self-test gives its own fixture through these.
+LABELS_DIR = os.environ.get("SF_LABELS", os.path.join(HERE, "labels"))
+FILTERS_DIR = os.environ.get("SF_FILTERS", os.path.join(HERE, "filters"))
+
+
+def targets_of(commit):
+    """(program, variant) -> the public targets that run it at this commit, from labels/."""
+    out = {}
+    text = read("%s/%s.labels.tsv" % (LABELS_DIR, commit))
+    if text is None:
+        return None
+    for line in text.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 3 and parts[0]:
+            out[(parts[0], parts[1])] = parts[2].split()
+    return out or None
+
+
+def filters_of(commit):
+    """label -> (-test.run, -test.skip, why it has none) from filters/, written by filters.py."""
+    out = {}
+    text = read("%s/%s.filters.tsv" % (FILTERS_DIR, commit))
+    if text is None:
+        return None
+    for line in text.splitlines():
+        parts = (line.split("\t") + ["", "", ""])[:4]
+        if parts[0]:
+            out[parts[0]] = (parts[1], parts[2], parts[3])
+    return out or None
+
+
+def selected(names, targets, filters):
+    """(the names those targets declare they run, the targets that answered for none of them).
+
+    A target runs the names its `-test.run` matches and its `-test.skip` does not, as go test
+    matches them: an unanchored search over the name. A target with no declared filter answers for
+    nothing, and is named, so a row that uses it is incomplete rather than guessed at."""
+    taken, blind = set(), []
+    for target in targets:
+        entry = filters.get(target)
+        if entry is None or entry[2] or not entry[0]:
+            blind.append(target if entry is None else "%s (%s)" % (target, entry[2] or "no filter"))
+            continue
+        run, skip = re.compile(entry[0]), re.compile(entry[1]) if entry[1] else None
+        for name in names:
+            if run.search(name) and not (skip and skip.search(name)):
+                taken.add(name)
+    return taken, blind
+
+
 verdicts = []
 findings = {"extra": 0, "unresolved": 0, "scanner_only": 0, "run_only": 0, "skipped": 0, "inherited": 0}
 extra_examples, unresolved_examples = [], []
@@ -198,6 +249,10 @@ missing_rows = []
 def say(commit, program, variant, verdict, line):
     verdicts.append(verdict)
     print("%-10s %s %-46s %-12s %s" % (verdict, commit, program, variant, line))
+
+
+targets_by_commit = {commit: targets_of(commit) for commit in COMMITS}
+filters_by_commit = {commit: filters_of(commit) for commit in COMMITS}
 
 
 for index, commit in enumerate(COMMITS):
@@ -249,9 +304,35 @@ for index, commit in enumerate(COMMITS):
 
         # No list stands in for -test.list: names taken from the executed run would leave out
         # exactly the tests that no run executed, so a program that cannot be listed is incomplete.
+        # The expected tests of a variant are not everything the tagged binary lists: they are
+        # what the targets that use that variant declare they run ("in each build variant that a
+        # target uses"), so the listed names are narrowed by those targets' own filters. A row
+        # whose targets are not all answered for is incomplete and names them, rather than being
+        # judged against a guess.
         if listed is not None and reported is not None and scanned is not None:
             refused_parents = {r[0][1:] for r in refusals if r and r[0][1:]}
             top_listed = {n for n in listed if n.startswith(("Test", "Fuzz", "Example"))}
+            targets = (targets_by_commit.get(commit) or {}).get((program, variant))
+            if targets is None:
+                incomplete.append("no label list for this program at this commit, so the tests its "
+                                  "targets run cannot be named")
+                top_listed = set()
+            elif targets:
+                filters = filters_by_commit.get(commit)
+                if filters is None:
+                    incomplete.append("no filters/%s.filters.tsv, so what its targets run is unread" % commit)
+                    top_listed = set()
+                else:
+                    taken, blind = selected(top_listed, targets, filters)
+                    if blind:
+                        incomplete.append("%d target(s) of this program declare no filter, so its "
+                                          "expected tests cannot be made: %s" % (len(blind), blind[:3]))
+                    left_out = len(top_listed) - len(taken)
+                    notes.append("%d of %d listed test(s) are run by its %d target(s); %d are left "
+                                 "out by their filters" % (len(taken), len(top_listed), len(targets), left_out))
+                    top_listed = taken
+            else:
+                notes.append("no test target runs this program, so every listed test is expected")
             # An example without output is compiled and listed but never run; one with output runs.
             expected_top = {n for n in top_listed if not n.startswith("Example")} | \
                            {n for n in top_listed if n.startswith("Example") and n in reported}
@@ -265,7 +346,8 @@ for index, commit in enumerate(COMMITS):
                 skipped_examples.extend((commit, program, variant, n) for n in skipped[:3])
             scanned_sub = {n for n in scanned if "/" in n}
             reported_sub = {n for n in reported if "/" in n}
-            expected_sub = scanned_sub & reported_sub
+            # A subtest belongs to the expected set only where its own top-level test does.
+            expected_sub = {n for n in scanned_sub & reported_sub if n.split("/")[0] in expected_top}
             expected = expected_top | expected_sub
             # A constant-named subtest of a test that skipped itself has no evidence either way.
             blind = sorted(n for n in scanned_sub - reported_sub if n.split("/")[0] in set(skipped))

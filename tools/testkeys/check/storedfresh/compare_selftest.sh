@@ -17,6 +17,21 @@ C2=2222222222222222222222222222222222222222
 SLUG=packages_envoy_fixture
 DIR=./packages/envoy/fixture
 PKG=github.com/sjawhar/envoy/fixture
+TARGET=//packages/envoy/fixture:fixture_test
+
+# The fixture's own label and filter lists, which say what its one target runs. The expected tests
+# of a variant are the listed names its targets take, not every name the binary lists, so the
+# judge reads these; the two cases at the end show the narrowing doing its work and failing.
+mkdir -p "$D/labels" "$D/filters"
+export SF_LABELS=$D/labels SF_FILTERS=$D/filters
+filter() { # the target's -test.run
+	local c
+	for c in "$C1" "$C2"; do
+		printf '%s\tplain\t%s\t%s\tgo\n' "$DIR" "$TARGET" "$PKG" >"$D/labels/$c.labels.tsv"
+		printf '%s\t%s\t\t\n' "$TARGET" "$1" >"$D/filters/$c.filters.tsv"
+	done
+}
+filter '.*'
 
 printf '%s\n%s\n' "$C1" "$C2" >"$D/commits.txt"
 printf '%s\tplain\n' "$DIR" >"$D/programs.tsv"
@@ -183,6 +198,26 @@ expect "a name keyed under a test the scanner refuses" PASS "so unresolved: 1," 
 build "$W"
 for arm in kept fresh; do printf 'TestOne/ghost\tkey-ghost\n' >>"$W/results/$C2/$SLUG.plain.$arm.keys"; done
 expect "a name keyed that the scanner decides and no run reports is a finding" PASS "decides and no run reports: 1," "$W"
+
+# The expected tests of a variant are what its targets declare they run. These two worlds differ
+# in one thing, the target's own -test.run: a test the target runs and the reference did not must
+# fail the row, and a listed test the target's filter leaves out must not.
+build "$W"
+printf 'TestOne\nTestTwo\n' >"$W/inventory/$C2/$SLUG.plain.list"
+filter '.*'
+expect "a test the target runs with no result in the reference" INCOMPLETE "reports no event for 1 listed test(s): ['TestTwo']" "$W"
+
+build "$W"
+printf 'TestOne\nTestTwo\n' >"$W/inventory/$C2/$SLUG.plain.list"
+filter '^TestOne$'
+expect "a listed test the target's filter leaves out" PASS "1 are left out by their filters" "$W"
+filter '.*'
+
+# A target that declares no filter leaves the expected list unmade, which is no pass.
+build "$W"
+printf '%s\t\t\tthe fixture gives it none\n' "$TARGET" >"$D/filters/$C2.filters.tsv"
+expect "a target that declares no filter" INCOMPLETE "declare no filter" "$W"
+filter '.*'
 
 echo
 echo "compare.py self-test: $pass of $((pass + fail)) cases as wanted"

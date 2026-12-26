@@ -31,7 +31,8 @@ tool does not write.
 | `gotestcollect.py` | those events, out of that Job's log and into the workdir |
 | `controls.sh` | the five negative controls the check names |
 | `compare.py` | the judge: `compare.py <workdir> <commits> <programs> [window.tsv]` |
-| `compare_selftest.sh` | breaks the judge on purpose, ten cases, and watches each fire |
+| `compare_selftest.sh` | breaks the judge on purpose, 24 cases, and watches each fire |
+| `filters.py` | the tests each target declares it runs, into `filters/<commit>.filters.tsv` |
 | `measure.sh` | what a build Job without PostgreSQL and NATS gives for a program |
 | `commits.txt`, `window.tsv` | the ten commits and their classification |
 | `programs.tsv`, `labels.tsv` | every test program of packages/envoy, its variants and its targets |
@@ -40,6 +41,30 @@ A row of `labels/<commit>.labels.tsv` has five fields: the program's directory, 
 targets that run it at that commit, its Go import path, and how its targets take their arguments
 (`go` or `script`). The last two are what ties a name to its own program where one target runs
 several, and what keeps `-test.v` away from a target that would read it as a package.
+
+## The expected tests of a variant
+
+They are not every name the tagged test binary lists. The check expects a key "in each build
+variant that a target uses", and the inventory of `tools/inventory` says the same: the expected
+tests of a Go target are the names its binary lists "mapped to the arguments, tags and shards of
+the public target". So the judge takes the listed names and keeps those the row's own targets
+declare they run, from `filters/<commit>.filters.tsv`:
+
+| target | its declared filter, and where it is read |
+| --- | --- |
+| a Go target | the `-test.run` and `-test.skip` of its `<label>_inner` rule, from that commit's `bazel query` answer |
+| a tagged wrapper | the tests of the package's `_test.go` files that `//go:build <tag>` alone constrains, which `//tools/tagged-tests` names at test time |
+| `forced_order_*` | `^TestForcedOrder…$`, which `forced-order-run.sh` lists with `-test.list '^TestForcedOrder'` |
+| `lastseqfault_*` | `^TestLastSeqFault`, the case each slice target's `-tests <case>/<trial>` names |
+| `dispatch_build_test` with `test = X` | `^X$`: "run the one top-level test of this name" |
+| `issue_create_*_test` | the test its first argument names |
+
+Every one of these is a filter the target declares at the commit; none is read from what a run
+happened to execute. A target that declares none leaves the row's expected list unmade, and the
+row is incomplete and names it. A row that no target runs (the two programs of `gotestref.sh`)
+expects every listed test, since `go test ./...` runs them all. `compare_selftest.sh` holds the
+control of this: with one target and one world, a test the filter takes and the reference did not
+report makes the row incomplete, and a listed test the filter leaves out does not.
 
 ## The two readings of the window
 

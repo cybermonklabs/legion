@@ -48,6 +48,24 @@ fire() { # NAME CONDITION-TEXT  (reads the test's own exit)
 	fi
 }
 
+# A --script pod holds its output until it ends, so nothing of a run this long is readable while
+# it runs. Each stage puts its own file in the run's store as it finishes (--store-key), where the
+# caller reads it with `gcloud storage ls gs://theorem-build-io/out/legion/scored/<key>/`: the
+# controls that have fired so far are then readable one by one, and a stage that is still running
+# is the first one with no file.
+publish() { # NAME FILE
+	[ -n "${RT_STORE:-}" ] && [ -x "${RT_STORE:-}" ] || return 0
+	"$RT_STORE" put "$2" "controls-$1.txt" >/dev/null 2>&1 ||
+		say "could not store the result of $1; the log still holds it"
+}
+
+# stage NAME TEXT: a line that says where the run is, readable while it runs.
+stage() {
+	say "STAGE $1: $2"
+	printf '%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" >"$D/stage-$1.txt"
+	publish "stage-$1" "$D/stage-$1.txt"
+}
+
 # ------------------------------------------------------------------ the two builds of the tool
 # Each build is of a whole copy of tools/, so build-traced-testkeys.sh, which reads the tree it sits
 # in, builds that copy and no other. The two copies differ in one line of internal/keys/load.go:
@@ -91,8 +109,12 @@ build_tool() { # name sed-expression
 		{ say "FATAL: $name built no binary"; return 1; }
 	say "$name: built $D/$name/testkeys-traced ($(sha256sum "$D/$name/testkeys-traced" | cut -c1-12))"
 }
-build_tool control "" || exit 70
-build_tool mutant 's#r.e.Analyser, r.variant, st.inputs#r.e.Analyser, r.variant, st.pkg.ID#' || exit 70
+stage 00-start "the two builds of the tool begin; the patched Go toolchain is the longest step"
+build_tool control "" || { stage 01-build-failed "the unchanged tool did not build"; exit 70; }
+stage 01-control-built "the unchanged tool is built"
+build_tool mutant 's#r.e.Analyser, r.variant, st.inputs#r.e.Analyser, r.variant, st.pkg.ID#' ||
+	{ stage 02-build-failed "the changed tool did not build"; exit 70; }
+stage 02-mutant-built "both tools are built; c2's run of two commits begins"
 
 judge() { # workdir
 	python3 "$here/compare.py" "$1" "$D/commits.txt" "$D/programs.tsv" 2>&1
@@ -127,6 +149,8 @@ else
 	missed=$((missed + 1))
 fi
 
+publish c2 "$D/c2.verdict"
+stage 03-c2-done "c2 is judged; c1's run of two commits begins"
 # ------------------------------------------------------------------ c1: the tool that takes it
 say "######## c1: a changed tool that takes an old summary as current and uses it"
 if [ ! -f "$D/c1/done/$slug.$variant" ]; then
@@ -139,6 +163,8 @@ judge "$D/c1" >"$D/c1.verdict"
 sed -n '1,40p' "$D/c1.verdict"
 grep -E "^FAIL +$newer" "$D/c1.verdict" | grep -q 'key(s) differ'
 fire c1 $? "the changed tool gives another key at $newer and the row fails"
+publish c1 "$D/c1.verdict"
+stage 04-c1-done "c1 is judged; c3, c4 and c5 work on copies of c2's files"
 
 # ------------------------------------------------------------------ c3: a planted stored summary
 say "######## c3: a read-nothing run that reads a planted stored summary"
@@ -178,6 +204,8 @@ else
 	fi
 fi
 
+publish c3 "$D/c3.verdict"
+stage 05-c3-done "c3 is judged"
 # ------------------------------------------------------------------ c4: one key removed from both
 say "######## c4: one test's key removed from both outputs"
 rm -rf "$D/c4"
@@ -200,6 +228,8 @@ else
 	fire c4 $? "the row is incomplete, although the two sets of keys are equal"
 fi
 
+publish c4 "$D/c4.verdict"
+stage 06-c4-done "c4 is judged"
 # ------------------------------------------------------------------ c5: one run's trace removed
 say "######## c5: the record of the reads of one run removed"
 rm -rf "$D/c5"
@@ -213,5 +243,8 @@ sed -n '1,40p' "$D/c5.verdict"
 grep -E "^INCOMPLETE +$newer" "$D/c5.verdict" | grep -q 'a run has no trace'
 fire c5 $? "the row is incomplete, although the two sets of keys are equal"
 
+publish c5 "$D/c5.verdict"
 say "controls: $fired fired or stayed quiet as required, $missed did not"
+printf 'fired %s, missed %s\n' "$fired" "$missed" >"$D/controls.result"
+publish result "$D/controls.result"
 exit $((missed > 0))
