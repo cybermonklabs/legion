@@ -331,6 +331,78 @@ test("a sandboxed HTML file can load and send synthetic data to another site @fi
   }
 });
 
+// SLOW(>=2s): characterizes two synthetic attachment responses in the real browser.
+test("diagnose a top-level attachment with an opaque sandbox @firefox @webkit", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(90_000);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Attachment MIME control" });
+  const file = await uploadFixture(issue.key, "dashboard.html");
+  const address = `/api/v2/artifacts/${encodeURIComponent(file.id)}/versions/1/page`;
+  type Observation = {
+    bytesMatch: boolean;
+    downloaded: boolean;
+    navigation: string;
+    origin: string;
+    ready: string | null;
+  };
+
+  const probe = async (binary: boolean): Promise<Observation> => {
+    const result = Promise.withResolvers<Observation>();
+    await withAlice(browser, async (page) => {
+      let checked = false;
+      await page.route(`**${address}`, async (route) => {
+        const answer = await route.fetch();
+        const headers = answer.headers();
+        expect(answer.status()).toBe(200);
+        expect(headers["content-disposition"]).toMatch(/^attachment;/);
+        expect(headers["content-type"]).toBe("text/html");
+        expect(headers["content-security-policy"]).toBe("sandbox allow-scripts; frame-ancestors 'self'");
+        if (binary) headers["content-type"] = "application/octet-stream";
+        checked = true;
+        await route.fulfill({ response: answer, headers });
+      });
+      const [saved, navigation] = await Promise.allSettled([
+        page.waitForEvent("download", { timeout: 8_000 }),
+        page.goto(new URL(address, baseUrl).href, { timeout: 8_000 }),
+      ]);
+      expect(checked, "the control must observe the actual page response").toBe(true);
+      let bytesMatch = false;
+      if (saved.status === "fulfilled") {
+        const path = await saved.value.path();
+        if (path === null) throw new Error("synthetic attachment has no local file");
+        expect(saved.value.suggestedFilename()).toBe("dashboard.html");
+        bytesMatch = (await readFile(path, "utf8")) === fixtureText("dashboard.html");
+      }
+      const state = await page.evaluate(() => ({
+        origin: window.origin,
+        ready: document.querySelector("#ready")?.textContent ?? null,
+      }));
+      if (state.ready !== null) expect(state.origin).toBe("null");
+      result.resolve({
+        bytesMatch,
+        downloaded: saved.status === "fulfilled",
+        navigation: navigation.status === "fulfilled"
+          ? `response ${navigation.value?.status() ?? "none"}`
+          : String(navigation.reason),
+        origin: state.origin,
+        ready: state.ready,
+      });
+    });
+    return result.promise;
+  };
+
+  const original = await probe(false);
+  const binary = await probe(true);
+  console.log(`synthetic attachment MIME control: ${JSON.stringify({ original, binary })}`);
+  if (testInfo.project.name === "webkit" && original.downloaded) {
+    throw new Error("the unmodified-header control did not reproduce the WebKit failure");
+  }
+  expect(binary.downloaded).toBe(true);
+  expect(binary.bytesMatch).toBe(true);
+});
+
 // SLOW(>=2s): uploads all fixtures and checks the page route against the running server.
 test("the file-view acceptance script checks a frame, a tab and a document", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });
