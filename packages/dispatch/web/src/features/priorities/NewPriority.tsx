@@ -146,7 +146,7 @@ export function NewPriority({
   if (action === undefined) return null;
   return (
     <>
-      {/* biome-ignore lint/plugin/native-control: main's own New priority control; the design Button takes no className and no ref, so it cannot draw this one unchanged */}
+      {/* biome-ignore lint/plugin/native-control: main's own New priority control; the design Button takes no className, so it cannot draw this one unchanged */}
       <button
         className={BUTTON}
         onClick={(event) => action.onPress(event.currentTarget)}
