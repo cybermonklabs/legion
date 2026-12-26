@@ -282,7 +282,7 @@ func TestCarryRefusesTwoSidedConflictJJNoPushableMarkers(t *testing.T) {
 					testrepo.JJ(t, ws, "abandon", "@")
 					testrepo.JJ(t, ws, "edit", "@-")
 				}
-				noLeftovers(t, ws)
+				noLeftovers(t, openRepo(t, ws))
 				remote := t.TempDir()
 				testrepo.Git(t, remote, "init", "-q", "--bare")
 				testrepo.JJ(t, ws, "git", "remote", "add", "pushable", remote)
@@ -388,7 +388,7 @@ func TestCarryJJConflictsWhereGitDoes(t *testing.T) {
 						t.Fatalf("%s: %s's conflict lost %q:\n%s", mode, p, text, content)
 					}
 				}
-				noLeftovers(t, ws)
+				noLeftovers(t, openRepo(t, ws))
 			}
 			g := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
 			if g.err != nil || g.code != 2 || !slices.Equal(g.result.Conflicted, tc.want) || !slices.Equal(gitConflicted(t, h.dir), tc.want) {
