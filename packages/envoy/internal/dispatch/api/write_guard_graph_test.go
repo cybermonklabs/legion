@@ -473,10 +473,12 @@ func (s *writeGuardGraph) callees(call *ast.CallExpr) []*lockFunction {
 		}
 		switch guardType(fn.sig.Recv().Type()) {
 		case sharedPool, guardStore + ".classedTx", guardStore + ".savepoint", guardStore + ".RawPool":
-			switch fn.site[strings.LastIndex(fn.site, ".")+1:] {
+			name := fn.site[strings.LastIndex(fn.site, ".")+1:]
+			switch name {
 			case "Exec", "Query", "QueryRow", "SendBatch", "CopyFrom":
 				return true
 			}
+			return slices.Contains(typedPoolEntries, name)
 		}
 		return false
 	})

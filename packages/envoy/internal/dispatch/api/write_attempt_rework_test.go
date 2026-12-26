@@ -335,15 +335,13 @@ func (s *writeGuardGraph) typedStatement(call *ast.CallExpr) ast.Expr {
 	return nil
 }
 
+var typedPoolEntries = []string{"ExecStatement", "QueryStatement", "QueryRowStatement", "ExecLockWaitStatement"}
+
 func typedPoolEntry(f *types.Func) bool {
 	if f == nil || f.Signature().Recv() == nil || f.Signature().Params().Len() != 3 || guardType(f.Signature().Params().At(1).Type()) != guardStore+".Statement" {
 		return false
 	}
-	switch f.Name() {
-	case "ExecStatement", "QueryStatement", "QueryRowStatement", "ExecLockWaitStatement":
-		return true
-	}
-	return false
+	return slices.Contains(typedPoolEntries, f.Name())
 }
 
 func (s *writeGuardGraph) outsideAttempt(call *ast.CallExpr) string {
