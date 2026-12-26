@@ -277,9 +277,14 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			return
 		}
 		bodiless := r.Body == nil || r.Body == http.NoBody
-		counted, stopCounting := s.receiving.start(login, key, r.Body, r.ContentLength)
-		defer stopCounting()
-		r.Body = counted
+		prepared := preparedArtifactUpload(r)
+		stopCounting := func() {}
+		if prepared == nil {
+			var counted io.ReadCloser
+			counted, stopCounting = s.receiving.start(login, key, r.Body, r.ContentLength)
+			defer stopCounting()
+			r.Body = counted
+		}
 		if inFlight {
 			if s.repeatFoundInFlight != nil {
 				s.repeatFoundInFlight()
@@ -287,14 +292,22 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.answerDrainedRepeat(w, r, mounted, wildcards, login, key, route)
 			return
 		}
-		digest := sha256.New()
-		writeRequestFields(digest, r, method, pattern, wildcards)
-		source := r.Body
-		if bodiless {
-			source = http.NoBody
+		var body *keyedBody
+		var requestDigest string
+		if prepared != nil {
+			body, err = prepared.raw, prepared.readErr
+			requestDigest = prepared.digest
+		} else {
+			digest := sha256.New()
+			writeRequestFields(digest, r, method, pattern, wildcards)
+			source := r.Body
+			if bodiless {
+				source = http.NoBody
+			}
+			body, err = readKeyedBody(source, digest, r.Header.Get("Content-Type"), bodyLimit)
+			defer body.close()
+			requestDigest = hex.EncodeToString(digest.Sum(nil))
 		}
-		body, err := readKeyedBody(source, digest, r.Header.Get("Content-Type"), bodyLimit)
-		defer body.close()
 		var spill *keyedSpillError
 		switch {
 		case errors.As(err, &spill):
@@ -310,7 +323,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, tooLarge, nil)
 			return
 		}
-		if source != http.NoBody {
+		if !bodiless {
 			replayable, err := body.reader()
 			if err != nil {
 				w.Header().Set(contracts.IdempotencyKeyHeader, key)
@@ -323,7 +336,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		}
 
 		w.Header().Set(contracts.IdempotencyKeyHeader, key)
-		claim, answered := s.claimRequestKey(w, r, login, key, hex.EncodeToString(digest.Sum(nil)), route)
+		claim, answered := s.claimRequestKey(w, r, login, key, requestDigest, route)
 		if answered {
 			return
 		}

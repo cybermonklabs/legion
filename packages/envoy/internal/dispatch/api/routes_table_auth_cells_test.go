@@ -116,13 +116,18 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	personOnly := token("token holding person alone", model.ScopePerson)
 	withP0 := token("token holding person, approve and p0", model.ScopePerson, model.ScopeApprove, model.ScopeP0)
 	withSettings := token("token holding person, approve and settings", model.ScopePerson, model.ScopeApprove, model.ScopeSettings)
+	document := createProjectDocument(t, handler, "TEST", "Subscriber caller rule", "# Subscribers\n")
 	probe := func(t *testing.T, route apiRoute, caller authProbe) *httptest.ResponseRecorder {
 		t.Helper()
 		body := routeProbeBody(route)
 		if caller.session != "" {
 			body = routeProbeBodyAs(route, caller.session)
 		}
-		request := httptest.NewRequest(route.Method, routeProbePath(route.Pattern), strings.NewReader(body))
+		target := routeProbePath(route.Pattern)
+		if route.Caller.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "id") {
+			target = strings.Replace(target, "00000000-0000-0000-0000-000000000001", document.ID, 1)
+		}
+		request := httptest.NewRequest(route.Method, target, strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		if caller.header != "" {
 			request.Header.Set(caller.header, caller.value)

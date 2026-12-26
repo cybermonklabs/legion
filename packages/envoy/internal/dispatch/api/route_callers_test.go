@@ -255,10 +255,11 @@ type callerCase struct {
 // Each rule is read from a route of the table that states it, so the test holds the rule the routes
 // declare, not a copy; the issue create's on a server with DISPATCH_ISSUE_CREATE_SCOPE off and on.
 // A refused caller never reaches the layer behind the gate; an admitted one reaches it once, with
-// the body it sent whole, a JSON upload longer than the bound of a JSON body among them, which the
-// late part of the own-session rule leaves unread for the handler (uploadActor). Of each caller the
-// scope part admits, the rule's own parts answer the test's question (callerRuleAdmits) as the
-// whole gate answered it. Each request of a keyed write carries an Idempotency-Key, which no answer
+// the body it sent whole, a JSON upload longer than the bound of a JSON body among them, whose
+// actor the late part of the own-session rule reads from the body it prepares for the handler
+// (gateUploadActor). Of each caller the scope part admits, the rule's own parts answer the test's
+// question (callerRuleAdmits) as the whole gate answered it. Each request of a keyed write carries
+// an Idempotency-Key, which no answer
 // of the gate names back, since the keyed layer behind it never judged the key. A refusal the
 // rule's early or late part writes, in the handler's place, carries the route's Cache-Control; the
 // scope part's refusal and the session check's do not, and nor does a request the gate passes on
@@ -370,8 +371,8 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a broker token proving another session", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-2"}, refusal: apicode.SessionScope},
 			{why: "a broker token proving the path's session", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: "{}", admitted: true},
 			{why: "a broker token proving the path's session, whose body names another", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: strangerBody, refusal: apicode.ActorSessionMismatch},
-			{why: "a broker token proving the path's session, whose upload past the bound names another", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: longStrangerUpload, admitted: true},
-			{why: "a broker token proving the path's session, whose upload declares a length past the bound and names another", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: strangerBody, length: maxJSONRequestBytes + 1, admitted: true},
+			{why: "a broker token proving the path's session, whose upload past the bound names another", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: longStrangerUpload, refusal: apicode.ActorSessionMismatch},
+			{why: "a broker token proving the path's session, whose upload declares a length past the bound and names another", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: strangerBody, length: maxJSONRequestBytes + 1, refusal: apicode.ActorSessionMismatch},
 			{why: "the shared token, which proves no session", caller: shared, path: map[string]string{"session_id": "s-2"}, admitted: true},
 		}},
 		{"POST /api/v2/going-requests", []callerCase{
@@ -684,6 +685,10 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 					}
 					if c.viewer != nil {
 						request = request.WithContext(withHeldViewer(request.Context(), *c.viewer))
+					}
+					if route.Caller.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "id") {
+						request.SetPathValue("id", "00000000-0000-0000-0000-000000000001")
+						request = request.WithContext(context.WithValue(request.Context(), seenDocumentKey{}, model.Artifact{ID: request.PathValue("id")}))
 					}
 					return request
 				}

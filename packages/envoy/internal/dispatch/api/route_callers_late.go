@@ -3,7 +3,10 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -23,7 +26,7 @@ func (s *server) gateCallerRuleLate(route apiRoute, next http.HandlerFunc) http.
 	case facts.lateGate != nil:
 		gate = func(next http.HandlerFunc) http.HandlerFunc { return facts.lateGate(s, route, next) }
 	case facts.ownSession && !route.decoded():
-		gate = s.gateUploadActor
+		gate = func(next http.HandlerFunc) http.HandlerFunc { return s.gateUploadActor(route, next) }
 	default:
 		return next
 	}
@@ -77,6 +80,7 @@ func provesResultsToken(credential *model.Credential) bool {
 func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, route.Caller.Kind.facts().path
 	follower, issue := rule.Kind == callerFollower, rule.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "key")
+	document := rule.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "id")
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.admittedCaller(w, r)
 		if !ok {
@@ -94,6 +98,13 @@ func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.Han
 			}
 			r = r.WithContext(context.WithValue(r.Context(), seenIssueKey{}, seenIssueRow{key: key, project: project}))
 		}
+		if document && !route.decoded() {
+			artifact, ok := s.pathDocument(w, r)
+			if !ok {
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), seenDocumentKey{}, artifact))
+		}
 		supplied, ok := s.bodyActor(w, r, limit, optional)
 		if !ok {
 			return
@@ -108,6 +119,11 @@ func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.Han
 			acting, err = bearerSessionActor(r, caller, supplied)
 		}
 		if err == nil && acting.ID != path {
+			if document && route.decoded() {
+				if _, ok := s.pathDocument(w, r); !ok {
+					return
+				}
+			}
 			s.refuseCaller(w, r, rule)
 			return
 		}
@@ -166,22 +182,61 @@ func (s *server) gateProjectDaemon(route apiRoute, next http.HandlerFunc) http.H
 	}
 }
 
-func (s *server) gateUploadActor(next http.HandlerFunc) http.HandlerFunc {
+func (s *server) gateUploadActor(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	wildcards := patternWildcards(route.Pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, _, ok := s.admittedCaller(w, r)
+		caller, human, ok := s.admittedCaller(w, r)
 		if !ok {
 			return
 		}
-		if !credentialProvesSession(caller) {
+		if !credentialProvesSession(caller) || r.Body == nil || r.Body == http.NoBody || r.ContentLength > route.BodyLimit.Bytes {
 			next(w, r)
 			return
 		}
-		if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType != "application/json" {
+		if _, err := requestSessionID(r); err != nil {
 			next(w, r)
 			return
 		}
-		if supplied, read := uploadActor(r); read {
-			if _, err := bearerSessionActor(r, caller, supplied); err != nil {
+		mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if mediaType != "application/json" && mediaType != "multipart/form-data" {
+			next(w, r)
+			return
+		}
+		stopReceiving := func() {}
+		if key, present, err := requestKeyHeader(r); present && err == nil {
+			var counted io.ReadCloser
+			counted, stopReceiving = s.receiving.start(requestKeyLogin(caller, human), key, r.Body, r.ContentLength)
+			defer stopReceiving()
+			r.Body = counted
+		}
+		prepared := &artifactUploadPreparation{}
+		defer prepared.close()
+		digest := sha256.New()
+		writeRequestFields(digest, r, route.Method, route.Pattern, wildcards)
+		prepared.raw, prepared.readErr = readKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), route.BodyLimit.Bytes)
+		stopReceiving()
+		prepared.digest = hex.EncodeToString(digest.Sum(nil))
+		if err := prepared.restoreBody(r); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), artifactUploadPreparationKey{}, prepared))
+		if prepared.readErr != nil || prepared.raw.size > route.BodyLimit.Bytes {
+			var spill *keyedSpillError
+			if _, present, _ := requestKeyHeader(r); !present && errors.As(prepared.readErr, &spill) {
+				s.writeHandlerError(w, r, prepared.readErr)
+				return
+			}
+			next(w, r)
+			return
+		}
+		s.prepareArtifactUpload(w, r, prepared)
+		if err := prepared.restoreBody(r); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if prepared.err == nil {
+			if _, err := bearerSessionActor(r, caller, prepared.input.supplied); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -221,26 +276,5 @@ func (s *server) bodyActor(w http.ResponseWriter, r *http.Request, limit routeBo
 		return nil, false
 	}
 	r.Body = io.NopCloser(bytes.NewReader(data))
-	return body.Actor, true
-}
-
-func uploadActor(r *http.Request) (supplied *model.Actor, read bool) {
-	if r.ContentLength > maxJSONRequestBytes {
-		return nil, false
-	}
-	head, err := io.ReadAll(io.LimitReader(r.Body, maxJSONRequestBytes+1))
-	r.Body = struct {
-		io.Reader
-		io.Closer
-	}{io.MultiReader(bytes.NewReader(head), r.Body), r.Body}
-	if err != nil || int64(len(head)) > maxJSONRequestBytes {
-		return nil, false
-	}
-	var body struct {
-		Actor *model.Actor `json:"actor"`
-	}
-	if json.Unmarshal(head, &body) != nil {
-		return nil, false
-	}
 	return body.Actor, true
 }

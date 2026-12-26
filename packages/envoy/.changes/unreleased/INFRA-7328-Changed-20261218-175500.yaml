@@ -33,6 +33,10 @@ body: |-
   builds and in the supplemental code-rule checks; call-only entries permit no direct verifier
   or caller-context read. Follower and subscription-removal rules compare a credential's proved
   session with the path independently of the body's actor, before claiming or replaying a key.
+  The v1 agent-upload rule checks the body's actor for JSON and multipart uploads before a key is
+  claimed or a saved success is replayed, preserving the original bytes for the request digest.
+  Document-subscriber removal keeps a retained deleted document's `410 ARTIFACT_DELETED` before
+  a different session's refusal, without preventing an admitted session's saved-success replay.
   The route indexes and the OpenAPI documents give each route the same `auth` and `scopes` as before. A caller refused in the early part
   gets that refusal before the as_of check, the query and body decoders, the id resolver and the
   sight check, so a restricted member or a reader who does not see the row a path names gets the
