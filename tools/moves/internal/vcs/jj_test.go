@@ -23,6 +23,7 @@ func jjHistory(t *testing.T, colocate bool) history {
 		mode = "--colocate"
 	}
 	testrepo.JJ(t, dir, "git", "init", mode, ".")
+	t.Logf("INFRA9765_HISTORY_INIT %s", mode)
 	id := func() string { return testrepo.JJ(t, dir, "log", "--no-graph", "-r", "@", "-T", "commit_id") }
 	testrepo.Write(t, dir, map[string]string{"f.txt": "l1\nl2\nl3\n", "g.txt": "g\n"})
 	testrepo.JJ(t, dir, "describe", "-m", "base")
