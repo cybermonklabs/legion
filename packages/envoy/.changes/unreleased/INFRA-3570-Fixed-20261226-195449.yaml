@@ -1,5 +1,5 @@
 kind: Fixed
-body: An issue patch refuses a new GitHub issue or pull request link when another Dispatch issue already holds the same link with different capitalization in its address.
+body: Issue patches and imports take the same lock for a GitHub owner, repository, and number. An issue patch refuses a second issue’s link if it differs only in capitalization or uses the other GitHub URL form, `/issues/` or `/pull/`.
 time: 2026-12-26T19:54:49Z
 custom:
   Issue: INFRA-3570

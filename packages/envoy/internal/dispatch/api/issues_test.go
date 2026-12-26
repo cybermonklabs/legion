@@ -1364,6 +1364,94 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	}
 }
 
+func TestIssuePatchRefusesBothURLFormsOfTheSameGitHubNumber(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	keys := createListedIssues(t, handler, "ALIAS", 2)
+	patch := func(key, link string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
+			"external_links": []map[string]string{{"url": link}},
+		}, "alice")
+		t.Logf("PATCH %s with %s returned %d", key, link, response.Code)
+		return response
+	}
+	for _, pair := range [][2]string{
+		{"https://github.com/acme/widgets/issues/200", "https://github.com/Acme/Widgets/pull/200"},
+		{"https://github.com/acme/widgets/pull/200", "https://github.com/Acme/Widgets/issues/200"},
+	} {
+		if response := patch(keys[0], pair[0]); response.Code != http.StatusOK {
+			t.Fatalf("seed %s: %d %s", pair[0], response.Code, response.Body.String())
+		}
+		response := patch(keys[1], pair[1])
+		if response.Code != http.StatusConflict {
+			t.Errorf("second spelling %s: got %d, want 409", pair[1], response.Code)
+		} else if code, message := refusalOf(t, response); code != "EXTERNAL_LINK_TAKEN" || !strings.Contains(message, keys[0]) {
+			t.Errorf("second spelling %s: got %s %q, want EXTERNAL_LINK_TAKEN naming %s", pair[1], code, message, keys[0])
+		}
+		for _, different := range []string{
+			"https://github.com/acme/widgets/pull/201",
+			"https://github.com/acme/gadgets/pull/200",
+			"https://github.com/other/widgets/pull/200",
+			"https://example.com/acme/widgets/pull/200",
+		} {
+			if response := patch(keys[1], different); response.Code != http.StatusOK {
+				t.Errorf("different link %s: got %d, want 200", different, response.Code)
+			}
+		}
+	}
+}
+
+func TestExternalIssueLinkWritersWaitAndReadTheCommittedOwner(t *testing.T) {
+	t.Parallel()
+	for _, method := range []string{http.MethodPatch, http.MethodPost} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _ := newTestServer(t, testServerOptions{})
+			keys := createListedIssues(t, handler, "RACE", 2)
+			other, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			testcleanup.Add(t, func() { _ = other.Rollback(context.Background()) })
+			if _, err := other.Exec(t.Context(), `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`, "acme/widgets#500"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := other.Exec(t.Context(), `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+				keys[0], "https://github.com/Acme/Widgets/pull/500"); err != nil {
+				t.Fatal(err)
+			}
+			path, body := "/api/v1/issues", map[string]any{"project": "RACE", "external": "acme/widgets#500"}
+			if method == http.MethodPatch {
+				path += "/" + keys[1]
+				body = map[string]any{"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/issues/500"}}}
+			}
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- dispatchRequest(t, handler, method, path, body, "alice") }()
+			waitForLockWait(t, database, "%pg_advisory_xact_lock%external-link:%", answered)
+			if err := other.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			answer := awaitResponse(t, answered)
+			if method == http.MethodPatch {
+				if code, message := refusalOf(t, answer); answer.Code != http.StatusConflict || code != "EXTERNAL_LINK_TAKEN" || !strings.Contains(message, keys[0]) {
+					t.Fatalf("PATCH after commit: %d %s %q, want 409 EXTERNAL_LINK_TAKEN naming %s", answer.Code, code, message, keys[0])
+				}
+			} else if answer.Code != http.StatusOK || decodeBody[model.Issue](t, answer).Key != keys[0] {
+				t.Fatalf("import after commit: %d %s, want 200 with %s", answer.Code, answer.Body.String(), keys[0])
+			}
+			var owners int
+			if err := database.Pool.QueryRow(t.Context(), `select count(distinct issue_key) from issue_external_links
+				where lower(url) = any($1)`, []string{"https://github.com/acme/widgets/issues/500", "https://github.com/acme/widgets/pull/500"}).Scan(&owners); err != nil {
+				t.Fatal(err)
+			}
+			if owners != 1 {
+				t.Errorf("stored owners = %d, want one", owners)
+			}
+		})
+	}
+}
+
 // are read before the patch's first write (refuseTakenExternalLinks), and the components in its
 func TestIssuePatchExternalLinkTakenIsRefusedBeforeAnUnknownComponent(t *testing.T) {
 	t.Parallel()
