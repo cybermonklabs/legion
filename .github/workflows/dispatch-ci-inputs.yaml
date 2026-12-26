@@ -1,169 +1,977 @@
-name: Publish Dispatch CI input archives
-
-on:
+name: Two hosted workers (one-off)
+'on':
   workflow_dispatch:
     inputs:
-      publish:
-        description: Publish the scanned archives as a new prerelease
-        type: boolean
-        default: false
-
+      expected_control_sha:
+        description: Exact reviewed workflow commit
+        required: true
+        type: string
 permissions:
   contents: read
 cache-mode: none
-defaults:
-  run:
-    shell: bash
 concurrency:
-  group: dispatch-ci-inputs-${{ github.sha }}
+  group: measure-two-workers-${{ github.sha }}
   cancel-in-progress: false
-
-env:
-  ARTIFACT_PREFIX: dispatch-ci-inputs-${{ github.run_attempt }}
-
 jobs:
-  build:
-    if: github.repository == 'cybermonklabs/legion' && github.ref == 'refs/heads/main'
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+  partition:
+    name: measure-range-${{ matrix.part }}
+    if: github.repository == 'cybermonklabs/legion' && github.ref == 'refs/heads/measure/infra-6469-two-workers' && github.run_attempt
+      == '1' && inputs.expected_control_sha == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux-amd64
-            runner: ubuntu-24.04
-          - platform: linux-arm64
-            runner: ubuntu-24.04-arm
+        part:
+        - 0
+        - 1
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    env:
+      MEASURE_PART: ${{ matrix.part }}
+      BAZELISK_SKIP_WRAPPER: '1'
+      LEGION_BASE_KIND: pull-request
+      REGISTRY_MODE: head
+      TRUSTED_SETUP_SHA: 16badd74a1f22d6facda35828f9317e8070bd417
+      LEGION_BASE_SHA: 3d963c5b34edd99e082f2c3cc4bd85ea33b75a7d
+      REGISTRY_BASE_SHA: 3d963c5b34edd99e082f2c3cc4bd85ea33b75a7d
+      REGISTRY_HEAD_SHA: 615eab322bf62b12ab6963be3c1bb0d638ac3c92
+      TESTED_SHA: 615eab322bf62b12ab6963be3c1bb0d638ac3c92
+      SOURCE_PARENT: c65da838daaaa1b9fd100f115c844211ac1478ae
+      SOURCE_TREE: 4320e52efc44ad778b2a0d0c810ee38c16400ee9
+      HISTORICAL_BUILD_LABEL_SHA256: 3562edb992fdc3c8c1d42690172eb375c73918ea0d0d38ae5776c7704c495ca1
+      HISTORICAL_SMALL_CANDIDATE_SHA256: f58bbfb4b8e9a2295ad89056cdf6f79a0a2aabb4b95b3ed6b4d7cfbb6fe597c5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Pack the public repositories and their frozen dependencies
-        env:
-          PLATFORM: ${{ matrix.platform }}
-        run: |
-          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
-          home=$(mktemp -d "$RUNNER_TEMP/dispatch-ci-home.XXXXXXXX")
-          env -i PATH=/usr/bin:/bin HOME="$home" TMPDIR="$RUNNER_TEMP" \
-            .github/scripts/dispatch-ci-input-build.sh "$RUNNER_TEMP/assets" "$PLATFORM"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: ${{ env.ARTIFACT_PREFIX }}-${{ matrix.platform }}
-          path: ${{ runner.temp }}/assets/*.tar.zst
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
-      - run: .github/scripts/release-push.sh no-credential
+    - name: Start filesystem observation
+      working-directory: .
+      run: |
+        set -euo pipefail
+        observer=$(mktemp -d /dev/shm/legion-space.XXXXXXXX)
+        BEP_DIR="$RUNNER_TEMP/bazel-bep"
+        printf 'OBSERVER=%s\nBEP_DIR=%s\n' "$observer" "$BEP_DIR" >> "$GITHUB_ENV"
+        cat > "$observer/evidence.py" <<'PY'
+        import collections
+        import hashlib
+        import json
+        import os
+        from pathlib import Path
+        import re
+        import subprocess
+        import sys
+        import tempfile
+        import time
 
-  names:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    environment: release
-    cache-mode: none
-    outputs:
-      scanned_archives_sha256: ${{ steps.scan.outputs.archives_sha256 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: ${{ env.ARTIFACT_PREFIX }}-linux-*
-          path: ${{ runner.temp }}/assets
-          merge-multiple: true
-      - name: Check every archive's file names and contents
-        id: scan
-        env:
-          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
-          PRIVATE_NAME_PUBLIC_ONLY: 'no'
-        run: |
-          inventory=$(env -u PRIVATE_NAME_TERMS "$GITHUB_WORKSPACE/.github/scripts/dispatch-ci-input-inventory.py" verify "$RUNNER_TEMP/assets")
-          mapfile -t archives <<< "$inventory"
-          cd -- "$RUNNER_TEMP/assets"
-          printf '%s\0' "${archives[@]}" |
-            xargs -0 -n 1 -P 2 "$GITHUB_WORKSPACE/.github/scripts/dispatch-ci-input-scan.sh"
-          receipt=$(sha256sum -- "${archives[@]}" | sha256sum)
-          printf 'archives_sha256=%s\n' "${receipt%% *}" >> "$GITHUB_OUTPUT"
 
-  publish:
-    needs: [build, names]
-    if: ${{ always() && needs.build.result == 'success' && needs.names.result == 'success' && inputs.publish }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    environment: release
-    cache-mode: none
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: ${{ env.ARTIFACT_PREFIX }}-linux-*
-          path: ${{ runner.temp }}/assets
-          merge-multiple: true
-      - name: Publish a non-latest prerelease without changing any other release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SCANNED_ARCHIVES_SHA256: ${{ needs.names.outputs.scanned_archives_sha256 }}
-          LC_ALL: C
-        run: |
-          [[ $GITHUB_REPOSITORY == cybermonklabs/legion && $GITHUB_REF == refs/heads/main ]]
-          [[ $GITHUB_SHA =~ ^[a-f0-9]{40}$ ]]
-          tag="dispatch-ci-inputs-$GITHUB_SHA"
-          errors=$(mktemp)
-          trap 'rm -f -- "$errors"' EXIT
-          for endpoint in "git/ref/tags/$tag" "releases/tags/$tag"; do
-            if gh api --silent "repos/$GITHUB_REPOSITORY/$endpoint" 2>"$errors"; then
-              echo "::error::$tag already exists. No release was changed." >&2
-              exit 1
-            fi
-            grep -qF '(HTTP 404)' "$errors" || { cat "$errors" >&2; exit 1; }
-          done
-          shopt -s nullglob
-          cd -- "$RUNNER_TEMP/assets"
-          assets=(*.tar.zst)
-          (( ${#assets[@]} > 0 ))
-          for asset in "${assets[@]}"; do
-            [[ $asset =~ ^dispatch_[a-z_]+-[a-f0-9]{40}-linux-(amd64|arm64)-(with|without)-pi-shared\.tar\.zst$ && -f $asset && ! -L $asset ]]
-          done
-          hashes=$(sha256sum -- "${assets[@]}")
-          receipt=$(printf '%s\n' "$hashes" | sha256sum)
-          if [[ ${receipt%% *} != "$SCANNED_ARCHIVES_SHA256" ]]; then
-            echo 'Publication refused: the archive set differs from the scanned set.' >&2
+        def write_json(path, value):
+            path.write_text(json.dumps(value, sort_keys=True) + '\n')
+
+
+        def sample(paths):
+            volumes = {}
+            for path in paths:
+                try:
+                    device = os.stat(path).st_dev
+                    fs = os.statvfs(path)
+                except OSError as exc:
+                    volumes[path] = {'error': str(exc)}
+                    continue
+                volumes[path] = dict(device=device, size_bytes=fs.f_blocks * fs.f_frsize,
+                                     used_bytes=(fs.f_blocks - fs.f_bfree) * fs.f_frsize,
+                                     available_bytes=fs.f_bavail * fs.f_frsize,
+                                     total_inodes=fs.f_files, used_inodes=fs.f_files - fs.f_ffree,
+                                     available_inodes=fs.f_favail)
+            return volumes
+
+
+        def point(path, phase):
+            targets = ['/', os.environ['GITHUB_WORKSPACE'], os.environ['RUNNER_TEMP'], os.environ['HOME'],
+                       '/tmp', '/mnt/legion-bazel-sandbox', '/dev/shm']
+            with path.open('a') as stream:
+                stream.write(json.dumps(dict(phase=phase, wall_ns=time.time_ns(),
+                                             monotonic_ns=time.monotonic_ns(), volumes=sample(targets))) + '\n')
+
+
+        def observe(directory):
+            while not (directory / 'stop').exists():
+                point(directory / 'series.jsonl', 'periodic')
+                time.sleep(2)
+            (directory / 'stopped').touch()
+
+
+        def label_order(labels):
+            return sorted(labels, key=str.encode)
+
+
+        def list_text(labels):
+            return ''.join(f'{label}\n' for label in labels)
+
+
+        def digest(labels):
+            return hashlib.sha256(list_text(label_order(labels)).encode()).hexdigest()
+
+
+        def configured_ids(row):
+            return [child['targetCompleted']['configuration']['id']
+                    for child in row.get('children', []) if 'targetCompleted' in child]
+
+
+        def inventory_read(path, source, is_test, process_status, errors):
+            patterns, metadata, finishes, terminal, metrics = [], [], [], [], []
+            configured, result = {}, {}
+            no_build = False
+            with path.open() as stream:
+                for line in stream:
+                    row = json.loads(line)
+                    ident = row['id']
+                    if row.get('lastMessage'):
+                        terminal.append(ident)
+                    if 'optionsParsed' in row:
+                        no_build = '--nobuild' in row['optionsParsed']['cmdLine']
+                    if 'buildMetrics' in row:
+                        metrics.append(row['buildMetrics']['actionSummary'])
+                    if 'pattern' in ident:
+                        if 'expanded' not in row or ident['pattern']['pattern'] != ['//...']:
+                            raise ValueError('native inventory did not analyze the original //... pattern')
+                        patterns.append([child['targetConfigured']['label'] for child in row['children']])
+                    if 'configured' in row:
+                        label = ident['targetConfigured']['label']
+                        if label in configured or not re.fullmatch(r'//[^\s]*:[^\s]+', label):
+                            raise ValueError(f'duplicate or unrepresentable label in native inventory: {label}')
+                        configured[label] = (configured_ids(row), row['configured'])
+                    if 'targetCompleted' in ident:
+                        key = ident['targetCompleted']
+                        identity = (key['label'], key['configuration']['id'])
+                        if identity in result:
+                            raise ValueError(f'duplicate native inventory status: {identity}')
+                        result[identity] = row.get('aborted', {}).get('reason')
+                    if 'buildMetadata' in row:
+                        metadata.append(row['buildMetadata'].get('metadata', {}).get('COMMIT_SHA'))
+                    if 'finished' in row:
+                        finishes.append(row['finished']['exitCode']['name'])
+                    if row.keys() & {'completed', 'action', 'testResult', 'testSummary'}:
+                        raise ValueError('execution/result event in analysis-only inventory')
+            # Bazel 8.9's test command analyzes but exits 1 for --nobuild, after reporting
+            # NO_BUILD for eligible test configurations. Refuse other errors or incomplete streams.
+            expected_error = ["ERROR: Couldn't start the build. Unable to run tests"] if is_test else []
+            if (process_status != int(is_test) or errors != expected_error or
+                    finishes != (['BUILD_FAILURE'] if is_test else ['SUCCESS']) or
+                    metadata != [source] or not no_build or len(terminal) != 1 or len(metrics) != 1 or
+                    int(metrics[0].get('actionsExecuted', 0)) != 0 or
+                    len(patterns) != 1 or not configured or len(patterns[0]) != len(configured) or
+                    set(patterns[0]) != configured.keys()):
+                raise ValueError(f'incomplete or unsuccessful native inventory: {path.name}')
+            obligations = {}
+            for label, (ids, attrs) in configured.items():
+                if not ids or len(set(ids)) != len(ids):
+                    raise ValueError(f'no unique configurations for {label}')
+                if is_test and (attrs.get('testSize') != 'SMALL' or 'manual' in attrs.get('tag', [])):
+                    raise ValueError(f'non-small or manual test escaped native filtering: {label}')
+                obligations[label] = {cfg: result.pop((label, cfg), None) for cfg in ids}
+                if any(status not in {'NO_BUILD', 'SKIPPED'} for status in obligations[label].values()):
+                    raise ValueError(f'unobserved configuration in native inventory: {label}')
+            if result:
+                raise ValueError('native completion keys do not belong to the configured roots')
+            return obligations
+
+
+        def partition(directory, part, builds, selected_tests):
+            labels = label_order(builds)
+            # Index i belongs to floor(2*i/len(labels)); for odd counts, the first range has one more.
+            midpoint = (len(labels) + 1) // 2
+            if len(labels) < 2 or part not in (0, 1):
+                raise ValueError('missing build population or unexpected part')
+            boundary = labels[midpoint].encode()
+            assigned = labels[:midpoint] if part == 0 else labels[midpoint:]
+            runnable_tests = {label: ids for label, ids in selected_tests.items() if 'NO_BUILD' in ids.values()}
+            tests = [label for label in label_order(runnable_tests) if (label.encode() >= boundary) == bool(part)]
+            if not tests:
+                raise ValueError('no runnable small tests this part')
+            (directory / 'build.part').write_text(list_text(assigned))
+            (directory / 'small.part').write_text(list_text(tests))
+            write_json(directory / 'part.json', dict(build={label: builds[label] for label in assigned},
+                                                    test={label: runnable_tests[label] for label in tests}))
+
+
+        def check_partition(full, parts):
+            builds, tests = full['build'], full['test']
+            labels = label_order(builds)
+            midpoint = (len(labels) + 1) // 2
+            if len(labels) < 2 or len(parts) != 2 or not tests:
+                raise ValueError('missing native inventory or worker')
+            boundary = labels[midpoint].encode()
+            for part, assigned in enumerate((labels[:midpoint], labels[midpoint:])):
+                expected_tests = {label: ids for label, ids in tests.items()
+                                  if 'NO_BUILD' in ids.values() and (label.encode() >= boundary) == bool(part)}
+                if parts[part] != dict(build={label: builds[label] for label in assigned}, test=expected_tests):
+                    raise ValueError(f'part {part} is missing, duplicated, extra, wrong configuration, or skipped selected tests')
+
+
+        def inventory(directory, source, part, bazel, flags):
+            pattern = f'--target_pattern_file={directory / "selected-patterns.txt"}'
+            cases = (
+                ('build', ['--build_tag_filters=-manual']),
+                ('test', ['--build_tests_only', '--test_tag_filters=-manual', '--test_size_filters=small',
+                          '--test_timeout=60,300,900,4200']),
+            )
+            inventories = {}
+            # Keep the unpartitioned analysis's extracted outputs and server separate from measured builds.
+            with tempfile.TemporaryDirectory(prefix='unpartitioned-analysis-', dir=os.environ['RUNNER_TEMP']) as scratch:
+                for command, filters in cases:
+                    is_test = command == 'test'
+                    bep = directory / f'{command}-analysis.json'
+                    log = directory / f'{command}-analysis.log'
+                    argv = ['timeout', '--kill-after=5s', '300s', bazel, '--batch', f'--output_base={scratch}/out',
+                            command, *flags, pattern, *filters, '--nobuild', f'--build_event_json_file={bep}']
+                    write_json(directory / f'{command}-analysis-argv.json', argv)
+                    with log.open('w') as stream:
+                        status = subprocess.run(argv, stdout=stream, stderr=subprocess.STDOUT, check=False).returncode
+                    (directory / f'{command}-analysis-exit').write_text(f'{status}\n')
+                    errors = [line for line in log.read_text().splitlines() if line.startswith('ERROR:')]
+                    inventories[command] = inventory_read(bep, source, is_test, status, errors)
+            write_json(directory / 'native.json', inventories)
+            partition(directory, part, inventories['build'], inventories['test'])
+            manifest = json.loads((directory / 'part.json').read_text())
+            for key, variable in [('build', 'HISTORICAL_BUILD_LABEL_SHA256'), ('test', 'HISTORICAL_SMALL_CANDIDATE_SHA256')]:
+                native_sha = digest(inventories[key])
+                historic_sha = os.environ[variable]
+                print(f'{key}: native labels={len(inventories[key])} native_sha256={native_sha}; '
+                      f'part labels={len(manifest[key])} part_sha256={digest(manifest[key])}; '
+                      f'historical advertised-label sha256={historic_sha} matches={native_sha == historic_sha}')
+
+
+        def summary(path, expected, source, is_test):
+            counts = collections.Counter()
+            configured = {}
+            completed = {}
+            skipped = set()
+            announced = []
+            status = []
+            metadata = []
+            tests = {}
+            attempts = collections.Counter()
+            result_labels = set()
+            final_events = 0
+            actions_executed = None
+            malformed = False
+            if path.exists():
+                with path.open() as stream:
+                    for line in stream:
+                        try:
+                            row = json.loads(line)
+                        except (UnicodeError, ValueError):
+                            malformed = True
+                            break
+                        ident = row['id']
+                        kind = next(iter(ident))
+                        key = ident[kind]
+                        counts[kind] += 1
+                        final_events += bool(row.get('lastMessage'))
+                        if kind == 'buildMetrics':
+                            actions_executed = row['buildMetrics'].get('actionSummary')
+                        if kind == 'buildMetadata':
+                            metadata.append(row['buildMetadata']['metadata']['COMMIT_SHA'])
+                        if kind == 'pattern' and 'expanded' in row:
+                            announced = [child['targetConfigured']['label'] for child in row.get('children', [])
+                                         if 'targetConfigured' in child]
+                        if 'configured' in row and not key.get('aspect'):
+                            if key['label'] in configured:
+                                malformed = True
+                            configured[key['label']] = set(configured_ids(row))
+                        if 'completed' in row and not key.get('aspect'):
+                            identity = (key['label'], key['configuration']['id'])
+                            if identity in completed:
+                                malformed = True
+                            completed[identity] = row['completed'].get('success', False)
+                        if kind == 'targetCompleted' and row.get('aborted', {}).get('reason') == 'SKIPPED':
+                            skipped.add((key['label'], key['configuration']['id']))
+                        if 'testSummary' in row:
+                            identity = (key['label'], key['configuration']['id'])
+                            if identity in tests:
+                                malformed = True
+                            tests[identity] = row['testSummary'].get('overallStatus', 'UNKNOWN')
+                        if 'testResult' in row:
+                            result_labels.add((key['label'], key['configuration']['id']))
+                            result = row['testResult']
+                            cache = ('local-cache' if result.get('cachedLocally') else 'remote-cache'
+                                     if result.get('executionInfo', {}).get('cachedRemotely') else 'not-reported-cached')
+                            attempts[(result.get('status', 'UNKNOWN'), cache)] += 1
+                        if 'finished' in row:
+                            status.append(row['finished'].get('exitCode', {}).get('name', 'UNKNOWN'))
+            selected = set(announced)
+            missing = (expected.keys() - selected) | (expected.keys() - configured.keys())
+            extra = (selected | configured.keys()) - expected.keys()
+            expected_completed = {(label, cfg) for label, ids in expected.items() for cfg, state in ids.items()
+                                  if state == 'NO_BUILD'}
+            expected_skipped = {(label, cfg) for label, ids in expected.items() for cfg, state in ids.items()
+                                if state == 'SKIPPED'}
+            wrong_configs = sorted(label for label in expected.keys() & configured.keys()
+                                   if set(expected[label]) != configured[label])
+            incomplete = sorted(expected_completed - completed.keys())
+            failures = sorted(key for key, value in completed.items() if not value)
+            wrong_completion = sorted(completed.keys() - expected_completed)
+            wrong_skip = sorted(skipped ^ expected_skipped)
+            missing_tests = sorted(expected_completed - (tests.keys() & result_labels)) if is_test else []
+            extra_tests = sorted((tests.keys() | result_labels) - expected_completed) if is_test else []
+            bad_tests = [(key, val) for key, val in sorted(tests.items()) if val != 'PASSED']
+            source_ok = metadata == [source]
+            actions_known = False
+            if isinstance(actions_executed, dict) and counts['buildMetrics'] == 1:
+                actions_known = str(actions_executed.get('actionsExecuted', '')).isdecimal()
+            good = (bool(expected) and not malformed and not missing and not extra and not incomplete and
+                    not failures and not wrong_configs and not wrong_completion and not wrong_skip and
+                    not missing_tests and not extra_tests and not bad_tests and final_events == 1 and
+                    status == ['SUCCESS'] and source_ok and counts['pattern'] == 1 and actions_known and
+                    len(announced) == len(expected))
+            return dict(qualifies=good, finish=status or ['UNKNOWN'], source_ok=source_ok, metadata=metadata,
+                        malformed=malformed, expected=len(expected), selected=len(announced),
+                        counts=dict(counts), missing_labels=sorted(missing), extra_labels=sorted(extra),
+                        wrong_configs=wrong_configs, wrong_completion=wrong_completion, wrong_skip=wrong_skip,
+                        incomplete=incomplete, failures=failures, observed_skips=sorted(skipped),
+                        missing_tests=missing_tests, extra_tests=extra_tests, nonpassing_tests=bad_tests,
+                        test_verdicts=sorted(tests.items()), action_summary=actions_executed,
+                        action_accounting_status='observed' if actions_known else 'UNKNOWN',
+                        attempt_counts=[dict(status=k[0], cache=k[1], count=v) for k, v in sorted(attempts.items())])
+
+
+        def summarize_samples(series):
+            if not series.is_file():
+                return dict(qualifies=False, status='UNKNOWN', samples=0)
+            rows = [json.loads(line) for line in series.read_text().splitlines()]
+            stages = {phase: [row for row in rows if row['phase'] == phase]
+                      for phase in ('initial', 'pre-build', 'final', 'periodic')}
+            required = ('initial', 'pre-build', 'final')
+            stable = all(len(stages[phase]) == 1 for phase in required)
+            if stable:
+                initial, pre, final = (stages[phase][0] for phase in required)
+                base = initial['volumes']['/']
+                main = [row['volumes']['/'] for row in rows]
+                ticks = sorted(row['monotonic_ns'] for row in rows)
+                stable = (initial['monotonic_ns'] < pre['monotonic_ns'] < final['monotonic_ns'] and
+                          any(pre['monotonic_ns'] < row['monotonic_ns'] < final['monotonic_ns'] for row in stages['periodic']) and
+                          all(b - a <= 10_000_000_000 for a, b in zip(ticks, ticks[1:])) and
+                          all('device' in vol and vol['device'] == base.get('device') and
+                              vol['size_bytes'] == base['size_bytes'] and vol['total_inodes'] == base['total_inodes'] and
+                              vol['size_bytes'] > 0 and vol['total_inodes'] > 0 for vol in main))
+            if not stable:
+                return dict(qualifies=False, status='UNKNOWN', samples=len(rows))
+            metrics = ('used_bytes', 'used_inodes')
+            return dict(qualifies=True, status='sampled (not a continuous high-water mark)', samples=len(rows),
+                        initial=initial['volumes']['/'], pre_build=pre['volumes']['/'], final=final['volumes']['/'],
+                        sampled_peak={key: max(vol[key] for vol in main) for key in metrics},
+                        minimum_available={key: min(vol[key] for vol in main) for key in ('available_bytes', 'available_inodes')},
+                        seconds=(final['monotonic_ns'] - initial['monotonic_ns']) / 1e9)
+
+
+        def compact_evidence(path):
+            if not path.is_file() or path.stat().st_size == 0:
+                return dict(qualifies=False, status='UNKNOWN: compact log missing')
+            try:
+                with subprocess.Popen(['zstd', '-qdc', '--', str(path)], stdout=subprocess.PIPE) as unpack:
+                    size = sum(len(chunk) for chunk in iter(lambda: unpack.stdout.read(1024 * 1024), b''))
+                    status = unpack.wait()
+            except OSError as exc:
+                return dict(qualifies=False, status=f'UNKNOWN: {exc.strerror}')
+            return dict(qualifies=status == 0 and size > 0, compressed_bytes=path.stat().st_size,
+                        uncompressed_bytes=size, status='observed' if status == 0 and size > 0 else 'UNKNOWN: truncated or empty')
+
+
+        def verify(directory, source):
+            part_path = directory / 'part.json'
+            part = json.loads(part_path.read_text()) if part_path.is_file() else {'build': {}, 'test': {}}
+            report = dict(build=summary(directory / 'build.json', part['build'], source, False),
+                          test=summary(directory / 'bep.json', part['test'], source, True),
+                          space=summarize_samples(directory / 'samples.jsonl'),
+                          build_actions=compact_evidence(directory / 'build-exec.binpb.zst'),
+                          test_actions=compact_evidence(directory / 'test-exec.binpb.zst'))
+            write_json(directory / 'qualification.json', report)
+            for name, row in report.items():
+                print(name, row.get('finish', row.get('status')), 'qualified=' + str(row['qualifies']))
+            return all(row['qualifies'] for row in report.values())
+
+
+        if __name__ == '__main__':
+            mode, root, *args = sys.argv[1:]
+            root = Path(root)
+            if mode == 'point':
+                point(root / f'{args[0]}.jsonl', args[0])
+            elif mode == 'observe':
+                observe(root)
+            elif mode == 'inventory':
+                inventory(root, args[0], int(args[1]), args[2], args[3:])
+            elif mode == 'verify':
+                sys.exit(0 if verify(root, args[0]) else 2)
+            else:
+                sys.exit('unknown measurement operation')
+        PY
+        python3 -I "$observer/evidence.py" point "$observer" initial
+        nohup python3 -I "$observer/evidence.py" observe "$observer" </dev/null >"$observer/errors" 2>&1 &
+        mkdir -p "$BEP_DIR"
+        jq -n --arg os "${ImageOS:-UNKNOWN}" --arg image "${ImageVersion:-UNKNOWN}" \
+          --arg arch "$(uname -m)" --arg kernel "$(uname -r)" --argjson cpus "$(nproc)" \
+          '{os:$os,image:$image,arch:$arch,kernel:$kernel,logical_cpus:$cpus,
+            cache:{github:"none",repository_cache_restore:false,action_cache:"none (no R2 credentials)"}}' \
+          > "$BEP_DIR/runner.json"
+    - name: Free disk space
+      id: free-disk
+      background: true
+      working-directory: .
+      run: |
+        df -h /
+        sudo rm -rf -- \
+          /usr/share/dotnet \
+          /usr/local/lib/android \
+          /opt/ghc \
+          /usr/local/.ghcup \
+          /opt/hostedtoolcache/CodeQL
+        df -h /
+    - name: Check out the historical trusted setup tree
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.TRUSTED_SETUP_SHA }}
+        fetch-depth: 1
+        filter: blob:none
+        persist-credentials: false
+    - name: Check out the frozen tested merge
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.TESTED_SHA }}
+        path: source
+        fetch-depth: 1
+        filter: blob:none
+        persist-credentials: false
+    - name: Verify original setup and source identities
+      run: |
+        set -euo pipefail
+        setup=$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)
+        [[ $(git rev-parse HEAD) == "$TESTED_SHA" ]]
+        git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$TESTED_SHA"
+        read -r source tree first second extra <<< "$(git show -s --format='%H %T %P' HEAD)"
+        jq -n --arg setup "$setup" --arg source "$source" --arg tree "$tree" \
+          --arg first "$first" --arg second "$second" --arg extra "$extra" \
+          --arg transport "$GITHUB_SHA" --arg part "$MEASURE_PART" --arg run "$GITHUB_RUN_ID" \
+          '{setup:$setup, source:$source, tree:$tree, parents:[$first,$second], extra:$extra,
+            transport:$transport, part:$part, run:$run, original_attempt:2, original_job:160652408884}' \
+          > "$BEP_DIR/source.json"
+        [[ "$setup" == "$TRUSTED_SETUP_SHA" && "$source" == "$TESTED_SHA" && "$tree" == "$SOURCE_TREE" &&
+           "$first" == "$LEGION_BASE_SHA" && "$second" == "$SOURCE_PARENT" && -z "$extra" ]]
+        [[ "$source" != "$GITHUB_SHA" && "$setup" != "$GITHUB_SHA" ]]
+        for checkout in "$GITHUB_WORKSPACE" "$PWD"; do
+          if git -C "$checkout" config --local --get-regexp '^http\..*\.extraheader$' >/dev/null; then
+            echo '::error::Unexpected checkout credential configuration.'
             exit 1
           fi
-          notes="$RUNNER_TEMP/release-notes.md"
-          {
-            printf 'Build inputs for Dispatch CI, produced by workflow run %s at `%s`. This is not a product release.\n\n' "$GITHUB_RUN_ID" "$GITHUB_SHA"
-            printf '| Archive | Contents | SHA-256 |\n| --- | --- | --- |\n'
-            while read -r sum name; do
-              printf '| `%s` | `source.tar` (the named public Git commit), `node_modules.tar` (frozen Bun dependencies for the named Linux platform and install variant), and `goproxy/` (pinned public Go module data) | `%s` |\n' "$name" "$sum"
-            done <<< "$hashes"
-          } > "$notes"
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --latest=false --title 'Dispatch CI input archives' --notes-file "$notes" "${assets[@]}"
-
-  discard:
-    needs: [build, names]
-    if: ${{ always() && github.repository == 'cybermonklabs/legion' && github.ref == 'refs/heads/main' && (needs.build.result != 'success' || needs.names.result != 'success') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    cache-mode: none
-    permissions:
-      actions: write
-    steps:
-      - name: Remove this attempt’s rejected archives
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [[ $GITHUB_REPOSITORY == cybermonklabs/legion && $GITHUB_REF == refs/heads/main ]]
-          ids=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
-            jq -r --arg prefix "$ARTIFACT_PREFIX" '.[] | .artifacts[] | select(.name == ($prefix + "-linux-amd64") or .name == ($prefix + "-linux-arm64")) | .id')
-          if [[ -n $ids ]]; then
-            mapfile -t rejected <<< "$ids"
-            ((${#rejected[@]} <= 2))
-            for id in "${rejected[@]}"; do
-              [[ $id =~ ^[0-9]+$ ]]
-              gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
-            done
+        done
+        git update-ref refs/remotes/origin/main "$LEGION_BASE_SHA"
+    - name: Verify CI helper paths
+      run: |
+        set -euo pipefail
+        git -c protocol.version=2 fetch --no-tags --filter=blob:none --refmap= origin "refs/heads/main"
+        if ! git merge-base --is-ancestor "$LEGION_BASE_SHA" FETCH_HEAD; then
+          echo '::error::The inventory comparison revision is outside the history of the pull request target.'
+          exit 1
+        fi
+        bazel_version=$(<"$GITHUB_WORKSPACE/.bazelversion")
+        printf 'USE_BAZEL_VERSION=%s\n' "$bazel_version" >> "$GITHUB_ENV"
+        for path in .github/actions/setup-bazel/action.yml .github/actions/remote-cache-drain/action.yml \
+          bazel/stage-change-base.py bazel/check-inventory.sh bazel/test-inventory.sh .github/scripts/ci-selection-inputs.py \
+          .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh; do
+          base_entry=$(git ls-tree "$LEGION_BASE_SHA" -- "$path")
+          head_entry=$(git ls-tree HEAD -- "$path")
+          head_mode=${head_entry%% *}
+          if [[ -z "$head_entry" && -n "$base_entry" ]]; then
+            printf '::error::The pull request removed the CI helper %s.\n' "$path"
+            exit 1
           fi
+          if [[ -z "$head_entry" ]]; then
+            printf '::notice::Using the target branch copy of %s, which neither comparison tree tracks.\n' "$path"
+          elif [[ "$head_mode" != 100644 && "$head_mode" != 100755 ]]; then
+            printf '::error::The CI helper %s must be a regular file.\n' "$path"
+            exit 1
+          elif [[ "$path" == .github/scripts/ci-oom-kills.sh && ( "$head_mode" != 100755 || ! -x "$path" ) ]]; then
+            printf '::error::The CI helper %s must be executable.\n' "$path"
+            exit 126
+          fi
+        done
+    - uses: ./.github/actions/setup-bazel
+      with:
+        bazel-diff: 'true'
+        host-go: 'true'
+        export-go-env: 'true'
+        restore-repository-cache: 'false'
+    - name: Use the pull request build toolchain
+      run: |
+        set -euo pipefail
+        # Read the proposed pins as data with the target's loader. For a Bazel upgrade, verify
+        # the pinned bytes against the release publisher before inventory reads the new graph.
+        source "$GITHUB_WORKSPACE/.github/scripts/ci-tools.sh"
+        reader="$GITHUB_WORKSPACE/.github/actions/setup-bazel"
+        target_bazel="$BAZELISK_HOME/downloads/sha256/$BAZELISK_VERIFY_SHA256/bin/bazel"
+        binary=$target_bazel
+        export PYTHONSAFEPATH=1
+        if ! cmp -s .bazelversion "$GITHUB_WORKSPACE/.bazelversion" ||
+           ! cmp -s .github/ci-tools.yaml "$GITHUB_WORKSPACE/.github/ci-tools.yaml"; then
+          export CI_TOOLS_MANIFEST="$PWD/.github/ci-tools.yaml"
+          case "$(uname -m)" in
+            x86_64) row=bazel; machine=x86_64 ;;
+            aarch64 | arm64) row=bazel-aarch64; machine=arm64 ;;
+            *) echo '::error::No Bazel pin for this runner architecture.'; exit 1 ;;
+          esac
+          version=$(ci_tools_field "$row" version)
+          if [[ ! "$version" =~ ^[0-9][A-Za-z0-9._-]*$ || "$version" != "$(tr -d '[:space:]' < .bazelversion)" ]]; then
+            echo '::error::The pull request must pin the same Bazel version in .bazelversion and .github/ci-tools.yaml.'
+            exit 1
+          fi
+          digest=$(ci_tools_digest "$row")
+          [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+          binary="$BAZELISK_HOME/downloads/sha256/$digest/bin/bazel"
+          mkdir -p "$(dirname "$binary")"
+          if [[ "$version" != "$USE_BAZEL_VERSION" || "$digest" != "$BAZELISK_VERIFY_SHA256" ]]; then
+            asset="bazel-$version-linux-$machine"
+            release="$(curl --fail --silent --show-error --location --max-time 30 \
+              "https://releases.bazel.build/$version/release/$asset.sha256")"
+            if [[ "${release%%[[:space:]]*}" != "$digest" ]]; then
+              echo '::error::The proposed Bazel checksum does not match the official release.'
+              exit 1
+            fi
+            ci_tools_fetch "$row" "$binary"
+            chmod +x "$binary"
+          fi
+          [[ "$(sha256sum "$binary" | cut -d' ' -f1)" == "$digest" ]]
+        fi
+        [[ -x "$target_bazel" && -x "$binary" ]]
+        printf 'BAZEL=%s\nLEGION_TARGET_BAZEL=%s\n' "$binary" "$target_bazel" >> "$GITHUB_ENV"
+        head_go=$(bash "$reader/go-version.sh" "$PWD/go.work")
+        target_go=$(bash "$reader/go-version.sh")
+        if [[ "$head_go" != "$target_go" ]]; then
+          printf 'LEGION_BUILD_GO_VERSION=%s\n' "$head_go" >> "$GITHUB_ENV"
+        fi
+    - name: Stage the base files used by sandboxed tests
+      run: |
+        set -euo pipefail
+        snapshots="$RUNNER_TEMP/change-base"
+        python3 -I - "$GITHUB_WORKSPACE/bazel/stage-change-base.py" "$LEGION_BASE_SHA" "$snapshots" <<'PY'
+        from pathlib import Path
+        import runpy
+        import sys
+
+        stage = runpy.run_path(sys.argv[1])["stage"]
+        stage(Path.cwd(), sys.argv[2], Path(sys.argv[3]), True, None)
+        PY
+        printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
+    - name: Check test inventory against the comparison base
+      timeout-minutes: 6
+      run: |
+        set -euo pipefail
+        : "${LEGION_BASE_SHA:?Missing CI comparison base}"
+        scratch=$(mktemp -d "$RUNNER_TEMP/inventory-check.XXXXXXXX")
+        tree=$scratch/source
+        git worktree add --quiet --detach "$tree" "$TESTED_SHA"
+        trap 'git worktree remove --force "$tree"' EXIT
+        checker_paths() {
+          git -C "$1" ls-tree -rz --name-only HEAD -- bazel/ |
+            awk -v RS='\0' -v ORS='\0' '/^bazel\/(.*\.(py|pyc|so)|(.+\/)?__init__\.[^/]+|(.+\/)?__pycache__\/[^/]+|(check|test)-inventory\.sh|change-base(-archive)?\.sh|casecap\/[^/]+\.cjs|casecap\/census\/[^/]+\.go)$/ && !/_test\.py$/'
+        }
+        checker_paths "$tree" > "$scratch/head-checkers"
+        checker_paths "$GITHUB_WORKSPACE" > "$scratch/trusted-checkers"
+        LC_ALL=C sort -zu -- "$scratch/head-checkers" "$scratch/trusted-checkers" > "$scratch/checkers"
+        while IFS= read -r -d '' path; do
+          parent="$tree/${path%/*}"
+          if [[ "$(realpath -m -- "$parent")" != "$parent" ]]; then
+            printf '::error::The inventory checker path %s has a symlink parent.\n' "$path"
+            exit 1
+          fi
+          rm -f -- "$tree/$path"
+        done < "$scratch/checkers"
+        tar -C "$GITHUB_WORKSPACE" --null -T "$scratch/trusted-checkers" -cf - | tar -xf - -C "$tree"
+        base_checker=$(git ls-tree "$LEGION_BASE_SHA" -- bazel/check-inventory.sh)
+        head_checker=$(git ls-tree "$TESTED_SHA" -- bazel/check-inventory.sh)
+        args=()
+        if [[ -z "$base_checker" && -z "$head_checker" ]]; then args=(--legacy); fi
+        # Both the current and historical Bun checker load this compiler as executable JavaScript.
+        cat > "$scratch/inventory-bazel" <<'SH'
+        #!/usr/bin/env bash
+        set -euo pipefail
+        case "$*" in
+          'build //bazel/bun:typescript'|'info bazel-bin')
+            cd "$GITHUB_WORKSPACE"
+            exec "$LEGION_TARGET_BAZEL" "$@"
+            ;;
+        esac
+        exec "$LEGION_INVENTORY_BAZEL" "$@"
+        SH
+        chmod +x "$scratch/inventory-bazel"
+        (
+          cd "$tree"
+          export LEGION_INVENTORY_BAZEL="$BAZEL"
+          export BAZEL="$scratch/inventory-bazel"
+          exec bash bazel/check-inventory.sh "${args[@]}"
+        )
+    - name: Select affected targets with bazel-diff
+      run: |
+        set -euo pipefail
+        scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
+        base_tree=$scratch/base
+        # The runner discards this worktree and its output base after the job.
+        # A batch query needs no server cleanup before the head build can start.
+        selected="$RUNNER_TEMP/affected-targets.txt"
+        # Bazel's graph does not see these, and a change to one changes how every target builds or
+        # every test runs (.github/scripts/ci-selection-inputs.py names them). A failed read fails
+        # the step rather than selecting less.
+        shared=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" shared "$LEGION_BASE_SHA" "$TESTED_SHA")
+        if [[ -n "${LEGION_SELECT_ALL:-}" ]]; then
+          printf 'No comparison base whose run passed (%s); select all targets.\n' "$LEGION_SELECT_ALL"
+          printf '//...\n' > "$selected"
+        elif ! git cat-file -e "$LEGION_BASE_SHA:MODULE.bazel" ||
+           [[ $(git show "$LEGION_BASE_SHA:.bazelversion") != "$(<.bazelversion)" ]]; then
+          echo 'Bazel-diff cannot compare these workspaces with the same Bazel; select all targets.'
+          printf '//...\n' > "$selected"
+        elif [[ "$shared" == '//...' ]]; then
+          echo 'Cannot follow the shared Bazel configuration; select all targets.'
+          printf '//...\n' > "$selected"
+        elif [[ -n "$shared" ]]; then
+          printf 'A shared input of every target changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$shared")"
+          printf '//...\n' > "$selected"
+        else
+          git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
+          bazel_bin=${BAZEL:-$(command -v bazel)}
+          bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
+            --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
+            --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
+          bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
+            --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
+            --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
+          bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
+            --finalHashes "$scratch/head.json" --targetType Rule --output "$selected"
+          # Every test runs under .bazelrc's --run_under program, and no test's graph edge reaches
+          # it: when the selection holds that program's rule, every test is affected.
+          run_under=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" run-under "$TESTED_SHA")
+          runner_match=1
+          if [[ -n "$run_under" && "$run_under" != '//...' ]]; then
+            sed -E 's/^@@?//' "$selected" > "$scratch/normalized-targets.txt"
+            runner_match=0
+            grep -qxF -f /dev/stdin "$scratch/normalized-targets.txt" <<< "$run_under" || runner_match=$?
+            if (( runner_match > 1 )); then exit "$runner_match"; fi
+          fi
+          if [[ "$run_under" == '//...' ]]; then
+            echo 'Cannot resolve the --run_under program; select all targets.'
+            printf '//...\n' > "$selected"
+          elif (( runner_match == 0 )); then
+            printf 'The --run_under program changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$run_under")"
+            printf '//...\n' > "$selected"
+          fi
+        fi
+        selected_count=$(wc -l < "$selected")
+        printf 'Selected %s affected target patterns.\n' "$selected_count"
+        # The build step accepts "no eligible tests" only for a selection this step completed.
+        printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+    - name: Install the proposed Go release for the build
+      if: env.LEGION_BUILD_GO_VERSION != ''
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+      with:
+        go-version: ${{ env.LEGION_BUILD_GO_VERSION }}
+        cache: false
+    - name: Export the Go release used by the build
+      if: env.LEGION_BUILD_GO_VERSION != ''
+      run: |
+        set -euo pipefail
+        unset GOROOT
+        [[ "$(go env GOVERSION)" == "go$LEGION_BUILD_GO_VERSION" ]]
+        printf 'GOROOT=%s\n' "$(go env GOROOT)" >> "$GITHUB_ENV"
+    - name: Locate Bazel test reports
+      run: '"${BAZEL:-bazel}" info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"'
+    - name: Start isolated test Docker
+      id: test-docker
+      run: |
+        set -euo pipefail
+        settings=$(bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" start)
+        if [[ -z "$settings" ]]; then
+          echo '::error::The GitHub runner did not start the isolated test Docker.' >&2
+          exit 1
+        fi
+        printf '%s\n' "$settings" >> "$GITHUB_ENV"
+        # with-tools.sh moves each requires-docker test into this cgroup to close its network,
+        # and linux-sandbox mounts /sys read-only, so the test may write this one directory.
+        net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
+        echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"
+    - wait: free-disk
+    - name: Inventory the exact unpartitioned configuration without executing actions
+      timeout-minutes: 12
+      run: |
+        set -euo pipefail
+        [[ "${LEGION_SELECTION_COMPLETE:-}" == "$TESTED_SHA" ]]
+        cp -- "$RUNNER_TEMP/affected-targets.txt" "$BEP_DIR/selected-patterns.txt"
+        printf '%s\n' '//...' | cmp - "$BEP_DIR/selected-patterns.txt"
+        bazel_flags=(--config=ci --remote_download_minimal
+          --skip_incompatible_explicit_targets
+          "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
+          "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
+          "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
+          "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
+          "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
+          "--build_metadata=COMMIT_SHA=$TESTED_SHA"
+          --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
+          --jobs=64)
+        python3 -I "$OBSERVER/evidence.py" inventory "$BEP_DIR" "$TESTED_SHA" "$MEASURE_PART" "$BAZEL" "${bazel_flags[@]}"
+        git diff --quiet HEAD --
+    - name: Record filesystem use before build and test
+      run: |
+        set -euo pipefail
+        python3 -I "$OBSERVER/evidence.py" point "$OBSERVER" pre-build
+        cp -- "$RUNNER_TEMP/testlogs-path" "$BEP_DIR/testlogs-path"
+        df -h /
+    - name: Build and test
+      timeout-minutes: 60
+      run: |
+        set -euo pipefail
+        if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
+          source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
+          PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 3590
+          bazel() { ci_bazel_run "$@"; }
+        else
+          mkdir -p "$BEP_DIR"
+          "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
+          bazel() { command "${BAZEL:-bazel}" "$@"; }
+        fi
+        # A remote cache lookup holds a job slot without reserving local execution resources.
+        bazel_flags=(--config=ci --remote_download_minimal
+          --skip_incompatible_explicit_targets
+          "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
+          "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
+          "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
+          "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
+          "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
+          "--build_metadata=COMMIT_SHA=$TESTED_SHA"
+          --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
+          --jobs=64)
+        selected="$BEP_DIR/build.part"
+        [[ -s "$selected" && "${LEGION_SELECTION_COMPLETE:-}" == "$TESTED_SHA" ]]
+        patterns="--target_pattern_file=$selected"
+        # Affected labels can include native Arm tests not runnable on this x86 runner.
+        # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
+        # Preserve the invocation syntax read by the deadline inventory.
+        bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
+          --build_event_json_file="$BEP_DIR/build.json" \
+          --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst"
+        patterns="--target_pattern_file=$BEP_DIR/small.part"
+        [[ -s "$BEP_DIR/small.part" ]]
+        status=0
+        bazel test "${bazel_flags[@]}" "$patterns" --build_tests_only \
+          --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
+          --build_event_json_file="$BEP_DIR/bep.json" \
+          --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
+        # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
+        # the complete selection above.
+        if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
+      id: work
+    - name: Stop isolated test Docker
+      if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome
+        == 'cancelled')
+      run: bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
+    - name: Finish filesystem observation on the observer volume
+      if: always() && env.OBSERVER != ''
+      working-directory: .
+      run: |
+        set -euo pipefail
+        python3 -I "$OBSERVER/evidence.py" point "$OBSERVER" final
+        touch "$OBSERVER/stop"
+        for i in {1..20}; do
+          [[ ! -f "$OBSERVER/stopped" ]] || break
+          sleep 0.2
+        done
+        for phase in initial pre-build final; do
+          if [[ -f "$OBSERVER/$phase.jsonl" ]]; then cat -- "$OBSERVER/$phase.jsonl"; fi
+        done
+        cat -- "$OBSERVER/initial.jsonl" "$OBSERVER/series.jsonl" "$OBSERVER/pre-build.jsonl" "$OBSERVER/final.jsonl" \
+          > "$OBSERVER/samples.jsonl" || true
+        [[ -f "$OBSERVER/stopped" && ! -s "$OBSERVER/errors" ]]
+    - name: Upload the filesystem observations independently of Bazel output
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      if: always() && env.OBSERVER != ''
+      with:
+        name: two-workers-space-${{ matrix.part }}
+        path: '${{ env.OBSERVER }}/samples.jsonl
+
+          ${{ env.OBSERVER }}/errors
+
+          '
+        retention-days: 14
+        if-no-files-found: error
+    - name: Collect test reports
+      if: always()
+      timeout-minutes: 4
+      run: |
+        set -euo pipefail
+        capture_cache_access() {
+          [[ "$GITHUB_JOB" == ci ]] || return 0
+          bash "$GITHUB_WORKSPACE/.github/actions/setup-bazel/remote-cache.sh" capture ||
+            printf '%s\n' '::warning::Could not record the Bazel cache access trace.'
+        }
+        trap capture_cache_access EXIT
+        export BEP_DIR="$RUNNER_TEMP/bazel-bep"
+        # Run after a failure or step timeout as well as after a successful Bazel exit.
+        if [[ -s "$RUNNER_TEMP/oom-kills-before" ]]; then
+          "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" "$RUNNER_TEMP/oom-kills-before" > "$BEP_DIR/oom-kills.json"
+        fi
+        [[ -f "$BEP_DIR/bep.json" ]] || exit 0
+        [[ -s "$RUNNER_TEMP/testlogs-path" ]] || exit 0
+        TESTLOGS=$(<"$RUNNER_TEMP/testlogs-path")
+        export TESTLOGS
+        python3 -I - <<'PY'
+        import hashlib
+        import http.client
+        import json
+        import os
+        import re
+        import shutil
+        from pathlib import Path
+        from concurrent.futures import ThreadPoolExecutor
+        from urllib.parse import unquote, urlsplit
+
+        dest = Path(os.environ['BEP_DIR'])
+        testlogs = Path(os.environ['TESTLOGS']).resolve()
+        reports = {'test.log', 'test.xml'}
+        cache_uri = re.compile(r'bytestream://127\.0\.0\.1:9092/blobs/([0-9a-f]{64})/([0-9]+)')
+
+        def copy_cached_report(uri, report):
+            match = cache_uri.fullmatch(uri)
+            if not match:
+                return False
+            digest, size = match.groups()
+            cache = http.client.HTTPConnection('127.0.0.1', 9093, timeout=30)
+            report.parent.mkdir(parents=True, exist_ok=True)
+            partial = report.with_suffix('.part')
+            try:
+                cache.request('GET', f'/cas/{digest}')
+                with cache.getresponse() as response:
+                    if response.status != 200:
+                        print(f'::warning::Test report {report.name} unavailable: HTTP {response.status}')
+                        return False
+                    with partial.open('wb') as output:
+                        shutil.copyfileobj(response, output)
+                with partial.open('rb') as output:
+                    actual = hashlib.file_digest(output, 'sha256').hexdigest()
+                if partial.stat().st_size != int(size) or actual != digest:
+                    raise ValueError(f'Bazel cache returned the wrong bytes for {report.name}')
+                partial.replace(report)
+                return True
+            finally:
+                cache.close()
+                partial.unlink(missing_ok=True)
+
+        def report_key(identity):
+            return (identity['label'], *(identity.get(key, 1) for key in ('run', 'shard', 'attempt')))
+
+        failed = set()
+        attempts = []
+        report_keys = set()
+        repeated_keys = set()
+        with (dest / 'bep.json').open() as events:
+            for line in events:
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    if line.endswith('\n'):
+                        raise
+                    print('::warning::Bazel stopped before it wrote the last build event.')
+                    break
+                summary = event.get('testSummary')
+                if summary and summary.get('overallStatus') != 'PASSED':
+                    failed.add(event['id']['testSummary']['label'])
+                result = event.get('testResult')
+                if result:
+                    identity = event['id']['testResult']
+                    key = report_key(identity)
+                    if key in report_keys:
+                        repeated_keys.add(key)
+                    report_keys.add(key)
+                    attempts.append((identity, result))
+
+        def collect(entry):
+            identity, result = entry
+            label = identity['label']
+            package, sep, target = label.removeprefix('//').partition(':')
+            relative = Path(package) / target
+            if (not label.startswith('//') or not sep or not target
+                or relative.is_absolute() or '..' in relative.parts):
+                return
+            logs = (testlogs / relative).resolve()
+            if not logs.is_relative_to(testlogs):
+                return
+            failed_attempt = label in failed or result.get('status') != 'PASSED'
+            root = dest / ('failed-tests' if failed_attempt else 'test-reports')
+            run, shard, attempt = (identity.get(key, 1) for key in ('run', 'shard', 'attempt'))
+            if not all(isinstance(n, int) and n >= 1 for n in (run, shard, attempt)):
+                return
+            # Only the first unsharded attempt uses the historical unsuffixed path.
+            suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if (run, shard, attempt) != (1, 1, 1) else Path()
+            if report_key(identity) in repeated_keys:
+                suffix /= hashlib.sha256(identity.get('configuration', {}).get('id', '').encode()).hexdigest()
+            xml = None
+            for output in result.get('testActionOutput', []):
+                name = output.get('name')
+                if name not in reports or (name == 'test.log' and not failed_attempt):
+                    continue
+                uri = output.get('uri', '')
+                report = root / relative / suffix / name
+                parsed = urlsplit(uri)
+                copied = False
+                if parsed.scheme == 'file' and not parsed.netloc:
+                    source = Path(unquote(parsed.path)).resolve()
+                    if source.is_relative_to(logs) and source.is_file():
+                        report.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(source, report)
+                        copied = True
+                if not copied and not copy_cached_report(uri, report):
+                    print(f'::warning::No {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')
+                    continue
+                if name == 'test.xml':
+                    xml = (uri, report.relative_to(dest).as_posix())
+            return xml
+
+        # Fetch independent XML blobs concurrently without downloading passing logs.
+        with ThreadPoolExecutor(max_workers=12) as workers:
+            xml_index = dict(row for row in workers.map(collect, attempts) if row is not None)
+        (dest / 'test-xml-index.json').write_text(json.dumps(xml_index, sort_keys=True) + '\n')
+        PY
+      working-directory: .
+    - name: Check for runner out-of-memory kills
+      if: always()
+      run: |
+        set -euo pipefail
+        [[ -s "$RUNNER_TEMP/oom-kills-before" ]] || exit 0
+        if ! jq -e 'all(.vmstat, .cgroup; type == "object" and has("before") and has("after")
+          and all(.before, .after; . == null or (type == "number" and . >= 0))
+          and (.before == null or .after == null or .after <= .before))' \
+          "$RUNNER_TEMP/bazel-bep/oom-kills.json" >/dev/null; then
+          echo '::error::The runner recorded more out-of-memory kills, or its recorded counts could not be read.'
+          exit 1
+        fi
+    - name: Retain and qualify actual results
+      if: always()
+      timeout-minutes: 4
+      working-directory: .
+      env:
+        WORK_OUTCOME: ${{ steps.work.outcome }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$BEP_DIR"
+        printf '%s\n' "${WORK_OUTCOME:-UNKNOWN}" > "$BEP_DIR/work-outcome"
+        mkdir -p "$BEP_DIR/command-state"
+        for file in command build.exit test.exit deadline-exit; do
+          state="$RUNNER_TEMP/ci-build-and-test/$file"
+          if [[ -f "$state" ]]; then cp -- "$state" "$BEP_DIR/command-state/"; fi
+        done
+        [[ -n "${OBSERVER:-}" && -f "$OBSERVER/stopped" && ! -s "$OBSERVER/errors" ]]
+        cp -- "$OBSERVER/samples.jsonl" "$BEP_DIR/samples.jsonl"
+        python3 -I "$OBSERVER/evidence.py" verify "$BEP_DIR" "$TESTED_SHA"
+        [[ "$WORK_OUTCOME" == success ]]
+    - name: Upload each worker's evidence
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      if: always()
+      with:
+        name: two-workers-range-${{ matrix.part }}
+        path: ${{ runner.temp }}/bazel-bep/
+        retention-days: 14
+        if-no-files-found: error
