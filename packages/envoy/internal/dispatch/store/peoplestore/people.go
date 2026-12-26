@@ -237,10 +237,15 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 // (RetirePlainRefreshTokens), and the person's next sign-in replaces whatever the row holds. The
 // subject is read whatever the refresh token holds.
 func (s *PgPeopleStore) Membership(ctx context.Context, email string) (auth.PersonMembership, bool, error) {
+	return s.MembershipOn(ctx, s.pool, email)
+}
+
+// MembershipOn reads the same confirmation on the caller's connection.
+func (s *PgPeopleStore) MembershipOn(ctx context.Context, q RowQuerier, email string) (auth.PersonMembership, bool, error) {
 	var sealed *string
 	var age, passkeyAge *time.Duration
 	membership := auth.PersonMembership{}
-	err := s.pool.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, ''),
+	err := q.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, ''),
 		(select now() - a.confirmed_at from passkey_accounts a where a.email = people.email)
 		from people where email = $1`, email).Scan(&sealed, &age, &membership.Subject, &passkeyAge)
 	if errors.Is(err, pgx.ErrNoRows) {

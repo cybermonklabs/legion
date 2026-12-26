@@ -123,14 +123,8 @@ func newRouteTour(t *testing.T) *routeTour {
 		pushPublicKey:            pushTestPublicKey,
 	})
 	principals.header = headerIdentity(database)
-	routes := map[string]apiRoute{}
-	for _, route := range served.routes() {
-		if route.v2Bound() {
-			routes[route.Method+" "+route.Pattern] = route
-		}
-	}
 	tour := &routeTour{
-		handler: handler, database: database, served: served, routes: routes,
+		handler: handler, database: database, served: served, routes: tourRouteIndex(served),
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		serviceTokens:  serviceTokens,
 		agentStream:    agentStream,
@@ -143,6 +137,16 @@ func newRouteTour(t *testing.T) *routeTour {
 		t.Fatalf("set the last use of the tour's personal tokens: %v", err)
 	}
 	return tour
+}
+
+func tourRouteIndex(served *server) map[string]apiRoute {
+	routes := map[string]apiRoute{}
+	for _, route := range served.routes() {
+		if route.v2Bound() {
+			routes[route.Method+" "+route.Pattern] = route
+		}
+	}
+	return routes
 }
 
 type stampedCIStamps struct{}

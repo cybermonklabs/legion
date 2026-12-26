@@ -28,6 +28,8 @@ type tourRefusal struct {
 	Name   string
 	Change func(t *testing.T, tour *routeTour, request tourRequest) tourRequest
 	Code   apicode.Code
+	// ExplicitResponse requires a response at Code's status, not the operation's default.
+	ExplicitResponse bool
 }
 
 var tourRefusals = map[string][]tourRefusal{
@@ -41,6 +43,13 @@ var tourRefusals = map[string][]tourRefusal{
 	"GET /api/v2/deploy-runs/{id}": {
 		{Name: "an id that is not a positive integer", Change: refusalPath("id", "0"), Code: apicode.RunIDInput},
 		{Name: "no delivery settings", Change: withoutDeliverySettings, Code: apicode.DeliveryNotConfigured},
+	},
+	"PUT /api/v2/going-runs/{id}/plan-review": {
+		{Name: "a personal token cannot approve a plan", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
+	},
+	"PUT /api/v2/going-runs/{id}/reversal": {
+		{Name: "a personal token cannot undo a run", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
+		{Name: "a keyed reversal carrying a JSON body", Change: refusalReversalWithBody, Code: apicode.GoingPlanReviewInput},
 	},
 	"GET /api/v2/source-maps/{file}": {
 		{Name: "a name that is no chunk's map", Change: refusalPath("file", "index-tour.js"), Code: apicode.SourceMapNotFound},
@@ -267,7 +276,7 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 		}
 		t.Run(step.name(), func(t *testing.T) {
 			route := tour.stepRoute(t, step)
-			setup := step.Setup(t, tour)
+			tour, setup := step.setup(t, tour)
 			t.Run("an undeclared query key", func(t *testing.T) {
 				request := setup
 				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
@@ -299,7 +308,12 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 		for _, refusal := range tourRefusals[name] {
 			t.Run(name+": "+refusal.Name, func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				request := refusal.Change(t, tour, step.Setup(t, tour))
+				tour, setup := step.setup(t, tour)
+				request := refusal.Change(t, tour, setup)
+				if refusal.ExplicitResponse && openAPIAt(contract.document, "paths", route.Pattern,
+					strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
+					t.Errorf("%s does not declare a response at %d", name, refusal.Code.Status())
+				}
 				contract.holdRefusal(t, route, tour, request, refusal.Code)
 			})
 		}
@@ -343,6 +357,17 @@ func (contract *tourContract) holdRefusal(t *testing.T, route apiRoute, tour *ro
 	}
 }
 
+func refusalCommandPersonalToken(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	request.As = tourBearer(personalTokenOwnedBy(t, tour.database, commandWitnessAlice, model.ScopePerson, model.ScopeApprove))
+	return request
+}
+
+func refusalReversalWithBody(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	request.Body = map[string]any{}
+	request.Key = "tour-reversal-with-body"
+	return request
+}
 func refusalPath(name, value string) func(*testing.T, *routeTour, tourRequest) tourRequest {
 	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 		request.Path = maps.Clone(request.Path)

@@ -226,6 +226,7 @@ type routeRow struct {
 	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
 	CallerIntrospection bool
 	DelegationRead      bool
+	DeploysScope        bool
 
 	CLI        []cliBinding
 	NoCommand  string
@@ -233,18 +234,20 @@ type routeRow struct {
 
 	BodyLimit routeBodyLimit
 	// spooled (refuseUploadToAClosedIssue).
-	RefusesClosedOwner   bool
-	NoRequestKey         bool
-	CheckRequestKeyOnly  bool
-	NoSession            bool
-	ProjectScopedCallers bool
-	Replay               keyedReplay
-	Reread               keyedReread
-	Resumes              bool
-	RefuseKey            func(http.ResponseWriter, *http.Request, error, json.RawMessage)
-	KeyedFor             func(*http.Request) (keyedRoute, bool)
-	AnswerHoldsSecret    bool
-	DocumentOwner        documentOwnerKind
+	RefusesClosedOwner     bool
+	NoRequestKey           bool
+	CheckRequestKeyOnly    bool
+	NoSession              bool
+	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
+	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	ProjectScopedCallers   bool
+	Replay                 keyedReplay
+	Reread                 keyedReread
+	Resumes                bool
+	RefuseKey              func(http.ResponseWriter, *http.Request, error, json.RawMessage)
+	KeyedFor               func(*http.Request) (keyedRoute, bool)
+	AnswerHoldsSecret      bool
+	DocumentOwner          documentOwnerKind
 }
 
 func (row routeRow) bodyLimit() routeBodyLimit {
@@ -303,7 +306,7 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
 		Scope: declaration.WriteClass, WritesContent: declaration.WritesContent, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative,
 		Shape: declaration.Shape, IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
-		VariesOnAsks: declaration.VariesOnAsks,
+		VariesOnAsks: declaration.VariesOnAsks, DeploysScope: declaration.DeploysScope,
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)
@@ -318,6 +321,9 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 	row.Reread = keyedRereads[name]
 	row.AnswerHoldsSecret = answerHoldsSecret[name]
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
+	if declaration.ResolvesQueryIDPrefix {
+		row.Refusals = []apicode.Refusal{refPrefixAmbiguousRefusal}
+	}
 	return apiRoute{routeRow: row, Version: apiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope}
 }
 
