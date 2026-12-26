@@ -668,9 +668,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 					name, ok := bus.SessionConsumerName(session.id)
 					require.True(t, ok)
 					testnats.AwaitConsumerCopies(t, js, bus.Stream, name, len(cluster.Servers))
-					flush, cancelFlush := clock.WithShownDeadline(testwait.Context(t))
-					defer cancelFlush()
-					require.NoError(t, session.conn.FlushWithContext(flush))
+					require.NoError(t, session.conn.FlushWithContext(testnats.Context(t)))
 					require.NoError(t, registerRollSession(testwait.Context(t), listenerPort, session, measurements, streamID))
 				})
 			}

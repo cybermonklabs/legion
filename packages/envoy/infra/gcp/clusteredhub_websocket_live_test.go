@@ -160,7 +160,6 @@ func websocketTLS(t *testing.T) (string, *tls.Config) {
 	return dir, &tls.Config{RootCAs: roots, ServerName: "nats.internal.example", MinVersion: tls.VersionTLS12}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubWebsocketIdleHandshakeBound(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -178,7 +177,7 @@ func TestClusteredNatsHubWebsocketIdleHandshakeBound(t *testing.T) {
 
 	address, err := url.Parse(server.WebsocketURL())
 	require.NoError(t, err)
-	conn, err := net.DialTimeout("tcp", address.Host, time.Second)
+	conn, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp", address.Host)
 	require.NoError(t, err)
 	defer conn.Close()
 	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
@@ -252,7 +251,7 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	controlWS := mapsCloneWebsocket(ws)
 	delete(controlWS, "no_auth_user")
 	control := websocketServer(t, controlSettings.AuthConf, controlWS, certDir)
-	controlStatic, err := testnats.ConnectSeed(t, control.WebsocketURL()+"/", staticSeed, natsgo.Secure(tlsConfig), natsgo.NoReconnect())
+	controlStatic, err := testnats.ConnectSeed(t, control.WebsocketURL()+"/", staticSeed, natsgo.Secure(tlsConfig), natsgo.Timeout(testwait.UntilGiveUp(t)))
 	require.NoError(t, err, "control: the unmodified static user must connect over WSS")
 	controlStatic.Close()
 	anonymous, err := natsgo.Connect(control.WebsocketURL()+"/", natsgo.Secure(tlsConfig), natsgo.NoReconnect(), natsgo.Timeout(testwait.UntilGiveUp(t)))
@@ -284,7 +283,7 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 		XKeySeedFile: filepath.Join(seedDir, "xkey.seed")}, deps)
 	require.NoError(t, err)
 	t.Cleanup(callout.Close)
-	require.NoError(t, callout.Ready(t.Context()))
+	require.NoError(t, callout.Ready(testwait.Context(t)))
 	legacy, err := natsgo.Connect(server.ClientURL(), natsgo.NoReconnect(), natsgo.Timeout(testwait.UntilGiveUp(t)))
 	require.NoError(t, err, "TCP's anonymous session fallback is unchanged")
 	legacy.Close()
@@ -306,16 +305,18 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	require.Error(t, err, "the websocket must not accept cleartext")
 	require.NotErrorIs(t, err, natsgo.ErrAuthorization, "the cleartext control must fail before authorization")
 
-	_, err = natsgo.Connect(server.WebsocketURL()+"/", natsgo.Secure(tlsConfig), natsgo.NoReconnect(), natsgo.Timeout(testwait.UntilGiveUp(t)), natsgo.Name("anonymous-wss-probe"))
+	_, err = natsgo.Connect(server.WebsocketURL()+"/", natsgo.Secure(tlsConfig), natsgo.NoReconnect(),
+		natsgo.Timeout(testwait.UntilGiveUp(t)), natsgo.Name("anonymous-wss-probe"))
 	requireAuthFailure(t, server, "anonymous-wss-probe", "websocket", err, "anonymous websocket CONNECT")
 
 	for _, probe := range []struct{ seed, name string }{
 		{staticSeed, "static-wss-probe"}, {keys.ServiceSeed, "service-wss-probe"},
 	} {
-		_, err := testnats.ConnectSeed(t, server.WebsocketURL()+"/", probe.seed, natsgo.Secure(tlsConfig), natsgo.NoReconnect(), natsgo.Name(probe.name))
+		_, err := testnats.ConnectSeed(t, server.WebsocketURL()+"/", probe.seed, natsgo.Secure(tlsConfig),
+			natsgo.Timeout(testwait.UntilGiveUp(t)), natsgo.Name(probe.name))
 		requireAuthFailure(t, server, probe.name, "websocket", err, "a configured static key over WSS")
 	}
-	static, err := testnats.ConnectSeed(t, server.ClientURL(), staticSeed, natsgo.NoReconnect())
+	static, err := testnats.ConnectSeed(t, server.ClientURL(), staticSeed, natsgo.Timeout(testwait.UntilGiveUp(t)))
 	require.NoError(t, err, "the same static key must still authenticate over TCP")
 	t.Cleanup(static.Close)
 
@@ -421,7 +422,7 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 		XKeySeedFile: filepath.Join(seedDir, "xkey.seed")}, deps)
 	require.NoError(t, err)
 	t.Cleanup(noFallbackCallout.Close)
-	require.NoError(t, noFallbackCallout.Ready(t.Context()))
+	require.NoError(t, noFallbackCallout.Ready(testwait.Context(t)))
 	revoked.Store(false)
 	noFallbackSession, err := natsgo.Connect(noFallback.WebsocketURL()+"/", natsgo.Secure(tlsConfig),
 		natsgo.UserJWT(func() (string, error) { return "-", nil }, func(nonce []byte) ([]byte, error) {
@@ -430,6 +431,7 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 		}), natsgo.Token(token), natsgo.NoReconnect(), natsgo.Timeout(testwait.UntilGiveUp(t)))
 	require.NoError(t, err, "control: this WSS server admits a callout-authorized session")
 	noFallbackSession.Close()
-	_, err = natsgo.Connect(noFallback.WebsocketURL()+"/", natsgo.Secure(tlsConfig), natsgo.NoReconnect(), natsgo.Timeout(testwait.UntilGiveUp(t)), natsgo.Name("anonymous-no-fallback-probe"))
+	_, err = natsgo.Connect(noFallback.WebsocketURL()+"/", natsgo.Secure(tlsConfig), natsgo.NoReconnect(),
+		natsgo.Timeout(testwait.UntilGiveUp(t)), natsgo.Name("anonymous-no-fallback-probe"))
 	requireAuthFailure(t, noFallback, "anonymous-no-fallback-probe", "websocket", err, "anonymous WSS without a top-level fallback")
 }

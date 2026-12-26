@@ -274,13 +274,23 @@ go_tagged_test(
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
         "//packages/envoy/cmd/listener",
+        "//packages/envoy/cmd/listener:listener_test_identity_armed",
     ],
     deadline = 60,
     env = {"ENVOY_TEST_BINARIES": json.encode({
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-        }],
+        "binaries": [
+            {
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+            },
+            {
+                "flags": [
+                    "-ldflags",
+                    "-X main.identityGiveUpBuild=none",
+                ],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
+            },
+        ],
         "command": "envoy-listener",
     })},
     tag = "natslive",
@@ -309,6 +319,8 @@ go_test_part(
     args = [
         "-test.run",
         anchored([_ROUTE_CHECK_PEERS]),
+        "-test.parallel",
+        "8",
     ],
     shared_inner = True,
     tools = ["clustered_hub"],
@@ -321,6 +333,8 @@ go_test_part(
     args = [
         "-test.run",
         anchored([_ROUTE_CHECK_LOGS]),
+        "-test.parallel",
+        "8",
     ],
     shared = True,
     tools = ["clustered_hub"],
@@ -333,6 +347,8 @@ go_test_part(
     args = [
         "-test.run",
         anchored([_ROUTE_CHECK_CONNECTIONS]),
+        "-test.parallel",
+        "8",
     ],
     shared = True,
     tools = ["clustered_hub"],
