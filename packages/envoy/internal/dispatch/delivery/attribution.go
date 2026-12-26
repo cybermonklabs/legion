@@ -70,7 +70,8 @@ import (
 // read's other inputs (read_inputs_digest, readInputsDigest) folds the version in, so a digest of
 // another version equals no event's. A change to prtext's readings raises prtext.Version, and those
 // inputs are read again from GitHub rather than judged by this rule.
-const AttributionRuleVersion = 18
+// Rule 20 also refreshes stored pull requests to collect the repository and pull request IDs.
+const AttributionRuleVersion = 20
 
 type attributionSource string
 

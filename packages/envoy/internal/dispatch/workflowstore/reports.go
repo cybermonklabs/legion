@@ -155,9 +155,9 @@ func InsertRunReport(ctx context.Context, tx pgx.Tx, receipt report.Receipt) (st
 	var id string
 	err := tx.QueryRow(ctx, `
 		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, return_to, failed_tasks, handoff_id,
-			result_pull_request, pull_repository_id, pull_request_id)
+			result_pull_request, pull_repository_id, pull_request_id, pull_identity_checked)
 		select $1, $2, $3, $4, $5, $6, $7, coalesce($8::text[], '{}'), nullif($9::text, '')::uuid, $10,
-		       pull.repository_id, pull.request_id
+		       pull.repository_id, pull.request_id, true
 		from workflow_run_launches launch
 		left join lateral (
 			select min(p.pull_repository_id) as repository_id, min(p.pull_request_id) as request_id

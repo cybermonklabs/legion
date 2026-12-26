@@ -20,6 +20,7 @@ alter table workflow_merge_inclusions
 
 alter table workflow_run_reports
     drop column pull_repository_id,
+    drop column pull_identity_checked,
     drop column pull_request_id;
 
 alter table pull_request_heads

@@ -1380,7 +1380,7 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 	requirePullProviderIDs(t, ctx, pool, "acme/widgets", 71, 31, 7171)
 
 	if _, err := intake.recordPullRequestHead(ctx, envelope("closed", "true", mergedHead,
-		"2026-02-08T00:00:00Z", nil), 71); err != nil {
+		"2026-02-08T00:00:00Z", map[string]string{"pull_request_id": "7171"}), 71); err != nil {
 		t.Fatalf("record the merged head of an envelope naming no head repository: %v", err)
 	}
 	settled := readHead(t, ctx, pool, "acme/widgets", 71)
@@ -1390,14 +1390,7 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 	if settled.IssueKey == nil || *settled.IssueKey != issue || settled.AttributionSource != "branch" {
 		t.Fatalf("#71 after the merge = %+v, want %s still: an incomplete write deletes no attribution", settled, issue)
 	}
-	var identityCleared bool
-	if err := pool.QueryRow(ctx, `select pull_repository_id is null and pull_request_id is null
-		from pull_request_heads where repo = 'acme/widgets' and number = 71`).Scan(&identityCleared); err != nil {
-		t.Fatal(err)
-	}
-	if !identityCleared {
-		t.Fatal("#71 retained an identity after the incomplete merge envelope")
-	}
+	requirePullProviderIDs(t, ctx, pool, "acme/widgets", 71, 31, 7171)
 	attributed, err := NewAttributor().HeadAttributedTo(ctx, pool, issue, mergedHead)
 	if err != nil || !attributed {
 		t.Fatalf("HeadAttributedTo(%s) at the merged head = %v, %v; want true: a result stands at it",
@@ -1417,11 +1410,11 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 	}
 	fake.handle("GET /repos/acme/widgets/pulls/71", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, map[string]any{
-			"id": 7171, "number": 71, "title": "HEAD-8 the work", "body": "", "html_url": "https://github.com/acme/widgets/pull/71",
+			"id": 7172, "number": 71, "title": "HEAD-8 the work", "body": "", "html_url": "https://github.com/acme/widgets/pull/71",
 			"state": "closed", "merged": true, "merged_at": "2026-02-08T00:00:00Z", "updated_at": "2026-02-08T00:00:00Z",
 			"merge_commit_sha": mergeCommit,
 			"head":             map[string]any{"ref": "legion/HEAD-8", "sha": mergedHead, "repo": map[string]any{"full_name": "acme/widgets"}},
-			"base":             map[string]any{"ref": "main", "repo": map[string]any{"id": 31, "full_name": "acme/widgets"}},
+			"base":             map[string]any{"ref": "main", "repo": map[string]any{"id": 32, "full_name": "acme/widgets"}},
 		})
 	})
 	if err := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor()).reconcilePullRequestHeads(ctx, time.Now()); err != nil {
@@ -1431,9 +1424,41 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 	if read.IssueKey == nil || *read.IssueKey != issue || read.CheckedAt == nil {
 		t.Fatalf("#71 after the pass = %+v, want %s from GitHub's answer, stamped read", read, issue)
 	}
-	requirePullProviderIDs(t, ctx, pool, "acme/widgets", 71, 31, 7171)
+	requirePullProviderIDs(t, ctx, pool, "acme/widgets", 71, 32, 7172)
 	if again, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch); err != nil || len(again) != 0 {
 		t.Fatalf("the stale batch after the pass = %+v, %v; want nothing: the read ends the offer", again, err)
+	}
+}
+
+func TestAnIncompleteObservationKeepsOnlyAProvenPullIdentity(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	for i, tc := range []struct {
+		name                     string
+		repository, pull         int64
+		wantRepository, wantPull int64
+	}{
+		{name: "same pull request", pull: 7171, wantRepository: 31, wantPull: 7171},
+		{name: "recycled repository name", repository: 32, pull: 7171},
+		{name: "different pull request", pull: 7172},
+		{name: "no pull ID", repository: 31},
+		{name: "no IDs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			head := PullRequestHead{Repo: "acme/widgets", Number: 71 + i, HeadSHA: "same-head",
+				HeadRef: "topic", BaseRef: "main", State: "open", PullRepositoryID: 31, PullRequestID: 7171}
+			if _, err := upsertHeadRow(ctx, pool, head); err != nil {
+				t.Fatal(err)
+			}
+			requirePullProviderIDs(t, ctx, pool, head.Repo, head.Number, 31, 7171)
+			head.State = "merged"
+			head.PullRepositoryID, head.PullRequestID = tc.repository, tc.pull
+			applied, err := upsertHeadRow(ctx, pool, head)
+			if err != nil || !applied {
+				t.Fatalf("write the incomplete merge = %v, %v, want applied", applied, err)
+			}
+			requirePullProviderIDs(t, ctx, pool, head.Repo, head.Number, tc.wantRepository, tc.wantPull)
+		})
 	}
 }
 

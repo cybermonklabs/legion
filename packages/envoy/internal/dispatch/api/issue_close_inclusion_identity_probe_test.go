@@ -2,6 +2,8 @@ package api
 
 import (
 	"fmt"
+	"io/fs"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -101,18 +103,73 @@ func TestAVerifiedCloseKeepsTheRepositoryIdentityFromReportAcceptance(t *testing
 	}
 }
 
-func TestAVerifiedCloseWaitsForAnOldOrHalfBoundReportAtTheExactHead(t *testing.T) {
+func TestAVerifiedCloseUsesARefreshedPullForAnUpgradedReceipt(t *testing.T) {
 	t.Parallel()
-	t.Run("old receipt", func(t *testing.T) {
-		t.Parallel()
-		rig := newInclusionCloseRig(t)
-		attempt := rig.setup(t, closeRepo, headCommit, mergeCommit, inclusionPull)
-		seedExec(t, rig.database, "simulate a report accepted before the identity columns existed",
-			`update workflow_run_reports set pull_repository_id = null, pull_request_id = null where run_id = $1`, attempt)
-		wantCloseRefused(t, rig.requestClose(t), apicode.CloseDeliveryMissing, inclusionTask, "not yet known")
-		rig.requireDelivered(t, attempt, false)
-		rig.requireCompares(t, 0)
-	})
+	for _, tc := range []struct {
+		name     string
+		head     string
+		compares int32
+		identity string
+	}{
+		{name: "exact head", head: headCommit, identity: "known"},
+		{name: "earlier report", head: nearHeadCommit, compares: 1, identity: "known"},
+		{name: "missing identity", head: headCommit},
+		{name: "ambiguous identity", head: headCommit, identity: "ambiguous"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newInclusionCloseRig(t)
+			attempt := rig.setup(t, closeRepo, tc.head, mergeCommit, inclusionPull)
+			receipt := rig.upgradeLegacyReceipt(t, attempt)
+			rig.requireAcceptedPullIDs(t, receipt, 0, 0)
+			wantCloseRefused(t, rig.requestClose(t), apicode.CloseDeliveryMissing, inclusionTask, "not yet known")
+			rig.requireCompares(t, 0)
+
+			switch tc.identity {
+			case "known":
+				rig.setRepositoryID(t, closeRepo, inclusionRepoID)
+				wantClosed(t, rig.requestClose(t), closeOutcomeClosed)
+				rig.requireDelivered(t, attempt, true)
+			case "ambiguous":
+				rig.setRepositoryID(t, closeRepo, inclusionRepoID)
+				alternate := strings.ToUpper(closeRepo)
+				writeKnownMergeOnBase(t, rig.database, alternate, inclusionPull, tc.head, rig.issue, "main", mergeCommit)
+				rig.setRepositoryID(t, alternate, inclusionRepoID+10)
+				wantCloseRefused(t, rig.requestClose(t), apicode.CloseDeliveryMissing, inclusionTask, "not yet known")
+				rig.requireDelivered(t, attempt, false)
+			default:
+				rig.requireDelivered(t, attempt, false)
+			}
+			rig.requireCompares(t, tc.compares)
+			rig.requireAcceptedPullIDs(t, receipt, 0, 0)
+		})
+	}
+}
+
+func (rig *inclusionCloseRig) upgradeLegacyReceipt(t *testing.T, attempt string) string {
+	t.Helper()
+	const version = 20261226044647
+	const downPath = "migrations/20261226044647_workflow_merge_inclusions_attempt.down.sql"
+	down, err := fs.ReadFile(store.Migrations(), downPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedExec(t, rig.database, "restore the schema that predates identity columns", string(down))
+	seedExec(t, rig.database, "restore the earlier schema migration history", `delete from schema_migrations where version = $1`, int64(version))
+	var receipt string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select id::text from workflow_run_reports
+		where run_id = $1 and state = 'accepted'`, attempt).Scan(&receipt); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := rig.database.MigrateVersions(t.Context(), nil, []int{version})
+	if err != nil || len(applied) != 1 || applied[0] != version {
+		t.Fatalf("identity upgrade applied %v, %v, want version %d", applied, err, version)
+	}
+	return receipt
+}
+
+func TestAVerifiedCloseWaitsForAHalfBoundReportAtTheExactHead(t *testing.T) {
+	t.Parallel()
 	t.Run("only the repository was observed", func(t *testing.T) {
 		t.Parallel()
 		rig := newInclusionCloseRig(t)

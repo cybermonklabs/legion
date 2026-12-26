@@ -1340,8 +1340,11 @@ func githubPayload(event string, body map[string]any) string {
 			"updated_at":       nestedString(body, "pull_request", "updated_at"),
 			"reason":           stringValue(body["reason"]),
 		}
-		if repositoryID, pullID := githubAuthorityID(nested(body, "pull_request", "base", "repo", "id")), githubAuthorityID(nested(body, "pull_request", "id")); repositoryID != "" && pullID != "" {
-			data["pull_repository_id"], data["pull_request_id"] = repositoryID, pullID
+		if repositoryID := githubAuthorityID(nested(body, "pull_request", "base", "repo", "id")); repositoryID != "" {
+			data["pull_repository_id"] = repositoryID
+		}
+		if pullID := githubAuthorityID(nested(body, "pull_request", "id")); pullID != "" {
+			data["pull_request_id"] = pullID
 		}
 		addPullRequestBody(data, repo, nestedString(body, "pull_request", "body"))
 		if head := mapValue(nested(body, "pull_request", "head")); head != nil {

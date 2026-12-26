@@ -1,5 +1,5 @@
 -- Preserve the repository and pull IDs from the same GitHub observation and bind them at report acceptance.
--- Write both accepted IDs or neither. Older receipts stay unbound and are never backfilled by name.
+-- Earlier writers leave pull_identity_checked false so reads can resolve their receipts after a refresh.
 
 alter table pull_request_heads
     add column pull_repository_id bigint,
@@ -8,6 +8,7 @@ alter table pull_request_heads
 alter table workflow_run_reports
     add column pull_repository_id bigint,
     add column pull_request_id bigint,
+    add column pull_identity_checked boolean not null default false,
     add constraint workflow_run_reports_pull_identity_pair
         check ((pull_repository_id is null) = (pull_request_id is null)) not valid;
 

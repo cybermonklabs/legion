@@ -78,6 +78,7 @@ type TaskAttempt struct {
 	storedDecision   string
 	pullRepositoryID int64
 	pullRequestID    int64
+	identityChecked  bool
 }
 
 func (a *TaskAttempt) LatestLaunch() *AttemptLaunch {
@@ -440,7 +441,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		select r.id::text, r.run_id::text, r.launch, l.session, r.summary, r.verdict, r.commit_id,
 		       coalesce(h.body, ''), r.return_to, r.failed_tasks, r.result_pull_request, coalesce(h.id::text, ''),
 		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.check_serial, 0), coalesce(r.task_decision, ''),
-		       coalesce(r.pull_repository_id, 0), coalesce(r.pull_request_id, 0)
+		       coalesce(r.pull_repository_id, 0), coalesce(r.pull_request_id, 0), r.pull_identity_checked
 		from workflow_run_reports r join workflow_run_launches l using (issue_key, run_id, launch)
 		left join handoffs h on h.id = r.handoff_id
 		where r.issue_key = $1 and r.state in ('accepted', 'applied') order by r.seq`, func(row pgx.Rows) error {
@@ -448,8 +449,10 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		var launch, serial int64
 		var decision string
 		var repositoryID, pullID int64
+		var identityChecked bool
 		if err := row.Scan(&r.ID, &r.Run, &launch, &r.Session, &r.Summary, &r.Verdict, &r.Commit, &r.Body, &r.ReturnTo,
-			&r.FailedTasks, &r.PullRequest, &r.HandoffID, &r.HandoffVersion, &r.Status, &r.Reason, &serial, &decision, &repositoryID, &pullID); err != nil {
+			&r.FailedTasks, &r.PullRequest, &r.HandoffID, &r.HandoffVersion, &r.Status, &r.Reason, &serial, &decision, &repositoryID, &pullID,
+			&identityChecked); err != nil {
 			return err
 		}
 		r.Launch = uint64(launch)
@@ -457,6 +460,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 			a.Report, a.Decision, a.CheckSerial = &r, decision, serial
 			a.storedDecision = decision
 			a.pullRepositoryID, a.pullRequestID = repositoryID, pullID
+			a.identityChecked = identityChecked
 		}
 		return nil
 	}); err != nil {
@@ -648,7 +652,13 @@ func (w *TaskWorkflow) ReportedPull(attempt *TaskAttempt) *TaskPull {
 }
 
 func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
-	if attempt == nil || attempt.pullRepositoryID <= 0 || attempt.pullRequestID <= 0 {
+	if attempt == nil || attempt.Report == nil {
+		return nil
+	}
+	if attempt.pullRepositoryID <= 0 || attempt.pullRequestID <= 0 {
+		if !attempt.identityChecked && attempt.pullRepositoryID == 0 && attempt.pullRequestID == 0 {
+			return w.legacyDeliveryPull(attempt)
+		}
 		return nil
 	}
 	var match *TaskPull
@@ -664,6 +674,25 @@ func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
 	return match
 }
 
+func (w *TaskWorkflow) legacyDeliveryPull(attempt *TaskAttempt) *TaskPull {
+	reported := attempt.ResultPullRequest()
+	if reported == nil || attempt.Report.Commit == "" {
+		return nil
+	}
+	var match *TaskPull
+	for i := range w.PullRequests {
+		pull := &w.PullRequests[i]
+		if pull.Number != reported.Number || !strings.EqualFold(pull.Repository, reported.Repository) {
+			continue
+		}
+		if match != nil || pull.repositoryID <= 0 || pull.pullRequestID <= 0 {
+			return nil
+		}
+		match = pull
+	}
+	return match
+}
+
 func (attempt *TaskAttempt) ResultPullRequest() *report.ResultPullRequest {
 	if attempt.Report == nil {
 		return nil
@@ -671,8 +700,10 @@ func (attempt *TaskAttempt) ResultPullRequest() *report.ResultPullRequest {
 	if output := attempt.Report.PullRequest; output != nil {
 		return output
 	}
-	if launch := attempt.LatestLaunch(); launch != nil && launch.Placement != nil && launch.Placement.PullRequest > 0 {
-		return &report.ResultPullRequest{Repository: launch.Placement.Repository, Number: launch.Placement.PullRequest}
+	for _, launch := range attempt.Launches {
+		if uint64(launch.Number) == attempt.Report.Launch && launch.Placement != nil && launch.Placement.PullRequest > 0 {
+			return &report.ResultPullRequest{Repository: launch.Placement.Repository, Number: launch.Placement.PullRequest}
+		}
 	}
 	return nil
 }

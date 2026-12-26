@@ -27,6 +27,10 @@ body: >-
   pull request head contains it and Dispatch confirms the protected merge. Dispatch keys the
   answer by repository name and ID, pull request number and ID, accepted attempt and report IDs,
   reported commit, finalized head, and protected merge commit.
+  A report accepted by an earlier Dispatch build can use a refreshed pull request when exactly
+  one attributed row matches its repository and pull request number and holds both IDs.
+  An incomplete GitHub observation preserves a stored pair when its pull ID identifies the same
+  pull request and any repository ID it carries agrees.
 time: 2026-12-25T05:45:52Z
 custom:
   Issue: INFRA-3570
