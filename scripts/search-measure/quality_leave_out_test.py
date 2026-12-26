@@ -1,5 +1,6 @@
 """The gate leaves out of its scoring each query a measurement scored, by id or by folded text."""
 
+import gzip
 import hashlib
 import io
 import itertools
@@ -25,6 +26,8 @@ from quality_set_test import CLASS_RULE, ISSUE, ITEM, agent, context, data, head
 from score_set import main
 
 BAD = "issue:ACME-2"
+COMMIT = "a" * 40
+CHANGED_COMMIT = "b" * 40
 RULING_CASES = "INFRA-8556/ruling-search-cases.json@1"
 RULING_INDEX = "/api/v1/issues/INFRA-8556/artifacts"
 RULING_FILE = f"{RULING_INDEX}/ruling-search-cases-json/versions/1"
@@ -187,8 +190,8 @@ class LeaveOutGateTest(unittest.TestCase):
                 self.paths[side, mode] = path
                 self.run_options.extend((f"--{side}-{suffix}", str(path)))
 
-    def gate(self, *extras, status=0):
-        args = ["gate", "--issue", CHANGE, "--commit", "deadbeef", "--set-issue", ISSUE,
+    def gate(self, *extras, status=0, commit=COMMIT):
+        args = ["gate", "--issue", CHANGE, "--commit", commit, "--set-issue", ISSUE,
                 "--cache", str(self.root / "cache"), "--model-under-test", "none",
                 "--no-judge", "--aim", "short", *self.run_options, *extras]
         out, err = io.StringIO(), io.StringIO()
@@ -197,7 +200,17 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertEqual(result, status, err.getvalue() + out.getvalue())
         return out.getvalue(), err.getvalue()
 
-    def version_three(self):
+    def assert_hidden(self, values, out, err):
+        for hidden in values:
+            self.assertNotIn(hidden, out + err)
+            for artifact, versions in self.records.items():
+                self.assertNotIn(hidden, "/".join(artifact))
+                for content in versions:
+                    if artifact[-1].endswith(".gz"):
+                        content = gzip.decompress(content)
+                    self.assertNotIn(hidden.encode(), content)
+
+    def version_three(self, *, prompt_name=None):
         by_id, by_wording = self.held[:2]
         tuning_left, _ = self.tuning
         rows = [agent(qid, pool={ITEM: 3, BAD: 0}) for qid in self.ids]
@@ -209,12 +222,15 @@ class LeaveOutGateTest(unittest.TestCase):
         rows.append(people)
         self.client.set_rows(rows)
         prefix = f"/api/v1/issues/{ISSUE}/artifacts"
+        meta = header(3)
+        if prompt_name is not None:
+            meta["judge_prompt"] = prompt_name
         self.client.routes[f"{prefix}/set-v1-jsonl-gz/versions/1"] = data(agent("older", text="shipping cart"))
         self.client.routes[f"{prefix}/set-v2-jsonl-gz/versions/1"] = data(
             *(dict(agent(qid, text="parcel conveyor"), context=context()) for qid in (by_id, tuning_left)),
             meta=header(2))
         self.client.routes[f"{prefix}/set-v3-jsonl-gz/versions/1"] = data(
-            *(sourced(row) for row in rows), meta=header(3))
+            *(sourced(row) for row in rows), meta=meta)
         self.client.routes[RULING_INDEX] = [
             {"kind": "file", "slug": "ruling-search-cases-json", "name": "ruling-search-cases.json",
              "versions": [{"number": 1}, {"number": 2}]}]
@@ -435,6 +451,75 @@ class LeaveOutGateTest(unittest.TestCase):
                 self.assertNotIn(held_id, err)
                 self.assertEqual(self.records, {})
 
+    def test_v3_gate_refuses_raw_commit_before_reads_or_writes(self):
+        self.version_three()
+        hidden = "synthetic private commit wording"
+        out, err = self.gate(status=1, commit=hidden)
+        self.assertIn("--commit", err)
+        self.assertEqual(self.client.reads, [])
+        self.assertEqual(self.records, {})
+        self.assert_hidden([hidden], out, err)
+
+    def test_v3_gate_rejects_unknown_second_judge_argument_and_sample(self):
+        self.version_three()
+        prefix = f"/api/v1/issues/{ISSUE}/artifacts"
+        self.client.routes[prefix].append(
+            {"kind": "file", "slug": "judge2-sample-v3-jsonl", "name": "judge2-sample-v3.jsonl",
+             "versions": [{"number": 1}]})
+        for hidden in ("synthetic private judge wording", "openai/gpt-synthetic-private-judge"):
+            for from_sample in (False, True):
+                with self.subTest(model=hidden, from_sample=from_sample):
+                    self.client.routes[f"{prefix}/judge2-sample-v3-jsonl/versions/1"] = (
+                        json.dumps({"pair": f"{self.tuning[-1]}|{ITEM}", "score": 3,
+                                    "model": hidden if from_sample else OTHER_MODEL}).encode())
+                    flags = () if from_sample else ("--second-judge", hidden)
+                    out, err = self.gate(*flags, status=1)
+                    self.assertIn("stored second judge" if from_sample else "--second-judge", err)
+                    self.assertIn("known judge model", err)
+                    self.assertEqual(self.records, {})
+                    self.assert_hidden([hidden], out, err)
+
+    def test_v3_gate_labels_set_judge_with_header_hash_and_never_the_prompt_name(self):
+        hidden = "private-prompt-wording.md"
+        self.version_three(prompt_name=hidden)
+        out, err = self.gate()
+        identity = "claude-opus-5-5@6288ad93f06f"
+        self.assertEqual(err, "")
+        self.assertIn(f"Judge {identity}:", out)
+        record = json.loads(self.records[CHANGE, GATE_RECORD][-1])
+        self.assertEqual(record["numbers"]["judge"], identity)
+        self.assert_hidden([hidden], out, err)
+
+    def test_v3_gate_refuses_malformed_prompt_lookup_without_echoing_it(self):
+        hidden = "synthetic private prompt wording.md"
+        self.version_three(prompt_name=hidden)
+        out, err = self.gate(status=1)
+        self.assertIn("judge_prompt", err)
+        self.assertEqual(self.records, {})
+        self.assert_hidden([hidden], out, err)
+
+    def test_v3_gate_masks_invalid_tuning_ids_in_reports_and_aggregate_records(self):
+        hidden = next(value for index in itertools.count()
+                      if not held_out(value := f"synthetic private query ID {index}"))
+        self.tuning[-1] = self.ids[-1] = hidden
+        self.version_three()
+        write_saved_run(self.paths["change", "full"], {"mode": "full", "set_version": 3}, [
+            answer(qid, requests=[request(status=503)]) if qid == hidden else answer(qid, ITEM)
+            for qid in self.ids
+        ])
+        out, err = self.gate()
+        self.assertTrue(any(name.endswith(".jsonl.gz") for _, name in self.records))
+        self.assertEqual(err, "")
+        self.assertIn("Scored tuning query IDs: <invalid query ID>", out)
+        self.assertIn("change failed queries, tuning: <invalid query ID>", out)
+        self.assertIn("Lost first relevant hit, tuning: <invalid query ID>", out)
+        content = self.records[CHANGE, GATE_RECORD][-1]
+        numbers = json.loads(content)["numbers"]["modes"]["full"]
+        self.assertEqual(numbers["failed_queries"]["change"]["tuning"], ["<invalid query ID>"])
+        self.assertEqual(numbers["lost_first_relevant_hit"]["tuning"], ["<invalid query ID>"])
+        self.assertNotIn(hidden.encode(), content)
+        self.assertNotIn(hidden, out + err)
+
     def test_v3_gate_keeps_successful_caller_labels_out_of_reports_and_artifacts(self):
         self.version_three()
         hidden_case, hidden_step = "synthetic-cases-label", "synthetic-step-label"
@@ -443,20 +528,61 @@ class LeaveOutGateTest(unittest.TestCase):
              "versions": [{"number": 1}]})
         self.client.routes[f"{RULING_INDEX}/custom-cases-json/versions/1"] = json.dumps(
             {"cases": [{"id": "X1", "queries": [{"q": "synthetic custom fixture"}]}]}).encode()
-        step = f"{hidden_step}={self.paths['change', 'full']},{self.paths['change', 'keywords_only']}"
-        out, err = self.gate("--leave-out-cases", f"INFRA-8556/{hidden_case}.json@1", "--step", step)
+        steps = []
+        for mode in MODES:
+            path = self.root / f"private-{mode}.gz"
+            write_saved_run(path, {"label": hidden_step, "mode": mode, "set_version": 3,
+                                   "commit": CHANGED_COMMIT, "settings": {"private": hidden_case}},
+                            [answer(qid, BAD, ITEM) if qid == self.held[0] else answer(qid, ITEM)
+                             for qid in self.ids])
+            steps.append(str(path))
+        step = f"{hidden_step}={','.join(steps)}"
+        for path in steps:
+            rows = [json.loads(row) for row in gzip.decompress(Path(path).read_bytes()).splitlines()]
+            rows[1]["requests"][0].update(error=hidden_case, degraded=hidden_step)
+            write_saved_run(Path(path), rows[0]["saved_run"], rows[1:])
+        out, err = self.gate("--leave-out-cases", f"INFRA-8556/{hidden_case}.json@1", "--step", step,
+                             commit=CHANGED_COMMIT)
         self.assertEqual(err, "")
         record = json.loads(self.records[CHANGE, GATE_RECORD][-1])
+        self.assertEqual(record["commit"], CHANGED_COMMIT)
         self.assertEqual(record["numbers"]["leave_out"]["sources"], ["leave-out cases file 1 (1 queries)"])
         self.assertEqual(list(record["numbers"]["steps"]), ["step-1"])
         self.assertIn("step-1: full", out)
-        for hidden in (hidden_case, hidden_step):
-            self.assertNotIn(hidden, out + err)
-            for artifact, versions in self.records.items():
-                self.assertNotIn(hidden, "/".join(artifact))
-                for content in versions:
-                    if artifact[-1].endswith(".json"):
-                        self.assertNotIn(hidden.encode(), content)
+        self.assertEqual(set(self.records), {(CHANGE, GATE_RECORD)} | {
+            (ISSUE, f"answers-gate-{CHANGE.lower()}-{side}-{mode}.jsonl.gz")
+            for side in ("main", "change", "step-1") for mode in MODES
+        })
+        for mode in MODES:
+            key = ISSUE, f"answers-gate-{CHANGE.lower()}-step-1-{mode}.jsonl.gz"
+            [payload] = self.records[key]
+            head, first, *_ = map(json.loads, gzip.decompress(payload).splitlines())
+            self.assertEqual(head["saved_run"]["commit"], CHANGED_COMMIT)
+            self.assertEqual(head["saved_run"]["label"], "step-1")
+            self.assertEqual(first["id"], self.held[0])
+            self.assertEqual(first["results"], answer(self.held[0], BAD, ITEM)["results"])
+        self.assert_hidden([hidden_case, hidden_step], out, err)
+
+    def test_v3_score_uses_numbered_run_labels_in_reports_and_uploads(self):
+        self.version_three()
+        self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts"].append(
+            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"})
+        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
+        out, err = io.StringIO(), io.StringIO()
+        first, second = "private-score-before", "private-score-after"
+        with redirect_stdout(out), redirect_stderr(err):
+            status = main(["score", "--set-issue", ISSUE, "--model-under-test", "none", "--no-judge",
+                           "--cache", str(self.root / "cache"), "--run", f"{first}={self.paths['main', 'full']}",
+                           "--run", f"{second}={self.paths['change', 'full']}", "--compare", second, first])
+        self.assertEqual(status, 0, err.getvalue())
+        self.assertIn("Paired difference: run 1 minus run 2", out.getvalue())
+        self.assertEqual(set(self.records), {(ISSUE, "answers-run-1.jsonl.gz"), (ISSUE, "answers-run-2.jsonl.gz")})
+        for index in (1, 2):
+            [payload] = self.records[ISSUE, f"answers-run-{index}.jsonl.gz"]
+            header, first_row, *_ = map(json.loads, gzip.decompress(payload).splitlines())
+            self.assertEqual(header["saved_run"]["label"], f"run-{index}")
+            self.assertEqual(first_row["results"], answer(self.ids[0], ITEM)["results"])
+        self.assert_hidden([first, second], out.getvalue(), err.getvalue())
 
     def test_v3_gate_reports_invalid_options_without_echoing_caller_values(self):
         self.version_three()
@@ -491,7 +617,7 @@ class LeaveOutGateTest(unittest.TestCase):
         hidden = "P003"
         err = io.StringIO()
         with redirect_stderr(err), self.assertRaises(SystemExit) as refused:
-            main(["gate", "--issue", CHANGE, "--commit", "deadbeef", "--leave-out-set-version", hidden])
+            main(["gate", "--issue", CHANGE, "--commit", COMMIT, "--leave-out-set-version", hidden])
         self.assertEqual(refused.exception.code, 2)
         self.assertIn("--leave-out-set-version", err.getvalue())
         self.assertNotIn(hidden, err.getvalue())
@@ -500,7 +626,7 @@ class LeaveOutGateTest(unittest.TestCase):
         hidden = person("P003")["text"]
         err = io.StringIO()
         with redirect_stderr(err):
-            status = main(["gate", "--issue", CHANGE, "--commit", "deadbeef", "--model-under-test", hidden])
+            status = main(["gate", "--issue", CHANGE, "--commit", COMMIT, "--model-under-test", hidden])
         self.assertEqual(status, 1)
         self.assertIn("--model-under-test row 1:", err.getvalue())
         self.assertNotIn(hidden, err.getvalue())
@@ -571,7 +697,13 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertNotIn("older", err)
         self.assertEqual(self.records, {})
 
-    def test_v3_gate_reports_stored_refusals_without_echoing_their_reasons(self):
+    def test_v3_gate_reports_only_unjudged_counts_without_echoing_the_stored_reason(self):
+        self.assert_stored_judgment_report("unjudged", 1, 0)
+
+    def test_v3_gate_reports_safe_stored_refusal_attribution(self):
+        self.assert_stored_judgment_report("refused", 0, 1)
+
+    def assert_stored_judgment_report(self, category, unjudged, refused):
         self.version_three()
         self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts"].append(
             {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"})
@@ -583,16 +715,20 @@ class LeaveOutGateTest(unittest.TestCase):
         write_saved_run(path, {"mode": "full", "set_version": 3}, [
             answer(qid, ITEM, extra) if qid == tuning else answer(qid, ITEM) for qid in self.ids])
         judgments = self.root / "judgments.jsonl"
-        row = {"query": tuning, "item": extra, "grade": None, "refused": f"{held['id']} {held['text']}",
+        row = {"query": tuning, "item": extra, "grade": None, category: f"{held['id']} {held['text']}",
                "at": header(3)["frozen_at"], "model": header(3)["judge_model"], "prompt": JudgePrompt.parse(PROMPT).hash}
         judgments.write_text(json.dumps(row) + "\n", encoding="utf-8")
         out, err = self.gate("--judgments", str(judgments))
         self.assertEqual(err, "")
-        self.assertIn("0 judge calls; 0 unjudged pairs; 1 refused pairs", out)
-        self.assertIn("refused pairs, tuning: 1", out)
-        self.assertIn(f"refused tuning pair {tuning}|{extra}", out)
-        self.assertNotIn(held["id"], out)
-        self.assertNotIn(held["text"], out)
+        self.assertIn(f"0 judge calls; {unjudged} unjudged pairs; {refused} refused pairs", out)
+        self.assertIn(f"{category} pairs, tuning: 1", out)
+        self.assertIn(f"{category} tuning pair {tuning}|{extra}", out)
+        self.assertTrue(self.records)
+        statistics = json.loads(self.records[CHANGE, GATE_RECORD][-1])["numbers"]["judge_stats"]
+        self.assertEqual((statistics["calls"], statistics["unjudged"], statistics["refused"]), (0, unjudged, refused))
+        self.assert_hidden([held["text"]], out, err)
+        self.assertNotIn(held["id"], out + err)
+        self.assertNotIn(held["id"].encode(), self.records[CHANGE, GATE_RECORD][-1])
 
     def test_gate_hides_ids_when_a_v3_header_uses_an_older_artifact_name(self):
         qid = self.held[0]
@@ -644,6 +780,23 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertIn("cannot show a held-out prompt", err.getvalue())
         self.assertNotIn("P003", err.getvalue())
         self.assertEqual(out.getvalue(), "")
+
+    def test_v3_read_set_reports_prompt_identity_without_previewing_query_wording(self):
+        self.version_three()
+        qid = self.tuning[0]
+        hidden = "synthetic prompt wording probe"
+        prefix = f"/api/v1/issues/{ISSUE}/artifacts"
+        self.client.routes[f"{prefix}/set-v3-jsonl-gz/versions/1"] = data(
+            sourced(agent(qid, text=hidden)), meta=header(3))
+        self.client.routes[prefix].append({"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"})
+        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
+        out, err = io.StringIO(), io.StringIO()
+        with patch("quality_dispatch.ReadOnlyDispatch", return_value=self.client):
+            with redirect_stdout(out), redirect_stderr(err):
+                status = main(["read-set", "--issue", ISSUE, "--show-prompt", qid])
+        self.assertEqual(status, 0, err.getvalue())
+        self.assertEqual(out.getvalue(), f"Prompt hash for {qid}: {header(3)['judge_prompt_hash']}\n")
+        self.assert_hidden([hidden], out.getvalue(), err.getvalue())
 
     def test_v4_gate_uses_v2_and_pinned_cases_without_requiring_an_earlier_v3(self):
         excluded = self.version_three()
@@ -703,6 +856,7 @@ class LeaveOutGateTest(unittest.TestCase):
         self.addCleanup(copy.doCleanups)
         original_run = copy.runner.run
         judges = copy_run_test.PLACEMENT_JUDGES
+        scorer_out = []
 
         def invoke(argv, **options):
             if Path(argv[1]).name != "score_set.py":
@@ -718,6 +872,7 @@ class LeaveOutGateTest(unittest.TestCase):
             with redirect_stdout(out), redirect_stderr(err):
                 status = main([*argv[2:], "--no-judge", "--cache", str(self.root / "cache")])
             self.assertEqual(err.getvalue(), "")
+            scorer_out.append(out.getvalue())
             return SimpleNamespace(returncode=status, stdout=out.getvalue())
 
         request = copy_run_test.spec(
@@ -730,10 +885,12 @@ class LeaveOutGateTest(unittest.TestCase):
             self.assertEqual(copy.invoke(request, client=self.client), 0, copy.error)
         check.assert_called_once()
         self.assertEqual({field: check.call_args.kwargs.get(field) for field in judges}, judges)
-        self.assert_default_sources("\n".join(copy.out) + "\n", excluded)
+        [nested] = scorer_out
+        self.assert_default_sources(nested, excluded)
+        self.assertNotIn("Scored held-out queries:", "\n".join(copy.out))
         [receipt] = [json.loads(content) for _, name, content in copy.uploads
                      if name.startswith("copy-run-") and name != "copy-run-times.json"]
-        self.assertEqual(receipt["gate"]["steps"], {"step-1": "extra"})
+        self.assertEqual(receipt["gate"]["steps"], {"step-1": "build 3"})
         self.assertNotIn("synthetic-private-step", "\n".join(copy.out) + json.dumps(receipt))
 
     def test_gate_reads_the_list_prints_and_records_the_scored_count_and_hash(self):

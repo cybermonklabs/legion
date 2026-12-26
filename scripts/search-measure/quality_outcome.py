@@ -3,9 +3,10 @@
 from datetime import datetime, timezone
 from statistics import mean
 
+from quality_output import PublicOutput, choice, message, phrase
 from quality_run import MODES, baseline_label, standing_request
-from quality_score import (TOP, UngradedItems, boot_ci, bootstrap_summary, format_failed_counts, prepare_rankings,
-                           print_run_details, score_runs)
+from quality_score import (TOP, UngradedItems, boot_ci, bootstrap_summary, prepare_rankings, print_run_details,
+                           public_failed_counts, query_half_summary, score_runs, tuning_ids_text)
 from quality_set import item_key
 
 BASELINE_CUT = datetime(2026, 11, 23, 20, 57, tzinfo=timezone.utc)
@@ -42,14 +43,16 @@ def date_exclusions(later, items, keep_item):
 
 
 def _percent(share):
-    return f"{100 * share:.3g}%"
+    return message("{:.3g}%", 100 * share)
 
 
-def _difference(values, seed, scale=1, unit=""):
+def _difference(values, seed, scale=1, *, percentage_points=False):
     if not values:
-        return "n/a (n=0)"
+        return phrase("n/a (n=0)")
     estimate, lo, hi = boot_ci(values, seed=seed)
-    return f"{estimate * scale:+.3f}{unit} [95% CI {lo * scale:+.3f}, {hi * scale:+.3f}]{unit} (n={len(values)})"
+    unit = phrase(" pp") if percentage_points else phrase("")
+    return message("{:+.3f}{} [95% CI {:+.3f}, {:+.3f}]{} (n={})",
+                   estimate * scale, unit, lo * scale, hi * scale, unit, len(values))
 
 
 def _misses(ids, baseline, later, agent, seed):
@@ -58,20 +61,21 @@ def _misses(ids, baseline, later, agent, seed):
     a, b, size = sum(before), sum(after), len(ids)
     changes = [right - left for left, right in zip(before, after, strict=True)]
     if agent and not size:
-        return "No relevant item in top 3: baseline 0 of 0 (n/a), later 0 of 0 (n/a), target n/a, paired difference n/a"
+        return phrase("No relevant item in top 3: baseline 0 of 0 (n/a), later 0 of 0 (n/a), target n/a, paired difference n/a")
     if agent:
 
         target = _percent(a / (2 * size))
         met = 2 * b <= a
-        counts = f"baseline {a} of {size} ({_percent(a / size)}), later {b} of {size} ({_percent(b / size)})"
-        difference = _difference(changes, seed, scale=100, unit=" pp")
+        counts = message("baseline {} of {} ({}), later {} of {} ({})", a, size, _percent(a / size),
+                         b, size, _percent(b / size))
+        difference = _difference(changes, seed, scale=100, percentage_points=True)
     else:
         target = a // 2
         met = b <= target
-        counts = f"baseline {a} of {size}, later {b} of {size}"
+        counts = message("baseline {} of {}, later {} of {}", a, size, b, size)
         difference = _difference(changes, seed, scale=size)
-    return (f"No relevant item in top 3: {counts}, target {target} ({'met' if met else 'not met'}), "
-            f"paired difference {difference}")
+    return message("No relevant item in top 3: {}, target {} ({}), paired difference {}",
+                   counts, target, phrase("met") if met else phrase("not met"), difference)
 
 
 def _ndcg(ids, baseline, later, measure, seed):
@@ -81,10 +85,11 @@ def _ndcg(ids, baseline, later, measure, seed):
 
     def estimate(values):
         known = [value for value in values if value is not None]
-        return f"{mean(known):.2f} (n={len(known)})" if known else "n/a (n=0)"
+        return message("{:.2f} (n={})", mean(known), len(known)) if known else phrase("n/a (n=0)")
 
-    return (f"{measure}: baseline {estimate(before)}, later {estimate(after)}, "
-            f"paired difference {_difference(pairs, seed)}")
+    return message("{}: baseline {}, later {}, paired difference {}",
+                   choice(measure, ("nDCG@10", "nDCG@10 (stored)")), estimate(before), estimate(after),
+                   _difference(pairs, seed))
 
 
 def _print_failed_queries(label, failed_queries):
@@ -117,17 +122,29 @@ def report_outcome(query_set, version_one, runs, judge_id, grades, *, run_remova
     if missing:
         raise UngradedItems(missing)
 
+    writer = PublicOutput(print)
+    protected = query_set.version >= 3
     reruns = sorted(line["id"] for line in runs[baseline_label("full")].lines
                     if len(line["requests"]) == 2 and standing_request(line) is not None)
-    print(f"Baseline full_rerun used: {', '.join(reruns) or 'none'}")
-    print(f"{bootstrap_summary(query_set.version, seed)}, 95% paired intervals")
+    if protected:
+        summary = query_half_summary(query_set, reruns)
+        writer.line(message("Baseline full_rerun used, tuning: {}", tuning_ids_text(summary["tuning"])))
+        writer.line(message("Baseline full_rerun used, held-out: {}", summary["held_out"]))
+    else:
+        print(f"Baseline full_rerun used: {', '.join(reruns) or 'none'}")
+    writer.line(message("{}, 95% paired intervals", bootstrap_summary(query_set.version, seed)))
     for mode in MODES:
-        sides = {"baseline": scored[baseline_label(mode)], "later": scored[later_label(mode)]}
+        sides = {phrase("baseline"): scored[baseline_label(mode)], phrase("later"): scored[later_label(mode)]}
         before, after = (side.per_query for side in sides.values())
-        print(f"Mode: {mode}")
+        writer.line(message("Mode: {}", choice(mode, MODES)))
         for label, side in sides.items():
-            print_run_details(label, side.degraded, side.agreement)
-            _print_failed_queries(label, side.failed_queries)
+            print_run_details(label, side.degraded, side.agreement, out=writer)
+            if protected:
+                summary = query_half_summary(query_set, side.failed_queries)
+                writer.line(message("  {} failed queries, tuning: {}", label, tuning_ids_text(summary["tuning"])))
+                writer.line(message("  {} failed queries, held-out: {}", label, summary["held_out"]))
+            else:
+                _print_failed_queries(label, side.failed_queries)
         for part in "abc":
             rows = [query for query in query_set.queries if query.part == part]
             if not rows:
@@ -135,13 +152,15 @@ def report_outcome(query_set, version_one, runs, judge_id, grades, *, run_remova
             for half, subset in (("whole", rows), ("held-out", [query for query in rows if query.held_out])):
                 ids = [query.id for query in subset]
                 miss_ids = [qid for qid in ids if part != "a" or qid in eligible]
-                failed = format_failed_counts((label, sum(qid in side.failed_queries for qid in ids))
+                failed = public_failed_counts((label, sum(qid in side.failed_queries for qid in ids))
                                               for label, side in sides.items())
-                print(f"Part ({part}) {half}:")
-                print(f"  {_misses(miss_ids, before, after, part == 'a', seed)}; {failed}")
+                writer.line(message("Part ({}) {}:", choice(part, ("a", "b", "c")), choice(half, ("whole", "held-out"))))
+                writer.line(message("  {}; {}", _misses(miss_ids, before, after, part == "a", seed), failed))
                 for measure in ("nDCG@10", "nDCG@10 (stored)"):
-                    print(f"  {_ndcg(ids, before, after, measure, seed)}; {failed}")
+                    writer.line(message("  {}; {}", _ndcg(ids, before, after, measure, seed), failed))
 
+    if protected:
+        return
     bar = rankings.ranked[later_label("full")].get(REFERENCE_BAR_QUESTION_ID, [])
     grade = grades.get((REFERENCE_BAR_QUESTION_ID, bar[0][0]), None) if bar else "no result"
     print(f"{REFERENCE_BAR_QUESTION_ID} first later full-search result: {'unjudged' if grade is None else grade}")

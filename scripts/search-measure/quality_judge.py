@@ -20,6 +20,7 @@ from dispatch_read import NoRedirect, SEARCH_USER_AGENT
 from quality_dispatch import write_artifact
 from quality_run import read_search_token, standing_request, valid_server_url
 from quality_score import TOP, ScoreRefused, merge_candidate, weighted_kappa
+from quality_output import OutputRefused, PublicOutput, choice, fields, message, model as public_model, phrase, prompt_hash
 from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, diagnostic_id, diagnostic_item_key, item_key,
                          jsonl_object_lines, with_diagnostics)
 
@@ -250,8 +251,8 @@ def kappa_text(first, second):
     pairs = [(first[pair], grade) for pair, grade in second.items()
              if grade is not None and first.get(pair) is not None]
     kappa = weighted_kappa([left for left, _ in pairs], [right for _, right in pairs])
-    value = "n/a" if kappa is None else f"{kappa:.3f}"
-    return f"linear weighted kappa {value} over {len(pairs)} pairs"
+    value = phrase("n/a") if kappa is None else message("{:.3f}", kappa)
+    return message("linear weighted kappa {} over {} pairs", value, len(pairs))
 
 
 def _read_judgments(data, model, prompt_hash, *, label="judgments", blind_gate=False):
@@ -364,7 +365,8 @@ class IssueJudgments:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / judge.filename
             _write_judgments(path, judgments)
-            write_artifact(self.artifacts.issue, judge.filename, path, token=token)
+            options = {"quiet": True} if self.blind_gate else {}
+            write_artifact(self.artifacts.issue, judge.filename, path, token=token, **options)
 
 
 class KeptJudgments:
@@ -391,7 +393,10 @@ class KeptJudgments:
     def write(self, judge, judgments, token, graded):
         self.directory.mkdir(parents=True, exist_ok=True)
         _write_judgments(self.target(judge), judgments)
-        print(f"Kept {graded} new grades in {self.target(judge)}; nothing uploaded (--no-save)")
+        if self.issue.blind_gate:
+            PublicOutput(print).line(message("Kept {} new grades locally; nothing uploaded (--no-save)", graded))
+        else:
+            print(f"Kept {graded} new grades in {self.target(judge)}; nothing uploaded (--no-save)")
 
 
 @dataclass(frozen=True)
@@ -410,6 +415,13 @@ class JudgingSetup:
     blind_gate: bool = False
 
 
+def _known_judge(value, field):
+    try:
+        return public_model(value, field)
+    except OutputRefused as error:
+        raise with_diagnostics(error, Diagnostic(field, "expected a known judge model")) from None
+
+
 def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, second_judge=None, models_under_test,
                   no_judge=False, gateway_url=None, gateway_token_file=None, workers=DEFAULT_WORKERS,
                   sample_data=None, set_issue=None, blind_gate=False):
@@ -423,8 +435,18 @@ def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, 
     meta = query_set.meta
     issue = artifacts.issue if artifacts is not None else set_issue
     set_model = meta["judge_model"]
-    model = judge_model or set_model
+    model = set_model if judge_model is None else judge_model
+    if blind_gate:
+        _known_judge(set_model, "set judge")
+        _known_judge(model, "--judge-model")
+        if second_judge is not None:
+            _known_judge(second_judge, "--second-judge")
     set_prompt = meta["judge_prompt"]
+    if blind_gate:
+        prompt_hash(meta.get("judge_prompt_hash"))
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.md", set_prompt):
+            reason = "expected a Markdown document basename"
+            raise with_diagnostics(ScoreRefused(reason), Diagnostic("judge_prompt", reason))
     prompt_name = set_prompt if judge_prompt is None else judge_prompt
     if artifacts is None and prompt_name != set_prompt:
         raise ScoreRefused(f"cannot use judge prompt {prompt_name!r} without the set's artifacts")
@@ -437,6 +459,8 @@ def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, 
         sample_data = artifacts.read_sample(query_set)
     sample_model, sample = sample_grades(sample_data, query_set=query_set, blind_gate=blind_gate)
     from_sample = second_judge is None and sample_model is not None
+    if blind_gate and from_sample:
+        _known_judge(sample_model, "stored second judge")
     second_model = _checked_second_judge(model, models_under_test, sample_model if from_sample else second_judge,
                                         from_sample=from_sample)
     header_prompt = None
@@ -508,29 +532,51 @@ class JudgingResult:
     second_model: str
     agreement: str
 
+    def public_id(self):
+        model_name, _, digest = self.judge_id.partition("@")
+        return message("{}@{}", public_model(model_name), prompt_hash(digest))
+
+    def public_stats(self, query_set):
+        query_ids = {query.id for query in query_set.queries}
+        return fields(calls=self.calls,
+                      unjudged=sum(qid in query_ids for _, qid, _ in self.unjudged),
+                      refused=sum(qid in query_ids for _, qid, _ in self.refused),
+                      second_model=public_model(self.second_model, "--second-judge"), agreement=self.agreement)
+
     def report(self, query_set, *, production=False):
         query_ids = {query.id for query in query_set.queries}
         reasons = {
             label: {pair: reason for pair, reason in rows.items() if pair[1] in query_ids}
             for label, rows in (("unjudged", self.unjudged), ("refused", self.refused))
         }
+        if query_set.version >= 3:
+            out = PublicOutput(print)
+            out.line(message("Judge {}: {} judge calls; {} unjudged pairs; {} refused pairs",
+                             self.public_id(), self.calls,
+                             len(reasons["unjudged"]), len(reasons["refused"])))
+            tuning = {query.id for query in query_set.queries if not query.held_out}
+            for category, rows in reasons.items():
+                label = choice(category, ("unjudged", "refused"), "judgment result")
+                pairs = [(qid, key) for _, qid, key in rows if qid in tuning]
+                if query_set.half == "all":
+                    out.line(message("  {} pairs, held-out: {}", label, len(rows) - len(pairs)))
+                out.line(message("  {} pairs, tuning: {}", label, len(pairs)))
+                for qid, key in sorted(set(pairs)):
+                    out.line(message("  {} tuning pair {}|{}", label,
+                                     diagnostic_id(qid, blind_gate=True, query_ids=tuning),
+                                     diagnostic_item_key(key)))
+            out.line(message("second judge {}: {}", public_model(self.second_model, "--second-judge"), self.agreement))
+            return
         print(f"Judge {self.judge_id}: {self.calls} judge calls; "
               f"{len(reasons['unjudged'])} unjudged pairs; {len(reasons['refused'])} refused pairs")
-        safe_pairs = query_set.version >= 3
         tuning = {query.id for query in query_set.queries if not query.held_out}
         for label, rows in reasons.items():
-            if not production or safe_pairs:
+            if not production:
                 visible = {pair: reason for pair, reason in rows.items() if pair[1] in tuning}
                 if query_set.half == "all":
                     print(f"  {label} pairs, held-out: {len(rows) - len(visible)}")
             else:
                 visible = rows
-            if safe_pairs:
-                print(f"  {label} pairs, tuning: {len(visible)}")
-                for qid, key in sorted({(qid, key) for _, qid, key in visible}):
-                    visible_id = diagnostic_id(qid, blind_gate=True, query_ids=tuning)
-                    print(f"  {label} tuning pair {visible_id}|{diagnostic_item_key(key)}")
-                continue
             for (model, qid, key), reason in sorted(visible.items()):
                 print(f"  {model} {qid} {key}: {reason}")
         print(f"second judge {self.second_model}: {self.agreement}")
@@ -635,7 +681,9 @@ def read_known_grades(query_set, setup):
     model = setup.model
     if setup.prompt is None:
         rows = {}
-        judge_id = f"{model}@{query_set.meta['judge_prompt']}"
+        digest = (prompt_hash(query_set.meta.get("judge_prompt_hash")) if query_set.version >= 3
+                  else query_set.meta["judge_prompt"])
+        judge_id = f"{model}@{digest}"
     else:
         local, saved, _ = setup.inputs[model]
         judge = Judge(model, setup.prompt)

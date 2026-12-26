@@ -108,6 +108,8 @@ class Runner:
         self.frames = None
         self.scores = []
         self.score_status = []
+        self.saved_header = {}
+        self.saved_answers = {}
         self.items = None
         self.extra_records = []
         self.manifests = []
@@ -132,8 +134,13 @@ class Runner:
             records.extend(restore_records())
         if plan["set"]:
             header, *queries = map(json.loads, gzip.decompress(manifest_set(manifest)).splitlines())
-            records.extend(saved_record(build, mode, header["meta"]["version"], [query["id"] for query in queries])
-                           for build in plan["builds"] for mode in MODES)
+            for build in plan["builds"]:
+                for mode in MODES:
+                    record = saved_record(build, mode, header["meta"]["version"], [query["id"] for query in queries])
+                    record["lines"][0]["saved_run"].update(self.saved_header)
+                    for answer in record["lines"][1:]:
+                        answer.update(self.saved_answers.get(answer["id"], {}))
+                    records.append(record)
         if self.items is not None:
             records.append({"kind": "items", "items": self.items})
         return self.frame_log(*records, *self.extra_records)
@@ -325,16 +332,27 @@ class CommandTest(unittest.TestCase):
     def invoke(self, request, *flags, client=None, env=None, manager=True):
         self.write_inputs(request)
         self.out = []
-        errors = io.StringIO()
+        stdout, errors = io.StringIO(), io.StringIO()
         if manager:
             flags = ("--manager-kubeconfig", str(self.kubeconfig), *flags)
-        with redirect_stderr(errors):
+        with redirect_stdout(stdout), redirect_stderr(errors):
             self.status = copy_run.main(["run", "--profile", str(self.profile_path), "--spec", str(self.spec_path),
                                          *flags], runner=self.runner, client=client or Dispatch(),
                                         out=self.out.append, env={"PI_SESSION_ID": "example-session"} | (env or {}),
                                         entry_path=self.entry_path, publish=self.publish)
+        self.stdout = stdout.getvalue()
         self.error = errors.getvalue()
         return self.status
+
+    def assert_private_text_absent(self, *values):
+        surfaces = [*self.out, self.stdout, self.error]
+        for issue, name, data in self.uploads:
+            if name.endswith(".gz"):
+                data = gzip.decompress(data)
+            surfaces.extend((issue, name, data.decode("utf-8")))
+        for value in values:
+            for text in surfaces:
+                self.assertNotIn(value, text)
 
     def manifest(self, request, *flags, **options):
         self.assertEqual(self.invoke(request, *flags, **options), 0, (self.error, self.out))
@@ -656,8 +674,23 @@ class ManifestTest(CommandTest):
         verified = []
         self.assertEqual(copy_run.main(["check-log", "--log", log], out=verified.append), 0)
         self.assertEqual(verified, ["Verified 4 records", "start: 1", "server_failure: 1", "error: 2",
-                                    "error at boot: Build exited before it started",
-                                    "error at cleanup: Cleanup failed"])
+                                    "Worker error at boot", "Worker error at cleanup"])
+
+    def test_check_log_reports_counts_and_structured_failures_without_echoing_saved_text(self):
+        secret = "synthetic private saved text"
+        log = self.directory / "saved.log"
+        with log.open("w", encoding="ascii") as stream:
+            writer = copy_frames.FrameWriter(stream)
+            writer.write({"kind": secret})
+            writer.write({"kind": "error", "step": secret, "message": secret, "build_index": 2,
+                          "search_mode": "keywords_only", "search_failure": [4, "<held-out>", 503]})
+            writer.end()
+        out = []
+        with redirect_stdout(stdout := io.StringIO()), redirect_stderr(stderr := io.StringIO()):
+            self.assertEqual(copy_run.main(["check-log", "--log", str(log)], out=out.append), 0)
+        self.assertEqual(out, ["Verified 2 records", "other: 1", "error: 1",
+                               "build 2 keywords_only search row 4 query <held-out>: request failed (HTTP 503)"])
+        self.assertNotIn(secret, "\n".join([*out, stdout.getvalue(), stderr.getvalue()]))
 
     def test_server_dry_run_refusal_starts_no_job(self):
         self.runner.dry_run_status = 1
@@ -1128,7 +1161,7 @@ class RefusalTest(CommandTest):
             self.refused(spec(builds=[build("main", "main"), build("change")],
                               gate={"issue": "ACME-9", "aim": ["short"]},
                               set={"issue": REFERENCE_SET_ISSUE}), "gate refused")
-        check.assert_called_once_with("ACME-9", ["short"])
+        check.assert_called_once_with("ACME-9", ["short"], out=self.out.append)
 
     def test_a_gate_run_on_any_set_but_the_newest_frozen_is_refused(self):
         client = reference_set()
@@ -1179,30 +1212,53 @@ class RefusalTest(CommandTest):
                                gate={"issue": "ACME-9", "aim": ["short"], **fields},
                                set={"issue": REFERENCE_SET_ISSUE}, **PLACEMENT_JUDGES)
                 self.refused(request, reason, client=client)
-                self.assertNotIn(hidden, "\n".join([*self.out, self.error]))
+                self.assert_private_text_absent(hidden)
+                self.assertFalse(self.uploads)
 
     def test_copy_gate_masks_caller_values_in_first_gate_history(self):
         hidden = "synthetic history probe"
+        build_name = "synthetic private comparison name"
         client = reference_set_v3(quality_set_test.person("P003"))
         record = {"kind": "gate", "aimed_classes": [hidden]}
         client.files["search-gate-record.json"] = ("search-gate-record-json", json.dumps(record).encode())
-        request = spec(builds=[build("main", "main"), build("change")],
-                       gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE},
+        request = spec(builds=[build(build_name), build("main", "main", production_model=True)],
+                       gate={"issue": "ACME-9", "aim": ["short"], "change": build_name},
+                       set={"issue": REFERENCE_SET_ISSUE},
                        **PLACEMENT_JUDGES)
         with patch("quality_gate.ReadOnlyDispatch", return_value=client):
             self.refused(request, "gate history aimed_classes row 1", client=client)
-        self.assertNotIn(hidden, "\n".join([*self.out, self.error]))
+        self.assert_private_text_absent(hidden, build_name)
+        self.assertFalse(self.uploads)
+        self.assertEqual([line for line in "\n".join(self.out).splitlines() if line.startswith("Build: ")],
+                         ["Build: build 1", "Build: build 2"])
+
+    def test_v3_copy_estimate_lists_build_positions_in_original_spec_order(self):
+        hidden = "synthetic private estimate name"
+        request = spec(builds=[build(hidden), build("main", "main", production_model=True)],
+                       dry_run={"aim": ["short"], "change": hidden}, set={"issue": REFERENCE_SET_ISSUE},
+                       **PLACEMENT_JUDGES)
+        client = reference_set_v3(quality_set_test.person("P003"))
+        self.assertEqual(self.invoke(request, "--estimate", client=client), 0, self.error)
+        self.assert_private_text_absent(hidden)
+        self.assertEqual([line for line in "\n".join(self.out).splitlines() if line.startswith("Build: ")],
+                         ["Build: build 1", "Build: build 2"])
+        self.assertFalse(self.runner.kube)
+        self.assertFalse(self.uploads)
 
     def test_copy_parser_masks_unknown_options_before_loading_the_spec(self):
         hidden = "--synthetic-private-probe"
-        args = ["run", "--profile", "fixture", "--spec", "fixture"]
-        for options in ([*args, hidden], [hidden, *args]):
-            with self.subTest(first=options[0]), redirect_stderr(stderr := io.StringIO()):
+        run = ["run", "--profile", "fixture", "--spec", "fixture"]
+        commands = (run, ["check-log", "--log", "fixture"],
+                    ["keyword-agreement", "--record", "fixture", "--production-run", "fixture"])
+        for options in ([hidden, *run], *([*args, hidden] for args in commands)):
+            with (self.subTest(command=options[0]), redirect_stderr(stderr := io.StringIO()),
+                  redirect_stdout(stdout := io.StringIO())):
                 with self.assertRaises(SystemExit) as stopped:
                     copy_run.main(options)
                 self.assertEqual(stopped.exception.code, 2)
                 self.assertIn("invalid or missing arguments", stderr.getvalue())
                 self.assertNotIn(hidden, stderr.getvalue())
+                self.assertNotIn(hidden, stdout.getvalue())
 
     def test_v3_gate_requires_explicit_judges_and_passes_them_to_the_scorer(self):
         client = reference_set_v3(quality_set_test.person("P003"))
@@ -1487,7 +1543,7 @@ class ScoringJoinTest(CommandTest):
             self.assertEqual(self.invoke(spec(builds=builds, set={"issue": REFERENCE_SET_ISSUE},
                                               gate=gate, dry_run=dry_run, models_under_test=models),
                                          client=client), 1, self.error)
-        check.assert_called_once_with("ACME-9", ["short"])
+        check.assert_called_once_with("ACME-9", ["short"], out=self.out.append)
         primary, control = self.runner.scores
         for argv in (primary, control):
             self.assert_models(argv, models)
@@ -1520,6 +1576,79 @@ class ScoringJoinTest(CommandTest):
                         client=client if version == 3 else reference_set()), 0, self.error)
                     plan = copy_run.decode_run_plan(container(self.runner.manifests[-1])["args"][0])
                     self.assertEqual(plan.get("blind_gate", False), blind)
+
+    def test_v3_copy_receipt_keeps_original_build_positions_and_projects_private_fields(self):
+        hidden = "synthetic private build name"
+        setting = "synthetic private row setting"
+        diagnostic = "synthetic private worker diagnostic"
+        title = "synthetic private manifest title"
+        primary = {"issue": "ACME-9", "aim": ["short"], "change": hidden,
+                   "steps": {"synthetic-private-step": "extra"}}
+        builds = [build(hidden, rows=AZURE | {"FUTURE_SETTING": setting}, production_model=True),
+                  build("main", "main", AZURE, production_model=True),
+                  build("extra", rows=AZURE)]
+        request = spec("export", builds, gate=primary, set={"issue": REFERENCE_SET_ISSUE}, **PLACEMENT_JUDGES)
+        self.runner.extra_records = [
+            {"kind": "healthz", "build": "build 1", "commit": HEAD, "answered_commit": HEAD,
+             "status": 200, "schema_version": 27, "detail": diagnostic},
+            {"kind": "script", "build": "build 1", "commit": HEAD, "exit_status": 0, "output": diagnostic},
+        ]
+        self.runner.saved_header = {"label": hidden, "settings": {"X": setting}, "program_version": "1",
+                                    "started_at": "2026-01-01T00:00:00Z", "ended_at": "2026-01-01T00:04:00Z",
+                                    "limit": 50, "pace_s": 1.0}
+        self.runner.saved_answers = {
+            "P003": {"requests": [{"status": 200, "degraded": "meaning_timeout", "error": diagnostic}],
+                     "results": [hit("issue", "ACME-1") | {"snippet": diagnostic}]},
+        }
+        self.runner.score_status = [(0, f"{diagnostic}\nGate verdict: pass\n")]
+        with patch("copy_run.start_check"):
+            status = self.invoke(request, "--title", title, client=reference_set_v3(quality_set_test.person("P003")))
+        self.assertEqual(status, 0, (self.out, self.error))
+        self.assert_private_text_absent(hidden, setting, diagnostic, title, "synthetic-private-step")
+        plan = copy_run.decode_run_plan(container(self.runner.manifests[-1])["args"][0])
+        self.assertEqual([(row["name"], row["slot"], row["commit"]) for row in plan["builds"]],
+                         [("build 2", 2, MAIN), ("build 1", 1, HEAD), ("build 3", 3, HEAD)])
+        receipt_name = f"copy-run-{plan['run_id']}.json"
+        [receipt] = [json.loads(data) for _, name, data in self.uploads if name == receipt_name]
+        self.assertEqual(list(receipt["builds"]), ["build 1", "build 2", "build 3"])
+        self.assertEqual([row["name"] for row in receipt["estimate"]["builds"]], ["build 1", "build 2", "build 3"])
+        self.assertEqual(receipt["gate"], {"issue": "ACME-9", "aim": ["short"], "main": "build 2",
+                                          "change": "build 1", "steps": {"step-1": "build 3"}})
+        self.assertEqual(receipt["builds"]["build 1"]["commit"], HEAD)
+        self.assertEqual(receipt["builds"]["build 1"]["healthz"][0]["schema_version"], 27)
+        self.assertEqual(receipt["builds"]["build 1"]["healthz"][0]["answered_commit"], HEAD)
+        self.assertIs(receipt["placement"]["matches_profile"], True)
+        self.assertIs(receipt["placement"]["matches_local_worker"], True)
+        pod_template = receipt["manifest"]["spec"]["template"]
+        self.assertEqual(pod_template["metadata"]["annotations"]["theorem.dev/cluster"],
+                         receipt["placement"]["cluster"])
+        self.assertNotIn("args", pod_template["spec"]["containers"][0])
+        self.assertEqual(receipt["keyword_control"], {"build": "build 2", "set_version": 3,
+                                                     "queries": 301, "answered": 301})
+        self.assertNotIn("P003", json.dumps(receipt))
+        uploaded_answers = {(issue, name): data for issue, name, data in self.uploads if name.startswith("answers-")}
+        self.assertEqual(len(uploaded_answers), 6)
+        for slot, sha in ((1, HEAD), (2, MAIN), (3, HEAD)):
+            for mode in MODES:
+                name = f"answers-{plan['run_id']}-build-{slot}-{mode}.jsonl.gz"
+                self.assertEqual(receipt["builds"][f"build {slot}"]["answers"][mode], name)
+                header, *answers = map(json.loads, gzip.decompress(uploaded_answers[REFERENCE_SET_ISSUE, name]).splitlines())
+                self.assertEqual(header["saved_run"], {
+                    "label": f"build-{slot}-{mode}", "mode": mode, "set_version": 3, "commit": sha,
+                    "program_version": "1", "started_at": "2026-01-01T00:00:00Z",
+                    "ended_at": "2026-01-01T00:04:00Z", "limit": 50, "pace_s": 1.0,
+                })
+                self.assertEqual(len(answers), 301)
+                [person] = [row for row in answers if row["id"] == "P003"]
+                self.assertEqual(person["requests"], [{"status": 200, "degraded": "meaning_timeout"}])
+                self.assertEqual(person["results"], [hit("issue", "ACME-1")])
+        [scorer] = self.runner.scores
+        for flag, name in (("--main-full", "build-2-full"), ("--change-full", "build-1-full")):
+            self.assertEqual(Path(scorer[scorer.index(flag) + 1]).name, f"{name}.jsonl.gz")
+        self.assertIn("Gate verdict: pass", "\n".join(self.out))
+        [restore] = [json.loads(data) for _, name, data in self.uploads if name == "copy-run-times.json"]
+        self.assertEqual(restore["restore_seconds"], 825)
+        self.assertEqual(restore["tool_commit"], HEAD)
 
     def test_every_scored_run_uploads_the_answers_named_in_its_run_record(self):
         comparison = {"issue": "ACME-9", "aim": ["short"]}

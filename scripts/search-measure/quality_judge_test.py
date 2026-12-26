@@ -479,7 +479,7 @@ class JudgeTest(unittest.TestCase):
 
     def test_scoring_commands_require_explicit_models_or_none(self):
         commands = [("score",), ("outcome", "--later-full", "full.gz", "--later-keywords", "keywords.gz"),
-                    ("production",), ("gate", "--issue", ISSUE, "--commit", "deadbeef")]
+                    ("production",), ("gate", "--issue", ISSUE, "--commit", "a" * 40)]
         for args in commands:
             for options in ((), ("--model-under-test", "none", "--model-under-test", "gemini-2")):
                 with self.subTest(command=args[0], options=options):
@@ -516,12 +516,15 @@ class JudgeTest(unittest.TestCase):
     def test_family_refusal_precedes_gateway_calls_or_writes(self):
         for model, message in (("anthropic/claude-sonnet", "shares the anthropic family"),
                                ("openai/gpt-4", "second judge .* shares the openai family"),
-                               ("unknown-parcel-model", "unknown model name: unknown-parcel-model")):
+                               ("unknown-parcel-model", "--model-under-test row 2: unknown model or route")):
             with self.subTest(model=model):
                 _, err = self.score(models=("gemini-2", model), expected=1)
                 self.assertRegex(err, message)
+                if model == "unknown-parcel-model":
+                    self.assertNotIn(model, err)
         _, err = self.score("--judge-model", "unknown-parcel-model", expected=1)
-        self.assertIn("unknown model name: unknown-parcel-model", err)
+        self.assertIn("--judge-model: expected a known judge model", err)
+        self.assertNotIn("unknown-parcel-model", err)
         self.assertEqual(self.calls, [])
         self.assertEqual(self.written(), [])
         for model, family in (("gpt-4", "openai"), ("o3", "openai"), ("text-embedding-3", "openai"),
@@ -544,7 +547,8 @@ class JudgeTest(unittest.TestCase):
                 _, err = self.score("--judge-model", judge, models=(model,), expected=1)
                 self.assertIn(f"judge {judge} shares the {family} family", err)
         _, err = self.score(models=("unknownroute/x",), expected=1)
-        self.assertIn("unknownroute", err)
+        self.assertIn("--model-under-test row 1: unknown model or route", err)
+        self.assertNotIn("unknownroute/x", err)
         self.assertEqual(self.calls, [])
         self.assertEqual(self.written(), [])
 

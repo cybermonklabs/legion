@@ -260,14 +260,18 @@ Tuning scoring requires exact coverage after known held-out lines are removed; i
 They print the offending query IDs to stderr, exit non-zero, and report no scores or verdict.
 A saved run's last request for each query must be HTTP 200 or 5xx.
 Otherwise, the reader refuses the run and reports each affected query ID with its last status or transport error class.
-From set version 3, gate and copy-run comparison refusals report only program-supplied descriptions and structured fields such as a source, row, count, or HTTP status.
-Gate diagnostics show a tuning ID only when it belongs to the validated set and use separate markers for held-out and unknown IDs. Version 3 reports name permitted tuning pairs in the refused and unjudged counts without including the stored free-form reasons.
-`read-set --show-prompt` refuses held-out queries in version 3 and later.
-The copy worker formats structured search failures before writing its stderr log and discards other stderr lines for these comparisons.
+Version 3 comparison reports and public records accept checked values through one writer.
+It refuses arbitrary descriptions, raw record keys and values, nonfinite numbers, malformed commits and prompt hashes, and unknown judge models.
+Builds use their positions in the original spec, and comparison steps and custom cases files use their input positions.
+The writer names valid tuning query IDs and uses markers for held-out, unknown, and invalid IDs.
+Refused and unjudged tuning pairs retain their attribution, and reports omit the stored free-form reasons.
+`read-set --show-prompt` reports only the prompt hash for an allowed v3 tuning query and refuses a held-out query.
+The worker emits checked status and coordinate fields for search failures. Protected bootstrap failures report the phase and exit status.
+Ranking files retain the data needed to reproduce a score, including the selected query IDs and ranked items. They have checked headers, omit raw labels, and are distinct from public summary records.
 A final HTTP 5xx with no successful request scores as an empty answer.
 Each measure line gives the failed-query count for its group.
 `score` and `gate` list failed tuning query IDs and give only the count for held-out queries.
-`production` and `outcome` list all failed queries and the error or HTTP status of each attempt.
+For version 3 or later, `production` and `outcome` report held-out failures and retries by count. Older reports include individual failures.
 If `--no-judge` refuses a run for missing grades, `Ungraded items` gives the total number of missing pairs.
 `score` and `gate`, including a dry run, list only tuning pairs and give a count for any held-out pairs.
 `production` and `outcome` list all ungraded pairs.
@@ -441,10 +445,10 @@ Before reading pods or logs, it checks that the manager's assigned worker matche
 It refuses the run if the names differ or the metadata read fails.
 Pod and live log reads use this pod's in-cluster `kubectl`.
 If the pod is gone, the command reads only that worker's logs from Cloud Logging.
-It prints the Job name and the path of the raw log under `TMPDIR`.
+It prints the Job name and the path of the raw log under `TMPDIR` for ordinary runs. Protected comparisons display a Job fingerprint and the generated log basename.
 It deletes the Job after following the log, including on failure or interrupt.
 `check-log` checks frame checksums, sequence numbers, and the final frame count without contacting Kubernetes.
-It prints the count of each record kind, then the step and message of each error record.
+It prints record counts and checked failure coordinates when available.
 For a refused set run, the Job logs the build, mode, and refusal (query ID and failure class or status), with no other runner output.
 The Job logs each build's `/healthz` status, commits, and schema version in a `healthz` frame and requires HTTP 200 and matching commits.
 
@@ -648,6 +652,7 @@ The command compares the two top-10 item sets for each query, without regard to 
 It excludes hits for rows the restore deleted or items Dispatch says were created or changed after the cutoff.
 The cutoff is the earlier of the export night at 02:00 UTC and the production run's start.
 It reports removed hits, queries without two successful answers, and items for which it could not read a time.
+Projected v3 comparison receipts give only aggregate keyword counts and do not contain the evidence `keyword-agreement` needs. The command refuses those receipts.
 
 ## A run, end to end
 

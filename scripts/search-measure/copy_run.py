@@ -19,31 +19,45 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import asdict
 from datetime import date, datetime, time, timezone
+from functools import partial
 from pathlib import Path, PurePosixPath
 from time import sleep as _sleep
 from urllib.error import URLError
 from urllib.parse import quote
 
 import copy_cache
+import copy_coverage
 import copy_frames
 import copy_rates
 import quality_judge
 import quality_run
-from copy_run_job import (FILE_PART, SCRIPT_ENV_ROWS, SCRIPT_FILE_LIMIT, SCRIPT_FILE_NAME, SET_PART, TABLES,
-                          file_part_prefix)
+from copy_run_job import (FILE_PART, ITEM_KINDS, PUBLIC_STEPS, QUALITY_SETTINGS, RESTORE_KINDS,
+                          RESTORE_PARTS as WORKER_RESTORE_PARTS, SCRIPT_ENV_ROWS, SCRIPT_FILE_LIMIT,
+                          SCRIPT_FILE_NAME, SET_PART, TABLES, file_part_prefix)
 from copy_token import DEFAULT_PERIOD
-from dispatch_read import DispatchRefused, ReadOnlyDispatch
+from dispatch_read import SEARCH_QUALITY_VERSION, DispatchRefused, ReadOnlyDispatch
 from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, require_issue, write_artifact
 from quality_gate import aimed_classes, check_step_name, require_held_out_people, start_check
+from quality_output import PublicOutput, choice, commit, fields, fingerprint, join, message, model
+from quality_output import phrase, position, token
 from quality_score import TOP, ScoreRefused
-from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, PrivateArgumentParser, SetRefused, decode_worker_failure,
-                         format_diagnostic, item_key, with_diagnostics)
+from quality_set import (CLASSES, REFERENCE_SET_ISSUE, Diagnostic, PrivateArgumentParser, SetRefused,
+                         decode_worker_failure, format_diagnostic, item_key, with_diagnostics)
 
 HERE = Path(__file__).resolve().parent
 TREE = HERE.parents[1]
 NO_IDENTITY = "build-no-identity"
 CONTAINER = "copy-run"
 SET_PART_SIZE = 100_000
+RESTORE_PARTS = ("download", "load", "keys", "rewrite", "indexes", "analyze")
+WORKER_RECEIPT_KINDS = ("healthz", "coverage", "coverage_ready", "timing", "resources", "script", "cache",
+                        "token", "seed_plan", "restored_coverage", "schema_migrations", "planted_orphan",
+                        "server_failure", "probe_env", "probe_metadata", "versions", "omitted_migration",
+                        "copy_ready", "probe_chunk")
+WORKER_NUMERICS = ("seconds", "at", "status", "schema_version", "memory_peak_bytes", "meminfo_peak_bytes",
+                   "exit_status", "log_lines", "hits", "misses", "version")
+LOG_KINDS = (*WORKER_RECEIPT_KINDS, "start", "error", "restore", "saved_run", "items", "bucket_objects")
+LOG_STEPS = (*PUBLIC_STEPS, "cleanup", "start", *WORKER_RESTORE_PARTS)
 ENVIRONMENT_LIMIT = 1_000_000
 GATE_JUDGES = {"judge_model": "claude-opus-5-5", "second_judge": "kimi-k3.1-pro"}
 JOB_ROWS = frozenset("""
@@ -70,6 +84,12 @@ _CLUSTER_NAME_URL = "http://metadata.google.internal/computeMetadata/v1/instance
 
 class Refused(ValueError):
     """The command cannot start or accept this run."""
+
+
+class PublicRefused(Refused):
+    def __init__(self, detail):
+        super().__init__(PublicOutput().text(detail))
+        self.detail = detail
 
 
 class Subprocesses:
@@ -678,7 +698,7 @@ def build_manifest(profile, spec, plan, estimate, *, environment, entry_script, 
     }}
 
 
-def estimate_run(spec, builds, tree, runner, client):
+def estimate_run(spec, builds, tree, runner, client, *, blind_gate=False):
     source = spec["source"]
     kind = source["kind"]
     if source.get("list_only"):
@@ -693,7 +713,8 @@ def estimate_run(spec, builds, tree, runner, client):
     restore = copy_rates.restore_seconds(artifacts) if artifacts else copy_rates.DEFAULT_RESTORE_SECONDS
     return copy_rates.estimate(builds, "copy" if kind == "export" else "seeded", items=items,
                                restore_seconds=restore if kind != "probe" else 0, test=spec["test"],
-                               rates=lambda: copy_rates.read_rate_record(artifacts) if artifacts else None)
+                               rates=lambda: copy_rates.read_rate_record(artifacts) if artifacts else None,
+                               blind_gate=blind_gate)
 
 
 def _local_cluster(run):
@@ -714,8 +735,15 @@ def _last_stderr_line(stderr):
     return ""
 
 
+def _worker_diagnostic(record):
+    mode, index = record.get("search_mode"), record.get("build_index")
+    if mode in quality_run.MODES and type(index) is int and index > 0:
+        return decode_worker_failure(record.get("search_failure"), source=f"build {index} {mode} search")
+    return None
+
+
 def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started=lambda job: None,
-            placed=lambda placement: None, sleep=_sleep):
+            placed=lambda placement: None, sleep=_sleep, public=None):
     namespace = profile["namespace"]
     manager = ["kubectl", "--kubeconfig", manager_kubeconfig, "-n", namespace]
     payload = json.dumps(manifest)
@@ -724,11 +752,15 @@ def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started
         raise Refused("set TMPDIR before starting a Job")
     with tempfile.NamedTemporaryFile(prefix="copy-run-", suffix=".log", dir=tmpdir, delete=False) as log:
         raw_log = Path(log.name)
-    out(f"Raw log: {raw_log}")
-    runner.run(manager + ["create", "--dry-run=server", "-f", "-"], input=payload, text=True,
+    if public is None:
+        out(f"Raw log: {raw_log}")
+    else:
+        public.line(message("Raw log: {}", token(raw_log.name, "raw log", "raw_log")))
+    job_stderr = {"stderr": subprocess.PIPE, "errors": "replace"} if public is not None else {}
+    runner.run(manager + ["create", "--dry-run=server", "-f", "-"], input=payload, text=True, **job_stderr,
                stdout=subprocess.DEVNULL, check=True)
     created = runner.run(manager + ["create", "-f", "-", "-o", "jsonpath={.metadata.name} {.metadata.uid}"],
-                         input=payload, text=True, stdout=subprocess.PIPE, check=True).stdout.split()
+                         input=payload, text=True, stdout=subprocess.PIPE, check=True, **job_stderr).stdout.split()
     if not created:
         raise Refused("kubectl create did not return a Job name")
     job = created[0]
@@ -741,6 +773,9 @@ def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started
                 return runner.run(argv, capture_output=True, text=True, check=True, timeout=65).stdout
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
                 if failures == max_attempts:
+                    if public is not None:
+                        raise PublicRefused(message("Job {} could not be read after {} attempts",
+                                                    fingerprint(job, "Job name"), failures)) from None
                     stderr = exc.stderr
 
                     if isinstance(stderr, bytes):
@@ -778,14 +813,22 @@ def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started
             if not cluster:
                 continue
             if cluster != profile["cluster"]:
+                if public is not None:
+                    raise PublicRefused(phrase("Job placement did not match the worker in the profile"))
                 raise Refused(f"Job {job} was placed on {cluster}, not the profile's worker {profile['cluster']}")
             if placement is None:
                 local_cluster = _local_cluster(runner.run)
                 if cluster != local_cluster:
+                    if public is not None:
+                        raise PublicRefused(phrase("Job placement did not match this pod's worker"))
                     raise Refused(f"Job {job} was placed on {cluster}, not this pod's worker {local_cluster}")
                 name = workload["metadata"]["name"]
                 placement = {"workload": name, "cluster": cluster}
-                out(f"Worker: {cluster} (Workload {name})")
+                if public is None:
+                    out(f"Worker: {cluster} (Workload {name})")
+                else:
+                    public.line(message("Worker: {} (Workload {})", fingerprint(cluster, "worker"),
+                                        fingerprint(name, "Workload name")))
                 placed(placement)
         return placement is not None
 
@@ -793,25 +836,29 @@ def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started
         if len(created) != 2:
             raise Refused(f"kubectl create did not return a UID for Job {job}")
         uid = created[1]
-        out(f"Job: {job}")
+        if public is None:
+            out(f"Job: {job}")
+        else:
+            public.line(message("Job: {}", fingerprint(job, "Job name")))
         started(job)
         records = copy_frames.follow(namespace, job, CONTAINER,
                                      raw_log, profile["cloud_logging_project"], run=runner.run,
                                      popen=runner.popen, job_finished=job_finished, job_failure=job_failure,
                                      job_placed=job_placed, worker_cluster=profile["cluster"])
         if any(record["kind"] == "error" for record in records):
+            if public is not None:
+                errors = [row for row in records if row["kind"] == "error"]
+                details = [detail.render() for row in errors if (detail := _worker_diagnostic(row)) is not None]
+                details.append(message("copy job: {} worker error records. Please see raw log {}",
+                                       len(errors), token(raw_log.name, "raw log", "raw_log")))
+                raise PublicRefused(join(details, sep="\n"))
             details = []
             diagnostics = []
             for record in records:
                 if record["kind"] == "error":
                     details.append(f"{record['step']}: {record['message']}")
-                    mode = record.get("search_mode")
-                    build_index = record.get("build_index")
-                    if mode in quality_run.MODES and type(build_index) is int and build_index > 0:
-                        diagnostic = decode_worker_failure(
-                            record.get("search_failure"), source=f"build {build_index} {mode} search")
-                        if diagnostic is not None:
-                            diagnostics.append(diagnostic)
+                    if (diagnostic := _worker_diagnostic(record)) is not None:
+                        diagnostics.append(diagnostic)
                 elif record["kind"] == "server_failure":
                     details.append(f"{record['build']} at {record['step']}: "
                                    f"exit status {record['exit_status']}, {record['log_lines']} log lines")
@@ -823,12 +870,19 @@ def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started
     finally:
         failed = sys.exc_info()[0] is not None
         try:
-            runner.run(manager + ["delete", "job", job, "--ignore-not-found"], check=True, timeout=65)
+            delete_io = {"capture_output": True} if public is not None else {}
+            runner.run(manager + ["delete", "job", job, "--ignore-not-found"], check=True, timeout=65, **delete_io)
         except (OSError, subprocess.SubprocessError):
-            message = f"could not delete Job {job} in namespace {namespace}"
-            if not failed:
-                raise Refused(message) from None
-            print(message, file=sys.stderr)
+            if public is not None:
+                detail = message("could not delete Job {}", fingerprint(job, "Job name"))
+                if not failed:
+                    raise PublicRefused(detail) from None
+                PublicOutput(lambda line: print(line, file=sys.stderr)).line(detail)
+            else:
+                detail = f"could not delete Job {job} in namespace {namespace}"
+                if not failed:
+                    raise Refused(detail) from None
+                print(detail, file=sys.stderr)
 
 
 def select_set(spec, builds, main_commit, read_dispatch):
@@ -894,9 +948,76 @@ def select_set(spec, builds, main_commit, read_dispatch):
     return query_set
 
 
-def rebuild_saved_runs(records, builds, query_set, scratch):
+def _bounded_number(value):
+    return value if type(value) is int or (type(value) is float and math.isfinite(value)) else None
+
+
+def _validated_timestamp(value):
+    checked = token(value, "timestamp", "timestamp")
+    _timestamp(checked)
+    return checked
+
+
+def _public_saved_header(meta, build, mode, query_set):
+    header = fields(label=message("{}-{}", position("build", build["slot"], separator="-"),
+                                  choice(mode, quality_run.MODES)),
+                    mode=choice(mode, quality_run.MODES), set_version=query_set.version,
+                    commit=commit(build["commit"], "build commit"))
+    if type(limit := meta.get("limit")) is int and 1 <= limit <= 50:
+        header.update(fields(limit=limit))
+    pace = _bounded_number(meta.get("pace_s"))
+    if pace is not None and pace >= 0:
+        header.update(fields(pace_s=pace))
+    if meta.get("started_at") is not None:
+        header.update(fields(started_at=_validated_timestamp(meta["started_at"])))
+    if meta.get("ended_at") is not None:
+        header.update(fields(ended_at=_validated_timestamp(meta["ended_at"])))
+    if "program_version" in meta:
+        header.update(fields(program_version=choice(meta["program_version"], (SEARCH_QUALITY_VERSION,),
+                                                   "search quality program version")))
+    return PublicOutput().record(header)
+
+
+def _evaluation_result(row):
+    kind = choice(row["kind"], ITEM_KINDS, "ranked item kind")
+    identifier = token(row["id"], "ranked item ID", "issue" if kind == "issue" else "uuid")
+    owner, block = row.get("owner"), row.get("block_id")
+    if owner is not None and (not isinstance(owner, str) or not re.fullmatch(r"[A-Z][A-Z0-9]*(?:-[0-9]+)?", owner)):
+        raise PublicRefused(phrase("saved run contains an invalid item owner"))
+    if block is not None and (not isinstance(block, str) or not block or not block.isprintable()):
+        raise PublicRefused(phrase("saved run contains an invalid result block ID"))
+    return {"id": identifier, "kind": kind, "rank": row["rank"], "owner": owner, "block_id": block,
+            "score": _bounded_number(row.get("score"))}
+
+
+def _evaluation_answer(answer):
+    requests, results = answer.get("requests"), answer.get("results")
+    if (not isinstance(requests, list) or not 1 <= len(requests) <= 2 or not isinstance(results, list)
+            or any(not isinstance(row, dict) or "status" not in row for row in requests)
+            or any(not isinstance(row, dict) for row in results)):
+        raise PublicRefused(phrase("saved run contains invalid request or ranking records"))
+    kept_requests = []
+    for request in requests:
+        status = request["status"]
+        if status is not None and (type(status) is not int or not 100 <= status <= 599):
+            raise PublicRefused(phrase("saved run contains an invalid HTTP status"))
+        kept = {"status": status}
+        if request.get("at") is not None:
+            kept["at"] = _validated_timestamp(request["at"])
+        for field in ("took_ms", "wall_ms"):
+            if field in request:
+                kept[field] = _bounded_number(request[field])
+        if (degraded := request.get("degraded")) is not None:
+            kept["degraded"] = degraded if type(degraded) is bool else choice(degraded, QUALITY_SETTINGS,
+                                                                              "saved degradation reason")
+        kept_requests.append(kept)
+    return {"id": answer["id"], "requests": kept_requests, "results": [_evaluation_result(row) for row in results]}
+
+
+def rebuild_saved_runs(records, builds, query_set, scratch, *, blind_gate=False):
     """Recover saved run files, refusing a missing mode or missing, duplicate or foreign query IDs."""
-    expected = {(build["name"], mode): (index, build) for index, build in enumerate(builds, 1)
+    expected = {(build["name"], mode): (build["slot"] if blind_gate else index, build)
+                for index, build in enumerate(builds, 1)
                 for mode in quality_run.MODES} if query_set is not None else {}
     query_ids = {query.id for query in query_set.queries} if query_set is not None else set()
     paths = {}
@@ -905,22 +1026,40 @@ def rebuild_saved_runs(records, builds, query_set, scratch):
             continue
         key = record["build"], record["mode"]
         if key not in expected or key in paths:
+            if blind_gate:
+                raise PublicRefused(phrase("unexpected or duplicate saved run"))
             raise Refused(f"unexpected or duplicate saved run: {key[0]} {key[1]}")
         index, build = expected[key]
+        if blind_gate:
+            label = message("{} {}", position("build", index), choice(key[1], quality_run.MODES))
         rows = record["lines"]
         if not rows or not isinstance(rows[0].get("saved_run"), dict):
+            if blind_gate:
+                raise PublicRefused(message("{}: missing saved run header", label))
             raise Refused(f"{key[0]} {key[1]}: missing saved run header")
         header, *answers = rows
         if len(answers) != len(query_ids) or {row.get("id") for row in answers} != query_ids:
+            if blind_gate:
+                raise PublicRefused(message("{}: saved run must answer all {} set queries", label, len(query_ids)))
             raise Refused(f"{key[0]} {key[1]}: saved run must answer all {len(query_ids)} set queries")
         meta = header["saved_run"]
         if (meta.get("mode") != key[1] or meta.get("set_version") != query_set.version
                 or meta.get("commit") != build["commit"]):
+            if blind_gate:
+                raise PublicRefused(message("{}: saved run mode, set version or commit does not match the plan", label))
             raise Refused(f"{key[0]} {key[1]}: saved run mode, set version or commit does not match the plan")
         path = scratch / f"build-{index}-{key[1]}.jsonl.gz"
+        if blind_gate:
+            meta = _public_saved_header(meta, build, key[1], query_set)
+            answers = [_evaluation_answer(answer) for answer in answers]
         quality_run.write_saved_run(path, meta, answers)
+        if blind_gate:
+            quality_run.read_saved_run(path, blind_gate=True)
         paths[key] = path
     for name, mode in expected.keys() - paths.keys():
+        if blind_gate:
+            raise PublicRefused(message("missing saved run: {} {}", token(name, "build", "build"),
+                                        choice(mode, quality_run.MODES)))
         raise Refused(f"missing saved run: {name} {mode}")
     return paths
 
@@ -939,24 +1078,34 @@ def write_seeded_items(records, path, *, seeded):
     return path
 
 
-def _score(argv, runner, out):
+def _score(argv, runner, out, *, public=None):
+    private_io = {"stderr": subprocess.PIPE, "errors": "replace"} if public is not None else {}
     result = runner.run([sys.executable, str(HERE / "score_set.py"), *argv],
-                        stdout=subprocess.PIPE, text=True)
+                        stdout=subprocess.PIPE, text=True, **private_io)
     stdout = (result.stdout or "").rstrip()
+    verdict = "Dry run" if "--dry-run" in argv else "Gate"
+    failed = result.returncode == 1 and stdout.splitlines()[-1:] == [f"{verdict} verdict: fail"]
+    if public is not None:
+        if failed or result.returncode == 0:
+            if failed or stdout.splitlines()[-1:] == [f"{verdict} verdict: pass"]:
+                public.line(message("{} verdict: {}", choice(verdict, ("Dry run", "Gate")),
+                                    phrase("fail") if failed else phrase("pass")))
+            else:
+                public.line(message("{} scoring completed", choice(verdict, ("Dry run", "Gate"))))
+            return result.returncode
+        raise PublicRefused(message("score_set.py gate failed (exit {})", result.returncode))
     if stdout:
         out(stdout)
     if result.returncode == 0:
         return 0
 
 
-    verdict = "Dry run" if "--dry-run" in argv else "Gate"
-    if (argv[0] == "gate" and result.returncode == 1
-            and stdout.splitlines()[-1:] == [f"{verdict} verdict: fail"]):
+    if argv[0] == "gate" and failed:
         return 1
     raise Refused(f"score_set.py {argv[0]} failed (exit {result.returncode})")
 
 
-def _score_runs(spec, builds, query_set, paths, items, runner, out):
+def _score_runs(spec, builds, query_set, paths, items, runner, out, *, public=None):
     if not paths:
         return 0
     by_name = {build["name"]: build for build in builds}
@@ -985,7 +1134,7 @@ def _score_runs(spec, builds, query_set, paths, items, runner, out):
             argv += ["--step", f"{step}={paths[name, 'full']},{paths[name, 'keywords_only']}"]
         if field == "dry_run":
             argv += ["--dry-run", "--record-issue", spec["record_issue"]]
-        status = max(status, _score(argv, runner, out))
+        status = max(status, _score(argv, runner, out, public=public))
     if spec["gate"] is None and spec["dry_run"] is None:
         for index, build in enumerate(builds, 1):
             name = build["name"]
@@ -1008,7 +1157,7 @@ def _export_hour(night):
     return datetime.combine(date.fromisoformat(night), time(2), timezone.utc)
 
 
-def bucket_report(records, prefix):
+def bucket_report(records, prefix, *, blind_gate=False):
     inventories = {row["phase"]: row["objects"] for row in records if row["kind"] == "bucket_objects"}
     report = {"inventories": inventories, "unexpected": None}
     if "start" not in inventories or "end" not in inventories:
@@ -1017,6 +1166,10 @@ def bucket_report(records, prefix):
     export = re.compile(re.escape(prefix) + r"(\d{4}-\d{2}-\d{2})/([a-z_]+)\.sql\.gz")
 
     def scheduled(row):
+        if blind_gate:
+            if type(row.get("scheduled")) is not bool:
+                raise PublicRefused(phrase("bucket inventory lacks its scheduled export classification"))
+            return row["scheduled"]
         match = export.fullmatch(row["name"])
         if not match or match[2] not in TABLES:
             return False
@@ -1046,16 +1199,25 @@ def _write_json(publish, issue, name, row, scratch):
     publish(issue, name, path)
 
 
-def record_restore_time(spec, record, scratch, publish):
+def record_restore_time(spec, record, scratch, publish, *, public=None):
     if spec["source"]["kind"] != "export" or spec["source"].get("list_only"):
         return
     restore = record["restore"]
     totals = [row["seconds"] for row in record.get("copy_ready", ())]
     parts = {row["part"]: row["seconds"] for row in restore
              if row["kind"] == "timing" and row["status"] == 0}
-    required = ("download", "load", "keys", "rewrite", "indexes", "analyze")
+    required = RESTORE_PARTS
     if len(totals) != 1 or not record["export_night"] or not all(part in parts for part in required):
         raise Refused("copy restore report lacks its selected night or restore timings")
+    if public is not None:
+        if totals[0] is None or any(parts[part] is None for part in required):
+            raise PublicRefused(phrase("copy restore report has invalid timings"))
+        value = fields(version=1, restore_seconds=totals[0],
+                       parts={choice(part, required, "restore part"): parts[part] for part in required},
+                       export_night=record["export_night"], job=record["job"], tool_commit=record["tool_commit"],
+                       measured_at=record["finished_at"])
+        _write_json(publish, _issue(spec["rates_issue"]), phrase("copy-run-times.json"), public.record(value), scratch)
+        return
     value = {"version": 1, "restore_seconds": totals[0], "parts": {part: parts[part] for part in required},
              "export_night": record["export_night"], "job": record["job"], "tool_commit": record["tool_commit"],
              "measured_at": record["finished_at"]}
@@ -1105,27 +1267,204 @@ def _run_record(spec, plan, estimate, profile_source, manifest, job, records, pa
     return record
 
 
+def _issue(value):
+    return token(value, "issue key", "issue")
+
+
+def _public_comparison(comparison):
+    if comparison is None:
+        return None
+    result = fields(issue=_issue(comparison["issue"]), aim=[choice(name, CLASSES) for name in comparison["aim"]],
+                    main=token(comparison["main"], "baseline build", "build"),
+                    change=token(comparison["change"], "change build", "build"),
+                    steps={token(step, "comparison step", "step"): token(build, "step build", "build")
+                           for step, build in comparison["steps"].items()})
+    if "baseline_commit" in comparison:
+        result.update(fields(baseline_commit=commit(comparison["baseline_commit"], "baseline commit")))
+    return result
+
+
+def _public_manifest(manifest, job):
+    spec = manifest["spec"]
+    template = spec["template"]
+    pod = template["spec"]
+    container, = pod["containers"]
+    cluster = phrase("theorem.dev/cluster")
+    placement = fingerprint(template["metadata"]["annotations"][cluster], "requested worker")
+    public_container = fields(name=phrase("copy-run"), image=fingerprint(container["image"]),
+                              environment_parts=len(container["env"]), volumes=len(pod["volumes"]))
+    public_pod = fields(automountServiceAccountToken=pod["automountServiceAccountToken"],
+                        serviceAccountName=fingerprint(pod["serviceAccountName"]),
+                        runtimeClassName=fingerprint(pod["runtimeClassName"]),
+                        nodeSelector=fingerprint(pod["nodeSelector"]), containers=[public_container])
+    public_template = fields(metadata=fields(annotations={cluster: placement}), spec=public_pod)
+    return fields(fingerprint=fingerprint(manifest, "Job manifest"),
+                  metadata=fields(name=job, namespace=fingerprint(manifest["metadata"]["namespace"])),
+                  spec=fields(activeDeadlineSeconds=spec["activeDeadlineSeconds"], backoffLimit=spec["backoffLimit"],
+                              template=public_template))
+
+
+def _public_settings(rows):
+    switches = ("DISPATCH_DEV_EMBEDDER", "DISPATCH_DEV_SIGNIN", "DISPATCH_TEST_HOOKS")
+    flags = {choice(key, switches): rows[key] == "1" for key in switches if rows.get(key) in ("0", "1")}
+    return fields(count=len(rows), fingerprint=fingerprint(rows, "build environment settings"), switches=flags)
+
+
+def _public_restore(report):
+    kinds = RESTORE_KINDS
+    kind = report.get("kind")
+    value = fields(kind=choice(kind, kinds) if kind in kinds else phrase("other"),
+                   fingerprint=fingerprint(report, "restore record"))
+    if kind == "night":
+        state = report.get("status")
+        night = report["night"]
+        value.update(fields(night=phrase("local") if night == "local" else token(night, "export night", "date"),
+                            status=choice(state, ("selected", "partial"))
+                            if state in ("selected", "partial") else phrase("other")))
+    elif kind == "timing":
+        part = report.get("part")
+        value.update(fields(part=choice(part, WORKER_RESTORE_PARTS) if part in WORKER_RESTORE_PARTS else phrase("other"),
+                            seconds=_bounded_number(report.get("seconds")), status=_bounded_number(report.get("status"))))
+    elif kind == "restore_seconds":
+        value.update(fields(seconds=_bounded_number(report.get("seconds"))))
+    for key in ("rows", "deleted"):
+        if type(report.get(key)) is int:
+            value[choice(key, ("rows", "deleted"))] = report[key]
+    return value
+
+
+def _public_counts(row, allowed):
+    return {choice(key, allowed): row[key] for key in allowed if type(row.get(key)) is int and row[key] >= 0}
+
+
+def _public_worker_record(row, kind, build):
+    value = fields(kind=kind, fingerprint=fingerprint(row, "worker record"))
+    for key in WORKER_NUMERICS:
+        if (number := _bounded_number(row.get(key))) is not None:
+            value[choice(key, WORKER_NUMERICS)] = number
+    if build is not None:
+        value.update(fields(build=build))
+    if kind == "healthz":
+        value.update(fields(commit=commit(row["commit"], "health check build commit"),
+                            answered_commit=commit(row["answered_commit"], "health check response commit")
+                            if row.get("answered_commit") is not None else None))
+    if kind == "timing" or kind == "resources":
+        step = row.get("step")
+        value.update(fields(step=choice(step, LOG_STEPS) if step in LOG_STEPS else fingerprint(step, "worker step")))
+        if kind == "timing" and row.get("status") in ("ok", "failed"):
+            value.update(fields(status=choice(row["status"], ("ok", "failed"))))
+        if kind == "resources" and isinstance(disk := row.get("df"), dict):
+            value.update(fields(df=_public_counts(disk, ("total_kib", "used_kib", "available_kib", "used_percent"))))
+    if kind == "coverage":
+        if row.get("phase") in ("before", "after"):
+            value.update(fields(phase=choice(row["phase"], ("before", "after"))))
+        if type(row.get("identity_matches")) is bool:
+            value.update(fields(identity_matches=row["identity_matches"]))
+        if isinstance(total := row.get("total"), dict):
+            value.update(fields(total=_public_counts(total, copy_coverage.COUNT_FIELDS)))
+        if isinstance(kinds := row.get("kinds"), dict):
+            value.update(fields(kinds={choice(key, copy_coverage.KINDS): _public_counts(kinds[key],
+                                                                                      copy_coverage.COUNT_FIELDS)
+                                       for key in copy_coverage.KINDS if isinstance(kinds.get(key), dict)}))
+    if kind == "schema_migrations":
+        if row.get("phase") in ("booted", "restored"):
+            value.update(fields(phase=choice(row["phase"], ("booted", "restored"))))
+        if isinstance(versions := row.get("versions"), list) and all(type(version) is int for version in versions):
+            value.update(fields(versions=versions))
+    return value
+
+
+def _public_run_record(spec, plan, estimate, profile_source, manifest, job, records, paths, *, placement):
+    job = fingerprint(job, "Job name")
+    profile = (fields(path=fingerprint(profile_source["path"], "profile path"),
+                      sha256=token(profile_source["sha256"], "profile digest", "sha256")) if "path" in profile_source
+               else fields(issue=_issue(profile_source["issue"]), artifact=fingerprint(profile_source["artifact"]),
+                           version=profile_source["version"]))
+    placement_record = (fields(workload=fingerprint(placement["workload"]), cluster=fingerprint(placement["cluster"]),
+                               matches_profile=True, matches_local_worker=True) if placement is not None else None)
+    restore = [_public_restore(row["report"]) for row in records if row["kind"] == "restore"]
+    night = next((row["night"] for row in restore if row["kind"] == "night" and row["status"] == "selected"), None)
+    bucket = bucket_report(records, plan["profile"]["export_prefix"], blind_gate=True)
+    inventories = bucket["inventories"]
+    bucket_summary = fields(inventories={choice(phase, ("start", "end")): fields(count=len(inventories[phase]),
+                                                                                fingerprint=fingerprint(inventories[phase]))
+                                         for phase in ("start", "end") if phase in inventories},
+                            unexpected=len(bucket["unexpected"]) if bucket["unexpected"] is not None else None)
+    builds = {}
+    script_files = []
+    for build in sorted(plan["builds"], key=lambda item: item["slot"]):
+        name = position("build", build["slot"])
+        answers = {choice(mode, quality_run.MODES): token(_answer_artifact(plan, paths[name, mode]),
+                                                         "answer artifact", "artifact")
+                   for mode in quality_run.MODES}
+        builds[name] = fields(commit=commit(build["commit"], "build commit"), mark=build["mark"],
+                              production_model=build["production_model"], rows=_public_settings(build["rows"]),
+                              identity=copy_rates.public_identity(build["identity"]),
+                              vector_set=copy_rates.public_vector_set(build["vector_set"]),
+                              sentinel_identity=fingerprint(build["sentinel_identity"]) if build["mark"] else None,
+                              answers=answers)
+        script_files.extend(fields(build=name, script=fingerprint(script["path"]), variable=fingerprint(variable),
+                                   size=entry["size"], sha256=token(entry["sha256"], "script file digest", "sha256"))
+                            for script in build["scripts"] for variable, entry in script.get("files", {}).items())
+    record = fields(version=1, job=job, placement=placement_record, manifest=_public_manifest(manifest, job),
+                    profile=profile, source=choice(spec["source"]["kind"], ("export", "seeded")),
+                    estimate=copy_rates.public_estimate(estimate, plan["builds"]),
+                    tool_commit=commit(plan["tool_commit"], "tool commit"), main_commit=commit(plan["main_commit"]),
+                    finished_at=_validated_timestamp(quality_run._now()), export_night=night,
+                    set=fields(issue=_issue(plan["set"]["issue"]), version=plan["set"]["version"]),
+                    gate=_public_comparison(spec["gate"]), dry_run=_public_comparison(spec["dry_run"]),
+                    builds=builds, restore=restore, bucket=bucket_summary, script_files=script_files,
+                    judge_model=model(spec["judge_model"]), second_judge=model(spec["second_judge"], "--second-judge"))
+    for row in records:
+        if row["kind"] not in WORKER_RECEIPT_KINDS:
+            continue
+        kind = choice(row["kind"], WORKER_RECEIPT_KINDS)
+        name = row.get("build")
+        build = token(name, "worker build", "build") if name in builds else None
+        target = builds[build] if build is not None else record
+        target.setdefault(kind, []).append(_public_worker_record(row, kind, build))
+    if spec["source"]["kind"] == "export":
+        main = (spec["gate"] or spec["dry_run"])["main"]
+        saved = quality_run.read_saved_run(paths[main, "keywords_only"])
+        record.update(fields(keyword_control=fields(build=token(main, "baseline build", "build"),
+                                                    set_version=saved.header["set_version"], queries=len(saved.lines),
+                                                    answered=sum(quality_run.standing_request(line) is not None
+                                                                 for line in saved.lines))))
+    return record
+
+
 def _answer_artifact(plan, path):
     return f"answers-{plan['run_id']}-{path.name}"
 
 
 def _finish_run(spec, plan, estimate, profile_source, manifest, job, records, query_set, runner, publish, out, *,
-                placement):
+                placement, public=None):
     with tempfile.TemporaryDirectory(prefix="copy-run-scoring-", dir=os.environ["TMPDIR"]) as directory:
         scratch = Path(directory)
-        paths = rebuild_saved_runs(records, plan["builds"], query_set, scratch)
+        paths = rebuild_saved_runs(records, plan["builds"], query_set, scratch, blind_gate=public is not None)
         items = write_seeded_items(records, scratch / "seeded-items.jsonl",
                                    seeded=query_set is not None and spec["source"]["kind"] == "seeded")
-        record = _run_record(spec, plan, estimate, profile_source, manifest, job, records, paths, placement=placement)
-        for (build, mode), path in paths.items():
-            record["builds"][build].setdefault("answers", {})[mode] = _answer_artifact(plan, path)
         name = f"copy-run-{plan['run_id']}.json"
-        _write_json(publish, spec["record_issue"], name, record, scratch)
-        out(f"Run record: {spec['record_issue']} / {name}")
-        record_restore_time(spec, record, scratch, publish)
+        if public is not None:
+            issue = _issue(spec["record_issue"])
+            name = token(name, "run artifact", "artifact")
+            record = _public_run_record(spec, plan, estimate, profile_source, manifest, job, records, paths,
+                                        placement=placement)
+            _write_json(publish, issue, name, public.record(record), scratch)
+            public.line(message("Run record: {} / {}", issue, name))
+        else:
+            record = _run_record(spec, plan, estimate, profile_source, manifest, job, records, paths, placement=placement)
+            for (build, mode), path in paths.items():
+                record["builds"][build].setdefault("answers", {})[mode] = _answer_artifact(plan, path)
+            _write_json(publish, spec["record_issue"], name, record, scratch)
+            out(f"Run record: {spec['record_issue']} / {name}")
+        record_restore_time(spec, record, scratch, publish, public=public)
         for path in paths.values():
-            publish(spec["set"]["issue"], _answer_artifact(plan, path), path)
-        return _score_runs(spec, plan["builds"], query_set, paths, items, runner, out)
+            name = _answer_artifact(plan, path)
+            if public is not None:
+                name = token(name, "answer artifact", "artifact")
+            publish(_issue(spec["set"]["issue"]) if public is not None else spec["set"]["issue"], name, path)
+        return _score_runs(spec, plan["builds"], query_set, paths, items, runner, out, public=public)
 
 
 _SEARCH_ROWS = {"issue": ("issues", "key"), "document": ("artifacts", "id"),
@@ -1178,6 +1517,8 @@ def keyword_agreement(record, production, client):
     if record["source"] != "export" or not record.get("keyword_control") or not record.get("export_night"):
         raise Refused("keyword agreement requires an export record with main's keywords-only answers")
     control = record["keyword_control"]
+    if not isinstance(control.get("queries"), list):
+        raise PublicRefused(phrase("keyword agreement requires per-query answers and restore deletion evidence"))
     if production.mode != "keywords_only" or production.header["set_version"] != control["set_version"]:
         raise Refused("production run must be keywords_only on the same set version")
     actual = {line["id"]: line for line in production.lines}
@@ -1261,6 +1602,8 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
     spec = _parse_spec(raw, profile, env=env)
     service_account(profile, spec)
     tool, main, builds = resolve_commits(spec, tree, runner)
+    if args.blind_gate:
+        builds = [build | {"slot": slot} for slot, build in enumerate(builds, 1)]
     builds = order_builds(builds, main)
 
     try:
@@ -1270,14 +1613,17 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
     except (SetRefused, DispatchRefused) as exc:
         raise Refused(str(exc)) from None
 
-    estimate = estimate_run(spec, builds, tree, runner, read_dispatch)
-    out(copy_rates.format_estimate(estimate))
+    estimate = estimate_run(spec, builds, tree, runner, read_dispatch, blind_gate=args.blind_gate)
+    if args.blind_gate:
+        PublicOutput(out).line(copy_rates.format_public_estimate(estimate, builds))
+    else:
+        out(copy_rates.format_estimate(estimate))
     if estimate.answer == "refused":
         return 1
     if args.estimate:
         return 0
     if spec["gate"] is not None:
-        start_check(spec["gate"]["issue"], spec["gate"]["aim"])
+        start_check(spec["gate"]["issue"], spec["gate"]["aim"], out=out)
     session = args.session or env.get("PI_SESSION_ID") or env.get("DISPATCH_SESSION_ID")
     if not session:
         raise Refused("set --session, PI_SESSION_ID or DISPATCH_SESSION_ID before starting a Job")
@@ -1286,11 +1632,21 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
     blind_gate = (query_set is not None and query_set.version >= 3
                   and (spec["gate"] is not None or spec["dry_run"] is not None))
     args.blind_gate = blind_gate
+    public = PublicOutput(out) if blind_gate else None
     if blind_gate:
+        labels = {build["name"]: position("build", build["slot"]) for build in builds}
         for field in ("gate", "dry_run"):
-            if spec[field] is not None:
-                spec[field]["steps"] = {f"step-{row}": build
-                                        for row, build in enumerate(spec[field]["steps"].values(), 1)}
+            if (comparison := spec[field]) is not None:
+                comparison["main"] = labels[comparison["main"]]
+                comparison["change"] = labels[comparison["change"]]
+                comparison["steps"] = {position("step", row, separator="-"): labels[build]
+                                       for row, build in enumerate(comparison["steps"].values(), 1)}
+        builds = [build | {"name": labels[build["name"]]} for build in builds]
+        if publish is write_artifact:
+            publish = partial(write_artifact, quiet=True)
+    else:
+        for build in builds:
+            build.pop("slot", None)
     if query_set is not None:
         spec["set"]["version"] = query_set.version
         environment = environment_parts(strip_set(
@@ -1311,16 +1667,15 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
         placement = observed
 
     records = run_job(profile, manifest, runner, manager_kubeconfig=args.manager_kubeconfig,
-                      out=out, started=jobs.append, placed=remember_placement)
+                      out=out, started=jobs.append, placed=remember_placement, public=public)
     return _finish_run(spec, plan, estimate, profile_source, manifest, jobs[0], records,
-                       query_set, runner, publish, out, placement=placement)
+                       query_set, runner, publish, out, placement=placement, public=public)
 
 
 def main(argv=None, **options):
     argv = sys.argv[1:] if argv is None else argv
-    private = not argv or argv[0] not in ("check-log", "keyword-agreement")
-    parser = PrivateArgumentParser(description=__doc__, private_errors=private)
-    parser.set_defaults(blind_gate=private)
+    parser = PrivateArgumentParser(description=__doc__, private_errors=True)
+    parser.set_defaults(blind_gate=True)
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser(
         "run", help="estimate or start a copy run",
@@ -1335,49 +1690,61 @@ def main(argv=None, **options):
     run.add_argument("--manager-kubeconfig", metavar="PATH", help="build manager kubeconfig (required to start a Job)")
     run.add_argument("--session")
     run.add_argument("--title")
-    check = commands.add_parser("check-log", help="verify a raw log's frames")
+    check = commands.add_parser("check-log", help="verify a raw log's frames", private_errors=True)
     check.add_argument("--log", required=True)
-    keywords = commands.add_parser("keyword-agreement", help="compare copy and production keyword-only top 10")
+    keywords = commands.add_parser("keyword-agreement", help="compare copy and production keyword-only top 10",
+                                   private_errors=True)
     keywords.add_argument("--record", type=Path, required=True)
     keywords.add_argument("--production-run", type=Path, required=True)
     args = parser.parse_args(argv)
+    public = PublicOutput(options.get("out", print))
+    errors = PublicOutput(lambda line: print(line, file=sys.stderr))
     try:
         if args.command == "check-log":
-            records = copy_frames.check_log(args.log)
-            out = options.get("out", print)
-            out(f"Verified {len(records)} records")
-
-            for kind, count in Counter(record["kind"] for record in records).items():
-                out(f"{kind}: {count}")
+            try:
+                records = copy_frames.check_log(args.log)
+            except copy_frames.FrameError as exc:
+                raise PublicRefused(message("invalid saved log at line {}", exc.line_number)) from None
+            public.line(message("Verified {} records", len(records)))
+            counts = Counter(row["kind"] if row["kind"] in LOG_KINDS else "other" for row in records)
+            for kind, count in counts.items():
+                public.line(message("{}: {}", choice(kind, (*LOG_KINDS, "other")), count))
             for record in records:
-                if record["kind"] == "error":
-                    out(f"error at {record.get('step')}: {record['message']}")
+                if record["kind"] != "error":
+                    continue
+                if (diagnostic := _worker_diagnostic(record)) is not None:
+                    public.line(diagnostic.render())
+                elif record.get("step") in LOG_STEPS:
+                    public.line(message("Worker error at {}", choice(record["step"], LOG_STEPS)))
             return 0
         if args.command == "keyword-agreement":
-            result = keyword_agreement(_json(args.record), quality_run.read_saved_run(args.production_run),
+            result = keyword_agreement(_json(args.record), quality_run.read_saved_run(args.production_run, blind_gate=True),
                                        options.get("client") or ReadOnlyDispatch())
-            out = options.get("out", print)
-            out(f"Keyword agreement: {result['matched']}/{result['queries']} ({result['share']:.1%})")
-            out(f"Left out: {result['deleted']} deleted and {result['changed']} created or changed hits "
-                f"(cutoff {result['cutoff']})")
-            out(f"Queries without both answers: {result['failed_queries']}; "
-                f"items without readable times: {result['unread_items']}")
+            public.line(message("Keyword agreement: {}/{} ({:.1%})", result["matched"], result["queries"],
+                                result["share"]))
+            public.line(message("Left out: {} deleted and {} created or changed hits (cutoff {})",
+                                result["deleted"], result["changed"], _validated_timestamp(result["cutoff"])))
+            public.line(message("Queries without both answers: {}; items without readable times: {}",
+                                result["failed_queries"], result["unread_items"]))
             return 0
         return run_command(args, **options)
     except KeyboardInterrupt:
-        print("copy_run: interrupted", file=sys.stderr)
+        errors.line(phrase("copy_run: interrupted"))
         return 130
+    except PublicRefused as exc:
+        errors.line(message("copy_run: {}", exc.detail))
+        return 1
     except Exception as exc:
         blind_gate = getattr(args, "blind_gate", False)
         if blind_gate or getattr(exc, "blind_diagnostic", False):
-            print(f"copy_run: {format_diagnostic(exc, blind=blind_gate, source='copy comparison')}", file=sys.stderr)
+            errors.line(message("copy_run: {}", format_diagnostic(exc, blind=blind_gate, source="copy comparison")))
             return 1
         if isinstance(exc, subprocess.CalledProcessError):
             tool = " ".join(exc.cmd[:2]) if exc.cmd[0] != "kubectl" else "kubectl"
-            message = f"copy_run: {tool} failed (exit {exc.returncode})"
+            detail = f"copy_run: {tool} failed (exit {exc.returncode})"
             if tool == "kubectl" and (line := _last_stderr_line(exc.stderr)):
-                message += f": {line}"
-            print(message, file=sys.stderr)
+                detail += f": {line}"
+            print(detail, file=sys.stderr)
             return 1
         if isinstance(exc, (ValueError, OSError, KeyError, RuntimeError, URLError, DispatchRefused,
                             copy_frames.FollowError, subprocess.TimeoutExpired)):

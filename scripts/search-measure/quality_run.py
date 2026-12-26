@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from dispatch_read import NoRedirect, ReadOnlyDispatch, SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
+from quality_output import PublicOutput, choice, commit as checked_commit, fields, message, token as public_token
 from quality_set import (HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, diagnostic_id, jsonl_object_lines, read_set,
                          select_half, with_diagnostics, worker_query_marker)
 
@@ -60,6 +61,43 @@ def write_saved_run(path, header, lines):
         stream.write(json.dumps({"saved_run": header}) + "\n")
         for line in lines:
             stream.write(json.dumps(line) + "\n")
+
+
+def write_comparison_run(path, run, label):
+    """Write the ranking transport using a public header and explicitly selected ranking fields."""
+    source = run.header
+    header = fields(label=label, mode=choice(run.mode, MODES), set_version=source["set_version"])
+    for name in ("started_at", "ended_at"):
+        if name in source:
+            header.update({choice(name, ("started_at", "ended_at")): public_token(source[name], name, "timestamp")})
+    if "program_version" in source:
+        header.update(fields(program_version=choice(source["program_version"], (SEARCH_QUALITY_VERSION,),
+                                                   "saved run program version")))
+    if "commit" in source:
+        header.update(fields(commit=checked_commit(source["commit"], "saved run commit")))
+    if "half" in source:
+        header.update(fields(half=choice(source["half"], HALF_CHOICES, "saved run half")))
+    for name in ("limit", "pace_s"):
+        if name in source:
+            header.update({choice(name, ("limit", "pace_s")): source[name]})
+
+    def number(value):
+        return value if type(value) is int or (type(value) is float and math.isfinite(value)) else None
+
+    def request(row):
+        receipt = {"status": number(row.get("status")), "wall_ms": number(row.get("wall_ms")),
+                   "took_ms": number(row.get("took_ms")), "degraded": bool(row.get("degraded"))}
+        if row.get("at") is not None:
+            receipt["at"] = public_token(row["at"], "request timestamp", "timestamp")
+        return receipt
+
+    def result(row, rank):
+        return {"id": row["id"], "kind": row["kind"], "rank": rank, "owner": row.get("owner"),
+                "block_id": row.get("block_id"), "score": number(row.get("score"))}
+
+    lines = [{"id": line["id"], "requests": [request(row) for row in line["requests"]],
+              "results": [result(row, rank) for rank, row in enumerate(line["results"], 1)]} for line in run.lines]
+    write_saved_run(path, PublicOutput().record(header), lines)
 
 
 def read_saved_run(path, *, query_set=None, blind_gate=False, source="saved run") -> SavedRun:
@@ -307,11 +345,14 @@ def read_search_token(path, label):
     try:
         token = Path(path).read_text(encoding="utf-8").strip()
     except (OSError, UnicodeError) as error:
-        raise RunRefused(f"{label}: cannot read bearer file {path}") from error
+        raise with_diagnostics(RunRefused(f"{label}: cannot read bearer file {path}"),
+                               Diagnostic(label, "cannot read bearer file")) from error
     if not token:
-        raise RunRefused(f"{label}: bearer file is empty")
+        reason = "bearer file is empty"
+        raise with_diagnostics(RunRefused(f"{label}: {reason}"), Diagnostic(label, reason))
     if not all("!" <= character <= "~" for character in token):
-        raise RunRefused(f"{label}: invalid bearer file contents")
+        reason = "invalid bearer file contents"
+        raise with_diagnostics(RunRefused(f"{label}: {reason}"), Diagnostic(label, reason))
     return token
 
 
@@ -327,6 +368,8 @@ def _check_output(path):
 
 def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, commit=None, settings=None,
             limit=50, retry_wait_s=10.0, *, half="all", set_issue=REFERENCE_SET_ISSUE, result_hook=None):
+    if commit is not None:
+        commit = checked_commit(commit)
     if mode not in MODES:
         raise RunRefused(f"mode: expected one of {', '.join(MODES)}")
     if not all(math.isfinite(wait) and wait >= 0 for wait in (pace_s, retry_wait_s)):
@@ -389,8 +432,12 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
 
 
             unanswered = sum(line["requests"][-1]["status"] != 200 for line in lines)
-            print(f"{label}: {len(lines)} of {len(queries)} queries, {unanswered} with no 200 answer",
-                  file=sys.stderr, flush=True)
+            if version >= 3:
+                PublicOutput(lambda line: print(line, file=sys.stderr, flush=True)).line(
+                    message("Search: {} of {} queries, {} with no 200 answer", len(lines), len(queries), unanswered))
+            else:
+                print(f"{label}: {len(lines)} of {len(queries)} queries, {unanswered} with no 200 answer",
+                      file=sys.stderr, flush=True)
     header["ended_at"] = _now()
     write_saved_run(out_path, header, lines)
     return SavedRun(header, lines)

@@ -209,6 +209,7 @@ import signal
 import socket
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+import sys
 from urllib.parse import urlsplit
 
 name = os.environ["STUB_NAME"]
@@ -230,6 +231,8 @@ class Handler(BaseHTTPRequestHandler):
         assert self.headers["Authorization"] == bearer
         if path == "/healthz":
             note("healthz")
+            if "STUB_HEALTH_STDERR" in os.environ:
+                print(os.environ["STUB_HEALTH_STDERR"], file=sys.stderr, flush=True)
             status = int(os.environ.get("STUB_HEALTH_STATUS", "200"))
             reply = {"commit": json.loads(os.environ["STUB_HEALTH_COMMIT"]),
                      "schema_version": 27 if status == 200 else None,
@@ -240,8 +243,10 @@ class Handler(BaseHTTPRequestHandler):
                      "total": {"items": 2, "current": 2, "lacking": 0, "failed": 0}}
         elif path.endswith("/results"):
             note("keywords" if "keywords_only=true" in self.path else "full")
-            reply = {"results": [{"id": "ACME-1", "kind": "issue", "owner": {"key": "ACME-1"},
-                                  "snippet": "private snippet", "rank": 1.0}]}
+            score = json.loads(os.environ.get("STUB_SEARCH_SCORE", "1.0"))
+            reply = {"took_ms": 7, "degraded": "meaning_timeout",
+                     "results": [{"id": "ACME-1", "kind": "issue", "owner": {"key": "ACME-1"},
+                                  "snippet": "private snippet", "rank": score}]}
         elif path.endswith("/comments/pooled"):
             note("pooled")
             reply = {"comment": {"issue_key": "ACME-1", "author": {"kind": "person"},
@@ -543,6 +548,146 @@ class ScoringJoinTest(JobFixture):
         self.assertEqual(self.records(), [])
 
 
+class GuardedWorkerTest(JobFixture):
+    def invoke(self, build, *, status, extra_builds=()):
+        self.plan["blind_gate"] = True
+        self.plan["run_id"] = "1" * 32
+        self.plan["set"]["version"] = 3
+        self.plan["builds"] = [build, *extra_builds]
+        build["rows"].update(STUB_HEALTH_STATUS=str(status), STUB_HEALTH_STDERR=build["name"])
+        set_path = self.scratch / "queries.jsonl.gz"
+        write_rows(set_path, {"meta": {"version": 3}},
+                   {"id": "q1", "text": "synthetic query", "filters": {}, "pool": []})
+        packed = base64.b64encode(set_path.read_bytes()).decode("ascii")
+
+        def build_binary(run, commit, program, _filename=None):
+            run.trees[commit] = self.tool
+            run.binaries[commit, program] = self.server
+            return self.server
+
+        def seed(run, _seed, _migrate):
+            run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+
+        stderr = io.StringIO()
+        with (patch.dict(os.environ, {job.SET_PART + "0": packed}),
+              patch.object(job.CopyJob, "build", build_binary),
+              patch.object(job.CopyJob, "seed", seed),
+              patch.object(job.CopyJob, "prepare_scripts", return_value=None),
+              patch.object(job.CopyJob, "psql", return_value=""),
+              patch.object(job, "installed_versions", return_value={"kind": "versions"}),
+              redirect_stderr(stderr)):
+            exit_status = job.main([encode_run_plan(self.plan)], out=self.output, scratch=self.scratch)
+        records = read_frames(self.output.getvalue().splitlines())
+        workdirs = list(self.scratch.glob("copy-run-*"))
+        self.assertEqual(len(workdirs), 1, records)
+        [work] = workdirs
+        logs = list(work.rglob("*.log"))
+        for log in logs:
+            with self.subTest(log=str(log.relative_to(work))):
+                self.assertNotIn(build["name"].encode(), log.read_bytes())
+        with self.subTest(surface="worker stderr"):
+            self.assertNotIn(build["name"], stderr.getvalue())
+        with self.subTest(surface="decoded frames"):
+            self.assertNotIn(build["name"], json.dumps(records))
+        return exit_status, records, logs
+
+    def assert_server_event(self, build, event):
+        self.assertTrue(self.events.exists(), "the worker did not boot the loopback server")
+        self.assertIn(f"{build['name']}:{event}", self.events.read_text().splitlines())
+
+    def test_direct_v3_worker_uses_plan_order_and_carries_ranked_answers(self):
+        build = self.build("syntheticCallerBuildName")
+        script = self.tool / "test-guarded-worker.sh"
+        script.write_text(f"echo {build['name']}; echo {build['name']} >&2\n", encoding="ascii")
+        build["scripts"] = [{"path": script.name, "args": []}]
+
+        status, records, logs = self.invoke(build, status=200)
+
+        self.assertEqual(status, 0)
+        self.assertTrue({"full.stderr.log", "keywords_only.stderr.log"} <= {log.name for log in logs})
+        self.assertEqual([row for row in records if row["kind"] == "healthz"], [
+            {"kind": "healthz", "build": "build 1", "commit": self.commit, "status": 200,
+             "answered_commit": self.commit, "schema_version": 27},
+        ])
+        self.assert_server_event(build, "healthz")
+        saved = [row for row in records if row["kind"] == "saved_run"]
+        self.assertEqual([(row["build"], row["mode"]) for row in saved],
+                         [("build 1", "full"), ("build 1", "keywords_only")])
+        for row in saved:
+            header, answer = row["lines"]
+            self.assertEqual(header["saved_run"]["commit"], self.commit)
+            self.assertEqual(header["saved_run"]["mode"], row["mode"])
+            self.assertEqual(header["saved_run"]["label"], f"build-1-{row['mode']}")
+            self.assertNotIn("settings", header["saved_run"])
+            self.assertEqual(answer["id"], "q1")
+            self.assertEqual(answer["requests"][0]["status"], 200)
+            self.assertEqual(answer["requests"][0]["took_ms"], 7)
+            self.assertEqual(answer["requests"][0]["degraded"], "meaning_timeout")
+            self.assertEqual(answer["results"], [
+                {"id": "ACME-1", "kind": "issue", "owner": "ACME-1", "rank": 1,
+                 "score": 1.0, "block_id": None},
+            ])
+        [script_row] = [row for row in records if row["kind"] == "script"]
+        self.assertEqual((script_row["build"], script_row["exit_status"], script_row["log_lines"]),
+                         ("build 1", 0, 2))
+        self.assertNotIn("output", script_row)
+
+    def test_direct_v3_worker_uses_original_slot_in_healthz_failure_stream(self):
+        build = self.build("syntheticCallerBuildName")
+        build["slot"] = 2
+        other = self.build("unused", self.other) | {"slot": 1}
+        build["rows"]["STUB_HEALTH_COMMIT"] = json.dumps(self.other)
+
+        status, records, _ = self.invoke(build, status=503, extra_builds=(other,))
+
+        self.assertEqual(status, 1)
+        self.assertEqual([row for row in records if row["kind"] == "healthz"], [
+            {"kind": "healthz", "build": "build 2", "commit": self.commit, "status": 503,
+             "answered_commit": self.other, "schema_version": None},
+        ])
+        self.assert_server_event(build, "healthz")
+        timing, resources = [row for row in records if row.get("step") == "healthz"
+                             and row["kind"] in ("timing", "resources")]
+        self.assertEqual((timing["build"], timing["status"]), ("build 2", "failed"))
+        self.assertGreaterEqual(timing["seconds"], 0)
+        self.assertEqual(resources["build"], "build 2")
+        self.assertGreater(resources["df"]["total_kib"], 0)
+        [failure] = [row for row in records if row["kind"] == "server_failure"]
+        self.assertEqual((failure["build"], failure["step"], failure["log_lines"]), ("build 2", "healthz", 1))
+        self.assertEqual((records[-1]["build"], records[-1]["step"]), ("build 2", "healthz"))
+        self.assertIn("HTTP 503", records[-1]["message"])
+        self.assertNotIn("saved_run", [row["kind"] for row in records])
+
+    def test_direct_v3_worker_refuses_unstructured_ranked_answer_fields(self):
+        build = self.build("syntheticCallerBuildName")
+        payload = "syntheticOpaqueScore"
+        build["rows"]["STUB_SEARCH_SCORE"] = json.dumps(payload)
+
+        status, records, _ = self.invoke(build, status=200)
+
+        self.assert_server_event(build, "full")
+        self.assertEqual(status, 1)
+        self.assertNotIn(payload, json.dumps(records))
+        self.assertNotIn("saved_run", [row["kind"] for row in records])
+        self.assertEqual((records[-1]["build"], records[-1]["step"]), ("build 1", "search"))
+
+
+    def test_direct_v3_worker_does_not_echo_a_raw_job_error(self):
+        build = self.build("syntheticCallerBuildName")
+        script = self.tool / "test-guarded-worker.sh"
+        script.write_text("exit 0\n", encoding="ascii")
+        variable = "SYNTHETICWORKERINPUT"
+        build["scripts"] = [{"path": script.name, "args": [],
+                             "files": {variable: {"index": 42, "size": 11, "sha256": "0" * 64}}}]
+
+        status, records, _ = self.invoke(build, status=200)
+
+        self.assertEqual(status, 1)
+        self.assertNotIn(variable, json.dumps(records))
+        self.assertEqual(records[-1], {"kind": "error", "step": "script", "build": "build 1",
+                                       "message": "worker operation failed"})
+
+
 class RunRefusalTest(JobFixture):
     def run_with_stderr(self, mode, stderr, status):
         build = self.build("main")
@@ -609,8 +754,7 @@ class RunRefusalTest(JobFixture):
 
         with (patch.object(job.CopyJob, "run", run_set),
               patch("copy_run.decode_run_plan", return_value=self.plan),
-              patch.object(job, "installed_versions", return_value={"kind": "versions"}),
-              patch.object(job, "resources", return_value={"kind": "resources"})):
+              patch.object(job, "installed_versions", return_value={"kind": "versions"})):
             self.assertEqual(job.main(["plan"], out=output, scratch=self.scratch), 1)
         self.assertEqual([request[1] for request in server.requests], ["/api/v1/search/results"] * 2)
         records = read_frames(output.getvalue().splitlines())

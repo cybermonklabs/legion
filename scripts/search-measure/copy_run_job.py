@@ -3,6 +3,11 @@
 
 The Job restores the export with corpus-copy.sh as the evaluation account.
 A seeded Job that does not call a model service runs as build-no-identity.
+
+Guarded frames carry public measurements and positional build names. The
+saved_run lines carry private query IDs, request measurements, and ranked item
+references for scoring. The items payload carries private passages for seeded
+scoring. Public diagnostics never use either payload as display text.
 """
 
 import base64
@@ -11,6 +16,7 @@ import gzip
 import hashlib
 import io
 import json
+import math
 import os
 import platform
 import re
@@ -26,7 +32,8 @@ import threading
 import time
 import zlib
 from collections import deque
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
+from datetime import date, datetime, time as clock_time, timezone
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
@@ -38,8 +45,10 @@ import quality_run
 import quality_score
 from copy_frames import FrameWriter, start_heartbeat
 from copy_rates import CACHE_PORT, DEADLINE_SECONDS, DEFAULT_AZURE_DEPLOYMENT
-from dispatch_read import ReadOnlyDispatch
+from dispatch_read import SEARCH_QUALITY_VERSION, ReadOnlyDispatch
 from quality_dispatch import ItemReads, jsonl_object_lines
+from quality_output import (OutputRefused, PublicOutput, choice, commit as output_commit, field_map, fields,
+                            fingerprint, message, phrase, position, token)
 from quality_set import decode_worker_diagnostic, decode_worker_failure, item_key, worker_failure_fields
 
 SCRATCH = Path("/scratch")
@@ -123,15 +132,285 @@ ORDER BY table_name;
 
 
 class JobError(RuntimeError):
-    """A failure whose message can go in the container log."""
+    """An operational failure. Guarded output takes its message from public_message."""
+
+    def __init__(self, text="", *, public_message=None, public_fields=None):
+        super().__init__(text or public_message or "")
+        self.public_message = public_message
+        self.public_fields = {} if public_fields is None else public_fields
+
+
+PUBLIC_KINDS = (
+    "bucket_objects", "cache", "copy_ready", "coverage", "coverage_ready", "error", "healthz",
+    "items", "omitted_migration", "planted_orphan", "resources", "restore", "restored_coverage",
+    "saved_run", "schema_migrations", "script", "seed_plan", "server_failure", "start", "timing",
+    "token", "versions",
+)
+PUBLIC_FRAME_FIELDS = (
+    "answered_commit", "at", "build", "build_index", "bun", "code", "commit", "counts_after", "counts_before",
+    "current", "df", "document_requests", "error", "exit_status", "exp", "go", "id", "identity",
+    "identity_matches", "items", "kinds", "log_bytes", "log_fingerprint", "log_lines", "meminfo_peak_bytes",
+    "meminfo_peak_source", "memory_peak_bytes", "memory_peak_source", "message", "mode", "newest_embedded_at",
+    "not_current", "objects", "outcome", "packages", "path", "pg_textsearch", "phase", "plan", "program",
+    "python", "query_hits", "query_upstream", "report", "run_id", "schema_version", "search_failure",
+    "search_mode", "seconds", "source", "status", "step", "table", "tool_commit", "total", "version", "versions",
+)
+PUBLIC_STEPS = (
+    "boot", "bootstrap", "bucket-end", "bucket-start", "build", "bun-fetch", "bun-install", "bun-pin",
+    "cache-start", "checkout", "clear-processes", "coverage-after", "coverage-before", "decode-set",
+    "dump", "embedding-timestamp", "gateway-token", "healthz", "restore", "restored-coverage",
+    "rewrite", "run-plan", "schema-migrations", "script", "search", "seed", "seed-plan",
+    "seed-postgres", "seeded-items", "source", "stop",
+)
+ITEM_KINDS = ("issue", "document", "comment", "message", "ask")
+QUALITY_SETTINGS = ("embedder_unavailable", "meaning_timeout", "indexes_building", "")
+
+
+def public_frame(kind, **row):
+    return PublicOutput().record(fields(kind=choice(kind, PUBLIC_KINDS, "frame kind"))
+                                 | field_map(row, PUBLIC_FRAME_FIELDS))
+
+
+def public_step(step):
+    return choice(step, PUBLIC_STEPS, "worker step")
+
+
+def public_resources(row):
+    return fields(step=public_step(row["step"]), df=row["df"], memory_peak_bytes=row["memory_peak_bytes"],
+                  memory_peak_source=phrase("cgroup"), meminfo_peak_bytes=row["meminfo_peak_bytes"],
+                  meminfo_peak_source=phrase("/proc/meminfo: MemTotal - MemAvailable"))
+
+
+def public_timestamp(value):
+    stamp = datetime.fromisoformat(value)
+    if stamp.tzinfo is None:
+        raise OutputRefused("worker timestamp needs an offset")
+    return token(stamp.isoformat(), "worker timestamp", "timestamp")
+
+
+def public_run_id(value):
+    try:
+        return token(value, "run id", "run_id")
+    except OutputRefused:
+        return fingerprint(value, "run id")
+
+
+def public_versions(row):
+    version_keys = ("python", "bun", "pg_textsearch")
+    result = field_map({
+        key: phrase("skipped") if key == "pg_textsearch" and value == "skipped" else token(value, key, "version")
+        for key in version_keys if (value := row.get(key)) is not None
+    }, version_keys)
+    if "go" in row:
+        match = re.fullmatch(r"go version go([0-9]+\.[0-9]+(?:\.[0-9]+)?) linux/(amd64|arm64)", row["go"])
+        go = (message("go version go{} linux/{}", token(match[1], "Go version", "version"),
+                      choice(match[2], ("amd64", "arm64"), "Go architecture")) if match else fingerprint(row["go"]))
+        result.update(fields(go=go))
+    if "packages" in row:
+        result.update(fields(packages=field_map({name: fingerprint(row["packages"][name], "package version")
+                                                  for name in COPY_RUN_PACKAGES}, COPY_RUN_PACKAGES)))
+    return result
+
+
+def public_counts(row, allowed):
+    return field_map({name: row[name] for name in allowed if name in row and type(row[name]) is int}, allowed)
+
+
+def public_coverage(row, expected_identity):
+    result = fields(status=row["status"])
+    if "identity" in row:
+        value = row["identity"]
+        result.update(fields(identity=fingerprint(value, "coverage identity") if value is not None else None,
+                             identity_matches=value == expected_identity,
+                             total=public_counts(row["total"], copy_coverage.COUNT_FIELDS),
+                             kinds=field_map({kind: public_counts(row["kinds"][kind], copy_coverage.COUNT_FIELDS)
+                                              for kind in copy_coverage.KINDS if kind in row["kinds"]},
+                                             copy_coverage.KINDS)))
+    if "code" in row:
+        code = row["code"]
+        result.update(fields(code=choice(code, copy_coverage.RETRY_CODES, "coverage code") if code else None))
+    if "error" in row:
+        result.update(fields(error=choice(row["error"], ("ConnectionRefusedError", "RemoteDisconnected",
+                                                        "ConnectionResetError", "TimeoutError"), "coverage error")))
+    return result
+
+
+def public_token_row(row):
+    result = fields(at=row["at"], outcome=choice(row["outcome"], ("ok", "failed"), "token outcome"))
+    result.update(public_counts(row, ("exp",)))
+    if "error" in row:
+        result.update(fields(error=fingerprint(row["error"], "token exception type")))
+    return result
+
+
+def public_bucket_item(row, prefix):
+    name, generation, created = row["name"], row["generation"], row["timeCreated"]
+    if not isinstance(name, str) or not isinstance(generation, str) or not re.fullmatch(r"[0-9]+", generation):
+        raise OutputRefused("invalid bucket inventory item")
+    created = public_timestamp(created)
+    stamp = datetime.fromisoformat(created).astimezone(timezone.utc)
+    directory = prefix.rstrip("/") + "/"
+    expected_prefix = directory + stamp.date().isoformat() + "/"
+    file = name.removeprefix(expected_prefix)
+    scheduled = (name.startswith(expected_prefix) and file.removesuffix(".sql.gz") in TABLES
+                 and file.endswith(".sql.gz") and stamp.time() >= clock_time(2))
+    digest = token(hashlib.sha256(name.encode()).hexdigest(), "object name digest", "sha256")
+    return fields(name=message("sha256:{}", digest), generation=int(generation), timeCreated=created,
+                  scheduled=scheduled)
+
+
+SEARCH_DELETION_IDS = {
+    "issues": ("key", "issue"),
+    "artifacts": ("id", "uuid"), "comments": ("id", "uuid"), "messages": ("id", "uuid"), "asks": ("id", "uuid"),
+    "document_search": ("artifact_id", "uuid"),
+    "document_blocks": ("artifact_id", "uuid"), "document_block_texts": ("artifact_id", "uuid"),
+    "comment_blocks": ("comment_id", "uuid"), "comment_block_texts": ("comment_id", "uuid"),
+    "message_blocks": ("message_id", "uuid"),
+    "ask_blocks": ("ask_id", "uuid"), "ask_block_texts": ("ask_id", "uuid"),
+}
+RESTORE_PARTS = (
+    "start", "download", "read_versions", "migrate", "prepare", "load", "sequences", "keys", "state",
+    "rewrite", "indexes", "analyze", "restart", "textsearch",
+)
+RESTORE_KINDS = (
+    "account", "cascade", "deleted", "file", "ignored", "in_force", "key", "night", "refused",
+    "restore_seconds", "textsearch", "timing", "versions",
+)
+
+
+def public_table(value):
+    name = value.removeprefix("public.")
+    if name in TABLES:
+        return choice(name, TABLES, "restore table")
+    return fingerprint(value, "restore table")
+
+
+def public_restore(row):
+    kind = choice(row["kind"], RESTORE_KINDS, "restore receipt kind")
+    result = fields(kind=kind) | public_counts(row, ("rows", "deleted"))
+    result.update(field_map({key: public_table(row[key]) for key in ("table", "parent") if key in row},
+                            ("table", "parent")))
+    opaque = ("name", "key", "email", "message")
+    result.update(field_map({key: fingerprint(row[key], key) for key in opaque if key in row}, opaque))
+    if kind == "timing":
+        result.update(fields(part=choice(row["part"], RESTORE_PARTS, "restore part"),
+                             seconds=row["seconds"], status=row["status"]))
+    elif kind == "night":
+        night = row["night"]
+        result.update(fields(night=phrase("local") if night == "local" else
+                             token(date.fromisoformat(night).isoformat(), "export night", "date"),
+                             status=choice(row["status"], ("selected", "partial"), "night status")))
+        if "missing" in row:
+            result.update(fields(missing=[public_table(name) for name in row["missing"]]))
+    elif kind == "file":
+        created = row["timeCreated"]
+        generation = row["generation"]
+        result.update(fields(generation=int(generation) if generation is not None else None,
+                             timeCreated=public_timestamp(created) if created is not None else None))
+    elif kind == "versions":
+        if not isinstance(row["versions"], list) or any(type(value) is not int for value in row["versions"]):
+            raise OutputRefused("invalid restore migration versions")
+        result.update(fields(versions=row["versions"]))
+    elif kind == "key":
+        result.update(fields(action=choice(row["action"], ("validate", "drop"), "constraint action")))
+    elif kind == "restore_seconds":
+        result.update(fields(seconds=row["seconds"]))
+    elif kind == "textsearch":
+        result.update(fields(extension=choice(row["extension"], ("pg_textsearch",), "extension"),
+                             version=token(row["version"], "extension version", "version"),
+                             index=choice(row["index"], ("copy_run_probe_bm25",), "probe index")))
+    if kind == "deleted" and "row_key" in row:
+        key = row["row_key"]
+        table = row["table"].removeprefix("public.")
+        if table in SEARCH_DELETION_IDS:
+            column, shape = SEARCH_DELETION_IDS[table]
+            row_key = field_map({column: token(key[column], "deleted item identifier", shape)},
+                                ("key", "id", "artifact_id", "comment_id", "message_id", "ask_id"))
+            if table.endswith(("_blocks", "_block_texts")):
+                block = key["block_id"]
+                if isinstance(block, str) and block.startswith("b-"):
+                    try:
+                        row_key.update(fields(block_id=message("b-{}", token(block[2:], "block id", "uuid"))))
+                    except OutputRefused:
+                        row_key = None
+                else:
+                    row_key = None
+            if row_key is not None:
+                result.update(fields(row_key=row_key))
+            else:
+                result.update(fields(row_key_fingerprint=fingerprint(key), comparison_key_unavailable=True))
+        else:
+            result.update(fields(row_key_fingerprint=fingerprint(key)))
+    return result
+
+
+def private_saved_run(path, set_path, *, build_commit, mode, label, planned_version):
+    """Validate scorer transport. Query IDs and ranked item references stay in its private lines."""
+    saved = quality_run.read_saved_run(path, blind_gate=True)
+    header = saved.header
+    version, queries = quality_run._run_input(set_path)
+    if (header.keys() != {"label", "set_version", "mode", "program_version", "started_at", "ended_at",
+                          "limit", "pace_s", "commit"}
+            or (header["label"], header["set_version"], header["mode"], header["commit"],
+                header["program_version"], header["limit"], header["pace_s"])
+            != (label, version, mode, build_commit, SEARCH_QUALITY_VERSION, 50, 1.0)
+            or (planned_version is not None and (type(planned_version) is not int or version != planned_version))
+            or type(header["limit"]) is not int or type(header["pace_s"]) is not float
+            or [row["id"] for row in saved.lines] != [query[0] for query in queries]):
+        raise OutputRefused("saved answer does not match the worker inputs")
+    header = PublicOutput().record(fields(
+        label=label, set_version=version, mode=mode, commit=output_commit(build_commit, "saved build commit"),
+        program_version=choice(header["program_version"], (SEARCH_QUALITY_VERSION,), "saved program version"),
+        started_at=token(header["started_at"], "saved start time", "timestamp"),
+        ended_at=token(header["ended_at"], "saved end time", "timestamp"),
+        limit=header["limit"], pace_s=header["pace_s"],
+    ))
+    for row in saved.lines:
+        token(row["id"], "saved query id", "query_id")
+        if row.keys() != {"id", "requests", "results"} or len(row["results"]) > header["limit"]:
+            raise OutputRefused("invalid saved answer")
+        for attempt in row["requests"]:
+            if attempt.keys() != {"at", "status", "took_ms", "wall_ms", "degraded", "error"}:
+                raise OutputRefused("invalid saved request fields")
+            public_timestamp(attempt["at"])
+            status = attempt["status"]
+            if status is not None and (type(status) is not int or not 100 <= status <= 599):
+                raise OutputRefused("invalid saved request status")
+            for name in ("took_ms", "wall_ms"):
+                value = attempt[name]
+                if name == "took_ms" and value is None:
+                    continue
+                if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                    raise OutputRefused("invalid saved request duration")
+            if attempt["degraded"] is not None and type(attempt["degraded"]) is not bool:
+                choice(attempt["degraded"], QUALITY_SETTINGS, "saved degraded status")
+            if attempt["error"] is not None:
+                if status is not None and attempt["error"] == f"HTTPError {status}":
+                    continue
+                attempt["error"] = "transport error" if status is None else "HTTP request failed"
+        for rank, result in enumerate(row["results"], 1):
+            if (result.keys() != {"kind", "id", "owner", "rank", "score", "block_id"}
+                    or type(result["rank"]) is not int or result["rank"] != rank):
+                raise OutputRefused("invalid saved ranked item")
+            kind = choice(result["kind"], ITEM_KINDS, "saved item kind")
+            token(result["id"], "saved item identifier", "issue" if kind == "issue" else "uuid")
+            owner, block, score = result["owner"], result["block_id"], result["score"]
+            if owner is not None and (not isinstance(owner, str) or not re.fullmatch(r"[A-Z][A-Z0-9]*(?:-[0-9]+)?", owner)):
+                raise OutputRefused("invalid saved item owner")
+            if block is not None and (not isinstance(block, str) or not block or not block.isprintable()):
+                raise OutputRefused("invalid saved item block identifier")
+            if score is not None and (type(score) not in (int, float) or not math.isfinite(score)):
+                raise OutputRefused("invalid saved item score")
+    return quality_run.SavedRun(header, saved.lines)
 
 
 def installed_versions(plan):
+    stderr = subprocess.DEVNULL if plan.get("blind_gate") else None
     versions = subprocess.check_output(
-        ["dpkg-query", "-W", "-f=${Package}\t${Version}\n", *COPY_RUN_PACKAGES], text=True)
+        ["dpkg-query", "-W", "-f=${Package}\t${Version}\n", *COPY_RUN_PACKAGES], text=True, stderr=stderr)
     textsearch = "skipped"
     if plan["test"].get("no_textsearch") is not True:
-        sharedir = subprocess.check_output([PG_BIN / "pg_config", "--sharedir"], text=True).strip()
+        sharedir = subprocess.check_output([PG_BIN / "pg_config", "--sharedir"], text=True, stderr=stderr).strip()
         control = Path(sharedir, "extension/pg_textsearch.control").read_text(encoding="utf-8")
         match = re.search(r"^default_version\s*=\s*'([^']+)'", control, re.MULTILINE)
         if not match:
@@ -139,7 +418,7 @@ def installed_versions(plan):
         textsearch = match[1]
     return {"kind": "versions", "packages": dict(line.split("\t", 1) for line in versions.splitlines()),
             "pg_textsearch": textsearch, "python": platform.python_version(),
-            "go": subprocess.check_output(["go", "version"], text=True).strip()}
+            "go": subprocess.check_output(["go", "version"], text=True, stderr=stderr).strip()}
 
 
 def bun_pin(tool_tree):
@@ -261,8 +540,15 @@ MEMORY = MemorySampler()
 
 
 
-def resources(step, scratch):
-    disk = subprocess.check_output(["df", "-Pk", scratch], text=True).strip()
+def resources(step, scratch, *, public=False):
+    disk = subprocess.check_output(["df", "-Pk", scratch], text=True,
+                                   stderr=subprocess.DEVNULL if public else None).strip()
+    if public:
+        values = re.search(r"\s([0-9]+)\s+([0-9]+)\s+([0-9]+)\s+([0-9]+)%\s", disk.splitlines()[-1])
+        if values is None:
+            raise OutputRefused("cannot read filesystem measurements")
+        total, used, available, percent = map(int, values.groups())
+        disk = fields(total_kib=total, used_kib=used, available_kib=available, used_percent=percent)
     return {"kind": "resources", "step": step, "df": disk, "memory_peak_bytes": memory_peak(),
             "memory_peak_source": "cgroup", "meminfo_peak_bytes": MEMORY.peak,
             "meminfo_peak_source": "/proc/meminfo: MemTotal - MemAvailable"}
@@ -448,6 +734,38 @@ def log_summary(path, seeded):
     return summary
 
 
+def private_log_summary(stream):
+    """Count and fingerprint bytes without moving the subprocess's write position."""
+    digest = hashlib.sha256()
+    last = b""
+    offset = lines = 0
+    size = os.fstat(stream.fileno()).st_size
+    while offset < size:
+        chunk = os.pread(stream.fileno(), min(65536, size - offset), offset)
+        if not chunk:
+            break
+        digest.update(chunk)
+        offset += len(chunk)
+        lines += chunk.count(b"\n")
+        last = chunk[-1:]
+    checksum = token(digest.hexdigest(), "log digest", "sha256")
+    return fields(log_lines=lines + int(last not in (b"", b"\n")), log_bytes=offset,
+                  log_fingerprint=message("sha256:{}", checksum))
+
+
+def guarded_builds(builds):
+    result = []
+    slots = set()
+    for order, build in enumerate(builds, 1):
+        index = build.get("slot", order)
+        if type(index) is not int or not 1 <= index <= len(builds) or index in slots:
+            raise JobError(public_message=phrase("expected distinct build slots within the plan"))
+        slots.add(index)
+        result.append(build | {"name": position("build", index), "slot": index,
+                               "commit": output_commit(build["commit"], "build commit")})
+    return result
+
+
 def omit_dump_version(path, version):
     with gzip.open(path, "rb") as stream:
         lines = stream.readlines()
@@ -554,6 +872,10 @@ class RunClock:
 class CopyJob:
     def __init__(self, plan, writer, scratch, *, tool_tree=TOOL_TREE):
         self.plan, self.writer = plan, writer
+        self.public = bool(plan.get("blind_gate"))
+        self.active_build = self.failed_build = None
+        if self.public:
+            self.plan = plan | {"builds": guarded_builds(plan["builds"])}
         self.work = Path(tempfile.mkdtemp(prefix="copy-run-", dir=scratch))
         self.tool_tree = tool_tree
         self.source = plan["source"]
@@ -575,14 +897,19 @@ class CopyJob:
                         GOCACHE=str(scratch / "go-cache"), GOPATH=str(scratch / "go"), GOTOOLCHAIN="auto")
         self.log = self.work / "commands.log"
 
-    def emit(self, kind, **fields):
+    def emit(self, kind, **row):
         if kind == "items" and not self.seeded:
             raise JobError("Item text can be framed only on a seeded run")
-        self.writer.write({"kind": kind, **fields})
+        if self.public:
+            self.writer.write(public_frame(kind, **row))
+        else:
+            self.writer.write({"kind": kind, **row})
 
     @contextmanager
     def stage(self, step, **fields):
         previous, self.step = self.step, step
+        if self.public and self.active_build is not None:
+            fields.setdefault("build", self.active_build)
         started = time.monotonic()
         status = "ok"
         try:
@@ -590,12 +917,18 @@ class CopyJob:
         except BaseException:
             if self.failed_step == "source":
                 self.failed_step = step
+                self.failed_build = fields.get("build", self.active_build)
             status = "failed"
             raise
         finally:
             self.step = previous
-            self.emit("timing", step=step, seconds=time.monotonic() - started, status=status, **fields)
-            self.writer.write(resources(step, self.work) | fields)
+            if self.public:
+                self.emit("timing", step=public_step(step), seconds=time.monotonic() - started,
+                          status=choice(status, ("ok", "failed"), "timing status"), **fields)
+                self.emit("resources", **(public_resources(resources(step, self.work, public=True)) | fields))
+            else:
+                self.emit("timing", step=step, seconds=time.monotonic() - started, status=status, **fields)
+                self.writer.write(resources(step, self.work) | fields)
 
     def check_gateway(self):
         if self.gateway is not None and self.gateway.failure is not None:
@@ -604,14 +937,20 @@ class CopyJob:
     def check(self):
         self.check_gateway()
         if time.monotonic() >= self.deadline:
-            raise JobError(f"Run deadline spent during {self.step}")
+            note = message("run deadline spent during {}", public_step(self.step)) if self.public else None
+            raise JobError(f"Run deadline spent during {self.step}", public_message=note)
         if self.server is not None and self.server.poll() is not None:
-            raise JobError(f"Build exited during {self.step} (status {self.server.returncode})")
+            status = self.server.returncode
+            note = (message("build exited during {} (status {})", public_step(self.step), status)
+                    if self.public else None)
+            raise JobError(f"Build exited during {self.step} (status {status})", public_message=note,
+                           public_fields=fields(exit_status=status))
 
     def _write_diagnostics(self, process, log):
         """Drain structured stderr without waiting for unrelated descriptors to close."""
         pending = b""
         last = None
+        public = PublicOutput(lambda line: log.write((line + "\n").encode("ascii")))
         with process.stderr as stream:
             while True:
                 self.check()
@@ -629,7 +968,7 @@ class CopyJob:
                 for line in lines:
                     detail = decode_worker_diagnostic(line)
                     if detail is not None:
-                        log.write((detail.render() + "\n").encode("ascii"))
+                        public.line(detail.render())
                         last = detail
                 if stopped:
                     break
@@ -637,16 +976,21 @@ class CopyJob:
 
     def command(self, args, *, cwd=None, env=None, sql=None, capture=False, output=None, check=True,
                 error_log=None, blind_stderr=False):
-        with ((error_log or self.log).open("wb" if blind_stderr else "ab") as log,
-              tempfile.TemporaryFile(dir=self.work) as out, tempfile.TemporaryFile(dir=self.work) as stdin):
+        log_file = (nullcontext(None) if self.public and not blind_stderr
+                    else (error_log or self.log).open("wb" if blind_stderr else "ab"))
+        with (log_file as log, tempfile.TemporaryFile(dir=self.work) as out,
+              tempfile.TemporaryFile(dir=self.work) as stdin):
             if sql is not None:
                 stdin.write(sql.encode())
                 stdin.seek(0)
             self.check()
-            stderr = subprocess.PIPE if blind_stderr else (subprocess.STDOUT if output is not None else log)
+            stdout = out if capture else output
+            if stdout is None:
+                stdout = subprocess.DEVNULL if self.public else log
+            stderr = (subprocess.PIPE if blind_stderr else subprocess.STDOUT if output is not None
+                      else subprocess.DEVNULL if self.public else log)
             process = subprocess.Popen(args, cwd=cwd, env=self.env if env is None else env,
-                                       stdin=stdin, stdout=out if capture else output or log,
-                                       stderr=stderr, start_new_session=True)
+                                       stdin=stdin, stdout=stdout, stderr=stderr, start_new_session=True)
             try:
                 if blind_stderr:
                     self._search_diagnostic = self._write_diagnostics(process, log)
@@ -661,7 +1005,9 @@ class CopyJob:
             finally:
                 stop_child(process)
             if status and check:
-                raise JobError(f"{Path(args[0]).name} failed (status {status})")
+                raise JobError(f"{Path(args[0]).name} failed (status {status})",
+                               public_message=message("subprocess failed (status {})", status),
+                               public_fields=fields(exit_status=status))
             out.seek(0)
             return status, out.read().decode("utf-8", errors="replace") if capture else ""
 
@@ -702,7 +1048,8 @@ class CopyJob:
         if commit not in self.trees:
             if not re.fullmatch(r"[0-9a-f]{40}", commit):
                 raise JobError("Expected a resolved commit SHA")
-            with self.stage("checkout", commit=commit):
+            measured_commit = output_commit(commit, "checkout commit") if self.public else commit
+            with self.stage("checkout", commit=measured_commit):
                 tree = self.work / commit
                 self.command(["git", "fetch", "--depth=1", "--no-tags", PUBLIC_REPOSITORY, commit], cwd=self.tool_tree)
                 self.command(["git", "worktree", "add", "--detach", tree, commit], cwd=self.tool_tree)
@@ -715,7 +1062,10 @@ class CopyJob:
             tree = self.checkout(commit)
             target = self.work / "bin" / commit / (filename or program)
             target.parent.mkdir(parents=True, exist_ok=True)
-            with self.stage("build", commit=commit, program=program):
+            measured_commit = output_commit(commit, "build commit") if self.public else commit
+            measured_program = (choice(program, ("dispatch", "dispatch-migrate", "dispatch-seed"), "build program")
+                                if self.public else program)
+            with self.stage("build", commit=measured_commit, program=measured_program):
 
 
                 stamp = ["-ldflags", f"-X main.buildCommit={commit}"] if program == "dispatch" else []
@@ -743,7 +1093,8 @@ class CopyJob:
             options += " -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off"
         with self.stage("seed-postgres"):
             self.command([PG_BIN / "initdb", "-D", data, "-U", "postgres", "--auth=trust", "--encoding=UTF8", "--no-locale"])
-            self.command([PG_BIN / "pg_ctl", "-D", data, "-l", data / "postgres.log", "-o", options, "-w", "start"])
+            pg_log = os.devnull if self.public else data / "postgres.log"
+            self.command([PG_BIN / "pg_ctl", "-D", data, "-l", pg_log, "-o", options, "-w", "start"])
             self.command([PG_BIN / "createdb", f"--maintenance-db={local_database(PG_PORT, 'postgres')}", "dispatch_seed"])
         scale = str(self.source["scale"])
         if self.source.get("plan_check"):
@@ -752,7 +1103,12 @@ class CopyJob:
                 self.command([migrate, "--database-url", self.database])
                 before = self.table_counts()
                 plan = json.loads(self.command([binary, "--plan", "--scale", scale], capture=True)[1])
-                self.emit("seed_plan", plan=plan, counts_before=before, counts_after=self.table_counts())
+                after = self.table_counts()
+                if self.public:
+                    plan = fields(scale=plan["scale"], kinds=public_counts(plan["kinds"], copy_coverage.KINDS),
+                                  total=plan["total"])
+                    before, after = public_counts(before, TABLES), public_counts(after, TABLES)
+                self.emit("seed_plan", plan=plan, counts_before=before, counts_after=after)
         with self.stage("seed"):
             self.command([binary, "--database-url", self.database, "--scale", scale])
 
@@ -786,13 +1142,15 @@ class CopyJob:
                     with report.open(encoding="utf-8") as lines:
                         for row in lines:
                             record = json.loads(row)
-                            self.emit("restore", report=record)
+                            self.emit("restore", report=public_restore(record) if self.public else record)
                             if record["kind"] == "refused":
                                 refusal = record["message"]
             if status:
-                if refusal is not None:
+                if refusal is not None and not self.public:
                     raise JobError(refusal)
-                raise JobError(f"corpus-copy.sh failed (status {status})")
+                raise JobError(f"corpus-copy.sh failed (status {status})",
+                               public_message=message("corpus-copy.sh failed (status {})", status),
+                               public_fields=fields(exit_status=status))
             expected = local_database(port, "dispatch_corpus")
             if output.splitlines()[-1:] != [f"DATABASE_URL={expected}"]:
                 raise JobError("Restore did not return its loopback database URL")
@@ -811,7 +1169,11 @@ class CopyJob:
                                     id=parent["id"])
                 if not deleted:
                     raise JobError(f"No {table} parent to remove: {parent['id']}")
-                self.emit("planted_orphan", table=table, id=deleted)
+                if self.public:
+                    self.emit("planted_orphan", table=choice(table, ("issues", "asks", "comments"), "table"),
+                              id=token(deleted, "deleted item identifier", "issue" if table == "issues" else "uuid"))
+                else:
+                    self.emit("planted_orphan", table=table, id=deleted)
             dump = self.work / "dump"
             dump.mkdir()
             for table in TABLES:
@@ -830,17 +1192,25 @@ class CopyJob:
 
     def migration_versions(self, phase, **fields):
         versions = self.psql("SELECT version FROM public.schema_migrations ORDER BY version;")
+        if self.public:
+            phase = choice(phase, ("booted", "restored"), "migration phase")
         self.emit("schema_migrations", phase=phase, versions=[int(n) for n in versions.splitlines()], **fields)
 
     def inventory(self, phase):
         with self.stage(f"bucket-{phase}"):
-            self.emit("bucket_objects", phase=phase, objects=bucket_objects(self.plan["profile"]))
+            profile = self.plan["profile"]
+            objects = bucket_objects(profile)
+            if self.public:
+                phase = choice(phase, ("start", "end"), "inventory phase")
+                objects = [public_bucket_item(row, profile["export_prefix"]) for row in objects]
+            self.emit("bucket_objects", phase=phase, objects=objects)
 
     def start_services(self):
         if self.plan["gateway_token"] is not None:
             with self.stage("gateway-token"):
                 self.gateway_file = GATEWAY_FILE
-                self.gateway = GatewayWriter(self.plan, self.gateway_file, lambda row: self.emit("token", **row))
+                self.gateway = GatewayWriter(self.plan, self.gateway_file, lambda row: self.emit(
+                    "token", **(public_token_row(row) if self.public else row)))
                 try:
                     copy_token.wait_for_first_token(self.gateway_file, clock=RunClock(self))
                 except copy_token.TokenUnavailable as error:
@@ -869,7 +1239,8 @@ class CopyJob:
         rewrite = force or (build["identity"] if not self.seeded and build["production_model"]
                             and previous != build["identity"] else None)
         if rewrite is not None:
-            with self.stage("rewrite", build=build["name"], identity=rewrite):
+            identity = fingerprint(rewrite, "embedding identity") if self.public else rewrite
+            with self.stage("rewrite", build=build["name"], identity=identity):
                 self.psql(REWRITE_SQL, identity=rewrite, forced="true" if force else "false")
 
     def boot(self, build, directory, tree, binary, log):
@@ -895,7 +1266,7 @@ class CopyJob:
                 "--port-file", port_file, "--fd-env", "DISPATCH_LISTEN_FD"]
         for key, value in port_rows.items():
             args += ["--env", f"{key}={value}"]
-        with log.open("wb") as stream:
+        with (nullcontext(log) if self.public else log.open("wb")) as stream:
             self.server = subprocess.Popen([*args, "--", binary], cwd=tree, env=env,
                                            stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
         while not port_file.exists():
@@ -918,26 +1289,40 @@ class CopyJob:
                             body = {}
             except (OSError, HTTPException):
                 self.check()
-                raise JobError(f"{name} /healthz expected commit {commit}, but got no HTTP response") from None
+                note = (message("{} /healthz expected commit {}, but got no HTTP response", name, commit)
+                        if self.public else None)
+                raise JobError(f"{name} /healthz expected commit {commit}, but got no HTTP response",
+                               public_message=note) from None
             if not isinstance(body, dict):
                 body = {}
             claimed = body.get("commit")
 
             answered_commit = claimed if isinstance(claimed, str) and re.fullmatch(r"[0-9a-fA-F]{40}", claimed) else None
+            if self.public and answered_commit is not None:
+                answered_commit = output_commit(answered_commit, "answered commit")
             schema_version = body.get("schema_version")
             self.emit("healthz", build=name, commit=commit, status=status, answered_commit=answered_commit,
                       schema_version=schema_version if type(schema_version) is int else None)
             if status != 200 or answered_commit != commit:
                 answered = answered_commit or ("null" if claimed is None else "an invalid commit")
-                raise JobError(f"{name} /healthz expected commit {commit}, answered {answered} (HTTP {status})")
+                detail = None
+                if self.public:
+                    actual = answered_commit or (phrase("null") if claimed is None else phrase("an invalid commit"))
+                    detail = message("{} /healthz expected commit {}, answered {} (HTTP {})",
+                                     name, commit, actual, status)
+                raise JobError(f"{name} /healthz expected commit {commit}, answered {answered} (HTTP {status})",
+                               public_message=detail)
 
     def coverage(self, build, url, phase):
+        identity = build["identity"]
+        wire_phase = choice(phase, ("before", "after"), "coverage phase") if self.public else phase
         with self.stage(f"coverage-{phase}", build=build["name"]):
             try:
                 answer = copy_coverage.wait_for_coverage(
                     lambda timeout: copy_coverage.read_coverage(url, self.bearer, timeout),
-                    build["identity"], self.server.poll,
-                    lambda row: self.emit("coverage", build=build["name"], phase=phase, at=time.time(), **row),
+                    identity, self.server.poll,
+                    lambda row: self.emit("coverage", build=build["name"], phase=wire_phase, at=time.time(),
+                                          **(public_coverage(row, identity) if self.public else row)),
                     self.deadline, clock=RunClock(self))
             except copy_coverage.CoverageError as error:
                 raise JobError(str(error)) from None
@@ -947,26 +1332,33 @@ class CopyJob:
     def run_mode(self, build, url, directory, set_path, mode):
         path = directory / f"{mode}.jsonl.gz"
         error_log = directory / f"{mode}.stderr.log"
-        label = f"{self.plan['run_id']}-{directory.name}-{mode}"
+        build_index = None
+        if self.public:
+            build_index = build["slot"] if "slot" in build else int(directory.name.removeprefix("build-"))
+            mode = choice(mode, quality_run.MODES, "search mode")
+            label = message("{}-{}", position("build", build_index, separator="-"), mode)
+        else:
+            label = f"{self.plan['run_id']}-{directory.name}-{mode}"
         args = [sys.executable, self.tool_tree / "scripts/search-measure/score_set.py", "run",
                 "--set", set_path, "--url", url, "--bearer-file", self.token_file,
-                "--mode", mode, "--pace", "1", "--label", label, "--out", path,
-                "--commit", build["commit"], "--settings", json.dumps(build["rows"])]
-        blind_gate = bool(self.plan.get("blind_gate"))
-        if blind_gate:
+                "--mode", mode, "--pace", "1", "--label", label, "--out", path, "--commit", build["commit"]]
+        if self.public:
             args.append("--worker-diagnostics")
-        status, _ = self.command(args, capture=True, check=False, error_log=error_log, blind_stderr=blind_gate)
+        else:
+            args.extend(("--settings", json.dumps(build["rows"])))
+        status, _ = self.command(args, capture=True, check=False, error_log=error_log, blind_stderr=self.public)
         if status:
-            if blind_gate:
+            if self.public:
                 detail = worker_failure_fields(self._search_diagnostic)
-                index = re.fullmatch(r"build-([1-9][0-9]*)", directory.name)
-                if detail is not None and index:
-                    build_index = int(index[1])
-                    source = f"build {build_index} {mode} search"
-                    error = JobError(decode_worker_failure(detail, source=source).render())
-                    error.worker_fields = {"build_index": build_index, "search_mode": mode, "search_failure": detail}
-                    raise error
-                raise JobError(f"search failed (exit {status})")
+                build_label = position("build", build_index)
+                if detail is not None:
+                    source = message("{} {} search", build_label, mode)
+                    diagnostic = decode_worker_failure(detail, source=source)
+                    raise JobError(public_message=diagnostic.render(),
+                                   public_fields=fields(build_index=build_index, search_mode=mode,
+                                                        search_failure=detail))
+                raise JobError(public_message=message("{} {} search failed (exit {})", build_label, mode, status),
+                               public_fields=fields(build_index=build_index, search_mode=mode, exit_status=status))
             with error_log.open("rb") as stream:
                 tail = deque(stream, maxlen=1)
             last_line = tail[0].removesuffix(b"\r\n").removesuffix(b"\n") if tail else b""
@@ -974,8 +1366,14 @@ class CopyJob:
             if RUN_REFUSAL.fullmatch(last_line):
                 raise JobError(f"{name} {mode}: {last_line.decode('ascii')}")
             raise JobError(f"score_set.py run failed for {name} {mode} (status {status})")
-        saved = quality_run.read_saved_run(path)
-        self.emit("saved_run", build=build["name"], mode=mode, lines=[{"saved_run": saved.header}, *saved.lines])
+        if self.public:
+            saved = private_saved_run(path, set_path, build_commit=build["commit"], mode=mode, label=label,
+                                      planned_version=self.plan["set"].get("version"))
+            public = public_frame("saved_run", build=position("build", build_index), mode=mode)
+            self.writer.write(public | {"lines": [{"saved_run": saved.header}, *saved.lines]})
+        else:
+            saved = quality_run.read_saved_run(path)
+            self.emit("saved_run", build=build["name"], mode=mode, lines=[{"saved_run": saved.header}, *saved.lines])
         return saved
 
     def run_script(self, script, build, directory, tree, binary, url):
@@ -993,6 +1391,17 @@ class CopyJob:
             if interpreter:
                 args.insert(0, interpreter)
         script_log = directory / "script.log"
+        if self.public:
+            status = None
+            with (staged_script_files(directory, script.get("files", {})) as inputs,
+                  tempfile.TemporaryFile(dir=self.work) as stream):
+                try:
+                    status, _ = self.command(args, cwd=tree, env=env | inputs, output=stream, check=False)
+                finally:
+                    self.emit("script", build=build["name"], commit=build["commit"],
+                              path=fingerprint(script["path"], "script path"), exit_status=status,
+                              **private_log_summary(stream))
+            return
         with staged_script_files(directory, script.get("files", {})) as inputs:
             status = None
             try:
@@ -1029,43 +1438,61 @@ class CopyJob:
             text = reader.text(key, block_id=hit.get("block_id"))
             if not owner or text is None:
                 raise JobError(f"Seeded item {key} has no owner or text in the read API")
-            items.append({"item": key, "kind": "document" if prefix == "doc" else prefix,
-                          "id": identifier, "owner": owner, "text": text})
-        self.emit("items", items=items)
+            kind = "document" if prefix == "doc" else prefix
+            if self.public:
+                choice(kind, ITEM_KINDS, "seeded item kind")
+                if not isinstance(owner, str) or not isinstance(text, str) or key != item_key(kind, identifier):
+                    raise OutputRefused("invalid seeded item")
+                token(identifier, "seeded item identifier", "issue" if kind == "issue" else "uuid")
+            items.append({"item": key, "kind": kind, "id": identifier, "owner": owner, "text": text})
+        if self.public:
+            public = public_frame("items", build=self.active_build) if self.active_build else public_frame("items")
+            self.writer.write(public | {"items": items})
+        else:
+            self.emit("items", items=items)
 
     def serve(self, index, build, set_path, *, runs=None, last=False, prepare_only=False):
         name, commit = build["name"], build["commit"]
         tree, binary = self.trees[commit], self.binaries[(commit, "dispatch")]
+        if self.public:
+            index = build["slot"]
         directory = self.work / ("prepare" if prepare_only else f"build-{index}")
         directory.mkdir()
-        log = directory / "server.log"
+        log_file = (tempfile.TemporaryFile(dir=self.work) if self.public
+                    else nullcontext(directory / "server.log"))
         boot_at = time.monotonic()
-        try:
-            with self.stage("boot", build=name):
-                url = self.boot(build, directory, tree, binary, log)
-            self.coverage(build, url, "before")
-            seconds = time.monotonic() - boot_at
-
-            self.healthz(build, url)
-            with self.stage("embedding-timestamp", build=name):
-                newest = self.psql("SELECT max(embedded_at) FROM public.embeddings;") or None
-            self.emit("coverage_ready", build=name, seconds=seconds, newest_embedded_at=newest)
-            if not prepare_only:
-                self.answer(build, directory, tree, binary, url, set_path, runs, last)
-        except BaseException:
-            if self.server is not None:
-                self.emit("server_failure", build=name, step=self.failed_step, exit_status=self.server.poll(),
-                          **log_summary(log, self.seeded))
-            raise
-        finally:
-            if self.server is not None:
-                with self.stage("stop", build=name):
-                    stop_child(self.server)
-                    self.server = None
+        with log_file as log:
+            try:
+                with self.stage("boot", build=name):
+                    url = self.boot(build, directory, tree, binary, log)
+                self.coverage(build, url, "before")
+                seconds = time.monotonic() - boot_at
+                self.healthz(build, url)
+                with self.stage("embedding-timestamp", build=name):
+                    newest = self.psql("SELECT max(embedded_at) FROM public.embeddings;") or None
+                    if self.public and newest is not None:
+                        newest = public_timestamp(newest)
+                self.emit("coverage_ready", build=name, seconds=seconds, newest_embedded_at=newest)
+                if not prepare_only:
+                    self.answer(build, directory, tree, binary, url, set_path, runs, last)
+            except BaseException:
+                if self.server is not None:
+                    step = public_step(self.failed_step) if self.public else self.failed_step
+                    summary = private_log_summary(log) if self.public else log_summary(log, self.seeded)
+                    self.emit("server_failure", build=name, step=step, exit_status=self.server.poll(), **summary)
+                raise
+            finally:
+                if self.server is not None:
+                    with self.stage("stop", build=name):
+                        stop_child(self.server)
+                        self.server = None
         with self.stage("clear-processes", build=name):
             self.psql("DELETE FROM public.server_processes;")
         if self.cache:
-            self.emit("cache", build=name, **self.cache.counts())
+            counts = self.cache.counts()
+            if self.public:
+                counts = public_counts(counts, ("query_upstream", "query_hits", "document_requests"))
+            self.emit("cache", build=name, **counts)
 
     def answer(self, build, directory, tree, binary, url, set_path, runs, last):
         name = build["name"]
@@ -1074,10 +1501,13 @@ class CopyJob:
                 self.migration_versions("booted", build=name)
         if set_path is not None:
             for mode in quality_run.MODES:
+                if self.public:
+                    mode = choice(mode, quality_run.MODES, "search mode")
                 with self.stage("search", build=name, mode=mode):
                     runs.append(self.run_mode(build, url, directory, set_path, mode))
         for script in build["scripts"]:
-            with self.stage("script", build=name, path=script["path"]):
+            path = fingerprint(script["path"], "script path") if self.public else script["path"]
+            with self.stage("script", build=name, path=path):
                 self.run_script(script, build, directory, tree, binary, url)
         self.coverage(build, url, "after")
         if last and self.seeded and set_path is not None:
@@ -1091,9 +1521,14 @@ class CopyJob:
                 return
         builds = self.plan["builds"]
         tool, main = self.plan["tool_commit"], self.plan["main_commit"]
-        commits = dict.fromkeys(build["commit"] for build in builds)
+        commits = {}
+        for build in builds:
+            commits.setdefault(build["commit"], build["name"])
         for commit in sorted(commits, key=lambda commit: commit != main):
+            if self.public:
+                self.active_build = commits[commit]
             self.build(commit, "dispatch", "envoy-dispatch")
+        self.active_build = None
         if any("{main_tree}" in arg for build in builds for script in build["scripts"] for arg in script["args"]):
             self.checkout(main)
         migrate = self.build(tool, "dispatch-migrate")
@@ -1106,7 +1541,10 @@ class CopyJob:
             profile = self.plan["profile"]
             self.restore(f"gs://{profile['bucket']}/{profile['export_prefix']}", migrate, restore_identity)
             with self.stage("restored-coverage"):
-                self.emit("restored_coverage", **json.loads(self.psql(RESTORED_COVERAGE_SQL)))
+                counts = json.loads(self.psql(RESTORED_COVERAGE_SQL))
+                if self.public:
+                    counts = public_counts(counts, ("items", "current", "not_current"))
+                self.emit("restored_coverage", **counts)
         self.start_services()
         if "round_trip" in self.source:
             self.round_trip(self.source["round_trip"], builds, migrate, restore_identity)
@@ -1116,9 +1554,12 @@ class CopyJob:
                 set_path = set_file(self.work / "set.jsonl.gz", os.environ)
         previous, runs = restore_identity, []
         for index, build in enumerate(builds, 1):
+            if self.public:
+                self.active_build = build["name"]
             self.prepare_identity(build, previous)
             self.serve(index, build, set_path, runs=runs, last=index == len(builds))
             previous = build["identity"]
+        self.active_build = None
         if not self.seeded:
             self.inventory("end")
         self.check()
@@ -1132,7 +1573,7 @@ class CopyJob:
             self.cache_thread.join()
         for data in reversed(self.pg_data):
             if (data / "postmaster.pid").exists():
-                with self.log.open("ab") as log:
+                with (nullcontext(subprocess.DEVNULL) if self.public else self.log.open("ab")) as log:
                     subprocess.run([PG_BIN / "pg_ctl", "-D", data, "-m", "fast", "-w", "stop"],
                                    stdout=log, stderr=log, env=self.env, timeout=20, check=False)
 
@@ -1148,16 +1589,23 @@ def _main(argv=None, *, out=None, scratch=SCRATCH):
     stop_heartbeat = None
     job = None
     step = "run-plan"
+    public = False
     try:
         from copy_run import decode_run_plan
 
         if len(argv) != 1:
             raise JobError("The copy Job needs one encoded run plan argument")
         plan = decode_run_plan(argv[0])
-        stop_heartbeat = start_heartbeat(writer)
+        public = bool(plan.get("blind_gate"))
         kind = plan["source"]["kind"]
-        writer.write({"kind": "start", "tool_commit": plan["tool_commit"],
-                      "run_id": plan["run_id"], "source": kind})
+        if public:
+            writer.write(public_frame("start", tool_commit=output_commit(plan["tool_commit"], "tool commit"),
+                                      run_id=public_run_id(plan["run_id"]),
+                                      source=choice(kind, ("seeded", "export"), "comparison source")))
+        else:
+            writer.write({"kind": "start", "tool_commit": plan["tool_commit"], "run_id": plan["run_id"],
+                          "source": kind})
+        stop_heartbeat = start_heartbeat(writer, public=public)
         step = "bootstrap"
         versions = installed_versions(plan)
         if kind != "probe":
@@ -1168,8 +1616,12 @@ def _main(argv=None, *, out=None, scratch=SCRATCH):
                 bun = job.prepare_scripts()
                 if bun is not None:
                     versions["bun"] = bun
-            writer.write(versions)
-            writer.write(resources("bootstrap", scratch))
+            if public:
+                writer.write(public_frame("versions", **public_versions(versions)))
+                writer.write(public_frame("resources", **public_resources(resources("bootstrap", scratch, public=True))))
+            else:
+                writer.write(versions)
+                writer.write(resources("bootstrap", scratch))
             if job is None:
                 step = "probe"
                 run_probe(plan, writer, scratch)
@@ -1178,11 +1630,20 @@ def _main(argv=None, *, out=None, scratch=SCRATCH):
         finally:
             if job is not None:
                 job.close()
-    except JobError as error:
-        writer.error(str(error), step=job.failed_step if job else step, **getattr(error, "worker_fields", {}))
-        return 1
     except (Exception, KeyboardInterrupt) as error:
-        writer.error(type(error).__name__, step=job.failed_step if job else step)
+        failed_step = job.failed_step if job else step
+        if public:
+            detail = {"step": public_step(failed_step)}
+            if job is not None and (build := job.failed_build or job.active_build) is not None:
+                detail["build"] = build
+            if isinstance(error, JobError) and error.public_message is not None:
+                detail.update(error.public_fields)
+                note = error.public_message
+            else:
+                note = phrase("worker operation failed")
+            writer.write(public_frame("error", message=note, **detail))
+        else:
+            writer.error(str(error) if isinstance(error, JobError) else type(error).__name__, step=failed_step)
         return 1
     finally:
         if stop_heartbeat is not None:

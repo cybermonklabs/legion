@@ -80,7 +80,7 @@ class RunnerTest(unittest.TestCase):
 
         with patch("quality_run.time", clock), patch("quality_run._now", now):
             live = run_set(self.set_path, self.url, self.bearer, "full", 0.04, "trial", self.out,
-                           commit="example", settings={"rerank": False}, limit=12, retry_wait_s=0.07)
+                           commit="a" * 40, settings={"rerank": False}, limit=12, retry_wait_s=0.07)
         self.assertEqual(read_saved_run(self.out), live)
         with gzip.open(self.out, "rt", encoding="utf-8") as stream:
             raw = stream.read()
@@ -91,7 +91,7 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(header, {"saved_run": {
             "label": "trial", "set_version": 2, "mode": "full", "program_version": SEARCH_QUALITY_VERSION,
             "started_at": live.header["started_at"], "ended_at": live.header["ended_at"],
-            "limit": 12, "pace_s": 0.04, "commit": "example", "settings": {"rerank": False},
+            "limit": 12, "pace_s": 0.04, "commit": "a" * 40, "settings": {"rerank": False},
         }})
         self.assertEqual([first["id"], second["id"]], ["Q1", "Q2"])
         self.assertEqual(set(first), {"id", "results", "requests"})

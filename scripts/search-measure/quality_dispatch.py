@@ -412,12 +412,13 @@ def _block_excerpt(text, blocks, block_id):
     return text[start:start + 1500]
 
 
-def write_artifact(issue, name, path, *, token=None):
-    """Upload a new file version using the Dispatch CLI."""
+def write_artifact(issue, name, path, *, token=None, quiet=False):
+    """Upload a file version. Protected callers suppress the child's two output streams."""
     command = [os.environ.get("DISPATCH_BIN") or "dispatch", "artifact",
                "--issue", issue, "--name", name, "--path", str(path), "--force"]
     if token is not None:
         command.extend(("--precondition-json", json.dumps({"document": token})))
-    result = subprocess.run(command, check=False)
+    streams = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL} if quiet else {}
+    result = subprocess.run(command, check=False, **streams)
     if result.returncode:
         raise RuntimeError(f"{name}: dispatch artifact exited {result.returncode}")
