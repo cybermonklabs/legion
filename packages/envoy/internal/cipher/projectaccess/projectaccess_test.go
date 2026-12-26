@@ -801,7 +801,7 @@ func TestA503IsUnansweredOnlyUnderNoCodeOrAnOutageCode(t *testing.T) {
 		{"", true},
 		{"DATABASE_UNAVAILABLE", true},
 		{"OIDC_ISSUER_UNAVAILABLE", true},
-		{"VISIBILITY_NOT_READY", true},
+		{"VISIBILITY_NOT_READY", false},
 		{"PROJECT_ACCESS_INPUT", false},
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
