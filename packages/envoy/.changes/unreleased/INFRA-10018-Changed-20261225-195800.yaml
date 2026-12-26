@@ -1,5 +1,5 @@
 kind: Changed
-body: Dispatch now runs every request's SQL as the non-owner `dispatch_app` role in a viewer-scoped transaction, enforces PostgreSQL row-level security on `issues` across the core issue read and write routes, refreshes authoritative grants inside every repeatable-read request transaction, admits limited members through access groups, and enforces declared `OwnerRules` for narrow request-side owner operations.
+body: Dispatch now runs every request's SQL as the non-owner `dispatch_app` role in a viewer-scoped transaction, enforces PostgreSQL row-level security on `issues` across the core issue read and write routes, refreshes authoritative grants inside every repeatable-read request transaction, admits limited members through access groups, and enforces declared `OwnerRules` for narrow request-side owner operations. Pull-request attribution answers retain the request viewer's visibility while persistent attribution and reusable commit-read metadata use the owner's view.
 time: 2026-12-25T19:58:00Z
 custom:
   Issue: INFRA-10018
