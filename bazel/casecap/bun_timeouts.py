@@ -92,12 +92,26 @@ def track_words(words):
     return includes, excludes, preloads
 
 
+def manifest_object(text):
+    """The object a manifest's text holds, or None where it is no object: JSON of another shape,
+    an array among them, is no manifest, and a consumer passes it over rather than raising on it.
+    The inventory's loader (go_name_lists.Manifests) keeps such a file out of the texts it gives,
+    and this guards the texts a change base gives, which no loader read."""
+    try:
+        manifest = json.loads(text)
+    except ValueError:
+        return None
+    return manifest if isinstance(manifest, dict) else None
+
+
 def workspace_exports(files):
     exports = {}
     for path, text in files.items():
         if not path.endswith("/package.json"):
             continue
-        manifest = json.loads(text)
+        manifest = manifest_object(text)
+        if manifest is None:
+            continue
         name = manifest.get("name")
         entries = manifest.get("exports")
         if not name:
@@ -259,7 +273,10 @@ def manifest_commands(files):
     for path, text in files.items():
         if PurePosixPath(path).name != "package.json":
             continue
-        for name, script in (json.loads(text).get("scripts") or {}).items():
+        manifest = manifest_object(text)
+        if manifest is None:
+            continue
+        for name, script in (manifest.get("scripts") or {}).items():
             if not isinstance(script, str) or "bun test" not in script:
                 continue
             lexer = shlex.shlex(script, posix=True, punctuation_chars=";&|")
@@ -564,7 +581,21 @@ def stale_source_rows(previous, current, existing):
     return sorted(set(existing) & {tuple(row) for row in previous} - {tuple(row) for row in current})
 
 
-def check(graph, base, previous_graph, problems, preloaded=None):
+def head_texts(paths, preloaded=None, rejected=frozenset()):
+    """The text of each path of `paths` at this head: the inventory's loader read every manifest
+    once and gives it here (`preloaded`), and a path it rejected (`rejected`) is left out rather
+    than opened again. Only a path no loader read is opened here."""
+    preloaded = preloaded or {}
+    read = {}
+    for path in paths:
+        if path in preloaded:
+            read[path] = preloaded[path]
+        elif path not in rejected and Path(path).is_file():
+            read[path] = Path(path).read_text()
+    return read
+
+
+def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozenset()):
     try:
         has_trusted_base = bool(base)
         if not base:
@@ -592,15 +623,7 @@ def check(graph, base, previous_graph, problems, preloaded=None):
         )
         if str(EXCEPTIONS) not in old_files:
             relevant.update(_TABLE_HEAD_FILES)
-        preloaded = preloaded or {}
-
-        def read_head(path):
-            return preloaded[path] if path in preloaded else Path(path).read_text()
-
-        def present(path):
-            return path in preloaded or Path(path).is_file()
-
-        head = {path: read_head(path) for path in relevant & head_files if present(path)}
+        head = head_texts(relevant & head_files, preloaded, rejected)
         old = {path: text for path, text in head.items() if path in old_files and path not in changed}
         old.update(git_files(base, (changed | (old_files - head_files)) & relevant & old_files))
         current_commands = list(graph_commands(graph, head, problems))
@@ -631,7 +654,7 @@ def check(graph, base, previous_graph, problems, preloaded=None):
             scope = None  # Other sources can inherit the changed command default.
             preload_sources.update(source_candidates())
         additional = preload_sources - relevant
-        head.update({path: read_head(path) for path in additional & head_files if present(path)})
+        head.update(head_texts(additional & head_files, preloaded, rejected))
         old.update({path: head[path] for path in additional & head.keys() & old_files - changed})
         old.update(git_files(base, (changed | (old_files - head_files)) & additional & old_files))
         for read in (manifest_commands, config_values):

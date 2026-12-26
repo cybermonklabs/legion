@@ -608,6 +608,69 @@ INNER
 check "every package.json this check cannot read, parse or shape is a reason naming it, read once, none raises" \
   "$(is "$status:$out" '0:True|True|13|13|13|0|True|True')"
 
+echo "case: one loader reads every manifest once, and every consumer takes what it read"
+status=0
+out=$(cd "$root" && PYTHONPATH="bazel/go:bazel:$script_dir/.." python3 - "$work/loader" <<'INNER'
+import os
+import sys
+from collections import Counter
+from pathlib import Path
+
+import go_name_lists as g
+from casecap.bun_timeouts import head_texts, manifest_commands, workspace_exports
+
+root = Path(sys.argv[1]); root.mkdir(parents=True, exist_ok=True)
+os.chdir(root)
+Path('package.json').write_text('{"workspaces": ["good", "array", "denied", "broken", "gone"]}')
+for name in ('good', 'array', 'denied', 'broken', 'gone'):
+    Path(name).mkdir(exist_ok=True)
+Path('good/package.json').write_text('{"name": "good", "exports": {".": "./index.ts"},'
+                                     ' "scripts": {"test": "bun test --timeout 5000"}}')
+Path('array/package.json').write_text('[1, 2, 3]')
+Path('denied/package.json').write_text('{"name": "denied"}')
+Path('denied/package.json').chmod(0)
+Path('broken/package.json').write_text('{not json')
+Path('gone/package.json').unlink(missing_ok=True)
+
+opened = []
+real_open = os.open
+os.open = lambda path, *a, **k: (opened.append(str(path)), real_open(path, *a, **k))[1]
+real_read_text = Path.read_text
+Path.read_text = lambda self, *a, **k: (opened.append(str(self)), real_read_text(self, *a, **k))[1]
+try:
+    loader = g.Manifests()
+    paths = loader.workspace_manifests('package.json')
+    # Each consumer of a manifest, in turn, taking only what the loader read.
+    texts, rejected = loader.texts(), loader.rejected
+    lock_inputs = [loader.value(path) for path in paths]
+    at_head = head_texts(set(paths), texts, rejected)
+    exports = workspace_exports(at_head)
+    commands = list(manifest_commands(at_head))
+    # A consumer that is handed a change base's text, which no loader read, meets a bad one as
+    # a skip rather than a raise.
+    from_base = workspace_exports({'array/package.json': '[1,2,3]', 'good/package.json': Path('good/package.json').read_text()})
+finally:
+    os.open = real_open
+    Path.read_text = real_read_text
+    Path('denied/package.json').chmod(0o644)
+
+counts = Counter(path for path in opened if path.endswith('package.json'))
+# The base read above is the one deliberate extra read of a good manifest.
+counts['good/package.json'] -= 1
+reasons = {path: loader.reason(path) for path in rejected}
+print(all(count == 1 for count in counts.values()),
+      len(counts),
+      sorted(path.split('/')[0] for path in rejected),
+      all(reason.startswith(path + ':') for path, reason in reasons.items()),
+      sorted(at_head),
+      sorted(exports), sorted(name for _, name, *_ in [('x', path) for path in from_base]),
+      sorted({command[0][0] for command in commands}),
+      sep='|')
+INNER
+) || status=$?
+check "each manifest is opened once, each bad one is its recorded reason, and the good one still reports" \
+  "$(is "$status:$out" "0:True|6|['array', 'broken', 'denied', 'gone']|True|['good/package.json', 'package.json']|['good']|['good']|['good/package.json']")"
+
 echo "case: two group files read end to end, framed as the inventory reads them, with a NUL in one file's bytes"
 printf 'GROUPS = [\n    "TestGoneCarried",\n]\nX = "a\000b" + unread\n' > "$root/$dir/test_groups.bzl"
 other=packages/daemon/internal/other

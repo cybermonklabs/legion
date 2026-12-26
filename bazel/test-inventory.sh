@@ -110,7 +110,7 @@ from size_ratchet import check as check_test_sizes, check_deadlines  # noqa: E40
 
 sys.path.insert(0, "bazel/go")
 from go_name_lists import (  # noqa: E402
-    field as name_list_field, logged as name_list_log, read_manifest_text as name_list_manifest_text,
+    Manifests as name_list_manifests, field as name_list_field, logged as name_list_log,
     verdict as name_list_verdict)
 
 scratch = Path(sys.argv[1])
@@ -178,19 +178,15 @@ with open(scratch / "wrappers.jsonl", "w") as wrappers:
 problems = []
 tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
 
-# Every package.json this run reads is read once, here, and its text is kept for the Bun timeout
-# ratchet, which reads the same manifests, so no manifest is read twice.
-manifest_texts = {}
-
-
-def read_lock_manifest(path):
-    value, trouble, warnings, text = name_list_manifest_text(path)
-    if text is not None:
-        manifest_texts[path] = text
-    return value, trouble, warnings
-
-
-root_manifest = read_lock_manifest("package.json")
+# One loader owns every package.json this run reads: it opens, reads and shapes each path once,
+# and every consumer (the Bun lock inputs, the Bun timeout ratchet and its workspace exports and
+# manifest commands) takes what it read. No consumer opens a manifest itself.
+manifests = name_list_manifests()
+workspace_manifest_paths = manifests.workspace_manifests("package.json")
+for path in tracked:
+    if path.rsplit("/", 1)[-1] == "package.json":
+        manifests.load(path)
+root_manifest = (manifests.value("package.json"), manifests.reason("package.json"), manifests.warnings)
 
 
 def label_of(path):
@@ -233,11 +229,9 @@ def workspace_inputs():
     for workspace in root.get("workspaces") or []:
         manifest = f"{workspace}/package.json"
         inputs.append(manifest)
-        # No permission question is asked of the path: the reader opens it and says what it found,
+        # No permission question is asked of the path, and no second open: the loader read it,
         # so a workspace a permission denies is a refusal of that workspace, not a silent nothing.
-        data, trouble, warnings = read_lock_manifest(manifest)
-        for warning in warnings:
-            print(warning, file=sys.stderr)
+        data, trouble = manifests.value(manifest), manifests.reason(manifest)
         if data is None:
             if not trouble.endswith(f"({os.strerror(errno.ENOENT)})"):
                 problems.append(f"Bun lock inputs: {trouble}, so the inputs {workspace} names are unread, and the "
@@ -265,6 +259,12 @@ else:
     lock_inputs = workspace_inputs()
     if lock_inputs is not None:
         held_by(lock_inputs, installing, "every Bun test target that installs")
+# Every other package.json this run read and could not shape is a reason naming it: a consumer met
+# it as that reason, not as a raise, and the good manifests' findings above stand.
+for path in sorted(manifests.rejected - set(workspace_manifest_paths)):
+    reason = manifests.reason(path)
+    if not reason.endswith(f"({os.strerror(errno.ENOENT)})"):
+        problems.append(f"Bun manifests: {reason}, so no check reads it, and the other manifests stand")
 if not problems:
     print("every Bun test target that installs holds the lock inputs")
 # The test case ratchet (the Go case-cap check among it) reads no package.json and runs whatever
@@ -286,7 +286,8 @@ elif any("--junit" in graph.values(name, "args") for name in tests):
     bun_problems = []
     # The Bun timeout ratchet reads the same manifests; hand it the ones this run already read, so
     # no package.json is read a second time.
-    check_bun_timeouts(graph, result.base, result.base_graph, bun_problems, preloaded=manifest_texts)
+    check_bun_timeouts(graph, result.base, result.base_graph, bun_problems,
+                       preloaded=manifests.texts(), rejected=manifests.rejected)
     if bun_problems:
         problems.append("Bun timeout ratchet: " + "\n".join(bun_problems))
 else:

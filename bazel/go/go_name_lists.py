@@ -254,6 +254,61 @@ def read_manifest_text(path) -> tuple:
     return (data, None, warnings, text)
 
 
+class Manifests:
+    """The one reader of every package.json a run needs: each path is opened, read and shaped
+    once (read_manifest_text), and what it gave is kept, so every consumer takes the same answer
+    and none opens a manifest itself.
+
+    The invariant this holds up, with the rest of this program's readers: the single whole-run
+    UNKNOWN is a graph query the inventory cannot ask or a root manifest it cannot read; every
+    other failure is a reason naming its own path, with every other finding still reported; and
+    no file is opened twice.
+
+    `value(path)` is the validated manifest or None, `reason(path)` why it is None, `text(path)`
+    the bytes as text or None, `rejected` the paths with no value, and `texts()` the text of every
+    path this loader accepted, which a consumer that works on text takes whole. A path this loader
+    was never asked for is read on the first ask and kept, so asking twice opens nothing twice."""
+
+    def __init__(self):
+        self.read = {}
+        self.warnings = []
+
+    def load(self, path):
+        path = str(path)
+        if path not in self.read:
+            value, trouble, warnings, text = read_manifest_text(path)
+            self.read[path] = (value, trouble, text)
+            self.warnings += warnings
+        return self.read[path]
+
+    def value(self, path):
+        return self.load(path)[0]
+
+    def reason(self, path):
+        return self.load(path)[1]
+
+    def text(self, path):
+        return self.load(path)[2]
+
+    @property
+    def rejected(self):
+        return {path for path, (value, _trouble, _text) in self.read.items() if value is None}
+
+    def texts(self):
+        return {path: text for path, (value, _trouble, text) in self.read.items()
+                if value is not None and text is not None}
+
+    def workspace_manifests(self, root="package.json"):
+        """Load the root and each workspace manifest it names, once each, and give their paths."""
+        root_value = self.value(root)
+        paths = [root]
+        for workspace in (root_value or {}).get("workspaces") or []:
+            manifest = f"{workspace}/package.json"
+            self.load(manifest)
+            paths.append(manifest)
+        return paths
+
+
 def logged(path) -> tuple:
     """(the bytes a run of this program wrote to `path` as its standard error, the problems of
     reading them, the warnings of reading them).
