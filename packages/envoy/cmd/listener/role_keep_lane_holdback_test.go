@@ -220,7 +220,8 @@ func dropTheLaneDiscovery(t *testing.T, cfg listenerDeliveryHandlerConfig, relay
 		}
 	}})
 	return func() (int, bool) {
+		ready := armed.Load()
 		n := relay.Sent()
-		return n, armed.Load() && n > 0
+		return n, ready && n > 0
 	}
 }

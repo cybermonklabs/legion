@@ -9,8 +9,8 @@ body: |-
   subjects identify their target session. Consumer creation and reaper reads retain the known
   agent session across project-wildcard subjects. Swept-role wake misses count as role reads,
   without adding owner labels or changing another service's writer or the caller's retry policy.
-  The rendered AWS handover-pending alarm describes both confirmed unread mail and an unfinished
-  mail check. The operator guides include immediately unreadable stored messages as unfinished checks.
+  The rendered AWS handover-pending alarm and operator guides describe confirmed unread mail,
+  a mail-check timeout or ErrUnreadableSubject with an active parent, not every read error.
   All listener clients export the miss counter and matching `envoy_unreadable_subjects` gauge,
   including the relay-sockets connection, with separate session-read and role-read writer labels.
   Recovered reads and genuine subject ends raise neither. Direct-send proof waits still see

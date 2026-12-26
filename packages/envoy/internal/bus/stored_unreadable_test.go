@@ -264,16 +264,18 @@ func TestADirectSendRecordWaitReadsTheEndOnceNearItsDeadline(t *testing.T) {
 	ctx, cancel := fake.WithTimeout(testwait.Context(t), wait)
 	defer cancel()
 	end := fake.Now().Add(wait)
+	var pollLeft atomic.Int64
 	s.reads.Before(func(r bustest.StoredRead) {
 		if r.Kind != bustest.LastRead || r.Subject != subject {
 			return
 		}
 		if r.NoHeader {
-			if left := end.Sub(fake.Now()); left <= 0 || left > 250*time.Millisecond {
-				t.Errorf("an end read of the record had %s of the logical deadline left; want more than 0 and at most 250 ms", left)
+			if left := time.Duration(pollLeft.Load()); left != 250*time.Millisecond {
+				t.Errorf("the end check began with %s of the logical deadline left; want the first eligible poll at 250 ms", left)
 			}
 			return
 		}
+		pollLeft.Store(int64(end.Sub(fake.Now())))
 		fake.Advance(25 * time.Millisecond)
 	})
 	started := time.Now()

@@ -351,9 +351,10 @@ refused its durable consumer, or whose NATS grant refused the durable's read, cr
 interest row missing while the session is not gone, so the consumer keeps the filter it had and
 skips no followed-topic message; the hold ends within two heartbeats, or when the session is
 gone), `<N>-handover-pending` (a role handover that copies nothing because the replaced
-session has no known-session record while its subject holds unread messages: those messages wait
-until the handover record ends after the stream's retention or the replaced session registers
-again as the successor's principal, and the successor was told once) and
+session has no known-session record while its subject holds unread messages, or its mail check
+times out or returns `bus.ErrUnreadableSubject` while the parent context remains active:
+messages wait until the handover record ends after the stream's retention or the replaced
+session registers again as the successor's principal, and the successor was told once) and
 `<N>-bucket-missing` (a missing required copied bucket is logged every 30 seconds, so the alarm
 holds until the operator creates it with [`envoy-infra buckets create`](buckets.md)).
 For `envoy_known_sessions`, a WARN is logged once per start:
@@ -374,8 +375,8 @@ registration writes the row, or, for a session that stopped with no clean stop, 
 `<N>-handover-pending` stays raised while the handover waits: each five-minute handover pass that
 finds the mail waiting logs the line again, naming `role`, `previous_session_id`, `session_id`,
 `record_ends_at`, when the handover record ends, and `mail_check`, `found mail`.
-A pass whose check cannot finish, including a persistent stored-read miss, logs the line too, with `mail_check` `did not finish`, since mail may wait.
-It repeats the line on each pass while the check remains unfinished, whether or not the subject holds mail.
+A pass whose mail check times out or returns `bus.ErrUnreadableSubject` while the parent context remains active logs the line too, with `mail_check` `did not finish`, since mail may wait.
+Each five-minute pass repeats the line on either check failure while its parent remains active, whether or not the subject holds mail; other immediate read errors return without that alert.
 Find why `envoy_known_sessions` lost the replaced session's record, and write no known-session record by hand: nothing verifies that a written copy is the session's last registration.
 `<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
 first failure or refusal in each listener task: a later one of the same delivery, such as each of
