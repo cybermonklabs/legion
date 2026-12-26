@@ -79,7 +79,6 @@ for (const owner of [alice, "bob"]) {
 }
 
 for (const stage of ["on page start", "on opt-in"]) {
-  // SLOW(>=2s): Replaces a stored endpoint through the real subscription routes.
   pushTest(
     `a subscription made with an old application key is replaced ${stage}`,
     async ({ browser, rig }) => {
@@ -143,7 +142,6 @@ for (const stage of ["on page start", "on opt-in"]) {
   );
 }
 
-// SLOW(>=2s): Two people sign in to the same browser.
 pushTest(
   "acceptance: a second person must opt in on a shared browser",
   async ({ browser, rig }) => {
@@ -268,6 +266,7 @@ pushTest("sign-out revokes the session when push cleanup is refused", async ({ b
   }
 });
 
+// SLOW(>=2s): Sign-out waits for its bounded push cleanup while another tab holds the push lock.
 pushTest(
   "sign-out revokes the session while another tab holds the push lock",
   async ({ browser, rig }) => {
@@ -317,6 +316,7 @@ pushTest(
   }
 );
 
+// SLOW(>=2s): Sign-out waits for its bounded push cleanup while the optional push module download is held.
 pushTest(
   "sign-out revokes the session while the push code is still downloading",
   async ({ browser, rig }) => {
@@ -503,7 +503,6 @@ async function renewInWorker(worker: Worker, replacement: FakePushSubscription):
   }, replacement);
 }
 
-// SLOW(>=2s): Waits for the Settings page to read its server key and settle the refused press.
 pushTest(
   "permission refused leaves the device off and stores nothing",
   async ({ browser, rig }) => {
@@ -539,7 +538,6 @@ pushTest(
   }
 );
 
-// SLOW(>=2s): Waits for the first opt-in refusal and for the subsequent rollout's off response.
 pushTest(
   "a server refusal leaves the checkbox off and a disabled server hides it",
   async ({ browser, rig }) => {
@@ -912,7 +910,6 @@ pushTest(
 pushTest.describe("behind a cookie gate", () => {
   pushTest.use({ requireSessionCookie: true });
 
-  // SLOW(>=2s): The browser registers, updates, and replaces its endpoint against the protected origin.
   pushTest(
     "the background worker registers, updates and renews with the session cookie",
     async ({ browser, rig }) => {

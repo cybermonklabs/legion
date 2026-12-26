@@ -32,7 +32,6 @@ async function expectHandoff(page: Page, target: Locator, label: string) {
 for (const editor of ["route", "parent"] as const) {
   for (const action of ["Save", "Cancel", "Escape"] as const) {
     const label = `${action} ${editor} editor`;
-    // SLOW(>=2s): Open the issue's Details and wait for the editor and returning opener.
     test(`${label} returns focus to its opener`, async ({ page }) => {
       await createProject({ key: "CORE", name: "Core" });
       const issue = await createIssue({ project: "CORE", title: "Configure routing" });

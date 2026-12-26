@@ -252,7 +252,6 @@ for (const [label, busy] of [
   ["Approve", /Approving/],
   ["Deny", /Denying/],
 ] as const) {
-  // SLOW(>=2s): Open the machine login page and, for decisions, look up the credential first.
   test(`Machine login ${label} keeps keyboard focus during its request`, async ({ page }) => {
     await setMachineLogins([{ code: "WXYZ-4321", record: pendingMachineLogin() }]);
     await page.goto("/credentials/machine");
@@ -297,7 +296,6 @@ test("Expired credential Dismiss keeps keyboard focus during dismissal", async (
 });
 
 for (const label of ["Save", "What changed?", "Name toolbar opener"] as const) {
-  // SLOW(>=2s): Load the live document and open its naming dialog.
   test(`Version ${label} keeps keyboard focus while naming a version`, async ({ page }) => {
     const issue = await seedIssue("Version names", "Use SQLite.\n");
     await page.goto(`/issues/${issue.key}/spec`);
@@ -338,7 +336,6 @@ for (const label of ["Save", "What changed?", "Name toolbar opener"] as const) {
   });
 }
 
-// SLOW(>=2s): Open a live issue document whose text read is deliberately refused.
 test("Rebuild from the latest version keeps keyboard focus while rebuilding", async ({ page }) => {
   const issue = await seedIssue("Rebuild document", "The original text.\n");
   await page.route(/\/api\/v1\/artifacts\/[^/]+\/text$/, (route) =>
@@ -361,7 +358,6 @@ test("Rebuild from the latest version keeps keyboard focus while rebuilding", as
 });
 
 for (const label of ["Reason box", "Request changes opener"] as const) {
-  // SLOW(>=2s): Seed an approval request and draw its review dialog on the issue page.
   test(`Approval ${label} keeps keyboard focus while requesting changes`, async ({ page }) => {
     const issue = await seedIssue("Design gate", "The plan.\n");
     const artifact = issue.primary_artifact_id;
@@ -398,7 +394,6 @@ for (const label of ["Reason box", "Request changes opener"] as const) {
 }
 
 for (const label of ["Close issue", "Reopen issue", "Status select", "Release", "Pin"] as const) {
-  // SLOW(>=2s): Open a seeded issue in the status or claim state that offers the control.
   test(`${label} keeps keyboard focus during its issue write`, async ({ page }) => {
     const issue = await seedIssue("Issue state controls");
     if (label === "Reopen issue") await changeIssueStatus(issue.key, { status: "done" });
@@ -453,7 +448,6 @@ for (const label of ["Close issue", "Reopen issue", "Status select", "Release", 
 }
 
 for (const label of ["Title box", "Spec box", "Create anyway"] as const) {
-  // SLOW(>=2s): Load the issue creation dialog and, for Create anyway, get a real duplicate notice.
   test(`Create issue ${label} keeps keyboard focus during creation`, async ({ page }) => {
     const subject = "Astrolabe drift spoils the mooring calibration of the quadrant bezel";
     if (label === "Create anyway")
@@ -501,7 +495,6 @@ for (const label of ["Title box", "Spec box", "Create anyway"] as const) {
 }
 
 for (const label of ["Move them with it", "Unlink them"] as const) {
-  // SLOW(>=2s): Seed a parent and child and let the status dialog's dry runs finish.
   test(`Parent status choice ${label} keeps keyboard focus during the move`, async ({ page }) => {
     const parent = await seedIssue("Parent of the status move");
     const child = await createIssue({
@@ -539,7 +532,6 @@ async function seedAsk(
 }
 
 for (const label of ["Ask back instead", "answer box", "Ship option", "Other option"] as const) {
-  // SLOW(>=2s): Open the seeded question in the Inbox reading pane.
   test(`Inbox ${label} keeps keyboard focus during its write`, async ({ page }) => {
     const askBack = label === "Ask back instead";
     const { ask, issue } = await seedAsk(askBack ? [] : undefined);
@@ -586,7 +578,6 @@ for (const label of ["Ask back instead", "answer box", "Ship option", "Other opt
 }
 
 for (const label of ["Decline", "decline note box"] as const) {
-  // SLOW(>=2s): Open the Inbox question and its decline dialog with the note field focused.
   test(`${label} keeps keyboard focus while declining an ask`, async ({ page }) => {
     const { ask } = await seedAsk();
     await page.goto("/");
@@ -609,7 +600,6 @@ for (const label of ["Decline", "decline note box"] as const) {
 }
 
 for (const label of ["Reply box"] as const) {
-  // SLOW(>=2s): Seed and open a settled question with a reply thread in the Inbox.
   test(`${label} keeps keyboard focus while replying to a settled ask`, async ({ page }) => {
     await setLiveSessions([THREAD_SESSION]);
     const issue = await seedIssue("Window size");
@@ -655,7 +645,6 @@ test("Thread card Mark read keeps keyboard focus during its write", async ({ pag
   );
 });
 
-// SLOW(>=2s): Open the Snoozed band and the snoozed question's reading pane.
 test("Un-snooze keeps keyboard focus during its write", async ({ page }) => {
   const { ask, issue } = await seedAsk();
   await snoozeAsk(ask.id, new Date(Date.now() + 24 * 3600_000).toISOString());
@@ -672,7 +661,6 @@ test("Un-snooze keeps keyboard focus during its write", async ({ page }) => {
   );
 });
 
-// SLOW(>=2s): Seed the unassigned question and open it in the Everyone view.
 test("Assign to me keeps keyboard focus during assignment", async ({ page }) => {
   const { ask, issue } = await seedAsk();
   await sql(`UPDATE asks SET asked_of = '' WHERE id = ${sqlLiteral(ask.id)}`);
@@ -687,7 +675,6 @@ test("Assign to me keeps keyboard focus during assignment", async ({ page }) => 
 });
 
 for (const label of ["Unfollow", "Unsubscribe"] as const) {
-  // SLOW(>=2s): Resolve the question's recipients before opening its confirmation.
   test(`${label} keeps keyboard focus while its confirmation writes`, async ({ page }) => {
     const issue = await seedIssue("Who hears the answer");
     const author = "e2e-follow-asker";
@@ -740,7 +727,6 @@ for (const label of ["Unfollow", "Unsubscribe"] as const) {
   });
 }
 
-// SLOW(>=2s): The real conversation records a failed mention before it offers Retry.
 test("Mention delivery Retry keeps keyboard focus while retrying", async ({ page }) => {
   const worker = { ...plannerSession, capabilities: ["steer"], session_id: "B", title: "Worker" };
   await setLiveSessions([worker]);
@@ -765,7 +751,6 @@ for (const [label, field] of [
   ["Send", false],
   ["message box", true],
 ] as const) {
-  // SLOW(>=2s): Open the new issue page with an existing session thread and composer.
   test(`Issue thread ${label} keeps keyboard focus while sending`, async ({ page }) => {
     await setLiveSessions([plannerSession]);
     const issue = await seedIssue("Message thread");
