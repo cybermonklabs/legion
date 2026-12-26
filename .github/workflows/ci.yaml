@@ -405,20 +405,38 @@ jobs:
           # Read the output base from the test-log path already recorded by Bazel. Do not
           # contact its server after the build: it may have stopped or be unable to write.
           output_base=
+          output_base_error="Bazel test-log path is not in an output base"
           if IFS= read -r testlogs 2>/dev/null < "$RUNNER_TEMP/testlogs-path"; then
             case "$testlogs" in
               /*/execroot/*/bazel-out/*/testlogs) output_base=${testlogs%/execroot/*} ;;
             esac
+          elif [[ ! -e "$RUNNER_TEMP/testlogs-path" ]]; then
+            output_base_error="Bazel test-log path file is absent"
+          else
+            output_base_error="Bazel test-log path file cannot be read or is incomplete"
           fi
           measure() {
-            local label=$1 path=$2 usage
+            local label=$1 path=$2 usage status diagnostic
             shift 2
             # Depth zero limits the output, not the walk. Bound the walk separately.
-            if [[ -n "$path" ]] && usage=$("$@" timeout -k 1s 4s du -x -B1 --max-depth=0 -- "$path" 2>/dev/null); then
+            if [[ -z "$path" ]]; then
+              status="unreadable: $output_base_error"
+            elif usage=$("$@" timeout -k 1s 4s du -H -x -B1 --max-depth=0 -- "$path" 2>/dev/null); then
               printf '%s\t%s (%s)\n' "${usage%%$'\t'*}" "$label" "$path"
+              return
             else
-              printf -- '-\t%s (%s; size unavailable)\n' "$label" "${path:-path unknown}"
+              case $? in
+                124|137) status="unreadable: directory scan timed out" ;;
+                *)
+                  status="unreadable: du could not read the entire directory"
+                  if ! diagnostic=$(LC_ALL=C stat -L -- "$path" 2>&1) &&
+                      [[ "$diagnostic" == *': No such file or directory' ]]; then
+                    status=absent
+                  fi
+                  ;;
+              esac
             fi
+            printf -- '-\t%s (%s; %s)\n' "$label" "${path:-path unknown}" "$status"
           }
           sizes=$(
             {
@@ -430,7 +448,7 @@ jobs:
             } | sort -nr | numfmt --field=1 --to=iec-i --suffix=B --invalid=ignore
           )
           report=$(printf '%s\n\n%s\n%s\n\n%s\n%s\n' "$blocks" "$inodes" "$inode_status" \
-            'Directory totals (largest first; nested paths overlap):' "$sizes")
+            'Directory totals (largest first; nested paths overlap, so there is no combined total):' "$sizes")
           annotation=${report//%/%25}
           annotation=${annotation//$'\r'/%0D}
           annotation=${annotation//$'\n'/%0A}
