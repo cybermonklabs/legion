@@ -158,7 +158,10 @@ bun_test(
     size = "small",
     srcs = ["e2e/stub/known-misses.test.ts"],
     bun_args = ["e2e/stub/known-misses.test.ts"],
-    data = ["e2e/stub/known-misses.ts"],
+    data = [
+        "e2e/stub/known-misses.ts",
+        "e2e/stub/origin.ts",
+    ],
     install = False,
     script = None,
 )
