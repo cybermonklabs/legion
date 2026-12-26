@@ -925,6 +925,10 @@ named = [
     # r35: the manifest declares default before bun, and the runtime takes the first that
     # matches, so a reader with a preference of its own reads the wrong file.
     {'.': {'default': './runtime.ts', 'bun': './other.ts'}},
+    # r36: pinned Bun activates node, so a node branch before default is the file it reads.
+    {'.': {'node': './node.ts', 'default': './d.ts'}},
+    # r36: only module-sync, which Bun does not activate, so the reader finds no usable target.
+    {'.': {'module-sync': './m.ts'}},
 ]
 deep = './i.ts'
 for _ in range(9000):
@@ -962,8 +966,13 @@ for exports in exports_values:
 order = [
     ("default before bun", {'default': './runtime.ts', 'bun': './other.ts'}, './runtime.ts'),
     ("bun before default", {'bun': './other.ts', 'default': './runtime.ts'}, './other.ts'),
-    ("a condition this reader does not match, then default",
-     {'node': './node.js', 'default': './runtime.ts'}, './runtime.ts'),
+    # Bun's active set, read from Bun 1.4.5: node and node-addons are in, module-sync and require out.
+    ("node is active, so a node branch before default wins",
+     {'node': './node.ts', 'default': './d.ts'}, './node.ts'),
+    ("node-addons is active", {'node-addons': './na.ts', 'default': './d.ts'}, './na.ts'),
+    ("module-sync is not active, so only it finds no target", {'module-sync': './m.ts'}, None),
+    ("require is not active, so the reader falls to default",
+     {'require': './r.ts', 'default': './d.ts'}, './d.ts'),
     ("a fallback array keeps its own order", [None, './first.ts', './second.ts'], './first.ts'),
     ("nested: the declared order inside a fallback",
      [{'default': './runtime.ts', 'bun': './other.ts'}], './runtime.ts'),
@@ -972,8 +981,8 @@ in_order = [which for which, exports, want in order if export_target(exports) !=
 print(len(exports_values), raised, refused_over_exports, lost, in_order, sep='|')
 INNER
 ) || status=$?
-check "over 1004 exports values of every shape, none raises or refuses, and each resolves in the manifest's order" \
-  "$(is "$status:$out" '0:1004|0|0|0|[]')"
+check "over 1006 exports values of every shape, none raises or refuses, and each resolves as Bun does" \
+  "$(is "$status:$out" '0:1006|0|0|0|[]')"
 
 echo "case: two group files read end to end, framed as the inventory reads them, with a NUL in one file's bytes"
 printf 'GROUPS = [\n    "TestGoneCarried",\n]\nX = "a\000b" + unread\n' > "$root/$dir/test_groups.bzl"

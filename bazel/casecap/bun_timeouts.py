@@ -123,8 +123,12 @@ def shaped_manifests(files, problems, where):
     return kept
 
 
-# The conditions a Bun test resolving an import matches, beside "default", which always matches.
-BUN_CONDITIONS = frozenset(("bun", "import", "module-sync"))
+# The conditions pinned Bun activates when it resolves an import, beside "default", which always
+# matches. Read from Bun 1.4.5 on 2026-12-26 by resolving an export whose only key is each
+# condition in turn: default, import, bun, node and node-addons matched; require, module-sync,
+# browser, development, production and worker did not. (`bun -e 'import("probe")'` over a package
+# whose exports name one condition.)
+BUN_CONDITIONS = frozenset(("import", "bun", "node", "node-addons"))
 
 
 def export_target(value, conditions=BUN_CONDITIONS):
