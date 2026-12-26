@@ -215,7 +215,7 @@ func Read(ctx context.Context, r *gitx.Repo, rev, id string) (Loaded, error) {
 	}
 	m, err := Parse(data)
 	if err != nil {
-		return Loaded{}, &refuse.Refusal{Kind: "bad-move-map", Subject: refuse.Path(file), Reason: err.Error(), Next: "fix " + refuse.Path(file) + " and run the command again"}
+		return Loaded{}, badMap(file, err)
 	}
 	if m.ID != id {
 		return Loaded{}, &refuse.Refusal{Kind: "bad-move-map", Subject: refuse.Path(file), Reason: fmt.Sprintf("its id is %q, and its directory names %q", m.ID, id),
@@ -225,9 +225,13 @@ func Read(ctx context.Context, r *gitx.Repo, rev, id string) (Loaded, error) {
 		return Loaded{}, err
 	}
 	if err := readPatches(ctx, r, m); err != nil {
-		return Loaded{}, &refuse.Refusal{Kind: "bad-move-map", Subject: refuse.Path(file), Reason: err.Error(), Next: "fix " + refuse.Path(file) + " and run the command again"}
+		return Loaded{}, badMap(file, err)
 	}
 	return Loaded{Manifest: m, Dir: dir}, nil
+}
+
+func badMap(file string, err error) error {
+	return &refuse.Refusal{Kind: "bad-move-map", Subject: refuse.Path(file), Reason: err.Error(), Next: "fix " + refuse.Path(file) + " and run the command again"}
 }
 
 type Loaded struct {
@@ -249,7 +253,7 @@ func RegistryIDs(ctx context.Context, r *gitx.Repo, rev string) ([]string, error
 	return ids, nil
 }
 
-func Enumerate(ctx context.Context, r *gitx.Repo, base, target string) ([]Loaded, error) {
+func Enumerate(ctx context.Context, r *gitx.Repo, base, target, main string) ([]Loaded, error) {
 	atTarget, err := RegistryIDs(ctx, r, target)
 	if err != nil {
 		return nil, err
@@ -258,10 +262,19 @@ func Enumerate(ctx context.Context, r *gitx.Repo, base, target string) ([]Loaded
 	if err != nil {
 		return nil, err
 	}
-	return ReadOrdered(ctx, r, target, target, base, AddedIDs(atBase, atTarget), func(tip, stop string) ([]byte, error) {
+	loaded, err := ReadOrdered(ctx, r, target, target, base, AddedIDs(atBase, atTarget), func(tip, stop string) ([]byte, error) {
 		return r.Run(ctx, nil, "log", "--first-parent", "--diff-merges=first-parent", "--reverse", "--no-renames",
 			"--diff-filter=A", "--name-only", "-z", "--format=%x00%H %P", tip, "^"+stop, "--", RegistryDir+"/")
 	})
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range loaded {
+		if err := onMain(ctx, r, m, main); err != nil {
+			return nil, err
+		}
+	}
+	return loaded, nil
 }
 
 func AddedIDs(atBase, atTarget []string) []string {

@@ -269,6 +269,48 @@ func projectInputs(t *testing.T, projector, dir, mode, base, head string) (strin
 
 func compareProjected(t *testing.T, out, mode string) (check.Report, error) {
 	t.Helper()
+	return compareProjectedTarget(t, out, mode, "")
+}
+
+func compareProjectedTarget(t *testing.T, out, mode, target string) (check.Report, error) {
+	t.Helper()
+	repo, entries := projectedComparison(t, out, mode)
+	return compareDeclared(testrepo.Context(t.Context()), repo, entries, target)
+}
+
+func fixtureRegistryTarget(t *testing.T, assigned string) string {
+	t.Helper()
+	if os.Getenv("TEST_SRCDIR") == "" {
+		return assigned
+	}
+	target := strings.TrimLeft(os.Getenv("TEST_TARGET"), "@")
+	if target != assigned {
+		t.Fatalf("Bazel fixture runs as %q (TEST_TARGET), want %s", target, assigned)
+	}
+	return target
+}
+
+func compareProjectedTargets(t *testing.T, out, mode, target string) (check.Report, error) {
+	t.Helper()
+	repo, entries := projectedComparison(t, out, mode)
+	ctx := testrepo.Context(t.Context())
+	report, err := compareDeclared(ctx, repo, entries, target)
+	t.Logf("%s selected registry maps %v", target, report.Moves)
+	for _, other := range registryTargets {
+		if other == target {
+			continue
+		}
+		filtered, filterErr := compareDeclared(ctx, repo, entries, other)
+		t.Logf("%s selected registry maps %v", other, filtered.Moves)
+		if filterErr != nil || len(filtered.Problems) != 0 || len(filtered.Moves) != 0 {
+			t.Fatalf("declared comparison under %s = %+v, %v; want no selected maps or problems", other, filtered, filterErr)
+		}
+	}
+	return report, err
+}
+
+func projectedComparison(t *testing.T, out, mode string) (*gitx.Repo, []comparison) {
+	t.Helper()
 	data := readDeclared(t, filepath.Join(out, "comparison.json"))
 	if data.State != "base" || data.Mode != mode || data.Entries == nil {
 		t.Fatalf("selector returned state %q and mode %q, want a %s comparison", data.State, data.Mode, mode)
@@ -277,7 +319,7 @@ func compareProjected(t *testing.T, out, mode string) (check.Report, error) {
 	if data.ObjectFormat != "" {
 		repo = loadTrees(t, filepath.Join(out, "trees.pack"), data.ObjectFormat)
 	}
-	return compareDeclared(testrepo.Context(t.Context()), repo, data.Entries)
+	return repo, data.Entries
 }
 
 func matchDeclared(t *testing.T, projector, dir, mode, base, head string, native check.Report, nativeErr error) {
@@ -317,12 +359,48 @@ func childTest(t *testing.T, run string, env ...string) (string, error) {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(t.Context(), self, "-test.run="+run, "-test.v", "-test.count=1")
-	inputs := []string{"CI_COMPARISON_KIND=", "REGISTRY_MODE=", "REGISTRY_BASE_SHA=", "REGISTRY_HEAD_SHA=", "TEST_SRCDIR=", "GO_TEST_RUN_FROM_BAZEL="}
+	inputs := []string{"CI_COMPARISON_KIND=", "REGISTRY_MODE=", "REGISTRY_BASE_SHA=", "REGISTRY_HEAD_SHA=", "TEST_SRCDIR=", "TEST_TARGET=", "GO_TEST_RUN_FROM_BAZEL="}
 	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		return slices.ContainsFunc(inputs, func(input string) bool { return strings.HasPrefix(variable, input) })
 	}), env...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+func TestDeclaredRegistryFixtureExecutionModes(t *testing.T) {
+	const ordinary = "TestDeclaredRegistryReadsPatchesBaseFromThePack"
+	const formatter = "TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph"
+	srcdir := os.Getenv("TEST_SRCDIR")
+	bazel := t.TempDir()
+	type fixtureCase struct {
+		name, test, srcdir, target, result, reason string
+	}
+	cases := []fixtureCase{
+		{"direct without a target", formatter, "", "", "SKIP", "the sealed Bazel, buildozer and buildifier"},
+		{"direct with an unrelated target", formatter, "", "not_a_registry_target", "SKIP", "the sealed Bazel, buildozer and buildifier"},
+		{"Bazel without a target", ordinary, bazel, "", "FAIL", "TEST_TARGET"},
+		{"Bazel with an unknown target", ordinary, bazel, "not_a_registry_target", "FAIL", "TEST_TARGET"},
+		{"Bazel with another fixture's target", ordinary, bazel, registryFoldTarget, "FAIL", "TEST_TARGET"},
+	}
+	want := registryTestTarget + " selected registry maps [" + asksMoveID + "]"
+	if srcdir == "" {
+		cases = append(cases, fixtureCase{"direct ordinary without a target", ordinary, "", "", "PASS", want})
+	} else {
+		cases = append(cases,
+			fixtureCase{"assigned Bazel target", ordinary, srcdir, registryTestTarget, "PASS", want},
+			fixtureCase{"repository-prefixed Bazel target", ordinary, srcdir, "@@" + registryTestTarget, "PASS", want})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := childTest(t, "^"+tc.test+"$", "TEST_SRCDIR="+tc.srcdir, "TEST_TARGET="+tc.target)
+			if (err != nil) != (tc.result == "FAIL") || !strings.Contains(out, "--- "+tc.result+": "+tc.test+" ") || !strings.Contains(out, tc.reason) {
+				t.Fatalf("fixture with TEST_SRCDIR=%q and TEST_TARGET=%q = %v; want %s naming %q:\n%s", tc.srcdir, tc.target, err, tc.result, tc.reason, out)
+			}
+			if tc.result == "FAIL" && (!strings.Contains(out, fmt.Sprintf("%q", tc.target)) || !strings.Contains(out, registryTestTarget)) {
+				t.Fatalf("fixture failure must name the actual target %q and assigned target %s:\n%s", tc.target, registryTestTarget, out)
+			}
+		})
+	}
 }
 
 func TestDeclaredRegistryRequiresABaseOrAnExplicitNoBase(t *testing.T) {
