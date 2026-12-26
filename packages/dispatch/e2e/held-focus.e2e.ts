@@ -621,7 +621,6 @@ for (const label of ["Reply box"] as const) {
   });
 }
 
-// SLOW(>=2s): Seed a read thread and open the Inbox drawer from Settings.
 test("Thread card Mark read keeps keyboard focus during its write", async ({ page }) => {
   await setLiveSessions([THREAD_SESSION]);
   const issue = await seedIssue("Replay budget");
@@ -879,7 +878,6 @@ test("Edit token Save keeps keyboard focus and says it is busy while saving", as
 });
 
 for (const label of ["Keep", "Send change", "Kept Send change"] as const) {
-  // SLOW(>=2s): Write the decision into the spec, wait for its read, and draw the review card.
   test(`Decision ${label} keeps keyboard focus during its write`, async ({ page }) => {
     const issue = await seedIssue(
       "Decision records",
@@ -1031,7 +1029,6 @@ async function issuePageChange(page: Page) {
   return { artifact, composer, issue, row, words };
 }
 
-// SLOW(>=2s): Interrupt a real Change, reload past its resume window, then hold its anchor read and write.
 test("Issue-page Kept Send change keeps focus through removal", async ({ page }) => {
   await page.clock.install();
   const { artifact, composer, issue, row, words } = await issuePageChange(page);
@@ -1205,7 +1202,6 @@ test("Issue-page Kept Retry hands focus to its decision row", async ({ page }) =
   }
 });
 
-// SLOW(>=2s): Seed enough dismissed threads to make a second page.
 test("Dismissed Show more keeps keyboard focus while loading the next page", async ({ page }) => {
   await setLiveSessions([THREAD_SESSION]);
   const issue = await seedIssue("Mirror retries");

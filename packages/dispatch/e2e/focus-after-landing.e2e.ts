@@ -112,7 +112,6 @@ async function expectHandoff(target: Locator, name: string) {
   });
 }
 
-// SLOW(>=2s): Creates a snoozed ask and opens its Snoozed band before checking the completed write's focus hand-off.
 test("Un-snooze hands the focus on once its write lands", async ({ page }) => {
   await seedProject();
   const { ask, issue } = await seedAsk("Lease handover", "Ship the lease handover?");
@@ -477,7 +476,6 @@ async function expectInboxLanding(
 for (const width of [READING_PANE_WIDTH, 1024]) {
   for (const another of [true, false]) {
     const items = another ? "with another ask left" : "as the last item";
-    // SLOW(>=2s): Creates unassigned asks and waits for assignment to remove the selected item and redraw its successor.
     test(`Assign to me at ${width} px ${items} hands the focus on once its write lands`, async ({
       page,
     }) => {
@@ -833,7 +831,6 @@ test("Save answer of Change answer pressed from the keyboard in a Done row the c
   await expectSaved(change.askId);
 });
 
-// SLOW(>=2s): seed an answered ask's thread beside an open ask, open its change, dismiss the thread
 test("Save answer of Change answer pressed from the keyboard in an Inbox thread row the column keeps after the list dropped it hands the focus on once its write lands", async ({
   page,
 }) => {

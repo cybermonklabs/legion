@@ -1084,7 +1084,6 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
   await expect(left, "An invalid address has no pane to close with w").toBeFocused();
 });
 
-// SLOW(>=2s): load the real workspace, hold Stop through a timeout, then publish the idle turn.
 test("a timed-out Stop hands focus to Delivery mode when the workspace turn ends", async ({
   page,
 }) => {
