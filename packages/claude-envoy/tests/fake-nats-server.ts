@@ -6,6 +6,51 @@ interface Client {
   readonly subscriptions: Map<string, string>
 }
 
+async function proofHolds(
+  frame: Record<string, unknown>,
+  nonce: string | undefined,
+): Promise<boolean | undefined> {
+  const signature = frame["sig"]
+  if (typeof signature !== "string") return undefined
+  try {
+    const compact = Buffer.from(signature, "base64url").toString("utf8")
+    const [head, body, mac] = compact.split(".")
+    if (head === undefined || body === undefined || mac === undefined) return false
+    const header = JSON.parse(Buffer.from(head, "base64url").toString("utf8")) as {
+      typ?: string
+      alg?: string
+      jwk?: { kty?: string; crv?: string; x?: string; y?: string }
+    }
+    const payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as {
+      htm?: string
+      nonce?: string
+      ath?: string
+    }
+    if (header.typ !== "dpop+jwt" || header.alg !== "ES256" || header.jwk === undefined)
+      return false
+    if (payload.htm !== "CONNECT" || payload.nonce !== nonce) return false
+    const token = frame["auth_token"]
+    if (typeof token !== "string") return false
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))
+    if (payload.ath !== Buffer.from(digest).toString("base64url")) return false
+    const key = await crypto.subtle.importKey(
+      "jwk",
+      { ...header.jwk, alg: "ES256", ext: true, key_ops: ["verify"] },
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"],
+    )
+    return await crypto.subtle.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      key,
+      Buffer.from(mac, "base64url"),
+      new TextEncoder().encode(`${head}.${body}`),
+    )
+  } catch {
+    return false
+  }
+}
+
 export interface PublishedFrame {
   readonly subject: string
   readonly payload: string
@@ -43,6 +88,7 @@ export class FakeNatsServer {
   readonly mostSubscribers = new Map<string, number>()
   readonly published: PublishedFrame[] = []
   readonly connects: Record<string, unknown>[] = []
+  readonly signatures: Promise<boolean | undefined>[] = []
   readonly connectPorts: number[] = []
   connections = 0
   answerPings = true
@@ -232,7 +278,9 @@ export class FakeNatsServer {
     }
     if (line === "PONG") return
     if (line.startsWith("CONNECT ")) {
-      this.connects.push(JSON.parse(line.slice("CONNECT ".length)) as Record<string, unknown>)
+      const frame = JSON.parse(line.slice("CONNECT ".length)) as Record<string, unknown>
+      this.connects.push(frame)
+      this.signatures.push(proofHolds(frame, this.nonce))
       this.connectPorts.push(socket.remotePort)
       if (this.refuseConnects) {
         socket.write("-ERR 'Authorization Violation'\r\n")

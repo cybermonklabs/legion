@@ -5,7 +5,9 @@ import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
+import { cipherTokenResponse, unregisteredPodResponse } from "@legion/test-fixtures/cipher-exchange"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import {
   commandLine,
@@ -25,6 +27,7 @@ import {
 } from "@legion/test-fixtures/temporary-directories"
 import { LONGEST_TIMER_MS, settled, until } from "@legion/test-fixtures/wait"
 import { z } from "zod"
+import { mcpServers } from "../codex/.codex-plugin/plugin.json" with { type: "json" }
 import { processStarted } from "../src/codex/codex-process-reads"
 import {
   codexSessionRecordFile,
@@ -96,6 +99,12 @@ function standbysOf(pid: number, started: string): Owned[] {
   })
 }
 
+interface CodexServices {
+  readonly ENVOY_NATS_URL: string
+  readonly ENVOY_URL: string
+  readonly [name: string]: string
+}
+
 async function startSharedAppServer(
   {
     makeDirectory,
@@ -112,23 +121,95 @@ async function startSharedAppServer(
   options: {
     readonly standby?: boolean
     readonly legacy?: boolean
+    readonly keepAppRunning?: boolean
     readonly beforeDeregister?: (session: string) => Promise<void>
     readonly preload?: string
     readonly endingCatchUps?: number
+    readonly podSession?: string
+    readonly requestedSession?: string
+    readonly projectedTokenContents?: string
   } = {},
 ) {
   const root = makeDirectory()
-  const state = join(root, "state")
-  mkdirSync(state, { recursive: true })
-  const hub = new FakeNatsServer({ host: loopbackHost() })
+  const podSession = options.podSession
+  const hub = new FakeNatsServer({
+    host: loopbackHost(),
+    ...(podSession === undefined ? {} : { nonce: "pod-nonce" }),
+  })
+  const machineToken = podSession === undefined ? undefined : fixtureSecret("pod")
+  const accessToken = podSession === undefined ? undefined : fixtureSecret("cipher")
+  let exchangeAttempts = 0
+  let tradedSession: string | null = null
+  const refusedSessions: (string | null)[] = []
+  const exchangeResponses = new Map<string | null, { status: number; reason: string | undefined }>()
+  const lookups: string[] = []
+  const tokenFile = join(root, "projected-token")
+  if (machineToken !== undefined) {
+    writeFileSync(tokenFile, options.projectedTokenContents ?? `${machineToken}\n`)
+  }
   const registrations: Registration[] = []
   const deregistrations: Deregistration[] = []
   const listener = Bun.serve({
-    port: 0,
     hostname: loopbackHost(),
+    port: 0,
     idleTimeout: 0,
     fetch: async (request) => {
       const url = new URL(request.url)
+      const proved =
+        tradedSession !== null &&
+        request.headers.get("authorization") === `DPoP ${accessToken}` &&
+        request.headers.has("dpop")
+      if (
+        podSession !== undefined &&
+        request.method === "POST" &&
+        url.pathname === "/v1/oauth/token"
+      ) {
+        exchangeAttempts += 1
+        const form = new URLSearchParams(await request.text())
+        const session = form.get("session")
+        let response: Response
+        if (form.get("subject_token") !== machineToken) {
+          response = Response.json({ error: "invalid_grant" }, { status: 400 })
+        } else if (session !== podSession) {
+          refusedSessions.push(session)
+          response = unregisteredPodResponse(session ?? "")
+        } else {
+          tradedSession = session
+          if (accessToken === undefined) throw new Error("pod exchange has no access token")
+          response = cipherTokenResponse(accessToken, 900, "pod-credential")
+        }
+        const body = (await response.clone().json()) as { error_description?: string }
+        exchangeResponses.set(session, {
+          status: response.status,
+          reason: body.error_description?.split(":", 1)[0],
+        })
+        return response
+      }
+      if (
+        podSession !== undefined &&
+        request.method === "GET" &&
+        url.pathname === "/api/v1/whoami"
+      ) {
+        return proved
+          ? Response.json({
+              kind: "agent",
+              owner: "ada@example.com",
+              service: null,
+              session: tradedSession,
+            })
+          : Response.json({ error: "unauthorized" }, { status: 401 })
+      }
+      if (podSession !== undefined && proved && request.method === "GET") {
+        const answers = /^\/api\/v1\/agents\/([^/]+)\/answers$/.exec(url.pathname)
+        if (
+          answers?.[1] === podSession ||
+          (url.pathname === "/api/v1/asks/open" &&
+            url.searchParams.get("author_session") === podSession)
+        ) {
+          lookups.push(url.pathname)
+          return Response.json({ items: [], total: 0 })
+        }
+      }
       if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
         const read = await readStandinBody(request)
         if (read.refusal !== undefined) return read.refusal
@@ -139,6 +220,12 @@ async function startSharedAppServer(
           dir: string
           plugin: string
           client_instance_id?: string
+        }
+        if (podSession !== undefined && (!proved || body.session_id !== tradedSession)) {
+          return Response.json(
+            { error: "the access token does not authorize this session" },
+            { status: 403 },
+          )
         }
         registrations.push({
           dir: body.dir,
@@ -157,6 +244,12 @@ async function startSharedAppServer(
       }
       if (request.method === "DELETE" && url.pathname.startsWith("/v1/sessions/")) {
         const session = decodeURIComponent(url.pathname.slice("/v1/sessions/".length))
+        if (podSession !== undefined && (!proved || session !== tradedSession)) {
+          return Response.json(
+            { error: "the access token does not authorize this session" },
+            { status: 403 },
+          )
+        }
         deregistrations.push({
           instance: url.searchParams.get("client_instance_id"),
           session,
@@ -167,6 +260,110 @@ async function startSharedAppServer(
       return Response.json({ error: "not found" }, { status: 404 })
     },
   })
+  stops.push(async () => {
+    listener.stop(true)
+    try {
+      await settled("the stand-in NATS hub to stop", hub.stop())
+    } catch (error) {
+      hub.stopNow()
+      throw error
+    }
+  })
+  const podEnv =
+    podSession === undefined
+      ? {}
+      : {
+          AGENT_SESSION_OMP_ID: options.requestedSession ?? podSession,
+          CODEX_ENVOY_POD_REGISTRATION_PID: "self",
+          AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+          AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
+          AGENT_SECRETS_URL: listener.url.origin,
+          DISPATCH_STATE_DIR: join(root, "dispatch-state"),
+          DISPATCH_TOKEN_BROKER: "1",
+          DISPATCH_URL: listener.url.origin,
+          NATS_AUTH: "broker",
+        }
+  const services: CodexServices = {
+    ENVOY_NATS_URL: hub.url,
+    ENVOY_URL: listener.url.origin,
+    ...podEnv,
+  }
+  const describeServices = (): string =>
+    `registrations ${JSON.stringify(registrations)}; deregistrations ${JSON.stringify(deregistrations)}`
+  const start = startCodex.bind(
+    null,
+    { makePreloadDirectory, makeSocketDirectory, stops },
+    describeServices,
+  )
+  const codex = start(root, servers, services, options)
+  const send = (thread: string, seq: number, text: string, reply: string): void => {
+    hub.deliverRelay(thread, {
+      subject: legacyAgentSubject(thread),
+      seq,
+      payload: JSON.stringify({
+        event_id: `evt-${reply}`,
+        source: "agent",
+        source_session: "ses_peer",
+        topic: legacyAgentSubject(thread),
+        dedupe_key: `delivery-${reply}`,
+        issued_at: 1_760_000_000_000,
+        payload_summary: text,
+      }),
+      reply,
+    })
+  }
+  const relaySubscribed = (thread: string): boolean =>
+    hub.subscribed.includes(deliverSubject(thread))
+  const live = (thread: string): boolean =>
+    relaySubscribed(thread) && registrations.some((each) => each.session === thread)
+  return {
+    ...codex,
+    deregistrations,
+    lookups,
+    exchangeAttempts: () => exchangeAttempts,
+    exchangeResponses,
+    env: { ...codex.env, ...podEnv },
+    hub,
+    live,
+    registrations,
+    refusedSessions,
+    accessToken,
+    relaySubscribed,
+    send,
+    startSecondCodex: (second: { readonly legacy?: boolean } = {}) =>
+      start(
+        makeDirectory(),
+        1,
+        { ...services, CODEX_ENVOY_POD_REGISTRATION_PID: String(codex.app.pid) },
+        second,
+      ),
+  }
+}
+
+function startCodex(
+  {
+    makePreloadDirectory,
+    makeSocketDirectory,
+    stops,
+  }: {
+    makePreloadDirectory: TemporaryDirectoryMaker
+    makeSocketDirectory: TemporaryDirectoryMaker
+    stops: Stop[]
+  },
+  describeServices: () => string,
+  root: string,
+  servers: number,
+  services: CodexServices,
+  options: {
+    readonly standby?: boolean
+    readonly legacy?: boolean
+    readonly keepAppRunning?: boolean
+    readonly preload?: string
+    readonly endingCatchUps?: number
+  },
+) {
+  const state = join(root, "state")
+  mkdirSync(state, { recursive: true })
   const queuedDirectory = join(root, "queued")
   mkdirSync(queuedDirectory)
   const codex = join(root, "codex")
@@ -185,8 +382,8 @@ async function startSharedAppServer(
     PATH: process.env["PATH"] ?? "",
     HOME: root,
     TMPDIR: makeSocketDirectory(),
-    ENVOY_NATS_URL: hub.url,
-    ENVOY_URL: listener.url.origin,
+    ENVOY_NATS_URL: services.ENVOY_NATS_URL,
+    ENVOY_URL: services.ENVOY_URL,
     PLUGIN_DATA: state,
     XDG_RUNTIME_DIR: root,
     ENVOY_SESSION_TITLE: "the shared app server's own title",
@@ -194,6 +391,14 @@ async function startSharedAppServer(
     TMUX_PANE: "%999",
     ...NO_TRANSPILER_CACHE,
   }
+  const mcpEnv: Record<string, string | undefined> = {
+    ...env,
+    ...Object.fromEntries(
+      Object.entries(services).filter(([name]) => mcpServers.envoy.env_vars.includes(name)),
+    ),
+  }
+  const bindAppPid =
+    'if [ "$CODEX_ENVOY_POD_REGISTRATION_PID" = self ]; then export CODEX_ENVOY_POD_REGISTRATION_PID=$$; fi; '
   const readers: Collected[] = []
   const read = (stream: ReadableStream<Uint8Array>): Collected => {
     const reader = collected(stream)
@@ -235,10 +440,12 @@ async function startSharedAppServer(
     [
       "sh",
       "-c",
-      options.standby === true
-        ? 'read -r started; "$2" --preload "$5" "$3" --codex-standby "$$" "$started" & read -r _; wait'
-        : // biome-ignore lint/suspicious/noTemplateCurlyInString: `${4:+…}` is the shell's parameter expansion, not a template.
-          'exec 3<&0; i=0; while [ "$i" -lt "$1" ]; do "$2" --preload "$5" ${4:+--preload "$4"} "$3" --host codex <&3 & i=$((i + 1)); done; wait',
+      bindAppPid +
+        (options.standby === true
+          ? 'read -r started; "$2" --preload "$5" "$3" --codex-standby "$$" "$started" & read -r _; wait'
+          : // biome-ignore lint/suspicious/noTemplateCurlyInString: `${4:+…}` is the shell's parameter expansion, not a template.
+            'exec 3<&0; i=0; while [ "$i" -lt "$1" ]; do "$2" --preload "$5" ${4:+--preload "$4"} "$3" --host codex <&3 & i=$((i + 1)); done; wait' +
+            (options.keepAppRunning === true ? "; read -r _" : "")),
       options.legacy === true ? "codex-exec" : "app-server",
       String(servers),
       process.execPath,
@@ -248,15 +455,17 @@ async function startSharedAppServer(
     ],
     {
       cwd: state,
-      env,
+      env: mcpEnv,
       stdin: "pipe",
-      stdout: "ignore",
+      stdout: "pipe",
       stderr: "pipe",
       detached: true,
     },
   )
   const appGroup = groupLeader(app.pid)
   const appStderr = read(app.stderr)
+  const appStdout = collected(app.stdout)
+  appStdout.ended.catch(() => undefined)
   const started = processStarted(app.pid)
   if (started === undefined) throw new Error("the stand-in app server's start cannot be read")
   const threads = join(state, "codex-sessions", String(app.pid))
@@ -271,8 +480,7 @@ async function startSharedAppServer(
       () => standbysOf(app.pid, started).length === 0,
     )
     await settled("the stand-in app server's stderr to end", appStderr.ended)
-    listener.stop(true)
-    await settled("the stand-in NATS hub to stop", hub.stop())
+    await settled("the stand-in app server's stdout to end", appStdout.ended)
   }
   const killEverything = (): Owned[] => {
     const members = groupOf(appGroup)
@@ -293,11 +501,12 @@ async function startSharedAppServer(
         return found.length === 0
       })
       appStderr.cancel()
-      await appStderr.ended
+      appStdout.cancel()
+      await Promise.all([appStderr.ended, appStdout.ended])
     } catch (error) {
       failures.push(error)
     } finally {
-      stopEach([() => app.stdin.end(), () => hub.stopNow(), () => listener.stop(true)], failures)
+      stopEach([() => app.stdin.end()], failures)
     }
   }
   stops.push(async () => {
@@ -321,13 +530,14 @@ async function startSharedAppServer(
     directory: string,
     source = "startup",
     transcriptPath: string | null = null,
+    executable = codex,
   ): Promise<void> => {
     const cwd = join(root, directory)
     mkdirSync(cwd, { recursive: true })
     const generation = crypto.randomUUID()
     generations.set(thread, generation)
     const value = {
-      codex_executable: codex,
+      codex_executable: executable,
       codex_home: join(root, "codex-home"),
       codex_started: started,
       cwd,
@@ -336,7 +546,10 @@ async function startSharedAppServer(
       transcript_path: transcriptPath,
     }
     if (options.legacy === true) {
-      await writeCodexSessionRecord(codexSessionRecordFile(state, app.pid), value)
+      await settledFact(
+        `the record of the embedded Codex thread ${thread} written`,
+        writeCodexSessionRecord(codexSessionRecordFile(state, app.pid), value),
+      )
     } else {
       await settledFact(
         `the shared record of thread ${thread} written`,
@@ -405,7 +618,7 @@ async function startSharedAppServer(
     } catch (error) {
       calls = `(state unreadable: ${error instanceof Error ? error.message : String(error)})`
     }
-    return `registrations ${JSON.stringify(registrations)}; deregistrations ${JSON.stringify(deregistrations)}; queued ${calls}; stderr:\n${stderr()}`
+    return `${describeServices()}; queued ${calls}; stderr:\n${stderr()}`
   }
   const failedWith = (error: unknown): Error => {
     const message = error instanceof Error ? error.message : String(error)
@@ -439,26 +652,46 @@ async function startSharedAppServer(
     if ("error" in outcome) throw outcome.error
     return outcome.value
   }
-  const send = (thread: string, seq: number, text: string, reply: string): void => {
-    hub.deliverRelay(thread, {
-      subject: legacyAgentSubject(thread),
-      seq,
-      payload: JSON.stringify({
-        event_id: `evt-${reply}`,
-        source: "agent",
-        source_session: "ses_peer",
-        topic: legacyAgentSubject(thread),
-        dedupe_key: `delivery-${reply}`,
-        issued_at: 1_760_000_000_000,
-        payload_summary: text,
-      }),
-      reply,
+  let requests = 0
+  let readThrough = 0
+  const request = async (method: string, params: unknown): Promise<unknown> => {
+    const id = ++requests
+    app.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`)
+    await settledFact(`the plugin server to receive ${method}`, Promise.resolve(app.stdin.flush()))
+    let reply: unknown
+    await untilFact(`the plugin server's answer to ${method}`, () => {
+      const output = appStdout.text()
+      for (
+        let end = output.indexOf("\n", readThrough);
+        end !== -1;
+        end = output.indexOf("\n", readThrough)
+      ) {
+        const line = output.slice(readThrough, end)
+        readThrough = end + 1
+        const message = JSON.parse(line) as { id?: unknown }
+        if (message.id !== id) continue
+        reply = message
+        return true
+      }
+      return false
     })
+    return reply
   }
-  const relaySubscribed = (thread: string): boolean =>
-    hub.subscribed.includes(deliverSubject(thread))
-  const live = (thread: string): boolean =>
-    relaySubscribed(thread) && registrations.some((each) => each.session === thread)
+  let initialized: Promise<void> | undefined
+  const callTool = async (name: string, thread: string): Promise<unknown> => {
+    if (servers !== 1 || options.standby === true) {
+      throw new Error("a tool call needs the one plugin server that reads the app server's input")
+    }
+    initialized ??= request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "codex-shared-fixture", version: "0" },
+    }).then(() => {
+      app.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+    })
+    await initialized
+    return request("tools/call", { name, arguments: {}, _meta: { threadId: thread } })
+  }
   const spawnStandby = (preload?: string) => {
     const standby = Bun.spawn(
       [
@@ -473,7 +706,12 @@ async function startSharedAppServer(
       ],
       {
         cwd: state,
-        env: { ...env, ...NO_TRANSPILER_CACHE },
+        env: {
+          ...mcpEnv,
+          ...(mcpEnv["CODEX_ENVOY_POD_REGISTRATION_PID"] === "self"
+            ? { CODEX_ENVOY_POD_REGISTRATION_PID: String(app.pid) }
+            : {}),
+        },
         stdin: "ignore",
         stdout: "ignore",
         stderr: "pipe",
@@ -491,17 +729,14 @@ async function startSharedAppServer(
   }
   return {
     app,
-    deregistrations,
+    callTool,
     end,
-    hub,
-    live,
+    env,
     leaveRegistration,
     load,
     queued,
     record,
-    registrations,
     root,
-    send,
     serversDirectory,
     serversInOrder,
     settled: settledFact,
