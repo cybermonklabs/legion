@@ -498,7 +498,7 @@ transcript_since() { tail -c "+$(($1 + 1))" -- "$transcript"; }
 
 background_pair_started() {
   transcript_since "$1" | jq -R -s -e --arg bash "$2" --arg agent "$3" '
-    [split("\n")[] | fromjson? | select(.message.content | type == "array") | .message.content[]] as $blocks
+    [split("\n")[] | fromjson? | objects | select(.message.content | type == "array") | .message.content[]] as $blocks
     | any($blocks[]; .type == "tool_use" and .name == "Bash" and .input.run_in_background == true
         and ((.input.command // "") | contains($bash)))
       and any($blocks[]; .type == "tool_use" and (.name == "Agent" or .name == "Task")
@@ -973,7 +973,7 @@ pass
 begin kill-resumes-the-same-claude-session
 size=$(stat -c %s "$transcript")
 prefix=$(head -c "$size" "$transcript" | sha256sum)
-turns=$(jq -R -s '[split("\n")[] | fromjson? | select(.type == "user" or .type == "assistant")] | length' "$transcript")
+turns=$(jq -R -s '[split("\n")[] | fromjson? | objects | select(.type == "user" or .type == "assistant")] | length' "$transcript")
 tmux -L "legion-$ptoken" kill-pane -t "$pane"
 until_true 300 "the implementer to relaunch after its pane was killed" sh -c \
   "'$work/legion' claims list --json --config '$work/legion.yaml' --operator-token-file '$work/operator-token' |

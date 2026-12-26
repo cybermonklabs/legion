@@ -619,7 +619,7 @@ start_kept daemon daemon_keeper LEGION_LISTEN_FD -- env -i PATH="$(legion_path "
 await_start daemon "$daemon_pid" 300 "the daemon to answer /healthz" \
   curl -fsS --max-time 5 "http://127.0.0.1:$daemon_port/healthz"
 note "the daemon serves on 127.0.0.1:$daemon_port, its private tmux server is legion-$ptoken under $work/tmux"
-note "$(jq -R -c 'fromjson? | select(.msg == "legion daemon resolved Claude Code for the roles worker_backends puts on claude") | {claude, plugin}' \
+note "$(jq -R -c 'fromjson? | objects | select(.msg == "legion daemon resolved Claude Code for the roles worker_backends puts on claude") | {claude, plugin}' \
   "$evidence/logs/daemon.log" | sed -n 1p)"
 echo "ok daemon"
 
@@ -688,7 +688,7 @@ check_unseen_kill_waits_out_the_horizon() {
   printf '%s\n' '{"type":"get_state","id":"control"}' >&"$control_fd"
   wait_until 60 "the control session to answer get_state" \
     grep -q '"id":"control"' "$work/control.out" || return 1
-  session=$(jq -r -R 'fromjson? | select(.id == "control") | .data.sessionId' "$work/control.out" | sed -n 1p)
+  session=$(jq -r -R 'fromjson? | objects | select(.id == "control") | .data.sessionId' "$work/control.out" | sed -n 1p)
   [ -n "$session" ] || refuse "the control session named no id" || return 1
   wait_until 180 "the control session to register live" state_is "$session" live || return 1
   registered=$(last_seen "$session") ||
