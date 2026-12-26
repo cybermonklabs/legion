@@ -16,6 +16,7 @@ import type { AnchorRefusal, ComposerAnchor, ComposerKind } from "../conversatio
 import { composerNameOf } from "../conversation/composer-names";
 import type { HeldSend, HeldSends } from "../conversation/held-sends";
 import { heldSends } from "../conversation/held-sends";
+import { ReplyFocusKeeperProvider } from "../conversation/reply-focus";
 import { awayDraftOf, type UnsentDrafts, unsentDraftsOf } from "../conversation/unsent-drafts";
 import type {
   RecordMarkPlacement,
@@ -626,7 +627,9 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
     <ComposerRegistry.Provider value={registerComposer}>
       <PlacementReports.Provider value={listenToReports}>
         <MarginContext.Provider value={value}>
-          <MarginHover.Provider value={hover}>{children}</MarginHover.Provider>
+          <MarginHover.Provider value={hover}>
+            <ReplyFocusKeeperProvider>{children}</ReplyFocusKeeperProvider>
+          </MarginHover.Provider>
         </MarginContext.Provider>
       </PlacementReports.Provider>
     </ComposerRegistry.Provider>
