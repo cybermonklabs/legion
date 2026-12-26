@@ -1,0 +1,238 @@
+name: Measure repository restore on green CI workload
+'on':
+  push:
+    branches: [scratch/ci-repo-cache-green-pair]
+permissions:
+  contents: read
+jobs:
+  pair:
+    name: Green CI replay (${{ matrix.arm }})
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [restored, cold]
+    env:
+      ARM: ${{ matrix.arm }}
+      TESTED_SHA: 6f9b87fa9e7166458a09aaa6931a7de3f30e36a6
+      LEGION_BASE_SHA: 1168c71d2648ffc6050ceae53d668179ef130881
+      LEGION_BASE_KIND: pull-request
+      REGISTRY_MODE: head
+      BAZELISK_SKIP_WRAPPER: '1'
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          filter: blob:none
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify comparison trees and empty repository cache
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) == "$TESTED_SHA" && $(git rev-parse HEAD^1) == "$LEGION_BASE_SHA" ]]
+          [[ ! -e /tmp/legion-bazel/repository-cache && ! -L /tmp/legion-bazel/repository-cache ]]
+          mkdir -p "$RUNNER_TEMP/pair-evidence/profiles"
+          {
+            printf 'BEP_DIR=%s/pair-evidence\n' "$RUNNER_TEMP"
+            printf 'REGISTRY_BASE_SHA=%s\n' "$LEGION_BASE_SHA"
+            printf 'REGISTRY_HEAD_SHA=%s\n' "$TESTED_SHA"
+          } >> "$GITHUB_ENV"
+          printf 'PAIR_INPUTS arm=%s head=%s base=%s image=%s\n' "$ARM" "$TESTED_SHA" "$LEGION_BASE_SHA" "$ImageVersion"
+      - name: Restore the exact main cache
+        if: matrix.arm == 'restored'
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: /tmp/legion-bazel/repository-cache
+          key: bazel-repository-Linux-X64-b3c0ce0cfd1840755d8b841985439709eb4bffdb
+          fail-on-cache-miss: true
+      - name: Require an exact hit in only the restored arm
+        env:
+          CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          cache=/tmp/legion-bazel/repository-cache
+          case "$ARM" in
+            restored) [[ "$CACHE_HIT" == true && -d "$cache/contents" && -d "$cache/content_addressable" ]] ;;
+            cold) [[ -z "$CACHE_HIT" && ! -e "$cache" && ! -L "$cache" ]] ;;
+            *) exit 2 ;;
+          esac
+          printf 'PAIR_CACHE arm=%s exact_hit=%s\n' "$ARM" "${CACHE_HIT:-false}"
+      - uses: ./.github/actions/setup-bazel
+        with:
+          restore-repository-cache: 'false'
+          bazel-diff: 'true'
+          host-go: 'true'
+          export-go-env: 'true'
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Keep the action cache read-only and time repository operations
+        run: |
+          set -euo pipefail
+          grep -Fxq 'common --remote_cache=grpc://127.0.0.1:9092' "$HOME/.bazelrc"
+          printf 'common --noremote_upload_local_results\n' >> "$HOME/.bazelrc"
+          printf 'PAIR_ACTION_CACHE arm=%s mode=read-only\n' "$ARM"
+          mkdir -p "$RUNNER_TEMP/profile-bin"
+          wrapper="$RUNNER_TEMP/profile-bin/bazel"
+          cat > "$wrapper" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          args=("$@")
+          for i in "${!args[@]}"; do
+            case "${args[i]}" in
+              build|test|query|cquery|mod|fetch|run)
+                name="$BEP_DIR/profiles/${PAIR_PHASE:-other}.$BASHPID.${args[i]}.json.gz"
+                exec "$PAIR_BAZEL" "${args[@]:0:i+1}" "--profile=$name" "${args[@]:i+1}"
+                ;;
+              --*) ;;
+              *) break ;;
+            esac
+          done
+          exec "$PAIR_BAZEL" "$@"
+          SH
+          chmod +x "$wrapper"
+          printf 'PAIR_BAZEL=%s\n' "$(command -v bazel)" >> "$GITHUB_ENV"
+          printf '%s\n' "$RUNNER_TEMP/profile-bin" >> "$GITHUB_PATH"
+      - name: Stage the base snapshots
+        run: |
+          set -euo pipefail
+          snapshots="$RUNNER_TEMP/change-base"
+          python3 bazel/stage-change-base.py --fetch-missing-blobs "$LEGION_BASE_SHA" "$snapshots"
+          printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
+      - name: Check test inventory against the comparison base
+        timeout-minutes: 6
+        env:
+          PAIR_PHASE: inventory
+        run: |
+          export GITHUB_EVENT_NAME=pull_request
+          bash bazel/check-inventory.sh
+      - name: Run the tested SHA's exact selector
+        env:
+          PAIR_PHASE: selection
+        run: |
+          set -euo pipefail
+          export GITHUB_EVENT_NAME=pull_request
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          import yaml
+          workflow = yaml.safe_load(Path('.github/workflows/ci.yaml').read_text())
+          steps = workflow['jobs']['ci']['steps']
+          selector, = [s['run'] for s in steps if s.get('name') == 'Select affected targets with bazel-diff']
+          Path(os.environ['RUNNER_TEMP'], 'select.sh').write_text(selector)
+          PY
+          bash "$RUNNER_TEMP/select.sh"
+          LC_ALL=C sort -u -- "$RUNNER_TEMP/affected-targets.txt" > "$BEP_DIR/selected.txt"
+          [[ $(wc -l < "$BEP_DIR/selected.txt") == 63 ]]
+          packages=$(cut -d: -f1 "$BEP_DIR/selected.txt" | sort -u | wc -l)
+          [[ $packages -gt 3 ]]
+          printf 'PAIR_SELECTION count=63 packages=%s ' "$packages"
+          sha256sum "$BEP_DIR/selected.txt"
+      - name: Start isolated test Docker
+        id: docker
+        run: |
+          set -euo pipefail
+          settings=$(bash bazel/tools/test-docker.sh start)
+          [[ -n "$settings" ]]
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+      - name: Build and test the full affected selection
+        timeout-minutes: 60
+        env:
+          PAIR_PHASE: execution
+        run: |
+          set -euo pipefail
+          export GITHUB_EVENT_NAME=pull_request
+          [[ $(git rev-parse HEAD) == "$TESTED_SHA" && "$LEGION_SELECTION_COMPLETE" == "$TESTED_SHA" ]]
+          flags=(--config=ci --remote_download_minimal --skip_incompatible_explicit_targets
+            "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA" "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
+            "--repo_env=REGISTRY_MODE=$REGISTRY_MODE" "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
+            "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA" "--build_metadata=COMMIT_SHA=$TESTED_SHA"
+            --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion --jobs=64
+            "--target_pattern_file=$RUNNER_TEMP/affected-targets.txt")
+          printf 'PAIR_BUILD_START\n'
+          bazel build "${flags[@]}" --build_tag_filters=-manual --build_event_json_file="$BEP_DIR/build.json"
+          printf 'PAIR_TEST_START\n'
+          bazel test "${flags[@]}" --build_tests_only --test_tag_filters=-manual --test_size_filters=small \
+            --test_timeout=60,300,900,4200 --build_event_json_file="$BEP_DIR/test.json"
+          printf 'PAIR_TEST_DONE\n'
+      - name: Stop isolated test Docker
+        if: always() && steps.docker.outcome != 'skipped'
+        run: bash bazel/tools/test-docker.sh stop
+      - name: Record external repository fetch spans and network downloads
+        if: always()
+        run: |
+          python3 - <<'PY' | tee "$BEP_DIR/fetch-evidence.txt"
+          import collections
+          import gzip
+          import json
+          import os
+          from pathlib import Path
+          root = Path(os.environ['BEP_DIR'])
+          profile_paths = sorted((root / 'profiles').glob('*.json.gz'))
+          phase_totals = collections.defaultdict(lambda: [0, 0, 0.0, 0.0, set()])
+          def union(intervals):
+              end = total = 0
+              for a, b in sorted(intervals):
+                  total += max(0, b - max(a, end))
+                  end = max(b, end)
+              return total / 1e6
+          for path in profile_paths:
+              with gzip.open(path, 'rt') as f:
+                  events = json.load(f)['traceEvents']
+              spans = [e for e in events if e.get('cat') == 'Fetching repository' and 'dur' in e]
+              downloads = [e for e in events if e.get('name','').startswith('fetching: ') and 'dur' in e]
+              names = {e['name'] for e in spans}
+              elapsed = union((e['ts'], e['ts'] + e['dur']) for e in spans)
+              download_elapsed = union((e['ts'], e['ts'] + e['dur']) for e in downloads)
+              print(path.name, 'events', len(events), 'repo_spans', len(spans), 'distinct_repos', len(names),
+                    'repo_busy_seconds', round(elapsed, 3), 'downloader_spans', len(downloads),
+                    'downloader_busy_seconds', round(download_elapsed, 3))
+              phase = path.name.split('.')[0]
+              total = phase_totals[phase]
+              total[0] += len(spans)
+              total[1] += len(downloads)
+              total[2] += elapsed
+              total[3] += download_elapsed
+              total[4].update(names)
+          for phase, (repo_spans, downloader_spans, seconds, download_seconds, names) in sorted(phase_totals.items()):
+              print('PAIR_FETCH', phase, 'repo_spans', repo_spans, 'distinct_repos', len(names),
+                    'repo_busy_seconds', round(seconds, 3), 'downloader_spans', downloader_spans,
+                    'downloader_busy_seconds', round(download_seconds, 3))
+          for step in ('build', 'test'):
+              path = root / f'{step}.json'
+              if not path.is_file():
+                  print('PAIR_NETWORK', step, 'UNKNOWN: missing build event file')
+                  continue
+              events = []
+              for line in path.open():
+                  try:
+                      events.append(json.loads(line))
+                  except json.JSONDecodeError:
+                      print('PAIR_NETWORK', step, 'UNKNOWN: incomplete build event file')
+                      break
+              else:
+                  fetch = [e for e in events if 'fetch' in e.get('id', {}) and 'fetch' in e]
+                  tests = sum('testSummary' in e for e in events)
+                  print('PAIR_NETWORK', step, 'total_events', len(events), 'fetch_events', len(fetch),
+                        'successes', sum(e['fetch'].get('success', False) for e in fetch), 'test_summaries', tests)
+          if not profile_paths or not any(row[0] for row in phase_totals.values()):
+              raise SystemExit('UNKNOWN: no repository spans in the captured profiles')
+          PY
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: green-ci-cache-${{ matrix.arm }}
+          path: ${{ runner.temp }}/pair-evidence
+          if-no-files-found: error
+          retention-days: 14
