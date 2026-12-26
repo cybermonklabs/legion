@@ -43,6 +43,15 @@ describe("requestKey", () => {
     );
   });
 
+  test("`a+b` and `a%20b` are one name to the server, so their sent order counts", () => {
+    expect(requestKey("GET", `${origin}/x?a+b=first&a%20b=second`)).not.toBe(
+      requestKey("GET", `${origin}/x?a%20b=second&a+b=first`)
+    );
+    expect(requestKey("GET", `${origin}/x?a%2Bb=1&zz=2`)).toBe(
+      requestKey("GET", `${origin}/x?zz=2&a%2Bb=1`)
+    );
+  });
+
   test("a case-only change in a listed value still fails the row", () => {
     const listed = knownMisses({
       project: "stub",
