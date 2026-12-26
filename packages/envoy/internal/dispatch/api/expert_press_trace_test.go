@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestExpertPressStatementCounts(t *testing.T) {
 	t.Parallel()
 	rig := newExpertPressRig(t, storetest.Open(t), agentSessions)
@@ -59,7 +58,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressKeptComments:      9,
 		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements + 2*registryClockStatements,
 		"cookie-post-comment":        36 + 4*timeoutBookkeepingStatements + 2*registryClockStatements,
-		expertPressSendName:          26 + 2*timeoutBookkeepingStatements,
+		expertPressSendName:          24 + 2*timeoutBookkeepingStatements,
 		expertPressBlockAnswer:       50 + 6*timeoutBookkeepingStatements + 4*registryClockStatements,
 		expertPressBlockAnswerChange: 56 + 6*timeoutBookkeepingStatements + 4*registryClockStatements,
 		expertPressAskReply:          38 + 4*timeoutBookkeepingStatements + 2*registryClockStatements,
@@ -75,7 +74,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressKeptComments:      9,
 		"cookie-post-answer":         12,
 		"cookie-post-comment":        12,
-		expertPressSendName:          12,
+		expertPressSendName:          10,
 		expertPressBlockAnswer:       17,
 		expertPressBlockAnswerChange: 21,
 		expertPressAskReply:          13,
@@ -90,7 +89,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) { rig.request(t, tc) })
 		}
 	}
-	t.Run(expertPressSendName, func(t *testing.T) { rig.send(t, expertPressSession) })
+	t.Run(expertPressSendName, func(t *testing.T) { rig.sendWithCapability(t, expertPressSession, "send-at-commit") })
 	t.Run("me inbox", func(t *testing.T) {
 		for _, tc := range []expertPressCase{
 			{name: meInboxCookieList, method: http.MethodGet, path: "/api/v2/me/inbox", status: http.StatusOK, importFirst: true},
@@ -158,6 +157,7 @@ type expertPressCase struct {
 	bearer                    bool
 	treePath                  string
 	withoutTrees, importFirst bool
+	webCapability             string
 }
 
 func expertPressCases(issueKey, askID, option string) (reads, writes []expertPressCase) {
@@ -386,6 +386,9 @@ func (rig *expertPressRig) traced(t *testing.T, tc expertPressCase) (*httptest.R
 			request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
 		}
 	}
+	if tc.webCapability != "" {
+		request.Header.Set(contracts.DispatchWebCapabilitiesHeader, tc.webCapability)
+	}
 
 	trace := &expertPressRequestTrace{}
 	ctx := t.Context()
@@ -435,17 +438,27 @@ func (rig *expertPressRig) traced(t *testing.T, tc expertPressCase) (*httptest.R
 
 func (rig *expertPressRig) send(t *testing.T, sessionID string) *httptest.ResponseRecorder {
 	t.Helper()
+	return rig.sendWithCapability(t, sessionID, "")
+}
+
+func (rig *expertPressRig) sendWithCapability(t *testing.T, sessionID, capability string) *httptest.ResponseRecorder {
+	t.Helper()
 	response := rig.request(t, expertPressCase{
 		name: expertPressSendName, method: http.MethodPost, path: "/api/v1/agents/" + sessionID + "/messages",
 		status: http.StatusCreated, body: map[string]string{"body": expertPressSendBody, "delivery": "steer"},
+		webCapability: capability,
 	})
 	message := decodeExpertPressBody[model.Message](t, response)
 	if len(message.Deliveries) != 1 {
 		t.Fatalf("response attempts=%d, want 1", len(message.Deliveries))
 	}
 	attempt := message.Deliveries[0]
-	if attempt.Attempt != 1 || attempt.SessionID != sessionID || attempt.State != "sent" {
-		t.Fatalf("response attempt=%d session=%q state=%q, want 1 %q sent", attempt.Attempt, attempt.SessionID, attempt.State, sessionID)
+	wantState, wantSession := model.DeliveryStateSent, sessionID
+	if capability != "" {
+		wantState, wantSession = model.DeliveryStatePending, ""
+	}
+	if attempt.Attempt != 1 || attempt.SessionID != wantSession || attempt.State != wantState {
+		t.Errorf("response attempt=%d session=%q state=%q, want 1 %q %s", attempt.Attempt, attempt.SessionID, attempt.State, wantSession, wantState)
 	}
 	if got := rig.sends.targets(); !equalStrings(got, []string{sessionID}) {
 		t.Fatalf("fake listener sends=%v, want [%s]", got, sessionID)
@@ -462,7 +475,7 @@ func (rig *expertPressRig) send(t *testing.T, sessionID string) *httptest.Respon
 	if attempts != 1 || sent != 1 {
 		t.Fatalf("stored Send attempts=%d sent_to_fake=%d, want 1 and 1", attempts, sent)
 	}
-	t.Logf("attempt=1 state=sent target=%s fake_send_posts=1", sessionID)
+	t.Logf("response attempt=1 state=%s; stored state=sent target=%s fake_send_posts=1", attempt.State, sessionID)
 	return response
 }
 

@@ -1211,8 +1211,9 @@ func (s *seeding) claim(issue, role string, started, ended time.Time) {
 	if !s.observed {
 		return
 	}
-	s.observe(issue, legion.ClaimFieldPrefix+role, `"working"`, started)
-	s.observe(issue, legion.ClaimFieldPrefix+role, `"idle"`, ended)
+	s.observe(issue, legion.ClaimFieldPrefix+role, `"running"`, started)
+	s.observe(issue, legion.InTurnFieldPrefix+role, `true`, started)
+	s.observe(issue, legion.InTurnFieldPrefix+role, `false`, ended)
 }
 
 // deploymentRole is the role the issue's plan defines whose step Spec.DeploymentStep writes: a name

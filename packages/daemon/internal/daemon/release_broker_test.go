@@ -207,7 +207,7 @@ func newReleaseRig(t *testing.T, exchange bool) *releaseRig {
 		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-450", PodUID: releasePodUID, Container: runtime.IssuePodContainer, Generation: 1},
 	}})
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: releaseIssue, Issue: releaseIssue,
-		Role: claim.RoleTester, State: supervise.StateQueued}, "")
+		Role: claim.RoleTester, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}
@@ -242,11 +242,11 @@ func newReleaseRig(t *testing.T, exchange bool) *releaseRig {
 		}
 	}
 	handle(
-		supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator},
-		supervise.RequestForgetSession{Claim: token, Session: releaseSession, By: supervise.SuspendedByOperator},
+		supervise.RequestEnd{Claim: token},
+		supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator},
 	)
 	if !slices.Contains(r.holds(), sessionHold) {
-		t.Fatalf("the claim holds %v after it forgot %s, want that session's id among them", r.holds(), releaseSession)
+		t.Fatalf("the claim holds %v after its fresh session left %s behind, want that session's id among them", r.holds(), releaseSession)
 	}
 	return r
 }

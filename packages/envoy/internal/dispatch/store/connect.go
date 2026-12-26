@@ -14,6 +14,7 @@ func Connect(ctx context.Context, databaseURL, applicationName string) (*pgx.Con
 	if err != nil {
 		return nil, fmt.Errorf("parse Postgres URL: %w", err)
 	}
+	applySessionSettings(config)
 	config.RuntimeParams["application_name"] = applicationName
 	advisorystore.TraceConn(config)
 	advisorystore.RefreshLiftedPrepares(config)

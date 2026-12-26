@@ -21,8 +21,8 @@ type releasePodRuntime struct {
 	*releasePods
 }
 
-func (r releasePodRuntime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	return r.releasePods.PodWorkspaceWork(ctx, issue, allHeads, mergedHeads)
+func (r releasePodRuntime) PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	return r.releasePods.PodWorkspaceWork(ctx, issue, mergedHeads)
 }
 
 func TestProjectReleaseRefusesADaemonThatRunsNoWorkflow(t *testing.T) {
