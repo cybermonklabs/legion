@@ -230,6 +230,7 @@ type testServerOptions struct {
 	lifetime                 context.Context
 	clock                    clock.Clock
 	credentialCheck          time.Duration
+	noCompactionQueue        bool
 	pageWaits                interface {
 		Sleep(ctx context.Context, d time.Duration) error
 	}
@@ -253,6 +254,7 @@ type testServerOptions struct {
 	issueMapWalkLimit            int
 	inboxStatementBound          time.Duration
 	searchHedgeAfter             time.Duration
+	searchAddedIssues            bool
 	slotWait                     time.Duration
 	cutStatementBound            time.Duration
 	claimWalkStatement           string
@@ -265,6 +267,7 @@ type testServerOptions struct {
 	shares                       *accesslog.Shares
 	issueCreateScope             bool
 	outageIssueProjects          []string
+	deployRecorderRows           DeployRecorderRows
 	projectRepositoryReaders     []ServiceSubject
 	sessionMoveConsumers         []ServiceSubject
 	exclusionRosterReaders       map[string]string
@@ -426,7 +429,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
-		SafeDeleteHooks: safeDeleteHooks, TestHooks: options.documentTestHooks,
+		NoCompactionQueue: options.noCompactionQueue,
+		SafeDeleteHooks:   safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
 	atEnd(func() {
 		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
@@ -513,10 +517,12 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Shares:                   options.shares,
 		IssueCreateScope:         options.issueCreateScope,
 		OutageIssueProjects:      options.outageIssueProjects,
+		DeployRecorderRows:       options.deployRecorderRows,
 		ProjectRepositoryReaders: options.projectRepositoryReaders,
 		SessionMoveConsumers:     options.sessionMoveConsumers,
 		ExclusionRosterReaders:   options.exclusionRosterReaders,
 		SearchHedgeAfter:         options.searchHedgeAfter,
+		SearchAddedIssues:        options.searchAddedIssues,
 		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
 		ListenerRosterUncached:   options.listenerRosterUncached,
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,

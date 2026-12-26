@@ -153,6 +153,7 @@ go_test(
         "workspaceread_answer_test.go",
         "workspaceread_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test.tsv",
     data = glob(["testdata/**"]) + [
         ":postgres_locale",
         "//packages/daemon:docker/legion-testpg",  # keep
@@ -176,6 +177,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghconfig",
@@ -188,7 +190,6 @@ go_test(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/sessionproxy",
-        "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/testdb",
@@ -204,20 +205,19 @@ go_test(
         "@org_golang_x_sys//unix",
     ] + select({
         "@rules_go//go/platform:android": [
-            "//packages/daemon/internal/execfile",
             "//packages/daemon/internal/fault",
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/podsafety",
+            "//packages/daemon/internal/shim",
             "//packages/daemon/internal/vwsclient",
         ],
         "@rules_go//go/platform:linux": [
-            "//packages/daemon/internal/execfile",
             "//packages/daemon/internal/fault",
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/podsafety",
+            "//packages/daemon/internal/shim",
             "//packages/daemon/internal/vwsclient",
         ],
         "//conditions:default": [],
     }),
-    case_caps = {"launcher_test": "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test.tsv", "launcher_test_shard_2": "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test_shard_2.tsv", "launcher_test_shard_3": "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test_shard_3.tsv", "launcher_test_shard_4": "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test_shard_4.tsv", "launcher_test_shard_5": "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test_shard_5.tsv", "launcher_test_shard_6": "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test_shard_6.tsv", "launcher_test_shard_7": "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test_shard_7.tsv", "launcher_test_shard_8": "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test_shard_8.tsv"},
 )

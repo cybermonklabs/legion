@@ -10,6 +10,7 @@ go_library(
     srcs = [
         "detached.go",
         "edge.go",
+        "handlers_actor_bindings.go",
         "handlers_app_operations.go",
         "handlers_containers.go",
         "handlers_enroll.go",
@@ -88,6 +89,7 @@ go_test(
     srcs = [
         "account_google_test.go",
         "account_limit_test.go",
+        "actor_bindings_test.go",
         "airlock_test.go",
         "api_test.go",
         "app_operations_test.go",
@@ -197,6 +199,7 @@ go_test(
         "unreadable_key_set_answers_test.go",
         "unreadable_key_set_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = ["testdata/unreadable-key-set-answers.json"],  # keep
     embed = [":api"],
@@ -253,7 +256,6 @@ go_test(
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
-        "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
@@ -271,7 +273,6 @@ go_test(
         "@org_golang_google_grpc//codes",
         "@org_golang_x_oauth2//:oauth2",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/api/api_test.tsv",
 )
 
 # keep

@@ -69,6 +69,7 @@ go_library(
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
         "//packages/daemon/internal/workerevent",
+        "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "@com_github_google_uuid//:uuid",
     ],
@@ -81,6 +82,7 @@ go_test(
         "abandonedsession_test.go",
         "agedsession_test.go",
         "answer_test.go",
+        "answerwrites_test.go",
         "asked_test.go",
         "backgroundturn_test.go",
         "boundwrite_test.go",
@@ -155,6 +157,7 @@ go_test(
         "plugin_refresh_gate_test.go",
         "plugin_refresh_hold_test.go",
         "plugin_refresh_wake_test.go",
+        "plugin_stale_hold_log_test.go",
         "plugin_test.go",
         "pod_end_reading_test.go",
         "pod_end_test.go",
@@ -259,6 +262,7 @@ go_test(
         "-test.skip",
         anchored(TABLE_PINS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_test.tsv",
     embed = [":supervise"],
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
@@ -296,7 +300,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_test.tsv",
 )
 
 # keep
@@ -308,9 +311,9 @@ go_test_part(
         "-test.run",
         anchored(TABLE_PINS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_table_pins_test.tsv",
     services = [],
     tags = [],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_table_pins_test.tsv",
 )
 
 # keep

@@ -12,9 +12,8 @@ sign-in. Its source is `packages/envoy/cmd/dispatch`, and the web app it serves 
 
 Pin the image by digest. Each `ghcr.io/cybermonklabs/legion/envoy:<commit>` image that
 `.github/workflows/release-envoy-listener.yaml` publishes carries a GitHub artifact attestation
-from that workflow (images published before attestation began carry none), and a tag does not say
-which run pushed it (a branch's run gets one too, pushed by `.github/workflows/image-candidate.yaml`
-with no attestation), so accept a digest only when a run on `main` built it:
+from that workflow (images published before attestation began carry none).
+A tag alone does not identify the run that pushed it, so verify the digest against a run on `main`:
 
 ```bash
 gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:… --repo cybermonklabs/legion \
@@ -1001,9 +1000,13 @@ REST resource, so an installation's REST-only limit is three holds, of `core`, `
 servers that write one live hold name one hold. One continuous hold is one `hold_id`: holds of one
 scope that stop the same calls for the same cause and overlap are merged, and a hold extended after
 an earlier message carried it comes again under the same id with the later end. Every time is RFC
-3339 in UTC. Each message stays in an in-memory buffer until the stream acknowledges it. Each pass
-first reads ClickHouse's durable `clickhouse-notifications`, and buffers each minute's message
-while none of its filters covers `notifications.envoy.github_rate.>`. Once the durable reads the
+3339 in UTC. A message takes at most 65,536 bytes in the stream, its subject, headers and checksum
+included: a minute whose one message would take more goes as parts, each a message of its own under
+the next `seq`, the first with the windows, then whole callers, then whole holds, every part with
+the minute's `read_at` and `leaving`. Each message stays in an in-memory buffer until the stream
+acknowledges it. Each pass first reads ClickHouse's durable `clickhouse-notifications`, and buffers
+each minute's messages while none of its filters covers `notifications.envoy.github_rate.>`. Once
+the durable reads the
 lane, the buffered messages are published in order with their original read times and sequence
 numbers. A message the stream does not take stays buffered with every message after it, and the
 next pass sends it again under the same message id, so the stream keeps one copy even where it

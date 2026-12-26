@@ -58,6 +58,7 @@ go_test(
         "guard_test.go",
         "keys_test.go",
         "lock_options_test.go",
+        "migrate_test.go",
         "opening_test.go",
         "query_refusal_test.go",
         "readonly_test.go",
@@ -75,6 +76,7 @@ go_test(
         "-test.skip",
         anchored(_GATE_WALK),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/platform/pg/pg_test.tsv",
     embed = [":pg"],
     services = ["postgres"],
     deps = [
@@ -96,7 +98,6 @@ go_test(
         "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/packages",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/platform/pg/pg_test.tsv",
 )
 
 # keep
