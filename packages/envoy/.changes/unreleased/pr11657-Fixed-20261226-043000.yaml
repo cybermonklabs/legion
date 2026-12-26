@@ -43,6 +43,9 @@ body: |-
   comparison fixture in each, keeping every route, refusal and non-disclosure check.
   The stream-timing proof waits for a going request's stored ending before its slow writer moves
   the shared clock, so the stream it times always ends.
+  Historical-search fixtures build their vector graphs after scenario writes and avoid unused
+  mirror updates during crossing-window insertion. Large-project vectors share their unchanged
+  zero suffix instead of retaining it in every literal, with corpus and plan assertions intact.
 time: 2026-12-26T04:30:00Z
 custom:
   Issue: pr11657
