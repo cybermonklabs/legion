@@ -264,6 +264,7 @@ go_test(
         "merges_read_only_test.go",
         "merges_test.go",
         "parent_agent_test.go",
+        "parent_pull_request_history_repo_test.go",
         "parent_pull_requests_owed_test.go",
         "parent_pull_requests_test.go",
         "parent_pull_requests_timer_test.go",
@@ -333,6 +334,7 @@ go_test(
         "window_new_subject_test.go",
         "window_pace_test.go",
         "window_pass_bound_test.go",
+        "window_position_deadlock_test.go",
         "window_precedence_test.go",
         "window_queue_clock_test.go",
         "window_queue_membership_test.go",
@@ -366,7 +368,6 @@ go_test(
         "cpu:3",
         "resources:memory:1600",
     ],  # keep
-    # mergewindowtest's fixture and the conflicts worker run git.
     tools = ["git"],  # keep
     deps = [
         "//packages/envoy/checknames",

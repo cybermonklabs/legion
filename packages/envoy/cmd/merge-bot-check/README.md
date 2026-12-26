@@ -61,11 +61,12 @@ Both help forms accept `-h` and exit successfully without reading an API.
   when it requires zero approving reviews. A missing `pull_request` rule or
   an explicit false fails. A record that lacks the policy, the merge methods,
   the review count or the code-owner review setting gives UNKNOWN. The
-  ruleset's `bypass_actors` must be empty, or hold only entries of `actor_type`
+  ruleset's `bypass_actors` must hold exactly one entry: `actor_type`
   `RepositoryRole`, `actor_id` 5 (the repository Admin role) and `bypass_mode`
-  `pull_request`. Any other actor type (`Integration`, `Team`, `DeployKey`,
-  `User`, `OrganizationAdmin` or another), id or mode (`always`, `exempt` or
-  another) fails, and missing or null `bypass_actors` gives UNKNOWN. It holds
+  `always`. An empty list fails, as do a second entry, any other actor type
+  (`Integration`, `Team`, `DeployKey`, `User`, `OrganizationAdmin` or
+  another), id or mode (`pull_request`, `exempt` or another), and missing or
+  null `bypass_actors` gives UNKNOWN. It holds
   the rules GitHub applies to `main` (`GET /repos/{repo}/rules/branches/main`,
   every active ruleset at any level) to the same set, and fails a required
   check there from any ruleset but 12331919, and a `merge_queue` or
@@ -589,6 +590,35 @@ group by (`mergebotgithub.RunFailuresOf`), each failed leg's file, and `git diff
 the head in the checkout, and passes only when `mergebot.FindCause` finds the group's change
 reaching no failed target of a complete run with no job cancelled. `--from-file untouched.json`
 replays a reading.
+
+## The released writer and its executed inputs
+
+Each `legion-envoy-vX.Y.Z` release holds `merge-bot-check-amd64.tar.gz` and
+`merge-bot-check-arm64.tar.gz`. Each holds the static binary `merge-bot-check` and its
+`THIRD_PARTY_NOTICES`, and the release's `SHA256SUMS` lists its SHA-256. The archive is for
+Dispatch's build-service part Jobs to download by that digest and run the writer from, so that a
+staging commit that breaks the writer's own build still gets its failed-target file. To check an
+archive by hand:
+
+```sh
+gh release download legion-envoy-vX.Y.Z --repo cybermonklabs/legion \
+  --pattern merge-bot-check-amd64.tar.gz --pattern SHA256SUMS
+grep ' merge-bot-check-amd64.tar.gz$' SHA256SUMS | sha256sum --check
+```
+
+`executed-inputs` writes `ci-executed.json`, the `--executed` input of `failed-targets`. It lists
+the checkout's files that the part's command runs outside Bazel: each `--entry`, and each
+script that those files name. A change to one of them reaches every failed target of the part.
+The scan reads text, so it can list a script that a run skips; `failed-targets` adds the
+checkout root's Bazel files (`MODULE.bazel`, `.bazelrc` and the like) on its own.
+
+```sh
+merge-bot-check executed-inputs --workspace "$PWD" --entry bazel/stage-change-base.py \
+  --out ci-executed.json
+```
+
+Where its `Tools` list is not empty, `failed-targets` also needs `--tools`, a Bazel query of
+those tools' inputs.
 
 ## Replay a staging failure
 

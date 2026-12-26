@@ -220,6 +220,39 @@ func TestAPagedCommitListThatGainsAPageBehindANotModifiedIsComplete(t *testing.T
 	}
 }
 
+func TestAPagedSuiteRunOrAnnotationListThatGainsAPageBehindANotModifiedIsComplete(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, page, item string
+		add              func(*linkGitHub, int)
+		read             linkReader
+	}{
+		{name: "suite check runs", page: "check-runs", item: "run", add: (*linkGitHub).addSuiteRuns, read: linkSuiteCheckRuns},
+		{name: "annotation messages", page: "annotations", item: "annotation", add: (*linkGitHub).addAnnotations, read: linkAnnotationMessages},
+		{name: "typed annotations", page: "annotations", item: "failure annotation", add: (*linkGitHub).addAnnotations, read: linkAnnotations},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client, github := newLinkGitHub(t)
+			token := linkToken(t, client)
+			row.add(github, 100)
+			linkRead(t, "first", row.read, client, token, linkIDs(row.item, 1, 100))
+			first := github.take()
+			if len(first) != 1 || first[0].page != row.page+" page 1" || first[0].status != http.StatusOK {
+				t.Fatalf("the first reading was answered %+v, want its 100 items in one page without a next link", first)
+			}
+			row.add(github, 1)
+			linkRead(t, "second", row.read, client, token, linkIDs(row.item, 1, 101))
+			second := github.take()
+			linkRevalidated(t, first, second, nil)
+			if len(second) != 2 || second[0].page != row.page+" page 1" || second[0].status != http.StatusNotModified ||
+				second[1].page != row.page+" page 2" || second[1].status != http.StatusOK {
+				t.Errorf("the second reading was answered %+v, want its unchanged first page 304 and the appended item's second page 200", second)
+			}
+		})
+	}
+}
+
 func TestAPagedFileOrPullListThatGainsAPageBehindANotModifiedIsComplete(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -363,6 +396,41 @@ func TestTheRulesReReadAfterANotModifiedIsUnconditional(t *testing.T) {
 func linkCommitMessages(ctx context.Context, client *Client, token string) ([]string, error) {
 	messages, _, err := client.PullRequestCommitMessages(ctx, "acme", "widgets", 7, 10, responseLimit, func() (string, error) { return token, nil }, nil)
 	return messages, err
+}
+
+func linkSuiteCheckRuns(ctx context.Context, client *Client, token string) ([]string, error) {
+	var ids []string
+	err := client.ListSuiteCheckRuns(ctx, token, "acme", "widgets", 9001, 10, func(body []byte, status int, err error) (bool, error) {
+		if err != nil || status != http.StatusOK {
+			return false, fmt.Errorf("a page of the suite's runs answered %d: %v", status, err)
+		}
+		var page struct {
+			Runs []struct {
+				ID int64 `json:"id"`
+			} `json:"check_runs"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			return false, err
+		}
+		for _, run := range page.Runs {
+			ids = append(ids, "run "+strconv.FormatInt(run.ID, 10))
+		}
+		return false, nil
+	})
+	return ids, err
+}
+
+func linkAnnotationMessages(ctx context.Context, client *Client, token string) ([]string, error) {
+	return client.CheckRunAnnotationMessages(ctx, token, "acme", "widgets", 7)
+}
+
+func linkAnnotations(ctx context.Context, client *Client, token string) ([]string, error) {
+	annotations, err := client.CheckRunAnnotations(ctx, token, "acme", "widgets", 7)
+	var values []string
+	for _, annotation := range annotations {
+		values = append(values, annotation.Level+" "+annotation.Message)
+	}
+	return values, err
 }
 
 func linkPullFiles(ctx context.Context, client *Client, _ string) ([]string, error) {
@@ -536,6 +604,7 @@ func linkReplayed(t *testing.T, first, second []linkRequest) {
 type linkGitHub struct {
 	mu                                          sync.Mutex
 	comments, commits, files, pulls, deliveries int
+	suiteRuns, annotations                      int
 	events                                      []linkEvent
 	seen                                        []linkRequest
 }
@@ -563,7 +632,7 @@ func newLinkGitHub(t *testing.T) (*Client, *linkGitHub) {
 		_, _ = fmt.Fprint(w, `{"id":1,"app_slug":"dispatch-test","permissions":{"contents":"read","metadata":"read","pull_requests":"read"}}`)
 	})
 	for _, repository := range []string{"/repos/acme/widgets", "/repositories/42"} {
-		for _, list := range []string{"issues/7/comments", "issues/7/events", "pulls/7/commits", "pulls/7/files", "commits/" + mainCommit + "/pulls"} {
+		for _, list := range []string{"issues/7/comments", "issues/7/events", "pulls/7/commits", "pulls/7/files", "commits/" + mainCommit + "/pulls", "check-suites/9001/check-runs", "check-runs/7/annotations"} {
 			mux.HandleFunc("GET "+repository+"/"+list, func(w http.ResponseWriter, r *http.Request) {
 				f.numbered(w, r, list)
 			})
@@ -604,6 +673,18 @@ func (f *linkGitHub) addPulls(count int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pulls += count
+}
+
+func (f *linkGitHub) addSuiteRuns(count int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.suiteRuns += count
+}
+
+func (f *linkGitHub) addAnnotations(count int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.annotations += count
 }
 
 func (f *linkGitHub) addEvents(count int, closes ...int) {
@@ -664,6 +745,16 @@ func (f *linkGitHub) numbered(w http.ResponseWriter, r *http.Request, list strin
 		item = func(n int) string {
 			return fmt.Sprintf(`{"number":%d}`, n)
 		}
+	case "check-suites/9001/check-runs":
+		count = f.suiteRuns
+		item = func(n int) string {
+			return fmt.Sprintf(`{"id":%d}`, n)
+		}
+	case "check-runs/7/annotations":
+		count = f.annotations
+		item = func(n int) string {
+			return fmt.Sprintf(`{"annotation_level":"failure","message":"annotation %d"}`, n)
+		}
 	}
 	var items []string
 	for n := (page-1)*perPage + 1; n <= min(count, page*perPage); n++ {
@@ -683,7 +774,11 @@ func (f *linkGitHub) numbered(w http.ResponseWriter, r *http.Request, list strin
 		link(page+1, "next")
 		link(last, "last")
 	}
-	f.answer(w, r, path.Base(list)+" page "+strconv.Itoa(page), "["+strings.Join(items, ",")+"]", strings.Join(links, ", "))
+	body := "[" + strings.Join(items, ",") + "]"
+	if list == "check-suites/9001/check-runs" {
+		body = `{"check_runs":` + body + `}`
+	}
+	f.answer(w, r, path.Base(list)+" page "+strconv.Itoa(page), body, strings.Join(links, ", "))
 }
 
 func (f *linkGitHub) cursored(w http.ResponseWriter, r *http.Request) {

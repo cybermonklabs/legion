@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Listener process registration tests use a two-hour route budget and correspondingly enlarged `sendRequestBound`-scaled request limits while preserving first-answer status checks and sending role claims and messages once.
+  Only TestTwoListenerCensusesExportOneAggregateAcrossAnOwnerRestart retries its setup registration, retaining its custom census-tick binary and invalid-registration check.
+time: 2026-12-25T17:22:13Z
+custom:
+  Issue: INFRA-8444
