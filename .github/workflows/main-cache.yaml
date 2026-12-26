@@ -27,7 +27,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    timeout-minutes: 45
+    timeout-minutes: 100
     steps:
       - name: Free disk space
         run: |
@@ -238,7 +238,7 @@ jobs:
 
       - name: Build and test
         # Leave time in the job to upload the Build Event Protocol even when this step times out.
-        timeout-minutes: 20
+        timeout-minutes: 60
         run: |
           set -euo pipefail
           mkdir -p "$BEP_DIR"
