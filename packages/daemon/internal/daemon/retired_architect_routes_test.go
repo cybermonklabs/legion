@@ -62,8 +62,10 @@ func TestARetiredArchitectRouteQueuesNothing(t *testing.T) {
 	}
 }
 
-// The migration that retires these two kinds runs once for a database, so a daemon of an earlier
-// release can queue a row of either kind after it.
+// A daemon of an earlier release can queue a row of either kind until its own project upgrades,
+// and no migration deletes them, so the sender is where each project retires its own. The rows
+// here are queued after this release's migrations ran, as a daemon of an earlier release queues
+// them, and one of them no longer decodes under this release's shapes.
 func TestTheSenderDropsAReleasedEscalationOrStallRowUnsent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -71,17 +73,25 @@ func TestTheSenderDropsAReleasedEscalationOrStallRowUnsent(t *testing.T) {
 	runner, listener := routedOutbox(t, &logged, time.Now)
 	topic := &pubsubStandin{}
 	runner.alerts = alertRouteTo(t, &logged, topic)
-	for _, payload := range []string{
-		`{"kind":"architect-escalation","role":"architect","reason":"stop the implementer of LEGION-208: it rewrites the schema the spec keeps"}`,
-		`{"kind":"stall-stopped","role":"architect","reason":"the architect of LEGION-208 has a ` + "`bash`" + ` call call_abc that its stall watch cannot recover from on its own"}`,
+	for _, seeded := range []struct {
+		payload string
+		decodes bool
+	}{
+		{`{"kind":"architect-escalation","role":"architect","reason":"stop the implementer of LEGION-208: it rewrites the schema the spec keeps"}`, true},
+		{`{"kind":"stall-stopped","role":"architect","reason":"the architect of LEGION-208 has a ` + "`bash`" + ` call call_abc that its stall watch cannot recover from on its own"}`, true},
+		{`{"kind":"architect-escalation","role":"architect","reason":"the implementer of LEGION-208 reopened the question the person settled","custody":"LEGION","requestId":"4a1c"}`, false},
 	} {
-		row := record.OutboxRow{Kind: record.OutboxKindControllerNotice, Issue: "LEGION-208", Payload: []byte(payload), NextAt: time.Now()}
-		if _, err := record.DecodeOutboxPayload(row); err != nil {
-			t.Fatalf("the row legion-v34.1.0 writes, %s, does not decode: %v", payload, err)
+		row := record.OutboxRow{Kind: record.OutboxKindControllerNotice, Issue: "LEGION-208", Payload: []byte(seeded.payload), NextAt: time.Now()}
+		_, err := record.DecodeOutboxPayload(row)
+		if seeded.decodes && err != nil {
+			t.Fatalf("the row legion-v34.1.0 writes, %s, does not decode: %v", seeded.payload, err)
+		}
+		if !seeded.decodes && err == nil {
+			t.Fatalf("the row of fields this release dropped, %s, still decodes; it can no longer stand for one that does not", seeded.payload)
 		}
 		enqueueOutbox(t, runner.pool, runner.records, row)
 	}
-	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION", record.ControllerNotice{Kind: record.TickNotice}, time.Now()))
+	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-1", historicalControllerQuestion("LEGION-1"), time.Now()))
 
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the outbox: %v", err)
@@ -95,14 +105,29 @@ func TestTheSenderDropsAReleasedEscalationOrStallRowUnsent(t *testing.T) {
 		kind, _ := payload["kind"].(string)
 		kinds = append(kinds, kind)
 	}
-	if want := []string{string(record.TickNotice)}; !slices.Equal(kinds, want) {
-		t.Errorf("the controller was sent %v, want only the ordinary %v", kinds, want)
+	if want := []string{"agent-question"}; !slices.Equal(kinds, want) {
+		t.Errorf("the controller was sent %v, want only the historical question", kinds)
 	}
 	if _, messages := topic.state(); len(messages) != 0 {
 		t.Errorf("the alert topic received %d messages, want none", len(messages))
 	}
 	if rows := outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindControllerNotice); rows != 0 {
-		t.Errorf("%d controller notice rows left, want none", rows)
+		t.Errorf("%d controller notice rows left, want none: a retired row is retired, not refused or tried again", rows)
+	}
+	var reasons []string
+	for _, line := range loggedMessages(t, logged.String(), retiredNoticeDropped) {
+		reason, _ := line["reason"].(string)
+		kind, _ := line["kind"].(string)
+		reasons = append(reasons, kind+": "+reason)
+	}
+	wantKept := []string{
+		"architect-escalation: stop the implementer of LEGION-208: it rewrites the schema the spec keeps",
+		"architect-escalation: the implementer of LEGION-208 reopened the question the person settled",
+		"stall-stopped: the architect of LEGION-208 has a `bash` call call_abc that its stall watch cannot recover from on its own",
+	}
+	slices.Sort(reasons)
+	if !slices.Equal(reasons, wantKept) {
+		t.Errorf("the log kept %q of the rows it dropped, want the words of each row whose kind has no other reader: %q", reasons, wantKept)
 	}
 }
 

@@ -444,13 +444,13 @@ func (r *rig) smokeController(token claim.Token, issue string) {
 
 	reason := "Read this controller delivery once: " + randomSuffix(r.t)
 	enqueueOutbox(r.t, r.st.Pool(), r.records, mustOutboxRow(r.t, issue, record.ControllerNotice{
-		Kind: record.TreeStalledNotice, Reason: reason,
+		Kind: record.WorkspaceKeptNotice, Reason: reason,
 	}, time.Now()))
 	var notice rigNotice
 	var copies int
 	if !testwait.Holds(5*time.Minute, time.Second, func() bool {
 		copies = 0
-		for _, stored := range r.noticesFor(session, string(record.TreeStalledNotice)) {
+		for _, stored := range r.noticesFor(session, string(record.WorkspaceKeptNotice)) {
 			if stored.reason == reason {
 				notice = stored
 				copies++
@@ -458,17 +458,17 @@ func (r *rig) smokeController(token claim.Token, issue string) {
 		}
 		return copies > 0
 	}) {
-		r.fails("controller-notice", "the listener stored no matching tree-stalled notice for %s's session %s within 5m", token, session)
+		r.fails("controller-notice", "the listener stored no matching workspace-kept notice for %s's session %s within 5m", token, session)
 	}
 	if copies != 1 {
-		r.fails("controller-notice", "the listener stored %d copies of the tree-stalled notice for %s, want one", copies, session)
+		r.fails("controller-notice", "the listener stored %d copies of the workspace-kept notice for %s, want one", copies, session)
 	}
 	event := rigEventID(notice.data)
 	key := notice.key
 	if _, createdAt, ok := record.ParseOutboxKey(key); event == "" || !ok || createdAt.IsZero() {
-		r.fails("controller-notice", "tree-stalled notice stored at sequence %d for %s has event %q and outbox key %q", notice.seq, session, event, key)
+		r.fails("controller-notice", "workspace-kept notice stored at sequence %d for %s has event %q and outbox key %q", notice.seq, session, event, key)
 	}
-	r.note("the listener stored tree-stalled event %s under %s for %s at sequence %d", event, key, session, notice.seq)
+	r.note("the listener stored workspace-kept event %s under %s for %s at sequence %d", event, key, session, notice.seq)
 	var (
 		cards []string
 		moved bool
@@ -496,7 +496,7 @@ func (r *rig) smokeController(token claim.Token, issue string) {
 		r.fails("controller-delivery", "%d Envoy cards in the transcript of %s's session %s name event %s, want one:\n%s",
 			len(cards), token, session, event, strings.Join(cards, "\n---\n"))
 	}
-	r.note("the transcript of %s's session %s shows the tree-stalled notice once:\n%s", token, session, indentOutput(cards[0]))
+	r.note("the transcript of %s's session %s shows the workspace-kept notice once:\n%s", token, session, indentOutput(cards[0]))
 	var pending bool
 	if err := r.st.Pool().QueryRow(r.t.Context(), `select exists (select 1 from outbox
 		where issue = $1 and kind = 'controller_notice' and payload->>'kind' = 'tick')`, r.cfg.Project).Scan(&pending); err != nil {

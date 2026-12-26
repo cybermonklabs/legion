@@ -4,7 +4,7 @@ Run named Go tests in a Kubernetes build Job, including tests that need private 
 
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
 CI's Bazel targets with `services = ["postgres"]`, which hold these packages' tests, run on `//bazel/postgres:server`: `bazel/postgres/pg_server.sh` on the Bazel-pinned PostgreSQL 18.7.
-Both PostgreSQL sidecars run the worker image that `daemon-go-job.yaml` pins by digest, Legion 32.0.0's `ghcr.io/cybermonklabs/legion-worker`, which `worker-image.yaml` and `release.yaml` publish from `packages/daemon/docker/worker.Dockerfile`.
+Both PostgreSQL sidecars run the production worker image that `daemon-go-job.yaml` pins by digest.
 That image holds PostgreSQL 18.7 with pgvector 0.8.7 and pg_textsearch 1.5.1, the versions `//bazel/postgres:server` runs, and its `postgresql.conf.sample` preloads pg_textsearch with `pg_textsearch.compress_segments` off.
 Its entrypoint is `legion`, so each sidecar's command runs `initdb` on an empty data directory and starts `postgres` with settings from `.github/scripts/postgres-service-settings.sh --command`, listening on every address and with no Unix socket.
 It uses the `en_US.utf8` locale, a one-iteration SCRAM password verifier for the default login, and a 1 GiB `/dev/shm`.
@@ -182,6 +182,23 @@ Do not pass credentials through `--env`.
 The values are stored in the Job specification, the bucket's input `config.json` and `run.json`, and the output directory's `job.yaml`, `config.json` and `run.json`.
 The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL`, `LEGION_TEST_NATS_IMAGE_HELPER`, `LEGION_TEST_IMAGE_HELPER_ABSENT` and `LEGION_PREPUSH_STRACE`; `--env` refuses those names.
 Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
+
+To check delivery of daemon notices for an architect, run both steps in one Job:
+
+```sh
+bash scripts/e2e/daemon-go-job.sh --ref HEAD \
+  --env LEGION_TEST_ARCHITECT_NOTICE_DELIVERY=1 \
+  --step 'packages/daemon:./internal/daemon:TestDaemonPublishesArchitectNoticesForEnvoy' \
+  --step 'packages/envoy:./cmd/listener:TestDefaultEnvoyDeliversDaemonsArchitectNotices' \
+  --out /path/to/evidence
+```
+
+The daemon step writes the HTTP request bodies, without credentials, to the Job's artifact directory.
+The listener step submits those bytes through default broker-only admission to the real publish route, using a local broker fixture that answers for a fixed test token.
+It checks live delivery and one-hour retention for the next holder of a vacant role.
+With the role vacant, the test checks that the default listener refuses a bearer, and that even an authorized bearer cannot retain a notice without a sender session.
+It also checks that broker-authenticated notices are refused if the sender session or retention is missing.
+
 `--image` selects a worker image by digest.
 `--timeout` sets the Go test timeout for each package's test binary (default `60m`).
 `--deadline` sets the Job deadline in seconds (default `7200`).

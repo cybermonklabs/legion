@@ -1443,16 +1443,15 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
     controller on its role topic before you act; your own resume or delivery lifts that suspension
     too, since the operator's outranks it.
 
-- **`retry`** (a failed architect): while the daemon runs a root's tree, it queues a start of that root's failed architect
-  and retries it on its backoff. Wait for that start rather than sending a second task.
+- **`retry`** (a failed architect): while Legion runs a root's tree, the daemon queues a start for that root's failed architect and retries it on its backoff.
+  If a start is already queued, wait for it rather than sending a second task.
+  Failure alone does not queue a start while the root waits on its architect's matching open question or approval request.
+  The root architect's next session receives its predecessor's failure, even if admission queues the start later.
   To retry by hand, use `legion claims retry`. The daemon relaunches the claim on the session it kept, or on
   a new one once supervise's `forgetSession` has dropped that, with fresh budgets, and sends it a
   catch-up of its tree once it is ready, so the tree carries on at the generation and phase it
-  stands at. The daemon drops every notice it could
-  not deliver to the failed architect, the one that moved an issue into `accepting` among them (in
-  the default steps, the reviewer's approval), so the catch-up's reason names each issue of the tree
-  waiting in `accepting` for the architect's acceptance. No worker holds that phase, and nothing
-  else would wake the architect for it:
+  stands at.
+  The catch-up also names each issue waiting in `accepting` so the architect sees the work even if a phase notice did not reach it:
 
   ```sh
   legion claims retry --config legion.yaml --operator-token-file operator-token --claim legion-widgets-widgets-14-architect

@@ -801,6 +801,7 @@
 ["TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault"]	120
 ["TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken"]	120
 ["TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks"]	120
+["TestATopicPublishKeepsEachControllerNoticesOwnKey"]	120
 ["TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld"]	120
 ["TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp"]	120
 ["TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead"]	120

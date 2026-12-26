@@ -175,10 +175,12 @@ The daemon is one pipeline, and each stage has one home:
   A late check failure, an unread merge and a held production check (`closed-check-failed`, `merge-unread`, `production-check-held`) go to the issue's own architect, not to the controller.
   The outbox finishes, without publishing, each queued controller notice of a kind the controller no longer gets.
 
-- A root architect's claim failure queues a start of it in the same transaction while the daemon runs its tree, so its `worker-died` waits for the next session.
+- When a root architect fails while the daemon runs its tree, the daemon queues a start in the transaction that records the failure.
   The outbox runs that start as any start of a failed claim, and retries it on its backoff until a launch takes.
-  Admission also queues a taskless start for a failed root architect whose tree holds a slot and has no start queued.
-  A root architect's death and a missing design gate are reported to its architect, not to the controller.
+  Admission queues a taskless start for the failed architect of a root that holds a slot and has no start queued for its run.
+  Failure alone does not restart an architect whose issue waits on that architect's matching open question or approval request.
+  The root architect's failure notice waits for the next session even when admission queues the start later.
+  A root architect's failure and a missing design gate go to its architect, not to the controller.
 
 - Intake drops a failed Dispatch issue event that names no Legion issue, with a log line and no failure record or notice.
   It drops such an event at its first failure where the apply failed and the event can neither admit nor hand over an issue, and otherwise only when intake gives it up.
@@ -304,7 +306,7 @@ The daemon is one pipeline, and each stage has one home:
 ## Build and deploy
 
 `legion` builds under the root `go.work` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`.
-`docker/worker.Dockerfile` builds the worker image, `ghcr.io/cybermonklabs/legion-worker` (`.github/workflows/worker-image.yaml`).
+`docker/worker.Dockerfile` builds `ghcr.io/cybermonklabs/legion-worker` in `release.yaml` for production and `worker-image-build.yaml` for tests.
 Agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
 
 ## Where to start

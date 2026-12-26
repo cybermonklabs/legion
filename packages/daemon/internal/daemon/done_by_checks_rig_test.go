@@ -1278,20 +1278,6 @@ func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) 
 	routes.HandleFunc("POST "+repo+"/pulls/{number}/reviews", g.reviews)
 	routes.HandleFunc("GET "+repo+"/commits/{sha}/pulls", g.commitPulls)
 	routes.HandleFunc("GET "+repo+"/git/trees/{sha}", g.tree)
-	routes.HandleFunc("GET "+repo+"/actions/workflows/{workflow}", func(w http.ResponseWriter, r *http.Request) {
-		workflow := r.PathValue("workflow")
-		if standInCaller(r) != "dispatch" {
-			t.Errorf("the daemon read workflow metadata: %s", r.URL.RequestURI())
-			http.NotFound(w, r)
-			return
-		}
-		switch workflow {
-		case ".github/workflows/deploy.yaml", ".github/workflows/ci.yaml":
-			g.write(w, http.StatusOK, map[string]string{"path": workflow})
-		default:
-			http.NotFound(w, r)
-		}
-	})
 	handle := routes.ServeHTTP
 	if options.timeline {
 		routes.HandleFunc("GET "+repo+"/commits/{sha}/check-runs", func(w http.ResponseWriter, r *http.Request) {
@@ -1312,7 +1298,14 @@ func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) 
 			t.Logf("github stand-in: %s %s %s answered %d", standInCaller(r), r.Method, r.URL.RequestURI(), answered.status)
 		}
 	}
-	g.url = githubtest.Server(t, githubtest.Spec{Handle: handle})
+	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, repo+"/actions/workflows/") && standInCaller(r) != "dispatch" {
+			t.Errorf("the daemon read workflow metadata: %s", r.URL.RequestURI())
+			http.NotFound(w, r)
+			return
+		}
+		handle(w, r)
+	}})
 	return g
 }
 

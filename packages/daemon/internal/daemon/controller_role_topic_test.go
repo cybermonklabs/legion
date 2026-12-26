@@ -57,27 +57,52 @@ func TestAControllerRoleMessageKeepsItsAddressAndKey(t *testing.T) {
 
 }
 
-func TestAVacantControllerRoleKeepsTheMessageInEnvoyRatherThanInTheDaemon(t *testing.T) {
+func TestATopicPublishKeepsEachControllerNoticesOwnKey(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
+	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 	listener := newControllerRoleListener()
+	listener.answer("ses_controller", notify.StateLive)
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION", record.ControllerNotice{Kind: record.TickNotice}, clock))
-	var logged syncBuffer
-	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
+	var keys []string
+	for _, row := range []record.OutboxRow{
+		mustOutboxRow(t, "LEGION-1", historicalControllerQuestion("LEGION-1"), clock),
+		mustOutboxRow(t, "LEGION-2", historicalControllerQuestion("LEGION-2"), clock),
+	} {
+		enqueueOutbox(t, pool, records, row)
+		var id int64
+		if err := pool.QueryRow(context.Background(), "select id from outbox where issue = $1", row.Issue).Scan(&id); err != nil {
+			t.Fatalf("read the id of %s's row: %v", row.Issue, err)
+		}
+		keys = append(keys, row.Issue+" "+rowKey(t, pool, id))
+	}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
 		notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
 	}
-	got := listener.publishes()
-	if len(got) != 1 || got[0].Topic != "notifications.role.legion-legion-controller" || got[0].Keep == nil || !*got[0].Keep {
-		t.Fatalf("publishes = %+v; want one retained publish to the vacant controller role", got)
+	var messages, published []string
+	for _, p := range listener.publishes() {
+		if p.Topic != controllerRoleTopic {
+			t.Fatalf("published %q to %s, want every controller notice on %s", p.Message, p.Topic, controllerRoleTopic)
+		}
+		messages = append(messages, p.Message)
+		_, issue, _ := strings.Cut(p.Message, " on ")
+		published = append(published, issue+" "+p.DedupeKey)
+	}
+	slices.Sort(messages)
+	if want := []string{"agent-question on LEGION-1", "agent-question on LEGION-2"}; !slices.Equal(messages, want) {
+		t.Fatalf("published %v, want %v on %s", messages, want, controllerRoleTopic)
+	}
+	slices.Sort(published)
+	if slices.Sort(keys); !slices.Equal(published, keys) {
+		t.Fatalf("published under the keys %v, want each notice under its own row's key, %v", published, keys)
 	}
 	if rows := outboxRows(t, pool); rows != 0 {
-		t.Fatalf("outbox still holds %d rows after Envoy accepted the notice; want none", rows)
+		t.Fatalf("outbox still holds %d rows after both publishes; want none", rows)
 	}
 }
 

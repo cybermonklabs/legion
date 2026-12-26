@@ -109,7 +109,8 @@ func (e *Engine) sessionStoreFault(ctx context.Context, tx pgx.Tx, fact intake.S
 		return intake.Result{}, err
 	}
 	e.warnOnCommit(ctx, "workflow: the session store could not be asked for a start", "issue", issue.Key, "role", fact.Role, "detail", fact.Detail)
-	return intake.Result{}, nil
+	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{
+		Kind: "session-store-fault", Role: fact.Role, Phase: issue.Phase, Reason: told})
 }
 
 func (e *Engine) claimWriteRefused(ctx context.Context, tx pgx.Tx, fact intake.ClaimWriteRefused) (intake.Result, error) {

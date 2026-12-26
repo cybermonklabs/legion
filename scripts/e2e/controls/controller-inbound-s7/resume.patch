@@ -1,3 +1,11 @@
+diff --git a/packages/daemon/internal/record/outbox_notice_kinds.go b/packages/daemon/internal/record/outbox_notice_kinds.go
+--- a/packages/daemon/internal/record/outbox_notice_kinds.go
++++ b/packages/daemon/internal/record/outbox_notice_kinds.go
+@@ -116,3 +116,3 @@ func RetiredControllerNoticeKind(kind NoticeKind) bool {
+ 		kind == TreeStalledNotice || kind == "worker-died" ||
+-		kind == ProjectPausedNotice || kind == ProjectResumedNotice
++		kind == ProjectPausedNotice
+ }
 diff --git a/packages/daemon/internal/pause/pause.go b/packages/daemon/internal/pause/pause.go
 index 366d52c8c8ff..de82abac9160 100644
 --- a/packages/daemon/internal/pause/pause.go

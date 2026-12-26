@@ -1,16 +1,6 @@
--- This migration carries no way back because rollback must not recreate the obsolete notices,
--- and the release before cannot read a pod observation that names no controller notice.
-DELETE FROM outbox
-WHERE kind = 'controller_notice'
-  AND payload->>'kind' IN (
-    'architect-stalled', 'intake-gave-up', 'provider-errors', 'memory-guard-kill',
-    'core-obligation-controller', 'claim-write-refused', 'update-stalled', 'pod-wait-held',
-    'workspace-kept', 'workspace-taken', 'workspace-no-reader',
-    'closed-check-failed', 'merge-unread', 'production-check-held',
-    'session-store-fault', 'worker-stalled', 'core-obligation-alert'
-  );
-
-DELETE FROM outbox
-WHERE kind = 'notice' AND payload->>'kind' = 'provider-errors';
+-- The reader must support a missing controller row before the new writer omits it.
+-- Outbox rows belong to a project; the shared schema migration does not retire them.
+-- This migration carries no way back: restoring NOT NULL would reject workspace observations
+-- that have no controller notice. Roll back to a release that reads both forms.
 
 ALTER TABLE workspace_no_reader_observations ALTER COLUMN controller_outbox_id DROP NOT NULL;

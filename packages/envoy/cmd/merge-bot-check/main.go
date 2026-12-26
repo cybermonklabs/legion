@@ -31,6 +31,7 @@ type options struct {
 	githubTokenCommand                                                   string
 	jobMinutesFile                                                       string
 	mainRef                                                              string
+	sourceManifest                                                       string
 }
 
 type result struct{ failures, unknown, summary []string }
@@ -85,7 +86,7 @@ The ruleset has no merge_queue rule, a strict_required_status_checks_policy of f
 The bypass list passes empty or with only RepositoryRole 5 entries (actor_type RepositoryRole, actor_id 5) in bypass_mode pull_request; any other actor type, id or mode fails, and a null or missing list is UNKNOWN.
 main's rules hold the same required checks; a required check from any other ruleset, a merge_queue rule or a workflows rule from any ruleset fails.
 main's classic branch protection must require no status check; a 404 "Branch not protected" or a disabled protection is none, and any other answer but a 200 is UNKNOWN.
-The pull-request workflow must trigger on pull_request. If it also triggers on pushes to main, ci must run only on pull requests and main-cache only on pushes to main. A recorded split workflow must have a merge_group trigger.
+The pull-request workflow must trigger on pull_request and on pushes to automation/merge-bot/**, with branches: ['automation/merge-bot/**'] as the push trigger's whole filter: the merge bot judges the run of each group it pushes there, so a missing staging trigger fails, as does a push trigger for any other branch, tag or path. GitHub lists a skipped job in a run and the bot judges a staging run only when it lists ci alone, so ci is the one job; main-cache, ci-ok and any other job fail. ci waits for no job and runs on every staging push and every pull request that is not a draft, at each of its heads. Under the name ci, or with no name, it has no if, and its pull_request types include opened, synchronize and reopened (GitHub's default when types is left out). To skip a draft it must be main's job: the name ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}, which GitHub evaluates only when the job runs, with if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft, and types that also include ready_for_review, since a draft marked ready with no new commit starts only a ready_for_review run. Any other if fails. GitHub reports a skipped job as a passing check, so the draft if under the name ci fails, and so does the draft name with any other if. A pull_request filter applies to the whole workflow, and ci must run for every pull request into main, so the trigger takes no branch or path filter: branches, branches-ignore, paths or paths-ignore fails with any value, an empty list included. The check does not read filter patterns. A pull_request trigger or types the check cannot read is UNKNOWN, as is any other key under the trigger. A recorded split workflow must have a merge_group trigger.
 The checker resolves YAML aliases. A record with another file or ref, or text whose Git blob hash is not its sha, fails. A live read whose text and sha differ is UNKNOWN, as is an unreadable workflow.
 Evidence: the GitHub ruleset, main's rules, main's classic branch protection and ci.yaml on main, live or recorded JSON.`,
 		collectRequiredSet, checkRequiredSet),
@@ -107,7 +108,7 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 			collectPrivateNames, checkPrivateNames)),
 	newSubcommand("untouched", "Checks recorded ci-ok evidence from a merge group or staging push: every failed job must be a test leg whose failed-target file explains it, and the group's change must reach none of its failed targets (mergebot.FindCause).\nEvidence: the run's attempt-1 jobs and steps, leaving out ci-ok's own job, the run's artifacts, each failed leg's failed-target file and the group's change, git diff from the comparison base to the tested commit.",
 		collectUntouched, checkUntouched),
-	newSubcommand("verdict-time", "Checks that Dispatch decides each event that can change a verdict within 30s at the 95th percentile: every event, read from its own source, has a decided row in the merge window's journal; a Dispatch row carries Dispatch's time, not GitHub's; while the CI gate writes labels, each changed verdict that the held label does not match gets Dispatch's label write.\nEvidence: the journal (GET /api/v2/merge-window/decisions) and the day's label writes; GitHub's repository activity, each pull request's issue events, reviews, and the runs at its heads of the checks main's rulesets required then (each ruleset as it stands where unchanged since the day began, else from its history); Dispatch's event log, plan and acceptance writes (GET /api/v2/workflow-changes), design-gate changes, stagings by start and by end day, and the pull request GET /api/v1/issues/{key} names for each issue those name.",
+	newSubcommand("verdict-time", "Checks that Dispatch decides each event that can change a verdict within 30s at the 95th percentile: every event, read from its own source, has a decided row in the merge window's journal; a Dispatch row carries Dispatch's time, not GitHub's; while the CI gate writes labels, each changed verdict that the held label does not match gets Dispatch's label write.\nEvidence: an independent source manifest for the full UTC day; the journal (GET /api/v2/merge-window/decisions) and the day's label writes; GitHub's repository activity, each pull request's issue events, reviews, and the runs at its heads of the checks main's rulesets required then; Dispatch's event log, plan and acceptance writes, design-gate changes, stagings by start and by end day, and all pull requests credited to the issues named by those sources.",
 		collectVerdictTime, checkVerdictTime),
 }
 
@@ -175,7 +176,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "writer":
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
 		fs.StringVar(&o.mainRef, "main-ref", "origin/main", "git ref of main in the checkout, fetched after the day's end")
-	case "private-names", "verdict-time":
+	case "verdict-time":
+		fs.StringVar(&o.sourceManifest, "source-manifest", "", "JSON file with repo, day and every independently captured source event for that UTC day; required for a live verdict")
+		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
+	case "private-names":
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
 	case "goal":
 		fs.StringVar(&o.from, "from", "", "the cutover's time, RFC 3339 (2026-12-09T05:00:00Z); the window starts there")
@@ -214,6 +218,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if o.fault != "" && o.fromFile != "" {
 		_, _ = fmt.Fprintln(stderr, "a fault applies to a live run, not to --from-file: the record names its own fault")
+		return 2
+	}
+	if o.sourceManifest != "" && o.fromFile != "" {
+		_, _ = fmt.Fprintln(stderr, "--source-manifest applies to a live run, not to --from-file: the record contains its own source manifest")
 		return 2
 	}
 	if o.fromFile == "" {

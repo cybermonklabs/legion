@@ -1,6 +1,7 @@
 package record
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -22,13 +23,8 @@ const EventGivenUpNotice NoticeKind = "event-given-up"
 // controller copy whose target action was recorded. Its event ID is the copy's OutboxPublishKey.
 const RoutedEscalationReceiptPrefix = "routed-escalation:"
 
-// The notices of the composed core's obligations. An owner notice tells the owner its obligation is
-// open after its work point. A controller notice tells the project's controller that a step's
-// start was refused because the deployment no longer defines its role or model (workflow's
-// refuseLostStart). An alert notice is the alert of an obligation still open at its alert point
-// (R7): a ControllerNotice row of the alert class, which the outbox gives the deployment's alert
-// route, keyed by its row so the alert sink posts it once, and never the controller
-// (ObligationAlert writes it beside the issue's message).
+// An open obligation is the owner's to act on; a missing role or model is the issue architect's.
+// The controller and alert kinds remain readable only to settle rows queued by older daemons.
 const (
 	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
 	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
@@ -138,6 +134,49 @@ func NoticePerClaim(kind NoticeKind) bool {
 	return kind == ProviderErrorsNotice || kind == TreeStalledNotice
 }
 
+// A kind this release retired: nothing here queues one, and a row of one that an earlier release
+// left is retired by the sender on this stored kind, before any decode, so a row whose fields or
+// class this release no longer has is retired instead of refused. A release that retires another
+// kind adds it here.
+func RetiredControllerNoticeKind(kind NoticeKind) bool {
+	return kind == ArchitectEscalationNotice || kind == StallStoppedNotice || kind == "parked-decision" ||
+		kind == TickNotice || kind == TriageNotice || kind == TodoNotice || kind == SlotFreeNotice ||
+		kind == TreeStalledNotice || kind == "worker-died" ||
+		kind == ProjectPausedNotice || kind == ProjectResumedNotice ||
+		kind == ArchitectStalledNotice || kind == IntakeGaveUpNotice || kind == ProviderErrorsNotice ||
+		kind == MemoryGuardKillNotice || kind == CoreObligationControllerNotice || kind == ClaimWriteRefusedNotice ||
+		kind == PodWaitHeldNotice || kind == UpdateStalledNotice || kind == WorkspaceKeptNotice ||
+		kind == WorkspaceTakenNotice || kind == WorkspaceNoReaderNotice || kind == ClosedCheckFailedNotice ||
+		kind == MergeUnreadNotice || kind == ProductionCheckHeldNotice || kind == "session-store-fault" ||
+		kind == "worker-stalled" || kind == CoreObligationAlertNotice || kind == "held"
+}
+
+// A retired kind whose words reach no other reader: the row the released route wrote was their
+// only copy, so the sender keeps them in its log before it deletes the row. A retired kind whose
+// words still reach a reader elsewhere stays out of here, and its row goes without a line. A
+// release that adds a kind here says in its pull request why that kind's words reach nobody else.
+func RetiredNoticeHasNoOtherReader(kind NoticeKind) bool {
+	return kind == ArchitectEscalationNotice || kind == StallStoppedNotice ||
+		kind == MemoryGuardKillNotice || kind == PodWaitHeldNotice ||
+		kind == WorkspaceKeptNotice || kind == WorkspaceTakenNotice
+}
+
+type StoredNotice struct {
+	Kind   NoticeKind `json:"kind"`
+	Role   string     `json:"role"`
+	Reason string     `json:"reason"`
+}
+
+// What a notice row says of itself, read without the strict decode of DecodeOutboxPayload, which
+// a row of a retired kind can no longer pass.
+func StoredNoticeOf(row OutboxRow) StoredNotice {
+	var stored StoredNotice
+	if err := json.Unmarshal(row.Payload, &stored); err != nil {
+		return StoredNotice{}
+	}
+	return stored
+}
+
 const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
 
 const OwnerStepNotice NoticeKind = "owner-step"
@@ -173,17 +212,4 @@ const (
 func ControllerNoticeClass(kind NoticeKind) (NoticeClass, bool) {
 	class, classed := controllerNoticeClasses[kind]
 	return class, classed
-}
-
-func RetiredControllerNoticeKind(kind NoticeKind) bool {
-	switch kind {
-	case ArchitectStalledNotice, IntakeGaveUpNotice, ProviderErrorsNotice, MemoryGuardKillNotice,
-		CoreObligationControllerNotice, ClaimWriteRefusedNotice, PodWaitHeldNotice, UpdateStalledNotice,
-		WorkspaceKeptNotice, WorkspaceTakenNotice, WorkspaceNoReaderNotice,
-		ClosedCheckFailedNotice, MergeUnreadNotice, ProductionCheckHeldNotice,
-		"session-store-fault", "worker-stalled", CoreObligationAlertNotice:
-		return true
-	default:
-		return false
-	}
 }

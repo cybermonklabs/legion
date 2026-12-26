@@ -78,6 +78,11 @@ func streamOutbox(t *testing.T, url string, now func() time.Time) *outbox {
 		notices: notify.New(url, ""), project: "legion", now: now}
 }
 
+func streamArchitectMessage(t *testing.T, issue string) record.RoleMessage {
+	t.Helper()
+	return record.RoleMessage{Role: string(mustClaimToken(t, issue, claim.RoleArchitect)), Body: "Please review the test results."}
+}
+
 type rowReader interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
@@ -122,7 +127,7 @@ func TestANoticeOfAReplacedStoreGoesUnderAKeyTheOldStoresRowNeverHad(t *testing.
 	var keys []string
 	for _, name := range []string{"the replaced store", "the store made afresh"} {
 		runner := streamOutbox(t, server.URL, func() time.Time { return clock })
-		enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: record.TickNotice}, clock))
+		enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-2", streamArchitectMessage(t, "LEGION-2"), clock))
 		id := noticeRowID(t, runner.pool)
 		ids, keys = append(ids, id), append(keys, rowKey(t, runner.pool, id))
 		if err := runner.RunOnce(context.Background()); err != nil {
@@ -157,7 +162,7 @@ func TestARetriedRowGoesOutUnderItsFirstKeyAndTheStreamDropsTheRetry(t *testing.
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
 	runner := streamOutbox(t, server.URL, func() time.Time { return clock })
-	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: record.TickNotice}, clock))
+	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-2", streamArchitectMessage(t, "LEGION-2"), clock))
 	id := noticeRowID(t, runner.pool)
 	key := rowKey(t, runner.pool, id)
 	if err := runner.RunOnce(context.Background()); err != nil {
@@ -191,7 +196,7 @@ func TestTwoRowsOfOneTransactionGoOutUnderTwoKeys(t *testing.T) {
 	runner := streamOutbox(t, server.URL, func() time.Time { return clock })
 	if err := store.Transact(context.Background(), runner.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range []string{"LEGION-2", "LEGION-3"} {
-			if err := runner.records.Enqueue(ctx, tx, mustOutboxRow(t, issue, record.ControllerNotice{Kind: record.TickNotice}, clock)); err != nil {
+			if err := runner.records.Enqueue(ctx, tx, mustOutboxRow(t, issue, streamArchitectMessage(t, issue), clock)); err != nil {
 				return err
 			}
 		}
@@ -201,7 +206,7 @@ func TestTwoRowsOfOneTransactionGoOutUnderTwoKeys(t *testing.T) {
 	}
 	var ids []int64
 	var keys []string
-	rows, err := runner.pool.Query(context.Background(), `select id from outbox where kind = 'controller_notice' order by id`)
+	rows, err := runner.pool.Query(context.Background(), `select id from outbox where kind = 'role_message' order by id`)
 	if err != nil {
 		t.Fatalf("read the rows: %v", err)
 	}
@@ -243,7 +248,7 @@ func TestARestoredRowTheOldStorePublishedGoesOutUnderItsKeyAgain(t *testing.T) {
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
 	old := streamOutbox(t, server.URL, func() time.Time { return clock })
-	enqueueOutbox(t, old.pool, old.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: record.TickNotice}, clock))
+	enqueueOutbox(t, old.pool, old.records, mustOutboxRow(t, "LEGION-2", streamArchitectMessage(t, "LEGION-2"), clock))
 	id := noticeRowID(t, old.pool)
 	key := rowKey(t, old.pool, id)
 	var kind, issue, payload string
@@ -332,7 +337,7 @@ func TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow(t *tes
 	t.Parallel()
 	clock := time.Now().UTC()
 	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return clock })
-	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-1", record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: "the tree has not moved"}, clock))
+	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-1", historicalControllerQuestion("LEGION-1"), clock))
 	id := noticeRowID(t, runner.pool)
 	at := rowCreatedAt(t, runner.pool, id).UnixMicro()
 	if err := runner.RunOnce(t.Context()); err != nil {

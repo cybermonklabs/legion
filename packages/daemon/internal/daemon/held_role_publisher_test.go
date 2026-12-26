@@ -143,17 +143,17 @@ func TestTheControllerRoleTopicIsHeldOnlyToTheDaemonsOwnController(t *testing.T)
 	t.Parallel()
 	ctx := context.Background()
 	controller := claim.ControllerToken("legion")
-	notice := func(t *testing.T, runner *outbox) record.OutboxRow {
+	message := func(t *testing.T, runner *outbox) record.OutboxRow {
 		return leasedOutboxRow(t, runner.pool, runner.records,
-			mustOutboxRow(t, "LEGION-941", record.ControllerNotice{Kind: record.TickNotice}, time.Now()))
+			mustOutboxRow(t, "LEGION-941", record.RoleMessage{Role: string(controller), Body: "Please review the test results."}, time.Now()))
 	}
 	t.Run("controller: operator, a retired launched claim not holding its session", func(t *testing.T) {
 		t.Parallel()
 		_, publisher, runner := heldTopicsRig(t, heldTopicsOptions{controllerSession: "ses_operator"}, []supervise.Claim{
 			{Token: controller, Role: claim.RoleController, Session: "ses_controller", State: supervise.StateRetired},
 		}, "ses_controller")
-		if err := runner.execute(ctx, notice(t, runner)); err != nil {
-			t.Fatalf("the controller notice under controller: operator = %v, want it published to the operator's controller", err)
+		if err := runner.execute(ctx, message(t, runner)); err != nil {
+			t.Fatalf("the addressed message under controller: operator = %v, want delivery to the operator's controller", err)
 		}
 		if got, want := publisher.topics(), []string{controllerRoleTopic}; !slices.Equal(got, want) {
 			t.Fatalf("published to %v, want %v: the operator's controller holds the role", got, want)
@@ -164,15 +164,13 @@ func TestTheControllerRoleTopicIsHeldOnlyToTheDaemonsOwnController(t *testing.T)
 		_, publisher, runner := heldTopicsRig(t, heldTopicsOptions{launched: true, controllerSession: "ses_controller"}, []supervise.Claim{
 			{Token: controller, Role: claim.RoleController, Session: "ses_controller", State: supervise.StateReady},
 		}, "ses_controller")
-		row := notice(t, runner)
-		err := runner.execute(ctx, row)
-		if !errors.Is(err, notify.ErrNoHolder) {
-			t.Fatalf("the controller notice = %v, want the gate's no-holder refusal", err)
+		row := message(t, runner)
+		if err := runner.execute(ctx, row); err != nil {
+			t.Fatalf("execute the addressed message: %v", err)
 		}
-		runner.settle(ctx, row, err)
-		if queued, present := readHeldRow(t, runner.pool, row.Issue); !present || queued.attempts != 1 ||
-			queued.leased || !queued.nextAt.After(row.NextAt) {
-			t.Fatalf("controller notice present=%t, %v; want an unleased retry after the initial attempt", present, queued)
+		runner.settle(ctx, row, nil)
+		if rows := outboxRows(t, runner.pool); rows != 0 {
+			t.Fatalf("wrong-holder message left %d outbox rows, want it finished undelivered", rows)
 		}
 		if got := publisher.topics(); len(got) != 0 {
 			t.Fatalf("published to %v while the daemon's controller claim records a session it does not hold", got)
@@ -183,8 +181,8 @@ func TestTheControllerRoleTopicIsHeldOnlyToTheDaemonsOwnController(t *testing.T)
 		_, publisher, runner := heldTopicsRig(t, heldTopicsOptions{launched: true, controllerSession: "ses_controller"}, []supervise.Claim{
 			{Token: controller, Role: claim.RoleController, Session: "ses_controller", State: supervise.StateReady},
 		})
-		if err := runner.execute(ctx, notice(t, runner)); err != nil {
-			t.Fatalf("the controller notice while the daemon's controller claim holds its session = %v, want it published", err)
+		if err := runner.execute(ctx, message(t, runner)); err != nil {
+			t.Fatalf("the addressed message while the daemon's controller holds its session = %v, want delivery", err)
 		}
 		if got, want := publisher.topics(), []string{controllerRoleTopic}; !slices.Equal(got, want) {
 			t.Fatalf("published to %v, want %v: the controller claim holds its own session", got, want)

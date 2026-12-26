@@ -81,7 +81,14 @@ func TestAnUpgradeSettlesOnlyEachProjectsHeldControllerCopies(t *testing.T) {
 		t.Fatalf("rows after upgrading the shared store = %v, want %v before either project drains", got, want)
 	}
 	late := seed("controller_notice", "LEGION-6", heldPayload, later)
-	whileReleased := append(slices.Clone(beforeDrain), late)
+	const legacyFieldPayload = `{"kind":"held","root":"LEGION-2","reason":"escalated"}`
+	legacy := seed("controller_notice", "LEGION-7", legacyFieldPayload, later)
+	if _, err := record.DecodeOutboxPayload(record.OutboxRow{
+		ID: legacy, Kind: record.OutboxKindControllerNotice, Issue: "LEGION-7", Payload: json.RawMessage(legacyFieldPayload),
+	}); err == nil {
+		t.Fatal("strict decoding accepts the fixture's retired root field; the pre-decode control would test nothing")
+	}
+	whileReleased := append(slices.Clone(beforeDrain), late, legacy)
 
 	listener := newControllerRoleListener()
 	server := httptest.NewServer(listener)
@@ -112,7 +119,7 @@ func TestAnUpgradeSettlesOnlyEachProjectsHeldControllerCopies(t *testing.T) {
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := readRows(), []int64{beta, retrying, leased, architect, addressed, betaAddressed, late}; !slices.Equal(got, want) {
+	if got, want := readRows(), []int64{beta, retrying, leased, architect, addressed, betaAddressed, late, legacy}; !slices.Equal(got, want) {
 		t.Errorf("rows after LEGION drains with its controller vacant = %v, want %v", got, want)
 	}
 	if got := listener.attemptedTopics(); len(got) != 0 {
@@ -164,5 +171,69 @@ func TestAnUpgradeSettlesOnlyEachProjectsHeldControllerCopies(t *testing.T) {
 	}
 	if got := readRows(); len(got) != 0 {
 		t.Errorf("rows after both projects drain = %v, want none", got)
+	}
+}
+
+func TestASecondProjectCanQueueAHeldCopyAfterTheFirstProjectDrains(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, err := store.Open(ctx, testdb.Database(t, "legion_held_late_project"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pool := st.Pool()
+	records := record.NewStore()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	clock := func() time.Time { return now }
+	listener := newControllerRoleListener()
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	runner := func(project, dispatch string) *outbox {
+		return &outbox{
+			log: quietLogger(), pool: pool, records: records, notices: notify.New(server.URL, ""),
+			project: project, dispatchProject: dispatch, now: clock, coreNow: clock,
+			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+		}
+	}
+	enqueueHeld := func(issue string) int64 {
+		t.Helper()
+		enqueueOutbox(t, pool, records, record.OutboxRow{
+			Kind: record.OutboxKindControllerNotice, Issue: issue, NextAt: now,
+			Payload: json.RawMessage(`{"kind":"held","phase":"testing","reason":"escalated","escalation":"Decide how to review the report"}`),
+		})
+		return noticeRowID(t, pool)
+	}
+	drain := func(sender *outbox) {
+		t.Helper()
+		if err := sender.RunOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	legion := runner("legion", "LEGION")
+	alpha := enqueueHeld("LEGION-2")
+	if got := outboxIDs(t, pool); !slices.Equal(got, []int64{alpha}) {
+		t.Fatalf("rows before LEGION drains = %v, want its held copy %d", got, alpha)
+	}
+	drain(legion)
+	if got := outboxIDs(t, pool); len(got) != 0 {
+		t.Fatalf("rows after LEGION cuts over = %v, want none", got)
+	}
+
+	beta := enqueueHeld("BETA-2")
+	drain(legion)
+	if got := outboxIDs(t, pool); !slices.Equal(got, []int64{beta}) {
+		t.Fatalf("rows after BETA's new write and another LEGION drain = %v, want BETA's row %d", got, beta)
+	}
+	drain(runner("beta", "BETA"))
+	if got := outboxIDs(t, pool); len(got) != 0 {
+		t.Errorf("rows after BETA drains = %v, want none", got)
+	}
+	if got := listener.attemptedTopics(); len(got) != 0 {
+		t.Errorf("retirement attempted to publish to %v, want no attempts", got)
 	}
 }
