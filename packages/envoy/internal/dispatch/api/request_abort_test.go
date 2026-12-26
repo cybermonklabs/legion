@@ -560,7 +560,7 @@ func TestHeldCancelObserverRefusesProtectedAndRemoteFixturesBeforeDial(t *testin
 
 func TestHeldCancelObserverUsesTheSuppliedPeer(t *testing.T) {
 	t.Parallel()
-	config, err := pgxpool.ParseConfig("host=127.0.0.1,127.0.0.2 user=observer sslmode=disable")
+	config, err := pgxpool.ParseConfig("host=127.0.0.1,127.0.0.2 port=5432 user=observer sslmode=disable")
 	if err != nil {
 		t.Fatal(err)
 	}

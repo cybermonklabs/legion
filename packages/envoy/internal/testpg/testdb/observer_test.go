@@ -33,7 +33,7 @@ func TestPlaintextObserverRefusesProtectedAndRemoteConnectionsBeforeDial(t *test
 			if host == "" {
 				host = "127.0.0.1"
 			}
-			config, err := pgconn.ParseConfig("host=" + host + " user=observer " + tc.settings)
+			config, err := pgconn.ParseConfig("host=" + host + " port=5432 user=observer " + tc.settings)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -64,7 +64,7 @@ func TestPlaintextObserverRefusesProtectedAndRemoteConnectionsBeforeDial(t *test
 
 func TestPlaintextObserverPreservesAFallbackTLSPolicy(t *testing.T) {
 	t.Parallel()
-	config, err := pgconn.ParseConfig("host=localhost sslmode=disable")
+	config, err := pgconn.ParseConfig("host=localhost port=5432 sslmode=disable")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestPlaintextObserverEndpointRefusesProtectedAndNonlocalFixtures(t *testing
 		{name: "mixed resolved fallback", settings: "host=127.0.0.1,localhost sslmode=disable", resolved: []string{"127.0.0.7", "192.0.2.1"}, wantLookups: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			config, err := pgconn.ParseConfig("user=observer " + row.settings)
+			config, err := pgconn.ParseConfig("port=5432 user=observer " + row.settings)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -263,7 +263,7 @@ func TestPlaintextObserverRechecksPolicyAtDialTime(t *testing.T) {
 			name = "fallback"
 		}
 		t.Run(name, func(t *testing.T) {
-			config, err := pgconn.ParseConfig("host=127.0.0.1 sslmode=disable")
+			config, err := pgconn.ParseConfig("host=127.0.0.1 port=5432 sslmode=disable")
 			if err != nil {
 				t.Fatal(err)
 			}
