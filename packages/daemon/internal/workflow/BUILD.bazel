@@ -120,6 +120,7 @@ go_test(
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workerevent",
+        "//packages/envoy/commitid",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",

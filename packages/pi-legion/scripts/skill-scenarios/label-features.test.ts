@@ -368,10 +368,7 @@ function takeDirectories(tree: string, unreadable: boolean): () => void {
   return () => chmodSync(rubrics, 0o755);
 }
 
-function treeKey(
-  tree: string,
-  env: Environment
-): { code: number; key: string; stderr: string } {
+function treeKey(tree: string, env: Environment): { code: number; key: string; stderr: string } {
   const ran = Bun.spawnSync(["bash", path.join(import.meta.dir, "label-texts.sh"), "key", tree], {
     env,
     stdout: "pipe",
