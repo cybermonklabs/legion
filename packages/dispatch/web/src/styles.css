@@ -597,10 +597,6 @@ html[data-issue-page-drawn] {
     padding-block: 6px;
   }
 
-  [data-design-inline="show-more"] {
-    padding-block: var(--spacing-inline-link-padding);
-  }
-
   label:has(input[type="checkbox"]),
   label:has(input[type="radio"]) {
     min-height: 44px;

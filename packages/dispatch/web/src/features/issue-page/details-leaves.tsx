@@ -77,11 +77,7 @@ export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
     reveal,
     more: (
       count,
-      {
-        counted = true,
-        entry = (index: number) => list.current?.children[index],
-        next,
-      } = {}
+      { counted = true, entry = (index: number) => list.current?.children[index], next } = {}
     ) => {
       if (count <= drawn && next === undefined) return null;
       return {

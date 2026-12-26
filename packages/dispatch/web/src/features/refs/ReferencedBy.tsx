@@ -539,7 +539,9 @@ type ListFooter =
 function ListFooterControl({ footer, page }: { footer: ListFooter; page: boolean }): ReactNode {
   if (footer.kind === "details") return <ListMoreControl more={footer.more} />;
   if (footer.kind === "app") {
-    return <ShowMore fetching={footer.fetching} hasMore={footer.hasMore} onFetch={footer.onFetch} />;
+    return (
+      <ShowMore fetching={footer.fetching} hasMore={footer.hasMore} onFetch={footer.onFetch} />
+    );
   }
   const tokens = LIST_TOKENS[page ? "page" : "app"];
   return (

@@ -21,20 +21,29 @@ for (const scheme of SCHEMES) {
   }) => {
     await openPage(page, { hash: "inline", heading: "Inline actions", scheme, width: 1440 });
     const roles = await expectedRoles(page, scheme);
+    const muted = roles["text-muted"];
+    const ink = roles["text"];
+    if (muted === undefined || ink === undefined) throw new Error("The theme omits text colours");
     const more = example(page, "show-more");
     const app = example(page, "retry-app");
     const paper = example(page, "retry-page");
     await page.mouse.move(0, 0);
-    await expect(more).toHaveCSS("color", roles["text-muted"]!);
-    await expect(paper).toHaveCSS("color", roles["text"]!);
+    await expect(more).toHaveCSS("color", muted);
+    await expect(paper).toHaveCSS("color", ink);
     await expect(app).toHaveCSS(
       "color",
-      await colour(page, scheme === "light" ? "oklch(50% .134 242.749)" : "oklch(74.6% .16 232.661)")
+      await colour(
+        page,
+        scheme === "light" ? "oklch(50% .134 242.749)" : "oklch(74.6% .16 232.661)"
+      )
     );
     await app.hover();
     await expect(app).toHaveCSS(
       "color",
-      await colour(page, scheme === "light" ? "oklch(39.1% .09 240.876)" : "oklch(82.8% .111 230.318)")
+      await colour(
+        page,
+        scheme === "light" ? "oklch(39.1% .09 240.876)" : "oklch(82.8% .111 230.318)"
+      )
     );
     await more.locator("span").last().click();
     await app.click();
@@ -51,7 +60,9 @@ for (const scheme of SCHEMES) {
       await expect(held).toBeFocused();
       await expect(presses).toHaveText("Presses: 3");
     }
-    await expect(example(page, "refused")).toHaveAccessibleDescription("References are unavailable");
+    await expect(example(page, "refused")).toHaveAccessibleDescription(
+      "References are unavailable"
+    );
     await more.focus();
     await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Tab");
@@ -72,8 +83,16 @@ test.describe("inline actions with touch", () => {
   test("narrow inline actions keep reachable touch targets without an application stylesheet", async ({
     page,
   }) => {
-    await openPage(page, { hash: "inline", heading: "Inline actions", scheme: "light", width: 390 });
-    expect((await pointers(page)).anyCoarse).toBe(true);
+    await openPage(page, {
+      hash: "inline",
+      heading: "Inline actions",
+      scheme: "light",
+      width: 390,
+    });
+    expect(
+      (await pointers(page)).anyCoarse,
+      "UNKNOWN: (any-pointer: coarse) does not match"
+    ).toBe(true);
     for (const name of ["show-more", "retry-app", "retry-page", "pending", "refused"]) {
       const button = example(page, name);
       const box = await button.boundingBox();

@@ -591,7 +591,8 @@ export function IssueMarginPanel({
           </div>
           <ListMoreControl
             more={componentPages.more(componentChips, {
-              entry: (index) => componentPages.list.current?.querySelectorAll(COMPONENT_CHIP)[index],
+              entry: (index) =>
+                componentPages.list.current?.querySelectorAll(COMPONENT_CHIP)[index],
             })}
           />
         </Row>

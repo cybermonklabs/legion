@@ -40,7 +40,9 @@ export function ListMoreControl({
       >
         <ShowMoreLabel
           count={
-            more.left === undefined ? undefined : <span {...more.words.authorText}>{more.left}</span>
+            more.left === undefined ? undefined : (
+              <span {...more.words.authorText}>{more.left}</span>
+            )
           }
           words={more.words}
         />
@@ -49,13 +51,7 @@ export function ListMoreControl({
   );
 }
 
-export function ShowMoreLabel({
-  count,
-  words,
-}: {
-  count: ReactNode;
-  words: MoreWords;
-}): ReactNode {
+export function ShowMoreLabel({ count, words }: { count: ReactNode; words: MoreWords }): ReactNode {
   return (
     <span>
       {words.show_more}
