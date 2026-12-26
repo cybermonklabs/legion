@@ -1,0 +1,167 @@
+name: BET-2550 first-message pod proof
+run-name: BET-2550 first-message 12fbbbdb · ${{ github.run_id }}
+on:
+  push:
+    branches: ['legion/BET-2550.first-message-12fbbbdb']
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    name: first-message-pod-kind.sh
+    runs-on: ubuntu-24.04
+    cache-mode: none
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    env:
+      TESTED_HEAD: '12fbbbdbca6dc8e5a20c06137bea48eba026a485'
+      TESTED_TREE: 'b1a8e37cc2527e000c15d7d56fa6c77287367fc8'
+      LEGION_E2E_IMAGE: 'ghcr.io/cybermonklabs/legion-worker@sha256:f4d6ce93b8eadede265421f14d1db22a031c543a6eb93327a2c8c277fcabc2e5'
+      BUILDER_RUN_ID: '51930626614'
+      BUILDER_RUN_ATTEMPT: '1'
+      PUBLISHER_RUN_ID: '51932381845'
+      PUBLISHER_RUN_ATTEMPT: '1'
+    steps:
+      - name: Record provenance and reject unresolved inputs
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          export FIRST_MESSAGE_POD_EVIDENCE_DIR="$RUNNER_TEMP/first-message-evidence"
+          export DOCKER_CONFIG="$RUNNER_TEMP/first-message-docker"
+          printf 'FIRST_MESSAGE_POD_EVIDENCE_DIR=%s\nDOCKER_CONFIG=%s\n' \
+            "$FIRST_MESSAGE_POD_EVIDENCE_DIR" "$DOCKER_CONFIG" >> "$GITHUB_ENV"
+          mkdir -p "$FIRST_MESSAGE_POD_EVIDENCE_DIR" "$DOCKER_CONFIG"
+          jq -n \
+            --arg candidate_commit "$TESTED_HEAD" \
+            --arg candidate_tree "$TESTED_TREE" \
+            --arg workflow_commit "$GITHUB_SHA" \
+            --arg workflow_ref "$WORKFLOW_REF" \
+            --arg workflow_sha "$WORKFLOW_SHA" \
+            --arg proof_run_id "$GITHUB_RUN_ID" \
+            --arg proof_run_attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg builder_run_id "$BUILDER_RUN_ID" \
+            --arg builder_run_attempt "$BUILDER_RUN_ATTEMPT" \
+            --arg publisher_run_id "$PUBLISHER_RUN_ID" \
+            --arg publisher_run_attempt "$PUBLISHER_RUN_ATTEMPT" \
+            --arg worker_image "$LEGION_E2E_IMAGE" \
+            --arg server "$GITHUB_SERVER_URL" \
+            --arg repository "$GITHUB_REPOSITORY" \
+            '{candidate_commit: $candidate_commit, candidate_tree: $candidate_tree,
+              workflow_commit: $workflow_commit, workflow_ref: $workflow_ref, workflow_sha: $workflow_sha,
+              proof: {run_id: $proof_run_id, attempt: $proof_run_attempt,
+                url: ($server + "/" + $repository + "/actions/runs/" + $proof_run_id)},
+              builder: {workflow: ".github/workflows/release.yaml", run_id: $builder_run_id,
+                attempt: $builder_run_attempt,
+                url: ($server + "/" + $repository + "/actions/runs/" + $builder_run_id)},
+              publisher: {workflow: ".github/workflows/release-envoy-listener.yaml", run_id: $publisher_run_id,
+                attempt: $publisher_run_attempt,
+                url: ($server + "/" + $repository + "/actions/runs/" + $publisher_run_id)},
+              worker_image: $worker_image}' > "$FIRST_MESSAGE_POD_EVIDENCE_DIR/provenance.json"
+          for value in "$LEGION_E2E_IMAGE" "$BUILDER_RUN_ID" "$BUILDER_RUN_ATTEMPT" "$PUBLISHER_RUN_ID" "$PUBLISHER_RUN_ATTEMPT"; do
+            case "$value" in
+              *__BET2550_*) echo '::error::Render every image and provenance token before running this workflow.' >&2; exit 2 ;;
+            esac
+          done
+          [[ "$LEGION_E2E_IMAGE" =~ ^ghcr\.io/cybermonklabs/legion-worker@sha256:[0-9a-f]{64}$ ]]
+          for value in "$BUILDER_RUN_ID" "$BUILDER_RUN_ATTEMPT" "$PUBLISHER_RUN_ID" "$PUBLISHER_RUN_ATTEMPT"; do
+            [[ "$value" =~ ^[1-9][0-9]*$ ]]
+          done
+          [ "$GITHUB_EVENT_NAME" = push ]
+          [ "$GITHUB_REF" = refs/heads/legion/BET-2550.first-message-12fbbbdb ]
+          [ "$(uname -m)" = x86_64 ]
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '12fbbbdbca6dc8e5a20c06137bea48eba026a485'
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Bind the clean candidate and workflow-only commit
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          tree=$(git rev-parse 'HEAD^{tree}')
+          changed=$(git status --porcelain --untracked-files=all)
+          workflow_parent=$(git rev-parse "$GITHUB_SHA^")
+          workflow_delta=$(git diff --name-status "$TESTED_HEAD" "$GITHUB_SHA")
+          {
+            printf 'candidate_commit=%s\ncandidate_tree=%s\nworkflow_commit=%s\nworkflow_parent=%s\n' "$head" "$tree" "$GITHUB_SHA" "$workflow_parent"
+            printf 'candidate_status=%s\nworkflow_delta=%s\n' "$changed" "$workflow_delta"
+            printf 'main_history_tip=%s\n' "$(git rev-parse refs/remotes/origin/main)"
+          } > "$FIRST_MESSAGE_POD_EVIDENCE_DIR/source.txt"
+          [ "$head" = "$TESTED_HEAD" ]
+          [ "$tree" = "$TESTED_TREE" ]
+          [ -z "$changed" ]
+          [ "$GITHUB_SHA" != "$TESTED_HEAD" ]
+          [ "$workflow_parent" = "$TESTED_HEAD" ]
+          [ "$workflow_delta" = $'A\t.github/workflows/tester-bet2550-first-message-kind.yaml' ]
+          git show "$GITHUB_SHA:.github/workflows/tester-bet2550-first-message-kind.yaml" > "$FIRST_MESSAGE_POD_EVIDENCE_DIR/workflow.yaml"
+          sha256sum bun.lock .bun-version .github/ci-tools.yaml scripts/e2e/first-message-pod-kind.sh \
+            scripts/e2e/lib/live-rig.sh scripts/e2e/lib/live-daemon-proof.sh \
+            scripts/e2e/lib/kind-sandbox.sh scripts/e2e/lib/kind-broker.sh \
+            > "$FIRST_MESSAGE_POD_EVIDENCE_DIR/source-inputs.sha256"
+
+      - name: Read the candidate's contract stamp
+        run: |
+          set -euo pipefail
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$TESTED_HEAD")
+          [[ "$stamp" =~ ^v1:([0-9]{14}(,[0-9]{14})*)?$ ]]
+          printf '%s\n' "$stamp" > "$FIRST_MESSAGE_POD_EVIDENCE_DIR/contract-order.txt"
+          bash scripts/daemon-contract.sh "$TESTED_HEAD" > "$FIRST_MESSAGE_POD_EVIDENCE_DIR/source-contract.txt"
+          printf 'GOFLAGS=-ldflags=-X=github.com/sjawhar/legion/daemon/internal/api.contractOrder=%s\n' "$stamp" >> "$GITHUB_ENV"
+
+      - uses: ./.github/actions/setup-bun
+
+      - name: Bind the public worker image to the candidate
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 "$LEGION_E2E_IMAGE" 2>&1 | tee "$FIRST_MESSAGE_POD_EVIDENCE_DIR/image-pull.log"
+          docker image inspect "$LEGION_E2E_IMAGE" > "$FIRST_MESSAGE_POD_EVIDENCE_DIR/image-inspect.json"
+          jq -e --arg revision "$TESTED_HEAD" --arg image "$LEGION_E2E_IMAGE" \
+            'length == 1 and .[0].Os == "linux" and .[0].Architecture == "amd64"
+              and .[0].Config.Labels["org.opencontainers.image.revision"] == $revision
+              and (.[0].RepoDigests | index($image) != null)' \
+            "$FIRST_MESSAGE_POD_EVIDENCE_DIR/image-inspect.json"
+          docker run --rm --network none "$LEGION_E2E_IMAGE" version \
+            > "$FIRST_MESSAGE_POD_EVIDENCE_DIR/image-version.txt"
+          docker run --rm --network none "$LEGION_E2E_IMAGE" version --contracts \
+            > "$FIRST_MESSAGE_POD_EVIDENCE_DIR/image-contracts.txt"
+          grep -Eq "^legion .* commit $TESTED_HEAD$" "$FIRST_MESSAGE_POD_EVIDENCE_DIR/image-version.txt"
+          last=$(jq -e max packages/contracts/fixtures/daemon-api/released-contracts.json)
+          expected=$(awk -F, -v l="$last" 'sub(/^v1:/, "") { print "contract", l + NF; print "order stamped"; for (k = 1; k <= NF; k++) print $k, l + k }' \
+            "$FIRST_MESSAGE_POD_EVIDENCE_DIR/contract-order.txt")
+          actual=$(awk 'NR > 2 && NF == 3 { print $1, $2; next } 1' \
+            "$FIRST_MESSAGE_POD_EVIDENCE_DIR/image-contracts.txt")
+          [ "$actual" = "$expected" ]
+
+      - name: Run only the first-message pod proof
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$TESTED_HEAD" ]
+          [ "$(git rev-parse 'HEAD^{tree}')" = "$TESTED_TREE" ]
+          [ -z "$(git status --porcelain --untracked-files=all)" ]
+          set +e
+          bash scripts/e2e/first-message-pod-kind.sh 2>&1 | tee "$FIRST_MESSAGE_POD_EVIDENCE_DIR/output.log"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          printf '%s\n' "${statuses[0]}" > "$FIRST_MESSAGE_POD_EVIDENCE_DIR/proof-exit-code.txt"
+          printf '%s\n' "${statuses[1]}" > "$FIRST_MESSAGE_POD_EVIDENCE_DIR/tee-exit-code.txt"
+          if [ "${statuses[0]}" -ne 0 ]; then
+            exit "${statuses[0]}"
+          fi
+          exit "${statuses[1]}"
+
+      - name: Upload all first-message evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: first-message-12fbbbdb-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/first-message-evidence
+          include-hidden-files: true
+          if-no-files-found: error
