@@ -20,8 +20,9 @@ type PackageReport struct {
 	Decls      []DeclReport `json:"decls,omitempty"`
 }
 
-// DeclReport is one declaration that marks itself when it runs: its index in its package's table,
-// its identity and its DeclHash.
+// DeclReport is one function, or one variable whose initializer holds a function literal, that marks
+// itself when code written in it runs: its index in its package's table, its identity and its
+// DeclHash.
 type DeclReport struct {
 	Index int    `json:"index"`
 	ID    string `json:"id"`

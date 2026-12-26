@@ -28,7 +28,8 @@ type RunFile struct {
 }
 
 // ReadRun reads the run file of a recorded test's directory. It refuses a file that lacks a field:
-// a run whose exit status is lost would otherwise read as one that ended cleanly.
+// a run whose exit status is lost would otherwise read as one that ended cleanly. A refusal quotes no
+// text the file holds, because it goes to the log of a public run.
 func ReadRun(dir string) (RunFile, error) {
 	path := filepath.Join(dir, runName)
 	data, err := os.ReadFile(path)
@@ -43,7 +44,7 @@ func ReadRun(dir string) (RunFile, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&held); err != nil {
-		return RunFile{}, fmt.Errorf("%s: %w", path, err)
+		return RunFile{}, fmt.Errorf("%s does not parse as a run file", path)
 	}
 	switch {
 	case held.Target == nil || *held.Target == "":

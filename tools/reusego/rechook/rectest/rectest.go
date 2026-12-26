@@ -27,13 +27,28 @@ import (
 // called from the goroutine the testing package runs t on, which is the goroutine of the test's
 // own body.
 func Start(p *rechook.Pkg, t testing.TB) {
-	t.Cleanup(rechook.Enter(p, t.Name(), t.Failed))
+	t.Cleanup(rechook.Enter(p, t.Name(), func() rechook.Result {
+		switch {
+		case t.Failed():
+			return rechook.Fail
+		case t.Skipped():
+			return rechook.Skip
+		default:
+			return rechook.Pass
+		}
+	}))
 }
 
 // Run registers and runs a subtest with a record of its own, and otherwise does what t.Run does,
-// including what it reports and when it returns.
+// including what it reports, the file and line it reports it at, and when it returns.
+//
+// Both functions Run puts between the test and its subtest are helpers, because the testing
+// package looks past a helper for the line to report, up through the call that registered the
+// subtest.
 func Run(t *testing.T, name string, f func(*testing.T)) bool {
+	t.Helper()
 	return t.Run(name, func(t *testing.T) {
+		t.Helper()
 		Start(nil, t)
 		f(t)
 	})

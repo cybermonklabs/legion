@@ -40,7 +40,7 @@ type testLine struct {
 	Kind    string   `json:"kind"`
 	Parts   []string `json:"parts"`
 	Package string   `json:"package"`
-	Result  string   `json:"result"`
+	Result  Result   `json:"result"`
 	IDs     string   `json:"ids"`
 }
 
@@ -67,7 +67,7 @@ func newMarks() bitmap {
 
 // writeTest gives the record of a test that has ended to the test around it and writes its line,
 // after the marks made outside every record.
-func writeTest(r *record, result string) {
+func writeTest(r *record, result Result) {
 	raw.mu.Lock()
 	defer raw.mu.Unlock()
 	if raw.stopped {
@@ -111,7 +111,7 @@ func reportUnheld(p *Pkg, i int) {
 	}
 }
 
-func appendTest(r *record, result string, ids []int) error {
+func appendTest(r *record, result Result, ids []int) error {
 	if err := appendHoles(); err != nil {
 		return err
 	}

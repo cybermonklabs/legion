@@ -124,7 +124,7 @@ func table(t *testing.T, n int) *Pkg {
 	return p
 }
 
-func pass() bool { return false }
+func pass() Result { return Pass }
 
 func TestAGoroutineTheTestStartsMarksIntoTheTestsRecord(t *testing.T) {
 	read := recordInto(t)
@@ -229,7 +229,7 @@ func TestASubtestsRecordHoldsItsOwnMarksAndTheOnesAroundIt(t *testing.T) {
 
 	outer := Enter(p, "TestOuter", pass)
 	p.F(0)
-	inner := Enter(p, "TestOuter/inner", func() bool { return true })
+	inner := Enter(p, "TestOuter/inner", func() Result { return Fail })
 	p.F(1)
 	inner()
 	p.F(2)
@@ -344,6 +344,30 @@ func TestAPackageLineComesBeforeTheFirstLineThatMarksIntoIt(t *testing.T) {
 	}
 }
 
+func TestAPackageWithADeclarationThatCarriesNoMarkIsNamedWhereNoTestMarksIt(t *testing.T) {
+	read := recordInto(t)
+	holed := Package("example.com/"+t.Name()+"/holed", []string{"example.com/holed.F"}, []string{"h"}, 2)
+	p := table(t, 1)
+
+	for _, name := range []string{"TestFirst", "TestSecond"} {
+		done := Enter(p, name, pass)
+		p.F(0)
+		done()
+	}
+
+	var kinds []string
+	for _, line := range read() {
+		kind := line["kind"].(string)
+		if kind == "pkg" && line["path"] == holed.path {
+			kind = "holed " + strconv.FormatFloat(line["skipped"].(float64), 'f', -1, 64)
+		}
+		kinds = append(kinds, kind)
+	}
+	if want := []string{"holed 2", "pkg", "test", "test"}; !slices.Equal(kinds, want) {
+		t.Fatalf("the file holds the lines %q, and wants %q: the package that holds a hole once, before the first test", kinds, want)
+	}
+}
+
 func TestAProcessThatBeginsNoTestLeavesNoFile(t *testing.T) {
 	dir := t.TempDir()
 	raw.mu.Lock()
@@ -384,7 +408,7 @@ func TestAProcessThatDoesNotRecordHasNoHandleAndMarksNothing(t *testing.T) {
 	if p != nil {
 		t.Fatalf("Package gave the handle %v while the process does not record", p)
 	}
-	done := Enter(p, "TestNothing", func() bool { panic("the result of a test that holds no record") })
+	done := Enter(p, "TestNothing", func() Result { panic("the result of a test that holds no record") })
 	p.F(0)
 	done()
 	if getProfLabel() != nil {

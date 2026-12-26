@@ -18,7 +18,8 @@
 // run that did not end cleanly, each raw file it could not read whole, each test whose record is
 // not complete and each test line it could write no record for. A fault in one directory stops none
 // of the others. It exits 0 where every record was written, 1 where a directory could not be read or
-// a record could not be written, and 2 where its flags are wrong.
+// a record could not be written, and 2 where its flags are wrong, a -store that is no absolute path
+// among them.
 package main
 
 import (
@@ -78,7 +79,7 @@ func command(ctx context.Context, args []string, notes io.Writer) int {
 	records, err := reuse.Dir(*store)
 	if err != nil {
 		fmt.Fprintln(notes, err)
-		return codeFailed
+		return codeUsage
 	}
 	var file *answers.File
 	if *answersPath != "" {

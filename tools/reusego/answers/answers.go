@@ -103,7 +103,8 @@ func (f *File) Write(w io.Writer) error {
 
 // Read decodes the answers of a path. It refuses a file of another format, one that names no
 // commit, target or binary, and one that neither answers anything nor says why, so that a file
-// which lost its answers is never read as a binary that used none.
+// which lost its answers is never read as a binary that used none. A refusal quotes nothing the
+// file holds, because it goes to the log of a public run.
 func Read(path string) (*File, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -113,10 +114,10 @@ func Read(path string) (*File, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&file); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, fmt.Errorf("%s does not parse as a file of answers", path)
 	}
 	if file.Format != Format {
-		return nil, fmt.Errorf("%s is of the format %q, and this reader reads %q", path, file.Format, Format)
+		return nil, fmt.Errorf("%s is not of the format %q, which this reader reads", path, Format)
 	}
 	for _, needed := range [][2]string{{"commit", file.Commit}, {"target", file.Target}, {"binary", file.Binary}} {
 		if needed[1] == "" {

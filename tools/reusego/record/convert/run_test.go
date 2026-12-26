@@ -24,7 +24,12 @@ exit "$FAKE_INNER_EXIT"
 func recordedBy(t *testing.T, exit string, flags ...string) string {
 	t.Helper()
 	work := t.TempDir()
-	for name, body := range map[string]string{"inner": fakeInner, "checker": "#!/bin/sh\nexit 0\n"} {
+	if err := os.Mkdir(filepath.Join(work, "fixture"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"inner": fakeInner, "checker": "#!/bin/sh\nexit 0\n", "fixture/go_test.recorded": "//fixture:recorded\n",
+	} {
 		if err := os.WriteFile(filepath.Join(work, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -38,10 +43,11 @@ func recordedBy(t *testing.T, exit string, flags ...string) string {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(t.Context(), "sh", append(append([]string{wrapper}, flags...), filepath.Join(work, "inner"))...)
+	cmd.Dir = work
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"), "TEST_TIMEOUT=30", "TEST_TMPDIR=" + work, "TEST_SRCDIR=" + work,
 		"TEST_UNDECLARED_OUTPUTS_DIR=" + outputs, "LEGION_CASE_CAPS=default", "LEGION_CASE_CAP_TARGET=//fixture:go_test",
-		"LEGION_CASE_CAP_CHECK=checker", "LEGION_RECORD_TARGET=//fixture:go_test", "FAKE_INNER_EXIT=" + exit,
+		"LEGION_CASE_CAP_CHECK=checker", "FAKE_INNER_EXIT=" + exit,
 	}
 	out, err := cmd.CombinedOutput()
 	if passed := err == nil; passed != (exit == "0") {
@@ -59,9 +65,9 @@ func TestTheRunnersOwnFileIsRead(t *testing.T) {
 		flags []string
 		want  RunFile
 	}{
-		"a run that passes":       {"0", nil, RunFile{Target: "//fixture:go_test"}},
-		"a run that fails":        {"3", nil, RunFile{Target: "//fixture:go_test", Exit: 3}},
-		"the second shard of two": {"0", []string{"--shard", "1", "2"}, RunFile{Target: "//fixture:go_test", Shard: 2}},
+		"a run that passes":       {"0", nil, RunFile{Target: "//fixture:recorded"}},
+		"a run that fails":        {"3", nil, RunFile{Target: "//fixture:recorded", Exit: 3}},
+		"the second shard of two": {"0", []string{"--shard", "1", "2"}, RunFile{Target: "//fixture:recorded", Shard: 2}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -87,9 +93,10 @@ func TestARunFileThatLacksAFieldIsRefused(t *testing.T) {
 		"no shard":            {`{"target":"//a:b","exit":0}`, "names no shard"},
 		"no exit status":      {`{"target":"//a:b","shard":0}`, "names no exit status"},
 		"a negative shard":    {`{"target":"//a:b","shard":-1,"exit":0}`, "names the shard -1"},
-		"a field it lacks":    {`{"target":"//a:b","shard":0,"exit":0,"attempt":2}`, "unknown field"},
-		"a file cut in half":  {`{"target":"//a:b","sha`, "unexpected EOF"},
-		"a file with nothing": {``, "EOF"},
+		"a field it lacks":    {`{"target":"//a:b","shard":0,"exit":0,"attempt":2}`, "does not parse"},
+		"a file cut in half":  {`{"target":"//a:b","sha`, "does not parse"},
+		"a file with nothing": {``, "does not parse"},
+		"a shard of no kind":  {`{"target":"//a:b","shard":5319008.5,"exit":0}`, "does not parse"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -97,8 +104,8 @@ func TestARunFileThatLacksAFieldIsRefused(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "run.json"), []byte(tc.body), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := ReadRun(dir); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("the file reads as %+v with the error %v, want one that holds %q", got, err, tc.want)
+			if got, err := ReadRun(dir); err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "5319008") {
+				t.Fatalf("the file reads as %+v with the error %v, want one that holds %q and no value of the file", got, err, tc.want)
 			}
 		})
 	}

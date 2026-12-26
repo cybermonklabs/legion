@@ -2,6 +2,7 @@ package proof
 
 import (
 	"context"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -29,9 +30,27 @@ var provedRule = sync.OnceValues(func() (Built, error) {
 	return Build(context.Background(), dir, workDir)
 })
 
-func exhaustivePart(t *testing.T, index int) {
+const partPrefix = "TestExhaustiveShippedMatchesProvedRulePart"
+
+func partNamed(name string) (int, error) {
+	index, isPart := strings.CutPrefix(name, partPrefix)
+	if !isPart {
+		return 0, fmt.Errorf("the test %s runs a part of the bound, and its name does not begin %s", name, partPrefix)
+	}
+	at, err := strconv.Atoi(index)
+	if err != nil {
+		return 0, fmt.Errorf("the test %s is named for the part %q, which is no index", name, index)
+	}
+	return at, nil
+}
+
+func exhaustivePart(t *testing.T) {
 	t.Helper()
 	t.Parallel()
+	index, err := partNamed(t.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
 	part, err := enum.PartOf(index, enum.Parts)
 	if err != nil {
 		t.Fatal(err)
@@ -74,20 +93,21 @@ func exhaustivePart(t *testing.T, index int) {
 // bound to the shipped decision and to the proved rule, each part its own test so that each runs
 // in a shard of its own, and fail on the first case they decide differently. Each part walks the
 // whole bound, because a tier is built from the one before it, and decides the requests of its
-// own partition; TestEveryPartOfTheBoundHasATest holds the parts to covering the bound, and
-// TestThePartsHoldTheWholeBound holds their declared counts to its product.
-func TestExhaustiveShippedMatchesProvedRulePart1(t *testing.T)  { exhaustivePart(t, 1) }
-func TestExhaustiveShippedMatchesProvedRulePart2(t *testing.T)  { exhaustivePart(t, 2) }
-func TestExhaustiveShippedMatchesProvedRulePart3(t *testing.T)  { exhaustivePart(t, 3) }
-func TestExhaustiveShippedMatchesProvedRulePart4(t *testing.T)  { exhaustivePart(t, 4) }
-func TestExhaustiveShippedMatchesProvedRulePart5(t *testing.T)  { exhaustivePart(t, 5) }
-func TestExhaustiveShippedMatchesProvedRulePart6(t *testing.T)  { exhaustivePart(t, 6) }
-func TestExhaustiveShippedMatchesProvedRulePart7(t *testing.T)  { exhaustivePart(t, 7) }
-func TestExhaustiveShippedMatchesProvedRulePart8(t *testing.T)  { exhaustivePart(t, 8) }
-func TestExhaustiveShippedMatchesProvedRulePart9(t *testing.T)  { exhaustivePart(t, 9) }
-func TestExhaustiveShippedMatchesProvedRulePart10(t *testing.T) { exhaustivePart(t, 10) }
-func TestExhaustiveShippedMatchesProvedRulePart11(t *testing.T) { exhaustivePart(t, 11) }
-func TestExhaustiveShippedMatchesProvedRulePart12(t *testing.T) { exhaustivePart(t, 12) }
+// own partition, which exhaustivePart reads from the test's own name. TestEveryPartOfTheBoundHasATest
+// holds the names to covering the bound and each test's body to that one call, and
+// TestThePartsHoldTheWholeBound holds the declared counts of the parts to the product of the bound.
+func TestExhaustiveShippedMatchesProvedRulePart1(t *testing.T)  { exhaustivePart(t) }
+func TestExhaustiveShippedMatchesProvedRulePart2(t *testing.T)  { exhaustivePart(t) }
+func TestExhaustiveShippedMatchesProvedRulePart3(t *testing.T)  { exhaustivePart(t) }
+func TestExhaustiveShippedMatchesProvedRulePart4(t *testing.T)  { exhaustivePart(t) }
+func TestExhaustiveShippedMatchesProvedRulePart5(t *testing.T)  { exhaustivePart(t) }
+func TestExhaustiveShippedMatchesProvedRulePart6(t *testing.T)  { exhaustivePart(t) }
+func TestExhaustiveShippedMatchesProvedRulePart7(t *testing.T)  { exhaustivePart(t) }
+func TestExhaustiveShippedMatchesProvedRulePart8(t *testing.T)  { exhaustivePart(t) }
+func TestExhaustiveShippedMatchesProvedRulePart9(t *testing.T)  { exhaustivePart(t) }
+func TestExhaustiveShippedMatchesProvedRulePart10(t *testing.T) { exhaustivePart(t) }
+func TestExhaustiveShippedMatchesProvedRulePart11(t *testing.T) { exhaustivePart(t) }
+func TestExhaustiveShippedMatchesProvedRulePart12(t *testing.T) { exhaustivePart(t) }
 
 // TestThePartsHoldTheWholeBound adds up what each partition declares and holds the total to the
 // declared size of the bound, so a partition that holds too few requests cannot pass unnoticed.
@@ -111,7 +131,9 @@ func TestThePartsHoldTheWholeBound(t *testing.T) {
 
 // TestEveryPartOfTheBoundHasATest reads this file for the test of each partition, so a part that
 // is deleted or never written fails here instead of leaving its requests undecided by every test
-// that runs.
+// that runs. A test runs the part its name gives, so this check over the names is a check over
+// the parts that run: each test of a part holds one statement, the call exhaustivePart with its
+// own testing.T, and no other function of the file calls exhaustivePart at all.
 func TestEveryPartOfTheBoundHasATest(t *testing.T) {
 	t.Parallel()
 	const name = "exhaustive_test.go"
@@ -125,17 +147,16 @@ func TestEveryPartOfTheBoundHasATest(t *testing.T) {
 		if !isFunction {
 			continue
 		}
-		index, isPart := strings.CutPrefix(function.Name.Name, "TestExhaustiveShippedMatchesProvedRulePart")
-		if !isPart {
-			continue
-		}
-		at, err := strconv.Atoi(index)
+		at, err := partNamed(function.Name.Name)
 		if err != nil {
-			t.Errorf("%s is named for the part %q, which is no index", function.Name.Name, index)
+			if callsThePart(function) {
+				t.Errorf("%s calls exhaustivePart: %v", function.Name.Name, err)
+			}
 			continue
 		}
-		if tested[at] {
-			t.Errorf("two tests of %s run part %d", name, at)
+		if !bodyIsThePartCall(function) {
+			t.Errorf("the body of %s is not the one call exhaustivePart(t), so the part it runs is not the part it is named for", function.Name.Name)
+			continue
 		}
 		tested[at] = true
 	}
@@ -149,4 +170,37 @@ func TestEveryPartOfTheBoundHasATest(t *testing.T) {
 			t.Errorf("%s holds a test of part %d, which is no part of the %d the bound is split into", name, at, enum.Parts)
 		}
 	}
+}
+
+func callsThePart(function *ast.FuncDecl) bool {
+	called := false
+	ast.Inspect(function.Body, func(node ast.Node) bool {
+		call, isCall := node.(*ast.CallExpr)
+		if !isCall {
+			return true
+		}
+		if callee, isName := call.Fun.(*ast.Ident); isName && callee.Name == "exhaustivePart" {
+			called = true
+		}
+		return true
+	})
+	return called
+}
+
+func bodyIsThePartCall(function *ast.FuncDecl) bool {
+	params := function.Type.Params.List
+	if function.Body == nil || len(function.Body.List) != 1 || len(params) != 1 || len(params[0].Names) != 1 {
+		return false
+	}
+	statement, isExpression := function.Body.List[0].(*ast.ExprStmt)
+	if !isExpression {
+		return false
+	}
+	call, isCall := statement.X.(*ast.CallExpr)
+	if !isCall || len(call.Args) != 1 {
+		return false
+	}
+	callee, isName := call.Fun.(*ast.Ident)
+	given, isGivenName := call.Args[0].(*ast.Ident)
+	return isName && callee.Name == "exhaustivePart" && isGivenName && given.Name == params[0].Names[0].Name
 }

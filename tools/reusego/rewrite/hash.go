@@ -21,7 +21,9 @@ const DeclHashVersion = "go-decl-syntax/v2"
 // of the directives that decide how the declaration is compiled, one a line, and then the
 // declaration as go/printer renders it with no comment and with every token on one line. So two
 // declarations that differ only in prose comments, in formatting or in where they stand in a file
-// have one hash, and any other difference gives another.
+// have one hash, and any other difference gives another. A variable is given as a declaration of
+// its own specification alone, so the group it stands in and the variables beside it are no part of
+// its text.
 //
 // A directive is in the text because the compiler reads it: //go:noinline, //go:norace and a
 // build constraint change what a declaration does without changing a token of it, and a test that

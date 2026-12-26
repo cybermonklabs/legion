@@ -64,7 +64,7 @@ func TestReadRefusesAFileItCannotTellFromOneThatLostItsAnswers(t *testing.T) {
 		change func(*File)
 		want   string
 	}{
-		"another format": {func(f *File) { f.Format = "go-answers/v0" }, "is of the format"},
+		"another format": {func(f *File) { f.Format = "go-answers/v0" }, "is not of the format"},
 		"no commit":      {func(f *File) { f.Commit = "" }, "names no commit"},
 		"no target":      {func(f *File) { f.Target = "" }, "names no target"},
 		"no binary":      {func(f *File) { f.Binary = "" }, "names no binary"},
@@ -91,6 +91,9 @@ func TestReadRefusesAFileItCannotParse(t *testing.T) {
 	dir := t.TempDir()
 	for name, body := range map[string]string{
 		"a line that does not parse": "{]\n",
+		"a number that is no text":   `{"format":5319008.5}`,
+		"a field named by a value":   `{"5319008":1}`,
+		"a format that is a value":   `{"format":"5319008"}`,
 		"a field it does not know":   `{"format":"` + Format + `","commit":"` + commit + `","target":"t","binary":"b","later":1}`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -98,8 +101,8 @@ func TestReadRefusesAFileItCannotParse(t *testing.T) {
 			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := Read(path); err == nil || !strings.Contains(err.Error(), path) {
-				t.Fatalf("the refusal is %v, want one that names %s", err, path)
+			if _, err := Read(path); err == nil || !strings.Contains(err.Error(), path) || strings.Contains(err.Error(), "5319008") {
+				t.Fatalf("the refusal is %v, want one that names %s and quotes nothing it holds", err, path)
 			}
 		})
 	}
