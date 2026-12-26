@@ -485,7 +485,7 @@ func TestAServedDatabaseHoldsBackTheNewestBaselineUntilItsOptionalIndexIsBuilt(t
 					t.Fatalf("%s: check the versions: %v", when, err)
 				}
 				if !slices.Equal(check.Pending, wantPending) {
-					t.Errorf("%s: /readyz's and envoy-dispatch versions' pending files = %v, want %v", when, check.Pending, wantPending)
+					t.Errorf("%s: CheckVersions' pending files = %v, want %v", when, check.Pending, wantPending)
 				}
 			}
 			if err := store.MigrateForServing(ctx); err != nil {
@@ -538,7 +538,7 @@ func TestAServedDatabaseHoldsBackTheNewestBaselineUntilItsOptionalIndexIsBuilt(t
 				_ = holder.Rollback(ctx)
 				testwait.Receive(t, "the deferred build to stop", done)
 			}()
-			waitForQueuedLock(t, store, "server_processes", "ShareUpdateExclusiveLock")
+			waitForQueuedLock(t, store, deferredIndexKey, "server_processes", "ShareUpdateExclusiveLock")
 			if recorded := recordedSet(t, store); !recorded[optional] || recorded[heldOptional] || !recorded[newest.Version] {
 				t.Errorf("while the later build is held schema_migrations records %d: %t, %d: %t, %d: %t; want the covered build and baseline only", optional, recorded[optional], heldOptional, recorded[heldOptional], newest.Version, recorded[newest.Version])
 			}
