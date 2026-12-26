@@ -255,9 +255,11 @@ func TestPreparedTaskStartsAfterItsPriorResultAndKeepsDistinctInputs(t *testing.
 	for _, tc := range []struct {
 		name     string
 		previous bool
+		swapped  bool
 	}{
 		{name: "a prior completed step keeps its identity and result", previous: true},
 		{name: "final work and implementation use their own heads"},
+		{name: "refuse the right heads on the wrong imported attempts", swapped: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			input := dispatch.TaskWorkflowImport{Plan: &dispatch.TaskImportPlan{Tasks: []dispatch.TaskImportPlanTask{
@@ -274,7 +276,18 @@ func TestPreparedTaskStartsAfterItsPriorResultAndKeepsDistinctInputs(t *testing.
 			}
 			heads := map[string]string{"i": inherited, "r": implementation, "work:r": checked}
 			pull := dispatch.PreparedPull{Repository: repo, Number: 47, Head: prepared}
-			if err := attachImportedPreparedPlacement(issue, "team", importID, 2, &input, definitions[3], definitions, heads, pull, tc.previous); err != nil {
+			if tc.swapped {
+				input.Attempts[1].Report.Commit = checked
+				input.Attempts[2].Report.Commit = implementation
+			}
+			err := attachImportedPreparedPlacement(issue, "team", importID, 2, &input, definitions[3], definitions, heads, pull, tc.previous)
+			if tc.swapped {
+				if err == nil || selectedPreparedAttempt(&input, "d") != nil {
+					t.Fatalf("the wrong attempts supplied prepared placement: %v", err)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatalf("prepare the saved next join: %v", err)
 			}
 			got := selectedPreparedAttempt(&input, "d")

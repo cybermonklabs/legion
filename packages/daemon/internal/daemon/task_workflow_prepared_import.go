@@ -384,7 +384,7 @@ func importedPreparedInputs(input *dispatch.TaskWorkflowImport, task legacyTaskD
 		}
 		d := defs[id]
 		key := d.LegacyTask
-		if work := "work:" + key; positions[key] > 1 && heads[work] == source.Report.Commit && heads[work] != "" {
+		if work := "work:" + key; positions[key] > 1 && d.Type != "implementation" && d.Role != "implementer" && heads[work] != "" {
 			key = work
 		}
 		if head := heads[key]; head != "" {
