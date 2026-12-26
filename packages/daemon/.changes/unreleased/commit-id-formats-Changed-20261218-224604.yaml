@@ -26,6 +26,9 @@ body: >-
   The sleep census records one pod-wait rig site and fifteen live role-holder sites.
   Rollback archives of removed task writes carry row and truncate fences. The legacy boot fixture
   seeds its historical schema without reading current plan fields.
+  The claim-store test double preserves independently recorded partial steps through ordinary
+  claim writes. Saved-session hook tests observe registration and readiness before delivery,
+  and wait-news tests end a wait only on its session's matching receipt.
 time: 2026-12-18T22:46:04Z
 custom:
     Issue: commit-id-formats

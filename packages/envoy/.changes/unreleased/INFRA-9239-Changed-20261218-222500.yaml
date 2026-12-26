@@ -33,8 +33,8 @@ body: |-
   Comment-read observation includes the mention cutoff predicate on both APIs while retaining
   read-only and writer-equivalence checks. The down-file schema walk runs each rollback as one
   query so ordinary multi-statement scripts retain their transaction. Merge readiness tests retain
-  complete App-qualified check-run evidence. Script-runner tests declare their pinned extractor and
-  distinguish archive-pin refusals from bootstrap failures.
+  complete App-qualified check-run evidence. Script-runner tests require their declared pinned
+  extractor to be executable and distinguish archive-pin refusals from bootstrap failures.
 time: 2026-12-18T22:25:00Z
 custom:
   Issue: INFRA-9239
