@@ -1102,5 +1102,88 @@ class LeaveOutGateTest(unittest.TestCase):
                 self.assertEqual(self.records, {})
 
 
+    def _check_copy_tuning_attribution(self, expected_judge):
+        self.version_three()
+        index = f"/api/v1/issues/{ISSUE}/artifacts"
+        query_set = read_set(self.client.routes[f"{index}/set-v3-jsonl-gz/versions/1"], ISSUE)
+        prompt = JudgePrompt.parse(PROMPT)
+        primary = Judge(OTHER_MODEL, prompt)
+        second = Judge("kimi-k3.1-pro", prompt)
+        self.client.routes[index].extend([
+            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"},
+            {"kind": "file", "slug": "second-judgments", "name": second.filename, "versions": [{"number": 1}]},
+        ])
+        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
+        tuning, held = self.tuning[-1], self.held[2]
+        reason = "synthetic private judgment reason"
+
+        def judgment(judge, qid, key, grade):
+            row = {"query": qid, "item": key, "grade": grade, "model": judge.model, "prompt": prompt.hash,
+                   "at": header(3)["frozen_at"]}
+            if grade is None:
+                row["refused"] = reason
+            return row
+
+        local = self.root / "primary-judgments.jsonl"
+        local.write_text("".join(
+            json.dumps(judgment(primary, query.id, key, None if (query.id, key) in ((tuning, ITEM), (held, ITEM))
+                                else grade)) + "\n"
+            for query in query_set.queries for key, grade in query.pool.items()), encoding="utf-8")
+        self.client.routes[f"{index}/second-judgments/versions/1"] = (
+            "".join(json.dumps(judgment(second, qid, ITEM, None)) + "\n" for qid in (tuning, held)).encode())
+        copy_run = copy_run_test.copy_run
+        direct, output = [], []
+
+        def score(argv, **_):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                status = main([*argv[2:], "--no-judge", "--judgments", str(local), "--cache", str(self.root / "cache")])
+            direct.extend(out.getvalue().splitlines())
+            self.assertEqual(err.getvalue(), "")
+            return SimpleNamespace(returncode=status, stdout=out.getvalue())
+
+        spec = {"set": {"issue": ISSUE}, "models_under_test": ["none"], "dry_run": None,
+                "judge_model": primary.model, "second_judge": second.model,
+                "gate": {"issue": CHANGE, "aim": ["short"], "change": "change", "main": "main", "steps": {}}}
+        builds = [{"name": "main", "commit": "c" * 40}, {"name": "change", "commit": COMMIT}]
+        status = copy_run._score_runs(spec, builds, query_set, self.paths, None, SimpleNamespace(run=score),
+                                      output.append, public=copy_run.PublicOutput(output.append))
+        self.assertEqual(status, 0, direct)
+        self.assertEqual(output[-1:], ["Gate verdict: pass"])
+        self.assertIn("  refused pairs, held-out: 2", direct)
+        direct_attribution = [line.strip() for line in direct if line.lstrip().startswith("refused tuning pair ")]
+        self.assertIn(f"refused tuning pair {tuning}|{ITEM} ({expected_judge})", direct_attribution)
+        prefix = "Tuning judgment: "
+        records = [json.loads(line.removeprefix(prefix)) for line in output if line.startswith(prefix)]
+        self.assertIn({"result": "refused", "judge": expected_judge, "query_id": tuning, "item_key": ITEM}, records,
+                      f"direct scorer: {direct_attribution!r}\nprotected copy: {output!r}")
+        self.assertNotIn(held, "\n".join(output))
+        self.assertNotIn(reason, "\n".join(output))
+
+    def test_v3_copy_reports_primary_judge_tuning_attribution(self):
+        self._check_copy_tuning_attribution(OTHER_MODEL)
+
+    def test_v3_copy_reports_second_judge_tuning_attribution(self):
+        self._check_copy_tuning_attribution("kimi-k3.1-pro")
+
+    def test_v3_copy_refuses_unchecked_tuning_judgment_rows(self):
+        copy_run = copy_run_test.copy_run
+        tuning, held = self.tuning[-1], self.held[2]
+        private = "synthetic private judgment reason"
+        valid = {"result": "refused", "judge": OTHER_MODEL, "query_id": tuning, "item_key": ITEM}
+        for row in (valid | {"query_id": held}, valid | {"reason": private}, valid | {"item_key": private},
+                    valid | {"judge": private}):
+            with self.subTest(fields=tuple(row)):
+                stdout = f"Tuning judgment: {json.dumps(valid)}\nTuning judgment: {json.dumps(row)}\nGate verdict: pass\n"
+                runner = SimpleNamespace(run=lambda *_, **__: SimpleNamespace(returncode=0, stdout=stdout))
+                output = []
+                with self.assertRaises(copy_run.PublicRefused) as refusal:
+                    copy_run._score(["gate"], runner, output.append, public=copy_run.PublicOutput(output.append),
+                                    tuning_ids={tuning})
+                self.assertEqual(output, [])
+                self.assertNotIn(private, str(refusal.exception))
+                self.assertNotIn(held, str(refusal.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

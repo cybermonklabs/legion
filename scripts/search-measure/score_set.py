@@ -240,8 +240,8 @@ class _Scoring:
     late_count: int
     unknown_dates: set[str]
 
-    def print_judging(self, query_set, seed, *, production=False):
-        self.judged.report(query_set, production=production)
+    def print_judging(self, query_set, seed, *, production=False, structured_tuning=False):
+        self.judged.report(query_set, production=production, structured_tuning=structured_tuning)
         if not production:
             PublicOutput(print).line(message("{}, 95% intervals", bootstrap_summary(query_set.version, seed)))
 
@@ -730,7 +730,7 @@ def _gate(args):
                           leave_out=leave_out_numbers)
     _upload_gate_runs(args, whole, steps, whole_paths, step_paths)
     save_record(target, record, protected=blind_gate)
-    scoring.print_judging(scoring_set, args.seed)
+    scoring.print_judging(scoring_set, args.seed, structured_tuning=args.copy_tuning_judgments)
     print_aims(first, record["gate_runs"])
     if named != first:
         names = join(choice(name, CLASSES) for name in named) if named else phrase("none")
@@ -845,6 +845,7 @@ def main(argv=None):
     gate.add_argument("--change-keywords", type=Path)
     gate.add_argument("--step", action="append", metavar="NAME=FULL,KEYWORDS", default=[])
     gate.add_argument("--dry-run", action="store_true")
+    gate.add_argument("--copy-tuning-judgments", action="store_true", help=argparse.SUPPRESS)
     gate.add_argument("--record-issue")
     gate.add_argument("--items", type=Path)
     gate.add_argument("--judgments", type=Path, help="use extra grades from a local judgments file")

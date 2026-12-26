@@ -634,6 +634,8 @@ After the Job, the command rebuilds both saved runs for each build under `TMPDIR
 It refuses a run that is missing a query or a mode.
 On a seeded run it passes the framed item text to `score_set.py` in a temporary file.
 Without either comparison, it prints the scores, including nDCG@10, for both modes of each build.
+A gate or dry run on set version 3 or later prints a `Tuning judgment: ` JSON line for each refused or unjudged tuning pair with valid identifiers.
+Each line carries `result`, `judge`, `query_id`, and `item_key`.
 Saved answers go to the set's issue. They carry identifiers and ranks, not item or query text.
 
 The command prints the name of the JSON run record on `record_issue`.

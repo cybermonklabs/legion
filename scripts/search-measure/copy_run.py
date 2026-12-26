@@ -38,8 +38,8 @@ from copy_token import DEFAULT_PERIOD
 from dispatch_read import SEARCH_QUALITY_VERSION, DispatchRefused, ReadOnlyDispatch
 from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, require_issue, write_artifact
 from quality_gate import aimed_classes, check_step_name, gate_scoring_set, resolve_leave_out, start_check
-from quality_output import PublicOutput, choice, commit, fields, fingerprint, join, message, model
-from quality_output import phrase, position, token
+from quality_output import (TUNING_JUDGMENT_PREFIX, PublicOutput, choice, commit, fields, fingerprint, join, message,
+                            model, phrase, position, token, tuning_judgment_line)
 from quality_score import TOP, ScoreRefused
 from quality_set import (CLASSES, REFERENCE_SET_ISSUE, Diagnostic, PrivateArgumentParser, SetRefused,
                          decode_worker_failure, format_diagnostic, item_key, with_diagnostics)
@@ -1080,16 +1080,37 @@ def write_seeded_items(records, path, *, seeded):
     return path
 
 
-def _score(argv, runner, out, *, public=None):
+def _copy_tuning_judgments(lines, tuning_ids):
+    judgments = []
+    for line in lines:
+        if not line.startswith(TUNING_JUDGMENT_PREFIX):
+            continue
+        try:
+            row = json.loads(line.removeprefix(TUNING_JUDGMENT_PREFIX))
+            checked = tuning_judgment_line(**row)
+        except (TypeError, ValueError, RecursionError):
+            raise PublicRefused(phrase("invalid tuning judgment from scorer")) from None
+        if row["query_id"] not in tuning_ids:
+            raise PublicRefused(phrase("scorer judgment does not name a tuning query"))
+        judgments.append(checked)
+    return judgments
+
+
+def _score(argv, runner, out, *, public=None, tuning_ids=()):
     private_io = {"stderr": subprocess.PIPE, "errors": "replace"} if public is not None else {}
+    if public is not None:
+        argv = [argv[0], "--copy-tuning-judgments", *argv[1:]]
     result = runner.run([sys.executable, str(HERE / "score_set.py"), *argv],
                         stdout=subprocess.PIPE, text=True, **private_io)
     stdout = (result.stdout or "").rstrip()
+    lines = stdout.splitlines()
     verdict = "Dry run" if "--dry-run" in argv else "Gate"
-    failed = result.returncode == 1 and stdout.splitlines()[-1:] == [f"{verdict} verdict: fail"]
+    failed = result.returncode == 1 and lines[-1:] == [f"{verdict} verdict: fail"]
     if public is not None:
         if failed or result.returncode == 0:
-            if failed or stdout.splitlines()[-1:] == [f"{verdict} verdict: pass"]:
+            for judgment in _copy_tuning_judgments(lines, tuning_ids):
+                public.line(judgment)
+            if failed or lines[-1:] == [f"{verdict} verdict: pass"]:
                 public.line(message("{} verdict: {}", choice(verdict, ("Dry run", "Gate")),
                                     phrase("fail") if failed else phrase("pass")))
             else:
@@ -1110,6 +1131,7 @@ def _score(argv, runner, out, *, public=None):
 def _score_runs(spec, builds, query_set, paths, items, runner, out, *, public=None):
     if not paths:
         return 0
+    tuning_ids = {query.id for query in query_set.queries if not query.held_out} if public is not None else ()
     by_name = {build["name"]: build for build in builds}
     shared = ["--set-issue", spec["set"]["issue"]]
     for model in spec["models_under_test"]:
@@ -1136,7 +1158,7 @@ def _score_runs(spec, builds, query_set, paths, items, runner, out, *, public=No
             argv += ["--step", f"{step}={paths[name, 'full']},{paths[name, 'keywords_only']}"]
         if field == "dry_run":
             argv += ["--dry-run", "--record-issue", spec["record_issue"]]
-        status = max(status, _score(argv, runner, out, public=public))
+        status = max(status, _score(argv, runner, out, public=public, tuning_ids=tuning_ids))
     if spec["gate"] is None and spec["dry_run"] is None:
         for index, build in enumerate(builds, 1):
             name = build["name"]

@@ -20,7 +20,8 @@ from dispatch_read import NoRedirect, SEARCH_USER_AGENT
 from quality_dispatch import write_artifact
 from quality_run import read_search_token, standing_request, valid_server_url
 from quality_score import TOP, ScoreRefused, merge_candidate, weighted_kappa
-from quality_output import OutputRefused, PublicOutput, choice, fields, message, model as public_model, phrase, prompt_hash
+from quality_output import (OutputRefused, PublicOutput, choice, fields, message, model as public_model, phrase,
+                            prompt_hash, tuning_judgment_line)
 from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, diagnostic_id, diagnostic_item_key, item_key,
                          jsonl_object_lines, with_diagnostics)
 
@@ -544,7 +545,7 @@ class JudgingResult:
                       refused=sum(qid in query_ids for _, qid, _ in self.refused),
                       second_model=public_model(self.second_model, "--second-judge"), agreement=self.agreement)
 
-    def report(self, query_set, *, production=False):
+    def report(self, query_set, *, production=False, structured_tuning=False):
         query_ids = {query.id for query in query_set.queries}
         reasons = {
             label: {pair: reason for pair, reason in rows.items() if pair[1] in query_ids}
@@ -566,6 +567,12 @@ class JudgingResult:
                     out.line(message("  {} tuning pair {}|{} ({})", label,
                                      diagnostic_id(qid, blind_gate=True, query_ids=tuning),
                                      diagnostic_item_key(key), public_model(judge)))
+                    if structured_tuning:
+                        try:
+                            line = tuning_judgment_line(result=category, judge=judge, query_id=qid, item_key=key)
+                        except OutputRefused:
+                            continue
+                        out.line(line)
             out.line(message("second judge {}: {}", public_model(self.second_model, "--second-judge"), self.agreement))
             return
         print(f"Judge {self.judge_id}: {self.calls} judge calls; "

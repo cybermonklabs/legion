@@ -16,6 +16,7 @@ class _Text(str):
 
 
 KNOWN_JUDGES = frozenset(("claude-opus-5-5", "openai/gpt-6.2-sol", "kimi-k3.1-pro"))
+TUNING_JUDGMENT_PREFIX = _Text("Tuning judgment: ")
 _ROLES = frozenset(("build", "run", "step", "source", "cases file", "item", "row"))
 _UUID = r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}"
 _ISSUE = r"[A-Z][A-Z0-9]*-[0-9]+"
@@ -155,3 +156,10 @@ class PublicOutput:
         if isinstance(value, (list, tuple)):
             return [cls._record(child) for child in value]
         return _scalar(value)
+
+
+def tuning_judgment_line(*, result, judge, query_id, item_key):
+    """Encode a tuning failure using a closed schema and checked coordinates."""
+    row = fields(result=choice(result, ("unjudged", "refused"), "judgment result"), judge=model(judge),
+                 query_id=token(query_id, "query ID", "query_id"), item_key=token(item_key, "item key", "item"))
+    return message("{}{}", TUNING_JUDGMENT_PREFIX, PublicOutput().json(row))
