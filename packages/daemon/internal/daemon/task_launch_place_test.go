@@ -645,6 +645,69 @@ func TestANextAttemptInAnotherPlaceStartsThereAndNotInTheLiveSession(t *testing.
 	}
 }
 
+func TestANextAttemptInTheSameCopyDoesNotReuseASessionInAnotherRepository(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store, r.sup.deps.TaskClaim = st, st, st.HasTaskClaim
+	r.sup.deps.Specs = specs{stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners}
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	firstPlace := report.Placement{Workspace: "worktree", PlaceKey: custodyTestIssue + "/build",
+		Repository: "acme/widgets", Revision: placedRevision}
+	nextPlace := firstPlace
+	nextPlace.Repository = "acme/other"
+	client := &placedAttemptsClient{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun},
+		issue: custodyTestIssue, first: firstPlace, next: nextPlace, sessions: map[string]string{}}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion",
+		outbox: &outbox{supervisor: r.sup}}
+	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+	first := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
+		Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Workspace: &firstPlace.Workspace, Repository: firstPlace.Repository}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{first}}
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	saved, found, err := st.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, first.ID)
+	if err != nil || !found || saved.ProcessGeneration == 0 {
+		t.Fatalf("first launch = %+v, found %t, error %v; want a bound process", saved, found, err)
+	}
+	m, unpin, exists, err := r.sup.MachineOf(ctx, saved.Claim)
+	if err != nil || !exists {
+		t.Fatalf("first claim exists = %t, error %v", exists, err)
+	}
+	defer unpin()
+	r.conns.Register(saved.Claim, fake.NewConn())
+	r.sayReady(saved.Claim, m)
+	live := m.View().Claim
+	if live.State != supervise.StateReady || live.Session == "" {
+		t.Fatalf("first claim state = %s, session = %q; want a ready live session", live.State, live.Session)
+	}
+	first.Current = false
+	first.Launches = []dispatch.WorkflowLaunch{{Number: saved.Launch, Session: live.Session, Placement: &firstPlace}}
+	next := dispatch.WorkflowAttempt{ID: nextPlacedAttempt, TaskKey: slot.Key, TeamRun: take.TeamRun, Previous: first.ID, Current: true,
+		Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Workspace: &nextPlace.Workspace, Repository: nextPlace.Repository}}
+	slot.Attempt, slot.ReadinessRevision = next.ID, 7
+	snapshot.Attempts = []dispatch.WorkflowAttempt{first, next}
+	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.nextSessions) == 0 || slices.ContainsFunc(client.nextSessions, func(session string) bool { return session != "" }) {
+		t.Fatalf("next launch confirmations = %q; want confirmation without the live session in %s", client.nextSessions, firstPlace.Repository)
+	}
+}
+
 const earlierArchitectAttempt = "1c9a8f3b-2d47-4a16-8f0e-7b5c3d9a1e60"
 
 type architectPlacedClient struct {
