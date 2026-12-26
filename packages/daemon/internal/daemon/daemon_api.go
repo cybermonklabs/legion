@@ -91,6 +91,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		keeper = newControllerKeeper(s.supervisor.ctx, s.supervisor, p.project, p.controllerRetry, cfg.ControllerTurnBound, s.log)
 		keeper.release = p.release
 		keeper.recordLaunchesIn(s.runtime, st)
+		keeper.ticks = p.keeperTicks
 	}
 	var issuePods runtime.IssuePodReader
 	if reader, ok := s.runtime.(runtime.IssuePodReader); ok {

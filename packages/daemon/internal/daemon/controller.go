@@ -41,6 +41,7 @@ type controllerKeeper struct {
 	confirm                func(ctx context.Context, c supervise.Claim) error
 	launchProfile          func(ctx context.Context, token claim.Token, generation uint64) (string, error)
 	sameProfile            uint64
+	ticks                  <-chan time.Time
 }
 
 func newControllerKeeper(ctx context.Context, sup *supervisor, project string, retryFirst, turnBound time.Duration, log *slog.Logger) *controllerKeeper {
@@ -71,8 +72,12 @@ func (k *controllerKeeper) recordLaunchesIn(rt runtime.Runtime, st *store.Store)
 func (k *controllerKeeper) token() claim.Token { return claim.ControllerToken(k.project) }
 
 func (k *controllerKeeper) run(ctx context.Context, every time.Duration) {
-	ticker := time.NewTicker(every)
-	defer ticker.Stop()
+	ticks := k.ticks
+	if ticks == nil {
+		ticker := time.NewTicker(every)
+		defer ticker.Stop()
+		ticks = ticker.C
+	}
 	for {
 		if err := k.keep(); err != nil && ctx.Err() == nil {
 			k.log.Error("controller: keep the daemon's controller running", "claim", k.token(), "error", err)
@@ -80,7 +85,7 @@ func (k *controllerKeeper) run(ctx context.Context, every time.Duration) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-ticks:
 		}
 	}
 }

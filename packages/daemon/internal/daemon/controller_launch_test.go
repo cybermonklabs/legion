@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -196,21 +197,30 @@ func controllerSpawns(rt *fake.Runtime, token claim.Token) int {
 	return spawns
 }
 
-func awaitSweeps(t *testing.T, rt *fake.Runtime, sweeps int) {
+func awaitOrphanSweeps(t *testing.T, rt *fake.Runtime, n int) {
 	t.Helper()
 	swept := func() int {
-		n := 0
+		runs := 0
 		for _, call := range rt.CallsOf("ReconcileOrphans") {
 			if call.Grace == orphanGrace {
-				n++
+				runs++
 			}
 		}
-		return n
+		return runs
 	}
-	before := swept()
-	testwait.Eventually(t, fmt.Sprintf("the orphan sweep to run %d more times", sweeps), func() bool {
-		return swept() >= before+sweeps
+	seen := swept()
+	testwait.Eventually(t, fmt.Sprintf("%d more runs of the orphan sweep", n), func() bool {
+		return swept() >= seen+n
 	})
+}
+
+func sendKeeperTick(t *testing.T, ticks chan<- time.Time) {
+	t.Helper()
+	select {
+	case ticks <- time.Now():
+	case <-testwait.Context(t).Done():
+		t.Fatal("the controller keeper's loop stopped taking its ticks: no pass took one before the test binary's deadline")
+	}
 }
 
 func TestForgetSessionLetsTheControllerKeeperSpawnFresh(t *testing.T) {
@@ -339,7 +349,8 @@ func TestARestartedDaemonReadoptsItsControllerAndLaunchesNoSecond(t *testing.T) 
 	cfg := testConfig(t)
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	rt := fake.NewRuntime()
-	o := fakeRuntime(rt, &built{})
+	var record built
+	o := fakeRuntime(rt, &record)
 	o.orphanSweep = 50 * time.Millisecond
 	d := startDaemon(t, cfg, o)
 	project, err := claim.ProjectToken(cfg.Project)
@@ -354,11 +365,20 @@ func TestARestartedDaemonReadoptsItsControllerAndLaunchesNoSecond(t *testing.T) 
 	d.stop()
 
 	rebindHeldPorts(t, &cfg)
+	ticks := make(chan time.Time)
+	o.keeperTicks = ticks
 	d = startDaemon(t, cfg, o)
 	testwait.Eventually(t, "the restarted daemon to supervise its controller's claim", func() bool {
 		return d.claim(token).State == string(supervise.StateLaunching)
 	})
-	awaitSweeps(t, rt, 5)
+	for range 6 {
+		sendKeeperTick(t, ticks)
+	}
+	awaitOrphanSweeps(t, rt, 6)
+	record.mu.Lock()
+	listener := record.conns.(*stream.Listener)
+	record.mu.Unlock()
+	testwait.Receive(t, "the controller's machine to decide every event posted to it", listener.Drain(token))
 	if spawns := controllerSpawns(rt, token); spawns != 1 {
 		t.Fatalf("the controller was spawned %d times across the restart, want once", spawns)
 	}
@@ -393,7 +413,7 @@ func TestADaemonSwitchedBackToTheOperatorStopsItsControllersClaim(t *testing.T) 
 	if !released {
 		t.Fatalf("the operator's daemon never released the controller's process; runtime calls %+v", rt.Calls())
 	}
-	awaitSweeps(t, rt, 5)
+	awaitOrphanSweeps(t, rt, 6)
 	if spawns := controllerSpawns(rt, token); spawns != 1 {
 		t.Fatalf("the controller was spawned %d times across the switch, want once", spawns)
 	}
@@ -630,7 +650,7 @@ func TestASwitchedBackDaemonNeverLaunchesAControllerLaunchACrashCutShort(t *test
 	if state := d.claim(token).State; state != string(supervise.StateRetired) {
 		t.Fatalf("the controller launch a crash cut short is %s once the operator's daemon booted, want retired", state)
 	}
-	awaitSweeps(t, rt, 5)
+	awaitOrphanSweeps(t, rt, 6)
 	if spawns := controllerSpawns(rt, token); spawns != 0 {
 		t.Fatalf("the operator's daemon spawned the controller %d times, want none", spawns)
 	}

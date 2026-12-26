@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type answeringBroker struct {
@@ -115,11 +116,19 @@ func (r *firedRenewals) fire() {
 type renewingRegistrar struct {
 	client   *cipher.Client
 	renewals *firedRenewals
+	stopping func()
 }
 
 func (r renewingRegistrar) KeepPodSession(ctx context.Context, s supervise.PodSession) (func(), error) {
 	s.After = r.renewals.after
-	return brokerRegistrar{client: r.client}.KeepPodSession(ctx, s)
+	stop, err := brokerRegistrar{client: r.client}.KeepPodSession(ctx, s)
+	if err != nil || r.stopping == nil {
+		return stop, err
+	}
+	return func() {
+		r.stopping()
+		stop()
+	}, nil
 }
 
 func (r renewingRegistrar) ReleasePodSessions(ctx context.Context, names []string) error {
@@ -134,7 +143,6 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 		thumbprint = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
 		bootToken  = "boot-stopwait"
 		rpc        = 5 * time.Second
-		hold       = 300 * time.Millisecond
 	)
 	var waitingOnStep, leftStep atomic.Int64
 	var renewalArrived, parkedAtRenewal atomic.Bool
@@ -144,6 +152,9 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 			renewalArrived.Store(true)
 		}
 	}}
+	stopEntered := make(chan struct{})
+	var suspending atomic.Bool
+	var enteredOnce sync.Once
 	server := httptest.NewServer(broker)
 	defer server.Close()
 	tokenFile := filepath.Join(t.TempDir(), "token")
@@ -183,6 +194,11 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 		Registrar: renewingRegistrar{
 			client:   &cipher.Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile, Log: quietLogger()},
 			renewals: renewals,
+			stopping: func() {
+				if suspending.Load() {
+					enteredOnce.Do(func() { close(stopEntered) })
+				}
+			},
 		},
 		RefreshGate: supervise.NewRefreshGate(0),
 	}
@@ -266,9 +282,7 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 					held <- frame.ID
 					<-answer
 					send(shimwire.ToolExecutionStart{ToolCallID: "call-1", ToolName: "bash"})
-					for deadline := time.Now().Add(rpc); waitingOnStep.Load() == 0 && time.Now().Before(deadline); {
-						time.Sleep(5 * time.Millisecond)
-					}
+					testwait.Holds(rpc, testwait.Poll, func() bool { return waitingOnStep.Load() != 0 })
 					send(shimwire.ToolExecutionEnd{ToolCallID: "call-1", ToolName: "bash"})
 					answeredAt.Store(time.Now().UnixNano())
 				}
@@ -304,11 +318,12 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 
 	stopped := make(chan time.Duration, 1)
 	stopStart := time.Now()
+	suspending.Store(true)
 	go func() {
 		_ = machine.Handle(ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator})
 		stopped <- time.Since(stopStart)
 	}()
-	time.Sleep(hold)
+	testwait.Receive(t, "the stopping decision to stop the registration while it holds the machine's lock", stopEntered)
 	close(answer)
 	var waited time.Duration
 	select {
