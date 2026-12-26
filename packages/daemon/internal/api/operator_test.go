@@ -332,16 +332,16 @@ func TestTheOperatorsRetryRelaunchesAFailedClaimOnItsKeptSessionWithFreshBudgets
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	h.ready(architectToken, "ses_architect", 1)
-	refused := architectLaunchRefusal()
-	h.runtime.ScriptResume(refused, refused)
+	h.runtime.ScriptResume(fake.SpawnResult{Err: architectPromptRefusal()})
 	machine, _ := h.supervisor.Machine(architectToken)
 	gone := runtime.Observation{Locator: *machine.Claim().Locator, Kind: runtime.Gone}
 	if err := machine.Handle(h.ctx, supervise.RuntimeObservation{Observation: gone}); err == nil {
 		t.Fatal("the relaunches the runtime refused answered no error")
 	}
 	failed := h.stored(architectToken)
-	if failed.State != supervise.StateFailed || failed.Budgets == (supervise.Budgets{}) || failed.SessionFile != "/sessions/ses_architect.jsonl" {
-		t.Fatalf("stored %+v, want the architect failed with a budget charged and its session file kept", failed)
+	if failed.State != supervise.StateFailed || failed.Budgets != (supervise.Budgets{LaunchFailures: 1}) ||
+		failed.SessionFile != "/sessions/ses_architect.jsonl" {
+		t.Fatalf("stored %+v, want the architect failed on the launch failure its death charged, with its session file kept", failed)
 	}
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/retry", nil)
@@ -377,8 +377,7 @@ func TestForgetSessionLetsTheOperatorRetryAFailedArchitectWithAFreshSpawn(t *tes
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	h.ready(architectToken, "ses_architect", 1)
-	refused := architectLaunchRefusal()
-	h.runtime.ScriptResume(refused, refused)
+	h.runtime.ScriptResume(fake.SpawnResult{Err: architectPromptRefusal()})
 	machine, _ := h.supervisor.Machine(architectToken)
 	if err := machine.Handle(h.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *machine.Claim().Locator, Kind: runtime.Gone,
@@ -1447,8 +1446,7 @@ func TestEveryOperatorAnswerAboutOneClaimCarriesItsStoredStep(t *testing.T) {
 
 	failArchitect := func() {
 		t.Helper()
-		refused := architectLaunchRefusal()
-		h.runtime.ScriptResume(refused, refused)
+		h.runtime.ScriptResume(fake.SpawnResult{Err: architectPromptRefusal()})
 		locator := m.Claim().Locator
 		if locator == nil {
 			t.Fatalf("the architect records no process, and this step fails it through the one it runs")

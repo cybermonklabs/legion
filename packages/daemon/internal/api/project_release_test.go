@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -191,8 +192,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 			h, released := projectReleaseHarness(t)
 			h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 			h.ready(architectToken, "ses_architect", 1)
-			refused := architectLaunchRefusal()
-			h.runtime.ScriptResume(refused, refused)
+			h.runtime.ScriptResume(fake.SpawnResult{Err: architectPromptRefusal()})
 			machine, _ := h.supervisor.Machine(architectToken)
 			gone := runtime.Observation{Locator: *machine.Claim().Locator, Kind: runtime.Gone}
 			if err := machine.Handle(h.ctx, supervise.RuntimeObservation{Observation: gone}); err == nil {
