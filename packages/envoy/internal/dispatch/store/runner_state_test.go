@@ -47,9 +47,7 @@ func TestRunnerPinsStringSyntaxAfterAnEarlierMigrationChangesIt(t *testing.T) {
 		"migrations/0003_things_note.up.sql": note,
 	}
 	runner := storeWithPool(t, url, poolOf(1))
-	if err := runner.migrate(ctx, set); err != nil {
-		t.Fatalf("migrate the set: %v", err)
-	}
+	applyBelowGuard(t, runner, set)
 	var updated int
 	if err := store.Pool.QueryRow(ctx, "select count(*) from things where id < 0").Scan(&updated); err != nil {
 		t.Fatal(err)
@@ -153,20 +151,21 @@ func TestRunnerResolvesNamesAfterStoredCodeChangesTheSession(t *testing.T) {
 				t.Errorf("the relfilenode of things went from %d to %d: Postgres rewrote the table", before, after)
 			}
 
-			_, controlURL := database()
-			control := storeWithPool(t, controlURL, poolOf(1))
-			controlWrite := &fstest.MapFile{Data: []byte(
-				"create table public.sp_capture (value text); " + row.write +
-					"; insert into public.sp_capture (value) select " + row.read)}
-			if err := control.migrate(ctx, fstest.MapFS{"migrations/0001_things.up.sql": base, "migrations/0002_stored_code.up.sql": controlWrite}); err != nil {
-				t.Fatalf("control: migrate 0002 alone: %v", err)
+			controlStore, _ := database()
+			tx, err := controlStore.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("control: begin: %v", err)
+			}
+			t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+			if _, err := tx.Exec(ctx, "set local session_authorization to default; set local role to default; set local search_path to default; "+row.write); err != nil {
+				t.Fatalf("control: run 0002's write: %v", err)
 			}
 			var value string
-			if err := control.Pool.QueryRow(ctx, "select value from public.sp_capture").Scan(&value); err != nil {
-				t.Fatalf("control: read the captured setting: %v", err)
+			if err := tx.QueryRow(ctx, "select "+row.read).Scan(&value); err != nil {
+				t.Fatalf("control: read the changed setting: %v", err)
 			}
 			if value != row.changed {
-				t.Errorf("control: 0002 captured %q, want %q: the stored code did not change the session, so the row proves nothing", value, row.changed)
+				t.Errorf("control: 0002's write left %q, want %q: the stored code did not change the session, so the row proves nothing", value, row.changed)
 			}
 		})
 	}

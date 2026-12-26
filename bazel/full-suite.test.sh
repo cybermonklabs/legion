@@ -38,4 +38,19 @@ if full_suite_resource_args "$fixture"; then
   echo 'accepted missing cpu.max' >&2
   exit 1
 fi
-printf 'full-suite cgroup resource tests passed\n'
+
+base=1111111111111111111111111111111111111111
+previous=2222222222222222222222222222222222222222
+actual=$(full_suite_base_args "$base" "$previous" /snapshots)
+expected=$'--repo_env=LEGION_BASE_SHA=1111111111111111111111111111111111111111\n--repo_env=LEGION_BASE_KIND=merged-range\n--repo_env=LEGION_PREVIOUS_RELEASE_SHA=2222222222222222222222222222222222222222\n--repo_env=LEGION_BASE_SNAPSHOTS=/snapshots'
+if [[ "$actual" != "$expected" ]]; then
+  printf 'expected:\n%s\ngot:\n%s\n' "$expected" "$actual" >&2
+  exit 1
+fi
+for previous in '' legion-envoy-v45.0.2 222222222222222222222222222222222222222; do
+  if full_suite_base_args "$base" "$previous" /snapshots 2> /dev/null; then
+    printf 'accepted the previous release "%s"\n' "$previous" >&2
+    exit 1
+  fi
+done
+printf 'full-suite cgroup resource and change-base tests passed\n'

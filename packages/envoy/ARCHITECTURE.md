@@ -42,6 +42,25 @@ The three share one module, which pins their dependency versions, and one image;
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
 
+- The release path builds no index on a table larger than 64 MiB: the store's migration runner records the build as owed, and a leased background job of the serving deployment builds it (`internal/dispatch/store/README.md`, "Background index builds").
+  The runner cancels that job's build or drop only where it blocks a relation lock the runner waits for, so a long build goes on across a release that does not need its table.
+  Every build's overdue check reports an index any build declared (`index_build_declarations`), so a roll back to an earlier build still reports an index only a later build declared.
+  The runner's guard measures the relation PostgreSQL resolves for each statement it judges by size right before that statement, and reads that statement's facts from the catalog there; text only classifies statements.
+  Its preflight compares possible earlier effects with each measurement's dependencies, keeping relation-only effects apart from partition and inheritance reach, so unrelated statements do not postpone a refusal until earlier migrations have committed.
+  Mandatory confinement and topology facts are complete even when expression classification is partial; a missing mandatory fact refuses the statement at any size.
+  Possible function definitions and type-name moves within one executing piece are unordered, since source order does not establish branch or loop execution order.
+  Database-backed later-index trials resolve named bodies from their own applied catalog, retaining entry definitions only for calls within the same uncertain piece; offline release ordering remains text-only.
+  A seeded test template restores its dump only where the migration's structured statements require no state outside its transfer contract.
+  Its sidecar preserves original index-attribute names and types with their ordered index and partition-parent structure; the consumer validates that structure and uses supported, collision-safe index-column renames after restore.
+  Missing or mismatched metadata fails closed; only a validated topology that cannot support faithful renames uses database-local cached replay.
+  Role selection, ownership changes, unknown callables, query-function calls and unsupported state normally require a private cluster rather than changing a shared test login's authority.
+  Fixture assertions take the expected restore or private route from migration text and sidecar metadata, so a supported future private corpus is not forced through dump restoration.
+  The fixture alone admits a standalone top-level `SELECT gin_clean_pending_list(...)` that discards the sole call's result and names its index with one nonempty string literal, optionally cast to `regclass`.
+  Only unqualified or `pg_catalog`-qualified function and type names qualify, with no other query clauses, expression wrappers or modifiers.
+  A consumed cleanup count, custom operator-class or operator-family history, and unrecognized extension forms still require private replay.
+  CI judges the migrations a change adds by applying them, through the runner and the guard, to a database migrated from the change's base with a row in every table, and reading the catalog after each statement (the store's `added_migrations*_test` parts): a plain build or `reindex` of an index of the base is refused, a unique key, a primary-key or exclusion constraint, a rewrite, `cluster`, an attach or partition of, a `reindex` and a stored expression that depends on a function outside `pg_catalog` pass only with a reviewed waiver, and a later migration that relies on a marked build's key is refused.
+  A marked build's index is retired, its table renamed or moved to another schema, a column it names renamed or dropped, or its table dropped and created again, only after a release that lists it as no longer owed, which CI's release-order check reads.
+
 - Only required migrations gate readiness.
   Deferred index builds run after the server starts serving, without holding the advisory lock another server needs to prepare its schema.
 

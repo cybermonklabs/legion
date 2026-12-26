@@ -23,9 +23,6 @@ CI_ONLY_DOCKER_MOUNT = (
     '${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"\n'
 )
 SETUP_BAZEL = "./.github/actions/setup-bazel"
-# PR #14239 starts the ci job without the shared repository cache, which it no longer reads.
-# main-cache keeps restoring it, because its own successful run saves it. This one input may
-# differ; every other setting of the step must still match.
 CI_ONLY_SETUP_INPUT = ("restore-repository-cache", "false")
 
 

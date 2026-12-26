@@ -28,6 +28,8 @@ func runSearchIndexBuildOn(ctx context.Context, c clock.Clock, database *store.S
 			return
 		case errors.Is(err, store.ErrSearchIndexBuildHeld):
 			slog.Info(searchIndexBuildHeldLine, "retry", retry.String())
+		case errors.Is(err, store.ErrIndexBuildDeferred):
+			slog.Info(searchIndexBuildDeferredLine, "why", err, "built", built, "retry", retry.String())
 		default:
 			slog.Error(searchIndexBuildFailedLine, "error", err, "built", built, "retry", retry.String())
 		}
@@ -53,4 +55,5 @@ const (
 	searchIndexBuildFailedLine      = "dispatch: the background build of the search indexes failed; trying again later"
 	searchIndexReadyFailedLine      = "dispatch: reading whether the search indexes are built failed; trying the build again"
 	searchIndexesBuiltElsewhereLine = "dispatch: another process built the search indexes; this one builds none"
+	searchIndexBuildDeferredLine    = "dispatch: the background build of the search indexes waits for another session's build of a partial or expression index; trying again later"
 )

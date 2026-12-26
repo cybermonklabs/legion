@@ -395,8 +395,10 @@ sh_binary(
     data = [
         "//packages/envoy/internal/cipher/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/store/cmd/release-order",
         "//packages/envoy/internal/dispatch/telemetry:files_schema_all",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
+        "//packages/envoy/scripts:edited-migrations-step.sh",
     ],
 )
 
@@ -405,14 +407,18 @@ with_tools_test(
     name = "edited_migrations",
     size = "small",
     args = [
+        "packages/envoy/scripts/edited-migrations-step.sh",
         "$(rootpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)",
-        "--base-state",
         "$${TEST_SRCDIR}/$(rlocationpath @envoy_migrations_base//:base)",
+        "$(rootpath //packages/envoy/internal/dispatch/store/cmd/release-order)",
+        "$${TEST_SRCDIR}/$(rlocationpath @previous_release_lists//:base)",
     ],
     data = [
         "//:bazel_pins",
+        "//packages/envoy/internal/dispatch/store/cmd/release-order",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
         "@envoy_migrations_base//:base",
+        "@previous_release_lists//:base",
     ],
     tags = ["x86_64"],
     test = ":edited_migrations_command",

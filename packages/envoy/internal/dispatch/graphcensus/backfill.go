@@ -451,19 +451,18 @@ func analyzeWalkedColumns(ctx context.Context, database *store.Store) error {
 }
 
 type BackfillIndex struct {
-	Name    string
-	Version int
+	Name string
 }
 
 var BackfillIndexes = []BackfillIndex{
-	{Name: "events_artifact_version_number", Version: 20261119020700},
-	{Name: "events_comment_created_id", Version: 20261119020800},
-	{Name: "document_blocks_naming_no_node", Version: 20261119020900},
-	{Name: "block_refs_naming_no_node", Version: 20261119021000},
+	{Name: "events_artifact_version_number"},
+	{Name: "events_comment_created_id"},
+	{Name: "document_blocks_naming_no_node"},
+	{Name: "block_refs_naming_no_node"},
 }
 
 const backfillIndexesNotUsable = `
-	select wanted.place::int, i.indexrelid is not null, current_schema()
+	select wanted.name
 	from unnest($1::text[]) with ordinality as wanted (name, place)
 	left join pg_index i
 		on i.indexrelid = to_regclass(quote_ident(current_schema()) || '.' || quote_ident(wanted.name))
@@ -479,58 +478,15 @@ func requireBackfillIndexes(ctx context.Context, database *store.Store) error {
 	if err != nil {
 		return fmt.Errorf("read whether the indexes the backfill reads through are valid: %w", err)
 	}
-	type unusable struct {
-		place    int
-		invalid  bool
-		inSchema string
-	}
-	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (unusable, error) {
-		var u unusable
-		err := row.Scan(&u.place, &u.invalid, &u.inSchema)
-		return u, err
-	})
+	missing, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return fmt.Errorf("read whether the indexes the backfill reads through are valid: %w", err)
 	}
-	if len(found) == 0 {
+	if len(missing) == 0 {
 		return nil
 	}
-	missing := make([]string, 0, len(found))
-	for _, u := range found {
-		missing = append(missing, BackfillIndexes[u.place-1].Name)
-	}
-	statements := []string{"set search_path to " + pgx.Identifier{found[0].inSchema}.Sanitize() + ";"}
-	for _, u := range found {
-		build, err := backfillIndexRemedy(BackfillIndexes[u.place-1], u.invalid)
-		if err != nil {
-			return fmt.Errorf("refused: the index(es) %s are absent or invalid, and the statements that build them again cannot be read: %w", strings.Join(missing, ", "), err)
-		}
-		statements = append(statements, build...)
-	}
 	return fmt.Errorf("refused: the index(es) %s are absent or invalid, and without them each batch reads a whole table. "+
-		"Their migrations' versions are recorded, so no boot builds them again: build them by hand with the statements below, "+
-		"each run on its own outside a transaction (as psql runs them, one per line, in its default autocommit), then run this again:\n  %s",
-		strings.Join(missing, ", "), strings.Join(statements, "\n  "))
-}
-
-func backfillIndexRemedy(index BackfillIndex, invalid bool) ([]string, error) {
-	text, err := store.MigrationText(index.Version)
-	if err != nil {
-		return nil, err
-	}
-	var code []string
-	for _, line := range strings.Split(text, "\n") {
-		if trimmed := strings.TrimSpace(line); trimmed != "" && !strings.HasPrefix(trimmed, "--") {
-			code = append(code, trimmed)
-		}
-	}
-	build := strings.Join(strings.Fields(strings.Join(code, " ")), " ")
-	if !strings.HasPrefix(build, "create index concurrently if not exists "+index.Name+" ") || !strings.HasSuffix(build, ";") ||
-		strings.Count(build, ";") != 1 {
-		return nil, fmt.Errorf("migration %d is not one statement building %s: %q", index.Version, index.Name, build)
-	}
-	if invalid {
-		return []string{"drop index concurrently if exists " + pgx.Identifier{index.Name}.Sanitize() + ";", build}, nil
-	}
-	return []string{build}, nil
+		"Each is an index a release owes, so the background index build of a serving Dispatch process builds it, "+
+		"first dropping an INVALID index of its name (packages/envoy/internal/dispatch/store/README.md, \"Background index builds\"): "+
+		"run this again once the catalog reads it valid", strings.Join(missing, ", "))
 }

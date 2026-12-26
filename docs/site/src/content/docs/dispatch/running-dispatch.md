@@ -1133,6 +1133,9 @@ Each Dispatch server process has a ceiling of `ConnectionsPerProcess` connection
 The HNSW freeze uses one lease reservation and those direct work connections.
 Those direct connections remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
 Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` process beside them.
+Three kinds of connection are outside `ConnectionsPerProcess`.
+While a process migrates a pending version, it holds two of them: the migration run's key connection and its lock watch's.
+A concurrent index build that a stopping process leaves running keeps its backend past the process: at most one for each of the search, meaning-vector and owed index builds.
 A PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections`: `floor((max_connections - superuser_reserved_connections) / ConnectionsPerProcess)`.
 
 What a reader sees while two servers are serving:
@@ -1505,6 +1508,9 @@ with `SET LOCAL statement_timeout`. A concurrent index build runs with no statem
 migration that declares one for a build is refused; a concurrent index drop runs under its declared
 bound (`-- pgmigrate:statement-timeout`) or ten minutes. A migration that exceeds its timeout fails
 that run.
+A migrate run or a start builds no index on a table larger than 64 MiB: it records the build as
+owed and goes on, and a background job of the running servers builds the index, without holding a
+release (`packages/envoy/internal/dispatch/store/README.md`, "Background index builds").
 Dispatch repairs rows it already holds in release passes or leased background jobs rather than
 in a migration.
 

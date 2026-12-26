@@ -884,12 +884,17 @@ const HealthRetirementConnections = healthRetirementAllowance
 // not server backends and are outside this count. A test process given DISPATCH_TEST_POOL_BUDGET
 // opens at most that budget instead (ScaledPoolSizes). The server's start check multiplies the
 // production ceiling by DISPATCH_CONNECTION_PROCESSES and refuses to start when the product passes
-// DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). One connection is not in
-// it: while a migration runs, the migration runner's lock watch (pgmigrate's Locking.watchExec)
-// dials a connection of its own beside the migration's, to read what the migration's backend
-// waits for, and closes it when the migration's statement returns. So the infra component's
-// connection budget counts the lock watch as a process kind of its own, of one connection, beside
-// the server's processes.
+// DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). Three kinds of connection are
+// not in it. A process that migrates a pending version dials two outside every pool: the migration
+// run key's (takeRunKey), on which each such process holds MigrationRunLockKey for its whole run,
+// and the migration runner's lock watch (pgmigrate's Locking.watchExec), which dials a connection
+// of its own beside the migration's, to read what the migration's backend waits for, and closes it
+// when the migration's statement returns. And a concurrent index build that a stopping process
+// leaves running keeps its backend past the process (buildOutlivingContext): one for each of the
+// search, meaning-vector and owed index builds, each kept to one at a time by the key the backend
+// holds. So the infra component's connection budget counts each kind as a process kind of its
+// own, beside the server's processes: the lock watch once, since one migration runs at a time, the
+// run key once for each process that can migrate at one time, and the outlived builds three times.
 const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections + HNSWFreezeConnections + 2*githubGraphQLLanePoolSize
 
 // PoolSizes is how many connections each of a Dispatch process's own pools may hold: the shared
@@ -928,11 +933,12 @@ var productionPoolSizes = PoolSizes{
 //   - Shared, 2: a caller that holds a connection asks for no second one on the same context
 //     (poolguard.ErrNestedAcquire), except the decisions step, which holds one for its session lock while
 //     its pass's statements and transactions take another, one at a time (docs.DecisionStep,
-//     acquireStepConn), and the two index builds, the search index build and the meaning-vector
-//     index build (BuildMeaningVectorIndexes), whose lock watch reads on a second while their
-//     builds run on the first. The watch runs independently while a build's statement runs, and a
-//     holder's diagnosis after a timed-out wait acquires the second only within a bound
-//     (searchIndexWatchConn, which both builds use), so two connections serve every caller.
+//     acquireStepConn), and the three index builds, the search index build, the meaning-vector
+//     index build (BuildMeaningVectorIndexes) and the owed index build (BuildOwedIndexes), whose
+//     lock watch reads on a second while their builds run on the first. The watch runs
+//     independently while a build's statement runs, and a holder's diagnosis after a timed-out wait
+//     acquires the second only within a bound (searchIndexWatchConn, which the three builds use), so
+//     two connections serve every caller.
 //   - Rooms, 1: a load takes no lock and always finishes (RoomsPoolSize).
 //   - RoomAppends, 1: a batch takes no other connection, and no holder of a document's lock waits
 //     for one of these (roomAppendsPoolSize).

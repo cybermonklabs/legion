@@ -1,8 +1,11 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -60,6 +63,10 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_BOOT_REPAIR_RETRY", &boot.BootRepairRetry},
 		{"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", &boot.SearchFillStandbyRetry},
 		{"DISPATCH_TEST_SEARCH_INDEX_RETRY", &boot.SearchIndexRetry},
+		{"DISPATCH_TEST_INDEX_BUILD_RETRY", &boot.IndexBuildRetry},
+		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE", &boot.IndexBuildOverdue},
+		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", &boot.IndexBuildOverdueEvery},
+		{"DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET", &boot.SmallIndexBuildBudget},
 		{"DISPATCH_TEST_HTTP_DRAIN", &boot.HTTPDrain},
 		{"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", &boot.ShutdownProbe},
 		{"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", &boot.SearchFillReleaseTimeout},
@@ -119,6 +126,70 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_INDEX_RETRY")), api.SearchIndexBuildRetry))
 	}
 	problems.invalid("DISPATCH_TEST_SEARCH_INDEX_BACKGROUND", testHookBool(env, "DISPATCH_TEST_SEARCH_INDEX_BACKGROUND", boot.TestHooksEnabled, &boot.SearchIndexBackground))
+	var largeTableBytes int
+	problems.invalid("DISPATCH_TEST_LARGE_TABLE_BYTES", testHookCount(env, "DISPATCH_TEST_LARGE_TABLE_BYTES", boot.TestHooksEnabled, &largeTableBytes))
+	boot.LargeTableBytes = int64(largeTableBytes)
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_MIGRATIONS")); raw != "" {
+		if !boot.TestHooksEnabled {
+			problems.invalid("DISPATCH_TEST_MIGRATIONS", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_MIGRATIONS"))
+		} else if info, err := os.Stat(raw); err != nil || !info.IsDir() {
+			if err == nil {
+				err = errors.New("not a directory")
+			}
+			problems.invalid("DISPATCH_TEST_MIGRATIONS", fmt.Errorf("DISPATCH_TEST_MIGRATIONS=%q (expected a directory of migrations): %w", raw, err))
+		} else {
+			boot.ExtraMigrations = raw
+		}
+	}
+	problems.invalid("DISPATCH_TEST_INDEX_BUILD_JOB_OFF", testHookBool(env, "DISPATCH_TEST_INDEX_BUILD_JOB_OFF", boot.TestHooksEnabled, &boot.IndexBuildJobOff))
+	for _, bound := range []struct {
+		name        string
+		value, most time.Duration
+		what        string
+	}{
+		{"DISPATCH_TEST_INDEX_BUILD_RETRY", boot.IndexBuildRetry, api.OwedIndexBuildRetry, "a deployment's pause between two rounds of the owed index build"},
+		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE", boot.IndexBuildOverdue, api.IndexBuildOverdueAfter, "the age past which a deployment's overdue check reports an owed index"},
+		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", boot.IndexBuildOverdueEvery, api.IndexBuildOverdueEvery, "a deployment's interval between two reads of the overdue check"},
+		{"DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET", boot.SmallIndexBuildBudget, store.SmallIndexBuildBudget, "a deployment's budget for the small index builds of one migration run"},
+	} {
+		if bound.value > bound.most {
+			problems.invalid(bound.name, fmt.Errorf("%s=%q (expected at most %s, %s: a test shortens it, never lengthens it)",
+				bound.name, strings.TrimSpace(env.get(bound.name)), bound.most, bound.what))
+		}
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_NO_LONGER_OWED_INDEXES")); raw != "" {
+		if !boot.TestHooksEnabled {
+			problems.invalid("DISPATCH_TEST_NO_LONGER_OWED_INDEXES", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_NO_LONGER_OWED_INDEXES"))
+		}
+		var entries []string
+		if strings.HasPrefix(raw, "[") {
+			var names [][]string
+			invalid := json.Unmarshal([]byte(raw), &names) != nil
+			for _, pair := range names {
+				if len(pair) != 2 || pair[0] == "" || pair[1] == "" {
+					invalid = true
+					break
+				}
+				entries = append(entries, store.IndexLifecycleName(pair[0], pair[1]))
+			}
+			if invalid {
+				problems.invalid("DISPATCH_TEST_NO_LONGER_OWED_INDEXES", errors.New("DISPATCH_TEST_NO_LONGER_OWED_INDEXES: expected a JSON array of [schema,index] pairs"))
+				entries = nil
+			}
+		} else {
+			for value := range strings.SplitSeq(raw, ",") {
+				entry := strings.TrimSpace(value)
+				if _, _, ok := store.ParseIndexLifecycleName(entry); !ok {
+					problems.invalid("DISPATCH_TEST_NO_LONGER_OWED_INDEXES", fmt.Errorf("DISPATCH_TEST_NO_LONGER_OWED_INDEXES: entry %q (expected an index's schema and name joined by a dot, such as public.my_index, or a JSON array of [schema,index] pairs)", entry))
+					break
+				}
+				entries = append(entries, entry)
+			}
+		}
+		if boot.TestHooksEnabled {
+			boot.NoLongerOwedIndexes = append(boot.NoLongerOwedIndexes, entries...)
+		}
+	}
 	problems.invalid(blockIndexWakeSetting, testHookBool(env, blockIndexWakeSetting, boot.TestHooksEnabled, &boot.BlockIndexTestWake))
 	problems.invalid(cursorFillBatchSetting, testHookCount(env, cursorFillBatchSetting, boot.TestHooksEnabled, &boot.CursorFillBatchSize))
 	if boot.HTTPDrain > httpDrainBeforeDocuments {

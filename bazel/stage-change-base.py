@@ -16,7 +16,6 @@ HERE = Path(__file__).resolve().parent
 
 
 def declarations(module):
-    # The declarations are literal calls, so neither Bazel nor Starlark evaluation is needed.
     repos = {}
     for stmt in ast.parse(module.read_text(), filename=str(module)).body:
         if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
@@ -30,9 +29,15 @@ def declarations(module):
         name = config.get("name", "")
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*", name) or name in repos:
             raise ValueError(f"{module}:{stmt.lineno}: invalid or duplicate change_base name {name!r}")
-        if config.keys() - {"name", "archive", "names", "paths"} or not config.get("paths"):
+        if config.keys() - {"name", "archive", "names", "paths", "commit_variable", "fallback_commit_variable"} or not config.get("paths"):
             raise ValueError(f"{module}:{stmt.lineno}: invalid change_base attributes for {name}")
-        repos[name] = {"archive": False, "names": [], **config}
+        repos[name] = {
+            "archive": False,
+            "names": [],
+            "commit_variable": "LEGION_BASE_SHA",
+            "fallback_commit_variable": "",
+            **config,
+        }
     if not repos:
         raise ValueError(f"{module}: no change_base declarations")
     return repos
@@ -62,7 +67,8 @@ def materialize(root, files, listing, env):
             raise subprocess.CalledProcessError(git.returncode, command)
 
 
-def stage(root, commit, destination, fetch_missing_blobs, repository):
+def stage(root, commit, destination, fetch_missing_blobs, repository, commits=None):
+    commits = {"LEGION_BASE_SHA": commit, **(commits or {})}
     if destination.exists():
         raise ValueError(f"snapshot destination already exists: {destination}")
     configs = declarations(root / "MODULE.bazel")
@@ -84,17 +90,28 @@ def stage(root, commit, destination, fetch_missing_blobs, repository):
         scratch = Path(temp)
         staged = scratch / "snapshots"
         staged.mkdir()
+        staged_count = 0
         for name, config in configs.items():
+            variable = config.pop("commit_variable", "LEGION_BASE_SHA")
+            fallback = config.pop("fallback_commit_variable", "")
+            at = commits.get(variable)
+            if not at and fallback:
+                variable = fallback
+                at = commits.get(variable)
+            if not at:
+                print(f"Not staging {name}: no --commit {variable}=<commit>")
+                continue
             payload = scratch / name
             payload.mkdir()
             args = ["bash", HERE / "change-base.sh", "--local-commit", "--list-blobs"]
             for pattern in config["names"]:
                 args.extend(["--name", pattern])
-            listing = subprocess.check_output([*args, root, commit, payload, *config["paths"]], env=env)
+            listing = subprocess.check_output([*args, root, at, payload, *config["paths"]], env=env)
             materialize(root, payload / "files", listing, env)
             if config["archive"]:
                 subprocess.run(["bash", HERE / "change-base-archive.sh", payload], check=True)
-            (payload / "snapshot.json").write_text(json.dumps({"commit": commit, **config}) + "\n")
+            (payload / "snapshot.json").write_text(json.dumps({"commit": at, **config}) + "\n")
+            staged_count += 1
             with tarfile.open(staged / f"{name}.tar", "w", format=tarfile.GNU_FORMAT) as output:
                 for path in sorted(payload.rglob("*"), key=lambda p: os.fsencode(p.relative_to(payload))):
                     if not path.is_file():
@@ -104,7 +121,7 @@ def stage(root, commit, destination, fetch_missing_blobs, repository):
                         entry.size = os.fstat(data.fileno()).st_size
                         output.addfile(entry, data)
         staged.rename(destination)
-    print(f"Staged {len(configs)} change-base snapshots for {commit} in {destination}")
+    print(f"Staged {staged_count} change-base snapshots for {commit} in {destination}")
 
 
 def main():
@@ -117,9 +134,23 @@ def main():
         action="store_true",
         help="permit Git's configured promisor remote to supply missing objects during staging",
     )
+    parser.add_argument(
+        "--commit",
+        action="append",
+        default=[],
+        dest="variable_commits",
+        metavar="VARIABLE=COMMIT",
+        help="the commit of each declaration whose commit_variable is VARIABLE, such as LEGION_MIGRATION_BASE_SHA or LEGION_PREVIOUS_RELEASE_SHA; without it, use fallback_commit_variable when declared, otherwise do not stage the declaration",
+    )
     args = parser.parse_args()
+    commits = {}
+    for entry in args.variable_commits:
+        variable, sep, value = entry.partition("=")
+        if not sep or not variable:
+            parser.exit(2, f"stage-change-base: --commit {entry!r} is not VARIABLE=COMMIT\n")
+        commits[variable] = value
     try:
-        stage(HERE.parent, args.commit, args.destination.absolute(), args.fetch_missing_blobs, args.repository)
+        stage(HERE.parent, args.commit, args.destination.absolute(), args.fetch_missing_blobs, args.repository, commits)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"stage-change-base: {error}\n")
 

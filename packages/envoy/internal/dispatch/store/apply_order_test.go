@@ -169,7 +169,7 @@ func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, see
 			t.Logf("apply order: run-varying column %s.%s, compared on whether each value is null", table, column)
 		}
 	}
-	if difference := applyOrderDifference(t, ctx, deployed[0], fresh, result.varying); difference != "" {
+	if difference := applyOrderDifference(t, ctx, deployed[0], fresh, result.varying, nil); difference != "" {
 		differences = append(differences, divergentPair(t, ctx, admin, seeded, head, pairs, result.varying, difference))
 	}
 	result.difference = strings.Join(differences, "\n")
@@ -351,10 +351,10 @@ func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVa
 	return varying
 }
 
-func applyOrderDifference(t *testing.T, ctx context.Context, deployed, fresh *Store, varying runVaryingColumns) string {
+func applyOrderDifference(t *testing.T, ctx context.Context, deployed, fresh *Store, varying runVaryingColumns, leftOut []SupersededObject) string {
 	t.Helper()
-	deployedSchema := schemaDump(t, deployed.Pool.Config().ConnString())
-	freshSchema := schemaDump(t, fresh.Pool.Config().ConnString())
+	deployedSchema := leaveOutOfDump(schemaDump(t, deployed.Pool.Config().ConnString()), leftOut)
+	freshSchema := leaveOutOfDump(schemaDump(t, fresh.Pool.Config().ConnString()), leftOut)
 	if diff := schemaDiff(deployedSchema, freshSchema); diff != "" {
 		return "the schemas differ; the deployed order's dump (-, before) against the fresh order's (+, after):\n" + diff
 	}
@@ -368,10 +368,153 @@ func applyOrderDifference(t *testing.T, ctx context.Context, deployed, fresh *St
 		t.Fatalf("digest the rows of the fresh order: %v", err)
 	}
 	requireEveryTable(t, ctx, fresh.Pool, freshTables)
+	tables, columns := leftOutOfRows(t, ctx, deployed, leftOut)
 	for _, table := range deployedTables {
-		if deployedRows[table] != freshRows[table] {
+		switch {
+		case tables[table]:
+		case len(columns[table]) > 0:
+			if difference := rowsWithout(ctx, deployed.Pool, fresh.Pool, table, varying[table], columns[table]); difference != "" {
+				return difference
+			}
+		case deployedRows[table] != freshRows[table]:
 			return fmt.Sprintf("the rows of %s differ: %d in the deployed order and %d in the fresh order; %s",
 				table, deployedRows[table].rows, freshRows[table].rows, firstRowDifference(ctx, deployed.Pool, fresh.Pool, table, varying))
+		}
+	}
+	return ""
+}
+
+func leaveOutOfDump(dump string, leftOut []SupersededObject) string {
+	if len(leftOut) == 0 {
+		return dump
+	}
+	lines := strings.SplitAfter(dump, "\n")
+	starts := []int{0}
+	for i := 1; i < len(lines); i++ {
+		if strings.HasPrefix(lines[i], "-- ") && lines[i-1] == "--\n" {
+			starts = append(starts, i-1)
+		}
+	}
+	starts = append(starts, len(lines))
+	var out strings.Builder
+	for s := 0; s+1 < len(starts); s++ {
+		section := lines[starts[s]:starts[s+1]]
+		name, kind, schema := dumpSectionHeader(section)
+		dropped := false
+		var columns []string
+		for _, object := range leftOut {
+			switch o := object.(type) {
+			case SupersededTable:
+				dropped = dropped || kind == "TABLE" && schema == o.Schema && name == o.Name
+			case SupersededIndex:
+				dropped = dropped || kind == "INDEX" && schema == o.Schema && name == o.Name
+			case SupersededConstraint:
+				dropped = dropped || (kind == "CONSTRAINT" || kind == "FK CONSTRAINT") && schema == o.Schema && name == o.Table+" "+o.Name
+			case SupersededColumn:
+				dropped = dropped || kind == "DEFAULT" && schema == o.Schema && name == o.Table+" "+o.Name
+				if kind == "TABLE" && schema == o.Schema && name == o.Table {
+					columns = append(columns, o.Name)
+				}
+			case SupersededSequence:
+				dropped = dropped || (kind == "SEQUENCE" || kind == "SEQUENCE OWNED BY") && schema == o.Schema && name == o.Name
+			}
+		}
+		if dropped {
+			continue
+		}
+		for _, line := range section {
+			if !slices.ContainsFunc(columns, func(column string) bool {
+				return strings.HasPrefix(line, "    "+column+" ") || strings.HasPrefix(line, "    "+pgx.Identifier{column}.Sanitize()+" ")
+			}) {
+				out.WriteString(line)
+			}
+		}
+	}
+	return out.String()
+}
+
+func dumpSectionHeader(section []string) (name, kind, schema string) {
+	for _, line := range section {
+		header, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "-- Name: ")
+		if !ok {
+			continue
+		}
+		for i, field := range strings.Split(header, "; ") {
+			switch {
+			case i == 0:
+				name = field
+			case strings.HasPrefix(field, "Type: "):
+				kind = strings.TrimPrefix(field, "Type: ")
+			case strings.HasPrefix(field, "Schema: "):
+				schema = strings.TrimPrefix(field, "Schema: ")
+			}
+		}
+		return name, kind, schema
+	}
+	return "", "", ""
+}
+
+func leftOutOfRows(t *testing.T, ctx context.Context, store *Store, leftOut []SupersededObject) (map[string]bool, map[string][]string) {
+	t.Helper()
+	tables, columns := map[string]bool{}, map[string][]string{}
+	named := func(schema, table string) (string, bool) {
+		var name *string
+		if err := store.Pool.QueryRow(ctx, "select to_regclass($1)::text", pgx.Identifier{schema, table}.Sanitize()).Scan(&name); err != nil {
+			t.Fatalf("find the table %s.%s a superseded entry names: %v", schema, table, err)
+		}
+		if name == nil {
+			return "", false
+		}
+		return *name, true
+	}
+	for _, object := range leftOut {
+		switch o := object.(type) {
+		case SupersededTable:
+			if name, ok := named(o.Schema, o.Name); ok {
+				tables[name] = true
+			}
+		case SupersededColumn:
+			if name, ok := named(o.Schema, o.Table); ok {
+				columns[name] = append(columns[name], o.Name)
+			}
+		}
+	}
+	return tables, columns
+}
+
+func rowsWithout(ctx context.Context, deployed, fresh pgmigrate.Querier, table string, varying map[string]bool, columns []string) string {
+	read := func(q pgmigrate.Querier) ([]string, error) {
+		rows, err := comparedRows(ctx, q, table, varying)
+		if err != nil {
+			return nil, err
+		}
+		texts, err := q.Query(ctx, `select t from (select (to_jsonb(r) - $1::text[])::text as t from (`+rows+`) r) s order by t collate "C"`, columns)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(texts, pgx.RowTo[string])
+	}
+	deployedRows, err := read(deployed)
+	if err != nil {
+		return fmt.Sprintf("%s: could not read its rows in the deployed order: %v", table, err)
+	}
+	freshRows, err := read(fresh)
+	if err != nil {
+		return fmt.Sprintf("%s: could not read its rows in the fresh order: %v", table, err)
+	}
+	if slices.Equal(deployedRows, freshRows) {
+		return ""
+	}
+	row := func(rows []string, at int) string {
+		if at < len(rows) {
+			return rows[at]
+		}
+		return "no row"
+	}
+	for at := range max(len(deployedRows), len(freshRows)) {
+		if deployedRow, freshRow := row(deployedRows, at), row(freshRows, at); deployedRow != freshRow {
+			return fmt.Sprintf("the rows of %s without %s differ: row %d of its rows in the order of their text is %s in the deployed order and %s in the fresh order",
+				table, strings.Join(columns, ", "), at+1, deployedRow, freshRow)
 		}
 	}
 	return ""
@@ -391,7 +534,7 @@ func divergentPair(t *testing.T, ctx context.Context, admin url.URL, seeded stri
 		migrateSubset(t, ctx, deployed, head, func(v int) bool { return below(v) || v == merged || v == added })
 		migrateSubset(t, ctx, fresh, head, func(v int) bool { return below(v) || v == added })
 		migrateSubset(t, ctx, fresh, head, func(v int) bool { return below(v) || v == added || v == merged })
-		difference := applyOrderDifference(t, ctx, deployed, fresh, varyingIn(t, ctx, deployed, varying))
+		difference := applyOrderDifference(t, ctx, deployed, fresh, varyingIn(t, ctx, deployed, varying), nil)
 		for _, store := range []*Store{deployed, fresh} {
 			name := store.Pool.Config().ConnConfig.Database
 			store.Pool.Close()
@@ -1684,15 +1827,20 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 	})
 }
 
-// The base the run's tree lands onto and the run's head agree in both orders over the seed's rows.
-// The base is DISPATCH_MIGRATION_BASE where a caller sets it, else the change base's migrations
-// that @dispatch_migrations_base holds (changeBaseMigrations). The head is DISPATCH_MIGRATION_HEAD
-// where set, else the migrations this binary embeds, the tree the run tests. A commit either
-// variable names is read with git from the real checkout, not Bazel's runfiles tree. Bazel passes
-// neither, so its run reads declared inputs alone and its key holds the two sets, not the base's
-// commit id.
+// The base the run's tree lands onto and the run's head agree in both orders over the seed's rows
+// (applyOrderSets).
 func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 	t.Parallel()
+	baseSet, base, headSet, head := applyOrderSets(t)
+	t.Logf("apply order: base %s (%s); head %s (%s)", base, migrationSetDigest(t, baseSet), head, migrationSetDigest(t, headSet))
+	result := compareApplyOrders(t, context.Background(), baseSet, headSet, seedEveryTable(t.Logf), nil)
+	if result.difference != "" {
+		t.Error(result.difference)
+	}
+}
+
+func applyOrderSets(t *testing.T) (baseSet fs.FS, base string, headSet fs.FS, head string) {
+	t.Helper()
 	migrationsAt := func(which, revision string, historical bool) (fs.FS, string) {
 		root := testbaseline.Git(t, testcheckout.Dir(t), "rev-parse", "--show-toplevel")
 		commit := testbaseline.Git(t, root, "rev-parse", "--verify", revision+"^{commit}")
@@ -1709,41 +1857,43 @@ func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 		}
 		return set, commit + ", read with git"
 	}
-	var baseSet fs.FS
-	var base string
 	if revision := os.Getenv("DISPATCH_MIGRATION_BASE"); revision != "" {
 		baseSet, base = migrationsAt("base", revision, true)
 	} else {
 		baseSet, base = changeBaseMigrations(t)
 	}
-	headSet, head := fs.FS(migrationFiles), "the migrations this binary embeds"
+	headSet, head = fs.FS(migrationFiles), "the migrations this binary embeds"
 	if revision := os.Getenv("DISPATCH_MIGRATION_HEAD"); revision != "" {
 		headSet, head = migrationsAt("head", revision, false)
 	}
-	t.Logf("apply order: base %s (%s); head %s (%s)", base, migrationSetDigest(t, baseSet), head, migrationSetDigest(t, headSet))
-	result := compareApplyOrders(t, context.Background(), baseSet, headSet, seedEveryTable(t.Logf), nil)
-	if result.difference != "" {
-		t.Error(result.difference)
-	}
+	return baseSet, base, headSet, head
 }
 
 const applyOrderPackage = "packages/envoy/internal/dispatch/store"
 
 func migrationSetDigest(t *testing.T, set fs.FS) string {
 	t.Helper()
+	digest, err := setDigest(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return digest
+}
+
+func setDigest(set fs.FS) (string, error) {
 	entries, err := fs.ReadDir(set, "migrations")
 	if err != nil {
-		t.Fatalf("list the migrations whose digest the log names: %v", err)
+		return "", fmt.Errorf("list the migrations whose digest the log names: %w", err)
 	}
 	var lines strings.Builder
 	for _, entry := range entries {
 		data, err := fs.ReadFile(set, "migrations/"+entry.Name())
 		if err != nil {
-			t.Fatalf("read migration %s for its digest: %v", entry.Name(), err)
+			return "", fmt.Errorf("read migration %s for its digest: %w", entry.Name(), err)
 		}
 		fmt.Fprintf(&lines, "%x  %s\n", sha256.Sum256(data), entry.Name())
 	}
-	return fmt.Sprintf("%d files, sha256 %x", len(entries), sha256.Sum256([]byte(lines.String())))
+	return fmt.Sprintf("%d files, sha256 %x", len(entries), sha256.Sum256([]byte(lines.String()))), nil
 }
 
 func dropCensusCompanions(files fstest.MapFS) {
@@ -1756,43 +1906,85 @@ func dropCensusCompanions(files fstest.MapFS) {
 
 func changeBaseMigrations(t *testing.T) (fs.FS, string) {
 	t.Helper()
-	const noBase = "the run names no change base: give bazel test LEGION_BASE_SHA=<commit>, or go test DISPATCH_MIGRATION_BASE=<commit>, the base the run's tree lands onto (in a checkout, git merge-base HEAD origin/main)"
-	rel, root := os.Getenv("DISPATCH_MIGRATION_BASE_STATE"), cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
-	switch {
-	case rel == "":
-		testdb.SkipOutsideCI(t, "DISPATCH_MIGRATION_BASE_STATE is unset: %s", noBase)
-	case !filepath.IsLocal(filepath.FromSlash(rel)):
-		t.Fatalf("DISPATCH_MIGRATION_BASE_STATE must name a relative path inside the test's runfiles, got %q", rel)
-	case root == "":
-		t.Fatalf("DISPATCH_MIGRATION_BASE_STATE is set, but neither RUNFILES_DIR nor TEST_SRCDIR is set")
-	}
-	stateFile := filepath.Join(root, filepath.FromSlash(rel))
-	text, err := os.ReadFile(stateFile)
-	if err != nil {
-		t.Fatalf("read @dispatch_migrations_base's state: %v", err)
-	}
-	switch state := strings.TrimSpace(string(text)); state {
-	case "base":
-	case "none", "unset":
-		testdb.SkipOutsideCI(t, "@dispatch_migrations_base's state is %s: %s", state, noBase)
-	default:
-		t.Fatalf("@dispatch_migrations_base's state is %q, none of base, none and unset", state)
-	}
-	dir := filepath.Join(filepath.Dir(stateFile), "files", filepath.FromSlash(applyOrderPackage), "migrations")
-	entries, err := os.ReadDir(dir)
+	files, err := changeBaseMigrationsIn(changeBaseDirectory(t))
 	if err != nil {
 		t.Fatalf("read the change base's migrations: %v", err)
+	}
+	return files, "the change base's migrations in @dispatch_migrations_base"
+}
+
+// changeBaseMigrationsIn reads the migrations of the change base whose repository is dir, as
+// change_base.bzl lays it out.
+func changeBaseMigrationsIn(dir string) (fstest.MapFS, error) {
+	return readMigrationsDirectory(filepath.Join(dir, "files", filepath.FromSlash(applyOrderPackage), "migrations"))
+}
+
+// readMigrationsDirectory serves the files of dir as migrations/, without census companions.
+func readMigrationsDirectory(dir string) (fstest.MapFS, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
 	}
 	files := fstest.MapFS{}
 	for _, entry := range entries {
 		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
 		if err != nil {
-			t.Fatalf("read the change base's migration %s: %v", entry.Name(), err)
+			return nil, err
 		}
 		files["migrations/"+entry.Name()] = &fstest.MapFile{Data: data}
 	}
 	dropCensusCompanions(files)
-	return files, "the change base's migrations in @dispatch_migrations_base"
+	return files, nil
+}
+
+func changeBaseDirectory(t *testing.T) string {
+	t.Helper()
+	const noBase = "the run names no change base: give bazel test LEGION_BASE_SHA=<commit>, or go test DISPATCH_MIGRATION_BASE=<commit>, the base the run's tree lands onto (in a checkout, git merge-base HEAD origin/main)"
+	stateFile := runfilesPath(t, "DISPATCH_MIGRATION_BASE_STATE")
+	if stateFile == "" {
+		testdb.SkipOutsideCI(t, "DISPATCH_MIGRATION_BASE_STATE is unset: %s", noBase)
+	}
+	state, err := changeBaseState(stateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state != "base" {
+		testdb.SkipOutsideCI(t, "@dispatch_migrations_base's state is %s: %s", state, noBase)
+	}
+	return filepath.Dir(stateFile)
+}
+
+// changeBaseState is the state change_base.bzl wrote to the file path: base, or none or unset where
+// the run names no change base.
+func changeBaseState(path string) (string, error) {
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read @dispatch_migrations_base's state: %w", err)
+	}
+	switch state := strings.TrimSpace(string(text)); state {
+	case "base", "none", "unset":
+		return state, nil
+	default:
+		return "", fmt.Errorf("@dispatch_migrations_base's state is %q, none of base, none and unset", state)
+	}
+}
+
+// runfilesPath is the path in the test's runfiles of the runfiles path, as $(rlocationpath) gives
+// it, that the environment variable named variable holds, or "" where it holds none.
+func runfilesPath(t *testing.T, variable string) string {
+	t.Helper()
+	rel := os.Getenv(variable)
+	if rel == "" {
+		return ""
+	}
+	root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
+	switch {
+	case !filepath.IsLocal(filepath.FromSlash(rel)):
+		t.Fatalf("%s must name a relative path inside the test's runfiles, got %q", variable, rel)
+	case root == "":
+		t.Fatalf("%s is set, but neither RUNFILES_DIR nor TEST_SRCDIR is set", variable)
+	}
+	return filepath.Join(root, filepath.FromSlash(rel))
 }
 
 // The divergent pair of the spec: the base creates t (n) and doubles n at a higher version, and
@@ -1879,7 +2071,7 @@ func TestTheApplyOrderTestLeavesOutTheBookkeeping(t *testing.T) {
 		t.Fatal("pg_dump with no --restrict-key wrote two equal dumps, so the test shows no restrict key left out")
 	}
 
-	if difference := applyOrderDifference(t, ctx, first, second, nil); difference != "" {
+	if difference := applyOrderDifference(t, ctx, first, second, nil, nil); difference != "" {
 		t.Errorf("one order applied twice differs: %s", difference)
 	}
 }

@@ -2,6 +2,14 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":defs.bzl", "postgres_server")
 
+exports_files(
+    ["pg_start.sh"],
+    visibility = [
+        "//bazel:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
+    ],
+)
+
 alias(
     name = "postgres",
     actual = select({
@@ -26,7 +34,11 @@ alias(
         "@platforms//cpu:aarch64": "@postgresql_aarch64//:locale",
         "@platforms//cpu:x86_64": "@postgresql_x86_64//:locale",
     }),
-    visibility = ["//packages/envoy/deploy/scripts:__pkg__"],
+    visibility = [
+        "//bazel:__pkg__",
+        "//packages/envoy/deploy/scripts:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
+    ],
 )
 
 alias(
@@ -35,7 +47,11 @@ alias(
         "@platforms//cpu:aarch64": "@postgresql_aarch64//:share/locale/C.utf8/LC_CTYPE",
         "@platforms//cpu:x86_64": "@postgresql_x86_64//:share/locale/C.utf8/LC_CTYPE",
     }),
-    visibility = ["//packages/envoy/deploy/scripts:__pkg__"],
+    visibility = [
+        "//bazel:__pkg__",
+        "//packages/envoy/deploy/scripts:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
+    ],
 )
 
 alias(

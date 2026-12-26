@@ -316,7 +316,7 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 		fmt.Fprintln(out, label+": DATABASE_URL is required")
 		return nil, false
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := store.Open(ctx, databaseURL, store.WithIndexBuildBudget(store.SmallIndexBuildBudget))
 	if err != nil {
 		fmt.Fprintf(out, "%s: open database: %v\n", label, err)
 		return nil, false

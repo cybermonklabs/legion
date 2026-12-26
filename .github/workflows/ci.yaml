@@ -136,6 +136,20 @@ jobs:
             printf 'TESTED_SHA=%s\n' "$head"
           } >> "$GITHUB_ENV"
 
+      - name: Resolve the previous release the release-order check reads
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          git_dir=$(git rev-parse --path-format=absolute --git-dir)
+          previous=$(GIT_DIR="$git_dir" GIT_WORK_TREE="$PWD" \
+            LEGION_BASE_SHA="${LEGION_MIGRATION_BASE_SHA:-$LEGION_BASE_SHA}" \
+            bash "$GITHUB_WORKSPACE/packages/envoy/scripts/dispatch-build-prepare.sh" resolve previous)
+          if [[ ! "$previous" =~ ^[0-9a-f]{40}$ ]]; then
+            echo '::error::The previous release must resolve to a full 40-character lower-case commit SHA.' >&2
+            exit 1
+          fi
+          printf 'LEGION_PREVIOUS_RELEASE_SHA=%s\n' "$previous" >> "$GITHUB_ENV"
+
       - name: Verify CI helper paths
         if: github.event_name == 'pull_request'
         run: |
@@ -235,13 +249,67 @@ jobs:
         run: |
           set -euo pipefail
           snapshots="$RUNNER_TEMP/change-base"
-          python3 -I - "$GITHUB_WORKSPACE/bazel/stage-change-base.py" "$LEGION_BASE_SHA" "$snapshots" <<'PY'
+          python3 -I - "$GITHUB_WORKSPACE/bazel/stage-change-base.py" "$LEGION_BASE_SHA" "$snapshots" \
+            --commit "LEGION_MIGRATION_BASE_SHA=${LEGION_MIGRATION_BASE_SHA:-$LEGION_BASE_SHA}" \
+            --commit "LEGION_PREVIOUS_RELEASE_SHA=$LEGION_PREVIOUS_RELEASE_SHA" <<'PY'
+          import ast
           from pathlib import Path
           import runpy
           import sys
+          import tempfile
 
-          stage = runpy.run_path(sys.argv[1])["stage"]
-          stage(Path.cwd(), sys.argv[2], Path(sys.argv[3]), True, None)
+          trusted = runpy.run_path(sys.argv[1])
+          stage = trusted["stage"]
+          root = Path.cwd()
+          destination = Path(sys.argv[3])
+          if destination.exists():
+              raise ValueError(f"snapshot destination already exists: {destination}")
+          commits = {"LEGION_BASE_SHA": sys.argv[2]}
+          for entry in sys.argv[5::2]:
+              variable, _, commit = entry.partition("=")
+              commits[variable] = commit
+          declarations = []
+          boundaries = []
+          module = root / "MODULE.bazel"
+          for stmt in ast.parse(module.read_text(), filename=str(module)).body:
+              if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
+                  continue
+              call = stmt.value
+              if not isinstance(call.func, ast.Name) or call.func.id != "change_base":
+                  continue
+              if call.args or any(kw.arg is None for kw in call.keywords):
+                  raise ValueError(f"{module}:{stmt.lineno}: expected literal change_base keyword arguments")
+              config = {kw.arg: ast.literal_eval(kw.value) for kw in call.keywords}
+              boundaries.append((
+                  config.pop("commit_variable", "LEGION_BASE_SHA"),
+                  config.pop("fallback_commit_variable", ""),
+              ))
+              declarations.append("change_base(" + ", ".join(f"{key}={value!r}" for key, value in config.items()) + ")")
+          destination.parent.mkdir(parents=True, exist_ok=True)
+          with tempfile.TemporaryDirectory(prefix="change-base-", dir=destination.parent) as directory:
+              scratch = Path(directory)
+              literal_module = scratch / "MODULE.bazel"
+              literal_module.write_text("\n".join(declarations) + "\n")
+              validated = trusted["declarations"](literal_module)
+              groups = {}
+              for (name, config), (variable, fallback) in zip(validated.items(), boundaries, strict=True):
+                  commit = commits.get(variable)
+                  if not commit and fallback:
+                      variable = fallback
+                      commit = commits.get(variable)
+                  if not commit:
+                      print(f"Not staging {name}: no --commit {variable}=<commit>")
+                      continue
+                  groups.setdefault(commit, {})[name] = config
+              completed = scratch / "snapshots"
+              completed.mkdir()
+              for index, (commit, configs) in enumerate(groups.items()):
+                  stage.__globals__["declarations"] = lambda module, configs=configs: configs
+                  group = scratch / f"group-{index}"
+                  stage(root, commit, group, True, None)
+                  for archive in group.iterdir():
+                      archive.rename(completed / archive.name)
+              completed.rename(destination)
           PY
           printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
 
@@ -300,6 +368,7 @@ jobs:
       - name: Select affected targets with bazel-diff
         run: |
           set -euo pipefail
+          selection_base=$LEGION_BASE_SHA
           scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
           base_tree=$scratch/base
           # The runner discards this worktree and its output base after the job.
@@ -308,12 +377,12 @@ jobs:
           # Bazel's graph does not see these, and a change to one changes how every target builds or
           # every test runs (.github/scripts/ci-selection-inputs.py names them). A failed read fails
           # the step rather than selecting less.
-          shared=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" shared "$LEGION_BASE_SHA" "$TESTED_SHA")
+          shared=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" shared "$selection_base" "$TESTED_SHA")
           if [[ -n "${LEGION_SELECT_ALL:-}" ]]; then
             printf 'No comparison base whose run passed (%s); select all targets.\n' "$LEGION_SELECT_ALL"
             printf '//...\n' > "$selected"
-          elif ! git cat-file -e "$LEGION_BASE_SHA:MODULE.bazel" ||
-             [[ $(git show "$LEGION_BASE_SHA:.bazelversion") != "$(<.bazelversion)" ]]; then
+          elif ! git cat-file -e "$selection_base:MODULE.bazel" ||
+             [[ $(git show "$selection_base:.bazelversion") != "$(<.bazelversion)" ]]; then
             echo 'Bazel-diff cannot compare these workspaces with the same Bazel; select all targets.'
             printf '//...\n' > "$selected"
           elif [[ "$shared" == '//...' ]]; then
@@ -323,7 +392,7 @@ jobs:
             printf 'A shared input of every target changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$shared")"
             printf '//...\n' > "$selected"
           else
-            git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
+            git worktree add --quiet --detach "$base_tree" "$selection_base"
             bazel_bin=${BAZEL:-$(command -v bazel)}
             bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
               --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
@@ -412,6 +481,8 @@ jobs:
           bazel_flags=(--config=ci --remote_download_minimal
             --skip_incompatible_explicit_targets
             "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
+            "--repo_env=LEGION_MIGRATION_BASE_SHA=${LEGION_MIGRATION_BASE_SHA:-$LEGION_BASE_SHA}"
+            "--repo_env=LEGION_PREVIOUS_RELEASE_SHA=$LEGION_PREVIOUS_RELEASE_SHA"
             "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
             "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
             "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"

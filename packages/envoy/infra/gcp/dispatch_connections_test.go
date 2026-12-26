@@ -33,7 +33,7 @@ func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 	for _, sentence := range []string{
 		"`roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.",
 		fmt.Sprintf("The instance's budget is 800 less 165 less 3, %d.", today),
-		fmt.Sprintf("the account holds 5 × `dispatchConnectionsPerPod` + 4, which this build's constant puts above %d", today),
+		fmt.Sprintf("the account holds 5 × `dispatchConnectionsPerPod` + 10, which this build's constant puts above %d", today),
 		fmt.Sprintf("This account assumes `migrateStep` off: with it on, the migrate Job is a sixth process, `roles.server` is 6 times `dispatchConnectionsPerPod`, %d in this build, the account and the `maxConnections` that covers it each grow by one `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=6`.", 6*dispatchConnectionsPerPod),
 		"the app pods render `roles.server` as `DISPATCH_CONNECTION_BUDGET`, and `DISPATCH_CONNECTION_PROCESSES=5`.",
 		"(the `leases` pool opens at most `store.LeasePoolSize`);",
@@ -63,8 +63,8 @@ func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 	for _, p := range b.OtherProcesses {
 		others += p.Count * p.Connections
 	}
-	require.Equal(t, 4, others, "infra/docs/gcp-dispatch-inputs.md's block declares %d other connections; its sentence says 4", others)
-	require.Greater(t, server+others, today, "infra/docs/gcp-dispatch-inputs.md says 5 × dispatchConnectionsPerPod + 4 passes %d; at this build's %d it is %d", today, dispatchConnectionsPerPod, server+others)
+	require.Equal(t, 10, others, "infra/docs/gcp-dispatch-inputs.md's block declares %d other connections; its sentence says 10", others)
+	require.Greater(t, server+others, today, "infra/docs/gcp-dispatch-inputs.md says 5 × dispatchConnectionsPerPod + 10 passes %d; at this build's %d it is %d", today, dispatchConnectionsPerPod, server+others)
 	args := &DispatchArgs{ConnectionBudget: &DispatchConnectionBudgetArgs{
 		MaxConnections: b.MaxConnections, OtherDatabases: b.OtherDatabases, Roles: b.Roles,
 	}}

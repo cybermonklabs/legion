@@ -1,11 +1,168 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel:dispatch_seeded_template.bzl", "dispatch_seeded_template")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
 ISOLATED = {
     "store_down_files_test": "TestEveryDownFileRestoresTheSchemaBeforeItsUp",
     "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
+    "store_main_cache_boundaries_test": "TestMainCacheKeepsInventoryHistoryApartFromTheReleaseBoundary",
 }
+
+# keep
+PENDING_LANDED = "TestThePendingLandedMigrationsPassTheGuardAtOneByte"
+
+# keep
+ADDED_MIGRATIONS = "^TestAddedMigrations"
+
+# keep
+ADDED_MIGRATIONS_PARTS = {
+    "added_migrations_bodies_test": [
+        "TestAddedMigrationsHoldEachBodyAndFunctionFormToTheRule",
+        "TestAddedMigrationsRefuseABodyThatRebuildsOrMovesARelation",
+    ],
+    "added_migrations_change_base_test": [
+        "TestAddedMigrationsOfTheChangeKeepOffTheOwedIndexes",
+        "TestAddedMigrationsPassTheRuleOverTheChangeBase",
+    ],
+    "added_migrations_column_replay_test": [
+        "TestAddedMigrationsFixtureRefusesAnotherSetBeforeColumnReplay",
+        "TestAddedMigrationsFixtureTransfersIndexedColumnRenames",
+        "TestAddedMigrationsFixtureRestoresBeforeAddedColumnRename",
+    ],
+    "added_migrations_column_role_isolation_test": [
+        "TestAddedMigrationsFixtureRoleIsolationOverridesColumnReplay",
+    ],
+    "added_migrations_column_sidecar_isolation_test": [
+        "TestAddedMigrationsFixtureSidecarIsolationOverridesColumnReplay",
+    ],
+    "added_migrations_column_unknown_isolation_test": [
+        "TestAddedMigrationsFixtureUnknownIsolationOverridesColumnReplay",
+    ],
+    "added_migrations_effects_test": [
+        "TestAddedMigrationsCountAFillThroughACalledBodyOrATemplate",
+        "TestAddedMigrationsCountAFillWherePostgreSQLWritesIt",
+        "TestAddedMigrationsFollowACallOfAnEarlierFunction",
+        "TestAddedMigrationsJudgeARewriteByWhatPostgreSQLDid",
+        "TestAddedMigrationsReadAStoredExpressionsFunctionsFromTheCatalog",
+        "TestAddedMigrationsReadTheBasesRelationsFromTheCatalog",
+    ],
+    "added_migrations_embedded_test": [
+        "TestAddedMigrationsLeaveEachOwedBuildBuildable",
+    ],
+    "added_migrations_forms_test": [
+        "TestAddedMigrationsCountACreatedTableAsTheBasesOnceItHoldsOrReadsTheBases",
+        "TestAddedMigrationsHoldEachFormToTheRule",
+    ],
+    "added_migrations_later_test": [
+        "TestAddedMigrationsAlterTableSpellingOfAlterIndex",
+        "TestAddedMigrationsBeginAtomicBodysOnConflictReliesOnTheMarkedKey",
+        "TestAddedMigrationsCallOfAnOverloadAQuotedTypeNameLeavesStandingReliesOnTheMarkedKey",
+        "TestAddedMigrationsCallOfAnOverloadATypeCopyDefinedBeforeItsColumnChangedReliesOnTheMarkedKey",
+        "TestAddedMigrationsCallOfTheIntegerOverloadBesideAPublicInt4ReliesOnTheMarkedKey",
+        "TestAddedMigrationsCallOfTheOverloadOfARenamedTypeReliesOnTheMarkedKey",
+        "TestAddedMigrationsDropOfAKeyColumnByACascadeOfItsType",
+        "TestAddedMigrationsForeignKeyWithNoColumnListReliesOnTheMarkedKey",
+        "TestAddedMigrationsListedBodysTemplateHidesNoRelianceOnAMarkedUniqueBuild",
+        "TestAddedMigrationsOnConflictInEveryQueryShapeReliesOnTheMarkedKey",
+        "TestAddedMigrationsOnConflictOnAConstraintOfTheMarkedKey",
+        "TestAddedMigrationsRelianceThroughANameAListedRenameMade",
+        "TestAddedMigrationsRelyOnNoMarkedUniqueBuildsKey",
+        "TestAddedMigrationsRenameOrDropOfAnInheritedKeyColumnThroughItsParent",
+        "TestAddedMigrationsRenameOrDropThenMakeTheNameAgain",
+        "TestAddedMigrationsTriggerFunctionsOnConflictReliesOnTheMarkedKey",
+    ],
+    "added_migrations_object_replay_test": [
+        "TestAddedMigrationsReplaySharedCommentsAndBuiltinOwnershipPrivately",
+    ],
+    "added_migrations_replay_extension_comments_test": [
+        "TestAddedMigrationsFixtureReplaysExtensionCommentsPrivately",
+    ],
+    "added_migrations_replay_local_role_test": [
+        "TestAddedMigrationsFixtureReplaysLocalRoleOwnershipPrivately",
+    ],
+    "added_migrations_replay_privileges_test": [
+        "TestAddedMigrationsFixtureReplaysPoliciesGrantsAndDefaultsPrivately",
+    ],
+    "added_migrations_restore_test": [
+        "TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay",
+    ],
+    "added_migrations_template_reuse_test": [
+        "TestAddedMigrationsEmbeddedTemplateBuildAndReuse",
+    ],
+    "added_migrations_fixture_routes_test": [
+        "TestAddedMigrationsFixtureAssertionsFollowSelectedRoute",
+        "TestAddedMigrationsFixtureRouteAssertionRejectsEligibleReplay",
+    ],
+    "added_migrations_transfer_gin_test": [
+        "TestAddedMigrationsFixtureRoutesDiscardedGINCleanup",
+        "TestAddedMigrationsFixtureTransfersDiscardedGINCleanup",
+    ],
+    "added_migrations_transfer_gin_isolation_test": [
+        "TestAddedMigrationsFixtureIsolatesUnprovedGINCleanup",
+    ],
+    "added_migrations_transfer_index_attributes_test": [
+        "TestAddedMigrationsFixtureTransfersOriginalIndexAttributes",
+    ],
+    "added_migrations_transfer_metadata_test": [
+        "TestAddedMigrationsFixtureRejectsMissingOrTamperedIndexMetadata",
+    ],
+    "added_migrations_transfer_opaque_test": [
+        "TestAddedMigrationsFixtureIsolatesPlaceholderCallsInJoinConditions",
+        "TestAddedMigrationsFixtureIsolatesOpaqueQueryCalls",
+    ],
+    "added_migrations_transfer_extensions_test": [
+        "TestAddedMigrationsFixtureTransfersPinnedExtensionsAndDefaults",
+    ],
+    "added_migrations_transfer_objects_test": [
+        "TestAddedMigrationsFixtureTransfersNamedObjectsAndComments",
+    ],
+    "added_migrations_transfer_tables_test": [
+        "TestAddedMigrationsFixtureTransfersTableKindsAndRows",
+    ],
+    "added_migrations_transfer_toc_test": [
+        "TestAddedMigrationsFixtureTransfersTOCLikeIndexNames",
+    ],
+}
+
+# keep
+ADDED_MIGRATIONS_TEMPLATE_PARTS = {
+    "added_migrations_change_base_test": ("DISPATCH_CHANGE_BASE_SEEDED_TEMPLATE", ":change_base_seeded_template"),
+    "added_migrations_embedded_test": ("DISPATCH_EMBEDDED_SEEDED_TEMPLATE", ":embedded_seeded_template"),
+    "added_migrations_restore_test": ("DISPATCH_EMBEDDED_SEEDED_TEMPLATE", ":embedded_seeded_template"),
+    "added_migrations_template_reuse_test": ("DISPATCH_EMBEDDED_SEEDED_TEMPLATE", ":embedded_seeded_template"),
+}
+
+# keep
+SEEDED_TEMPLATE_WRITER = ":added_migrations_other_test_inner"
+
+# keep
+ADDED_MIGRATIONS_ISOLATED_DATA = [
+    "//bazel/postgres:pg_start.sh",
+    "//bazel/postgres:bin_postgres",
+    "//bazel/postgres:locale_ctype",
+    "//bazel/postgres:postgres",
+    "//bazel/postgres:locale",
+]
+
+# keep
+ADDED_MIGRATIONS_ISOLATED_ENV = {
+    "DISPATCH_TEMPLATE_PG_START": "$(rlocationpath //bazel/postgres:pg_start.sh)",
+    "DISPATCH_TEMPLATE_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+    "DISPATCH_TEMPLATE_LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
+}
+
+# keep
+STORE_TEST_DATA = glob(["testdata/**"]) + [
+    "migrations/20261203183106_issue_role_holders_by_session.up.sql",
+    "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",
+    "//packages/envoy/loadtest:cluster/cluster.sh",
+    "//packages/envoy/loadtest:common_scripts",
+    "@dispatch_migrations_base//:base",
+]
+
+# keep
+STORE_TEST_ENV = {"DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)"}
 
 go_library(
     name = "store",
@@ -13,7 +170,7 @@ go_library(
         ["*.go"],
         exclude = ["*_test.go"],
     ),  # keep
-    embedsrcs = glob(["migrations/**"]),  # keep
+    embedsrcs = glob(["migrations/**"]) + ["no_longer_owed_indexes.txt"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -50,26 +207,21 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values()),
+        anchored(ISOLATED.values() + [PENDING_LANDED]) + "|" + ADDED_MIGRATIONS,
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
-    data = glob(["testdata/**"]) + [
-        "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
-        "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
-        "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
-        "//packages/envoy/loadtest:common_scripts",  # keep
-        "@dispatch_migrations_base//:base",  # keep
-    ],
+    data = STORE_TEST_DATA + ADDED_MIGRATIONS_ISOLATED_DATA,  # keep
     deadline = 1800,  # keep
     embed = [":store"],
-    env = {"DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)"},
+    env = STORE_TEST_ENV | ADDED_MIGRATIONS_ISOLATED_ENV,  # keep
     race = "on",  # keep
     services = ["postgres"],
     shards = 30,  # keep
     tags = ["cpu:3"],  # keep
     tools = [
+        "git",
         "jq",
-        "postgresql",
+        "postgresql_server",
     ],  # keep
     deps = [
         "//packages/envoy/clock",
@@ -150,6 +302,101 @@ go_test(
 )
 
 # keep
+go_test_part(
+    name = "added_migrations_other_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        ADDED_MIGRATIONS,
+        "-test.skip",
+        anchored([test for tests in ADDED_MIGRATIONS_PARTS.values() for test in tests]),
+    ],
+    data = STORE_TEST_DATA + ADDED_MIGRATIONS_ISOLATED_DATA,
+    deadline = 60,
+    env = STORE_TEST_ENV | ADDED_MIGRATIONS_ISOLATED_ENV,
+    tools = ["postgresql_server"],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "store_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        data = STORE_TEST_DATA + ADDED_MIGRATIONS_ISOLATED_DATA,
+        deadline = 60,
+        env = STORE_TEST_ENV | ADDED_MIGRATIONS_ISOLATED_ENV,
+        tools = ["postgresql_server"],
+    )
+    for name, tests in ADDED_MIGRATIONS_PARTS.items()
+    if name not in ADDED_MIGRATIONS_TEMPLATE_PARTS
+]
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "store_test",
+        args = [
+            "-test.run",
+            anchored(ADDED_MIGRATIONS_PARTS[name]),
+        ],
+        data = [
+            "@dispatch_migrations_base//:base",
+            template,
+        ] + ADDED_MIGRATIONS_ISOLATED_DATA + ([":role_policy_seeded_template"] if name == "added_migrations_restore_test" else []),
+        deadline = 60,
+        env = {
+            "DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)",
+            variable: "$(rlocationpath %s)" % template,
+        } | ADDED_MIGRATIONS_ISOLATED_ENV | ({
+            "DISPATCH_ROLE_POLICY_SEEDED_TEMPLATE": "$(rlocationpath :role_policy_seeded_template)",
+        } if name == "added_migrations_restore_test" else {}),
+        tools = ["postgresql_server"],
+    )
+    for name, (variable, template) in ADDED_MIGRATIONS_TEMPLATE_PARTS.items()
+]
+
+# keep
+test_suite(
+    name = "added_migrations_test",
+    tests = [":added_migrations_other_test"] + [":" + name for name in ADDED_MIGRATIONS_PARTS],
+)
+
+# keep
+dispatch_seeded_template(
+    name = "embedded_seeded_template",
+    testonly = True,
+    writer = SEEDED_TEMPLATE_WRITER,
+)
+
+# keep
+dispatch_seeded_template(
+    name = "change_base_seeded_template",
+    testonly = True,
+    base = "@dispatch_migrations_base//:base",
+    migrations = "packages/envoy/internal/dispatch/store/migrations",
+    writer = SEEDED_TEMPLATE_WRITER,
+)
+
+# keep
+dispatch_seeded_template(
+    name = "role_policy_seeded_template",
+    testonly = True,
+    role_policy_fixture = True,
+    writer = SEEDED_TEMPLATE_WRITER,
+)
+
+# keep
 [
     go_test_part(
         name = name,
@@ -165,7 +412,58 @@ go_test(
         tools = ["postgresql"],
     )
     for name, test in ISOLATED.items()
+    if name != "store_main_cache_boundaries_test"
 ]
+
+# keep
+go_test_part(
+    name = "store_main_cache_boundaries_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored([ISOLATED["store_main_cache_boundaries_test"]]),
+    ],
+    data = [
+        "//:.github/scripts/ci-selection-inputs.py",
+        "//:.github/workflows/ci.yaml",
+        "//:.github/workflows/main-cache.yaml",
+        "//:MODULE.bazel",
+        "//bazel:change-base.sh",
+        "//bazel:change-base-archive.sh",
+        "//bazel:change_base.bzl",
+        "//bazel:stage-change-base.py",
+        "//packages/envoy/scripts:dispatch_build_prepare",
+    ],
+    deadline = 60,
+    env = {},
+    package_test_files = False,
+    services = [],
+    tags = [
+        "block-network",
+        "no-test-services",
+    ],
+    tools = [
+        "git",
+        "jq",
+        "pyyaml",
+        "tar",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "store_pending_landed_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored([PENDING_LANDED]),
+    ],
+    deadline = 60,
+)
 
 # keep
 filegroup(

@@ -1,0 +1,100 @@
+kind: Added
+body: |-
+  Dispatch builds an index on a table larger than 64 MiB in a leased background job of the serving
+  deployment, so no release waits for the build and none needs a hand step. The migration runner
+  records such a marked build as owed and goes on; it builds a smaller one in the step within one
+  30-second budget for the run's small builds, and records the rest as owed. The job builds the
+  owed indexes one at a time, outlives a stopped process, and gives way only to a migration that
+  waits for a lock on its table. The runner refuses a pending migration that would build or
+  rebuild an index of a table larger than 64 MiB in its transaction, and it measures the relation
+  PostgreSQL resolves for each statement it judges by size right before that statement, reading
+  its facts from the catalog there, so a refusal applies none of that migration. Migrations are
+  refused before any applies where the connection's `search_path` resolves to schemas other than
+  `pg_catalog` and then `public`, the session's temporary schema aside, and rechecked before each migration.
+  The runner and CI
+  refuse at any size a form whose effect the guard cannot place in the run's order, such as a
+  statement other than a data statement in a `do` or function body, dynamic SQL the reader cannot
+  read, a temporary relation or one outside `public`, a change of `search_path` or of a setting CI
+  pins to read a statement's scans, `create materialized view`, and each object through which a
+  later statement runs a function it does not name, such as an operator, a cast or an aggregate.
+  A reviewed entry of `store.AdmittedAnySize`, by the checksum of its text, admits a landed text
+  as written and lifts a `do` body's DDL that depends on data or on the server.
+  The guard batches small-table preflight reads and caches only parsed function names by
+  migration text; live catalog facts and each statement's size are still read from PostgreSQL.
+  `store.SupersededMigrations` lets a later release record a refused migration without running it.
+  New store targets, the `added_migrations*_test` parts, apply each migration a pull request adds
+  to a database migrated from its base with a row in every table, and read the catalog after each
+  statement: they refuse a plain build or `reindex` of an index of the base, ask for a
+  `-- pgmigrate:large-table-reviewed` reason on a unique key, a primary-key or exclusion
+  constraint, and on every table for a rewrite, a `cluster`, each attach, partition of and
+  `reindex`, and a stored expression that depends on a function outside `pg_catalog`, and refuse
+  a later migration that relies on a marked build's key. A retirement of a marked build's index,
+  a rename or column drop of its table, and a later migration that drops, renames, alters or
+  reindexes that index ship only after a release whose `no_longer_owed_indexes.txt` lists the
+  index, since the release before may still build or report it; CI's release step refuses such a
+  change against the previous release's list. Every process writes
+  `dispatch: an index build is overdue` each hour for an index owed more than 6 hours, and the job
+  writes `dispatch: an index build failed` for a build that a retry does not fix. The infra
+  component's connection-budget baseline counts the migration run key's connection of each process
+  that migrates at one time and the backend of each index build that runs on after its process
+  stopped.
+  Owed builds and declarations exclude indexes dropped by a later migration, including names
+  with escaped quotes.
+  The budgeted executor and the job's build executor leave a newly observed INVALID leftover
+  untouched for the job's bounded cleanup; its final check respects migration runs and build progress.
+  Implicit index renames and indexed-column removals refresh ownership, and partition attaches
+  compare definitions with PostgreSQL's quoted identities. Lifecycle lists encode catalog names
+  losslessly without changing the failed or overdue log fields. Seeded test templates reproduce
+  role-dependent sets on isolated PostgreSQL clusters and copy database/login defaults from the
+  catalog, without importing credentials or granting shared-login authority. CI keeps its
+  successful comparison anchor separate from migration and previous-release boundaries.
+  Snapshot staging preserves the target branch's trusted helper while grouping comparison,
+  migration and release inputs at their own commits. Migration version reporting includes the
+  superseded and owed builds that the caller actually records, and excludes contended rechecks.
+  Namespace checks run before each replay and after the last statement before recording a
+  migration. Recursive inherited-column drops invalidate descendant index ownership. Role-mutating
+  fixture consumers each own their private cluster, while role-free consumers keep the cached base.
+  Cluster-wide grants and dormant base triggers select that private cluster even when the dump
+  records no role dependency. Guard freshness compares executed effects with each measurement's
+  actual reach, so recursive overlap is remeasured while unchanged ordinary-table sizes and
+  disjoint siblings retain preflight refusals. Executing bodies, followed calls and truncate
+  options contribute effects without treating dormant function bodies as execution.
+  CI resolves the previous release with target-branch code against the proposed history, validates
+  its commit before exporting it, and keeps the event's base separate from its comparison base.
+  Database-only dumps never substitute for a base migration's cluster-wide effects; reusable
+  role-free dumps keep their database defaults, while each private consumer migrates its base.
+  The statement reader preserves comment scope and ownership changes, so shared-object comments,
+  unread comment kinds and base ownership changes select faithful private fixture replay.
+  Completed framed Go failures retain complete case records without changing the original exit
+  status, case caps, or rejection of incomplete and inconsistent streams.
+  Relation-list parsing consumes every target and option or refuses the statement, including
+  parenthesized ONLY targets and tables whose names are option keywords. Guard effects keep their
+  own relation, partition or inheritance reach; ordinary-parent index builds do not invalidate
+  unrelated descendants. Executing bodies can call functions they define in the same statement,
+  while trigger registration retains possible future effects without executing its function.
+  Dump reuse admits only migration state the real dump and restore preserve; role selection,
+  supplied-query execution and extension comments use private replay where transfer would lose state.
+  Fixture routing admits a standalone result-discarded GIN pending-list cleanup on one literal
+  index name, optionally cast to regclass, with no other query clauses or expression wrappers.
+  Consumed cleanup counts, custom operator-class or operator-family history and unsupported
+  extension forms retain private replay; the production query-function inventory is unchanged.
+  Column-renaming bases retain genuine dump restoration: sidecar metadata preserves each index's
+  original attribute names, types and partition topology, checked against the restored catalog
+  before supported column renames restore the names. Collision-safe temporary names and
+  partition-aware ordering preserve swaps and independently named leaf indexes. Missing or
+  mismatched metadata fails closed; only an untransferable validated topology uses cached replay.
+  Restore-list filtering matches extension-comment entry fields rather than text in object names.
+  Template schema placeholders, direct foreign-key targets and outer complete-query SELECT INTO
+  creations keep their public-schema refusals, while unqualified and literal-public object
+  placeholders remain supported. Placeholder calls are excluded only from proven object-name
+  slots, so a call after JOIN ON still selects fixture isolation. Moved argument-type bindings keep
+  possible function bodies callable, and ordinary-index renames no longer postpone unrelated
+  inheritance refusals. Fixture assertions follow independently selected restore or private routes.
+  Keyword-shaped identifiers and aliases no longer hide creation or partition targets, and
+  partial defaults retain later foreign-key references even on small tables. Differential
+  comparisons retain mandatory facts and unknown schema qualifiers. Possible definitions and
+  type-name moves are unordered within an executing piece. Later-index trials resolve named
+  bodies from their applied catalog while preserving same-piece calls of entry definitions.
+time: 2026-12-21T14:00:00Z
+custom:
+  Issue: INFRA-9383

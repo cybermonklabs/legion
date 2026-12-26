@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "release-order_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/cmd/release-order",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/pgmigrate",
+    ],
+)
+
+go_binary(
+    name = "release-order",
+    embed = [":release-order_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "release-order_test",
+    size = "small",  # keep
+    srcs = ["main_test.go"],
+    embed = [":release-order_lib"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/pgmigrate",
+    ],
+)

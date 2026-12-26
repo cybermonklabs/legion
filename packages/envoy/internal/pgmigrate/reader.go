@@ -1,0 +1,569 @@
+package pgmigrate
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
+
+type statementReader struct {
+	statements    []Statement
+	calls         []RelationName
+	executedCalls []RelationName
+	retainedCalls []RelationName
+	retained      []statementRange
+	declarations  map[*sqlToken]int
+	objects       map[*sqlToken]bool
+	functionDepth int
+	dormant       []statementRange
+	template      bool
+	templates     []statementRange
+	nameTemplates []statementRange
+	valued        []statementRange
+	usings        []statementRange
+	bodies        []statementRange
+	functions     []statementRange
+	handled       []statementRange
+	at            []int
+	current       int
+	offset        int
+}
+
+type statementRange struct{ from, to int }
+
+func within(ranges []statementRange, i int) bool {
+	return slices.ContainsFunc(ranges, func(t statementRange) bool { return t.from <= i && i < t.to })
+}
+
+func (r *statementReader) body(function bool, offset int, read func() error) error {
+	from := len(r.statements)
+	r.settle(r.current)
+	outer := r.offset
+	r.offset = offset
+	err := read()
+	r.settle(-1)
+	r.offset = outer
+	held := statementRange{from: from, to: len(r.statements)}
+	r.bodies = append(r.bodies, held)
+	if function {
+		r.functions = append(r.functions, held)
+	}
+	return err
+}
+
+func (r *statementReader) declaration(tokens []sqlToken) (done func()) {
+	if r.declarations == nil {
+		r.declarations = make(map[*sqlToken]int)
+	}
+	r.declarations[&tokens[0]] = len(tokens)
+	from := len(r.statements)
+	r.functionDepth++
+	return func() {
+		r.functionDepth--
+		r.dormant = append(r.dormant, statementRange{from: from, to: len(r.statements)})
+	}
+}
+
+func (r *statementReader) templated(i int) bool { return within(r.templates, i) }
+
+func (r *statementReader) statementAt(start int) int {
+	switch {
+	case r.template:
+		return r.current
+	case r.offset < 0:
+		return -1
+	}
+	return r.offset + start
+}
+
+func (r *statementReader) reading(at int) (done func()) {
+	r.settle(r.current)
+	outer := r.current
+	r.current = at
+	return func() {
+		r.settle(r.current)
+		r.current = outer
+	}
+}
+
+func (r *statementReader) settle(at int) {
+	for len(r.at) < len(r.statements) {
+		r.at = append(r.at, at)
+	}
+}
+
+func (r *statementReader) bodyOffset(sql string, token sqlToken) int {
+	if r.template || r.offset < 0 || token.kind != sqlDollarString {
+		return -1
+	}
+	return r.offset + token.start + strings.IndexByte(sql[token.start+1:token.end], '$') + 2
+}
+
+func significantTokens(text string) ([]sqlToken, error) {
+	tokens, err := lexedTokens(text)
+	if err != nil {
+		return nil, err
+	}
+	return unicodeNames(text, tokens)
+}
+
+func lexedTokens(text string) ([]sqlToken, error) {
+	read := readingOf(text, true)
+	if read.failure >= 0 {
+		return nil, fmt.Errorf("PostgreSQL's lexer refuses the text at byte %d, whose line begins %q", read.failure, firstLine(text[read.failure:]))
+	}
+	var tokens []sqlToken
+	for _, token := range read.tokens {
+		if token.kind != sqlSpace && token.kind != sqlComment {
+			tokens = append(tokens, token)
+		}
+	}
+	return tokens, nil
+}
+
+func (r *statementReader) readSQL(text string) error {
+	tokens, err := significantTokens(text)
+	if err != nil {
+		return err
+	}
+	return r.readTokens(text, tokens)
+}
+
+func (r *statementReader) callScope() (done func()) {
+	outer := r.retained
+	r.retained = nil
+	return func() { r.retained = outer }
+}
+
+func (r *statementReader) readTokens(text string, tokens []sqlToken) error {
+	defer r.callScope()()
+	skip := map[int]bool{}
+	for from := 0; from < len(tokens); {
+		to := statementEnd(text, tokens, from)
+		if to > from {
+			s := &stmt{r: r, sql: text, toks: tokens[from:to], base: from}
+			s.headerSkips(skip)
+			done := r.reading(r.statementAt(tokens[from].start))
+			err := s.classify()
+			done()
+			if err != nil {
+				return err
+			}
+		}
+		from = to + 1
+	}
+	r.collectCalls(text, tokens, skip)
+	r.settingCalls(text, tokens, skip)
+	r.settle(-1)
+	return nil
+}
+
+func (r *statementReader) readTemplate(text string, values, using bool) error {
+	from := len(r.statements)
+	defer func() {
+		held := statementRange{from: from, to: len(r.statements)}
+		r.templates = append(r.templates, held)
+		if strings.Contains(text, templatePlaceholder("%I")) {
+			r.nameTemplates = append(r.nameTemplates, held)
+		}
+		if values {
+			r.valued = append(r.valued, held)
+		}
+		if using {
+			r.usings = append(r.usings, held)
+		}
+	}()
+	tokens, err := significantTokens(text)
+	if err != nil {
+		r.statements = append(r.statements, DynamicSQL{why: dynamicUnlexed})
+		return nil
+	}
+	outer := r.template
+	r.template = true
+	err = r.readTokens(text, tokens)
+	r.template = outer
+	return err
+}
+
+func (r *statementReader) dynamic(sql string, tokens []sqlToken, variable func(name string) (declared, integer bool), using bool) error {
+	switch {
+	case len(tokens) == 1 && (tokens[0].kind == sqlString || tokens[0].kind == sqlDollarString || tokens[0].kind == sqlUnicodeEscape):
+		r.statements = append(r.statements, DynamicSQL{why: dynamicLiteral})
+		return nil
+	case len(tokens) >= 4 && wordAt(sql, tokens, 0) == "format" && punctAt(sql, tokens, 1, "(") &&
+		closingIndex(sql, tokens, 1) == len(tokens)-1 && (punctAt(sql, tokens, 3, ",") || len(tokens) == 4):
+		value, ok := literalValue(sql, tokens[2])
+		if !ok {
+			break
+		}
+		arguments := (&stmt{sql: sql, toks: tokens}).items(4, len(tokens)-1)
+		integerArgument := func(k int) bool {
+			if k >= len(arguments) {
+				return false
+			}
+			a := arguments[k]
+			if a.to != a.from+1 || !isNamePart(tokens[a.from].kind) {
+				return false
+			}
+			_, integer := variable(identifierAt(sql, tokens, a.from))
+			return integer
+		}
+		if text, ok := formatTemplate(value, templatePlaceholder, integerArgument); ok {
+			return r.readTemplate(text, valueArguments(sql, tokens, arguments, variable), using)
+		}
+		if st, ok := placeholderConstraint(value); ok {
+			r.statements = append(r.statements, st)
+			return nil
+		}
+		r.statements = append(r.statements, DynamicSQL{why: dynamicTemplate})
+		return nil
+	}
+	r.statements = append(r.statements, DynamicSQL{})
+	return nil
+}
+
+func valueArguments(sql string, tokens []sqlToken, arguments []span, variable func(name string) (declared, integer bool)) bool {
+	for _, a := range arguments {
+		if a.to != a.from+1 {
+			return false
+		}
+		token := tokens[a.from]
+		switch token.kind {
+		case sqlWord, sqlQuotedIdentifier:
+			if declared, _ := variable(identifierAt(sql, tokens, a.from)); !declared {
+				return false
+			}
+		case sqlString:
+			if quote := strings.TrimPrefix(strings.TrimPrefix(sql[token.start:token.end], "E"), "e"); quote[0] != '\'' {
+				return false
+			}
+		case sqlDollarString, sqlNumber:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func placeholderConstraint(format string) (PlaceholderConstraint, bool) {
+	text, ok := formatTemplate(format, templatePlaceholder, nil)
+	if !ok {
+		return PlaceholderConstraint{}, false
+	}
+	r := statementReader{template: true}
+	if err := r.readSQL(text); err != nil || len(r.statements) != 1 {
+		return PlaceholderConstraint{}, false
+	}
+	st, ok := r.statements[0].(PlaceholderConstraint)
+	return st, ok
+}
+
+func formatTemplate(format string, name func(placeholder string) string, integer func(argument int) bool) (string, bool) {
+	if strings.ContainsAny(format, `'"\`) {
+		return "", false
+	}
+	space := func(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+	var b strings.Builder
+	argument := 0
+	for i := 0; i < len(format); i++ {
+		if format[i] != '%' {
+			b.WriteByte(format[i])
+			continue
+		}
+		if i+1 == len(format) {
+			return "", false
+		}
+		c := format[i+1]
+		if c == '%' {
+			b.WriteByte('%')
+			i++
+			continue
+		}
+		if c != 'I' && c != 'L' && c != 's' || i == 0 ||
+			!space(format[i-1]) && strings.IndexByte("(,.", format[i-1]) < 0 ||
+			i+2 < len(format) && !space(format[i+2]) && strings.IndexByte("),.", format[i+2]) < 0 {
+			return "", false
+		}
+		switch {
+		case c != 's' || integer == nil:
+			b.WriteString(name(format[i : i+2]))
+		case integer(argument):
+			b.WriteByte('0')
+		default:
+			return "", false
+		}
+		argument++
+		i++
+	}
+	text := b.String()
+	for _, token := range readingOf(text, true).tokens {
+		if token.kind == sqlComment || token.kind == sqlDollarString {
+			return "", false
+		}
+	}
+	return text, true
+}
+
+func backslashBeforeQuote(text string) bool {
+	if !strings.Contains(text, `\'`) {
+		return false
+	}
+	for _, token := range readingOf(text, true).tokens {
+		literal := text[token.start:token.end]
+		if token.kind == sqlString && literal[0] != 'e' && literal[0] != 'E' && strings.Contains(literal, `\'`) {
+			return true
+		}
+	}
+	return false
+}
+
+func templatePlaceholder(placeholder string) string { return "\"\x01" + placeholder[1:] + "\"" }
+
+func literalValue(sql string, token sqlToken) (string, bool) {
+	text := sql[token.start:token.end]
+	switch token.kind {
+	case sqlDollarString:
+		open := strings.IndexByte(text[1:], '$') + 2
+		return text[open : len(text)-open], true
+	case sqlString:
+		if text[0] == 'e' || text[0] == 'E' {
+			if strings.IndexByte(text, '\\') >= 0 {
+				return "", false
+			}
+			text = text[1:]
+		}
+		if text[0] != '\'' {
+			return "", false
+		}
+		var b strings.Builder
+		for i := 1; i < len(text); i++ {
+			if text[i] != '\'' {
+				b.WriteByte(text[i])
+				continue
+			}
+			if i+1 < len(text) && text[i+1] == '\'' {
+				b.WriteByte('\'')
+				i++
+				continue
+			}
+			n := matchWhitespaceWithNewline(text, i+1)
+			if n < 0 || i+1+n >= len(text) || text[i+1+n] != '\'' {
+				break
+			}
+			i += n + 1
+		}
+		return b.String(), true
+	}
+	return "", false
+}
+
+func statementEnd(sql string, tokens []sqlToken, from int) int {
+	i := from + 1
+	if wordAt(sql, tokens, i) == "or" && wordAt(sql, tokens, i+1) == "replace" {
+		i += 2
+	}
+	defines := wordAt(sql, tokens, from) == "create" && (wordAt(sql, tokens, i) == "function" || wordAt(sql, tokens, i) == "procedure")
+	atomic := 0
+	for i := from; i < len(tokens); i++ {
+		switch {
+		case atomic > 0:
+			switch wordAt(sql, tokens, i) {
+			case "case":
+				atomic++
+			case "end":
+				atomic--
+			}
+		case defines && wordAt(sql, tokens, i) == "begin" && wordAt(sql, tokens, i+1) == "atomic":
+			atomic = 1
+			i++
+		case punctAt(sql, tokens, i, ";"):
+			return i
+		}
+	}
+	return len(tokens)
+}
+
+func wordAt(sql string, tokens []sqlToken, i int) string {
+	if i < 0 || i >= len(tokens) || tokens[i].kind != sqlWord {
+		return ""
+	}
+	return downcaseIdentifier(sql[tokens[i].start:tokens[i].end])
+}
+
+func punctAt(sql string, tokens []sqlToken, i int, mark string) bool {
+	return i >= 0 && i < len(tokens) && tokens[i].kind == sqlOther && sql[tokens[i].start:tokens[i].end] == mark
+}
+
+func closingIndex(sql string, tokens []sqlToken, i int) int {
+	depth := 0
+	for j := i; j < len(tokens); j++ {
+		switch {
+		case punctAt(sql, tokens, j, "("), punctAt(sql, tokens, j, "["):
+			depth++
+		case punctAt(sql, tokens, j, ")"), punctAt(sql, tokens, j, "]"):
+			depth--
+			if depth == 0 {
+				return j
+			}
+		}
+	}
+	return len(tokens)
+}
+
+func isNamePart(kind sqlTokenKind) bool { return kind == sqlWord || kind == sqlQuotedIdentifier }
+
+type nameRef struct {
+	name     RelationName
+	parts    []string
+	from, to int
+	ok       bool
+}
+
+func (r *statementReader) placeholderAt(tokens []sqlToken, i int) string {
+	if !r.template || i < 0 || i >= len(tokens) || tokens[i].kind != sqlQuotedIdentifier {
+		return ""
+	}
+	switch tokens[i].identifier {
+	case "\x01I":
+		return "%I"
+	case "\x01L":
+		return "%L"
+	case "\x01s":
+		return "%s"
+	}
+	return ""
+}
+
+func (r *statementReader) nameAt(sql string, tokens []sqlToken, i int) nameRef {
+	n := nameRef{from: i, to: i}
+	placeholder := ""
+	for j := i; j < len(tokens) && isNamePart(tokens[j].kind); {
+		token := tokens[j]
+		part := token.identifier
+		if token.kind == sqlWord {
+			part = downcaseIdentifier(sql[token.start:token.end])
+		}
+		if p := r.placeholderAt(tokens, j); p != "" && placeholder == "" {
+			placeholder = p
+		}
+		n.parts = append(n.parts, truncateIdentifier(part))
+		n.to = j + 1
+		if !punctAt(sql, tokens, j+1, ".") || j+2 >= len(tokens) || !isNamePart(tokens[j+2].kind) {
+			break
+		}
+		j += 2
+	}
+	if len(n.parts) == 0 {
+		return n
+	}
+	n.ok = true
+	n.name = nameOfParts(n.parts, placeholder)
+	return n
+}
+
+func nameOfParts(parts []string, placeholder string) RelationName {
+	if placeholder != "" {
+		n := RelationName{Placeholder: placeholder}
+		if len(parts) > 1 {
+			schema := parts[len(parts)-2]
+			if strings.HasPrefix(schema, "\x01") {
+				n.SchemaPlaceholder = "%" + schema[1:]
+				if last := parts[len(parts)-1]; !strings.HasPrefix(last, "\x01") {
+					n.Name = last
+				}
+			} else if schema != "public" {
+				n.Schema = schema
+			}
+		}
+		return n
+	}
+	if len(parts) == 0 {
+		return RelationName{}
+	}
+	n := RelationName{Name: parts[len(parts)-1]}
+	if len(parts) > 1 {
+		n.Schema = parts[len(parts)-2]
+	}
+	if n.Schema == "public" {
+		n.Schema = ""
+	}
+	return n
+}
+
+var reservedKeywords = map[string]bool{}
+
+func init() {
+	for _, word := range strings.Fields(`all analyse analyze and any array as asc asymmetric both case cast check
+		collate column constraint create current_catalog current_date current_role current_time
+		current_timestamp current_user default deferrable desc distinct do else end except false fetch for
+		foreign from grant group having in initially intersect into lateral leading limit localtime
+		localtimestamp not null offset on only or order placing primary references returning select
+		session_user some symmetric system_user table then to trailing true union unique user using
+		variadic when where window with`) {
+		reservedKeywords[word] = true
+	}
+}
+
+func (r *statementReader) collectCalls(sql string, tokens []sqlToken, skip map[int]bool) {
+	dormantUntil := 0
+	for i := 0; i < len(tokens); {
+		if length := r.declarations[&tokens[i]]; length > 0 {
+			dormantUntil = max(dormantUntil, i+length)
+		}
+		if !isNamePart(tokens[i].kind) || punctAt(sql, tokens, i-1, ".") {
+			i++
+			continue
+		}
+		n := r.nameAt(sql, tokens, i)
+		if punctAt(sql, tokens, n.to, "(") && !skip[i] {
+			ignored := n.name.Placeholder != "" && r.objects[&tokens[i]] ||
+				len(n.parts) == 1 && tokens[i].kind == sqlWord && reservedKeywords[n.parts[0]]
+			if !ignored {
+				r.calls = append(r.calls, n.name)
+				if r.functionDepth == 0 && i >= dormantUntil {
+					if within(r.retained, i) {
+						r.retainedCalls = append(r.retainedCalls, n.name)
+					} else {
+						r.executedCalls = append(r.executedCalls, n.name)
+					}
+				}
+			}
+		}
+		i = n.to
+	}
+}
+
+func (r *statementReader) settingCalls(sql string, tokens []sqlToken, skip map[int]bool) {
+	for i := 0; i < len(tokens); {
+		if !isNamePart(tokens[i].kind) || punctAt(sql, tokens, i-1, ".") {
+			i++
+			continue
+		}
+		n := r.nameAt(sql, tokens, i)
+		if n.name.Name == "set_config" && punctAt(sql, tokens, n.to, "(") && !skip[i] {
+			first, setting := n.to+1, eitherSetting
+			if first+1 < len(tokens) && (punctAt(sql, tokens, first+1, ",") || punctAt(sql, tokens, first+1, ")")) {
+				if value, ok := plainStringValue(sql[tokens[first].start:tokens[first].end]); ok && tokens[first].kind == sqlString {
+					setting = strings.ToLower(value)
+				}
+			}
+			refusal := settingRefusal("a set_config", setting)
+			changesRole := setting == "role" || setting == "session_authorization"
+			if refusal.why != "" || changesRole {
+				r.statements = append(r.statements, NoTable{Head: "set_config", ChangesRole: changesRole, refusal: refusal})
+			}
+		}
+		i = n.to
+	}
+}
+
+func plainStringValue(literal string) (string, bool) {
+	if len(literal) < 2 || literal[0] != '\'' || literal[len(literal)-1] != '\'' {
+		return "", false
+	}
+	inner := literal[1 : len(literal)-1]
+	if strings.Contains(strings.ReplaceAll(inner, "''", ""), "'") {
+		return "", false
+	}
+	return strings.ReplaceAll(inner, "''", "'"), true
+}

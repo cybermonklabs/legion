@@ -619,6 +619,7 @@ filegroup(
     ],
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
     ],
 )
 
@@ -702,6 +703,7 @@ sh_binary(
 
 exports_files(
     [
+        "edited-migrations-step.sh",
         "pack-envoy-binaries.sh",
         "squawk-migrations.sh",
     ],

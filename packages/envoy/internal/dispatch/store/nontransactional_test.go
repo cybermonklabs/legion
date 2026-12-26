@@ -411,7 +411,9 @@ func TestMigrateReportsAUniqueConcurrentBuildOverADuplicateKey(t *testing.T) {
 // runs on a fake clock, which the test moves past each pause, under shortLockTimeout and
 // threeAttempts' budget, since no verdict reads how long an attempt waited. Its builds wait under
 // shortLockTimeout too (IndexBuildTimeout), so each attempt times out behind the writer within this
-// test, where pgmigrate.IndexBuildLockTimeout's five minutes would wait the writer out.
+// test, where pgmigrate.IndexBuildLockTimeout's five minutes would wait the writer out. Each row
+// that fails also finds MigrationRunLockKey free the moment migrate returns: the run frees it
+// before it returns, whatever step failed (freeRunKey).
 func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 	t.Parallel()
 	const build = "-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);"
@@ -454,11 +456,11 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 				return nil
 			}
 			watcher := connectForTest(t, ctx, store)
-			keyFree := func(when string) {
+			keyFree := func(when string, key int64) {
 				t.Helper()
 				// One round trip, with no statement to prepare first, so the reading lands as soon
 				// after migrate's return as the test can send it.
-				rows, err := watcher.Query(ctx, "select pid "+migrationKeyRows+" and granted order by pid", pgx.QueryExecModeExec, migrationLockKey)
+				rows, err := watcher.Query(ctx, "select pid "+migrationKeyRows+" and granted order by pid", pgx.QueryExecModeExec, key)
 				if err != nil {
 					t.Fatalf("read the sessions holding the migration key: %v", err)
 				}
@@ -470,7 +472,7 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 					buildsMu.Lock()
 					ran := slices.Clone(builds)
 					buildsMu.Unlock()
-					t.Errorf("%s, sessions %v still held the migration key %d (the row's concurrent builds ran on %v): the runner left the key held after the step that took it had returned", when, holders, migrationLockKey, ran)
+					t.Errorf("%s, sessions %v still held the key %d (the row's concurrent builds ran on %v): the runner left the key held after the step that took it had returned", when, holders, key, ran)
 				}
 			}
 			var fake *clocktest.Fake
@@ -488,12 +490,15 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 			if row.giveUp {
 				for attempt := 1; attempt < threeAttemptCount; attempt++ {
 					awaitThePause(t, fake, attempt)
-					keyFree(fmt.Sprintf("once attempt %d had given up and the runner had armed its pause", attempt))
+					keyFree(fmt.Sprintf("once attempt %d had given up and the runner had armed its pause", attempt), migrationLockKey)
 					fake.Advance(retryPause(attempt))
 				}
 			}
 			err := testwait.Receive(t, "migrate to return", migrated)
-			keyFree(fmt.Sprintf("the moment migrate returned %v", err))
+			keyFree(fmt.Sprintf("the moment migrate returned %v", err), migrationLockKey)
+			if row.wantErr != "" {
+				keyFree(fmt.Sprintf("the moment the failed migrate returned %v", err), MigrationRunLockKey)
+			}
 			switch {
 			case row.wantErr == "" && err != nil:
 				t.Errorf("migrate = %v, want nil", err)
@@ -530,7 +535,7 @@ func TestACancelledMigrationEndsTheKeyWithItsSessionAndLogsNoError(t *testing.T)
 	set := fstest.MapFS{"migrations/0001_slow.up.sql": {Data: []byte("create table slow (id integer); select pg_sleep(30);")}}
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(ctx, set) }()
-	waitForRunningStatement(t, store, "pg_sleep(30)")
+	waitForSleepingBackend(t, store)
 	cancel()
 	if err := testwait.Receive(t, "the cancelled migration to return", migrated); !errors.Is(err, context.Canceled) {
 		t.Fatalf("migrate = %v, want the cancellation", err)
@@ -603,9 +608,7 @@ func waitForGoneBackend(t *testing.T, store *Store, pid int32, stayed string) {
 }
 
 // waitForPollingBackend waits for the backend lockMigrations is polling the key on and returns
-// its pid. It reads that backend's last statement rather than a running one (waitForRunningStatement),
-// because a poll refused the key is idle between two tries and that is most of the time it
-// waits. Its one bound is the test binary's deadline less testwait's margin (testwait.Until).
+// its pid. Its one bound is the test binary's deadline less testwait's margin (testwait.Until).
 //
 // The statement it looks for is spelled in two halves on purpose: this query's own text reaches
 // pg_stat_activity as well, and a pooled connection that has just run it must not be mistaken
@@ -756,21 +759,17 @@ func TestABootCancelledWaitingForTheKeyClosesItsConnectionOutOfThePool(t *testin
 	}
 }
 
-// waitForRunningStatement waits for a backend of this database other than the caller's to be
-// running a statement that holds substring, which is how a test reaches into a migration while
-// it is still open. Its one bound is the test binary's deadline less testwait's margin
-// (testwait.Until).
-func waitForRunningStatement(t *testing.T, store *Store, substring string) {
+func waitForSleepingBackend(t *testing.T, store *Store) {
 	t.Helper()
 	ctx := context.Background()
-	testwait.Until(t, fmt.Sprintf("a backend of this database to run %s", substring), func() (int, bool) {
-		var running int
+	testwait.Until(t, "a backend of this database to be in a pg_sleep", func() (int, bool) {
+		var sleeping int
 		if err := store.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
 			where datname = current_database() and pid <> pg_backend_pid()
-			and state = 'active' and query like '%' || $1 || '%'`, substring).Scan(&running); err != nil {
-			t.Fatalf("look for a backend running %s: %v", substring, err)
+			and state = 'active' and wait_event = 'PgSleep'`).Scan(&sleeping); err != nil {
+			t.Fatalf("look for a backend in a pg_sleep: %v", err)
 		}
-		return running, running > 0
+		return sleeping, sleeping > 0
 	})
 }
 

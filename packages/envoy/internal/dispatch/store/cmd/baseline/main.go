@@ -19,8 +19,9 @@
 //
 // prove compares a database each baseline of this binary's set builds with one the runner of the
 // commit it was cut from built, and a database the newest baseline's release migrated and this
-// binary moved forward with one this binary migrated from empty; the commits are the ones each
-// baseline's header pins, so the proof reads no variable (prove.go).
+// binary moved forward with one this binary migrated from empty, and refuses a newest baseline that
+// covers a file its release's set lacks; the commits are the ones each baseline's header pins, so
+// the proof reads no variable (prove.go).
 //
 // It exits 0 when it wrote the baseline, the database is eligible or the proof holds; 1 on a
 // finding: a database that is not eligible, or a proof that fails; and 2 when it has no answer: a

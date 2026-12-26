@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -24,8 +25,22 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+func storeOpenOptions(boot bootConfig) []store.OpenOption {
+	opts := []store.OpenOption{store.WithIndexBuildBudget(cmp.Or(boot.SmallIndexBuildBudget, store.SmallIndexBuildBudget))}
+	if boot.LargeTableBytes > 0 {
+		opts = append(opts, store.WithLargeTableBytes(boot.LargeTableBytes))
+	}
+	if boot.ExtraMigrations != "" {
+		opts = append(opts, store.WithExtraMigrations(os.DirFS(boot.ExtraMigrations)))
+	}
+	if len(boot.NoLongerOwedIndexes) > 0 {
+		opts = append(opts, store.WithNoLongerOwedIndexes(boot.NoLongerOwedIndexes...))
+	}
+	return opts
+}
+
 func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
-	var opts []store.OpenOption
+	opts := storeOpenOptions(boot)
 	if boot.PoolBudget > 0 {
 		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
 	}

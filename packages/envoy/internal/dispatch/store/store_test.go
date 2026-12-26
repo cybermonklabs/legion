@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"math"
 	"net/url"
 	"os"
@@ -888,7 +889,10 @@ func TestMigrateSkipsVersionRecordedOutsideTheRunner(t *testing.T) {
 // the runner's next check does not read it. Exec pins the transaction again after
 // the migration's statements (pgmigrate.Pin), so the version lands in public.schema_migrations and
 // other_1792.schema_migrations stays empty. The value that sp_local's row holds is the control:
-// the default ran, and set_config gave the search_path the value it returned.
+// the default ran, and set_config gave the search_path the value it returned. The guard refuses
+// such a migration at any size (pgmigrate.AnySizeRefusal), so the test applies the set below it
+// (applyBelowGuard): the pin is what still holds where stored code the guard never read, such as a
+// function replaced by hand, moves the search_path.
 func TestMigrateRecordsTheVersionUnderTheValuesResetGives(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -899,9 +903,7 @@ func TestMigrateRecordsTheVersionUnderTheValuesResetGives(t *testing.T) {
 			create table sp_local (id int, sp text default set_config('search_path', 'other_1792, public', true));`)},
 		"migrations/0002_sp_local.up.sql": {Data: []byte("insert into sp_local (id) values (1)")},
 	}
-	if err := store.migrate(ctx, set); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	applyBelowGuard(t, store, set)
 	var searchPath string
 	if err := store.Pool.QueryRow(ctx, "select sp from public.sp_local").Scan(&searchPath); err != nil || searchPath != "other_1792, public" {
 		t.Fatalf("sp_local holds %q, %v; want \"other_1792, public\": the default that moves the search_path did not run, so the row proves nothing", searchPath, err)
@@ -941,7 +943,18 @@ func openTestStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, latestVersion)
-	return storeWithPool(t, copyOfTemplate(t, admin, template), configure)
+	databaseURL := copyOfTemplate(t, admin, template)
+	if withoutOwableIndexes {
+		checked, err := Open(context.Background(), databaseURL)
+		if err != nil {
+			t.Fatalf("open the copy of %s: %v", template, err)
+		}
+		func() {
+			defer checked.Pool.Close()
+			requireNoOwableIndexStands(t, checked, template)
+		}()
+	}
+	return storeWithPool(t, databaseURL, configure)
 }
 
 // storeWithPool is a store on databaseURL whose pool is built as the shared pool is (PoolConfig),
@@ -995,7 +1008,9 @@ func connectForTest(t *testing.T, ctx context.Context, store *Store) *pgx.Conn {
 // connection the pool can give and reads each, since the pool may hold several and the migration
 // ran on one of them. The control runs the same SET in a committed transaction on a connection of
 // its own and reads it back, which shows the SET is a session SET that survives a commit, so the
-// row proves the reset did the clearing.
+// row proves the reset did the clearing. The guard refuses a schema outside public and a change of
+// search_path at any size (pgmigrate.AnySizeRefusal), so the test applies the set below it
+// (applyBelowGuard).
 //
 // Control: remove pgmigrate.ResetSession from unlockSessionKey's FreeSessionLockThenReset call (give
 // the connection back with duty.FreeSessionLock) and this fails, a pooled connection reading 77s
@@ -1010,9 +1025,7 @@ func TestMigrateResetsSessionSettingsAMigrationLeftOnThePooledConnection(t *test
 		"migrations/0001_schema.up.sql": {Data: []byte("create schema " + schema)},
 		"migrations/0002_leak.up.sql":   {Data: []byte("set statement_timeout = '77s'; set search_path = " + schema + ", public")},
 	}
-	if err := store.migrate(ctx, set); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	applyBelowGuard(t, store, set)
 
 	// The values a fresh connection reads are the reset values every pooled connection must show.
 	fresh := connectForTest(t, ctx, store)
@@ -1345,6 +1358,15 @@ func applyAboveWith(t *testing.T, store *Store, migrations []pgmigrate.Migration
 	}
 }
 
+func applyBelowGuard(t *testing.T, store *Store, fsys fs.FS) {
+	t.Helper()
+	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
+	if err != nil {
+		t.Fatalf("load the set: %v", err)
+	}
+	applyAbove(t, store, migrations, 0, math.MaxInt)
+}
+
 // shipped is the shipped set as pgmigrate.Load reads it, read once by this test binary: the
 // embedded files do not change while it runs.
 var shipped struct {
@@ -1370,6 +1392,7 @@ type templateLadder struct {
 	useBaseline bool
 	migrations  func(t *testing.T) []pgmigrate.Migration
 	migrateHead func(t *testing.T, database *Store)
+	atEach      func(t *testing.T, database *Store)
 	apply       func(*Store, context.Context, []pgmigrate.Migration, pgmigrate.Migration) error
 
 	mu    sync.Mutex
@@ -1424,8 +1447,71 @@ var migratedTemplates = func() *templateLadder {
 			t.Fatalf("build the search indexes on the head template: %v", err)
 		}
 	}
+	if withoutOwableIndexes {
+		ladder.atEach = dropOwableIndexesOfTemplate
+	}
 	return ladder
 }()
+
+var withoutOwableIndexes = os.Getenv("DISPATCH_TEST_WITHOUT_OWABLE_INDEXES") == "1"
+
+func dropOwableIndexesOfTemplate(t *testing.T, database *Store) {
+	t.Helper()
+	owable, standing := standingOwableIndexes(t, database)
+	template := database.Pool.Config().ConnConfig.Database
+	if len(standing) > 0 {
+		names := make([]string, len(standing))
+		for i, index := range standing {
+			names[i] = index.Sanitize()
+		}
+		if _, err := database.Pool.Exec(context.Background(), "drop index if exists "+strings.Join(names, ", ")); err != nil {
+			t.Fatalf("drop the owable indexes of the template %s: %v", template, err)
+		}
+	}
+	fmt.Fprintf(os.Stderr, "store test: dropped %d of the %d owable indexes from %s\n", len(standing), owable, template)
+}
+
+func requireNoOwableIndexStands(t *testing.T, database *Store, template string) {
+	t.Helper()
+	if !withoutOwableIndexes {
+		return
+	}
+	if _, standing := standingOwableIndexes(t, database); len(standing) > 0 {
+		names := make([]string, len(standing))
+		for i, index := range standing {
+			names[i] = strings.Join(index, ".")
+		}
+		t.Fatalf("the copy of %s holds the owable indexes %s, though DISPATCH_TEST_WITHOUT_OWABLE_INDEXES=1 drops each from every template", template, strings.Join(names, ", "))
+	}
+}
+
+func standingOwableIndexes(t *testing.T, database *Store) (owable int, standing []pgx.Identifier) {
+	t.Helper()
+	indexes, err := database.OwableIndexes()
+	if err != nil {
+		t.Fatalf("read the owable indexes: %v", err)
+	}
+	schemas, names := make([]string, len(indexes)), make([]string, len(indexes))
+	for i, index := range indexes {
+		schemas[i], names[i] = index.Schema, index.Index
+	}
+	rows, err := database.Pool.Query(context.Background(), `select n.nspname::text, c.relname::text
+		from unnest($1::text[], $2::text[]) owable (schema, name)
+		join pg_namespace n on n.nspname = owable.schema
+		join pg_class c on c.relnamespace = n.oid and c.relname = owable.name and c.relkind in ('i', 'I')
+		order by 1, 2`, schemas, names)
+	if err == nil {
+		standing, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (pgx.Identifier, error) {
+			var schema, name string
+			err := row.Scan(&schema, &name)
+			return pgx.Identifier{schema, name}, err
+		})
+	}
+	if err != nil {
+		t.Fatalf("read which owable indexes stand: %v", err)
+	}
+	return len(indexes), standing
+}
 
 // openMigratedTestStore returns a store on a database of the test's own, dropped when the test
 // ends, carrying exactly the shipped migrations numbered up to version: what an empty database
@@ -1435,7 +1521,9 @@ func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, version)
-	return openTemplateCopy(t, admin, template)
+	store := openTemplateCopy(t, admin, template)
+	requireNoOwableIndexStands(t, store, template)
+	return store
 }
 
 // adminDatabaseURL is DISPATCH_TEST_DATABASE_URL with its path set to the postgres database,
@@ -1515,6 +1603,9 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	l.made = append(l.made, rung.name)
 	l.mu.Unlock()
 	adminExec(t, admin, testdb.WithoutJIT(rung.name))
+	if base != nil {
+		copySeededTemplateRoleSettings(t, admin, base.name, rung.name)
+	}
 	ctx := context.Background()
 	database, err := Open(ctx, databaseOn(admin, rung.name))
 	if err != nil {
@@ -1547,6 +1638,9 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		}
 	} else {
 		applyAboveWith(t, database, l.migrations(t), from, rung.version, l.apply)
+	}
+	if l.atEach != nil {
+		l.atEach(t, database)
 	}
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.
@@ -1587,11 +1681,15 @@ func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	return withTestDeadline(t, store)
 }
 
-// copyOfTemplate creates a copy of template's files with JIT off, drops it when the test ends,
-// and returns its URL. testdb.DatabaseOn bounds its connections and cleanup as every test's are.
-func copyOfTemplate(t *testing.T, admin url.URL, template string) string {
+func copyOfTemplate(t *testing.T, admin url.URL, template string, startup ...string) string {
 	t.Helper()
-	return testdb.DatabaseOn(t, admin.String(), template, "dispatch_test")
+	databaseURL := testdb.DatabaseOn(t, admin.String(), template, "dispatch_test", startup...)
+	destination, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatal("parse the cloned database URL")
+	}
+	copySeededTemplateRoleSettings(t, admin, template, strings.TrimPrefix(destination.Path, "/"))
+	return databaseURL
 }
 
 // databaseOn is the server admin names with its path set to database.
@@ -1655,7 +1753,12 @@ const storeTestParallelism = 8
 // TestMain sets the package's default -parallel, takes its slots of the server's test connection
 // budget (testdb.MainSlots), then runs its tests. It drops every template the package's ladder
 // built by testdb.TeardownDeadline counted from the tests' start, failing the run on a drop error.
+// Under DISPATCH_SEEDED_TEMPLATE_KEYS it runs no test: it is the writer of a seeded template's
+// Bazel action (writeSeededTemplate).
 func TestMain(m *testing.M) {
+	if keys := os.Getenv(seededTemplateKeys); keys != "" {
+		os.Exit(writeSeededTemplate(keys))
+	}
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}

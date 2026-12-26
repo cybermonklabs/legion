@@ -114,6 +114,9 @@ func (s *Store) acquireIndexBuildSession(ctx context.Context, key int64, held er
 	if err := s.locking.PinSession(ctx, conn); err != nil {
 		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, key, "the index build lock"))
 	}
+	if err := refuseAnotherSchema(ctx, conn); err != nil {
+		return nil, errors.Join(fmt.Errorf("index build refused: %w", err), s.freeKeyThenClose(ctx, pooled, key, "the index build lock"))
+	}
 	if _, err := conn.Exec(ctx, `set client_connection_check_interval = 0`); err != nil {
 		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, key, "the index build lock"))
 	}
@@ -148,12 +151,25 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 	var configLiteral string
 	var heldRows, readRows bool
 	for _, index := range indexes {
+		if err := locking.PinSession(ctx, conn); err != nil {
+			return built, fmt.Errorf("pin the search index build's settings: %w", err)
+		}
+		if err := refuseAnotherSchema(ctx, conn); err != nil {
+			return built, fmt.Errorf("index build refused: %w", err)
+		}
 		state, err := searchIndexStateOn(ctx, conn, "search_items", index.Name)
 		if err != nil {
 			return built, err
 		}
 		if state == searchIndexValid {
 			continue
+		}
+		partial, err := partialIndexBuildInProgress(ctx, conn)
+		if err != nil {
+			return built, err
+		}
+		if partial {
+			return built, partialIndexBuildDeferral()
 		}
 		bm25 := strings.Contains(index.Statement, searchBM25ConfigMarker)
 		if bm25 {

@@ -5,7 +5,7 @@ load("@rules_itest//:itest.bzl", "itest_service")
 def postgres_server(name, args = [], scram_iterations = 1, visibility = None):
     """An itest_service of a PostgreSQL 18 server, a new cluster on the port svcinit assigns it.
 
-    The settings are those of CI's job services (pg_server.sh says which). The port is svcinit's
+    The settings are those of CI's job services (pg_start.sh says which). The port is svcinit's
     choice, not a fixed one: the job's own server holds 5432 on a runner where linux-sandbox is not
     in use. svcinit holds that port from its assignment until it exits (the rules_itest patch
     MODULE.bazel applies), and the server binds it beside that hold, which PostgreSQL's SO_REUSEADDR
@@ -29,9 +29,11 @@ def postgres_server(name, args = [], scram_iterations = 1, visibility = None):
             "//bazel/postgres:bin_pg_isready",
             "//bazel/postgres:bin_postgres",
             "//bazel/postgres:locale_ctype",
+            "//bazel/postgres:pg_start.sh",
         ],
         env = {
             "LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
+            "PG_START": "$(rlocationpath //bazel/postgres:pg_start.sh)",
             "PORT": "$${PORT}",
             "POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
             "SCRAM_ITERATIONS": str(scram_iterations),

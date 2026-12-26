@@ -123,8 +123,8 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // build also fails, leaving the same leftover, when two rows of its table share a key; its error
 // then names that key (uniqueBuildError), and the next attempt fails the same way until the rows
 // no longer share it. A relation of that name that is not an index on the target table is refused
-// instead, because the runner did not build it and IF NOT EXISTS would skip over it, and so, for a
-// unique build, is a valid index of that name there that is not unique.
+// instead (*IndexNameTakenError), because the runner did not build it and IF NOT EXISTS would skip
+// over it, and so, for a unique build, is a valid index of that name there that is not unique.
 // A drop needs no such step, since it is idempotent as it stands. Its IF EXISTS makes a repeat
 // after a failed version record a no-op. A drop that failed part-way, after Postgres committed the
 // index's INVALID state in a transaction of its own, leaves the index standing, INVALID, and the
@@ -161,15 +161,40 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // leftover is dropped or a watch starts, so the session is left as it was found and nothing is
 // built or dropped.
 func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
-	return l.execNonTransactional(ctx, conn, migration, signIn, nil, false)
+	return l.execNonTransactional(ctx, conn, migration, signIn, nil, nil, false, false)
 }
 
+// ExecNonTransactionalBefore runs migration as ExecNonTransactional does, except an INVALID index
+// of the build's own name on its target table returns ErrIndexBuildLeftover without sending a drop,
+// a build or calling before. A caller with a build budget can leave that cleanup to a background
+// job instead of waiting in setup before it can bound the build.
+// With no leftover, it calls before on conn's session right before the statement, once the session
+// is pinned and the statement's bounds and build settings are set. An error of before comes back
+// unchanged, with the statement unsent. Settings are restored on every return, including a deferred
+// build; a setting before makes holds for the statement, and one ExecNonTransactional reads first,
+// such as statement_timeout, is given its earlier value back on return.
+func (l Locking) ExecNonTransactionalBefore(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, before func(context.Context, *pgx.Conn) error) error {
+	return l.execNonTransactional(ctx, conn, migration, signIn, nil, before, false, true)
+}
+
+// ErrIndexBuildLeftover means an executor deferring leftover cleanup found an INVALID index of
+// the build's own name on its target table. It leaves the index untouched so its caller can defer.
+var ErrIndexBuildLeftover = errors.New("an INVALID index of this build's own name stands on its target table")
+
 func (l Locking) ExecNonTransactionalWaiting(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
-	return l.execNonTransactional(ctx, conn, migration, signIn, nil, true)
+	return l.execNonTransactional(ctx, conn, migration, signIn, nil, nil, true, false)
 }
 
 func (l Locking) ExecNonTransactionalOutlivingCancel(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
-	return l.execNonTransactional(ctx, conn, migration, signIn, sent, false)
+	return l.execNonTransactional(ctx, conn, migration, signIn, sent, nil, false, false)
+}
+
+// ExecNonTransactionalOutlivingCancelDeferringLeftover runs migration as
+// ExecNonTransactionalOutlivingCancel does, except an INVALID index of the build's own name on
+// its target table returns ErrIndexBuildLeftover without sending a drop or a build. A background
+// job can keep its cleanup's bounds and progress checks separate from the build's.
+func (l Locking) ExecNonTransactionalOutlivingCancelDeferringLeftover(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
+	return l.execNonTransactional(ctx, conn, migration, signIn, sent, nil, false, true)
 }
 
 type IndexBuild struct {
@@ -197,7 +222,7 @@ func (l Locking) ExecIndexBuildOutlivingCancel(ctx context.Context, conn *pgx.Co
 	if conn.PgConn().TxStatus() != 'I' {
 		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
 	}
-	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent, nil, false)
+	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent, nil, false, false)
 }
 
 type IndexDrop struct {
@@ -223,7 +248,7 @@ func (l Locking) ExecIndexDrop(ctx context.Context, conn *pgx.Conn, drop IndexDr
 	if conn.PgConn().TxStatus() != 'I' {
 		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
 	}
-	err := l.execConcurrent(ctx, conn, migration, statement, signIn, nil, drop.Before, false)
+	err := l.execConcurrent(ctx, conn, migration, statement, signIn, nil, drop.Before, false, false)
 	var timedOut *LockTimeoutError
 	if errors.As(err, &timedOut) {
 		timedOut.CallerRetries = true
@@ -231,7 +256,7 @@ func (l Locking) ExecIndexDrop(ctx context.Context, conn *pgx.Conn, drop IndexDr
 	return err
 }
 
-func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), waits bool) error {
+func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), before func(context.Context, *pgx.Conn) error, waits, deferLeftover bool) error {
 	if err := l.timeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
@@ -254,10 +279,10 @@ func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	if waits && (statement.Drop || statement.Build.Unique) {
 		return fmt.Errorf("migration %s: waiting requires a non-unique index build", migration.Name)
 	}
-	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent, nil, waits)
+	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent, before, waits, deferLeftover)
 }
 
-func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration Migration, statement concurrentStatement, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), before func(context.Context, *pgx.Conn) error, waits bool) (err error) {
+func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration Migration, statement concurrentStatement, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), before func(context.Context, *pgx.Conn) error, waits, deferLeftover bool) (err error) {
 	pinned := l.pinSettings()
 	names := make([]string, 0, len(pinned)+len(resetSettings)+len(indexBuildSettingNames))
 	for _, s := range pinned {
@@ -310,7 +335,7 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 		if _, err := conn.Exec(ctx, indexBuildSettings, IndexBuildMaintenanceWorkMem); err != nil {
 			return fmt.Errorf("migration %s: set the index build's settings: %w", migration.Name, err)
 		}
-		if err := l.dropOwnLeftover(ctx, conn, migration, statement.Build, signIn); err != nil {
+		if err := l.dropOwnLeftover(ctx, conn, migration, statement.Build, signIn, deferLeftover); err != nil {
 			return err
 		}
 	}
@@ -360,21 +385,47 @@ func uniqueBuildError(err error, index indexStatement) error {
 	return fmt.Errorf("%w: %sThe build left the index %s INVALID, and the next attempt drops it and builds it again: delete or change the rows that share a key first", err, detail, pgx.Identifier{index.Idxname}.Sanitize())
 }
 
-func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration Migration, index indexStatement, signIn func(context.Context, *pgx.ConnConfig) error) error {
+// IndexNameTakenError is each of dropOwnLeftover's three refusals: a relation of the index's name
+// that is not the index the migration would build, which the build's IF NOT EXISTS would skip
+// over. Only an operator's rename or drop clears it, so a caller that tries other failures again
+// tells it from them by its type. Index is the index the migration builds, and Reason says which
+// of the three it is, in the refusal's words after the migration's name: a relation that is no
+// index, an index the runner did not build (on another table), or, for a unique build, a valid
+// index that is not unique; each names the relation and the way out.
+type IndexNameTakenError struct {
+	Migration, Index string
+	Reason           string
+}
+
+func (e *IndexNameTakenError) Error() string {
+	return "migration " + e.Migration + ": " + e.Reason
+}
+
+// BuiltIndexSQL is the catalog's test that the index whose pg_index row the SQL alias index names
+// is the index a build of its name on its table already made, which the build's IF NOT EXISTS
+// skips: valid, ready and live, and unique where unique, a SQL boolean expression, is true. The
+// runner refuses a valid index of the build's name on its table that fails it, one that is not
+// unique under a unique build's name (*IndexNameTakenError), so a caller that reads an index as
+// built by this test reads it as the runner's build does.
+func BuiltIndexSQL(index, unique string) string {
+	return "(" + index + ".indisvalid and " + index + ".indisready and " + index + ".indislive and (" + index + ".indisunique or not (" + unique + ")))"
+}
+
+func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration Migration, index indexStatement, signIn func(context.Context, *pgx.ConnConfig) error, deferLeftover bool) error {
 	table := pgx.Identifier{index.Relation.Relname}
 	if index.Relation.Schemaname != "" {
 		table = pgx.Identifier{index.Relation.Schemaname, index.Relation.Relname}
 	}
 	target := table.Sanitize()
 	var schema, relkind string
-	var valid, onTarget, unique bool
+	var valid, onTarget, built bool
 	err := conn.QueryRow(ctx, `select n.nspname, c.relkind, coalesce(i.indisvalid, false),
-			coalesce(i.indrelid = to_regclass($1), false), coalesce(i.indisunique, false)
+			coalesce(i.indrelid = to_regclass($1), false), coalesce(`+BuiltIndexSQL("i", "$3::boolean")+`, false)
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
 		left join pg_index i on i.indexrelid = c.oid
 		where c.relname = $2 and c.relnamespace =
-			(select relnamespace from pg_class where oid = to_regclass($1))`, target, index.Idxname).
-		Scan(&schema, &relkind, &valid, &onTarget, &unique)
+			(select relnamespace from pg_class where oid = to_regclass($1))`, target, index.Idxname, index.Unique).
+		Scan(&schema, &relkind, &valid, &onTarget, &built)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -384,17 +435,20 @@ func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration 
 	qualified := pgx.Identifier{schema, index.Idxname}.Sanitize()
 	switch {
 	case relkind != "i":
-		return fmt.Errorf("migration %s: %s is a relation of relkind %q, not a plain index the runner can DROP INDEX CONCURRENTLY; the build's IF NOT EXISTS would skip over it and the index would never be built on %s. Rename or remove that relation, then retry the migration", migration.Name, qualified, relkind, target)
+		return &IndexNameTakenError{Migration: migration.Name, Index: index.Idxname, Reason: fmt.Sprintf("%s is a relation of relkind %q, not a plain index the runner can DROP INDEX CONCURRENTLY; the build's IF NOT EXISTS would skip over it and the index would never be built on %s. Rename or remove that relation, then retry the migration", qualified, relkind, target)}
 	case !onTarget:
 		validity := "an INVALID"
 		if valid {
 			validity = "a VALID"
 		}
-		return fmt.Errorf("migration %s: index %s is %s index on another table, so it is not this migration's to drop; the build's IF NOT EXISTS would skip over it and the index would never be built on %s. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the migration", migration.Name, qualified, validity, target, qualified)
-	case valid && index.Unique && !unique:
-		return fmt.Errorf("migration %s: index %s on %s is a VALID index that is not UNIQUE; the build's IF NOT EXISTS would skip over it and the unique index would never be built. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the migration", migration.Name, qualified, target, qualified)
-	case valid:
+		return &IndexNameTakenError{Migration: migration.Name, Index: index.Idxname, Reason: fmt.Sprintf("index %s is %s index on another table, so it is not this migration's to drop; the build's IF NOT EXISTS would skip over it and the index would never be built on %s. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the migration", qualified, validity, target, qualified)}
+	case built:
 		return nil
+	case valid:
+		return &IndexNameTakenError{Migration: migration.Name, Index: index.Idxname, Reason: fmt.Sprintf("index %s on %s is a VALID index that is not UNIQUE; the build's IF NOT EXISTS would skip over it and the unique index would never be built. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the migration", qualified, target, qualified)}
+	}
+	if deferLeftover {
+		return ErrIndexBuildLeftover
 	}
 	slog.Warn("pgmigrate: dropping an INVALID index of this migration's own name, then building it again",
 		"migration", migration.Name, "index", qualified, "table", target)

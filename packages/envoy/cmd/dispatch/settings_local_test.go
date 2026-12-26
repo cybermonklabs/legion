@@ -4,17 +4,21 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -368,7 +372,171 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_TEST_CREDENTIAL_CHECK": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_TEST_CREDENTIAL_CHECK": "15s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_LARGE_TABLE_BYTES": func(t *testing.T) {
+		const name = "DISPATCH_TEST_LARGE_TABLE_BYTES"
+		if boot := resolveWith(t, nil); boot.LargeTableBytes != 0 {
+			t.Errorf("%s unset: LargeTableBytes = %d, want 0 (store.LargeTableBytes)", name, boot.LargeTableBytes)
+		}
+		for raw, want := range map[string]int64{"1": 1, " 4096 ": 4096} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: raw}); boot.LargeTableBytes != want {
+				t.Errorf("%s=%q: LargeTableBytes = %d, want %d", name, raw, boot.LargeTableBytes, want)
+			}
+		}
+		for _, invalid := range []string{"x", "0", "-1", "1.5", "+1"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive integer)", name, invalid))
+		}
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		databaseURL := databaseURLOf(t, storetest.Open(t))
+		for raw, want := range map[string]int64{"1": 1, "": store.LargeTableBytes} {
+			if got := openedServerStore(t, databaseURL, map[string]string{name: raw}).LargeTableBytes(); got != want {
+				t.Errorf("%s=%q: the server's store reads the bound %d, want %d", name, raw, got, want)
+			}
+		}
+	},
+	"DISPATCH_TEST_MIGRATIONS": func(t *testing.T) {
+		const name = "DISPATCH_TEST_MIGRATIONS"
+		migration := writeFile(t, "migrations/29991231000000_reader_case_build.up.sql",
+			"-- pgmigrate:non-transactional\ncreate index concurrently if not exists reader_case_build on issues (id);\n")
+		dir := filepath.Dir(migration)
+		if boot := resolveWith(t, nil); boot.ExtraMigrations != "" {
+			t.Errorf("%s unset: ExtraMigrations = %q, want none", name, boot.ExtraMigrations)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: " " + dir + " "}); boot.ExtraMigrations != dir {
+			t.Errorf("%s=%q: ExtraMigrations = %q, want %q", name, dir, boot.ExtraMigrations, dir)
+		}
+		for _, invalid := range []string{filepath.Join(dir, "absent"), migration} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a directory of migrations)", name, invalid))
+		}
+		refusedWith(t, map[string]string{name: dir}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		databaseURL := databaseURLOf(t, storetest.Open(t))
+		for value, want := range map[string]bool{dir: true, "": false} {
+			if got := owes(t, openedServerStore(t, databaseURL, map[string]string{name: value}), "public.reader_case_build"); got != want {
+				t.Errorf("%s=%q: the server's store owes public.reader_case_build %t, want %t", name, value, got, want)
+			}
+		}
+	},
+	"DISPATCH_TEST_INDEX_BUILD_JOB_OFF": func(t *testing.T) {
+		const name = "DISPATCH_TEST_INDEX_BUILD_JOB_OFF"
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1"}); !boot.IndexBuildJobOff {
+			t.Errorf("%s=1: IndexBuildJobOff false", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "true"}); boot.IndexBuildJobOff {
+			t.Errorf("%s=true: IndexBuildJobOff true, want only 1 to set it", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.IndexBuildJobOff {
+			t.Errorf("%s unset: IndexBuildJobOff true", name)
+		}
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
+	"DISPATCH_TEST_INDEX_BUILD_RETRY": func(t *testing.T) {
+		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_RETRY", api.OwedIndexBuildRetry, func(boot bootConfig) time.Duration { return boot.IndexBuildRetry })
+	},
+	"DISPATCH_TEST_INDEX_BUILD_OVERDUE": func(t *testing.T) {
+		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_OVERDUE", api.IndexBuildOverdueAfter, func(boot bootConfig) time.Duration { return boot.IndexBuildOverdue })
+	},
+	"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY": func(t *testing.T) {
+		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", api.IndexBuildOverdueEvery, func(boot bootConfig) time.Duration { return boot.IndexBuildOverdueEvery })
+	},
+	"DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET": func(t *testing.T) {
+		const name = "DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET"
+		requireBoundedTestDuration(t, name, store.SmallIndexBuildBudget, func(boot bootConfig) time.Duration { return boot.SmallIndexBuildBudget })
+		databaseURL := databaseURLOf(t, storetest.Open(t))
+		for raw, want := range map[string]time.Duration{"6s": 6 * time.Second, "": store.SmallIndexBuildBudget} {
+			if got := openedServerStore(t, databaseURL, map[string]string{name: raw}).IndexBuildBudget(); got != want {
+				t.Errorf("%s=%q: the server's store gives each migration run the budget %v, want %v", name, raw, got, want)
+			}
+		}
+	},
+	"DISPATCH_TEST_NO_LONGER_OWED_INDEXES": func(t *testing.T) {
+		const name = "DISPATCH_TEST_NO_LONGER_OWED_INDEXES"
+		if boot := resolveWith(t, nil); boot.NoLongerOwedIndexes != nil {
+			t.Errorf("%s unset: NoLongerOwedIndexes = %q, want none", name, boot.NoLongerOwedIndexes)
+		}
+		want := []string{"public.ib_gone_x", "public.graph_tuples_current_in"}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: " public.ib_gone_x , public.graph_tuples_current_in "}); !slices.Equal(boot.NoLongerOwedIndexes, want) {
+			t.Errorf("%s: NoLongerOwedIndexes = %q, want %q", name, boot.NoLongerOwedIndexes, want)
+		}
+		jsonList := `[["a.b","c"],["a","b.c"],["public","index with \"quotes, and spaces "]]`
+		wantJSON := []string{`["a.b","c"]`, `["a","b.c"]`, `["public","index with \"quotes, and spaces "]`}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: jsonList}); !slices.Equal(boot.NoLongerOwedIndexes, wantJSON) {
+			t.Errorf("%s JSON: NoLongerOwedIndexes = %q, want %q", name, boot.NoLongerOwedIndexes, wantJSON)
+		}
+		for _, invalid := range []string{`[["public"]]`, `[["public","x","y"]]`, `[["public",null]]`, `[["","x"]]`, `[`} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				name+": expected a JSON array of [schema,index] pairs")
+		}
+		for raw, entry := range map[string]string{"ib_gone_x": "ib_gone_x", "public.": "public.", ".ib_gone_x": ".ib_gone_x", "public.a,,public.b": ""} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: raw},
+				fmt.Sprintf("%s: entry %q (expected an index's schema and name joined by a dot", name, entry))
+		}
+		refusedWith(t, map[string]string{name: "public.ib_gone_x"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		databaseURL := databaseURLOf(t, storetest.Open(t))
+		for value, want := range map[string]bool{"public.graph_tuples_current_in": false, "": true} {
+			if got := owes(t, openedServerStore(t, databaseURL, map[string]string{name: value}), "public.graph_tuples_current_in"); got != want {
+				t.Errorf("%s=%q: the server's store owes public.graph_tuples_current_in %t, want %t", name, value, got, want)
+			}
+		}
+		migration := writeFile(t, "migrations/29991231000001_quoted_lifecycle.up.sql",
+			"-- pgmigrate:non-transactional\ncreate index concurrently if not exists \"reader, quoted \" on issues (id);\n")
+		for value, want := range map[string]bool{`[["public","reader, quoted "]]`: false, `[["public","reader, quoted"]]`: true, "": true} {
+			database := openedServerStore(t, databaseURL, map[string]string{name: value, "DISPATCH_TEST_MIGRATIONS": filepath.Dir(migration)})
+			owable, err := database.OwableIndexes()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := slices.ContainsFunc(owable, func(index store.OwableIndex) bool {
+				return index.Schema == "public" && index.Index == "reader, quoted "
+			})
+			if got != want {
+				t.Errorf("%s=%q: the server owes the exact quoted index %t, want %t", name, value, got, want)
+			}
+		}
+	},
 })
+
+func openedServerStore(t *testing.T, databaseURL string, values map[string]string) *store.Store {
+	t.Helper()
+	env := map[string]string{"DISPATCH_TEST_HOOKS": "1", "DATABASE_URL": databaseURL}
+	for name, value := range values {
+		env[name] = value
+	}
+	opened, err := openServerStore(testwait.Context(t), resolveWith(t, env))
+	if err != nil {
+		t.Fatalf("openServerStore with %v: %v", values, err)
+	}
+	t.Cleanup(opened.Pool.Close)
+	return opened
+}
+
+func requireBoundedTestDuration(t *testing.T, name string, most time.Duration, field func(bootConfig) time.Duration) {
+	t.Helper()
+	if got := field(resolveWith(t, nil)); got != 0 {
+		t.Errorf("%s unset: %v, want 0, the deployment's %v", name, got, most)
+	}
+	for _, want := range []time.Duration{200 * time.Millisecond, most} {
+		if got := field(resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: want.String()})); got != want {
+			t.Errorf("%s=%s: %v, want %v", name, want, got, want)
+		}
+	}
+	for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+			fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+	}
+	past := (most + time.Millisecond).String()
+	refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: past}, fmt.Sprintf("%s=%q (expected at most %s", name, past, most))
+	refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+}
+
+func owes(t *testing.T, database *store.Store, index string) bool {
+	t.Helper()
+	owable, err := database.OwableIndexes()
+	if err != nil {
+		t.Fatalf("the owed set: %v", err)
+	}
+	return slices.ContainsFunc(owable, func(o store.OwableIndex) bool { return o.Schema+"."+o.Index == index })
+}
 
 func oidcGiveUpEndsEachIssuerRead(t *testing.T) {
 	pool := signInPool(t, cookieClientID, cookieClientSecret)

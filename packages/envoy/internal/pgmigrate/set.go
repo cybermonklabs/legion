@@ -88,6 +88,12 @@ func LoadBuilt(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, false)
 }
 
+// ValidateBaselines checks the baseline coverage and pinned records of migrations.
+// The migrations must already be in version order, as Load and LoadBuilt return them.
+func ValidateBaselines(migrations []Migration) error {
+	return errors.Join(checkBaselines(migrations)...)
+}
+
 func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
@@ -207,7 +213,9 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 		}
 		start = end
 	}
-	problems = append(problems, checkBaselines(migrations)...)
+	if err := ValidateBaselines(migrations); err != nil {
+		problems = append(problems, err)
+	}
 	if len(problems) > 0 {
 		return nil, errors.Join(problems...)
 	}

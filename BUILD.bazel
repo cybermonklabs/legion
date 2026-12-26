@@ -119,8 +119,9 @@ harness_test(
 tool_harness_test(
     name = "check_ci_workflow_steps",
     size = "small",
-    src = ".github/scripts/check-ci-workflow-steps.sh",
+    src = ".github/scripts/check-ci-workflow-steps.test.sh",
     data = [
+        ".github/scripts/check-ci-workflow-steps.sh",
         ".github/workflows/ci.yaml",
         ".github/workflows/main-cache.yaml",
     ],

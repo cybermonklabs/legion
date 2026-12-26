@@ -185,6 +185,33 @@
 // that changed a statement and took replaces lines, such as
 // 20261204090404_message_send_request_key, landed before Dispatch's store took the statement rule.
 //
+// The migrations a change adds to Dispatch's store are judged by the store, not here: its
+// added_migrations*_test parts of //packages/envoy/internal/dispatch/store apply them through the
+// runner and the guard to a database migrated from the change's base, with a row in every table,
+// and read the catalog after each statement (internal/dispatch/store/README.md, "Migration
+// guardrails"). This package gives that rule the guard's reader and list: [ReadPieces] for each
+// statement's kind, its written target and its place, [AnySizeRefusal] for the forms refused at any
+// size, [BodyDDL] for what a new entry of a list of [AdmittedTexts] lifts, and [TokenChecksum] for
+// the entry's text. A format template that holds a %I is never lifted: a name a placeholder gives
+// can be the relation a foreign key references or the index a constraint takes, which no rule
+// could then read, so a %L or a %s stands only for a value. Among the forms refused at any size are
+// a change of search_path, standard_conforming_strings or a setting the store's CI pins to read a
+// statement's scans (enable_partition_pruning, constraint_exclusion,
+// max_parallel_workers_per_gather, debug_parallel_query and track_counts), a change of a setting
+// whose name is not one plain name, a reset all, and create or refresh materialized view, which the
+// reader leaves unclassified since PostgreSQL runs the view's query before it builds its indexes.
+//
+// //packages/envoy:edited_migrations then runs Dispatch's store's release-order command
+// (./internal/dispatch/store/cmd/release-order) with --previous-release-state, the state file of
+// the change-base repository previous_release_lists, which reads the newest legion-envoy-v*
+// release in the base's history (LEGION_PREVIOUS_RELEASE_SHA), whatever edited-migrations returned
+// (packages/envoy/scripts/edited-migrations-step.sh), and fails where either command fails. It
+// refuses a retirement of a marked build's index, a drop, rename, alter index or reindex of it, a
+// rename or schema move of its table, a rename or drop of a column the index names and a table made
+// again under its dropped table's name, unless
+// that release lists the index as no longer owed (internal/dispatch/store/README.md, "Retired
+// indexes"). It is the store's command, so this package imports nothing of Dispatch.
+//
 // Bazel reads the comparison commit from LEGION_BASE_SHA. The Actions job uses the pull
 // request's merge base or the previous main tip on a push.
 //
@@ -233,6 +260,30 @@
 // on every marked migration of Dispatch's set and on unique builds, and
 // TestTheScannerRefusesEachShapeConcurrentIndexRefuses holds the scanner to refusing each shape
 // libpg_query's reading refuses that it lists.
+// [ReadStatements], the statement reader, runs on the same scanner and calls no libpg_query; the
+// broker's runner calls none of it. TestReadStatementsReadsEachMigrationAsLibpgQueryDoes holds its
+// reading to libpg_query's on every migration of Dispatch's set, bodies included.
+// The target reader consumes each mandatory write, TRUNCATE, LOCK TABLE or ANALYZE target or
+// classifies the statement as Unclassified; it never admits a statement after losing a target.
+// ONLY parentheses, inheritance stars and qualified keyword names remain distinct from command
+// option tails. A partial template name keeps a literal schema qualifier or an unknown schema
+// placeholder, which cannot prove public confinement. Unqualified and literal-public object
+// placeholders remain supported. Complete-query parentheses retain SELECT INTO creation identity;
+// subqueries and PL/pgSQL variable INTO do not become creations. Calls exclude placeholders only
+// in object-name slots proved by statement classification, not by a preceding keyword. Referenced
+// tables remain structured targets of CREATE TABLE and ALTER TABLE column or constraint additions.
+// Clause recognition distinguishes qualified identifiers, aliases and nested expressions from
+// syntax keywords. Partial expression classification preserves mandatory relation, schema and
+// partition facts; an unread mandatory fact makes the statement Unclassified at every table size.
+// The generated oracle compares mandatory facts even where size classification remains partial.
+// [Overloads.Read] keeps deterministic top-level replacement semantics. [FunctionDefinitions] owns
+// possible executable-body candidates and type-name moves as an unordered set for each executing
+// piece. A later deterministic definition replaces a candidate only while its argument-type
+// bindings are unchanged; dormant declarations contribute none until called.
+// [FunctionBodies.FollowedRetainedCalls] exposes roots a trigger registration retains, allowing
+// the guard to refresh their future effects after later definitions in the run.
+// [Touches] keeps storage effects separate from changes of relation identity, kind or topology, so
+// touching an ordinary parent's storage does not make its next index build touch descendants.
 // Dispatch commits an unmarked migration and its version together. For a marked migration,
 // it holds the migration key's session advisory lock on an owned connection through the
 // statement and separate version insert, then closes it. Both admitted statements are idempotent,
@@ -307,7 +358,10 @@
 // times out if a non-cancellable holder outlasts it. A migration's own SET LOCAL lock_timeout
 // changes the bound for its statements, not the first lock.
 //
-// [RetryLockTimeouts] tries again only on a lock timeout. [Locking.ForRun] shares one
+// [RetryLockTimeouts] tries again only on a lock timeout, with one exception, the opt-in
+// [Locking.GiveWayTo]: under it, a marked build's or drop's deadlock (SQLSTATE 40P01) with a
+// session of that application, or with one that has ended, is a [GiveWayDeadlockError], which it
+// tries again as a lock timeout. [Locking.ForRun] shares one
 // [LockTimeoutRetryBudget] across the run's steps. Each timed-out attempt, including its
 // diagnosis, and each pause spends its elapsed time; a successful attempt spends none.
 // Dispatch rolls back or closes the attempt's connection and releases the advisory key
@@ -323,8 +377,9 @@
 // on a committed relation ([cancelWaitQuery]). A relation created by the attempt is
 // not visible to the watch and does not count. Other waits retain their own bounds,
 // including a concurrent build's waits for older snapshots and a concurrent drop's waits.
-// The watch never cancels another session. It cancels only a wait that began before the
-// later of the start of the last reading the watch answered with a row and its connection's
+// Without [Locking.GiveWayTo], the watch never cancels another session.
+// It cancels only a wait that began before the later of the start of the last reading the
+// watch answered with a row and its connection's
 // backend start: the watch sends one reading at a time, each after both, and the runner
 // sends its next statement only after the watch has stopped, so a reading the stop ended
 // never chooses a later statement's wait, however late Postgres runs it. A wait that began
@@ -349,11 +404,18 @@
 // finish only where its row can still change the error: after a 55P03, whose error reports
 // and diagnoses the wait the watch read last, which may be a later lock of the same
 // statement; or after a 57014 that may be the cut's, before any row has said the backend
-// was signalled. After any other end it ends that reading at once.
+// was signalled. After any other end it ends that reading at once, unless GiveWayTo is set:
+// that reading finishes so the WARN records each background session it cancelled.
 // A watch cancellation returns [LockTimeoutError] with RunDeadline, spends the attempt's
 // time and ends the retries. A statement timeout without a watch cancellation is not
 // retried. The budget is not a whole-boot deadline: successful attempts spend none,
 // and waits that hold no readers can outlast the attempt's cut.
+//
+// Under [Locking.GiveWayTo], each reading of the watch, before the cut and from it, cancels each
+// session of that application that blocks the runner's wait for a relation lock, its first lock
+// among them, whether that session builds or drops an index, and logs each at WARN. At a wait of
+// any other locktype it cancels nobody, so a long build on another table, which a concurrent
+// build's wait for older snapshots waits for, goes on.
 //
 // The broker applies each contiguous transactional batch once: retrying a batch would roll back
 // its earlier migrations too. It diagnoses a batch's lock timeout after BeginFunc rolls it back.
@@ -375,7 +437,9 @@
 // and, on a server that has it, transaction_timeout to 0 (indexBuildSettings in lock.go), and
 // [Load] and [ExecNonTransactional] refuse a build that declares a bound. Either restores the
 // earlier values on return. transaction_timeout alone is optional because PostgreSQL 16 has no
-// such setting.
+// such setting. [Locking.ExecNonTransactionalBefore] calls its caller's function on the session
+// after these settings, right before the statement, so a statement_timeout that function sets
+// bounds the build, and the same restore gives the earlier value back.
 // Registered operating limits are at
 // https://cybermonklabs.github.io/legion/dispatch/reference/limits/;
 // lock.go owns the other bounds, including [MigrationStatementTimeout].

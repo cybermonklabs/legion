@@ -537,17 +537,17 @@ index 0000000..dcc2fdd
 +	if err := c.unfinished(); err != nil {
 +		return err
 +	}
-+	if !passed {
-+		return nil
++	if !c.ended {
++		return fmt.Errorf("no framed package completion from Go testing.M.Run")
 +	}
-+	if c.failed {
++	if passed && c.failed {
 +		return fmt.Errorf("a framed package FAIL from Go testing.M.Run, but the test binary exited 0")
 +	}
-+	if !c.ended {
-+		return fmt.Errorf("no framed package PASS from Go testing.M.Run")
++	if !passed && !c.failed {
++		return fmt.Errorf("a framed package PASS from Go testing.M.Run, but the test binary exited nonzero")
 +	}
 +	if c.completed == 0 && !c.allowEmpty {
-+		return fmt.Errorf("Go testing.M.Run passed without running any case")
++		return fmt.Errorf("Go testing.M.Run finished without running any case")
 +	}
 +	return c.out.Encode(struct {
 +		Complete bool `json:"complete"`
@@ -620,13 +620,14 @@ new file mode 100644
 index 0000000..c6bbec6
 --- /dev/null
 +++ b/go/tools/bzltestutil/casecap_test.go
-@@ -0,0 +1,536 @@
+@@ -0,0 +1,598 @@
 +package bzltestutil
 +
 +import (
 +	"bytes"
 +	"encoding/json"
 +	"io"
++	"slices"
 +	"strconv"
 +	"strings"
 +	"testing"
@@ -920,6 +921,67 @@ index 0000000..c6bbec6
 +			if (err == nil) != tc.passes || strings.Contains(records.String(), "complete") != tc.passes ||
 +				tc.passes && strings.Count(records.String(), `"case"`) != strings.Count(tc.stream, "--- ") {
 +				t.Fatalf("stream %q got %v and records %q", tc.stream, err, records.String())
++			}
++		})
++	}
++}
++
++func TestCaseClockFailedRunnerCompletion(t *testing.T) {
++	const failed = "\x16=== RUN   TestOne\n\x16--- FAIL: TestOne (0.00s)\n"
++	const passed = "\x16=== RUN   TestOne\n\x16--- PASS: TestOne (0.00s)\n"
++	for _, tc := range []struct {
++		name, stream string
++		exitedZero   bool
++		statuses     []string
++		complete     bool
++	}{
++		{"genuine framed FAIL", failed + "\x16FAIL\n", false, []string{"fail"}, true},
++		{"missing package terminal", failed, false, []string{"fail"}, false},
++		{"unframed package terminal", failed + "FAIL\n", false, []string{"fail"}, false},
++		{"truncated package terminal", failed + "\x16FAIL", false, []string{"fail"}, false},
++		{"active case at a crash", "\x16=== RUN   TestOne\n", false, nil, false},
++		{"malformed transition", "\x16=== RUN   TestOne\n\x16=== CONT  TestOne\n\x16--- FAIL: TestOne (0.00s)\n\x16FAIL\n", false, nil, false},
++		{"framed FAIL with exit 0", failed + "\x16FAIL\n", true, []string{"fail"}, false},
++		{"framed PASS with a nonzero exit", passed + "\x16PASS\n", false, []string{"pass"}, false},
++		{"FAIL then PASS run with a nonzero exit", failed + "\x16FAIL\n" + passed + "\x16PASS\n", false, []string{"fail", "pass"}, true},
++		{"FAIL then PASS run with exit 0", failed + "\x16FAIL\n" + passed + "\x16PASS\n", true, []string{"fail", "pass"}, false},
++		{"unterminated later run", failed + "\x16FAIL\n" + failed, false, []string{"fail", "fail"}, false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			var records bytes.Buffer
++			c := NewConverter(io.Discard, "test", Timestamp)
++			c.caseCap = newCaseCap(&records, false)
++			c.caseCap.now = func() time.Time { return time.Unix(0, 0) }
++			io.WriteString(c, tc.stream)
++			err := c.caseCap.finish(tc.exitedZero)
++			c.Close()
++			if (err == nil) != tc.complete {
++				t.Fatalf("finish = %v, want complete %t", err, tc.complete)
++			}
++			var statuses []string
++			complete := false
++			for dec := json.NewDecoder(&records); dec.More(); {
++				var record struct {
++					Case, Status string
++					Complete     bool
++				}
++				if err := dec.Decode(&record); err != nil {
++					t.Fatal(err)
++				}
++				if complete {
++					t.Fatalf("record %+v after the completion footer", record)
++				}
++				if record.Complete {
++					complete = true
++					continue
++				}
++				if record.Case != "TestOne" {
++					t.Errorf("case record names %q, want TestOne", record.Case)
++				}
++				statuses = append(statuses, record.Status)
++			}
++			if complete != tc.complete || !slices.Equal(statuses, tc.statuses) {
++				t.Fatalf("records %q: statuses %q and complete %t, want %q and %t", records.String(), statuses, complete, tc.statuses, tc.complete)
 +			}
 +		})
 +	}

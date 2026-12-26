@@ -251,6 +251,7 @@ _DISPATCH_TEST_PARTS = [
     dict(
         args = ["-test.parallel=1"],
         cases = [
+            "TestAProcessNeitherBuildsNorReportsAnIndexNoLongerOwed",
             "TestAProcessReportsASilentNATSCutWithinSeconds",
             "TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce",
             "TestHNSWFreezeDiscoversATableCreatedAfterItsFirstPass",
@@ -879,20 +880,51 @@ go_test_part(
 ]
 
 # keep
+_INDEX_BUILD_BOUNDS = {
+    "dispatch_index_build_boot_test": "TestIndexBuildAServerThatMigratesInItsStartServesBeforeALargeBuildEnds",
+    "dispatch_index_build_migrate_test": "TestIndexBuildMigrateRecordsALargeBuildAndTheServerIsReadyBeforeItEnds",
+}
+
+# keep
 go_tagged_test(
     name = "dispatch_multiprocess_test",
     size = "medium",
     timeout = "moderate",
     of = "dispatch_test",
+    args = [
+        "-test.skip",
+        anchored(_INDEX_BUILD_BOUNDS.values()),
+    ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_multiprocess_test.tsv",
     deadline = 300,
     env = {
-        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+        "DISPATCH_TEST_LAZY_TEMPLATES": "filled",
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
     },
+    env_inherit = ["DISPATCH_TEST_ALERT_FILTERS"],
     shard_count = 16,
     tag = "multiprocess",
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "dispatch_multiprocess_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        deadline = 60,
+        tags = [
+            "cpu:16",
+            "exclusive-if-local",
+        ],
+    )
+    for name, test in _INDEX_BUILD_BOUNDS.items()
+]
 
 # keep
 dispatch_test_parts(_DISPATCH_TEST_PARTS)

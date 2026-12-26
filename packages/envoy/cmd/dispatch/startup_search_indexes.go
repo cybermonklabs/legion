@@ -10,9 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const searchIndexSyncLimit = 64 << 20
-
-type searchIndexLines struct{ built, background, readFailed, sizeFailed, buildFailed string }
+type searchIndexLines struct{ built, background, deferred, readFailed, sizeFailed, buildFailed string }
 
 func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, forceBackground bool, lines searchIndexLines) bool {
 	ready, err := database.SearchIndexesReady(ctx)
@@ -28,8 +26,8 @@ func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, fo
 		slog.Error(lines.sizeFailed, "error", err)
 		return true
 	}
-	if forceBackground || size > searchIndexSyncLimit {
-		slog.Info(lines.background, "search_items_bytes", size, "limit_bytes", searchIndexSyncLimit, "test_hook", forceBackground)
+	if limit := database.LargeTableBytes(); forceBackground || size > limit {
+		slog.Info(lines.background, "search_items_bytes", size, "limit_bytes", limit, "test_hook", forceBackground)
 		return true
 	}
 	started := time.Now()
@@ -40,6 +38,10 @@ func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, fo
 		if err == nil {
 			slog.Info(lines.built, "built", len(built), "search_items_bytes", size, "took", time.Since(started).String())
 			return false
+		}
+		if errors.Is(err, store.ErrIndexBuildDeferred) {
+			slog.Info(lines.deferred, "why", err, "built", built)
+			return true
 		}
 		if !errors.Is(err, store.ErrSearchIndexBuildHeld) {
 			slog.Error(lines.buildFailed, "error", err, "built", built)
@@ -60,7 +62,7 @@ func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, fo
 
 func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, forceBackground bool) bool {
 	return buildSearchIndexesWhereSmall(ctx, database, forceBackground, searchIndexLines{
-		built: searchIndexesBeforeServingLine, background: searchIndexesBackgroundLine,
+		built: searchIndexesBeforeServingLine, background: searchIndexesBackgroundLine, deferred: searchIndexesDeferredLine,
 		readFailed: searchIndexesReadFailedLine,
 		sizeFailed: searchIndexesSizeFailedLine, buildFailed: searchIndexesBuildFailedLine,
 	})
@@ -69,6 +71,7 @@ func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, forceB
 const (
 	searchIndexesBeforeServingLine = "dispatch: built the search indexes before serving"
 	searchIndexesBackgroundLine    = "dispatch: search_items is too large to build the search indexes before serving; building them in the background while this process serves"
+	searchIndexesDeferredLine      = "dispatch: another session builds a partial or expression index, which the search index builds would wait behind; building them in the background while this process serves"
 	searchIndexesSizeFailedLine    = "dispatch: reading the size of search_items failed; building the search indexes in the background"
 	searchIndexesBuildFailedLine   = "dispatch: building the search indexes before serving failed; building them in the background"
 )
@@ -76,6 +79,7 @@ const (
 const (
 	searchIndexesMigrateBuiltLine       = "dispatch: built the search indexes in the migrate step"
 	searchIndexesMigrateBackgroundLine  = "dispatch: search_items is too large to build the search indexes in the migrate step; the serving processes build them in the background once they are ready"
+	searchIndexesMigrateDeferredLine    = "dispatch: another session builds a partial or expression index, which the search index builds would wait behind; the serving processes build them in the background once they are ready"
 	searchIndexesMigrateReadFailedLine  = "dispatch: reading whether the search indexes are built failed in the migrate step; the serving processes build them in the background once they are ready"
 	searchIndexesMigrateSizeFailedLine  = "dispatch: reading the size of search_items in the migrate step failed; the serving processes build the search indexes in the background once they are ready"
 	searchIndexesMigrateBuildFailedLine = "dispatch: building the search indexes in the migrate step failed; the serving processes build them in the background once they are ready"

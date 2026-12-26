@@ -377,6 +377,50 @@ func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 	})
 }
 
+func TestAMigrationCanSetItsOwnStatementTimeout(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, row := range []struct {
+		name, timeout string
+		cancelled     bool
+		each          bool
+	}{
+		{name: "a shorter bound", timeout: "1s", cancelled: true},
+		{name: "a longer bound", timeout: "10s"},
+		{name: "a shorter bound, each statement its own text", timeout: "1s", cancelled: true, each: true},
+		{name: "a longer bound, each statement its own text", timeout: "10s", each: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			conn := connect(t, ctx, testpg.URL(t))
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+			set, sleep := "set local statement_timeout = '"+row.timeout+"'", "select pg_sleep(2)"
+			migration := Migration{Version: 1, Name: "0001_sleep.up.sql", SQL: set + "; " + sleep}
+			if row.each {
+				err = Locking{}.ExecEach(ctx, tx, migration, []string{set, sleep}, nil, nil, nil)
+			} else {
+				err = Exec(ctx, tx, migration, nil)
+			}
+			if !row.cancelled {
+				if err != nil {
+					t.Fatalf("Exec under statement_timeout %s: %v", row.timeout, err)
+				}
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatalf("commit under statement_timeout %s: %v", row.timeout, err)
+				}
+				return
+			}
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != "57014" || !strings.Contains(err.Error(), migration.Name) {
+				t.Fatalf("Exec under statement_timeout %s = %v, want SQLSTATE 57014 naming %s", row.timeout, err, migration.Name)
+			}
+		})
+	}
+}
+
 func TestAStatementTimeoutIsNoLockTimeoutAndIsNotRetried(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)

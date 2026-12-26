@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -39,15 +40,39 @@ func (r retiredIndex) qualifiedTable() string {
 func RetiredIndexes() []string {
 	names := make([]string, len(retiredIndexes))
 	for i, index := range retiredIndexes {
-		names[i] = index.qualified(index.name)
+		names[i] = index.lifecycleName(index.name)
 	}
 	return names
 }
 
 func IndexRetired(qualifiedName string) bool {
 	return slices.ContainsFunc(retiredIndexes, func(index retiredIndex) bool {
-		return index.qualified(index.name) == qualifiedName
+		return indexListed([]string{qualifiedName}, index.schema, index.name)
 	})
+}
+
+//go:embed no_longer_owed_indexes.txt
+var noLongerOwedIndexesText string
+
+const NoLongerOwedIndexesFile = "packages/envoy/internal/dispatch/store/no_longer_owed_indexes.txt"
+
+func NoLongerOwedIndexes() []string {
+	return NoLongerOwedIndexesIn(noLongerOwedIndexesText)
+}
+
+func NoLongerOwedIndexesIn(text string) []string {
+	var names []string
+	for line := range strings.Lines(text) {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if schema, index, ok := ParseIndexLifecycleName(line); ok {
+			line = IndexLifecycleName(schema, index)
+		}
+		names = append(names, line)
+	}
+	return names
 }
 
 const IndexRetirementLockKey int64 = 0x5245544952454958
@@ -129,9 +154,9 @@ func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking,
 		if skipped {
 			continue
 		}
-		dropped = append(dropped, index.qualified(next.name))
+		dropped = append(dropped, index.lifecycleName(next.name))
 		if hooks.afterDrop != nil {
-			hooks.afterDrop(ctx, index.qualified(next.name))
+			hooks.afterDrop(ctx, index.lifecycleName(next.name))
 		}
 	}
 }
