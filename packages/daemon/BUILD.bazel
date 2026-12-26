@@ -283,9 +283,3 @@ go_srcs(
         "//packages/daemon/internal/workflow",
     ],
 )
-
-# keep
-exports_files(
-    ["ARCHITECTURE.md"],
-    visibility = ["//scripts:__pkg__"],
-)

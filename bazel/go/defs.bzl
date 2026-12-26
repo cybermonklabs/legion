@@ -244,6 +244,12 @@ def all_files(include_sleep_rule = True, exclude = []):
             srcs = native.glob([SLEEP_LIST], allow_empty = True),
             visibility = ["//visibility:public"],
         )
+    if not native.existing_rule("architecture_files"):
+        native.filegroup(
+            name = "architecture_files",
+            srcs = native.glob(["**/ARCHITECTURE.md"], allow_empty = True),
+            visibility = ["//:__pkg__"],
+        )
     if include_sleep_rule and not native.existing_rule("sleep_rule"):
         sleep_rule_test()
     daemon_source_checks()

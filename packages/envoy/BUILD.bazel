@@ -573,9 +573,3 @@ go_srcs(
         "//packages/envoy/internal/dispatch/routes",
     ],
 )
-
-# keep
-exports_files(
-    ["ARCHITECTURE.md"],
-    visibility = ["//scripts:__pkg__"],
-)
