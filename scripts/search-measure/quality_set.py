@@ -198,7 +198,9 @@ class PrivateArgumentParser(argparse.ArgumentParser):
             return super().parse_args(args, namespace)
         except argparse.ArgumentError as error:
             # The name comes from the parser's registered action, not its value.
-            self.exit(2, f"{error.argument_name or 'arguments'}: invalid or missing argument value\n")
+            if error.argument_name is None:
+                self.error("invalid or missing arguments")
+            self.exit(2, f"{error.argument_name}: invalid or missing argument value\n")
 
 
 def worker_failure_fields(detail):
