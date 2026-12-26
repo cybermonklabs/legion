@@ -388,10 +388,10 @@ type Recovered struct{ Live, Exited, Missing []CallID }
 // of the agent's order.
 type ContextFull struct{ Method string }
 
-// CompactFailed says no compaction method produced a checkpoint. HistoryRefused says the compaction
-// was the repair of a window a provider refused for good (its compaction_failed names the refused
-// reply), so the turn it stops ends history_refused, not context_overflow. Stopping is the durable
-// terminal of a compaction abandoned for a stop: it changes no turn's end reason.
+// CompactFailed is an automatic or legacy compaction failure (request_seq == 0). HistoryRefused
+// says the compaction repaired a window a provider refused, so its turn ends history_refused,
+// not context_overflow. Stopping only records the compaction's terminal under a stop; it changes
+// no turn's end reason. The driver's manual scheduler keeps correlated manual failures out of Step.
 type CompactFailed struct {
 	HistoryRefused bool
 	Stopping       bool

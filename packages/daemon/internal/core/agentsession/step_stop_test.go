@@ -177,26 +177,44 @@ func TestStoppingCompactionPreservesTurnReason(t *testing.T) {
 	}
 }
 
-func TestStoppingTerminalRebuildsRecoveredSettlement(t *testing.T) {
-	prefix, _ := steps(State{},
+func TestAutomaticTerminalRebuildsRecoveredSettlement(t *testing.T) {
+	before, _ := steps(State{},
 		Input{Seq: 1, Wake: true}, TurnStarted{Seq: 2, Turn: 1},
 		Reply{Seq: 3, Turn: 1, Step: 1, RequestSeq: 2, Final: true},
-		Input{Seq: 4, Wake: true},
-		ContextFull{Method: "soft"}, // The committed manual compact_requested.
-		StopRequested{Seq: 5}, ChildrenStopping{Seq: 6, Request: 5},
-		Input{Seq: 7, Wake: true}, TurnEnded{Seq: 8, Turn: 1, Code: CodeDone},
+		TurnEnded{Seq: 4, Turn: 1, Code: CodeDone},
+		Input{Seq: 5, Wake: true}, TurnStarted{Seq: 6, Turn: 2}, Input{Seq: 7, Wake: true},
 	)
-	live, effects := Step(prefix, Recovered{})
-	wantEffects(t, "recovery must record the compaction terminal first", effects, []Effect{CompactSkipped{Reason: ReasonStopping}})
-	live, effects = Step(live, CompactFailed{Stopping: true})
-	wantEffects(t, "only the earlier waiting input is settled", effects, []Effect{CompleteStop{Request: 5, Settled: []int64{4}}})
-	rebuilt, replayed := Step(prefix, CompactFailed{Stopping: true})
-	if !reflect.DeepEqual(live, rebuilt) || !reflect.DeepEqual(effects, replayed) {
-		t.Fatalf("stopping terminal disagrees after local recovery: live %+v %#v; rebuilt %+v %#v", live, effects, rebuilt, replayed)
+	live, effects := Step(before, ContextFull{Method: "soft"})
+	wantEffects(t, "automatic preflight before sending the model request", effects, []Effect{Compact{Method: "soft", CoversTo: 2}})
+	afterStart := []Event{
+		StopRequested{Seq: 8}, CancelApplied{Seq: 9, Turn: 2, Code: CodeCancelled},
+		ChildrenStopping{Seq: 10, Request: 8}, Input{Seq: 11, Wake: true},
 	}
-	live, effects = Step(live, StopComplete{Seq: 9, Request: 5})
-	rebuilt, replayed = Step(rebuilt, StopComplete{Seq: 9, Request: 5})
-	wantEffects(t, "the later waiting input continues once", effects, []Effect{StartTurn{Turn: 2, Inputs: []int64{7}}})
+	live, _ = steps(live, afterStart...)
+	rebuilt, _ := steps(before, afterStart...)
+	live, effects = Step(live, Recovered{})
+	wantEffects(t, "recovery still owes the turn and compaction terminals", effects, []Effect{
+		EndTurn{Code: CodeCancelled, Inputs: []int64{5}},
+		CompactSkipped{Reason: ReasonStopping},
+	})
+	if !live.Compacting || live.Method != "soft" || live.CoversTo != 2 {
+		t.Fatalf("recovery changed automatic compaction before its terminal: %+v", live)
+	}
+	live, effects = Step(live, CompactFailed{Stopping: true})
+	wantEffects(t, "the compaction terminal cannot complete a running turn", effects, nil)
+	rebuilt, replayed := Step(rebuilt, CompactFailed{Stopping: true})
+	if !reflect.DeepEqual(live, rebuilt) || !reflect.DeepEqual(effects, replayed) {
+		t.Fatalf("automatic terminal disagrees after local recovery: live %+v %#v; rebuilt %+v %#v", live, effects, rebuilt, replayed)
+	}
+	live, effects = Step(live, TurnEnded{Seq: 12, Turn: 2, Code: CodeCancelled})
+	rebuilt, replayed = Step(rebuilt, TurnEnded{Seq: 12, Turn: 2, Code: CodeCancelled})
+	wantEffects(t, "only the earlier waiting input is settled", effects, []Effect{CompleteStop{Request: 8, Settled: []int64{7}}})
+	if !reflect.DeepEqual(live, rebuilt) || !reflect.DeepEqual(effects, replayed) {
+		t.Fatalf("turn terminal disagrees after local recovery: live %+v %#v; rebuilt %+v %#v", live, effects, rebuilt, replayed)
+	}
+	live, effects = Step(live, StopComplete{Seq: 13, Request: 8})
+	rebuilt, replayed = Step(rebuilt, StopComplete{Seq: 13, Request: 8})
+	wantEffects(t, "the later waiting input continues once", effects, []Effect{StartTurn{Turn: 3, Inputs: []int64{11}}})
 	if !reflect.DeepEqual(live, rebuilt) || !reflect.DeepEqual(effects, replayed) {
 		t.Fatalf("stop settlement disagrees after local recovery: live %+v %#v; rebuilt %+v %#v", live, effects, rebuilt, replayed)
 	}
