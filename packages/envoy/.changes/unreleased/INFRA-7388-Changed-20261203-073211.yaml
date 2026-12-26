@@ -17,6 +17,9 @@ body: |-
   versions and their carry previews refuse a historical source with no control. A close's
   check discovery commits a needed CI refresh separately from the close action, so a refused
   close leaves its Idempotency-Key uncommitted while ordinary results reads keep one batch.
+  Fallback reads preserve already-listed CI disqualifications, count fresh supersession
+  markers in one request-scoped statement, and keep pending runs from permanently
+  superseding an agent result. Historical marker checks retain each recorded digest.
 time: 2026-12-03T07:32:11Z
 custom:
     Issue: INFRA-7388
