@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { groupWatchedBy } from "@legion/envoy-client/process-group";
-import { markRow, useRowGuard } from "@legion/test-fixtures/deadline";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { settled } from "@legion/test-fixtures/wait";
 
@@ -123,7 +123,6 @@ function rowsIn(rows: readonly ListedRow[], project: string): string[] {
 }
 
 test("each twin lists its own engine's rows, and no Chromium project lists an @engine-only row", async () => {
-  markRow();
   useRowGuard(35_000);
   const rows = await listRows(["stub", "stub-phone", ...engineProjects], specs);
   const desktop = rowsIn(rows, "stub");
@@ -158,7 +157,6 @@ function engineOnlyTitles(): { file: string; title: string }[] {
 }
 
 test("every @engine-only row of a stubbed spec runs in a twin and in no Chromium project", async () => {
-  markRow();
   useRowGuard(35_000);
   const tagged = engineOnlyTitles();
   expect(tagged.length).toBeGreaterThan(0);
