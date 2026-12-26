@@ -122,10 +122,11 @@ This precision rule applies only to the driver's command and marker bounds, not 
 | check | driven by | read back as |
 | :--- | :--- | :--- |
 | `boot-hold` | the old daemon's stop and the fixed daemon's boot, with W, R, D and H each running a child and M's report cleared | the hold lines of W, R, D and H with `trigger=boot` and `hold=background` and M's with `hold=unreported`, at their generations; B and L at theirs too; none of them in `wakesWaiting`; every child running; a fail names the claims with no `trigger=boot` hold line, and a claim the boot relaunched, with its child [observed](#a-relaunch-at-the-boot) where it has one |
+| `absence-armed` | L's acknowledged background hold and unconfirmed waiting task | original role, child, session and task identities pinned; first 21-minute window begins |
 | `controller-relaunch` | the controller in its turn, held at its model request | the controller relaunched at once, with no wake waiting and no hold line, and its new process registered at the fixed contract |
 | `missing-report` | two pass lines of the stale-plugin lane | M kept its generation |
-| `paced-take` | D0's flag | D relaunched once, bound to D0's marker |
-| `paced-park` | R0's flag, once D's new process registered at the fixed contract | R's `plugin-refresh` wake waiting with its due time, R not relaunched |
+| `paced-take` | R0's flag with its result turn held, then D0's flag | D relaunched once after its marker while R's foreground turn keeps its refresh held |
+| `paced-park` | R's held result turn released once D registers at the fixed contract | R's `plugin-refresh` wake waiting with its due time, R not relaunched |
 | `race` | an Envoy message on R's session's consumer subject whose turn starts child R, its next model request held | child R running and R's wake still waiting |
 | `race-report` | the plugin's own 5 s report, then the held request let go | the report naming child R at R's generation and after its last turn start, and R idle, both before R's due time, or the run is void |
 | `race-child-alive` | R's wake's turn | child R running, R not relaunched, and R's hold line with `trigger=wake` and `hold=background` |
@@ -135,12 +136,18 @@ This precision rule applies only to the driver's command and marker bounds, not 
 | `initial-registration` | I's flag | I's first registration at the old contract, its relaunch uncharged, and its replacement registered at the fixed contract |
 | `host-register` | the host's `session_start` with H's launch environment, session id and session file | the old bundles' normal registration reader accepts 200, readiness is exactly empty 204, and the host still runs 10 s later |
 | `host-activity` | the bundle's own report naming child H2, a process the host started | exactly empty 204, and H's row reading running |
+| `host-reader-controls` | protocol-valid malformed HTTP 200 `{}` responses through the exact old-source normal reader | registration, readiness and activity readers complete with contract-decoder rejection |
 | `host-fences` | reports with a wrong secret, another session and a malformed body | 403, 403 and 400, and H's row unchanged |
 | `host-read-record` | the bundle's `legion` tool `read_record` | 200 with H's issue record |
 | `host-grant-refused` | the bundle's `legion` tool `request_backward_move` to `planning` | `POST /legion/v1/grants` answered 409 `STALE_PLUGIN_CONTRACT` in the host's request log, and no backward-move request |
+| `host-task-refused` | actual old reminder, first with real owed refusal and then an explicitly injected empty owed prerequisite | real stale task refusal; completed consumer; no task execution or delivery; same generation, session, process identities and owed task; host and children survive |
 | `host-refresh-once` | H1's flag, then H2's once the turn H1's result started in H's pane has ended, then the host's settled report | the pane's own report from that turn, made with its replaced secret, changing nothing, and one relaunch of H bound to both markers |
 | `host-old-generation` | a task delivered to H's new process whose bash call starts child H3, then one turn the host emits | the old bundle's zero-work turn-end report, made with the old generation's secret, answered 403, and the new generation's row still reading running with its report time unchanged; H's row is read after any answer, and a fail at another answer names the answer and that row as `row-after-old-report answered=<status> current=<generation> generation=<generation> state=<state> running=<bool> reportAt=<time> kinds=<kinds>` |
 | `no-refusal` | the fixed daemon's whole log | no stale refusal of `claims/ready` or `claims/activity` for W, R, D or H |
+| `dedicated-output-absent` | first 21-minute window with L0 and its task held, plus ordinary output-channel witnesses | original work and task survive; no dedicated notice, issue message, alert or telling log |
+| `held-daemon-restart` | only the isolated fixed daemon stopped and started over its retained store | same role, child, session, generation and task; output capture cursors continuous |
+| `dedicated-output-absent-after-restart` | second 21-minute window and fresh output-channel witnesses | held identities and task preserved; no dedicated output |
+| `absence-marker-refresh-once` | L0 released after both windows | marker precedes one eligible base-trigger refresh; session and task preserved; waiting task runs once on the current plugin |
 
 Drain compatibility requires the supported old plugin's normal readers to complete registration, readiness and both running-work and zero-work activity calls.
 Record reader completion independently of the HTTP status and stored activity.
@@ -309,7 +316,9 @@ The run empties its subdirectory first so that no file of an earlier run, a chil
 The script removes the run's own directory when it exits, whatever the outcome, so of the directories it makes only this evidence directory stays; the history it fetched stays in the checkout's Git, and what the build writes stays in a tree that `--old-tree` or `--fixed-tree` names.
 Each run's subdirectory keeps its transcript, `proof.log`, `checks.txt`, `bindings.txt`, `old-daemon.log` and `fixed-daemon.log`, `daemon-lines.jsonl` (each hold, pass, wake and relaunch line), `lifecycle.jsonl` (each 200 ms read, from a child's flag until the replacement it binds is seen), `rows.jsonl` (each row a check read that differs from that claim's last one), `markers/` (each child's pid file, flag and marker), `host-requests.jsonl` and `host.log`, and `dispatch-pane-requests.log`.
 `checks.txt` holds the run's `check <name>:` lines, and `old-daemon.log` and `fixed-daemon.log` are the two daemons' JSON logs.
-`host-requests.jsonl` is the host's request log, which holds no secret and no body, `host.log` is the host's stderr, and `dispatch-pane-requests.log` holds the Dispatch calls the panes made.
+`host-requests.jsonl` records routes, status, code and request provenance without claim secrets; the owed-prerequisite entry includes the original refusal body and the injected empty owed response.
+`host-results.jsonl` holds awaited reader outcomes and response digests.
+`host.log` is the host's stderr, and `dispatch-pane-requests.log` holds the Dispatch calls the panes made.
 For an unexpected generation at R's final wake, or of a claim with a child at the boot, `child-observations.jsonl` keeps the explicit final observation of the pinned child, including read errors.
 `interrupted-work.jsonl` exists only when that observation proves the original child ended without its marker, and is written before the named failure starts teardown.
 The held-refresh output check also preserves separate captures of owner-role publications, issue messages, controller output and isolated alert-route writes.

@@ -121,7 +121,8 @@ let oldReader: NormalReaderModule | undefined;
 async function normalReader(fetcher: typeof fetch): Promise<NormalReader> {
   oldReader ??= (await import(required("STALE_PLUGIN_OLD_READER"))) as NormalReaderModule;
   const contract = Number(required("STALE_PLUGIN_OLD_CONTRACT"));
-  if (!Number.isSafeInteger(contract) || contract <= 0) throw new Error("old reader has no contract");
+  if (!Number.isSafeInteger(contract) || contract <= 0)
+    throw new Error("old reader has no contract");
   return oldReader.createLegionDaemonClient(daemonURL.toString(), {
     pluginContract: contract,
     fetch: fetcher,
@@ -157,7 +158,8 @@ async function decodeCaptured(
   headers.delete("transfer-encoding");
   const status = malformed ? 200 : captured.status;
   const body = malformed ? "{}" : captured.body;
-  if (status === 204 && body !== "") throw new Error(`captured ${path} 204 has ${body.length} bytes`);
+  if (status === 204 && body !== "")
+    throw new Error(`captured ${path} 204 has ${body.length} bytes`);
   const replay = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -172,7 +174,9 @@ async function decodeCaptured(
     }) as typeof fetch);
     return {
       ...(await readerOutcome(() => reader[method](captured.input))),
-      provenance: malformed ? "protocol-valid malformed loopback replay" : "captured actual old-bundle exchange loopback replay",
+      provenance: malformed
+        ? "protocol-valid malformed loopback replay"
+        : "captured actual old-bundle exchange loopback replay",
       route: path,
       status,
       responseBytes: Buffer.byteLength(body),
@@ -296,16 +300,19 @@ globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestIni
   if (qualifyNextOwed && path === route("/legion/v1/claims/owed")) {
     qualifyNextOwed = false;
     const injected = { owes: false, work: "" } as const;
-    appendFileSync(requestLog, `${JSON.stringify({
-      at,
-      method,
-      route: path,
-      prerequisiteInjection: "owed-response-only",
-      originalStatus: response.status,
-      originalBody: responseBody,
-      injectedStatus: 200,
-      injectedBody: injected,
-    })}\n`);
+    appendFileSync(
+      requestLog,
+      `${JSON.stringify({
+        at,
+        method,
+        route: path,
+        prerequisiteInjection: "owed-response-only",
+        originalStatus: response.status,
+        originalBody: responseBody,
+        injectedStatus: 200,
+        injectedBody: injected,
+      })}\n`
+    );
     settle({
       status: 200,
       code: null,
@@ -688,8 +695,14 @@ async function run(command: Command): Promise<Record<string, unknown>> {
         ready: ready === undefined ? NOT_SENT : await ready.answered,
         ...(failures.length > 0 ? { failures } : {}),
         normalReader: {
-          register: register === undefined ? { completed: false } : await decodeCaptured(REGISTER_ROUTE, "register"),
-          ready: ready === undefined ? { completed: false } : await decodeCaptured(READY_ROUTE, READY_REPLAY),
+          register:
+            register === undefined
+              ? { completed: false }
+              : await decodeCaptured(REGISTER_ROUTE, "register"),
+          ready:
+            ready === undefined
+              ? { completed: false }
+              : await decodeCaptured(READY_ROUTE, READY_REPLAY),
         },
       };
     }
@@ -715,16 +728,22 @@ async function run(command: Command): Promise<Record<string, unknown>> {
         sent = bundleRequest(from, ACTIVITY_ROUTE);
       }
       const answer = sent === undefined ? NOT_SENT : await sent.answered;
-      const replay = sent === undefined
-        ? { completed: false }
-        : await decodeCaptured(ACTIVITY_ROUTE, ACTIVITY_REPLAY);
+      const replay =
+        sent === undefined
+          ? { completed: false }
+          : await decodeCaptured(ACTIVITY_ROUTE, ACTIVITY_REPLAY);
       const captured = capturedCalls.get(ACTIVITY_ROUTE);
       const activity = captured?.input.activity;
       const background = isObject(activity) ? activity.backgroundWork : undefined;
-      const fresh = sent !== undefined && isObject(background) && background.running === true
-        ? await exchangeFreshActivity()
-        : undefined;
-      return { ...answer, normalReader: replay, ...(fresh === undefined ? {} : { normalReaderFresh: fresh }) };
+      const fresh =
+        sent !== undefined && isObject(background) && background.running === true
+          ? await exchangeFreshActivity()
+          : undefined;
+      return {
+        ...answer,
+        normalReader: replay,
+        ...(fresh === undefined ? {} : { normalReaderFresh: fresh }),
+      };
     }
     case "raw-activity": {
       const copied = bundleActivity;
@@ -819,7 +838,8 @@ async function run(command: Command): Promise<Record<string, unknown>> {
       };
     case "task-read": {
       const captured = capturedCalls.get(ACTIVITY_ROUTE);
-      if (captured === undefined) throw new Error("no authenticated old activity request to bind task read");
+      if (captured === undefined)
+        throw new Error("no authenticated old activity request to bind task read");
       const { claimToken, sessionId, secret } = captured.input;
       const reader = await normalReader((async (input, init) => {
         const marked: RequestInit = { ...init };
@@ -841,15 +861,21 @@ async function run(command: Command): Promise<Record<string, unknown>> {
     }
     case "reminder-task": {
       const timer = timers.findLast(
-        (timer) => timer.extension === LEGION && timer.kind === "timeout" &&
+        (timer) =>
+          timer.extension === LEGION &&
+          timer.kind === "timeout" &&
           (timer.delayMs === 120_000 || timer.delayMs === 300_000)
       );
       if (timer === undefined) throw new Error("old bundle armed no reminder timer");
       const uninjectedFrom = daemonRequests.length;
+      const uninjectedSentFrom = sentMessages.length;
       await timer.callback();
       const uninjectedRequests = await bundleRequestsSince(uninjectedFrom);
+      const uninjectedMessages = sentMessages.slice(uninjectedSentFrom);
       const rearmed = timers.findLast(
-        (timer) => timer.extension === LEGION && timer.kind === "timeout" &&
+        (timer) =>
+          timer.extension === LEGION &&
+          timer.kind === "timeout" &&
           (timer.delayMs === 120_000 || timer.delayMs === 300_000)
       );
       if (rearmed === undefined) throw new Error("old bundle did not re-arm its reminder timer");
@@ -860,11 +886,12 @@ async function run(command: Command): Promise<Record<string, unknown>> {
       qualifyNextOwed = false;
       const requests = await bundleRequestsSince(from);
       return {
-        uninjectedOwed: { requests: uninjectedRequests },
+        uninjectedOwed: { requests: uninjectedRequests, sentMessages: uninjectedMessages },
         requests,
         taskRead: requests.some((request) => request.route === TASK_ROUTE),
         sentMessages: sentMessages.slice(sentBefore),
         alive: true,
+        completed: true,
       };
     }
     case "alive":

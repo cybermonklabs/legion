@@ -833,7 +833,7 @@ type staleDispatchFront struct {
 
 func (f *staleDispatchFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if strings.HasPrefix(req.UserAgent(), "legion-daemon/") {
-		if req.Method != http.MethodGet && req.Method != http.MethodHead {
+		if f.outputs != nil && req.Method != http.MethodGet && req.Method != http.MethodHead {
 			body, err := io.ReadAll(req.Body)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)

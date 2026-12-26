@@ -219,6 +219,12 @@ func (r *staleBackgroundLive) hostReaderControls() {
 
 func (r *staleBackgroundLive) hostTaskRefused() {
 	h := r.byName["H"]
+	before := r.row(h.token)
+	ompPID, ompTicks := ompUnder(r.omp, before.panePID)
+	hostChild, err := captureChildIdentity(r.host.h2.pidFile, r.host.h2.markerFile, os.ReadFile)
+	if err != nil || ompPID == 0 || ompTicks == 0 {
+		r.fail("pin H's protected process identities before task refusal: child=%+v error=%v omp=%d/%d", hostChild, err, ompPID, ompTicks)
+	}
 	marker := "STALE-H-REFUSED-TASK-" + randomSuffix(r.t)
 	r.deliver(h.token, "Keep this task owed while the old plugin drains. "+marker)
 	pending := r.claim(h.token).Pending
@@ -263,8 +269,32 @@ func (r *staleBackgroundLive) hostTaskRefused() {
 			if !owedRefused {
 				r.fail("uninjected reminder did not observe real stale owed 409: %v", uninjectedReqs)
 			}
+			messages, ok := uninjected["sentMessages"].([]any)
+			if !ok || len(messages) != 0 {
+				r.fail("uninjected stale owed refusal produced unobserved or unexpected messages: %v", uninjected)
+			}
 		}
 		if answer["taskRead"] == true {
+			if answer["completed"] != true {
+				r.fail("the old bundle's task-refusal consumer did not complete: %v", answer)
+			}
+			injected := false
+			for _, request := range requests {
+				wire, ok := request.(map[string]any)
+				if !ok || wire["route"] != "/legion/v1/claims/owed" {
+					continue
+				}
+				provenance, ok := wire["prerequisiteInjection"].(map[string]any)
+				if ok && statusOf(wire, "") == http.StatusOK {
+					original, _ := provenance["originalStatus"].(float64)
+					body, valid := provenance["body"].(map[string]any)
+					injected = int(original) == http.StatusConflict && provenance["originalCode"] == staleRefusalCode &&
+						valid && body["owes"] == false && body["work"] == ""
+				}
+			}
+			if !injected {
+				r.fail("the running bundle did not consume the scoped owed prerequisite response: %v", requests)
+			}
 			messages, ok := answer["sentMessages"].([]any)
 			if !ok {
 				r.fail("old reminder provided no sendMessage/sendUserMessage capture: %v", answer)
@@ -283,6 +313,19 @@ func (r *staleBackgroundLive) hostTaskRefused() {
 		r.fail("the old host is not alive after task refusal: %v", alive)
 	}
 	after := r.claim(h.token)
+	afterRow := r.row(h.token)
+	if afterRow.Generation != before.Generation || afterRow.Session != before.Session || afterRow.PluginContract != before.PluginContract ||
+		afterRow.panePID != before.panePID || afterRow.paneTicks != before.paneTicks || !procRunning(ompPID, ompTicks) {
+		r.fail("stale task refusal changed H's generation/session/launch identity: before=%s after=%s", before.describe(), afterRow.describe())
+	}
+	for _, child := range []struct {
+		identity staleChildIdentity
+		marker   string
+	}{{h.original, h.child.markerFile}, {hostChild, r.host.h2.markerFile}} {
+		if observed := observeChildEnd(child.identity, child.marker, os.ReadFile); observed.ReadError != "" || observed.ChildEnded || !observed.MarkerAbsent {
+			r.fail("stale task refusal ended original protected child: %+v", observed)
+		}
+	}
 	if after.Pending == nil || after.Pending.ID != pending.ID || after.Pending.ConfirmedAt != nil || after.Pending.DeliveredAt != nil ||
 		len(r.workers.promptsCarrying(marker)) != 0 || !r.childRunning(h.child) || !r.childRunning(r.host.h2) {
 		r.fail("stale task refusal lost custody or executed/ended protected work: pending=%+v", after.Pending)
