@@ -333,7 +333,7 @@ func TestACensusOfABatchChargesEachItemItsOwnLocksAndKeepsItsTransaction(t *test
 			t.Fatalf("the pipelined batch closed %q leaving %d rows, want the unique violation and none", pipelined, rows())
 		}
 		var log censusLog
-		if got := answerOf(database.Pool.sampleBareBatch(ctx, log.census(sampler.Sample), queue(statements...)).Close()); got != pipelined || rows() != 0 {
+		if got := answerOf(database.Pool.sampleBareBatch(ctx, log.census(sampler.Sample), queue(statements...), nil).Close()); got != pipelined || rows() != 0 {
 			t.Errorf("under census the batch closed %q leaving %d rows, want %q and none, as its pipeline", got, rows(), pipelined)
 		}
 		if len(log.failures) != 0 || len(log.records) != 1 || !log.records[0].observation.XID ||
@@ -361,7 +361,7 @@ func TestACensusOfABatchChargesEachItemItsOwnLocksAndKeepsItsTransaction(t *test
 		runs++
 		pipelined = outcome(database.Pool.pool.SendBatch(ctx, build(1000*runs)), 1000*runs)
 		var log censusLog
-		census = outcome(database.Pool.sampleBareBatch(ctx, log.census(sampler.Sample), build(1000*runs+500)), 1000*runs+500)
+		census = outcome(database.Pool.sampleBareBatch(ctx, log.census(sampler.Sample), build(1000*runs+500), nil), 1000*runs+500)
 		if len(log.failures) != 0 {
 			t.Errorf("the census's samples failed: %v", log.failures)
 		}
