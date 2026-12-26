@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -169,6 +170,15 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	if snapshot.Revision < hint.Revision {
 		return fmt.Errorf("workflow of %s is at revision %d, need at least %d", hint.Issue, snapshot.Revision, hint.Revision)
 	}
+	var foldErr error
+	if snapshot.Project == q.work.dispatchProject && snapshot.Status == record.DoneStatus && q.work.records != nil {
+		recorded, err := q.work.recordOf(ctx, snapshot.Issue)
+		if err != nil {
+			foldErr = err
+		} else {
+			foldErr = q.work.applyCommittedTaskFold(ctx, recorded, snapshot.Revision)
+		}
+	}
 	var resumed bool
 	if snapshot.Project == q.work.dispatchProject && hint.Lifecycle {
 		resumed, err = q.applyLifecycle(ctx, snapshot, hint)
@@ -199,14 +209,17 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			q.wakeOutsideIssue(source)
 		}
 	}
-	return q.apply(ctx, snapshot, hint)
+	return errors.Join(q.apply(ctx, snapshot, hint), foldErr)
 }
 
 func (q *taskIssueQueue) configureIntake(spec *intake.ConsumerSpec) {
 	q.work.engine.UseTaskSynchronize()
 	spec.OutsideIssue = q.tracksOutsideIssue
 	spec.HandoffIssue = q.offer
-	spec.DispatchGap = q.requestRoster
+	spec.DispatchGap = func() {
+		q.requestRoster()
+		q.work.wakeIssueRelist()
+	}
 	spec.SelectedTaskWorkflow = q.selectedTaskWorkflow
 }
 
