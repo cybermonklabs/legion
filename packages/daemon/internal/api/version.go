@@ -293,6 +293,7 @@ const DaemonAPIFirstFloor = 293
 //
 // Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
 // frozen files hold no record of it.
+//
 // 64: INFRA-312 -- every Legion launch says which issue its dollars were spent on: the pane
 // environment and a pod's worker container now carry `legion.issue`, the issue the launch serves,
 // and `legion.role`, the role it runs, in `OTEL_RESOURCE_ATTRIBUTES`, written after the attributes
@@ -303,6 +304,7 @@ const DaemonAPIFirstFloor = 293
 //
 // Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
 // frozen files hold no record of it.
+//
 // 68: INFRA-1282 -- a person may decline to answer an ask, and `answeredBy` on the `waitingOn` of
 // an `awaiting_person` root in `GET /legion/v1/state` takes a ninth value, `declined`
 // (`record.AnsweredByDecline`): the person closed an ask of the root — the one the wait names or

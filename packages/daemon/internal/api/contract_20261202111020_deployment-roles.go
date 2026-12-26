@@ -27,12 +27,8 @@ package api
 // records the registration, with a refusal that names both numbers and the remedy (claims.go's
 // refusedPlanRole).
 //
-// It is one band, which follows strip, though it takes values as well as keys, where a value strip
-// follows restore (fieldArrivals.heldBack). The two numbers are one below the entry's number: a
-// caller that states its contract is served at that number on both sides, and a pod's reckoning
-// counts only claims below shapedAnswersContract (podContracts), so every caller whose strip is
-// below the entry has its restore below it too, and no reader that refuses step or a role of the
-// deployment is served one.
+// One band follows strip and removes both keys and values. For a caller below this entry,
+// restore is also below it, so a reader that refuses step or a deployment role receives neither.
 const deploymentRolesContract = 20261202111020
 
 func init() {

@@ -265,6 +265,16 @@ func (h *harness) completeRaw(grant, members string) *httptest.ResponseRecorder 
 	return h.request(http.MethodPost, "/legion/v1/handoff/complete", fmt.Sprintf(`{"grantId":%s,"verdict":""%s}`, encoded, members), nil)
 }
 
+func TestHandoffCompleteRejectsReadyAsAnUnknownField(t *testing.T) {
+	t.Parallel()
+	server := NewServer("127.0.0.1", 0, Options{})
+	request := httptest.NewRequest(http.MethodPost, "/legion/v1/handoff/complete",
+		strings.NewReader(`{"summary":"complete","ready":false}`))
+	reply := httptest.NewRecorder()
+	server.Handler.ServeHTTP(reply, request)
+	wantRefusal(t, reply, http.StatusBadRequest, `invalid request body: json: unknown field "ready"`)
+}
+
 func refused(t *testing.T, recorder *httptest.ResponseRecorder, status int, code string) string {
 	t.Helper()
 	if recorder.Code != status {
