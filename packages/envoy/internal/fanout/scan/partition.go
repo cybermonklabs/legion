@@ -160,6 +160,8 @@ type Partition struct {
 	maxCommitLag       atomic.Int64
 	// marks is the partition's mark state (marksLoop).
 	marks *marksLoop
+
+	frontierPending bool
 }
 
 // delivery is one delivery of the partition's durable: its source's sequence and how it is
@@ -444,7 +446,11 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 	}
 	p.marks.loadViews(ctx)
 	p.seen, p.settled = rec.After.Seq, rec.After.Seq
-	p.activateFrontier(ctx, rec.Checkpoint)
+	if c := rec.Checkpoint; c != nil {
+		p.marks.frontier.recovered, p.marks.frontier.stored = *c, c.EndsFrontierAt
+	}
+	p.marks.publishFrontier()
+	p.frontierPending = true
 	if rec.Checkpoint != nil && rec.Checkpoint.RecoveryID != "" && rec.Checkpoint.RestoredThrough != nil {
 		p.restore = listenerwire.RecoveryLink{RecoveryID: rec.Checkpoint.RecoveryID, RestoredThrough: *rec.Checkpoint.RestoredThrough}
 	}
@@ -514,6 +520,10 @@ func (p *Partition) RebuildStep(ctx context.Context) (bool, error) {
 		return false, errors.New("scan: the owner runs no rebuild")
 	}
 	done, err := p.rebuild.Step(ctx)
+	if p.frontierPending {
+		p.frontierPending = false
+		p.activateFrontier(ctx, p.rec.Checkpoint)
+	}
 	if err != nil || !done {
 		return false, err
 	}
