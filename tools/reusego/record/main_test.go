@@ -40,6 +40,7 @@ func flagsFor(store, raw string) []string {
 		"-run", "run-1",
 		"-commit", commit,
 		"-writer", writer,
+		"-shard", "2",
 		"-exit", "0",
 		raw,
 	}
@@ -76,7 +77,7 @@ func TestTheCommandWritesTheRecordsOfADirectoryOfRawFiles(t *testing.T) {
 	if !slices.Equal(held[0].Reads, want) {
 		t.Fatalf("the reads are %+v, want %+v", held[0].Reads, want)
 	}
-	if held[0].Run != "run-1" || held[0].Commit != commit || held[0].Writer != writer {
+	if held[0].Run != "run-1/shard-2" || held[0].Commit != commit || held[0].Writer != writer {
 		t.Fatalf("the record names run %q, commit %q, writer %q", held[0].Run, held[0].Commit, held[0].Writer)
 	}
 }

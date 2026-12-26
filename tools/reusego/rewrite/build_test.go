@@ -4,15 +4,20 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 )
 
-const runPath = "example.com/legion/run"
+const (
+	runPath    = "example.com/legion/run"
+	reportPath = "example.com/legion/report"
+)
 
 // rawLine is one line of the file a recorded run writes.
 type rawLine struct {
@@ -49,7 +54,7 @@ func copyInto(t *testing.T, dir, from string) {
 	}
 }
 
-// fixtureModule is a module that holds the rewritten fixture and the hooks it calls, which are the
+// fixtureModule is a module that holds the rewritten fixtures and the hooks they call, which are the
 // sources of rechook and rectest as they stand.
 func fixtureModule(t *testing.T) string {
 	t.Helper()
@@ -66,7 +71,10 @@ func fixtureModule(t *testing.T) string {
 		filepath.Join("testdata", "run", "run_test.go"),
 		filepath.Join("testdata", "run", "run_x_test.go"),
 	}}
-	for _, o := range []Options{library, test} {
+	reported := filepath.Join(module, "report")
+	report := Options{ImportPath: reportPath, Var: "lib", Out: reported, Files: []string{filepath.Join("testdata", "report", "report.go")}}
+	reportTest := Options{ImportPath: reportPath, Var: "test", Out: reported, External: true, Files: []string{filepath.Join("testdata", "report", "report_test.go")}}
+	for _, o := range []Options{library, test, report, reportTest} {
 		if err := Rewrite(o); err != nil {
 			t.Fatalf("Rewrite -var %s: %v", o.Var, err)
 		}
@@ -152,19 +160,57 @@ func recorded(t *testing.T, dir string) (map[string][]string, map[string]string,
 	return tests, results, slices.Compact(unattributed), holes
 }
 
-func TestTheRewrittenFixtureBuildsRunsAndRecordsWhatItExecuted(t *testing.T) {
+// goTool runs the go command in a module, with the raw directory a run records into or none.
+func goTool(t *testing.T, module, raw string, args ...string) ([]byte, error) {
+	t.Helper()
 	goBin, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatalf("no go on PATH (rewrite's build test names the go tool, which with-tools.sh puts on PATH): %v", err)
 	}
-	module := fixtureModule(t)
-	raw := filepath.Join(t.TempDir(), "raw")
-	cmd := exec.CommandContext(t.Context(), goBin, "test", "-count=1", "./run")
+	cmd := exec.CommandContext(t.Context(), goBin, args...)
 	cmd.Dir = module
 	cmd.Env = append(os.Environ(),
 		"GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off", "GOFLAGS=-mod=mod",
 		"LEGION_RECORD_RAW="+raw)
-	out, err := cmd.CombinedOutput()
+	return cmd.CombinedOutput()
+}
+
+var elapsed = regexp.MustCompile(`\d+\.\d+s\b`)
+
+func TestARecordedRunReportsWhatTheSourcesAsWrittenReport(t *testing.T) {
+	plain := t.TempDir()
+	write(t, plain, "go.mod", "module example.com/legion\n\ngo 1.27\n")
+	if err := os.CopyFS(filepath.Join(plain, "report"), os.DirFS(filepath.Join("testdata", "report"))); err != nil {
+		t.Fatal(err)
+	}
+	module, raw := fixtureModule(t), filepath.Join(t.TempDir(), "raw")
+
+	report := func(module, raw string) (string, int) {
+		out, err := goTool(t, module, raw, "test", "-count=1", "-v", "./report")
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			t.Fatalf("a run of the fixture, which holds failing tests, ends with %v:\n%s", err, out)
+		}
+		return elapsed.ReplaceAllString(string(out), "ELAPSED"), exit.ExitCode()
+	}
+	want, status := report(plain, "")
+	if sites := strings.Count(want, " report_test.go:"); sites == 0 || !strings.Contains(want, "--- FAIL: TestEach/two ") {
+		t.Fatalf("the sources as written name %d lines and do not run to their end:\n%s", sites, want)
+	}
+	for name, raw := range map[string]string{"recorded": raw, "rewritten and not recorded": ""} {
+		if got, exit := report(module, raw); got != want || exit != status {
+			t.Errorf("%s, the fixture exits %d and reports\n%s\nand as written it exits %d and reports\n%s", name, exit, got, status, want)
+		}
+	}
+	if tests, _, _, _ := recorded(t, raw); len(tests["TestEach/two"]) == 0 {
+		t.Errorf("the run that is compared as recorded holds no record of TestEach/two: %v", tests)
+	}
+}
+
+func TestTheRewrittenFixtureBuildsRunsAndRecordsWhatItExecuted(t *testing.T) {
+	module := fixtureModule(t)
+	raw := filepath.Join(t.TempDir(), "raw")
+	out, err := goTool(t, module, raw, "test", "-count=1", "./run")
 	if err != nil {
 		t.Fatalf("the rewritten fixture does not build or does not pass: %v\n%s", err, out)
 	}

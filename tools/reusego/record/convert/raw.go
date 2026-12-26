@@ -34,6 +34,16 @@ type rawLine struct {
 // test a nesting of that name would be.
 type testName struct{ pkg, key string }
 
+// results are the results of the words a test line ends with. The core has no kind for a test that
+// skipped itself, which is no pass, because its body did not run to its end, and no failure.
+var results = map[string]reuse.Result{
+	"pass": {Kind: reuse.ResultPass},
+	"fail": {Kind: reuse.ResultFailure},
+	"skip": skipped,
+}
+
+var skipped = reuse.Result{Kind: reuse.ResultValue, Hash: "skip"}
+
 type testLine struct {
 	test   testName
 	parts  []string
@@ -109,12 +119,12 @@ func (f *rawFile) take(line []byte, number int) {
 			f.packages = append(f.packages, raw)
 		}
 	case "test":
-		result, known := map[string]reuse.ResultKind{"pass": reuse.ResultPass, "fail": reuse.ResultFailure}[raw.Result]
+		result, known := results[raw.Result]
 		if len(raw.Parts) == 0 || slices.Contains(raw.Parts, "") || !known {
 			f.lose("line %d gives the test %q the result %q", number, raw.Parts, raw.Result)
 			return
 		}
-		test := testLine{test: testName{pkg: raw.Package, key: strings.Join(raw.Parts, "\x00")}, parts: raw.Parts, result: reuse.Result{Kind: result}, ids: ids}
+		test := testLine{test: testName{pkg: raw.Package, key: strings.Join(raw.Parts, "\x00")}, parts: raw.Parts, result: result, ids: ids}
 		if err != nil {
 			test.fault = fmt.Sprintf("holds marks that do not decode (%v)", err)
 		}
@@ -163,6 +173,9 @@ func (f *rawFile) reads(line testLine) ([]reuse.Read, []string) {
 	var causes []string
 	if line.fault != "" {
 		causes = append(causes, line.fault)
+	}
+	if line.result == skipped {
+		causes = append(causes, "skipped itself")
 	}
 	if line.test.pkg == "" {
 		causes = append(causes, "names no package")

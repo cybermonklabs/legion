@@ -111,8 +111,19 @@ func (p *Pkg) mark(i int) {
 	}
 }
 
+// Result is how a test ended, in the word its line gives.
+type Result string
+
+// The results a test line holds. The testing package reports a test that failed and then skipped
+// itself as failed.
+const (
+	Pass Result = "pass"
+	Fail Result = "fail"
+	Skip Result = "skip"
+)
+
 // Enter starts a record for a test of the package p and returns the function that ends it and
-// writes its line. name is the test's full name, and failed reports the test's result when the
+// writes its line. name is the test's full name, and result gives how the test ended when the
 // end function runs. A nil p is a package that registered nothing: the record holds the test's
 // marks, and its line names no package, which a reader takes as a record that is not whole.
 //
@@ -123,7 +134,7 @@ func (p *Pkg) mark(i int) {
 // back the label it had, and so the record of the test around this one.
 //
 // Where the process does not record, Enter and the function it returns do nothing.
-func Enter(p *Pkg, name string, failed func() bool) func() {
+func Enter(p *Pkg, name string, result func() Result) func() {
 	if !Recording() {
 		return func() {}
 	}
@@ -139,11 +150,7 @@ func Enter(p *Pkg, name string, failed func() bool) func() {
 	return func() {
 		l.held.Store(nil)
 		setProfLabel(around)
-		result := "pass"
-		if failed() {
-			result = "fail"
-		}
-		writeTest(r, result)
+		writeTest(r, result())
 	}
 }
 

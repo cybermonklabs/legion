@@ -189,6 +189,16 @@ func TestARecordHoldsWhatItsTestLineSaid(t *testing.T) {
 	}
 }
 
+func TestASkipIsRecordedAsNeitherAPassNorAFailure(t *testing.T) {
+	t.Parallel()
+	path := writeRaw(t, t.TempDir(), "1.jsonl", twoPackages(t), testJSON(t, "TestFoo", "skip", 0))
+	store := converted(t, path+": TestFoo skipped itself, so its record is incomplete\n", path)
+	rec := wantRecord(t, store, unitIn(pkgPath, "TestFoo"), false, combine)
+	if want := (reuse.Result{Kind: reuse.ResultValue, Hash: "skip"}); rec.Result != want {
+		t.Fatalf("the result is %+v, want %+v", rec.Result, want)
+	}
+}
+
 // A run writes the parts of each test it ran, so a subtest whose own name holds a slash is not
 // the test a nesting of that name would be.
 func TestAUnitNamesATestByTheRunsOwnParts(t *testing.T) {
@@ -233,6 +243,7 @@ func TestAFaultOfOneTestLineLeavesItsRecordAloneIncomplete(t *testing.T) {
 	}{
 		"a mark no package line names": {testJSON(t, "TestFoo", "pass", 0, 7, 9), pkgPath, "marks 2 declarations that no package line of the file names, the first 7", []reuse.Read{combine, readAll}},
 		"no package":                   {testJSONOf(t, "", "TestFoo", "pass", 0), "", "names no package", []reuse.Read{combine, readAll}},
+		"a skip":                       {testJSON(t, "TestFoo", "skip", 0), pkgPath, "skipped itself", []reuse.Read{combine, readAll}},
 		"no mark":                      {testJSON(t, "TestFoo", "pass"), pkgPath, "marks no declaration", []reuse.Read{readAll}},
 		"a mark cut short":             {undecodable, pkgPath, "holds marks that do not decode (mark 2 is no whole number)", []reuse.Read{combine, readAll}},
 		"a mark that does not rise":    {falling, pkgPath, "holds marks that do not decode (mark 2 does not rise from 0)", []reuse.Read{combine, readAll}},
@@ -258,7 +269,7 @@ func TestAFaultOfAFileLeavesEachOfItsRecordsIncomplete(t *testing.T) {
 		"it ends mid-line":              {strings.TrimSuffix(testJSON(t, "TestCut", "pass", 1), "\"}\n"), "ends mid-line, at line 4", true},
 		"a line that does not parse":    {"{]\n", "line 4 does not parse", true},
 		"an unknown kind":               {"{\"kind\":\"bench\"}\n", `line 4 is of the unknown kind "bench"`, true},
-		"an unknown result":             {testJSON(t, "TestSkip", "skip", 1), `line 4 gives the test ["TestSkip"] the result "skip"`, true},
+		"an unknown result":             {testJSON(t, "TestOdd", "odd", 1), `line 4 gives the test ["TestOdd"] the result "odd"`, true},
 		"a test with no name":           {testJSON(t, "", "pass", 1), `line 4 gives the test [] the result "pass"`, true},
 		"a test with an empty part":     {partsJSON(t, pkgPath, []string{"TestFoo", ""}, "pass", 1), `line 4 gives the test ["TestFoo" ""] the result "pass"`, true},
 		"a package that holds a hole":   {holesJSON(t, 9, "example.com/holes", 2), "runs 2 declarations of example.com/holes that carry no mark", false},
@@ -414,8 +425,12 @@ func answersOf(rec reuse.Record) reuse.AnswerMap {
 func TestNoRecordTheConverterWritesTodayIsReused(t *testing.T) {
 	t.Parallel()
 	path := writeRaw(t, t.TempDir(), "1.jsonl", twoPackages(t), testJSON(t, "TestFoo", "pass", 0, 1, 2))
-	store, notes, err := convertWith(t, options(), ClosesOverReferences, path)
-	if err != nil || notes != "" {
+	store, err := reuse.Dir(filepath.Join(t.TempDir(), "records"))
+	if err != nil {
+		t.Fatalf("reuse.Dir: %v", err)
+	}
+	notes := &strings.Builder{}
+	if err := Run(t.Context(), store, options(), []string{path}, notes); err != nil || notes.String() != "" {
 		t.Fatalf("a whole raw file gives the error %v and the notes %q, want neither", err, notes)
 	}
 	rec := wantRecord(t, store, unitIn(pkgPath, "TestFoo"), false, combine, readAll, start)
