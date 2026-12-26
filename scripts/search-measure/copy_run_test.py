@@ -28,7 +28,7 @@ from quality_set import REFERENCE_SET_ISSUE
 from quality_score import ScoreRefused
 
 FIXTURES = Path(__file__).with_name("testdata")
-PROFILE = FIXTURES / "copy_run_profile.example.json"
+PROFILE = Path(__file__).with_name("copy_run_profile.example.json")
 MAIN, HEAD = "a" * 40, "b" * 40
 DEV = {"DISPATCH_DEV_EMBEDDER": "1", "DISPATCH_DEV_SIGNIN": "1"}
 QUOTA = "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE"
@@ -41,7 +41,7 @@ WORKLOADS = "workloads.kueue.x-k8s.io"
 
 
 def example_profile():
-    return json.loads(PROFILE.read_text(encoding="utf-8")) | {"placement_annotation_key": "example.invalid/worker"}
+    return copy_run.load_profile(PROFILE)
 
 
 def build(name="local", commit="head", rows=DEV, **settings):

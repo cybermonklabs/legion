@@ -7,7 +7,8 @@ Keep the authorization and the image-build and deployment records with the resul
 Restore and read back the scratch rules even if a check fails.
 
 The trusted runner sets `GITHUB_PROBE_DISPOSABLE_REPO` to the authorized `owner/name` and `GITHUB_PROBE_PRODUCTION_REPOS` to a nonempty JSON array of every production `owner/name` it must exclude.
-The probe requires both values for every live mode, checks the exclusion list without regard to case, and checks the candidate's repository identity.
+The probe requires both values even in fixture mode, where the runner uses neutral repository names.
+It checks the exclusion list without regard to case and checks the candidate's repository identity.
 
 ```
 probe=packages/envoy/testdata/merge-verdict/github-probe.sh
