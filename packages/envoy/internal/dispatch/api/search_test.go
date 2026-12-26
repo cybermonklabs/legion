@@ -112,7 +112,7 @@ func TestSearchFindsEveryKindWithSnippetsAndHrefs(t *testing.T) {
 		{"quadrant", "ask", corpus.askID, "/issues/" + corpus.issueKey + "/asks/" + corpus.askID, "<mark>quadrant</mark>"},
 		{"alidade", "ask", corpus.askID, "/issues/" + corpus.issueKey + "/asks/" + corpus.askID, "<mark>alidade</mark>"},
 		{"compass", "message", corpus.messageID, "/issues/" + corpus.issueKey + "/messages/" + corpus.messageID, "<mark>Compass</mark>"},
-		{"instruments", "issue", corpus.issueKey, "/issues/" + corpus.issueKey, "<mark>instruments</mark>"},
+		{"instruments", "issue", corpus.issueKey, "/issues/" + corpus.issueKey, "<mark>Instruments</mark>"},
 	}
 
 	for _, test := range cases {

@@ -67,7 +67,7 @@ test("each address of today's page opens the tab it opened before the Threads ro
     ["/issues/ACME-1/spec", "spec"],
     ["/issues/ACME-1/verification", "verification"],
     ["/issues/ACME-1/plan", "plan"],
-    ["/issues/ACME-1/steps", "steps"],
+    ["/issues/ACME-1/steps", "plan"],
     ["/issues/ACME-1/activity", "activity"],
     ["/issues/ACME-1/children", "children"],
     ["/issues/ACME-1/artifacts", "artifacts"],

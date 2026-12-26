@@ -311,15 +311,15 @@ func IsLegionWakeSubject(topic string) bool {
 // and no session's grant any (natsgrant.Session), so a report there was stored by a listener user:
 // a shared listener's, an edge's of a project it serves, or a host user its sessions share, which
 // reaches every wake subject today too. The listener's publish route refuses it to every caller
-// (IsLegionReportSubject). The daemon's notice core reads it alone.
+// (IsLegionReportSubject).
 func LegionReportSubject(project string) string {
 	return contracts.LegionNoticeTopicPrefix + project + ".reports"
 }
 
 // IsLegionReportSubject reports whether topic is a project's report subject,
 // notifications.legion.<token>.reports for exactly one token, which is not empty, whatever the
-// token, a wildcard included, as IsLegionWakeSubject reads the wake subjects: a Legion daemon acts
-// on a report it reads there, so the listener's publish route refuses each to every caller.
+// token, a wildcard included, as IsLegionWakeSubject reads the wake subjects: the listener's
+// publish route refuses each to every caller, so no caller of the route stores a report there.
 func IsLegionReportSubject(topic string) bool {
 	rest, legion := strings.CutPrefix(topic, contracts.LegionNoticeTopicPrefix)
 	token, report := strings.CutSuffix(rest, ".reports")

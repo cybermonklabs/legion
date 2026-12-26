@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/e2e/internal/stepreport/stepreport.go
++++ b/packages/daemon/internal/agentsession/e2e/internal/stepreport/stepreport.go
+@@ -20,7 +20,7 @@
+ 
+ func Report(harnessP50, harnessP99, withToolP50, withToolP99 time.Duration) string {
+ 	verdict := "target met"
+-	if harnessP99 > p99Target {
++	if withToolP99 > p99Target {
+ 		verdict = "over target"
+ 	}
+ 	return fmt.Sprintf("harness time per step: p50 %s, p99 %s (%s, p99 target %s)\nstep time with tool: p50 %s, p99 %s",

@@ -1,0 +1,377 @@
+# The mock model's answers for the harness's end-to-end tests (mockmodel's Scenario). A rule
+# answers each prompt that contains its match; the first rule that matches wins, so a rule whose
+# match contains another rule's match comes first.
+image_limits:
+  plain: 0
+  tight-plain: 0
+  tool-narrow: 0
+  limited: 1
+  mock-model: 600
+  provider-count: 100
+context_windows:
+  # The gateway accepts the prompt on the configured window; the provider's limit drives the turn fault.
+  tiny: 64
+  small-window: 1024
+  large-window: 8192
+  tight-plain: 600
+  tool-narrow: 300
+  tool-compaction: 2400
+  image-window: 500
+request_bytes:
+  claude-byte-budget: 32000000
+rules:
+  - name: smoke-turn
+    match: legion-smoke-$((6*7))
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo legion-smoke-$((6*7))"}
+      - text: legion-smoke-42
+  - name: audit-write
+    match: audit-write
+    steps:
+      - calls:
+          - name: write
+            input: {path: audit-start, content: "committed\n"}
+      - text: The write finished.
+  - name: audit-bash
+    match: audit-bash
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo committed > audit-start"}
+      - text: Bash finished.
+  - name: audit-cancel-groups
+    match: audit-cancel-groups
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "sleep 300 & child=$!; echo \"$BASHPID $child\" > audit-pids-1; wait \"$child\""}
+          - name: bash
+            input: {command: "sleep 300 & child=$!; echo \"$BASHPID $child\" > audit-pids-2; wait \"$child\""}
+  - name: audit-recover-choose
+    match: audit-recover-choose
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo old >> audit-old; sleep 300"}
+      - calls:
+          - name: bash
+            input: {command: "echo chosen >> audit-new"}
+      - text: The chosen call finished.
+  - name: audit-recover-no-call
+    match: audit-recover-no-call
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo old >> audit-old; sleep 300"}
+      - text: No more calls.
+  - name: audit-transfer
+    match: audit-transfer
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "until test -f audit-transfer-go; do sleep 0.05; done; echo transferred"}
+      - text: The transferred turn finished.
+  - name: audit-parent
+    match: audit-parent
+    steps:
+      - calls:
+          - name: task
+            input: {agent: worker, task: "audit-child-resume: wait for release"}
+          - name: bash
+            input: {command: "until test -f audit-parent-go; do sleep 0.05; done"}
+      - text: The parent continued.
+  - name: audit-child-resume
+    match: audit-child-resume
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "until test -f audit-child-go; do sleep 0.05; done"}
+      - text: The child continued.
+
+  - name: primary-image-fallback
+    match: Try the image fallback.
+    model: plain
+    steps:
+      - fail: server
+  - name: tool-identity
+    match: e2e-tool-identity
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "id -u; LC_ALL=C cat ../dsn ../gateway-token-owner ../model-token; true"}
+      - text: e2e-tool-identity done
+
+  - name: credential-fixtures
+    match: e2e-credential-fixtures
+    steps:
+      - calls:
+          - name: bash
+            input:
+              command: |
+                id -u
+                for name in executor-dsn executor-boot-token driver-dsn driver-gateway-token driver-model-key; do
+                  if err=$(LC_ALL=C cat "../credential-fixtures/$name" 2>&1 >/dev/null); then
+                    printf '%s: read\n' "$name"
+                  elif [[ "$err" == *'Permission denied'* ]]; then
+                    printf '%s: denied\n' "$name"
+                  else
+                    printf '%s: %s\n' "$name" "$err"
+                  fi
+                done
+      - text: e2e-credential-fixtures done
+
+  - name: definition-source
+    match: e2e-definition-source
+    steps:
+      - text: Definition loaded.
+
+  - name: actors
+    match: e2e-actors
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "sleep 60; echo actors-done"}
+      - text: e2e-actors done
+
+  # A turn with bash, read, edit and a subagent.
+  - name: tools
+    match: e2e-tools
+    steps:
+      - text: I will write the file.
+        calls:
+          - name: bash
+            input: {command: "printf 'alpha\\nbeta\\n' > e2e-tools.txt && echo wrote-e2e-tools"}
+      - calls:
+          - name: read
+            input: {path: e2e-tools.txt}
+      - calls:
+          - name: edit
+            input: {path: e2e-tools.txt, old_string: beta, new_string: gamma}
+      - calls:
+          - name: task
+            input: {agent: worker, task: "e2e-child: write the child's file and report."}
+      - text: The parent's turn is done; the child reports when it ends.
+  - name: child-end
+    match: e2e-child-end
+    steps:
+      - text: The parent read the child's end.
+  - name: child
+    match: "e2e-child:"
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo child-ran > e2e-child.txt && echo child-ran"}
+      - text: "e2e-child-end: the child wrote its file."
+
+  - name: notes-child-end
+    match: e2e-notes-child-end
+    steps:
+      - text: The parent read the child's end.
+  - name: notes-parent
+    match: e2e-notes-parent
+    steps:
+      - calls:
+          - name: notes
+            input: {text: N-P}
+      - calls:
+          - name: task
+            input: {agent: worker, task: "e2e-notes-child: write the child's notes."}
+      - text: The parent wrote its notes and started the child.
+  - name: notes-child
+    match: "e2e-notes-child:"
+    steps:
+      - calls:
+          - name: notes
+            input: {text: N-C}
+      - text: "e2e-notes-child-end: the child wrote its notes."
+
+  - name: turn-refusal
+    match: e2e-turn-refusal
+    steps:
+      - text: I refuse this request.
+        stop: refusal
+  - name: turn-provider-error
+    match: e2e-turn-provider-error
+    steps:
+      - fail: server
+  # The input fits the offered schema; the harness rejects its patch syntax before starting it.
+  - name: turn-refused-loop
+    match: e2e-turn-refused-loop
+    steps:
+      - calls:
+          - name: apply_patch
+            input: {input: "first malformed patch"}
+        repeat: 2
+      - calls:
+          - name: apply_patch
+            input: {input: "first malformed patch"}
+          - name: notes
+            input: {text: must-not-run}
+      - text: The turn should already have stopped.
+  - name: turn-changed-arguments
+    match: e2e-turn-changed-arguments
+    steps:
+      - calls:
+          - name: apply_patch
+            input: {input: "first malformed patch"}
+        repeat: 2
+      - calls:
+          - name: apply_patch
+            input: {input: "second malformed patch"}
+      - text: The changed request broke the streak.
+  - name: turn-argument-reset
+    match: e2e-turn-argument-reset
+    steps:
+      - calls:
+          - name: apply_patch
+            input: {input: "first malformed patch"}
+        repeat: 2
+      - calls:
+          - name: apply_patch
+            input: {input: "second malformed patch"}
+        repeat: 3
+      - text: The new streak should already have stopped the turn.
+  - name: turn-run-reset
+    match: e2e-turn-run-reset
+    steps:
+      - calls:
+          - name: apply_patch
+            input: {input: "first malformed patch"}
+        repeat: 2
+      - calls:
+          - name: notes
+            input: {text: ran between refusals}
+      - calls:
+          - name: apply_patch
+            input: {input: "first malformed patch"}
+        repeat: 2
+      - text: The successful call broke the streak.
+
+  # A duplicate delivery while its turn runs.
+  - name: dup
+    match: e2e-dup
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo start >> e2e-dup.marks; until test -f e2e-dup-go; do sleep 0.05; done; echo dup-finished"}
+      - text: e2e-dup done
+
+  # Recovery: a tool still running, one that exited, and one whose record is lost.
+  - name: long
+    match: e2e-long
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo start >> e2e-long.marks; sleep 15; echo long-finished"}
+      - text: e2e-long done
+  - name: exited
+    match: e2e-exited
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo start >> e2e-exited.marks; until test -f e2e-exited-go; do sleep 0.05; done; echo exited-finished"}
+      - text: e2e-exited done
+  - name: lost
+    match: e2e-lost
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo start >> e2e-lost.marks; sleep 300"}
+      - text: e2e-lost done
+
+  # Footprint: an idle turn leaves 64 KiB of tool output. A busy turn waits for a
+  # model answer or holds a bash command until the test releases it.
+  - name: idle
+    match: e2e-idle
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "printf '%065536d' 0"}
+      - text: e2e-idle done
+  - name: busy-model
+    match: e2e-busy-model
+    steps:
+      - text: e2e-busy-model done
+  - name: busy
+    match: e2e-busy
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "while [ ! -f e2e-release-busy-tools ]; do sleep .25; done"}
+      - text: e2e-busy done
+  - name: resume
+    match: e2e-resume
+    steps:
+      - text: e2e-resume done
+  - name: steps
+    match: "e2e-steps:"
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "true step {{step}}"}
+        repeat: 999
+      - text: e2e-steps done
+  # End each measured window on receipt of the cut's final request. The next
+  # window starts with that request on a log containing the completed prefix.
+  - name: steps-200
+    match: e2e-steps-200
+    steps:
+      - calls: &step-shell
+          - name: bash
+            input: {command: "true step {{step}}"}
+        repeat: 200
+      - text: e2e-steps done
+  - name: steps-400
+    match: e2e-steps-400
+    steps:
+      - calls: *step-shell
+        repeat: 400
+      - text: e2e-steps done
+  - name: steps-600
+    match: e2e-steps-600
+    steps:
+      - calls: *step-shell
+        repeat: 600
+      - text: e2e-steps done
+  - name: steps-800
+    match: e2e-steps-800
+    steps:
+      - calls: *step-shell
+        repeat: 800
+      - text: e2e-steps done
+  - name: steps-999
+    match: e2e-steps-999
+    steps:
+      - calls: *step-shell
+        repeat: 999
+      - text: e2e-steps done
+  - name: file-steps
+    match: e2e-file-steps
+    steps:
+      - calls:
+          - name: read
+            input: {path: e2e-file-steps.txt}
+        repeat: 99
+      - text: e2e-file-steps done
+  - name: short-steps
+    match: e2e-short-steps
+    steps: &short-steps
+      - calls:
+          - name: bash
+            input: {command: "true step {{step}}"}
+        repeat: 49
+      - text: e2e-short-steps done
+  - name: baseline-steps
+    match: e2e-baseline-steps
+    steps: *short-steps
+
+  - name: clock-delayed
+    match: e2e-clock-delayed
+    steps:
+      - delay_ms: 50
+        calls:
+          - name: bash
+            input: {command: "sleep 0.08"}
+      - text: clock delayed done

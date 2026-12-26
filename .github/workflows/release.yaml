@@ -1,12 +1,17 @@
 name: Release Packages
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      request_id:
+        type: string
 
 permissions: {}
 
 concurrency:
-  group: release-production
+  group: ${{ github.event_name == 'push' && 'release-production' || format('release-test-{0}', github.run_id) }}
   cancel-in-progress: false
 
 env:
@@ -67,6 +72,7 @@ env:
     --patch-path tools/pinned/go-licenses/go.mod --patch-path tools/pinned/go-licenses/go.sum
     --patch-path .github/go-release-targets.json
     -- packages/daemon/ packages/daemon/internal/prompts/roles/ packages/pi-shared/src/role-skills.json
+    packages/envoy/agentloop/ packages/envoy/agentloop/anthropicsdk/ packages/envoy/agentloop/protocols/ packages/envoy/agentloop/responsessdk/ packages/envoy/legionacp/
     packages/envoy/awsbody/ packages/envoy/checknames/ packages/envoy/cicase/ packages/envoy/cievidence/ packages/envoy/commitid/
     packages/envoy/cipheraddr/ packages/envoy/cipherappops/ packages/envoy/cipherclient/ packages/envoy/clock/ packages/envoy/consumernames/
     packages/envoy/consumernames/pgstore/
@@ -109,6 +115,7 @@ env:
 
 jobs:
   legion_build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -201,6 +208,7 @@ jobs:
 
 
   pi_envoy_build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -274,6 +282,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   pi_legion_build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -348,6 +357,7 @@ jobs:
 
 
   claude_envoy_build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -452,6 +462,7 @@ jobs:
 
 
   worker_image:
+    if: github.event_name == 'push' || github.ref != 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -483,6 +494,7 @@ jobs:
         run: |
           stamp=$(bash scripts/daemon-contract-order.sh --stamp "$GITHUB_SHA")
           printf 'stamp=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/worker-notice-sources
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: |
@@ -493,6 +505,7 @@ jobs:
           DOCKER_BUILD_SUMMARY: 'false'
         with:
           context: .
+          build-contexts: worker-notice-sources=${{ runner.temp }}/worker-notice-sources
           file: packages/daemon/docker/worker.Dockerfile
           platforms: linux/amd64
           provenance: false
@@ -519,6 +532,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   envoy_image_build:
+    if: github.event_name == 'push' || github.ref != 'refs/heads/main'
     name: Listener binary and image (${{ matrix.arch }})
     strategy: &image_platforms
       fail-fast: true
@@ -581,6 +595,31 @@ jobs:
           name: legion-envoy-${{ matrix.arch }}
           path: packages/envoy/legion-envoy-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
+      - name: Build the merge-bot-check archive
+        env:
+          SHA: ${{ env.RELEASE_SHA }}
+          GOOS: linux
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p out/merge-bot-check
+          go build -buildvcs=false -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=$SHA" \
+            -o out/merge-bot-check/merge-bot-check ./cmd/merge-bot-check
+          go version -m out/merge-bot-check/merge-bot-check | grep -F -- "buildversion.commit=$SHA" >/dev/null
+          for command in failed-targets executed-inputs; do
+            if ! help=$(out/merge-bot-check/merge-bot-check "$command" --help 2>&1); then
+              printf '%s\n' "$help" >&2
+              exit 1
+            fi
+          done
+          ../../scripts/go-third-party-notices.sh out/merge-bot-check/THIRD_PARTY_NOTICES ./cmd/merge-bot-check
+          tar czf "merge-bot-check-$GOARCH.tar.gz" -C out/merge-bot-check merge-bot-check THIRD_PARTY_NOTICES
+        working-directory: packages/envoy
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: legion-envoy-merge-bot-check-${{ matrix.arch }}
+          path: packages/envoy/merge-bot-check-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
       - name: Build the listener image the smoke test runs against
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
@@ -622,6 +661,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   merge_window_docker:
+    if: github.event_name == 'push'
     name: merge window docker (${{ matrix.arch }})
     strategy: *image_platforms
     runs-on: ${{ matrix.runner }}
@@ -650,6 +690,7 @@ jobs:
       - *image_credential_tripwire
 
   intake_receiver_docker:
+    if: github.event_name == 'push'
     name: intake receiver docker (${{ matrix.arch }})
     strategy: *image_platforms
     runs-on: ${{ matrix.runner }}
@@ -675,8 +716,26 @@ jobs:
           provenance: false
           build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
           tags: ${{ env.INTAKE_RECEIVER_IMAGE }}
-      - name: List files and check the receiver entrypoint
-        run: .github/scripts/check-intake-receiver-image.sh "$INTAKE_RECEIVER_IMAGE"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Check the receiver image archive
+        env:
+          CRANE_ROW: ${{ matrix.arch == 'arm64' && 'crane-aarch64' || 'crane' }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/intake-image.XXXXXXXX")
+          source .github/scripts/ci-tools.sh
+          ci_tools_fetch "$CRANE_ROW" "$work/crane.tar.gz"
+          tar -xzf "$work/crane.tar.gz" -C "$work" crane
+          docker image save --output "$work/receiver.tar" "$INTAKE_RECEIVER_IMAGE"
+          PATH="$work:$PATH" GOWORK=off GOPROXY=off go -C packages/envoy test -v -count=1 \
+            -run '^TestIntakeImageInventory$' ./intake_inventory_test.go \
+            -args -intake-image-archive "$work/receiver.tar"
+          docker run --rm "$INTAKE_RECEIVER_IMAGE" --help
       - name: Export the tested receiver image with provenance
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
@@ -693,6 +752,7 @@ jobs:
       - *image_credential_tripwire
 
   envoy_archive_build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -754,6 +814,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   infra_build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -806,6 +867,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   nats_hub_build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -844,15 +906,49 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
+  loadtest_image_build:
+    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+    name: Loadtest image (${{ matrix.arch }})
+    strategy: *image_platforms
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    cache-mode: none
+    permissions:
+      contents: read
+    env:
+      OCI_ARCHIVE: loadtest
+      OCI_ARTIFACT: loadtest-oci
+    steps:
+      - *image_checkout
+      - *image_buildx
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_SUMMARY: 'false'
+        with:
+          context: .
+          file: packages/envoy/docker/loadtest.Dockerfile
+          target: loadtest
+          platforms: linux/${{ matrix.arch }}
+          provenance: false
+          outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
+          build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
+      - *upload_archive
+      - *image_credential_tripwire
+
 
 
   envoy_publish:
     needs: [envoy_image_build, merge_window_docker, intake_receiver_docker, envoy_archive_build]
+    if: >-
+      always() && !cancelled() && github.event_name == 'push' &&
+      needs.envoy_image_build.result == 'success' && needs.merge_window_docker.result == 'success' &&
+      needs.intake_receiver_docker.result == 'success' && needs.envoy_archive_build.result == 'success'
     uses: ./.github/workflows/release-envoy-listener.yaml
     secrets:
       PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
       DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
     permissions:
+      actions: read
       contents: write
       packages: write
       attestations: write
@@ -865,7 +961,7 @@ jobs:
   infra_publish:
     needs: [infra_build, nats_hub_build]
     if: >-
-      !cancelled() && (needs.nats_hub_build.result == 'success' ||
+      always() && !cancelled() && github.event_name == 'push' && (needs.nats_hub_build.result == 'success' ||
       (needs.infra_build.result == 'success' && needs.infra_build.outputs.version != ''))
     uses: ./.github/workflows/release-envoy-infra.yaml
     permissions:
@@ -881,7 +977,7 @@ jobs:
 
   publish:
     needs: [legion_build, pi_envoy_build, pi_legion_build, claude_envoy_build, worker_image]
-    if: ${{ !cancelled() }}
+    if: ${{ always() && !cancelled() && github.event_name == 'push' }}
     uses: ./.github/workflows/worker-image.yaml
     permissions:
       contents: write

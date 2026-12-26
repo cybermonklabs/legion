@@ -18,15 +18,14 @@ type packRefsHelperPlan struct {
 	SystemRoot string         `json:"systemRoot"`
 }
 
-func packHelperLaunch(t *testing.T) func(PackRefsConfig) ([]string, []string, error) {
+func packHelperLaunch(t *testing.T) packLauncher {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := roleSystemRoot
 	return func(cfg PackRefsConfig) ([]string, []string, error) {
-		body, err := json.Marshal(packRefsHelperPlan{Config: cfg, SystemRoot: root})
+		body, err := json.Marshal(packRefsHelperPlan{Config: cfg, SystemRoot: cfg.systemRoot})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -36,9 +35,8 @@ func packHelperLaunch(t *testing.T) func(PackRefsConfig) ([]string, []string, er
 
 func usePackHelper(t *testing.T) {
 	t.Helper()
-	previous := packLaunch
-	packLaunch = packHelperLaunch(t)
-	t.Cleanup(func() { packLaunch = previous })
+	launch := packHelperLaunch(t)
+	withLauncher(t, func(cfg *Config) { cfg.gitLock.launch = launch })
 }
 
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
@@ -52,7 +50,7 @@ func TestPackRefsHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "pack-refs: what this init was given:", err)
 		os.Exit(PackRefsSetupFailedExit)
 	}
-	roleSystemRoot = plan.SystemRoot
+	plan.Config.systemRoot = plan.SystemRoot
 	plan.Config.Stdout, plan.Config.Stderr = os.Stdout, os.Stderr
 	if err := PackRefs(plan.Config); err != nil {
 		fmt.Fprintln(os.Stderr, err)

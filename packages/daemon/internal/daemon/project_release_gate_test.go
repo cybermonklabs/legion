@@ -91,7 +91,7 @@ func TestProjectReleaseHoldsEveryLaunchCheck(t *testing.T) {
 		sup.deps.Store = gateLaunch(&outboxClaimStore{}, release, nil)
 		token := mustClaimToken(t, "LEGION-208", claim.RoleArchitect)
 		m, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
-			Issue: "LEGION-208", Role: claim.RoleArchitect, State: supervise.StateQueued}, "")
+			Issue: "LEGION-208", Role: claim.RoleArchitect, State: supervise.StateQueued})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -134,7 +134,7 @@ func TestProjectReleaseRuntimeRefusalChargesNoLaunchFailure(t *testing.T) {
 	create := func(role claim.Role) *supervise.Machine {
 		t.Helper()
 		m, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role), Project: "legion",
-			Tree: "LEGION-208", Issue: "LEGION-208", Role: role, State: supervise.StateQueued}, "")
+			Tree: "LEGION-208", Issue: "LEGION-208", Role: role, State: supervise.StateQueued})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -391,6 +391,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindCoreOutage:               {{"the open or close of the project's outage issue", record.CoreOutage{}, false}},
 		record.OutboxKindCorePoint:                {{"a point of an obligation the workflow core keeps", record.CorePoint{}, false}},
 		record.OutboxKindGatewayClass:             {{"a gateway-class mark that starts no role", record.GatewayClass{}, false}},
+		record.OutboxKindGoalCheckDue:             {{"a goal check's time, whose notice the release holds", record.GoalCheckDue{}, false}},
 	}
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
@@ -479,7 +480,7 @@ func TestProjectReleaseHoldsADeliveryANoticeAndABackstopUntilTheNextBoot(t *test
 		sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 		token := mustClaimToken(t, root.Key, claim.RoleTester)
 		machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: root.Key, Role: claim.RoleTester,
-			Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_tester", SessionFile: "/sessions/tester.jsonl"}, "")
+			Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_tester", SessionFile: "/sessions/tester.jsonl"})
 		if err != nil {
 			t.Fatal(err)
 		}

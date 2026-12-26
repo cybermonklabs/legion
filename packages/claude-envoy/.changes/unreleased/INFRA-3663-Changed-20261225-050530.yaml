@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The bundled `deep-worker`, `goal-red-team`, `plan-reviewer`, `spec-reviewer`, `thermonuclear-code-quality` and `thermonuclear-deep-review` agents read Actions run, job and step data from the public event-store views when `tq` is available. These views exclude repositories named by private projects. If the store cannot answer for a run attempt or its row is still not completed at the deadline, read it once from GitHub. Without `tq`, they read the same views with `curl` when the pod has a store URL and token, and read GitHub once otherwise.
+time: 2026-12-25T05:05:30Z
+custom:
+    Issue: INFRA-3663

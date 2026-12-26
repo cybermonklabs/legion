@@ -81,6 +81,13 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := records.AncestorsOf(ctx, tx, "TEST", []string{"TEST-1"})
 			return err
 		},
+		"record Postgres.WaitEndCauses": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.WaitEndCauses(ctx, tx, "TEST", []Run{{
+				Ref:   StepRef{task: TaskID{issue: "TEST-1", generation: 1, id: "default"}, kind: PlaceStep},
+				Claim: "legion-test-test-1-implementer", Role: "implementer",
+			}})
+			return err
+		},
 		"record Postgres.ArchitectStallsUntold": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{{Issue: "TEST-1", Tree: "TEST-1", Generation: 1}})
 			return err
@@ -269,6 +276,7 @@ var silentRefusals = []string{
 	"record Postgres.PutStanding",
 	"record Postgres.PutStandingNotingGatewayClass",
 	"record Postgres.PutSubmittedReview",
+	"record Postgres.PutTaskSteps",
 	"record Postgres.QueueAdmissionBlock",
 	"record Postgres.RecordLiveStartFailure",
 	"record Postgres.RecordOwnWriteAsker",
@@ -286,6 +294,7 @@ var silentRefusals = []string{
 	"record Postgres.StartSubmittedReview",
 	"record Postgres.StopTask",
 	"record Postgres.TakeSignOff",
+	"record Postgres.TaskRan",
 	"record Postgres.WithdrawDefect",
 	"store PodRecords.ArmPodBackstop",
 	"store PodRecords.RecordVolumeNotice",
@@ -340,9 +349,11 @@ var silentEmpty = []string{
 	"record Postgres.Gates",
 	"record Postgres.IssuesByKey",
 	"record Postgres.IssuesOf",
+	"record Postgres.MarkEndedUnmerged",
 	"record Postgres.OpenRuns",
 	"record Postgres.PhaseEntries",
 	"record Postgres.PhasesOf",
+	"record Postgres.PlanVersionsInUse",
 	"record Postgres.PlansOf",
 	"record Postgres.ProjectionPullRequests",
 	"record Postgres.ProjectClaims",
@@ -436,7 +447,6 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 		for lane := range lanes {
 			t.Run(fmt.Sprintf("lane_%d", lane+1), func(t *testing.T) {
 				t.Parallel()
-				// A lane owns its database and tracer, so scope locks and trace counts do not overlap.
 				st, trace, calls := fenceReadCalls(t)
 				names := slices.Sorted(maps.Keys(calls))
 				reading := map[string]bool{}

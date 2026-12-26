@@ -199,7 +199,7 @@ func (r *startsRig) released(role claim.Role) *supervise.Machine {
 	}
 	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: mustClaimToken(r.t, startsRoot, role), Project: "legion", Tree: startsRoot,
 		Issue: startsRoot, Role: role, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByReleased, Session: "ses-" + string(role), SessionFile: r.t.TempDir() + "/session.jsonl"}, "")
+		SuspendedBy: supervise.SuspendedByReleased, Session: "ses-" + string(role), SessionFile: r.t.TempDir() + "/session.jsonl"})
 	if err != nil {
 		r.t.Fatalf("create the released %s's claim: %v", role, err)
 	}
@@ -214,7 +214,7 @@ func releasedMergerOf(t *testing.T, sup *supervisor, trees *store.Store, issue s
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleMerger),
 		Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1,
 		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
-		Session: "ses-merger", SessionFile: t.TempDir() + "/session.jsonl"}, "")
+		Session: "ses-merger", SessionFile: t.TempDir() + "/session.jsonl"})
 	if err != nil {
 		t.Fatalf("create the released merger's claim on %s: %v", issue, err)
 	}

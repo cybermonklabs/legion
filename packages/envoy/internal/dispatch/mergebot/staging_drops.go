@@ -92,7 +92,7 @@ func RetiredStagingHalfDrops(members []Member, facts []StagingPullFact) []Stagin
 func freshHeadDrop(m Member, current StagingPullFact, err error) (StagingDrop, bool) {
 	switch {
 	case err != nil:
-		return StagingDrop{Member: m, Cause: fmt.Sprintf("the merge bot could not read #%d from GitHub", m.Number)}, true
+		return StagingDrop{Member: m, Cause: fmt.Sprintf("the merge bot could not read #%d", m.Number)}, true
 	case !current.Known:
 		return StagingDrop{Member: m, Cause: fmt.Sprintf("the merge bot's read of #%d found no head", m.Number)}, true
 	case current.State.Closed || current.State.Merged:

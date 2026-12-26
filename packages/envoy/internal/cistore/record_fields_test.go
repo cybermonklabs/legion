@@ -401,6 +401,7 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 		{"a suite listing alone", false},
 		{"a status newer in the same state", false},
 		{"a runs App alone", false},
+		{"a runs App alone from an older copy", false},
 		{"a verify answer", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -423,7 +424,7 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 			fake.Advance(time.Second)
 			suite := suiteObservation(h, "suite", "15368", "completed", "success", "2026-11-22T00:05:00Z")
 			switch tc.name {
-			case "a new check run", "a changed check run", "a check run newer in the same state", "a runs App alone":
+			case "a new check run", "a changed check run", "a check run newer in the same state", "a runs App alone", "a runs App alone from an older copy":
 				switch tc.name {
 				case "a new check run":
 					run = recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")
@@ -433,6 +434,8 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 					run.ObservedAt = "2026-11-22T00:06:00Z"
 				case "a runs App alone":
 					run.AppID = "15368"
+				case "a runs App alone from an older copy":
+					run.AppID, run.ObservedAt = "15368", "2026-11-22T00:04:00Z"
 				}
 				if changed, err := writer.RecordRuns(t.Context(), []contracts.CIObservation{run}); err != nil || !changed {
 					t.Fatalf("record the run: changed %v, %v", changed, err)
