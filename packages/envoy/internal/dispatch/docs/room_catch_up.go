@@ -39,7 +39,7 @@ const (
 const catchUpBounds = `
 	with bounds as (
 		select coalesce(min(version), 0) as low,
-		       coalesce((select ceiling from doc_checkpoints where artifact_id = (select $1::uuid)), max(version), 0) as high,
+		       coalesce((select head from doc_room_state where artifact_id = (select $1::uuid)), (select $2::bigint)) as high,
 		       ` + historyGenerationSQL + ` as generation
 		from doc_updates where artifact_id = (select $1::uuid)
 	)`
