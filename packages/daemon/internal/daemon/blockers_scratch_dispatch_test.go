@@ -79,9 +79,9 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("Legion dropped %s out of the waiting line %v; a blocked root keeps its place\nstate %s",
 			blocked, state.Admission.Waiting, body)
 	}
-	if waits, ok := blockedOn(state, blocked); !ok || !slices.Equal(waits, []string{blocker}) {
-		t.Fatalf("the state's admission.blocked is %v; want %s named as waiting on %s\nstate %s",
-			state.Admission.Blocked, blocked, blocker, body)
+	if waits, ok := blockedOn(state, blocked); !ok || len(waits) != 0 {
+		t.Fatalf("the state's admission.blocked is %v; want %s listed as blocked with no blocker named: the daemon keeps Dispatch's eligible answer, not a copy of the blocker keys (R68)\nstate %s",
+			state.Admission.Blocked, blocked, body)
 	}
 	if len(state.Admission.Active) >= state.Admission.Cap {
 		t.Fatalf("Legion took all %d slots with %v, so no slot stood free while %s was passed over\nstate %s",
@@ -97,8 +97,8 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	if slices.Contains(state.Admission.Active, blocked) {
 		t.Fatalf("Legion admitted %s when %s went to backlog; only done finishes a blocker\nstate %s", blocked, blocker, body)
 	}
-	if waits, ok := blockedOn(state, blocked); !ok || !slices.Equal(waits, []string{blocker}) {
-		t.Fatalf("the state's admission.blocked is %v after %s went to backlog; want %s still waiting on it\nstate %s",
+	if waits, ok := blockedOn(state, blocked); !ok || len(waits) != 0 {
+		t.Fatalf("the state's admission.blocked is %v after %s went to backlog; want %s still listed as blocked, with no blocker named (R68)\nstate %s",
 			state.Admission.Blocked, blocker, blocked, body)
 	}
 
