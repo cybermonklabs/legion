@@ -8,7 +8,7 @@ import { CappedGroup } from "../../components/CappedGroup";
 import { Timestamp } from "../../components/list/age";
 import { StatusPill } from "../../components/list/status";
 import { QueryError } from "../../components/QueryError";
-import { linkHoverText, linkText, textSecondaryOnSurface } from "../../theme/shell-classes";
+import { card, linkHoverText, linkText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { statusText } from "../project/board-model";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
@@ -128,13 +128,11 @@ export function ChildRows({
     <ul
       aria-label="Child issues"
       className={
-        level === 0
-          ? "min-w-0 divide-y divide-page-line"
-          : "ml-3 min-w-0 border-l border-page-line pl-2"
+        level === 0 ? "min-w-0 space-y-2" : "ml-3 min-w-0 border-l border-page-line pl-2"
       }
     >
       {items.map((child, index) => (
-        <li className="min-w-0 py-2" key={child.key}>
+        <li className={level === 0 ? `min-w-0 rounded-lg p-3 ${card}` : "min-w-0 py-2"} key={child.key}>
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <Link
               className={`min-w-0 font-medium [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
