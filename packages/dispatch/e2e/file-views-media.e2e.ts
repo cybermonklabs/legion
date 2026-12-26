@@ -2,8 +2,10 @@
 import { readFile, writeFile } from "node:fs/promises";
 
 import { readFailed, unplayable } from "../web/src/features/artifacts/file-words";
-import { createIssue, createProject, uploadIssueFile } from "./api";
+import { baseUrl, createIssue, createProject, uploadIssueFile } from "./api";
 import { filePage, uploadFixture } from "./file-kinds";
+import { stackValue } from "./harness-ports";
+import { databaseAddress } from "./pg-url";
 import { expect, type Page, test } from "./test";
 import { expectQueriesSettled, watchLoad } from "./traffic";
 import { withAlice } from "./users";
@@ -297,6 +299,40 @@ test("a refused reread stops and releases cached media @firefox @webkit", async 
     await page.addInitScript(() => {
       const revoked: string[] = [];
       Reflect.set(window, "revokedMediaUrls", revoked);
+      const premature: string[] = [];
+      const reused: string[] = [];
+      const metadata = new WeakSet<HTMLMediaElement>();
+      const metadataUrls: string[] = [];
+      Reflect.set(window, "prematureMediaReady", premature);
+      Reflect.set(window, "reusedMediaUrls", reused);
+      Reflect.set(window, "mediaMetadataUrls", metadataUrls);
+      document.addEventListener(
+        "loadedmetadata",
+        (event) => {
+          if (event.target instanceof HTMLMediaElement) {
+            metadata.add(event.target);
+            metadataUrls.push(event.target.src);
+          }
+        },
+        true
+      );
+      const originalSetAttribute = Element.prototype.setAttribute;
+      Element.prototype.setAttribute = function (name: string, value: string): void {
+        if (this instanceof HTMLMediaElement) {
+          if (name === "src" && revoked.includes(value)) reused.push(value);
+          if (name === "data-file-view-drawn" && !metadata.has(this)) premature.push(this.src);
+        }
+        originalSetAttribute.call(this, name, value);
+      };
+      const sourceProperty = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src");
+      if (sourceProperty?.set === undefined) throw new Error("media src setter is unavailable");
+      Object.defineProperty(HTMLMediaElement.prototype, "src", {
+        ...sourceProperty,
+        set(value: string) {
+          if (revoked.includes(value)) reused.push(value);
+          sourceProperty.set?.call(this, value);
+        },
+      });
       const original = URL.revokeObjectURL.bind(URL);
       URL.revokeObjectURL = (url) => {
         revoked.push(url);
@@ -324,6 +360,7 @@ test("a refused reread stops and releases cached media @firefox @webkit", async 
       await audio.evaluate(async (element: HTMLAudioElement) => {
         element.muted = true;
         await element.play();
+        Reflect.set(window, "detachedMedia", element);
       });
       const url = await audio.getAttribute("src");
       refusalStatus = status;
@@ -337,6 +374,22 @@ test("a refused reread stops and releases cached media @firefox @webkit", async 
       await expect
         .poll(() => page.evaluate(() => Reflect.get(window, "revokedMediaUrls") as string[]))
         .toContain(url);
+      await expect
+        .poll(() =>
+          page.evaluate(() => (Reflect.get(window, "detachedMedia") as HTMLMediaElement).paused)
+        )
+        .toBe(true);
+      expect(
+        await page.evaluate(async (address) => {
+          if (address === null) throw new Error("the player had no object URL");
+          try {
+            await fetch(address);
+            return true;
+          } catch {
+            return false;
+          }
+        }, url)
+      ).toBe(false);
       refusalStatus = undefined;
       const recovery = page.waitForResponse(
         (response) => new URL(response.url()).pathname === path && response.status() === 200
@@ -346,7 +399,98 @@ test("a refused reread stops and releases cached media @firefox @webkit", async 
       await expectQueriesSettled(page, traffic, async () => {
         await expect(view.locator("audio")).toHaveAttribute("data-file-view-drawn", "");
       });
+      const replacement = await audio.getAttribute("src");
+      expect(replacement).not.toBe(url);
+      await expect
+        .poll(() => page.evaluate(() => Reflect.get(window, "mediaMetadataUrls") as string[]))
+        .toContain(replacement);
+      expect(await page.evaluate(() => Reflect.get(window, "reusedMediaUrls"))).toEqual([]);
+      expect(await page.evaluate(() => Reflect.get(window, "prematureMediaReady"))).toEqual([]);
+      await audio.evaluate(async (element: HTMLAudioElement) => {
+        element.muted = true;
+        await element.play();
+      });
+      await expect
+        .poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime))
+        .toBeGreaterThan(0.1);
     }
     expect(reads).toBeGreaterThanOrEqual(5);
+  });
+});
+
+// SLOW(>=2s): revokes a disposable browser session after an immutable response was read.
+test("a real sign-out forces an authenticated media reread without disabling HTTP cache @firefox @webkit", async ({
+  browser,
+}) => {
+  const dispatch = new URL(baseUrl);
+  const database = stackValue(process.env, "DATABASE_URL");
+  const databaseHost = database === undefined ? undefined : databaseAddress(database);
+  const store = stackValue(process.env, "DISPATCH_E2E_FILE_STORE_ENDPOINT");
+  const bucket = stackValue(process.env, "DISPATCH_E2E_FILE_STORE_BUCKET");
+  if (
+    process.env.PLAYWRIGHT_BASE_URL ||
+    !process.env.DISPATCH_E2E_STACKS ||
+    dispatch.hostname !== "127.0.0.1" ||
+    databaseHost === undefined ||
+    !("path" in databaseHost || databaseHost.host === "127.0.0.1") ||
+    (store === undefined && process.env.DISPATCH_FILE_STORE_BUCKET !== undefined) ||
+    (store !== undefined &&
+      (new URL(store).hostname !== "127.0.0.1" ||
+        bucket === undefined ||
+        !/^dispatch-e2e-files(?:-worker-\d+)?$/.test(bucket)))
+  ) {
+    throw new Error("the media access test requires a disposable loopback harness");
+  }
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Synthetic session revocation" });
+  const file = await uploadIssueFile(issue.key, {
+    name: "session.wav",
+    contentType: "audio/wav",
+    bytes: new Uint8Array(testTone(20)),
+  });
+  await withAlice(browser, async (page) => {
+    const path = `/api/v1/artifacts/${encodeURIComponent(file.artifact.id)}/versions/1`;
+    const first = page.waitForResponse((response) => new URL(response.url()).pathname === path);
+    await page.goto(filePage(issue.key, file.artifact.slug));
+    const firstAnswer = await first;
+    expect(firstAnswer.status()).toBe(200);
+    expect(firstAnswer.headers()["cache-control"]).toContain("immutable");
+    const view = page.getByRole("region", { name: "session.wav version 1" });
+    const audio = view.locator("audio");
+    await expect(audio).toHaveAttribute("data-file-view-drawn", "");
+    await audio.evaluate(async (element: HTMLAudioElement) => {
+      element.muted = true;
+      await element.play();
+      Reflect.set(window, "signedOutMedia", element);
+    });
+    const address = await audio.getAttribute("src");
+    const logout = await page.context().request.post(new URL("/auth/logout", baseUrl).href, {
+      headers: { Origin: dispatch.origin },
+    });
+    expect(logout.status()).toBe(200);
+    expect((await page.context().request.get(new URL("/auth/whoami", baseUrl).href)).status()).toBe(
+      401
+    );
+    const reread = page.waitForResponse((response) => new URL(response.url()).pathname === path);
+    await focusAfterStale(page);
+    const refused = await reread;
+    expect(refused.status()).toBe(401);
+    await expect(page.locator("audio")).toHaveCount(0);
+    await expect
+      .poll(() =>
+        page.evaluate(() => (Reflect.get(window, "signedOutMedia") as HTMLMediaElement).paused)
+      )
+      .toBe(true);
+    expect(
+      await page.evaluate(async (url) => {
+        if (url === null) throw new Error("the player had no object URL");
+        try {
+          await fetch(url);
+          return true;
+        } catch {
+          return false;
+        }
+      }, address)
+    ).toBe(false);
   });
 });
