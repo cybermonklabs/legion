@@ -2,7 +2,7 @@ Control mm-vcopy-cr29-no-series of copy-rules CR29: an identity record that cann
 reconcile but no held-reconcile series names it, so its hour alert never fires.
 It must fail TestAnUnreadableIdentityHoldsTheReconcile, its row "marks-identity unreadable under a
 repair":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUnreadableIdentityHoldsTheReconcile$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUnreadableIdentityHoldsTheReconcile' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go
