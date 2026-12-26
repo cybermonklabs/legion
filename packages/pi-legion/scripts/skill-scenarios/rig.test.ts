@@ -633,25 +633,42 @@ describe("a batch's own containers", () => {
       { PATH: `${bin}:${callerPath}`, SKILL_SCENARIOS_DOCKER_TIMEOUT: timeout }
     );
     const seen = existsSync(calls) ? readFileSync(calls, "utf8").trimEnd().split("\n") : [];
-    return { result, seen, seconds: (performance.now() - started) / 1000 };
+    const probeFile = path.join(dir, "probe-result");
+    const probe = existsSync(probeFile)
+      ? readFileSync(probeFile, "utf8").trimEnd().split("\n")
+      : [];
+    return { result, seen, probe, seconds: (performance.now() - started) / 1000 };
   }
 
-  for (const [name, client] of [
-    ["refuses the connection", "echo 'Cannot connect to the Docker daemon' >&2; exit 1"],
-    ["never answers", "exec sleep 600"],
-  ]) {
+  for (const [name, client, how, status, complete] of [
+    [
+      "refuses the connection",
+      "echo 'Cannot connect to the Docker daemon' >&2; exit 1",
+      "exit",
+      "1",
+      "yes",
+    ],
+    ["never answers", "exec sleep 600", "deadline", "137", "no"],
+  ] as const) {
     test(`services_up refuses before any container when the Docker daemon ${name}`, () => {
-      const { result, seen, seconds } = batch(client, "1");
+      const { result, seen, probe } = batch(
+        client,
+        "1",
+        "rig_docker_reason_file=$S/probe-result\ntrap services_down EXIT\nservices_up"
+      );
+      expect(probe).toHaveLength(1);
+      const fields = probe[0].split(" ");
+      expect([fields[2], fields[4], fields[5], fields[6]]).toEqual([how, status, complete, "1"]);
       expect({
         code: result.code,
-        withinBound: seconds < 4,
+        unavailable: result.stderr.includes("unavailable"),
         namesBothServiceURLs:
           result.stderr.includes("SKILL_SCENARIOS_POSTGRES_URL") &&
           result.stderr.includes("SKILL_SCENARIOS_NATS_URL"),
         seen,
       }).toEqual({
         code: 1,
-        withinBound: true,
+        unavailable: true,
         namesBothServiceURLs: true,
         seen: ["docker version --format {{.Server.Version}}", "released"],
       });
