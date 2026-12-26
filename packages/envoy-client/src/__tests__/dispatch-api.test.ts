@@ -1068,7 +1068,7 @@ test("dispatch --help lists dispatch api, and dispatch api --help gives its flag
   const all = await dispatch(["--help"], {});
   expect(all.code).toBe(0);
   expect(all.stdout).toMatch(
-    /\n {2}api +Send one request of a route of Dispatch's HTTP API under \/api\/v1, /
+    /\n {2}api +Call a Dispatch HTTP API route under \/api\/v1/
   );
   const api = await dispatch(["api", "--help"], {});
   expect(api.code).toBe(0);

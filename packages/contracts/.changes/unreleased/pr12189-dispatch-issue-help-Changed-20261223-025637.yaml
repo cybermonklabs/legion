@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Dispatch tool descriptions explain issue and project commands, what a refusal means,
+  and which operations require the command-line client.
+time: 2026-12-23T02:56:37Z
+custom:
+  Issue: pr12189
