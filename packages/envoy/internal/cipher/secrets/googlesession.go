@@ -101,6 +101,9 @@ func (m GoogleSession) claims(req MintRequest, value GoogleSessionValue) (google
 	if !slices.Contains(accounts, req.Runtime) {
 		return refuse("the verified runtime's account is not allowed for its service")
 	}
+	if req.GrantEnd.IsZero() {
+		return refuse("the grant names no end, and this assertion lasts no longer than its grant")
+	}
 	now := time.Now()
 	if m.Now != nil {
 		now = m.Now()
