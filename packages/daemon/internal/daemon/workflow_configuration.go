@@ -38,6 +38,7 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 		return err
 	}
 	queue.prepare = w.prepareTaskWorkflow
+	queue.offerClosedChildCheckNotice = w.offerClosedChildCheckNotice
 	queue.lifecycleHandlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
 	queue.retained = func(ctx context.Context, project string) ([]string, error) {
 		importing, err := w.bootStore.PendingTaskWorkflowImports(ctx, project)

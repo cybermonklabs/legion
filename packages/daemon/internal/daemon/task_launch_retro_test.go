@@ -59,7 +59,7 @@ func TestGeneratedRetroLaunchDeliversItsExactTaskToItsAuthenticatedWorker(t *tes
 		},
 	}
 	client := &retroLaunchAuthority{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: revision}}
-	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: rig.project, outbox: &outbox{supervisor: rig.sup}}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: rig.project, outbox: &outbox{supervisor: rig.sup}}
 	attempt := dispatch.WorkflowAttempt{ID: attemptID, TaskKey: task, TeamRun: take.TeamRun, Current: true,
 		Definition: dispatch.WorkflowTask{ID: task, BlockID: task, Role: "retro", Repository: repository, PullRequest: 5}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
@@ -125,6 +125,10 @@ func TestGeneratedRetroLaunchDeliversItsExactTaskToItsAuthenticatedWorker(t *tes
 	if err := machine.Handle(ctx, supervise.RequestReady{Claim: spec.Claim, Generation: spec.Generation, Session: session}); err != nil {
 		t.Fatal(err)
 	}
+	if client.placement == nil {
+		t.Fatal("the authenticated retro launch produced no confirmed placement")
+	}
+	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: launch.Launch, Placement: client.placement}}
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatalf("bind the registered retro session: %v", err)
 	}
@@ -147,14 +151,18 @@ func TestGeneratedRetroLaunchDeliversItsExactTaskToItsAuthenticatedWorker(t *tes
 
 type retroLaunchAuthority struct {
 	taskConfirmationTestClient
-	launch  claim.TaskLaunch
-	binding report.Binding
+	launch    claim.TaskLaunch
+	binding   report.Binding
+	placement *report.Placement
 }
 
 func (c *retroLaunchAuthority) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
 	answer, err := c.taskConfirmationTestClient.ConfirmTaskLaunch(ctx, issue, attempt, number, binding)
-	if err == nil && binding.Session != "" {
-		c.binding = binding
+	if err == nil {
+		c.placement = answer.Placement
+		if binding.Session != "" {
+			c.binding = binding
+		}
 	}
 	return answer, err
 }

@@ -79,6 +79,16 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
+	if issue.Phase == phase.Verifying && fact.Type == "issue.closed" && fact.Status == record.DoneStatus &&
+		fact.VerifiedCloseAt == nil && fact.DispatchUser() == "" && (fact.ActorSession != "" || fact.DaemonActor) {
+		heads, err := e.store.CarriedUnmergedHeads(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if len(heads) != 0 {
+			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+		}
+	}
 	taskRootClose := e.taskSynchronize && claim.IsTreeRoot(issue.Key, issue.Tree) && fact.Type == "issue.closed" && fact.Status == record.DoneStatus
 	verifiedTaskRootClose := taskRootClose && fact.VerifiedCloseAt != nil
 	if taskRootClose && (verifiedTaskRootClose || issue.ClosedOnChecksAt != nil) {
@@ -96,6 +106,15 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 		if err := e.WriteIssue(ctx, tx, *issue); err != nil {
 			return intake.Result{}, err
+		}
+	}
+	if reopen := intake.TaskChildReopenOf(ctx, fact); reopen != nil {
+		retained, err := e.retainTaskChildReopen(ctx, tx, *issue, reopen)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if len(retained) != 0 {
+			return intake.Result{}, e.reenterChild(ctx, tx, *issue, fact, retained)
 		}
 	}
 	closedAgain := fact.Status == issue.Status && fact.Status == record.DoneStatus && issue.Phase == phase.Done &&
@@ -151,7 +170,14 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 				}
 			}
 		}
-		return intake.Result{}, e.leave(ctx, tx, left, fact.Status, movedBy(fact))
+		var kept []claim.Token
+		if verifiedTaskRootClose && len(fact.TaskCloseRetros) > 0 {
+			kept, err = taskCloseRetroClaims(ctx, tx, left, fact.TaskCloseRetros)
+			if err != nil {
+				return intake.Result{}, err
+			}
+		}
+		return intake.Result{}, e.leave(ctx, tx, left, fact.Status, movedBy(fact), kept...)
 	}
 	if fact.Status == "todo" && (issue.Phase == phase.Verifying || issue.Phase == phase.Done) {
 		if placed, err := e.requestDoor(ctx, tx, *issue, fact); err != nil || placed {

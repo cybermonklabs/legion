@@ -75,7 +75,8 @@ type Placement struct {
 }
 
 type Confirmation struct {
-	Placement *Placement `json:"placement,omitempty"`
+	Placement  *Placement `json:"placement,omitempty"`
+	ReviewBase string     `json:"review_base,omitempty"`
 }
 
 type LaunchExecution struct {

@@ -71,6 +71,7 @@ type AttemptLaunch struct {
 	ExecutionModel    *string           `json:"execution_model" required:"true"`
 	EndedAt           *time.Time        `json:"ended_at" required:"true"`
 	RoleType          string            `json:"role_type,omitempty"`
+	ReviewBase        string            `json:"-"`
 }
 
 type TaskAttempt struct {
@@ -90,6 +91,7 @@ type TaskAttempt struct {
 	FixCheck              string            `json:"fix_check,omitempty"`
 	Inputs                []AttemptInput    `json:"inputs" nullable:"false"`
 	Launches              []AttemptLaunch   `json:"launches" nullable:"false"`
+	PreparedPlacement     *report.Placement `json:"prepared_placement,omitempty"`
 	Report                *report.Receipt   `json:"report,omitempty"`
 	Decision              string            `json:"decision,omitempty"`
 	CheckSerial           int64             `json:"check_serial,omitempty"`
@@ -153,6 +155,8 @@ type TaskPull struct {
 	OriginalAuthor  string `json:"original_author,omitempty"`
 	OriginalBranch  string `json:"original_branch,omitempty"`
 	carriedReceipts []string
+	joinedReceipts  []string
+	landedReceipts  []string
 }
 
 type TaskDefect struct {
@@ -416,6 +420,11 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 	}); err != nil {
 		return err
 	}
+	if w.Plan.TaskForm() {
+		if err := w.readPreparedTaskPlacements(ctx, q); err != nil {
+			return err
+		}
+	}
 	if err := readTaskRows(ctx, q, issue, `
 		select attempt::text, input_attempt::text, attests from workflow_task_attempt_inputs
 		where issue_key = $1 order by attempt, input_attempt`, func(row pgx.Rows) error {
@@ -465,16 +474,51 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 	})
 }
 
+func (w *TaskWorkflow) readPreparedTaskPlacements(ctx context.Context, q store.Queryer) error {
+	version := 0
+	if w.Plan.Document != nil {
+		version = w.Plan.Document.Version
+	}
+	rows, err := q.Query(ctx, `
+		select a.id::text, imported.attempt->'prepared_placement'
+		from workflow_task_imports i
+		cross join lateral jsonb_path_query(i.contents, '$.attempts[*] ? (@.prepared_placement.type() == "object")') imported(attempt)
+		join workflow_task_attempts a on a.issue_key = i.issue_key and a.id = (imported.attempt->>'id')::uuid
+		join workflow_task_slots s on s.issue_key = a.issue_key and s.task_key = a.task_key
+			and s.task_id = a.task_id and s.attempt = a.id and s.closed_at is null and not s.cancelled
+		where i.issue_key = $1 and i.plan_id::text = $2 and (i.contents#>>'{plan,generation}')::bigint = $3
+			and a.plan_id = $2 and a.plan_version = $4 and a.task_id = imported.attempt->>'task'
+			and a.team_run::text = imported.attempt->>'team_run' and imported.attempt->>'current' = 'true'`,
+		w.Issue, w.Plan.ID, w.Plan.Generation, version)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var placement report.Placement
+		if err := rows.Scan(&id, &placement); err != nil {
+			return err
+		}
+		attempt := w.Attempt(id)
+		task := w.PlanTask(attempt.Task)
+		if task != nil && task.TaskKey() == attempt.TaskKey && w.preparedPlacementMatches(*task, &placement) {
+			attempt.PreparedPlacement = &placement
+		}
+	}
+	return rows.Err()
+}
+
 func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error {
 	issue := w.Issue
 	if err := readTaskRows(ctx, q, issue, `
 		select run_id::text, launch, session, retired, agent_key, placement,
-		       coalesce(end_result, ''), coalesce(readiness_revision, 0), execution_model, ended_at
+		       coalesce(end_result, ''), coalesce(readiness_revision, 0), execution_model, ended_at, coalesce(review_base, '')
 		from workflow_run_launches where issue_key = $1 order by run_id, launch`, func(row pgx.Rows) error {
 		var id string
 		var launch AttemptLaunch
 		if err := row.Scan(&id, &launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement,
-			&launch.EndResult, &launch.ReadinessRevision, &launch.ExecutionModel, &launch.EndedAt); err != nil {
+			&launch.EndResult, &launch.ReadinessRevision, &launch.ExecutionModel, &launch.EndedAt, &launch.ReviewBase); err != nil {
 			return err
 		}
 		if a := w.Attempt(id); a != nil {
@@ -662,7 +706,8 @@ func (w *TaskWorkflow) deriveAttempts() {
 		a.Current = slot.selects(a) && slot.ClosedAt == nil
 		pull := w.ReportedPull(a)
 		_, generated := generatedTaskOf(a.TaskKey)
-		a.Delivered = !generated && a.Definition.ProducesWork() && pull != nil && pull.Protected && pull.holdsReport(a.Report)
+		a.Delivered = !generated && a.Definition.ProducesWork() && pull != nil && pull.Protected &&
+			pull.holdsReport(a.Report) && !pull.JoinedDeliveryOwed(a.Report)
 	}
 	for i := range w.Attempts {
 		a := &w.Attempts[i]

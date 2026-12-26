@@ -494,7 +494,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return store.ErrTaskCustodyChanged
 	}
 	delivery := supervise.RequestDeliver{Claim: worker, ID: launch.BindingID,
-		Task: renderTaskLaunchBrief(snapshot, attempt, launch, *confirmed.Placement), PlanTask: slot.Key,
+		Task: renderTaskLaunchBrief(snapshot, attempt, launch, *confirmed.Placement, confirmed.ReviewBase), PlanTask: slot.Key,
 		TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}
 	if binding.Session != "" {
 		if issue != snapshot.Issue {
@@ -531,6 +531,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 	}
 	launchSpec.Placement = *confirmed.Placement
+	launchSpec.ReviewBase = confirmed.ReviewBase
 	if replaceSession != "" {
 		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
 			return err
@@ -558,7 +559,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if err != nil {
 			return err
 		}
-		if current.Placement == nil || *current.Placement != *confirmed.Placement {
+		if current.Placement == nil || *current.Placement != *confirmed.Placement || current.ReviewBase != confirmed.ReviewBase {
 			return store.ErrTaskCustodyChanged
 		}
 		return launchAllowed(ctx)

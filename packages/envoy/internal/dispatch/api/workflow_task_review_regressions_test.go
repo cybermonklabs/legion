@@ -145,15 +145,22 @@ func TestRetiredTaskFailureStaysHistorical(t *testing.T) {
 func TestTaskFirstDeliveryRefusesStaleInputsButBoundNoticeRemainsEligible(t *testing.T) {
 	tour := newRouteTour(t)
 	producer := newDependencyPlanIssue(t, tour, "work", "spare")
+	setDefaultRepository(t, producer.handler, legionProjectOf(producer.issue.Key), dispositionRepo)
 	consumer := newDependencyPlanIssue(t, tour, "waiting")
 	wantStatus(t, "select the consumer with a foreign prerequisite", tour.serve(consumer.selection(t, uuid.NewString(), 2,
 		graphTask("waiting", producer.need("work")))), http.StatusOK)
 	team := uuid.NewString()
+	producerSlot := taskSlotIn(t, *readDependencyWorkflow(t, producer.taskWorkflowRig).TaskWorkflow, "work")
 	producerKey := selectedDependencyTaskPath(t, producer, "work")
 	grant := decodeBody[taskTakeResult](t, wantStatus(t, "take the producer's task", producer.call(t, http.MethodPost,
 		"/tasks/"+producerKey+"/take", producer.daemon, takeTaskBody(team, uuid.NewString(), producer.revision(t, "work"))), http.StatusOK))
 	producerWorker := producer.worker(t, "session-delivery-prerequisite")
-	binding := producer.confirm(t, grant.Attempt, team, producerWorker)
+	binding := uuid.NewString()
+	wantStatus(t, "confirm the prerequisite in the repository that will hold its archive", producer.call(t, http.MethodPut,
+		"/runs/"+grant.Attempt+"/launches/1", producer.daemon, report.Binding{
+			BindingID: binding, TeamRun: team, Session: producerWorker.Token, Repository: dispositionRepo,
+			Revision: taskWorkflowHead, ReadinessRevision: producer.launchRevision(t, grant.Attempt),
+		}), http.StatusOK)
 	wantStatus(t, "report the prerequisite", producer.submit(t, grant.Attempt, binding, producerWorker,
 		report.Facts{Summary: "Produced input", Commit: taskWorkflowHead, Body: "{}"}), http.StatusOK)
 	waiting := taskSlotIn(t, *readDependencyWorkflow(t, consumer.taskWorkflowRig).TaskWorkflow, "waiting")
@@ -177,8 +184,17 @@ func TestTaskFirstDeliveryRefusesStaleInputsButBoundNoticeRemainsEligible(t *tes
 		wantStatus(t, "authorize the pending task delivery through the daemon", consumer.serve(request), want)
 	}
 	forward(http.StatusOK)
-	wantStatus(t, "remove the original prerequisite after confirmation and before work receipt", tour.serve(producer.selection(t,
-		uuid.NewString(), 2, graphTask("spare"))), http.StatusOK)
+	const tag = "retained-prerequisite"
+	serveDispositionArchive(t, producer.taskWorkflowRig, tag, taskWorkflowHead)
+	wantStatus(t, "archive and remove the original prerequisite after confirmation and before work receipt",
+		producer.call(t, http.MethodPut, "/plans/"+uuid.NewString(), producer.daemon, map[string]any{
+			"source": "owner", "artifact_id": producer.issue.Document, "version": 1, "generation": 2,
+			"tasks":         []map[string]any{graphTask("spare")},
+			"cancellations": []map[string]string{{"task": "work", "reason": "Replace the original prerequisite."}},
+			"archives": []workflowstore.TaskArchive{{
+				Task: producerSlot.Key, Repository: dispositionRepo, Tag: tag, Commit: taskWorkflowHead,
+			}},
+		}), http.StatusOK)
 	consumer.requireLaunchReady(t, dependent.Attempt, false)
 	forward(http.StatusConflict)
 	wantStatus(t, "the exact bound worker can receive a notice about the change",
