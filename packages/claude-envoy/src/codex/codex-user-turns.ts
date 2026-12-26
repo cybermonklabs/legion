@@ -1,6 +1,7 @@
+import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
-import { acceptUserTurn } from "@legion/pi-shared/accept-user-turn"
+import { acceptUserTurn, type UserTurnAcceptance } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import {
   acceptLanded,
@@ -23,6 +24,12 @@ export interface CodexUserTurnOptions {
   readonly ask: (question: string) => Promise<string>
   readonly taken: UserTurnRouterOptions["taken"]
   readonly warn: (text: string) => void
+  readonly managedAcceptance?: ((sessionId: string) => (UserTurnAcceptance & {
+    readonly handoff: (
+      delivery: DispatchDelivery,
+      item: CodexInboxItem & { readonly dispatchMessageId: string },
+    ) => Promise<void>
+  }) | undefined) | undefined
 }
 
 const ACCEPT_TIMEOUT_MS = 10_000
@@ -52,6 +59,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           },
         }
       }
+      const retained = options.managedAcceptance?.(acceptingSessionId)
       const accepted = await acceptUserTurn({
         actorId: acceptingSessionId,
         checkRecipient,
@@ -60,6 +68,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         handle: state.handle,
         handled: state.handled,
         rendered,
+        retained,
         warn: (refusal) => {
           if (refusal.reason === "landed") {
             warn(acceptLanded(refusal.delivery.id, refusal.error))
@@ -76,6 +85,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         return {
           acceptedKind: "command",
           handoff: () => {
+            void retained?.forget(delivery).catch((error: unknown) => warn(messageFor(error)))
             const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
             if (said !== undefined) {
               void postThenRecordTake(
@@ -93,18 +103,23 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           },
         }
       }
+      const item = {
+        content: turn.body,
+        dispatchMessageId: turn.messageId,
+        take: { sessionId: acceptingSessionId, messageId: turn.messageId },
+        ...(rendered.envelope?.event_id === undefined
+          ? {}
+          : { eventId: rendered.envelope.event_id }),
+      }
       return {
         acceptedKind: "plain",
-        handoff: () => {
+        handoff: async (): Promise<void> => {
           startHandoff()
-          return options.deliver({
-            content: turn.body,
-            dispatchMessageId: turn.messageId,
-            take: { sessionId: acceptingSessionId, messageId: turn.messageId },
-            ...(rendered.envelope?.event_id === undefined
-              ? {}
-              : { eventId: rendered.envelope.event_id }),
-          })
+          if (retained !== undefined) {
+            await retained.handoff(delivery, item)
+            checkRecipient()
+          }
+          await options.deliver(item)
         },
       }
     },
