@@ -52,6 +52,7 @@ type pageWalk struct {
 	perPage, maxPages int
 	capped            error
 	consecutive       bool
+	checkLast         bool
 }
 
 func (c *Client) pageTarget(path string, perPage int) (*url.URL, url.Values, error) {
@@ -70,6 +71,7 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 		return err
 	}
 	q.Set("page", "1")
+	var lastPage int
 	for count := 1; ; count++ {
 		target.RawQuery = q.Encode()
 		response, stop, err := read(target.String(), count)
@@ -82,6 +84,16 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 		hasNext, err := c.checkPageRelation(response.Header, "next")
 		if err != nil {
 			return err
+		}
+		if walk.checkLast {
+			last, err := c.linkedPage(response.Header, "last", response.LastPage)
+			if err != nil {
+				return err
+			}
+			lastPage = max(lastPage, last)
+			if !hasNext && count < lastPage {
+				return fmt.Errorf("page %d has no next link but the listing names page %d as its last", count, lastPage)
+			}
 		}
 		if stop || !hasNext {
 			return nil

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
@@ -91,8 +90,8 @@ func (k *ownCIKept) keep(key ownCIKey, fact mergebot.OwnCI) {
 //   - the jobs of the attempt (GET .../runs/<run>/attempts/<attempt>/jobs) hold one job ci of that
 //     attempt at head, which concluded failure, with Build and test as its only step whose
 //     conclusion is neither success nor skipped;
-//   - its check run's annotations (GET .../check-runs/<check run>/annotations) hold GitHub's
-//     failure that Build and test timed out after 20 minutes, else the failure is another one;
+//   - its check run's annotations (GET .../check-runs/<check run>/annotations) hold exactly one
+//     failure: GitHub's report that Build and test timed out after 20 minutes;
 //   - the run has one attempt: a rerun's artifact cannot be tied to one attempt, so a timeout of a
 //     run with more than one attempt is unread;
 //   - one artifact bazel-bep, which GitHub's listing ties to that run at head and made after the
@@ -212,9 +211,20 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 	if err != nil {
 		return fact(mergebot.OwnCIUnread, "annotations"), err
 	}
-	if !slices.ContainsFunc(annotations, func(a githubapp.CheckRunAnnotation) bool {
-		return a.Level == ownCITimeoutLevel && a.Message == ownCITimeoutMessage
-	}) {
+	foundTimeout := false
+	for _, annotation := range annotations {
+		switch annotation.Level {
+		case ownCITimeoutLevel:
+			if foundTimeout || annotation.Message != ownCITimeoutMessage {
+				return fact(mergebot.OwnCINotPassed, "other_failure_annotation"), nil
+			}
+			foundTimeout = true
+		case "notice", "warning":
+		default:
+			return fact(mergebot.OwnCIUnread, "annotations"), errors.New("check-run annotation has no recognized level")
+		}
+	}
+	if !foundTimeout {
 		return fact(mergebot.OwnCINotPassed, "no_timeout"), nil
 	}
 	if attempt != 1 {

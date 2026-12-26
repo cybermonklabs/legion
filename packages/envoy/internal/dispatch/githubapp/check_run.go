@@ -56,7 +56,7 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 }
 
 func (c *Client) CheckRunAnnotationMessages(ctx context.Context, token, owner, repo string, id int64) ([]string, error) {
-	annotations, err := c.CheckRunAnnotations(ctx, token, owner, repo, id)
+	annotations, err := c.checkRunAnnotations(ctx, token, owner, repo, id, false)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +75,12 @@ type CheckRunAnnotation struct {
 
 // CheckRunAnnotations lists every annotation of check run id of owner/repo, in GitHub's order, via
 // GET /repos/{owner}/{repo}/check-runs/{id}/annotations.
+// It rejects a missing page so callers can prove no other failure was reported.
 func (c *Client) CheckRunAnnotations(ctx context.Context, token, owner, repo string, id int64) ([]CheckRunAnnotation, error) {
+	return c.checkRunAnnotations(ctx, token, owner, repo, id, true)
+}
+
+func (c *Client) checkRunAnnotations(ctx context.Context, token, owner, repo string, id int64, complete bool) ([]CheckRunAnnotation, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
 	}
@@ -85,7 +90,8 @@ func (c *Client) CheckRunAnnotations(ctx context.Context, token, owner, repo str
 	repoFull := owner + "/" + repo
 	path := RepoPath(owner, repo) + "/check-runs/" + strconv.FormatInt(id, 10) + "/annotations"
 	var annotations []CheckRunAnnotation
-	err := c.walkPages(path, pageWalk{perPage: 100}, func(target string, _ int) (*github.Response, bool, error) {
+	walk := pageWalk{perPage: 100, consecutive: complete, checkLast: complete}
+	err := c.walkPages(path, walk, func(target string, number int) (*github.Response, bool, error) {
 		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit}, nil)
 		if err == nil {
 			err = checkRepositoryStatus(status, body, repoFull, target)
@@ -100,10 +106,13 @@ func (c *Client) CheckRunAnnotations(ctx context.Context, token, owner, repo str
 		if err := json.Unmarshal(body, &page); err != nil {
 			return nil, false, fmt.Errorf("decode check-run annotations: %w", ShownErr(err))
 		}
+		if complete && (page == nil || len(page) == 0 && (number > 1 || response.NextPage != 0)) {
+			return nil, false, fmt.Errorf("check-run annotations page %d is missing", number)
+		}
 		for _, annotation := range page {
 			annotations = append(annotations, CheckRunAnnotation{Level: annotation.Level, Message: annotation.Message})
 		}
-		return response, len(page) == 0, nil
+		return response, !complete && len(page) == 0, nil
 	})
 	if err != nil {
 		return nil, err
