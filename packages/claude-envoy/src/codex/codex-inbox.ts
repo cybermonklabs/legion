@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto"
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { writeAtomicStateFile } from "../session-state"
 import type { TakenMessage } from "../taken-messages"
 
@@ -54,6 +55,21 @@ export async function takenBy(
   return undefined
 }
 
+export async function hookTakeState(
+  directory: string,
+  name: string,
+): Promise<CodexInboxTaker | "waiting" | undefined> {
+  const taken = await takenBy(directory, name)
+  if (taken !== undefined) return taken
+  try {
+    await lstat(join(directory, "waiting", name))
+    return "waiting"
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT")) throw error
+    return takenBy(directory, name)
+  }
+}
+
 export async function withdrawWaiting(directory: string, name: string): Promise<boolean> {
   try {
     await rm(join(directory, "waiting", name))
@@ -63,9 +79,13 @@ export async function withdrawWaiting(directory: string, name: string): Promise<
   }
 }
 
+export async function retryHookTake(directory: string, name: string): Promise<void> {
+  await rename(join(directory, TAKEN_DIRECTORY.hook, name), join(directory, "waiting", name))
+}
+
 export async function discardWaiting(
   directory: string,
-  keep: (name: string) => boolean = () => false,
+  keep: (name: string) => boolean | Promise<boolean> = () => false,
 ): Promise<number> {
   const waiting = join(directory, "waiting")
   let names: string[]
@@ -76,7 +96,7 @@ export async function discardWaiting(
   }
   let removed = 0
   for (const name of names) {
-    if (!name.endsWith(".json") || keep(name)) continue
+    if (!name.endsWith(".json") || await keep(name)) continue
     try {
       await rm(join(waiting, name))
       removed++
@@ -91,6 +111,7 @@ export async function takeInbox(
   directory: string,
   taker: CodexInboxTaker,
   maxContextBytes?: number,
+  prepareTake?: (name: string, item: CodexInboxItem) => Promise<void | false | (() => Promise<void>)>,
 ): Promise<{ readonly name: string; readonly item: CodexInboxItem }[]> {
   const waiting = join(directory, "waiting")
   let names: string[]
@@ -104,20 +125,36 @@ export async function takeInbox(
   await mkdir(destination, { recursive: true, mode: 0o700 })
   const taken: { name: string; item: CodexInboxItem }[] = []
   for (const name of names) {
-    if (maxContextBytes !== undefined) {
+    let release: (() => Promise<void>) | undefined
+    if (maxContextBytes !== undefined || prepareTake !== undefined) {
       let waitingItem: unknown
       try {
         waitingItem = JSON.parse(await readFile(join(waiting, name), "utf8"))
       } catch {
         continue
       }
-      if (typeof (waitingItem as CodexInboxItem | null)?.content !== "string") continue
-      const items = [...taken.map(({ item }) => item), waitingItem as CodexInboxItem]
-      if (Buffer.byteLength(inboxContext(items)) > maxContextBytes) break
+      const item = waitingItem as CodexInboxItem
+      if (typeof item?.content !== "string") continue
+      const items = [...taken.map(({ item }) => item), item]
+      if (maxContextBytes !== undefined && Buffer.byteLength(inboxContext(items)) > maxContextBytes) break
+      try {
+        const prepared = await prepareTake?.(name, item)
+        if (prepared === false) continue
+        if (typeof prepared === "function") release = prepared
+      } catch {
+        process.stderr.write("envoy: could not prepare the Codex hook take; the message is still waiting\n")
+        break
+      }
     }
     try {
       await rename(join(waiting, name), join(destination, name))
     } catch {
+      try {
+        await release?.()
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        process.stderr.write(`envoy: could not release a Codex hook take after its move failed: ${reason}\n`)
+      }
       continue
     }
     try {
@@ -173,6 +210,7 @@ export interface CodexQueuedDelivery {
 
 interface SentRecord extends CodexQueuedDelivery {
   readonly at: number
+  readonly clientId?: string
 }
 
 export interface CodexDeliveries {
@@ -209,6 +247,7 @@ export function recordQueued(
   text: string,
   item: CodexInboxItem,
   at: number = Date.now(),
+  clientId?: string,
 ): void {
   const sentDirectory = join(directory, "sent")
   mkdirSync(sentDirectory, { recursive: true, mode: 0o700 })
@@ -218,6 +257,7 @@ export function recordQueued(
     ...(Array.isArray(kept) ? (kept as SentRecord[]) : []),
     {
       at,
+      ...(clientId === undefined ? {} : { clientId }),
       ...(text === item.content ? {} : { cut: true as const }),
       ...(item.eventId === undefined ? {} : { eventId: item.eventId }),
       ...(item.dispatchMessageId === undefined
@@ -226,7 +266,7 @@ export function recordQueued(
       ...(item.cardDispatchMessageId === undefined
         ? {}
         : { cardDispatchMessageId: item.cardDispatchMessageId }),
-      ...(item.take === undefined ? {} : { take: item.take }),
+      ...(item.take === undefined || clientId !== undefined ? {} : { take: item.take }),
     },
   ]
   const temporary = join(sentDirectory, `.${randomBytes(4).toString("hex")}.tmp`)
@@ -284,24 +324,25 @@ export function inboxDeliveries(directory: string): CodexDeliveries {
       if (made === undefined) return undefined
       const sent = record(readRecord(join(directory, "sent", `${digestOf(text)}.json`)))?.["sent"]
       if (!Array.isArray(sent)) return undefined
-      for (let index = sent.length - 1; index >= 0; index--) {
-        const entry = sent[index]
-        const fields = record(entry)
-        const at = fields?.["at"]
-        if (typeof at !== "number" || made < at || made > at + QUEUE_RUN_MAX_MS) continue
-        const eventId = fields?.["eventId"]
-        const dispatchMessageId = fields?.["dispatchMessageId"]
-        const cardDispatchMessageId = fields?.["cardDispatchMessageId"]
-        const take = takenMessage(fields?.["take"])
-        return {
-          ...(fields?.["cut"] === true ? { cut: true as const } : {}),
-          ...(typeof eventId === "string" ? { eventId } : {}),
-          ...(typeof dispatchMessageId === "string" ? { dispatchMessageId } : {}),
-          ...(typeof cardDispatchMessageId === "string" ? { cardDispatchMessageId } : {}),
-          ...(take === undefined ? {} : { take }),
-        }
+      const records = sent.map(record)
+      const fields = records.find((entry) => entry?.["clientId"] === clientId) ??
+        records.findLast((entry) => {
+          const at = entry?.["at"]
+          return entry?.["clientId"] === undefined &&
+            typeof at === "number" && made >= at && made <= at + QUEUE_RUN_MAX_MS
+        })
+      if (fields === undefined) return undefined
+      const eventId = fields["eventId"]
+      const dispatchMessageId = fields["dispatchMessageId"]
+      const cardDispatchMessageId = fields["cardDispatchMessageId"]
+      const take = takenMessage(fields["take"])
+      return {
+        ...(fields["cut"] === true ? { cut: true as const } : {}),
+        ...(typeof eventId === "string" ? { eventId } : {}),
+        ...(typeof dispatchMessageId === "string" ? { dispatchMessageId } : {}),
+        ...(typeof cardDispatchMessageId === "string" ? { cardDispatchMessageId } : {}),
+        ...(take === undefined ? {} : { take }),
       }
-      return undefined
     },
   }
 }

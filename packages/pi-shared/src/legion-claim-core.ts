@@ -48,8 +48,8 @@ export interface LegionClaimBoot {
   readonly claimed: Promise<void>;
 }
 
-async function registerWhileDaemonStarts(
-  host: LegionClaimHost,
+export async function registerWhileDaemonStarts(
+  host: Pick<LegionClaimHost, "daemon" | "registration" | "log">,
   signal: AbortSignal
 ): Promise<LegionRegistration> {
   let waiting = false;

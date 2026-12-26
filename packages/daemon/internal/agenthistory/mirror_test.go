@@ -310,7 +310,9 @@ func (s *standIn) entry(raw []byte) (Entry, error) {
 	if at, err := time.Parse(time.RFC3339, entry.StartedAt); err != nil || at.Location() != time.UTC || !strings.HasSuffix(entry.StartedAt, "Z") {
 		return Entry{}, fmt.Errorf("started_at %q is not RFC 3339 UTC", entry.StartedAt)
 	}
-	if entry.Harness != "omp" && entry.Harness != "claude" {
+	switch entry.Harness {
+	case "omp", "claude", "codex":
+	default:
 		return Entry{}, fmt.Errorf("harness %q", entry.Harness)
 	}
 	return entry, nil
@@ -368,6 +370,35 @@ func TestEntryOfPreservesNumberedAgentTokenAndRejectsMismatchedClaims(t *testing
 				t.Fatalf("entry = %+v, refusal %q; want %+v with the actual claim token", got, why, want)
 			}
 		})
+	}
+}
+
+func TestTheMirrorKeepsKnownHarnessesAndRefusesAnUnknownOne(t *testing.T) {
+	t.Parallel()
+	listener, server := newStandIn(t)
+	st := &fakeStore{}
+	for i, harness := range []runtime.Backend{"unknown-backend", "omp", "claude", "codex"} {
+		row := testerRow(t, "ses-"+string(harness), i)
+		row.Harness = harness
+		st.rows = append(st.rows, row)
+	}
+	log := &logs{}
+	mirror := NewMirror(MirrorConfig{BaseURL: server.URL, Token: listenerToken, Project: legionProject, Store: st, Log: log.logger()})
+	if result := mirror.writeAll(t.Context()); result != registrywrite.Sent {
+		t.Fatalf("the history write came to %v, want sent", result)
+	}
+	batches, _, _ := listener.snapshot()
+	var got []string
+	for _, batch := range batches {
+		for _, entry := range batch {
+			got = append(got, entry.SessionID+":"+entry.Harness)
+		}
+	}
+	if want := []string{"ses-omp:omp", "ses-claude:claude", "ses-codex:codex"}; !slices.Equal(got, want) {
+		t.Errorf("mirrored conversations = %v, want %v", got, want)
+	}
+	if lines := log.lines("does not write the conversation", "session=ses-unknown-backend"); len(lines) != 1 {
+		t.Errorf("the unknown session rejection logged %v, want one refusal", lines)
 	}
 }
 
@@ -635,6 +666,38 @@ func TestEachRegistrationIsOnePutOfItsSession(t *testing.T) {
 	}
 	if len(st.rows) != 1 || st.rows[0].Location != implementer.SessionFile || st.rows[0].Harness != runtime.BackendClaude {
 		t.Errorf("recorded %+v, want the implementer's registration alone", st.rows)
+	}
+}
+
+func TestReregistrationKeepsTheHarnessOfTheProcessThatLaunched(t *testing.T) {
+	t.Parallel()
+	listener, server := newStandIn(t)
+	st := &fakeStore{}
+	log := (&logs{}).logger()
+	mirror := NewMirror(MirrorConfig{BaseURL: server.URL, Token: listenerToken, Project: legionProject, Store: st, Log: log})
+	if result := mirror.writeAll(t.Context()); result != registrywrite.Sent {
+		t.Fatalf("initial mirror write = %v, want sent", result)
+	}
+	recorder := Recorder{
+		Store: st, Harness: func(claim.Role) runtime.Backend { return runtime.BackendCodex },
+		Now: func() time.Time { return backfillNow }, Mirror: mirror, Log: log,
+	}
+	for _, backend := range []runtime.Backend{runtime.BackendOmp, runtime.BackendClaude} {
+		c := supervise.Claim{
+			Token: token(t, "LEGION-7", claim.RoleImplementer), Project: legionProject, Issue: "LEGION-7",
+			Role: claim.RoleImplementer, Session: "ses-" + string(backend), SessionRun: supervise.SessionRun{Backend: backend},
+		}
+		recorder.Registered(t.Context(), c)
+	}
+	if len(st.rows) != 2 || st.rows[0].Harness != "omp" || st.rows[1].Harness != "claude" {
+		t.Errorf("registered conversations = %+v, want the original omp and claude harnesses under the Codex opt-in", st.rows)
+	}
+	if result := mirror.writeAll(t.Context()); result != registrywrite.Sent {
+		t.Fatalf("mirror write = %v, want sent", result)
+	}
+	_, puts, _ := listener.snapshot()
+	if len(puts) != 2 || puts[0].Harness != "omp" || puts[1].Harness != "claude" {
+		t.Errorf("mirrored registrations = %+v, want the original omp and claude harnesses", puts)
 	}
 }
 

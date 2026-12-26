@@ -310,6 +310,7 @@ export type ChannelNotificationOutcome = "taken" | ChannelWithdrawal
 export interface ChannelNotifier {
   notification(
     notification: ChannelNotification,
+    relayDeliveryKey?: string,
   ): Promise<ChannelNotificationOutcome> | Promise<void>
   card?(notification: ChannelNotification): Promise<ChannelNotificationOutcome | undefined>
 }
@@ -969,7 +970,7 @@ export function createChannelDelivery(input: {
                 const card = notification(shown, shown.content)
                 return shown.envelope !== undefined && input.notifier.card !== undefined
                   ? input.notifier.card(card)
-                  : input.notifier.notification(card)
+                  : input.notifier.notification(card, deliveryKey)
               })
             : await write.handoff()
         if (typeof outcome === "object") {

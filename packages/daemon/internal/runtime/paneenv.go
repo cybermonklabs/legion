@@ -60,6 +60,8 @@ func urlPassword(value string) bool {
 
 func PaneVariableRefusal(name, value string) string {
 	switch {
+	case slices.Contains(CodexRuntimeVariables, name):
+		return "the runtime sets it for a Codex launch"
 	case slices.Contains(SessionPlacingNames, name):
 		return "it decides where Oh My Pi keeps the session a resume reads, which the runtime places itself"
 	case name == ClaudeConfigDirVariable || slices.Contains(ClaudeDisabledFeatures, name):

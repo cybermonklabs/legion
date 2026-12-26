@@ -196,6 +196,11 @@ func (r *outbox) publishTo(ctx context.Context, row record.OutboxRow, topic, mes
 	if before, sent := r.sentBefore(ctx, row); sent {
 		return before.holder, nil
 	}
+	if row.Kind == record.OutboxKindUpdateAsk {
+		if err := store.KeepPublishedNoticeKey(ctx, r.pool, dedupeKey); err != nil {
+			return "", fmt.Errorf("keep the key of update ask %d before publishing: %w", row.ID, err)
+		}
+	}
 	holder, err := r.notices.Publish(ctx, topic, message, payload, dedupeKey)
 	if err == nil {
 		r.recordRoleNotice(ctx, row, topic, message, holder, false, payload, dedupeKey, roles)

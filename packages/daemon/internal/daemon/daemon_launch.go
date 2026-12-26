@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -105,7 +106,7 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 
 func noPluginInstall(cfg config.Config) func(supervise.Claim) bool {
 	return func(c supervise.Claim) bool {
-		return stagedNoInstall(c) || cfg.Runtime.Name == "kubernetes" && runtime.Of(cfg.BackendFor(c.Role)) == runtime.BackendClaude
+		return stagedNoInstall(c) || cfg.Runtime.Name == "kubernetes" && runtime.Of(cfg.BackendFor(c.Role)) != runtime.BackendOmp
 	}
 }
 
@@ -115,7 +116,7 @@ func paneDataDirs(rt runtime.Runtime, cfg config.Config) func(supervise.Claim) [
 		return nil
 	}
 	return func(c supervise.Claim) []string {
-		return namer.PaneDataDirs(c.Token, cfg.BackendFor(c.Role))
+		return namer.PaneDataDirs(c.Token, cmp.Or(c.RecordedSessionBackend(), cfg.BackendFor(c.Role)))
 	}
 }
 

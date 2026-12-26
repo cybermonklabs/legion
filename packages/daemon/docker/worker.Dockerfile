@@ -157,22 +157,26 @@ RUN set -eu; \
     bun scripts/build.ts --out /out/claude-envoy; \
     chmod -R go-w /out/claude-envoy; \
     test -f /out/claude-envoy/dist/envoy-channel.js; \
+    bun scripts/build.ts --codex-out /out/codex-envoy --dist /out/claude-envoy/dist; \
+    test -s /out/claude-envoy/legion/codex-role-server.js; \
     for role in architect planner implementer tester reviewer merger; do \
       for plugin in legion superpowers compound-engineering; do \
         test -f "/out/claude-envoy/legion/roles/$role/$plugin/.claude-plugin/plugin.json"; \
       done; \
     done
 
-FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS tools
+FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS tools-base
+# hadolint ignore=DL3008
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl openssl unzip \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM tools-base AS tools
 ARG MISE_VERSION
 ARG MISE_SHA256
 ARG JJ_TOOL
 ARG GH_TOOL
 ARG GH_STACK_TOOL
 ARG WATCHMAN_TOOL
-# hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip \
-    && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
     t=/tmp/mise; mkdir -p "$t"; \
     curl --retry 1 --retry-all-errors -fsSLo "$t/mise.tar.gz" \
@@ -241,6 +245,13 @@ RUN set -eu; \
     /opt/omp/bin/omp --version; /opt/tools/jj --version; /opt/tools/gh --version; \
     stack="$(/opt/tools/gh-extensions/gh-stack/gh-stack --version)"; echo "tools: gh-stack: $stack"; \
     [ "$stack" = "gh stack version ${stack_version}" ] || { echo "tools: gh-stack: the binary says '$stack', and ARG GH_STACK_TOOL pins ${stack_version}" >&2; exit 1; }
+
+FROM tools-base AS codex
+ARG TARGETARCH
+RUN --mount=type=bind,source=.codex-pin,target=/tmp/codex-pin \
+    --mount=type=bind,source=bazel/tools/tools.MODULE.bazel,target=/tmp/codex-tools.MODULE.bazel \
+    --mount=type=bind,source=packages/daemon/docker/install-codex.sh,target=/tmp/install-codex.sh \
+    sh /tmp/install-codex.sh /tmp/codex-pin "$TARGETARCH" /out/codex /tmp/codex-tools.MODULE.bazel
 
 FROM tools AS bazel
 ARG BAZELISK_VERSION
@@ -1076,6 +1087,8 @@ COPY --from=notices /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_N
 COPY --from=plugin /out/pi-envoy /opt/legion/pi-envoy
 COPY --from=plugin /out/pi-legion /opt/legion/pi-legion
 COPY --from=plugin /out/claude-envoy /opt/legion/claude-envoy
+COPY --from=plugin /out/codex-envoy /opt/legion/codex-envoy
+COPY --from=codex /out/codex /opt/legion/codex
 COPY --from=go /out/legion /opt/legion/bin/legion
 COPY --from=go /out/legiond /opt/legion/bin/legiond
 COPY --from=go /out/legion-harness /opt/legion/bin/legion-harness
@@ -1225,6 +1238,14 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     agent-secrets --help >/dev/null; \
     rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \
     test -s /home/legion/.omp/profiles/legion/agent/agent.db
+RUN --network=none set -eu; \
+    test -z "$(find /opt/legion/codex-envoy /opt/legion/codex \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
+    codex_version="$(/opt/legion/codex/bin/codex --version)"; echo "$codex_version"; \
+    test "$codex_version" = "codex-cli $(cat /opt/legion/codex/version)"; \
+    test -x /opt/legion/codex/bin/codex-code-mode-host; \
+    test -s /opt/legion/claude-envoy/legion/codex-role-server.js; \
+    DISPATCH_HOST=codex DISPATCH_SESSION_ID=image-check HOME=/tmp \
+      /opt/legion/codex-envoy/bin/dispatch --help >/dev/null
 USER root
 RUN python3 - <<'PY'
 import os

@@ -154,7 +154,7 @@ var legionCommands = [][]string{
 var legionHidden = [][]string{
 	{"worker-shim"}, {"worker-shim", "host"},
 	{"launcher"}, {"launcher", "pack-refs"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "watchman"}, {"launcher", "workspace-read"},
-	{"claude-bridge"}, {"model-token"}, {"probe-image"},
+	{"claude-bridge"}, {"codex-bridge"}, {"model-token"}, {"probe-image"},
 	{"workspace-init"},
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},
 	{"git-credential"}, {"git"}, {"jj"}, {"gh"},
