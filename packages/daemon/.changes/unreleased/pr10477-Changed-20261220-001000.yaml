@@ -4,6 +4,8 @@ body: >-
   public `dispatchlog` reader in slog's text, slog's JSON and the Cloud form. Scratch startup
   retains support for older text-writing builds and checks the exact listening address before
   HTTP readiness; access checks retain exact request matching and the daemon's user agent.
+  The admission-order proof prepares its independent daemon template alongside Dispatch setup
+  without changing readiness gates or execution deadlines.
 time: 2026-12-20T00:10:00Z
 custom:
   Issue: pr10477

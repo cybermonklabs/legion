@@ -1,6 +1,11 @@
 import { createPublicKey, type KeyObject, verify } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
-import { connect, StringCodec } from "nats";
+import { createRequire } from "node:module";
+import type * as Nats from "nats";
+
+const { connect, StringCodec }: typeof Nats = createRequire(
+  new URL("../../../scripts/package.json", import.meta.url)
+)("nats");
 
 const codec = StringCodec();
 

@@ -4,17 +4,23 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -51,7 +57,10 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 				env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = job.rule
 				rerun := maps.Clone(env)
 				rerun["DATABASE_URL"], rerun["DISPATCH_TEST_HOOKS"] = dsn, "1"
-				releaseResult(t, rerun, 0, `parent status repair finished" reopened=0 failed=0`, "migrate")
+				code, out, errOut := runReleaseCommand(t, rerun, "migrate")
+				if code != 0 || !parentStatusRepairFinishedWithoutChanges(out+errOut) {
+					t.Fatalf("migrate: exit %d, want 0 and a complete parent status repair finished record with reopened=0 failed=0:\n%s%s", code, out, errOut)
+				}
 				migrateSQL(t, db, job.plant)
 			}
 			migrateSQL(t, db, bootRepairUpdateWitness+job.triggers)
@@ -154,6 +163,63 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			}
 			if job.after != nil {
 				job.after(t, db, processes[survivor])
+			}
+		})
+	}
+}
+
+func parentStatusRepairFinishedWithoutChanges(output string) bool {
+	return slices.ContainsFunc(logtest.ServerLinesEitherForm(output),
+		logLine("dispatch: parent status repair finished", "reopened", "0", "failed", "0").holds)
+}
+
+func TestParentStatusRepairFinishedWithoutChangesReadsEveryServerLogForm(t *testing.T) {
+	t.Parallel()
+	for _, form := range []struct {
+		name    string
+		handler func(io.Writer) slog.Handler
+	}{
+		{"text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
+		{"slogJSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
+		{"Cloud", logging.NewCloudHandler},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			render := func(t *testing.T, message string, attrs ...slog.Attr) string {
+				t.Helper()
+				var written strings.Builder
+				record := slog.NewRecord(time.Date(2026, 12, 18, 17, 51, 17, 21_000_000, time.UTC), slog.LevelInfo, message, 0)
+				record.AddAttrs(attrs...)
+				if err := form.handler(&written).Handle(context.Background(), record); err != nil {
+					t.Fatal(err)
+				}
+				return written.String()
+			}
+			const message = "dispatch: parent status repair finished"
+			complete := render(t, message, slog.Int("reopened", 0), slog.Int("failed", 0))
+			for _, row := range []struct {
+				name, output string
+				want         bool
+			}{
+				{"complete", complete, true},
+				{"wrong-reopened", render(t, message, slog.Int("reopened", 1), slog.Int("failed", 0)), false},
+				{"missing-reopened", render(t, message, slog.Int("failed", 0)), false},
+				{"wrong-failed", render(t, message, slog.Int("reopened", 0), slog.Int("failed", 1)), false},
+				{"missing-failed", render(t, message, slog.Int("reopened", 0)), false},
+				{"message-prefix", render(t, "not dispatch: parent status repair finished", slog.Int("reopened", 0), slog.Int("failed", 0)), false},
+				{"message-suffix", render(t, "dispatch: parent status repair finished again", slog.Int("reopened", 0), slog.Int("failed", 0)), false},
+				{"message-in-attribute", render(t, "dispatch: another repair finished", slog.String("detail", message), slog.Int("reopened", 0), slog.Int("failed", 0)), false},
+				{"fields-on-separate-records", render(t, message, slog.Int("reopened", 0)) + render(t, message, slog.Int("failed", 0)), false},
+				{"incomplete-trailing-record", strings.TrimSuffix(complete, "\n"), false},
+				{"plain-report-only", "migrate: AsksOutsideAnchorArtifactIndex count=0\nmigrate: completed release build test-build\n", false},
+				{"mixed-migrate-report-and-log", "migrate: AsksOutsideAnchorArtifactIndex count=0\n" + complete + "migrate: completed release build test-build\n", true},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					t.Parallel()
+					if got := parentStatusRepairFinishedWithoutChanges(row.output); got != row.want {
+						t.Errorf("parentStatusRepairFinishedWithoutChanges(%q) = %t, want %t", row.output, got, row.want)
+					}
+				})
 			}
 		})
 	}

@@ -49,6 +49,10 @@ body: |-
   exact shutdown message, in all three forms, including the logs of older builds.
   The live caller-charge check selects the complete request message and reads its caller kind
   and timing fields through the shared parser instead of depending on text-field order.
+  The boot-repair takeover check reads a complete parent-status repair record with both counts
+  zero in all three forms before starting the processes.
+  The merge-state helper resolves its installed NATS client from the scripts workspace under
+  isolated dependency linking.
 
   The route-cost report shares text-value decoding without narrowing the text records it accepts:
   repeated whitespace and reordered fields keep their measurements, and malformed fields on an
