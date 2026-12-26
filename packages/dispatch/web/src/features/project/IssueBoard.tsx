@@ -23,6 +23,7 @@ import { useOpenedGroups } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
 import { EmptyState } from "../../components/EmptyState";
 import { useFocusLossOwner } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";
 import { IssueCard } from "../../components/list/IssueCard";
@@ -132,10 +133,12 @@ const BoardColumnView = memo(function BoardColumnView({
       tabIndex={-1}
     >
       <header
+        // biome-ignore lint/plugin: a corner outside the scale; the shared design's migration replaces it
         className={`min-h-[52px] rounded-xl border px-3 py-2 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
         data-testid="board-column-header"
       >
         <div
+          // biome-ignore lint/plugin: a text size outside the type scale; the shared design's migration replaces it
           className={`flex items-center justify-between gap-2 text-base font-semibold ${textPrimaryOnSurface}`}
         >
           <StatusPill status={column.status}>{statusLabel(column.status)}</StatusPill>
@@ -146,6 +149,7 @@ const BoardColumnView = memo(function BoardColumnView({
         <LoadingSkeleton label={`Loading ${statusLabel(column.status)} cards`} />
       ) : column.issues.length === 0 ? (
         <div
+          // biome-ignore lint/plugin: a corner outside the scale; the shared design's migration replaces it
           className={`mt-3 min-h-40 rounded-xl border border-dashed px-3 py-6 text-center text-xs ${textMutedOnCanvas} ${
             isOver ? selectedCardBorder : borderStrong
           }`}
@@ -171,18 +175,22 @@ const BoardColumnView = memo(function BoardColumnView({
         </SortableContext>
       )}
       {read.hasMore ? (
+        // biome-ignore lint/plugin: a native button; the shared design's migration replaces it
         <button
           // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-          className={`mt-3 w-full rounded-xl border px-3 py-2 text-sm ${borderDefault} ${listFocusRing}`}
+          className={`mt-3 w-full rounded-xl border px-3 py-2 text-sm refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${listFocusRing}`}
           data-board-next
-          disabled={read.loadingMore}
-          onClick={() => {
+          {...heldPress(read.reading !== undefined, () => {
             void read.loadMore({ cancelRefetch: false });
-          }}
+          })}
           ref={end}
           type="button"
         >
-          Load more {statusLabel(column.status)} cards
+          {read.reading === "next-page"
+            ? `Loading more ${statusLabel(column.status)} cards…`
+            : read.reading === "refresh"
+              ? `Refreshing ${statusLabel(column.status)} cards…`
+              : `Load more ${statusLabel(column.status)} cards`}
         </button>
       ) : null}
     </section>
@@ -209,6 +217,7 @@ const BoardLaneRow = memo(function BoardLaneRow({
   return (
     <section aria-label={`${laneLabel(boardLane.lane)} lane`}>
       <h2
+        // biome-ignore lint/plugin: a type style outside the type scale; the shared design's migration replaces it
         className={`mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide ${textSecondaryOnSurface}`}
       >
         {laneLabel(boardLane.lane)}
@@ -329,7 +338,6 @@ export function IssueBoard({
   const clickBelongsToDrop = useRef(false);
   const { pathname } = usePageAddress();
   const pushed = useNavigationType() === NavigationType.Push;
-  // ProjectPage remounts the Board when its project changes. Record the first load at that mount.
   useEffect(
     () =>
       startFirstLoad(
@@ -526,7 +534,7 @@ export function IssueBoard({
       active.index === cell.issues.length - 1
     ) {
       const column = laneColumnSelector(active.status, laneId);
-      const more = boardNode(`${column} [data-board-next]:not(:disabled)`);
+      const more = boardNode(`${column} [data-board-next]:not([aria-disabled="true"])`);
       const held = document.activeElement;
       if (more != null && held instanceof HTMLElement) {
         nextFocus.current = { held, column, shown: cell.issues.length };
@@ -556,7 +564,7 @@ export function IssueBoard({
     const from = laneColumns.find((column) => column.issues.some((card) => card.key === key));
     if (direction === "down" && from?.issues.at(-1)?.key === key) {
       const column = laneColumnSelector(from.status, laneId);
-      const more = boardNode(`${column} [data-board-next]:not(:disabled)`);
+      const more = boardNode(`${column} [data-board-next]:not([aria-disabled="true"])`);
       const held = document.activeElement;
       if (more != null && held instanceof HTMLElement) {
         nextFocus.current = {
@@ -905,6 +913,7 @@ export function IssueBoard({
       {error === undefined ? null : (
         <div
           aria-live="assertive"
+          // biome-ignore lint/plugin: a corner outside the scale; the shared design's migration replaces it
           className={`mb-4 rounded-xl border px-4 py-3 text-sm ${card} ${textPrimaryOnSurface}`}
           role="alert"
         >

@@ -3,11 +3,36 @@ package config
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestTheMoveFixRunsAsWrittenUnderAPathWithAShellCharacter(t *testing.T) {
+	for _, name := range []string{"plain", "x y", "sq'x", "q?x", "glob[x]"} {
+		t.Run(name, func(t *testing.T) {
+			cwd := filepath.Join(t.TempDir(), name)
+			oldPath := filepath.Join(cwd, ".opencode", "envoy.json")
+			mustWrite(t, oldPath, `{"dispatch": {"serverUrl": "https://old.dispatch.example"}}`)
+			fix := moveFix(oldPath, checkoutFile(cwd), statDevice)
+			if fix.Notice != oldPath+" is not read" {
+				t.Fatalf("moveFix = %q, want the notice naming %s", fix, oldPath)
+			}
+			command := fix.Command
+			if out, err := exec.Command("sh", "-c", command).CombinedOutput(); err != nil {
+				t.Fatalf("the notice's command %q: %v\n%s", command, err, out)
+			}
+			if _, err := os.Stat(oldPath); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s is still there after the notice's command: %v", oldPath, err)
+			}
+			if got, err := os.ReadFile(checkoutFile(cwd)); err != nil || !strings.Contains(string(got), "old.dispatch.example") {
+				t.Errorf("%s after the notice's command = %q, %v; want the moved file", checkoutFile(cwd), got, err)
+			}
+		})
+	}
+}
 
 func environment(values map[string]string) func(string) (string, bool) {
 	return func(key string) (string, bool) {
@@ -244,7 +269,7 @@ func TestLoadRefusesTheOldUserFile(t *testing.T) {
 			if err == nil {
 				t.Fatalf("expected a refusal while only the old user file exists")
 			}
-			want := oldPath + " is not read: mkdir -p " + filepath.Dir(userFile(home)) + " && mv " + oldPath + " " + userFile(home)
+			want := oldPath + " is not read: mkdir -p " + ShellQuote(filepath.Dir(userFile(home))) + " && mv " + ShellQuote(oldPath) + " " + ShellQuote(userFile(home))
 			if err.Error() != want {
 				t.Errorf("error: got %q, want %q", err, want)
 			}
@@ -329,8 +354,8 @@ func TestLoadIgnoresTheOldCheckoutFile(t *testing.T) {
 	if cfg.Dispatch != nil || cfg.Envoy.NatsURLs != nil {
 		t.Errorf("got %+v (dispatch %+v), want nothing from .opencode/envoy.json", cfg.Envoy, cfg.Dispatch)
 	}
-	want := Warning{Message: WarnOpenCodeCheckout, Path: oldPath,
-		Fix: oldPath + " is not read: mkdir -p " + filepath.Join(cwd, ".envoy") + " && mv " + oldPath + " " + checkoutFile(cwd)}
+	command := "mkdir -p " + ShellQuote(filepath.Join(cwd, ".envoy")) + " && mv " + ShellQuote(oldPath) + " " + ShellQuote(checkoutFile(cwd))
+	want := Warning{Message: WarnOpenCodeCheckout, Path: oldPath, Fix: oldPath + " is not read: " + command, Command: command}
 	if len(cfg.Warnings) != 1 || cfg.Warnings[0] != want {
 		t.Errorf("warnings: got %+v, want only %+v", cfg.Warnings, want)
 	}

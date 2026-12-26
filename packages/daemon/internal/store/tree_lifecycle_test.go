@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -509,6 +510,41 @@ func TestIssueSandboxHomeReadsNoRecordAnotherProjectKeepsOfTheIssue(t *testing.T
 				t.Errorf("OTHER's IssueSandboxHome of %s = %q, %v; want %s from its own record", other, got, err, other)
 			}
 		})
+	}
+}
+
+func TestRunningTaskBranchesReadsOnlyTheCurrentIssuesRunningSecondaryBranches(t *testing.T) {
+	t.Parallel()
+	f := newPlanFixture(t, `
+insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+	('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'implementing', 2, 'in_progress', 'A', 1),
+	('LEGION-209', 'LEGION-208', 'LEGION', 'child', 'implementing', 2, 'in_progress', 'B', 1);
+insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) values
+	('LEGION-208', 1, 1, 'owner', 'plan', 'architect', now()),
+	('LEGION-208', 2, 1, 'owner', 'plan', 'architect', now()),
+	('LEGION-209', 2, 1, 'owner', 'plan', 'architect', now());
+insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, branch) values
+	('LEGION-208', 1, 'old', 1, 'old run', 'running', 'step', 1, 'legion/LEGION-208.old'),
+	('LEGION-208', 2, 'sdk', 1, 'sdk', 'running', 'step', 1, 'legion/LEGION-208.sdk'),
+	('LEGION-208', 2, 'docs', 1, 'docs', 'running', 'step', 1, 'legion/LEGION-208.docs.2'),
+	('LEGION-208', 2, 'own', 1, 'issue branch', 'running', 'step', 1, 'legion/LEGION-208'),
+	('LEGION-208', 2, 'blank', 1, 'no branch', 'running', 'step', 1, ''),
+	('LEGION-208', 2, 'finished', 1, 'finished', 'done', '', 0, 'legion/LEGION-208.finished'),
+	('LEGION-209', 2, 'child', 1, 'child work', 'running', 'step', 1, 'legion/LEGION-209.child');
+`)
+	ctx := t.Context()
+	for _, tc := range []struct {
+		project, issue string
+		want           []string
+	}{
+		{"legion", "LEGION-208", []string{"legion/LEGION-208.docs.2", "legion/LEGION-208.sdk"}},
+		{"legion", "LEGION-209", []string{"legion/LEGION-209.child"}},
+		{"other", "LEGION-208", nil},
+	} {
+		got, err := f.st.RunningTaskBranches(ctx, tc.project, tc.issue)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("running task branches for %s/%s = %q, %v, want %q", tc.project, tc.issue, got, err, tc.want)
+		}
 	}
 }
 
