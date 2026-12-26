@@ -1,0 +1,135 @@
+name: INFRA-8350 six-public-target JJ scheduling validation
+on:
+  push:
+    branches: ['scratch/INFRA-8350-jj-cohort-d4e68eded314-p167']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  jj-cohort:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Bind sole-source carrier and unpack exact helper bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/jj-cohort"
+          mkdir -p "$out/provenance" "$RUNNER_TEMP/jj-cohort-inputs"
+          cp .github/workflows/infra-8350-jj-cohort.yaml "$out/provenance/workflow.yaml"
+          git show -s --format='%H %T %P' HEAD > "$out/provenance/carrier-before-guard.txt"
+          git status --porcelain=v1 --untracked-files=all > "$out/provenance/carrier-status.txt"
+          h=d4e68eded3142461c9c90e3f04b9f0cf849c5bfe
+          [[ "$GITHUB_REF" == refs/heads/scratch/INFRA-8350-jj-cohort-d4e68eded314-p167 ]]
+          [[ $(git rev-parse "$h^{tree}") == b6796a225578d45cab2e922dcaf39489768ebdfb ]]
+          [[ $(git show -s --format=%P "$h") == 9ac5e307148851846fab020f4e5d5a2a36a70e72 ]]
+          [[ 9ac5e307148851846fab020f4e5d5a2a36a70e72 == 9ac5e307148851846fab020f4e5d5a2a36a70e72 ]]
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          [[ $(git show -s --format=%P HEAD) == "$h" ]]
+          [[ $(git diff --name-status --no-renames "$h" HEAD) == $'A\t.github/workflows/infra-8350-jj-cohort.yaml' ]]
+          [[ -z $(git status --porcelain=v1 --untracked-files=all) ]]
+          git show -s --format='%H %T %P' HEAD "$h" 9ac5e307148851846fab020f4e5d5a2a36a70e72 > "$out/provenance/carrier.txt"
+          git diff --binary --full-index --no-renames "$h" HEAD > "$out/provenance/carrier.patch"
+          base64 --decode > "$out/provenance/payload.tgz" <<'PROOF_PAYLOAD'
+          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
+          PROOF_PAYLOAD
+          printf '%s  %s\n' '85ddc194d615ecbf2c100ed29a1c5d664b095f942c28860efb4060fd35de64ed' "$out/provenance/payload.tgz" | sha256sum --check
+          tar -xzf "$out/provenance/payload.tgz" -C "$RUNNER_TEMP/jj-cohort-inputs"
+          (cd "$RUNNER_TEMP/jj-cohort-inputs" && sha256sum --check SHA256SUMS)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'd4e68eded3142461c9c90e3f04b9f0cf849c5bfe'
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Verify exact source and runner capacity
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/jj-cohort"
+          git show -s --format='%H %T %P' HEAD > "$out/provenance/source-before-guard.txt"
+          git status --porcelain=v1 --untracked-files=all > "$out/provenance/source-status.txt"
+          [[ $(git rev-parse HEAD) == d4e68eded3142461c9c90e3f04b9f0cf849c5bfe ]]
+          [[ $(git rev-parse 'HEAD^{tree}') == b6796a225578d45cab2e922dcaf39489768ebdfb ]]
+          [[ $(git show -s --format=%P HEAD) == 9ac5e307148851846fab020f4e5d5a2a36a70e72 ]]
+          git merge-base --is-ancestor 9ac5e307148851846fab020f4e5d5a2a36a70e72 HEAD
+          [[ -z $(git status --porcelain=v1 --untracked-files=all) ]]
+          git archive --format=tar HEAD > "$out/provenance/source.tar"
+          git archive --format=tar 9ac5e307148851846fab020f4e5d5a2a36a70e72 > "$out/provenance/baseline-9ac5e3071488.tar"
+          git diff --binary --full-index --no-renames 9ac5e307148851846fab020f4e5d5a2a36a70e72 HEAD > "$out/provenance/source-delta.patch"
+          printf 'TESTED_SHA=%s\n' d4e68eded3142461c9c90e3f04b9f0cf849c5bfe >> "$GITHUB_ENV"
+          [[ $(nproc) -ge 4 ]]
+          df -h /
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+      - name: Run six public targets under retained resource bounds
+        shell: bash
+        run: |
+          set -euo pipefail
+          bazel shutdown
+          sudo mkdir /work
+          sudo chown "$(id -u):$(id -g)" /work
+          ln -s "$GITHUB_WORKSPACE" /work/src
+          mkdir -p /work/tmp /work/out/p167
+          export TMPDIR=/work/tmp
+          export RT_INPUTS="$RUNNER_TEMP/jj-cohort-inputs"
+          unit="infra8350-jj-cohort-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.scope"
+          printf '%s\n' "$unit" > "$RUNNER_TEMP/jj-cohort/scope-unit.txt"
+          set +e
+          sudo -E systemd-run --scope --unit="$unit" \
+            --property=MemoryMax=12G --property=MemorySwapMax=0 --property=CPUQuota=400% \
+            -- sudo -E -u "$(id -un)" -- env "PATH=$PATH" "HOME=$HOME" "TMPDIR=$TMPDIR" "RT_INPUTS=$RT_INPUTS" \
+            bash "$RT_INPUTS/bounded-route.sh" \
+            > "$RUNNER_TEMP/jj-cohort/scope.stdout" 2> "$RUNNER_TEMP/jj-cohort/scope.stderr"
+          rc=$?
+          set -e
+          printf '%s\n' "$rc" > "$RUNNER_TEMP/jj-cohort/scope.exit"
+          cat "$RUNNER_TEMP/jj-cohort/scope.stdout"
+          cat "$RUNNER_TEMP/jj-cohort/scope.stderr" >&2
+          exit "$rc"
+      - name: Preserve complete or partial evidence and source bracket
+        if: always()
+        shell: bash
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/jj-cohort"
+          mkdir -p "$out"
+          status=0
+          if [[ -d /work/out/p167 ]]; then cp -a /work/out/p167 "$out/" || status=1; fi
+          git show -s --format='%H %T %P' HEAD > "$out/final-head.txt" || status=1
+          git status --porcelain=v1 --untracked-files=all > "$out/final-source-status.txt" || status=1
+          git diff --cached --binary --full-index > "$out/final-staged.patch" || status=1
+          git diff --binary --full-index > "$out/final-unstaged.patch" || status=1
+          python3 - "$out" <<'SHA_MANIFEST' || status=1
+          import hashlib, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          rows = []
+          for path in sorted(root.rglob('*')):
+              if path.is_file() and not path.is_symlink() and path.name != 'SHA256SUMS':
+                  value = hashlib.sha256()
+                  with path.open('rb') as source:
+                      for chunk in iter(lambda: source.read(1048576), b''):
+                          value.update(chunk)
+                  rows.append(value.hexdigest() + '  ' + str(path.relative_to(root)))
+          (root / 'SHA256SUMS').write_text('\n'.join(rows) + '\n')
+          SHA_MANIFEST
+          exit "$status"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: jj-cohort-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/jj-cohort
+          retention-days: 14
+          include-hidden-files: true
+          if-no-files-found: error
