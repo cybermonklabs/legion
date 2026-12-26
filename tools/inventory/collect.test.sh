@@ -331,6 +331,12 @@ check "complete: the inventory reads every gathered file" \
   "$(contains "$cli_log" "build .*--census $out/census.jsonl.*--lists $out/lists")"
 check "complete: the inventory reads the hand-written list" \
   "$(contains "$cli_log" '--hand tools/inventory/unreported-cases.tsv')"
+check "complete: the inventory reads the run's own events" \
+  "$(contains "$cli_log" "build .*--bep $out/bep.json")"
+check "complete: the inventory reads what the gatherer could not read" \
+  "$(contains "$cli_log" "build .*--unreadable $out/unknown.txt")"
+check "complete: the observations read what the gatherer could not read" \
+  "$(contains "$cli_log" "observe .*--unreadable $out/unknown.txt")"
 check "complete: the observations read the build event file" \
   "$(contains "$cli_log" "observe .*--bep $out/bep.json")"
 check "complete: the run identifier reaches the observations" "$(contains "$cli_log" '--run-id fixture-run')"

@@ -204,9 +204,14 @@ def staged(root, label, text, where="test.xml"):
     return f"file:///execroot/bazel-out/k8-fastbuild/testlogs/{package}/{name}/{where}"
 
 
-def one_target_inventory(label, name):
+def one_target_inventory(label, name, evidence_run="gather-invocation"):
+    """The inventory as `build` writes it: it says that no target selection narrowed it and
+    which run its evidence came from, which by design is a reference run and not the run under
+    test."""
     return {"schema": "legion.inventory.v1", "commit": "c0ffee", "status": "complete",
-            "unknown": [], "targets": [
+            "restricted": [], "excluded": [], "unknown": [],
+            "evidence_run": {"invocation": evidence_run, "options": [], "option_words": 1},
+            "targets": [
                 {"label": label, "runner": "go", "status": "complete", "unknown": [],
                  "tests": [{"name": name, "kind": "top", "evidence": ["run"]}]}]}
 
@@ -214,6 +219,82 @@ def one_target_inventory(label, name):
 def options(*words):
     """The optionsParsed event, which Bazel writes for every run."""
     return {"id": {"optionsParsed": {}}, "optionsParsed": {"cmdLine": list(words)}}
+
+
+def canonical(*words):
+    """The canonical structured command line, whose command options hold the Starlark build
+    settings that `optionsParsed` records nowhere."""
+    return {"id": {"structuredCommandLine": {"commandLineLabel": "canonical"}},
+            "structuredCommandLine": {
+                "commandLineLabel": "canonical",
+                "sections": [
+                    {"sectionLabel": "startup options", "optionList": {"option": [
+                        {"combinedForm": "--ignore_all_rc_files"}]}},
+                    {"sectionLabel": "command options", "optionList": {"option": [
+                        {"combinedForm": word} for word in words]}},
+                    {"sectionLabel": "residual", "chunkList": {"chunk": ["//p:one"]}},
+                ]}}
+
+
+# The command line one real run of this repository recorded, word for word: the build Job
+# 20261226T161820Z-cf7dcda96836-d0c2, `bazel test --config=ci //tools/testkeys:testkeys_test`
+# at cf7dcda9683. The parsed command line and the canonical one together, the four words the
+# parsed one does not hold last: Bazel records a Starlark setting in the canonical section
+# alone, and writes two of the options in their other spelling there.
+REAL_RUN = (
+    "--enable_platform_specific_config",
+    "--repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1",
+    "--repo_env=HERMETIC_CC_TOOLCHAIN_CACHE_PREFIX=",
+    "--downloader_config=.github/actions/setup-bazel/downloader.cfg",
+    "--repository_cache=/work/bazel-repository-cache",
+    "--symlink_prefix=/",
+    "--nosandbox_default_allow_network",
+    "--remote_cache=grpc://127.0.0.1:18902",
+    "--noremote_upload_local_results",
+    "--remote_download_regex=.*testlogs/.*",
+    "--remote_local_fallback",
+    "--incompatible_remote_local_fallback_for_remote_cache",
+    "--remote_timeout=120s",
+    "--remote_max_connections=1",
+    "--remote_max_concurrency_per_connection=16",
+    "--test_env=PATH",
+    "--test_env=LEGION_GH_PATH",
+    "--test_env=HOME=",
+    "--run_under=//bazel/sh:test_path",
+    "--test_output=errors",
+    "--experimental_remote_cache_eviction_retries=0",
+    "--config=ci",
+    "--incompatible_strict_action_env",
+    "--verbose_failures",
+    "--lockfile_mode=error",
+    "--rewind_lost_inputs",
+    "--keep_going",
+    "--jobs=HOST_CPUS",
+    "--local_resources=memory=HOST_RAM*0.5",
+    "--test_env=PATH=/__legion_ci__:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "--run_under=//bazel/sh:test_path_ci",
+    "--experimental_ui_max_stdouterr_bytes=-1",
+    "--test_env=GO_TEST_WRAP_TESTV=1",
+    "--test_timeout=60,300,900,4200",
+    "--test_env=CI",
+    "--test_env=GITHUB_ACTIONS",
+    "--test_env=LEGION_PLATFORM",
+    "--test_env=GOMODCACHE",
+    "--test_env=GOCACHE",
+    "--test_env=GOPATH",
+    "--test_env=GOPROXY",
+    "--test_env=GOROOT",
+    "--test_env=LEGION_BASE_REQUIRED=1",
+    "--cache_test_results=0",
+    "--build_metadata=COMMIT_SHA=cf7dcda968369a6d1bf1605a7c8c0a916c2d43db",
+    "--build_event_json_file=/work/out/ordinary/bep.json",
+    "--nobuild_event_json_file_path_conversion",
+    "--test_env=LEGION_BASE_SHA=5e9d58cdce4a7531eb99b9232204b6616491b93f",
+    "--nocache_test_results",
+    "--remote_upload_local_results=false",
+    "--@@rules_go+//go/config:gc_linkopts=[-extldflags, -nostdlib++]",
+    "--@@rules_itest+//:allow_configuring_tmpdir=true",
+)
 
 
 # The shape of what a run of this repository's CI configuration parses.
@@ -245,8 +326,8 @@ class OptionTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             path = events(Path(temp) / "bep.json", started(),
                           options("--test_arg=-test.skip=^TestA$", "--cache_test_results=0",
-                                  "--remote_header=secret", "--test_filter=TestB",
-                                  "--runs_per_test=2", "--flaky_test_attempts=3",
+                                  "--test_filter=TestB", "--runs_per_test=2",
+                                  "--flaky_test_attempts=3",
                                   "--run_under=//bazel/sh:test_path_ci"),
                           result("//p:one"), summary("//p:one"))
             read = evidence.read_bep(path)
@@ -257,7 +338,8 @@ class OptionTests(unittest.TestCase):
 
     def test_keeps_the_name_of_a_test_environment_variable_and_drops_its_value(self):
         """A `--test_env=TESTBRIDGE_TEST_ONLY=…` leaves tests out by name, and the value of a
-        `--test_env` is where a credential would sit."""
+        `--test_env` is where a credential would sit. A variable this repository does not give
+        its tests is UNKNOWN by name: nothing says what it makes the test do."""
         with TemporaryDirectory() as temp:
             path = events(Path(temp) / "bep.json", started(),
                           options("--test_env=TESTBRIDGE_TEST_ONLY=^TestA$",
@@ -266,12 +348,82 @@ class OptionTests(unittest.TestCase):
             read = evidence.read_bep(path)
         self.assertEqual(read["options"], ["--test_env=TESTBRIDGE_TEST_ONLY",
                                            "--test_env=DISPATCH_TOKEN", "--test_env=CI"])
+        line, = [line for line in read["unread"] if "DISPATCH_TOKEN" in line]
+        self.assertNotIn("s3cret", line)
 
     def test_a_run_whose_events_record_no_option_has_none(self):
         with TemporaryDirectory() as temp:
             path = events(Path(temp) / "bep.json", started(), result("//p:one"),
                           summary("//p:one"))
             self.assertIsNone(evidence.read_bep(path)["options"])
+
+    def test_an_option_the_reader_does_not_know_is_unknown_by_its_flag_alone(self):
+        """A reader that keeps the options it knows and drops the rest cannot see a filter
+        nobody thought of. Measured in a build Job: `--action_env=TESTBRIDGE_TEST_ONLY=^Test…$`
+        takes a real test action from 11 reported tests to 1
+        (20261226T161820Z-94e961073be0-8054 against 20261226T161820Z-cf7dcda96836-d0c2), and
+        before this the word reached no document at all. An UNKNOWN names the flag and never
+        its value, which is where a credential would sit."""
+        with TemporaryDirectory() as temp:
+            path = events(Path(temp) / "bep.json", started(),
+                          options("--action_env=TESTBRIDGE_TEST_ONLY=^TestA$",
+                                  "--an_option_nobody_thought_of=s3cret"),
+                          result("//p:one"), summary("//p:one"))
+            read = evidence.read_bep(path)
+        self.assertEqual(read["options"], ["--action_env=TESTBRIDGE_TEST_ONLY"])
+        self.assertEqual(evidence.filters(read["options"]), ["TESTBRIDGE_TEST_ONLY"])
+        line, = [line for line in read["unread"] if "nobody_thought_of" in line]
+        self.assertIn("--an_option_nobody_thought_of", line)
+        self.assertNotIn("s3cret", line)
+
+    def test_a_starlark_setting_the_reader_does_not_know_is_unknown(self):
+        """`--@rules_go//go/config:tags` decides which test files compile at all, and the
+        parsed command line records no Starlark setting: they are in the canonical structured
+        command line alone, which is why both are read."""
+        with TemporaryDirectory() as temp:
+            path = events(Path(temp) / "bep.json", started(), options("--config=ci"),
+                          canonical("--config=ci", "--@@rules_go+//go/config:tags=e2e",
+                                    "--@@rules_itest+//:allow_configuring_tmpdir=true"),
+                          result("//p:one"), summary("//p:one"))
+            read = evidence.read_bep(path)
+        line, = read["unread"]
+        self.assertIn("--@@rules_go+//go/config:tags", line)
+        self.assertEqual(read["option_words"], 3)
+
+    def test_a_run_whose_events_hold_no_canonical_command_line_leaves_its_settings_unread(self):
+        """The parsed command line holds no Starlark setting at all, so a file without the
+        canonical one says nothing about which test files were compiled."""
+        with TemporaryDirectory() as temp:
+            path = events(Path(temp) / "bep.json", started(), options("--config=ci"),
+                          result("//p:one"), summary("//p:one"))
+            read = evidence.read_bep(path)
+        line, = read["unread"]
+        self.assertIn("canonical command line", line)
+
+    def test_the_command_line_of_a_real_run_of_this_repository_holds_no_unknown_option(self):
+        """The rule is fail-closed, so a word of this repository's own CI configuration that
+        nobody classified would make every real run UNKNOWN. These are the 52 words one real
+        run recorded, and the reader knows each."""
+        kept, unknown = evidence.read_options(list(REAL_RUN))
+        self.assertEqual(unknown, [])
+        self.assertIn("--run_under=//bazel/sh:test_path_ci", kept)
+        self.assertIn("--test_timeout=60,300,900,4200", kept)
+        self.assertIn("--test_env=LEGION_BASE_SHA", kept)
+        self.assertEqual(evidence.filters(kept), [])
+        self.assertNotIn("--config=ci", kept)
+
+    def test_a_run_whose_events_hold_a_command_line_says_how_many_words_it_read(self):
+        """An empty list of options out of no word read is no evidence that the run used no
+        filter, and a document that says only `[]` cannot be told from one that read nothing."""
+        with TemporaryDirectory() as temp:
+            path = events(Path(temp) / "bep.json", started(), options("--config=ci"),
+                          canonical("--config=ci"), result("//p:one"), summary("//p:one"))
+            read = evidence.read_bep(path)
+            empty = events(Path(temp) / "none.json", started(), result("//p:one"),
+                           summary("//p:one"))
+            unread = evidence.read_bep(empty)
+        self.assertEqual((read["options"], read["option_words"], read["unread"]), ([], 1, []))
+        self.assertEqual((unread["options"], unread["option_words"]), (None, None))
 
 
 class ObserveTests(unittest.TestCase):
@@ -286,8 +438,9 @@ class ObserveTests(unittest.TestCase):
 
     def rewrite(self, path, *given, parsed=RAN_WITH):
         """The events of the run, written again once the reports are staged. Bazel records the
-        options it parsed for every run, so a scene that holds none is a run that never ran."""
-        parsed = () if parsed is None else (options(*parsed),)
+        options it parsed for every run, and the canonical command line beside them, so a scene
+        that holds neither is a run that never ran."""
+        parsed = () if parsed is None else (options(*parsed), canonical(*parsed))
         return events(path, started(), *parsed, *given)
 
     def observe(self, path, testlogs, **named):

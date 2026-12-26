@@ -9,7 +9,10 @@ ADDS = '["b/x.test.ts","adds"]'
 CONFIGURATION = "bazel test --config=ci --nocache_test_results"
 
 
-def inventory(conditional=False):
+def inventory(conditional=False, restricted=(), evidence_run="reference-run-invocation"):
+    """The inventory as `build` writes it. `restricted` is what a target selection left out of
+    it, empty here; `evidence_run` is the run its names were derived from, which by design is a
+    reference run, never the run under test."""
     shard = {"label": "//p:api_test_shard_7", "runner": "go", "status": "complete", "tests": [
         {"name": "TestC", "kind": "top", "evidence": ["list", "run", "source"]},
         {"name": "TestC/sub1", "kind": "sub", "evidence": ["run", "source"]},
@@ -20,6 +23,8 @@ def inventory(conditional=False):
             "evidence": ["declared:s.sh:7"]}
     return {
         "schema": "legion.inventory.v1", "commit": "c0ffee", "status": "complete", "unknown": [],
+        "restricted": list(restricted), "excluded": [],
+        "evidence_run": {"invocation": evidence_run, "options": [], "option_words": 48},
         "targets": [
             shard,
             {"label": "//p:api_part_test", "runner": "go", "status": "complete", "tests": [
@@ -41,12 +46,15 @@ def target(label, tests, cached=False):
 
 
 def observations(targets, run="inv-1", unknown=(), commit="c0ffee", role="under-test",
-                 configuration=CONFIGURATION, invocation=None, options=("--cache_test_results=0",)):
+                 configuration=CONFIGURATION, invocation=None,
+                 options=("--cache_test_results=0",), option_words=48):
     """A run's observations, as `observe` writes them: a run that names itself, the invocation
-    its events carry and the options they record."""
+    its events carry, the options they record and how many words of its command line were read.
+    A real run of this repository records 48 to 85 words and keeps a few of them."""
     return {"schema": "legion.inventory.observations.v1", "run": run, "commit": commit,
             "invocation": invocation or (f"{run}-invocation" if run else None),
             "configuration": configuration, "options": list(options) if options else options,
+            "option_words": option_words if options is not None else None,
             "role": role, "targets": targets, "unknown": list(unknown)}
 
 
@@ -732,6 +740,118 @@ class ReportTests(unittest.TestCase):
     def test_a_comparison_with_no_reference_says_so(self):
         lines = compare.report(compare.compare(inventory(), [full()]))
         self.assertEqual(lines[1], "references: none")
+
+
+class FilteredRunTests(unittest.TestCase):
+    """A filter is read on the run under test, not on the reference alone. Half the expected
+    list exists because a run reported it — every `kind: sub` row and every Bun case the source
+    does not name literally — so a filter that drops only subtests drops them from the proof as
+    well, and nothing else in the comparison would say so."""
+
+    def test_a_filter_on_the_run_under_test_is_a_finding(self):
+        observed = full()
+        observed["options"] = ["--cache_test_results=0", "--test_arg=-test.run=^TestC$"]
+        document = compare.compare(inventory(), [observed], references=[reference()])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = named(document, "observation-filtered")
+        self.assertEqual(finding["run"], "inv-1")
+        self.assertIn("-test.run", finding["detail"])
+
+    def test_a_filter_that_reaches_the_run_through_an_action_environment_is_a_finding(self):
+        """Measured in a build Job: `--action_env=TESTBRIDGE_TEST_ONLY=^Test…$` takes a real
+        test action from 11 reported tests to 1 (20261226T161820Z-94e961073be0-8054 against
+        20261226T161820Z-cf7dcda96836-d0c2), the same shrinking as the `--test_env` control
+        (20261226T161820Z-be0d1cff7eaf-945c)."""
+        observed = full()
+        observed["options"] = ["--action_env=TESTBRIDGE_TEST_ONLY"]
+        document = compare.compare(inventory(), [observed], references=[reference()])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = named(document, "observation-filtered")
+        self.assertIn("TESTBRIDGE_TEST_ONLY", finding["detail"])
+
+    def test_a_run_with_no_filter_is_no_finding(self):
+        self.assertEqual(compare.compare(inventory(), [full()], references=[reference()]),
+                         compare.compare(inventory(), [full()], references=[reference()]))
+        self.assertEqual(named(compare.compare(inventory(), [full()], references=[reference()]),
+                               "observation-filtered"), [])
+
+
+class OptionCountTests(unittest.TestCase):
+    """What a reader kept of a command line is no evidence on its own: a list of no option out
+    of a line nobody read says the same as a list of no option out of 52 words read, and a
+    document a hand wrote gets the first by replacing a value rather than dropping a key."""
+
+    def test_a_run_that_does_not_say_how_many_words_it_read_is_named(self):
+        observed = full(options=(), option_words=None)
+        observed["options"] = []
+        document = compare.compare(inventory(), [observed], references=[reference()])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = [row for row in named(document, "observation-unknown")
+                    if "words read" in row["detail"]]
+        self.assertEqual(finding["run"], "inv-1")
+
+    def test_a_run_that_keeps_more_options_than_it_read_words_is_named(self):
+        observed = full(option_words=0)
+        document = compare.compare(inventory(), [observed], references=[reference()])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertTrue([row for row in named(document, "observation-unknown")
+                         if "words read" in row["detail"]])
+
+
+class NarrowedInventoryTests(unittest.TestCase):
+    """`collect.sh` passes `--target` for every label it is given, so every inventory it writes
+    covers that selection alone. The file says so, and a comparison that is not told to judge a
+    selection refuses it: the expected list is made without the job's target selection."""
+
+    def test_an_inventory_a_target_selection_narrowed_is_refused(self):
+        document = compare.compare(inventory(restricted=["//x:a_test", "//x:b_test"]), [full()],
+                                   references=[reference()])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = named(document, "inventory-restricted")
+        self.assertIn("2 public test targets", finding["detail"])
+        self.assertIn("//x:a_test", finding["detail"])
+
+    def test_a_caller_that_says_it_judges_a_selection_is_told_what_is_left_out(self):
+        document = compare.compare(inventory(restricted=["//x:a_test"]), [full()],
+                                   references=[reference()], subset=True)
+        self.assertEqual(document["verdict"], "pass")
+        self.assertEqual(document["waived"]["restricted"], ["//x:a_test"])
+        self.assertIn("waived: the inventory is judged as a selection, and the verdict names "
+                      "the 1 public test targets it leaves out", compare.report(document))
+
+    def test_an_inventory_that_does_not_say_whether_it_was_narrowed_is_unknown(self):
+        held = inventory()
+        del held["restricted"]
+        document = compare.compare(held, [full()], references=[reference()])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertTrue([row for row in named(document, "inventory-unknown")
+                         if "selection of them" in row["detail"]])
+
+
+class EvidenceRunTests(unittest.TestCase):
+    """The subtests of the inventory are in it because a run reported them, so the file names
+    that run. By design it is a reference run: an inventory made from the run under test expects
+    of that run exactly what it did."""
+
+    def test_an_inventory_made_from_a_reference_run_passes(self):
+        document = compare.compare(inventory(evidence_run="reference-run-invocation"), [full()],
+                                   references=[reference()])
+        self.assertEqual(document["verdict"], "pass")
+
+    def test_an_inventory_made_from_the_run_under_test_is_refused(self):
+        document = compare.compare(inventory(evidence_run="inv-1-invocation"), [full()],
+                                   references=[reference()])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = named(document, "inventory-is-observed")
+        self.assertIn("inv-1-invocation", finding["detail"])
+
+    def test_an_inventory_that_names_no_evidence_run_is_unknown(self):
+        held = inventory()
+        del held["evidence_run"]
+        document = compare.compare(held, [full()], references=[reference()])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertTrue([row for row in named(document, "inventory-unknown")
+                         if "which run its evidence came from" in row["detail"]])
 
 
 if __name__ == "__main__":

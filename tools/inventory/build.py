@@ -207,7 +207,9 @@ def _bun_file_prefix(path):
     return evidence.bun_case_id([path])[:-1] + ","
 
 
-def _read_optional(directory, name):
+def _read_optional(directory, name, unknown):
+    """The names of a list, or None where the file is absent. A file that is there and holds no
+    name is not absent: it is UNKNOWN, and named."""
     if directory is None:
         return None
     path = directory / name
@@ -215,7 +217,8 @@ def _read_optional(directory, name):
         return None
     try:
         return evidence.read_list(path)
-    except evidence.Incomplete:
+    except evidence.Incomplete as error:
+        unknown.append(str(error))
         return None
 
 
@@ -246,11 +249,11 @@ def _routes(label, what, binary, runner, unknown):
                 f"only in the lists the run left: {sorted(set(runner) - set(binary))})")
     elif record["route"] == "runner":
         # The inventory judges a run without trusting the runner, and this route is the runner's
-        # own account of what it declared. Nothing confirms it, so the target is UNKNOWN.
+        # own account of what it declared. Nothing else confirms it, so the target is UNKNOWN.
         unknown.append(
-            f"{label}: its {what} come from the lists the run left, which the runner under test "
-            "writes, and the unchanged binary's own listing is absent, so no route the runner "
-            "did not write names them")
+            f"{label}: the only route to its {what} is the lists the run left, which the runner "
+            "under test writes: the unchanged binary's own listing is absent, so nothing the "
+            "runner did not write names them")
     return (binary if binary is not None else runner), record
 
 
@@ -279,8 +282,8 @@ def _go_target(target, *, root, census_names, cases, bun_rows, lists_dir, shard_
 
     declared, out["routes"]["declared"] = _routes(
         label, "declared tests",
-        _read_optional(lists_dir, f"{mangled}.txt"),
-        _read_optional(run_lists_dir, f"{mangled}.txt"), unknown)
+        _read_optional(lists_dir, f"{mangled}.txt", unknown),
+        _read_optional(run_lists_dir, f"{mangled}.txt", unknown), unknown)
     if declared is None:
         unknown.append(f"{label}: no -test.list of {binary} was given")
 
@@ -292,8 +295,8 @@ def _go_target(target, *, root, census_names, cases, bun_rows, lists_dir, shard_
     if variant.get("Shards", 1) > 1:
         membership, out["routes"]["shard"] = _routes(
             label, "shard membership",
-            _read_optional(shard_lists_dir, f"{mangled}.txt"),
-            _read_optional(run_lists_dir, f"{mangled}.shard.txt"), unknown)
+            _read_optional(shard_lists_dir, f"{mangled}.txt", unknown),
+            _read_optional(run_lists_dir, f"{mangled}.shard.txt", unknown), unknown)
         positional = shard_positional(declared or [], variant["Shards"], variant["Shard"])
         if membership is not None:
             if set(membership) != set(positional):
@@ -337,12 +340,18 @@ def _go_target(target, *, root, census_names, cases, bun_rows, lists_dir, shard_
     answer = cases.get(label)
     if answer is None:
         unknown.append(f"{label}: no static subtest census (cases answer) for it")
+    else:
+        unknown.extend(answer.get("Unknown") or ())
     subtests = answer.get("Subtests", []) if answer else []
     computed_rows = answer.get("Computed", []) if answer else []
     case_skips = answer.get("Skips", []) if answer else []
     case_files = set(answer.get("Files", [])) if answer else None
     subtest_names = {row["Name"] for row in subtests}
     hand_cases = _hand_cases(label, hand)
+    for case in sorted(hand_cases):
+        if "/" not in case and case not in own_set:
+            unknown.append(f"{label}: the hand-written list names {case}, which is no test this "
+                           "target runs by its binary's own listing")
 
     expected = {}
     for name in own:
@@ -535,28 +544,37 @@ def label_collisions(labels, mapping):
 
 
 def build(plan_doc, *, root, census, cases, bun_rows, lists_dir, shard_lists_dir, run_lists_dir,
-          testlogs_dir, skips, skips_path, hand, commit, labels=None, unreadable=()):
+          testlogs_dir, skips, skips_path, hand, commit, labels=None, unreadable=(), bep=None):
     """The inventory: one target for each plan entry, merging the static census and the run's
     evidence. The file is complete only when every target is complete and it names a target.
 
     `unreadable` names each input the caller could not read, so a list the inventory was to be
     built from and was not makes the file UNKNOWN rather than silently leaving its rows out.
 
-    The file carries what narrowed it and what it was derived from: `restricted`, the public test
-    targets the plan's target selection left out, and `evidence_runs`, the run whose reports its
-    subtests and skips come from. A plan that says neither is UNKNOWN: a one-target inventory and
-    one of the whole repository would otherwise read alike, and nothing would say that the list
-    was derived from the very run it is later used to judge."""
-    unknown = list(unreadable)
+    `bep` is the build event file of the run that wrote the reports. The subtests and the skips
+    of the inventory come from that run, so the file records it as `evidence_run`, and a run that
+    left tests out by name, or whose command line holds a word nothing here knows, makes the file
+    UNKNOWN as it does the observations of that run.
+
+    `restricted` and `excluded` are the public test targets the plan's target selection left out
+    and the tests no full run selects, so that the file accounts for every test target."""
+    unknown = [*unreadable, *plan_doc.get("unknown", ())]
     restricted = plan_doc.get("restricted")
     if restricted is None:
-        unknown.append("the plan does not say whether its targets are every public test target "
-                       "or a selection of them")
-        restricted = []
-    gathered = evidence.gathered_invocation(testlogs_dir)
-    if testlogs_dir is not None and gathered is None:
-        unknown.append(f"{testlogs_dir}: the tree of reports the inventory is built from names "
-                       "no run, so nothing says which run its names came from")
+        unknown.append("the plan does not say whether it holds every public test target or a "
+                       "selection of them")
+    evidence_run = None
+    if bep is None:
+        unknown.append("no build event file of the run that wrote the reports was given, so "
+                       "nothing says which run the inventory is made from")
+    else:
+        read = evidence.read_bep(bep)
+        evidence_run = {key: read[key] for key in ("invocation", "options", "option_words")}
+        unknown.extend(evidence.run_problems(bep, read, testlogs_dir))
+        filtered = evidence.filters(read["options"] or ())
+        if filtered:
+            unknown.append(f"{bep}: the run the inventory is made from ran with "
+                           f"{', '.join(filtered)}, so tests were left out of it by name")
     mapping = None
     if labels:
         try:
@@ -607,8 +625,9 @@ def build(plan_doc, *, root, census, cases, bun_rows, lists_dir, shard_lists_dir
         "schema": SCHEMA,
         "commit": commit,
         "status": "complete" if complete else "unknown",
-        "restricted": sorted(restricted),
-        "evidence_runs": [gathered] if gathered else [],
+        "restricted": restricted,
+        "excluded": plan_doc.get("excluded", []),
+        "evidence_run": evidence_run,
         "targets": targets,
         "unknown": sorted(unknown),
     }

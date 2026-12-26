@@ -9,30 +9,18 @@ judged before it is believed: one that enumerated nothing, that came from a cach
 unread item, that is of another commit, that left tests out by name, or that is the very run under
 test, holds the inventory to nothing. Where two references are given, a name one ended and the
 other did not is a disagreement, and the comparison says so rather than falling back to a count.
+
+One rule holds for every document it reads: what the document does not say, what it says it could
+not read and what narrowed it is a finding, and a verdict with a finding is never a pass.
 """
 
-from inventory.evidence import ROLES
+from inventory.evidence import ROLES, filters
 
 SCHEMA = "legion.inventory.verdict.v1"
+# The findings that show a defect in the run. Any other finding is missing evidence.
 FAIL_KINDS = {"double-result", "undeclared-skip"}
-INCOMPLETE_KINDS = {
-    "inventory-unknown", "inventory-empty", "inventory-trimmed", "inventory-restricted",
-    "inventory-is-observed", "target-not-observed",
-    "test-not-observed", "unexpected-test", "cached-result",
-    "observation-unknown", "observation-commit", "observation-configuration", "observation-role",
-    "observation-filtered",
-    "reference-missing", "reference-empty", "reference-cached", "reference-unknown",
-    "reference-commit", "reference-configuration", "reference-role", "reference-filtered",
-    "reference-is-observed", "reference-repeated", "reference-disagrees", "reference-uncovered",
-}
 TERMINAL = {"pass", "fail"}
-# The spellings that leave tests out by name. A Go test binary takes `-test.run` and
-# `-test.skip`, and rules_go passes the two-dash forms through as well; Bazel's `--test_filter`
-# sets `TESTBRIDGE_TEST_ONLY`, which `bazel/go/wrapper.sh` reads and which a `--test_env` can
-# set on its own; the Bun runner of this repository takes `-t` and `--test-name-pattern`
-# (`bazel/casecap/bun_timeouts.py`, `VALUE_FLAGS`).
-BY_NAME = ("-test.run", "--test.run", "-test.skip", "--test.skip", "--test_filter",
-           "-t", "--test-name-pattern", "TESTBRIDGE_TEST_ONLY")
+RESULTS = {"pass", "fail", "skip"}
 EXIT = {"pass": 0, "fail": 1, "incomplete": 2}
 
 
@@ -86,7 +74,7 @@ def _observed(target):
     that reported it."""
     found = {}
     for row in target.get("tests", []):
-        found.setdefault(row["name"], {}).setdefault(_attempt(row), []).append(row["result"])
+        found.setdefault(row["name"], {}).setdefault(_attempt(row), []).append(row.get("result"))
     return found
 
 
@@ -108,25 +96,14 @@ def _run_name(run):
     return run or "an unnamed run"
 
 
-def _filters(configuration, options):
-    """The by-name filters a run says it ran with. Each word is split at every `=`, so a filter
-    passed through `--test_arg` or `--test_env` is a word of its own and `-t` matches the flag
-    alone rather than the inside of `--test_arg`."""
-    words = set()
-    for word in [configuration or "", *(options or ())]:
-        # A `--run_under` holds a whole command, so a word is split at a space as well.
-        words.update(part for field in word.split() for part in field.split("="))
-    return [spelling for spelling in BY_NAME if spelling in words]
-
-
 def _document_problems(findings, document, kind, commit, *, role=None):
     """What a run's observations do not say about themselves: its commit, the configuration it
     ran in, its role, what it left out by name, and each item it could not read. An observation
     that names no commit or another commit than the inventory judges a different tree.
 
-    A filter is read on every run, not on the reference alone: half the expected list exists
-    because a run reported it, so a filter on the run under test takes names out of the proof as
-    well as out of the run."""
+    A filter is read on every run and not on the reference alone. A subtest whose name the code
+    computes is expected only because a run reported it, so a filter on the run under test can
+    take a name out of the run and nothing else would say so."""
     run = document.get("run")
     for line in document.get("unknown", []):
         _finding(findings, f"{kind}-unknown", line, run=run)
@@ -137,29 +114,33 @@ def _document_problems(findings, document, kind, commit, *, role=None):
         _finding(findings, f"{kind}-unknown",
                  "the run names no invocation, so a copy of it under another name cannot be told "
                  "from a second run", run=run)
-    if document.get("options") is None:
+    options = document.get("options")
+    words = document.get("option_words")
+    if options is None:
         _finding(findings, f"{kind}-unknown",
                  "the run records no parsed options, so nothing says whether it left tests out "
                  "by name", run=run)
-    else:
-        # What the reader kept is no evidence on its own: a list of no option out of a command
-        # line nobody read says the same as a list of no option out of 48 words read.
-        words = document.get("option_words")
-        if not isinstance(words, int) or isinstance(words, bool):
-            _finding(findings, f"{kind}-unknown",
-                     "the run does not say how many words of its command line were read, so its "
-                     "options are no evidence of what it left out by name", run=run)
-        elif words < len(document["options"]):
-            _finding(findings, f"{kind}-unknown",
-                     f"the run records {len(document['options'])} options out of {words} words "
-                     "read, so its own account of itself does not hold together", run=run)
+    elif type(words) is not int or words < max(1, len(options)):
+        _finding(findings, f"{kind}-unknown",
+                 f"the run keeps {len(options)} options out of {words} words read, so its list "
+                 "of options does not say what it left out by name", run=run)
     # The configuration is what the run was told to be; the options are what its own events
-    # recorded, None where they recorded none. A filter in either leaves tests out by name.
-    filtered = _filters(document.get("configuration"), document.get("options"))
+    # recorded. A filter in either leaves tests out by name.
+    filtered = filters([document.get("configuration") or "", *(options or ())])
     if filtered:
         _finding(findings, f"{kind}-filtered",
                  f"the run ran with {', '.join(filtered)}, so tests were left out of it by name",
                  run=run)
+    for target in document.get("targets", ()):
+        if not isinstance(target.get("cached"), bool):
+            _finding(findings, f"{kind}-unknown",
+                     "the run does not say whether the result came from a cache",
+                     run=run, label=target["label"])
+        for row in target.get("tests", ()):
+            if row.get("result") not in RESULTS:
+                _finding(findings, f"{kind}-unknown",
+                         f"{row['name']}: its result is {row.get('result')!r}, which is none of "
+                         f"{', '.join(sorted(RESULTS))}", run=run, label=target["label"])
     found = document.get("commit")
     if not found:
         _finding(findings, f"{kind}-commit", "the run names no commit", run=run)
@@ -203,15 +184,16 @@ def _reference_problems(findings, reference, commit, observed):
                  "run to its own names", run=run)
 
 
-def _against_reference(findings, expected, named, reference):
+def _against_reference(findings, expected, known, reference):
     """Every name the reference run ended in a pass or a failure must be in the inventory: an
     inventory is only as good as the run it was derived from, and a name taken out of it by hand
     would otherwise agree with a run that never executed the test. A target the inventory names
-    and could not read whole is already UNKNOWN, and its short list is no trimmed one."""
+    and could not read whole is already UNKNOWN, and its short list is no trimmed one; one it
+    says it leaves out is accounted for where it says so."""
     run = reference.get("run")
     for label, ended in sorted(_ended(reference).items()):
         if label not in expected:
-            if ended and label not in named:
+            if ended and label not in known:
                 _finding(findings, "inventory-trimmed",
                          f"the reference run ended {len(ended)} tests of it and the inventory "
                          "names it not", run=run, label=label)
@@ -269,53 +251,81 @@ def _reference_coverage(findings, compared, references):
                      label=target["label"])
 
 
-def compare(inventory, observations, *, require_uncached=False, references=(), subset=False):
-    """The verdict: fail where any finding forces fail, else incomplete where any forces it, else
-    pass. Pass needs at least one observation file and one target compared.
-
-    `subset` is the caller saying that the inventory covers the targets it names rather than
-    every public test target: the restriction is then named in the findings and does not make the
-    verdict incomplete. Without it, an inventory a target selection narrowed holds a run to that
-    selection alone, which is what the inventory is made without."""
-    findings = []
-    counts = {"targets": 0, "unknown": 0, "tests": 0, "ran": 0, "skipped": 0, "failed": 0}
-    inventory_targets = inventory.get("targets", [])
-    commit = inventory.get("commit")
-    references = list(references)
-
-    if not inventory_targets:
-        _finding(findings, "inventory-empty", "the inventory names no target")
-    if inventory.get("status") != "complete":
+def _inventory_problems(findings, inventory, observed, *, subset):
+    """What the inventory does not say about itself: each item it could not read, the commit it
+    is of, what a target selection left out of it, and the run its evidence came from."""
+    lines = inventory.get("unknown") or []
+    for line in lines:
+        _finding(findings, "inventory-unknown", line)
+    if inventory.get("status") != "complete" and not lines:
         _finding(findings, "inventory-unknown", "the inventory is not complete")
-    if not commit:
+    if not inventory.get("targets"):
+        _finding(findings, "inventory-empty", "the inventory names no target")
+    if not inventory.get("commit"):
         _finding(findings, "inventory-unknown", "the inventory names no commit")
     restricted = inventory.get("restricted")
     if restricted is None:
         _finding(findings, "inventory-unknown",
-                 "the inventory does not say whether its targets are every public test target or "
-                 "a selection of them, so a run of one target reads as a run of the repository")
-    elif restricted:
-        said = "; the caller says it judges that selection" if subset else ""
-        _finding(findings, "inventory-subset" if subset else "inventory-restricted",
-                 f"the target selection left {len(restricted)} public test targets out of the "
-                 f"inventory, among them {', '.join(sorted(restricted)[:3])}{said}")
+                 "the inventory does not say whether it holds every public test target or a "
+                 "selection of them")
+    elif restricted and not subset:
+        _finding(findings, "inventory-restricted",
+                 f"a target selection left {len(restricted)} public test targets out of the "
+                 f"inventory, the first of them {sorted(restricted)[0]}, so it is no list of what "
+                 "a full run must run")
+    # The subtests a run names at run time are in the inventory because its evidence run reported
+    # them. By design that run is a reference: an inventory made from the run under test expects
+    # of it what it did.
+    source = (inventory.get("evidence_run") or {}).get("invocation")
+    if not source:
+        _finding(findings, "inventory-unknown",
+                 "the inventory does not say which run its evidence came from")
+    elif source in observed:
+        _finding(findings, "inventory-is-observed",
+                 f"the inventory was made from the run under test ({source}), so it holds that "
+                 "run to its own names")
+
+
+def compare(inventory, observations, *, require_uncached=False, references=(), subset=False):
+    """The verdict: fail where a finding shows a defect, incomplete where any other finding is
+    left, and pass where there is none. Pass needs at least one observation file and one target
+    compared.
+
+    Two things a caller can waive, and the verdict carries both in `waived`: `subset` says that
+    the inventory is judged as a selection of the public test targets, and a false
+    `require_uncached` takes a result a cache served as a run of the test."""
+    findings = []
+    waived = {"restricted": [], "cached": []}
+    counts = {"targets": 0, "unknown": 0, "tests": 0, "ran": 0, "skipped": 0, "failed": 0}
+    inventory_targets = inventory.get("targets", [])
+    commit = inventory.get("commit")
+    references = list(references)
+    observed_runs = set()
+    for observation in observations:
+        observed_runs |= _identities(observation)
+
+    _inventory_problems(findings, inventory, observed_runs, subset=subset)
+    restricted = inventory.get("restricted") or []
+    if subset:
+        waived["restricted"] = sorted(restricted)
 
     compared = []
     for target in inventory_targets:
         label = target["label"]
+        lines = target.get("unknown") or []
+        for line in lines:
+            _finding(findings, "inventory-unknown", line, label=label)
         if not target.get("tests"):
             _finding(findings, "inventory-empty", "the target names no expected test", label=label)
             continue
-        whole = target.get("status", "complete") == "complete"
+        whole = target.get("status") == "complete" and not lines
         if not whole:
             _finding(findings, "inventory-unknown",
                      f"the target is UNKNOWN: its {len(target['tests'])} enumerated tests are "
                      "compared and what it could not read stays named", label=label)
         compared.append((target, whole))
 
-    observed_runs = set()
-    for observation in observations:
-        observed_runs |= _identities(observation)
+
     if not references:
         _finding(findings, "reference-missing",
                  "no reference run was given, so a name taken out of the inventory by hand "
@@ -328,9 +338,12 @@ def compare(inventory, observations, *, require_uncached=False, references=(), s
         _reference_agreement(findings, references)
     expected = {target["label"]: {test["name"] for test in target.get("tests", ())}
                 for target, whole in compared if whole}
-    named = {target["label"] for target in inventory_targets}
+    # Each target the inventory accounts for: the ones it holds, the ones a selection left out,
+    # which it names, and the ones no full run selects, each with its reason.
+    known = {target["label"] for target in inventory_targets} | set(restricted)
+    known |= {row["label"] for row in inventory.get("excluded", ())}
     for reference in references:
-        _against_reference(findings, expected, named, reference)
+        _against_reference(findings, expected, known, reference)
 
     if not observations:
         _finding(findings, "observation-unknown", "no observation file was given")
@@ -339,6 +352,10 @@ def compare(inventory, observations, *, require_uncached=False, references=(), s
         run = observation.get("run")
         _document_problems(findings, observation, "observation", commit)
         observed_targets = {entry["label"]: entry for entry in observation.get("targets", [])}
+        for label in sorted(set(observed_targets) - known):
+            _finding(findings, "unexpected-target",
+                     "the run reports it and the inventory does not account for it",
+                     run=run, label=label)
         for target, whole in compared:
             label = target["label"]
             tests = target["tests"]
@@ -349,9 +366,12 @@ def compare(inventory, observations, *, require_uncached=False, references=(), s
                          run=run, label=label)
                 continue
             counts["targets" if whole else "unknown"] += 1
-            if require_uncached and seen.get("cached"):
-                _finding(findings, "cached-result", "the result came from a cache",
-                         run=run, label=label)
+            if seen.get("cached"):
+                if require_uncached:
+                    _finding(findings, "cached-result", "the result came from a cache",
+                             run=run, label=label)
+                else:
+                    waived["cached"].append({"run": run, "label": label})
             observed = _observed(seen)
             expected_names = {test["name"] for test in tests}
             for test in tests:
@@ -376,7 +396,7 @@ def compare(inventory, observations, *, require_uncached=False, references=(), s
                 elif result == "fail":
                     counts["failed"] += 1
                     counts["ran"] += 1
-                else:
+                elif result == "pass":
                     counts["ran"] += 1
             if not whole:
                 continue
@@ -386,10 +406,9 @@ def compare(inventory, observations, *, require_uncached=False, references=(), s
                              f"{name}: reported but the inventory does not expect it",
                              run=run, label=label)
 
-    kinds = {finding["kind"] for finding in findings}
-    if kinds & FAIL_KINDS:
+    if FAIL_KINDS & {finding["kind"] for finding in findings}:
         verdict = "fail"
-    elif kinds & INCOMPLETE_KINDS or counts["targets"] == 0 or not observations:
+    elif findings or counts["targets"] == 0 or not observations:
         verdict = "incomplete"
     else:
         verdict = "pass"
@@ -400,14 +419,15 @@ def compare(inventory, observations, *, require_uncached=False, references=(), s
         "commit": commit,
         "references": [reference.get("run") for reference in references],
         "verdict": verdict,
+        "waived": waived,
         "findings": findings,
         "summary": counts,
     }
 
 
 def report(document):
-    """The lines the command prints: the references it was held to, the counts and every finding,
-    each item named."""
+    """The lines the command prints: the references it was held to, the counts, what the caller
+    waived and every finding, each item named."""
     counts = document["summary"]
     references = document["references"]
     lines = [
@@ -417,6 +437,12 @@ def report(document):
         f"{counts['tests']} tests: {counts['ran']} ran, "
         f"{counts['skipped']} skipped with a configuration, {counts['failed']} failed",
     ]
+    waived = document["waived"]
+    if waived["restricted"]:
+        lines.append(f"waived: the inventory is judged as a selection, and the verdict names the "
+                     f"{len(waived['restricted'])} public test targets it leaves out")
+    for row in waived["cached"]:
+        lines.append(f"waived: {row['label']}: a cache served the result of {_run_name(row['run'])}")
     for finding in document["findings"]:
         where = finding["label"] or finding["run"] or ""
         lines.append(f"{finding['kind']}: {where}: {finding['detail']}".replace(": :", ":"))

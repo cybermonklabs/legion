@@ -497,6 +497,7 @@ build_args=(
   --run-lists "$out/run-lists"
   --labels "$out/labels.tsv"
   --testlogs "$out/testlogs"
+  --bep "$bep"
   --skips packages/envoy/scripts/database-skips.sh
   --hand tools/inventory/unreported-cases.tsv
   --unreadable "$unknown"
@@ -518,6 +519,7 @@ observe_args=(
   --commit "$commit"
   --configuration "$configuration"
   --role "$role"
+  --unreadable "$unknown"
   --out "$out/observations.json"
 )
 [[ -z $run_id ]] || observe_args+=(--run-id "$run_id")

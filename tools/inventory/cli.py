@@ -43,6 +43,19 @@ def _tracked():
         return set()
 
 
+def _unreadable(path):
+    """What the gatherer could not read, one item a line. Its notes are written before this
+    step; without them a judgement over the saved files reads a gathering that reported UNKNOWN
+    as one that found everything."""
+    if not path:
+        return []
+    try:
+        return [line.strip() for line in pathlib.Path(path).read_text().splitlines()
+                if line.strip()]
+    except OSError as error:
+        return [f"the gatherer's own unknown items could not be read: {error}"]
+
+
 def run_plan(args):
     graph = RuleGraph.load(saved=args.rules)
     document = plan.plan(graph, _tracked(), targets=tuple(args.target or ()),
@@ -59,17 +72,7 @@ def run_build(args):
     census = [json.loads(line) for line in pathlib.Path(args.census).read_text().splitlines() if line.strip()]
     cases = [json.loads(line) for line in pathlib.Path(args.cases).read_text().splitlines() if line.strip()]
     bun_rows = json.loads(pathlib.Path(args.bun_rows).read_text()) if args.bun_rows else {}
-    unreadable = []
-    if args.unreadable:
-        # What the gatherer could not read. Its notes are written before this step, and without
-        # them a comparison over the saved files sees a gathering that reported UNKNOWN as a
-        # gathering that found everything.
-        try:
-            unreadable.extend(line.strip() for line
-                              in pathlib.Path(args.unreadable).read_text().splitlines()
-                              if line.strip())
-        except OSError as error:
-            unreadable.append(f"the gatherer's own unknown items could not be read: {error}")
+    unreadable = _unreadable(args.unreadable)
     skips = None
     if args.skips:
         try:
@@ -87,7 +90,8 @@ def run_build(args):
         lists_dir=_directory(args.lists), shard_lists_dir=_directory(args.shard_lists),
         run_lists_dir=_directory(args.run_lists), testlogs_dir=_directory(args.testlogs),
         skips=skips, skips_path=args.skips or "packages/envoy/scripts/database-skips.sh",
-        hand=hand, commit=args.commit, labels=args.labels, unreadable=unreadable)
+        hand=hand, commit=args.commit, labels=args.labels, unreadable=unreadable,
+        bep=args.bep and pathlib.Path(args.bep))
     write_json(args.out, document)
     if document["status"] == "complete":
         return 0
@@ -100,7 +104,7 @@ def run_observe(args):
     document = evidence.observe(pathlib.Path(args.bep), _directory(args.testlogs), args.run_id,
                                 bun_directories=plan.bun_directories(plan_doc),
                                 commit=args.commit, configuration=args.configuration,
-                                role=args.role)
+                                role=args.role, unreadable=_unreadable(args.unreadable))
     write_json(args.out, document)
     if document["targets"] and not document["unknown"]:
         return 0
@@ -144,6 +148,8 @@ def parser():
     made.add_argument("--run-lists")
     made.add_argument("--labels")
     made.add_argument("--testlogs")
+    made.add_argument("--bep", help="the build event file of the run whose reports the inventory "
+                                    "is built from, which it records as its evidence run")
     made.add_argument("--skips")
     made.add_argument("--hand")
     made.add_argument("--unreadable",
@@ -165,6 +171,9 @@ def parser():
     watch.add_argument("--role", required=True, choices=evidence.ROLES,
                        help="what this run is in the check that reads it")
     watch.add_argument("--run-id")
+    watch.add_argument("--unreadable",
+                       help="the file the gatherer wrote its own unknown items to, each line one "
+                            "item it could not read")
     watch.add_argument("--out", required=True)
     watch.set_defaults(handler=run_observe)
 

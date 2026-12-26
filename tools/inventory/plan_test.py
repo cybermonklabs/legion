@@ -127,5 +127,30 @@ class BunCommandTests(unittest.TestCase):
         self.assertTrue(any("Bun command" in line for line in target["unknown"]))
 
 
+class TargetSelectionTests(unittest.TestCase):
+    """`--target` makes the plan a selection of the public test targets. `collect.sh` passes it
+    for every label it is given, so every plan it writes is one, and the file says what it left
+    out: without that a plan of one target and a plan of the whole repository read alike."""
+
+    def test_a_plan_of_the_whole_graph_leaves_nothing_out(self):
+        document = plan.plan(graph(), set())
+        self.assertEqual(document["restricted"], [])
+        self.assertEqual(sorted(by_label(document)), ["//p:api_test", "//p:shell_test"])
+
+    def test_a_target_selection_names_the_public_targets_it_left_out(self):
+        document = plan.plan(graph(), set(), targets=("//p:api_test",))
+        self.assertEqual(list(by_label(document)), ["//p:api_test"])
+        self.assertEqual(document["restricted"], ["//p:shell_test"])
+        # The manual and ci-inner targets are no public test, so they are excluded with their
+        # reason rather than left out by the selection.
+        self.assertEqual(sorted(row["label"] for row in document["excluded"]),
+                         ["//p:api_inner", "//p:manual_test"])
+
+    def test_a_selection_that_names_no_rule_of_the_graph_is_unknown(self):
+        document = plan.plan(graph(), set(), targets=("//p:api_test", "//x:gone_test"))
+        self.assertEqual(document["restricted"], ["//p:shell_test"])
+        self.assertTrue(any("//x:gone_test" in line for line in document["unknown"]))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -172,7 +172,17 @@ def declared_row(test, import_path, runs_when, configuration=(), line=7):
             "configuration": list(configuration), "line": line}
 
 
+# What the gathering run of collect.sh parses: the CI configuration, uncached.
+GATHERED_WITH = ("--config=ci", "--cache_test_results=0", "--run_under=//bazel/sh:test_path_ci")
+
+
 class Scene:
+    """One run's gathered evidence, laid out as collect.sh lays it out: the lists, the reports,
+    and the invocation of the run that wrote them, which the inventory records as what its names
+    were derived from."""
+
+    RUN = "gather-invocation"
+
     def __init__(self, temp):
         self.root = Path(temp)
         self.lists = self.root / "lists"
@@ -181,6 +191,21 @@ class Scene:
         self.testlogs = self.root / "testlogs"
         for directory in (self.lists, self.shard_lists, self.run_lists, self.testlogs):
             directory.mkdir()
+        write(self.testlogs / evidence.INVOCATION, self.RUN + "\n")
+        self.bep = self.root / "bep.json"
+        self.events(GATHERED_WITH)
+
+    def events(self, words, invocation=RUN):
+        """The build event file of the gathering run, as Bazel writes it: the run's invocation
+        and the command line it parsed."""
+        write(self.bep, "".join(json.dumps(event) + "\n" for event in (
+            {"id": {"started": {}}, "started": {"uuid": invocation}},
+            {"id": {"optionsParsed": {}}, "optionsParsed": {"cmdLine": list(words)}},
+            {"id": {"structuredCommandLine": {"commandLineLabel": "canonical"}},
+             "structuredCommandLine": {"commandLineLabel": "canonical", "sections": [
+                 {"sectionLabel": "command options", "optionList": {"option": [
+                     {"combinedForm": word} for word in words]}}]}},
+        )))
 
     def list_of(self, label, names):
         write(self.lists / f"{evidence.mangle(label)}.txt", "\n".join(names) + "\n")
@@ -199,12 +224,16 @@ class Scene:
         write(self.testlogs / package / name / "test.xml", xml)
 
     def build(self, plan_doc, *, census, cases, bun_rows=None, skips=None, skips_path="skips.sh",
-              hand=(), commit="c0ffee", labels=None):
+              hand=(), commit="c0ffee", labels=None, unreadable=()):
+        # A plan the planner wrote always says what a target selection narrowed it by; the plan
+        # that says nothing has its own control in NarrowedPlanTests.
+        plan_doc = {"restricted": [], **plan_doc}
         return build.build(
             plan_doc, root=self.root, census=list(census), cases=list(cases),
             bun_rows=bun_rows or {}, lists_dir=self.lists, shard_lists_dir=self.shard_lists,
             run_lists_dir=self.run_lists, testlogs_dir=self.testlogs, skips=skips,
-            skips_path=skips_path, hand=list(hand), commit=commit, labels=labels)
+            skips_path=skips_path, hand=list(hand), commit=commit, labels=labels,
+            unreadable=unreadable, bep=self.bep)
 
 
 def targets_by_label(document):
@@ -558,16 +587,26 @@ class DeclaredRouteTests(unittest.TestCase):
                          {"route": "binary", "confirmed": False, "absent": ["runner"]})
         self.assertEqual([test["name"] for test in target["tests"]], DECLARED)
 
-    def test_the_runner_route_alone_is_recorded_and_names_the_tests(self):
+    def test_the_runner_route_alone_is_unknown_and_names_the_route(self):
+        """The lists the run left are the runner's own account of what it declared, and the
+        runner is what the check is about. With the unchanged binary's listing absent, nothing
+        that the runner did not write names those tests, so the target is UNKNOWN and the
+        enumerated names stay compared."""
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
             scene.run_list_of("//p:api_test", ["TestA", "TestC"])
             document = self.build_with(scene, ["TestA", "TestC"])
         target = targets_by_label(document)["//p:api_test"]
-        self.assertEqual(target["status"], "complete", target["unknown"])
+        self.assertEqual(target["status"], "unknown")
         self.assertEqual(target["routes"]["declared"],
                          {"route": "runner", "confirmed": False, "absent": ["binary"]})
         self.assertEqual([test["name"] for test in target["tests"]], ["TestA", "TestC"])
+        line, = [line for line in target["unknown"] if "the only route" in line]
+        self.assertEqual(
+            line,
+            "//p:api_test: the only route to its declared tests is the lists the run left, "
+            "which the runner under test writes: the unchanged binary's own listing is absent, "
+            "so nothing the runner did not write names them")
 
     def test_a_target_with_no_shards_records_no_shard_pair(self):
         with TemporaryDirectory() as temp:
@@ -622,15 +661,19 @@ class ShardRouteTests(unittest.TestCase):
             "(only in the binary's own listing: ['TestC']; "
             "only in the lists the run left: ['TestB'])")
 
-    def test_the_runner_route_alone_is_the_measured_membership(self):
+    def test_the_runner_route_alone_is_unknown_and_names_the_route(self):
+        """The same rule for the shard membership: a shard whose membership only the runner
+        under test measured is no membership the check can hold it to."""
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
             scene.run_shard_of("//p:api_test", self.MEMBERS)
             document = self.build_with(scene)
         target = targets_by_label(document)["//p:api_test"]
-        self.assertEqual(target["status"], "complete", target["unknown"])
+        self.assertEqual(target["status"], "unknown")
         self.assertEqual(target["routes"]["shard"],
                          {"route": "runner", "confirmed": False, "absent": ["binary"]})
+        self.assertTrue(any("the only route to its shard membership" in line
+                            for line in target["unknown"]), target["unknown"])
 
     def test_neither_route_leaves_the_membership_to_the_positional_reading(self):
         with TemporaryDirectory() as temp:
@@ -982,6 +1025,103 @@ class CensusContractTests(unittest.TestCase):
         self.assertIn("source", tests_by_name(target)["TestSkip"]["evidence"])
 
 
+class WholeInventoryTests(unittest.TestCase):
+    """What the inventory is of: every public test target, or a selection of them, and the run
+    whose reports its names were derived from. `collect.sh` passes `--target` for every label it
+    is given, so every inventory it writes covers a selection, and a file that does not say so
+    reads as a list of the whole repository."""
+
+    def plan_doc(self, **named):
+        return {"targets": [{"label": "//p:api_test", "runner": "go", "binary": BINARY,
+                             "variant": variant(), "unknown": []}], **named}
+
+    def built(self, scene, plan_doc, **named):
+        scene.list_of("//p:api_test", DECLARED)
+        scene.report("//p:api_test", go_xml([(name, "pass") for name in DECLARED]))
+        return scene.build(plan_doc, census=[census_answer("//p:api_test", DECLARED)],
+                           cases=[cases_answer("//p:api_test")], **named)
+
+    def test_the_inventory_carries_the_targets_a_selection_left_out(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            document = self.built(scene, self.plan_doc(restricted=["//x:a_test"]))
+        self.assertEqual(document["restricted"], ["//x:a_test"])
+        self.assertEqual(document["status"], "complete", document["unknown"])
+
+    def test_a_plan_that_does_not_say_whether_a_selection_narrowed_it_is_unknown(self):
+        """Through `build` itself: the scene gives a plan the planner wrote, which always says."""
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.list_of("//p:api_test", DECLARED)
+            scene.report("//p:api_test", go_xml([(name, "pass") for name in DECLARED]))
+            document = build.build(
+                self.plan_doc(), root=scene.root,
+                census=[census_answer("//p:api_test", DECLARED)],
+                cases=[cases_answer("//p:api_test")], bun_rows={}, lists_dir=scene.lists,
+                shard_lists_dir=scene.shard_lists, run_lists_dir=scene.run_lists,
+                testlogs_dir=scene.testlogs, skips=None, skips_path="s.sh", hand=[],
+                commit="c0ffee", bep=scene.bep)
+        self.assertEqual(document["status"], "unknown")
+        self.assertIsNone(document["restricted"])
+        self.assertTrue(any("selection of them" in line for line in document["unknown"]),
+                        document["unknown"])
+
+    def test_the_inventory_names_the_run_its_evidence_came_from(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            document = self.built(scene, self.plan_doc(restricted=[]))
+        self.assertEqual(document["evidence_run"]["invocation"], Scene.RUN)
+        self.assertEqual(document["evidence_run"]["option_words"], len(GATHERED_WITH))
+        self.assertEqual(document["status"], "complete", document["unknown"])
+
+    def test_an_inventory_built_from_no_build_event_file_is_unknown(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.bep = None
+            document = self.built(scene, self.plan_doc(restricted=[]))
+        self.assertIsNone(document["evidence_run"])
+        self.assertTrue(any("which run the inventory is made from" in line
+                            for line in document["unknown"]), document["unknown"])
+
+    def test_a_gathering_run_that_left_tests_out_by_name_is_unknown(self):
+        """The inventory's subtests are the ones that run reported. A gathering run that ran
+        with a filter reported fewer, and the list it wrote is short by exactly what nothing
+        else would notice."""
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.events([*GATHERED_WITH, "--test_arg=-test.run=^TestA$"])
+            document = self.built(scene, self.plan_doc(restricted=[]))
+        self.assertEqual(document["status"], "unknown")
+        self.assertTrue(any("-test.run" in line for line in document["unknown"]),
+                        document["unknown"])
+
+    def test_a_tree_of_reports_that_names_another_run_is_unknown(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            write(scene.testlogs / evidence.INVOCATION, "another-run\n")
+            document = self.built(scene, self.plan_doc(restricted=[]))
+        self.assertEqual(document["status"], "unknown")
+        self.assertTrue(any("was written by the run another-run" in line
+                            for line in document["unknown"]), document["unknown"])
+
+    def test_what_the_gatherer_could_not_read_reaches_the_inventory(self):
+        """`collect.sh` writes every item it could not read to `unknown.txt` and signals it by
+        its exit code alone. A judgement over the saved files reads that gathering as one that
+        found everything unless the inventory carries the items."""
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            document = self.built(scene, self.plan_doc(restricted=[]),
+                                  unreadable=["//p:other_test: -test.list failed"])
+        self.assertEqual(document["status"], "unknown")
+        self.assertIn("//p:other_test: -test.list failed", document["unknown"])
+
+    def test_what_the_plan_could_not_read_reaches_the_inventory(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            document = self.built(
+                scene, self.plan_doc(restricted=[], unknown=["//x:y: --target names no rule"]))
+        self.assertEqual(document["status"], "unknown")
+        self.assertIn("//x:y: --target names no rule", document["unknown"])
 
 if __name__ == "__main__":
     unittest.main()

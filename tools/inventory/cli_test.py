@@ -20,14 +20,17 @@ BUN_REPORT = ('<?xml version="1.0"?><testsuites name="bun test"><testsuite name=
 LABEL = "//p:t_test"
 VARIANT = {"Label": LABEL, "Files": ["p/a_test.go"], "Tags": [], "Arch": "amd64", "Run": "",
            "Skip": "", "ExactTag": "", "Shard": 0, "Shards": 1, "Race": True}
-PLAN = {"schema": "legion.inventory.plan.v1", "excluded": [], "unknown": [], "targets": [
-    {"label": LABEL, "runner": "go", "binary": "//p:t_inner", "variant": VARIANT, "unknown": []}]}
+PLAN = {"schema": "legion.inventory.plan.v1", "excluded": [], "restricted": [], "unknown": [],
+        "targets": [{"label": LABEL, "runner": "go", "binary": "//p:t_inner", "variant": VARIANT,
+                     "unknown": []}]}
 CENSUS = {"Label": LABEL, "Names": ["TestA"]}
 CASES = {"Label": LABEL, "Files": ["p/a_test.go"], "Subtests": [], "Computed": [], "Skips": [],
          "Unknown": []}
 
 INVENTORY = {"schema": "legion.inventory.v1", "commit": "c0ffee", "status": "complete",
-             "unknown": [], "targets": [
+             "restricted": [], "excluded": [], "unknown": [],
+             "evidence_run": {"invocation": "gather-1", "options": [], "option_words": 2},
+             "targets": [
                  {"label": LABEL, "runner": "go", "status": "complete", "unknown": [],
                   "tests": [{"name": "TestA", "kind": "top", "evidence": ["list", "run"]}]}]}
 
@@ -41,14 +44,17 @@ def rule(name, kind, *, srcs=(), tags=()):
 
 
 def bep_events(label, *, cached=False, uri=None):
-    """The events of a run: Bazel records the options it parsed for every one of them, so a
-    scene that holds none is a run that never ran."""
+    """The events of a run: Bazel records the options it parsed for every one of them, and the
+    canonical command line beside them, so a scene that holds neither is a run that never ran."""
     package, name = label[2:].split(":")
+    words = ["--cache_test_results=0", "--run_under=//bazel/sh:test_path_ci"]
     return [
         {"id": {"started": {}}, "started": {"uuid": "inv-1"}},
-        {"id": {"optionsParsed": {}},
-         "optionsParsed": {"cmdLine": ["--cache_test_results=0",
-                                       "--run_under=//bazel/sh:test_path_ci"]}},
+        {"id": {"optionsParsed": {}}, "optionsParsed": {"cmdLine": words}},
+        {"id": {"structuredCommandLine": {"commandLineLabel": "canonical"}},
+         "structuredCommandLine": {"commandLineLabel": "canonical", "sections": [
+             {"sectionLabel": "command options",
+              "optionList": {"option": [{"combinedForm": word} for word in words]}}]}},
         {"id": {"testResult": {"label": label, "run": 1, "shard": 1, "attempt": 1}},
          "testResult": {"status": "PASSED", "cachedLocally": cached,
                         "testActionOutput": [
@@ -65,7 +71,7 @@ def observations(label, tests, *, cached=False, run="inv-1", role="under-test",
                  commit="c0ffee", configuration=CONFIGURATION):
     return {"schema": "legion.inventory.observations.v1", "run": run, "commit": commit,
             "invocation": f"{run}-invocation", "options": ["--cache_test_results=0"],
-            "configuration": configuration, "role": role,
+            "option_words": 2, "configuration": configuration, "role": role,
             "unknown": [], "targets": [
                 {"label": label, "status": "PASSED", "cached": cached, "runs": 1,
                  "tests": [{"name": name, "result": result,
@@ -104,6 +110,7 @@ class Scene:
         return cli.main(["build", "--plan", self.path("plan.json"), "--root", str(self.root),
                          "--census", self.path("census.jsonl"), "--cases", self.path("cases.jsonl"),
                          "--lists", self.path("lists"), "--testlogs", self.path("testlogs"),
+                         "--bep", self.path("bep.json"),
                          "--out", self.path("inventory.json"), *extra])
 
     def observe(self, *extra, commit="c0ffee", configuration=CONFIGURATION, role="under-test"):
@@ -202,6 +209,30 @@ class BuildTests(unittest.TestCase):
             scene = Scene(temp)
             code = scene.build("--hand", scene.path("hand.tsv"))
         self.assertEqual(code, 0)
+
+    def test_what_the_gatherer_could_not_read_makes_the_inventory_unknown(self):
+        """`collect.sh` writes every item it could not read to `unknown.txt`. Without
+        `--unreadable` the inventory it builds says nothing of them, and a comparison over the
+        saved files reads that gathering as one that found everything."""
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.write("unknown.txt",
+                        "//p:other_test: -test.list failed, so its tests could not be named\n")
+            self.assertEqual(scene.build(), 0)
+            code = scene.build("--unreadable", scene.path("unknown.txt"))
+            document = scene.read("inventory.json")
+        self.assertEqual(code, 2)
+        self.assertEqual(document["status"], "unknown")
+        self.assertIn("//p:other_test: -test.list failed, so its tests could not be named",
+                      document["unknown"])
+
+    def test_a_file_of_unknown_items_that_cannot_be_read_is_itself_unknown(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            code = scene.build("--unreadable", scene.path("gone-unknown.txt"))
+            document = scene.read("inventory.json")
+        self.assertEqual(code, 2)
+        self.assertTrue(any("gone-unknown.txt" in line for line in document["unknown"]))
 
 
 class ObserveTests(unittest.TestCase):
