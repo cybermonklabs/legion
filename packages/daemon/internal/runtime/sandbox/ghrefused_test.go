@@ -85,10 +85,9 @@ func withProjectTokensOf(tokens appauth.Tokens, planned func(context.Context, st
 
 func ghDriftReasons(t *testing.T, g *rig, loc runtime.Locator, role claim.Role) []string {
 	t.Helper()
-	name := roleVolume(claim.SlotVolumeGH, role)
 	var named []string
 	for _, reason := range driftOf(t, g, g.r, loc) {
-		if strings.Contains(reason, name) {
+		if isSlotGitHubDrift(reason, role) {
 			named = append(named, reason)
 		}
 	}
@@ -96,11 +95,10 @@ func ghDriftReasons(t *testing.T, g *rig, loc runtime.Locator, role claim.Role) 
 }
 
 func ghVolumeDrift(g *rig, loc runtime.Locator, role claim.Role) []string {
-	name := roleVolume(claim.SlotVolumeGH, role)
 	var named []string
 	for _, moved := range g.r.driftedInPod(g.pod(loc.Sandbox.Name), role) {
-		if strings.Contains(moved.String(), name) {
-			named = append(named, moved.String())
+		if text := moved.String(); isSlotGitHubDrift(text, role) {
+			named = append(named, text)
 		}
 	}
 	return named
@@ -329,7 +327,7 @@ func narrowedGitHubContract(t *testing.T) int {
 
 func slotGhReasons(t *testing.T, g *rig, loc runtime.Locator, slot claim.Role) runtime.DriftReasons {
 	t.Helper()
-	return ghReasonsOf(driftReasonsOf(t, g, g.r, loc), slot)
+	return ghVolumeReasons(driftReasonsOf(t, g, g.r, loc), slot)
 }
 
 func TestANarrowedPodMissingItsReviewAppsOwnerOpensAnUpdateRound(t *testing.T) {
@@ -382,7 +380,7 @@ func TestANarrowedPodMissingItsReviewAppsOwnerOpensAnUpdateRound(t *testing.T) {
 			if err != nil {
 				t.Fatalf("IssuePodDrift of the implementer: %v", err)
 			}
-			if named := ghReasonsOf(implementer, claim.RoleImplementer); len(named) != 0 {
+			if named := ghVolumeReasons(implementer, claim.RoleImplementer); len(named) != 0 {
 				t.Errorf("the implementer's gh drift = %+v, want none for an owner its App cannot mint", named)
 			}
 
@@ -489,7 +487,7 @@ func TestTheWalksDriftReadOfANarrowedPodWaitsOnNoSecretRead(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the walk's drift read after the tester's Secret read landed: %v", err)
 			}
-			named := ghReasonsOf(got, claim.RoleTester)
+			named := ghVolumeReasons(got, claim.RoleTester)
 			if !slices.Equal(named, want) {
 				t.Fatalf("the walk's drift read of the tester's slot = %+v, want the synchronous read's %+v", named, want)
 			}
@@ -628,13 +626,6 @@ func awaitDrift(t *testing.T, read func() (runtime.DriftReasons, error)) (runtim
 	return got.reasons, got.err
 }
 
-func ghReasonsOf(reasons runtime.DriftReasons, role claim.Role) runtime.DriftReasons {
-	name := roleVolume(claim.SlotVolumeGH, role)
-	return slices.DeleteFunc(slices.Clone(reasons), func(reason runtime.DriftReason) bool {
-		return !strings.Contains(reason.Text, name)
-	})
-}
-
 // After an outage of the Secret reads, one stored read of the walk starts the next read of every
 // narrowed slot, not only of the first slot whose held answer failed: a walk that stopped at that
 // slot would refresh one slot a walk, so a pod of n slots would stay unread for n walks after the
@@ -661,7 +652,7 @@ func TestTheWalkRefreshesEveryNarrowedSlotAfterASecretOutage(t *testing.T) {
 		t.Fatalf("setup: the synchronous drift read: %v", err)
 	}
 	for _, role := range roles {
-		if named := ghReasonsOf(want, role); len(named) != 1 || named[0].Kind != runtime.DriftGhNarrowedOwner || !strings.Contains(named[0].Text, "acme") {
+		if named := ghVolumeReasons(want, role); len(named) != 1 || named[0].Kind != runtime.DriftGhNarrowedOwner || !strings.Contains(named[0].Text, "acme") {
 			t.Fatalf("setup: the synchronous read of the %s slot = %+v, want one narrowed-owner reason naming its missing acme directory", role, named)
 		}
 	}
@@ -809,7 +800,7 @@ func TestARecreatedNarrowedPodsStoredReadsBelongToItsPod(t *testing.T) {
 				if err != nil {
 					t.Fatalf("the walk's read of the recreated pod %s = %+v, %v; want its own answer", when, reasons, err)
 				}
-				if named := ghReasonsOf(reasons, claim.RoleTester); len(named) != 1 || named[0].Kind != runtime.DriftGhNarrowedOwner || !strings.Contains(named[0].Text, " sjawhar, now ") {
+				if named := ghVolumeReasons(reasons, claim.RoleTester); len(named) != 1 || named[0].Kind != runtime.DriftGhNarrowedOwner || !strings.Contains(named[0].Text, " sjawhar, now ") {
 					t.Fatalf("the walk's read of the recreated pod's tester slot %s = %+v, want one narrowed-owner reason for the sjawhar projection it holds, not the old pod's answer", when, named)
 				}
 			}
