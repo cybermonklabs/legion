@@ -47,7 +47,6 @@ import {
 import { unstorableBytes } from "./dispatch-file-text";
 import {
   DispatchClient,
-  DispatchServiceError,
   DispatchWriteLandedError,
   finishedWriteText,
   readingTokenExpiry,
@@ -294,6 +293,28 @@ async function runProxyCommand(
     userAgent: io.userAgent,
     stderr: (text) => io.stderr(text),
   });
+}
+
+/** The HTTP status an error carries, else undefined.
+ *
+ * It reads the number rather than the class, because more than one class carries one: a refusal of
+ * Dispatch's own (`DispatchServiceError`), and a listener's (`EnvoyApiError`, which holds it under
+ * `details`). A reader of `dispatch api` needs the number, and a class list here would be one more
+ * thing to keep up to date with the transport.
+ */
+function answeredStatus(error: unknown): number | undefined {
+  const held = (value: unknown): unknown =>
+    typeof value === "object" && value !== null ? (value as { status?: unknown }).status : undefined;
+  const nested =
+    typeof error === "object" && error !== null
+      ? (error as { details?: unknown }).details
+      : undefined;
+  for (const found of [held(error), held(nested)]) {
+    if (typeof found === "number" && Number.isInteger(found) && found >= 100 && found <= 599) {
+      return found;
+    }
+  }
+  return undefined;
 }
 
 export async function runDispatchCli(
@@ -697,10 +718,7 @@ export async function runDispatchCli(
     // FILE_STORE_UNAVAILABLE with 502 and with 503, and DOC_SCHEMA with 409 and with 500. A
     // reader that must decide whether to ask again reads the number from here instead of guessing
     // it from the word.
-    if (tool === "dispatch_api" && error instanceof DispatchServiceError && error.fromDispatch) {
-      const { status } = error;
-      if (Number.isInteger(status) && status >= 100 && status <= 599) apiStatus = status;
-    }
+    if (tool === "dispatch_api") apiStatus = answeredStatus(error);
     if (error instanceof DispatchWriteLandedError) {
       entry = { tool, details: { landed_without_answer: error.code } };
       code = OK;
