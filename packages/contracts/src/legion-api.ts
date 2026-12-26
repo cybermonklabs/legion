@@ -696,6 +696,7 @@ const legionIssue = z.object({
   assignments: z.array(legionAssignment).optional(),
   podHold: legionPodHold.optional(),
   closeWait: legionCloseWait.optional(),
+  goal: z.object({ openedAt: timestamp.optional(), nextCheckAt: timestamp.optional() }).optional(),
   branchRefused: legionBranchRefused.optional(),
   claimLeft: legionClaimLeft.optional(),
   startWaitsForPod: z
@@ -877,6 +878,7 @@ const legionCapabilityState = z.object({
 const legionSettings = z.looseObject({
   worker_boot_timeout_seconds: z.number().int().positive().optional(),
   blocker_merge_ends_wait: z.boolean().optional(),
+  goal_check_interval_minutes: z.number().positive().optional(),
 });
 
 const legionCacheView = z.object({

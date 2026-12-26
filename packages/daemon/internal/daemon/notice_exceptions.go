@@ -408,6 +408,18 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		return true, nil
 	}
 	queue := func(ctx context.Context, tx pgx.Tx) error {
+		if notice.GoalCheck != nil {
+			pending, err := r.records.GoalCheckNoticePending(ctx, tx, issue, notice.GoalCheck.Opening, reported.claims)
+			if err != nil || pending {
+				if pending {
+					pg.OnCommit(ctx, func() {
+						r.log.Info("outbox goal-check notice not re-held: another notice of its opening already waits",
+							"issue", issue, "key", key, "opening", notice.GoalCheck.Opening)
+					})
+				}
+				return err
+			}
+		}
 		if notice.CatchUp != nil && notice.CatchUp.Kept != nil && reported.claims != 0 {
 			id, err := r.records.EnqueueID(ctx, tx, row)
 			if err != nil {

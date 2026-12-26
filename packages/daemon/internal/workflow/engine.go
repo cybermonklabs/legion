@@ -34,6 +34,7 @@ type Config struct {
 	IssueLocks           *issuelock.Locks
 	Steps                []record.DesignStep
 	Linger               time.Duration
+	GoalCheckInterval    time.Duration
 	TaskPluginFloor      int
 	LaunchFailureLimit   int
 	ProductionCheckBound time.Duration
@@ -83,6 +84,10 @@ func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engin
 	if cfg.ProductionCheckBound <= 0 {
 		cfg.ProductionCheckBound = 336 * time.Hour
 	}
+	if cfg.GoalCheckInterval <= 0 {
+		cfg.GoalCheckInterval = config.DefaultGoalCheckInterval
+	}
+	cfg.GoalCheckInterval = max(cfg.GoalCheckInterval, time.Microsecond)
 	if cfg.Clock == nil {
 		cfg.Clock = time.Now
 	}
@@ -286,6 +291,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.waitNews(ctx, tx, fact)
 	case intake.WaitDue:
 		return e.waitDue(ctx, tx, fact)
+	case intake.GoalCheckDue:
+		return e.goalCheckDue(ctx, tx, fact)
 	case intake.VolumeNearFull:
 		return e.volumeNearFull(ctx, tx, fact)
 	case intake.OlderPluginTask:

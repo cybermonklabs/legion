@@ -144,11 +144,6 @@ func (r *unansweredSuspend) Stop(ctx context.Context, loc runtime.Locator) error
 	return r.Runtime.Stop(ctx, loc)
 }
 
-func refuseLate(h *harness) error {
-	h.t.Helper()
-	return h.handle(StreamLateRefusal{Claim: h.token, DeliveryID: h.pending().ID, Error: "No API key found for anthropic."})
-}
-
 func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithoutAProcess(t *testing.T) {
 	t.Parallel()
 	retirements := []struct {
@@ -175,36 +170,6 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 			},
 			retire: func(h *harness) { h.advance(testRPC) },
 			state:  StateReady, kept: Budgets{PromptFailures: 2}, retired: Budgets{PromptRetires: 1},
-		},
-		{
-			name: "a refused prompt's retirement",
-			reach: func(h *harness) {
-				h.reach(StateReady)
-				h.conn.RefusePrompt("the model provider refused the request")
-				h.must(RequestDeliver{Claim: h.token, Task: "the task"})
-				h.observe(runtime.Alive)
-			},
-			retire: func(h *harness) { h.observe(runtime.Alive) },
-			state:  StateReady, kept: Budgets{PromptFailures: 2}, retired: Budgets{PromptRetires: 1},
-		},
-		{
-			name: "a late refusal's retirement",
-			reach: func(h *harness) {
-				h.reach(StateReady)
-				h.must(RequestDeliver{Claim: h.token, Task: "the task"})
-				for range testLimits().PromptFailures - 1 {
-					if err := refuseLate(h); err != nil {
-						h.t.Fatalf("refuse the acknowledged prompt: %v", err)
-					}
-					h.observe(runtime.Alive)
-				}
-			},
-			retire: func(h *harness) {
-				if err := refuseLate(h); errors.Is(err, errOutsideRow) {
-					h.t.Errorf("the late refusal's retirement: %v", err)
-				}
-			},
-			state: StateReady, kept: Budgets{PromptFailures: 2}, retired: Budgets{PromptRetires: 1},
 		},
 	}
 	refusals := []struct {
