@@ -514,7 +514,7 @@ func TestAReadAtTheMergeHeadAskedForAnUnknownCheckCarriesAScopedChecksFailure(t 
 			clock := func() time.Time { return now }
 			issue := waitingIssue(t, since, record.StoredWait{Entered: since})
 			putOutboxIssue(t, pool, records, issue)
-			merge := record.Merge{Repo: issue.Repo, Number: 70, Base: "main", MergedAt: since, Head: mergeHead,
+			merge := record.Merge{Repo: issue.Repo, Number: 70, Base: "main", MergedAt: since, Head: mergeHead, HeadConfirmed: true,
 				SHA: "4444444444444444444444444444444444444444"}
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, merge)
