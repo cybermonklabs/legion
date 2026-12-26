@@ -14,16 +14,17 @@ import (
 )
 
 type RunWait struct {
-	ID            string     `json:"id"`
-	WaitingOn     string     `json:"waitingOn"`
-	WakeAt        time.Time  `json:"wakeAt"`
-	DeclaredAt    time.Time  `json:"declaredAt"`
-	Session       string     `json:"session"`
-	TakenEntry    int64      `json:"takenEntry"`
-	TakenDelivery string     `json:"takenDelivery,omitempty"`
-	EndedAt       *time.Time `json:"endedAt,omitempty"`
-	EndCause      string     `json:"endCause,omitempty"`
-	EndedBy       string     `json:"endedBy,omitempty"`
+	ID             string     `json:"id"`
+	WaitingOn      string     `json:"waitingOn"`
+	WakeAt         time.Time  `json:"wakeAt"`
+	DeclaredAt     time.Time  `json:"declaredAt"`
+	Session        string     `json:"session"`
+	TakenEntry     int64      `json:"takenEntry"`
+	TakenDelivery  string     `json:"takenDelivery,omitempty"`
+	SlotReleasedAt *time.Time `json:"slotReleasedAt,omitempty"`
+	EndedAt        *time.Time `json:"endedAt,omitempty"`
+	EndCause       string     `json:"endCause,omitempty"`
+	EndedBy        string     `json:"endedBy,omitempty"`
 }
 
 func (s *Postgres) PutRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, token claim.Token, wait RunWait) error {
@@ -37,7 +38,8 @@ func (s *Postgres) PutRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, token
 	if err != nil {
 		return fmt.Errorf("encode the wait of %s: %w", ref.describe(), err)
 	}
-	written, err := tx.Exec(ctx, `update step_starts set declared_wait = $8
+	written, err := tx.Exec(ctx, `update step_starts set declared_wait = $8::jsonb ||
+		case when declared_wait ? 'slotReleasedAt' then jsonb_build_object('slotReleasedAt', declared_wait->'slotReleasedAt') else '{}'::jsonb end
 		where `+runKey+` and run = 'open' and claim = $7`, ref.keyArgs(string(token), body)...)
 	if err != nil {
 		return fmt.Errorf("declare the wait of %s: %w", ref.describe(), err)

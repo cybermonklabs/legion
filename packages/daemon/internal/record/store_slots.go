@@ -97,10 +97,16 @@ func (s *Postgres) ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) err
 	return nil
 }
 
-func (s *Postgres) ReleaseSlotForWait(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error {
+func (s *Postgres) ReleaseSlotForWait(ctx context.Context, tx pgx.Tx, issue string, at time.Time, reason SlotTakenReason) error {
 	if err := s.slotReleased(ctx, tx, issue, tx.QueryRow(ctx, `with released as (delete from slots where issue = $1 returning issue, index),
-			marked as (update issues set released_for_wait_at = $2 from released where issues.key = released.issue)
-		select index, now() from released`, issue, at)); err != nil {
+			marked as (update issues set released_for_wait_at = $2 from released where issues.key = released.issue),
+			marked_waits as (update step_starts set declared_wait = case
+				when $3::boolean and run = 'open' and not (declared_wait ? 'endedAt')
+					then declared_wait || jsonb_build_object('slotReleasedAt', $2::timestamptz)
+				else declared_wait - 'slotReleasedAt' end
+				where issue in (select issue from released) and declared_wait is not null
+					and (($3::boolean and run = 'open' and not (declared_wait ? 'endedAt')) or declared_wait ? 'slotReleasedAt'))
+		select index, now() from released`, issue, at, reason == TakenDeclaredWait)); err != nil {
 		return fmt.Errorf("release the slot of %s for what it waits on: %w", issue, err)
 	}
 	return nil

@@ -4,8 +4,9 @@ body: |-
   Previously, one standing wait could release the issue's admission slot.
   Every start requiring that slot then stayed queued until the issue had no standing waits.
   The issue now releases its slot only when every step that takes work has a standing wait.
-  It takes a slot again when another task has work, even while a wait stands.
-  After an upgrade, the next admission pass restores such a slot and makes the held starts deliverable.
+  It takes a slot again when another task has work, even while a wait stands, if declared waits released it.
+  A return from an issue link's wait needs a free slot; a task's declaration cannot bypass that bound.
+  A slot released before the upgrade returns when capacity permits, since its release cause was not recorded.
 time: 2026-12-25T21:05:00Z
 custom:
   Issue: INFRA-9932

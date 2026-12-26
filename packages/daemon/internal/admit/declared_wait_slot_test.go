@@ -75,6 +75,9 @@ func TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot(t *testing.T)
 		t.Fatalf("the role messages of %s = %+v, want the settlement told to %s", waiter, pwPayloads[record.RoleMessage](t, pool, waiter), implementer)
 	}
 	assertRowHolders(t, pool, filler, root)
+	pwApplied(t, pool, admission, "api", "wait-redeclared:ci", intake.WaitDeclared{Run: run.Ref, Claim: implementer, Session: session,
+		ID: "ci-wait", WaitingOn: ciWait, At: fixedNow.Add(time.Minute), WakeAt: fixedNow.Add(time.Hour), TakenEntry: run.Entry.Entry})
+	assertRowHolders(t, pool, filler, root)
 
 	pwApplied(t, pool, admission, "api", "wait-news:ci", intake.WaitNews{Issue: waiter, Claim: implementer, Session: session, ID: "ci-wait"})
 
@@ -182,4 +185,140 @@ func TestAnIssueGivesItsSlotBackForDeclaredWaitsOnlyWhileNoTaskHasWork(t *testin
 
 	pwApplied(t, pool, admission, "api", "wait-news:a", intake.WaitNews{Issue: key, Claim: tokens[0], Session: sessions[0], ID: "wait-a"})
 	assertRowHolders(t, pool, "LEGION-53", "LEGION-54", key)
+}
+
+func TestALinkWaitReturnNeedsASpareSlotBesideATasksDeclaredWait(t *testing.T) {
+	t.Parallel()
+	for _, endDeclaration := range []bool{false, true} {
+		name := "the task's declaration still stands"
+		if endDeclaration {
+			name = "the task's declaration ends after the link releases the slot"
+		}
+		t.Run(name, func(t *testing.T) {
+			const (
+				key     = "LEGION-55"
+				filler  = "LEGION-56"
+				blocker = "LEGION-95"
+			)
+			pool := migratedPool(t)
+			admission := quiet(t, 1)
+			step := steppingClock(admission)
+			seedStarted(t, pool, key, phase.Implementing, nil)
+			seedMirror(t, pool, key, "in_progress")
+			tokens := []claim.Token{agentToken(t, key, "impl-a"), agentToken(t, key, "impl-b")}
+			inTx(t, pool, func(tx pgx.Tx) {
+				records := record.NewStore()
+				version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+					Source: record.PlanSourceOwner, GivenBy: agentToken(t, key, claim.Agent(claim.RoleArchitect)), GivenAt: fixedNow}
+				place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+				var tasks []record.PlanTask
+				var steps []record.PlanStep
+				for _, task := range []string{"a", "b"} {
+					tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
+						State: record.TaskRunning, Place: place})
+					steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 1, Role: "implementer",
+						Type: "implementation", Agent: claim.Agent("impl-" + task)})
+				}
+				if err := replaceSeededPlan(context.Background(), tx, records, key, version, tasks, steps, phase.Implementing); err != nil {
+					t.Fatal(err)
+				}
+				for i, task := range tasks {
+					startStepRun(t, tx, records, key, 1, task.Task, place, tokens[i], record.RunEntry{Entry: 1}, fixedNow)
+				}
+			})
+			for _, token := range tokens {
+				seedStoredClaim(t, pool, key, key, token, claim.RoleImplementer, "idle", "")
+				markGivenEntry(t, pool, token, 1)
+			}
+			session := pnSession(t, pool, tokens[0])
+			tick(t, pool, admission, "before-the-task-wait")
+			var run record.Run
+			inTx(t, pool, func(tx pgx.Tx) {
+				var found bool
+				var err error
+				run, found, err = record.NewStore().RunOfClaim(context.Background(), tx, key, 1, tokens[0])
+				if err != nil || !found || run.Mark != record.RunOpen {
+					t.Fatalf("read task a's open run: found %t, run %+v, %v", found, run, err)
+				}
+			})
+			pwApplied(t, pool, admission, "api", "wait-declared:a", intake.WaitDeclared{Run: run.Ref, Claim: tokens[0],
+				Session: session, ID: "wait-a", WaitingOn: ciWait, At: fixedNow, WakeAt: fixedNow.Add(time.Hour), TakenEntry: run.Entry.Entry})
+			assertRowHolders(t, pool, key)
+			if held := issue(t, pool, key); held.ReleasedForWaitAt != nil {
+				t.Fatalf("%s released its slot while task b still works", key)
+			}
+
+			seedMirror(t, pool, blocker, "in_progress")
+			seedWaiting(t, pool, filler, "B")
+			seedMirror(t, pool, filler, "todo")
+			releasedAt := fixedNow.Add(time.Minute)
+			step(releasedAt)
+			dispatchEvent(t, pool, admission, "link-wait-begins", key, "in_progress", blocker)
+			assertRowHolders(t, pool, filler)
+			if released := issue(t, pool, key); released.ReleasedForWaitAt == nil || !released.ReleasedForWaitAt.Equal(releasedAt) {
+				t.Fatalf("%s released its slot at %v, want its link's release at %s", key, released.ReleasedForWaitAt, releasedAt)
+			}
+			if endDeclaration {
+				step(releasedAt.Add(time.Minute))
+				pwApplied(t, pool, admission, "api", "wait-news:a", intake.WaitNews{Issue: key, Claim: tokens[0], Session: session, ID: "wait-a"})
+			}
+
+			step(releasedAt.Add(2 * time.Minute))
+			dispatchEvent(t, pool, admission, "blocker-done", blocker, "done")
+			assertRowHolders(t, pool, filler)
+			if held := issue(t, pool, key); held.ReleasedForWaitAt == nil || !held.ReleasedForWaitAt.Equal(releasedAt) {
+				t.Fatalf("%s lost its link-wait release mark at the full cap", key)
+			}
+
+			dispatchEvent(t, pool, admission, "filler-done", filler, "done")
+			assertRowHolders(t, pool, key)
+			if back := issue(t, pool, key); back.ReleasedForWaitAt != nil || back.Phase != phase.Implementing {
+				t.Fatalf("%s after a slot became free = phase %s, release mark %v; want implementing with the mark gone", key, back.Phase, back.ReleasedForWaitAt)
+			}
+		})
+	}
+}
+
+func TestADeclaredWaitReleaseWithoutItsCauseNeedsASpareSlot(t *testing.T) {
+	t.Parallel()
+	const (
+		waiter = "LEGION-57"
+		filler = "LEGION-58"
+	)
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	seedStarted(t, pool, waiter, phase.Implementing, nil)
+	seedMirror(t, pool, waiter, "in_progress")
+	implementer := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateIdle, "")
+	session := pnSession(t, pool, implementer)
+	seedWaiting(t, pool, filler, "B")
+	seedMirror(t, pool, filler, "todo")
+	tick(t, pool, admission, "before-the-wait")
+	var run record.Run
+	inTx(t, pool, func(tx pgx.Tx) {
+		var found bool
+		var err error
+		run, found, err = record.NewStore().RunOfClaim(context.Background(), tx, waiter, 1, implementer)
+		if err != nil || !found || run.Mark != record.RunOpen {
+			t.Fatalf("read the implementer's open run: found %t, run %+v, %v", found, run, err)
+		}
+	})
+	pwApplied(t, pool, admission, "api", "wait-declared:legacy", intake.WaitDeclared{Run: run.Ref, Claim: implementer, Session: session,
+		ID: "legacy-wait", WaitingOn: ciWait, At: fixedNow, WakeAt: fixedNow.Add(time.Hour), TakenEntry: run.Entry.Entry})
+	assertRowHolders(t, pool, filler)
+	if _, err := pool.Exec(context.Background(), `update step_starts set declared_wait = declared_wait - 'slotReleasedAt' where issue = $1`, waiter); err != nil {
+		t.Fatalf("remove the release cause absent before the upgrade: %v", err)
+	}
+
+	pwApplied(t, pool, admission, "api", "wait-news:legacy", intake.WaitNews{Issue: waiter, Claim: implementer, Session: session, ID: "legacy-wait"})
+	assertRowHolders(t, pool, filler)
+	if held := issue(t, pool, waiter); held.ReleasedForWaitAt == nil {
+		t.Fatalf("%s lost its release mark without a free slot or a known release cause", waiter)
+	}
+
+	dispatchEvent(t, pool, admission, "legacy-filler-done", filler, "done")
+	assertRowHolders(t, pool, waiter)
+	if back := issue(t, pool, waiter); back.ReleasedForWaitAt != nil {
+		t.Fatalf("%s kept its release mark after a slot became free", waiter)
+	}
 }

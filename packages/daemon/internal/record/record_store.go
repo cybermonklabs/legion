@@ -584,7 +584,7 @@ type Store interface {
 
 	MarkSlotWait(ctx context.Context, tx pgx.Tx, issue string, waits bool, at time.Time) error
 
-	ReleaseSlotForWait(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error
+	ReleaseSlotForWait(ctx context.Context, tx pgx.Tx, issue string, at time.Time, reason SlotTakenReason) error
 
 	ClearReleasedForWait(ctx context.Context, tx pgx.Tx, issue string) error
 

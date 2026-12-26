@@ -72,7 +72,8 @@ func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project stri
 		if run.Wait == nil || run.Ref.Generation() != issue.Generation {
 			continue
 		}
-		if run.Wait.EndedAt == nil || !run.Wait.EndedAt.Before(*issue.ReleasedForWaitAt) {
+		if run.Wait.SlotReleasedAt != nil && run.Wait.SlotReleasedAt.Equal(*issue.ReleasedForWaitAt) &&
+			(run.Wait.EndedAt == nil || !run.Wait.EndedAt.Before(*issue.ReleasedForWaitAt)) {
 			returns[issue.Key] = struct{}{}
 		}
 	}
