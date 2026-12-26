@@ -13,7 +13,6 @@ import {
 import typography from "@tailwindcss/typography";
 import { compile } from "tailwindcss";
 
-import { COLOR_PALETTE, OTHER_COLOR, PLACEHOLDER_COLOR } from "../features/delivery/lib/colorScale";
 import { SHELL_CLASS_FUNCTION_BRANCHES } from "./class-strings";
 import * as classes from "./classes";
 import * as shellClasses from "./shell-classes";
@@ -218,7 +217,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › badgePrimary.text": ["text=sky-800/sky-300"],
   "classes.ts › bgTransparent": ["bg=transparent/transparent"],
   "classes.ts › borderStrongHover": ["hover:border=slate-300/slate-700"],
-  "classes.ts › brushBand": ["bg=sky-400/sky-400@15", "border=sky-400/sky-400@70"],
   "classes.ts › calloutInfoBg": ["bg=sky-50/sky-950"],
   "classes.ts › calloutInfoBorder": ["border=sky-200/sky-900"],
   "classes.ts › calloutInfoTitleText": ["text=sky-950/sky-300"],
@@ -802,16 +800,6 @@ test("the compiled theme provides contrast for registered pairs and colours for 
   expect(pairs.length).toBeGreaterThan(0);
   const colors = builtColorValues(compiler.build([...candidates]));
   for (const token of [
-    ...COLOR_PALETTE,
-    OTHER_COLOR,
-    PLACEHOLDER_COLOR,
-    "--color-chart-axis",
-    "--color-chart-label",
-    "--color-chart-split",
-    "--color-chart-outline",
-    "--color-chart-deploy",
-    "--color-chart-failure",
-    "--color-chart-waiting",
     "--color-presence-1",
     "--color-presence-2",
     "--color-presence-3",

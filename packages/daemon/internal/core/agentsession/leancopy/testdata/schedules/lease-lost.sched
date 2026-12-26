@@ -1,0 +1,12 @@
+# A driver paused past its lease while its tool runs: once it learns the lease is lost it starts
+# nothing and writes nothing, whatever the log holds next.
+input 1 wake
+turn_started 2 1
+reply 3 1 1 more none "call-1" executor
+tool_planned 4 "call-1"
+tool_started 5 "call-1"
+lease_lost
+tool_result 6 "call-1" ok
+input 7 wake
+recovered live exited missing "call-1"
+context_full "shake"

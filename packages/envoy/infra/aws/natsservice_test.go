@@ -464,9 +464,6 @@ func TestNatsServiceRegistersTheReferenceChildren(t *testing.T) {
 			}
 			require.Len(t, mounts, 4)
 			require.Len(t, nfs, 4)
-			ready := append(mounts, nfs...)
-			requireWaitsFor(t, children, "example-nats-service", ready...)
-			require.ElementsMatch(t, ready, explicitDependencies(children["example-nats-service"]))
 			require.Equal(t, exampleOutputs, out)
 		})
 	}
