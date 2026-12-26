@@ -61,13 +61,9 @@ func wantReplaces(t *testing.T, what string, keys map[string]any, want string) {
 
 func (h *harness) abandon(token claim.Token, session string) string {
 	h.t.Helper()
-	h.suspend(token)
 	m, _ := h.supervisor.Machine(token)
-	if err := m.Handle(h.ctx, supervise.RequestForgetSession{Claim: token, Session: session, By: supervise.SuspendedByOperator}); err != nil {
-		h.t.Fatalf("forget %s's session %s: %v", token, session, err)
-	}
-	if err := m.Handle(h.ctx, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
-		h.t.Fatalf("resume %s: %v", token, err)
+	if err := m.Handle(h.ctx, supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator}); err != nil {
+		h.t.Fatalf("fresh session of %s: %v", token, err)
 	}
 	if got := m.Claim().Abandoned.Session; got != session {
 		h.t.Fatalf("%s abandoned %q, want %s", token, got, session)
