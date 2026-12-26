@@ -24,9 +24,9 @@ test_name=TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive
 
 declare -A control_step=(
   [controller-minute]=part1-the-controller-agrees-the-upgrade-minute
-  [replace-unsafe]=part1-the-unsafe-release-is-refused-and-the-pod-kept
-  [discard-task]=part1-the-task-resumes-in-its-session
-  [discard-work]=part1-the-work-is-recovered-after-the-release
+  [replace-unsafe]=part2-the-first-round-keeps-the-pod-with-unpushed-work
+  [discard-task]=part2-the-task-resumes-in-its-session-with-its-work
+  [discard-work]=part2-the-task-resumes-in-its-session-with-its-work
 )
 usage() { echo "usage: $0 [--positive | --control <$(printf '%s|' "${!control_step[@]}" | sed 's/|$//')>]" >&2; }
 runs=(positive controller-minute replace-unsafe discard-task discard-work)
@@ -89,7 +89,7 @@ head=$(git -C "$root" rev-parse HEAD) || fail "git rev-parse HEAD failed in $roo
 image=${LEGION_E2E_IMAGE:-}
 if [ -z "$image" ]; then
   image=$(kind_sandbox_worker_image "$head") ||
-    fail "No worker image for $head. Dispatch worker-image-build.yaml on a ref at that commit or set LEGION_E2E_IMAGE to its image by digest."
+    fail "No worker image for $head. Run release.yaml on a non-main ref at that commit, then wait for its test image publisher, or set LEGION_E2E_IMAGE to its image by digest."
 fi
 [[ $image == *@sha256:* ]] || fail "LEGION_E2E_IMAGE must name the worker image by digest (<image>@sha256:<64 hex>), got $image"
 note "checkout $head; the image the run starts from is $image; runs: ${runs[*]}"
