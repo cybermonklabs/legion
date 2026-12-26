@@ -84,7 +84,7 @@ if [[ -z ${LEGION_E2E_PARENT_WAITS_SCRIPT:-} ]]; then
   begin cases
   reports=
   if [[ -n ${XML_OUTPUT_FILE:-} ]]; then
-    case ${GO_TEST_WRAP-unset} in
+    case ${GO_TEST_WRAP-} in
       0|f|F|false|False|FALSE) ;;
       *)
         reports=$(cd "$work" && pwd -P)/reports
@@ -95,10 +95,10 @@ if [[ -z ${LEGION_E2E_PARENT_WAITS_SCRIPT:-} ]]; then
   case_status=0
   (
     unset TEST_TOTAL_SHARDS TEST_SHARD_INDEX TEST_SHARD_STATUS_FILE
-    original_wrap=${GO_TEST_WRAP-unset}
     LEGION_E2E_PARENT_WAITS_SCRIPT="$root/scripts/e2e/parent-waits.sh" \
       LEGION_E2E_PARENT_WAITS_PART="$part" \
-      LEGION_E2E_PARENT_WAITS_WRAP="$original_wrap" \
+      LEGION_E2E_PARENT_WAITS_WRAP_SET="${GO_TEST_WRAP+x}" \
+      LEGION_E2E_PARENT_WAITS_WRAP="${GO_TEST_WRAP-}" \
       LEGION_E2E_PARENT_WAITS_REPORTS="$reports" \
       LEGION_E2E_DRIVER="$parent_waits_driver" \
       PARENT_WAITS_EVIDENCE_DIR="$parent_waits_evidence" \
@@ -106,8 +106,12 @@ if [[ -z ${LEGION_E2E_PARENT_WAITS_SCRIPT:-} ]]; then
       -test.run '^TestParentWaitsTemplate$'
   ) 2>&1 | tee "$parent_waits_evidence/cases.log" || case_status=$?
   if [[ -n $reports ]]; then
+    report_status=0
     python3 "$root/scripts/e2e/lib/parent-waits-junit.py" "$reports" "$XML_OUTPUT_FILE" "$case_status" ||
-      case_status=$?
+      report_status=$?
+    if ((case_status == 0)); then
+      case_status=$report_status
+    fi
   fi
   if ((case_status)); then
     printf 'FAIL %s: the template fixture, a case, or the report failed; see %s/cases.log\n' \
@@ -124,10 +128,10 @@ fi
 : "${LEGION_E2E_PARENT_WAITS_TEMPLATE:?the parent-waits fixture did not supply a template}"
 parent_waits_evidence=${PARENT_WAITS_EVIDENCE_DIR:?}
 parent_waits_driver=${LEGION_E2E_DRIVER:?}
-if [[ ${LEGION_E2E_PARENT_WAITS_WRAP:?} == unset ]]; then
-  unset GO_TEST_WRAP
+if [[ -n ${LEGION_E2E_PARENT_WAITS_WRAP_SET:-} ]]; then
+  export GO_TEST_WRAP=${LEGION_E2E_PARENT_WAITS_WRAP?}
 else
-  export GO_TEST_WRAP=$LEGION_E2E_PARENT_WAITS_WRAP
+  unset GO_TEST_WRAP
 fi
 
 parent_case() {
