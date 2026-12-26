@@ -97,10 +97,17 @@ type DispatchIssue struct {
 	StatusChanged   bool
 	VerifiedCloseAt *time.Time
 	TaskRootHistory *TaskRootHistoryRead `json:",omitempty"`
+	TaskCloseRetros []TaskCloseRetro     `json:"-"`
 
 	LabelSetter string
 
 	OutdatedBy int64
+}
+
+type TaskCloseRetro struct {
+	claim.TaskLaunch
+	TeamRun string
+	Session string
 }
 
 // TaskRootHistoryRead bounds a read that found no verified close before a verifying root's todo transition.

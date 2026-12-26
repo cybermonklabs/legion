@@ -151,7 +151,14 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 				}
 			}
 		}
-		return intake.Result{}, e.leave(ctx, tx, left, fact.Status, movedBy(fact))
+		var kept []claim.Token
+		if verifiedTaskRootClose && len(fact.TaskCloseRetros) > 0 {
+			kept, err = taskCloseRetroClaims(ctx, tx, left, fact.TaskCloseRetros)
+			if err != nil {
+				return intake.Result{}, err
+			}
+		}
+		return intake.Result{}, e.leave(ctx, tx, left, fact.Status, movedBy(fact), kept...)
 	}
 	if fact.Status == "todo" && (issue.Phase == phase.Verifying || issue.Phase == phase.Done) {
 		if placed, err := e.requestDoor(ctx, tx, *issue, fact); err != nil || placed {
