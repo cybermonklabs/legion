@@ -420,6 +420,7 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 	t.Parallel()
 	const lanes = 4
 	var reads [lanes]map[string]bool
+	var scoped [lanes]int
 	t.Run("calls", func(t *testing.T) {
 		for lane := range lanes {
 			t.Run(fmt.Sprintf("lane_%d", lane+1), func(t *testing.T) {
@@ -432,6 +433,7 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 					reading[name] = checkFenceRead(t, st, trace, name, calls[name])
 				}
 				reads[lane] = reading
+				scoped[lane] = trace.Scoped()
 			})
 		}
 	})
@@ -459,6 +461,14 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 			fenced++
 		}
 	}
+	statements := 0
+	for _, count := range scoped {
+		statements += count
+	}
+	if statements == 0 {
+		t.Fatal("the SQL tracer saw no statements under a tree scope")
+	}
+	t.Logf("the SQL tracer saw %d statements under a tree scope", statements)
 	t.Logf("called %d functions; %d of them read tree state across the project", count, fenced)
 }
 

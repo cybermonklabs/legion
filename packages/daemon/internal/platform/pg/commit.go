@@ -133,6 +133,7 @@ func (begunError) WriteBegun() bool { return true }
 type commitHooksKey struct{}
 
 type commitScope struct {
+	beforeCommit      []func(context.Context, pgx.Tx) error
 	first             []func()
 	hooks             []func()
 	unknown           []func()
@@ -148,6 +149,12 @@ type commitScope struct {
 func scopeOf(ctx context.Context) *commitScope {
 	scope, _ := ctx.Value(commitHooksKey{}).(*commitScope)
 	return scope
+}
+
+// BeforeCommit adds a final write to the enclosing transaction. A rolled-back savepoint discards it.
+func BeforeCommit(ctx context.Context, fn func(context.Context, pgx.Tx) error) {
+	scope := writingScope(ctx, "pg.BeforeCommit")
+	scope.beforeCommit = append(scope.beforeCommit, fn)
 }
 
 func OnCommit(ctx context.Context, fn func()) {
@@ -258,6 +265,21 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 	if scope.savepointNotEnded != nil {
 		return fmt.Errorf("%w: %w", ErrSavepointNotEnded, scope.savepointNotEnded)
 	}
+	if len(scope.beforeCommit) != 0 {
+		if err := runWrite(scoped, scope, func(ctx context.Context, tx pgx.Tx) error {
+			for _, finish := range scope.beforeCommit {
+				if err := finish(ctx, tx); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if scope.savepointNotEnded != nil {
+			return fmt.Errorf("%w: %w", ErrSavepointNotEnded, scope.savepointNotEnded)
+		}
+	}
 	xid := ""
 	switch {
 	case options.AccessMode == pgx.ReadOnly:
@@ -330,9 +352,10 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 	if err != nil {
 		return err
 	}
-	registered, first, uncertain, before := 0, 0, 0, 0
+	registered, first, uncertain, before, finishing := 0, 0, 0, 0, 0
 	if scope != nil {
 		registered, first, uncertain, before = len(scope.hooks), len(scope.first), len(scope.unknown), len(scope.beforeRelease)
+		finishing = len(scope.beforeCommit)
 	}
 	held := treelock.HeldOf(ctx)
 	mark := false
@@ -347,6 +370,7 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 		if scope != nil {
 			scope.hooks, scope.first, scope.unknown = scope.hooks[:registered], scope.first[:first], scope.unknown[:uncertain]
 			scope.beforeRelease = scope.beforeRelease[:before]
+			scope.beforeCommit = scope.beforeCommit[:finishing]
 		}
 		if held != nil {
 			held.Rewind(mark)

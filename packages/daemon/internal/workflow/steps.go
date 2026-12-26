@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -258,6 +259,11 @@ func (e *Engine) endStep(ctx context.Context, tx pgx.Tx, run record.Run, before 
 }
 
 func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end StepEnd, identity func(ended record.Run) record.StepRecord) (bool, error) {
+	if agent := e.countedRunClaim(run); agent != "" {
+		if err := store.RequireStepClaimFences(ctx, e.cfg.Project, agent); err != nil {
+			return false, err
+		}
+	}
 	endCommit := end.Commit
 	if endCommit == "" {
 		head, err := e.runHead(ctx, tx, run.Ref)
