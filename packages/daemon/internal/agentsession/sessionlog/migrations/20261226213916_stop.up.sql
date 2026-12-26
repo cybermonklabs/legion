@@ -546,7 +546,7 @@ begin
         return 'ok';
     elsif event_kind = 'cgroup_retired' then
         if not req = any(pending) or reg.host_ref not like 'host:%' or cgroup is null then
-            raise sqlstate 'P1008' using message = 'cgroup_retired: no pending stop names this retirement';
+            raise sqlstate 'P1008' using message = 'stale_report: no pending stop names this retirement';
         end if;
         if entry is null or not exists (
             select 1 from jsonb_each_text(coalesce(entry -> 'cgroup_ids', '{}'::jsonb)) recorded
