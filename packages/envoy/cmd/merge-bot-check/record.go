@@ -43,6 +43,8 @@ type job struct {
 
 type ruleset struct {
 	ID           int64           `json:"id"`
+	SourceType   string          `json:"source_type,omitempty"`
+	Source       string          `json:"source,omitempty"`
 	Name         string          `json:"name,omitempty"`
 	Target       string          `json:"target,omitempty"`
 	Enforcement  string          `json:"enforcement,omitempty"`
@@ -66,7 +68,9 @@ type requiredCheck struct {
 type branchRule struct {
 	Type       string           `json:"type"`
 	RulesetID  int64            `json:"ruleset_id"`
-	Parameters branchParameters `json:"parameters"`
+	SourceType string           `json:"ruleset_source_type,omitempty"`
+	Source     string           `json:"ruleset_source,omitempty"`
+	Parameters branchParameters `json:"parameters" strict:"optional"`
 }
 
 type branchParameterFields struct {
@@ -79,18 +83,24 @@ type branchParameterFields struct {
 	RequiredReviewers            []json.RawMessage `json:"required_reviewers,omitempty"`
 }
 
-type requiredSetRecord struct {
+type requiredSetIdentity struct {
 	Repo            string             `json:"repo"`
 	Profile         string             `json:"profile"`
 	DispatchAppID   *int64             `json:"dispatch_app_id,omitempty"`
 	Target          *requiredSetTarget `json:"target,omitempty"`
-	Ruleset         ruleset            `json:"ruleset"`
-	Before          json.RawMessage    `json:"before"`
 	BeforeTaken     *time.Time         `json:"before_taken,omitempty"`
 	RollbackStarted *time.Time         `json:"rollback_started,omitempty"`
-	MainRules       *[]branchRule      `json:"main_rules"`
-	MainProtection  *branchProtection  `json:"main_protection"`
 	CIWorkflow      workflowFile       `json:"ci_workflow"`
+}
+
+type requiredSetRecord struct {
+	requiredSetIdentity
+	Ruleset        ruleset           `json:"ruleset"`
+	Before         json.RawMessage   `json:"before"`
+	MainRules      *[]branchRule     `json:"main_rules"`
+	MainProtection *branchProtection `json:"main_protection"`
+
+	beforeRuleset ruleset
 }
 
 type branchProtection struct {
@@ -98,11 +108,11 @@ type branchProtection struct {
 	Message              string `json:"message,omitempty"`
 	Enabled              *bool  `json:"enabled,omitempty"`
 	RequiredStatusChecks *struct {
-		Contexts []string `json:"contexts"`
+		Contexts []string `json:"contexts" strict:"optional"`
 		Checks   []struct {
 			Context string `json:"context"`
 			AppID   *int64 `json:"app_id"`
-		} `json:"checks"`
+		} `json:"checks" strict:"optional"`
 	} `json:"required_status_checks,omitempty"`
 }
 

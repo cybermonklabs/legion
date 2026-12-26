@@ -37,16 +37,17 @@ func (r *result) judged(check func()) bool {
 }
 
 type subcommand struct {
-	name          string
-	description   string
-	flags         func(*flag.FlagSet, *options)
-	args          func(*options) error
-	liveArgs      func(*options, *flag.FlagSet) error
-	newRecord     func() any
-	collect       func(context.Context, *apiClient, options, any) error
-	prepareReplay func(any, options, *flag.FlagSet) error
-	check         func(any, options) result
-	failFirst     bool
+	name         string
+	description  string
+	flags        func(*flag.FlagSet, *options)
+	args         func(*options) error
+	liveArgs     func(*options, *flag.FlagSet) error
+	newRecord    func() any
+	collect      func(context.Context, *apiClient, options, any) error
+	decodeReplay func([]byte, any) (string, error)
+	prepare      func(any, options, *flag.FlagSet) error
+	check        func(any, options) result
+	failFirst    bool
 }
 
 func failingFirst(command subcommand) subcommand {
@@ -164,8 +165,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if o.fromFile != "" {
 		b, err := os.ReadFile(o.fromFile)
 		if err == nil {
-			err = json.Unmarshal(b, data)
-			if err == nil {
+			if command.decodeReplay != nil {
+				collection.ReadError, err = command.decodeReplay(b, data)
+				if err != nil {
+					_, _ = fmt.Fprintf(stderr, "UNKNOWN: %v\n", err)
+					return 3
+				}
+			} else if err = json.Unmarshal(b, data); err == nil {
 				err = json.Unmarshal(b, &collection)
 			}
 		}
@@ -173,14 +179,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintf(stderr, "UNKNOWN: cannot read recorded input: %v\n", err)
 			return 3
 		}
-		if command.prepareReplay != nil && collection.ReadError == "" {
-			if err := command.prepareReplay(data, o, fs); err != nil {
-				collection.ReadError = err.Error()
-			}
-		}
 	} else {
 		client := &apiClient{http: &http.Client{Timeout: requestTimeout}, github: strings.TrimRight(o.githubAPI, "/"), githubToken: os.Getenv("GH_TOKEN"), dispatch: strings.TrimRight(os.Getenv("DISPATCH_URL"), "/"), dispatchToken: os.Getenv("DISPATCH_TOKEN")}
 		if err := command.collect(ctx, client, o, data); err != nil {
+			collection.ReadError = err.Error()
+		}
+	}
+	if command.prepare != nil && collection.ReadError == "" {
+		if err := command.prepare(data, o, fs); err != nil {
 			collection.ReadError = err.Error()
 		}
 	}

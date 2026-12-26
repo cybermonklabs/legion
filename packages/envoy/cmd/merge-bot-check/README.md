@@ -79,7 +79,8 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `--before` names GitHub's JSON of the ruleset taken before the write
   (`gh api repos/OWNER/REPO/rulesets/RULESET_ID`). Its required checks must be the profile's
   starting set, `ci` or `merge-bot` under `cutover-rollback`, with `Dispatch verification` allowed.
-  A record with no required checks fails. The ruleset's required checks must be exactly that set with the profile's one change,
+  A record with an explicitly empty required-check list fails. A missing list gives UNKNOWN.
+  The ruleset's required checks must be exactly that set with the profile's one change,
   so a write that also drops or adds `Dispatch verification` fails. The record's name, target,
   enforcement, conditions and `bypass_actors` must equal the ruleset's, and so must each rule
   and each of its parameters, every parameter of the `pull_request` rule included, those this
@@ -143,8 +144,9 @@ Both help forms accept `-h` and exit successfully without reading an API.
   Any `branches`, `branches-ignore`, `paths` or `paths-ignore` filter fails, including an empty list.
   The check does not read filter patterns. A `pull_request` trigger or `types` the check cannot
   read gives UNKNOWN, and so does any other key under the trigger.
-  The check resolves YAML aliases and verifies that the recorded file has the selected path and ref,
-  and its text matches its Git blob hash. A live hash mismatch or YAML the check cannot read gives UNKNOWN.
+  The check resolves YAML aliases. The workflow's path and ref must match the selected file and
+  branch, and its text must match its Git blob hash. Missing or conflicting workflow evidence
+  and unreadable YAML give UNKNOWN.
 - `staging --ref-prefix <prefix> --since <time> --until <time>` judges a window of the GitHub
   tester instead of one run. It refuses `--run` and `--sha`, and needs `--since` before
   `--until`, each RFC 3339, and a prefix that ends in `/`. It lists the pushes from GitHub's
@@ -718,10 +720,14 @@ go run ./cmd/merge-bot-check required-set --from-file ruleset.json
 A record preserves the API facts and downloaded files the checker reads.
 The same checker evaluates live inputs and recorded inputs. A failed collection
 keeps its partial input and read error, so replay remains UNKNOWN.
-`required-set` replays the saved repository, profile and target.
-Any target flags supplied on replay must match the recording.
-A recording with a missing audit input gives UNKNOWN and names the missing field.
-Capture the audit again with `--record` if the file lacks its repository or target.
+`required-set` replays the saved repository, profile and target. Any target flags must match.
+The before and current ruleset IDs must match the selected ruleset. A repository-owned ruleset
+must name the saved repository, and a ruleset ID must name the same source wherever it appears.
+Replay rejects duplicate keys, case variants of known keys, and unknown keys in the recording
+envelope, target, or workflow descriptor. GitHub responses can carry additional fields.
+The audit keeps rule parameters so it can compare every parameter.
+Capture the audit again with `--record` if the file lacks an identity field such as its target
+or GitHub ruleset sources.
 Recordings can contain private repository or issue information. Files created
 by `--record` have mode 0600. Review their contents before sharing them.
 
@@ -736,8 +742,8 @@ but give `--record`, `--from-file` and `--job-minutes-file` as absolute paths.
 
 The five checker branches adopt the shared readers in `strict.go`, `read_dispatch.go`,
 `read_github.go`, `read_audit.go`, `read_objects.go`, `read_files.go` and `bind.go` when
-they rebase onto this foundation. The foundation wires the GitHub list reader into `staging`.
-That command, `private-names` and `required-set` still decode parts of their own records.
+they rebase onto this foundation. `staging` uses the GitHub list reader and `required-set` uses
+the shared strict decoder for replay.
 `decodeStrict[T](source, raw, closed)` returns the value and every gap between the bytes and `T`:
 
 - a field whose json tag holds no `omitempty` must be present, because the producer always serves

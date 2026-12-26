@@ -53,6 +53,11 @@ func replayRequiredSet(t *testing.T, r requiredSetRecord, raw func(map[string]an
 			t.Fatal(err)
 		}
 	}
+	return replayRequiredSetJSON(t, b, flags...)
+}
+
+func replayRequiredSetJSON(t *testing.T, b []byte, flags ...string) (int, string) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "record.json")
 	if err := os.WriteFile(path, b, 0o600); err != nil {
 		t.Fatal(err)
@@ -188,13 +193,13 @@ func TestRequiredSetFromFile(t *testing.T) {
 			*checks = slices.DeleteFunc(*checks, func(check requiredCheck) bool { return check.Context == "Dispatch verification" })
 		}, 1, "requires 0 approving reviews while the Dispatch check is not required"},
 		{"dispatch-verification-any-app", "stage-d-b", checkFrom("Dispatch verification", nil), 1, "Dispatch verification from any App, not only App 5341305"},
-		{"ruleset-other-id", "cutover", func(r *requiredSetRecord) { r.Ruleset.ID, (*r.MainRules)[0].RulesetID = 25817641, 25817641 }, 1, "holds ruleset 25817641, not 12331919"},
+		{"ruleset-other-id", "cutover", func(r *requiredSetRecord) { r.Ruleset.ID, (*r.MainRules)[0].RulesetID = 25817641, 25817641 }, 3, "ruleset.id: the record holds ruleset 25817641, not 12331919"},
 		{"ruleset-disabled", "cutover", func(r *requiredSetRecord) { r.Ruleset.Enforcement, r.MainRules = "disabled", &[]branchRule{} }, 1, "enforcement is disabled"},
 		{"ruleset-evaluate", "cutover", func(r *requiredSetRecord) { r.Ruleset.Enforcement, r.MainRules = "evaluate", &[]branchRule{} }, 1, "enforcement is evaluate"},
 		{"ruleset-no-enforcement", "cutover", func(r *requiredSetRecord) { r.Ruleset.Enforcement = "" }, 3, "records no enforcement"},
-		{"ruleset-empty", "cutover", func(r *requiredSetRecord) { r.Ruleset.Rules, r.MainRules = nil, &[]branchRule{} }, 3, "enumerated no rules"},
+		{"ruleset-empty", "cutover", func(r *requiredSetRecord) { r.Ruleset.Rules, r.MainRules = nil, &[]branchRule{} }, 3, "ruleset.rules"},
 		{"ruleset-no-required-checks", "cutover", withoutRule("required_status_checks"), 3, "enumerated no required checks"},
-		{"bypass-null", "cutover", func(r *requiredSetRecord) { r.Ruleset.BypassActors = nil }, 3, "ruleset bypass_actors is unreadable"},
+		{"bypass-null", "cutover", func(r *requiredSetRecord) { r.Ruleset.BypassActors = nil }, 3, "ruleset.bypass_actors"},
 		{"bypass-empty", "cutover", func(r *requiredSetRecord) { r.Ruleset.BypassActors = []bypassActor{} }, 1, "ruleset has 0 bypass actors, not exactly one"},
 		{"bypass-admin-pull-request", "cutover", withBypass(bypassActor{new(int64(5)), "RepositoryRole", "pull_request"}), 1, `ruleset bypass actor RepositoryRole 5 in mode "pull_request" is not RepositoryRole 5 in mode "always"`},
 		{"bypass-admin-always", "cutover", withBypass(bypassActor{new(int64(5)), "RepositoryRole", "always"}), 0, ""},
@@ -213,7 +218,7 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"main-unread", "cutover", func(r *requiredSetRecord) { r.MainRules = nil }, 3, "holds no rules for main"},
 		{"main-no-rules", "cutover", func(r *requiredSetRecord) { r.MainRules = &[]branchRule{} }, 1, "main lacks required check ci"},
 		{"main-other-ruleset", "cutover", func(r *requiredSetRecord) {
-			*r.MainRules = appendJSON(*r.MainRules, `{"type":"required_status_checks","ruleset_id":99,"parameters":{"required_status_checks":[{"context":"ci-ok","integration_id":15368}]}}`)
+			*r.MainRules = appendJSON(*r.MainRules, `{"type":"required_status_checks","ruleset_id":99,"ruleset_source_type":"Repository","ruleset_source":"acme/widgets","parameters":{"required_status_checks":[{"context":"ci-ok","integration_id":15368}]}}`)
 		}, 1, "main has a required_status_checks rule from ruleset 99"},
 		{"main-not-12331919", "cutover", func(r *requiredSetRecord) { (*r.MainRules)[0].RulesetID = 99 }, 1, "main has a deletion rule from ruleset 99"},
 		{"main-extra-check", "cutover", func(r *requiredSetRecord) {
@@ -221,10 +226,10 @@ func TestRequiredSetFromFile(t *testing.T) {
 			*checks = append(*checks, requiredCheck{Context: "unexpected-check", IntegrationID: new(githubActionsAppID)})
 		}, 1, "main has extra required check unexpected-check"},
 		{"main-merge-queue-other-ruleset", "cutover", func(r *requiredSetRecord) {
-			*r.MainRules = append(*r.MainRules, branchRule{Type: "merge_queue", RulesetID: 99})
+			*r.MainRules = append(*r.MainRules, branchRule{Type: "merge_queue", RulesetID: 99, SourceType: "Repository", Source: r.Repo})
 		}, 1, "main has a merge_queue rule from ruleset 99"},
 		{"main-workflows-rule", "cutover", func(r *requiredSetRecord) {
-			*r.MainRules = append(*r.MainRules, branchRule{Type: "workflows", RulesetID: 77})
+			*r.MainRules = append(*r.MainRules, branchRule{Type: "workflows", RulesetID: 77, SourceType: "Repository", Source: r.Repo})
 		}, 1, "main has a workflows rule from ruleset 77"},
 		{"protection-required-checks", "cutover", withProtection(`{"http_status":200,"required_status_checks":{"contexts":["ci-ok"],"checks":[{"context":"ci-ok","app_id":15368}]}}`), 1, "main's classic branch protection requires status checks ci-ok"},
 		{"protection-unreadable", "cutover", withProtection(`{"http_status":403,"message":"Resource not accessible by integration"}`), 3, "main's classic branch protection is unreadable: HTTP 403"},
@@ -238,7 +243,7 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"private-names-is-extra", "cutover", withCheck("private-names", githubActionsAppID), 1, "ruleset has extra required check private-names"},
 		{"ruleset-merge-queue", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules = appendJSON(r.Ruleset.Rules, `{"type":"merge_queue","parameters":{"max_entries_to_build":5,"max_entries_to_merge":10,"grouping_strategy":"HEADGREEN","merge_method":"SQUASH","min_entries_to_merge":1,"min_entries_to_merge_wait_minutes":0,"check_response_timeout_minutes":180}}`)
-			*r.MainRules = append(*r.MainRules, branchRule{Type: "merge_queue", RulesetID: cutoverRulesetID})
+			*r.MainRules = append(*r.MainRules, branchRule{Type: "merge_queue", RulesetID: cutoverRulesetID, SourceType: "Repository", Source: r.Repo})
 		}, 1, "ruleset 12331919 has a merge_queue rule"},
 		{"ruleset-strict", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "required_status_checks")].Parameters.StrictPolicy = new(true)
@@ -253,7 +258,7 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"ruleset-no-pull-request", "cutover", withoutRule("pull_request"), 1, "ruleset 12331919 has no pull_request rule"},
 		{"ruleset-merge-methods-null", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.AllowedMergeMethods = nil
-		}, 3, "ruleset 12331919's pull_request rule records no allowed_merge_methods"},
+		}, 3, "allowed_merge_methods"},
 		{"ruleset-approving-review-null", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = nil
 		}, 3, "ruleset 12331919's pull_request rule records no required_approving_review_count"},
@@ -282,9 +287,9 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"ci-alias-on-key", "cutover", withCI("run-name: &key on\n*key :\n  pull_request:\n" + stagingPush + ciJobs), 0, ""},
 		{"ci-merge-key", "cutover", withCI("jobs:\n  test:\n    strategy:\n      matrix:\n        events: &events {merge_group: {}}\non:\n  <<: *events\n  pull_request: {}"), 3, "merge key"},
 		{"ci-missing", "cutover", func(r *requiredSetRecord) { r.CIWorkflow = workflowFile{} }, 3, "holds no text"},
-		{"ci-other-path", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.Path = ".github/workflows/unrelated.yaml" }, 1, "holds .github/workflows/unrelated.yaml at main, not .github/workflows/ci.yaml at main"},
-		{"ci-other-ref", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.Ref = "refs/heads/not-main" }, 1, "holds .github/workflows/ci.yaml at refs/heads/not-main, not .github/workflows/ci.yaml at main"},
-		{"ci-sha-mismatch", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.SHA = "0000000000000000000000000000000000000001" }, 1, "text has git blob hash 6cf76a90494465bc909eefd83adb9aa64044bcdc, not its sha 0000000000000000000000000000000000000001"},
+		{"ci-other-path", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.Path = ".github/workflows/unrelated.yaml" }, 3, "holds .github/workflows/unrelated.yaml at main, not .github/workflows/ci.yaml at main"},
+		{"ci-other-ref", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.Ref = "refs/heads/not-main" }, 3, "holds .github/workflows/ci.yaml at refs/heads/not-main, not .github/workflows/ci.yaml at main"},
+		{"ci-sha-mismatch", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.SHA = "0000000000000000000000000000000000000001" }, 3, "whose git blob hash is 6cf76a90494465bc909eefd83adb9aa64044bcdc, not its sha 0000000000000000000000000000000000000001"},
 		{"ci-block-scalar", "cutover", withCI("on: |\n  merge_group\njobs: {}"), 3, "names an event as a block scalar"},
 		{"ci-no-triggers", "cutover", withCI("name: ci\njobs: {}"), 3, "has no on: key"},
 		{"ci-not-yaml", "cutover", withCI("on: [pull_request\njobs: {}"), 3, "not YAML"},
@@ -662,7 +667,7 @@ func TestRequiredSetReadsAnAbsentKeyAsUnknown(t *testing.T) {
 		raw   func(map[string]any)
 		fault string
 	}{
-		{"bypass-missing", withoutRulesetKey("bypass_actors"), "ruleset bypass_actors is unreadable"},
+		{"bypass-missing", withoutRulesetKey("bypass_actors"), "ruleset.bypass_actors"},
 		{"ruleset-strict-unrecorded", withoutParameter("required_status_checks", "strict_required_status_checks_policy"), "ruleset 12331919 records no strict_required_status_checks_policy"},
 		{"ruleset-merge-methods-unrecorded", withoutParameter("pull_request", "allowed_merge_methods"), "ruleset 12331919's pull_request rule records no allowed_merge_methods"},
 		{"ruleset-approving-review-unrecorded", withoutParameter("pull_request", "required_approving_review_count"), "ruleset 12331919's pull_request rule records no required_approving_review_count"},
@@ -810,8 +815,10 @@ func operatorRequiredSetRecord(t *testing.T) requiredSetRecord {
 		CIAppID: ciApp, MergeBotAppID: mergeBotApp,
 	}
 	fixture.Ruleset.ID = rulesetID
+	fixture.Ruleset.Source = fixture.Repo
 	for i := range *fixture.MainRules {
 		(*fixture.MainRules)[i].RulesetID = rulesetID
+		(*fixture.MainRules)[i].Source = fixture.Repo
 	}
 	checkFrom("merge-bot", new(mergeBotApp))(&fixture)
 	var before ruleset
@@ -819,6 +826,7 @@ func operatorRequiredSetRecord(t *testing.T) requiredSetRecord {
 		t.Fatal(err)
 	}
 	before.ID = rulesetID
+	before.Source = fixture.Repo
 	for i := range before.Rules {
 		for j := range before.Rules[i].Parameters.RequiredChecks {
 			check := &before.Rules[i].Parameters.RequiredChecks[j]
@@ -1078,4 +1086,95 @@ func TestRequiredSetRerecordKeepsReplayInputs(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code = run(t.Context(), []string{"required-set", "--from-file", record, "--ruleset-id", "7462"}, &stdout, &stderr)
 	checkResult(t, want, code, stdout.String()+stderr.String())
+}
+
+func TestRequiredSetReplayBindsIdentityBeforeVerdict(t *testing.T) {
+	t.Parallel()
+	fixture, err := os.ReadFile("testdata/required-set/profile-cutover.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	withMember := func(data []byte, member string) []byte {
+		return []byte(strings.TrimSuffix(strings.TrimSpace(string(data)), "}") + "," + member + "}")
+	}
+	fixture = withMember(fixture, `"target":{"ruleset_id":12331919,"branch":"main","workflow":".github/workflows/ci.yaml","ci_app_id":15368,"merge_bot_app_id":5341240}`)
+
+	code, output := replayRequiredSetJSON(t, fixture)
+	t.Logf("intact: exit=%d\n%s", code, output)
+	checkResult(t, fixtureCase{"intact", 0, "ruleset: 12331919 on main (cybermonklabs/legion)"}, code, output)
+
+	t.Run("new-github-payload-fields", func(t *testing.T) {
+		var fields map[string]any
+		if err := json.Unmarshal(fixture, &fields); err != nil {
+			t.Fatal(err)
+		}
+		for _, payload := range []any{
+			fields["ruleset"], fields["before"], fields["main_rules"].([]any)[0], fields["main_protection"],
+		} {
+			payload.(map[string]any)["future_github_field"] = map[string]any{"value": true}
+		}
+		data, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, output := replayRequiredSetJSON(t, data)
+		t.Logf("exit=%d\n%s", code, output)
+		checkResult(t, fixtureCase{"new GitHub payload fields", 0, "ruleset: 12331919 on main (cybermonklabs/legion)"}, code, output)
+	})
+
+	for _, tc := range []struct {
+		name, field string
+		edit        func(map[string]any)
+		member      string
+	}{
+		{name: "missing-workflow-path", field: "ci_workflow.path", edit: func(m map[string]any) { delete(m["ci_workflow"].(map[string]any), "path") }},
+		{name: "missing-workflow-ref", field: "ci_workflow.ref", edit: func(m map[string]any) { delete(m["ci_workflow"].(map[string]any), "ref") }},
+		{name: "missing-workflow-sha", field: "ci_workflow.sha", edit: func(m map[string]any) { delete(m["ci_workflow"].(map[string]any), "sha") }},
+		{name: "missing-before-id", field: "before.id", edit: func(m map[string]any) { delete(m["before"].(map[string]any), "id") }},
+		{name: "missing-branch-ruleset-id", field: "main_rules[0].ruleset_id", edit: func(m map[string]any) { delete(m["main_rules"].([]any)[0].(map[string]any), "ruleset_id") }},
+		{name: "missing-before-checks", field: "required_status_checks", edit: setParameter("before", "required_status_checks", "required_status_checks", nil)},
+		{name: "other-repository", field: "ruleset.source", edit: func(m map[string]any) { m["repo"] = "acme/widgets" }},
+		{name: "missing-current-source", field: "ruleset.source", edit: withoutRulesetKey("source")},
+		{name: "empty-before-source", field: "before.source", edit: func(m map[string]any) { m["before"].(map[string]any)["source"] = "" }},
+		{name: "other-before-source", field: "before.source", edit: func(m map[string]any) { m["before"].(map[string]any)["source"] = "acme/widgets" }},
+		{name: "null-branch-source", field: "main_rules[0].ruleset_source", edit: func(m map[string]any) {
+			m["main_rules"].([]any)[0].(map[string]any)["ruleset_source"] = nil
+		}},
+		{name: "non-string-branch-source-type", field: "main_rules[0].ruleset_source_type", edit: func(m map[string]any) {
+			m["main_rules"].([]any)[0].(map[string]any)["ruleset_source_type"] = 1
+		}},
+		{name: "conflicting-source-for-same-id", field: "main_rules[0].ruleset_source_type", edit: func(m map[string]any) {
+			rule := m["main_rules"].([]any)[0].(map[string]any)
+			rule["ruleset_source_type"], rule["ruleset_source"] = "Organization", "cybermonklabs"
+		}},
+		{name: "case-folded-repo", field: "Repo", member: `"Repo":"acme/widgets"`},
+		{name: "repeated-repo", field: "repo", member: `"repo":"acme/widgets"`},
+		{name: "unknown-top-level-key", field: "extra", member: `"extra":true`},
+		{name: "unknown-target-key", field: "target.extra", edit: func(m map[string]any) { m["target"].(map[string]any)["extra"] = true }},
+		{name: "case-folded-before-id", field: "before.ID", edit: func(m map[string]any) { m["before"].(map[string]any)["ID"] = 99 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var data []byte
+			if tc.edit == nil {
+				data = withMember(fixture, tc.member)
+			} else {
+				var fields map[string]any
+				if err := json.Unmarshal(fixture, &fields); err != nil {
+					t.Fatal(err)
+				}
+				tc.edit(fields)
+				var err error
+				data, err = json.Marshal(fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			code, output := replayRequiredSetJSON(t, data)
+			t.Logf("exit=%d\n%s", code, output)
+			checkResult(t, fixtureCase{tc.name, 3, tc.field}, code, output)
+			if strings.Contains(output, "FAIL:") || strings.Contains(output, "ruleset:") || !strings.Contains(output, "UNKNOWN:") {
+				t.Fatalf("an unbound recording produced a verdict or target summary: %s", output)
+			}
+		})
+	}
 }

@@ -961,8 +961,12 @@ retains the collected evidence, including an unsuccessful check.
   `--workflow`, `--ci-app-id` and `--merge-bot-app-id`. `--branch` defaults to the repository's
   default branch, and `--ruleset-id` defaults to the ID in the before record.
   The summary and recording use GitHub's canonical repository name and identify the expected App IDs.
-  Replay refuses missing audit inputs and conflicting target flags.
-  Run the live audit again with `--record` when an older recording lacks its target.
+  Replay returns UNKNOWN for missing or inconsistent identity evidence, ambiguous keys,
+  unknown keys in the recording envelope, target, or workflow descriptor, and conflicting target flags.
+  GitHub can add fields to its responses. Its repository-owned rulesets must name
+  the recorded repository, the before and current rulesets must have the selected ID, and the
+  recorded workflow must match the selected branch and path. Capture complete evidence with
+  `--record` if an older recording lacks its target or ruleset sources.
   `cutover` checks that the write replaced `ci` with `merge-bot` and that the workflow's push trigger
   for `automation/merge-bot/**` stays. `trigger-removed` checks the same
   change, with no push trigger. `cutover-rollback`: the write replaced `merge-bot` with `ci`, and

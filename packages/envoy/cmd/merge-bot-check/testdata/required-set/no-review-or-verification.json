@@ -4,6 +4,8 @@
   "dispatch_app_id": 5341305,
   "ruleset": {
     "id": 12331919,
+    "source_type": "Repository",
+    "source": "acme/widgets",
     "bypass_actors": [
       {
         "actor_id": 5,
@@ -62,6 +64,8 @@
   },
   "before": {
     "id": 12331919,
+    "source_type": "Repository",
+    "source": "acme/widgets",
     "bypass_actors": [
       {
         "actor_id": 5,
@@ -122,19 +126,19 @@
     {
       "type": "deletion",
       "ruleset_source_type": "Repository",
-      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_source": "acme/widgets",
       "ruleset_id": 12331919
     },
     {
       "type": "non_fast_forward",
       "ruleset_source_type": "Repository",
-      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_source": "acme/widgets",
       "ruleset_id": 12331919
     },
     {
       "type": "required_status_checks",
       "ruleset_source_type": "Repository",
-      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_source": "acme/widgets",
       "ruleset_id": 12331919,
       "parameters": {
         "required_status_checks": [
@@ -149,13 +153,13 @@
     {
       "type": "required_linear_history",
       "ruleset_source_type": "Repository",
-      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_source": "acme/widgets",
       "ruleset_id": 12331919
     },
     {
       "type": "pull_request",
       "ruleset_source_type": "Repository",
-      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_source": "acme/widgets",
       "ruleset_id": 12331919,
       "parameters": {
         "required_approving_review_count": 0,

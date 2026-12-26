@@ -36,8 +36,8 @@ The bypass list passes only with exactly one entry, RepositoryRole 5 (actor_type
 Every rule GitHub applies to the branch must come from the selected ruleset. The rules and all their parameters must match that ruleset. A rule from any other ruleset fails, as do merge_queue and workflows rules.
 Classic branch protection must require no status check. A 404 "Branch not protected" or a disabled protection is none, and any other answer but a 200 is UNKNOWN.
 The pull-request workflow must trigger on pull_request. Under cutover, cutover-rollback and cutover-rollback-unwritten it also triggers on pushes to automation/merge-bot/**, with branches: ['automation/merge-bot/**'] as the push trigger's whole filter. The merge bot judges the run of each group it pushes there, so a missing staging trigger fails, as does a push trigger for any other branch, tag or path. Under trigger-removed any push trigger fails. GitHub lists a skipped job in a run and the bot judges a staging run only when it lists ci alone, so ci is the one job. ci waits for no job and runs on every staging push and every pull request that is ready for review, at each of its heads. Under the name ci, or with no name, it has no if, and its pull_request types include opened, synchronize and reopened (GitHub's default when types is left out). To skip a draft, the job must use the name ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}, which GitHub evaluates only when the job runs, with if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft, and types that also include ready_for_review, since a draft marked ready with no new commit starts only a ready_for_review run. Any other if fails. GitHub reports a skipped job as a passing check, so the draft if under the name ci fails, and so does the draft name with any other if. A pull_request filter applies to the whole workflow, and ci must run for every pull request into the selected branch, so any branches, branches-ignore, paths or paths-ignore filter fails. The check does not read filter patterns. A pull_request trigger or types the check cannot read is UNKNOWN, as is any other key under the trigger.
-The checker resolves YAML aliases. A record with another file or ref, or text whose Git blob hash is not its sha, fails. A live read whose text and sha differ is UNKNOWN, as is an unreadable workflow.
-Evidence includes the GitHub ruleset, the before record, the branch's rules and classic protection, and the workflow at that branch. The audit uses GitHub's canonical repository name. Replay requires the recorded audit inputs and rejects conflicting target flags. Run the live audit with --record again if the recording lacks its repository or target.`,
+The checker resolves YAML aliases. A recording with no workflow path, ref, or blob hash is UNKNOWN. The workflow must come from the selected path and branch, and its text must match its Git blob hash.
+Evidence includes the GitHub ruleset, the before record, the branch's rules and classic protection, and the workflow at that branch. The audit uses GitHub's canonical repository name and checks the sources GitHub reports for repository-owned rulesets. Replay refuses ambiguous keys, unknown fields in the recording envelope, target or workflow descriptor, and conflicting target flags. GitHub responses may contain additional fields. Use --record to capture complete evidence for the current GitHub state.`,
 		collectRequiredSet, checkRequiredSet)
 	command.flags = func(fs *flag.FlagSet, o *options) {
 		fs.StringVar(&o.profile, "profile", "", "the required-set profile, one of "+requiredSetProfileNames())
@@ -56,7 +56,8 @@ Evidence includes the GitHub ruleset, the before record, the branch's rules and 
 		}
 		return nil
 	}
-	command.prepareReplay = prepareRequiredSetReplay
+	command.decodeReplay = decodeRequiredSetReplay
+	command.prepare = prepareRequiredSet
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
 		profile, known := requiredSetProfiles[o.profile]
 		switch {
@@ -114,8 +115,84 @@ func (target *requiredSetTarget) readRulesetID(before json.RawMessage) error {
 	return nil
 }
 
-func prepareRequiredSetReplay(data any, _ options, fs *flag.FlagSet) error {
+func decodeRequiredSetReplay(raw []byte, dst any) (string, error) {
+	// The recording has a closed envelope. GitHub owns the response shapes inside it
+	// and can add fields without changing the parts of the evidence this audit reads.
+	recording, missing := decodeStrict[struct {
+		requiredSetIdentity
+		Ruleset        json.RawMessage `json:"ruleset"`
+		Before         json.RawMessage `json:"before"`
+		MainRules      json.RawMessage `json:"main_rules"`
+		MainProtection json.RawMessage `json:"main_protection"`
+		ReadError      string          `json:"read_error,omitempty"`
+	}]("recording", raw, true)
+	if recording.ReadError == "" {
+		if err := requiredSetShapeError(missing); err != nil {
+			return "", err
+		}
+	}
+	rules, rulesGaps := decodeRequiredSetObservation[ruleset]("ruleset", recording.Ruleset)
+	branch, branchGaps := decodeRequiredSetObservation[*[]branchRule]("main_rules", recording.MainRules)
+	protection, protectionGaps := decodeRequiredSetObservation[*branchProtection]("main_protection", recording.MainProtection)
+	if recording.ReadError == "" {
+		for _, problems := range []gaps{rulesGaps, branchGaps, protectionGaps} {
+			if err := requiredSetShapeError(problems); err != nil {
+				return "", err
+			}
+		}
+	}
+	*dst.(*requiredSetRecord) = requiredSetRecord{
+		requiredSetIdentity: recording.requiredSetIdentity,
+		Ruleset:             rules,
+		Before:              recording.Before,
+		MainRules:           branch,
+		MainProtection:      protection,
+	}
+	return recording.ReadError, nil
+}
+
+func decodeRequiredSetObservation[T any](field string, raw json.RawMessage) (T, gaps) {
+	read, problems := decodeStrict[T]("recording", raw, false)
+	for i, problem := range problems {
+		if problem.path == "" {
+			problems[i].path = field
+		} else {
+			problems[i].path = jsonMemberPath([]string{field, problem.path})
+		}
+	}
+	return read, problems
+}
+
+func requiredSetShapeError(problems gaps) error {
+	if len(problems) == 0 {
+		return nil
+	}
+	if i := slices.IndexFunc(problems, func(g gap) bool { return g.ambiguous }); i >= 0 {
+		return fmt.Errorf("%s %q %s", problems[i].source, problems[i].path, problems[i].reason)
+	}
+	first := problems[0]
+	switch {
+	case first.path == "":
+		return fmt.Errorf("%s %s", first.source, first.reason)
+	case first.reason == "is absent":
+		return fmt.Errorf("%s is missing %s", first.source, first.path)
+	default:
+		return fmt.Errorf("%s %q %s", first.source, first.path, first.reason)
+	}
+}
+
+func prepareRequiredSet(data any, o options, fs *flag.FlagSet) error {
 	record := data.(*requiredSetRecord)
+	if err := record.bindRequiredSet(); err != nil {
+		return err
+	}
+	if o.fromFile != "" {
+		return record.checkReplayFlags(fs)
+	}
+	return nil
+}
+
+func (record *requiredSetRecord) checkTarget() error {
 	target := record.Target
 	switch {
 	case record.Repo == "":
@@ -137,9 +214,11 @@ func prepareRequiredSetReplay(data any, _ options, fs *flag.FlagSet) error {
 	case target.MergeBotAppID == 0:
 		return errors.New("recording is missing target.merge_bot_app_id")
 	}
-	if err := target.checkInputs(); err != nil {
-		return err
-	}
+	return target.checkInputs()
+}
+
+func (record *requiredSetRecord) checkReplayFlags(fs *flag.FlagSet) error {
+	target := record.Target
 	supplied := make(map[string]string)
 	fs.Visit(func(f *flag.Flag) { supplied[f.Name] = f.Value.String() })
 	if repo, explicit := supplied["repo"]; explicit && !strings.EqualFold(repo, record.Repo) {
@@ -155,6 +234,165 @@ func prepareRequiredSetReplay(data any, _ options, fs *flag.FlagSet) error {
 		if value, explicit := supplied[flag.name]; explicit && value != flag.recorded {
 			return fmt.Errorf("--%s=%q differs from recorded %q", flag.name, value, flag.recorded)
 		}
+	}
+	return nil
+}
+
+func (record *requiredSetRecord) bindRequiredSet() error {
+	if err := record.checkTarget(); err != nil {
+		return err
+	}
+	target := record.Target
+	profile, known := requiredSetProfiles[record.Profile]
+	switch {
+	case !known:
+		return fmt.Errorf("the record names the profile %q, not one of %s", record.Profile, requiredSetProfileNames())
+	case profile.unwritten && record.BeforeTaken == nil:
+		return errors.New("recording is missing before_taken (--before-taken)")
+	case profile.unwritten && record.RollbackStarted == nil:
+		return errors.New("recording is missing rollback_started (--rollback-started)")
+	case len(record.Ruleset.Rules) == 0:
+		return errors.New("ruleset enumerated no rules")
+	case record.Ruleset.ID <= 0:
+		return errors.New("recording is missing a positive ruleset.id")
+	case record.Ruleset.ID != target.RulesetID:
+		return fmt.Errorf("ruleset.id: the record holds ruleset %d, not %d (target.ruleset_id)", record.Ruleset.ID, target.RulesetID)
+	case record.MainRules == nil:
+		return fmt.Errorf("main_rules: the record holds no rules for %s", target.Branch)
+	}
+
+	before, err := record.readBefore()
+	if err != nil {
+		return err
+	}
+	if err := record.bindRulesetSources(before); err != nil {
+		return err
+	}
+	if err := record.bindWorkflow(); err != nil {
+		return err
+	}
+	if record.DispatchAppID == nil {
+		if requiresVerificationAnywhere(record, before) {
+			return fmt.Errorf("recording is missing dispatch_app_id (DISPATCH_APP_ID for %s)", checknames.DispatchVerificationCheck)
+		}
+	} else if *record.DispatchAppID <= 0 {
+		return fmt.Errorf("the record's dispatch_app_id %d is not an App id", *record.DispatchAppID)
+	}
+	record.beforeRuleset = before
+	return nil
+}
+
+func (record *requiredSetRecord) readBefore() (ruleset, error) {
+	id := record.Target.RulesetID
+	if len(record.Before) == 0 || string(record.Before) == "null" {
+		return ruleset{}, fmt.Errorf("the record holds no --before record of ruleset %d", id)
+	}
+	before, problems := decodeRequiredSetObservation[ruleset]("before", record.Before)
+	if err := requiredSetShapeError(problems); err != nil {
+		return ruleset{}, err
+	}
+	switch {
+	case before.ID <= 0:
+		return ruleset{}, errors.New("recording is missing a positive before.id")
+	case before.ID != id:
+		return ruleset{}, fmt.Errorf("before.id: the --before record holds ruleset %d, not %d (target.ruleset_id)", before.ID, id)
+	case len(before.Rules) == 0:
+		return ruleset{}, fmt.Errorf("the --before record of ruleset %d enumerated no rules", id)
+	}
+	for i, rule := range before.Rules {
+		if rule.Type == "required_status_checks" && rule.Parameters.RequiredChecks == nil {
+			return ruleset{}, fmt.Errorf("recording is missing before.rules[%d].parameters.required_status_checks", i)
+		}
+	}
+	return before, nil
+}
+
+type rulesetSource struct{ kind, name string }
+
+func (s rulesetSource) matches(other rulesetSource) bool {
+	return s.kind == other.kind && strings.EqualFold(s.name, other.name)
+}
+
+func (s rulesetSource) check(repo, kindField, nameField string) error {
+	if strings.TrimSpace(s.name) == "" {
+		return fmt.Errorf("recording is missing %s", nameField)
+	}
+	switch s.kind {
+	case "Repository":
+		if !strings.EqualFold(s.name, repo) {
+			return fmt.Errorf("%s %q differs from recorded repo %q", nameField, s.name, repo)
+		}
+	case "Organization":
+		owner, _, _ := strings.Cut(repo, "/")
+		if !strings.EqualFold(s.name, owner) {
+			return fmt.Errorf("%s %q differs from the owner of recorded repo %q", nameField, s.name, repo)
+		}
+	case "Enterprise":
+		// Enterprise ruleset sources name the enterprise, not a repository or organization.
+	case "":
+		return fmt.Errorf("recording is missing %s", kindField)
+	default:
+		return fmt.Errorf("%s has unknown ruleset source type %q", kindField, s.kind)
+	}
+	return nil
+}
+
+func (record *requiredSetRecord) bindRulesetSources(before ruleset) error {
+	current := rulesetSource{record.Ruleset.SourceType, record.Ruleset.Source}
+	if err := current.check(record.Repo, "ruleset.source_type", "ruleset.source"); err != nil {
+		return err
+	}
+	old := rulesetSource{before.SourceType, before.Source}
+	if err := old.check(record.Repo, "before.source_type", "before.source"); err != nil {
+		return err
+	}
+	if !old.matches(current) {
+		return fmt.Errorf("before.source_type and before.source name %s %q while ruleset.source_type and ruleset.source name %s %q for ruleset %d",
+			old.kind, old.name, current.kind, current.name, before.ID)
+	}
+
+	// A branch rule from a different, identified ruleset is evidence for the policy check.
+	// Rows that name the same ruleset ID must agree on its origin.
+	sources := map[int64]rulesetSource{record.Ruleset.ID: current}
+	for i, rule := range *record.MainRules {
+		at := fmt.Sprintf("main_rules[%d]", i)
+		if rule.RulesetID <= 0 {
+			return fmt.Errorf("recording is missing a positive %s.ruleset_id", at)
+		}
+		if strings.TrimSpace(rule.Type) == "" {
+			return fmt.Errorf("recording is missing %s.type", at)
+		}
+		source := rulesetSource{rule.SourceType, rule.Source}
+		if err := source.check(record.Repo, at+".ruleset_source_type", at+".ruleset_source"); err != nil {
+			return err
+		}
+		if seen, ok := sources[rule.RulesetID]; ok && !source.matches(seen) {
+			return fmt.Errorf("%s.ruleset_source_type and %s.ruleset_source name %s %q while another observation names %s %q for ruleset %d",
+				at, at, source.kind, source.name, seen.kind, seen.name, rule.RulesetID)
+		}
+		sources[rule.RulesetID] = source
+	}
+	return nil
+}
+
+func (record *requiredSetRecord) bindWorkflow() error {
+	w := record.CIWorkflow
+	target := record.Target
+	switch {
+	case strings.TrimSpace(w.Text) == "":
+		return fmt.Errorf("ci_workflow.text: the record holds no text for %s", target.Workflow)
+	case strings.TrimSpace(w.Path) == "":
+		return errors.New("recording is missing ci_workflow.path")
+	case strings.TrimSpace(w.Ref) == "":
+		return errors.New("recording is missing ci_workflow.ref")
+	case strings.TrimSpace(w.SHA) == "":
+		return errors.New("recording is missing ci_workflow.sha")
+	case w.Path != target.Workflow || w.Ref != target.Branch:
+		return fmt.Errorf("ci_workflow.path and ci_workflow.ref: the record holds %s at %s, not %s at %s",
+			w.Path, w.Ref, target.Workflow, target.Branch)
+	}
+	if blob := gitBlobSHA(w.Text); blob != w.SHA {
+		return fmt.Errorf("ci_workflow.sha: recorded %s at %s whose git blob hash is %s, not its sha %s", w.Path, w.Ref, blob, w.SHA)
 	}
 	return nil
 }
@@ -197,23 +435,23 @@ func requiredSetProfileNames() string {
 
 type rulesetEntry struct {
 	Type       string         `json:"type"`
-	Parameters ruleParameters `json:"parameters"`
+	Parameters ruleParameters `json:"parameters" strict:"optional"`
 }
 
 type ruleParameters struct {
-	RequiredChecks               []requiredCheck `json:"required_status_checks"`
-	StrictPolicy                 *bool           `json:"strict_required_status_checks_policy"`
-	AllowedMergeMethods          []string        `json:"allowed_merge_methods"`
-	RequiredApprovingReviewCount *int            `json:"required_approving_review_count"`
-	RequireCodeOwnerReview       *bool           `json:"require_code_owner_review"`
-	RequireLastPushApproval      *bool           `json:"require_last_push_approval"`
-	MaxBuild                     *int            `json:"max_entries_to_build"`
-	MaxMerge                     *int            `json:"max_entries_to_merge"`
-	GroupingStrategy             *string         `json:"grouping_strategy"`
-	MergeMethod                  *string         `json:"merge_method"`
-	MinMerge                     *int            `json:"min_entries_to_merge"`
-	MinWaitMinutes               *int            `json:"min_entries_to_merge_wait_minutes"`
-	CheckTimeoutMinutes          *int            `json:"check_response_timeout_minutes"`
+	RequiredChecks               []requiredCheck `json:"required_status_checks" strict:"optional"`
+	StrictPolicy                 *bool           `json:"strict_required_status_checks_policy" strict:"optional"`
+	AllowedMergeMethods          []string        `json:"allowed_merge_methods" strict:"optional"`
+	RequiredApprovingReviewCount *int            `json:"required_approving_review_count" strict:"optional"`
+	RequireCodeOwnerReview       *bool           `json:"require_code_owner_review" strict:"optional"`
+	RequireLastPushApproval      *bool           `json:"require_last_push_approval" strict:"optional"`
+	MaxBuild                     *int            `json:"max_entries_to_build" strict:"optional"`
+	MaxMerge                     *int            `json:"max_entries_to_merge" strict:"optional"`
+	GroupingStrategy             *string         `json:"grouping_strategy" strict:"optional"`
+	MergeMethod                  *string         `json:"merge_method" strict:"optional"`
+	MinMerge                     *int            `json:"min_entries_to_merge" strict:"optional"`
+	MinWaitMinutes               *int            `json:"min_entries_to_merge_wait_minutes" strict:"optional"`
+	CheckTimeoutMinutes          *int            `json:"check_response_timeout_minutes" strict:"optional"`
 	read                         map[string]json.RawMessage
 }
 
@@ -410,9 +648,6 @@ func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *require
 		return fmt.Errorf("%s on %s is not valid base64", target.Workflow, target.Branch)
 	}
 	r.CIWorkflow = workflowFile{Path: file.Path, Ref: target.Branch, SHA: file.SHA, Text: string(text)}
-	if blob := gitBlobSHA(r.CIWorkflow.Text); blob != file.SHA {
-		return fmt.Errorf("GitHub sent %s on %s whose git blob hash is %s, not its sha %s", target.Workflow, target.Branch, blob, file.SHA)
-	}
 	return nil
 }
 
@@ -437,9 +672,6 @@ func gitBlobSHA(text string) string {
 }
 
 func requiredContexts(rules ruleset) ([]string, error) {
-	if rules.ID == 0 || len(rules.Rules) == 0 {
-		return nil, fmt.Errorf("ruleset enumerated no rules")
-	}
 	var contexts []string
 	for _, rule := range rules.Rules {
 		if rule.Type == "required_status_checks" {
@@ -456,33 +688,12 @@ func requiredContexts(rules ruleset) ([]string, error) {
 
 func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	var out result
-	profile, known := requiredSetProfiles[r.Profile]
-	if !known {
-		out.unread("the record names the profile %q, not one of %s", r.Profile, requiredSetProfileNames())
-		return out
-	}
-	if profile.unwritten {
-		switch {
-		case r.BeforeTaken == nil:
-			out.unread("recording is missing before_taken (--before-taken)")
-			return out
-		case r.RollbackStarted == nil:
-			out.unread("recording is missing rollback_started (--rollback-started)")
-			return out
-		}
-	}
+	profile := requiredSetProfiles[r.Profile]
 	var dispatchApp int64
 	dispatchAppInput := "unset"
 	if r.DispatchAppID != nil {
 		dispatchApp = *r.DispatchAppID
-		if dispatchApp <= 0 {
-			out.unread("the record's dispatch_app_id %d is not an App id", dispatchApp)
-			return out
-		}
 		dispatchAppInput = strconv.FormatInt(dispatchApp, 10)
-	} else if requiresVerificationAnywhere(r) {
-		out.unread("recording is missing dispatch_app_id (DISPATCH_APP_ID for %s)", checknames.DispatchVerificationCheck)
-		return out
 	}
 	contexts, err := requiredContexts(r.Ruleset)
 	if err != nil {
@@ -493,8 +704,6 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	out.summary = append(out.summary, fmt.Sprintf("ruleset: %d on %s (%s)", target.RulesetID, target.Branch, r.Repo),
 		"profile: "+r.Profile, "workflow: "+target.Workflow, "required checks: "+strings.Join(contexts, ", "))
 	switch {
-	case r.Ruleset.ID != target.RulesetID:
-		out.fail("the record holds ruleset %d, not %d", r.Ruleset.ID, target.RulesetID)
 	case r.Ruleset.Enforcement == "":
 		out.unread("ruleset %d records no enforcement", target.RulesetID)
 	case r.Ruleset.Enforcement != "active":
@@ -511,19 +720,7 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	target.checkRulesetSettings(&out, r.Ruleset, rulesetRequiresVerification && branchRequiresVerification)
 	checkBypassActors(&out, r.Ruleset)
 	target.checkBranchProtection(&out, r.MainProtection)
-	target.checkBefore(&out, r, profile, dispatchApp)
-	blob := gitBlobSHA(r.CIWorkflow.Text)
-	switch {
-	case strings.TrimSpace(r.CIWorkflow.Text) == "":
-		out.unread("%s: the record holds no text", target.Workflow)
-		return out
-	case r.CIWorkflow.Path != target.Workflow || r.CIWorkflow.Ref != target.Branch:
-		out.fail("the record holds %s at %s, not %s at %s", r.CIWorkflow.Path, r.CIWorkflow.Ref, target.Workflow, target.Branch)
-		return out
-	case blob != r.CIWorkflow.SHA:
-		out.fail("the record's %s text has git blob hash %s, not its sha %s", target.Workflow, blob, r.CIWorkflow.SHA)
-		return out
-	}
+	target.checkBefore(&out, r, r.beforeRuleset, profile, dispatchApp)
 	top, workflowErr := readWorkflow(r.CIWorkflow.Text)
 	var triggers []string
 	var triggerConfig map[string]*yaml.Node
@@ -543,24 +740,7 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	return out
 }
 
-func (target requiredSetTarget) checkBefore(out *result, r *requiredSetRecord, profile requiredSetProfile, dispatchApp int64) {
-	if len(r.Before) == 0 || string(r.Before) == "null" {
-		out.unread("the record holds no --before record of ruleset %d", target.RulesetID)
-		return
-	}
-	var before ruleset
-	if err := json.Unmarshal(r.Before, &before); err != nil {
-		out.unread("the --before record is not a ruleset: %v", err)
-		return
-	}
-	switch {
-	case before.ID != target.RulesetID:
-		out.fail("the --before record holds ruleset %d, not %d", before.ID, target.RulesetID)
-		return
-	case len(before.Rules) == 0:
-		out.unread("the --before record of ruleset %d enumerated no rules", target.RulesetID)
-		return
-	}
+func (target requiredSetTarget) checkBefore(out *result, r *requiredSetRecord, before ruleset, profile requiredSetProfile, dispatchApp int64) {
 	change := intendedChange(profile)
 	fields := []struct {
 		name     string
@@ -649,12 +829,8 @@ func requiredChecksOf(rules ruleset) []requiredCheck {
 	return checks
 }
 
-func requiresVerificationAnywhere(r *requiredSetRecord) bool {
-	checks := requiredChecksOf(r.Ruleset)
-	var before ruleset
-	if json.Unmarshal(r.Before, &before) == nil {
-		checks = append(checks, requiredChecksOf(before)...)
-	}
+func requiresVerificationAnywhere(r *requiredSetRecord, before ruleset) bool {
+	checks := append(requiredChecksOf(r.Ruleset), requiredChecksOf(before)...)
 	if r.MainRules != nil {
 		for _, rule := range *r.MainRules {
 			checks = append(checks, rule.Parameters.RequiredChecks...)
@@ -801,10 +977,6 @@ func (target requiredSetTarget) checkRulesetSettings(out *result, rules ruleset,
 }
 
 func (target requiredSetTarget) checkBranchRules(out *result, rules *[]branchRule, recorded ruleset, want map[string]cutoverCheck, dispatchApp int64) bool {
-	if rules == nil {
-		out.unread("the record holds no rules for %s", target.Branch)
-		return false
-	}
 	rulesetIDs := make(map[int64]struct{})
 	var checks []requiredCheck
 	fromRuleset := map[string][]branchRule{}

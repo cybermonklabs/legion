@@ -4,8 +4,9 @@ body: |-
   GitHub App IDs from flags. The branch defaults to the repository's default branch and the
   ruleset ID defaults to the ID in `--before`. The summary names the selected ruleset, branch,
   workflow and App IDs, and identifies the repository by the name GitHub returns. Replay uses
-  the recorded target and reports UNKNOWN for missing inputs or conflicting flags.
-  Run the live audit with `--record` to replace an older recording without a target.
+  the recorded target and reports UNKNOWN when identity evidence is incomplete, ambiguous
+  or inconsistent, or when a target flag conflicts with the recording. Capture complete
+  evidence with `--record` if an older recording lacks its target or ruleset sources.
 time: 2026-12-26T03:05:26.046813471Z
 custom:
     Issue: INFRA-7964
