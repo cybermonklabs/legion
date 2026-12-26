@@ -8,6 +8,7 @@ import (
 )
 
 const claimsOverVersion = 20261225235304
+const openCheckClaimsOverVersion = 20261226121259
 
 func TestTheUpgradeQueuesEveryRetiredClaimAndLaunchesEveryUncertainOne(t *testing.T) {
 	t.Parallel()
@@ -111,9 +112,19 @@ func TestAQueuedCheckerOfADoneIssueIsNotOverWhileItsCheckIsOpen(t *testing.T) {
 			('legion-legion-legion-2-tester', 'LEGION-2', 'tester')) seed(token, issue, role)`)
 	execAll(t, st, `update issues set status = 'done' where key in ('LEGION-1', 'LEGION-2')`)
 
-	migrateThrough(t, st, claimsOverVersion)
+	migrateThrough(t, st, unownedReleaseRemovedVersion)
 
 	const marks = `select token || ' ' || (case when over then 'over' else 'live' end) from claims order by token`
+	if got, want := rowsAsText(t, st, marks), []string{
+		"legion-legion-legion-1-architect over",
+		"legion-legion-legion-1-tester over",
+		"legion-legion-legion-2-tester over",
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("before upgrading the marks are %q, want %q: the recorded migration marks even the open check's checker over", got, want)
+	}
+
+	migrateThrough(t, st, openCheckClaimsOverVersion)
+
 	live := []string{
 		"legion-legion-legion-1-architect over",
 		"legion-legion-legion-1-tester live",
@@ -123,6 +134,13 @@ func TestAQueuedCheckerOfADoneIssueIsNotOverWhileItsCheckIsOpen(t *testing.T) {
 		t.Fatalf("the upgrade's backfill marks %q, want %q: only the checker of the open check stays live", got, live)
 	}
 	execAll(t, st, `update issues set status = 'in_progress' where key = 'LEGION-1'`)
+	if got, want := rowsAsText(t, st, marks), []string{
+		"legion-legion-legion-1-architect live",
+		"legion-legion-legion-1-tester live",
+		"legion-legion-legion-2-tester over",
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after the issue's return the marks are %q, want %q", got, want)
+	}
 	execAll(t, st, `update issues set status = 'done' where key = 'LEGION-1'`)
 	if got := rowsAsText(t, st, marks); !reflect.DeepEqual(got, live) {
 		t.Fatalf("after the issue's return and close the marks are %q, want %q: the status trigger spares the open check's checker", got, live)
