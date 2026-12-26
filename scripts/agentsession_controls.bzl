@@ -6,14 +6,18 @@ _E2E = "//packages/daemon/internal/agentsession/e2e:"
 
 _E2E_RUNS = [
     "control_e2e_accept_ineffective_shake_run",
+    "control_e2e_accept_unshrinking_shake_run",
     "control_e2e_accept_oversized_prompt_run",
     "control_e2e_authenticate_first_caller_run",
+    "control_e2e_driver_cost_grows_with_history_run",
+    "control_e2e_driver_cost_grows_with_history_split_run",
     "control_e2e_driver_ignores_gone_executors_run",
     "control_e2e_driver_keeps_history_run",
     "control_e2e_driver_loads_whole_history_run",
     "control_e2e_driver_loads_whole_history_split_run",
     "control_e2e_driver_reads_whole_log_memory_run",
     "control_e2e_driver_reads_whole_log_steps_run",
+    "control_e2e_executor_cost_grows_with_history_run",
     "control_e2e_executor_ignores_lost_records_run",
     "control_e2e_fail_when_no_compaction_fits_run",
     "control_e2e_ignore_anthropic_many_image_limit_run",
@@ -27,8 +31,23 @@ _E2E_RUNS = [
     "control_e2e_log_permits_every_actor_run",
     "control_e2e_measure_tail_by_index_run",
     "control_e2e_shallow_step_prefix_run",
+    "control_e2e_stop_at_ineffective_shake_run",
     "control_e2e_treat_all_images_as_wide_run",
     "control_e2e_unbound_summary_transcript_run",
+]
+_E2E_RUN_TARGETS = [_E2E + run for run in _E2E_RUNS] + ["//bazel/controltest:control_e2e_rebuild"]
+
+_SIMULATION = "//packages/daemon/internal/agentsession/sim:"
+_SIMULATION_RUN_TARGETS = [
+    _SIMULATION + "control_sim_" + fault + "_run"
+    for fault in [
+        "ack_before_commit",
+        "act_before_saving",
+        "fence_without_epoch",
+        "rerun_in_doubt",
+        "result_after_cancel",
+        "start_without_fenced_write",
+    ]
 ]
 
 def agentsession_controls():
@@ -59,7 +78,7 @@ def agentsession_controls():
     control_run_inventory_test(
         name = "e2e_control_runs",
         size = "small",
-        runs = [_E2E + run for run in _E2E_RUNS] + ["//bazel/controltest:control_e2e_rebuild"],
+        runs = _E2E_RUN_TARGETS,
         patches = [_E2E + "control_patches"],
         roots = ["packages/daemon/internal/agentsession/e2e/controls/"],
     )
@@ -76,4 +95,16 @@ def agentsession_controls():
         ],
         patches = ["//packages/daemon/internal/agentsession/sim:control_patches"],
         roots = ["packages/daemon/internal/agentsession/sim/controls/"],
+    )
+    control_run_inventory_test(
+        name = "simulation_control_runs",
+        size = "small",
+        runs = _SIMULATION_RUN_TARGETS,
+        patches = [_SIMULATION + "control_patches"],
+        roots = ["packages/daemon/internal/agentsession/sim/controls/"],
+    )
+    native.test_suite(
+        name = "harness_runtime_control_runs",
+        tags = ["manual"],
+        tests = [":e2e_control_runs", ":simulation_control_runs"] + _E2E_RUN_TARGETS + _SIMULATION_RUN_TARGETS,
     )

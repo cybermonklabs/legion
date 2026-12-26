@@ -506,6 +506,24 @@ DRIVER_LOADS_WHOLE_HISTORY = [
 # keep
 _RUN_CONTROLS = [
     (
+        "driver_cost_grows_with_history",
+        "driver-cost-grows-with-history",
+        "driver",
+        "e2e_steps_deep_run_test",
+        "TestStepOverheadDeepRun",
+        "^TestStepOverheadDeepRun$",
+        ["a step must cost no more as the history grows"],
+    ),
+    (
+        "driver_cost_grows_with_history_split",
+        "driver-cost-grows-with-history",
+        "driver",
+        "e2e_steps_deep_split_test",
+        "TestStepOverheadDeepSplit",
+        "^TestStepOverheadDeepSplit$",
+        ["a step must cost no more as the history grows"],
+    ),
+    (
         "driver_ignores_gone_executors",
         "driver-ignores-gone-executors",
         "driver",
