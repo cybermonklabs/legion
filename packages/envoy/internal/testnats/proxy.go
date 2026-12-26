@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -147,7 +148,16 @@ func (p *Proxy) recordSubject(subject string) {
 }
 
 func (p *Proxy) RecordPublishes(prefix string) *RecordedPublishes {
-	r := &RecordedPublishes{prefix: []byte(prefix)}
+	r := &RecordedPublishes{prefix: []byte(prefix), proxy: p}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.withholds = append(slices.Clip(p.withholds), &Withheld{proxy: p, publishes: r})
+	return r
+}
+
+// RecordPublishEvidence records complete publishes and their paired replies under prefix.
+func (p *Proxy) RecordPublishEvidence(prefix string) *RecordedPublishes {
+	r := &RecordedPublishes{prefix: []byte(prefix), proxy: p, complete: true}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.withholds = append(slices.Clip(p.withholds), &Withheld{proxy: p, publishes: r})
@@ -157,7 +167,7 @@ func (p *Proxy) RecordPublishes(prefix string) *RecordedPublishes {
 // DropPublishes keeps each publish whose subject begins with prefix as RecordPublishes does, and
 // drops it, so the server stores none of them and their senders read no answer, until Release.
 func (p *Proxy) DropPublishes(prefix string) *RecordedPublishes {
-	r := &RecordedPublishes{prefix: []byte(prefix), drop: true}
+	r := &RecordedPublishes{prefix: []byte(prefix), proxy: p, drop: true}
 	r.rule = &Withheld{proxy: p, publishes: r}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -166,12 +176,14 @@ func (p *Proxy) DropPublishes(prefix string) *RecordedPublishes {
 }
 
 type RecordedPublishes struct {
-	prefix []byte
-	drop   bool
-	rule   *Withheld
+	proxy    *Proxy
+	prefix   []byte
+	drop     bool
+	rule     *Withheld
+	complete bool
 
 	mu        sync.Mutex
-	publishes []Publish
+	publishes []PublishEvidence
 }
 
 // Release stops DropPublishes' dropping; publishes it already dropped stay dropped.
@@ -186,6 +198,16 @@ type Publish struct {
 	Header  []byte
 }
 
+// PublishEvidence is one complete publish and its first observed response on the reply subject.
+type PublishEvidence struct {
+	Publish
+	Data    []byte
+	Reply   string
+	At      time.Time
+	Replies []Answer
+	answers *RecordedAnswers
+}
+
 func (r *RecordedPublishes) Publishes() []Publish {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -196,10 +218,28 @@ func (r *RecordedPublishes) Publishes() []Publish {
 	return publishes
 }
 
-func (r *RecordedPublishes) keep(subject, header []byte) {
-	publish := Publish{Subject: string(subject)}
-	if len(header) > 0 {
-		publish.Header = bytes.Clone(header)
+// Evidence returns byte-independent copies of the complete recorded publishes and replies.
+func (r *RecordedPublishes) Evidence() []PublishEvidence {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]PublishEvidence, len(r.publishes))
+	for i, publish := range r.publishes {
+		out[i] = PublishEvidence{Publish: Publish{Subject: publish.Subject, Header: bytes.Clone(publish.Header)}, Data: bytes.Clone(publish.Data), Reply: publish.Reply, At: publish.At}
+		if publish.answers != nil {
+			out[i].Replies = publish.answers.Answers()
+		}
+	}
+	return out
+}
+
+func (r *RecordedPublishes) keep(subject, header, data []byte, reply string) {
+	publish := PublishEvidence{Publish: Publish{Subject: string(subject), Header: bytes.Clone(header)}}
+	if r.complete {
+		publish.Data, publish.Reply, publish.At = bytes.Clone(data), reply, time.Now()
+		if reply != "" {
+			publish.answers = &RecordedAnswers{proxy: r.proxy}
+			publish.answers.take(reply)
+		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -642,6 +682,26 @@ func (w *Withheld) on(subject []byte, to string) bool {
 }
 
 func (w *Withheld) Held() <-chan struct{} { return w.held }
+
+// PublishEvidence returns each currently held publish's complete subject, reply, raw header and body.
+func (w *Withheld) PublishEvidence() ([]PublishEvidence, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var out []PublishEvidence
+	for _, op := range w.ops {
+		end := bytes.IndexByte(op.data, '\n') + 1
+		if end == 0 {
+			return nil, errors.New("held publish has no control line")
+		}
+		subject, reply, headers, size, err := messageLine(op.data[:end])
+		if err != nil || headers > size || end+size+2 != len(op.data) || !bytes.HasSuffix(op.data, []byte("\r\n")) {
+			return nil, errors.New("held publish has an invalid frame")
+		}
+		out = append(out, PublishEvidence{Publish: Publish{Subject: string(op.data[subject[0]:subject[1]]), Header: bytes.Clone(op.data[end : end+headers])},
+			Reply: string(op.data[reply[0]:reply[1]]), Data: bytes.Clone(op.data[end+headers : end+size])})
+	}
+	return out, nil
+}
 
 func (w *Withheld) Release() {
 	w.proxy.stopWithholding(w)
@@ -1193,7 +1253,8 @@ func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) []
 	for _, w := range withholds {
 		if w.publishes != nil {
 			if w.on(subject, s.to) {
-				w.publishes.keep(subject, body[:s.headers])
+				reply := string(s.message[s.reply[0]:s.reply[1]])
+				w.publishes.keep(subject, body[:s.headers], body[s.headers:], reply)
 				if w.publishes.drop {
 					crosses, decided = nil, true
 				}

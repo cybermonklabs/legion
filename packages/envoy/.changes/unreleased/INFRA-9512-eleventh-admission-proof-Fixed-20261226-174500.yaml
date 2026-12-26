@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The held-session full-store regression uses complete production checkpoint batches and
+  same-run store-side header observations to establish its admission window. Its constrained
+  restart records the actual acquisition outcome before room is freed, and its checkpoint
+  census includes overwritten witness and startup writes.
+time: 2026-12-26T17:45:00Z
+custom:
+  Issue: INFRA-9512

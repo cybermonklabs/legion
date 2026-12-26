@@ -66,7 +66,7 @@ const crashDrain = 15 * time.Second
 // replica commits no checkpoint, takes no liveness key out and sends nothing more; then each of
 // release runs, so a write a test holds goes on into the cut; then the replica's goroutines end. Its
 // partitions pass to another replica only once their liveness keys age out.
-func (f *Fanout) Crash(t *testing.T, release ...func()) {
+func (f *Fanout) Crash(t *testing.T, release ...func()) error {
 	t.Helper()
 	f.once.Do(func() {
 		f.Proxy.Cut()
@@ -75,9 +75,10 @@ func (f *Fanout) Crash(t *testing.T, release ...func()) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), crashDrain)
 		defer cancel()
-		_ = f.Drain(ctx)
+		f.crashErr = f.Drain(ctx)
 		f.conn.Close()
 	})
+	return f.crashErr
 }
 
 // TakeOver has to take partition over from from: from's renewals of the partition's liveness key

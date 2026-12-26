@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -24,6 +23,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest/batchjson"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topology"
@@ -361,7 +361,7 @@ func TestLongStop11CapturedAdmissionReplay(t *testing.T) {
 		if purpose == "captured-free-room" && limit != report.CapturedMaxBytes {
 			return fail(errors.New("captured-free-room trial changed the captured max_bytes limit"))
 		}
-		config, err := ls11ReplayReplaceTopLevel(reset.Config, "max_bytes", []byte(strconv.FormatInt(limit, 10)))
+		config, err := batchjson.ReplaceTopLevel(reset.Config, "max_bytes", []byte(strconv.FormatInt(limit, 10)))
 		if err != nil {
 			return fail(err)
 		}
@@ -636,7 +636,7 @@ func ls11ReplayEntries(m ls11ReplayManifest) ([]batchEntry, []batchEntry, error)
 			if captured.Subject != stateSubject(listenerwire.CheckpointKey(0)) {
 				return nil, nil, errors.New("candidate ends in no partition-zero checkpoint")
 			}
-			changed.value, err = ls11ReplayRemoveFrontier(captured.Data)
+			changed.value, err = batchjson.RemoveFrontier(captured.Data)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -1043,118 +1043,4 @@ func ls11ReplayReadback(before, after ls11ReplayBaseline, entries []batchEntry, 
 		}
 	}
 	return nil
-}
-
-type ls11JSONMember struct {
-	key               string
-	start, value, end int
-}
-
-func ls11ReplayMembers(raw []byte) ([]ls11JSONMember, error) {
-	if !json.Valid(raw) {
-		return nil, errors.New("malformed JSON object")
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	token, err := decoder.Token()
-	if err != nil || token != json.Delim('{') {
-		return nil, errors.New("expected a top-level JSON object")
-	}
-	var members []ls11JSONMember
-	seen := map[string]bool{}
-	for decoder.More() {
-		start := int(decoder.InputOffset())
-		for start < len(raw) && (raw[start] == ',' || raw[start] == ' ' || raw[start] == '\n' || raw[start] == '\r' || raw[start] == '\t') {
-			start++
-		}
-		token, err := decoder.Token()
-		if err != nil {
-			return nil, err
-		}
-		key, ok := token.(string)
-		if !ok || seen[key] {
-			return nil, errors.New("duplicate or unreadable top-level key")
-		}
-		seen[key] = true
-		value := int(decoder.InputOffset())
-		for value < len(raw) && (raw[value] == ':' || raw[value] == ' ' || raw[value] == '\n' || raw[value] == '\r' || raw[value] == '\t') {
-			value++
-		}
-		var body json.RawMessage
-		if err := decoder.Decode(&body); err != nil {
-			return nil, err
-		}
-		members = append(members, ls11JSONMember{key: key, start: start, value: value, end: int(decoder.InputOffset())})
-	}
-	if _, err := decoder.Token(); err != nil {
-		return nil, err
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return nil, errors.New("trailing JSON input")
-	}
-	return members, nil
-}
-
-func ls11ReplayRemoveFrontier(raw []byte) ([]byte, error) {
-	members, err := ls11ReplayMembers(raw)
-	if err != nil {
-		return nil, err
-	}
-	for i, member := range members {
-		if member.key != "ends_frontier_at" {
-			continue
-		}
-		start, end := member.start, member.end
-		if i+1 < len(members) {
-			comma := bytes.IndexByte(raw[end:members[i+1].start], ',')
-			if comma < 0 {
-				return nil, errors.New("missing next-member separator")
-			}
-			end += comma + 1
-		} else if i > 0 {
-			comma := bytes.IndexByte(raw[members[i-1].end:start], ',')
-			if comma < 0 {
-				return nil, errors.New("missing previous-member separator")
-			}
-			start = members[i-1].end + comma
-		}
-		out := append(bytes.Clone(raw[:start]), raw[end:]...)
-		if !json.Valid(out) {
-			return nil, errors.New("frontier splice is not JSON")
-		}
-		kept, err := ls11ReplayMembers(out)
-		if err != nil || len(kept) != len(members)-1 {
-			return nil, errors.New("frontier splice changed another member")
-		}
-		j := 0
-		for _, original := range members {
-			if original.key == "ends_frontier_at" {
-				continue
-			}
-			if kept[j].key != original.key || !bytes.Equal(raw[original.start:original.end], out[kept[j].start:kept[j].end]) {
-				return nil, errors.New("frontier splice changed non-frontier bytes or member order")
-			}
-			j++
-		}
-		return out, nil
-	}
-	return nil, errors.New("checkpoint has no top-level ends_frontier_at")
-}
-
-func ls11ReplayReplaceTopLevel(raw []byte, key string, value []byte) ([]byte, error) {
-	members, err := ls11ReplayMembers(raw)
-	if err != nil || !json.Valid(value) {
-		return nil, errors.New("invalid top-level replacement")
-	}
-	for _, member := range members {
-		if member.key != key {
-			continue
-		}
-		out := append(bytes.Clone(raw[:member.value]), value...)
-		out = append(out, raw[member.end:]...)
-		if !json.Valid(out) {
-			return nil, errors.New("replacement is invalid JSON")
-		}
-		return out, nil
-	}
-	return nil, fmt.Errorf("configuration has no %s member", key)
 }

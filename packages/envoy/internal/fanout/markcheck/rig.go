@@ -253,10 +253,11 @@ func (r *Rig) FanoutOptions(holder string) service.Options {
 // dialled as a deployment dials it and a pinned connection, both through Proxy.
 type Fanout struct {
 	*service.Service
-	Holder string
-	Proxy  *testnats.Proxy
-	conn   *natsgo.Conn
-	once   sync.Once
+	Holder   string
+	Proxy    *testnats.Proxy
+	conn     *natsgo.Conn
+	once     sync.Once
+	crashErr error
 
 	mu     sync.Mutex
 	owners map[uint32]*scan.Partition

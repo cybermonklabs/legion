@@ -162,6 +162,33 @@ func (s *SocketTrace) Exchanges() []Exchange {
 	return out
 }
 
+// SocketDelivery is one complete server-to-client message, including its raw header block.
+type SocketDelivery struct {
+	Conn         int
+	Subject      string
+	Header, Data []byte
+	Read         int
+	ReadAt       time.Time
+}
+
+// Deliveries returns every complete MSG/HMSG read, in socket receipt order.
+func (s *SocketTrace) Deliveries() []SocketDelivery {
+	s.mu.Lock()
+	ops, conns := slices.Clone(s.ops), s.conns
+	s.mu.Unlock()
+	var out []SocketDelivery
+	for conn := 1; conn <= conns; conn++ {
+		received := directionOf(ops, conn, true)
+		for _, m := range received.messages("MSG", "HMSG") {
+			header, data := m.split(strings.EqualFold(m.fields[0], "HMSG"))
+			at := received.position(m.end)
+			out = append(out, SocketDelivery{Conn: conn, Subject: m.fields[1], Header: header, Data: data, Read: at, ReadAt: ops[at].at})
+		}
+	}
+	slices.SortStableFunc(out, func(a, b SocketDelivery) int { return cmp.Compare(a.Read, b.Read) })
+	return out
+}
+
 // direction is what one direction of one connection carried: its bytes in order, and for the i-th
 // op that carried them, its position and where its bytes end.
 type direction struct {

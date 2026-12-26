@@ -6,13 +6,11 @@ It must fail TestARefusedCommitKeepsTheFrontier, then TestMarksVLongStop11:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -971,7 +971,15 @@
- 	positions := p.positions.Position()
+@@ -984,7 +984,13 @@
  	checkpoint.PositionsStreamID, checkpoint.PositionsSeq = positions.StreamID, &positions.Seq
+ 	checkpoint.LowestHeldStreamID, checkpoint.LowestHeldSeq = held.StreamID, heldSeq
  	if err := p.commit(ctx, checkpoint, changed); err != nil {
 -		return err
-+		// Control mm-vlongstop-drop-field-for-room: a commit refused with the frontier is made again
-+		// without it, to fit.
 +		if checkpoint.EndsFrontierAt.IsZero() {
 +			return err
 +		}

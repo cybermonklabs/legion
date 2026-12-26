@@ -16,6 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest/batchjson"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -26,20 +27,20 @@ func TestLongStop11FrontierSplicePreservesOtherBytes(t *testing.T) {
 		{`{"seq":7 , "ends_frontier_at":"t" }`, `{"seq":7  }`},
 		{`{ "ends_frontier_at":"t" }`, `{  }`},
 	} {
-		got, err := ls11ReplayRemoveFrontier([]byte(row.raw))
+		got, err := batchjson.RemoveFrontier([]byte(row.raw))
 		if err != nil || !bytes.Equal(got, []byte(row.want)) {
 			t.Errorf("splice %s = %s, %v; want %s", row.raw, got, err, row.want)
 		}
 	}
 	for _, raw := range []string{`{}`, `{"nested":{"ends_frontier_at":1}}`, `{"ends_frontier_at":1,"ends_frontier_at":2}`, `{"ends_frontier_at":`, `[]`} {
-		if _, err := ls11ReplayRemoveFrontier([]byte(raw)); err == nil {
+		if _, err := batchjson.RemoveFrontier([]byte(raw)); err == nil {
 			t.Errorf("accepted %q", raw)
 		}
 	}
 }
 
 func TestLongStop11RoomSplicePreservesConfigurationBytes(t *testing.T) {
-	got, err := ls11ReplayReplaceTopLevel([]byte(" {\n\"max_bytes\" : 42, \"future\" : [ 1, 2 ] } "), "max_bytes", []byte("105"))
+	got, err := batchjson.ReplaceTopLevel([]byte(" {\n\"max_bytes\" : 42, \"future\" : [ 1, 2 ] } "), "max_bytes", []byte("105"))
 	want := " {\n\"max_bytes\" : 105, \"future\" : [ 1, 2 ] } "
 	if err != nil || string(got) != want {
 		t.Fatalf("room splice = %q, %v; want %q", got, err, want)
