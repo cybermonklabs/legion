@@ -23,6 +23,7 @@ for (const newPage of [false, true]) {
       project: "CORE",
       title: "Grandchild issue",
     });
+    await createIssue({ parent: child.key, project: "CORE", title: "Sibling stays in the branch" });
     await patchIssue(child.key, { status: "todo" });
     await patchIssue(open.key, { status: "in_progress" });
     await patchIssue(done.key, { status: "done" });
@@ -34,7 +35,7 @@ for (const newPage of [false, true]) {
         ],
         key: child.key,
         status: "todo",
-        subtree_total: 2,
+        subtree_total: 3,
       },
     ]);
     if (newPage) {
@@ -70,6 +71,45 @@ for (const newPage of [false, true]) {
     ).toHaveAttribute("aria-expanded", "true");
     await expect(childRow.getByRole("link", { name: new RegExp(grandchild.title) })).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("children-expanded.png") });
+
+    const documentRoot = page.locator("html");
+    await documentRoot.evaluate((element) =>
+      element.setAttribute("data-outline-move", "same-document")
+    );
+    const movedLink = page.getByRole("link", { name: new RegExp(grandchild.title) });
+    const branchLink = childRow.getByRole("link", { name: new RegExp(grandchild.title) });
+    const pageName = newPage ? "new" : "current";
+    for (const destination of [parent.key, child.key]) {
+      traffic.reset();
+      await patchIssue(grandchild.key, { parent: destination });
+      await expectNothingLater(page, traffic, async () => {
+        await expect(branchLink).toHaveCount(destination === child.key ? 1 : 0);
+        await expect(movedLink).toHaveCount(1);
+        await expect(movedLink).toBeVisible();
+      });
+      await expect(documentRoot).toHaveAttribute("data-outline-move", "same-document");
+      const gets = traffic.requests
+        .filter(({ method }) => method === "GET")
+        .map(({ path }) => new URL(path, "http://dispatch.local"));
+      expect(gets.filter(({ pathname }) => /\/issues\/[^/]+\/map$/.test(pathname))).toEqual([]);
+      expect(
+        gets.filter(
+          (url) => /^\/api\/v[12]\/issues$/.test(url.pathname) && url.searchParams.has("project")
+        )
+      ).toEqual([]);
+      const treeReads = gets.filter(
+        (url) => url.pathname.endsWith("/tree") && url.searchParams.get("kind") === "issue"
+      );
+      expect(treeReads.map((url) => url.pathname)).toEqual(
+        Array(2).fill(`/api/v2/issues/${parent.key}/tree`)
+      );
+      const branches = treeReads.map((url) => url.searchParams.get("branch") ?? parent.key).sort();
+      expect(branches).toEqual([parent.key, child.key].sort());
+      expect(treeReads.some((url) => url.searchParams.has("cursor"))).toBe(false);
+      console.log(
+        `W16 outline ${testInfo.project.name} ${pageName} moved to ${destination}: ${branches.join(", ")}`
+      );
+    }
   });
 
   test(`Children pages twenty results and keeps the next branch closed on the ${newPage ? "new" : "current"} page @phone`, async ({
