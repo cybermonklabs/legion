@@ -1,0 +1,19 @@
+Control state-read-never-alerts of fanout-v-engine: a takeover's state read that decides nothing
+goes on reading with no alert however long it lasts, so a replica short of the witness that never
+catches up leaves a partition unowned with only warnings, against the contender's alert once
+store.StateReadAlertAfter has passed.
+It must fail the short-answer takeover test:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestATakeoverStateReadShortOfItsWitnessIsReadAgainAndAlertsOnlyPastItsBound$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/store/takeover_state.go
++++ b/packages/envoy/internal/fanout/store/takeover_state.go
+@@ -79,7 +79,8 @@
+ 			if since.IsZero() {
+ 				since = now
+ 			}
+-			if !alerted && now.Sub(since) >= StateReadAlertAfter {
++			// Control state-read-never-alerts: a state read that never decides goes on at Warn alone.
++			if !alerted && false && now.Sub(since) >= StateReadAlertAfter {
+ 				alerted = true
+ 				logger(c.cfg).Error("a takeover's read of the partition's state has decided nothing for 15 seconds, the time a lost replica's partitions have to resume in; the contender reads it again each retry interval",
+ 					"partition", c.cfg.Partition, "stream", stateStream, "since", since, "error", read.err)

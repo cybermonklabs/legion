@@ -1,0 +1,17 @@
+Control unreadable-next-read-is-an-error of fanout-v-engine: a next read whose subject the
+stream's leader shows a message on but cannot read (bus.ErrUnreadableSubject) is the caller's error
+rather than a read that decides nothing, so a rebuild's step ends the owner's activation.
+It must fail TestARebuildReadThatAnswersNoMessageStoresNoRebuildComplete,
+TestARebuildReadThatReturnsNoMessageIsReadAgainEachRetryInterval and
+TestARoutedRebuildReadThatReturnsNoMessageIsReadAgainEachRetryInterval:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARebuildReadThatAnswersNoMessageStoresNoRebuildComplete$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARebuildReadThatReturnsNoMessageIsReadAgainEachRetryInterval$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARoutedRebuildReadThatReturnsNoMessageIsReadAgainEachRetryInterval$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/store.go
++++ b/packages/envoy/internal/fanout/store/store.go
+@@ -308,3 +308,3 @@
+ func ReadNoMessage(err error) bool {
+-	return errors.Is(err, bus.ErrNoMessage) || errors.Is(err, bus.ErrUnreadableSubject)
++	return errors.Is(err, bus.ErrNoMessage)
+ }

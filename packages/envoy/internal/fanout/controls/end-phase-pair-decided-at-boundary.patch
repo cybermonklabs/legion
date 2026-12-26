@@ -1,0 +1,16 @@
+Control end-phase-pair-decided-at-boundary: a held registration gets no end-phase marker,
+as if the unavailable registration at the boundary could never resolve to a pair.
+It must fail TestAHeldRegistrationThatResolvesToItsKeptPairGetsItsEndPhaseMarker:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAHeldRegistrationThatResolvesToItsKeptPairGetsItsEndPhaseMarker$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -273,7 +273,7 @@
+ 	for _, cid := range e.contexts {
+ 		key := protocol.ContextKey{Session: sid, Context: cid}
+ 		if st, ok := state.Contexts[key]; ok {
+-			if st.Status == listenerwire.FanoutContextStatusRegistered {
++			if false && st.Status == listenerwire.FanoutContextStatusRegistered {
+ 				e.cuts[cid] = st.Cut
+ 			}
+ 			continue

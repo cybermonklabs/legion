@@ -1,0 +1,20 @@
+Control restore-path-wherever-no-pass of fanout-v-engine: a build that takes the restore path wherever
+ENVOY_NOTIFICATIONS' pass subject holds no pass, so a fresh start's first copy, which names the stream's
+current identity, is left unrepaired.
+It must fail the cut row's sixth schedule, TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -354,6 +354,11 @@
+ 	if s.n != nil {
+ 		return s.n.rec.NotificationsStreamID != s.notifications.Identity
+ 	}
++	// Control restore-path-wherever-no-pass: a pass subject that holds no pass reads as restored.
++	return true
++}
++
++func (s leadState) restoredWhereNoPass() bool {
+ 	if s.oldest == nil || s.oldest.rec.NotificationsStreamID == s.notifications.Identity {
+ 		return false
+ 	}

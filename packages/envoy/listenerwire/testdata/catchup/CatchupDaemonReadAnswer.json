@@ -1,0 +1,124 @@
+{
+  "description": "A Legion daemon's trusted read's answer: the page of its project's copies and how many it held back, or a refusal: other_project for a role mailbox of another project, bad_request or unavailable.",
+  "type": "CatchupDaemonReadAnswer",
+  "valid": [
+    {
+      "name": "a page and the copies held back",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"page\":{\"stream_id\":\"notifications-1\",\"messages\":[{\"seq\":418,\"subject\":\"notifications.github.cybermonklabs.legion.main.workflow_run.completed\",\"stored_at\":\"2025-12-11T22:37:00.123456789Z\",\"envelope\":\"eyJldmVudF9pZCI6ImUxIiwic291cmNlIjoiZ2l0aHViIn0=\"},{\"seq\":420,\"subject\":\"notifications.github.cybermonklabs.legion.main.workflow_run.completed\",\"stored_at\":\"2025-12-11T22:38:00Z\",\"envelope\":\"AP8B\"}],\"next_seq\":421,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000},\"held_back\":3}}"
+    },
+    {
+      "name": "an empty page",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"page\":{\"stream_id\":\"notifications-1\",\"messages\":[],\"next_seq\":421,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000},\"held_back\":0}}"
+    },
+    {
+      "name": "other_project",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"other_project\"}}"
+    },
+    {
+      "name": "bad_request",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\"}}"
+    },
+    {
+      "name": "unavailable",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":1000}}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "a list, not an object",
+      "value": "[]"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "two JSON values",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"page\":{\"stream_id\":\"notifications-1\",\"messages\":[],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000},\"held_back\":0}} {}"
+    },
+    {
+      "name": "no request id",
+      "value": "{\"result\":{\"page\":{\"stream_id\":\"notifications-1\",\"messages\":[],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000},\"held_back\":0}}"
+    },
+    {
+      "name": "a request id of 31 characters",
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"result\":{\"page\":{\"stream_id\":\"notifications-1\",\"messages\":[],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000},\"held_back\":0}}"
+    },
+    {
+      "name": "a request id in upper case",
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"result\":{\"page\":{\"stream_id\":\"notifications-1\",\"messages\":[],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000},\"held_back\":0}}"
+    },
+    {
+      "name": "a request id that is a number",
+      "value": "{\"request_id\":1,\"result\":{\"page\":{\"stream_id\":\"notifications-1\",\"messages\":[],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000},\"held_back\":0}}"
+    },
+    {
+      "name": "a request id of null",
+      "value": "{\"request_id\":null,\"result\":{\"page\":{\"stream_id\":\"notifications-1\",\"messages\":[],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000},\"held_back\":0}}"
+    },
+    {
+      "name": "a request id with an escaped lone surrogate",
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"result\":{\"page\":{\"stream_id\":\"notifications-1\",\"messages\":[],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000},\"held_back\":0}}"
+    },
+    {
+      "name": "neither result nor refusal",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "both result and refusal",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"page\":{\"stream_id\":\"notifications-1\",\"messages\":[],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000},\"held_back\":0},\"refusal\":{\"code\":\"unknown\"}}"
+    },
+    {
+      "name": "a refusal of an unlisted code",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"busy\"}}"
+    },
+    {
+      "name": "unavailable with no retry interval",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\"}}"
+    },
+    {
+      "name": "unavailable with a retry interval of 0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":0}}"
+    },
+    {
+      "name": "unavailable with a retry interval of 1.0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":1.0}}"
+    },
+    {
+      "name": "unknown with a retry interval",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unknown\",\"retry_after_ms\":1000}}"
+    },
+    {
+      "name": "retired with no retirement sequence",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"retired\"}}"
+    },
+    {
+      "name": "retired at sequence 0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"retired\",\"retirement_seq\":0}}"
+    },
+    {
+      "name": "unknown with a retirement sequence",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unknown\",\"retirement_seq\":4}}"
+    },
+    {
+      "name": "bad_request naming a topic",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\",\"subject\":\"notifications.ci.x\"}}"
+    },
+    {
+      "name": "a refusal that is a string",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":\"unknown\"}"
+    },
+    {
+      "name": "no held_back",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"page\":{\"stream_id\":\"notifications-1\",\"messages\":[],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000}}}"
+    },
+    {
+      "name": "no page",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"held_back\":0}}"
+    }
+  ]
+}

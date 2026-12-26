@@ -1,0 +1,18 @@
+Control head-write-drops-expectation of the head-key writes' headers (f-resolver part 9): a
+registration's confirmation is put on its head key with no Nats-Expected-Last-Subject-Sequence, so
+it lands over any write that came after the registration's revision.
+It must fail TestEveryHeadKeyWriteCarriesOnlyItsCondition:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestEveryHeadKeyWriteCarriesOnlyItsCondition$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/confirm.go
++++ b/packages/envoy/internal/fanout/store/confirm.go
+@@ -109,7 +109,8 @@
+ 			return nil, err
+ 		}
+ 		attempt, cancel := context.WithTimeout(ctx, o.h.js.Options().DefaultTimeout)
+-		_, err = h.client.PublishIfLastSubjectSequence(attempt, ContextRecordsStream, bus.SubjectWrite{Subject: subject, Data: value}, "", rec.Revision)
++		// Control head-write-drops-expectation: the confirmation is put with no expected sequence.
++		_, err = h.client.PutKey(attempt, native.ContextRecordsBucket, strings.TrimPrefix(subject, "$KV."+native.ContextRecordsBucket+"."), value)
+ 		cancel()
+ 		switch {
+ 		case err == nil:

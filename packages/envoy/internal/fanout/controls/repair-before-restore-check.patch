@@ -1,0 +1,20 @@
+Control repair-before-restore-check of fanout-v-engine: the takeover tests the one-pass lead before the restore
+of ENVOY_NOTIFICATIONS, so a restore back to exactly the pass before ENVOY_CONTROL's newest copy reads as a
+lead of one and the copy is written into the restored stream.
+It must fail the ENVOY_NOTIFICATIONS restore row's second schedule, TestARestoreOfNotificationsWaitsForTheFirstNewPass:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARestoreOfNotificationsWaitsForTheFirstNewPass$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -330,6 +330,11 @@
+ // holds nothing, which no repair may expect, is broken too.
+ func (s leadState) classify() leadKind {
+ 	switch {
++	// Control repair-before-restore-check: the one-pass lead is tested before the restore of
++	// ENVOY_NOTIFICATIONS.
++	case s.c != nil && s.c.rec.ControlStreamID == s.control && s.r != nil && !(s.n != nil && sameDecided(s.c.rec, s.n.rec)) &&
++		(s.first || s.prev != nil && s.prev.rec.ControlStreamID != s.control || s.prev != nil && s.n != nil && sameDecided(s.prev.rec, s.n.rec)):
++		return leadOne
+ 	case s.restoredSinceNewestPass():
+ 		return leadRestored
+ 	case s.c == nil || s.c.rec.ControlStreamID != s.control:

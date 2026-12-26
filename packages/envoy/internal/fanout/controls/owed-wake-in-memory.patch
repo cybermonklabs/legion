@@ -1,0 +1,34 @@
+Control owed-wake-in-memory of fanout-v-ops-replay: a wake ENVOY_NOTIFICATIONS refuses for room
+stays in the owner's memory and no state batch writes its wake key, so the wake is lost when the
+owner is cut off.
+It must fail TestAWakeOwedAtTheSoftLimitIsKeptAcrossATakeoverAndSentOnce:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAWakeOwedAtTheSoftLimitIsKeptAcrossATakeoverAndSentOnce$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/state.go
++++ b/packages/envoy/internal/fanout/scan/state.go
+@@ -175,23 +175,8 @@ func (p *Partition) changes(state protocol.State) (map[string][]byte, saved, err
+ 		changed[store.AuthorityKey(p.partition, project)] = encoded
+ 		next.authority[project] = encoded
+ 	}
+-	for sid, value := range p.wakes {
+-		encoded, err := listenerwire.EncodeFanout(value)
+-		if err != nil {
+-			return nil, saved{}, fmt.Errorf("scan: partition %d's wakes owed to %s: %w", p.partition, sid, err)
+-		}
+-		if bytes.Equal(next.wakes[sid], encoded) {
+-			continue
+-		}
+-		changed[store.WakeKey(p.partition, sid)] = encoded
+-		next.wakes[sid] = encoded
+-	}
+-	for sid := range next.wakes {
+-		if _, ok := p.wakes[sid]; !ok {
+-			changed[store.WakeKey(p.partition, sid)] = nil
+-			delete(next.wakes, sid)
+-		}
+-	}
++	// Control owed-wake-in-memory: the owed wakes stay in the owner's memory, and no state batch
++	// writes a wake key.
+ 	return changed, next, nil
+ }
+ 

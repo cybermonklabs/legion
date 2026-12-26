@@ -1,0 +1,22 @@
+Control lane-headers-not-id of fanout-v-eligibility: a message on a writer's lane is checked for the
+headers of a direct get's answer but not for its writer's Nats-Msg-Id, so the direct get's answer
+sent with no_hdr, which carries no header, is copied.
+It must fail TestALaneCopiesOnlyItsWritersNewMessages:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestALaneCopiesOnlyItsWritersNewMessages$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -225,12 +225,6 @@
+ 	if !laneHeaderBlockAllowed(src.HeaderBlock) {
+ 		return errors.New("protocol: a message on a writer's lane has a header block that carries a header of a direct get's answer or bytes past its first empty line")
+ 	}
+-	var id string
+-	if ids := src.Header[native.HeaderNatsMsgID]; len(ids) > 0 {
+-		id = ids[0]
+-	}
+-	if !native.LaneMessageIDAllowed(src.Subject, id) {
+-		return fmt.Errorf("protocol: a message on a writer's lane carries Nats-Msg-Id %q, no form of that lane's writer", id)
+-	}
++	// Control lane-headers-not-id: the header block is checked, the Nats-Msg-Id's form is not.
+ 	return nil
+ }

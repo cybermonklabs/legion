@@ -1,0 +1,28 @@
+Control sender-notice-bypass-history of fanout-v-common: a historical decision bypasses the shared
+decoder and copies a malformed notice to the session registered at that source position.
+It must fail TestSenderNoticesUseTheSharedDecoderAtCurrentAndHistoricalPositions:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestSenderNoticesUseTheSharedDecoderAtCurrentAndHistoricalPositions$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/heads.go
++++ b/packages/envoy/internal/fanout/protocol/heads.go
+@@ -6,7 +6,6 @@
+ 	"maps"
+ 	"slices"
+ 
+-	"github.com/sjawhar/envoy/internal/rolenotice"
+ 	"github.com/sjawhar/envoy/listenerwire"
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+ )
+@@ -284,12 +283,6 @@
+ 	if cls.Class == ClassGitHub || cls.Class == ClassMergeState {
+ 		return Result{}, ErrDecidedByAuthority
+ 	}
+-	if cls.Class == ClassSenderNotice && p.sessionPartition(cls.Session) {
+-		if _, err := rolenotice.DecodeSenderNotice(src.Subject, src.Data); err != nil {
+-			result.Unreadable = err
+-			return result, nil
+-		}
+-	}
+ 	if err := laneRefusal(src, cls); err != nil && p.sessionPartition(cls.Session) {
+ 		result.Unreadable = err
+ 		return result, nil

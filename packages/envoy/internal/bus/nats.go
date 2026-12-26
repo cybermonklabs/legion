@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 type ConnectOption interface{ apply(*connectOpts) }
@@ -85,9 +86,13 @@ type connectOpts struct {
 	inboxPrefix                 string
 	remoteNATSAuthorized        bool
 	streamMessageReads          bool
+	withoutStreamSubjects       bool
 	maxPayloadCap               int64
 	publishRefusalsUnlogged     bool
 	lossAtOnce                  bool
+	withoutReconnect            bool
+	credential                  nats.Option
+	keeper                      natscred.Keeper
 	logger                      *slog.Logger
 	keeperStepGuard             time.Duration
 	startGuard                  time.Duration
@@ -98,18 +103,23 @@ type connectOpts struct {
 	credentialAdmitted          func()
 	startClock                  startClock
 	startCheck                  func(*Client) error
+	sendCheck                   sendCheck
 	closedHook                  func()
 	closeSettleBound            time.Duration
-	credential                  nats.Option
 	clock                       clock.Clock
 	dialClock                   clock.Clock
 	reconnectWait               time.Duration
 	requestWait                 time.Duration
+	requestTimeout              time.Duration
+	requestEnded                func(ctx context.Context, took time.Duration, timedOut bool)
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
 }
 
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	settings := []nats.Option{credential}
+	if o.withoutReconnect {
+		settings = append(settings, nats.NoReconnect())
+	}
 	if o.silentCutDetection {
 		settings = append(settings, detectSilentCuts(o.silentCutPingInterval))
 	}
@@ -267,6 +277,10 @@ func WithRemoteNATSAuthorization(authorized bool) DialOption {
 	return func(o *connectOpts) { o.remoteNATSAuthorized = authorized }
 }
 
+func WithoutStreamSubjects() ConnectOption {
+	return clientOption(func(o *connectOpts) { o.withoutStreamSubjects = true })
+}
+
 func WithStreamMessageReads() ConnectOption {
 	return clientOption(func(o *connectOpts) { o.streamMessageReads = true })
 }
@@ -305,8 +319,28 @@ func WithRequestWait(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestWait = d })
 }
 
+func WithRequestTimeout(d time.Duration, ended func(ctx context.Context, took time.Duration, timedOut bool)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.requestTimeout, o.requestEnded = d, ended })
+}
+
 func WithStartCheck(check func(*Client) error) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.startCheck = check })
+}
+
+func WithSendCheck(stream string, check func(subject string, header map[string][]string) error) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.sendCheck = sendCheck{stream: stream, check: check} })
+}
+
+type sendCheck struct {
+	stream string
+	check  func(subject string, header map[string][]string) error
+}
+
+func (c sendCheck) allows(stream string, msg *nats.Msg) error {
+	if c.check == nil || stream != c.stream {
+		return nil
+	}
+	return c.check(msg.Subject, msg.Header)
 }
 
 type subscriptionTransport uint8
@@ -365,6 +399,10 @@ type Client struct {
 	consumerAnswered            atomic.Bool
 	sessionReaderHandle         *SessionConsumers
 	sessionReaderOnce           sync.Once
+	openBatches                 chan struct{}
+	openBatchesOnce             sync.Once
+	batchQueued                 func()
+	batchStaged                 func(id string, seq int)
 	beforeRequestWait           func(loss <-chan struct{})
 	replyWaitBegins             atomic.Pointer[func()]
 	beforeConfirmedPublish      atomic.Pointer[func(requestCtx context.Context)]
@@ -373,6 +411,11 @@ type Client struct {
 	signalledRecordRead         func(found error)
 	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
 	afterPublishTransport       func(topic string, jetStream bool)
+	streamReads                 atomic.Pointer[StreamReadAnswer]
+	readerReads                 atomic.Pointer[ReaderReadAnswer]
+	storeAnswers                atomic.Pointer[StoreAnswer]
+	conditionalSends            atomic.Pointer[sendRecorder]
+	sendCheck                   sendCheck
 	closedHook                  func()
 	closeSettleBound            time.Duration
 	mu                          sync.Mutex
@@ -441,8 +484,10 @@ type Client struct {
 	marker                  atomic.Pointer[markerGate]
 	coreQueues              []string
 	streamMessageReads      bool
+	withoutStreamSubjects   bool
 	maxPayloadCap           int64
 	lossAtOnce              bool
+	withoutReconnect        bool
 	keeperStepGuard         time.Duration
 	startGuard              time.Duration
 	bucketReadTimeout       time.Duration
@@ -453,6 +498,8 @@ type Client struct {
 	clock                   clock.Clock
 	dialClock               clock.Clock
 	requestWait             time.Duration
+	requestTimeout          time.Duration
+	requestEnded            func(ctx context.Context, took time.Duration, timedOut bool)
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
 	finishedTakeovers       finishedTakeovers
 
@@ -495,7 +542,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 			return nil, err
 		}
 	}
-	credential, err := opts.connectCredential(environment)
+	credential, err := opts.presentedCredential(environment)
 	if err != nil {
 		return nil, err
 	}
@@ -523,14 +570,19 @@ func ConnectOwningStream(urls []string, options ...ConnectOption) (*Client, erro
 }
 
 func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client, error) {
+	if opts.withoutReconnect && opts.background {
+		return nil, errors.New("bus: WithoutReconnect cannot be combined with WithConnectInBackground")
+	}
 	urls, err := checkedNATSURLs(configured)
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseRemoteNATS(configured, opts.environment); err != nil {
-		return nil, err
+	if !opts.remoteNATSAuthorized {
+		if err := refuseRemoteNATS(configured, opts.environment); err != nil {
+			return nil, err
+		}
 	}
-	credential, err := opts.connectCredential(opts.environment)
+	credential, err := opts.presentedCredential(opts.environment)
 	if err != nil {
 		return nil, err
 	}
@@ -596,12 +648,9 @@ func checkedStart(urls []string, ownsStream bool, opts connectOpts, settings nat
 	return client, stepCheck, nil
 }
 
-func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, tries int, wait time.Duration) (*Client, startStep, error) {
-	c := &Client{
-		urls:                        urls,
+func clientOf(opts connectOpts) *Client {
+	return &Client{
 		name:                        connectionName(opts.name),
-		connectionSettings:          settings,
-		dialer:                      dialer,
 		publishAcknowledgementClock: opts.publishAcknowledgementClock,
 		reconnectErrClock:           opts.reconnectErrClock,
 		windowClock:                 opts.windowClock,
@@ -621,6 +670,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		streamMessageReads:          opts.streamMessageReads,
 		maxPayloadCap:               opts.maxPayloadCap,
 		lossAtOnce:                  opts.lossAtOnce,
+		withoutReconnect:            opts.withoutReconnect,
 		keeperStepGuard:             opts.keeperStepGuard,
 		startGuard:                  opts.startGuard,
 		bucketReadTimeout:           opts.bucketReadTimeout,
@@ -634,13 +684,21 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
+		requestTimeout:              opts.requestTimeout,
+		requestEnded:                opts.requestEnded,
 		connectedVersion:            opts.connectedVersion,
 		requestExpiry:               opts.requestExpiry,
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
+		sendCheck:                   opts.sendCheck,
 		stopCh:                      make(chan struct{}),
 		logger:                      opts.logger,
 	}
+}
+
+func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, tries int, wait time.Duration) (*Client, startStep, error) {
+	c := clientOf(opts)
+	c.urls, c.connectionSettings, c.dialer = urls, settings, dialer
 	if opts.publishRefusalsUnlogged {
 		c.connectionSettings = allOf(c.connectionSettings, unloggedPublishRefusals(c.onAsyncError))
 	}
@@ -649,6 +707,9 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		c.streamConfig = &stream
 		c.retention.enabled.Store(opts.retentionDurable)
 		c.retention.interest = opts.interestRetention
+	} else if opts.withoutStreamSubjects {
+		c.withoutStreamSubjects = true
+		c.subjectsRefused.Store(true)
 	}
 	lines := newCallbackLines(c.log(), c.name)
 	dial := func(first nats.Option) (*nats.Conn, error) {
@@ -658,7 +719,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		c.awaitingConnection = true
 		if ownsStream {
 			c.AddReconnectHook(c.startKeeperOnce(c.keptBuckets, opts.keepInterval))
-		} else {
+		} else if !c.withoutStreamSubjects {
 			c.AddReconnectHook(c.readDeployedSubjectsUntilRead)
 		}
 		install := func(nc *nats.Conn) error {
@@ -671,7 +732,9 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		if _, err := connectFirstInBackground(lines, c.name, urls, c.reconnectErrClock, dial, c.onConnect, install); err != nil {
 			return nil, stepInstall, err
 		}
-		go c.followDeployedSubjects(opts.streamSubjectsRefresh)
+		if !c.withoutStreamSubjects {
+			go c.followDeployedSubjects(opts.streamSubjectsRefresh)
+		}
 		return c, stepInstall, nil
 	}
 	nc, err := dial(nil)
@@ -683,11 +746,11 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		c.closeSettled(nc, nc.Close)
 		return nil, stepInstall, err
 	}
-	readable := true
+	readable := !c.withoutStreamSubjects
 	if ownsStream {
 		c.AddReconnectHook(c.ensureStreamOn)
 		c.startKeeper(stream, c.keptBuckets, opts.keepInterval)
-	} else {
+	} else if readable {
 		readable = c.readDeployedSubjects(context.Background(), nc, firstStreamSubjectsRead)
 	}
 	if readable {
@@ -1734,6 +1797,9 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		if conn != nil && (status == nats.CONNECTED || status == nats.DRAINING_SUBS || status == nats.DRAINING_PUBS) {
 			return nil
 		}
+		if c.withoutReconnect {
+			return ErrConnectionEnded
+		}
 		if c.stopped() {
 			return errStopped
 		}
@@ -1994,9 +2060,14 @@ var ErrInvalidKey error = refusal("not a key nats.go accepts")
 
 var ErrStreamFull = errors.New("stream " + Stream + " is full")
 
+var ErrSubjectHeld = errors.New("the subject holds its messages and the stream discards a new one")
+
+var ErrBucketFull = errors.New("bus: the bucket's stream is at its byte limit")
+
 const (
-	jsStreamStoreFailed = 10077
-	maxBytesExceeded    = "maximum bytes exceeded"
+	jsStreamStoreFailed       = 10077
+	maxBytesExceeded          = "maximum bytes exceeded"
+	maxMsgsPerSubjectExceeded = "maximum messages per subject exceeded"
 )
 
 func streamFull(err error) error {
@@ -2094,6 +2165,9 @@ func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Env
 }
 
 func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
+	if c.withoutStreamSubjects {
+		return StoredAck{}, fmt.Errorf("%w: a stored publish on %s", ErrNoStreamSubjects, subject)
+	}
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
@@ -2102,6 +2176,8 @@ func (c *Client) publishStoredAck(ctx context.Context, subject string, item cont
 	}
 	return c.publishStoredEnvelope(ctx, subject, item, msgID, header)
 }
+
+var ErrNoStreamSubjects error = refusal("the client reads none of the deployed stream's subjects")
 
 func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
 	data, err := json.Marshal(item)
@@ -2242,7 +2318,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 	resend := false
 	switch {
 	case err == nil:
-	case replaced, !once && errors.Is(err, nats.ErrConnectionClosed):
+	case !c.withoutReconnect && (replaced || !once && errors.Is(err, nats.ErrConnectionClosed)):
 		if c.beforeStoredSend != nil {
 			c.beforeStoredSend(true)
 		}
@@ -2250,7 +2326,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 			return StoredAck{}, unacknowledged(err, mayHold)
 		}
 		resend = true
-	case !once && !c.lossAtOnce && !LockHeld(ctx) && Reconnected(ctx, err):
+	case !c.withoutReconnect && !once && !c.lossAtOnce && !LockHeld(ctx) && Reconnected(ctx, err):
 		resend = true
 	}
 	if resend {
@@ -2266,6 +2342,9 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 	if err != nil {
 		if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
 			return StoredAck{}, denied
+		}
+		if c.withoutReconnect && mayHold && errors.Is(err, ErrConnectionEnded) {
+			err = nats.ErrConnectionClosed
 		}
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, msg)), mayHold)
 	}

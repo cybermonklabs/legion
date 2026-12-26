@@ -1,0 +1,17 @@
+Control inprocess-version-rewritten rewrites an in-process server INFO version through a proxy.
+It must fail the named assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestEveryInProcessServerAnnouncesHubImagesBuild$' ./internal/testnats/
+
+--- a/packages/envoy/internal/testnats/inprocess_build_live_test.go
++++ b/packages/envoy/internal/testnats/inprocess_build_live_test.go
+@@ -8,7 +8,9 @@
+ 	upstream, wantVersion := hubServerVersion(t)
+ 	cluster := StartClusterConfig(t, 3, "")
+ 	for i, uri := range cluster.URLs() {
+-		gotVersion, _ := ReadServerInfo(t, uri)
++		proxy := StartProxy(t, uri)
++		proxy.AnnounceBuild("2.0.0", "")
++		gotVersion, _ := ReadServerInfo(t, proxy.URL())
+ 		if gotVersion != wantVersion {
+ 			t.Fatalf("member %d announced version %q, want HubImage's %q (%s)", i, gotVersion, wantVersion, upstream)
+ 		}

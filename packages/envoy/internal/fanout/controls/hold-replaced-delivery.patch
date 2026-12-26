@@ -1,0 +1,17 @@
+Control hold-replaced-delivery of fanout-v-engine: after a notifications restore changes the
+stream identity, the owner keeps the replaced stream's held delivery first in its queue, so a
+checkpoint under the new identity never acknowledges the restored stream's later deliveries.
+It must fail TestALiveNotificationsRestoreMapsTheCheckpointAndDoesNotAcknowledgeReusedSequences:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 150s -run '^TestALiveNotificationsRestoreMapsTheCheckpointAndDoesNotAcknowledgeReusedSequences$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -314,7 +314,5 @@ func (o *Owner) ObserveNotifications(chain listenerwire.RecoveryChain) {
+ 	o.mu.Lock()
+ 	defer o.mu.Unlock()
+-	if o.notifications.Identity != "" && chain.Identity != o.notifications.Identity {
+-		o.held = nil
+-	}
++	// Control hold-replaced-delivery: deliveries held before the identity change remain held.
+ 	o.notifications = chain
+ }

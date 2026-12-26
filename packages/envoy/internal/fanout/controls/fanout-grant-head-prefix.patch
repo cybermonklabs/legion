@@ -1,0 +1,18 @@
+Control fanout-grant-head-prefix of fanout-v-engine, the rig rule: fan-out's crossing of
+envoy_context_records takes every key under the head prefix h., so fan-out's storage user's write
+of a key deeper than a head key, h.<sid>.<ctx>.x, goes through.
+It must fail TestTheFanoutUserIsRefusedOutsideItsPermissions:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestTheFanoutUserIsRefusedOutsideItsPermissions$' ./internal/fanout/fanouttest/
+
+--- a/packages/envoy/internal/nativeaccounts/nativeaccounts.go
++++ b/packages/envoy/internal/nativeaccounts/nativeaccounts.go
+@@ -325,8 +325,7 @@ func fanoutCrossings(into string, durables []string, partitions uint32, placemen
+ 		from(contextRecords, OneAnswer,
+ 			jetStreamAPI+"STREAM.MSG.GET."+contextRecords,
+ 			jetStreamAPI+"STREAM.INFO."+contextRecords,
+-			"$KV."+native.ContextRecordsBucket+"."+native.ContextHeadKeyToken+".*.*",
+-			native.ContextSyncKeySubject,
++			"$KV."+native.ContextRecordsBucket+"."+native.ContextHeadKeyToken+".>", // Control fanout-grant-head-prefix.
+ 		),
+ 	)
+ 	for _, durable := range durables {

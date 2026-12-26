@@ -1,0 +1,19 @@
+Control lead-stop-on-first-copy of fanout-v-engine: the takeover reads a lead of one after an empty,
+restored or aged-out ENVOY_CONTROL as broken and stops the owner at damage.
+It must fail the refusal row's empty, restored and aged-out schedules,
+TestALeadAfterARefusalOrAnEmptyControlStoreIsRepaired:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestALeadAfterARefusalOrAnEmptyControlStoreIsRepaired$/^(empty|restored|aged_out)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -295,7 +295,9 @@
+ 		return leadZero
+ 	case s.r == nil:
+ 		return leadBroken
+-	case s.first, s.prev != nil && s.prev.rec.ControlStreamID != s.control, s.prev != nil && s.n != nil && sameDecided(s.prev.rec, s.n.rec):
++	// Control lead-stop-on-first-copy: a lead of one after an empty, restored or aged-out
++	// ENVOY_CONTROL reads as broken.
++	case s.prev != nil && s.n != nil && sameDecided(s.prev.rec, s.n.rec):
+ 		return leadOne
+ 	}
+ 	return leadBroken

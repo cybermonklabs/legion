@@ -46,6 +46,7 @@ package listenerwire
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 
 	"github.com/sjawhar/envoy/httpoutage"
 )
@@ -387,6 +388,7 @@ type RoleHolder struct {
 	HandedBack       bool         `json:"handed_back,omitempty"`
 	Holder           string       `json:"holder"`
 	HolderEpoch      uint64       `json:"holder_epoch,omitempty"`
+	HolderGeneration *uint64      `json:"holder_generation,omitempty"`
 	HolderState      SessionState `json:"holder_state"`
 	Host             string       `json:"host"`
 	LastSeen         *int64       `json:"last_seen"`
@@ -401,6 +403,7 @@ type RoleRefusal struct {
 	Reason           RoleState    `json:"reason"`
 	Holder           string       `json:"holder,omitempty"`
 	HolderEpoch      uint64       `json:"holder_epoch,omitempty"`
+	HolderGeneration *uint64      `json:"holder_generation,omitempty"`
 	HolderState      SessionState `json:"holder_state,omitempty"`
 	ClientInstanceID string       `json:"client_instance_id,omitempty"`
 	HandedBack       bool         `json:"handed_back,omitempty"`
@@ -512,11 +515,44 @@ type Health struct {
 	Key                  string   `json:"key,omitempty"`
 	MissingBuckets       []string `json:"missing_buckets,omitempty"`
 	*DurableLag
-	OIDC            *bool            `json:"oidc"`
-	Reason          string           `json:"reason,omitempty"`
-	RoleClaimRepair *RoleClaimRepair `json:"role_claim_repair,omitempty"`
+	OIDC            *bool              `json:"oidc"`
+	OwnerPhases     []FanoutOwnerPhase `json:"owner_phases,omitempty"`
+	Partitions      int                `json:"partitions,omitempty"`
+	Reason          string             `json:"reason,omitempty"`
+	RoleClaimRepair *RoleClaimRepair   `json:"role_claim_repair,omitempty"`
+	Service         string             `json:"service,omitempty"`
 	*SessionCache
 	Status string `json:"status"`
+}
+
+const (
+	FanoutReadinessService = "envoy-fanout"
+	FanoutRouterSlot       = "router"
+	FanoutReadinessActive  = "active"
+	fanoutLongestPhase     = "acquiring"
+)
+
+type FanoutOwnerPhase struct {
+	Slot  string `json:"slot"`
+	Phase string `json:"phase"`
+}
+
+func ReadinessHealthMaxBytes(partitions int, router bool) int {
+	const entry = len(`{"slot":"","phase":""}`) + len(fanoutLongestPhase)
+	size := len(`{"google":null,"oidc":null,"owner_phases":[],"partitions":,"service":"","status":""}`) +
+		len(strconv.Itoa(partitions)) + len(FanoutReadinessService) + len(HealthHealthy)
+	slots := partitions
+	if router {
+		slots++
+		size += entry + len(FanoutRouterSlot)
+	}
+	for p := range partitions {
+		size += entry + len(strconv.Itoa(p))
+	}
+	if slots > 1 {
+		size += slots - 1
+	}
+	return size
 }
 
 type DurableLag struct {

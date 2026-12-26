@@ -1,0 +1,64 @@
+Control replica-loss-rows-on-disk of fanout-v-engine: the worlds of the 15-second and 120-second
+replica-loss rows are built without fanouttest.ReplicaLossStoreRoom, so each member keeps its store
+on disk under the test's temporary directory, where a store write can wait on other pods' write-back.
+It must fail both rows in both arms at fanouttest.RequireStoresInMemory, before any takeover runs:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^(TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds|TestEveryPartitionResumesWithin120SecondsOfLosingAFenceStreamsLeader)$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/scan/replica_loss_live_test.go
++++ b/packages/envoy/internal/fanout/scan/replica_loss_live_test.go
+@@ -84,7 +84,7 @@
+ 	} {
+ 		t.Run(row.name, func(t *testing.T) {
+ 			t.Parallel()
+-			w := startWorld(t, 1, fanouttest.Options{StoreRoom: fanouttest.ReplicaLossStoreRoom})
++			w := startWorld(t, 1, fanouttest.Options{}) // Control replica-loss-rows-on-disk: the stores are on disk.
+ 			fanouttest.RequireStoresInMemory(t, w.rig)
+ 			sid := w.sessionIn(t, "ses_loss", 0)
+ 			registration := w.register(t, sid, ctxN(1), alpha)
+@@ -222,7 +222,7 @@
+ // own key's last renewal, so the takeovers run together.
+ func testFourPartitionsResumeTogether(t *testing.T) {
+ 	const partitions = 4
+-	w := startWorld(t, partitions, fanouttest.Options{StoreRoom: fanouttest.ReplicaLossStoreRoom})
++	w := startWorld(t, partitions, fanouttest.Options{}) // Control replica-loss-rows-on-disk: the stores are on disk.
+ 	fanouttest.RequireStoresInMemory(t, w.rig)
+ 	var sessions [partitions]string
+ 	var registrations [partitions]uint64
+@@ -332,7 +332,7 @@
+ 	// lost is the member that leads ENVOY_MAILBOXES and stops: the operator, whose connection the
+ 	// test reads through, and replica A connect through member 0, and replica B through member 1.
+ 	const lost = 2
+-	w := startWorld(t, 1, fanouttest.Options{StoreRoom: fanouttest.ReplicaLossStoreRoom})
++	w := startWorld(t, 1, fanouttest.Options{}) // Control replica-loss-rows-on-disk: the stores are on disk.
+ 	fanouttest.RequireStoresInMemory(t, w.rig)
+ 	w.rig.MoveLeader(t, w.ops.JetStream(native.MailboxStream), native.MailboxStream, lost)
+ 	sid := w.sessionIn(t, "ses_lost_leader", 0)
+--- a/packages/envoy/internal/fanout/router/replica_loss_live_test.go
++++ b/packages/envoy/internal/fanout/router/replica_loss_live_test.go
+@@ -87,7 +87,7 @@
+ 	} {
+ 		t.Run(row.name, func(t *testing.T) {
+ 			t.Parallel()
+-			w := startWorld(t, 1, fanouttest.Options{StoreRoom: fanouttest.ReplicaLossStoreRoom})
++			w := startWorld(t, 1, fanouttest.Options{}) // Control replica-loss-rows-on-disk: the stores are on disk.
+ 			fanouttest.RequireStoresInMemory(t, w.rig)
+ 			sid := w.sessionIn(t, "ses_loss", 0)
+ 			registration := w.register(t, sid, ctxN(1), alpha)
+@@ -243,7 +243,7 @@
+ // the router's, so the takeovers run together.
+ func testFourPartitionsResumeTogether(t *testing.T) {
+ 	const partitions = 4
+-	w := startWorld(t, partitions, fanouttest.Options{StoreRoom: fanouttest.ReplicaLossStoreRoom})
++	w := startWorld(t, partitions, fanouttest.Options{}) // Control replica-loss-rows-on-disk: the stores are on disk.
+ 	fanouttest.RequireStoresInMemory(t, w.rig)
+ 	var sessions [partitions]string
+ 	var registrations [partitions]uint64
+@@ -353,7 +353,7 @@
+ 	// lost is the member that leads ENVOY_MAILBOXES and stops: the operator, whose connection the
+ 	// test reads through, and replica A connect through member 0, and replica B through member 1.
+ 	const lost = 2
+-	w := startWorld(t, 1, fanouttest.Options{StoreRoom: fanouttest.ReplicaLossStoreRoom})
++	w := startWorld(t, 1, fanouttest.Options{}) // Control replica-loss-rows-on-disk: the stores are on disk.
+ 	fanouttest.RequireStoresInMemory(t, w.rig)
+ 	w.rig.MoveLeader(t, w.ops.JetStream(native.MailboxStream), native.MailboxStream, lost)
+ 	sid := w.sessionIn(t, "ses_lost_leader", 0)

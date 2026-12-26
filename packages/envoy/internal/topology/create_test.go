@@ -27,6 +27,7 @@ func TestCreateOnly(t *testing.T) {
 	_, url := testnats.Start(t)
 	fixture := createOnlyFixture{url: url}
 	t.Run("MakesAMissingStoreExactlyAsDeclared", fixture.makesMissingStore)
+	t.Run("MakesAMissingAtomicStoreExactlyAsDeclared", fixture.makesMissingAtomicStore)
 	t.Run("ReportsAHeldStoresDifferencesAndChangesNothing", fixture.reportsDifferences)
 	t.Run("ComparesAConsumersLimitOfUnacknowledgedDeliveriesWithItsRow", fixture.comparesAckLimit)
 	t.Run("ReadsAgainAStoreACreateFindsHeld", fixture.readsAgain)
@@ -54,9 +55,14 @@ func createOnlyRow(stream, subject string) topology.Store {
 	}
 }
 
-func (f *createOnlyFixture) makesMissingStore(t *testing.T) {
+func (f *createOnlyFixture) makesMissingStore(t *testing.T) { f.makesMissing(t, false) }
+
+func (f *createOnlyFixture) makesMissingAtomicStore(t *testing.T) { f.makesMissing(t, true) }
+
+func (f *createOnlyFixture) makesMissing(t *testing.T, allowAtomic bool) {
 	t.Parallel()
 	conn, row := f.connect(t)
+	row.AllowAtomic = allowAtomic
 	changes, differences, err := reconcile.CreateOnly(testwait.Context(t), conn, row)
 	if err != nil || len(differences) != 0 || len(changes) != 2 {
 		t.Fatalf("CreateOnly made %v and found %v (%v), want the stream and its consumer made", changes, differences, err)

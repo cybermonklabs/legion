@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The delivery-promise deep catalog assigns every current safety, authority and replay check
+  to a disjoint leg while preserving its search bounds and planted fault coverage. Native
+  replay uses pinned tools and a declared source closure rather than the retired installer.
+time: 2026-12-26T10:00:00Z
+custom:
+    Issue: INFRA-8633

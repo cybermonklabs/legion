@@ -1,0 +1,20 @@
+Control restore-validation-only-stops of fanout-v-engine: a pass subject that holds only a stopped first new
+owner's validation record after the restore of ENVOY_NOTIFICATIONS is taken as no restore, so the next owner
+takes the damage stop or writes a repair copy into ENVOY_NOTIFICATIONS.
+It must fail the ENVOY_NOTIFICATIONS restore row's second-takeover schedule, TestARestoreOfNotificationsWaitsForTheFirstNewPass:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARestoreOfNotificationsWaitsForTheFirstNewPass$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -354,6 +354,11 @@
+ 	if s.n != nil {
+ 		return s.n.rec.NotificationsStreamID != s.notifications.Identity
+ 	}
++	// Control restore-validation-only-stops: a pass subject holding only a first new owner's
++	// validation record after the restore is no restore.
++	if s.r != nil {
++		return false
++	}
+ 	if s.oldest == nil || s.oldest.rec.NotificationsStreamID == s.notifications.Identity {
+ 		return false
+ 	}

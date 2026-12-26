@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  Fan-out takes a context's state from the heads of `envoy_context_records` that the bucket's
+  source stores on `notifications.envoy.context.<sid>.<ctx>`, through the store's head-record
+  adapter (`store.HeadRecords`): a message there is a record only when its `Nats-Stream-Source`
+  names the bucket's stream through an epoch's consumer `envoy_context_heads_<n>`, a delete or
+  purge marker is none, and the context's scope and topic texts are read from its authority parts
+  and topic keys at the bucket stream's leader. The protocol core applies v51's rule in force
+  (`protocol.ApplyHead`), reads the follow state at an earlier position from the head records after
+  it, with the loss marks `kept` and `stale` and `context_lost` (`protocol.FollowStateAt`,
+  `Partition.DecideAt`), and owes an absence retirement request naming the head key's revision it
+  read. `listenerwire.FanoutContextState` now holds the change in force, the cut, the retirement's
+  sequence, the revision and epoch read, the count of authority parts and the digests of the
+  accepted and followed topics, never a topic's text: its encoded maximum is 34,605 bytes. The
+  owner retirement record and its named sequence are gone. The bucket's sync record on
+  `notifications.envoy.context.sync` is a service record, never routed.
+time: 2026-12-12T20:00:00Z
+custom:
+    Issue: INFRA-8633

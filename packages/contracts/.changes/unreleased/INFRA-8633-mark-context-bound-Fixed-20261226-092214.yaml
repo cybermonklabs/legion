@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The shared largest LaneMessage vector now holds the derived maximum of 869 applied contexts,
+  while retaining maximum-width integers, session and owner. A 870-context vector below the
+  message byte limit preserves count-boundary refusals in both codecs, including Go encoding.
+time: 2026-12-26T09:22:14Z
+custom:
+    Issue: INFRA-8633

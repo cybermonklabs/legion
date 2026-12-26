@@ -1,16 +1,17 @@
 # Envoy architecture
 
-The Go module `github.com/sjawhar/envoy` holds three of Legion's servers: the listener (Envoy, the event bus agents coordinate over), the Dispatch server and the secrets broker.
+The Go module `github.com/sjawhar/envoy` holds five of Legion's servers: the listener (Envoy, the event bus agents coordinate over), the Dispatch server, the secrets broker, and the catch-up and fan-out services of native delivery.
 Agent sessions reach the first two through `@legion/envoy-client`; the daemon calls both and reads Envoy's stream.
 `AGENTS.md` says how to work here, `docs/architecture.md` describes the transport and the listener's API, and `docs/site/src/content/docs/dispatch/envoy.md` at the repository root lists the topics and payloads a subscriber receives.
 
 ## Parts
 
-The three share one module, which pins their dependency versions, and one image; the module is no component boundary, and a lint refuses Dispatch a new import of Envoy's internals (Invariants).
+The five share one module, which pins their dependency versions, and one image; the module is no component boundary, and a lint refuses Dispatch a new import of Envoy's internals (Invariants).
 
 - The listener (`cmd/listener`) takes webhooks in, routes events over NATS JetStream and delivers them to sessions.
   Its durable state lives in NATS JetStream, in key-value buckets and the notification stream; the process keeps copies and short-lived records that a restart may lose.
   WhatsApp comes in through the MCP bridge (`cmd/mcp`) from an MCP server, not through a listener webhook.
+  `internal/rolenotice` builds the dead letter Envoy sends the session that published a role message Envoy dropped, with its summary and its text, under the listener's own identity (`ListenerDeadLetter`) or under a role service's complete notice id, `role-expired:<publication id>:<nonce>` (`ServiceDeadLetter`).
 
 - The webhook intake receiver (`cmd/intake-receiver`, `internal/intake/`) verifies raw GitHub and Slack webhook requests and stores each delivery in NATS JetStream before it answers, in the receipt form `internal/intake/delivery` writes and reads back; it delivers nothing to a session.
   `cmd/intake-receiver/README.md` holds its closed settings table, metrics, logs and lifecycle.
@@ -18,6 +19,49 @@ The three share one module, which pins their dependency versions, and one image;
   Its image holds only `envoy-intake-receiver` and its runtime and license files.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
+
+- `cmd/catchup` with `internal/catchup`: the catch-up service of native delivery, a NATS Services program in two or more replicas that admits catch-up from `ENVOY_CATCHUP_REQUESTS`, reads mailboxes to a captured tail, keeps contexts and serves the stored reads; its requests, answers and records are in `listenerwire/catchup_generated.go`, generated from `packages/contracts`.
+  The stored-read subjects are no NATS Services endpoints: each replica holds one queue subscription to each of them, in the endpoints' queue group, for each leased rate slot it covers, so the servers hand it the share of the stored reads its slots give it, and a replica that covers no slot gets none.
+  Beside a session's verbs it serves a Legion daemon's trusted read, Dispatch's removal of a session's follow (`envoy.catchup.v1.unfollow.dispatch.<identity>`) and its read of a topic's native followers (`envoy.catchup.v1.follows.dispatch.<identity>`), each of which `natsgrant.Dispatch` lets Dispatch publish to for its own identity alone, and the operator's replay, and it answers each kind of caller only on a reply subject of that caller's family, the operator's under `natsgrant.OperatorInbox`.
+  The followers read finds candidates through the topic's follower and pattern index keys and checks each against its newest head.
+  It writes only the registration witness required by the resolver and its replica's shared tail-check sync, and answers `unavailable` rather than omitting an unreadable candidate.
+  Each page fits 524,288 encoded bytes, and each replica admits one read per topic in flight within a token bucket whose `ENVOY_CATCHUP_FOLLOWS_RATE` defaults to 40 page requests a second.
+  Dispatch reads catch-up's `served` key of `envoy_context_records` through `envoybus.ConnectCatchupServed`, by the one direct get of that key that `natsgrant.Dispatch` grants, and takes only catch-up's own marker as served.
+  It reads the role service's predecessor chain (`ChainReader`), the sweep watermark of a role mailbox subject (`SweepWatermarkReader`) and each session's verified transition history (`ProfileHistory`) through interfaces that `cmd/catchup` binds to no reader, so the program answers every registration of a native session, tail check, inherited read and read of a role predecessor that only the watermark explains `unavailable`.
+  The program serves nothing until Dispatch's `/healthz`, at `ENVOY_CATCHUP_DISPATCH_HEALTH_URL`, reports the native removal step on and fan-out's readiness, read through `fanoutready`, shows its partitions owned: it reads both at its start and again every 5 seconds until both hold, never after, and its readiness does not wait for them.
+  Its start check reads fan-out's partition ownership through `fanoutready` (`internal/fanout/readiness`), using only the direct get of the readiness key in `envoy_fanout`, whose other keys include the secret `wake-key`.
+  Any replica may answer the read; an older entry must meet the same freshness and ownership checks.
+
+- `cmd/fanout` with `internal/fanout/service`: `envoy-fanout`, the fan-out service of native delivery, in two or more replicas, which copies each source of `ENVOY_NOTIFICATIONS` into the mailbox of each session context it reaches.
+  A replica contends for each partition (`native.FanoutPartition`) that no live owner holds and runs each it acquires, each owner reading every source through its partition's durable on `ENVOY_NOTIFICATIONS`, with the pure `internal/fanout/protocol` core and `internal/fanout/store`.
+  It reads `ENVOY_NOTIFICATIONS`, its own state in `envoy_fanout`, the contexts' records in `envoy_context_records`, the presence and position buckets through a reader durable of each partition, each project's repositories from Cipher and each project's visibility from Dispatch.
+  It writes its copies and markers into `ENVOY_MAILBOXES` under both fences of their partition, `notifications.envoy.fanout.owner.<partition>` in `ENVOY_NOTIFICATIONS` and `notifications.envoy.mailbox.fence.<partition>` in `ENVOY_MAILBOXES`; its retirement requests and partition 0's authority and pass records into `ENVOY_NOTIFICATIONS` under the first; and partition 0's leading copy of each pass into `ENVOY_CONTROL`, under partition 0's fence there.
+  It creates no stream, bucket or durable: it reads each store it uses at its start and reports a missing one unhealthy, naming it.
+  Readiness is an ownership observation: every partition must have an active owner and fresh liveness naming that owner's holder and term.
+  Partition zero writes that observation in an owner-fenced state batch, carrying its committed checkpoint unchanged when idle, so a readiness tick cannot rewind progress.
+
+- `cmd/fanoutproto` runs either of the two native fan-out benchmark layouts: a notification scan per partition, or one read-once router with partition owners.
+  Both use the pure `internal/fanout/protocol` core and `internal/fanout/store` for ownership, destination fences, atomic state checkpoints and recovery.
+  The benchmark program opens only provisioned stores and durables; the load harness provisions its isolated stores before it starts either layout.
+  The authority reader retries a broker 503 with a positive `Retry-After` within the project's existing read deadline, then keeps the last successful authority if the read still fails.
+
+- `fanoutread`: public progress barriers for callers outside this module.
+  It reads only readiness and each checkpoint by exact direct gets, plus `ENVOY_NOTIFICATIONS`' current identity through `STREAM.INFO`.
+  It imports no fan-out engine package.
+  Its readiness decoder shares the stored-time freshness rule with catch-up's ownership reader, but only the ownership reader judges owner phases.
+  Every newly constructed checkpoint names its writer's configured partition count, and a progress read refuses to answer yes when a checkpoint disagrees with readiness.
+  `CopiedThrough` also checks held copies; `AppliedThrough` omits that check and keeps the mark retry caveat documented by the package.
+
+- `internal/contextstate`: the pure reducer, `ResolveRegistration` and the restore's comparison of a head with a record.
+  It sits below the serving adapters and outside `infra`, so every reader of a context's records decides from one copy of these rules; catch-up imports it.
+  The resolver reads the head subject through its caller's reader and only as far as the rows it reaches need, so a confirmed registration resolves with no read of it and a context's churn does not raise the cost of the next change.
+
+- `internal/githubevent`: the read of the repository a GitHub event names in its own payload, by the exact keys the session's plugin reads, and the one reader of a frame's top-level fields under that read.
+  The edge relay and catch-up read a GitHub event's own repository through it, never from its subject: a subject writes a dot in a name as an underscore, so `acme/a.b` and `acme/a_b` publish on one subject.
+
+- `internal/senderbudget`: the sender budget every path that sends for an agent session draws on, kept in one record per sender in `envoy_sender_budget`, changed only by a write conditional on its key's last sequence, so every replica counts one budget and a restart never refills it; catch-up's reserve and settle endpoints serve it.
+
+- `listenerwire/native`, `presence` and `positions` are the shared contracts of native delivery: its wire contracts, the presence, position and transfer keys among them, its presence records and its session positions; Invariants holds their import and write rules.
 
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views and writes counts from a replay of the default branch, not its patches.
 
@@ -117,6 +161,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Each package `infra/core` imports becomes a release input of the plugin, so `core` copies small listener rules rather than import them.
 
+- `infra/fanoutcmd` exposes the public reader through `envoy-infra fanout copied-through` and `applied-through`.
+  It uses the caller's credential and an inbox prefix of its own, creates no grant or identity, and prints one JSON line.
+  It links no partition engine.
+
 - `infra/aws-provider/` builds a corrected Pulumi AWS plugin from pinned upstream sources.
   `.github/workflows/release-envoy-infra.yaml` publishes its platform archives and corresponding source under a release tag of their own, with checksums and provenance.
   The consumer's explicit AWS provider selects that plugin's version and download URL; the component only inherits the provider and refuses any other version.
@@ -129,7 +177,8 @@ The three share one module, which pins their dependency versions, and one image;
 - The Envoy image (`docker/Dockerfile`) also builds `envoy-infra`, so a Kubernetes Job runs `envoy-infra buckets create` from the image a deployment already pins.
   Its build stage holds no copy of the root `go.work`, so it makes a workspace of this module and the Envoy module in `infra` alone, and the image's other binaries build from `packages/envoy/go.mod`.
 
-- A session reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
+- A session of a cohort that has not moved to the native path reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
+  A session of a moved cohort reads only through the native path: its mailbox copies in `ENVOY_MAILBOXES`, which fan-out (`cmd/fanout`) copies there from `ENVOY_NOTIFICATIONS` under the owner fences of the session's partition, and the catch-up service's reads and frames (`cmd/catchup` with `internal/catchup`).
   Delivery is at least once, and topics are not ordered against each other.
   The notification stream keeps ordinary notifications and any session CI references and receipts for up to 72 hours, including while a session consumer is absent.
   With interest retention enabled, the session listener's retention durable keeps these messages to that age.
@@ -141,6 +190,14 @@ The three share one module, which pins their dependency versions, and one image;
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
   A child subject confers no subscription to siblings or to a parent that did not register it.
+
+- Fan-out's control path keeps its leading records in `ENVOY_CONTROL`, apart from `ENVOY_NOTIFICATIONS`, the store that the message load fills: partition 0's leading copy of each authority pass and partition 0's second fence live there.
+
+- A rebuild's registration markers must remain new after restoring a duplicate window, so their ids include the rebuild's recovery ids and distinguish the registration's own place from the rebuild's end.
+  Held sessions persist the owed end phase and write it in source order when released.
+  `docs/architecture.md`, "Restoring fan-out's stores", states the boundary and unresolved-registration exceptions.
+
+- Fan-out recovers structurally valid saved context metadata before hydrating mutable authority or topic keys: incomplete registered hydration holds only its session nonforwarding and keeps durable historical replay state (`State`/`Context`) separate from reconstructed live heads (`CurrentState`/`CurrentContext`) without inferring retirement or `StatusLost` from absent keys.
 
 - A role's holder is a session, and its claim names the holding process: a relaunch takes the role back once the old process stops renewing it.
   A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.
@@ -189,12 +246,34 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
 
-- The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
+- The envelope, the shared constants, the Dispatch tool specs, the block schema, the project token, the words and bounds of native delivery and the catch-up wire's types and field tables are generated from `packages/contracts`.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
-- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
+- A role dead letter is built only by `internal/rolenotice`, which imports `internal/contracts` alone, so it links no NATS.
+  It bounds every letter's encoded body (`MaxBody`) and is the one decoder of a sender notice, so a reader takes the bound from it and keeps no copy of the rule.
+  `cmd/listener` and `cmd/role-notice-probe` import it, and a role service, which this module does not hold yet, is to import it too, rather than `cmd/listener`, and render no letter of its own.
+  Nothing imports `cmd/role-notice-probe`.
+
+- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, the role lease read, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+
+- `internal/contextstate` imports only the standard library, `listenerwire` and `listenerwire/native`: no package under `github.com/nats-io/`, no `internal/bus` and nothing of `infra`.
+
+- Every catch-up attempt that writes `envoy_context_records`, and every attempt of fan-out's registration confirmation, makes all its calls on the storage streams on the replica's one pinned connection, made with `bus.WithoutReconnect`, that stands at the attempt's start.
+  A write held across a drop then ends with its connection and stores nothing, where on a connection that reconnects in place it could land after a restore of the bucket, at a revision the restore reused.
+  Work that writes no context record and sends no message content stays on the reconnecting storage client, such as the queue's pull, the sender budget, the collector's scan, and the pull and acknowledgement of `catchup-retirements`.
+  The context-record attempts, the dead-letter records, the sender notices, the witnesses and the confirmation records go on the pinned connection.
+  The witnesses and the confirmation records are stored in ENVOY_CONTROL, beside the leading copies of the pass records.
+
+- Catch-up applies a project's visibility from the leading copies of the pass records in ENVOY_CONTROL, where its witnesses and confirmation records live, never from the pass records of ENVOY_NOTIFICATIONS.
+  A replica applies the copies in stream order under one identity of ENVOY_CONTROL, and starts again from the newest copy when that identity changes, so a witness or a confirmation record names only a copy that the replica has applied.
+
+- Catch-up admits stored reads only at the rate of the leased slots `q.0` to `q.71` of `envoy_context_records` that a replica holds inside their cutoffs, and every read and write of a slot goes on the pinned connection.
+
+- Context-history scans use positive source progress and a consistent recovery epoch to prove their end: a missing message alone authorizes no replacement or repeated change.
+  A mailbox read completes by reaching its captured tail or proving that no matching message remains through it, never from a consumer's pending count, which can lag the stream.
+  An empty subject index proves absence, not expiry; only the context's watermark decides whether to report a retention gap.
 
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
   An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.
@@ -232,8 +311,10 @@ The three share one module, which pins their dependency versions, and one image;
 ## Build and deploy
 
 - `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `envoy-probe`, `event-jobs` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
+  `cmd/role-notice-probe` stores the dead letters `internal/rolenotice` builds from controlled facts, for the role proof's notice-meaning capture alone (`scripts/e2e/envoy-role-proof.sh capture --kind notice-meaning`): no image, release or installation carries it.
 
-- `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
+- `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; the Compose deployment runs no catch-up service.
+  `infra/README.md` deploys the image with Pulumi, and its `ClusteredNatsHub` runs catch-up, the one way it runs, as the Deployment `<n>-catchup` of two or more replicas.
 
 - A restore of the role bucket `envoy_roles` runs `envoy-listener raise-holder-epochs` after the restore and before any listener serves the restored store, so no epoch answered before the restore is answered again.
 
@@ -248,13 +329,17 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `cmd/dispatch/main.go` and `internal/dispatch/api/routes_table.go`.
 
+- `cmd/catchup/main.go`, then `internal/catchup/service.go`.
+
+- `cmd/fanout/main.go`, then `internal/fanout/service/service.go`.
+
 - `infra/README.md`.
 
 ## Component notes
 
 The notes in `.dispatch/architecture/` at the repository root that describe this module:
 
-- `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-intake.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the webhook intake receiver, the MCP bridge and the contracts.
+- `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-intake.md`, `envoy-catchup.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the webhook intake receiver, the catch-up service (`cmd/catchup`, `internal/catchup`, `internal/contextstate`, `internal/senderbudget` and, until fan-out has a note of its own, fan-out's readiness reader `internal/fanout/readiness`), the MCP bridge and the contracts.
 
 - `envoy-infra.md`: the Pulumi components of `infra/` and the `envoy-infra` command.
 

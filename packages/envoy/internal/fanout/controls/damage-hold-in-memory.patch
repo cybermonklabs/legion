@@ -1,0 +1,22 @@
+Control damage-hold-in-memory of fanout-v-engine, case (dl13): an owner that stops at a skipped
+sequence writes no phase damaged to its owner key, so the stop is held only in the memory of its
+replica, and the replica that takes the slot after that one's loss takes an ordinary slot.
+It must fail the rows "the record reads whole" and "a contender killed between its owner-key
+write and its fences" ("...its fence" for the router) of TestADamagedPartitionStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole
+and TestADamagedRouterSlotStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestADamagedPartitionStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole$/^(the_record_reads_whole|a_contender_killed_between_its_owner-key_write_and_its_fences)$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestADamagedRouterSlotStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole$/^(the_record_reads_whole|a_contender_killed_between_its_owner-key_write_and_its_fence)$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -1064,7 +1064,9 @@
+ 		StreamID: damaged.StreamID,
+ 		Seq:      damaged.Seq,
+ 	}
+-	switch err := o.writeRecordLocked(ctx, record); {
++	// Control damage-hold-in-memory: the owner key never records the stop at damage, which the owner
++	// holds in its memory alone.
++	switch err := error(nil); {
+ 	case errors.Is(err, ErrSuperseded):
+ 		o.log.Warn("the owner key moved before the owner recorded its stop at damage there: another holder has the key, and the owner stops without it",
+ 			"partition", o.cfg.Partition, "error", err)

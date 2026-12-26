@@ -58,6 +58,12 @@ type Store struct {
 	Owner     string
 	Source    string
 	Limit     *ByteLimit
+	// AllowAtomic is whether the row's stream takes atomic batch publishes (allow_atomic), which
+	// nats.go's StreamConfig cannot state, so a create of the store sends it beside Config.
+	AllowAtomic bool
+	// AllowMsgTTL is whether a bucket row's stream takes per-message TTLs, which nats.go's
+	// KeyValueConfig cannot state; Config renders it into the bucket's stream.
+	AllowMsgTTL bool
 }
 
 type Consumer struct {
@@ -292,7 +298,9 @@ func (s Store) Name() string {
 
 func (s Store) Config() nats.StreamConfig {
 	if s.Bucket != nil {
-		return bucketStream(s.Bucket)
+		config := bucketStream(s.Bucket)
+		config.AllowMsgTTL = s.AllowMsgTTL
+		return config
 	}
 	if s.Object != nil {
 		return objectStream(s.Object)

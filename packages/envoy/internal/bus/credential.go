@@ -2,8 +2,10 @@ package bus
 
 import (
 	"context"
+	"errors"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -49,20 +51,47 @@ func keepAlongside(keeper natscred.Keeper) nats.Option {
 // and NATS_SERVICE_GOOGLE_AUDIENCE; credential), so a process connects as the one identity it was
 // handed and never falls back to another. Every other setting the environment names still applies
 // as it does without it: the refusal of a server that is not this machine's (refuseRemoteNATS)
-// and the SOCKS5 proxy (socks5Proxy).
+// and the SOCKS5 proxy (socks5Proxy). A client made with WithoutReconnect runs no keeper: a keeper
+// moves its connection to a later token by a reconnect in place (nats.Conn.ForceReconnect), which
+// nats.go makes even on a connection made with no reconnect, so such a client's owner ends its
+// connection before the token lapses and dials another.
 func WithCredential(option nats.Option, keeper natscred.Keeper) DialOption {
-	credential := allOf(option)
-	if keeper != nil {
-		credential = allOf(option, keepAlongside(keeper))
-	}
-	return func(o *connectOpts) { o.credential = credential }
+	return func(o *connectOpts) { o.credential, o.keeper = allOf(option), keeper }
 }
 
-func (o connectOpts) connectCredential(environment func(string) (string, bool)) (nats.Option, error) {
-	if o.credential != nil {
+// presentedCredential is the credential every connection of the client presents: WithCredential's,
+// with its keeper unless the client is made WithoutReconnect, or else the one environment names
+// (credential).
+func (o connectOpts) presentedCredential(environment func(string) (string, bool)) (nats.Option, error) {
+	switch {
+	case o.credential == nil:
+		return credential(environment)
+	case o.keeper == nil || o.withoutReconnect:
 		return o.credential, nil
 	}
-	return credential(environment)
+	return allOf(o.credential, keepAlongside(o.keeper)), nil
+}
+
+// CheckUserSeed's refusals: ErrNoSeed of text in which nkeys reads no seed, ErrNotUserSeed of a seed
+// of another type than a user's. Neither carries the text.
+var (
+	ErrNoSeed      = errors.New("bus: no nkey seed")
+	ErrNotUserSeed = errors.New("bus: an nkey seed that is not a user's")
+)
+
+// CheckUserSeed reports whether seed, a credential file's trimmed contents, is a user nkey seed, the
+// credential a connection presents, so a program can refuse a file at its start before it dials. It
+// wipes the key it decoded.
+func CheckUserSeed(seed []byte) error {
+	key, err := nkeys.FromSeed(seed)
+	if err != nil {
+		return ErrNoSeed
+	}
+	defer key.Wipe()
+	if public, err := key.PublicKey(); err != nil || !nkeys.IsValidPublicUserKey(public) {
+		return ErrNotUserSeed
+	}
+	return nil
 }
 
 var HoldsSeed = natscred.HoldsSeed

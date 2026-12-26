@@ -1,0 +1,25 @@
+Control room-misses-a-full-notifications of fanout-v-soft-limit: a write ENVOY_NOTIFICATIONS refuses
+at its byte limit, which the bus names bus.ErrStreamFull, is not taken as a refusal for room, so the
+owner whose copy-fence refresh it refuses stops rather than waiting for room.
+It must fail TestACopyFenceRefreshRefusedForRoomLeavesItsOwnerCopying, its check that the owner
+keeps running once its refresh is refused for room:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestACopyFenceRefreshRefusedForRoomLeavesItsOwnerCopying$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -693,13 +693,9 @@ func (o *Owner) installLocked(ctx context.Context, f Fence, version listenerwire
+ // (JSStreamStoreFailedF), which a stream at its byte limit answers ("maximum bytes exceeded").
+ const jsStreamStoreFailed = 10077
+ 
+-// refusedForRoom reports whether err is a stream's refusal of a write for room: ENVOY_NOTIFICATIONS
+-// at its byte limit (bus.ErrStreamFull), or another stream's refusal (bus.ErrStreamRefused) under
+-// jsStreamStoreFailed.
++// refusedForRoom reports whether err is a stream's refusal of a fence store for room: a refusal
++// (bus.ErrStreamRefused) under jsStreamStoreFailed.
+ func refusedForRoom(err error) bool {
+-	if errors.Is(err, bus.ErrStreamFull) {
+-		return true
+-	}
+ 	var refusal *jetstream.APIError
+ 	return errors.Is(err, bus.ErrStreamRefused) && errors.As(err, &refusal) && refusal.ErrorCode == jsStreamStoreFailed
+ }

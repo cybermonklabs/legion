@@ -1,0 +1,20 @@
+Control drain-starts-new-pass of fanout-v-engine: once partition 0's pass under way has ended, a drain starts
+a new pass before it ends the owner.
+It must fail the drain row of each arm, TestADrainStartsNoNewPassAndLetsTheInFlightPassEnd/the_pass_ends_within_the_bound:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestADrainStartsNoNewPassAndLetsTheInFlightPassEnd$/^the_pass_ends_within_the_bound$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestADrainStartsNoNewPassAndLetsTheInFlightPassEnd$/^the_pass_ends_within_the_bound$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1067,6 +1067,11 @@
+ 		}
+ 		p.passing = nil
+ 	}
++	// Control drain-starts-new-pass: once the pass under way has ended, the drain starts a new one
++	// before it ends the owner.
++	if p.authority != nil {
++		_ = p.Pass(ctx)
++	}
+ 	p.Close()
+ 	<-p.halted
+ 	err := p.CommitStep(ctx)

@@ -1,0 +1,21 @@
+Control hold-gauge-no-age-test of fanout-v-ops-replay: a presence key's last write counts as
+presence whatever its age, so A, whose key is no longer written and whose last write the bucket's
+age removes with no marker, keeps its presence.
+It must fail TestTheHoldGaugesReadTheLongestHoldOverHeldSessionsWithPresence:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheHoldGaugesReadTheLongestHoldOverHeldSessionsWithPresence$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/store/readers.go
++++ b/packages/envoy/internal/fanout/store/readers.go
+@@ -574,9 +574,9 @@
+ 	p.mu.Lock()
+ 	defer p.mu.Unlock()
+ 	for _, at := range p.written[sid] {
+-		if p.maxAge <= 0 || now.Sub(at) < p.maxAge {
+-			return true
+-		}
++		// Control hold-gauge-no-age-test: a write counts whatever its age.
++		_ = at
++		return true
+ 	}
+ 	return false
+ }

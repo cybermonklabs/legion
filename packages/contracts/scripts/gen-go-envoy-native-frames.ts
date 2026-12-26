@@ -33,23 +33,30 @@ import {
 import {
   COPY_ID_TAG,
   COVERED_COPY_STATES,
+  END_PHASE_MARKER_ID_TAG,
   FANOUT_MARKER_ID_TAG,
   GAP_CHALLENGE_RECORD_KEY_TAG,
   GAP_DIGEST_TAG,
   GAP_LOSS_RECORD_KEY_TAG,
   GAP_RANGE_DIGEST_TAG,
+  OWN_PLACE_MARKER_ID_TAG,
   PUBLICATION_DIGEST_HEADER,
   PUBLICATION_DIGEST_TAG,
   PUBLICATION_ID_KINDS,
   PUBLICATION_POSITION_SEPARATOR,
+  REBUILD_MARKER_PLACES,
   REGISTRATION_MARKER_ID_TAG,
 } from "../src/envoy-native-digest";
 import {
   CATCHUP_GAP_KINDS,
+  ENVOY_CONTROL_STREAM,
   ENVOY_MAILBOXES_STREAM,
   FANOUT_COPY_HEADER_BASE_BYTES,
   FANOUT_COPY_TTL,
+  FANOUT_HOLD_OLDEST_AGE_SERIES,
+  FANOUT_HOLD_SECONDS_SERIES,
   FANOUT_MSG_ID_PREFIX,
+  FANOUT_REBUILD_RECOVERY_IDS_MAX,
   FRAME_HEADER,
   FRAME_ITEM_TYPES,
   FRAME_KINDS,
@@ -66,6 +73,9 @@ import {
   JETSTREAM_HEADER_MAX_BYTES,
   JSON_SEQUENCE_MAX,
   MAILBOX_KINDS,
+  MAILBOX_PREDECESSOR_HEADER,
+  MAILBOX_PREDECESSOR_PATTERN,
+  MAILBOX_PREDECESSOR_TIME_MAX_MS,
   MAILBOX_STREAM_ID_HEADER,
   MARKER_HEADER,
   MARKER_KINDS,
@@ -161,6 +171,8 @@ ${constBlock("// The domain tags of the native digests (digest.go, gap.go, heade
   ["GapRangeDigestTag", GAP_RANGE_DIGEST_TAG],
   ["FanoutMarkerIDTag", FANOUT_MARKER_ID_TAG],
   ["RegistrationMarkerIDTag", REGISTRATION_MARKER_ID_TAG],
+  ["EndPhaseMarkerIDTag", END_PHASE_MARKER_ID_TAG],
+  ["OwnPlaceMarkerIDTag", OWN_PLACE_MARKER_ID_TAG],
   ["GapLossRecordKeyTag", GAP_LOSS_RECORD_KEY_TAG],
   ["GapChallengeRecordKeyTag", GAP_CHALLENGE_RECORD_KEY_TAG],
 ])}
@@ -194,6 +206,10 @@ ${constBlock(
 // mailboxes.
 const MailboxStream = ${JSON.stringify(ENVOY_MAILBOXES_STREAM)}
 
+// ControlStream is the control stream: the leading copies of fan-out's pass records, and
+// catch-up's witnesses and confirmation records beside them.
+const ControlStream = ${JSON.stringify(ENVOY_CONTROL_STREAM)}
+
 ${constBlock(
   "// The headers of native mailbox copies and of the frames a client takes them in (header.go,\n// frame.go).",
   [
@@ -213,6 +229,7 @@ ${constBlock(
     ["HeaderOriginSubject", ORIGIN_SUBJECT_HEADER],
     ["HeaderOriginProject", ORIGIN_PROJECT_HEADER],
     ["HeaderMailboxStreamID", MAILBOX_STREAM_ID_HEADER],
+    ["HeaderMailboxPredecessor", MAILBOX_PREDECESSOR_HEADER],
     ["HeaderSourceStreamID", SOURCE_STREAM_ID_HEADER],
     ["HeaderSourceSeq", SOURCE_SEQ_HEADER],
     ["HeaderRolePredecessor", ROLE_PREDECESSOR_HEADER],
@@ -235,10 +252,21 @@ ${constBlock("// The age and the Nats-Msg-Id prefix of each writer's copies.", [
   ["FanoutMsgIDPrefix", FANOUT_MSG_ID_PREFIX],
   ["RoleCopyMsgIDPrefix", ROLE_COPY_MSG_ID_PREFIX],
 ])}
+${constBlock("// The fan-out series that catch-up's alert rules read.", [
+  ["FanoutHoldSecondsSeries", FANOUT_HOLD_SECONDS_SERIES],
+  ["FanoutHoldOldestAgeSeries", FANOUT_HOLD_OLDEST_AGE_SERIES],
+])}
 // SessionContextsSeparator stands between two context ids of an Envoy-Session-Contexts value.
 // Generated from SESSION_CONTEXTS_SEPARATOR.
 const SessionContextsSeparator = ${JSON.stringify(SESSION_CONTEXTS_SEPARATOR)}
 
+${constBlock(
+  "// The places of a rebuild's registration marker (FanoutMarker.RebuildPlace) and the most recovery\n// ids its id takes in.",
+  [
+    ...words("RebuildPlace", REBUILD_MARKER_PLACES),
+    ["FanoutRebuildRecoveryIDsMax", FANOUT_REBUILD_RECOVERY_IDS_MAX],
+  ]
+)}
 ${constBlock(
   "// The words of a frame: its kind, its mailbox's kind, its item's type, a marker's kind, a gap's\n// kind and form, and a refusal's reason.",
   [
@@ -265,7 +293,7 @@ ${wordList("receiptRefusals", "ReceiptRefusal", ROLE_RECEIPT_REFUSALS)}
 )
 
 ${constBlock(
-  "// The bounds of the native wire, each derived in src/envoy-native-frames.ts. SubjectMaxBytes is\n// SUBJECT_MAX_BYTES of src/subject.ts, the longest subject the bus publishes on.\n// NatsMaxControlLineBytes is nats-server's default max_control_line, the longest protocol line it\n// takes from a client, NatsSizeFieldMaxDigits the widest size field of a PUB or HPUB line it reads,\n// and NatsSubscriptionIDMaxDigits the widest subscription id of a SUB line: inputs of\n// NativeSessionIDMaxBytes, each with its source in src/subject.ts. The largest fan-out copy header\n// and the largest service frame of a session copy are functions of the context cap\n// (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which FanoutCopyHeaderBaseBytes and\n// SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.\n// NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of\n// 82,589 bytes under its 4,608-byte header block, its subject not counted.\n// RoleServiceFrameMaxBytes is the largest role service frame with its wire overhead, the least\n// byte bound of an ordered role catch-up request.",
+  "// The bounds of the native wire, each derived in src/envoy-native-frames.ts. SubjectMaxBytes is\n// SUBJECT_MAX_BYTES of src/subject.ts, the longest subject the bus publishes on.\n// NatsMaxControlLineBytes is nats-server's default max_control_line, the longest protocol line it\n// takes from a client, NatsSizeFieldMaxDigits the widest size field of a PUB or HPUB line it reads,\n// and NatsSubscriptionIDMaxDigits the widest subscription id of a SUB line: inputs of\n// NativeSessionIDMaxBytes, each with its source in src/subject.ts. The largest fan-out copy header\n// and the largest service frame of a session copy are functions of the context cap\n// (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which FanoutCopyHeaderBaseBytes and\n// SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.\n// NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of\n// 83,154 bytes under its 4,608-byte header block, its subject not counted.\n// RoleServiceFrameMaxBytes is the largest role service frame with its wire overhead, the least\n// byte bound of an ordered role catch-up request.",
   [
     ["SubjectMaxBytes", SUBJECT_MAX_BYTES],
     ["NatsMaxControlLineBytes", NATS_MAX_CONTROL_LINE_BYTES],
@@ -287,6 +315,7 @@ ${constBlock(
     ["StoredReadPageMaxItems", STORED_READ_PAGE_MAX_ITEMS],
     ["StoredReadMaxWaitMs", STORED_READ_MAX_WAIT_MS],
     ["NotificationsSourceLimitMinBytes", NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES],
+    ["MailboxPredecessorTimeMaxMs", MAILBOX_PREDECESSOR_TIME_MAX_MS],
   ]
 )}
 ${constBlock("// The words of a role receipt answer (receipt.go).", [
@@ -356,5 +385,9 @@ ${constBlock(
 // streamIDPattern is STREAM_ID_PATTERN of src/envoy-native-frames.ts, the form of a mailbox or
 // source stream identity (ValidStreamID).
 var streamIDPattern = ${goRegexp(STREAM_ID_PATTERN)}
+
+// mailboxPredecessorPattern is MAILBOX_PREDECESSOR_PATTERN of src/envoy-native-frames.ts, the form
+// of an Envoy-Mailbox-Predecessor value (ParseMailboxPredecessor).
+var mailboxPredecessorPattern = ${goRegexp(MAILBOX_PREDECESSOR_PATTERN)}
 `;
 }

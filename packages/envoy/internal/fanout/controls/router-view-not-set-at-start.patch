@@ -1,0 +1,20 @@
+Control router-view-not-set-at-start of f-resolver part (9) on the read-once arm: the router reads
+no head key at its start and keeps its view as its checkpoint left it, so a context whose
+registration left the stream is routed none of its topic's sources.
+It must fail TestARestartBelowTheFirstSequenceRoutesByEachContextsHeadKey:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARestartBelowTheFirstSequenceRoutesByEachContextsHeadKey$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/router/route.go
++++ b/packages/envoy/internal/fanout/router/route.go
+@@ -410,6 +410,11 @@
+ }
+ 
+ func (r *Router) startHeads(ctx context.Context, below bool, at uint64) error {
++	// Control router-view-not-set-at-start: the router reads no head key at its start and keeps its
++	// view as its checkpoint left it.
++	if ctx != nil {
++		return nil
++	}
+ 	var newest uint64
+ 	for _, st := range r.contexts {
+ 		newest = max(newest, st.Epoch)

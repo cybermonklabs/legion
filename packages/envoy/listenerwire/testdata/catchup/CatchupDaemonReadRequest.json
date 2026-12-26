@@ -1,0 +1,92 @@
+{
+  "description": "A Legion daemon's trusted read's request: exactly one mailbox (session_id with context_id, or project with role), exactly one start, a wait and a page size.",
+  "type": "CatchupDaemonReadRequest",
+  "valid": [
+    {
+      "name": "a session mailbox from a time",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"since\":\"2026-12-11T22:37:00.123456789Z\",\"wait_ms\":0,\"max\":100}"
+    },
+    {
+      "name": "a role mailbox from a sequence",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"project\":\"INFRA\",\"role\":\"controller\",\"stream_id\":\"n7Kd2pQwZr9xLmTa\",\"after_seq\":12,\"wait_ms\":5000,\"max\":50}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "a list, not an object",
+      "value": "[]"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "two JSON values",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"project\":\"INFRA\",\"role\":\"r\",\"since\":\"2026-12-12T09:30:00.5Z\",\"wait_ms\":0,\"max\":1} {}"
+    },
+    {
+      "name": "no request id",
+      "value": "{\"project\":\"INFRA\",\"role\":\"r\",\"since\":\"2026-12-12T09:30:00.5Z\",\"wait_ms\":0,\"max\":1}"
+    },
+    {
+      "name": "a request id of 31 characters",
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"project\":\"INFRA\",\"role\":\"r\",\"since\":\"2026-12-12T09:30:00.5Z\",\"wait_ms\":0,\"max\":1}"
+    },
+    {
+      "name": "a request id in upper case",
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"project\":\"INFRA\",\"role\":\"r\",\"since\":\"2026-12-12T09:30:00.5Z\",\"wait_ms\":0,\"max\":1}"
+    },
+    {
+      "name": "a request id that is a number",
+      "value": "{\"request_id\":1,\"project\":\"INFRA\",\"role\":\"r\",\"since\":\"2026-12-12T09:30:00.5Z\",\"wait_ms\":0,\"max\":1}"
+    },
+    {
+      "name": "a request id of null",
+      "value": "{\"request_id\":null,\"project\":\"INFRA\",\"role\":\"r\",\"since\":\"2026-12-12T09:30:00.5Z\",\"wait_ms\":0,\"max\":1}"
+    },
+    {
+      "name": "a request id with an escaped lone surrogate",
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"project\":\"INFRA\",\"role\":\"r\",\"since\":\"2026-12-12T09:30:00.5Z\",\"wait_ms\":0,\"max\":1}"
+    },
+    {
+      "name": "both mailboxes",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"since\":\"2026-12-11T22:37:00.123456789Z\",\"wait_ms\":0,\"max\":100,\"project\":\"INFRA\",\"role\":\"controller\"}"
+    },
+    {
+      "name": "no mailbox",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"since\":\"2026-12-11T22:37:00.123456789Z\",\"wait_ms\":0,\"max\":1}"
+    },
+    {
+      "name": "a session with no context",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"since\":\"2026-12-11T22:37:00.123456789Z\",\"wait_ms\":0,\"max\":1}"
+    },
+    {
+      "name": "a role with no project",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"role\":\"controller\",\"since\":\"2026-12-11T22:37:00.123456789Z\",\"wait_ms\":0,\"max\":1}"
+    },
+    {
+      "name": "the project-less token",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"project\":\"_\",\"role\":\"controller\",\"stream_id\":\"n7Kd2pQwZr9xLmTa\",\"after_seq\":12,\"wait_ms\":5000,\"max\":50}"
+    },
+    {
+      "name": "a role of two tokens",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"project\":\"INFRA\",\"role\":\"a.b\",\"stream_id\":\"n7Kd2pQwZr9xLmTa\",\"after_seq\":12,\"wait_ms\":5000,\"max\":50}"
+    },
+    {
+      "name": "a role whose mailbox subject is past the longest",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"project\":\"INFRA\",\"role\":\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\",\"stream_id\":\"n7Kd2pQwZr9xLmTa\",\"after_seq\":12,\"wait_ms\":5000,\"max\":50}"
+    },
+    {
+      "name": "no start",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"project\":\"INFRA\",\"role\":\"controller\",\"wait_ms\":0,\"max\":1}"
+    },
+    {
+      "name": "max 101",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"project\":\"INFRA\",\"role\":\"controller\",\"stream_id\":\"n7Kd2pQwZr9xLmTa\",\"after_seq\":12,\"wait_ms\":5000,\"max\":101}"
+    }
+  ]
+}

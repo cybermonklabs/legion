@@ -1,0 +1,17 @@
+Control hold-gauge-presence-alone of fanout-v-ops-replay: the hold gauges count a held session only
+where it has presence, so D, held with a standing mark and no presence key, reads 0.
+It must fail TestTheHoldGaugesCountAStandingMark:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheHoldGaugesCountAStandingMark$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/holdgauges.go
++++ b/packages/envoy/internal/fanout/service/holdgauges.go
+@@ -33,7 +33,8 @@
+ 	}
+ 	var hold, age time.Duration
+ 	for _, h := range held {
+-		if _, marked := standing[h.SID]; err == nil && !marked && !h.Present {
++		// Control hold-gauge-presence-alone: presence alone counts a held session.
++		if !h.Present {
+ 			continue
+ 		}
+ 		hold = max(hold, now.Sub(h.HoldAt))

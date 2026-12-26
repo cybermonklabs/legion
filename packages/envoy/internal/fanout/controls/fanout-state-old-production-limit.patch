@@ -1,0 +1,18 @@
+Control fanout-state-old-production-limit: envoy_fanout takes the old production maximum,
+1,047,836 bytes, without room for the Nats-Request-Info line that FANOUT's import adds. The real
+commitBatchSequence writer sends the largest authority state across that import on R3 and the
+stream must refuse it with err_code 10054, not a timeout.
+It must fail TestTheRealLargestFanoutWritesFitTheirProductionLimitsAcrossTheImport:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheRealLargestFanoutWritesFitTheirProductionLimitsAcrossTheImport$' ./internal/fanout/store/
+
+--- a/packages/envoy/topology/fixed_infra-8633.go
++++ b/packages/envoy/topology/fixed_infra-8633.go
+@@ -70,7 +70,7 @@
+ 		Bucket: &nats.KeyValueConfig{
+ 			Bucket:       FanoutStateBucket,
+ 			History:      1,
+-			MaxValueSize: int32(fanoutStateMaxValueBytes + fanoutHeaderBytes(FanoutStateBatchHeader(FanoutStateBucket, true)) + RequestInfoHeaderMaxBytes),
++			MaxValueSize: 1_047_836, // Control fanout-state-old-production-limit: the production limit before the import's header was counted.
+ 			Storage:      nats.FileStorage,
+ 			Replicas:     3,
+ 		},

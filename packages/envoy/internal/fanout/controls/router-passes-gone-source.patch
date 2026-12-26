@@ -1,0 +1,22 @@
+Control router-passes-gone-source of fanout-v-engine: a routed owner passes over a routed source
+the stream no longer holds, which age took before the owner read it, with no retention marker, and
+answers it copied, so a checkpoint passes the lost source with nothing in its partition's
+mailboxes to say so.
+It must fail TestARoutedSourceThatLeavesByAgeBeforeItsOwnerReadsItIsTakenBehindARetentionMarker:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARoutedSourceThatLeavesByAgeBeforeItsOwnerReadsItIsTakenBehindARetentionMarker$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/scan/routed.go
++++ b/packages/envoy/internal/fanout/scan/routed.go
+@@ -92,6 +92,12 @@
+ // write of each source before it; a read of the floor or a store of the marker that fails takes
+ // nothing either and answers its error, and the router routes seq again.
+ func (p *Partition) TakeGone(ctx context.Context, seq uint64) error {
++	// Control router-passes-gone-source: the owner passes over a gone source with no retention
++	// marker once no source handed before it waits for its turn.
++	if len(p.incoming) == 0 {
++		p.seen = max(p.seen, seq)
++		return nil
++	}
+ 	if p.rebuild != nil || p.held != nil || len(p.incoming) > 0 || len(p.queue) > 0 {
+ 		return fmt.Errorf("scan: partition %d takes the gone source %d only once each source it was handed is settled", p.partition, seq)
+ 	}

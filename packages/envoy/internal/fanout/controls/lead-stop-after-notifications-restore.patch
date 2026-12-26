@@ -1,0 +1,18 @@
+Control lead-stop-after-notifications-restore of fanout-v-engine: the takeover stops the owner at damage where
+ENVOY_NOTIFICATIONS was restored since its newest pass.
+It must fail the ENVOY_NOTIFICATIONS restore row, TestARestoreOfNotificationsWaitsForTheFirstNewPass:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARestoreOfNotificationsWaitsForTheFirstNewPass$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -411,6 +411,10 @@
+ 			tip = &tipRead{msg: *s.r, found: true}
+ 		}
+ 		switch s.classify() {
++		// Control lead-stop-after-notifications-restore: the owner stops at damage where
++		// ENVOY_NOTIFICATIONS was restored.
++		case leadRestored:
++			return a.damagedLead(s)
+ 		case leadBroken:
+ 			proved, err := a.validateFrom(ctx, native.AuthorityPassSubject, tip)
+ 			if err != nil {

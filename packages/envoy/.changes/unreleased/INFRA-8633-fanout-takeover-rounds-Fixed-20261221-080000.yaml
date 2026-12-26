@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A fan-out replica takes a partition or the router whose liveness key ages out one read after another's while the first takeover still runs, rather than after that takeover ends, so a replica that loses two slots takes both within 15 seconds.
+time: 2026-12-21T08:00:00Z
+custom:
+  Issue: INFRA-8633

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Consolidate the raw stored-header reader with the shared stream errors and name validation,
+  preserving connection-aware request handling and operator end-key CAS checks.
+time: 2026-12-26T09:48:00Z
+custom:
+    Issue: INFRA-8633

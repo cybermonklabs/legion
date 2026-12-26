@@ -14,6 +14,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/githubevent"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 )
 
 const relayTooLargeReason = "too_large"
@@ -103,7 +105,7 @@ func newTooLargeMessage(msg bus.SessionMessage, streamID string, frameSize, maxP
 	_ = json.Unmarshal(msg.Data, &original)
 	seq := strconv.FormatUint(msg.StreamSeq, 10)
 	return tooLargeMessage{msg: msg, held: heldNoticeTexts(original, msg.Subject, msg.Data), seq: seq,
-		noticeID:  keyedEventID(relayTooLargeReason + "\x00" + streamID + "\x00" + seq),
+		noticeID:  rolenotice.KeyedEventID(relayTooLargeReason + "\x00" + streamID + "\x00" + seq),
 		frameSize: frameSize, maxPayload: maxPayload, issuedAt: issuedAt}
 }
 
@@ -161,11 +163,11 @@ func (m tooLargeMessage) notice(carried noticeTexts) (relayNoticeForm, error) {
 }
 
 func relayNoticeClaimed(data []byte) bool {
-	source, named, err := exactFrameField(data, "source")
+	source, named, err := githubevent.ExactField(data, "source")
 	if err != nil || !named || source != "envoy" {
 		return false
 	}
-	key, named, err := exactFrameField(data, "dedupe_key")
+	key, named, err := githubevent.ExactField(data, "dedupe_key")
 	return err != nil || (named && strings.HasPrefix(key, relayNoticeDedupePrefix))
 }
 
@@ -184,7 +186,7 @@ func heldNoticeTexts(original contracts.Envelope, subject string, data []byte) n
 		role:           original.Role,
 		traceID:        original.TraceID,
 	}
-	owner, name, named, err := eventRepository(subject, data)
+	owner, name, named, err := githubevent.Repository(subject, data)
 	switch {
 	case err != nil:
 		held.repoUnread = true

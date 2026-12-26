@@ -1,0 +1,23 @@
+Control new-owner-starts-from-no-line of fanout-v-eligibility: a new owner of partition 0 takes no
+project's line from the pass records before its first pass, so it writes a lagging answer of
+Dispatch below the line the owner before it wrote.
+It must fail TestANewPartitionZeroOwnerKeepsEachProjectsFloor:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestANewPartitionZeroOwnerKeepsEachProjectsFloor$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/visibility.go
++++ b/packages/envoy/internal/fanout/store/visibility.go
+@@ -219,12 +219,9 @@
+ // line names, so no later line names a lower one. A chain that ends, at its start or at a message
+ // proved aged out, leaves the projects it did not reach with no written line.
+ func (a *AuthorityWriter) readLines(ctx context.Context, c *chainReader) error {
++	// Control new-owner-starts-from-no-line: a new owner wants no project's line from the pass
++	// records.
+ 	wanted := map[string]bool{}
+-	for project, standing := range a.standing {
+-		if standing.written.Visibility == native.ProjectVisibilityUnknown {
+-			wanted[project] = true
+-		}
+-	}
+ 	if len(wanted) == 0 {
+ 		return nil
+ 	}

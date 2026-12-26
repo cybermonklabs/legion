@@ -1,0 +1,15 @@
+Control deployread-no-live-readiness suppresses the actual service's readiness writer.
+The two-replica capture must fail its keep assertion with stale_readiness, not time out:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestTheDeployReadKeepsARecordedHealthyRun$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/readiness.go
++++ b/packages/envoy/internal/fanout/service/readiness.go
+@@ -37,7 +37,7 @@
+ 			ticks.Took()
+ 			body, err := s.readinessBody(ctx)
+ 			if err == nil {
+-				err = s.arm.PutReadiness(ctx, body)
++				_ = body
+ 			}
+ 			if err == nil {
+ 				report, encodeErr := json.Marshal(listenerwire.WakeReport{Kind: listenerwire.WakeKindFanoutReady, Service: listenerwire.FanoutReadinessService, At: clk.Now().UnixMilli()})

@@ -1,0 +1,29 @@
+Control adapter-keeps-activation-epoch: the head-record adapter does not read the bucket's source
+epoch again for an unknown consumer. A head from the next epoch holds its session, so the rebuild
+omits that session's required end-phase registration and rebuild_complete markers.
+It must fail TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/heads.go
++++ b/packages/envoy/internal/fanout/store/heads.go
+@@ -308,19 +308,7 @@
+ 	if ok {
+ 		return epoch, nil
+ 	}
+-	last, err := h.bucket.SourceEpoch(ctx)
+-	if err != nil {
+-		return 0, err
+-	}
+-	h.mu.Lock()
+-	defer h.mu.Unlock()
+-	for n := h.epoch + 1; n <= last; n++ {
+-		h.epochs[contextstate.SourceHash(ContextHeadsConsumer(n))] = n
+-	}
+-	h.epoch = max(h.epoch, last)
+-	if epoch, ok := h.epochs[consumerHash]; ok {
+-		return epoch, nil
+-	}
++	// Control adapter-keeps-activation-epoch: the adapter keeps the epochs it was made with.
+ 	return 0, fmt.Errorf("%w: consumer hash %s", ErrUnknownEpoch, consumerHash)
+ }
+ 

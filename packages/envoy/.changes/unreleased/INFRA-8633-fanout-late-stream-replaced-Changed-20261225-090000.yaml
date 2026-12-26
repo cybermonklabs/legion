@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  After a restore of ENVOY_NOTIFICATIONS, a fan-out rebuild stores the restore's `stream_replaced`
+  marker at its start only in the contexts its core holds as registered there. Each other context
+  whose head key holds a head gets it right after the first registration marker the rebuild stores
+  in its mailbox, where the delivery-promise model's `lateReplacedMarker` puts it, or, where the
+  rebuild stores none there, before rebuild_complete. A rebuild that resumes after stored progress
+  still owes it to such a context.
+time: 2026-12-25T09:00:00Z
+custom:
+    Issue: INFRA-8633

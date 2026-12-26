@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  The merge-state copy of a pull request that names one session,
+  `notifications.github._._.merge_state.<sid>.<owner>.<repo>.<n>`: `mergeStateSubject` builds it
+  and `parseMergeStateSubject` reads it back (`MergeStateCopy`), under `GITHUB_MERGE_STATE_PREFIX`,
+  generated into Go as `native.GithubMergeStatePrefix`, and `SUBJECT_TOKEN_PATTERN` and
+  `PULL_REQUEST_NUMBER_PATTERN` are exported beside them. The GitHub row of `subjectProject` reads
+  a merge-state copy's repository from its owner and name tokens after the session, refusing what
+  `parseMergeStateSubject` refuses through those constants, so the barrel carries no function of
+  native delivery; a GitHub name whose owner and name tokens are both `_` otherwise names no
+  repository. `fixtures/envoy-native/subjects.json`, `fixtures/subject-project.json` and
+  `fixtures/envoy-native/scope-permits.json` hold both languages to the same subjects and answers.
+time: 2026-12-23T10:00:00Z
+custom:
+    Issue: INFRA-8633

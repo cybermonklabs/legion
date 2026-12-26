@@ -1,0 +1,21 @@
+Control repository-compare-case-sensitive of fanout-v-eligibility: fan-out compares the repository
+a GitHub source's event names with a project's repositories keeping case, not by githubevent.NamedOne,
+so an event that names a listed repository in another case than its record's lower case, Acme/Site_io
+for acme/site_io, names none and is withheld not_in_project from every context.
+It must fail TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames, its Acme/Site_io row in each
+subtest, and TestAuthorityFreshnessDecidesEachCase, its row of an event naming Acme/A_B:
+  go -C packages/envoy test -tags natslive -count=1 -run '^(TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames|TestAuthorityFreshnessDecidesEachCase)$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/authority.go
++++ b/packages/envoy/internal/fanout/protocol/authority.go
+@@ -109,7 +109,9 @@ func (r eventRepo) key() string {
+ // An owner holds no dot, so the first dot ends it.
+ func (r eventRepo) namedBy(repository string) bool {
+ 	owner, name, _ := strings.Cut(repository, ".")
+-	return githubevent.NamedOne(owner, name, r.owner, r.name)
++	// Control repository-compare-case-sensitive: the compare keeps case, so an event that names a
++	// listed repository in another case than its record's lower case names none.
++	return owner == r.owner && name == r.name
+ }
+ 
+ // eventRepository is the repository a GitHub source's event itself names, read from its stored

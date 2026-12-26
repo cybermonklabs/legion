@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  Each fan-out replica exports the hold gauges under the names the contracts declare,
+  `envoy_fanout_hold_seconds`, the longest session hold over the held sessions of the partitions
+  it owns that have presence or a standing `mark.<sid>`, now less the hold's `hold_at`, and
+  `envoy_fanout_hold_oldest_age_seconds`, now less the stored time of the source such a hold
+  position names, the stream's first retained source once retention has passed the held source and
+  its retention gap is written; and the standing-mark series `envoy_fanout_standing_marks` and
+  `envoy_fanout_standing_mark_oldest_age_seconds` from the reader `RegisterStandingMark` registers.
+  Each is computed at the scrape from what each owner publishes at the end of its turn
+  (`scan.Partition.HeldSessions`, `scan.Arm.HeldSessions`), carries no label beyond the scrape's and
+  reads 0 from the replica's start. A held session has presence while the last entry the
+  partition's presence reader took of one of its presence keys is a write, not a delete, a purge or
+  a subject-delete marker, younger than `envoy_presence`'s age limit as the owner read it at its
+  activation (`store.PresenceReader.Present`, `bus.StreamStatus.MaxAge`). A standing-mark reader
+  that answers an error counts every held session as standing, and that scrape exports neither
+  standing-mark series.
+time: 2026-12-25T12:00:00Z
+custom:
+  Issue: INFRA-8633

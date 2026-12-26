@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The delivery-promise model retains displaced checkpoint history across all five restore-side checkpoint replacements, including nested restores during an open rebuild. Scenario tests cover repeated fan-out and notification restores, streams restores, notifications-back restores and rolled-back owners without changing native recovery or acknowledgement rules.
+time: 2026-12-26T08:31:00Z
+custom:
+  Issue: INFRA-8633

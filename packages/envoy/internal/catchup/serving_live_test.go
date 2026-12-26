@@ -1,0 +1,102 @@
+//go:build natslive
+
+package catchup_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+// A replica whose registration of its endpoints fails serves nothing, and still serves nothing once
+// a cause of its serving turns false. Under a hold that names catch-up, a replica whose connections
+// all reach the listed build passes its start check and its hub check, and the flush of its
+// endpoints' subscriptions fails once every endpoint is subscribed. Then, and again once a new dial
+// of its pinned connection reaches a server whose build the hub check cannot read: member 0 lists
+// no subscription of its endpoints or under $SRV.; $SRV.PING.envoy-catchup has no responder; its
+// connections published no write but the store of its served marker, so no pull of the queue or
+// of the owner retirements and no slot write; the collection pass that falls due is one it logs it
+// does not start, since it serves nothing; and its health is unhealthy, naming the failed flush.
+func TestAReplicaWhoseEndpointRegistrationFailsServesNothing(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	failure := errors.New("the test fails the flush of the endpoints' subscriptions")
+	var flushes atomic.Int64
+	timers := newPassTimers()
+	// The replica's clock stands still, so each collection pass, run or not, is followed by a wait
+	// of the whole passEvery, which the run asks the hook for and waits on until the test fires it.
+	base := time.Now()
+	h := r.launchHub(t, heldRule(), all(announced(listedBuild)), replicaConfig{
+		now:       func() time.Time { return base },
+		passEvery: time.Millisecond,
+		hooks: catchup.Hooks{
+			PassTimer: timers.hook,
+			EndpointsFlush: func(context.Context, func(context.Context) error) error {
+				flushes.Add(1)
+				return failure
+			},
+		},
+	})
+	testwait.Until(t, "the replica to report its registration failed", func() (listenerwire.Health, bool) {
+		health := h.service.Health()
+		return health, health.Status == listenerwire.HealthUnhealthy
+	})
+	if flushes.Load() == 0 {
+		t.Fatalf("the replica is unhealthy with no flush of its endpoints through the test's hook, logging:\n%s", h.logs.String())
+	}
+	wait := timers.next(t, "the collection's first timer")
+	close(wait.resume)
+	// The run logs a pass it does not start before it asks for the wait after it, so a timer asked
+	// with no such line yet is a pass's hour mark.
+	if strings.Count(h.logs.String(), catchup.PassSkippedLine) == 0 {
+		t.Errorf("once its registration failed, the replica started a collection pass, which asked for its hour mark (%s):\n%s", wait.d, h.logs.String())
+	}
+	h.requireServesNothingAfterAFailedRegistration(t, r, failure, "once its registration failed")
+
+	after := len(h.hubChecks(t))
+	replaced(h.pinned, unread)
+	requireUnread(t, h.afterEvent(t, r, after, "pinned", unreadOn("pinned"), nil), "pinned")
+	skipped := strings.Count(h.logs.String(), catchup.PassSkippedLine)
+	wait.fired(t, "the collection's first timer")
+	next := timers.next(t, "the collection's timer after the pass due once the hub check refused")
+	close(next.resume)
+	if strings.Count(h.logs.String(), catchup.PassSkippedLine) == skipped {
+		t.Errorf("once its hub check refused after a failed registration, the replica started a collection pass, which asked for its hour mark (%s):\n%s", next.d, h.logs.String())
+	}
+	h.requireServesNothingAfterAFailedRegistration(t, r, failure, "once its hub check refused after a failed registration")
+}
+
+// requireServesNothingAfterAFailedRegistration fails t unless the replica, whose registration of
+// its endpoints failed with failure, serves nothing, when names the moment: member 0 lists no
+// subscription of its endpoints or under $SRV.; $SRV.PING.envoy-catchup has no responder; its
+// connections published no write since the test last read them (since) but the store of its
+// served marker; and its health is unhealthy, naming failure.
+func (h *hubReplica) requireServesNothingAfterAFailedRegistration(t *testing.T, r *rig, failure error, when string) {
+	t.Helper()
+	if subs := catchupSubscriptions(t, r.cluster, 0); len(subs) > 0 {
+		t.Errorf("%s, member %s lists the replica's subscriptions %v, want none of catch-up's", when, r.cluster.Name(0), subs)
+	}
+	if answer, err := r.operator.RequestWithContext(testwait.Context(t), "$SRV.PING."+catchup.ServiceName, nil); !errors.Is(err, natsgo.ErrNoResponders) {
+		t.Errorf("%s, $SRV.PING.%s answered %v (%v), want no responder", when, catchup.ServiceName, answer, err)
+	}
+	var writes []string
+	for _, subject := range startWrites(h.since(t)) {
+		if subject != servedKeySubject {
+			writes = append(writes, subject)
+		}
+	}
+	if len(writes) > 0 {
+		t.Errorf("%s, the replica's connections published %v, want no write but its served marker's", when, writes)
+	}
+	if health := h.service.Health(); health.Status != listenerwire.HealthUnhealthy || !strings.Contains(health.Error, failure.Error()) {
+		t.Errorf("%s, the replica's health is %+v, want unhealthy naming %q", when, health, failure)
+	}
+}

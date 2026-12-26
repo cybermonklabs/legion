@@ -114,6 +114,36 @@ func TestAClientWithNoSeedIsRefusedByAServerThatRequiresOne(t *testing.T) {
 	}
 }
 
+// CheckUserSeed takes a user nkey seed alone, as a connection presents one: text that holds no
+// seed is ErrNoSeed, and another type's seed, an account's here, is ErrNotUserSeed.
+func TestCheckUserSeedTakesAUserSeedAlone(t *testing.T) {
+	t.Parallel()
+	account, err := nkeys.CreateAccount()
+	if err != nil {
+		t.Fatalf("create nkey account: %v", err)
+	}
+	accountSeed, err := account.Seed()
+	if err != nil {
+		t.Fatalf("account seed: %v", err)
+	}
+	userSeed, _ := testnats.User(t)
+	for _, tc := range []struct {
+		name string
+		seed []byte
+		want error
+	}{
+		{"a user seed", []byte(userSeed), nil},
+		{"an account seed", accountSeed, bus.ErrNotUserSeed},
+		{"no seed", []byte("SUNOTASEED"), bus.ErrNoSeed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := bus.CheckUserSeed(tc.seed); !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
+				t.Errorf("CheckUserSeed(%s) = %v, want %v", tc.name, err, tc.want)
+			}
+		})
+	}
+}
+
 type recordedEnvironment struct {
 	values map[string]string
 	mu     sync.Mutex

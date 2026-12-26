@@ -1,6 +1,11 @@
 package gcp
 
-import corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+import (
+	"testing"
+	"time"
+
+	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+)
 
 type CloudConfig = cloudConfig
 
@@ -123,6 +128,28 @@ func ClusteredHubListenerNamed(args *ClusteredNatsHubArgs, path string) (env []s
 var RefuseClusteredHubSecret = refuseClusteredHubSecret
 
 var ProtectClusteredHubStatefulSet = protectClusteredHubStatefulSet
+
+type ClusteredHubMargin struct {
+	LivenessPeriodSeconds, LivenessTimeoutSeconds, LivenessFailureThreshold int
+	TerminationGracePeriodSeconds                                           int
+	WriteDeadline                                                           time.Duration
+	Debug, Trace                                                            bool
+}
+
+func RenderClusteredHubMargin(t *testing.T, edit func(*ClusteredHubMargin)) {
+	t.Helper()
+	saved := clusteredHubMarginSettings
+	m := ClusteredHubMargin{
+		saved.livenessPeriodSeconds, saved.livenessTimeoutSeconds, saved.livenessFailureThreshold,
+		saved.terminationGracePeriodSeconds, saved.writeDeadline, saved.debug, saved.trace,
+	}
+	edit(&m)
+	clusteredHubMarginSettings = clusteredHubMargin{
+		m.LivenessPeriodSeconds, m.LivenessTimeoutSeconds, m.LivenessFailureThreshold,
+		m.TerminationGracePeriodSeconds, m.WriteDeadline, m.Debug, m.Trace,
+	}
+	t.Cleanup(func() { clusteredHubMarginSettings = saved })
+}
 
 const (
 	TailnetShutdownSeconds              = tailnetShutdownSeconds

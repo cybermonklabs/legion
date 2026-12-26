@@ -1,0 +1,27 @@
+Control ignore-sequence-break of fanout-v-ops-replay: a reader takes a delivery whatever its
+consumer sequence, so it never takes again the write a paused former owner's outstanding pull
+took, nor the write the former owner's reset passed over when it resumed (p3).
+It must fail TestASuccessorTakesThePresenceAPausedOwnersPullTook in both arms, at the write the
+paused pull took and at the write the former owner's reset passed over:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestASuccessorTakesThePresenceAPausedOwnersPullTook$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/readers.go
++++ b/packages/envoy/internal/fanout/store/readers.go
+@@ -298,13 +298,10 @@
+ 		r.owner.log.Warn("a reader's delivery carried no metadata", "bucket", r.bucket, "subject", msg.Subject(), "error", err)
+ 		return false
+ 	}
+-	if meta.Sequence.Consumer <= r.delivered || meta.Sequence.Stream <= r.at {
+-		r.signaled.Store(true)
+-		return false
+-	}
+-	if meta.Sequence.Consumer != r.delivered+1 {
+-		return false
+-	}
++	if meta.Sequence.Stream <= r.at { // Control ignore-sequence-break: a delivery is taken whatever its consumer sequence, past a skipped one or below the last.
++		r.signaled.Store(true) // Control ignore-sequence-break.
++		return false           // Control ignore-sequence-break.
++	} // Control ignore-sequence-break.
+ 	r.delivered, r.at = meta.Sequence.Consumer, meta.Sequence.Stream
+ 	r.take(readMessage{
+ 		key:      strings.TrimPrefix(msg.Subject(), "$KV."+r.bucket+"."),

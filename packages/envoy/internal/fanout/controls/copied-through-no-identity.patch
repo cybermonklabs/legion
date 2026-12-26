@@ -1,0 +1,14 @@
+Control copied-through-no-identity: a checkpoint passes under a replaced notification identity.
+It must fail TestCopiedThroughAnswersYesOnlyOnceEveryCopyAtOrBelowItIsStored:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestCopiedThroughAnswersYesOnlyOnceEveryCopyAtOrBelowItIsStored$' ./fanoutread/
+
+--- a/packages/envoy/fanoutread/read.go
++++ b/packages/envoy/fanoutread/read.go
+@@ -146,6 +146,6 @@
+ 		answer.Checkpoints = append(answer.Checkpoints, entry)
+ 		switch {
+-		case checkpoint.SourceStreamID != answer.NotificationsID:
++		case false && checkpoint.SourceStreamID != answer.NotificationsID:
+ 			notYet("checkpoint " + subject + " names another notifications identity")
+ 		case checkpoint.Partitions == nil || *checkpoint.Partitions != uint64(body.Partitions):
+ 			notYet("checkpoint " + subject + " does not name readiness's partition count")

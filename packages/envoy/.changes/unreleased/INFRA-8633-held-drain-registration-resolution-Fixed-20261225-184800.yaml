@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Fan-out resolves a held context head's registration both before releasing its hold and while
+  its drain decides that head again. A released follow keeps its registration's resolved pair
+  and marker identity, so the held mailbox receives its end-phase registration marker before
+  `rebuild_complete` and before copies of sources above the restore boundary.
+time: 2026-12-25T18:48:00Z
+custom:
+  Issue: INFRA-8633

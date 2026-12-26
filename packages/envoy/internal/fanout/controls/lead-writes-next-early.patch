@@ -1,0 +1,37 @@
+Control lead-writes-next-early of fanout-v-engine: a pass's write to ENVOY_NOTIFICATIONS waits for the
+writer's next pass, so pass k+1's copy lands in ENVOY_CONTROL before pass k is stored there. (A write
+sent beside the next pass instead cannot land late: the owner's write lock, held across each fenced
+publish, makes the next copy wait for it.)
+It must fail the order row, TestEachPassIsStoredInTheControlStoreBeforeTheNotificationsStream, and the full row,
+TestATakeoverWhileNotificationsIsFullDecidesNothingAgainstAMissingPass:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestEachPassIsStoredInTheControlStoreBeforeTheNotificationsStream|TestATakeoverWhileNotificationsIsFullDecidesNothingAgainstAMissingPass)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/authority.go
++++ b/packages/envoy/internal/fanout/store/authority.go
+@@ -189,6 +189,7 @@
+ 	controlIdentity   string
+ 	controlReconnects uint64
+ 	controlViolation  error
++	early             *listenerwire.CatchupPassRecord
+ 	// entries is each key with a set in force and the sequence of its newest record, which the next
+ 	// index lists: from the writer's own acknowledgement in its term, or proved by a validation
+ 	// record of the term.
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -127,7 +127,15 @@
+ 	if err := a.writeCopy(ctx, rec); err != nil {
+ 		return 0, fmt.Errorf("its copy in %s: %w", topology.ControlStream, err)
+ 	}
+-	return a.writePass(ctx, rec)
++	// Control lead-writes-next-early: a pass's write to ENVOY_NOTIFICATIONS waits for the writer's
++	// next pass, whose copy lands first.
++	if a.early != nil {
++		if _, err := a.writePass(ctx, *a.early); err != nil {
++			return 0, err
++		}
++	}
++	a.early = &rec
++	return a.tips[native.AuthorityPassSubject], nil
+ }
+ 
+ // writeCopy stores rec's copy on ControlPassSubject, naming the writer's tip there as its

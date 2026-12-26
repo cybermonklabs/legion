@@ -212,17 +212,29 @@ func KeptCopyAttempt(msgID, dedupeKey, role string) int {
 }
 
 type KeptCopyExpiry struct {
-	EventID            string `json:"event_id"`
-	SourceEventID      string `json:"source_event_id"`
-	Role               string `json:"role"`
-	Attempt            int    `json:"attempt"`
-	DedupeKey          string `json:"dedupe_key"`
-	Sequence           uint64 `json:"sequence"`
-	KeptAt             int64  `json:"kept_at"`
-	DroppedAt          int64  `json:"dropped_at"`
-	ForwardUnconfirmed bool   `json:"forward_unconfirmed,omitempty"`
-	KeepFor            string `json:"keep_for,omitempty"`
+	EventID            string  `json:"event_id"`
+	SourceEventID      string  `json:"source_event_id"`
+	Role               string  `json:"role"`
+	Attempt            int     `json:"attempt"`
+	DedupeKey          string  `json:"dedupe_key"`
+	Sequence           uint64  `json:"sequence"`
+	KeptAt             int64   `json:"kept_at"`
+	DroppedAt          int64   `json:"dropped_at"`
+	ForwardUnconfirmed bool    `json:"forward_unconfirmed,omitempty"`
+	KeepFor            string  `json:"keep_for,omitempty"`
+	FinalReason        string  `json:"final_reason,omitempty"`
+	ReadState          *string `json:"read_state,omitempty"`
 }
+
+const (
+	KeptExpiryFinalReasonExpired          = "expired"
+	KeptExpiryFinalReasonLost             = "lost"
+	KeptExpiryFinalReasonRecipientRefused = "recipient_refused"
+)
+
+const KeptExpiryReadStateUnknown = "unknown"
+
+type KeptDaemonNotice = listenerwire.RoleLaneException
 
 func (n KeptCopyExpiry) CopyKind() KeptCopyKind {
 	kind := dispatchCopyKind(n.DedupeKey, n.SourceEventID)

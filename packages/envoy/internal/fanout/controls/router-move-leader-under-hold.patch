@@ -1,0 +1,23 @@
+Control router-move-leader-under-hold of fanout-v-engine: the read-once arm's move test moves each
+moved stream's leader under the writer hold again, and reads the router's and the owner's renewals
+at the liveness stream's leader just before the release, so leader moves that run past the
+liveness bucket's age fail the read (or an owner loses its key) where the test with the leaders
+moved after the release holds (mv). The race is a share of runs, so its command runs the test 30
+times.
+It must fail TestTheContainmentCutsMovesAreNoRestore in the router arm:
+  go -C packages/envoy test -tags natslive -count=30 -timeout 3600s -run '^TestTheContainmentCutsMovesAreNoRestore$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/router/move_live_test.go
++++ b/packages/envoy/internal/fanout/router/move_live_test.go
+@@ -269,7 +269,11 @@
+ 		testwait.Until(t, "the held connection to drop", func() (bool, bool) { return conn.IsConnected(), !conn.IsConnected() })
+ 		dropped := time.Now()
+ 		w.ops = w.rig.Move(t, w.ops, placement, 1, stream)
++		w.rig.MoveLeaders(t, w.ops, stream)
+ 		held := w.lastSeq(t, fanouttest.LivenessStream)
++		for _, slot := range slots {
++			fanouttest.RequireRenewal(t, w.ops, slot, "replica-a", terms[slot])
++		}
+ 		proxy.Restore()
+ 		released := time.Now()
+ 		t.Logf("%s: the hold started %v after the oldest of the owners' last renewals; under it the connection dropped in %v, and it was released %v after it started and %v after the oldest of the owners' last renewals",

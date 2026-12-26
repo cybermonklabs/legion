@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Fan-out's two buckets now take their largest value together with the headers of the write that
+  stores it. nats-server counts a message's header block and its value together against a stream's
+  `max_msg_size`, and `envoy_fanout` and `envoy_fanout_liveness` limited messages to the largest
+  value alone. So a state batch that carried an authority state at its 1,047,552-byte bound was
+  refused with err_code 10054, and so was a liveness renewal of the largest liveness record.
+  `envoy_fanout` now takes 1,047,836 bytes: the authority state plus 284 bytes, the header block of
+  a state batch's message at its longest. `envoy_fanout_liveness` now takes 361 bytes: the 290-byte
+  record plus 71 bytes, the header block of the compare-and-set that renews it at a 20-digit
+  revision. Both stay below the hub's 1 MiB `max_payload`.
+time: 2026-12-24T12:00:00Z
+custom:
+  Issue: INFRA-8633

@@ -17,13 +17,15 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/rolenotice"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
-	wakeKindRole     = "role_message"
-	wakeKindAgent    = "agent_message"
-	wakeKindFollowed = "followed_topic"
-	wakeKindReady    = "listener_ready"
+	wakeKindRole     = listenerwire.WakeKindRoleMessage
+	wakeKindAgent    = listenerwire.WakeKindAgentMessage
+	wakeKindFollowed = listenerwire.WakeKindFollowedTopic
+	wakeKindReady    = listenerwire.WakeKindListenerReady
 )
 
 const listenerReadyInterval = 5 * time.Minute
@@ -73,14 +75,9 @@ func publishAckWaitOptions() []bus.ConnectOption {
 	return []bus.ConnectOption{bus.WithPublishAcknowledgementClock(publishAckWaitClock{wait: wait})}
 }
 
-type wakeReport struct {
-	Kind    string `json:"kind"`
-	Role    string `json:"role,omitempty"`
-	Session string `json:"session,omitempty"`
-	Topic   string `json:"topic,omitempty"`
-	At      int64  `json:"at"`
-	Kept    bool   `json:"kept,omitempty"`
-}
+// wakeReport shares the listener's and fan-out's wire shape, so a wake the listener's kept-lane
+// sweep emits keeps its mark when both reporters ship in one image.
+type wakeReport = listenerwire.WakeReport
 
 const roleWakeInterval = 5 * time.Minute
 
@@ -258,7 +255,7 @@ func publishWakeReport(lifetime context.Context, clk clock.Clock, client *bus.Cl
 		return
 	}
 	report.At = contracts.NowMillis()
-	item, ok := wakeReportEnvelope(logger, report, keyedEventID(key), key)
+	item, ok := wakeReportEnvelope(logger, report, rolenotice.KeyedEventID(key), key)
 	if !ok {
 		return
 	}
@@ -340,7 +337,7 @@ func publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus
 var errWakeReportNotBuilt = errors.New("the wake report could not be built")
 
 func storeKeyedWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject) error {
-	item, ok := wakeReportEnvelope(logger, report, keyedEventID(key), key)
+	item, ok := wakeReportEnvelope(logger, report, rolenotice.KeyedEventID(key), key)
 	if !ok {
 		return errWakeReportNotBuilt
 	}

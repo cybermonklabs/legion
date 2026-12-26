@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -601,6 +602,12 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
+	for _, endpoint := range []func(string) (string, error){listenerwire.CatchupDispatchUnfollowSubject, listenerwire.CatchupDispatchFollowsSubject} {
+		if subject, err := endpoint(bus.ListenerSpelling(machineID)); err == nil {
+			publish = append(publish, subject)
+		}
+	}
+	publish = append(publish, listenerwire.CatchupServedDirectGetSubject())
 	return Permissions{
 		Publish:     publish,
 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
@@ -999,20 +1006,29 @@ func HoldProbe() Permissions {
 
 const systemAccountPrefix = "$SYS"
 
+const userInfoSubject = "$SYS.REQ.USER.INFO"
+
 func NamesSystemSubject(p Permissions) (string, bool) {
-	for _, entries := range [...][]string{p.Publish, p.Subscribe} {
-		for _, entry := range entries {
-			fields := strings.Fields(entry)
-			if len(fields) == 0 {
-				continue
-			}
-			first, _, _ := strings.Cut(fields[0], ".")
-			if first == systemAccountPrefix || first == "*" || first == ">" {
-				return entry, true
-			}
+	for _, entry := range p.Publish {
+		if entry != userInfoSubject && reachesSystemSubject(entry) {
+			return entry, true
+		}
+	}
+	for _, entry := range p.Subscribe {
+		if reachesSystemSubject(entry) {
+			return entry, true
 		}
 	}
 	return "", false
+}
+
+func reachesSystemSubject(entry string) bool {
+	fields := strings.Fields(entry)
+	if len(fields) == 0 {
+		return false
+	}
+	first, _, _ := strings.Cut(fields[0], ".")
+	return first == systemAccountPrefix || first == "*" || first == ">"
 }
 
 func OpenDirection(p Permissions) (string, bool) {

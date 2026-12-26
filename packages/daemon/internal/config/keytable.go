@@ -142,7 +142,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "consumer_names", Default: "`fixed`", RequiredBy: "no",
-			Description: "How the daemon names its durable consumers: `fixed`, the fixed names `legion-go-<project>-dispatch`, `-github`, `-wake` and the hand-off consumer's `legion-go-<token>-answers`, or `fresh`, a new physical name at each creation of each, which the logical name's row of the daemon's `intake_consumers` table selects. An absent key, or one with no value (null), is the default; an empty string or any other value is refused. On `fresh` the daemon refuses every consumer call until the operator's cutover has marked that table done; on `fixed` it stops, at its start or at the first reconnect of its NATS connection, once the cutover has.",
+			Description: "How the daemon names its durable consumers: `fixed`, the fixed names `legion-go-<project>-dispatch`, `-github`, `-wake`, `-kept` and the hand-off consumer's `legion-go-<token>-answers`, or `fresh`, a new physical name at each creation of each, which the logical name's row of the daemon's `intake_consumers` table selects. An absent key, or one with no value (null), is the default; an empty string or any other value is refused. On `fresh` the daemon refuses every consumer call until the operator's cutover has marked that table done; on `fixed` it stops, at its start or at the first reconnect of its NATS connection, once the cutover has.",
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.ConsumerNames = v }),
 		},
 		{

@@ -1,0 +1,20 @@
+Control end-phase-unresolved-is-fault: a registration that never resolved before a later
+registration above the boundary replaced it is treated as a fault, so the owed end phase stays
+held instead of writing rebuild_complete alone.
+It must fail TestAnUnresolvedRegistrationReplacedAboveTheBoundaryGetsRebuildCompleteAlone:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAnUnresolvedRegistrationReplacedAboveTheBoundaryGetsRebuildCompleteAlone$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -315,7 +315,10 @@
+ 				continue
+ 			}
+ 			mailboxes = append(mailboxes, mailbox)
+-			if b.marker == nil || b.marker.CutStreamID == e.end.Boundary.StreamID && b.marker.Cut > e.end.Boundary.Seq {
++			if b.marker == nil {
++				return
++			}
++			if b.marker.CutStreamID == e.end.Boundary.StreamID && b.marker.Cut > e.end.Boundary.Seq {
+ 				continue
+ 			}
+ 			m, has := store.RegistrationMarker(*b.marker, mailbox, e.end.RecoveryIDs)

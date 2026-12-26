@@ -1,0 +1,20 @@
+Control unreadable-head-holds-partition of PreFail: a head of a context the owner holds no state
+of, whose value it cannot read, as one of an epoch catch-up's rule does not give even when read
+again, holds the partition's source instead of its session, so no other session of the partition
+is copied while it stands.
+It must fail TestAHeadOfAnEpochTheRuleDoesNotGiveHoldsItsSessionAlone:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAHeadOfAnEpochTheRuleDoesNotGiveHoldsItsSessionAlone$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -300,7 +300,9 @@
+ 			if stop := p.stopped(ctx); stop != nil {
+ 				return stop
+ 			}
+-			v = listenerwire.FanoutContextState{Accepted: []string{}, Follows: []string{}}
++			// Control unreadable-head-holds-partition: the head holds the partition's source, not its session.
++			p.held = &heldSource{src: src, head: true}
++			return nil
+ 		}
+ 		value = &v
+ 	}

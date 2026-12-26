@@ -1,0 +1,33 @@
+Control lead-no-repair of fanout-v-engine: the takeover of partition 0 skips the repair of a lead of
+one, so the new term's validation record expects R and ENVOY_NOTIFICATIONS never stores pass k+1.
+It must fail the cut row, TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst, the
+race row, TestTwoOwnersRacingTheRepairWriteLandItOnce, the refusal row,
+TestALeadAfterARefusalOrAnEmptyControlStoreIsRepaired, and the full row,
+TestATakeoverWhileNotificationsIsFullDecidesNothingAgainstAMissingPass:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst|TestTwoOwnersRacingTheRepairWriteLandItOnce|TestALeadAfterARefusalOrAnEmptyControlStoreIsRepaired|TestATakeoverWhileNotificationsIsFullDecidesNothingAgainstAMissingPass)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -429,21 +429,7 @@
+ 			s, from = both, control.msg.Sequence
+ 			continue
+ 		case leadOne:
+-			repaired, err := a.repair(ctx, s)
+-			switch {
+-			case err != nil:
+-				return err
+-			case !repaired && attempt == maxAttempts:
+-				return fmt.Errorf("%w: the repair of partition 0's lead was refused by its tip condition %d times", ErrUndecided, maxAttempts)
+-			case !repaired:
+-				control, both, err := a.readBothLocked(ctx)
+-				if err != nil {
+-					return err
+-				}
+-				s, from = both, control.msg.Sequence
+-				continue
+-			}
+-			tip = &tipRead{msg: bus.SubjectMessage{Subject: native.AuthorityPassSubject, Sequence: a.tips[native.AuthorityPassSubject]}, found: true}
++			// Control lead-no-repair: the takeover skips the repair of a lead of one.
+ 		}
+ 		if _, err := a.validateFrom(ctx, native.AuthorityPassSubject, tip); err != nil {
+ 			return err

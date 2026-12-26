@@ -1,0 +1,20 @@
+Control kindless-digest of fanout-v-ids: the digest takes a source's stream position as a
+publication id of the message id's kind, so the kind no longer reaches the digest and a position
+and a Nats-Msg-Id of the same text get one copy id.
+It must fail TestAPositionAndAMessageIdOfTheSameTextGetDifferentCopyIds (case 3):
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAPositionAndAMessageIdOfTheSameTextGetDifferentCopyIds$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -295,6 +295,11 @@
+ 		return mailboxWrite{}, err
+ 	}
+ 	publication, refused := native.SourcePublicationID(nats.Header(src.Header).Get(jetstream.MsgIDHeader), first.StreamID, first.Seq)
++	// Control kindless-digest: the digest takes a stream position as a publication id of the
++	// message id's kind, so the publication id's kind no longer reaches the digest.
++	if publication.Kind == native.PublicationIDKindPosition {
++		publication = native.MsgIDPublicationID(publication.Text)
++	}
+ 	in := native.FanoutCopy{
+ 		SourceSubject:   write.OriginSubject,
+ 		SourceStreamID:  write.Source.StreamID,

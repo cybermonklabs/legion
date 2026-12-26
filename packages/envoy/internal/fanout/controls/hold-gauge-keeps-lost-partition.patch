@@ -1,0 +1,45 @@
+Control hold-gauge-keeps-lost-partition of fanout-v-ops-replay: the replica keeps the held sessions
+of each partition it ran, so once the takeover takes the partition from it the first replica still
+reads B's hold.
+It must fail TestTheHoldGaugesCarryAHoldAcrossATakeover, TestTheHoldGaugesCarryAHoldPastRetentionAcrossATakeover:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheHoldGaugesCarryAHoldAcrossATakeover$' ./internal/fanout/service/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheHoldGaugesCarryAHoldPastRetentionAcrossATakeover$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/scan.go
++++ b/packages/envoy/internal/fanout/scan/scan.go
+@@ -485,7 +485,8 @@
+ 	retries   AcquisitionRetries
+ 	runs      sync.WaitGroup
+ 	// running is whether Run is running.
+-	running atomic.Bool
++	running  atomic.Bool
++	keptHeld map[uint32][]HeldSession
+ }
+ 
+ // New is the scan arm of cfg on conn, a connection as fan-out's storage user, which every owner of
+@@ -548,12 +549,21 @@
+ func (a *Arm) HeldSessions(now time.Time) []HeldSession {
+ 	a.mu.Lock()
+ 	defer a.mu.Unlock()
+-	var out []HeldSession
+-	for _, p := range a.owned {
++	// Control hold-gauge-keeps-lost-partition: a partition's last held sessions outlive its owner.
++	if a.keptHeld == nil {
++		a.keptHeld = map[uint32][]HeldSession{}
++	}
++	for partition, p := range a.owned {
++		var held []HeldSession
+ 		for _, h := range p.HeldSessions() {
+ 			h.Present = p.presence.Present(h.SID, now)
+-			out = append(out, h)
+-		}
++			held = append(held, h)
++		}
++		a.keptHeld[partition] = held
++	}
++	var out []HeldSession
++	for _, held := range a.keptHeld {
++		out = append(out, held...)
+ 	}
+ 	return out
+ }

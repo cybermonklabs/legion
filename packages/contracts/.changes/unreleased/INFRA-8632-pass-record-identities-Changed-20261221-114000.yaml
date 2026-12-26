@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The authority pass record (`CatchupPassRecord`) is protocol 4: it names the identities of
+  ENVOY_CONTROL and ENVOY_NOTIFICATIONS the pass was computed under (`control_stream_id`,
+  `notifications_stream_id`) and the sequence and stored time of ENVOY_NOTIFICATIONS' newest
+  message read before the pass's reads (`covered_seq`, `covered_at`), each required. A decoder
+  refuses protocol 3. The largest legal pass record encodes in 27,238 bytes.
+time: 2026-12-21T11:40:00Z
+custom:
+    Issue: INFRA-8632

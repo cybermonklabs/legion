@@ -1,0 +1,16 @@
+Control recovery-resume-skips-mailbox-walk: a kept open rebuild resumes from progress but drops
+the kept-copy evidence read below its persisted mailbox floor, duplicating nonce copies.
+It must fail TestAResumedRebuildWalksItsPersistedMailboxFloor:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAResumedRebuildWalksItsPersistedMailboxFloor$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -378,7 +378,8 @@
+ 			if rec.mailbox != nil && rec.start == nil {
+ 				rec.start = &recoveryStart{log: w.owner.log, partition: w.owner.cfg.Partition, restoredThrough: rec.mailbox.through, resumed: true}
+ 			}
++			rec.mailbox = nil
+ 			if err := w.walkRecovery(ctx, rec); err != nil {
+ 				return nil, err
+ 			}
+ 			return rec, nil

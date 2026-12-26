@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Fan-out's wire, declared once: `src/envoy-fanout.ts` holds its phases, context statuses, marker
+  kinds, bounds and encoded maxima, the field table of each record it stores (`FANOUT_SHAPES`), the
+  wake report's kinds and fields, `fanout_ready` and the optional `service` among them, and
+  decodes and encodes each record (`decodeFanout`, `encodeFanout`), keeping a field a later
+  release adds. `scripts/gen-go.ts` writes them into
+  `packages/envoy/listenerwire/fanout_generated.go`, and
+  `packages/envoy/listenerwire/testdata/fanout/` holds the vectors both languages run.
+time: 2026-12-12T05:23:21Z
+custom:
+    Issue: INFRA-8633

@@ -1,0 +1,19 @@
+Control hold-stops-partition: a head the owner cannot resolve holds the whole partition, as the stop the session hold replaced did, so no other session is copied past it.
+It must fail each of these tests:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAnUnavailableContextHoldsOnlyItsSession$' ./internal/fanout/service/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAnOwnerHoldsAHeadWhoseKeyItsStreamListsButDoesNotHandOver$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1621,7 +1621,10 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
+ 				return stop
+ 			}
+ 			if ours {
+-				return p.holdHead(ctx, src, cls, err)
++				// Control hold-stops-partition: a head the owner cannot resolve holds the partition, as
++				// the stop the session hold replaced did.
++				p.held = &heldSource{src: src, head: true}
++				return nil
+ 			}
+ 		case rec != nil:
+ 			if ours {

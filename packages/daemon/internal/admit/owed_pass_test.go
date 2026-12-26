@@ -312,7 +312,6 @@ const (
 
 const inventoryRoot = "LEGION-101"
 
-// If this test fails because it is brittle, delete it.
 func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 	t.Parallel()
 	type row struct {
@@ -417,7 +416,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		intake.ClaimLaunched{}, intake.OlderPluginTask{},
 		intake.GateRequestFound{}, intake.LingerExpired{}, intake.OwnersAcceptanceRepair{}, intake.CheckReport{},
 		intake.CheckWakeDue{}, intake.CheckLookEnded{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{}, intake.ListenerWake{},
-		intake.DefectReport{}, intake.DefectWithdrawal{},
+		intake.DefectReport{}, intake.DefectWithdrawal{}, intake.KeptNotice{},
 	} {
 		rows[factName(fact)] = row{rule: owesItsPass, arrange: waiting(fact)}
 	}
@@ -736,7 +735,6 @@ func TestAPausedPassJudgesTheBlockOnlyWhereItPaysTheOweOfAWrite(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-101"
@@ -795,7 +793,6 @@ func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAListedFactsPassPaysTheOwedCountItRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

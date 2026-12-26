@@ -1,0 +1,18 @@
+Control refused-each-copy of fanout-v-ids: the writer counts each copy it builds of a source whose
+Nats-Msg-Id the digest function refuses, its copies into other mailboxes and its retries among
+them, in place of each such source once, by its stream position.
+It must fail TestAMessageIdTheDigestRefusesCountsAsNoMessageId:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAMessageIdTheDigestRefusesCountsAsNoMessageId$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -312,7 +312,8 @@
+ 		return mailboxWrite{}, fmt.Errorf("store: the publication digest of the source at %d: %w", write.Source.Seq, err)
+ 	}
+ 	if refused {
+-		w.countRefused(write.Source)
++		// Control refused-each-copy: each copy the writer builds of such a source counts.
++		w.msgIDRefused.Add(1)
+ 	}
+ 	copyID, err := native.CopyID(digest, in.MailboxSubject)
+ 	if err != nil {

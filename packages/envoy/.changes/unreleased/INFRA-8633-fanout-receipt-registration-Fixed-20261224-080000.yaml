@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Fan-out's positions reader counts the receipt of a handled write that follows a registration
+  or a new mailbox stream even when it never read the registration's own write. The bucket keeps
+  one value a key, so a client that registers and handles its first copy at once can replace the
+  registered value before the reader reads it. Before, the reader weighed the handled write's
+  read_seq against the old registration's and counted no receipt; it now weighs read_seq against
+  0 under a new registration, and mailbox_seq against 0 under a new mailbox stream.
+time: 2026-12-24T08:00:00Z
+custom:
+  Issue: INFRA-8633

@@ -1,0 +1,517 @@
+package catchup
+
+import (
+	"context"
+	"slices"
+	"sync/atomic"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// Hooks are the points a test of this package watches or holds a replica's work at (hooks), each
+// nil for none.
+type Hooks struct {
+	// Started is called once a run has passed its queue-age check and taken its reader.
+	Started func(ctx context.Context, request listenerwire.CatchupQueuedRequest)
+	// Captured is called once a read has captured identity, tail and time, with the tail.
+	Captured func(ctx context.Context, request listenerwire.CatchupQueuedRequest, tail uint64)
+	// Framed is called after each frame is published, with its mailbox sequence.
+	Framed func(ctx context.Context, request listenerwire.CatchupQueuedRequest, seq uint64)
+	// Answering is called before a run's answer is published, under the answer's minute.
+	Answering func(ctx context.Context, request listenerwire.CatchupQueuedRequest)
+	// Answered is called after a run's answer is published and before its acknowledgement.
+	Answered func(ctx context.Context, request listenerwire.CatchupQueuedRequest)
+	// ReadWaits is called when a stored or daemon read that found nothing is about to subscribe
+	// the subject it reads for its wait, with that subject.
+	ReadWaits func(ctx context.Context, subject string)
+	// ReadRechecking is called when such a read has read the store just after its subscription
+	// took or just after a notification it heard, finding nothing, with the subject it reads,
+	// before it waits ReadSettle to read again.
+	ReadRechecking func(ctx context.Context, subject string)
+	// ReadSettled is called the first time such a read has read the store again after ReadSettle,
+	// finding nothing, with the subject it reads: from here only a notification wakes it.
+	ReadSettled func(ctx context.Context, subject string)
+	// ReadHears is called when such a read takes a notification of a publish on the subject it
+	// reads, with that subject; the read drops the notification when it answers false.
+	ReadHears func(ctx context.Context, subject string) bool
+	// PagePassed is told of each pass a read makes of one page, with the subject, the first
+	// sequence the page reads, the pass's number from 1, and whether a pass after the first fell
+	// short of the first pass's last item.
+	PagePassed func(ctx context.Context, subject string, firstSeq uint64, pass int, short bool)
+	// RecordWriting is called before each conditional write of a context record or a dead-letter
+	// record, after its reads, with the record's subject.
+	RecordWriting func(ctx context.Context, subject string)
+	// BucketWriting is called just before each append of a head key or of a topic text, index key,
+	// authority part or staged part key, after the reads the append is conditional on, with the
+	// key's subject; a batch's keys each before the batch.
+	BucketWriting func(ctx context.Context, subject string)
+	// BucketWritten is called once a fenced append of a topic text, index key, authority part or
+	// staged part key is acknowledged, with the key's subject.
+	BucketWritten func(ctx context.Context, subject string)
+	// GuardWriting is called before the guard reads the subject of each expect-empty write, with
+	// the write's kind and that subject.
+	GuardWriting func(ctx context.Context, kind string, subject string)
+	// GuardReads stands in for the JetStream API each guard read goes through, given the one the
+	// replica made on the write's connection.
+	GuardReads func(api bus.JetStreamAPI) bus.JetStreamAPI
+	// NoticePublishing is called once a dead-letter record that names a notice is durable, before
+	// its notice is published, with the dead-letter subject.
+	NoticePublishing func(ctx context.Context, subject string)
+	// LandingReading is called in a landing wait before each read of the head subject's newest
+	// record, and in the tail check's landing before each read of the last sourced revision, with
+	// the subject and the revision the wait is for.
+	LandingReading func(ctx context.Context, subject string, revision uint64)
+	EvidenceStatus func(context.Context, string, bus.StreamStatus) (bus.StreamStatus, error)
+	// HeadsListing answers each listing of a session's head keys that the enumeration of its
+	// contexts takes, with the session, in the place of the leader's STREAM.INFO filtered on those
+	// keys, which list takes.
+	HeadsListing func(ctx context.Context, sid string, list func() (bus.StreamStatus, error)) (bus.StreamStatus, error)
+	// HeadsListed is called once the enumeration of a session's contexts has taken its listing of
+	// the session's head keys, before it reads the first of them, with the session.
+	HeadsListed func(ctx context.Context, sid string)
+	// EvidenceFirstRecord replaces the stored time of the record that an evidence read's message get
+	// of ENVOY_NOTIFICATIONS's first sequence seq found, nil for none.
+	EvidenceFirstRecord func(ctx context.Context, seq uint64, at *time.Time) (*time.Time, error)
+	// EvidenceSourceFirst replaces the source revision of the first current-epoch record of the
+	// bucket's source that an evidence read found, 0 for none.
+	EvidenceSourceFirst func(ctx context.Context, revision uint64) (uint64, error)
+	// EvidenceRecordReads is told of each read of a head subject's records that an evidence read
+	// makes, with the subject and the sequence it reads from.
+	EvidenceRecordReads func(ctx context.Context, subject string, from uint64)
+	// Classified is told of each class a reader decides from a head it read, with the head's
+	// revision.
+	Classified func(ctx context.Context, sid, cid string, revision uint64, class Class)
+	// ClaimReading answers each reading a claim's check takes after its scan, in the place of the
+	// leader's STREAM.INFO of stream filtered on subject, which read takes.
+	ClaimReading func(ctx context.Context, stream, subject string, read func() (bus.StreamStatus, error)) (bus.StreamStatus, error)
+	// PassTimer makes each timer of the collection's run, the hour mark of a pass and the wait
+	// before the next one: it answers the channel the timer fires on, and ctx ends once run no
+	// longer waits for it.
+	PassTimer func(ctx context.Context, d time.Duration) <-chan time.Time
+	// ServedTimer makes each timer of the served key's reads while the replica serves: it answers
+	// the channel the timer fires on, and ctx ends once the replica no longer waits for it.
+	ServedTimer func(ctx context.Context, d time.Duration) <-chan time.Time
+	// PassEntered is called on each collection pass's goroutine as the pass starts, before its
+	// scan, and PassExited as it ends.
+	PassEntered func(ctx context.Context)
+	PassExited  func(ctx context.Context)
+	// RetentionTTL is the session copy TTL the retention rule reads, zero for 72 hours.
+	RetentionTTL time.Duration
+	// PinnedURLs are the URLs the pinned connection dials and AnswerURLs those the answering
+	// connection dials, each nil for Settings.NATSURLs.
+	PinnedURLs []string
+	AnswerURLs []string
+	// ClockSkew is S, the bound the retention rule and the fallback sync's skip window take for the
+	// skew between the replica's clock and the servers', nil for contracts.ClockSkewBound.
+	ClockSkew *time.Duration
+	// RequestTimeout bounds each request of the replica's connections, zero for the program's own
+	// bounds, and RequestEnded is told of each such request's end: how long it took and whether
+	// RequestTimeout ended it.
+	RequestTimeout time.Duration
+	RequestEnded   func(ctx context.Context, took time.Duration, timedOut bool)
+	// PinnedRenewBefore is the lead before its token's expiry at which the replica ends its pinned
+	// connection, zero for natscred.ServiceRenewBefore.
+	PinnedRenewBefore time.Duration
+	// SendingLife is L and ConfirmMargin M of R9's sending lease, zero for the program's own.
+	SendingLife   time.Duration
+	ConfirmMargin time.Duration
+	// SocketClosed is told when the replica closes each sending connection's socket, SendHeld holds
+	// a send between its check and its hand-over, and FlushHeld holds a sending connection's
+	// flush.
+	SocketClosed func(connection string, at time.Time)
+	SendHeld     func(ctx context.Context, msg bus.SubjectWrite)
+	FlushHeld    func(ctx context.Context, connection string)
+	// PassApplied is told of each leading copy of a pass record the replica applies, with the
+	// identity of ENVOY_CONTROL it was read under and its sequence, once the replica's decisions
+	// read it.
+	PassApplied func(identity string, seq uint64)
+	// PassReading is called by the replica's follower of the copies before each of its reads.
+	PassReading func(ctx context.Context)
+	// ClientDialed is handed each client the replica dials, before the replica uses it.
+	ClientDialed func(client *bus.Client)
+	// PassChecked is called by a read of the copies once the identity of ENVOY_CONTROL it read after
+	// the read matches the one before, with that identity, before it applies.
+	PassChecked func(ctx context.Context, identity string)
+	// EndpointsFlush answers the flush of the endpoints' subscriptions, once every endpoint is
+	// added, in the place of the answering connection's flush, which flush makes.
+	EndpointsFlush func(ctx context.Context, flush func(context.Context) error) error
+}
+
+// SetHooks gives cfg the hooks h, which the service New makes of cfg calls, and a count of its
+// oldest-owed observations that run (OwedObservationsRunning).
+func SetHooks(cfg *Config, h Hooks) {
+	var guardWriting func(context.Context, writeKind, string)
+	if h.GuardWriting != nil {
+		guardWriting = func(ctx context.Context, kind writeKind, subject string) { h.GuardWriting(ctx, string(kind), subject) }
+	}
+	cfg.hooks = hooks{
+		started:             h.Started,
+		captured:            h.Captured,
+		framed:              h.Framed,
+		answering:           h.Answering,
+		answered:            h.Answered,
+		readWaits:           h.ReadWaits,
+		readRechecking:      h.ReadRechecking,
+		readSettled:         h.ReadSettled,
+		readHears:           h.ReadHears,
+		pagePassed:          h.PagePassed,
+		recordWriting:       h.RecordWriting,
+		bucketWriting:       h.BucketWriting,
+		bucketWritten:       h.BucketWritten,
+		guardWriting:        guardWriting,
+		guardReads:          h.GuardReads,
+		noticePublishing:    h.NoticePublishing,
+		landingReading:      h.LandingReading,
+		headsListing:        h.HeadsListing,
+		headsListed:         h.HeadsListed,
+		evidenceStatus:      h.EvidenceStatus,
+		evidenceFirstRecord: h.EvidenceFirstRecord,
+		evidenceSourceFirst: h.EvidenceSourceFirst,
+		evidenceRecordReads: h.EvidenceRecordReads,
+		classified:          h.Classified,
+		claimReading:        h.ClaimReading,
+		passTimer:           h.PassTimer,
+		servedTimer:         h.ServedTimer,
+		passEntered:         h.PassEntered,
+		passExited:          h.PassExited,
+		retentionTTL:        h.RetentionTTL,
+		clockSkew:           h.ClockSkew,
+		requestTimeout:      h.RequestTimeout,
+		requestEnded:        h.RequestEnded,
+		pinnedRenewBefore:   h.PinnedRenewBefore,
+		sendingLife:         h.SendingLife,
+		confirmMargin:       h.ConfirmMargin,
+		socketClosed:        h.SocketClosed,
+		sendHeld:            h.SendHeld,
+		flushHeld:           h.FlushHeld,
+		passApplied:         h.PassApplied,
+		passReading:         h.PassReading,
+		clientDialed:        h.ClientDialed,
+		passChecked:         h.PassChecked,
+		endpointsFlush:      h.EndpointsFlush,
+		pinnedURLs:          slices.Clone(h.PinnedURLs),
+		answerURLs:          slices.Clone(h.AnswerURLs),
+		owedObserving:       new(atomic.Int64),
+	}
+}
+
+// LeaseHooksForTest is the sending lease's hooks that cfg holds, as SetHooks gave them.
+func LeaseHooksForTest(cfg Config) Hooks {
+	return Hooks{
+		SendingLife: cfg.hooks.sendingLife, ConfirmMargin: cfg.hooks.confirmMargin,
+		SocketClosed: cfg.hooks.socketClosed, SendHeld: cfg.hooks.sendHeld, FlushHeld: cfg.hooks.flushHeld,
+	}
+}
+
+// HandlersRunning is how many of s's endpoint handlers run now.
+func HandlersRunning(s *Service) int64 { return s.inFlight.Load() }
+
+// SlotCoverForTest reports whether s covers its rate slot slot now, by its own slot clock
+// (rateSlots.coversSlot).
+func SlotCoverForTest(s *Service, slot int) bool {
+	return s.slots.coversSlot(slot, s.slots.clock.Now())
+}
+
+// OwedObservationsRunning is how many of s's tail checks' oldest-owed observations run now, each
+// counted from before its check's answer, and false for a service whose Config SetHooks did not
+// give the count.
+func OwedObservationsRunning(s *Service) (int64, bool) {
+	if s.hooks.owedObserving == nil {
+		return 0, false
+	}
+	return s.hooks.owedObserving.Load(), true
+}
+
+// SetResponseThresholdForTest gives s the response threshold R of a test whose cluster export
+// shortens R below what New allows. Call it before Start: nothing reads the settings until then.
+func SetResponseThresholdForTest(s *Service, threshold time.Duration) {
+	s.settings.ResponseThreshold = threshold
+}
+
+// FlushForTest flushes s's answering and storage connections: each flush returns once the server has
+// read every operation the connection sent before it, so a proxy between them has passed them all.
+func FlushForTest(ctx context.Context, s *Service) error {
+	s.mu.Lock()
+	clients := []*bus.Client{s.answer, s.store}
+	if s.pinnedClient != nil {
+		clients = append(clients, s.pinnedClient)
+	}
+	s.mu.Unlock()
+	for _, client := range clients {
+		if err := client.Flush(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// AnswerStoreReadsForTest makes answer answer each stream message get s makes on its storage
+// connection (bus.Client.AnswerStreamReadsForTest), until the function it returns puts back the
+// answer it found.
+func AnswerStoreReadsForTest(s *Service, answer bus.StreamReadAnswer) (restore func()) {
+	s.mu.Lock()
+	store := s.store
+	s.mu.Unlock()
+	return store.AnswerStreamReadsForTest(answer)
+}
+
+// AnswerReaderReadsForTest makes answer answer each pull of a reader s opens on its storage
+// connection (bus.Client.AnswerReaderReadsForTest), until the function it returns puts back the
+// answer it found.
+func AnswerReaderReadsForTest(s *Service, answer bus.ReaderReadAnswer) (restore func()) {
+	s.mu.Lock()
+	store := s.store
+	s.mu.Unlock()
+	return store.AnswerReaderReadsForTest(answer)
+}
+
+// ClaimResult is what a record's claim settles (claimResult): Holds, or a race write whose walk goes
+// on from RaceFrom.
+type ClaimResult = claimResult
+
+// ErrClaimUnavailable is wrapped by a claim that three readings in a row left short of a complete
+// scan (errClaimUnavailable).
+var ErrClaimUnavailable = errClaimUnavailable
+
+// SettleClaimForTest settles, on s's storage connection, the claim of the record at x on subject of
+// stream that names q (settleClaim).
+func SettleClaimForTest(ctx context.Context, s *Service, stream, subject string, x, q uint64) (ClaimResult, error) {
+	return s.settleClaim(ctx, storeOf(s), stream, subject, x, q)
+}
+
+// NewestPassForTest is s's read of the newest copy on ENVOY_CONTROL's pass subject for a request of
+// its own, on its storage connection (newestPass): the sequence of the message it read and of the
+// copy that message resolves to, 0 for none.
+func NewestPassForTest(ctx context.Context, s *Service) (newest, seq uint64, err error) {
+	pass, err := s.newestPass(ctx, storeOf(s), &visibilities{})
+	return pass.Newest, pass.Seq, err
+}
+
+// OriginVisibilityForTest is project's visibility as s reads it for a request of its own, on its
+// storage connection (originVisibility).
+func OriginVisibilityForTest(ctx context.Context, s *Service, project string) (native.ProjectVisibility, error) {
+	visibility, _, _, err := s.originVisibility(ctx, storeOf(s), &visibilities{}, project)
+	return visibility, err
+}
+
+// LastReadForTest is project's last successful authority read as s reads it for a request of its
+// own, on its storage connection, once that request's read of the newest copy has applied it
+// (lastRead): the covered stored time of the copy or pass record that names it, and false for none.
+func LastReadForTest(ctx context.Context, s *Service, project string) (time.Time, bool, error) {
+	v := &visibilities{}
+	if _, err := s.newestPass(ctx, storeOf(s), v); err != nil {
+		return time.Time{}, false, err
+	}
+	read, err := s.lastRead(ctx, storeOf(s), v, s.applied(), project)
+	if err != nil || read == nil {
+		return time.Time{}, false, err
+	}
+	return read.at, true, nil
+}
+
+// VisibleRepositoriesForTest is each repository of the key of the GitHub subject that a context of
+// scope listing projects sees, as s reads it for a request of its own, on its storage connection
+// (visibleRepositories).
+func VisibleRepositoriesForTest(ctx context.Context, s *Service, scope string, projects []string, subject string) ([]string, error) {
+	return s.visibleRepositories(ctx, storeOf(s), contextScope{scope: scope, projects: projects}, &visibilities{}, subject)
+}
+
+// ErrHeadMoved is a write refused by the change of what it was conditional on, or not proved its own
+// (errHeadMoved): the caller reads again and decides again.
+var ErrHeadMoved = errHeadMoved
+
+// ValidateSlotForTest stores session sid's slot record body again at revision on s's pinned
+// connection, as Dispatch's removal validates the slot record it read (validateSlot).
+func ValidateSlotForTest(ctx context.Context, s *Service, sid string, revision uint64, body []byte) error {
+	conn, err := s.pinned()
+	if err != nil {
+		return err
+	}
+	return s.validateSlot(ctx, conn, sid, revision, body)
+}
+
+// storeOf is s's storage connection.
+func storeOf(s *Service) *bus.Client {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.store
+}
+
+// ScopePermits is the scope decision the service makes of a copy or a stored subject of
+// originProject on originSubject, whose project's visibility is originVisibility, for a context
+// whose scope is scope, readOnly, approveOnly and projects: the one call the merged view, the stored
+// read and the oldest-owed age each make (contextScope.permits).
+func ScopePermits(scope string, readOnly, approveOnly bool, projects []string, originProject, originSubject string, originVisibility native.ProjectVisibility) bool {
+	return contextScope{scope: scope, readOnly: readOnly, approveOnly: approveOnly, projects: projects}.permits(originProject, originSubject, originVisibility)
+}
+
+// ReadSettle is how long a waiting read waits, after a read that followed its setup or a
+// notification and found nothing, to read the store once more (readSettle).
+const ReadSettle = readSettle
+
+// SetSinglePageReadForTest makes s read each stored-read page in one pass where on is true, the
+// double read off, and in its passes again where false (readOnce). It is a switch for a test's run
+// alone, and no setting.
+func SetSinglePageReadForTest(s *Service, on bool) { s.singlePageRead.Store(on) }
+
+// SweepWatermarkForTest is roleSubject's sweep watermark as s reads it (sweepWatermark).
+func SweepWatermarkForTest(s *Service, ctx context.Context, roleSubject string) (uint64, error) {
+	return s.sweepWatermark(ctx, roleSubject)
+}
+
+// ErrNoSweepWatermarkReader is what a read of a sweep watermark answers where no reader is bound
+// (errNoSweepWatermarkReader).
+var ErrNoSweepWatermarkReader = errNoSweepWatermarkReader
+
+// PassState is a replica's applied position in the leading copies of the pass records on
+// ENVOY_CONTROL's pass subject (passState); the zero value has applied none.
+type PassState struct{ state passState }
+
+// PassApplyResult is what a replica's apply of a copy did (applyResult).
+type PassApplyResult = applyResult
+
+// The results of an apply.
+const (
+	PassInOrder   = applyInOrder
+	PassHeld      = applyHeld
+	PassRestarted = applyRestart
+	PassBehind    = applyBehind
+)
+
+// PassVerdict is what a replica's applied copy decides of a project (passVerdict).
+type PassVerdict = passVerdict
+
+// The verdicts of an applied copy.
+const (
+	PassDecided = passDecided
+	PassUnknown = passUnknown
+	PassStale   = passStale
+)
+
+// Apply is p's apply of the copy rec at seq, read under identity with floor the restored_through
+// of ENVOY_CONTROL's newest recovery record (passState.apply).
+func (p PassState) Apply(identity string, seq uint64, rec listenerwire.CatchupPassRecord, floor uint64) (PassState, PassApplyResult) {
+	next, result := p.state.apply(identity, seq, rec, floor)
+	return PassState{next}, result
+}
+
+// Position is the identity and the sequence of the copy p applied last.
+func (p PassState) Position() (string, uint64) { return p.state.identity, p.state.seq }
+
+// Visibility is what p decides of project (passView.visibility).
+func (p PassState) Visibility(project string) (native.ProjectVisibility, PassVerdict) {
+	visibility, verdict, _ := p.state.view().visibility(project)
+	return visibility, verdict
+}
+
+// WaitCause is why a copy decides nothing (waitCause).
+type WaitCause = waitCause
+
+// The causes of a wait, in R9's order.
+const (
+	CauseControlEmpty = causeControlEmpty
+	CauseIdentity     = causeIdentity
+	CauseStale        = causeStale
+	CauseNoLine       = causeNoLine
+)
+
+// Decides is whether the copy p applied last decides for a read whose own leader read gives
+// ENVOY_NOTIFICATIONS's identity notificationsIdentity, at the time at, within freshness
+// (passView.decides).
+func (p PassState) Decides(notificationsIdentity string, at time.Time, freshness time.Duration) (bool, WaitCause) {
+	return p.state.view().decides(notificationsIdentity, at, freshness)
+}
+
+// Decide is what the copy p applied last decides of project for a read whose own leader read gives
+// ENVOY_NOTIFICATIONS's identity notificationsIdentity and its newest message's stored time newest
+// (passView.decide).
+func (p PassState) Decide(project, notificationsIdentity string, newest time.Time, freshness time.Duration) (native.ProjectVisibility, PassVerdict, WaitCause) {
+	return p.state.view().decide(project, notificationsIdentity, newest, freshness)
+}
+
+// FirstCause is the first of causes in R9's order (firstCause).
+func FirstCause(causes ...WaitCause) WaitCause { return firstCause(causes...) }
+
+// AppliedCopy is a replica's applied copy as its decisions read it (Service.applied): the identity
+// of ENVOY_CONTROL it was read under, its sequence, 0 for none, and the copy.
+type AppliedCopy struct {
+	Identity string
+	Seq      uint64
+	Record   listenerwire.CatchupPassRecord
+	view     passView
+}
+
+// AppliedForTest is s's applied copy now.
+func AppliedForTest(s *Service) AppliedCopy {
+	view := s.applied()
+	return AppliedCopy{Identity: view.Identity, Seq: view.Seq, Record: view.Record, view: view}
+}
+
+// Visibility is what a decides of project (passView.visibility).
+func (a AppliedCopy) Visibility(project string) (native.ProjectVisibility, PassVerdict) {
+	visibility, verdict, _ := a.view.visibility(project)
+	return visibility, verdict
+}
+
+// DeadLetterOperationWait is how long a permanent-refusal request waits for its dead letter and
+// its notice before it answers unavailable (deadLetterOperationWait).
+const DeadLetterOperationWait = deadLetterOperationWait
+
+// StoreDeadLetterForTest stores record on subject as a permanent refusal's dead letter is stored
+// (storeDeadLetter), and answers the sequence it is stored at.
+func StoreDeadLetterForTest(ctx context.Context, s *Service, subject string, record listenerwire.CatchupDeadLetterRecord) (uint64, error) {
+	stored, err := s.storeDeadLetter(ctx, subject, record, "")
+	return stored.seq, err
+}
+
+// PublishNoticeForTest sends record's notice as its sender does (publishNotice), with the refused
+// copy's event id eventID.
+func PublishNoticeForTest(ctx context.Context, s *Service, record listenerwire.CatchupDeadLetterRecord, eventID string) (bool, error) {
+	return s.publishNotice(ctx, record, eventID)
+}
+
+// NoticeWaitersForTest counts the callers that wait for the outcome of a notice sender of s
+// (noticeSenders), over every nonce.
+func NoticeWaitersForTest(s *Service) int {
+	s.notices.mu.Lock()
+	defer s.notices.mu.Unlock()
+	n := 0
+	for _, waiting := range s.notices.waiting {
+		n += len(waiting)
+	}
+	return n
+}
+
+// NoticeEnvelope is record's notice to its sender at now, with the refused copy's event id eventID
+// (noticeEnvelope).
+func NoticeEnvelope(record listenerwire.CatchupDeadLetterRecord, eventID string, now time.Time) (listenerwire.Envelope, error) {
+	return noticeEnvelope(record, eventID, now)
+}
+
+// ReplyFamily is the reply family of the caller kind that subject names, and whether the service
+// serves that kind (replyFamily).
+func ReplyFamily(subject string) (string, bool) { return replyFamily(subject) }
+
+// LastBySubject and NextBySubject are the leader reads the service makes of a stream
+// (bus.Client.LastBySubject, NextBySubject), made on the connection of js, for a test that reads a
+// stream as the service reads it.
+func LastBySubject(ctx context.Context, js jetstream.JetStream, stream, subject string) (*jetstream.RawStreamMsg, error) {
+	return rawStreamMsg((&bus.Client{Conn: js.Conn()}).LastBySubject(ctx, stream, subject))
+}
+
+func NextBySubject(ctx context.Context, js jetstream.JetStream, stream, filter string, seq uint64) (*jetstream.RawStreamMsg, error) {
+	return rawStreamMsg((&bus.Client{Conn: js.Conn()}).NextBySubject(ctx, stream, filter, seq))
+}
+
+// rawStreamMsg is msg, a read's answer, in the form the tests read a stored message in, or err.
+func rawStreamMsg(msg bus.SubjectMessage, err error) (*jetstream.RawStreamMsg, error) {
+	if err != nil {
+		return nil, err
+	}
+	return &jetstream.RawStreamMsg{Subject: msg.Subject, Sequence: msg.Sequence, Header: msg.Header, Data: msg.Data, Time: msg.Time}, nil
+}

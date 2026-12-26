@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  A fan-out takeover no longer gives up when the partition's stopped owner's last write is still
+  being applied: the stream's refusal then (JetStream 10164) proves no other value, so the
+  contender waits and writes again rather than counting the key as moved, and so do the
+  activation's and the owner's later owner-key writes and every fence install. Each request fan-out
+  sends on its storage connection now waits a bound of its class rather than nats.go's five seconds
+  or the bus's ten: 1 s for a takeover's writes, each retried within its attempts, and for an
+  activation's opens; 2 s for a copy, a nonce key, each request of a state batch, the read of a
+  deleted list, each read of the expect-empty guard and every other request of the replica's
+  storage and pinned clients; and the renewal's bound for both drains' liveness requests. So a read
+  that meets a stream with no leader ends its takeover attempt within 2 s, not 10 s, and a state
+  batch that draws no answer five times answers in 10 s, not 25 s. Each arm opens the liveness
+  bucket again at its next round when an open gets no answer, where it used to end its run. A read
+  of the next message whose subject the stream's leader shows a message on but cannot read decides
+  nothing wherever a "no message" decides nothing: a rebuild, a fence install's cleanup and a
+  routed owner read again after a retry interval rather than ending the owner's activation.
+time: 2026-12-25T11:03:39Z
+custom:
+  Issue: INFRA-8633

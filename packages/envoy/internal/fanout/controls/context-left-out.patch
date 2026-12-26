@@ -1,0 +1,32 @@
+Control context-left-out of fanout-v-engine's restore case: rebuild_complete goes only into the
+mailboxes registered when the rebuild started, so a context first registered above the checkpoint and
+at or below the boundary gets none.
+It must fail TestAContextFirstRegisteredAfterARestoreGetsRebuildComplete:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAContextFirstRegisteredAfterARestoreGetsRebuildComplete$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -591,6 +591,7 @@ type Rebuilding struct {
+ 	reading  atomic.Bool
+ 	next     uint64
+ 	done     bool
++	registered []string
+ 	// ctx is the rebuild's own context, under which the boundary read beside the steps runs, so a
+ 	// step's context that ends with the step ends no read: the owner's, which ends at its stop,
+ 	// and ended once the rebuild ends (end).
+@@ -621,6 +622,7 @@ func (w *CopyWriter) StartRebuild(ctx context.Context, rec *Recovery, arm Rebuil
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	r.registered = registered
+ 	var owed []string
+ 	if rec.replaced != nil {
+ 		if owed, err = w.headMailboxes(ctx, arm, registered); err != nil {
+@@ -890,5 +892,6 @@
+ 		for _, id := range end.RecoveryIDs {
+-			if err := r.w.storeIn(ctx, mailboxes, Marker{Kind: native.MarkerRebuildComplete, RecoveryID: id}); err != nil {
++			// Control context-left-out: only the mailboxes registered at the rebuild's start get rebuild_complete.
++			if err := r.w.storeIn(ctx, slices.DeleteFunc(slices.Clone(mailboxes), func(mailbox string) bool { return !slices.Contains(r.registered, mailbox) }), Marker{Kind: native.MarkerRebuildComplete, RecoveryID: id}); err != nil {
+ 				return false, err
+ 			}
+ 		}

@@ -93,6 +93,7 @@ type ClusteredNatsHubArgs struct {
 	PrivateProjects        bool                                `pulumi:"privateProjects,optional"`
 	RouteAuthorization     *ClusteredHubRouteAuthorizationArgs `pulumi:"routeAuthorization,optional"`
 	Listener               *ClusteredHubListenerArgs           `pulumi:"listener,optional"`
+	Catchup                *ClusteredHubCatchupArgs            `pulumi:"catchup,optional"`
 	Tailnet                *ClusteredHubTailnetArgs            `pulumi:"tailnet,optional"`
 	TailnetAuthKey         pulumi.StringInput                  `pulumi:"tailnetAuthKey,optional" provider:"secret"`
 	TailnetIdentity        *TailnetIdentityArgs                `pulumi:"tailnetIdentity,optional"`
@@ -185,6 +186,8 @@ type clusteredHubSettings struct {
 	route                        *clusteredHubRoute
 	tailnet                      *clusteredHubTailnet
 	listener                     *clusteredHubListener
+	catchup                      *clusteredHubCatchup
+	margin                       clusteredHubMargin
 }
 
 type clusteredHubSize struct {
@@ -274,6 +277,9 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	for _, f := range calloutSeedFields(args.AuthCallout) {
 		fields = append(fields, f)
 	}
+	for _, f := range catchupSeedFields(args.Catchup) {
+		fields = append(fields, f)
+	}
 	for _, f := range fields {
 		if bus.HoldsSeed(f.value) {
 			return f.path, true
@@ -306,11 +312,15 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 			return clusteredHubSettings{}, core.InputErrorf(image.input, "%s %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", image.input, image.ref)
 		}
 	}
+	if err := checkHubMargin(clusteredHubMarginSettings); err != nil {
+		return clusteredHubSettings{}, err
+	}
 	s := clusteredHubSettings{
 		name:        args.Name,
 		namespace:   args.Namespace,
 		serviceName: args.ServiceName,
 		serviceURL:  fmt.Sprintf("nats://%s:%d", clusterLocal(args.ServiceName, args.Namespace), natsPort),
+		margin:      clusteredHubMarginSettings,
 	}
 	s.images.nats, s.images.reloader, s.images.exporter = args.NatsImage, args.ReloaderImage, args.ExporterImage
 	if w := args.Websocket; w != nil {
@@ -395,6 +405,9 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	}
 	if args.PrivateProjects && s.listener != nil && s.listener.natsAudience != "" && s.listener.credential == nil {
 		return clusteredHubSettings{}, openListenerBesidePrivateProjects()
+	}
+	if s.catchup, err = newClusteredHubCatchup(args, s); err != nil {
+		return clusteredHubSettings{}, err
 	}
 	auth, err := authorization(args.Users, listener, args.SessionUser, args.AuthCallout, args.PrivateProjects)
 	if err != nil {

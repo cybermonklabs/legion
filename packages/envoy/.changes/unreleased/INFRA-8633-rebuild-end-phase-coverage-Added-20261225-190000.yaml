@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Fan-out rebuild tests cover held registration release, an unreadable stored marker identity
+  across owner restart and takeover, replacement above the boundary, a kept pair whose head
+  lands again, a pair that moves and returns, and three restores within the mailbox duplicate
+  window. Fault controls exercise marker omission, partition-wide stalls, incorrect boundary
+  pairs, release order and replacement of an already queued older end phase.
+time: 2026-12-25T19:00:00Z
+custom:
+  Issue: INFRA-8633

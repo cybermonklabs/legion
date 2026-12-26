@@ -325,6 +325,9 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			[]string{"users[0].githubWebhook is set beside machineId"}},
 		{"a session user with no nkey", func(a *A) { a.SessionUser.NKey = "" }, "sessionUser", []string{"sessionUser.nkey is required"}},
 		{"a session user named as a user", func(a *A) { a.SessionUser.Name = "example-host-a" }, "sessionUser", []string{"name repeats users[0]"}},
+		{"a catch-up with no identity", func(a *A) { withCatchup(a).Identity = "" }, "catchup.identity", []string{"catchup.identity is required"}},
+		{"a catch-up identity of two tokens", func(a *A) { withCatchup(a).Identity = "catchup.rig" }, "catchup.identity",
+			[]string{`catchup.identity "catchup.rig" must be one NATS subject token`}},
 		{"a user named after the listener's machine id", func(a *A) { a.Users[1].Name = "envoy-hub" }, "tailnet.listener",
 			[]string{`listener "envoy-hub": name repeats users[1]`}},
 	})
@@ -339,7 +342,7 @@ func clusteredSeedRows() []clusteredSeedRow {
 	type A = gcp.ClusteredNatsHubArgs
 	str := pulumi.StringRef
 	digest := "@sha256:" + strings.Repeat("0", 64)
-	return []clusteredSeedRow{
+	return append([]clusteredSeedRow{
 		{"namespace", "namespace", "namespace", func(a *A, s string) { a.Namespace = s }},
 		{"name", "name", "name", func(a *A, s string) { a.Name = strings.ToLower(s) }},
 		{"serviceName", "serviceName", "serviceName", func(a *A, s string) { a.ServiceName = "nats-" + s }},
@@ -450,7 +453,7 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"the session user's nkey", "sessionUser", "sessionUser", func(a *A, s string) { a.SessionUser.NKey = s }},
 		{"tailnet.listener.nkey", "tailnet.listener", "tailnet.listener", func(a *A, s string) { listener(a).NKey = s }},
 		{"listener.nkey", "listener", "listener", func(a *A, s string) { ownListener(a).NKey = s }},
-	}
+	}, catchupSeedRows()...)
 }
 
 func TestClusteredNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {

@@ -1,12 +1,12 @@
 diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -235,7 +235,7 @@
-     else if (e.kind != "msg") []
+@@ -262,7 +262,7 @@
      else COPY_ORDER.foldl([], (acc, c) =>
        if (not(recipient(p, c, i))) acc
--      else if (e.topic == "G" and freshness(i) == "stale") acc.append(newItem(c, "repository_withheld", i, Set(), t, now))
-+      else if (e.topic == "G" and freshness(i) == "stale") acc
-       else acc.append(newItem(c, "copy", i, Set(), t, now)))
+       else if (e.topic != "G") acc.append(newItem(c, "copy", i, Set(), t, now))
+-      else if (freshness(i) == "stale") acc.append({ ...newItem(c, "repository_withheld", i, Set(), t, now), nid: notificationsId })
++      else if (freshness(i) == "stale") acc
+       else acc.append({ ...newItem(c, "copy", i, Set(), t, now), nid: notificationsId }))
  
    def heldInWindow(w: Item): bool =

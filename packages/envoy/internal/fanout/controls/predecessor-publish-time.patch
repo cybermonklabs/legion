@@ -1,0 +1,12 @@
+Control predecessor-publish-time of fanout-v-engine, case (dl17): a predecessor names its
+publish time rather than the time its acknowledgement arrived.
+It must fail TestAQuickAcknowledgementNamesItsArrivalTimeNotItsPublishTime:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAQuickAcknowledgementNamesItsArrivalTimeNotItsPublishTime$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -506,3 +506,3 @@
+ 	arrived := w.owner.clock.Now()
+-	return mailboxTip{seq: seq, unixMs: predecessorMillis(arrived), readBack: arrived.Sub(published) > contracts.PublishAckWindow}
++	return mailboxTip{seq: seq, unixMs: predecessorMillis(published), readBack: arrived.Sub(published) > contracts.PublishAckWindow}
+ }

@@ -1,0 +1,16 @@
+Control no-mailbox-fence-headers of fanout-v-bench-fence: copies and markers omit the mailbox-fence
+condition, so a paused holder's copy can store after a takeover installed a new mailbox fence.
+It must fail TestAPausedOldHolderIsRefusedEveryWrite for both arms:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAPausedOldHolderIsRefusedEveryWrite$' ./internal/fanout/fenceproof/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -410,6 +410,8 @@
+ 		return 0, err
+ 	}
+ 	h := nats.Header(header.Map())
++	h.Del(jetstream.ExpectedLastSubjSeqHeader)
++	h.Del(jetstream.ExpectedLastSubjSeqSubjHeader)
+ 	if w.ttl != "" {
+ 		h.Set(native.HeaderNatsTTL, w.ttl)
+ 	}

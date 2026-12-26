@@ -1,0 +1,16 @@
+Control standing-marks-extra-label of fanout-v-ops-replay: the standing-mark count carries a label
+beyond the scrape's.
+It must fail TestTheHoldGaugesCountAStandingMark:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheHoldGaugesCountAStandingMark$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/holdgauges.go
++++ b/packages/envoy/internal/fanout/service/holdgauges.go
+@@ -49,7 +49,7 @@
+ 	for _, m := range marks {
+ 		oldest = max(oldest, now.Sub(m.MarkedAt))
+ 	}
+-	return append(gauges, []metrics.GaugeSample{{Value: int64(len(marks))}}, []metrics.GaugeSample{seconds(oldest)})
++	return append(gauges, []metrics.GaugeSample{{Labels: [][2]string{{"reader", "marks"}}, Value: int64(len(marks))}} /* Control standing-marks-extra-label. */, []metrics.GaugeSample{seconds(oldest)})
+ }
+ 
+ func seconds(d time.Duration) metrics.GaugeSample {

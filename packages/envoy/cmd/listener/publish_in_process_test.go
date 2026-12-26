@@ -484,6 +484,7 @@ func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing
 	inProcess := fmt.Errorf("%w: %w", bus.ErrDuplicateInProcess,
 		&natsgo.APIError{Code: 409, ErrorCode: 10158, Description: "duplicate message id is in process"})
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, contracts.RoleForwardDedupePrefix+"taken-in-process-"+id.New())
+	item.HolderEpoch, item.HolderGeneration = new(int64(1794992400000000)), new(int64(3))
 	const seq = 7
 	cfg := harness.config
 	var ids []string
@@ -508,6 +509,9 @@ func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing
 	var kept contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &kept); err != nil || kept.EventID != item.EventID {
 		t.Fatalf("the lane holds %s (%v), want event %s", stored.Data, err, item.EventID)
+	}
+	if kept.HolderEpoch != nil || kept.HolderGeneration != nil {
+		t.Fatalf("the kept copy carries holder epoch %v and holder generation %v, want neither: %s", kept.HolderEpoch, kept.HolderGeneration, stored.Data)
 	}
 }
 

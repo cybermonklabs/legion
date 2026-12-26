@@ -1,0 +1,12 @@
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -513,7 +513,7 @@
+   def endPhase(t: int, p: Proc, before: int, cs: List[str]): List[Item] =
+     val markers = cs.foldl([], (acc, c) =>
+       if (unresolvedAt(p, c, before)) acc
+-      else acc.append({ ...newItem(c, "register", owedRegistration(p, c, before), Set(), t, now), rec: recoveryId, tag: "end" }))
++      else acc.append({ ...newItem(c, "register", owedRegistration(p, c, before), Set(), t, now), rec: recoveryId, tag: "own" }))
+     markers.select(w => not(heldInWindow(w))).concat(cs.foldl([], (acc, c) => acc.append(newItem(c, "rebuild_complete", 0, Set(), t, now))))
+ 
+   action rebuildStep(t: int): bool =

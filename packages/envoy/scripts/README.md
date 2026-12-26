@@ -1046,7 +1046,8 @@ packages/envoy/scripts/forced-order.sh -drop write.preIO ./internal/bus/
 packages/envoy/scripts/forced-order.sh -timeout 25m ./internal/bus/
 ```
 
-It copies nats-server's module at the version it runs out of the module cache, applies
+`forced-order-prepare.sh` resolves and prepares the hooked build that this script runs.
+It copies the nats-server source the build links out of the module cache, applies
 `internal/testnats/testdata/hooked/v<version>/server.patch` to the copy, and adds the shared
 `testdata/hooked/zz_measure.go` (the event, the hook and the reporting helpers) and that version's
 `zz_measure_write.go` (its consumer state writer, and on 2.15.4 the duplicate-window
@@ -1060,8 +1061,11 @@ for a module with no workspace, on a copy of the
 module's `go.mod`. A workspace that does not use the module, or that replaces a module with a
 directory, is refused.
 Replacements whose targets are module versions remain in the copied workspace.
-A module whose `go.mod` replaces nats-server is refused because the hooked copy would take
-the replacement's place. It reads go's JSON with `jq`. Nothing else of nats-server
+A module whose `go.mod` replaces nats-server with a directory is refused.
+With a versioned replacement and no `-server`, the preparation hooks that replacement's source;
+an explicit `-server` hooks the upstream release named by the flag.
+The source must declare the requested nats-server version.
+It reads go's JSON with `jq`. Nothing else of nats-server
 changes, the repository's own files are never written, and no other build sees a hook.
 The hold points are `write.preIO`, `write.preRename` (2.15.4: 2.10.29 writes `o.dat` in
 place), `flush.encoded`, `store.create`, `api.worker`, `client.publish`, `meta.apply`,
@@ -1112,6 +1116,14 @@ Every build passes `-trimpath`, so the hooked copy's temporary directory stays o
 `-build-only <dir>` builds each package's test binary into the directory and runs nothing, with a `manifest` (binary, import path and directory a line), `nats-version` and `test2json`; `-binaries <dir>` runs those binaries in place of a build, each in its package's directory with the packages side by side, through `test2json`, with the same checks of the prefix's tests and of skips, and refuses `-server`, `-drop` and `-norace`, which belong to the build.
 Each binary's output reaches the log as it comes, and a binary that ends with no verdict of its package, as one that panics on its timeout does, gets its package's `FAIL` line and fails the run.
 
+`forced-order-prepare.sh -C <module dir> -out <directory>` prepares the same build without running
+tests, in a new or empty directory.
+It writes `go.env`, one environment assignment per line, and `go.flags`, one Go flag per line,
+for callers that need to list or build the hooked packages themselves.
+The preparation adds neither `-tags` nor `-race`; the caller supplies them.
+`forced-order.sh -prepare <directory>` keeps its workspace-only interface and prints
+`GOWORK=<workspace file>` after preparing the hooked tree.
+
 `-timeout <duration>` sets go test's timeout and takes precedence over `GO_TEST_TIMEOUT`.
 An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
@@ -1159,7 +1171,13 @@ deletes the candidate only once its votes are released and it is led: no member 
 delete of a consumer whose group has no leader.
 The v2.10.29 target runs `./consumernames/` alone. The session consumers and the listener refuse that server version.
 Every target runs race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass, unless the target's `FORCED_ORDER_MAY_SKIP` names it.
-`forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. The three-replica shard for each collision order runs the fixed-name control. A separate `forced_order_intake_r3_treatment_*` target runs the fresh-name case for that order. The other topologies still run both cases in their existing shards.
+`forced_order_intake_test` prebuilds the four daemon intake cases against the linked server.
+Each topology and collision order runs on a separate shard and clones a database from that shard's Postgres service.
+The three-replica shard for each collision order runs the fixed-name control.
+A separate `forced_order_intake_r3_treatment_*` target runs the fresh-name case for that order.
+The other topologies still run both cases in their existing shards.
+`controlwalk_seam_test` prebuilds `internal/catchup` against the hooked linked server and selects only `TestForcedOrderControlWalk` through `FORCED_ORDER_PREFIX`.
+The runner defaults that prefix to `TestForcedOrder`, so the other targets keep their full case lists.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 Where `RUNNER_TEMP` is set, the script keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`; elsewhere it deletes

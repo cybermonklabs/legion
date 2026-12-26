@@ -22,6 +22,36 @@ const (
 
 const MaxSenderMessagesPerMinute = 60000
 
+func ParseSenderLimit(lookup func(string) string) (perMinute, burst int, err error) {
+	rawRate := strings.TrimSpace(lookup(SenderMessagesPerMinuteEnvVar))
+	rawBurst := strings.TrimSpace(lookup(SenderMessageBurstEnvVar))
+	if rawRate != "" {
+		parsed, err := strconv.Atoi(rawRate)
+		if err != nil || parsed < 0 || parsed > MaxSenderMessagesPerMinute {
+			return 0, 0, fmt.Errorf("invalid %s %q: want a whole number of messages a minute from 0 to %d, or unset for no limit",
+				SenderMessagesPerMinuteEnvVar, rawRate, MaxSenderMessagesPerMinute)
+		}
+		perMinute = parsed
+	}
+	if perMinute == 0 {
+		if rawBurst != "" {
+			return 0, 0, fmt.Errorf("%s is %q, but %s sets no limit: set a rate, or unset the burst",
+				SenderMessageBurstEnvVar, rawBurst, SenderMessagesPerMinuteEnvVar)
+		}
+		return 0, 0, nil
+	}
+	burst = perMinute
+	if rawBurst != "" {
+		parsed, err := strconv.Atoi(rawBurst)
+		if err != nil || parsed < 1 {
+			return 0, 0, fmt.Errorf("invalid %s %q: want a whole number of messages at once from 1 up, or unset for the rate",
+				SenderMessageBurstEnvVar, rawBurst)
+		}
+		burst = parsed
+	}
+	return perMinute, burst, nil
+}
+
 const (
 	ListenerRoleEnvVar = "ENVOY_LISTENER_ROLE"
 	ListenerRoleHost   = "host"

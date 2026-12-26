@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Fan-out's expect-empty writes (the owner-key create batch, the nonce create batch and each
+  fence's first install) go through `bus.CreateIfAbsent`, and its term-marker and validation-record
+  tip reads and its leader readers read a "no message" answer again through
+  `bus.ReadSubjectMessage`: a record its stream's leader lists but cannot read is answered
+  unavailable, nothing is written over it, and `envoy_unreadable_subject_total{stream,writer="fanout"}`
+  counts it. A checkpoint, nonce purge or control record refused as "wrong last sequence" (10071 or
+  10164) reads its condition again before the owner acts: moved stops the owner, still its own
+  retries a bounded number of times, and otherwise the write waits unavailable while the owner keeps
+  its term. A fence refresh over an unreadable fence waits as a refresh refused for room does.
+  `AuthorityConfig.AfterValidation` is a test-only hook between a term's validation record and the
+  pass record after it.
+time: 2026-12-21T02:00:00Z
+custom:
+    Issue: INFRA-8633

@@ -1,0 +1,35 @@
+Control derived-msg-id of fanout-v-ids: each fence version, a control record, carries a Nats-Msg-Id
+derived from its subject, term and the version it replaces, which a session could take first.
+It must fail TestEveryFanoutWriteKindHasItsIdFormAndCondition, its copy-fence and mailbox-fence rows:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestEveryFanoutWriteKindHasItsIdFormAndCondition$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/fence.go
++++ b/packages/envoy/internal/fanout/store/fence.go
+@@ -6,7 +6,9 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
+-
++	"strconv"
++
++	"github.com/nats-io/nats.go"
+ 	"github.com/nats-io/nats.go/jetstream"
+ 
+ 	"github.com/sjawhar/envoy/clock"
+@@ -91,7 +93,15 @@
+ 			if err := h.mayServe(ctx); err != nil {
+ 				return 0, err
+ 			}
+-			return h.client.PublishIfLastSubjectSequence(ctx, f.Stream, bus.SubjectWrite{Subject: f.Subject, Data: body}, "", last)
++			header := nats.Header{}
++			header.Set(jetstream.MsgIDHeader, fmt.Sprintf("envoy-fanout-fence:%s:%d:%d", f.Subject, version.Term, version.FenceSeq))
++			header.Set(jetstream.ExpectedStreamHeader, f.Stream)
++			header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(last, 10))
++			ack, err := h.js.PublishMsg(ctx, &nats.Msg{Subject: f.Subject, Header: header, Data: body})
++			if err != nil {
++				return 0, err
++			}
++			return ack.Sequence, nil
+ 		}
+ 		var seq uint64
+ 		write, cancel := context.WithTimeout(ctx, takeoverRequestWait)

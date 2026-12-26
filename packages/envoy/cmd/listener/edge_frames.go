@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/githubevent"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -25,7 +26,7 @@ const withheldPrototypeKey = "prototype_key"
 const withheldDispatchProjectUnread = "dispatch_project_unread"
 
 func frameKeyWithheld(err error) frameVerdict {
-	if errors.Is(err, errPrototypeFrameKey) {
+	if errors.Is(err, githubevent.ErrPrototypeKey) {
 		return frameDrops(withheldPrototypeKey)
 	}
 	return frameDrops(withheldAmbiguousKey)
@@ -71,14 +72,14 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 		return frameKeyWithheld(err)
 	}
 	if bus.IsTaskSubagentAgentTopic(subject) || bus.IsTaskSubagentAgentTopic(topic) {
-		if topic != subject || !ownTaskSubagentTopic(sessionID, projects, subject) || !frameIsJSON(data) {
+		if topic != subject || !ownTaskSubagentTopic(sessionID, projects, subject) || !githubevent.IsJSON(data) {
 			return frameDrops(withheldProjectNotHeld)
 		}
-		source, _, err := exactFrameField(data, "source")
+		source, _, err := githubevent.ExactField(data, "source")
 		if err != nil {
 			return frameKeyWithheld(err)
 		}
-		role, _, err := exactFrameField(data, "role")
+		role, _, err := githubevent.ExactField(data, "role")
 		if err != nil {
 			return frameKeyWithheld(err)
 		}
@@ -115,7 +116,7 @@ func edgeSubjectVerdict(repositories *edgeRepositories, sessionID string, projec
 		if !ownFrameAgentSubject(sessionID, projects, subject) {
 			return frameDrops(withheldProjectNotHeld)
 		}
-		if _, _, err := exactFrameField(data, "role"); err != nil {
+		if _, _, err := githubevent.ExactField(data, "role"); err != nil {
 			return frameKeyWithheld(err)
 		}
 		if frame, err := readRoleFrame(data); err == nil && frame.role != "" {
@@ -123,7 +124,7 @@ func edgeSubjectVerdict(repositories *edgeRepositories, sessionID string, projec
 				return verdict
 			}
 		}
-		if !named || !frameIsJSON(data) {
+		if !named || !githubevent.IsJSON(data) {
 			return frameDrops(withheldProjectNotHeld)
 		}
 		if ownFrameAgentSubject(sessionID, projects, topic) {
@@ -147,7 +148,7 @@ func edgeSubjectVerdict(repositories *edgeRepositories, sessionID string, projec
 }
 
 func exactFrameTopic(data []byte) (string, bool, error) {
-	return exactFrameField(data, "topic")
+	return githubevent.ExactField(data, "topic")
 }
 
 func roleFrameVerdict(frame roleFrame, projects []string) (frameVerdict, bool) {
@@ -178,32 +179,8 @@ func roleMarkOnAgentSubject(projects []string, topic string) bool {
 	return slices.Contains(projects, project) && natsgrant.SessionToken(session)
 }
 
-var errAmbiguousFrameKey = errors.New("a frame names the field under more than one key, or under a key that differs from its name in case")
-
-var errPrototypeFrameKey = errors.New(`a frame holds a "__proto__" key, whose fields the plugin reads as the envelope's own`)
-
-func frameIsJSON(data []byte) bool {
-	return json.Valid(bytes.TrimPrefix(data, utf8BOM))
-}
-
-func exactFrameField(data []byte, key string) (string, bool, error) {
-	return exactJSONString(bytes.TrimPrefix(data, utf8BOM), key)
-}
-
-func exactFramePayload(data []byte) (json.RawMessage, bool, error) {
-	payload, named, err := exactFrameField(data, "payload")
-	if err != nil || !named {
-		return nil, false, err
-	}
-	doc := json.RawMessage(payload)
-	if !json.Valid(doc) {
-		return nil, false, nil
-	}
-	return doc, true, nil
-}
-
 func dispatchFrameWithheld(data []byte, sessionID string, projects []string, subject string) (frameVerdict, bool) {
-	source, _, err := exactFrameField(data, "source")
+	source, _, err := githubevent.ExactField(data, "source")
 	if err != nil {
 		return frameKeyWithheld(err), true
 	}
@@ -277,7 +254,7 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 	if err != nil {
 		return frameDrops(withheldDispatchProjectUnread)
 	}
-	envelope, err := exactJSONObject(bytes.TrimPrefix(data, utf8BOM))
+	envelope, err := exactJSONObject(bytes.TrimPrefix(data, githubevent.BOM))
 	if err != nil {
 		return frameKeyWithheld(err)
 	}
@@ -302,7 +279,7 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 }
 
 func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery json.RawMessage, err error) {
-	payload, named, err := exactFramePayload(data)
+	payload, named, err := githubevent.ExactPayload(data)
 	if err != nil || !named {
 		return nil, nil, err
 	}
@@ -380,8 +357,8 @@ func exactJSONObject(doc []byte) (map[string]json.RawMessage, error) {
 	fields := map[string]json.RawMessage{}
 	folded := map[string]bool{}
 	ambiguous, prototype := false, false
-	_, err := topLevelJSONFields(doc, func(token, raw []byte) {
-		name := jsonKey(token)
+	_, err := githubevent.TopLevelFields(doc, func(token, raw []byte) {
+		name := githubevent.Key(token)
 		if name == "__proto__" {
 			prototype = true
 			return
@@ -397,9 +374,9 @@ func exactJSONObject(doc []byte) (map[string]json.RawMessage, error) {
 	case err != nil:
 		return nil, nil
 	case prototype:
-		return nil, errPrototypeFrameKey
+		return nil, githubevent.ErrPrototypeKey
 	case ambiguous:
-		return nil, errAmbiguousFrameKey
+		return nil, githubevent.ErrAmbiguousKey
 	}
 	return fields, nil
 }
@@ -429,47 +406,6 @@ func jsonKeysAmong(fields map[string]json.RawMessage, keys ...string) bool {
 		}
 	}
 	return true
-}
-
-func exactJSONString(doc []byte, key string) (string, bool, error) {
-	value, found, err := exactJSONField(doc, key)
-	if err != nil || !found {
-		return "", false, err
-	}
-	var text string
-	if err := json.Unmarshal(value, &text); err != nil || text == "" {
-		return "", false, nil
-	}
-	return text, true, nil
-}
-
-func exactJSONField(doc []byte, key string) (json.RawMessage, bool, error) {
-	var value json.RawMessage
-	found, ambiguous, prototype := false, false, false
-	_, err := topLevelJSONFields(doc, func(token, raw []byte) {
-		name := jsonKey(token)
-		if name == "__proto__" {
-			prototype = true
-			return
-		}
-		if !strings.EqualFold(name, key) {
-			return
-		}
-		if name != key || found {
-			ambiguous = true
-			return
-		}
-		found, value = true, raw
-	})
-	switch {
-	case err != nil:
-		return nil, false, nil
-	case prototype:
-		return nil, false, errPrototypeFrameKey
-	case ambiguous:
-		return nil, false, errAmbiguousFrameKey
-	}
-	return value, found, nil
 }
 
 func ownFrameAgentSubject(sessionID string, projects []string, subject string) bool {

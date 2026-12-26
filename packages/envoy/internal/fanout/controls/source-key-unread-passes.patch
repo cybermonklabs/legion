@@ -1,0 +1,22 @@
+Control source-key-unread-passes of fanout-v-eligibility: an envelope whose source key its readers
+disagree on (repeated, in another case, or __proto__) is judged by no table and copied.
+It must fail TestAnEnvelopeWhoseSourceKeyReadersDisagreeOnIsWithheldUnderItsKeysReason:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAnEnvelopeWhoseSourceKeyReadersDisagreeOnIsWithheldUnderItsKeysReason$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -143,10 +143,12 @@ func (p *Partition) sourceWithheld(src Source) WithheldReason {
+ 	}
+ 	source, _, err := githubevent.ExactField(src.Data, "source")
+ 	switch {
++	// Control source-key-unread-passes: an envelope whose source key its readers disagree on is
++	// judged by no table and copied.
+ 	case errors.Is(err, githubevent.ErrPrototypeKey):
+-		return WithheldPrototypeKey
++		return ""
+ 	case err != nil:
+-		return WithheldAmbiguousKey
++		return ""
+ 	case !p.cfg.PublisherSourceAllowed(source, src.Subject):
+ 		return WithheldForgedSource
+ 	}

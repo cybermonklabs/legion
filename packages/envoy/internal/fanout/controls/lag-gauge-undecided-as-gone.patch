@@ -1,0 +1,20 @@
+Control lag-gauge-undecided-as-gone of fanout-v-ops-replay: the rule counts a lookup that decides
+nothing, a load error or a deposed leader's short answer, as a sequence proven gone.
+It must fail TestTheOldestOwedSourceRuleDecidesEachCase, its row of a lookup that decides nothing:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestTheOldestOwedSourceRuleDecidesEachCase$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/oldest_owed.go
++++ b/packages/envoy/internal/fanout/store/oldest_owed.go
+@@ -71,10 +71,9 @@ func OldestOwedSeq(checkpoint listenerwire.FanoutCheckpoint, stream bus.StreamSt
+ 			seq = stream.FirstSequence
+ 		} else {
+ 			switch lookup(seq) {
+-			case SeqGone:
++			// Control lag-gauge-undecided-as-gone: a lookup that decides nothing is counted as gone.
++			case SeqGone, SeqUndecided:
+ 				seq = stream.FirstSequence
+-			case SeqUndecided:
+-				return 0, false, fmt.Errorf("%w: the read of ENVOY_NOTIFICATIONS %s at %d decided nothing", ErrUndecided, stream.ID, seq)
+ 			}
+ 		}
+ 		if i == 0 || seq < oldest {

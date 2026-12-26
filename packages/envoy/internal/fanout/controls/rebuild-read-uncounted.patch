@@ -1,0 +1,12 @@
+Control rebuild-read-uncounted of fanout-v-engine: the rebuild's next read that its leader shows a
+message for and cannot load (bus.ErrUnreadableSubject) is not counted on fan-out's unreadable
+series.
+It must fail TestARebuildReadThatAnswersNoMessageStoresNoRebuildComplete:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARebuildReadThatAnswersNoMessageStoresNoRebuildComplete$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -470,3 +470,2 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
+ 		msg, err := r.w.client.NextBySubject(ctx, bus.Stream, ">", r.next)
+-		err = CountUnreadable(r.w.owner.h.api.Unreadable, bus.Stream, err)
+ 		switch {

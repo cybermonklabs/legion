@@ -1,0 +1,9 @@
+Control hold-position-in-memory-only: the hold position is kept only in memory, so HoldPosition answers false after an activation.
+It must fail TestHoldPositionAnswersTheSessionsLowestHeldSource:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestHoldPositionAnswersTheSessionsLowestHeldSource$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -1167 +1167 @@
+-	h.mark(ctx, protocol.Position{StreamID: value.HoldStreamID, Seq: *value.HoldSeq}, value.HoldAt)
++	return unresolved

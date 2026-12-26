@@ -1,0 +1,22 @@
+Control damaged-owner-ends-liveness of fanout-v-engine, case (dl13): an owner that stops at a
+skipped sequence stops for good once it has recorded the stop, which ends its liveness renewals,
+so a contender takes the slot while its replica lives.
+It must fail the row "the record reads whole while the stopped owner lives" ("...router lives"
+for the router) of TestADamagedPartitionStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole
+and TestADamagedRouterSlotStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestADamagedPartitionStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole$/^the_record_reads_whole_while_the_stopped_owner_lives$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestADamagedRouterSlotStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole$/^the_record_reads_whole_while_the_stopped_router_lives$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -1074,7 +1074,9 @@
+ 	}
+ 	o.record = record
+ 	o.damaged.Store(damaged)
+-	return fmt.Errorf("store: %s holds its slot at damage: %w: %w", slotName(o.cfg.Partition), ErrDamaged, damaged)
++	// Control damaged-owner-ends-liveness: the owner stops at the damage it recorded, which ends its
++	// liveness renewals.
++	return o.stopLocked(ErrDamaged, damaged)
+ }
+ 
+ // DamageRelease is how often the holder of a slot in the phase damaged reads the damage again

@@ -1,0 +1,28 @@
+Control lag-gauge-zero-before-first-read of fanout-v-ops-replay: an owner's owed read starts at
+nothing owed, so the gauge exports 0 and LastOwedRead answers true before the term's first
+answered read.
+It must fail TestTheOwnersOwedReadAnswersAndKeepsItsLastAnsweredRead at its read before the first
+answered one:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestTheOwnersOwedReadAnswersAndKeepsItsLastAnsweredRead$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/owed.go
++++ b/packages/envoy/internal/fanout/scan/owed.go
+@@ -76,7 +76,8 @@ func (r OwedRead) Lag(now time.Time) (time.Duration, bool) {
+ func (p *Partition) LastOwedRead() (OwedRead, bool) {
+ 	read := p.owedRead.Load()
+ 	if read == nil {
+-		return OwedRead{}, false
++		// Control lag-gauge-zero-before-first-read: the outcome starts at nothing owed.
++		return OwedRead{Outcome: OwedNothing, Answered: OwedNothing}, true
+ 	}
+ 	return *read, read.Answered != OwedUnknown
+ }
+@@ -89,7 +90,7 @@ func (p *Partition) LastOwedRead() (OwedRead, bool) {
+ // read that found nothing owed it makes the outcome unknown. It runs on the partition's goroutine:
+ // at the acquisition, at each LagReadEvery, and whenever a caller there asks.
+ func (p *Partition) ReadOwedNow(ctx context.Context) (OwedRead, error) {
+-	var read OwedRead
++	read := OwedRead{Outcome: OwedNothing, Answered: OwedNothing}
+ 	if last := p.owedRead.Load(); last != nil {
+ 		read = *last
+ 	}

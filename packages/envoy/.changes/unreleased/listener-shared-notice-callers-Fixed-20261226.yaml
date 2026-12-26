@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Pending handover notices and retained takeover expiry checks use the shared role-notice
+  builder, preserving deterministic event identities and original sender keys.
+time: 2026-12-26T10:14:00Z
+custom:
+  Issue: INFRA-8633

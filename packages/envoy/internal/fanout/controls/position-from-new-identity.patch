@@ -1,0 +1,19 @@
+Control position-from-new-identity of fanout-v-ids: a position publication id names the identity of
+the stream that holds the source now, so after a restore of ENVOY_NOTIFICATIONS a rebuilt copy of a
+source with no Nats-Msg-Id takes another digest and copy id than the copy written before.
+It must fail TestARebuiltCopyOfAnIdlessSourceKeepsItsDigestAndCopyIdAcrossARestore (case 4):
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestARebuiltCopyOfAnIdlessSourceKeepsItsDigestAndCopyIdAcrossARestore$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -286,7 +286,9 @@
+ 	if src.Seq != write.Source.Seq {
+ 		return mailboxWrite{}, fmt.Errorf("store: a copy of the source at %d is given the source at %d", write.Source.Seq, src.Seq)
+ 	}
+-	first, err := w.firstStored(ctx, write.Source)
++	// Control position-from-new-identity: a position publication id names the identity of the
++	// stream that holds the source now, the restored stream's new one.
++	first, err := write.Source, error(nil)
+ 	if err != nil {
+ 		return mailboxWrite{}, err
+ 	}

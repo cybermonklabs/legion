@@ -1,0 +1,18 @@
+Control batch-as-separate-publishes of fanout-v-engine, case (x1): fan-out writes each message of
+its checkpoint batch as a publish of its own, with no batch headers, so the stream stores the
+state key before the checkpoint's message is sent, and a fault between them leaves part stored.
+It must fail TestAFaultInTheMiddleOfACheckpointBatchStoresNoneOfIt:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestAFaultInTheMiddleOfACheckpointBatchStoresNoneOfIt$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/batch.go
++++ b/packages/envoy/internal/fanout/store/batch.go
+@@ -73,6 +73,9 @@
+ 	for i, entry := range entries {
+ 		commit := i == len(entries)-1
+ 		msg := &nats.Msg{Subject: stateSubject(entry.key), Header: stateBatchHeader(batch, i+1, ownerSubject, ownerRevision, entry, commit), Data: entry.value}
++		msg.Header.Del(batchIDHeader) // Control batch-as-separate-publishes: each message is a publish of its own, with no batch headers.
++		msg.Header.Del(batchSequenceHeader)
++		msg.Header.Del(batchCommitHeader)
+ 		if err := h.mayServe(ctx); err != nil {
+ 			return 0, err
+ 		}

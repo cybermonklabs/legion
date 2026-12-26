@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Fan-out reads `envoy_presence` and `envoy_session_positions` through one provisioned pull durable
+  of each partition on each bucket, which provisioning makes and fan-out never creates. At each
+  activation and takeover the owner moves each durable with `$JS.API.CONSUMER.RESET` to the
+  sequence after the reader position its checkpoint records under the bucket's `envoy_stream_id`,
+  or, with none, the presence reader to the bucket's first sequence and the positions reader past
+  its last. A break in a durable's consumer sequence resets it to the next sequence the owner
+  needs, and the presence tail counts as read only at a leader `STREAM.INFO`'s last sequence. The
+  router arm's owners read their own durables; the router's shared tail reader is gone.
+time: 2026-12-20T09:30:00Z
+custom:
+    Issue: INFRA-8633

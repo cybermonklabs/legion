@@ -403,6 +403,16 @@ type MachineLookupRequest struct {
 	Code string `json:"code" required:"true"`
 }
 
+// ProjectRepositoriesResponse keeps the broker's relayed Dispatch answer and its readers on one
+// declaration.
+type ProjectRepositoriesResponse struct {
+	// The Dispatch project key whose resolved issue repositories this answer lists.
+	Project string `json:"project"`
+	// Each repository, as owner/name, that an issue of the project resolves to, as Dispatch lists
+	// them: sorted, each once, and [] for none.
+	Repositories []string `json:"repositories"`
+}
+
 // AppOperationRequest is POST /v1/github/app-operations's body: the one GitHub App operation a
 // caller asks the broker to make, and that operation's own arguments. Each argument belongs to the
 // operations its comment names and is refused beside any other. The broker decides the App, signs

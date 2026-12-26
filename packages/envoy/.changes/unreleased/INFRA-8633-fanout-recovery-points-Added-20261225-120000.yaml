@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Each fan-out partition owner keeps a series of recovery points in `envoy_fanout`, one for each
+  minute of its clock in which it commits or ticks, under `point.<partition>.<mailboxes>.<source>.<covered>.<minute>`,
+  kept 24 hours, the first of each hour 96 hours. A point holds its checkpoint's head, the source the
+  checkpoint names or an open rebuild's progress, and the open rebuild's floor; a held session or a
+  backfill moves no point. Each checkpoint now writes `covered_copy_seq`, the partition's newest write
+  in ENVOY_MAILBOXES under the checkpoint's identity, and, while a rebuild is open,
+  `open_copy_floor_seq`.
+time: 2026-12-25T12:00:00Z
+custom:
+    Issue: INFRA-8633

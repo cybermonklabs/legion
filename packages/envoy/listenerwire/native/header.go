@@ -152,6 +152,37 @@ func ParseSequence(value string) (uint64, bool) {
 	return seq, err == nil
 }
 
+type MailboxPredecessor struct {
+	Seq    uint64
+	UnixMs int64
+}
+
+func FormatMailboxPredecessor(p MailboxPredecessor) (string, error) {
+	if p.Seq == 0 {
+		return "", errors.New("native: a predecessor's sequence is above 0")
+	}
+	if p.UnixMs < 0 || p.UnixMs > MailboxPredecessorTimeMaxMs {
+		return "", fmt.Errorf("native: %d ms is no stored time", p.UnixMs)
+	}
+	return FormatSequence(p.Seq) + " " + strconv.FormatInt(p.UnixMs, 10), nil
+}
+
+func ParseMailboxPredecessor(value string) (MailboxPredecessor, bool) {
+	match := mailboxPredecessorPattern.FindStringSubmatch(value)
+	if match == nil {
+		return MailboxPredecessor{}, false
+	}
+	seq, err := strconv.ParseUint(match[1], 10, 64)
+	if err != nil {
+		return MailboxPredecessor{}, false
+	}
+	ms, err := strconv.ParseInt(match[2], 10, 64)
+	if err != nil || ms > MailboxPredecessorTimeMaxMs {
+		return MailboxPredecessor{}, false
+	}
+	return MailboxPredecessor{Seq: seq, UnixMs: ms}, true
+}
+
 var (
 	unixEpoch   = time.Unix(0, 0)
 	latestStore = time.Unix(0, math.MaxInt64)
@@ -324,7 +355,17 @@ type FanoutMarker struct {
 	GapLoss               string
 	FencePartition        uint64
 	FenceSeq              uint64
+	ExpectedSeq           uint64
 	Nonce                 string
+	// RebuildPlace and RebuildRecoveryIDs name a registration marker a rebuild stores, at its end
+	// before each rebuild_complete (RebuildPlaceEnd) or at the registration's own place in a rebuild
+	// after a restore of ENVOY_MAILBOXES (RebuildPlaceRebuilt), with the recovery id of each
+	// rebuild_complete the rebuild stores, 1 to FanoutRebuildRecoveryIDsMax, in its order: its id
+	// then hashes them under the place's own tag, so it differs from the registration's own marker,
+	// from the same rebuild's marker at the other place and from each earlier rebuild's. Both are
+	// empty for every other marker, whose id they leave as it was.
+	RebuildPlace       string
+	RebuildRecoveryIDs []string
 }
 
 func checkFanoutMarker(m FanoutMarker) error {
@@ -335,16 +376,29 @@ func checkFanoutMarker(m FanoutMarker) error {
 	rebuild := m.RecoveryID != ""
 	gap := m.GapStreamID != "" || m.GapFirstSeq != 0
 	loss := m.GapContext != "" || m.GapLoss != ""
+	placed := m.RebuildPlace != "" || len(m.RebuildRecoveryIDs) > 0
+	if placed && m.Kind != MarkerRegistration {
+		return errors.New("native: only a registration marker names a rebuild's place and recovery ids")
+	}
+	if m.Kind == MarkerTerm {
+		if registration || rebuild || gap || loss || m.FencePartition != 0 || m.FenceSeq != 0 {
+			return errors.New("native: a term marker names no registration record, recovery, gap, loss or fence: its one condition is its own mailbox subject's last sequence")
+		}
+		return nil
+	}
+	if m.ExpectedSeq != 0 {
+		return errors.New("native: only a term marker names an expected sequence of its own mailbox subject")
+	}
 	switch {
 	case m.Kind == MarkerRegistration:
 		if !ValidStreamID(m.SourceStreamID) || m.SourceSeq < 1 || !ValidStreamID(m.RegistrationOrigin) || m.RegistrationRevision < 1 || m.RegistrationRevision > JSONSequenceMax || !ValidStreamID(m.NotificationsStreamID) || rebuild || gap || loss {
 			return errors.New("native: a registration marker names its registration's resolved pair, a stream identity and a sequence above 0, its registration's origin and a revision from 1 to JSONSequenceMax, and the ENVOY_NOTIFICATIONS identity it was resolved under, and no recovery, gap or loss")
 		}
+		if placed && !validRebuildPlace(m.RebuildPlace, m.RebuildRecoveryIDs) {
+			return fmt.Errorf("native: a rebuild's registration marker names its place, %s or %s, and 1 to %d different recovery ids", RebuildPlaceEnd, RebuildPlaceRebuilt, FanoutRebuildRecoveryIDsMax)
+		}
 	case m.Kind == MarkerRebuildComplete:
-		printable := utf8.ValidString(m.RecoveryID) && !strings.ContainsFunc(m.RecoveryID, func(r rune) bool {
-			return unicode.IsSpace(r) || !unicode.IsGraphic(r)
-		})
-		if m.RecoveryID == "" || !printable || registration || gap || loss {
+		if !printableRecoveryID(m.RecoveryID) || registration || gap || loss {
 			return errors.New("native: a rebuild_complete marker names its recovery id, and no registration record, gap or loss")
 		}
 	case m.Kind == GapKindContextUnknown:
@@ -361,23 +415,55 @@ func checkFanoutMarker(m FanoutMarker) error {
 	return nil
 }
 
+func printableRecoveryID(id string) bool {
+	return id != "" && utf8.ValidString(id) && !strings.ContainsFunc(id, func(r rune) bool {
+		return unicode.IsSpace(r) || !unicode.IsGraphic(r)
+	})
+}
+
+func validRebuildPlace(place string, ids []string) bool {
+	if place != RebuildPlaceEnd && place != RebuildPlaceRebuilt || len(ids) < 1 || len(ids) > FanoutRebuildRecoveryIDsMax {
+		return false
+	}
+	for i, id := range ids {
+		if !printableRecoveryID(id) || slices.Contains(ids[:i], id) {
+			return false
+		}
+	}
+	return true
+}
+
 func FanoutMarkerID(m FanoutMarker) (string, error) {
 	if err := checkFanoutMarker(m); err != nil {
 		return "", err
 	}
 	if m.Kind == MarkerRegistration {
-		w := newDigestWriter(RegistrationMarkerIDTag)
+		tag := RegistrationMarkerIDTag
+		switch m.RebuildPlace {
+		case RebuildPlaceEnd:
+			tag = EndPhaseMarkerIDTag
+		case RebuildPlaceRebuilt:
+			tag = OwnPlaceMarkerIDTag
+		}
+		w := newDigestWriter(tag)
 		w.text(m.RegistrationOrigin)
 		w.seq(m.RegistrationRevision)
 		w.text(m.SourceStreamID)
 		w.seq(m.SourceSeq)
 		w.text(m.NotificationsStreamID)
+		if m.RebuildPlace != "" {
+			w.seq(uint64(len(m.RebuildRecoveryIDs)))
+			for _, id := range m.RebuildRecoveryIDs {
+				w.text(id)
+			}
+		}
 		w.text(m.MailboxSubject)
 		return w.hexSum()
 	}
 	w := newDigestWriter(FanoutMarkerIDTag)
 	w.text(m.Kind)
 	switch m.Kind {
+	case MarkerTerm:
 	case MarkerRebuildComplete:
 		w.text(m.RecoveryID)
 	case GapKindContextUnknown:
@@ -402,11 +488,18 @@ func BuildFanoutMarkerHeader(m FanoutMarker) (Headers, error) {
 	if m.Nonce != "" && !isRandomID(m.Nonce) {
 		return nil, errors.New("native: a retry nonce is 32 lowercase hex characters")
 	}
+	if m.Kind == MarkerTerm && m.Nonce == "" {
+		return nil, errors.New("native: each publish of a term marker carries a nonce of its own")
+	}
 	marker := m.Kind
 	if slices.Contains(sessionGapKinds, m.Kind) {
 		marker = MarkerGap
 	}
 	headers := appendFanoutWriterHeaders(make(Headers, 0, 9), id, m.Nonce, m.FencePartition, m.FenceSeq)
+	if m.Kind == MarkerTerm {
+		headers[2] = HeaderField{HeaderNatsExpectedLastSubjectSequence, FormatSequence(m.ExpectedSeq)}
+		headers[3] = HeaderField{HeaderNatsExpectedLastSubjectSequenceSubject, m.MailboxSubject}
+	}
 	headers = append(headers,
 		HeaderField{HeaderMailboxStreamID, m.MailboxStreamID},
 		HeaderField{HeaderMarker, marker},

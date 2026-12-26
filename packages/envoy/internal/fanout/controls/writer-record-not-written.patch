@@ -1,0 +1,15 @@
+Control writer-record-not-written: a context's committed state omits its drain's writer range.
+It must fail TestADrainRecordsItsRangeInItsContextsStateUntilFourDaysAfterItSettles:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestADrainRecordsItsRangeInItsContextsStateUntilFourDaysAfterItSettles$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/state.go
++++ b/packages/envoy/internal/fanout/scan/state.go
+@@ -241,7 +241,7 @@
+ func (p *Partition) writerValue(value *listenerwire.FanoutContextState, key protocol.ContextKey, through uint64) {
+ 	value.WriterKind, value.WriterStreamID, value.WriterStartSeq = "", "", nil
+ 	value.WriterMailboxStreamID, value.WriterFirstSeq, value.WriterLastSeq, value.WriterSettledAt = "", nil, nil, time.Time{}
+-	r := p.writers[key]
++	var r *writerRecord
+ 	if r == nil {
+ 		return
+ 	}

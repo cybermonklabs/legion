@@ -1,0 +1,15 @@
+Control release-build-tagged-hubruletest adds the hubruletest tag to the Dockerfile release build.
+It must fail the named assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAReleaseBuildCarriesNoHubRuleTestTag$' ./cmd/fanout/
+
+--- a/packages/envoy/docker/Dockerfile
++++ b/packages/envoy/docker/Dockerfile
+@@ -107,7 +107,7 @@
+     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
+     go build -ldflags "$build" -o /out/event-jobs ./cmd/event-jobs \
+     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
+-    go build -ldflags "$build" -o /out/envoy-fanout ./cmd/fanout \
++    go build -tags hubruletest -ldflags "$build" -o /out/envoy-fanout ./cmd/fanout \
+     && cd infra && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
+     go build -ldflags "$build" -o /out/envoy-infra ./cmd/envoy-infra
+ 

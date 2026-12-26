@@ -1,0 +1,23 @@
+Control checkpoint-first-in-batch of fanout-v-engine: each state batch carries its checkpoint as
+its first message, ahead of the state keys it covers.
+It must fail TestProgressOverManyKeysLandsInOrderWithTheCheckpointLast:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestProgressOverManyKeysLandsInOrderWithTheCheckpointLast$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -453,7 +453,7 @@
+ 	}
+ 	batch := o.pending[0]
+ 	batch.sealed = true
+-	entries := make([]batchEntry, 0, len(batch.state)+2)
++	entries := []batchEntry{{key: listenerwire.CheckpointKey(o.cfg.Partition), value: batch.checkpoint}}
+ 	for _, key := range slices.Sorted(maps.Keys(batch.state)) {
+ 		value := batch.state[key]
+ 		if value == nil {
+@@ -514,6 +514,5 @@
+ 		pointAt = now
+ 	}
+-	entries = append(entries, batchEntry{key: listenerwire.CheckpointKey(o.cfg.Partition), value: batch.checkpoint})
+ 	return batch, entries, pointAt, nil
+ }
+ 

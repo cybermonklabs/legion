@@ -7,8 +7,13 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "topology",
     srcs = [
+        "fanout_state_header.go",
+        "fixed_infra-7053.go",
+        "fixed_infra-8632.go",
+        "fixed_infra-8633.go",
         "fixed_infra-9512.go",
         "intake.go",
+        "request_info.go",
         "stored_record_bytes.go",
         "topology.go",
     ],
@@ -17,6 +22,7 @@ go_library(
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/legiontasks",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -26,28 +32,43 @@ go_test(
     name = "topology_test",
     size = "small",
     srcs = [
+        "fixed_infra-8632_test.go",
+        "fixed_infra-8633_live_test.go",
+        "fixed_infra-8633_test.go",
+        "fixed_infra-8633_value_limit_live_test.go",
         "fixed_infra-9512_live_test.go",
         "fixed_infra-9512_test.go",
+        "request_info_test.go",
+        "stored_size_live_test.go",
         "topology_test.go",
     ],
     deps = [
         ":topology",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/store",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/topology",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )
 
 # keep
 go_tagged_test(
     name = "topology_natslive_test",
-    size = "small",
     of = "topology_test",
-    deadline = 60,
+    deadline = 300,
     tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 exports_files(

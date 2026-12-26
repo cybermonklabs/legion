@@ -1,0 +1,18 @@
+Control recovery-drops-held-context-copies: global rebuild completion releases every context's
+kept-copy map even when its session is still held, so its later drain duplicates kept copies
+stored under purged nonce keys.
+It must fail TestAKeptPartialDrainDoesNotHoldAnotherMailboxesRebuildComplete:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAKeptPartialDrainDoesNotHoldAnotherMailboxesRebuildComplete$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/rebuild_context.go
++++ b/packages/envoy/internal/fanout/scan/rebuild_context.go
+@@ -133,8 +133,8 @@
+ 	p.cw.ReleaseContextCopies(func(mailbox string) bool {
+ 		for sid := range p.holds {
+ 			if strings.HasPrefix(mailbox, native.SessionMailboxPrefix+sid+".") {
+-				return true
++				return false
+ 			}
+ 		}
+ 		p.log.Info("a context's kept copies are released", "mailbox", mailbox)
+ 		return false

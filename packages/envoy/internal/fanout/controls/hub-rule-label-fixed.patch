@@ -1,0 +1,16 @@
+Control hub-rule-label-fixed labels every rule none.
+It must fail the named assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestEachHubRuleHasItsLabel$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/hub.go
++++ b/packages/envoy/internal/fanout/service/hub.go
+@@ -27,6 +27,9 @@
+ 
+ // HubRuleLabel is the label of the compiled rule's check of fan-out.
+ func HubRuleLabel(rule natsversion.HubRule) string {
++	if true {
++		return "none"
++	}
+ 	switch {
+ 	case slices.Contains(rule.Hold, natsversion.ServiceFanOut) || slices.Contains(rule.Hold, natsversion.ServiceCatchUp):
+ 		return "hold"

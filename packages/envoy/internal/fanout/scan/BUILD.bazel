@@ -1,0 +1,104 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "scan",
+    srcs = [
+        "acquire_retry.go",
+        "held.go",
+        "hold.go",
+        "hydration.go",
+        "owed.go",
+        "partition.go",
+        "rebuild_context.go",
+        "retire.go",
+        "routed.go",
+        "scan.go",
+        "state.go",
+        "wake.go",
+        "window.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/scan",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/protocol",
+        "//packages/envoy/internal/fanout/store",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "scan_test",
+    srcs = [
+        "absence_live_test.go",
+        "acquire_backoff_live_test.go",
+        "acquire_retry_test.go",
+        "arm_open_live_test.go",
+        "cadence_live_test.go",
+        "deposed_live_test.go",
+        "drain_live_test.go",
+        "end_phase_live_test.go",
+        "github_burst_live_test.go",
+        "heads_live_test.go",
+        "hydration_debt_live_test.go",
+        "hydration_live_test.go",
+        "move_live_test.go",
+        "omit_live_test.go",
+        "owed_live_test.go",
+        "predecessor_live_test.go",
+        "readers_live_test.go",
+        "rebuild_wait_live_test.go",
+        "replica_loss_live_test.go",
+        "rig_live_test.go",
+        "run_end_live_test.go",
+        "scan_live_test.go",
+        "sender_notice_live_test.go",
+        "skew_live_test.go",
+        "start_heads_live_test.go",
+        "state_test.go",
+        "takeover_requests_live_test.go",
+        "window_test.go",
+        "witness_live_test.go",
+    ],
+    deadline = 600,  # keep
+    embed = [":scan"],
+    # The tests run about 970 s one after another and the kill test alone about 210 s; ten
+    # shards, which take every tenth test in order, keep each shard under 240 s.
+    shard_count = 10,  # keep
+    tagged = "natslive",  # keep
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/contextstate",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/protocol",
+        "//packages/envoy/internal/fanout/store",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/nativeaccounts",
+        "//packages/envoy/internal/rolenotice",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)

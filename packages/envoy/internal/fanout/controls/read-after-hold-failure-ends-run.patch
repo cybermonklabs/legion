@@ -1,0 +1,16 @@
+Control read-after-hold-failure-ends-run of fanout-v-engine: a read after a possible writer hold that
+fails, with no answer within its wait, ends the partition's run rather than being read again.
+It must fail TestAReadAfterAHoldWithNoAnswerIsReadAgainAndTheRunGoesOn:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAReadAfterAHoldWithNoAnswerIsReadAgainAndTheRunGoesOn$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -678,7 +678,4 @@ func (p *Partition) recoverAfterHold(ctx context.Context) error {
+ 		if err != nil {
+-			if err = p.undecided(ctx, "the reads after a possible writer hold", fmt.Errorf("%w: %w", store.ErrUndecided, err)); err != nil {
+-				return err
+-			}
+-			continue
++			return err
+ 		}
+ 		if !restored {

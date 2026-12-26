@@ -1,0 +1,19 @@
+Control pass-ends-on-reconnect of fanout-v-engine: partition 0's pass that waits to be stored in
+ENVOY_NOTIFICATIONS takes a try refused while nats.go reconnects its connection for one on a
+connection that ended, so a pass in flight across a reconnect stops its owner rather than wait for
+the connection, against writePass's rule that a connection that reconnects is waited for.
+It must fail the reconnect row of the pass-wait test:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestAPassWaitingToBeStoredWaitsAcrossAReconnectAndStopsItsOwnerOnAClosedConnection$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -246,7 +246,8 @@
+ // sent again. A connection nats.go reconnects is not ended (bus.ErrReconnecting). A handle whose
+ // connection the client replaced answers nats.ErrConnectionClosed too (bus's request_lost.go).
+ func connectionEnded(err error) bool {
+-	return errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, bus.ErrConnectionEnded)
++	// Control pass-ends-on-reconnect: a connection nats.go reconnects is taken for one that ended.
++	return errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, bus.ErrConnectionEnded) || errors.Is(err, bus.ErrReconnecting)
+ }
+ 
+ // readNamesAfterHold is the read each write of a pass makes first (write, writeCopy), as the copy

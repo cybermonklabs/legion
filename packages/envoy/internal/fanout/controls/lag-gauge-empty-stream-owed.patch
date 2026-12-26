@@ -1,0 +1,18 @@
+Control lag-gauge-empty-stream-owed of fanout-v-ops-replay: the rule has no nothing-owed clause for
+an empty stream, so an empty stream with no held pair counts the stream's first sequence as owed.
+It must fail TestTheOldestOwedSourceRuleDecidesEachCase, its row of an empty stream with no held
+pair:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestTheOldestOwedSourceRuleDecidesEachCase$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/oldest_owed.go
++++ b/packages/envoy/internal/fanout/store/oldest_owed.go
+@@ -47,7 +47,8 @@ func OldestOwedSeq(checkpoint listenerwire.FanoutCheckpoint, stream bus.StreamSt
+ 	if empty && held {
+ 		return 0, false, fmt.Errorf("%w: ENVOY_NOTIFICATIONS %s answers empty while the checkpoint holds source %d of %s", ErrUndecided, stream.ID, *checkpoint.LowestHeldSeq, checkpoint.LowestHeldStreamID)
+ 	}
+-	if !held && (empty || ownIdentity && checkpoint.SourceSeq >= stream.LastSequence) {
++	// Control lag-gauge-empty-stream-owed: an empty stream is no case of nothing owed.
++	if !held && ownIdentity && checkpoint.SourceSeq >= stream.LastSequence {
+ 		return 0, false, nil
+ 	}
+ 	type candidate struct {

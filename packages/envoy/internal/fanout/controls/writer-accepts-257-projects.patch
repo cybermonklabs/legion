@@ -1,0 +1,17 @@
+Control writer-accepts-257-projects of fanout-v-eligibility: the authority writer's project check
+(store.CheckAuthorityProjects) passes a list of 257 projects, one past the 256 a pass record names.
+It must fail TestTheAuthorityWriterRefusesAProjectListAboveTwoHundredFiftySix:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestTheAuthorityWriterRefusesAProjectListAboveTwoHundredFiftySix$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/authority.go
++++ b/packages/envoy/internal/fanout/store/authority.go
+@@ -305,7 +305,8 @@
+ 		return errors.New("store: the authority writer's project list names no project")
+ 	case len(slices.Compact(slices.Clone(sorted))) != len(sorted):
+ 		return fmt.Errorf("store: the authority writer's project list names a project twice: %v", sorted)
+-	case len(sorted) > listenerwire.CatchupAuthorityProjectsMax:
++	// Control writer-accepts-257-projects: a list one project past the bound passes.
++	case len(sorted) > listenerwire.CatchupAuthorityProjectsMax+1:
+ 		return fmt.Errorf("store: the authority writer's project list names %d projects, past the %d a pass record names", len(sorted), listenerwire.CatchupAuthorityProjectsMax)
+ 	}
+ 	return nil

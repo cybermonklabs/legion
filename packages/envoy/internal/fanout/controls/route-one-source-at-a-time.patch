@@ -1,0 +1,21 @@
+Control route-one-source-at-a-time of fanout-v-engine: the router routes one source at a time, to
+each partition it concerns at once, and routes no later source until every owner it concerns has
+confirmed it, so a copy step to one partition waits for an earlier source's confirmation from
+another, and a partition whose confirmation never comes holds every later source of the others.
+It must fail TestTheRouterSendsTheCopyStepsOfEveryPartitionTogether and TestTheRouterHoldsASourceUntilEveryPartitionConfirmsItsCopyStep:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestTheRouterSendsTheCopyStepsOfEveryPartitionTogether$' ./internal/fanout/router/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 150s -run '^TestTheRouterHoldsASourceUntilEveryPartitionConfirmsItsCopyStep$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/router/route.go
++++ b/packages/envoy/internal/fanout/router/route.go
+@@ -589,7 +589,9 @@
+ 		for len(r.incoming) > 0 && r.clock.Now().Before(commitAt) && lanes.room() {
+ 			src := r.incoming[0]
+ 			r.incoming = r.incoming[1:]
+-			if err := r.route(ctx, src); err != nil {
++			// Control route-one-source-at-a-time: each source waits for every confirmation before the
++			// next is routed.
++			if err := r.routeAndWait(ctx, src); err != nil {
+ 				return err
+ 			}
+ 		}

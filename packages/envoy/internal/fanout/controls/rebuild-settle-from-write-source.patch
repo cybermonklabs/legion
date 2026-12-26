@@ -1,0 +1,21 @@
+Control rebuild-settle-from-write-source of fanout-v-ids: a copy or marker a rebuild stores again
+under a nonce settles with the source the write names, or one above the checkpoint in force, not
+past the rebuild's end, so a commit during a rebuild in place, which names the source the owner had
+reached, purges the key, and the owner that takes the partition over stores the write again under
+a fresh nonce: a second copy and a second stream_replaced marker.
+It must fail TestARebuiltCopyStoredAgainUnderANonceSettlesPastTheRebuildInPlace:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARebuiltCopyStoredAgainUnderANonceSettlesPastTheRebuildInPlace$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -406,7 +406,9 @@ func (w *CopyWriter) store(ctx context.Context, mw mailboxWrite) (uint64, error)
+ 	if err == nil || !errors.Is(err, errDuplicateUnconfirmed) || recorded {
+ 		return seq, err
+ 	}
+-	owning := max(mw.owning, w.rebuildOwning)
++	// Control rebuild-settle-from-write-source: a rebuild's write's nonce key settles with the source
++	// the write names, not past the rebuild's end.
++	owning := mw.owning
+ 	if nonce, err = w.owner.recordNonce(ctx, mw.id, id.New(), owning); err != nil {
+ 		return 0, err
+ 	}

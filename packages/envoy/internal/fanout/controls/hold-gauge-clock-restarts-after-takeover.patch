@@ -1,0 +1,50 @@
+Control hold-gauge-clock-restarts-after-takeover of fanout-v-ops-replay: an owner counts a hold from
+when it first published the session, so the new owner after the takeover starts B's hold's clock
+again at its activation.
+It must fail TestTheHoldGaugesCarryAHoldAcrossATakeover, TestTheHoldGaugesCarryAHoldPastRetentionAcrossATakeover:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheHoldGaugesCarryAHoldAcrossATakeover$' ./internal/fanout/service/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheHoldGaugesCarryAHoldPastRetentionAcrossATakeover$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/held.go
++++ b/packages/envoy/internal/fanout/scan/held.go
+@@ -29,6 +29,7 @@
+ }
+ 
+ type heldTime struct {
++	first  time.Time
+ 	source protocol.Position
+ 	at     time.Time
+ 	readAt time.Time
+@@ -55,11 +56,18 @@
+ 		if h.caughtUp {
+ 			continue
+ 		}
+-		source, at, ok := heldFrom(h)
++		source, _, ok := heldFrom(h)
+ 		if !ok {
+ 			continue
+ 		}
+-		held = append(held, HeldSession{SID: sid, HoldAt: at, Source: source, SourceStoredAt: p.heldSourceTime(ctx, sid, source)})
++		stored := p.heldSourceTime(ctx, sid, source)
++		// Control hold-gauge-clock-restarts-after-takeover: a hold runs from this owner's first publish of it.
++		known := p.heldTimes[sid]
++		if known.first.IsZero() {
++			known.first = time.Now()
++			p.heldTimes[sid] = known
++		}
++		held = append(held, HeldSession{SID: sid, HoldAt: known.first, Source: source, SourceStoredAt: stored})
+ 	}
+ 	slices.SortFunc(held, func(a, b HeldSession) int { return cmp.Compare(a.SID, b.SID) })
+ 	p.heldScratch = held
+@@ -109,9 +117,9 @@
+ 			p.log.Warn("the owner could not read the stored time of a held session's source; the second hold gauge leaves the session out until a read answers",
+ 				"session", sid, "seq", source.Seq, "error", err)
+ 		}
+-		p.heldTimes[sid] = heldTime{source: source, readAt: p.clock.Now().Add(p.retryEvery())}
++		p.heldTimes[sid] = heldTime{first: known.first, source: source, readAt: p.clock.Now().Add(p.retryEvery())}
+ 		return time.Time{}
+ 	}
+-	p.heldTimes[sid] = heldTime{source: source, at: at}
++	p.heldTimes[sid] = heldTime{first: known.first, source: source, at: at}
+ 	return at
+ }

@@ -1,0 +1,21 @@
+Control chunk-short-end-of-batch-unmarked of fanout-v-engine: a direct multi-last that ends with its
+end of batch, nothing pending and subjects missing, the answer of a replica that has not stored up
+to up_to_seq, is no short answer (bus.ErrDirectShortAnswer), so a takeover's chunk a follower
+answered so reads its keys as unavailable with an Error alert, the false alert of a lagging
+replica, against the short answer's warning.
+It must fail the direct multi-last test, the end-of-batch test and the borrowed-witness test:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestDirectMultiLastRequiresExactlyItsSubjectsAndTerminator$' ./internal/bus/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^(TestAnEndOfBatchEchoWithoutWProvesNoState|TestOneChunkCannotBorrowAnotherChunksWitness)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/bus/snapshot_reads.go
++++ b/packages/envoy/internal/bus/snapshot_reads.go
+@@ -169,7 +169,8 @@
+ 				switch description := msg.Header.Get("Description"); {
+ 				case status == "404" && description == directLoadFailed:
+ 					return nil, fmt.Errorf("%w: %w", ErrDirectLoadFailed, err)
+-				case status == "404" && description == directNoResults, status == "204" && msg.Header.Get("Nats-Num-Pending") == "0":
++				// Control chunk-short-end-of-batch-unmarked: only "404 No Results" is a short answer.
++				case status == "404" && description == directNoResults:
+ 					return nil, fmt.Errorf("%w: %w", ErrDirectShortAnswer, err)
+ 				}
+ 				return nil, err

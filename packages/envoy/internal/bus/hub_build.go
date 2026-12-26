@@ -132,6 +132,9 @@ func connectedHubBuild(ctx context.Context, conn *nats.Conn) (natsversion.HubBui
 			if info == nil {
 				return natsversion.HubBuild{}, id, fmt.Errorf("the server %s sent no INFO the bus could read before TLS when it was dialled", id)
 			}
+			if info.unread {
+				return natsversion.HubBuild{}, id, fmt.Errorf("the server %s sent an INFO whose version or git_commit the bus cannot read", id)
+			}
 			return natsversion.HubBuild{Version: info.Version, GitCommit: info.GitCommit}, id, nil
 		}
 		if conn.IsClosed() {
@@ -146,15 +149,18 @@ func connectedHubBuild(ctx context.Context, conn *nats.Conn) (natsversion.HubBui
 }
 
 // serverINFO is what a HubGate reads of the INFO a server sends first: its id, which
-// nats.go reports for the connection, and its build.
+// nats.go reports for the connection, and its build. unread marks an INFO that names its server
+// but whose build does not decode.
 type serverINFO struct {
 	ID        string `json:"server_id"`
 	Version   string `json:"version"`
 	GitCommit string `json:"git_commit"`
+	unread    bool
 }
 
 // serverINFO is the INFO of the server whose id is id from the latest socket the dialer holds of
-// that server, or nil for none.
+// that server, or nil for none. A latest socket whose INFO named the server but no build it could
+// read answers that, never an earlier socket's build of the same server.
 func (d *severableDialer) serverINFO(id string) *serverINFO {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -205,9 +211,14 @@ func (f *firstLine) add(read []byte) *serverINFO {
 		return nil
 	}
 	var info serverINFO
-	err := json.Unmarshal(line[len(infoPrefix):], &info)
-	if err != nil {
-		return nil
+	if err := json.Unmarshal(line[len(infoPrefix):], &info); err != nil {
+		var server struct {
+			ID string `json:"server_id"`
+		}
+		if json.Unmarshal(line[len(infoPrefix):], &server) != nil || server.ID == "" {
+			return nil
+		}
+		return &serverINFO{ID: server.ID, unread: true}
 	}
 	return &info
 }

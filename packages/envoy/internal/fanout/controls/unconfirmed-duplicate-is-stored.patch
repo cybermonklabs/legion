@@ -1,0 +1,20 @@
+Control unconfirmed-duplicate-is-stored of fanout-v-engine, case (dl17): an exact read that
+identifies nothing counts as this copy's store and moves the tip to its unidentified sequence.
+It must fail TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedNonce:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedNonce$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -435,10 +435,8 @@
+ 	msg, err := w.client.MessageAt(ctx, native.MailboxStream, ack.Sequence)
+ 	switch {
+ 	case err != nil:
+-		w.unconfirmedDuplicates.Add(1)
+-		w.owner.log.Warn("a duplicate answer could not be identified; the source stays unsettled until its persisted-nonce republish is confirmed",
+-			"mailbox", mw.mailbox, "copy_id", mw.id, "seq", ack.Sequence, "error", err)
+-		return 0, fmt.Errorf("store: read duplicate %s on %s at %d: %w: %w", mw.id, mw.mailbox, ack.Sequence, errDuplicateUnconfirmed, err)
++		w.tips[mw.mailbox] = mailboxTip{seq: ack.Sequence}
++		return ack.Sequence, nil
+ 	case msg.Subject == mw.mailbox && mw.ours(msg):
+ 		// A copy a former owner stored, which this owner stores again, is a duplicate below the
+ 		// term marker, which stays the newest message.

@@ -1,0 +1,57 @@
+Control owner-keeps-configured-epoch of fanout-v-bench-replay: an owner, and the router, keep the
+epoch of the context-records source they read at activation after a restore of ENVOY_NOTIFICATIONS
+attached the next epoch's source, so each holds the registration head that source lands again, a
+head of an epoch it does not know, and decides no source after it.
+It must fail notificationsRestore split traces that land a registration again on each arm,
+at the copy step of that registration, TestTheScanArmAgreesWithTheDeliveryPromiseModel and
+TestTheRouterArmAgreesWithTheDeliveryPromiseModel:
+  go -C packages/envoy test -tags natslive -count=1 -run '^(TestTheScanArmAgreesWithTheDeliveryPromiseModel|TestTheRouterArmAgreesWithTheDeliveryPromiseModel)$/^notificationsRestore(Direct|Topic).*Row$' ./internal/fanout/replay/
+
+--- a/packages/envoy/internal/fanout/router/route.go
++++ b/packages/envoy/internal/fanout/router/route.go
+@@ -258,25 +258,15 @@
+ 	if err != nil {
+ 		return fmt.Errorf("%w: %w", store.ErrUndecided, err)
+ 	}
+-	epochs, err := store.ReadHeadEpochs(ctx, r.client)
+-	if err != nil {
+-		return fmt.Errorf("%w: %w", store.ErrUndecided, err)
+-	}
+-	r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log, Unreadable: r.cfg.Unreadable}, epochs.Last)
+-	restore := r.bucketRestore
+-	r.bucketRestore = 0
+-	if epochs.Restored {
+-		r.bucketRestore = epochs.First
+-	}
+-	if r.identity != "" && r.bucketRestore > restore {
+-		heads, err := r.owner.ReadStartHeads(ctx, r.cfg.Partitions)
++	// Control owner-keeps-configured-epoch: the router keeps the epoch it read at its activation.
++	if r.heads == nil {
++		epochs, err := store.ReadHeadEpochs(ctx, r.client)
+ 		if err != nil {
+-			r.bucketRestore = restore
+-			return err
+-		}
+-		if err := r.awaitHeads(ctx, heads); err != nil {
+-			r.bucketRestore = restore
+ 			return err
+ 		}
++		r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log, Unreadable: r.cfg.Unreadable}, epochs.Last)
++		if epochs.Restored {
++			r.bucketRestore = epochs.First
++		}
+ 	}
+ 	if r.identity != "" && chain.Identity != r.identity {
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -829,9 +829,7 @@
+ 	if !restored {
+ 		return false, p.readBucketAfterHold(ctx)
+ 	}
+-	if err := p.readHeads(ctx); err != nil {
+-		return false, err
+-	}
++	// Control owner-keeps-configured-epoch: the owner keeps the epoch it read at its activation.
+ 	return true, nil
+ }
+ 

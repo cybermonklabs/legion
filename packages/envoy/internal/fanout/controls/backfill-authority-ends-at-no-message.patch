@@ -1,0 +1,19 @@
+Control backfill-authority-ends-at-no-message of fanout-v-engine: a walk along an authority chain
+takes every "no message" for a message it names as that message aged out, so the backfill decides
+its repository events as though the record were gone, with no proof that it is.
+It must fail TestABackfillHoldsWhileARecordItsChainNamesIsUnansweredAndNotAgedOut:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestABackfillHoldsWhileARecordItsChainNamesIsUnansweredAndNotAgedOut$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/chain.go
++++ b/packages/envoy/internal/fanout/store/chain.go
+@@ -62,7 +62,9 @@
+ 	msg, err := c.client.MessageAt(ctx, bus.Stream, seq)
+ 	switch {
+ 	case errors.Is(err, bus.ErrNoMessage):
+-		if seq < c.first || namer.Before(c.readAt.Add(-(protocol.RetentionAge + contracts.ClockSkewBound))) {
++		// Control backfill-authority-ends-at-no-message: every "no message" ends the walk, as though
++		// the message named were proved aged out.
++		if true || seq < c.first || namer.Before(c.readAt.Add(-(protocol.RetentionAge + contracts.ClockSkewBound))) {
+ 			return protocol.Source{}, false, nil
+ 		}
+ 		return protocol.Source{}, false, fmt.Errorf("store: %w: %s's authority chain names the message at %d, which the stream's leader does not answer and nothing proves aged out", ErrUndecided, subject, seq)

@@ -1,0 +1,15 @@
+Control rebuild-from-newer-checkpoint of fanout-v-bench-replay: after a restore of
+ENVOY_MAILBOXES, the rebuild starts from the partition's checkpoint, which is newer than the restored
+mailbox stream, so the copies the restored stream lacks are never rebuilt.
+It must fail a restore-profile trace of each arm, TestTheScanArmAgreesWithTheDeliveryPromiseModel
+and TestTheRouterArmAgreesWithTheDeliveryPromiseModel:
+  go -C packages/envoy test -tags natslive -count=1 -run '^(TestTheScanArmAgreesWithTheDeliveryPromiseModel|TestTheRouterArmAgreesWithTheDeliveryPromiseModel)$' ./internal/fanout/replay/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -547 +547 @@
+-			after = min(after, start)
++			_ = start
+@@ -552 +552 @@
+-			after = min(after, start)
++			_ = start

@@ -1,0 +1,7 @@
+Control hydration-retire-uses-baseline ignores the reconstructed current head for the retire step.
+It must fail TestHydrationDebtSurvivesLiveRetirementAndRestart at its no-old-drain retirement assertion.
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -395 +395 @@
+-	state := p.CurrentState()
++	state := p.core.State()

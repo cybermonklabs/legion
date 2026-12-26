@@ -1,0 +1,17 @@
+Control stop-keeps-deliveries of fanout-v-bench-fence: an owner the copy fence stops keeps the
+deliveries since its last checkpoint rather than handing them back, so the durable does not
+deliver them to the partition's next owner until its acknowledgement wait ends.
+It must fail TestAStoppedOwnerHandsBackItsDeliveries:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAStoppedOwnerHandsBackItsDeliveries$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -891,7 +891,7 @@
+ func (p *Partition) stopped(ctx context.Context) error {
+ 	if p.owner != nil {
+ 		if err := p.owner.Err(); err != nil {
+-			p.release()
++			// Control stop-keeps-deliveries: the owner keeps the deliveries it had not held yet.
+ 			return err
+ 		}
+ 	}

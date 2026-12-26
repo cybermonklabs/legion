@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  envoy-fanout exports `envoy_fanout_partition_lag_seconds{partition}`, one series for each
+  partition the replica owns, labelled with the partition's number in base 10: now less the stored
+  time of the partition's oldest owed source of ENVOY_NOTIFICATIONS, the older of the lowest held
+  source its checkpoint names and the first source above its committed checkpoint; 0 where nothing
+  is owed, and no series until the owner's read of it answers. Each owner reads it at its
+  acquisition and once a minute after (`scan.Partition.ReadOwedNow`), and the service answers the
+  last read through `Service.LastOwedRead(partition)`.
+time: 2026-12-24T12:00:00Z
+custom:
+  Issue: INFRA-8633

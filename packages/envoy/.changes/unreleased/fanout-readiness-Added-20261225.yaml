@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Fan-out reports readiness only while every partition has an active owner and fresh liveness.
+  Partition zero stores the readiness health body in its owner-fenced state batch, including on
+  an idle partition, without moving its checkpoint backwards. The production options carry the
+  absence, retirement resend, wake and readiness intervals without environment overrides.
+time: 2026-12-25T19:00:00Z
+custom:
+  Issue: fanout-readiness

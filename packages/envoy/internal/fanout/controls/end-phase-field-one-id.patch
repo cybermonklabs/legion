@@ -1,0 +1,16 @@
+Control end-phase-field-one-id: a held session's context value keeps only the newest recovery id of its owed end phase,
+so after a takeover its release writes one rebuild_complete where a free session got one of each restore.
+It must fail TestAHeldSessionTakesAFreeSessionsEndPhaseAcrossRestoresOfTwoStreams:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAHeldSessionTakesAFreeSessionsEndPhaseAcrossRestoresOfTwoStreams$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -809,7 +809,7 @@
+ 	}
+ 	if h.end != nil && slices.Contains(h.endContexts, key.Context) {
+ 		boundary := h.end.Boundary.Seq
+-		value.RebuildEndStreamID, value.RebuildEndSeq, value.RebuildEndRecoveryIDs = h.end.Boundary.StreamID, &boundary, slices.Clone(h.end.RecoveryIDs)
++		value.RebuildEndStreamID, value.RebuildEndSeq, value.RebuildEndRecoveryIDs = h.end.Boundary.StreamID, &boundary, slices.Clone(h.end.RecoveryIDs[len(h.end.RecoveryIDs)-1:])
+ 	}
+ 	m, ok := h.marks[key.Context]
+ 	if !ok {

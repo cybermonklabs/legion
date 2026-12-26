@@ -1,0 +1,18 @@
+Control hook-late-registration-accepted: a first registration made after the replica's first partition activated is accepted and swaps the hook under running partitions.
+It must fail TestAHookRegisteredTwiceFailsTheServicesStart:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAHookRegisteredTwiceFailsTheServicesStart$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/hooks.go
++++ b/packages/envoy/internal/fanout/service/hooks.go
+@@ -89,8 +89,9 @@
+ 	switch {
+ 	case missing:
+ 		err = fmt.Errorf("service: %s registers no hook", name)
+-	case s.hooks.frozen:
+-		err = fmt.Errorf("%w: %s after the replica's first partition activated", ErrHookRegistered, name)
++	case s.hooks.frozen && false:
++		// Control hook-late-registration-accepted: a registration after the first activation is
++		// accepted and swaps the hook under the running partitions.
+ 	case !set(&s.hooks):
+ 		err = fmt.Errorf("%w: %s a second time", ErrHookRegistered, name)
+ 	}

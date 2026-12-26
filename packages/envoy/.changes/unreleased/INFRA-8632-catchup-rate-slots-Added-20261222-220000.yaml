@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  `envoy-catchup` leases R3's 72 rate slots, the keys `q.0` to `q.71` of `envoy_context_records`,
+  each naming its holder's NATS Services instance, with every read and write on its pinned
+  connection: a replica takes a written slot by a leader read, a 20-second wait on its own monotonic
+  clock and a write conditional on the revision read, creates a never-written one through the
+  guarded create and renews it 20 seconds later, renews each slot it holds every 5 seconds, covers a
+  slot only while less than 15 seconds have passed since the last write of it whose acknowledgement
+  arrived, never deletes a slot key, and drops every slot when it stops serving, at its stop and when
+  its new pinned connection reads another identity of the bucket. Every 30 seconds it counts the
+  instances that answer `$SRV.PING.envoy-catchup` within a second (`bus.Client.PingService`, beside
+  `bus.Service.ID`) and takes ⌊72 ÷ n⌋ slots, one more below rank 72 mod n, releasing its extras and
+  handing the free slots out in index order. It exports `envoy_catchup_slots_held`. The program
+  requires `ENVOY_CATCHUP_IDENTITY`, the catch-up identity the deployed grant of `catchup-answer`
+  names, whose reply prefix `_INBOX_envoy.catchup.<identity>` its answering connection takes its
+  answers under, and serves nothing, reporting not ready and logging the identity it tried, while the
+  hub refuses that prefix. `envoy-infra:gcp:ClusteredNatsHub`'s `catchup` takes the required
+  `identity` input and renders it as `ENVOY_CATCHUP_IDENTITY`.
+time: 2026-12-22T22:00:00Z
+custom:
+  Issue: INFRA-8632

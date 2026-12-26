@@ -1,0 +1,24 @@
+Control repair-resent-after-refusal of fanout-v-engine: a repair its condition refused is resent
+conditional on the new tip, with no new reading of ENVOY_CONTROL and no lead check, so ENVOY_NOTIFICATIONS
+holds pass k+1 twice.
+It must fail the race row's first schedule, TestTwoOwnersRacingTheRepairWriteLandItOnce:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestTwoOwnersRacingTheRepairWriteLandItOnce$/^a_stale_contender$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -392,11 +392,13 @@
+ 			case !repaired && attempt == maxAttempts:
+ 				return fmt.Errorf("%w: the repair of partition 0's lead was refused by its tip condition %d times", ErrUndecided, maxAttempts)
+ 			case !repaired:
+-				control, both, err := a.readBothLocked(ctx)
++				// Control repair-resent-after-refusal: a refused repair is resent conditional on the
++				// new tip, with no lead check.
++				again, err := a.readNotificationsLead(ctx)
+ 				if err != nil {
+ 					return err
+ 				}
+-				s, from = both, control.msg.Sequence
++				s.r = again.r
+ 				continue
+ 			}
+ 			tip = &tipRead{msg: bus.SubjectMessage{Subject: native.AuthorityPassSubject, Sequence: a.tips[native.AuthorityPassSubject]}, found: true}

@@ -1,0 +1,19 @@
+Control predecessor-keeps-restored-tip of fanout-v-engine, case (dl17): an in-place mailbox
+restore keeps the owner's pre-restore highest sequence after at least two acknowledged tail copies
+were lost, instead of starting the chain at the restored mailbox's new term marker.
+It must fail TestARestoredMailboxStartsBelowItsDiscardedTip and TestTheScanMailboxChainSurvivesTakeoverAndInPlaceRestore and TestTheRouterMailboxChainSurvivesTakeoverAndInPlaceRestore:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^(TestARestoredMailboxStartsBelowItsDiscardedTip|TestTheScanMailboxChainSurvivesTakeoverAndInPlaceRestore|TestTheRouterMailboxChainSurvivesTakeoverAndInPlaceRestore)$' ./internal/fanout/store/ ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -673,7 +673,9 @@ func (w *CopyWriter) acceptRestore(ctx context.Context) error {
+ 	}
+ 	w.owner.ObserveNotifications(read.streams.notifications)
+ 	if read.streams.mailboxes.Identity != w.streams.mailboxes.Identity {
+-		clear(w.tips)
++		// Control predecessor-keeps-restored-tip: a restore that gave ENVOY_MAILBOXES another
++		// identity leaves the writer each mailbox's tip from before it.
++		_ = w.tips
+ 	}
+ 	w.owner.takeMailboxes(read.identity)
+ 	w.identity, w.streams, w.tail, w.reconnects, w.violation, w.restored = read.identity, read.streams, &read.tail, reconnects, violation, false

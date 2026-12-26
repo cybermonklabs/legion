@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Declare the shared stream recovery metadata prefix and unversioned recovery records, with
+  TypeScript codecs, generated Go and shared vectors. Ordinary records carry recovery_id,
+  previous_stream_id, stream_id and restored_through; the context bucket additionally requires
+  a positive decimal epoch and sync_completed. Recovery ids retain the graphic Unicode alphabet
+  and 256-byte UTF-8 bound. Canonical encoded maxima are 733 bytes for an ordinary record and
+  781 bytes for the bucket record (780 with sync_completed true). Unknown fields and omitted or
+  null previous identities retain the existing recovery reader's compatibility; encoders write
+  the explicit four-field form, with the bucket's two additional fields only on that shape.
+time: 2026-12-13T01:00:00Z
+custom:
+    Issue: INFRA-8632

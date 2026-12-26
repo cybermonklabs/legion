@@ -1,0 +1,20 @@
+Control fanout-state-limit-without-request-info: envoy_fanout's value limit is its largest record's
+encoded maximum and FanoutStateBatchHeader's block with the commit, without
+RequestInfoHeaderMaxBytes, the Nats-Request-Info line that fan-out's write gains as it crosses the
+fan-out account's service import into the store account and that nats-server v2.15.4 counts
+against max_msg_size before it removes it, so the stream refuses a state batch that carries the
+largest authority state with err_code 10054.
+It must fail the envoy_fanout case of TestEachFanoutBucketStoresItsLargestValueUnderItsWritesHeaderAtItsLimit:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestEachFanoutBucketStoresItsLargestValueUnderItsWritesHeaderAtItsLimit$/^envoy_fanout$' ./topology/
+
+--- a/packages/envoy/topology/fixed_infra-8633.go
++++ b/packages/envoy/topology/fixed_infra-8633.go
+@@ -70,7 +70,7 @@
+ 		Bucket: &nats.KeyValueConfig{
+ 			Bucket:       FanoutStateBucket,
+ 			History:      1,
+-			MaxValueSize: int32(fanoutStateMaxValueBytes + fanoutHeaderBytes(FanoutStateBatchHeader(FanoutStateBucket, true)) + RequestInfoHeaderMaxBytes),
++			MaxValueSize: int32(fanoutStateMaxValueBytes + fanoutHeaderBytes(FanoutStateBatchHeader(FanoutStateBucket, true))), // Control fanout-state-limit-without-request-info: the old limit, without the import's line.
+ 			Storage:      nats.FileStorage,
+ 			Replicas:     3,
+ 		},

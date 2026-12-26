@@ -1,0 +1,40 @@
+Control serial-reads of fanout-v-eligibility: partition 0's authority writer reads its projects
+one after another, each with no bound of its own.
+It must fail TestAtMostEightReadsRunAtOnceEachBoundedByFiveSeconds:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAtMostEightReadsRunAtOnceEachBoundedByFiveSeconds$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/authority.go
++++ b/packages/envoy/internal/fanout/store/authority.go
+@@ -1030,19 +1030,11 @@
+ 	answers := make([][]string, len(a.projects))
+ 	errs := make([]error, len(a.projects))
+ 	visibilities := make([]protocol.ProjectVisibility, len(a.projects))
+-	slots := make(chan struct{}, authorityReadsAtOnce)
+-	var reads sync.WaitGroup
++	// Control serial-reads: each project is read once the read before it has ended.
+ 	for i, project := range a.projects {
+-		reads.Go(func() {
+-			slots <- struct{}{}
+-			defer func() { <-slots }()
+-			var visibility sync.WaitGroup
+-			visibility.Go(func() { visibilities[i] = a.readVisibility(ctx, project) })
+-			answers[i], errs[i] = a.read(ctx, project)
+-			visibility.Wait()
+-		})
++		visibilities[i] = a.readVisibility(ctx, project)
++		answers[i], errs[i] = a.read(ctx, project)
+ 	}
+-	reads.Wait()
+ 	return answers, errs, visibilities
+ }
+ 
+@@ -1071,8 +1063,7 @@
+ 	if err != nil {
+ 		return nil, fmt.Errorf("read fan-out's own account: %w", err)
+ 	}
+-	ctx, cancel := a.owner.clock.WithTimeout(ctx, a.readTimeout)
+-	defer cancel()
++	// Control serial-reads: a read has no bound of its own.
+ 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, a.cfg.CipherURL+projectRepositoriesPath+"?project="+url.QueryEscape(project), nil)
+ 	if err != nil {
+ 		return nil, err

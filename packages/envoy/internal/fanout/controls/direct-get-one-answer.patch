@@ -1,0 +1,17 @@
+Control direct-get-one-answer of fanout-v-engine and R10.2: envoy_fanout's base direct-get crossing
+carries one answer, so the import forgets a multi_last reply after its first message.
+It must fail TestEveryStateChunkRequiresItsActualCheckpoint:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestEveryStateChunkRequiresItsActualCheckpoint$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/nativeaccounts/nativeaccounts.go
++++ b/packages/envoy/internal/nativeaccounts/nativeaccounts.go
+@@ -332,7 +332,8 @@
+ 			jetStreamAPI+"STREAM.INFO."+state,
+ 			jetStreamAPI+"STREAM.MSG.GET."+state,
+ 		),
+-		from(state, Streamed, jetStreamAPI+"DIRECT.GET."+state),
++		// Control direct-get-one-answer: the multi_last crossing carries one answer.
++		from(state, OneAnswer, jetStreamAPI+"DIRECT.GET."+state),
+ 		from(liveness, OneAnswer,
+ 			"$KV."+topology.FanoutLivenessBucket+".>",
+ 			jetStreamAPI+"DIRECT.GET."+liveness,

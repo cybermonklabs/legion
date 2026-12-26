@@ -1,0 +1,17 @@
+Control clean-stop-keeps-deliveries: a drained owner drops its uncommitted deliveries instead of
+handing them back, so its successor waits for AckWait instead of receiving them at once.
+It must fail TestACleanStopHandsBackUncommittedDeliveries:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestACleanStopHandsBackUncommittedDeliveries$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -151,7 +151,8 @@
+ // next owner receives each at once rather than after its durable's acknowledgement wait: what an
+ // owner does once it has drained, and at its stop (stopLocked).
+ func (o *Owner) Release() {
+ 	o.mu.Lock()
+ 	defer o.mu.Unlock()
+-	o.releaseLocked()
++	// Control clean-stop-keeps-deliveries: no negative acknowledgement is sent.
++	o.held = nil
+ }

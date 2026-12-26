@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `native.CatchupVisibilitySubject` and `native.CatchupWitnessSubject` are subjects of ENVOY_CONTROL,
+  `native.ControlStream`, beside the pass records' leading copies on `native.ControlPassSubject`.
+  `listenerwire.DecodeCatchupConfirmation` reads the confirmation record of form 3 and refuses form
+  2 with `ErrCatchupUnknownForm`. `envoy-catchup` waits at its start until ENVOY_CONTROL exists,
+  naming it while it waits.
+time: 2026-12-23T12:00:00Z
+custom:
+    Issue: INFRA-8632

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Partition 0's owner no longer stops when its pass copy's send to ENVOY_CONTROL stores nothing:
+  one nats.go refused while it reconnected the storage connection, or one the server answered that
+  no stream captures its subject. The pass is discarded with the owner running, as it is where the
+  read before the copy finds the connection down, and the next pass is stored once ENVOY_CONTROL
+  takes the copy again. Before, the owner stopped (`store.ErrUnanswered`), as if the copy had been
+  sent and its answer lost.
+time: 2026-12-22T08:00:00Z
+custom:
+  Issue: INFRA-8633

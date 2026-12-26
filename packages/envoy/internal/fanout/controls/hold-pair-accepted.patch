@@ -1,0 +1,15 @@
+Control hold-pair-accepted accepts a hold of catch-up or fan-out alone.
+It must fail the named assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAHoldNamingOnlyOneOfCatchupAndFanoutIsInvalid$' ./internal/fanout/service/
+
+--- a/packages/envoy/natsversion/hubbuild.go
++++ b/packages/envoy/natsversion/hubbuild.go
+@@ -157,7 +157,7 @@
+ 	if i := slices.IndexFunc(r.Hold, func(s Service) bool { return !s.Known() }); i >= 0 {
+ 		return fmt.Errorf("the hold names %q, which is none of the hub's services", r.Hold[i])
+ 	}
+-	if slices.Contains(r.Hold, ServiceCatchUp) != slices.Contains(r.Hold, ServiceFanOut) {
++	if false && slices.Contains(r.Hold, ServiceCatchUp) != slices.Contains(r.Hold, ServiceFanOut) {
+ 		return fmt.Errorf("the hold %v names one of %s and %s without the other, which release together", r.Hold, ServiceCatchUp, ServiceFanOut)
+ 	}
+ 	return nil

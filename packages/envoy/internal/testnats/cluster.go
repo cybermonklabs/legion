@@ -3,6 +3,7 @@
 package testnats
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -15,6 +16,7 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -296,6 +298,33 @@ func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
 	}
 }
 
+// AwaitAccountInterest is AwaitInterest in the account named account rather than the global
+// account: a cluster whose configuration declares accounts (StartCatchupCluster) holds each
+// client's subscriptions in that client's account, and a member hears another member's
+// subscription there over its routes, as AwaitInterest says of the global account. A subscription
+// that crosses a stream import counts in the exporting account too, where nats-server keeps a
+// shadow of it that the member's routes carry, so a publish in the exporting account reaches it
+// once every member holds that interest.
+func (c *Cluster) AwaitAccountInterest(t testing.TB, account, subject string) {
+	t.Helper()
+	for i, server := range c.Servers {
+		if !server.running() {
+			continue
+		}
+		until(t, boundOf(t), fmt.Sprintf("member %s to hold interest in %s in account %s", c.Name(i), subject, account), func() (string, bool) {
+			srv := server.natsServer()
+			if srv == nil {
+				return "the member is stopped", false
+			}
+			held, err := srv.LookupAccount(account)
+			if err != nil {
+				return err.Error(), false
+			}
+			interest := held.SubscriptionInterest(subject)
+			return fmt.Sprintf("interest %t", interest), interest
+		})
+	}
+}
 func (c *Cluster) awaitMeta(t testing.TB) {
 	t.Helper()
 	listening := time.Now()
@@ -492,15 +521,15 @@ func (c *Cluster) streamStored(account, stream string, copies int, seq uint64) e
 			continue
 		}
 		held, hosted, err := ownStream(srv, account, stream)
-		last := held.State.LastSeq
+		state := held.State
 		switch {
 		case err != nil:
 			short = append(short, fmt.Sprintf("%s unread: %v", c.Name(i), err))
 		case !hosted:
-		case last >= seq:
+		case state.LastSeq >= seq:
 			stored++
 		default:
-			short = append(short, fmt.Sprintf("%s at %d", c.Name(i), last))
+			short = append(short, fmt.Sprintf("%s at %d", c.Name(i), state.LastSeq))
 		}
 	}
 	if stored < copies {
@@ -670,6 +699,78 @@ func (c *Cluster) agreedLead(stream string) streamLead {
 		return streamLead{err: fmt.Errorf("the members holding stream %s name %s, whose own state shows copies [%s]", stream, leader, strings.Join(peers, "; "))}
 	}
 	return streamLead{member: i, lastSeq: detail.State.LastSeq}
+}
+
+// MessageExpired reports why a running member that hosts stream of account may still hold the
+// stream's message seq, or nil once none does: the stream's leader answers a read of seq on js
+// with "no message found", and after that answer the running members that host the stream all
+// hold, by their own stores (Jsz), as many messages from the same first sequence to the same last
+// one, at or above seq (heldAlike). A test waits for it before a read through a consumer that must
+// not return seq: a one-copy consumer of a replicated stream reads the store of the member it is
+// placed on, any member that hosts the stream, and each member expires a per-message TTL in its
+// own store at its own moment, so the leader's answer says nothing of the others' stores.
+//
+// No exported nats-server API reads one sequence of a follower's store, so the counts stand for
+// that read. They prove seq gone on every member only of a stream whose members remove a message
+// only as their own stores expire its per-message TTL: no age, count or byte limit and no subject
+// delete markers, and no delete or purge while the test waits. Every member stores the same
+// messages at the same sequences with the time the leader stored each, each before its TTL runs
+// out, and a pass of a member's expiry removes every message whose time and TTL have run out
+// (nats-server v2.15.4 fileStore.expireMsgs). So the messages a member has removed through its
+// last sequence are those of the earliest expiry times, and members that hold as many from the
+// same first sequence to the same last one hold the same ones. The leader no longer held seq
+// when it answered, before the members were read, and a removed message does not come back; the
+// member that answered is one of those read while it runs.
+func (c *Cluster) MessageExpired(ctx context.Context, js jetstream.JetStream, account, stream string, seq uint64) error {
+	handle, err := js.Stream(ctx, stream)
+	if err != nil {
+		return fmt.Errorf("read stream %s: %w", stream, err)
+	}
+	if _, err := handle.GetMsg(ctx, seq); err == nil {
+		return fmt.Errorf("the leader of %s holds sequence %d", stream, seq)
+	} else if !errors.Is(err, jetstream.ErrMsgNotFound) {
+		return fmt.Errorf("read sequence %d of %s at its leader: %w", seq, stream, err)
+	}
+	var stores []memberStore
+	for i, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil {
+			continue
+		}
+		detail, hosted, err := ownStream(srv, account, stream)
+		if err != nil {
+			return fmt.Errorf("read the store of %s on %s: %w", stream, c.Name(i), err)
+		}
+		if hosted {
+			stores = append(stores, memberStore{member: c.Name(i), state: detail.State})
+		}
+	}
+	return heldAlike(stores, seq)
+}
+
+type memberStore struct {
+	member string
+	state  natsserver.StreamState
+}
+
+func heldAlike(stores []memberStore, seq uint64) error {
+	if len(stores) == 0 {
+		return errors.New("no running member hosts the stream")
+	}
+	first := stores[0].state
+	held := make([]string, len(stores))
+	alike := true
+	for i, store := range stores {
+		held[i] = fmt.Sprintf("%s holds %d of %d-%d", store.member, store.state.Msgs, store.state.FirstSeq, store.state.LastSeq)
+		alike = alike && store.state.Msgs == first.Msgs && store.state.FirstSeq == first.FirstSeq && store.state.LastSeq == first.LastSeq
+	}
+	switch {
+	case !alike:
+		return fmt.Errorf("the members' stores differ: %s", strings.Join(held, "; "))
+	case first.LastSeq < seq:
+		return fmt.Errorf("the members' stores end before sequence %d: %s", seq, strings.Join(held, "; "))
+	}
+	return nil
 }
 
 const (

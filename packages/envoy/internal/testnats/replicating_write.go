@@ -23,24 +23,7 @@ func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
 	t.Helper()
 	conn := Connect(t, c.URL())
 	defer conn.Close()
-	js, err := conn.JetStream(MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	want := c.Name(i)
-	request := stepDownRequest(t, want)
-	awaitInfo(t, fmt.Sprintf("stream %s to be led by %s with every copy current", stream, want),
-		func() (*natsgo.StreamInfo, error) {
-			info, err := js.StreamInfo(stream, natsgo.MaxWait(readWait))
-			if err != nil || info.Cluster == nil || info.Cluster.Leader == want || info.Cluster.Leader == "" {
-				return info, err
-			}
-			return info, askStepDown(conn, stream, info.Cluster.Leader, request, readWait)
-		},
-		func(info *natsgo.StreamInfo) bool {
-			return info.Cluster != nil && info.Cluster.Leader == want && settled(info.Cluster, info.Config.Replicas)
-		},
-		describeStream)
+	MoveStreamLeaderOn(t, conn, stream, c.Name(i))
 }
 
 // MoveAgreedStreamLeader moves the leader of the global account's stream to member i, and waits

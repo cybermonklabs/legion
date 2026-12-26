@@ -56,6 +56,28 @@ exports_files(
 
 # keep
 exports_files(
+    [
+        ".golangci-test-sleep.yml",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "docker/Dockerfile",
+        "docker/merge-window.Dockerfile",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/envoy/cmd/fanout:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",

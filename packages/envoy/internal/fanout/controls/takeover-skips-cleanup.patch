@@ -1,0 +1,30 @@
+Control takeover-skips-cleanup of fanout-v-soft-limit: the production mailbox-fence install
+stores its version before deleting the crashed owner's leftover, permitting three versions.
+It must fail TestOnceCapacityReturnsEveryWriteStoresInSourceOrder:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestOnceCapacityReturnsEveryWriteStoresInSourceOrder$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/store/fence.go
++++ b/packages/envoy/internal/fanout/store/fence.go
+@@ -71,11 +71,6 @@
+ 			if current.fence.Term > version.Term {
+ 				return 0, 0, fmt.Errorf("%s holds term %d's version at %d: %w", f.Subject, current.fence.Term, current.seq, ErrSuperseded)
+ 			}
+-			if deletes {
+-				if err := deleteOlder(ctx, h, f, identity, current.seq, budget); err != nil {
+-					return 0, 0, err
+-				}
+-			}
+ 			version.FenceSeq, version.Unknown = current.seq, current.fence.Unknown
+ 		}
+ 		body, err := listenerwire.EncodeFanout(version)
+@@ -101,7 +96,10 @@
+ 			return 0, 0, err
+ 		}
+ 		if deletes {
++			if err := deleteOlder(ctx, h, f, identity, version.FenceSeq, budget); err != nil {
++				return 0, 0, err
++			}
+ 			replaced = version.FenceSeq
+ 		}
+ 		return seq, replaced, nil
+ 	}

@@ -1,0 +1,89 @@
+Control visibility-read-from-the-bucket of fanout-v-eligibility: the core takes each origin
+project's visibility from the private projects bucket's reader, as stage-b's core did, and not from
+the pass lines; the tests' stand-in bucket reads OPEN as public whatever its line says.
+It must fail TestAProjectsVisibilityIsThePassLineInForceAtTheSource, its row of a private line:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAProjectsVisibilityIsThePassLineInForceAtTheSource$/^a_private_line_though_the_bucket_says_public$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/protocol.go
++++ b/packages/envoy/internal/fanout/protocol/protocol.go
+@@ -38,6 +38,7 @@
+ package protocol
+ 
+ import (
++	"context"
+ 	"errors"
+ 	"fmt"
+ 	"maps"
+@@ -119,6 +120,10 @@
+ 	// each copy of an agent input, direct mail, a project-less direct message and a topic, and the
+ 	// projects of a GitHub source's set in force a context sees; required.
+ 	ScopePermits ScopePermits
++	// Control visibility-read-from-the-bucket: the reader of the private projects bucket.
++	Visibility interface {
++		Visibility(ctx context.Context, project string) (ProjectVisibility, error)
++	}
+ 	// SourceCheck is the program's ENVOY_FANOUT_SOURCE_CHECK: on, the core judges the publisher an
+ 	// envelope names by PublisherSourceAllowed before it writes any copy or marker of a source; off,
+ 	// it judges none.
+--- a/packages/envoy/internal/fanout/protocol/authority.go
++++ b/packages/envoy/internal/fanout/protocol/authority.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"cmp"
++	"context"
+ 	"errors"
+ 	"fmt"
+ 	"maps"
+@@ -273,11 +274,16 @@
+ }
+ 
+ func (p *Partition) visibilityAt(project string, src Source) native.ProjectVisibility {
+-	state, ok := p.state.Authority[project]
+-	if !ok || state.PassVisibilityRevision == nil || !p.within(state.PassVisibilityAt, src.StoredAt) {
++	// Control visibility-read-from-the-bucket: the core asks the private projects bucket's reader,
++	// not the pass lines.
++	if project == "" {
+ 		return native.ProjectVisibilityUnknown
+ 	}
+-	return native.ProjectVisibility(state.PassVisibility)
++	read, err := p.cfg.Visibility.Visibility(context.Background(), project)
++	if err != nil {
++		return native.ProjectVisibilityUnknown
++	}
++	return read.Visibility
+ }
+ 
+ func newestLineVisibility(passes []chainPass) func(project string) native.ProjectVisibility {
+--- a/packages/envoy/internal/fanout/protocol/rig_live_test.go
++++ b/packages/envoy/internal/fanout/protocol/rig_live_test.go
+@@ -7,6 +7,7 @@
+ package protocol_test
+ 
+ import (
++	"context"
+ 	"fmt"
+ 	"maps"
+ 	"slices"
+@@ -77,9 +78,21 @@
+ 	if cfg.ScopePermits == nil {
+ 		cfg.ScopePermits = native.ScopePermits
+ 	}
++	// Control visibility-read-from-the-bucket: the private projects bucket holds every project but
++	// OPEN, which it reads as public, whatever the pass lines say.
++	cfg.Visibility = staleBucket{}
+ 	return cfg
+ }
+ 
++type staleBucket struct{}
++
++func (staleBucket) Visibility(_ context.Context, project string) (protocol.ProjectVisibility, error) {
++	if project == publicProject {
++		return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPublic}, nil
++	}
++	return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate}, nil
++}
++
+ // onePartition is a core of one partition, which every session belongs to, with cfg's cut,
+ // recovery chain and scope predicate, native.ScopePermits when it names none.
+ func onePartition(t *testing.T, cfg protocol.Config) *protocol.Partition {

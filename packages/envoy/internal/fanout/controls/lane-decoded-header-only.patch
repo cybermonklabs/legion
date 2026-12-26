@@ -1,0 +1,24 @@
+Control lane-decoded-header-only of fanout-v-eligibility: the lane block's read rebuilds the block
+from nats.go's decoded Header, which hides the four headers past the planted block's empty line, so
+the planted answer is copied.
+It must fail TestAPlantedLaneAnswerIsRefusedOnItsRawHeaderBlock:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAPlantedLaneAnswerIsRefusedOnItsRawHeaderBlock$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lane.go
++++ b/packages/envoy/internal/fanout/store/lane.go
+@@ -21,3 +21,14 @@
+ func (l LaneBlocks) ReadLaneBlock(ctx context.Context, seq uint64) ([]byte, error) {
+-	return l.Client.StoredHeaderBlock(ctx, bus.Stream, seq)
++	// Control lane-decoded-header-only: the block is rebuilt from nats.go's decoded Header.
++	msg, err := l.Client.MessageAt(ctx, bus.Stream, seq)
++	if err != nil {
++		return nil, err
++	}
++	block := "NATS/1.0\r\n"
++	for name, values := range msg.Header {
++		for _, value := range values {
++			block += name + ": " + value + "\r\n"
++		}
++	}
++	return []byte(block + "\r\n"), nil
+ }

@@ -1,0 +1,12 @@
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -225,7 +225,7 @@
+ 
+   def notificationsId: int = if (fanout.contextRecordsThrough == NO_RESTORE) 1 else 2
+ 
+-  def deciding: Set[int] = everything.filter(j => src(j).kind == "pass" and not(src(j).lost) and src(j).nid == notificationsId)
++  def deciding: Set[int] = everything.filter(j => src(j).kind == "pass" and not(src(j).lost))
+ 
+   def freshness(i: int): str =
+     val inWindow = deciding.filter(j => j < i and src(j).covered == src(i).at)

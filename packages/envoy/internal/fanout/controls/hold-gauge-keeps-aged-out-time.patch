@@ -1,0 +1,18 @@
+Control hold-gauge-keeps-aged-out-time of fanout-v-ops-replay: an owner keeps the stored time it
+read for a held session whatever its hold position becomes, so after the retention gap moves B's
+position to the first retained source the second gauge still reads B's aged-out source.
+It must fail TestTheGaugesReadTheFirstRetainedSourceAfterARetentionGap:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheGaugesReadTheFirstRetainedSourceAfterARetentionGap$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/held.go
++++ b/packages/envoy/internal/fanout/scan/held.go
+@@ -93,7 +93,8 @@
+ 
+ func (p *Partition) heldSourceTime(ctx context.Context, sid string, source protocol.Position) time.Time {
+ 	known, ok := p.heldTimes[sid]
+-	if ok && known.source == source && (!known.at.IsZero() || p.clock.Now().Before(known.readAt)) {
++	// Control hold-gauge-keeps-aged-out-time: a time read once stands though the position moves.
++	if ok && (!known.at.IsZero() || known.source == source && p.clock.Now().Before(known.readAt)) {
+ 		return known.at
+ 	}
+ 	seq := source.Seq

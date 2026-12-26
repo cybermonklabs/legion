@@ -1,0 +1,19 @@
+Control router-copied-before-confirm of fanout-v-engine: the router counts a source copied once its
+copy steps are on their lanes, before any owner confirms them, so its commit step asks each owner
+for a checkpoint through it and its checkpoint and acknowledgements pass a source whose
+confirmation has not come.
+It must fail TestTheRouterHoldsASourceUntilEveryPartitionConfirmsItsCopyStep:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheRouterHoldsASourceUntilEveryPartitionConfirmsItsCopyStep$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/router/route.go
++++ b/packages/envoy/internal/fanout/router/route.go
+@@ -810,6 +810,9 @@
+ 		r.lanes.add(p, copyStep{seq: src.Seq, after: r.last[p]})
+ 	}
+ 	r.routed(src.Seq, partitions)
++	// Control router-copied-before-confirm: a source counts as copied once its copy steps are on
++	// their lanes.
++	r.copied = src.Seq
+ 	return nil
+ }
+ 

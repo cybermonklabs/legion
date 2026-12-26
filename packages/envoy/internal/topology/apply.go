@@ -65,6 +65,11 @@ func unansweredWrite(err error, changes ...Change) error {
 // subject transform, a mirror and each metadata key the row does not declare but the server's own.
 // nats-server v2.15.1 promotes a mirror to a normal stream with its stored messages when an update
 // removes it (configUpdateCheckLocked, server/stream.go:2591-2592).
+// A row that declares atomic batch publishes (topology.Store.AllowAtomic) has its stream made with
+// allow_atomic on, which nats.go's StreamConfig cannot carry (createConfig), and a row whose stream
+// takes per-message TTLs (topology.Store.AllowMsgTTL for a bucket) has it made with allow_msg_ttl
+// on, which its Config carries; a stream of such a row that lacks either gets it, and Apply never
+// turns it off there (compareStream).
 //
 // It never lowers a byte limit, a message limit, a per-subject message limit (a bucket's history),
 // an age, a replica count or a consumer's limit of unacknowledged deliveries, where a limit of 0 or
@@ -110,7 +115,7 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 	}
 	if !found {
-		if err := makeStream(ctx, conn, store.Config()); err != nil {
+		if err := makeStream(ctx, conn, createConfig{StreamConfig: store.Config(), AllowAtomicPublish: store.AllowAtomic}); err != nil {
 			return nil, nil, unansweredWrite(err, Change{Stream: name})
 		}
 		changes := []Change{{Stream: name}}
@@ -187,7 +192,13 @@ func applyConsumer(ctx context.Context, conn Requester, stream string, streamRep
 	return changes, refusals, nil
 }
 
-func makeStream(ctx context.Context, conn Requester, config nats.StreamConfig) error {
+// createConfig carries allow_atomic beside the row's Config, which nats.go's StreamConfig cannot.
+type createConfig struct {
+	nats.StreamConfig
+	AllowAtomicPublish bool `json:"allow_atomic,omitempty"`
+}
+
+func makeStream(ctx context.Context, conn Requester, config createConfig) error {
 	body, err := json.Marshal(config)
 	if err == nil {
 		err = write(ctx, conn, streamCreateSubject(config.Name), body)

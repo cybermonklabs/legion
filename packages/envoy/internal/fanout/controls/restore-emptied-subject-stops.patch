@@ -1,0 +1,18 @@
+Control restore-emptied-subject-stops of fanout-v-engine: a pass subject that a restore of ENVOY_NOTIFICATIONS
+after ENVOY_CONTROL's oldest copy emptied is taken as no restore, so the owner takes the empty-subject stop.
+It must fail the ENVOY_NOTIFICATIONS restore row's further schedule, TestARestoreOfNotificationsWaitsForTheFirstNewPass:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARestoreOfNotificationsWaitsForTheFirstNewPass$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -354,6 +354,10 @@
+ 	if s.n != nil {
+ 		return s.n.rec.NotificationsStreamID != s.notifications.Identity
+ 	}
++	// Control restore-emptied-subject-stops: a pass subject the restore emptied is no restore.
++	if s.r == nil {
++		return false
++	}
+ 	if s.oldest == nil || s.oldest.rec.NotificationsStreamID == s.notifications.Identity {
+ 		return false
+ 	}

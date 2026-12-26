@@ -1,0 +1,20 @@
+Control visibility-revision-dropped of fanout-v-eligibility: the reader of Dispatch's project record
+takes no revision from Dispatch's answer, so each pass line names its visibility at revision 0
+rather than at the revision of the record that set it.
+It must fail TestAPassRecordNamesEachProjectsVisibilityAndAFailedReadFailsOnlyIt,
+TestAClosingProjectIsNamedPrivateInItsPassLine and
+TestDispatchsMembershipAnswerGivesEachProjectsVisibilityAndItsRevision:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^(TestAPassRecordNamesEachProjectsVisibilityAndAFailedReadFailsOnlyIt|TestAClosingProjectIsNamedPrivateInItsPassLine|TestDispatchsMembershipAnswerGivesEachProjectsVisibilityAndItsRevision)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/visibility.go
++++ b/packages/envoy/internal/fanout/store/visibility.go
+@@ -94,7 +94,8 @@
+ 	if answer.Project != project || answer.Visibility == "" {
+ 		return protocol.ProjectVisibility{}, fmt.Errorf("Dispatch answered for project %q with visibility %q, not a visibility of %s", answer.Project, answer.Visibility, project)
+ 	}
+-	read := protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate, Revision: answer.VisibilityRevision}
++	// Control visibility-revision-dropped: the reader takes no revision from Dispatch's answer.
++	read := protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate}
+ 	if answer.Visibility == string(native.ProjectVisibilityPublic) {
+ 		read.Visibility = native.ProjectVisibilityPublic
+ 	}

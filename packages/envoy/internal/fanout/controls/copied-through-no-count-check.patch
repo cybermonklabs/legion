@@ -1,0 +1,15 @@
+Control copied-through-no-count-check: checkpoints with another partition count or no count
+pass under readiness's count, including the router checkpoint.
+It must fail TestCopiedThroughAnswersYesOnlyOnceEveryCopyAtOrBelowItIsStored:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestCopiedThroughAnswersYesOnlyOnceEveryCopyAtOrBelowItIsStored$' ./fanoutread/
+
+--- a/packages/envoy/fanoutread/read.go
++++ b/packages/envoy/fanoutread/read.go
+@@ -148,6 +148,6 @@
+ 		case checkpoint.SourceStreamID != answer.NotificationsID:
+ 			notYet("checkpoint " + subject + " names another notifications identity")
+-		case checkpoint.Partitions == nil || *checkpoint.Partitions != uint64(body.Partitions):
++		case false && (checkpoint.Partitions == nil || *checkpoint.Partitions != uint64(body.Partitions)):
+ 			notYet("checkpoint " + subject + " does not name readiness's partition count")
+ 		case checkpoint.SourceSeq < seq:
+ 			notYet("checkpoint " + subject + " has not reached the requested sequence")

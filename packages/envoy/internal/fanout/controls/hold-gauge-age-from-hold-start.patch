@@ -1,0 +1,17 @@
+Control hold-gauge-age-from-hold-start of fanout-v-ops-replay: the second hold gauge takes its age
+from the hold's start rather than the stored time of the source its position names.
+It must fail TestTheHoldGaugesReadTheLongestHoldOverHeldSessionsWithPresence:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheHoldGaugesReadTheLongestHoldOverHeldSessionsWithPresence$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/holdgauges.go
++++ b/packages/envoy/internal/fanout/service/holdgauges.go
+@@ -38,7 +38,8 @@
+ 		}
+ 		hold = max(hold, now.Sub(h.HoldAt))
+ 		if !h.SourceStoredAt.IsZero() {
+-			age = max(age, now.Sub(h.SourceStoredAt))
++			// Control hold-gauge-age-from-hold-start: the age runs from hold_at.
++			age = max(age, now.Sub(h.HoldAt))
+ 		}
+ 	}
+ 	gauges := [][]metrics.GaugeSample{{seconds(hold)}, {seconds(age)}}

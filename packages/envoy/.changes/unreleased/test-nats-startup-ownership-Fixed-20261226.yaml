@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Test NATS cleanup owns startup before the native server is ready.
+  A cleanup cutoff retains the store until startup and native shutdown finish,
+  and startup cannot publish a live server after cleanup takes ownership.
+time: 2026-12-26T13:03:01Z
+custom:
+  Issue: INFRA-8633

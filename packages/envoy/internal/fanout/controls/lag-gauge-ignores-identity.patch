@@ -1,0 +1,29 @@
+Control lag-gauge-ignores-identity of fanout-v-ops-replay: the rule that picks the source the
+partition lag gauge reads reads the counted sequence under any identity of ENVOY_NOTIFICATIONS, the
+committed checkpoint's and the held source's alike.
+It must fail TestTheOldestOwedSourceRuleDecidesEachCase, its rows of a checkpoint of another
+identity, with and without a held source of the stream's identity, and of a held source of another
+identity:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestTheOldestOwedSourceRuleDecidesEachCase$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/oldest_owed.go
++++ b/packages/envoy/internal/fanout/store/oldest_owed.go
+@@ -38,7 +38,8 @@ const (
+ // or the position it is counted from names no source of this stream; a candidate the lookup decides
+ // nothing about makes the answer undecided. The oldest candidate is the answer.
+ func OldestOwedSeq(checkpoint listenerwire.FanoutCheckpoint, stream bus.StreamStatus, lookup func(seq uint64) SeqState) (uint64, bool, error) {
+-	ownIdentity := checkpoint.SourceStreamID == stream.ID
++	// Control lag-gauge-ignores-identity: the counted sequence is read under any identity.
++	ownIdentity := true
+ 	if ownIdentity && stream.LastSequence < checkpoint.SourceSeq {
+ 		return 0, false, fmt.Errorf("%w: ENVOY_NOTIFICATIONS %s answers its last sequence %d, below the committed checkpoint %d", ErrUndecided, stream.ID, stream.LastSequence, checkpoint.SourceSeq)
+ 	}
+@@ -67,7 +68,7 @@ func OldestOwedSeq(checkpoint listenerwire.FanoutCheckpoint, stream bus.StreamSt
+ 	var oldest uint64
+ 	for i, c := range candidates {
+ 		seq := c.seq
+-		if c.streamID != stream.ID || seq <= stream.FirstSequence {
++		if seq <= stream.FirstSequence {
+ 			seq = stream.FirstSequence
+ 		} else {
+ 			switch lookup(seq) {

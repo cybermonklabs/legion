@@ -1,0 +1,21 @@
+Control landing-wait-restarts-at-takeover of the landing wait: an owner that keeps or replaces an
+open rebuild whose boundary is unread counts the boundary's wait from its own recovery's read, not
+from the stored wait_since, so a takeover restarts envoy_fanout_landing_wait_seconds{wait="boundary"}.
+It must fail TestARefusedSyncPutHoldsOnlyTheBoundaryWhoseWaitSurvivesATakeover at the takeover:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARefusedSyncPutHoldsOnlyTheBoundaryWhoseWaitSurvivesATakeover$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -384,9 +384,9 @@
+ 	}
+ 	if checkpoint != nil && checkpoint.OpenRebuild != nil {
+ 		prior := checkpoint.OpenRebuild
+-		if prior.Through == nil && !prior.WaitSince.IsZero() {
+-			rec.waitSince = prior.WaitSince
+-		}
++		// Control landing-wait-restarts-at-takeover: the boundary's wait counts from this
++		// recovery's read, never from the stored rebuild's wait_since.
++		_ = prior.WaitSince
+ 		if links, kept := keptRebuild(*checkpoint.OpenRebuild, streams, rec.Restores); kept {
+ 			rec.keep(checkpoint.OpenRebuild, links, streams)
+ 			if rec.mailbox == nil {

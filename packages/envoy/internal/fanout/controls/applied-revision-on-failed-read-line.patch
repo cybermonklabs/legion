@@ -1,0 +1,19 @@
+Control applied-revision-on-failed-read-line of fanout-v-eligibility: partition 0's authority writer
+keeps fanout_applied_revision on the line of a project whose read of Dispatch failed, which
+catch-up's decoder refuses beside no visibility_revision.
+It must fail TestALowerPrivateAnswerEmptiesAPublicLineUntilTheRevisionReturns:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestALowerPrivateAnswerEmptiesAPublicLineUntilTheRevisionReturns$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/visibility.go
++++ b/packages/envoy/internal/fanout/store/visibility.go
+@@ -129,7 +129,9 @@
+ func (p *projectAuthority) line(answer protocol.ProjectVisibility) (protocol.ProjectVisibility, *uint64) {
+ 	switch {
+ 	case answer.Visibility == native.ProjectVisibilityUnknown:
+-		return protocol.ProjectVisibility{}, nil
++		// Control applied-revision-on-failed-read-line: a failed read's line keeps the applied
++		// revision.
++		return protocol.ProjectVisibility{}, p.applied
+ 	case p.written.Visibility == native.ProjectVisibilityUnknown || answer.Revision >= p.written.Revision:
+ 		p.written, p.emptied = answer, false
+ 	case p.emptied:

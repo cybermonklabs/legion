@@ -1,0 +1,16 @@
+Control covered-pair-on-copy-alone of fanout-v-engine: each pass copy carries another covered pair than
+its pass.
+It must fail the chain row's decided-fields read, TestTheChainDecodesAfterATakeoverRepairsALead:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestTheChainDecodesAfterATakeoverRepairsALead)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -128,6 +128,8 @@
+ 		}
+ 	}
+ 	rec.PredecessorSeq = a.controlTip
++	// Control covered-pair-on-copy-alone: the copy carries another covered pair than its pass.
++	rec.CoveredSeq++
+ 	body, err := listenerwire.EncodeCatchup(rec)
+ 	if err != nil {
+ 		return err

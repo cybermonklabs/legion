@@ -1,0 +1,21 @@
+Control deployread-reverts-on-one-pass of fanout-v-production: the deploy read reverts where one
+project fails its visibility or its repository read in any one pass record of the window, not only
+in every one, so one project's failure in some passes, which the spec takes as routine, reverts a
+healthy apply.
+It must fail case 1 of TestTheDeployReadDecidesEachRecordedWindow, a window in which one project
+fails its visibility in one pass record and another project its repository read in another:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestTheDeployReadDecidesEachRecordedWindow$/^1-one-project-fails-in-some-passes$' ./internal/fanout/deployread/
+
+--- a/packages/envoy/internal/fanout/deployread/deployread.go
++++ b/packages/envoy/internal/fanout/deployread/deployread.go
+@@ -180,7 +180,9 @@
+ 	}
+ 	var reasons []Reason
+ 	for _, line := range w.Passes[0].Record.Projects {
+-		if !slices.ContainsFunc(w.Passes, func(pass Pass) bool { return !failsIn(pass, line.Project) }) {
++		// Control deployread-reverts-on-one-pass: a project that fails in any one pass record reverts,
++		// so one project's routine failure in some passes reverts the apply.
++		if slices.ContainsFunc(w.Passes, func(pass Pass) bool { return failsIn(pass, line.Project) }) {
+ 			reasons = append(reasons, Reason{Rule: RuleProjectFailingEveryPass, Project: line.Project})
+ 		}
+ 	}

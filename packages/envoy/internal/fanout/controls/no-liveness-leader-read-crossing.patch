@@ -1,0 +1,16 @@
+Control no-liveness-leader-read-crossing of fanout-v-engine, case (dl20): the layout omits the
+same-name service import of the liveness stream's leader-answered message get into fan-out's
+serving account. Fan-out can no longer read a stored DEL or PURGE marker with last_by_subj.
+It must fail TestOnlyFanoutMayReadTheLivenessMessageAtItsLeader:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestOnlyFanoutMayReadTheLivenessMessageAtItsLeader$' ./internal/nativeaccounts/
+
+--- a/packages/envoy/internal/nativeaccounts/nativeaccounts.go
++++ b/packages/envoy/internal/nativeaccounts/nativeaccounts.go
+@@ -339,7 +339,6 @@
+ 			jetStreamAPI+"DIRECT.GET."+liveness+".>",
+ 			jetStreamAPI+"STREAM.INFO."+liveness,
+ 		),
+-		added(from(liveness, OneAnswer, jetStreamAPI+"STREAM.MSG.GET."+liveness)),
+ 		from(privateProjects, OneAnswer,
+ 			jetStreamAPI+"DIRECT.GET."+privateProjects,
+ 			jetStreamAPI+"DIRECT.GET."+privateProjects+".>",

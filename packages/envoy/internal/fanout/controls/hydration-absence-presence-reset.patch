@@ -1,0 +1,9 @@
+Control hydration-absence-presence-reset fabricates a zero-time presence record when a session has none.
+It must fail only the saved-absence-without-presence ctx2 retirement assertion.
+--- a/packages/envoy/internal/fanout/scan/hydration.go
++++ b/packages/envoy/internal/fanout/scan/hydration.go
+@@ -176,3 +176 @@
+-		if at, ok := state.Presence[sid]; ok {
+-			h.live.Presence(sid, at)
+-		}
++		h.live.Presence(sid, state.Presence[sid])

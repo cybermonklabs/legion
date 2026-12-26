@@ -1,0 +1,24 @@
+Control refresh-drops-after-room of fanout-v-soft-limit: a fence refresh ENVOY_NOTIFICATIONS refuses
+for room gives up without stopping the owner, keeping the version the owner holds, and is never
+made again, so no new version lands once the stream has room again.
+It must fail TestACopyFenceRefreshRefusedForRoomLeavesItsOwnerCopying, its check that the refresh
+lands once ENVOY_NOTIFICATIONS has room:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestACopyFenceRefreshRefusedForRoomLeavesItsOwnerCopying$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -620,6 +620,14 @@ func (o *Owner) installLocked(ctx context.Context, f Fence, version listenerwire
+ 			o.log.Error("a fence refresh has found its fence's record unreadable for a day; its stream's leader needs that record readable before the copy fence's version leaves ENVOY_NOTIFICATIONS by age",
+ 				"partition", o.cfg.Partition, "term", o.term, "fence", f.Subject, "stream", f.Stream, "since", since, "error", err)
+ 		}
++		// Control refresh-drops-after-room: a refresh refused for room gives up without stopping
++		// the owner, keeping the version the owner holds, and is never made again.
++		if room {
++			if f.Stream == bus.Stream {
++				return o.record.CopyFenceSeq, 0, nil
++			}
++			return o.record.MailboxFenceSeq, 0, nil
++		}
+ 		if since.IsZero() {
+ 			since = now
+ 		}

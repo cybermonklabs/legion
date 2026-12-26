@@ -1,0 +1,16 @@
+Control end-phase-keeps-first-owed-restore: a held session that already owes an end phase
+keeps it when a later restore of the same stream must replace that phase.
+It must fail TestALaterRestoreReplacesAnAlreadyQueuedHeldEndPhase:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestALaterRestoreReplacesAnAlreadyQueuedHeldEndPhase$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -217,5 +217,8 @@
+ 	for _, sid := range slices.Sorted(maps.Keys(p.holds)) {
+ 		h := p.holds[sid]
++		if h.end != nil {
++			continue
++		}
+ 		if h.caughtUp {
+ 			continue
+ 		}

@@ -1,0 +1,17 @@
+Control confirm-over-loss-mark of fanout-v-eligibility, case (m9): the owner that reads a loss
+mark in the head key confirms the registration over it, on the head's own revision, so a
+confirmation head lands after the collection record, though it applies nothing.
+It must fail TestARefusedConfirmationOverALossMarkAppliesNothing:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARefusedConfirmationOverALossMarkAppliesNothing$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/confirm.go
++++ b/packages/envoy/internal/fanout/store/confirm.go
+@@ -69,6 +69,8 @@
+ 	case err != nil:
+ 		return nil, fmt.Errorf("store: read %s at its leader before a confirmation: %w", subject, err)
+ 	case o.lost(msg, subject, rec.Head.Registration.ID):
++		// Control confirm-over-loss-mark: the owner confirms over the lost head, on its revision.
++		_, _ = o.h.client.PublishIfLastSubjectSequence(ctx, ContextRecordsStream, bus.SubjectWrite{Subject: subject, Data: value}, "", msg.Sequence)
+ 		return nil, nil
+ 	}
+ 	for range maxAttempts {

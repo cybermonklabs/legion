@@ -1,0 +1,19 @@
+Control pending-stored: the pending view outlives the owner, as a stored view would, so a restart leaves the session pending with no EndPending to come.
+It must fail TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -93,4 +93,7 @@
+ type pendingView struct {
+ 	pos    protocol.Position
+ 	passed bool
+ }
++
++// Control pending-stored: the pending view outlives the owner, as a stored one would.
++var keptPending = map[string]*pendingView{}
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -308,1 +308,1 @@
+-		running: running, halt: halt, halted: make(chan struct{}), holds: map[string]*sessionHold{}, pending: map[string]*pendingView{},
++		running: running, halt: halt, halted: make(chan struct{}), holds: map[string]*sessionHold{}, pending: keptPending,

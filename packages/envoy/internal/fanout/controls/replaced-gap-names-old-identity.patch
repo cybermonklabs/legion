@@ -1,0 +1,17 @@
+Control replaced-gap-names-old-identity: ENVOY_NOTIFICATIONS' stream_replaced gap names the identity the
+restore replaced (the checkpoint's), so a second restore with no commit between gives its marker the
+first restore's id, the store is answered as a duplicate, and the mailbox never holds the second gap.
+It must fail TestASecondNotificationsRestoreDuringTheRebuildStoresASecondStreamReplacedMarker:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestASecondNotificationsRestoreDuringTheRebuildStoresASecondStreamReplacedMarker$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -487,7 +487,7 @@
+ 	var sourceGap *Marker
+ 	if checkpoint.SourceStreamID != source.Identity {
+ 		restored = true
+-		gap := Marker{Kind: native.GapKindStreamReplaced, Gap: protocol.Position{StreamID: source.Identity, Seq: checkpoint.SourceSeq + 1}}
++		gap := Marker{Kind: native.GapKindStreamReplaced, Gap: protocol.Position{StreamID: checkpoint.SourceStreamID, Seq: checkpoint.SourceSeq + 1}}
+ 		links, linked := source.Path(checkpoint.SourceStreamID)
+ 		if linked {
+ 			through := lowestRestoredThrough(links)

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Native mark encoding and decoding use the shared JSON helpers also used by catch-up and fan-out.
+time: 2026-12-26T09:05:00Z
+custom:
+  Issue: INFRA-8633

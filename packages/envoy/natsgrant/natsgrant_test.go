@@ -838,6 +838,7 @@ func TestServiceMachineIDIsAnIDAnEntryCanName(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestNamesSystemSubject(t *testing.T) {
+	const userInfo = "$SYS.REQ.USER.INFO"
 	for _, entry := range []string{
 		"$SYS.REQ.USER.AUTH",
 		"$SYS.>",
@@ -848,22 +849,46 @@ func TestNamesSystemSubject(t *testing.T) {
 		">\tenvoy-auth",
 		"$SYS.REQ.USER.AUTH\tenvoy-auth",
 		">\u00a0envoy-auth",
+		"$SYS.REQ.USER.>",
+		"$SYS.REQ.USER.*",
+		"*.REQ.USER.INFO",
+		"$SYS.REQ.USER.INFO envoy-auth",
+		"$SYS.REQ.USER.INFO\tenvoy-auth",
+		"\t$SYS.REQ.USER.INFO",
+		"$SYS.REQ.SERVER.PING",
 	} {
 		for _, p := range []natsgrant.Permissions{
 			{Publish: []string{"_INBOX.>", entry}},
 			{Subscribe: []string{"notifications.envoy.deliver.ses_a", entry}},
+			{Publish: []string{"_INBOX.>", userInfo, entry}},
+			{Publish: []string{userInfo}, Subscribe: []string{"_INBOX_envoy.catchup.a.>", entry}},
 		} {
 			got, found := natsgrant.NamesSystemSubject(p)
 			require.True(t, found, "%q in %v", entry, p)
 			require.Equal(t, entry, got)
 		}
 	}
+	for _, p := range []natsgrant.Permissions{
+		{Subscribe: []string{"_INBOX_envoy.catchup.a.>", userInfo}},
+		{Publish: []string{userInfo}, Subscribe: []string{"_INBOX_envoy.catchup.a.>", userInfo}},
+	} {
+		got, found := natsgrant.NamesSystemSubject(p)
+		require.True(t, found, "a subscribe on %s in %v", userInfo, p)
+		require.Equal(t, userInfo, got)
+	}
+	answer := natsgrant.Permissions{
+		Publish:   []string{"envoy.live.session.>", userInfo},
+		Subscribe: []string{"_INBOX_envoy.catchup.a.>"},
+	}
+	entry, found := natsgrant.NamesSystemSubject(answer)
+	require.False(t, found, "the publish of %s alone names %q", userInfo, entry)
 	grants := grantTable(t)
 	grants["KVWrite"] = natsgrant.Permissions{Publish: natsgrant.KVWrite(bus.InterestBucket)}
 	for name, grant := range grants {
 		require.NotEmpty(t, slices.Concat(grant.Publish, grant.Subscribe), name)
 		entry, found := natsgrant.NamesSystemSubject(grant)
 		require.False(t, found, "%s names %q", name, entry)
+		require.NotContains(t, grant.Publish, userInfo, name)
 	}
 }
 

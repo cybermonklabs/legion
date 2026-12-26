@@ -1,0 +1,15 @@
+Control recovery-replays-settled-writer: a settled writer whose entire range survived the restore
+still adds its context to the rebuild. It must fail the settled-drain row:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestASettledDrainBeforeTheSnapshotReplaysNothing$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/point_recovery.go
++++ b/packages/envoy/internal/fanout/store/point_recovery.go
+@@ -256,7 +256,7 @@
+ 				continue
+ 			}
+ 			through = 0
+-		} else if !value.WriterSettledAt.IsZero() && *value.WriterLastSeq <= through {
++		} else if false && !value.WriterSettledAt.IsZero() && *value.WriterLastSeq <= through {
+ 			continue
+ 		}
+ 		start, connected := r.Chain.Map(value.WriterStreamID, *value.WriterStartSeq)

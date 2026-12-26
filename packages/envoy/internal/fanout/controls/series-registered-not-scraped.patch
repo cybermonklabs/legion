@@ -1,0 +1,18 @@
+Control series-registered-not-scraped of fanout-v-ops-replay: the hold gauges and the standing-mark
+series are registered on a registry that /metrics does not serve, so the replica registers four
+series it never scrapes.
+It must fail TestEverySeriesIsRegisteredAndScraped:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestEverySeriesIsRegisteredAndScraped$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/holdgauges.go
++++ b/packages/envoy/internal/fanout/service/holdgauges.go
+@@ -9,7 +9,8 @@
+ )
+ 
+ func (s *Service) registerHoldGauges() {
+-	s.registry.NewGaugeGroupFunc([]metrics.GaugeFamily{
++	// Control series-registered-not-scraped: a registry /metrics does not serve.
++	metrics.New().NewGaugeGroupFunc([]metrics.GaugeFamily{
+ 		{Name: native.FanoutHoldSecondsSeries, Help: "Seconds of the longest session hold over the held sessions of the replica's partitions that have presence or a standing mark, from the hold's hold_at; 0 with none."},
+ 		{Name: native.FanoutHoldOldestAgeSeries, Help: "Seconds since the stored time of the oldest source a hold position names over the held sessions of the replica's partitions that have presence or a standing mark; 0 with none."},
+ 		{Name: listenerwire.FanoutStandingMarksSeries, Help: "Standing marks, as the replica's standing-mark reader lists them; not exported while the reader fails."},

@@ -1,0 +1,12 @@
+Control no-gap-marker-count: stream_replaced has no count term in the mailbox marker inventory.
+It must fail TestEveryPersistedFanoutKindHasACapacityTerm:
+  go -C packages/envoy test -tags natslive -count=1 -timeout=150s -run '^TestEveryPersistedFanoutKindHasACapacityTerm$' ./topology
+
+--- a/packages/envoy/topology/fixed_infra-8633.go
++++ b/packages/envoy/topology/fixed_infra-8633.go
+@@ -227,5 +227,4 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
+ 				native.MarkerTerm:                FanoutPerOwnerTermMailbox,
+ 				native.GapKindRepositoryWithheld: FanoutPerGapMarker,
+ 				native.GapKindRetention:          FanoutPerGapMarker,
+-				native.GapKindStreamReplaced:     FanoutPerGapMarker,
+ 			},

@@ -1,0 +1,15 @@
+Control hub-rule-label-list-alone labels any patched list as listed_build.
+It must fail the named assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestEachHubRuleHasItsLabel$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/hub.go
++++ b/packages/envoy/internal/fanout/service/hub.go
+@@ -32,7 +32,7 @@
+ 		return "hold"
+ 	case rule.Minimum != "":
+ 		return "minimum"
+-	case rule.General && len(rule.Patched) > 0:
++	case len(rule.Patched) > 0:
+ 		return "listed_build"
+ 	default:
+ 		return "none"

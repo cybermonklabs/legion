@@ -1,0 +1,16 @@
+Control hold-gauge-other-name of fanout-v-ops-replay: the first hold gauge is registered under
+another name than the one #9133 declares.
+It must fail TestTheHoldGaugesReadTheLongestHoldOverHeldSessionsWithPresence:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheHoldGaugesReadTheLongestHoldOverHeldSessionsWithPresence$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/holdgauges.go
++++ b/packages/envoy/internal/fanout/service/holdgauges.go
+@@ -10,7 +10,7 @@
+ 
+ func (s *Service) registerHoldGauges() {
+ 	s.registry.NewGaugeGroupFunc([]metrics.GaugeFamily{
+-		{Name: native.FanoutHoldSecondsSeries, Help: "Seconds of the longest session hold over the held sessions of the replica's partitions that have presence or a standing mark, from the hold's hold_at; 0 with none."},
++		{Name: native.FanoutHoldSecondsSeries + "_longest" /* Control hold-gauge-other-name. */, Help: "Seconds of the longest session hold over the held sessions of the replica's partitions that have presence or a standing mark, from the hold's hold_at; 0 with none."},
+ 		{Name: native.FanoutHoldOldestAgeSeries, Help: "Seconds since the stored time of the oldest source a hold position names over the held sessions of the replica's partitions that have presence or a standing mark; 0 with none."},
+ 		{Name: listenerwire.FanoutStandingMarksSeries, Help: "Standing marks, as the replica's standing-mark reader lists them; not exported while the reader fails."},
+ 		{Name: listenerwire.FanoutStandingMarkOldestAgeSeries, Help: "Seconds since the oldest standing mark's marked_at, 0 with none; not exported while the reader fails."},

@@ -1,0 +1,16 @@
+Control router-run-end-keeps-renewing of fanout-v-engine: a router's run that ends with an error
+that stopped nothing leaves its slot's owner renewing its liveness, so no other replica takes the
+router.
+It must fail TestARouterWhoseRunEndsWithAnErrorStopsAndAnotherReplicaTakesTheRouter:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARouterWhoseRunEndsWithAnErrorStopsAndAnotherReplicaTakesTheRouter$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/router/route.go
++++ b/packages/envoy/internal/fanout/router/route.go
+@@ -605,7 +605,3 @@ func (r *Router) Run(ctx context.Context) error {
+ 	err := r.run(ctx)
+-	if err != nil && ctx.Err() == nil && r.owner.Err() == nil {
+-		r.log.Warn("the router's run ended; its slot's owner stops, and another replica takes the router once its liveness ages out", "error", err)
+-		_ = r.owner.Abandon(err)
+-	}
+ 	return err
+ }

@@ -77,7 +77,6 @@ func (brokenStdout) Write([]byte) (int, error) {
 	return 0, errors.New("write /dev/stdout: bad file descriptor")
 }
 
-// If this test fails because it is brittle, delete it.
 func TestVersionItCannotPrintExitsOne(t *testing.T) {
 	var stderr bytes.Buffer
 	if code := run(context.Background(), []string{"--version"}, brokenStdout{}, &stderr, noStore(t), noHub(t)); code != 1 {
@@ -105,7 +104,6 @@ func TestVersionStandsAlone(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestHelpNamesVersion(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, noStore(t), noHub(t)); code != 0 {
@@ -131,7 +129,6 @@ func TestHelpNamesVersion(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheCommandKnowsBothStores(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{"seed", "check", "--store", "elsewhere", "--name", "example"}, &stdout, &stderr, stores, noHub(t))
@@ -160,7 +157,6 @@ func TestRoutesOpensTheHubItIsGiven(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestRenderPrintsToStdout(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	args := []string{"render", "metric-filters", "--component", "nats-service", "--metric-namespace", "example/NATS",
@@ -196,7 +192,6 @@ authorization {
 no_auth_user: "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5"
 ' > /tmp/n.conf; exec nats-server --config /tmp/n.conf -js`
 
-// If this test fails because it is brittle, delete it.
 func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 	render := func(t *testing.T, authorization string) (string, string, int) {
 		t.Helper()

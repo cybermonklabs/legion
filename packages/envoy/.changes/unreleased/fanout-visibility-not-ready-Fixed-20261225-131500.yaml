@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Partition 0's authority pass reads a project's visibility again when Dispatch answers 503
+  VISIBILITY_NOT_READY with a Retry-After of at most 2 s, as a starting or restored Dispatch does
+  while it raises every project's visibility revision: once the wait has passed, within the read's
+  own bound and before the pass is due again, rather than naming no visibility for that project
+  until the next pass. A second such answer, or one whose wait would take the pass past its due
+  time, fails the read as before, and every other refusal is still not read again.
+time: 2026-12-25T13:15:00Z
+custom:
+  Issue: INFRA-8633

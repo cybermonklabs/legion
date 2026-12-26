@@ -1,0 +1,16 @@
+Control held-unread-purges-record-debt of fanout-v-engine: an ended unread hold purges its
+context key even when registration identity, writer state or an owed rebuild end phase remains.
+It must fail TestAnEndedUnreadHoldPurgesNoRegistrationWriterOrRebuildDebt:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 60s -run '^TestAnEndedUnreadHoldPurgesNoRegistrationWriterOrRebuildDebt$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/state.go
++++ b/packages/envoy/internal/fanout/scan/state.go
+@@ -243,7 +243,4 @@
+ func heldUnread(v listenerwire.FanoutContextState) bool {
+ 	return v.Status == "" && v.Change == "" && v.Cut == nil && v.Revision == nil && v.Epoch == nil && v.Parts == nil &&
+-		len(v.Accepted) == 0 && len(v.Follows) == 0 && v.CutStreamID == "" && v.RegistrationOrigin == "" && v.RegistrationRevision == nil && v.RetiredSeq == nil &&
+-		v.WriterKind == "" && v.WriterStreamID == "" && v.WriterStartSeq == nil && v.WriterMailboxStreamID == "" &&
+-		v.WriterFirstSeq == nil && v.WriterLastSeq == nil && v.WriterSettledAt.IsZero() &&
+-		v.RebuildEndStreamID == "" && v.RebuildEndSeq == nil && len(v.RebuildEndRecoveryIDs) == 0 && len(v.Unknown) == 0
++		len(v.Accepted) == 0 && len(v.Follows) == 0 && v.CutStreamID == "" && v.RetiredSeq == nil && len(v.Unknown) == 0
+ }

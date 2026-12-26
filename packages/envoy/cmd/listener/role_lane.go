@@ -46,7 +46,7 @@ func newRoleForwarder(cfg listenerDeliveryHandlerConfig) *roleForwarder {
 func (f roleForward) forwarded() contracts.Envelope {
 	forwarded := f.item
 	forwarded.DedupeKey = contracts.RoleForwardDedupeKey(f.item, f.sessionID)
-	forwarded.HolderEpoch = envelopeHolderEpoch(f.holderEpoch)
+	stampClaimEpoch(&forwarded, f.holderEpoch)
 	return forwarded
 }
 
@@ -56,6 +56,15 @@ func envelopeHolderEpoch(epoch uint64) *int64 {
 	}
 	value := int64(epoch)
 	return &value
+}
+
+func stampClaimEpoch(item *contracts.Envelope, epoch uint64) {
+	item.HolderEpoch = envelopeHolderEpoch(epoch)
+	item.HolderGeneration = nil
+}
+
+func dropEpoch(item *contracts.Envelope) {
+	item.HolderEpoch, item.HolderGeneration = nil, nil
 }
 
 func (f roleForward) msgID(subject string) string {

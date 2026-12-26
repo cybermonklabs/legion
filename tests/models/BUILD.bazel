@@ -23,6 +23,8 @@ _CATALOG_READS = [
 
 _CATALOG_VALIDATION_READS = _CATALOG_READS + [
     "//:go_work",
+    "//packages/envoy/cmd/fanout:go_files",
+    "//packages/envoy/internal/fanout:tree",
     "//packages/envoy/internal/mergestate:go_files",
     "//packages/envoy/internal/store:go_files",
     "//packages/envoy/listenerwire/native:go_files",
@@ -40,6 +42,8 @@ filegroup(
 
 _MANIFEST_READS = _CATALOG_READS + [
     "//:go_work",
+    "//packages/envoy/cmd/fanout:all_files",
+    "//packages/envoy/internal/fanout:tree",
     "//packages/envoy/internal/mergestate:all_files",
     "//packages/envoy/internal/store:all_files",
     "//packages/envoy/listenerwire/native:all_files",
@@ -149,8 +153,16 @@ exports_files(
         "delivery-promise/delivery_promise.qnt",
     ],
     visibility = [
+        "//packages/envoy/internal/fanout/replay:__pkg__",
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "delivery_promise_rows",
+    srcs = glob(["delivery-promise/rows/*.qnt"]),
+    visibility = ["//packages/envoy/internal/fanout/replay:__pkg__"],
 )
 
 # keep

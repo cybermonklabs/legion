@@ -1,0 +1,17 @@
+Control wake-private-on-public-lane of fanout-v-ops-replay: a private project's wake goes on its
+public lane, not private.<project>.notifications.legion.<token>.wake.
+It must fail TestAPrivateProjectWakesOnlyOnItsPrivateLaneWithItsSubject:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAPrivateProjectWakesOnlyOnItsPrivateLaneWithItsSubject$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/wake.go
++++ b/packages/envoy/internal/fanout/scan/wake.go
+@@ -130,6 +130,8 @@
+ func (p *Partition) sendWake(ctx context.Context, session, project string, kind listenerwire.FanoutWakeKind, topic string, source protocol.Position) error {
+ 	visibility := p.core.VisibilityAt(project, p.clock.Now())
+-	subject, err := listenerwire.ProjectWakeSubject(project, visibility != native.ProjectVisibilityPublic)
++	// Control wake-private-on-public-lane: every project's wake goes on its public lane.
++	_ = visibility != native.ProjectVisibilityPublic
++	subject, err := listenerwire.ProjectWakeSubject(project, false)
+ 	if err != nil {
+ 		return err
+ 	}

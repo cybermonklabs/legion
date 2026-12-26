@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A fan-out contender reads its partition's owner key at envoy_fanout's leader
+  (`bus.ReadSubjectMessage`) rather than through the bucket's direct get, which any copy answers,
+  so a copy behind the key's last write no longer answers the takeover a revision that its
+  compare-and-set is refused at, spending one of its five attempts. A delete or purge marker reads
+  as no key, and the takeover creates the key over it at the marker's sequence; a key the leader
+  lists and cannot read answers unavailable (`store.ErrKeyUnavailable`) and writes nothing.
+time: 2026-12-21T13:06:19Z
+custom:
+  Issue: INFRA-8633

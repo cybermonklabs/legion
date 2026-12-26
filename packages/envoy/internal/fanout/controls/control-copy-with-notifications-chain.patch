@@ -1,0 +1,18 @@
+Control control-copy-with-notifications-chain of fanout-v-engine: each pass copy takes
+ENVOY_NOTIFICATIONS' chain fields, its predecessor_seq naming the writer's tip on that stream's pass subject.
+It must fail the chain row, TestTheChainDecodesAfterATakeoverRepairsALead, and every row's decode read:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestTheChainDecodesAfterATakeoverRepairsALead|TestEachPassIsStoredInTheControlStoreBeforeTheNotificationsStream)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -127,7 +127,9 @@
+ 			return err
+ 		}
+ 	}
+-	rec.PredecessorSeq = a.controlTip
++	// Control control-copy-with-notifications-chain: the copy takes ENVOY_NOTIFICATIONS' chain
++	// fields, naming the writer's tip on that stream's pass subject.
++	rec.PredecessorSeq = a.tips[native.AuthorityPassSubject]
+ 	body, err := listenerwire.EncodeCatchup(rec)
+ 	if err != nil {
+ 		return err

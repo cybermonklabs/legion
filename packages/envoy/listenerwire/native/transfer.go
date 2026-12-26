@@ -91,7 +91,7 @@ func TransferTkey(sid, transferID string) (string, error) {
 	if err := checkTransferID(transferID); err != nil {
 		return "", err
 	}
-	return textDigest(TransferKeyTag, sid, transferID)
+	return TextDigest(TransferKeyTag, sid, transferID)
 }
 
 func TransferTopicKey(sid, transferID, topic string) (string, error) {
@@ -112,7 +112,7 @@ func TransferTopicKeySubject(sid, transferID, topic string) (string, error) {
 
 func DecodeTransferTopic(value []byte, topic string) (string, error) {
 	subject := string(value)
-	if !validFollowedSubject(subject) {
+	if !ValidFollowedSubject(subject) {
 		return "", fmt.Errorf("native: transfer topic: %q is not a followed subject", subject)
 	}
 	if digest, err := TopicDigest(subject); err != nil || digest != topic {
@@ -266,7 +266,7 @@ func decodeTransferTopics(r *recordReader) []string {
 	seen := make(map[string]struct{}, len(values))
 	for i, value := range values {
 		var topic string
-		if isJSONNull(value) || json.Unmarshal(value, &topic) != nil || !isDigestHex(topic) {
+		if IsJSONNull(value) || json.Unmarshal(value, &topic) != nil || !isDigestHex(topic) {
 			r.fail("topics[%d] is not a topic digest of 64 lowercase hexadecimal characters", i)
 			return nil
 		}
@@ -280,7 +280,7 @@ func decodeTransferTopics(r *recordReader) []string {
 	return topics
 }
 
-func validFollowedSubject(subject string) bool {
+func ValidFollowedSubject(subject string) bool {
 	if !strings.HasPrefix(subject, "notifications.") || len(subject) > SubjectMaxBytes || !utf8.ValidString(subject) {
 		return false
 	}

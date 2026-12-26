@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Native replay attributes a failed cluster startup to its trace while keeping pooled
+  clusters alive until all of the arm's traces finish. The action inventory uses the
+  shared model-root lookup in Bazel runfiles.
+time: 2026-12-26T11:23:00Z
+custom:
+    Issue: INFRA-8633

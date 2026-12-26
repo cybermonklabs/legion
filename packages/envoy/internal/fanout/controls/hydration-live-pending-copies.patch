@@ -1,0 +1,7 @@
+Control hydration-live-pending-copies treats a replay-only context as current copy authority.
+It must fail TestIncompleteLiveReconstructionNeitherCopiesNorRetires at its copy eligibility assertion.
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -108 +108 @@
+-	return st.Status == listenerwire.FanoutContextStatusRegistered && !st.Unhydrated && !st.LivePending && seq > st.Cut
++	return st.Status == listenerwire.FanoutContextStatusRegistered && !st.Unhydrated && seq > st.Cut

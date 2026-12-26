@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  After a restore of ENVOY_NOTIFICATIONS, the stream_replaced gap marker a fan-out rebuild stores in
+  each mailbox names the identity the restore gave the stream, as the ENVOY_MAILBOXES marker already
+  does, not the identity it replaced. A second restore during the first one's rebuild, with no
+  commit between them, now gives its marker another id than the first's, so the second marker lands
+  and the session learns of the second gap; before, both markers took one id and the second was
+  answered as a duplicate and never stored. An open rebuild may now hold a retention gap and a
+  stream_replaced gap of one stream identity together.
+time: 2026-12-25T14:30:00Z
+custom:
+  Issue: INFRA-8633

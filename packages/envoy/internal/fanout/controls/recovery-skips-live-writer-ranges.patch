@@ -1,0 +1,15 @@
+Control recovery-skips-live-writer-ranges: in-place recovery selects contexts only from the last
+committed state and ignores its live writer ranges. It must fail the live-writer diagnostic row:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAnInPlaceRestoreLogsItsLiveWriterAddedContext$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/rebuild_context.go
++++ b/packages/envoy/internal/fanout/scan/rebuild_context.go
+@@ -15,7 +15,7 @@
+ 
+ func (p *Partition) prepareContextReplays(rec *store.Recovery) {
+ 	values := maps.Clone(p.saved.contexts)
+-	for key, record := range p.writers {
++	for key, record := range map[protocol.ContextKey]writerRecord{} {
+ 		value := values[key]
+ 		start, first, last := record.start.Seq, record.first, record.last
+ 		value.WriterKind, value.WriterStreamID, value.WriterStartSeq = record.kind, record.start.StreamID, &start

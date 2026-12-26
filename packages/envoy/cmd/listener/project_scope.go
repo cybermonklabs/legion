@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/githubevent"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -400,7 +401,7 @@ func edgeTopicRule(sessionID string, projects []string, topic string) (reason, o
 	case ownAgentSubject(sessionID, projects, topic):
 		return "", "", ""
 	case strings.HasPrefix(topic, contracts.GithubTopicPrefix):
-		if owner, name, single := githubSubjectRepository(topic); single {
+		if owner, name, single := githubevent.SubjectRepository(topic); single {
 			return "", owner, name
 		}
 		return edgeRepositoryNotInProject, "", ""
@@ -764,7 +765,7 @@ func pruneEdgeInterests(ctx context.Context, d *listenerDeps, machineID string) 
 			if !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
 				continue
 			}
-			if owner, name, single := githubSubjectRepository(topic); !single || !repositoryAmong(repositories, owner, name) {
+			if owner, name, single := githubevent.SubjectRepository(topic); !single || !repositoryAmong(repositories, owner, name) {
 				leaving = append(leaving, topic)
 			}
 		}

@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+# gazelle:build_tags natslive
+
+go_test(
+    name = "fenceproof_test",
+    srcs = [
+        "fenceproof_live_test.go",
+        "rig_live_test.go",
+    ],
+    # Its cluster is three HubImage containers, the clustered hub's server, which the test legs
+    # pull with the test container images; it reaches the runner's Docker outside the sandbox.
+    deadline = 600,  # keep
+    env = {"ENVOY_FANOUT_TEST_CLUSTER": "image"},  # keep
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],  # keep
+    tagged = "natslive",  # keep
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/protocol",
+        "//packages/envoy/internal/fanout/router",
+        "//packages/envoy/internal/fanout/scan",
+        "//packages/envoy/internal/fanout/store",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsversion",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)

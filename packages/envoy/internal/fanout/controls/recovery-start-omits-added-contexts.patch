@@ -1,0 +1,16 @@
+Control recovery-start-omits-added-contexts: the start diagnostic discards the selected contexts,
+including a live uncommitted writer during in-place recovery. It must fail both scan rows:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestARestoreRecoversDrainCopiesBelowItsGlobalPoint$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAnInPlaceRestoreLogsItsLiveWriterAddedContext$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/point_recovery.go
++++ b/packages/envoy/internal/fanout/store/point_recovery.go
+@@ -50,7 +50,7 @@
+ 	if start == nil || start.logged {
+ 		return
+ 	}
+-	added := append([]ContextReplay{}, plans...)
++	added := []ContextReplay{}
+ 	attrs := []any{
+ 		"partition", start.partition, "restored_through", start.restoredThrough,
+ 		"point", start.point, "source_stream_id", r.After.StreamID, "source_start", r.After.Seq,

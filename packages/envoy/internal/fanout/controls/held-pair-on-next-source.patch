@@ -1,0 +1,20 @@
+Control held-pair-on-next-source of f-resolver (8): a hold counts toward the checkpoint's held pair
+until dropJoined removes it after the batch that ends the hold, so that batch still names the hold
+and only the next batch drops the pair.
+It must fail TestAHoldThatEndsOnAQuietStreamRewritesTheCheckpointsHeldPair:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAHoldThatEndsOnAQuietStreamRewritesTheCheckpointsHeldPair$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -682,9 +682,8 @@ func (p *Partition) lowestHeld(through uint64) (protocol.Position, bool) {
+ 	found := false
+ 	for _, sid := range slices.Sorted(maps.Keys(p.holds)) {
+ 		h := p.holds[sid]
+-		if h.caughtUp && through >= h.joinedAt {
+-			continue
+-		}
++		// Control held-pair-on-next-source: a hold counts until dropJoined removes it after the
++		// batch that ends it, so only the next batch drops the pair.
+ 		if position, ok := h.position(); ok && (!found || position.Seq < low.Seq) {
+ 			low, found = position, true
+ 		}

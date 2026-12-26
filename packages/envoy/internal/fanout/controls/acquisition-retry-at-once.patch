@@ -1,0 +1,20 @@
+Control acquisition-retry-at-once of the copy-fence backoff: an arm attempts a slot again at its
+next liveness round after each attempt that stored its copy fence and made no owner, however many
+failed before, so a slot that fails at every attempt stores a copy-fence version each round, about
+3,600 an hour, where the backoff allows 20.
+It must fail TestAcquisitionRetryWaits, and TestAFailingAcquisitionStoresCopyFenceVersionsOnlyAsItsBackoffAllows in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 60s -run '^TestAcquisitionRetryWaits$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAFailingAcquisitionStoresCopyFenceVersionsOnlyAsItsBackoffAllows$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/scan/acquire_retry.go
++++ b/packages/envoy/internal/fanout/scan/acquire_retry.go
+@@ -72,7 +72,8 @@
+ 		}
+ 		wait = min(wait, AcquisitionFastWaitMax)
+ 	}
+-	s.next = attempted.Add(wait)
++	// Control acquisition-retry-at-once: the next attempt waits for nothing.
++	s.next = attempted
+ 	r.slots[slot] = s
+ 	return s.next
+ }

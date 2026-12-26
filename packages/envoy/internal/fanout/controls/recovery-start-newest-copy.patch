@@ -1,0 +1,46 @@
+Control recovery-start-newest-copy: a mailbox restore takes its start from the source of its
+newest kept copy rather than its newest qualifying recovery point.
+It must fail the point-start, fallback and out-of-order walk rows:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAMailboxRestoreStartsAtItsNewestQualifyingRecoveryPoint$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestARestoreBeforeEveryRecoveryPointWarnsAndStartsAtTheRetentionFloor$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestTheMailboxWalkKeepsOutOfOrderCopiesBelowTheNewestCopy$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/point_recovery.go
++++ b/packages/envoy/internal/fanout/store/point_recovery.go
+@@ -71,4 +71,7 @@
+ func (w *CopyWriter) recoveryPoint(ctx context.Context, source listenerwire.RecoveryChain, links []listenerwire.RecoveryLink, floor uint64, decision *recoveryStart) (uint64, uint64, error) {
++	if true {
++		return w.newestCopyStart(ctx, source, links[0].RestoredThrough, floor)
++	}
+ 	identities := map[string]string{identityToken(source.Identity): source.Identity}
+ 	for _, link := range source.Links() {
+ 		identities[identityToken(link.From)] = link.From
+@@ -310,4 +313,28 @@
+ 			delete(w.contextHeld, mailbox)
+ 		}
+ 	}
+ }
++
++func (w *CopyWriter) newestCopyStart(ctx context.Context, source listenerwire.RecoveryChain, through, floor uint64) (uint64, uint64, error) {
++	start := floor
++	fence := native.MailboxFenceSubject(uint64(w.owner.cfg.Partition))
++	for next := uint64(1); next <= through; {
++		msg, err := w.client.NextBySubject(ctx, native.MailboxStream, native.SessionMailboxPrefix+">", next)
++		if errors.Is(err, bus.ErrNoMessage) {
++			break
++		}
++		if err != nil {
++			return 0, 0, err
++		}
++		if msg.Sequence > through {
++			break
++		}
++		if copy, ok := partitionCopy(msg, fence); ok {
++			if mapped, connected := source.Map(copy.source.StreamID, copy.source.Seq); connected && mapped > 0 {
++				start = mapped - 1
++			}
++		}
++		next = msg.Sequence + 1
++	}
++	return start, 1, nil
++}

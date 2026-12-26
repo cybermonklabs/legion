@@ -1,0 +1,31 @@
+Control one-account-heads of fanout-v-eligibility, case (m7): fan-out's head-record adapter reads
+each head's Nats-Stream-Source in the one-account form alone, under no API prefix, so no head the
+source stored across accounts after the restore into the Store account is a record, and the new
+registration gets no copy.
+It must fail TestEveryHeadOfARestoreIntoTheStoreAccountIsARecordOfItsEpoch:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryHeadOfARestoreIntoTheStoreAccountIsARecordOfItsEpoch$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/store/heads.go
++++ b/packages/envoy/internal/fanout/store/heads.go
+@@ -176,16 +176,17 @@
+ 		return SourcedHead{}, false, nil
+ 	}
+ 	value := hdr.Get(streamSourceHeader)
+-	prefix, err := h.sourcePrefix(ctx, false)
++	// Control one-account-heads: a head is read in the one-account form alone, under no prefix.
++	_, err := h.sourcePrefix(ctx, false)
+ 	if err != nil {
+ 		return SourcedHead{}, false, err
+ 	}
+-	origin, ok := contextstate.ReadSourceOrigin(value, ContextRecordsStream, prefix)
++	origin, ok := contextstate.ReadSourceOrigin(value, ContextRecordsStream, "")
+ 	if !ok {
+-		if prefix, err = h.sourcePrefix(ctx, true); err != nil {
++		if _, err = h.sourcePrefix(ctx, true); err != nil {
+ 			return SourcedHead{}, false, err
+ 		}
+-		origin, ok = contextstate.ReadSourceOrigin(value, ContextRecordsStream, prefix)
++		origin, ok = contextstate.ReadSourceOrigin(value, ContextRecordsStream, "")
+ 	}
+ 	if !ok || origin.ConsumerHash == "" {
+ 		return SourcedHead{}, false, nil

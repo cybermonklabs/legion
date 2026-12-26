@@ -1,0 +1,23 @@
+Control end-marker-after-gap: the rebuild stores the end-phase registration markers straight after its gap
+markers, at its start, before the copies it decides again and before it passes its boundary.
+It must fail TestAMailboxRestoreOlderThanTheCheckpointRebuildsEveryMissingCopyThenRebuildComplete and
+TestASecondRestoreBeforeTheBoundaryReplacesTheOpenRebuild (a mailbox gets the first restore's end-phase marker):
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAMailboxRestoreOlderThanTheCheckpointRebuildsEveryMissingCopyThenRebuildComplete$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestASecondRestoreBeforeTheBoundaryReplacesTheOpenRebuild$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -703,6 +703,13 @@
+ 		}
+ 	}
+ 	w.setHeld(rec.held, rec.owning())
++	if markers, _, _, err := endPhaseMarkers(arm, EndPhase{Boundary: protocol.Position{StreamID: rec.Chain.Identity, Seq: rec.Through}, RecoveryIDs: rec.recoveryIDs()}); err == nil {
++		for _, m := range markers {
++			if _, err := w.StoreMarker(ctx, m); err != nil {
++				return nil, err
++			}
++		}
++	}
+ 	if rec.above > 0 {
+ 		w.setRebuilt(rec.recoveryIDs())
+ 	}

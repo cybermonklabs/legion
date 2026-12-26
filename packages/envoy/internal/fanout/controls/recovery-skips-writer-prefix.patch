@@ -1,0 +1,15 @@
+Control recovery-skips-writer-prefix: writer records never add their context to a restore's
+replay, so a drain whose source lies below the global point loses its missing copies.
+It must fail the drain-prefix row:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestARestoreRecoversDrainCopiesBelowItsGlobalPoint$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/point_recovery.go
++++ b/packages/envoy/internal/fanout/store/point_recovery.go
+@@ -234,4 +234,7 @@
+ func (r *Recovery) ContextReplays(values map[protocol.ContextKey]listenerwire.FanoutContextState) []ContextReplay {
++	if true {
++		return nil
++	}
+ 	if r.mailbox == nil {
+ 		return nil
+ 	}

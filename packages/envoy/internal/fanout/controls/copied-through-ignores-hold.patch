@@ -1,0 +1,15 @@
+Control copied-through-ignores-hold: committed source progress passes even while a session's
+copies remain held at or below the requested sequence.
+It must fail TestCopiedThroughAnswersNotYetWhileASessionIsHeldAtOrBelowIt:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestCopiedThroughAnswersNotYetWhileASessionIsHeldAtOrBelowIt$' ./fanoutread/
+
+--- a/packages/envoy/fanoutread/read.go
++++ b/packages/envoy/fanoutread/read.go
+@@ -152,6 +152,6 @@
+ 		case checkpoint.SourceSeq < seq:
+ 			notYet("checkpoint " + subject + " has not reached the requested sequence")
+-		case checkHeld && checkpoint.LowestHeldSeq != nil && (checkpoint.LowestHeldStreamID != answer.NotificationsID || *checkpoint.LowestHeldSeq <= seq):
++		case false && checkHeld && checkpoint.LowestHeldSeq != nil && (checkpoint.LowestHeldStreamID != answer.NotificationsID || *checkpoint.LowestHeldSeq <= seq):
+ 			notYet("checkpoint " + subject + " keeps copies held at or below the requested sequence or under another identity")
+ 		}
+ 	}

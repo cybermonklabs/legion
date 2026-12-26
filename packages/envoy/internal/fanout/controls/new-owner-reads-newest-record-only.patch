@@ -1,0 +1,25 @@
+Control new-owner-reads-newest-record-only of fanout-v-eligibility: a new owner of partition 0 takes
+each project's line from the newest pass record alone, which names no visibility of a project whose
+read failed in its pass, so it writes that project below its last successful line.
+It must fail TestANewPartitionZeroOwnerKeepsEachProjectsFloor:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestANewPartitionZeroOwnerKeepsEachProjectsFloor$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/visibility.go
++++ b/packages/envoy/internal/fanout/store/visibility.go
+@@ -254,12 +254,8 @@
+ 		}
+ 		return len(wanted) == 0
+ 	}
+-	if take(newest.rec) {
+-		return nil
+-	}
+-	// passesBack hands stop only a pass record it has decoded.
+-	return c.passesBack(ctx, c.read[newest.seq], func(src protocol.Source) bool {
+-		link, err := passLink(src)
+-		return err == nil && take(link.Record)
+-	})
++	// Control new-owner-reads-newest-record-only: a new owner takes each project's line from the
++	// newest pass record alone.
++	take(newest.rec)
++	return nil
+ }

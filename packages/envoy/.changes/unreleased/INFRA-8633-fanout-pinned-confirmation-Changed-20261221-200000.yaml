@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Fan-out's registration confirmation makes every read and write of an attempt on the replica's
+  pinned connection (`store.PinnedClient`, given as `store.Config.Pinned` and `scan.Config.Pinned`),
+  a client dialled with `bus.WithoutReconnect()` and taken at the attempt's start. An attempt whose
+  connection ends answers `bus.ErrConnectionEnded`, beside `bus.ErrUnacknowledged` where its write
+  had no answer, and makes no call on a later connection; the source waits and is confirmed again.
+  The replica dials the replacement in the background once the connection has ended, once for each
+  drop. An owner whose configuration names no pinned connection confirms no registration: its
+  storage connection, which reconnects in place, never stands in for it. `fanoutproto` keeps a
+  pinned connection as its storage connection's identity, and `fanouttest.Users.KeepPinned` dials
+  one for each replica of a test, through that replica's own proxy.
+time: 2026-12-21T20:00:00Z
+custom:
+    Issue: INFRA-8633

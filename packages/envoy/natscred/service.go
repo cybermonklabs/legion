@@ -20,6 +20,11 @@ const ServiceUser = "service"
 
 const StepDownUser = "stepdown"
 
+const (
+	CatchupStoreUser  = "catchup-store"
+	CatchupAnswerUser = "catchup-answer"
+)
+
 const ClickHouseUser = "clickhouse"
 
 const ServiceRenewBefore = 10 * time.Minute
@@ -33,14 +38,14 @@ type TokenReader interface {
 }
 
 func Service(reader TokenReader) (nats.Option, Keeper) {
-	return serviceCredentialOf(reader, ServiceUser)
+	return ServiceAs(reader, ServiceUser)
 }
 
 func StepDown(reader TokenReader) (nats.Option, Keeper) {
-	return serviceCredentialOf(reader, StepDownUser)
+	return ServiceAs(reader, StepDownUser)
 }
 
-func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {
+func ServiceAs(reader TokenReader, user string) (nats.Option, Keeper) {
 	credential := &serviceCredential{user: user, reader: reader}
 	return allOf(nats.UserInfoHandler(credential.userInfo), nats.IgnoreAuthErrorAbort()), credential
 }
@@ -80,7 +85,7 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	defer stop()
 	for {
 		presented := c.token()
-		expiry, err := expiryOf(presented)
+		expiry, err := Expiry(presented)
 		wait := servicePoll
 		if err == nil {
 			wait = expiry.Add(-ServiceRenewBefore).Sub(c.clk().Now())
@@ -110,7 +115,7 @@ func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, prese
 	cutoff := expiry.Add(-serviceProbeCutoff)
 	for c.clk().Now().Before(cutoff) && c.token() == presented {
 		if token, err := c.reader.Read(); err == nil {
-			if later, err := expiryOf(token); err == nil && later.After(expiry) && probe(nc, c.user, token) == nil {
+			if later, err := Expiry(token); err == nil && later.After(expiry) && probe(nc, c.user, token) == nil {
 				return true, true
 			}
 		}

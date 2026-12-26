@@ -1,0 +1,19 @@
+Control witness-not-written of f-resolver part (6): a partition owner that gets the result for a
+confirmed registration from the resolver's third or fourth row acts on that pair with no witness
+record.
+It must fail TestAThirdRowPairOfAConfirmedRegistrationIsWrittenAsItsWitness:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAThirdRowPairOfAConfirmedRegistrationIsWrittenAsItsWitness$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1834,6 +1834,10 @@
+ }
+ 
+ func (p *Partition) writeWitness(ctx context.Context, cls protocol.Classification, rec protocol.ContextRecord) error {
++	// Control witness-not-written: the owner acts on a third or fourth row pair with no witness.
++	if ctx != nil {
++		return nil
++	}
+ 	r := rec.Resolution
+ 	if r == nil || r.Outcome != listenerwire.CatchupResolutionPair || r.Pair == nil || r.Row != 3 && r.Row != 4 {
+ 		return nil

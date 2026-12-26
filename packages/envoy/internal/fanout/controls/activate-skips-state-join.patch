@@ -1,0 +1,22 @@
+Control activate-skips-state-join of fanout-v-engine: Activate writes the owner key active and
+returns the owner without waiting for the raw-state branch, so an owner activates before its
+snapshot is read.
+It must fail TestRawStateReadAndFenceInstallsOverlapAndJoin:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 150s -run '^TestRawStateReadAndFenceInstallsOverlapAndJoin$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/contender.go
++++ b/packages/envoy/internal/fanout/store/contender.go
+@@ -409,12 +409,7 @@
+ 	if c.stateRead == nil {
+ 		return refused(errors.New("no raw state read started"))
+ 	}
+-	select {
+-	case <-ctx.Done():
+-		c.Close()
+-		return refused(ctx.Err())
+-	case <-c.stateRead.done:
+-	}
++	// Control activate-skips-state-join: activation goes on without waiting for the raw-state branch.
+ 	if c.stateRead.err != nil {
+ 		return refused(c.stateRead.err)
+ 	}

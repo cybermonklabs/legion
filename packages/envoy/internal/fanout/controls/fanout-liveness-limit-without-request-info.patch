@@ -1,0 +1,20 @@
+Control fanout-liveness-limit-without-request-info: envoy_fanout_liveness's value limit is the
+liveness record's encoded maximum and the header block of the compare-and-set by which an owner
+renews its key, 361 bytes, without RequestInfoHeaderMaxBytes, the Nats-Request-Info line that
+fan-out's write gains as it crosses the fan-out account's service import into the store account and
+that nats-server v2.15.4 counts against a three-copy stream's max_msg_size before it removes it, so
+the stream refuses a renewal of the largest liveness record with err_code 10054.
+It must fail the envoy_fanout_liveness case of TestEachFanoutBucketStoresItsLargestValueUnderItsWritesHeaderAtItsLimit:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestEachFanoutBucketStoresItsLargestValueUnderItsWritesHeaderAtItsLimit$/^envoy_fanout_liveness$' ./topology/
+
+--- a/packages/envoy/topology/fixed_infra-8633.go
++++ b/packages/envoy/topology/fixed_infra-8633.go
+@@ -98,7 +98,7 @@
+ 			Bucket:       FanoutLivenessBucket,
+ 			History:      1,
+ 			TTL:          fanoutLivenessAge,
+-			MaxValueSize: int32(listenerwire.FanoutLivenessMaxBytes + fanoutLivenessHeaderBytes() + RequestInfoHeaderMaxBytes),
++			MaxValueSize: int32(listenerwire.FanoutLivenessMaxBytes + fanoutLivenessHeaderBytes()), // Control fanout-liveness-limit-without-request-info: the old limit, without the import's line.
+ 			Storage:      nats.FileStorage,
+ 			Replicas:     3,
+ 		},

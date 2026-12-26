@@ -1,0 +1,26 @@
+Control context-replay-session-wide: a context replay forks and joins its whole session,
+so it copies siblings and replaces their absence marks and retirement debt.
+It must fail the scoped replay and sibling-preservation rows:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 60s -run '^(TestAContextReplayCopiesOnlyItsContextAndClonesItsCheckpointInputs|TestJoiningAContextReplayPreservesSiblingAbsenceAndRetirementDebt|TestJoiningAReplayWithoutItsTargetDeletesOnlyThatContext)$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/hold.go
++++ b/packages/envoy/internal/fanout/protocol/hold.go
+@@ -88,5 +88,8 @@
+ // every copy and marker it owes is key's.
+ func (p *Partition) ForkContext(key ContextKey, applied Position) (*Partition, error) {
++	if key.Context != "" {
++		return p.ForkSession(key.Session, applied)
++	}
+ 	state := State{
+ 		Applied:   applied,
+ 		Contexts:  map[ContextKey]ContextState{},
+@@ -108,5 +111,9 @@
+ // unchanged. Where replay holds no state for key, key is removed.
+ func (p *Partition) JoinContext(key ContextKey, replay *Partition) {
++	if key.Context != "" {
++		p.JoinSession(key.Session, replay)
++		return
++	}
+ 	delete(p.state.Contexts, key)
+ 	delete(p.marks, key)
+ 	delete(p.owed, key)

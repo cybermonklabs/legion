@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The fan-out router's `Run` no longer waits for every confirmation of one source before it routes
+  the next. Each partition's copy steps go out on a lane of their own, in source order, each once
+  the owner has confirmed the one before, beside every other partition's, so after a takeover the
+  partitions of a lost replica resume together rather than one copy step apart. A lane holds at
+  most `scan.Config.Batch` copy steps its owner has not confirmed, and a full lane holds every later
+  source. The commit step still comes once each checkpoint interval, now while copy steps are in
+  flight: the router's checkpoint and acknowledgements pass a source only once every owner it
+  concerns has confirmed it and each source before it, and a commit step names the last source the
+  owner confirmed (`Route.After`). `CopyStep` still routes one source and returns once each owner
+  has confirmed it.
+time: 2026-12-21T01:00:00Z
+custom:
+    Issue: INFRA-8633

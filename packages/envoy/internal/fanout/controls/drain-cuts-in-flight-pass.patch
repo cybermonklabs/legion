@@ -1,0 +1,26 @@
+Control drain-cuts-in-flight-pass of fanout-v-engine: a drain ends the owner's intervals at once, which cuts
+partition 0's pass under way, instead of letting it end within the drain's bound: the cut write's unknown
+outcome stops the owner and the drain fails at its checkpoint commit.
+It must fail the drain row of each arm, TestADrainStartsNoNewPassAndLetsTheInFlightPassEnd/the_pass_ends_within_the_bound:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestADrainStartsNoNewPassAndLetsTheInFlightPassEnd$/^the_pass_ends_within_the_bound$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestADrainStartsNoNewPassAndLetsTheInFlightPassEnd$/^the_pass_ends_within_the_bound$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1060,13 +1060,9 @@
+ // liveness key out where it still names this owner, so another replica acquires the partition at
+ // once.
+ func (p *Partition) Drain(ctx context.Context) error {
+-	if p.passing != nil {
+-		select {
+-		case <-p.passing:
+-		case <-ctx.Done():
+-		}
+-		p.passing = nil
+-	}
++	// Control drain-cuts-in-flight-pass: the drain ends the owner's intervals at once, which cuts
++	// partition 0's pass under way instead of letting it end within the drain's bound.
++	p.passing = nil
+ 	p.Close()
+ 	<-p.halted
+ 	err := p.CommitStep(ctx)

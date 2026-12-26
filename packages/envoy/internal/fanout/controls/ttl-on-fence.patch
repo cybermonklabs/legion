@@ -1,0 +1,21 @@
+Control ttl-on-fence of fanout-v-engine: each mailbox-fence version carries the copies' Nats-TTL, so
+the fence leaves ENVOY_MAILBOXES with its copies.
+It must fail TestEverySessionCopyAndMarkerCarriesTheTTLAndFencesCarryNone:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestEverySessionCopyAndMarkerCarriesTheTTLAndFencesCarryNone$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/fence.go
++++ b/packages/envoy/internal/fanout/store/fence.go
+@@ -91,7 +91,12 @@
+ 			if err := h.mayServe(ctx); err != nil {
+ 				return 0, err
+ 			}
+-			return h.client.PublishIfLastSubjectSequence(ctx, f.Stream, bus.SubjectWrite{Subject: f.Subject, Data: body}, "", last)
++			msg := bus.SubjectWrite{Subject: f.Subject, Data: body}
++			// Control ttl-on-fence: a mailbox-fence version carries the copies' Nats-TTL.
++			if f.Stream == native.MailboxStream {
++				msg.Header = map[string][]string{native.HeaderNatsTTL: {native.FanoutCopyTTL}}
++			}
++			return h.client.PublishIfLastSubjectSequence(ctx, f.Stream, msg, "", last)
+ 		}
+ 		var seq uint64
+ 		write, cancel := context.WithTimeout(ctx, takeoverRequestWait)

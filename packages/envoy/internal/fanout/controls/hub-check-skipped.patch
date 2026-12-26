@@ -1,0 +1,16 @@
+Control hub-check-skipped never asks the real gate.
+It must fail the named assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAHubTheCheckRefusesStopsFanoutAndAReconnectChecksAgain$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/hub.go
++++ b/packages/envoy/internal/fanout/service/hub.go
+@@ -77,7 +77,8 @@
+ 	s.hub.check.Lock()
+ 	defer s.hub.check.Unlock()
+ 	gate, fresh := s.hubGate()
+-	err := gate.Serving(ctx)
++	_ = gate
++	var err error
+ 	if ctx.Err() != nil {
+ 		return ctx.Err()
+ 	}

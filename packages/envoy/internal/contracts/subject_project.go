@@ -13,6 +13,8 @@ const (
 	keptPrefix      = "notifications.envoy.kept."
 )
 
+const KeptSessionSubjectPrefix = keptPrefix + "session."
+
 var projectKey = regexp.MustCompile(ProjectKeyPattern)
 
 func isLiteral(token string) bool {
@@ -95,10 +97,13 @@ func init() {
 			return NoProject, ""
 		}},
 		{family: "notifications.github.>", read: func(rest []string) (string, string) {
-			if len(rest) >= 2 {
-				return "", rest[0] + "/" + rest[1]
+			if owner, repo, _, _, ok := native.ParseMergeStateSubject(GithubTopicPrefix + strings.Join(rest, ".")); ok {
+				return "", owner + "/" + repo
 			}
-			return "", ""
+			if len(rest) < 2 || (rest[0] == "_" && rest[1] == "_") {
+				return "", ""
+			}
+			return "", rest[0] + "/" + rest[1]
 		}},
 		{family: "notifications.slack.>", read: noProject},
 		{family: "notifications.ghostwispr.>", read: noProject},
@@ -112,6 +117,9 @@ func init() {
 			return project, repo
 		}},
 		{family: "notifications.envoy.kept.>", read: func(rest []string) (string, string) {
+			if (rest[0] == "daemon" || rest[0] == "session") && len(rest) >= 3 {
+				return projectOfToken(rest[1]), ""
+			}
 			if rest[0] == "for" && len(rest) >= 4 {
 				rest = rest[2:]
 			}
@@ -120,6 +128,13 @@ func init() {
 			}
 			return NoProject, ""
 		}},
+		{family: native.NoticePrefix + ">", read: func(rest []string) (string, string) {
+			if len(rest) >= 2 {
+				return projectOfToken(rest[0]), ""
+			}
+			return NoProject, ""
+		}},
+		{family: native.BrokerWakePrefix + ">", read: noProject},
 		{family: "notifications.envoy.resume.>", read: noProject},
 		{family: GithubRateTopicPrefix + ">", read: noProject},
 		{family: "envoy.private.direct_send.>", read: noProject},
@@ -140,6 +155,7 @@ func init() {
 		{family: native.DeadLetterPrefix + ">", read: noProject},
 		{family: native.AgentInputCutSubject, read: noProject},
 		{family: native.CatchupVisibilitySubject, read: noProject},
+		{family: native.CatchupWitnessSubject, read: noProject},
 		{family: native.RetirePrefix + ">", read: noProject},
 		{family: "$KV." + native.TransfersBucket + ".>", read: noProject},
 	}

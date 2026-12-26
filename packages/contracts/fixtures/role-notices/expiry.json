@@ -1,0 +1,110 @@
+{
+  "cases": [
+    {
+      "name": "listener-notice",
+      "subject": "notifications.envoy.kept.expired.legion-infra-infra-12-architect",
+      "nats_msg_id": "envoy.kept-expired.legion-infra-infra-12-architect.11",
+      "body": "{\"event_id\":\"4711\",\"source_event_id\":\"4711\",\"role\":\"legion-infra-infra-12-architect\",\"attempt\":1,\"dedupe_key\":\"dispatch-4711\",\"sequence\":11,\"kept_at\":1794992411000,\"dropped_at\":1794996011000}"
+    },
+    {
+      "name": "expired",
+      "subject": "notifications.envoy.kept.expired.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000004712:5d7f9b1d3f5a7c90",
+      "body": "{\"event_id\":\"4712\",\"source_event_id\":\"4712\",\"role\":\"legion-infra-infra-12-architect\",\"attempt\":1,\"dedupe_key\":\"dispatch-4712\",\"sequence\":12,\"kept_at\":1794992412000,\"dropped_at\":1795251612000,\"final_reason\":\"expired\"}"
+    },
+    {
+      "name": "expired-read-state-unknown",
+      "subject": "notifications.envoy.kept.expired.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000004713:e3a5c7e9b1d3f527",
+      "body": "{\"event_id\":\"4713\",\"source_event_id\":\"4713\",\"role\":\"legion-infra-infra-12-architect\",\"attempt\":1,\"dedupe_key\":\"dispatch-4713\",\"sequence\":13,\"kept_at\":1794992413000,\"dropped_at\":1795251613000,\"final_reason\":\"expired\",\"read_state\":\"unknown\"}"
+    },
+    {
+      "name": "expired-read-state-unfamiliar",
+      "subject": "notifications.envoy.kept.expired.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000004714:0b2d4f6a8c1e3a5c",
+      "body": "{\"event_id\":\"4714\",\"source_event_id\":\"4714\",\"role\":\"legion-infra-infra-12-architect\",\"attempt\":1,\"dedupe_key\":\"dispatch-4714\",\"sequence\":14,\"kept_at\":1794992414000,\"dropped_at\":1795251614000,\"final_reason\":\"expired\",\"read_state\":\"some-future-state\"}"
+    },
+    {
+      "name": "expired-read-state-empty",
+      "subject": "notifications.envoy.kept.expired.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000004715:97b9d1f3a5c7e902",
+      "body": "{\"event_id\":\"4715\",\"source_event_id\":\"4715\",\"role\":\"legion-infra-infra-12-architect\",\"attempt\":1,\"dedupe_key\":\"dispatch-4715\",\"sequence\":15,\"kept_at\":1794992415000,\"dropped_at\":1795251615000,\"final_reason\":\"expired\",\"read_state\":\"\"}"
+    },
+    {
+      "name": "lost",
+      "subject": "notifications.envoy.kept.expired.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000004716:a1c3e5a7c9e1b3d5",
+      "body": "{\"event_id\":\"4716\",\"source_event_id\":\"4716\",\"role\":\"legion-infra-infra-12-architect\",\"attempt\":1,\"dedupe_key\":\"dispatch-4716\",\"sequence\":16,\"kept_at\":1794992416000,\"dropped_at\":1795251616000,\"final_reason\":\"lost\"}"
+    },
+    {
+      "name": "lost-read-state-unknown",
+      "subject": "notifications.envoy.kept.expired.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000004717:3f5b7d9f1b3d5f79",
+      "body": "{\"event_id\":\"4717\",\"source_event_id\":\"4717\",\"role\":\"legion-infra-infra-12-architect\",\"attempt\":1,\"dedupe_key\":\"dispatch-4717\",\"sequence\":17,\"kept_at\":1794992417000,\"dropped_at\":1795251617000,\"final_reason\":\"lost\",\"read_state\":\"unknown\"}"
+    },
+    {
+      "name": "lost-read-state-unfamiliar",
+      "subject": "notifications.envoy.kept.expired.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000004718:c8eac2e4a6c8eac2",
+      "body": "{\"event_id\":\"4718\",\"source_event_id\":\"4718\",\"role\":\"legion-infra-infra-12-architect\",\"attempt\":1,\"dedupe_key\":\"dispatch-4718\",\"sequence\":18,\"kept_at\":1794992418000,\"dropped_at\":1795251618000,\"final_reason\":\"lost\",\"read_state\":\"some-future-state\"}"
+    },
+    {
+      "name": "lost-read-state-empty",
+      "subject": "notifications.envoy.kept.expired.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000004719:6e80a2c4e6082a4c",
+      "body": "{\"event_id\":\"4719\",\"source_event_id\":\"4719\",\"role\":\"legion-infra-infra-12-architect\",\"attempt\":1,\"dedupe_key\":\"dispatch-4719\",\"sequence\":19,\"kept_at\":1794992419000,\"dropped_at\":1795251619000,\"final_reason\":\"lost\",\"read_state\":\"\"}"
+    },
+    {
+      "name": "recipient-refused",
+      "subject": "notifications.envoy.kept.expired.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000004720:1d3f5b7d9f1b3d5f",
+      "body": "{\"event_id\":\"4720\",\"source_event_id\":\"4720\",\"role\":\"legion-infra-infra-12-architect\",\"attempt\":1,\"dedupe_key\":\"dispatch-4720\",\"sequence\":20,\"kept_at\":1794992420000,\"dropped_at\":1795251620000,\"final_reason\":\"recipient_refused\"}"
+    },
+    {
+      "name": "final-reason-unfamiliar",
+      "subject": "notifications.envoy.kept.expired.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000004721:b5d7f9b1d3f5b7d9",
+      "body": "{\"event_id\":\"4721\",\"source_event_id\":\"4721\",\"role\":\"legion-infra-infra-12-architect\",\"attempt\":1,\"dedupe_key\":\"dispatch-4721\",\"sequence\":21,\"kept_at\":1794992421000,\"dropped_at\":1795251621000,\"final_reason\":\"some-future-reason\"}"
+    },
+    {
+      "name": "expired-recovered-unsettled",
+      "facts": "recovered-unsettled",
+      "subject": "notifications.envoy.kept.expired.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000004722:4a6c8e0a2c4e6a8c",
+      "body": "{\"event_id\":\"4722\",\"source_event_id\":\"4722\",\"role\":\"legion-infra-infra-12-architect\",\"attempt\":1,\"dedupe_key\":\"dispatch-4722\",\"sequence\":22,\"kept_at\":1794992422000,\"dropped_at\":1795251622000,\"final_reason\":\"expired\",\"read_state\":\"unknown\"}"
+    },
+    {
+      "name": "lost-recovered-unsettled",
+      "facts": "recovered-unsettled",
+      "subject": "notifications.envoy.kept.expired.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000004723:f9b1d3f5b7d9f1b3",
+      "body": "{\"event_id\":\"4723\",\"source_event_id\":\"4723\",\"role\":\"legion-infra-infra-12-architect\",\"attempt\":1,\"dedupe_key\":\"dispatch-4723\",\"sequence\":23,\"kept_at\":1794992423000,\"dropped_at\":1795251623000,\"final_reason\":\"lost\",\"read_state\":\"unknown\"}"
+    },
+    {
+      "name": "expired-rebuilt-orphan",
+      "facts": "rebuilt-orphan",
+      "subject": "notifications.envoy.kept.expired.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000004724:2e4a6c8e0a2c4e6a",
+      "body": "{\"event_id\":\"4724\",\"source_event_id\":\"4724\",\"role\":\"legion-infra-infra-12-architect\",\"attempt\":1,\"dedupe_key\":\"dispatch-4724\",\"sequence\":24,\"kept_at\":1794992424000,\"dropped_at\":1795251624000,\"final_reason\":\"expired\",\"read_state\":\"unknown\"}"
+    },
+    {
+      "name": "lost-rebuilt-orphan",
+      "facts": "rebuilt-orphan",
+      "subject": "notifications.envoy.kept.expired.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000004725:8c0e2a4c6e8a0c2e",
+      "body": "{\"event_id\":\"4725\",\"source_event_id\":\"4725\",\"role\":\"legion-infra-infra-12-architect\",\"attempt\":1,\"dedupe_key\":\"dispatch-4725\",\"sequence\":25,\"kept_at\":1794992425000,\"dropped_at\":1795251625000,\"final_reason\":\"lost\",\"read_state\":\"unknown\"}"
+    },
+    {
+      "name": "expired-redelivered",
+      "subject": "notifications.envoy.kept.expired.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000004712:5d7f9b1d3f5a7c90",
+      "body": "{\"event_id\":\"4712\",\"source_event_id\":\"4712\",\"role\":\"legion-infra-infra-12-architect\",\"attempt\":1,\"dedupe_key\":\"dispatch-4712\",\"sequence\":12,\"kept_at\":1794992412000,\"dropped_at\":1795251612000,\"final_reason\":\"expired\"}"
+    },
+    {
+      "name": "expired-another-nonce",
+      "subject": "notifications.envoy.kept.expired.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000004712:73a95c1e7b3d9f05",
+      "body": "{\"event_id\":\"4712\",\"source_event_id\":\"4712\",\"role\":\"legion-infra-infra-12-architect\",\"attempt\":1,\"dedupe_key\":\"dispatch-4712\",\"sequence\":12,\"kept_at\":1794992412000,\"dropped_at\":1795251612000,\"final_reason\":\"expired\"}"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Both fan-out prototypes count liveness-read time inside the contention
+  interval, instead of delaying each round by that time. Rounds never overlap,
+  and an overrun starts one immediate round without a catch-up burst.
+time: 2026-12-23T20:35:00Z
+custom:
+  Issue: INFRA-8633

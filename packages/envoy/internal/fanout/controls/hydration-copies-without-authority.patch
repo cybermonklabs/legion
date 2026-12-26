@@ -1,0 +1,7 @@
+Control hydration-copies-without-authority removes the protocol hydration admission gate.
+It must fail TestUnhydratedSavedContextsNeverCopyOrWaitForAPass, including the sender notice row.
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -108 +108 @@
+-	return st.Status == listenerwire.FanoutContextStatusRegistered && !st.Unhydrated && !st.LivePending && seq > st.Cut
++	return st.Status == listenerwire.FanoutContextStatusRegistered && !st.LivePending && seq > st.Cut

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A fan-out owner's checkpoint keeps each field this release does not know. Each checkpoint a
+  partition's owner or the router commits carries those fields of the checkpoint it replaces,
+  unchanged: the one its acquisition read, or the one a restore of `envoy_fanout` put back. Before,
+  each commit wrote a new record, so the first commit after a later release's checkpoint dropped
+  what that release wrote.
+time: 2026-12-24T02:00:00Z
+custom:
+  Issue: INFRA-8633

@@ -1,0 +1,12 @@
+Control hydration-first-resolved restores the first-resolved held-head early return.
+It must fail TestHydrationDebtSurvivesLiveRetirementAndRestart after restart: a confirmation before T is not the live head.
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -1097 +1097,7 @@
+ 		seq = msg.Sequence + 1
++		if rec, err := p.heads.Head(ctx, src); err == nil && rec != nil {
++			if err := p.observeHeld(ctx, src, h); err != nil {
++				return err
++			}
++			return nil
++		}

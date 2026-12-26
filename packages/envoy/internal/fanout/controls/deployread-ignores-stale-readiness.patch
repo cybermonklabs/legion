@@ -1,0 +1,15 @@
+Control deployread-ignores-stale-readiness of fanout-v-production: the deploy read skips readiness's
+stored-time judgement, so a window whose readiness has expired keeps the apply.
+It must fail case 7 of TestTheDeployReadDecidesEachRecordedWindow:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 60s -run '^TestTheDeployReadDecidesEachRecordedWindow$/^7-readiness-is-stale$' ./internal/fanout/deployread/
+
+--- a/packages/envoy/internal/fanout/deployread/deployread.go
++++ b/packages/envoy/internal/fanout/deployread/deployread.go
+@@ -113,7 +113,6 @@
+ 		passesWithoutVisibility(w),
+ 		passesWithEveryReadFailed(w),
+ 		projectsFailingEveryPass(w),
+-		staleReadiness(w),
+ 	)
+ 	if len(reasons) == 0 {
+ 		return Verdict{Outcome: Keep, Reasons: []Reason{}}

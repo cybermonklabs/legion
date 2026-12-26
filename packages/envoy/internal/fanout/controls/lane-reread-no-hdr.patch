@@ -1,0 +1,21 @@
+Control lane-reread-no-hdr of fanout-v-eligibility: the lane block's re-read sets no_hdr, so the
+leader answers no block and the planted answer, its decoded Header a writer's id alone, is copied.
+It must fail TestAPlantedLaneAnswerIsRefusedOnItsRawHeaderBlock:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAPlantedLaneAnswerIsRefusedOnItsRawHeaderBlock$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/bus/subject_messages.go
++++ b/packages/envoy/internal/bus/subject_messages.go
+@@ -167,9 +167,11 @@
+ 		if err := checkName("stream", stream); err != nil {
+ 			return storedMessage{}, err
+ 		}
++		// Control lane-reread-no-hdr: the re-read asks the leader for no header block.
+ 		return c.leaderStoredMessage(ctx, stream, struct {
+-			Seq uint64 `json:"seq"`
+-		}{Seq: seq})
++			Seq   uint64 `json:"seq"`
++			NoHdr bool   `json:"no_hdr"`
++		}{Seq: seq, NoHdr: true})
+ 	}()
+ 	if err != nil {
+ 		return nil, fmt.Errorf("bus: read the header block of the message at sequence %d of stream %s from its leader: %w", seq, stream, err)

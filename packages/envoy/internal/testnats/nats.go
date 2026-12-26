@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -295,14 +296,32 @@ type Server struct {
 	keepMonitorHost    bool
 	keepShortFirstPing bool
 	name               string
+	startupHook        func(string, *Server, *natsserver.Server)
 
 	mu        sync.Mutex
 	srv       *natsserver.Server
+	shutdown  *serverShutdown
+	cleaned   bool
 	jetStream bool
 	monitor   string
 	started   time.Time
 }
 
+type shutdownServer interface {
+	Shutdown()
+	LameDuckShutdown()
+	WaitForShutdown()
+}
+
+type serverShutdown struct {
+	srv      shutdownServer
+	done     chan struct{}
+	starting bool
+	stopping bool
+}
+
+// URL is the server's client URL, which stays the same across every Stop and Start: it names the
+// relay's port, not the server's own.
 func (s *Server) URL() string { return s.url }
 
 func (s *Server) Name() string { return s.name }
@@ -323,22 +342,28 @@ func (s *Server) Connz() (*natsserver.Connz, error) {
 	return srv.Connz(&natsserver.ConnzOptions{})
 }
 
+// Stop shuts the server down, as stopping a server an operator restarts does, and keeps its store
+// and its URL for the Start that follows. A stop during startup prevents that attempt from
+// publishing a live instance. A repeated stop joins any unfinished startup or shutdown. A
+// shutdown that has not ended when every wait for a fact gives up fails t.
 func (s *Server) Stop(t testing.TB) {
 	t.Helper()
 	s.stop(t)
 }
 
-func (s *Server) stop(t testing.TB) {
+func (s *Server) stop(t testing.TB) bool {
 	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)
-	s.stopBy(t, end, bounded, "when every wait for a fact gives up")
+	return s.stopBy(t, end, bounded, "when every wait for a fact gives up")
 }
 
-func (s *Server) cleanup(t testing.TB) {
+func (s *Server) cleanup(t testing.TB) bool {
 	t.Helper()
+	s.mu.Lock()
+	s.cleaned = true
+	s.mu.Unlock()
 	if _, shared := t.(*sharedTB); shared {
-		s.stop(t)
-		return
+		return s.stop(t)
 	}
 	end := time.Now().Add(testwait.CleanupShare())
 	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
@@ -347,21 +372,15 @@ func (s *Server) cleanup(t testing.TB) {
 			end = latest
 		}
 	}
-	s.stopBy(t, end, true, "when its cleanup allowance ended")
+	return s.stopBy(t, end, true, "when its cleanup allowance ended")
 }
 
-func (s *Server) stopBy(t testing.TB, end time.Time, bounded bool, cutoff string) {
+func (s *Server) stopBy(t testing.TB, end time.Time, bounded bool, cutoff string) bool {
 	t.Helper()
-	srv := s.detach()
-	if srv == nil {
-		return
+	down := s.beginShutdown(false)
+	if down == nil {
+		return true
 	}
-	down := make(chan struct{})
-	go func() {
-		defer close(down)
-		srv.Shutdown()
-		srv.WaitForShutdown()
-	}()
 	began := time.Now()
 	var expired <-chan time.Time
 	if bounded {
@@ -371,49 +390,76 @@ func (s *Server) stopBy(t testing.TB, end time.Time, bounded bool, cutoff string
 	}
 	select {
 	case <-down:
-		return
+		return true
 	case <-expired:
 	}
 	select {
 	case <-down:
-		return
+		return true
 	default:
 	}
 	name := s.url
 	if s.name != "" {
 		name = s.name + " at " + s.url
 	}
-	t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, %s",
-		name, s.store, time.Since(began).Round(time.Millisecond), cutoff)
+	for size := 1 << 20; ; size *= 2 {
+		stacks := make([]byte, size)
+		n := runtime.Stack(stacks, true)
+		if n < len(stacks) {
+			t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, %s; every goroutine:\n%s",
+				name, s.store, time.Since(began).Round(time.Millisecond), cutoff, stacks[:n])
+			return false
+		}
+	}
 }
 
-func (s *Server) detach() *natsserver.Server {
+func (s *Server) beginShutdown(lameDuck bool) <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	srv := s.srv
+	shutdown := s.shutdown
+	if shutdown != nil && shutdown.starting {
+		shutdown.stopping = true
+		return shutdown.done
+	}
+	if s.srv == nil {
+		if shutdown == nil {
+			return nil
+		}
+		return shutdown.done
+	}
 	s.srv = nil
 	s.monitor = ""
-	return srv
+	go func() {
+		defer close(shutdown.done)
+		if lameDuck {
+			shutdown.srv.LameDuckShutdown()
+		} else {
+			shutdown.srv.Shutdown()
+		}
+		shutdown.srv.WaitForShutdown()
+	}()
+	return shutdown.done
 }
 
+// LameDuck shuts the server down as an operator's lame-duck signal does: the server stops
+// accepting clients, hands off the JetStream leaderships it holds, and closes its clients over its
+// lame-duck window (rigLameDuck), so they move to the other servers they know rather than all at
+// once. It returns once shutdown completes, keeping its store and URL for a later Start as Stop
+// does, and has no bound of its own. A stopped server does nothing. It takes no t, so a caller may
+// run it on a goroutine while the test waits for clients to move. An unfinished startup is
+// canceled and joined; a shutdown already in progress is joined rather than started again.
 func (s *Server) LameDuck() error {
-	srv := s.detach()
-	if srv == nil {
-		return nil
+	if down := s.beginShutdown(true); down != nil {
+		<-down
 	}
-	srv.LameDuckShutdown()
-	srv.WaitForShutdown()
 	return nil
 }
 
+// Start runs the server again on the store and the configuration it had, and returns once it
+// accepts connections. It fails t if the previous startup or shutdown is unfinished, or cleanup
+// has taken ownership. Its clients reach it at the same URL: the relay held the port while it was down.
 func (s *Server) Start(t testing.TB) {
 	t.Helper()
-	s.mu.Lock()
-	running := s.srv != nil
-	s.mu.Unlock()
-	if running {
-		t.Fatal("start a NATS server that is already running")
-	}
 	s.launch(t)
 }
 
@@ -554,9 +600,17 @@ func awaitServed(t testing.TB, srv *natsserver.Server, end waitEnd) error {
 	return nil
 }
 
+// Restart stops the server, makes config its whole configuration and starts it again on the same
+// store and URL, as an operator restarts a server after changing a grant, and returns once it
+// accepts connections. Unlike Reload, every connection drops: each client reconnects to the server
+// config governs and sends its subscriptions again, which that server accepts or refuses afresh.
+// If shutdown is unfinished at the wait's cutoff, Restart fails t without replacing config or
+// launching another instance.
 func (s *Server) Restart(t testing.TB, config string) {
 	t.Helper()
-	s.stop(t)
+	if !s.stop(t) {
+		return
+	}
 	if err := os.WriteFile(s.configPath, []byte(config), 0o600); err != nil {
 		t.Fatalf("write the new configuration: %v", err)
 	}
@@ -565,10 +619,33 @@ func (s *Server) Restart(t testing.TB, config string) {
 
 func (s *Server) Log() string { return s.log.String() }
 
+// CutStream makes stream lose data as nats-server's own
+// TestJetStreamConsumerReconcileConsumerAfterStreamDataLoss makes its stream lose it
+// (server/jetstream_consumer_test.go v2.15.1): it stops the server, truncates the stream's first
+// message block (jetstream/$G/streams/<stream>/msgs/1.blk in the store) to the size keep returns
+// for the block's size, removes the stream's index (msgs/index.db beside it), and starts the
+// server again, which rebuilds the stream from what the block still holds. A keep that returns 0
+// cuts every message the block held, and one that returns half the size plus one byte cuts the end
+// of them. It returns the block's size before the cut and after it, for the test's log, and fails
+// the test when the block or the index is not there.
+// If shutdown is unfinished at the wait's cutoff, CutStream fails t without calling keep or
+// changing the stream's files, and returns zero for both sizes.
+//
+// Before the stop it waits until the state file of every consumer of stream holds the position the
+// server reports for it (awaitConsumersStored), so the restarted server recovers each consumer from
+// the position a test read before the cut: the server's stop can keep an earlier one on disk.
+//
+// It works for a server whose streams are in the global account ($G), which is where the streams
+// of a server one Start made are: the shared server (URL) keeps each test's streams in the
+// directory of that test's account instead. The store survives the cut as it survives every Stop
+// and Start (Stop), so the restarted server recovers the stream and its consumers from what the
+// cut left of them.
 func (s *Server) CutStream(t testing.TB, stream string, keep func(size int64) int64) (before, after int64) {
 	t.Helper()
 	s.awaitConsumersStored(t, stream)
-	s.Stop(t)
+	if !s.stop(t) {
+		return 0, 0
+	}
 	messages := filepath.Join(s.store, "jetstream", "$G", "streams", stream, "msgs")
 	block, index := filepath.Join(messages, "1.blk"), filepath.Join(messages, "index.db")
 	stat, err := os.Stat(block)
@@ -678,24 +755,29 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 		url:                "nats://" + address,
 		host:               listener.Addr().(*net.TCPAddr).IP.String(),
 		keepMonitorHost:    settings.keepMonitorHost,
+		startupHook:        settings.startupHook,
 		keepShortFirstPing: settings.keepShortFirstPing,
 	}
 	if observing() {
 		server.id = fmt.Sprintf("nats-%d", serverIDs.Add(1))
 	}
+	if err := os.WriteFile(server.configPath, []byte(config), 0o600); err != nil {
+		_ = listener.Close()
+		_ = os.RemoveAll(dir)
+		t.Fatalf("write the server's configuration: %v", err)
+	}
 	server.relay = newRelay(tcpListener, server.address, true, settings.announce)
 	registerServer(address, server)
 	t.Cleanup(func() {
 		unregisterServer(address)
-		server.cleanup(t)
+		stopped := server.cleanup(t)
 		server.relay.Close(t)
-		if err := os.RemoveAll(dir); err != nil {
-			t.Errorf("remove the test NATS server's directory: %v", err)
+		if stopped {
+			if err := os.RemoveAll(dir); err != nil {
+				t.Errorf("remove the test NATS server's directory: %v", err)
+			}
 		}
 	})
-	if err := os.WriteFile(server.configPath, []byte(config), 0o600); err != nil {
-		t.Fatalf("write the server's configuration: %v", err)
-	}
 	server.launch(t).write(t, server.id)
 	return server
 }
@@ -804,6 +886,48 @@ func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 
 func (s *Server) launch(t testing.TB) startTimes {
 	t.Helper()
+	s.mu.Lock()
+	if s.srv != nil {
+		s.mu.Unlock()
+		t.Fatal("start a NATS server that is already running")
+	}
+	if previous := s.shutdown; previous != nil {
+		select {
+		case <-previous.done:
+		default:
+			s.mu.Unlock()
+			t.Fatal("start a NATS server whose previous startup or shutdown has not completed")
+		}
+	}
+	if s.cleaned {
+		s.mu.Unlock()
+		t.Fatal("start a NATS server after cleanup has taken ownership of its shutdown")
+	}
+	shutdown := &serverShutdown{done: make(chan struct{}), starting: true}
+	s.shutdown = shutdown
+	s.mu.Unlock()
+	var srv *natsserver.Server
+	var returned chan struct{}
+	launched := false
+	defer func() {
+		if launched {
+			return
+		}
+		s.mu.Lock()
+		shutdown.stopping = true
+		s.mu.Unlock()
+		if returned != nil {
+			<-returned
+		}
+		if srv != nil {
+			srv.Shutdown()
+			srv.WaitForShutdown()
+		}
+		s.mu.Lock()
+		shutdown.starting = false
+		close(shutdown.done)
+		s.mu.Unlock()
+	}()
 	began := observeBegin()
 	opts, err := serverOptions(s.configPath, s.args, s.store, s.host, s.authentication, startSettings{
 		keepMonitorHost: s.keepMonitorHost, keepShortFirstPing: s.keepShortFirstPing,
@@ -811,30 +935,37 @@ func (s *Server) launch(t testing.TB) startTimes {
 	if err != nil {
 		t.Fatalf("read the NATS configuration: %v", err)
 	}
-	srv, err := natsserver.NewServer(opts)
+	if s.startupHook != nil {
+		s.startupHook("construction", s, nil)
+	}
+	srv, err = natsserver.NewServer(opts)
 	if err != nil {
 		t.Fatalf("create the NATS server: %v", err)
 	}
 	failed := s.log.newRun()
 	srv.SetLoggerV2(s.log, opts.Debug, opts.Trace, false)
 	starting := observeBegin()
-	returned := make(chan struct{})
+	returned = make(chan struct{})
 	started := time.Now()
 	go func() {
 		defer close(returned)
-		srv.Start()
-	}()
-	launched := false
-	defer func() {
-		if !launched {
-			srv.Shutdown()
-			srv.WaitForShutdown()
+		if s.startupHook != nil {
+			s.startupHook("before-start", s, srv)
+		}
+		s.mu.Lock()
+		stopping := shutdown.stopping
+		s.mu.Unlock()
+		if !stopping {
+			srv.Start()
 		}
 	}()
 	if err := awaitStart(t, returned, failed); err != nil {
 		t.Fatalf("NATS did not start: %v: %s", err, s.log.String())
 	}
-	if err := awaitReady(t, srv, s.log); err != nil {
+	if s.startupHook != nil {
+		s.startupHook("readiness", s, srv)
+	}
+	if err := s.awaitReady(t, srv, shutdown); err != nil {
 		t.Fatalf("NATS did not accept connections: %v: %s", err, s.log.String())
 	}
 	if err := outliveResponseTimers(srv); err != nil {
@@ -848,7 +979,12 @@ func (s *Server) launch(t testing.TB) startTimes {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if shutdown.stopping || s.cleaned {
+		t.Fatal("shutdown was requested before the NATS server's startup completed")
+	}
 	s.srv = srv
+	shutdown.srv = srv
+	shutdown.starting = false
 	s.started = started
 	launched = true
 	s.jetStream = opts.JetStream
@@ -891,24 +1027,28 @@ type readiness interface {
 	ReadyForConnections(time.Duration) bool
 }
 
-func awaitReady(t testing.TB, srv readiness, log *logCapture) error {
+func (s *Server) awaitReady(t testing.TB, srv readiness, shutdown *serverShutdown) error {
 	t.Helper()
-	fatal := false
+	var failed error
 	until(t, boundOf(t), "the NATS server to accept connections", func() (string, bool) {
+		s.mu.Lock()
+		stopping := shutdown.stopping
+		s.mu.Unlock()
+		if stopping {
+			failed = errors.New("shutdown was requested during startup")
+			return "", true
+		}
 		ready := srv.ReadyForConnections(readyProbe)
-		if log.fatalLogged() {
-			fatal = true
+		if s.log.fatalLogged() {
+			failed = errors.New("the server logged a fatal error")
 			return "", true
 		}
 		if ready {
 			return "", true
 		}
-		return "not ready, its log: " + log.String(), false
+		return "not ready, its log: " + s.log.String(), false
 	})
-	if fatal {
-		return errors.New("the server logged a fatal error")
-	}
-	return nil
+	return failed
 }
 
 var flagsMu sync.Mutex
@@ -1202,6 +1342,7 @@ type startSettings struct {
 	keepMonitorHost    bool
 	keepShortFirstPing bool
 	announce           string
+	startupHook        func(string, *Server, *natsserver.Server)
 	seed               string
 }
 

@@ -1,0 +1,22 @@
+Control keeps-first-record of the open rebuild: a stored open rebuild stands whatever restore the
+recovery owes now, so a later restore after the partition passed the first record's boundary, while
+the record was kept, owes the first restore's rebuild_complete again and not its own.
+It must fail TestALaterRestoreReplacesAnOpenRebuildKeptPastItsBoundary:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestALaterRestoreReplacesAnOpenRebuildKeptPastItsBoundary$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -344,11 +344,8 @@
+ 	if open.StreamID != streams.notifications.Identity {
+ 		return nil, false
+ 	}
+-	for _, link := range owed {
+-		if !slices.Contains(open.RecoveryIDs, link.RecoveryID) {
+-			return nil, false
+-		}
+-	}
++	// Control keeps-first-record: a stored open rebuild stands whatever restore the recovery owes now.
++	_ = owed
+ 	links := make([]listenerwire.RecoveryLink, 0, len(open.RecoveryIDs))
+ 	for _, id := range open.RecoveryIDs {
+ 		link, ok := streams.link(id)

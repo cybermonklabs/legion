@@ -1,0 +1,100 @@
+{
+  "description": "An operation-scoped stored read's request: one subject with no wildcard, exactly one start (since, or stream_id with after_seq), a wait of at most 30000 ms and a page of at most 100 messages.",
+  "type": "CatchupStoredReadRequest",
+  "valid": [
+    {
+      "name": "a read from a sequence, waiting the longest",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"subject\":\"notifications.github.cybermonklabs.legion.main.workflow_run.completed\",\"stream_id\":\"n7Kd2pQwZr9xLmTa\",\"after_seq\":0,\"wait_ms\":30000,\"max\":100}"
+    },
+    {
+      "name": "a read from a time, not waiting",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"subject\":\"notifications.github.cybermonklabs.legion.main.workflow_run.completed\",\"since\":\"2026-12-11T22:37:00.123456789Z\",\"wait_ms\":0,\"max\":1}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "a list, not an object",
+      "value": "[]"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "two JSON values",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"subject\":\"notifications.a\",\"since\":\"2026-12-12T09:30:00.5Z\",\"wait_ms\":0,\"max\":1} {}"
+    },
+    {
+      "name": "no request id",
+      "value": "{\"subject\":\"notifications.a\",\"since\":\"2026-12-12T09:30:00.5Z\",\"wait_ms\":0,\"max\":1}"
+    },
+    {
+      "name": "a request id of 31 characters",
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"subject\":\"notifications.a\",\"since\":\"2026-12-12T09:30:00.5Z\",\"wait_ms\":0,\"max\":1}"
+    },
+    {
+      "name": "a request id in upper case",
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"subject\":\"notifications.a\",\"since\":\"2026-12-12T09:30:00.5Z\",\"wait_ms\":0,\"max\":1}"
+    },
+    {
+      "name": "a request id that is a number",
+      "value": "{\"request_id\":1,\"subject\":\"notifications.a\",\"since\":\"2026-12-12T09:30:00.5Z\",\"wait_ms\":0,\"max\":1}"
+    },
+    {
+      "name": "a request id of null",
+      "value": "{\"request_id\":null,\"subject\":\"notifications.a\",\"since\":\"2026-12-12T09:30:00.5Z\",\"wait_ms\":0,\"max\":1}"
+    },
+    {
+      "name": "a request id with an escaped lone surrogate",
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"subject\":\"notifications.a\",\"since\":\"2026-12-12T09:30:00.5Z\",\"wait_ms\":0,\"max\":1}"
+    },
+    {
+      "name": "a wildcard token",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"subject\":\"notifications.github.*.legion\",\"stream_id\":\"n7Kd2pQwZr9xLmTa\",\"after_seq\":0,\"wait_ms\":30000,\"max\":100}"
+    },
+    {
+      "name": "a full wildcard",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"subject\":\"notifications.>\",\"stream_id\":\"n7Kd2pQwZr9xLmTa\",\"after_seq\":0,\"wait_ms\":30000,\"max\":100}"
+    },
+    {
+      "name": "both starts",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"subject\":\"notifications.github.cybermonklabs.legion.main.workflow_run.completed\",\"stream_id\":\"n7Kd2pQwZr9xLmTa\",\"after_seq\":0,\"wait_ms\":30000,\"max\":100,\"since\":\"2026-12-11T22:37:00.123456789Z\"}"
+    },
+    {
+      "name": "no start",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"subject\":\"notifications.github.cybermonklabs.legion.main.workflow_run.completed\",\"wait_ms\":0,\"max\":1}"
+    },
+    {
+      "name": "a stream identity with no sequence",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"subject\":\"notifications.github.cybermonklabs.legion.main.workflow_run.completed\",\"stream_id\":\"n7Kd2pQwZr9xLmTa\",\"wait_ms\":0,\"max\":1}"
+    },
+    {
+      "name": "a sequence with no stream identity",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"subject\":\"notifications.github.cybermonklabs.legion.main.workflow_run.completed\",\"after_seq\":4,\"wait_ms\":0,\"max\":1}"
+    },
+    {
+      "name": "max 101",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"subject\":\"notifications.github.cybermonklabs.legion.main.workflow_run.completed\",\"stream_id\":\"n7Kd2pQwZr9xLmTa\",\"after_seq\":0,\"wait_ms\":30000,\"max\":101}"
+    },
+    {
+      "name": "max 0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"subject\":\"notifications.github.cybermonklabs.legion.main.workflow_run.completed\",\"stream_id\":\"n7Kd2pQwZr9xLmTa\",\"after_seq\":0,\"wait_ms\":30000,\"max\":0}"
+    },
+    {
+      "name": "wait_ms 30001",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"subject\":\"notifications.github.cybermonklabs.legion.main.workflow_run.completed\",\"stream_id\":\"n7Kd2pQwZr9xLmTa\",\"after_seq\":0,\"wait_ms\":30001,\"max\":100}"
+    },
+    {
+      "name": "a since with an offset",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"subject\":\"notifications.github.cybermonklabs.legion.main.workflow_run.completed\",\"since\":\"2026-12-12T09:30:00+01:00\",\"wait_ms\":0,\"max\":1}"
+    },
+    {
+      "name": "an empty subject",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"subject\":\"\",\"stream_id\":\"n7Kd2pQwZr9xLmTa\",\"after_seq\":0,\"wait_ms\":30000,\"max\":100}"
+    }
+  ]
+}

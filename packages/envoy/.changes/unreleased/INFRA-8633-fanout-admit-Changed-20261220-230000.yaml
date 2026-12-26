@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  Fan-out writes into ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS with no admission of its own: each
+  stream's byte limit with discard new refuses a write when the stream is full, and the refused
+  copy's source waits unsettled, in source order, below the checkpoint, until the stream accepts.
+  `store.Config` and `scan.Config` lose `Mailboxes` and `Notifications`, `scan.Partition.Fill` and
+  `router.Owner.Fill` are gone, a sender notice's copy waits in source order like every other copy
+  (`protocol.Write.Settling` is gone), and `cmd/fanoutproto` drops `ENVOY_FANOUT_MAILBOXES_SOFT_LIMIT`,
+  `ENVOY_FANOUT_NOTIFICATIONS_SOFT_LIMIT`, `ENVOY_FANOUT_READING_AGE` and both `_WRITER_BYTES`
+  settings. A partition owner holds at most `scan.Config.Batch` decided sources above its committed
+  checkpoint, set by `ENVOY_FANOUT_BATCH` (default 256, at least 1), and pulls, or in the router arm
+  takes routes, only past that window; when the window is full and its lowest source has settled,
+  the owner commits at once rather than at its next one-second commit. The program's counts line
+  logs each partition's largest `max_unsettled`, `max_above_checkpoint`, `max_commit_lag_ms`,
+  `max_commits_per_second`, `max_live_nonces` and `max_nonce_markers`. The copy fence deletes no
+  version: its versions leave ENVOY_NOTIFICATIONS at the stream's age, and fan-out's grant has no
+  delete on that stream. The mailbox fence still deletes its older and replaced versions.
+time: 2026-12-20T23:00:00Z
+custom:
+    Issue: INFRA-8633

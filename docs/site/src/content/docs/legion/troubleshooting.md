@@ -2562,8 +2562,9 @@ the daemon gave up waits for a replay ([A message the intake gave up](#a-message
 
 ## A message the intake gave up
 
-The daemon takes each GitHub event, each Dispatch event and each wake report of the Envoy listener
-as a message of one of its three durable consumers ([GitHub events wait](#github-events-wait)).
+The daemon takes each GitHub event, each Dispatch event, each wake report of the Envoy listener and
+each notice Envoy stores for it as a message of one of its four durable consumers
+([GitHub events wait](#github-events-wait)).
 When the handling of a message fails, the daemon puts the message back, and JetStream delivers it
 again: one second after the first failure, and twice as long after each later failure, up to five
 minutes. When GitHub's rate limit names a longer wait, the daemon waits that long. Each failure
@@ -2676,10 +2677,16 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
    The controller reads the counts in `read_state`'s summary, as
    `intake give-ups <consumer> open <n> newest seq <seq>`, and the record ids in the notice.
 2. **Find the cause in the last error.** The subject names the event:
-   `notifications.dispatch.issue.<KEY>.…` is an event of that issue, and
-   `notifications.github.<owner>.<repo>.…` an event of that repository. Search the daemon's log
-   for the give-up line with `record=<id>`. The controller's tools show no record's error: a replay
-   of one record by its id answers `failed` with the error, and leaves the record as it was.
+   `notifications.dispatch.issue.<KEY>.…` is an event of that issue,
+   `notifications.github.<owner>.<repo>.…` an event of that repository, and
+   `notifications.envoy.kept.daemon.<PROJECT>.<role>` a notice Envoy stored for the daemon about a
+   message to that role
+   ([Envoy](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver)), which does
+   not decode without its `Nats-Msg-Id` header or with a body that is not a role-lane exception:
+   null, no JSON object, or a field of another JSON type. Search the
+   daemon's log for the give-up line with `record=<id>`. The controller's tools show no record's
+   error: a replay of one record by its id answers `failed` with the error, and leaves the record
+   as it was.
 3. **Have the cause removed.** A cause outside the daemon, such as the database out of reach, a
    Dispatch or GitHub outage, or GitHub's rate limit, needs no change to Legion: go on once it has
    cleared. A defect in the daemon needs a fix that runs in the daemon:
@@ -3201,7 +3208,7 @@ tells nothing: that completion decides the issue.
 - **`intake: a durable consumer's physical name could not be settled`** (an error line with
   `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
   each of its durable consumers, the logical names `legion-go-<project>-dispatch`, `-github`,
-  `-wake` and the hand-off consumer's `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
+  `-wake`, `-kept` and the hand-off consumer's `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
   `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
   daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
   refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a

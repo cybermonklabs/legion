@@ -1,0 +1,23 @@
+Control term-marker-after-each-restore of fanout-v-bench-replay: the copy writer forgets each
+mailbox's tip at every restore it recovers from in place, a restore of ENVOY_NOTIFICATIONS alone
+among them, which leaves ENVOY_MAILBOXES' identity as it was, so the owner writes a term marker
+between two writes of its own term and mailbox identity.
+It must fail a notificationsRestore trace of each arm, TestTheScanArmAgreesWithTheDeliveryPromiseModel
+and TestTheRouterArmAgreesWithTheDeliveryPromiseModel:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^(TestTheScanArmAgreesWithTheDeliveryPromiseModel|TestTheRouterArmAgreesWithTheDeliveryPromiseModel)$/^notificationsRestore(Direct|Topic)Row$' ./internal/fanout/replay/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -672,9 +672,9 @@ func (w *CopyWriter) acceptRestore(ctx context.Context) error {
+ 		return err
+ 	}
+ 	w.owner.ObserveNotifications(read.streams.notifications)
+-	if read.streams.mailboxes.Identity != w.streams.mailboxes.Identity {
+-		clear(w.tips)
+-	}
++	// Control term-marker-after-each-restore: every restore, not only one that gave
++	// ENVOY_MAILBOXES another identity, makes the writer forget each mailbox's tip.
++	clear(w.tips)
+ 	w.owner.takeMailboxes(read.identity)
+ 	w.identity, w.streams, w.tail, w.reconnects, w.violation, w.restored = read.identity, read.streams, &read.tail, reconnects, violation, false
+ 	return nil

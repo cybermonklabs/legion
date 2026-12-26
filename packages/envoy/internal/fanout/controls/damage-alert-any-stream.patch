@@ -1,0 +1,20 @@
+Control damage-alert-any-stream of fanout-v-engine: the tests' reading of a damage alert takes
+every Error record that names a stream as one, so a key its stream's index lists that a read cannot
+load, or a witnessed state chunk a takeover reads again, counts as the alert of an owner that damage
+stopped, against store.DamagedError's alert, which names the damaged record.
+It must fail the damage-alert test:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestADamageAlertIsTheAlertThatNamesTheDamagedRecord$' ./internal/fanout/fanouttest/
+
+--- a/packages/envoy/internal/fanout/fanouttest/deposed.go
++++ b/packages/envoy/internal/fanout/fanouttest/deposed.go
+@@ -375,7 +375,9 @@
+ 		}
+ 		return true
+ 	})
+-	if stream == "" || !identity || !sequence {
++	// Control damage-alert-any-stream: every Error record that names a stream is a damage alert.
++	_, _ = identity, sequence
++	if stream == "" {
+ 		return "", 0, false
+ 	}
+ 	return stream, seq, true

@@ -4,6 +4,7 @@ package native_test
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -172,6 +173,20 @@ var markRefusalBuilders = map[string]map[string]markRefusalBuilder{
 		}},
 		"an applied answer whose echo holds no publication id": {"a mark answered applied with no context", func(m *native.LaneMessage) {
 			m.MarkAnswer.Echo.PublicationID = ""
+		}},
+		"an applied answer with more contexts than the session bound": {markApplied, func(m *native.LaneMessage) {
+			contexts := make([]native.MarkAppliedContext, native.SessionContextsMaxIDs+1)
+			for i := range contexts {
+				id := strconv.FormatInt(int64(i), 16)
+				contexts[i].Context = strings.Repeat("0", 64-len(id)) + id
+			}
+			m.MarkAnswer.Session = "s"
+			m.MarkAnswer.Echo = native.MarkEcho{
+				Key:           native.MarkOwnerPrefix + "o.s",
+				N:             1,
+				PublicationID: "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+			}
+			m.MarkAnswer.Applied = &native.MarkApplied{P: 1, Contexts: contexts}
 		}},
 		"an applied answer with contexts out of order": {markApplied, func(m *native.LaneMessage) {
 			c := m.MarkAnswer.Applied.Contexts

@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  A fan-out owner now holds only the session of a head whose value it cannot read, of a context it
+  holds no state of: a head of an epoch catch-up's rule does not give even when read again
+  (store.ErrUnknownEpoch), or one whose read of the rule fails. Before, such a head held the
+  partition's source, so every other session of the partition waited behind it, a stall that only
+  the lag gauge showed. Now the session is held under the cause unavailable and resolved again each
+  retry interval, the hold gauges count it, the partition copies every other session meanwhile,
+  and the context's value in envoy_fanout is the held, unread form: its hold position alone,
+  written in the checkpoint batch that passes the held head and in each batch after while the hold
+  stands. The hold cause is derived again at each activation.
+time: 2026-12-25T14:00:00Z
+custom:
+  Issue: INFRA-8633

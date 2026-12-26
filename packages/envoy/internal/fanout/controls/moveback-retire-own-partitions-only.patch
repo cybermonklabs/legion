@@ -1,0 +1,17 @@
+Control moveback-retire-own-partitions-only: a replica's retire takes the step only on the partitions it owns and forwards nothing, so a session whose partition another replica owns is answered done with no request published.
+It must fail TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/retire.go
++++ b/packages/envoy/internal/fanout/scan/retire.go
+@@ -56,7 +56,9 @@
+ 	if p != nil {
+ 		return p.retireOnTurn(ctx, sid)
+ 	}
+-	return forwardRetire(ctx, a.conn, partition, sid)
++	// Control moveback-retire-own-partitions-only: a partition another replica owns is left alone.
++	_ = forwardRetire
++	return true, nil
+ }
+ 
+ func forwardRetire(ctx context.Context, conn *nats.Conn, partition uint32, sid string) (bool, error) {

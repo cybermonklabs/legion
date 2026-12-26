@@ -555,20 +555,23 @@ class TestTargetProof(unittest.TestCase):
         )
         beta = '<testcase classname="example" name="TestBeta" time="0.50"/>'
         wrapped = f'<reports><testsuite name="{GO_PACKAGE}.TestBeta" tests="1">{beta}</testsuite></reports>'
+        events_path = self.output / "test-reports/example/proof_test/run-1-shard-1-attempt-1/go-events.jsonl"
         for name, uncovered in (
             ("orphan-classname", beta.replace('classname="example"', 'classname="wrong"')),
             ("orphan", beta),
             ("wrapped-suite", wrapped),
         ):
             with self.subTest(name=name):
+                events_path.unlink(missing_ok=True)
                 report.write_text(f"<testsuites>{alpha}{uncovered}</testsuites>")
                 result = self.collect(succeeds=False)
                 self.assertIn("outside the bound producer suites", result.stderr)
                 proof = self.assert_refusal(files)
+                self.assertTrue(all(error.startswith(f"{labels[1]} ") for error in proof["errors"]))
                 self.assertEqual(proof["labels"], list(labels))
                 for label in labels:
                     self.assertEqual(len(proof["report_evidence"][label]), 1)
-                self.assertTrue((self.output / "test-reports/example/proof_test/run-1-shard-1-attempt-1/go-events.jsonl").is_file())
+                self.assertTrue(events_path.is_file())
 
     def test_go_cases_refuse_unbound_reused_and_changed_outputs(self):
         events, report, graph = self.go_fixture()

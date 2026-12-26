@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Mailbox restores now rebuild from the newest qualifying recovery point rather than the
+  mailbox's newest copy. A stream-order walk preserves kept copies even when drains and
+  backfills wrote older sources after newer ones. Open or partly lost writer ranges replay
+  only their own context. Each recovery logs its selected start or retained-source fallback
+  together with its added contexts, including live writers during an in-place restore.
+  Kept-copy evidence delays no rebuild_complete marker.
+time: 2026-12-25T23:00:00Z
+custom:
+  Issue: INFRA-8633

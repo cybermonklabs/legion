@@ -1,3 +1,4 @@
 ---
 title: Legion
+paths: [docs]
 ---

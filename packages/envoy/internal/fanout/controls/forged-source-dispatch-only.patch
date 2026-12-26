@@ -1,0 +1,17 @@
+Control forged-source-dispatch-only of fanout-v-eligibility: the core checks source dispatch alone,
+so a github source the table refuses on a subject the core routes is copied.
+It must fail TestEveryPublisherSourceVectorIsCopiedOrWithheldAsTheTableSays:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestEveryPublisherSourceVectorIsCopiedOrWithheldAsTheTableSays$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -147,7 +147,8 @@ func (p *Partition) sourceWithheld(src Source) WithheldReason {
+ 		return WithheldPrototypeKey
+ 	case err != nil:
+ 		return WithheldAmbiguousKey
+-	case !p.cfg.PublisherSourceAllowed(source, src.Subject):
++	// Control forged-source-dispatch-only: the core checks source dispatch alone.
++	case source == "dispatch" && !p.cfg.PublisherSourceAllowed(source, src.Subject):
+ 		return WithheldForgedSource
+ 	}
+ 	return ""

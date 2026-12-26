@@ -1,0 +1,17 @@
+Control fanout-state-header-without-witness: FanoutStateBatchHeader is the old 284-byte block, a
+state batch message's lines without Envoy-Checkpoint-Stored-Seq and Envoy-Checkpoint-Stream-Id,
+which store's stateBatchHeader puts on a checkpoint's witnessed rewrite, so the longest header a
+state batch sends is past the block envoy_fanout's limit counts.
+It must fail TestTheLongestStateBatchHeaderIsTopologys:
+  go -C packages/envoy test -count=1 -timeout 300s -run '^TestTheLongestStateBatchHeaderIsTopologys$' ./internal/fanout/store/
+
+--- a/packages/envoy/topology/fanout_state_header.go
++++ b/packages/envoy/topology/fanout_state_header.go
+@@ -46,6 +46,7 @@
+ 		"Envoy-Checkpoint-Stored-Seq: " + strconv.FormatUint(math.MaxUint64, 10),
+ 		"Envoy-Checkpoint-Stream-Id: " + strings.Repeat("s", native.StreamIDMaxBytes),
+ 	}
++	lines = lines[:5] // Control fanout-state-header-without-witness: the old 284-byte block, without a witnessed checkpoint's lines.
+ 	if commit {
+ 		lines = append(lines, "Nats-Batch-Commit: 1")
+ 	}

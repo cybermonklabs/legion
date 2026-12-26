@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Fan-out exports its newest clock-skew reading and releases its partitions without committing held
+  progress when the skew passes the bound. It keeps reading the notification stream's leader while
+  held, resumes contention only below half the bound, and blocks readiness puts even while a
+  release's liveness deletes wait.
+time: 2026-12-25T23:00:00Z
+custom:
+  Issue: fanout-clock-skew

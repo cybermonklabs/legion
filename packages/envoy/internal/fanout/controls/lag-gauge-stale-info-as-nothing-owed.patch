@@ -1,0 +1,21 @@
+Control lag-gauge-stale-info-as-nothing-owed of fanout-v-ops-replay: the rule has no clause for a
+deposed leader's stale answer, a last sequence below the committed checkpoint under the stream's
+identity, so it reads that answer as nothing owed.
+It must fail TestTheOldestOwedSourceRuleDecidesEachCase, its row of a last sequence below the
+committed checkpoint:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestTheOldestOwedSourceRuleDecidesEachCase$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/oldest_owed.go
++++ b/packages/envoy/internal/fanout/store/oldest_owed.go
+@@ -39,9 +39,8 @@ const (
+ // nothing about makes the answer undecided. The oldest candidate is the answer.
+ func OldestOwedSeq(checkpoint listenerwire.FanoutCheckpoint, stream bus.StreamStatus, lookup func(seq uint64) SeqState) (uint64, bool, error) {
+ 	ownIdentity := checkpoint.SourceStreamID == stream.ID
+-	if ownIdentity && stream.LastSequence < checkpoint.SourceSeq {
+-		return 0, false, fmt.Errorf("%w: ENVOY_NOTIFICATIONS %s answers its last sequence %d, below the committed checkpoint %d", ErrUndecided, stream.ID, stream.LastSequence, checkpoint.SourceSeq)
+-	}
++	// Control lag-gauge-stale-info-as-nothing-owed: a last sequence below the committed
++	// checkpoint is read as it stands.
+ 	empty := stream.LastSequence == 0 || stream.FirstSequence > stream.LastSequence
+ 	held := checkpoint.LowestHeldSeq != nil
+ 	if empty && held {

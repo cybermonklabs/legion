@@ -1,0 +1,15 @@
+Control copied-through-refusal-as-not-yet: a refused request becomes an unanswered read and a
+not-yet answer rather than an error naming the missing permission.
+It must fail TestCopiedThroughAnswersYesOnlyOnceEveryCopyAtOrBelowItIsStored:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestCopiedThroughAnswersYesOnlyOnceEveryCopyAtOrBelowItIsStored$' ./fanoutread/
+
+--- a/packages/envoy/fanoutread/read.go
++++ b/packages/envoy/fanoutread/read.go
+@@ -169,6 +169,6 @@
+ 	msg, err := bus.RequestConfirmedOnConn(ctx, conn, subject, data)
+ 	if errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, nats.ErrPermissionViolation) || errors.Is(err, nats.ErrNoResponders) {
+-		return nil, fmt.Errorf("fanoutread: read %s was refused: %w", subject, err)
++		return nil, nil
+ 	}
+ 	if err != nil {
+ 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, nats.ErrTimeout) {

@@ -1,0 +1,19 @@
+Control chunk-other-checkpoint-alerts of fanout-v-engine: a witnessed state chunk answered whole but
+with a checkpoint other than the witness's, the answer of a replica that holds the checkpoint before
+it, reads its keys as unavailable with an Error alert, against readStateAt's rule that a chunk a
+replica short of the witness answered is read again with a warning (chunkReadAgain).
+It must fail the borrowed-witness test:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestOneChunkCannotBorrowAnotherChunksWitness$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/witness.go
++++ b/packages/envoy/internal/fanout/store/witness.go
+@@ -362,7 +362,8 @@
+ // cancel, nats.go's timeout, a send refused while the connection reconnects). A short answer that
+ // lasts still alerts, once the takeover's state read has decided nothing for StateReadAlertAfter.
+ func chunkReadAgain(err error) bool {
+-	for _, again := range []error{bus.ErrDirectShortAnswer, errChunkLacksWitness, context.DeadlineExceeded, context.Canceled, nats.ErrTimeout, bus.ErrReconnecting} {
++	// Control chunk-other-checkpoint-alerts: a chunk without the witness's checkpoint is no answer short of it.
++	for _, again := range []error{bus.ErrDirectShortAnswer, context.DeadlineExceeded, context.Canceled, nats.ErrTimeout, bus.ErrReconnecting} {
+ 		if errors.Is(err, again) {
+ 			return true
+ 		}

@@ -1,0 +1,20 @@
+Control empties-only-on-private of fanout-v-eligibility: the reader hands the writer a closing project
+under its own word, closing, rather than as private, so the writer's lagging rule, which empties a
+public line on a lower private answer, keeps G2's public line when Dispatch answers it closing at a
+lower revision.
+It must fail TestALowerPrivateAnswerEmptiesAPublicLineUntilTheRevisionReturns:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestALowerPrivateAnswerEmptiesAPublicLineUntilTheRevisionReturns$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/visibility.go
++++ b/packages/envoy/internal/fanout/store/visibility.go
+@@ -105,7 +105,9 @@
+ 		read.Visibility = native.ProjectVisibilityPublic
+ 	}
+ 	if answer.Closing {
+-		read.Visibility = native.ProjectVisibilityPrivate
++		// Control empties-only-on-private: a closing project reaches the writer as closing, not
++		// private, so its lagging rule empties a public line only on a lower private answer.
++		read.Visibility = native.ProjectVisibility("closing")
+ 	}
+ 	return read, nil
+ }

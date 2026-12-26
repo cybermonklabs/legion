@@ -886,19 +886,29 @@ func TestAGrantNamingASystemSubjectIsRefused(t *testing.T) {
 	require.NoError(t, err)
 	userKey, err := user.PublicKey()
 	require.NoError(t, err)
+	const userInfo = "$SYS.REQ.USER.INFO"
+	answerPublish := []string{"envoy.live.session.>", userInfo}
+	answerSubscribe := []string{"_INBOX_envoy.catchup.a.>"}
 	for _, row := range []struct {
 		name      string
+		publish   []string
 		subscribe []string
 		refusal   string
 	}{
-		{"a subscribe to the authorization subject", []string{"_INBOX.>", "$SYS.REQ.USER.AUTH"}, "grant names a system subject: $SYS.REQ.USER.AUTH"},
-		{"a subscribe to every system subject", []string{"_INBOX.>", "$SYS.>"}, "grant names a system subject: $SYS.>"},
-		{"every subject in the auth service's queue group, after a tab", []string{"_INBOX.>", ">\tenvoy-auth"}, "grant names a system subject: >\tenvoy-auth"},
-		{"control: the same grant without one", []string{"_INBOX.>"}, ""},
+		{"a subscribe to the authorization subject", []string{"_INBOX.>"}, []string{"_INBOX.>", "$SYS.REQ.USER.AUTH"}, "grant names a system subject: $SYS.REQ.USER.AUTH"},
+		{"a subscribe to every system subject", []string{"_INBOX.>"}, []string{"_INBOX.>", "$SYS.>"}, "grant names a system subject: $SYS.>"},
+		{"every subject in the auth service's queue group, after a tab", []string{"_INBOX.>"}, []string{"_INBOX.>", ">\tenvoy-auth"}, "grant names a system subject: >\tenvoy-auth"},
+		{"control: the same grant without one", []string{"_INBOX.>"}, []string{"_INBOX.>"}, ""},
+		{"the catchup-answer grant's publish of its own user's information", answerPublish, answerSubscribe, ""},
+		{"that grant beside every user request", append(slices.Clone(answerPublish), "$SYS.REQ.USER.>"), answerSubscribe, "grant names a system subject: $SYS.REQ.USER.>"},
+		{"that grant beside a subscribe to the user information subject", answerPublish, append(slices.Clone(answerSubscribe), userInfo), "grant names a system subject: " + userInfo},
+		{"that grant beside the publish of the authorization subject", append(slices.Clone(answerPublish), "$SYS.REQ.USER.AUTH"), answerSubscribe, "grant names a system subject: $SYS.REQ.USER.AUTH"},
+		{"that grant beside a server request", append(slices.Clone(answerPublish), "$SYS.REQ.SERVER.PING"), answerSubscribe, "grant names a system subject: $SYS.REQ.SERVER.PING"},
+		{"that grant beside a subscribe to every system subject", answerPublish, append(slices.Clone(answerSubscribe), "$SYS.>"), "grant names a system subject: $SYS.>"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			now := time.Now()
-			grant := natsgrant.Permissions{Publish: []string{"_INBOX.>"}, Subscribe: row.subscribe}
+			grant := natsgrant.Permissions{Publish: row.publish, Subscribe: row.subscribe}
 			encoded, err := encodeAnswer(issuer, Request{UserNkey: userKey, ServerID: "NSERVER"}, now,
 				Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(time.Hour)}, nil)
 			require.NoError(t, err)

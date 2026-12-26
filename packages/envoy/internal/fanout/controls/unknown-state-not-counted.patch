@@ -1,0 +1,20 @@
+Control unknown-state-not-counted of fanout-v-eligibility: a source that an unknown state keeps
+from a context, of a loss mark, an unknown resolution or a start's unknown state, counts no
+context_lost where the core steps it.
+It must fail TestEverySourceAnUnknownStateKeepsFromAContextIsCountedContextLost:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestEverySourceAnUnknownStateKeepsFromAContextIsCountedContextLost$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -285,6 +285,11 @@
+ }
+ 
+ func (p *Partition) unknownContexts(cls Classification) []ContextKey {
++	// Control unknown-state-not-counted: a source an unknown state keeps from a context counts no
++	// context_lost.
++	if p != nil {
++		return nil
++	}
+ 	keys := p.order
+ 	if cls.Class != ClassTopic {
+ 		if !p.sessionPartition(cls.Session) {

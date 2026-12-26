@@ -1,0 +1,20 @@
+Control scan-move-leader-under-hold of fanout-v-engine: the scan arm's move test moves each moved
+stream's leader under the writer hold again, and reads the owner's renewal at the liveness
+stream's leader just before the release, so a leader move that runs past the liveness bucket's
+age fails the read (or the owner loses its key) where the test with the leader moved after the
+release holds (mv). The race is a share of runs, so its command runs the test 30 times.
+It must fail TestTheContainmentCutsMovesAreNoRestore in the scan arm:
+  go -C packages/envoy test -tags natslive -count=30 -timeout 3600s -run '^TestTheContainmentCutsMovesAreNoRestore$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/move_live_test.go
++++ b/packages/envoy/internal/fanout/scan/move_live_test.go
+@@ -176,7 +176,9 @@
+ 		testwait.Until(t, "the owner's connection to drop", func() (bool, bool) { return conn.IsConnected(), !conn.IsConnected() })
+ 		dropped := time.Now()
+ 		w.ops = w.rig.Move(t, w.ops, placement, 1, stream)
++		w.rig.MoveLeaders(t, w.ops, stream)
+ 		reconnects := conn.Stats().Reconnects
++		fanouttest.RequireRenewal(t, w.ops, 0, "replica-a", p.Term())
+ 		proxy.Restore()
+ 		released := time.Now()
+ 		t.Logf("%s: the hold started %v after the owner's last renewal; under it the connection dropped in %v and the store's move took %v; it was released %v after the owner's last renewal",

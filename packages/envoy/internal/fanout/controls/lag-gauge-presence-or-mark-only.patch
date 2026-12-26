@@ -1,0 +1,29 @@
+Control lag-gauge-presence-or-mark-only of fanout-v-ops-replay: partition lag counts a held
+session only while it has presence or a standing mark, hiding an absent unmarked session's debt.
+It must fail TestTheLagGaugeCountsAHeldSessionWithNoPresenceOrMark:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestTheLagGaugeCountsAHeldSessionWithNoPresenceOrMark$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/service.go
++++ b/packages/envoy/internal/fanout/service/service.go
+@@ -285,6 +285,21 @@
+ 		var samples []metrics.GaugeSample
+ 		for partition, read := range s.arm.OwedReads() {
+ 			if lag, ok := read.Lag(now); ok {
++				marks, markErr := s.hooks.standingMarks()
++				counted := false
++				for _, held := range s.arm.HeldSessions(now) {
++					if native.FanoutPartition(held.SID, s.settings.Partitions) != partition {
++						continue
++					}
++					counted = counted || held.Present || markErr != nil
++					for _, mark := range marks {
++						counted = counted || mark.SID == held.SID
++					}
++				}
++				if !counted {
++					lag = 0
++				}
++
+ 				samples = append(samples, metrics.GaugeSample{Labels: [][2]string{{"partition", listenerwire.PartitionToken(partition)}}, FloatValue: lag.Seconds()})
+ 			}
+ 		}

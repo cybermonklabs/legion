@@ -39,6 +39,73 @@ func TestParsePortRefusesOutsideOneTo65535(t *testing.T) {
 	}
 }
 
+func TestParseDurationRefusesAMalformedValueOrOneBelowItsMinimumByName(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		value   string
+		minimum time.Duration
+		refused bool
+		want    time.Duration
+	}{
+		{value: "5", refused: true},
+		{value: "abc", refused: true},
+		{value: "", refused: true},
+		{value: "-1s", refused: true},
+		{value: "999ms", minimum: time.Second, refused: true},
+		{value: "1s", minimum: time.Second, want: time.Second},
+		{value: "1m30s", minimum: time.Second, want: 90 * time.Second},
+		{value: "250ms", want: 250 * time.Millisecond},
+		{value: "0s", want: 0},
+	} {
+		t.Run(fmt.Sprintf("duration_%q_at_least_%s", row.value, row.minimum), func(t *testing.T) {
+			const name = "ENVOY_CATCHUP_DRAIN_LIMIT"
+			got, err := ParseDuration(name, row.value, row.minimum)
+			if row.refused {
+				if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), fmt.Sprintf("%q", row.value)) {
+					t.Fatalf("ParseDuration(%q, %q, %s) = %s, %v; want an error naming the setting and the value", name, row.value, row.minimum, got, err)
+				}
+			} else if err != nil || got != row.want {
+				t.Fatalf("ParseDuration(%q, %q, %s) = %s, %v; want %s, nil", name, row.value, row.minimum, got, err, row.want)
+			}
+		})
+	}
+}
+
+// Each row ends the context one way and then calls the cleanup twice. The bubble fails the row if
+// a goroutine FromStop started is still blocked when the row returns, so every row also proves the
+// helper ended: by the stop channel, by the parent, or by the cleanup alone.
+func TestFromStopCancelsWhenTheStopChannelCloses(t *testing.T) {
+	t.Parallel()
+	for _, row := range []string{"stop closes", "parent ends", "cleanup called"} {
+		t.Run(row, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				parent, cancelParent := context.WithCancel(context.Background())
+				defer cancelParent()
+				stop := make(chan struct{})
+				ctx, cleanup := FromStop(parent, stop)
+				synctest.Wait()
+				if ctx.Err() != nil {
+					t.Fatalf("the context ended before stop closed, the parent ended or the cleanup ran: %v", ctx.Err())
+				}
+				switch row {
+				case "stop closes":
+					close(stop)
+				case "parent ends":
+					cancelParent()
+				default:
+					cleanup()
+				}
+				synctest.Wait()
+				if !errors.Is(ctx.Err(), context.Canceled) {
+					t.Fatalf("after %s, context error = %v; want %v", row, ctx.Err(), context.Canceled)
+				}
+				cleanup()
+				cleanup()
+			})
+		})
+	}
+}
+
 func TestRunDrainsUnderAFreshContextWithinItsLimit(t *testing.T) {
 	t.Parallel()
 	for _, row := range []string{"successful drain", "failed drain", "a drain that never returns"} {

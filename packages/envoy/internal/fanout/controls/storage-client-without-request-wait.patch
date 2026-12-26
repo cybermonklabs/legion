@@ -1,0 +1,17 @@
+Control storage-client-without-request-wait of fanout-v-engine: the replica's storage client takes
+no request wait (store.StorageClient builds &bus.Client{Conn: conn}), so each of its requests that
+a stream with no leader leaves unanswered waits bus.RequestTimeout, 10 s.
+It must fail TestATakeoverReadThatMeetsAStreamWithNoLeaderEndsItsAttemptWithinTheRequestWait and
+TestARetirementReadBackOverAnEmptyRequestSubjectReadsItsIndexWithinTheRequestWait:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestATakeoverReadThatMeetsAStreamWithNoLeaderEndsItsAttemptWithinTheRequestWait$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARetirementReadBackOverAnEmptyRequestSubjectReadsItsIndexWithinTheRequestWait$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/request_wait.go
++++ b/packages/envoy/internal/fanout/store/request_wait.go
+@@ -19,5 +19,5 @@
+ // StorageClient is the bus client of conn, the replica's storage connection, that its contenders,
+ // owners, arms and router read through, each request waiting StorageRequestWait.
+ func StorageClient(conn *nats.Conn) *bus.Client {
+-	return bus.ClientOn(conn, bus.WithRequestWait(StorageRequestWait))
++	return &bus.Client{Conn: conn}
+ }

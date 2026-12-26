@@ -1,0 +1,15 @@
+Control gate-applies-any-hold gives fan-out the role service value.
+It must fail the named assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAPatchDeclarationOnAnUnpatchedHubGivesNotReadyAndServesNoWrite/role-only$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/hub.go
++++ b/packages/envoy/internal/fanout/service/hub.go
+@@ -65,7 +65,7 @@
+ 			h.pinnedChanged = pinned.ConnectionChanged()
+ 			connections = append(connections, pinned.Connection)
+ 		}
+-		h.gate = h.factory(natsversion.ServiceFanOut, connections...)
++		h.gate = h.factory(natsversion.ServiceRoleService, connections...)
+ 	}
+ 	return h.gate, fresh
+ }

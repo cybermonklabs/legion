@@ -24,7 +24,7 @@ def _fault_test(name, binaries, package, data, tests, env):
             tests,
             package,
         ],
-        data = [binaries] + data,
+        data = [binaries, ":forced-order-prepare.sh"] + data,
         env = env,
         tags = ["block-network"],
         test = ":forced-order.sh",

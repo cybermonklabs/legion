@@ -1,0 +1,21 @@
+Control moveback-sender-user-service: listenerwire.CheckMoveBackSender requires the user service, the
+operator entry's CONNECT user, in place of a user equal to the name tag, so it refuses every request
+of the operator entry, whose user nats-server writes as the name the broker's auth callout gives.
+It must fail the block a live server wrote for the operator entry and the row whose user is its name
+tag:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestTheMoveBackSenderCheckActsOnlyOnTheOperatorEntrysWholeBlock$/^the_block_a_live_server_wrote_for_the_operator_entry$' ./listenerwire/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestTheMoveBackSenderCheckActsOnlyOnTheOperatorEntrysWholeBlock$/^a_retire_whose_user_is_its_name_tag$' ./listenerwire/
+
+--- a/packages/envoy/listenerwire/moveback_sender.go
++++ b/packages/envoy/listenerwire/moveback_sender.go
+@@ -53,7 +53,9 @@ func CheckMoveBackSender(h map[string][]string, rawHeaderLen int) error {
+ 	if err := json.Unmarshal([]byte(values[0]), &info); err != nil {
+ 		return fmt.Errorf("listenerwire: the %s of a move-back request does not decode: %w", moveBackRequestInfo, err)
+ 	}
+-	if info.Account != moveBackAccount || !strings.HasPrefix(info.NameTag, moveBackNameTagPrefix) || info.User != info.NameTag || info.Service != "" {
++	// Control moveback-sender-user-service: the check requires the CONNECT user service in place of
++	// a user equal to the name tag.
++	if info.Account != moveBackAccount || !strings.HasPrefix(info.NameTag, moveBackNameTagPrefix) || info.User != "service" || info.Service != "" {
+ 		return errors.New("listenerwire: a move-back request's sender is not the operator entry of BROKER_NATS_SERVICES")
+ 	}
+ 	return nil

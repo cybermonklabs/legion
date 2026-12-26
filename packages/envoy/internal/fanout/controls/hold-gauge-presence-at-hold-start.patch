@@ -1,0 +1,55 @@
+Control hold-gauge-presence-at-hold-start of fanout-v-ops-replay: a held session's presence is fixed
+when the owner first publishes its hold, so C, which writes its presence key only after its hold
+began, never counts.
+It must fail TestTheHoldGaugesReadTheLongestHoldOverHeldSessionsWithPresence:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheHoldGaugesReadTheLongestHoldOverHeldSessionsWithPresence$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/held.go
++++ b/packages/envoy/internal/fanout/scan/held.go
+@@ -29,6 +29,7 @@
+ }
+ 
+ type heldTime struct {
++	present, presentKnown bool
+ 	source protocol.Position
+ 	at     time.Time
+ 	readAt time.Time
+@@ -59,7 +60,14 @@
+ 		if !ok {
+ 			continue
+ 		}
+-		held = append(held, HeldSession{SID: sid, HoldAt: at, Source: source, SourceStoredAt: p.heldSourceTime(ctx, sid, source)})
++		stored := p.heldSourceTime(ctx, sid, source)
++		// Control hold-gauge-presence-at-hold-start: presence is read once, as the hold is first published.
++		known := p.heldTimes[sid]
++		if !known.presentKnown {
++			known.present, known.presentKnown = p.presence.Present(sid, time.Now()), true
++			p.heldTimes[sid] = known
++		}
++		held = append(held, HeldSession{SID: sid, HoldAt: at, Source: source, SourceStoredAt: stored, Present: known.present})
+ 	}
+ 	slices.SortFunc(held, func(a, b HeldSession) int { return cmp.Compare(a.SID, b.SID) })
+ 	p.heldScratch = held
+@@ -109,9 +117,9 @@
+ 			p.log.Warn("the owner could not read the stored time of a held session's source; the second hold gauge leaves the session out until a read answers",
+ 				"session", sid, "seq", source.Seq, "error", err)
+ 		}
+-		p.heldTimes[sid] = heldTime{source: source, readAt: p.clock.Now().Add(p.retryEvery())}
++		p.heldTimes[sid] = heldTime{present: known.present, presentKnown: known.presentKnown, source: source, readAt: p.clock.Now().Add(p.retryEvery())}
+ 		return time.Time{}
+ 	}
+-	p.heldTimes[sid] = heldTime{source: source, at: at}
++	p.heldTimes[sid] = heldTime{present: known.present, presentKnown: known.presentKnown, source: source, at: at}
+ 	return at
+ }
+--- a/packages/envoy/internal/fanout/scan/scan.go
++++ b/packages/envoy/internal/fanout/scan/scan.go
+@@ -551,7 +551,7 @@
+ 	var out []HeldSession
+ 	for _, p := range a.owned {
+ 		for _, h := range p.HeldSessions() {
+-			h.Present = p.presence.Present(h.SID, now)
++			// Control hold-gauge-presence-at-hold-start: the owner's published presence stands.
+ 			out = append(out, h)
+ 		}
+ 	}

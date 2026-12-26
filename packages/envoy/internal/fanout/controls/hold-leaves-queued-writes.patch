@@ -1,0 +1,20 @@
+Control hold-leaves-queued-writes: a hold leaves the session's queued writes in the queue's drain, so they are stored while the cause stands.
+It must fail TestQueuedWritesEnterTheHoldWhenItsCauseBegins:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestQueuedWritesEnterTheHoldWhenItsCauseBegins$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -122,12 +122,7 @@
+ 		p.holds[sid] = h
+ 	}
+ 	h.caughtUp, h.joinedAt = false, 0
+-	if settled, snap, taken := p.takeQueued(sid); taken {
+-		p.core.SetSession(sid, snap.state)
+-		if settled+1 < position.Seq {
+-			position.Seq = settled + 1
+-		}
+-	}
++	// Control hold-leaves-queued-writes: a hold leaves the session's queued writes in the queue.
+ 	if c, ok := h.causes[key]; ok {
+ 		if position.Seq < c.position.Seq {
+ 			c.position = position

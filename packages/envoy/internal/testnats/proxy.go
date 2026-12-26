@@ -3,14 +3,17 @@
 package testnats
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -29,21 +32,29 @@ type Proxy struct {
 	stop              context.CancelFunc
 	closing           sync.Once
 	rate              int
+	recordSubjects    bool
 	smallClientWindow bool
 
-	mu             sync.Mutex
-	delay          time.Duration
-	conns          map[net.Conn]struct{}
-	cut            bool
-	gate           chan struct{}
-	serverGate     chan struct{}
-	atGate         map[string]bool
-	withholds      []*Withheld
-	replies        []*Withheld
-	keepServerEnds bool
-	pullRequests   []PullRequest
-	keptDeliveries []KeptDelivery
-	changed        chan struct{}
+	mu               sync.Mutex
+	delay            time.Duration
+	conns            map[net.Conn]struct{}
+	cut              bool
+	refusing         bool
+	accepted         int
+	refusedWhileCut  int
+	acceptedRefusing int
+	refusedConnects  map[string]int
+	gate             chan struct{}
+	serverGate       chan struct{}
+	atGate           map[string]bool
+	withholds        []*Withheld
+	replies          []*Withheld
+	subjects         []string
+	keepServerEnds   bool
+	announced        *announcedBuild
+	pullRequests     []PullRequest
+	keptDeliveries   []KeptDelivery
+	changed          chan struct{}
 }
 
 type ProxyOption func(*Proxy)
@@ -58,6 +69,10 @@ func ProxyClock(c clock.Clock) ProxyOption {
 
 func ProxyRate(bytesPerSecond int) ProxyOption {
 	return func(p *Proxy) { p.rate = bytesPerSecond }
+}
+
+func ProxyRecordSubjects() ProxyOption {
+	return func(p *Proxy) { p.recordSubjects = true }
 }
 
 func ProxySmallClientWindow() ProxyOption {
@@ -78,15 +93,16 @@ func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 	proxied.Host = listener.Addr().String()
 	ctx, stop := context.WithCancel(context.Background())
 	p := &Proxy{
-		listener: listener,
-		target:   server.Host,
-		url:      proxied.String(),
-		clock:    clock.Real(),
-		ctx:      ctx,
-		stop:     stop,
-		conns:    map[net.Conn]struct{}{},
-		atGate:   map[string]bool{},
-		changed:  make(chan struct{}),
+		listener:        listener,
+		target:          server.Host,
+		url:             proxied.String(),
+		clock:           clock.Real(),
+		ctx:             ctx,
+		stop:            stop,
+		conns:           map[net.Conn]struct{}{},
+		atGate:          map[string]bool{},
+		changed:         make(chan struct{}),
+		refusedConnects: map[string]int{},
 	}
 	for _, option := range options {
 		option(p)
@@ -110,6 +126,66 @@ func (p *Proxy) SetLatency(rtt time.Duration) {
 	p.delay = rtt / 2
 }
 
+// An unconfigured recorder's empty result would falsely prove that nothing was published.
+func (p *Proxy) TakeSubjects(t testing.TB) []string {
+	t.Helper()
+	if !p.recordSubjects {
+		t.Fatalf("the proxy at %s records no subjects: start it with ProxyRecordSubjects", p.listener.Addr())
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	subjects := p.subjects
+	p.subjects = nil
+	return subjects
+}
+
+func (p *Proxy) recordSubject(subject string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.subjects = append(p.subjects, subject)
+}
+
+func (p *Proxy) RecordPublishes(prefix string) *RecordedPublishes {
+	r := &RecordedPublishes{prefix: []byte(prefix)}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.withholds = append(slices.Clip(p.withholds), &Withheld{proxy: p, publishes: r})
+	return r
+}
+
+type RecordedPublishes struct {
+	prefix []byte
+
+	mu        sync.Mutex
+	publishes []Publish
+}
+
+type Publish struct {
+	Subject string
+	Header  []byte
+}
+
+func (r *RecordedPublishes) Publishes() []Publish {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	publishes := make([]Publish, len(r.publishes))
+	for i, publish := range r.publishes {
+		publishes[i] = Publish{Subject: publish.Subject, Header: bytes.Clone(publish.Header)}
+	}
+	return publishes
+}
+
+func (r *RecordedPublishes) keep(subject, header []byte) {
+	publish := Publish{Subject: string(subject)}
+	if len(header) > 0 {
+		publish.Header = bytes.Clone(header)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.publishes = append(r.publishes, publish)
+}
+
 func (p *Proxy) relaying(serverToClient bool) (time.Duration, []*Withheld) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -123,6 +199,23 @@ func (p *Proxy) Cut() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.cut = true
+	p.closeRelayedLocked()
+}
+
+func (p *Proxy) RefuseConnects() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.refusing = true
+	p.closeRelayedLocked()
+}
+
+func (p *Proxy) RefusedConnects() map[string]int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return maps.Clone(p.refusedConnects)
+}
+
+func (p *Proxy) closeRelayedLocked() {
 	for conn := range p.conns {
 		_ = conn.Close()
 	}
@@ -148,7 +241,7 @@ func (p *Proxy) FreezeServerReplies() {
 func (p *Proxy) Restore() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.cut = false
+	p.cut, p.refusing = false, false
 	if p.gate != nil {
 		close(p.gate)
 		p.gate = nil
@@ -165,6 +258,67 @@ func (p *Proxy) KeepServerEnds() {
 	p.keepServerEnds = true
 }
 
+func (p *Proxy) AnnounceBuild(version, gitCommit string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.announced = &announcedBuild{version: version, gitCommit: gitCommit}
+}
+
+// nats.go ignores git_commit, so a non-string value rejects the bus's build read without
+// preventing the client from connecting.
+func (p *Proxy) AnnounceUnreadableBuild() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.announced = &announcedBuild{unreadable: true}
+}
+
+type announcedBuild struct {
+	version, gitCommit string
+	unreadable         bool
+}
+
+func (a announcedBuild) rewrite(line []byte) []byte {
+	body, ok := bytes.CutPrefix(bytes.TrimRight(line, "\r\n"), []byte("INFO "))
+	if !ok {
+		return line
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil {
+		return line
+	}
+	if a.unreadable {
+		fields["git_commit"] = json.RawMessage("1234567")
+	} else {
+		for name, value := range map[string]string{"version": a.version, "git_commit": a.gitCommit} {
+			if value == "" {
+				delete(fields, name)
+				continue
+			}
+			fields[name], _ = json.Marshal(value)
+		}
+	}
+	rewritten, err := json.Marshal(fields)
+	if err != nil {
+		return line
+	}
+	return append(append([]byte("INFO "), rewritten...), "\r\n"...)
+}
+
+type serverFirstLine struct {
+	announced announcedBuild
+	line      []byte
+}
+
+func (f *serverFirstLine) add(read []byte) ([]byte, bool) {
+	end := bytes.IndexByte(read, '\n')
+	if end < 0 {
+		f.line = append(f.line, read...)
+		return nil, false
+	}
+	f.line = append(f.line, read[:end+1]...)
+	return append(f.announced.rewrite(f.line), read[end+1:]...), true
+}
+
 func (p *Proxy) Withhold(subject, contains string) *Withheld {
 	w := &Withheld{proxy: p, subject: subject, contains: []byte(contains), held: make(chan struct{})}
 	p.mu.Lock()
@@ -179,6 +333,253 @@ func (p *Proxy) WithholdPublishAck(stream string, sequence uint64) *Withheld {
 	defer p.mu.Unlock()
 	p.replies = append(slices.Clip(p.replies), w)
 	return w
+}
+
+func (p *Proxy) LoseAnswers(subject, contains string, n int, late time.Duration) *LostAnswers {
+	return p.answers(subject, contains, &LostAnswers{proxy: p, left: n, n: n, late: late, lost: make(chan struct{})})
+}
+
+func (p *Proxy) SlowAnswers(subject, contains string, n int, after time.Duration) *LostAnswers {
+	return p.answers(subject, contains, &LostAnswers{proxy: p, left: n, n: n, late: after, slow: true, lost: make(chan struct{})})
+}
+
+func (p *Proxy) answers(subject, contains string, l *LostAnswers) *LostAnswers {
+	if l.n == 0 {
+		close(l.lost)
+	}
+	l.matcher = p.matchAnswers(subject, contains, l)
+	return l
+}
+
+func (p *Proxy) matchAnswers(subject, contains string, taker answerTaker) *Withheld {
+	w := &Withheld{proxy: p, subject: subject, contains: []byte(contains), held: make(chan struct{}), takes: taker}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.withholds = append(slices.Clip(p.withholds), w)
+	return w
+}
+
+type answerTaker interface {
+	take(reply string)
+}
+
+func (p *Proxy) awaitAnswer(answer *Withheld) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.replies = append(slices.Clip(p.replies), answer)
+}
+
+type LostAnswers struct {
+	proxy   *Proxy
+	matcher *Withheld
+	lost    chan struct{}
+	n       int
+	late    time.Duration
+	slow    bool
+
+	mu                      sync.Mutex
+	left, dropped, requests int
+}
+
+func (l *LostAnswers) Lost() <-chan struct{} { return l.lost }
+
+// Stop takes no request after it: each request taken before it keeps its answer's fate, and each
+// one sent after it is answered.
+func (l *LostAnswers) Stop() { l.proxy.stopWithholding(l.matcher) }
+
+func (l *LostAnswers) Requests() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.requests
+}
+
+func (l *LostAnswers) take(reply string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.requests++
+	late := l.left == 0
+	if late && (l.slow || l.late == 0) {
+		return
+	}
+	if !late {
+		l.left--
+	}
+	l.proxy.awaitAnswer(&Withheld{proxy: l.proxy, subject: reply, held: make(chan struct{}), answers: l, late: late || l.slow})
+}
+
+func (l *LostAnswers) hold(answer *Withheld) {
+	if answer.late {
+		time.AfterFunc(l.late, func() {
+			answer.Release()
+			if l.slow {
+				l.count()
+			}
+		})
+		return
+	}
+	l.proxy.stopWithholding(answer)
+	l.count()
+}
+
+func (l *LostAnswers) count() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.dropped++
+	if l.dropped == l.n {
+		close(l.lost)
+	}
+}
+
+const UntilReleased = -1
+
+type Answer struct {
+	Header []byte
+	Data   []byte
+}
+
+func (p *Proxy) StaleAnswers(subject, contains string, n int, answer Answer) *ReplacedAnswers {
+	r := &ReplacedAnswers{proxy: p, answer: answer, n: n, left: n, replaced: make(chan struct{})}
+	if n == 0 {
+		close(r.replaced)
+	}
+	r.matcher = p.matchAnswers(subject, contains, r)
+	return r
+}
+
+func (p *Proxy) NoMessageAnswers(t testing.TB, subject, contains string, n int) *ReplacedAnswers {
+	t.Helper()
+	switch {
+	case strings.HasPrefix(subject, messageGetSubjects):
+		return p.StaleAnswers(subject, contains, n, noMessageFound)
+	case strings.HasPrefix(subject, directGetSubjects):
+		return p.StaleAnswers(subject, contains, n, messageNotFound)
+	}
+	t.Fatalf("NoMessageAnswers on %q: only a stream message get (%s<stream>) or a direct get (%s<stream>[.<subject>]) has a no-message answer", subject, messageGetSubjects, directGetSubjects)
+	return nil
+}
+
+func (p *Proxy) RefuseRequests(subject, contains string) *ReplacedAnswers {
+	return p.StaleAnswers(subject, contains, UntilReleased, Answer{Data: []byte(`{"type":"io.nats.jetstream.api.v1.refused","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)})
+}
+
+const (
+	messageGetSubjects = "$JS.API.STREAM.MSG.GET."
+	directGetSubjects  = "$JS.API.DIRECT.GET."
+)
+
+var (
+	noMessageFound  = Answer{Data: []byte(`{"type":"io.nats.jetstream.api.v1.stream_msg_get_response","error":{"code":404,"err_code":10037,"description":"no message found"}}`)}
+	messageNotFound = Answer{Header: []byte("NATS/1.0 404 Message Not Found\r\n\r\n")}
+)
+
+type ReplacedAnswers struct {
+	proxy    *Proxy
+	matcher  *Withheld
+	answer   Answer
+	n        int
+	replaced chan struct{}
+
+	mu                   sync.Mutex
+	left, requests, done int
+	released             bool
+}
+
+func (r *ReplacedAnswers) Replaced() <-chan struct{} { return r.replaced }
+
+func (r *ReplacedAnswers) Requests() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.requests
+}
+
+func (r *ReplacedAnswers) Release() {
+	r.mu.Lock()
+	r.released = true
+	r.mu.Unlock()
+	r.proxy.stopWithholding(r.matcher)
+}
+
+func (r *ReplacedAnswers) take(reply string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.released {
+		return
+	}
+	r.requests++
+	if r.left == 0 {
+		return
+	}
+	if r.left > 0 {
+		r.left--
+	}
+	r.proxy.awaitAnswer(&Withheld{proxy: r.proxy, subject: reply, replaces: r})
+}
+
+func (r *ReplacedAnswers) instead(answer *Withheld, line []byte) []byte {
+	r.proxy.stopWithholding(answer)
+	r.mu.Lock()
+	r.done++
+	if r.done == r.n || r.n == UntilReleased && r.done == 1 {
+		close(r.replaced)
+	}
+	r.mu.Unlock()
+	return r.answer.in(line)
+}
+
+func (a Answer) in(line []byte) []byte {
+	fields := bytes.Fields(line)
+	names := fields[1 : len(fields)-1]
+	if bytes.Equal(fields[0], []byte("HMSG")) {
+		names = names[:len(names)-1]
+	}
+	message := make([]byte, 0, len(line)+len(a.Header)+len(a.Data)+len("\r\n"))
+	if len(a.Header) > 0 {
+		message = append(message, "HMSG"...)
+	} else {
+		message = append(message, "MSG"...)
+	}
+	for _, name := range names {
+		message = append(append(message, ' '), name...)
+	}
+	if len(a.Header) > 0 {
+		message = fmt.Appendf(message, " %d", len(a.Header))
+	}
+	message = fmt.Appendf(message, " %d\r\n", len(a.Header)+len(a.Data))
+	return append(append(append(message, a.Header...), a.Data...), "\r\n"...)
+}
+
+func (p *Proxy) RecordAnswers(subject, contains string) *RecordedAnswers {
+	r := &RecordedAnswers{proxy: p}
+	p.matchAnswers(subject, contains, r)
+	return r
+}
+
+type RecordedAnswers struct {
+	proxy *Proxy
+
+	mu      sync.Mutex
+	answers []Answer
+}
+
+func (r *RecordedAnswers) Answers() []Answer {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	answers := make([]Answer, len(r.answers))
+	for i, answer := range r.answers {
+		answers[i] = Answer{Header: bytes.Clone(answer.Header), Data: bytes.Clone(answer.Data)}
+	}
+	return answers
+}
+
+func (r *RecordedAnswers) take(reply string) {
+	r.proxy.awaitAnswer(&Withheld{proxy: r.proxy, subject: reply, records: r})
+}
+
+func (r *RecordedAnswers) keep(answer *Withheld, header, data []byte) {
+	r.proxy.stopWithholding(answer)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.answers = append(r.answers, Answer{Header: bytes.Clone(header), Data: bytes.Clone(data)})
 }
 
 func (p *Proxy) stopWithholding(w *Withheld) {
@@ -198,6 +599,14 @@ type Withheld struct {
 	contains    []byte
 	ackStream   string
 	ackSequence uint64
+	takes       answerTaker
+	answers     *LostAnswers
+	late        bool
+	replaces    *ReplacedAnswers
+	records     *RecordedAnswers
+	rewrites    *RewrittenAnswers
+	stream      *streamReplacement
+	publishes   *RecordedPublishes
 	held        chan struct{}
 
 	mu       sync.Mutex
@@ -208,6 +617,13 @@ type Withheld struct {
 type withheldOp struct {
 	queue *relayQueue
 	data  []byte
+}
+
+func (w *Withheld) on(subject []byte, to string) bool {
+	if w.publishes != nil {
+		return bytes.HasPrefix(subject, w.publishes.prefix)
+	}
+	return w.subject == "" || w.subject == string(subject) || w.subject == to
 }
 
 func (w *Withheld) Held() <-chan struct{} { return w.held }
@@ -226,6 +642,13 @@ func (w *Withheld) Release() {
 	w.ops = nil
 }
 
+func (w *Withheld) Drop() {
+	w.proxy.stopWithholding(w)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.released = true
+	w.ops = nil
+}
 func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -238,6 +661,16 @@ func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
 		close(w.held)
 	}
 	w.ops = append(w.ops, withheldOp{queue: queue, data: op})
+	return true
+}
+
+func (w *Withheld) meet() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.released {
+		return false
+	}
+	w.released = true
 	return true
 }
 
@@ -299,6 +732,12 @@ func (p *Proxy) recordSubscription(c *proxyConn, sid, subject []byte) {
 	c.subscriptions[string(sid)] = string(subject)
 }
 
+func (p *Proxy) subscriptionOf(c *proxyConn, sid []byte) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return c.subscriptions[string(sid)]
+}
+
 func (p *Proxy) recorded() {
 	close(p.changed)
 	p.changed = make(chan struct{})
@@ -321,7 +760,8 @@ func (p *Proxy) serve() {
 }
 
 func (p *Proxy) join(client net.Conn, number int) {
-	if !p.track(client) {
+	refusing, tracked := p.accept(client)
+	if !tracked {
 		return
 	}
 	server, err := net.Dial("tcp", p.target)
@@ -332,14 +772,72 @@ func (p *Proxy) join(client net.Conn, number int) {
 		p.untrack(client)
 		return
 	}
-	c := &proxyConn{number: number, client: client, server: server, subscriptions: map[string]string{}}
+	if refusing {
+		p.refuse(client, server)
+		return
+	}
+	c := &proxyConn{number: number, client: client, server: server, subscriptions: map[string]string{}, announced: p.announcement()}
 	go p.relay(c, false)
 	p.relay(c, true)
 }
 
+func (p *Proxy) announcement() *announcedBuild {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.announced
+}
+
+// Count acceptance and refusal under one lock so Relayed cannot count a refused connection.
+func (p *Proxy) accept(client net.Conn) (refusing, tracked bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.accepted++
+	if !p.trackLocked(client) {
+		return false, false
+	}
+	if p.refusing {
+		p.acceptedRefusing++
+	}
+	return p.refusing, true
+}
+
+const authorizationViolation = "-ERR 'Authorization Violation'\r\n"
+
+func (p *Proxy) refuse(client, server net.Conn) {
+	defer p.untrack(client, server)
+	info, err := bufio.NewReader(server).ReadBytes('\n')
+	if err != nil {
+		return
+	}
+	if _, err := client.Write(info); err != nil {
+		return
+	}
+	connect, err := bufio.NewReader(client).ReadBytes('\n')
+	if err != nil || !mayBeOperation(connect, "CONNECT") {
+		return
+	}
+	if _, err := io.WriteString(client, authorizationViolation); err != nil {
+		return
+	}
+	var named struct {
+		Name string `json:"name"`
+	}
+	_ = json.Unmarshal(bytes.TrimSpace(connect[len("CONNECT"):]), &named)
+	p.mu.Lock()
+	p.refusedConnects[named.Name]++
+	p.mu.Unlock()
+	if half, ok := client.(*net.TCPConn); ok {
+		_ = half.CloseWrite()
+	}
+	_, _ = io.Copy(io.Discard, client)
+}
 func (p *Proxy) track(conn net.Conn) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.trackLocked(conn)
+}
+
+func (p *Proxy) trackLocked(conn net.Conn) bool {
 	select {
 	case <-p.ctx.Done():
 		_ = conn.Close()
@@ -347,6 +845,7 @@ func (p *Proxy) track(conn net.Conn) bool {
 	default:
 	}
 	if p.cut {
+		p.refusedWhileCut++
 		_ = conn.Close()
 		return false
 	}
@@ -361,6 +860,18 @@ func (p *Proxy) untrack(conns ...net.Conn) {
 		_ = conn.Close()
 		delete(p.conns, conn)
 	}
+}
+
+func (p *Proxy) refusedDials() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.refusedWhileCut
+}
+
+func (p *Proxy) Relayed() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.accepted - p.refusedWhileCut - p.acceptedRefusing
 }
 
 const proxyReadBuffer = 64 << 10
@@ -397,6 +908,7 @@ type proxyConn struct {
 	client, server net.Conn
 	kept           bool
 	subscriptions  map[string]string
+	announced      *announcedBuild
 }
 
 func (p *Proxy) keepServerEnd(c *proxyConn) bool {
@@ -430,13 +942,21 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 	operations := &clientOperations{server: serverToClient}
 	var served *protocolStream
 	var keptLine func(line []byte)
+	var first *serverFirstLine
 	if serverToClient {
 		served = &protocolStream{fromServer: true}
 		keptLine = func(line []byte) { p.recordKept(c, line) }
+		operations.inbox = func(sid []byte) string { return p.subscriptionOf(c, sid) }
+		if c.announced != nil {
+			first = &serverFirstLine{announced: *c.announced}
+		}
 	} else {
 		reader = src.RemoteAddr().String()
 		operations.pulled = func(pull PullRequest) { p.recordPull(c, pull) }
 		operations.subscribed = func(sid, subject []byte) { p.recordSubscription(c, sid, subject) }
+		if p.recordSubjects {
+			operations.record = p.recordSubject
+		}
 	}
 	go func() {
 		defer queue.close()
@@ -444,16 +964,23 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 		for {
 			p.pass(serverToClient, reader)
 			read, err := src.Read(buffer)
-			if read > 0 {
+			received := buffer[:read]
+			if first != nil && read > 0 {
+				var whole bool
+				if received, whole = first.add(received); whole {
+					first = nil
+				}
+			}
+			if len(received) > 0 {
 				delay, withholds := p.relaying(serverToClient)
 				var due time.Time
 				if delay > 0 {
 					due = p.clock.Now().Add(delay)
 				}
 				if served != nil {
-					served.lines(buffer[:read], keptLine)
+					served.lines(received, keptLine)
 				}
-				data := operations.split(buffer[:read], withholds, queue, due)
+				data := operations.split(received, withholds, queue, due)
 				if len(data) > 0 {
 					queue.chunks <- proxyChunk{data: data, due: due}
 				}
@@ -502,13 +1029,18 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 
 type clientOperations struct {
 	server     bool
+	record     func(subject string)
 	line       []byte
 	skip       bool
 	passed     bool
 	payload    int
 	message    []byte
 	subject    [2]int
+	reply      [2]int
 	body       int
+	headers    int
+	to         string
+	inbox      func(sid []byte) string
 	broken     bool
 	pulled     func(PullRequest)
 	pull       *PullRequest
@@ -550,9 +1082,7 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 				queue.chunks <- proxyChunk{data: out, due: due}
 				out = make([]byte, 0, len(data))
 			}
-			if !s.withhold(withholds, queue) {
-				out = append(out, s.message...)
-			}
+			out = append(out, s.withhold(withholds, queue)...)
 			s.message = nil
 		}
 	}
@@ -602,12 +1132,13 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 	s.sub, s.notSub = s.sub[:0], false
 	if !s.skip {
 		var subject, reply [2]int
-		var size int
+		var sid []byte
+		var headers, size int
 		var err error
 		if s.server {
-			subject, size, err = serverMessageLine(s.line)
+			subject, sid, headers, size, err = serverMessageLine(s.line)
 		} else {
-			subject, reply, size, err = messageLine(s.line)
+			subject, reply, headers, size, err = messageLine(s.line)
 		}
 		if err != nil {
 			s.broken = true
@@ -616,15 +1147,22 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 			}
 			return out
 		}
+		if s.record != nil {
+			s.record(string(s.line[subject[0]:subject[1]]))
+		}
 		s.payload = size + len("\r\n")
 		if name := s.line[subject[0]:subject[1]]; !s.server && bytes.HasPrefix(name, []byte(pullRequestSubjects)) {
 			s.pull = &PullRequest{Subject: string(name), Inbox: string(s.line[reply[0]:reply[1]])}
 		}
+		var to string
+		if kept && s.server {
+			to = s.inbox(sid)
+		}
 		switch {
 		case !kept:
-		case slices.ContainsFunc(withholds, func(w *Withheld) bool { return w.subject == "" || w.subject == string(s.line[subject[0]:subject[1]]) }):
+		case slices.ContainsFunc(withholds, func(w *Withheld) bool { return w.on(s.line[subject[0]:subject[1]], to) }):
 			s.message = append(make([]byte, 0, len(s.line)+min(s.payload, proxyReadBuffer)), s.line...)
-			s.subject, s.body = subject, len(s.line)
+			s.subject, s.reply, s.headers, s.body, s.to = subject, reply, headers, len(s.line), to
 		default:
 			out = append(out, s.line...)
 		}
@@ -633,10 +1171,27 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 	return out
 }
 
-func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) bool {
+func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) []byte {
 	subject := s.message[s.subject[0]:s.subject[1]]
 	body := s.message[s.body : len(s.message)-len("\r\n")]
+	crosses, decided := s.message, false
 	for _, w := range withholds {
+		if w.publishes != nil {
+			if w.on(subject, s.to) {
+				w.publishes.keep(subject, body[:s.headers])
+			}
+			continue
+		}
+		if decided && w.records == nil {
+			continue
+		}
+		matches := w.on(subject, s.to) && bytes.Contains(body, w.contains)
+		if w.takes != nil {
+			if matches && s.reply[1] > s.reply[0] {
+				w.takes.take(string(s.message[s.reply[0]:s.reply[1]]))
+			}
+			continue
+		}
 		if w.ackStream != "" {
 			var ack struct {
 				Stream   string `json:"stream"`
@@ -646,11 +1201,30 @@ func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) bo
 				continue
 			}
 		}
-		if (w.subject == "" || w.subject == string(subject)) && bytes.Contains(body, w.contains) && w.hold(queue, s.message) {
-			return true
+		switch {
+		case !matches:
+		case w.records != nil:
+			if w.meet() {
+				w.records.keep(w, body[:s.headers], body[s.headers:])
+			}
+		case w.stream != nil:
+			crosses, decided = w.stream.instead(w, s.message[:s.body], body[:s.headers]), true
+		case w.replaces != nil:
+			if w.meet() {
+				crosses, decided = w.replaces.instead(w, s.message[:s.body]), true
+			}
+		case w.rewrites != nil:
+			if w.meet() {
+				crosses, decided = w.rewrites.instead(w, s.message[:s.body], body[:s.headers], body[s.headers:]), true
+			}
+		case w.hold(queue, s.message):
+			if w.answers != nil {
+				w.answers.hold(w)
+			}
+			crosses, decided = nil, true
 		}
 	}
-	return false
+	return crosses
 }
 
 func mayBeLineOf(kept, next []byte, names ...string) bool {
@@ -674,7 +1248,7 @@ func mayBeOperation(line []byte, name string) bool {
 	return len(line) <= len(name) || line[len(name)] == ' ' || line[len(name)] == '\t'
 }
 
-func messageLine(line []byte) (subject, reply [2]int, size int, err error) {
+func messageLine(line []byte) (subject, reply [2]int, headers, size int, err error) {
 	end := len(line)
 	if end > 0 && line[end-1] == '\n' {
 		end--
@@ -703,34 +1277,33 @@ func messageLine(line []byte) (subject, reply [2]int, size int, err error) {
 	switch {
 	case hpub:
 		if count != 4 && count != 5 {
-			return subject, reply, 0, fmt.Errorf("an HPUB line has %d arguments: %q", count-1, line)
+			return subject, reply, 0, 0, fmt.Errorf("an HPUB line has %d arguments: %q", count-1, line)
 		}
 	case isOperation(operation, "PUB"):
 		if count != 3 && count != 4 {
-			return subject, reply, 0, fmt.Errorf("a PUB line has %d arguments: %q", count-1, line)
+			return subject, reply, 0, 0, fmt.Errorf("a PUB line has %d arguments: %q", count-1, line)
 		}
 	default:
-		return subject, reply, 0, fmt.Errorf("a client's message line names neither PUB nor HPUB: %q", line)
+		return subject, reply, 0, 0, fmt.Errorf("a client's message line names neither PUB nor HPUB: %q", line)
 	}
 	last := fields[count-1]
 	size, ok := messageSize(line[last[0]:last[1]])
 	if !ok {
-		return subject, reply, 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
+		return subject, reply, 0, 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
 	}
 	if hpub {
 		field := fields[count-2]
-		headers, valid := messageSize(line[field[0]:field[1]])
-		if !valid {
-			return subject, reply, 0, fmt.Errorf("an HPUB line's header size is not a count of bytes: %q", line)
+		if headers, ok = messageSize(line[field[0]:field[1]]); !ok {
+			return subject, reply, 0, 0, fmt.Errorf("an HPUB line's header size is not a count of bytes: %q", line)
 		}
 		if headers > size {
-			return subject, reply, 0, fmt.Errorf("an HPUB line's %d header bytes are more than its %d bytes in all: %q", headers, size, line)
+			return subject, reply, 0, 0, fmt.Errorf("an HPUB line's %d header bytes are more than its %d bytes in all: %q", headers, size, line)
 		}
 	}
 	if hpub && count == 5 || !hpub && count == 4 {
 		reply = fields[2]
 	}
-	return fields[1], reply, size, nil
+	return fields[1], reply, headers, size, nil
 }
 
 func isOperation(field []byte, name string) bool {
@@ -816,15 +1389,21 @@ func (p *Proxy) close() {
 	})
 }
 
-func serverMessageLine(line []byte) (subject [2]int, size int, err error) {
+func serverMessageLine(line []byte) (subject [2]int, sid []byte, headers, size int, err error) {
 	fields := bytes.Fields(line)
-	if len(fields) < 4 || (!bytes.Equal(fields[0], []byte("MSG")) && !bytes.Equal(fields[0], []byte("HMSG"))) {
-		return subject, 0, fmt.Errorf("not a server message: %q", line)
+	hmsg := len(fields) >= 5 && bytes.Equal(fields[0], []byte("HMSG"))
+	if len(fields) < 4 || !hmsg && !bytes.Equal(fields[0], []byte("MSG")) {
+		return subject, nil, 0, 0, fmt.Errorf("not a server message: %q", line)
 	}
 	size, ok := messageSize(fields[len(fields)-1])
 	if !ok {
-		return subject, 0, fmt.Errorf("not a server message size: %q", line)
+		return subject, nil, 0, 0, fmt.Errorf("not a server message size: %q", line)
+	}
+	if hmsg {
+		if headers, ok = messageSize(fields[len(fields)-2]); !ok || headers > size {
+			return subject, nil, 0, 0, fmt.Errorf("not a server message's header size: %q", line)
+		}
 	}
 	start := bytes.Index(line, fields[1])
-	return [2]int{start, start + len(fields[1])}, size, nil
+	return [2]int{start, start + len(fields[1])}, fields[2], headers, size, nil
 }

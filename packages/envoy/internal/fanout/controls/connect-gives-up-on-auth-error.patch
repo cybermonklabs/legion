@@ -1,0 +1,20 @@
+Control connect-gives-up-on-auth-error of fanout-v-engine, row R11: store.DialStorage dials the
+storage connection without bus.WithConnectInBackground(), so the connection keeps nats.go's
+default and closes after two refusals of its credential in a row, as a writer hold refuses it at
+each reconnect until its release, and the replica is left with no storage connection.
+It must fail TestAWriterHoldLongerThanTheLivenessAgeEndsWithEveryPartitionOwnedAndEachSourceCopiedOnce:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestAWriterHoldLongerThanTheLivenessAgeEndsWithEveryPartitionOwnedAndEachSourceCopiedOnce$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/dial.go
++++ b/packages/envoy/internal/fanout/store/dial.go
+@@ -21,7 +21,9 @@
+ // logger, and options after those.
+ func DialStorage(name string, urls []string, seed string, logger *slog.Logger, options ...bus.DialOption) (*nats.Conn, error) {
+ 	return bus.Dial(name, urls, seedOnly(seed), append([]bus.DialOption{bus.WithInboxPrefix(InboxPrefix), bus.WithRemoteNATSAuthorization(true),
+-		bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithLogger(logger)}, options...)...)
++		// Control connect-gives-up-on-auth-error: the connection is dialled in the foreground, so nats.go
++		// closes it after two refusals of its credential in a row.
++		bus.WithSilentCutDetection(), bus.WithLogger(logger)}, options...)...)
+ }
+ 
+ // DialPinned is a client of a replica's pinned connection (PinnedClient) to urls, named name and

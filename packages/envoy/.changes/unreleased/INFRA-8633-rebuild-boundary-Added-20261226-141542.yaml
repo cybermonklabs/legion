@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Fan-out's stepwise owner APIs can await a rebuild's native boundary without processing a source
+  or writing its end phase. A cancelled caller leaves the owner-lifetime landing proof available
+  to the next caller; autonomous recovery and route handling keep their existing behavior.
+time: 2026-12-26T14:15:42Z
+custom:
+    Issue: INFRA-8633

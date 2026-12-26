@@ -1,0 +1,289 @@
+{
+  "type": "FanoutCheckpoint",
+  "valid": [
+    {
+      "name": "a partition that has settled no source yet",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\"}"
+    },
+    {
+      "name": "a checkpoint naming the writer's single partition",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"partitions\":1}"
+    },
+    {
+      "name": "a checkpoint naming the largest partition count",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"partitions\":256}"
+    },
+    {
+      "name": "a partition past a restore, with an agent-input cut",
+      "value": "{\"source_stream_id\":\"src-2\",\"source_seq\":9184,\"mailbox_stream_id\":\"mbx-2026b\",\"recovery_id\":\"restore-2026-12-01T08:00Z\",\"restored_through\":9000,\"cut_stream_id\":\"src-2\",\"cut_seq\":100}"
+    },
+    {
+      "name": "a recovery id a person chose, with a quote and a non-ASCII letter",
+      "value": "{\"source_stream_id\":\"src-2\",\"source_seq\":1,\"mailbox_stream_id\":\"mbx-2026b\",\"recovery_id\":\"r\\\"é\",\"restored_through\":0}"
+    },
+    {
+      "name": "a partition that has applied a pass record, its newest pass of any kind",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"pass_stream_id\":\"src-1\",\"last_pass_seq\":874,\"last_pass_at\":\"2026-12-12T04:00:30.5Z\"}"
+    },
+    {
+      "name": "a partition whose applied pass names the ENVOY_CONTROL identity it was computed under",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"pass_stream_id\":\"src-1\",\"pass_control_stream_id\":\"ctl-1\",\"last_pass_seq\":874,\"last_pass_at\":\"2026-12-12T04:00:30.5Z\"}"
+    },
+    {
+      "name": "a partition whose readers have each a position",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"presence_stream_id\":\"prs-1\",\"presence_seq\":0,\"positions_stream_id\":\"pos-1\",\"positions_seq\":4410}"
+    },
+    {
+      "name": "every pair a checkpoint holds",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"covered_copy_seq\":51,\"open_copy_floor_seq\":47,\"pass_stream_id\":\"src-1\",\"last_pass_seq\":874,\"last_pass_at\":\"2026-12-12T04:00:30.5Z\",\"lowest_held_stream_id\":\"src-1\",\"lowest_held_seq\":702,\"unlinked_stream_id\":\"src-0\",\"unlinked_seq\":3,\"withheld_stream_id\":\"src-1\",\"withheld_seq\":690,\"presence_stream_id\":\"prs-1\",\"presence_seq\":12,\"positions_stream_id\":\"pos-1\",\"positions_seq\":4410}"
+    },
+    {
+      "name": "a kept field in the checkpoint",
+      "value": "{\"batch\":{\"at\":3},\"source_stream_id\":\"src-1\",\"source_seq\":3,\"mailbox_stream_id\":\"mbx-2026a\"}",
+      "encoded": "{\"source_stream_id\":\"src-1\",\"source_seq\":3,\"mailbox_stream_id\":\"mbx-2026a\",\"batch\":{\"at\":3}}"
+    },
+    {
+      "name": "a partition mid-rebuild after restores of both streams, its checkpoint before the restores",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":700,\"through\":1200,\"recovery_ids\":[\"restore-notifications-2\",\"restore-mailboxes-2\"],\"gaps\":[{\"kind\":\"stream_replaced\",\"stream_id\":\"mbx-2026b\",\"first_seq\":4100},{\"kind\":\"stream_replaced\",\"stream_id\":\"src-1\",\"first_seq\":701},{\"kind\":\"retention\",\"stream_id\":\"src-2\",\"first_seq\":651}]}}"
+    },
+    {
+      "name": "an open rebuild whose stream_replaced gap and retention gap name one stream identity, the source stream's now",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":650,\"through\":1200,\"recovery_ids\":[\"restore-notifications-2\"],\"gaps\":[{\"kind\":\"stream_replaced\",\"stream_id\":\"src-2\",\"first_seq\":881},{\"kind\":\"retention\",\"stream_id\":\"src-2\",\"first_seq\":651}]}}"
+    },
+    {
+      "name": "an open rebuild that owes no rebuild_complete and no gap, ending where it starts",
+      "value": "{\"source_stream_id\":\"src-2\",\"source_seq\":5,\"mailbox_stream_id\":\"mbx-2026b\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":5,\"through\":5,\"recovery_ids\":[],\"gaps\":[]}}"
+    },
+    {
+      "name": "an open rebuild whose boundary is not read yet",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":700,\"recovery_ids\":[\"restore-notifications-2\"],\"gaps\":[{\"kind\":\"stream_replaced\",\"stream_id\":\"src-1\",\"first_seq\":701}]}}"
+    },
+    {
+      "name": "an open rebuild in place that has settled sources past its start, below the checkpoint's position",
+      "value": "{\"source_stream_id\":\"src-2\",\"source_seq\":1500,\"mailbox_stream_id\":\"mbx-2026a\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":700,\"through\":1200,\"progress\":900,\"recovery_ids\":[\"restore-mailboxes-2\"],\"gaps\":[]}}"
+    },
+    {
+      "name": "an open rebuild whose boundary wait began before a takeover",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":700,\"wait_since\":\"2026-12-24T20:31:00.5Z\",\"recovery_ids\":[\"restore-mailboxes-2\"],\"gaps\":[]}}"
+    },
+    {
+      "name": "a checkpoint whose cursor names the head source's last confirmed write, with its start wait, a backfill and a retention gap",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"start_wait_since\":\"2026-12-24T20:48:03.5Z\",\"cursor_stream_id\":\"src-1\",\"cursor_seq\":881,\"cursor_phase\":\"copy\",\"cursor_mailbox_hash\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"backfill_through\":620,\"retention_first_seq\":601}"
+    },
+    {
+      "name": "a kept field in the open rebuild",
+      "value": "{\"source_stream_id\":\"src-2\",\"source_seq\":1,\"mailbox_stream_id\":\"mbx-2026b\",\"open_rebuild\":{\"after\":1,\"stream_id\":\"src-2\",\"through\":9,\"recovery_ids\":[\"restore-state-1\"],\"gaps\":[],\"held_through\":4}}",
+      "encoded": "{\"source_stream_id\":\"src-2\",\"source_seq\":1,\"mailbox_stream_id\":\"mbx-2026b\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":1,\"through\":9,\"recovery_ids\":[\"restore-state-1\"],\"gaps\":[],\"held_through\":4}}"
+    },
+    {
+      "name": "a large checkpoint with every field except the optional partition count",
+      "value": "{\"source_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"source_seq\":9007199254740991,\"mailbox_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"covered_copy_seq\":9007199254740991,\"open_copy_floor_seq\":9007199254740991,\"recovery_id\":\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\",\"restored_through\":9007199254740991,\"cut_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"cut_seq\":9007199254740991,\"pass_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"pass_control_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"last_pass_seq\":9007199254740991,\"last_pass_at\":\"2999-12-31T23:59:59.123456789Z\",\"lowest_held_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"lowest_held_seq\":9007199254740991,\"unlinked_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"unlinked_seq\":9007199254740991,\"withheld_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"withheld_seq\":9007199254740991,\"presence_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"presence_seq\":9007199254740991,\"positions_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"positions_seq\":9007199254740991,\"open_rebuild\":{\"stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"after\":9007199254740991,\"through\":9007199254740991,\"progress\":9007199254740991,\"wait_since\":\"2999-12-31T23:59:59.123456789Z\",\"recovery_ids\":[\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\",\"\\\"\\\\\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\",\"\\\\\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\"],\"gaps\":[{\"kind\":\"stream_replaced\",\"stream_id\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss0\",\"first_seq\":9007199254740991},{\"kind\":\"stream_replaced\",\"stream_id\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss1\",\"first_seq\":9007199254740991},{\"kind\":\"stream_replaced\",\"stream_id\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss2\",\"first_seq\":9007199254740991}]},\"start_wait_since\":\"2999-12-31T23:59:59.123456789Z\",\"cursor_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"cursor_seq\":9007199254740991,\"cursor_phase\":\"rebuild_complete\",\"cursor_mailbox_hash\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"backfill_through\":9007199254740991,\"retention_first_seq\":9007199254740991}"
+    },
+    {
+      "name": "a later release's large checkpoint with ends_frontier_at and no partition count",
+      "value": "{\"source_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"source_seq\":9007199254740991,\"mailbox_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"covered_copy_seq\":9007199254740991,\"open_copy_floor_seq\":9007199254740991,\"recovery_id\":\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\",\"restored_through\":9007199254740991,\"cut_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"cut_seq\":9007199254740991,\"pass_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"pass_control_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"last_pass_seq\":9007199254740991,\"last_pass_at\":\"2999-12-31T23:59:59.123456789Z\",\"lowest_held_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"lowest_held_seq\":9007199254740991,\"unlinked_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"unlinked_seq\":9007199254740991,\"withheld_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"withheld_seq\":9007199254740991,\"presence_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"presence_seq\":9007199254740991,\"positions_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"positions_seq\":9007199254740991,\"open_rebuild\":{\"stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"after\":9007199254740991,\"through\":9007199254740991,\"progress\":9007199254740991,\"wait_since\":\"2999-12-31T23:59:59.123456789Z\",\"recovery_ids\":[\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\",\"\\\"\\\\\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\",\"\\\\\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\"],\"gaps\":[{\"kind\":\"stream_replaced\",\"stream_id\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss0\",\"first_seq\":9007199254740991},{\"kind\":\"stream_replaced\",\"stream_id\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss1\",\"first_seq\":9007199254740991},{\"kind\":\"stream_replaced\",\"stream_id\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss2\",\"first_seq\":9007199254740991}]},\"start_wait_since\":\"2999-12-31T23:59:59.123456789Z\",\"cursor_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"cursor_seq\":9007199254740991,\"cursor_phase\":\"rebuild_complete\",\"cursor_mailbox_hash\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"backfill_through\":9007199254740991,\"retention_first_seq\":9007199254740991,\"ends_frontier_at\":\"2999-12-31T23:59:59.123456789Z\"}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "a partition count of zero",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"partitions\":0}"
+    },
+    {
+      "name": "a partition count above the largest layout",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"partitions\":257}"
+    },
+    {
+      "name": "a negative partition count",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"partitions\":-1}"
+    },
+    {
+      "name": "a fractional partition count",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"partitions\":1.5}"
+    },
+    {
+      "name": "a last pass sequence and stored time without the pass's identity",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"last_pass_seq\":874,\"last_pass_at\":\"2026-12-12T04:00:30.5Z\"}"
+    },
+    {
+      "name": "a pass's identity without its sequence and stored time",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"pass_stream_id\":\"src-1\"}"
+    },
+    {
+      "name": "a last pass sequence without its stored time",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"pass_stream_id\":\"src-1\",\"last_pass_seq\":874}"
+    },
+    {
+      "name": "a lowest held source's identity without its sequence",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"lowest_held_stream_id\":\"src-1\"}"
+    },
+    {
+      "name": "a lowest held source's sequence without its identity",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"lowest_held_seq\":702}"
+    },
+    {
+      "name": "a first unlinked position's identity without its sequence",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"unlinked_stream_id\":\"src-0\"}"
+    },
+    {
+      "name": "a first unlinked position's sequence without its identity",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"unlinked_seq\":3}"
+    },
+    {
+      "name": "a first withheld source's identity without its sequence",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"withheld_stream_id\":\"src-1\"}"
+    },
+    {
+      "name": "a first withheld source's sequence without its identity",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"withheld_seq\":690}"
+    },
+    {
+      "name": "a presence reader's bucket identity without its sequence",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"presence_stream_id\":\"prs-1\"}"
+    },
+    {
+      "name": "a presence reader's sequence without its bucket identity",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"presence_seq\":12}"
+    },
+    {
+      "name": "a positions reader's bucket identity without its sequence",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"positions_stream_id\":\"pos-1\"}"
+    },
+    {
+      "name": "a positions reader's sequence without its bucket identity",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"positions_seq\":4410}"
+    },
+    {
+      "name": "a lowest held sequence of 0",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"lowest_held_stream_id\":\"src-1\",\"lowest_held_seq\":0}"
+    },
+    {
+      "name": "a covered copy sequence of 0",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"covered_copy_seq\":0}"
+    },
+    {
+      "name": "an open copy floor of 0",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"open_copy_floor_seq\":0}"
+    },
+    {
+      "name": "a presence reader's bucket identity holding a space",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"presence_stream_id\":\"prs 1\",\"presence_seq\":12}"
+    },
+    {
+      "name": "a pass's ENVOY_CONTROL identity holding a space",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"pass_stream_id\":\"src-1\",\"pass_control_stream_id\":\"ctl 1\",\"last_pass_seq\":874,\"last_pass_at\":\"2026-12-12T04:00:30.5Z\"}"
+    },
+    {
+      "name": "a last pass stored time without its sequence",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"pass_stream_id\":\"src-1\",\"last_pass_at\":\"2026-12-12T04:00:30.5Z\"}"
+    },
+    {
+      "name": "a last pass sequence of 0",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"pass_stream_id\":\"src-1\",\"last_pass_seq\":0,\"last_pass_at\":\"2026-12-12T04:00:30.5Z\"}"
+    },
+    {
+      "name": "a last pass stored time that is not a canonical time",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"pass_stream_id\":\"src-1\",\"last_pass_seq\":874,\"last_pass_at\":\"2026-12-12 04:00:30Z\"}"
+    },
+    {
+      "name": "no source sequence",
+      "value": "{\"source_stream_id\":\"src-1\",\"mailbox_stream_id\":\"mbx-2026a\"}"
+    },
+    {
+      "name": "no mailbox stream identity",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0}"
+    },
+    {
+      "name": "a recovery id without its boundary",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"recovery_id\":\"r1\"}"
+    },
+    {
+      "name": "a boundary without its recovery id",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"restored_through\":4}"
+    },
+    {
+      "name": "a cut sequence without its identity",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"cut_seq\":100}"
+    },
+    {
+      "name": "an empty recovery id",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"recovery_id\":\"\",\"restored_through\":4}"
+    },
+    {
+      "name": "a recovery id holding a line feed",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"recovery_id\":\"r\\n1\",\"restored_through\":4}"
+    },
+    {
+      "name": "a source stream identity holding a space",
+      "value": "{\"source_stream_id\":\"src 1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\"}"
+    },
+    {
+      "name": "an open rebuild whose through is below its after",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":700,\"through\":699,\"recovery_ids\":[],\"gaps\":[]}}"
+    },
+    {
+      "name": "an open rebuild whose progress is below its after",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":700,\"progress\":699,\"recovery_ids\":[],\"gaps\":[]}}"
+    },
+    {
+      "name": "an open rebuild whose wait_since is no canonical time",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":700,\"wait_since\":\"2026-12-24 20:31:00Z\",\"recovery_ids\":[],\"gaps\":[]}}"
+    },
+    {
+      "name": "a cursor mailbox hash of 63 characters",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"cursor_stream_id\":\"src-1\",\"cursor_seq\":881,\"cursor_phase\":\"copy\",\"cursor_mailbox_hash\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a0\"}"
+    },
+    {
+      "name": "a cursor mailbox hash in upper case",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"cursor_stream_id\":\"src-1\",\"cursor_seq\":881,\"cursor_phase\":\"copy\",\"cursor_mailbox_hash\":\"9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08\"}"
+    },
+    {
+      "name": "a cursor phase outside the cursor's phases",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"cursor_stream_id\":\"src-1\",\"cursor_seq\":881,\"cursor_phase\":\"repository_withheld\",\"cursor_mailbox_hash\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}"
+    },
+    {
+      "name": "a cursor with no mailbox hash",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"cursor_stream_id\":\"src-1\",\"cursor_seq\":881,\"cursor_phase\":\"copy\"}"
+    },
+    {
+      "name": "a backfill cursor of 0",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"backfill_through\":0}"
+    },
+    {
+      "name": "a retention gap at sequence 0",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"retention_first_seq\":0}"
+    },
+    {
+      "name": "a start wait that is no canonical time",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"start_wait_since\":\"yesterday\"}"
+    },
+    {
+      "name": "an open rebuild with an empty identity",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"open_rebuild\":{\"stream_id\":\"\",\"after\":700,\"through\":1200,\"recovery_ids\":[],\"gaps\":[]}}"
+    },
+    {
+      "name": "an open rebuild gap of a kind no rebuild owes",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":700,\"through\":1200,\"recovery_ids\":[],\"gaps\":[{\"kind\":\"expired\",\"stream_id\":\"src-1\",\"first_seq\":701}]}}"
+    },
+    {
+      "name": "an open rebuild gap at sequence 0",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":700,\"through\":1200,\"recovery_ids\":[],\"gaps\":[{\"kind\":\"stream_replaced\",\"stream_id\":\"src-1\",\"first_seq\":0}]}}"
+    },
+    {
+      "name": "an open rebuild that owes four restores' rebuild_complete",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":700,\"through\":1200,\"recovery_ids\":[\"r1\",\"r2\",\"r3\",\"r4\"],\"gaps\":[]}}"
+    },
+    {
+      "name": "an open rebuild that owes four gaps",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":700,\"through\":1200,\"recovery_ids\":[],\"gaps\":[{\"kind\":\"stream_replaced\",\"stream_id\":\"mbx-2026b\",\"first_seq\":4100},{\"kind\":\"stream_replaced\",\"stream_id\":\"src-1\",\"first_seq\":701},{\"kind\":\"retention\",\"stream_id\":\"src-2\",\"first_seq\":651},{\"kind\":\"stream_replaced\",\"stream_id\":\"src-0\",\"first_seq\":9}]}}"
+    },
+    {
+      "name": "an open rebuild that names one recovery id twice",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":700,\"through\":1200,\"recovery_ids\":[\"r1\",\"r1\"],\"gaps\":[]}}"
+    },
+    {
+      "name": "an open rebuild with two gaps of one kind and one stream identity",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":700,\"through\":1200,\"recovery_ids\":[],\"gaps\":[{\"kind\":\"stream_replaced\",\"stream_id\":\"src-2\",\"first_seq\":701},{\"kind\":\"stream_replaced\",\"stream_id\":\"src-2\",\"first_seq\":881}]}}"
+    }
+  ]
+}

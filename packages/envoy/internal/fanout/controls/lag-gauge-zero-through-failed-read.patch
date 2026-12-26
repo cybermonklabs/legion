@@ -1,0 +1,20 @@
+Control lag-gauge-zero-through-failed-read of fanout-v-ops-replay: a failed read of the oldest owed
+source after a read that found nothing owed keeps the outcome nothing owed, so the partition lag
+gauge exports a 0 that no read found.
+It must fail TestTheOwnersOwedReadAnswersAndKeepsItsLastAnsweredRead at its failed STREAM.INFO read
+after nothing owed:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestTheOwnersOwedReadAnswersAndKeepsItsLastAnsweredRead$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/owed.go
++++ b/packages/envoy/internal/fanout/scan/owed.go
+@@ -104,9 +104,7 @@ func (p *Partition) ReadOwedNow(ctx context.Context) (OwedRead, error) {
+ 		read.Outcome, read.Answered = OwedNothing, OwedNothing
+ 		read.NothingOwedAt, read.NothingOwedStreamID = status.ServerTime, status.ID
+ 	}
+-	if err != nil && read.Outcome == OwedNothing {
+-		read.Outcome = OwedUnknown
+-	}
++	// Control lag-gauge-zero-through-failed-read: a failed read after nothing owed keeps the 0.
+ 	p.owedRead.Store(&read)
+ 	return read, err
+ }

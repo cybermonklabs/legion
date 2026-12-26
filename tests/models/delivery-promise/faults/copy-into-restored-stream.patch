@@ -1,0 +1,12 @@
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -960,7 +960,7 @@
+       restoreAllowed(cut), p.role == "active", j >= 0, j <= stream.length(),
+       not(replace) or (registrationOf("N") > j and client("N").st == "idle"),
+       stream' = landed,
+-      if (newestFence(copyFences).term == t and fanout.passing.term != t) all {
++      if (newestFence(copyFences).term == t) all {
+         mailbox' = { ...mailbox, items: out._1 },
+         clients' = if (replace) out._2.set("N", { ...out._2.get("N"), reg: g }) else out._2,
+         fanout' = {

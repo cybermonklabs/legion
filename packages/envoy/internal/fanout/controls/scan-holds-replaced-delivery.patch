@@ -1,0 +1,20 @@
+Control scan-holds-replaced-delivery of fanout-v-engine: after a notifications restore changes the
+stream identity, the scan owner keeps a replaced stream delivery it pulled before the restore, and
+its next CommitStep hands that delivery to the store owner first, so the restored stream's later
+deliveries stay unacknowledged.
+It must fail TestAScanOwnerDropsThePulledDeliveriesOfAReplacedNotificationsStream:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 90s -run '^TestAScanOwnerDropsThePulledDeliveriesOfAReplacedNotificationsStream$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -575,9 +575,7 @@
+ 		return err
+ 	}
+ 	if p.identity != rec.Chain.Identity {
+-		// The deliveries since the last CommitStep are the replaced stream's, which the owner
+-		// drops unacknowledged (store.Owner.ObserveNotifications).
+-		p.deliveries = nil
++		// Control scan-holds-replaced-delivery: deliveries pulled before the restore are kept.
+ 		if p.authority != nil {
+ 			p.authority.Forget()
+ 		}

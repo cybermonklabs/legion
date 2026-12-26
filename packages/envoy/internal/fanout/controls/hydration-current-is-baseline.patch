@@ -1,0 +1,7 @@
+Control hydration-current-is-baseline restores the cut-present historical R1 reader.
+It must fail TestHydrationDebtSurvivesLiveRetirementAndRestart at the live T assertion.
+--- a/packages/envoy/internal/fanout/scan/hydration.go
++++ b/packages/envoy/internal/fanout/scan/hydration.go
+@@ -121 +121 @@
+-	if h := p.holds[key.Session]; h != nil && h.live != nil && !h.caughtUp {
++	if h := p.holds[key.Session]; h != nil && h.live != nil && h.caughtUp {

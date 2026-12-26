@@ -1,0 +1,23 @@
+Control claim-cache-keeps-unavailable of fanout-v-eligibility: a replica's checks of validation
+records keep a check that answered unavailable as the record's check, so once the fault has passed
+every later read of the record still answers unavailable with no scan, and the record never
+settles.
+It must fail TestAnUnavailableCheckIsNotKeptAndTheNextReadScansAgain and
+TestAValidationRecordWhoseExpectedPredecessorIsNotTheMessageBeforeItIsARaceWrite:
+  go -C packages/envoy test -tags natslive -count=1 -run '^(TestAnUnavailableCheckIsNotKeptAndTheNextReadScansAgain|TestAValidationRecordWhoseExpectedPredecessorIsNotTheMessageBeforeItIsARaceWrite)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/chain.go
++++ b/packages/envoy/internal/fanout/store/chain.go
+@@ -239,7 +239,11 @@
+ 	next, read, err := checkClaim(ctx, reads, unreadable, subject, x, expected)
+ 	v.mu.Lock()
+ 	defer v.mu.Unlock()
+-	delete(v.running, key)
++	// Control claim-cache-keeps-unavailable: an unavailable answer stays as the record's check, so
++	// every later read of the record answers it again with no scan.
++	if !errors.Is(err, ErrClaimUnavailable) {
++		delete(v.running, key)
++	}
+ 	switch {
+ 	case err != nil:
+ 		return 0, err

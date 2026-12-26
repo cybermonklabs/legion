@@ -1,0 +1,16 @@
+Control end-phase-complete-without-marker: a resolved registration whose stored state cannot
+supply its marker receives rebuild_complete without holding its session.
+It must fail TestAMissingStoredRegistrationMarkerHoldsOnlyItsSessionAcrossRestartAndTakeover:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAMissingStoredRegistrationMarkerHoldsOnlyItsSessionAcrossRestartAndTakeover$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -855,7 +855,7 @@
+ 	var unmarked []protocol.ContextKey
+ 	for _, key := range keys {
+ 		st := state.Contexts[key]
+-		if st.Status == listenerwire.FanoutContextStatusRegistered && st.CutStreamID == "" && !arm.HeldSession(key.Session) {
++		if false && st.Status == listenerwire.FanoutContextStatusRegistered && st.CutStreamID == "" && !arm.HeldSession(key.Session) {
+ 			unmarked = append(unmarked, key)
+ 		}
+ 	}

@@ -1,0 +1,20 @@
+Control lag-gauge-zero-past-retention of fanout-v-ops-replay: where retention has passed the
+counted source, the rule answers nothing owed, so the gauge reads 0.
+It must fail TestTheOldestOwedSourceRuleDecidesEachCase, its rows of retention past the counted
+source and past the held source:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestTheOldestOwedSourceRuleDecidesEachCase$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/oldest_owed.go
++++ b/packages/envoy/internal/fanout/store/oldest_owed.go
+@@ -67,6 +67,11 @@ func OldestOwedSeq(checkpoint listenerwire.FanoutCheckpoint, stream bus.StreamSt
+ 	var oldest uint64
+ 	for i, c := range candidates {
+ 		seq := c.seq
++		if c.streamID == stream.ID && seq < stream.FirstSequence {
++			// Control lag-gauge-zero-past-retention: a source retention has passed reads as
++			// nothing owed.
++			return 0, false, nil
++		}
+ 		if c.streamID != stream.ID || seq <= stream.FirstSequence {
+ 			seq = stream.FirstSequence
+ 		} else {

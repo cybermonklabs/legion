@@ -1,0 +1,12 @@
+Control duplicate-next-by-subject of fanout-v-engine, case (dl16): the duplicate read uses a
+filtered next message read, which can return a later message when its answered sequence cannot load.
+It must fail TestADuplicateReadsOnlyItsAnsweredSequence:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestADuplicateReadsOnlyItsAnsweredSequence$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -459,3 +459,3 @@
+-	msg, err := w.client.MessageAt(ctx, native.MailboxStream, ack.Sequence)
++	msg, err := w.client.NextBySubject(ctx, native.MailboxStream, mw.mailbox, ack.Sequence)
+ 	switch {
+ 	case err != nil:

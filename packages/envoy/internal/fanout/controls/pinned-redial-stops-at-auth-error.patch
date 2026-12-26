@@ -1,0 +1,21 @@
+Control pinned-redial-stops-at-auth-error of fanout-v-engine, row R11: the replica's keeper of its
+pinned connection (store.KeepPinnedClient) dials no more after a dial whose credential the server
+refused, as a writer hold refuses it until its release, so the replica holds no pinned client after
+the release and confirms no registration.
+It must fail TestAWriterHoldLongerThanTheLivenessAgeEndsWithEveryPartitionOwnedAndEachSourceCopiedOnce:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestAWriterHoldLongerThanTheLivenessAgeEndsWithEveryPartitionOwnedAndEachSourceCopiedOnce$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/confirm.go
++++ b/packages/envoy/internal/fanout/store/confirm.go
+@@ -273,6 +273,11 @@
+ 		client, err := dial()
+ 		if err != nil {
+ 			log.Warn("the replica could not dial its pinned connection; it dials again", "wait", pinnedRedialWait.String(), "error", err)
++			// Control pinned-redial-stops-at-auth-error: a dial whose credential the server refused ends
++			// the replica's dials.
++			if errors.Is(err, nats.ErrAuthorization) {
++				return
++			}
+ 			wait := time.NewTimer(pinnedRedialWait)
+ 			select {
+ 			case <-wait.C:

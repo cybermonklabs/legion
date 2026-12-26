@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Fan-out's protocol core can replay one context without copying its siblings or replacing
+  their eligibility, absence clocks, or pending retirement requests.
+time: 2026-12-25T21:20:00Z
+custom:
+  Issue: INFRA-8633

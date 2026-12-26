@@ -1,0 +1,18 @@
+Control retire-done-without-end-hook: the retire step answers done once the heads view holds the retirement, without the retire-end hook's done.
+It must fail TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -282,9 +282,8 @@
+ 	if !held || registered {
+ 		return !held, nil
+ 	}
+-	if end := p.cfg.RetireEnd; end != nil {
+-		return end(ctx, sid)
+-	}
++	// Control retire-done-without-end-hook: done once the heads view holds the retirement, whatever
++	// the retire-end hook would answer.
+ 	return true, nil
+ }
+ 

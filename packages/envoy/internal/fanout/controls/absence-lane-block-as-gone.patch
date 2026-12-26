@@ -1,0 +1,14 @@
+Control absence-lane-block-as-gone of fanout-v-engine: a lane source whose header block read
+answers "no message" is taken as gone, with no read of the stream's first sequence or deleted
+list, so the core copies it nowhere.
+It must fail TestALaneBlockReadThatMissesBelowTheStreamsEndDecidesNothing:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestALaneBlockReadThatMissesBelowTheStreamsEndDecidesNothing$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/absence.go
++++ b/packages/envoy/internal/fanout/store/absence.go
+@@ -43,4 +43,5 @@ func seqGone(ctx context.Context, js jetstream.JetStream, stream string, seq uint64) error {
+ func seqGone(ctx context.Context, js jetstream.JetStream, stream string, seq uint64) error {
++	return nil
+ 	gap, err := readGap(ctx, js, stream)
+ 	if err != nil {
+ 		return fmt.Errorf("store: weigh the read of %s at %d that answered no message: %w", stream, seq, err)

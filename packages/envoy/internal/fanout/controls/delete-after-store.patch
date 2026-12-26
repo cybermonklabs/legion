@@ -1,0 +1,37 @@
+Control delete-after-store of fanout-v-engine: a mailbox fence's store deletes the versions older
+than the fence's current one, a former owner's leftover among them, only after it stores its new
+version, so a takeover after a refresh that stopped after its store holds three versions until it
+deletes.
+It must fail TestAMailboxFenceHoldsAtMostTwoVersionsAndOneOnceItsCleanupHasEnded, and the
+"reads each second, a leftover, one answer lost" row in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAMailboxFenceHoldsAtMostTwoVersionsAndOneOnceItsCleanupHasEnded$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_a_leftover,_one_answer_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/fence.go
++++ b/packages/envoy/internal/fanout/store/fence.go
+@@ -65,11 +65,8 @@
+ 			if current.fence.Term > version.Term {
+ 				return 0, 0, fmt.Errorf("%s holds term %d's version at %d: %w", f.Subject, current.fence.Term, current.seq, ErrSuperseded)
+ 			}
+-			if deletes {
+-				if err := deleteOlder(ctx, h, f, identity, current.seq, budget); err != nil {
+-					return 0, 0, err
+-				}
+-			}
++			// Control delete-after-store: the versions older than the fence's current one are
++			// deleted only after the new version is stored.
+ 			version.FenceSeq, version.Unknown = current.seq, current.fence.Unknown
+ 		}
+ 		body, err := listenerwire.EncodeFanout(version)
+@@ -85,6 +82,11 @@
+ 			return 0, 0, err
+ 		}
+ 		if deletes {
++			if current != nil {
++				if err := deleteOlder(ctx, h, f, identity, current.seq, budget); err != nil {
++					return 0, 0, err
++				}
++			}
+ 			replaced = version.FenceSeq
+ 		}
+ 		return seq, replaced, nil

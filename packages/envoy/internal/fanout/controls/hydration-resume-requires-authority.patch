@@ -1,0 +1,11 @@
+Control hydration-resume-requires-authority restores mutable hydration before structural recovery.
+It must fail TestSavedContextMetadataSurvivesFullCollection at its metadata recovery assertion.
+--- a/packages/envoy/internal/fanout/store/heads.go
++++ b/packages/envoy/internal/fanout/store/heads.go
+@@ -782,5 +782,5 @@
+ 	if value.Parts != nil {
+ 		st.Parts = *value.Parts
+ 	}
+-	return st, nil
++	return h.Hydrate(ctx, sid, cid, st)
+ }

@@ -1,0 +1,16 @@
+Control proxy-info-passthrough relays the server INFO without the requested build rewrite.
+It must fail the named assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAProxyAnnouncesTheBuildItIsGiven$' ./internal/testnats/
+
+--- a/packages/envoy/internal/testnats/proxy.go
++++ b/packages/envoy/internal/testnats/proxy.go
+@@ -301,7 +301,8 @@
+ 	if err != nil {
+ 		return line
+ 	}
+-	return append(append([]byte("INFO "), rewritten...), "\r\n"...)
++	_ = rewritten
++	return line
+ }
+ 
+ type serverFirstLine struct {
