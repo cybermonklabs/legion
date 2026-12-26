@@ -38,27 +38,30 @@ export function ListMoreControl({
         type="button"
         variant="inline"
       >
-        <ShowMoreLabel
-          count={
-            more.left === undefined ? undefined : (
-              <span {...more.words.authorText}>{more.left}</span>
-            )
-          }
-          words={more.words}
-        />
+        <ShowMoreLabel words={more.words}>
+          {more.left === undefined ? undefined : (
+            <span {...more.words.authorText}>{more.left}</span>
+          )}
+        </ShowMoreLabel>
       </Button>
     </div>
   );
 }
 
-export function ShowMoreLabel({ count, words }: { count: ReactNode; words: MoreWords }): ReactNode {
+export function ShowMoreLabel({
+  children,
+  words,
+}: {
+  children: ReactNode;
+  words: MoreWords;
+}): ReactNode {
   return (
     <span>
       {words.show_more}
-      {count === undefined ? null : (
+      {children === undefined ? null : (
         <>
           {" ("}
-          {count} {words.show_more_left})
+          {children} {words.show_more_left})
         </>
       )}
     </span>

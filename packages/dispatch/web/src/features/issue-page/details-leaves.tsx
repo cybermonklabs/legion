@@ -119,8 +119,8 @@ export function groupsDrawn<G, T>(
   });
 }
 
-export function ShowMoreWords({ count }: { count: ReactNode }): ReactNode {
-  return <ShowMoreLabel count={count} words={LIST_MORE_WORDS} />;
+export function ShowMoreWords({ children }: { children: ReactNode }): ReactNode {
+  return <ShowMoreLabel words={LIST_MORE_WORDS}>{children}</ShowMoreLabel>;
 }
 
 export function PropertySection({

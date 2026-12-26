@@ -567,13 +567,11 @@ export function IssueHistory({
           {readsPage ? (
             ANSWER_LINES.loading_older
           ) : (
-            <ShowMoreWords
-              count={
-                <span data-history-left="" {...authorText}>
-                  {log.hasNextPage ? `${drawn.left}+` : drawn.left}
-                </span>
-              }
-            />
+            <ShowMoreWords>
+              <span data-history-left="" {...authorText}>
+                {log.hasNextPage ? `${drawn.left}+` : drawn.left}
+              </span>
+            </ShowMoreWords>
           )}
         </button>
       ) : null}
