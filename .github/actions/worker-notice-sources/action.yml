@@ -33,9 +33,8 @@ runs:
           # Cold cache. The list comes from the rule that only lists, so it downloads nothing, and
           # every source is then fetched by the bounded helper, where an attempt has a real
           # deadline and a refusal is read from curl's own status.
-          build @worker_notice_manifest//:manifest.json
-          manifest=$(bazel cquery --repository_cache="$cache" --repository_disable_download \
-            --output=files @worker_notice_manifest//:manifest.json)
+          build //bazel/images:worker_notice_manifest
+          manifest="${prefix}bin/bazel/images/worker-notice-manifest.json"
           mkdir -p "$dist"
           flags=()
           while IFS=$'\t' read -r url sha256 output dir; do
