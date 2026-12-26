@@ -260,7 +260,7 @@ func mnwMove(key, parent, status string, seq int64, who string) intake.DispatchI
 	}
 	switch who {
 	case "person":
-		fact.PersonActor = "a-person"
+		fact.PersonActor, fact.StatusChanged = "a-person", true
 	case "operator":
 		fact.DaemonActor, fact.StatusMoveSeq, fact.Requester, fact.PersonActor = true, seq, record.RequesterPerson, "operator"
 	case "controller":
@@ -903,9 +903,9 @@ func TestOnlyAPersonCanConfirmNeverMergedWork(t *testing.T) {
 		mnwClosedChild(t, pool, false)
 		backlog := mnwMove(mnwChild, mnwRoot, "backlog", mnwSeq+1, "controller")
 		rank := mnwMove(mnwChild, mnwRoot, "backlog", mnwSeq+2, "person")
-		rank.Rank = "C"
+		rank.Rank, rank.StatusChanged = "C", false
 		label := mnwMove(mnwChild, mnwRoot, "backlog", mnwSeq+3, "person")
-		label.Rank, label.Labels = "C", []string{"legion", "ops"}
+		label.Rank, label.Labels, label.StatusChanged = "C", []string{"legion", "ops"}, false
 		mnwMoves(t, pool, admission, backlog, rank, label, mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+4, "controller"))
 		mnwWaits(t, pool, mnwChild, 1, claim.RoleController)
 	})
@@ -1801,6 +1801,13 @@ func TestARequestAfterAParkedChangeLeavesNoRequestBehind(t *testing.T) {
 			t.Fatalf("the requests of %s after the controller's backlog = %+v, want the person's one, open", mnwRoot, requests)
 		}
 		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+3, "controller"))
+		if got := issue(t, pool, mnwRoot); got.Generation != 2 || got.NextChange != 2 || got.NextChanges != 1 ||
+			got.Phase != phase.Done || got.Status != "backlog" || got.StoppedBy != mnwRoot {
+			t.Fatalf("%s after the controller's todo is generation %d at %s/%s, change %d of %d, stopped by %q; want the stop unchanged",
+				mnwRoot, got.Generation, got.Phase, got.Status, got.NextChange, got.NextChanges, got.StoppedBy)
+		}
+		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+4, "person"),
+			mnwMove(mnwRoot, "", "todo", mnwSeq+5, "person"))
 		if got := issue(t, pool, mnwRoot); got.Generation != 3 || got.NextChange != 3 || got.NextChanges != 2 {
 			t.Fatalf("%s resumed at generation %d with change %d of %d, want the next generation carrying the parked reasons",
 				mnwRoot, got.Generation, got.NextChange, got.NextChanges)
