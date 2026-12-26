@@ -69,7 +69,9 @@ body: |-
   A registration refused because it changes its principal without the recorded key or proof counts
   under `registration_continuity` in `envoy_registrations_refused_total`, and an answer of status
   400 or above that the registration route writes with no cause counted counts once under `other`,
-  with a WARN naming the route and the status. Under interest retention
+  with a WARN naming the route and the status. An oversized chunked registration receives its 413
+  before the client finishes uploading, with one `body_too_large` refusal and no fallback `other`.
+  Under interest retention
   of `ENVOY_NOTIFICATIONS`, which the listener reads from the stream's own configuration, the
   presence observer reads no single stored message: an owed message that a `DeleteMsg` or a subject
   purge removes from inside the stream counts `expired{reason="stream_removed"}` once the stream's

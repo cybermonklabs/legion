@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -116,6 +117,38 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAnUnfinishedChunkedRegistrationGets413BeforeTheUploadEnds(t *testing.T) {
+	t.Parallel()
+	binary := listenertest.Binary(t, listenertest.Build{})
+	listener := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: testnats.URL(t), MachineID: "refusals-unfinished-chunked"})
+	open := &listenerProcess{Process: listener.Process, port: listener.Port}
+	open.waitHealthy(t)
+	rows := &refusalRows{}
+	rows.on(t, processMetrics(open.port))
+	rows.row(t, refusedBodyTooLarge, func(t *testing.T) map[registrationRefusal]int {
+		conn := dialLive(t, "127.0.0.1:"+strconv.Itoa(open.port))
+		if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		body := consumerRegistration("ses_unfinished_chunked", "epoch-1")
+		body += strings.Repeat(" ", v1BodyLimit+1-len(body))
+		if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n", subscribeRoute, len(body), body); err != nil {
+			t.Fatalf("send the unfinished chunked registration: %v", err)
+		}
+		response, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
+		if err != nil {
+			t.Fatalf("want HTTP/1.1 413 before the unfinished upload resumes or the server's 10s body-read deadline expires: %v", err)
+		}
+		defer response.Body.Close()
+		answer, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("read the early registration refusal: %v", err)
+		}
+		requireAnswer(t, "an unfinished chunked registration", response.StatusCode, string(answer), http.StatusRequestEntityTooLarge, apiBodyTooLarge)
+		return oneRefusal(refusedBodyTooLarge)
+	})
 }
 
 type refusalRows struct {

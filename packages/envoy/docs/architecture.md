@@ -1364,6 +1364,9 @@ else: it writes to no store, publishes nothing and makes no consumer. A `/v1` ro
 request whose `Content-Length` is past the limit before it reads the body. A `/v1` body that is not
 JSON stops the decode early, so the route reads the rest of it to the limit: a body past the limit
 is a `413`, and any other is a `400 invalid json`.
+An oversized chunked `/v1` request receives its `413` without completing the upload.
+The listener closes that connection instead of draining the remaining body.
+Response wrappers still account for the reply, but the limiter receives the underlying server writer because Go's body-limit connection signal does not follow `Unwrap`.
 
 | Routes | Limit | Largest real request |
 | --- | --- | --- |
