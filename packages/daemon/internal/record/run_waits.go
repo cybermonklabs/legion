@@ -23,9 +23,21 @@ type RunWait struct {
 	Session       string     `json:"session"`
 	TakenEntry    int64      `json:"takenEntry"`
 	TakenDelivery string     `json:"takenDelivery,omitempty"`
+	Blockers      []string   `json:"blockers,omitempty"`
 	EndedAt       *time.Time `json:"endedAt,omitempty"`
 	EndCause      string     `json:"endCause,omitempty"`
 	EndedBy       string     `json:"endedBy,omitempty"`
+}
+
+const (
+	WaitTimeCame         = "its time came"
+	WaitBlockersFinished = "its blockers finished"
+)
+
+// WaitEndWakes says whether a wait that ended so woke its worker with a task fenced on the wait's
+// id, which the task's delivery checks again.
+func WaitEndWakes(cause string) bool {
+	return cause == WaitTimeCame || cause == WaitBlockersFinished
 }
 
 func (s *Postgres) PutRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, token claim.Token, wait RunWait) error {
@@ -198,12 +210,12 @@ var waitStepStandingsSQL = builtSQL(`select w.issue, w.generation, w.claim, w.at
 	stepStandsFence("w.issue", "w.generation", "w.claim", "w.at", "") + `
 	from unnest($1::text[], $2::bigint[], $3::text[], $4::text[]) as w(issue, generation, claim, at)`)
 
-func (s *Postgres) WaitEndCauses(ctx context.Context, tx pgx.Tx, project string, runs []Run) (map[StepRef]string, error) {
+func (s *Postgres) WaitEndCauses(ctx context.Context, tx pgx.Tx, project string, runs []Run) (map[StepRef]string, map[string]*Issue, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(runs) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	keys := make([]string, 0, len(runs))
 	tokens := make([]string, 0, len(runs))
@@ -229,7 +241,7 @@ func (s *Postgres) WaitEndCauses(ctx context.Context, tx pgx.Tx, project string,
 	}
 	issues, err := queryIssues(ctx, tx, string(waitIssuesSQL), keys, project)
 	if err != nil {
-		return nil, fmt.Errorf("read the issues and roots of waiting runs: %w", err)
+		return nil, nil, fmt.Errorf("read the issues and roots of waiting runs: %w", err)
 	}
 	state := waitStateRows{issues: make(map[string]*Issue, len(issues))}
 	for i := range issues {
@@ -239,7 +251,7 @@ func (s *Postgres) WaitEndCauses(ctx context.Context, tx pgx.Tx, project string,
 		retros, err := queryRunRetros(ctx, tx, "read the retros of waiting runs", `select `+runRetroColumns+` from run_retros
 			where (issue, generation) in (select * from unnest($1::text[], $2::bigint[]))`, retroIssues, retroGenerations)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		state.retros = make(map[waitRunKey]*RunRetro, len(retros))
 		for i := range retros {
@@ -251,7 +263,7 @@ func (s *Postgres) WaitEndCauses(ctx context.Context, tx pgx.Tx, project string,
 		state.standings = make(map[waitStepKey]bool, len(steps))
 		rows, err := tx.Query(ctx, string(waitStepStandingsSQL), steps, generations, claims, phases)
 		if err != nil {
-			return nil, fmt.Errorf("read the standing steps of waiting runs: %w", err)
+			return nil, nil, fmt.Errorf("read the standing steps of waiting runs: %w", err)
 		}
 		var issue, token, at string
 		var generation int64
@@ -260,16 +272,16 @@ func (s *Postgres) WaitEndCauses(ctx context.Context, tx pgx.Tx, project string,
 			state.standings[waitStepKey{waitRunKey{issue, uint64(generation)}, claim.Token(token), phase.Phase(at)}] = stands
 			return nil
 		}); err != nil {
-			return nil, fmt.Errorf("read the standing steps of waiting runs: %w", err)
+			return nil, nil, fmt.Errorf("read the standing steps of waiting runs: %w", err)
 		}
 	}
 	state.phases, err = queryWaitPhases(ctx, tx, keys)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rows, err := tx.Query(ctx, "select token, session from claims where token = any($1::text[])", tokens)
 	if err != nil {
-		return nil, fmt.Errorf("read the sessions of waiting runs: %w", err)
+		return nil, nil, fmt.Errorf("read the sessions of waiting runs: %w", err)
 	}
 	state.sessions = make(map[claim.Token]string, len(tokens))
 	var token, session string
@@ -277,7 +289,7 @@ func (s *Postgres) WaitEndCauses(ctx context.Context, tx pgx.Tx, project string,
 		state.sessions[claim.Token(token)] = session
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("read the sessions of waiting runs: %w", err)
+		return nil, nil, fmt.Errorf("read the sessions of waiting runs: %w", err)
 	}
 	causes := make(map[StepRef]string)
 	for _, run := range runs {
@@ -288,13 +300,13 @@ func (s *Postgres) WaitEndCauses(ctx context.Context, tx pgx.Tx, project string,
 		}
 		cause, err := waitEndCause(ctx, state, tx, *issue, run)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if cause != "" {
 			causes[run.Ref] = cause
 		}
 	}
-	return causes, nil
+	return causes, state.issues, nil
 }
 
 func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, run Run) (string, error) {

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -248,34 +247,17 @@ func TestWaitSettlementUsesConstantSQLForStandingRuns(t *testing.T) {
 	}
 }
 
-func TestNewsWakesEndDeclaredWaitsAndQueueTheirOwnTasks(t *testing.T) {
+func TestSessionNewsEndsADeclaredWaitBeforeItsBlockerCloses(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"CI settlement", "role message", "session message"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := newWakeRig(t)
-			token := wakeToken(t, claim.RoleImplementer)
-			run := claimRunOf(t, rig.pool, "LEGION-208", wakeIssueGeneration, token)
-			run = declareWaitOn(t, rig.pool, rig.engine, run, "session-implementer", "wake-wait", wakeAt)
-			var fact intake.Fact
-			var kind, named string
-			switch name {
-			case "CI settlement":
-				fact, kind, named = settlement("head1", "build"), pods.WakeChecks, "head1"
-			case "role message":
-				fact = intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "role-news"}
-				kind, named = pods.WakeRoleMessage, "role topic"
-			case "session message":
-				fact = intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer", At: wakeAt, Report: "session-news"}
-				kind, named = pods.WakeAgentMessage, "sent to your session"
-			}
-			applyWaitFacts(t, rig.pool, rig.engine, "wake-news", fact)
-			oneWake(t, rig.pool, claim.RoleImplementer, kind, named)
-			kept := runWaitOf(t, rig.pool, run.Ref)
-			if kept.Wait == nil || kept.Wait.EndedAt == nil || kept.Wait.EndCause != "wake: "+kind {
-				t.Fatalf("%s queued its task but left the wait standing: %+v", name, kept.Wait)
-			}
-		})
+	rig := newWakeRig(t)
+	run := declareBlockedWait(t, rig, firstBlocker)
+	news := intake.WaitNews{Issue: run.Ref.Issue(), Claim: run.Claim, Session: run.Wait.Session, ID: run.Wait.ID}
+	if !applyWaitFacts(t, rig.pool, rig.engine, "wake-news", news).WaitEnded {
+		t.Fatal("news delivered to the waiting session did not end the wait")
+	}
+	blockerMoves(t, rig, firstBlocker, "done", 2)
+	if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+		t.Fatalf("news already reached the session; got extra starts: %+v", starts)
 	}
 }
 

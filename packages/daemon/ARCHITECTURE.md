@@ -187,6 +187,9 @@ A fact passes through one pipeline:
   While the wait stands, the daemon's owed answer names it, so the session's phase reminder sends no ordinary reminder and asks for no task (`packages/pi-shared/ARCHITECTURE.md`), and the daemon answers no task to the plugin's ask before the wait's time.
   The wait survives a restart of the same session and a pod update.
   News that reaches the session, by its own report or by a delivery, message, followed topic or CI result, new work, its wake time, a later declaration or a fresh session ends it, and so does whatever ends the phase step it waits in: the run's end or completion, a hold or stop of its task, a new generation, the issue leaving the workflow or its tree closing.
+  If the issue had unfinished `blocked_by` issues at declaration, the daemon ends the wait and wakes the worker when the last of those issues is done or no longer linked.
+  It uses admission's rule for a started issue and reads from the Dispatch mirror.
+  A project pause defers this wake until settlement after the pause.
   The wait of an open retro of no phase of the issue's current run, beside the merge or after the close, belongs to its own retro run: that run's end, a new generation or a fresh session ends it, never the merge, the close, its tree's linger or a hold of its task at the merge, and it holds neither the merge nor the close.
   A pod-update message is no news.
   Each delayed end checks the declaration's id, so it never ends a later declaration.
