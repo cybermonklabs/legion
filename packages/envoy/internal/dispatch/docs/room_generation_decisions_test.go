@@ -511,6 +511,8 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		notes := runCatchUps(t, service)
 
 		reached, resume := make(chan struct{}), make(chan struct{})
+		releaseLoad := sync.OnceFunc(func() { close(resume) })
+		testcleanup.Add(t, releaseLoad)
 		var held atomic.Bool
 		service.afterLoadDeletesVerified = func(room string) {
 			if room == artifactID && held.CompareAndSwap(false, true) {
@@ -524,7 +526,7 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 
 		var alice *docstest.Peer
 		raceStore.between = func() {
-			close(resume)
+			releaseLoad()
 			if err := testwait.Receive(t, "the held load to publish its room", loaded); err != nil {
 				t.Fatalf("load the room: %v", err)
 			}

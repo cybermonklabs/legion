@@ -375,7 +375,7 @@ func (f *durableFixture) liveWrite(b *testing.B) {
 			b.Fatalf("store the live write: %v", err)
 		}
 		b.StartTimer()
-		if err := f.service.publishLiveUpdate(f.artifactID, update, version, publishedRendering{}, nil); err != nil {
+		if err := f.service.publishLiveUpdate(f.artifactID, f.service.cursorOf(f.live).historyGeneration(), update, version, publishedRendering{}, nil); err != nil {
 			b.Fatalf("publish the live write: %v", err)
 		}
 	}
@@ -450,7 +450,7 @@ func (f *durableFixture) probeLiveWrite(b *testing.B) {
 			b.Fatalf("store the live write: %v", err)
 		}
 	}, func() {
-		if err := f.service.publishLiveUpdate(f.artifactID, update, version, publishedRendering{}, nil); err != nil {
+		if err := f.service.publishLiveUpdate(f.artifactID, f.service.cursorOf(f.live).historyGeneration(), update, version, publishedRendering{}, nil); err != nil {
 			b.Fatalf("publish the live write: %v", err)
 		}
 	})

@@ -162,7 +162,18 @@ func loadReservations(t *testing.T, service *Service, room string) (appended, re
 	load := value.(*roomLoad)
 	load.mu.Lock()
 	defer load.mu.Unlock()
-	return slices.Clone(load.appended), slices.Clone(load.reserved)
+	for _, reservation := range load.reservations {
+		if !reservation.resolved {
+			for _, version := range reservation.versions {
+				reserved = append(reserved, int64(version))
+			}
+		} else if reservation.stored {
+			for _, version := range reservation.versions {
+				appended = append(appended, int64(version))
+			}
+		}
+	}
+	return appended, reserved
 }
 
 func failedRoomMarkdown(t *testing.T, live *crdt.Doc) string {

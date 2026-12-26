@@ -272,10 +272,12 @@ func installRollbackTriggers(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	for _, stmt := range []string{
+		`create sequence if not exists ta1_deferred_rollback_witness`,
 		`create table if not exists ta1_abort_room_state (artifact_id uuid primary key)`,
 		`create or replace function ta1_abort_room_state_fn() returns trigger as $$
 		begin
 			if exists (select 1 from ta1_abort_room_state where artifact_id = new.artifact_id) then
+				perform nextval('ta1_deferred_rollback_witness');
 				raise exception 'ta1 deferred rollback on doc_room_state for %', new.artifact_id;
 			end if;
 			return null;
@@ -290,6 +292,7 @@ func installRollbackTriggers(t *testing.T, database *store.Store) {
 		`create or replace function ta1_abort_checkpoint_delete_fn() returns trigger as $$
 		begin
 			if exists (select 1 from ta1_abort_checkpoint_delete where artifact_id = old.artifact_id) then
+				perform nextval('ta1_deferred_rollback_witness');
 				raise exception 'ta1 deferred rollback on doc_checkpoints delete for %', old.artifact_id;
 			end if;
 			return null;
@@ -313,6 +316,7 @@ func installRollbackTriggers(t *testing.T, database *store.Store) {
 				target := new.artifact_id;
 			end if;
 			if exists (select 1 from ta1_abort_other_writes where artifact_id = target) then
+				perform nextval('ta1_deferred_rollback_witness');
 				raise exception 'ta1 deferred rollback on % of % for %', tg_op, tg_table_name, target;
 			end if;
 			return null;
@@ -337,6 +341,18 @@ func installRollbackTriggers(t *testing.T, database *store.Store) {
 		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
 			t.Fatalf("install rollback trigger (%s): %v", stmt[:min(len(stmt), 60)], err)
 		}
+	}
+}
+
+func requireDeferredRollback(t *testing.T, database *store.Store) {
+	t.Helper()
+	var fired bool
+	if err := database.Pool.QueryRow(testwait.Context(t),
+		`select is_called from ta1_deferred_rollback_witness`).Scan(&fired); err != nil {
+		t.Fatalf("read the deferred rollback trigger's witness: %v", err)
+	}
+	if !fired {
+		t.Fatal("the write failed without reaching its armed deferred rollback trigger")
 	}
 }
 
@@ -822,6 +838,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		if err := versioned.PruneAfter(ctx, art.ID, persistence.Version(1), makeDocUpdate(t, 73, "Keep.\n")); err == nil {
 			t.Fatalf("PruneAfter with tx 2 trigger succeeded, want rollback error")
 		}
+		requireDeferredRollback(t, database)
 		setAbortCheckpointDelete(t, database, art.ID, false)
 
 		if ceiling, ok := readCheckpointCeiling(t, database, art.ID); !ok || ceiling != 1 {
@@ -849,6 +866,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 	t.Run("rollback", func(t *testing.T) {
 		assertUnchangedAfterRollback := func(t *testing.T, what string, database *store.Store, listener *docNotifyListener, artID string, rowBefore roomStateRow, headBefore int64, countBefore int) {
 			t.Helper()
+			requireDeferredRollback(t, database)
 			if rowAfter := readRoomState(t, database, artID); !rowAfter.same(rowBefore) {
 				t.Fatalf("%s rollback: doc_room_state changed from %+v to %+v", what, rowBefore, rowAfter)
 			}
@@ -959,10 +977,11 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 					t.Fatalf("begin tx: %v", err)
 				}
 				defer func() { _ = tx.Rollback(ctx) }()
-				_, appendErr := versioned.AppendUpdateTx(ctx, tx, art.ID, makeDocUpdate(t, 82, "Outside.\n"), true)
-				commitErr := tx.Commit(ctx)
-				if appendErr == nil && commitErr == nil {
-					t.Fatalf("AppendUpdateTx + Commit succeeded with the deferred abort armed, want error")
+				if _, err := versioned.AppendUpdateTx(ctx, tx, art.ID, makeDocUpdate(t, 82, "Outside.\n"), true); err != nil {
+					t.Fatalf("AppendUpdateTx before the deferred commit failure: %v", err)
+				}
+				if err := tx.Commit(ctx); err == nil {
+					t.Fatal("AppendUpdateTx committed with the deferred abort armed, want error")
 				}
 				assertUnchangedAfterRollback(t, "append outside a ledger", database, listener, art.ID, rowBefore, headBefore, countBefore)
 			})
@@ -1076,6 +1095,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			if err := versioned.PruneAfter(ctx, art.ID, persistence.Version(1), makeDocUpdate(t, 86, "First.\n")); err == nil {
 				t.Fatalf("PruneAfter tx 2 succeeded under deferred doc_checkpoints delete abort trigger, want error")
 			}
+			requireDeferredRollback(t, database)
 			if ceiling, ok := readCheckpointCeiling(t, database, art.ID); !ok || ceiling != 1 {
 				t.Fatalf("after prune tx 2 rollback: checkpoint = (%d, %t), want (1, true)", ceiling, ok)
 			}

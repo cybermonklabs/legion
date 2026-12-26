@@ -240,6 +240,20 @@ func TestACatchUpThatAppliesALiveWritesRowBeforeItsPublishLeavesTheRoomWriting(t
 	if err := service.ArmLiveWritePause(artifactID, PauseAfterCommit); err != nil {
 		t.Fatalf("arm the pause after the write's commit: %v", err)
 	}
+	var releaseOnce sync.Once
+	var released bool
+	var releaseErr error
+	releaseWrite := func() (bool, error) {
+		releaseOnce.Do(func() {
+			released, releaseErr = service.ReleaseLiveWritePause(artifactID, PauseAfterCommit)
+		})
+		return released, releaseErr
+	}
+	testcleanup.Add(t, func() {
+		if released, err := releaseWrite(); err != nil || !released {
+			t.Errorf("release the write's publish = %v, %v; want it released", released, err)
+		}
+	})
 	written := make(chan error, 1)
 	go func() {
 		_, err := joinedApplyOps(service, artifactID, []model.EditOp{
@@ -262,7 +276,7 @@ func TestACatchUpThatAppliesALiveWritesRowBeforeItsPublishLeavesTheRoomWriting(t
 		t.Fatalf("the room = %q after the catch-up, want it to hold the write's paragraph", markdown)
 	}
 
-	if released, err := service.ReleaseLiveWritePause(artifactID, PauseAfterCommit); err != nil || !released {
+	if released, err := releaseWrite(); err != nil || !released {
 		t.Fatalf("release the write's publish = %v, %v; want it released", released, err)
 	}
 	if err := testwait.Receive(t, "the write to publish", written); err != nil {

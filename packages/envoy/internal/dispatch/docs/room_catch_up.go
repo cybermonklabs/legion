@@ -353,22 +353,31 @@ func (c *roomCatchUps) headNotified(_ context.Context, payload string) {
 	if head.G != nil {
 		c.service.raiseResidentRoomHead(head.R, *head.G, head.V)
 	}
-	if head.P == c.service.processID {
+	own := head.P == c.service.processID
+	if own {
 		c.ownHead = head.R
-		return
+	} else {
+		c.ownHead = ""
 	}
-	c.ownHead = ""
 	if live := c.service.srv.GetDoc(head.R); live != nil {
 		if cursor := c.service.cursorOf(live); cursor != nil {
 			generation := cursor.historyGeneration()
 			switch {
 			case head.G != nil && *head.G > generation:
+				c.request(head.R, catchUpNotified)
+				return
+			case own:
+				return
 			case head.G != nil && *head.G < generation:
 				return
 			case head.V <= cursor.heldThrough():
 				return
 			}
+		} else if own {
+			return
 		}
+	} else if own {
+		return
 	}
 	c.request(head.R, catchUpNotified)
 }

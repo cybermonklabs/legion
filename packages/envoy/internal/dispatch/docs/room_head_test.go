@@ -349,8 +349,8 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		held.freeLock(t)
 		testwait.Receive(t, "this process's own head notification to be decided on its lane", reached)
 		appended := roomHeadThrough(t, ctx, pair.database.Pool, pair.artifactID, "after the room's own batch committed")
-		if appended.Head <= loaded.Head {
-			t.Fatalf("the room's own batch left the row at %+v, want a head past %d", appended, loaded.Head)
+		if !appended.Recorded || appended.Removed || appended.Head <= loaded.Head {
+			t.Fatalf("the room's own batch left the room head at %+v, want a recorded, present row with a head past %d", appended, loaded.Head)
 		}
 		requireKeptRoomHead(t, pair.taskA, pair.artifactID, appended.Generation, appended.Head,
 			"after the room's own batch committed")
@@ -365,8 +365,8 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		release := holdCatchUpLane(t, pair.taskA)
 		writeOnB(t, pair, "Bob writes through the API.")
 		written := roomHeadThrough(t, ctx, pair.database.Pool, pair.artifactID, "the other process's write")
-		if written.Head <= appended.Head {
-			t.Fatalf("process B's write left the row at %+v, want a head past %d", written, appended.Head)
+		if !written.Recorded || written.Removed || written.Head <= appended.Head {
+			t.Fatalf("process B's write left the room head at %+v, want a recorded, present row with a head past %d", written, appended.Head)
 		}
 		kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID)
 		if !ok {
@@ -391,8 +391,8 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		}
 		testwait.Receive(t, "the prune's head notification to be decided on process A's lane", reached)
 		pruned := roomHeadThrough(t, ctx, pair.database.Pool, pair.artifactID, "after the other process's prune")
-		if pruned.Generation <= written.Generation || pruned.Head >= written.Head {
-			t.Fatalf("the prune left the row at %+v, want a generation past %d at a head below %d",
+		if !pruned.Recorded || pruned.Removed || pruned.Generation <= written.Generation || pruned.Head >= written.Head {
+			t.Fatalf("the prune left the room head at %+v, want a recorded, present row with a generation past %d at a head below %d",
 				pruned, written.Generation, written.Head)
 		}
 		requireKeptRoomHead(t, pair.taskA, pair.artifactID, pruned.Generation, pruned.Head,
@@ -412,8 +412,8 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		stop()
 		writeOnB(t, pair, "Bob writes through the API.")
 		row := roomHeadThrough(t, ctx, pair.database.Pool, pair.artifactID, "the other process's write")
-		if row.Head <= loaded.Head {
-			t.Fatalf("process B's write left the row at %+v, want a head past %d", row, loaded.Head)
+		if !row.Recorded || row.Removed || row.Head <= loaded.Head {
+			t.Fatalf("process B's write left the room head at %+v, want a recorded, present row with a head past %d", row, loaded.Head)
 		}
 		kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID)
 		if !ok {
@@ -458,6 +458,9 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		}
 		waitForLandedAppends(t, service, artifactID)
 		row := roomHeadThrough(t, ctx, database.Pool, artifactID, "the loaded room's row")
+		if !row.Recorded || row.Removed {
+			t.Fatalf("the seeded document's room head = %+v, want a recorded, present row", row)
+		}
 
 		var kept, unloaded RoomHead
 		var ok, loaded bool

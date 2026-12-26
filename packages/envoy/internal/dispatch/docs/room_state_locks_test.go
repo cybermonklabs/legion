@@ -168,9 +168,9 @@ func assertNoPooledSessionLock(t *testing.T, what string, stmts []backendStateme
 func assertSingleTxWriterLock(t *testing.T, what string, stmts []backendStatement, room, wantPool string, wantTry bool) {
 	t.Helper()
 	assertNoPooledSessionLock(t, what, stmts)
-	wantFn := "pg_advisory_xact_lock(hashtext("
+	wantLock := "select pg_advisory_xact_lock(hashtext($1))"
 	if wantTry {
-		wantFn = "pg_try_advisory_xact_lock(hashtext("
+		wantLock = "select pg_try_advisory_xact_lock(hashtext($1))"
 	}
 	byBackend := make(map[*pgx.Conn][]backendStatement)
 	for _, s := range stmts {
@@ -181,10 +181,10 @@ func assertSingleTxWriterLock(t *testing.T, what string, stmts []backendStatemen
 		lockedAt, under, wrote := -1, 0, false
 		for i, s := range seq {
 			switch {
-			case strings.Contains(strings.ToLower(s.sql), wantFn) && s.names(room):
+			case strings.EqualFold(oneLine(s.sql), wantLock) && len(s.args) == 1 && s.args[0] == room:
 				if s.dedicated || s.pool != wantPool {
 					t.Fatalf("%s: %s ran on pool=%q dedicated=%t (pid=%d), want pooled connection on %q",
-						what, wantFn, s.pool, s.dedicated, s.pid, wantPool)
+						what, wantLock, s.pool, s.dedicated, s.pid, wantPool)
 				}
 				opened := i - 1
 				for opened >= 0 && isLockWaitLift(seq[opened].sql) {
@@ -196,24 +196,24 @@ func assertSingleTxWriterLock(t *testing.T, what string, stmts []backendStatemen
 						prev = strings.TrimSpace(seq[opened].sql)
 					}
 					t.Fatalf("%s: %s on pool=%q pid=%d was preceded by %q, want `begin` before it, with nothing between but the lock wait's statement_timeout settings (store.ExecLockWait)",
-						what, wantFn, s.pool, s.pid, prev)
+						what, wantLock, s.pool, s.pid, prev)
 				}
 				found = true
 				lockedAt, under, wrote = i, 0, false
 			case isCommitSQL(s.sql) || isRollbackSQL(s.sql):
 				if lockedAt >= 0 && isCommitSQL(s.sql) && under > 0 && !wrote {
 					t.Fatalf("%s: the transaction that took %s on pool=%q pid=%d sent %d statements under it and committed no write of room %s",
-						what, wantFn, s.pool, s.pid, under, room)
+						what, wantLock, s.pool, s.pid, under, room)
 				}
 				lockedAt = -1
 			case writeSQL.MatchString(s.sql) && s.names(room):
 				if lockedAt < 0 {
 					t.Fatalf("%s: write %q on pool=%q pid=%d was sent outside a transaction that holds %s, want every write of room %s after that lock and before its transaction's commit",
-						what, oneLine(s.sql), s.pool, s.pid, wantFn, room)
+						what, oneLine(s.sql), s.pool, s.pid, wantLock, room)
 				}
 				if end := transactionEnd(seq[i+1:]); !isCommitSQL(end) {
 					t.Fatalf("%s: write %q on pool=%q pid=%d was followed by %q, want the `commit` of the transaction that took %s",
-						what, oneLine(s.sql), s.pool, s.pid, end, wantFn)
+						what, oneLine(s.sql), s.pool, s.pid, end, wantLock)
 				}
 				wrote = true
 				under++
@@ -223,7 +223,7 @@ func assertSingleTxWriterLock(t *testing.T, what string, stmts []backendStatemen
 		}
 	}
 	if !found {
-		t.Fatalf("%s: saw no %s for room %s on pool %q", what, wantFn, room, wantPool)
+		t.Fatalf("%s: saw no standalone %s with room argument %s on pool %q", what, wantLock, room, wantPool)
 	}
 }
 
@@ -357,25 +357,74 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 		stmts := tracer.since(mark)
 		assertNoPooledSessionLock(t, "prune", stmts)
 
-		var sawPruneLock, sawPruneUnlock bool
+		var backend *pgx.Conn
+		var pid uint32
+		var locked, inTransaction, wroteCheckpoint, deletedUpdates bool
+		var locks, unlocks, commits int
 		for _, s := range stmts {
-			if !s.names(artifactID) {
+			if !s.dedicated || s.pool != wantApp {
+				if s.names(artifactID) {
+					t.Fatalf("prune statement %q ran on pool=%q dedicated=%t (pid=%d), want dedicated connection %q",
+						strings.TrimSpace(s.sql), s.pool, s.dedicated, s.pid, wantApp)
+				}
 				continue
 			}
-			if !s.dedicated || s.pool != wantApp {
-				t.Fatalf("prune statement %q ran on pool=%q dedicated=%t (pid=%d), want dedicated connection %q",
-					strings.TrimSpace(s.sql), s.pool, s.dedicated, s.pid, wantApp)
+			if backend == nil {
+				backend, pid = s.conn, s.pid
 			}
-			lower := strings.ToLower(s.sql)
-			if strings.Contains(lower, "pg_advisory_lock(hashtext(") {
-				sawPruneLock = true
+			if s.conn != backend || s.pid != pid {
+				t.Fatalf("prune moved from connection %p pid=%d to %p pid=%d, want one dedicated backend through both commits",
+					backend, pid, s.conn, s.pid)
 			}
-			if strings.Contains(lower, "pg_advisory_unlock(hashtext(") {
-				sawPruneUnlock = true
+			sql := strings.ToLower(oneLine(s.sql))
+			switch {
+			case sql == "select pg_advisory_lock(hashtext($1))" && len(s.args) == 1 && s.args[0] == artifactID:
+				if locked || inTransaction || commits != 0 {
+					t.Fatalf("prune took its session lock with locked=%t inTransaction=%t commits=%d, want it before both transactions", locked, inTransaction, commits)
+				}
+				locked = true
+				locks++
+			case sql == "select pg_advisory_unlock(hashtext($1))" && len(s.args) == 1 && s.args[0] == artifactID:
+				if !locked || inTransaction || commits != 2 {
+					t.Fatalf("prune released its session lock with locked=%t inTransaction=%t commits=%d, want it after both commits", locked, inTransaction, commits)
+				}
+				locked = false
+				unlocks++
+			case isBeginSQL(s.sql):
+				if !locked || inTransaction || commits >= 2 {
+					t.Fatalf("prune began a transaction with locked=%t inTransaction=%t commits=%d, want two transactions under one session lock", locked, inTransaction, commits)
+				}
+				inTransaction = true
+			case isCommitSQL(s.sql):
+				if !locked || !inTransaction || (commits == 0 && !wroteCheckpoint) || (commits == 1 && !deletedUpdates) {
+					t.Fatalf("prune committed with locked=%t inTransaction=%t priorCommits=%d checkpoint=%t deletedUpdates=%t, want checkpoint then finishing commits under the same lock",
+						locked, inTransaction, commits, wroteCheckpoint, deletedUpdates)
+				}
+				inTransaction = false
+				commits++
+			case isRollbackSQL(s.sql):
+				t.Fatalf("successful prune sent rollback on its dedicated backend: %s", s.sql)
+			case s.names(artifactID):
+				if !locked || !inTransaction {
+					t.Fatalf("prune sent room statement %q outside a transaction under its session lock", oneLine(s.sql))
+				}
+				if strings.Contains(sql, "insert into doc_checkpoints") {
+					if commits != 0 {
+						t.Fatalf("prune wrote its checkpoint after %d commits, want it in the first transaction", commits)
+					}
+					wroteCheckpoint = true
+				}
+				if strings.Contains(sql, "delete from doc_updates") {
+					if commits != 1 {
+						t.Fatalf("prune deleted updates after %d commits, want it in the second transaction", commits)
+					}
+					deletedUpdates = true
+				}
 			}
 		}
-		if !sawPruneLock || !sawPruneUnlock {
-			t.Fatalf("prune on %q: sawLock=%t sawUnlock=%t, want both on dedicated connection", wantApp, sawPruneLock, sawPruneUnlock)
+		if pid == 0 || locks != 1 || unlocks != 1 || commits != 2 || locked || inTransaction {
+			t.Fatalf("prune on %q: pid=%d locks=%d unlocks=%d commits=%d locked=%t inTransaction=%t, want one backend holding one session lock across both commits",
+				wantApp, pid, locks, unlocks, commits, locked, inTransaction)
 		}
 		waitForNoPruneBackends(t, traced, wantApp)
 	})

@@ -131,7 +131,7 @@ func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, er
 
 // Load is LoadRoom without the generation: ygo's VersionedPersistence interface, which its
 // conformance suite reads, and the read of the callers that build no room from what they load and
-// compare no generation (rebuildFork, coldFork, lostAtStoredHead's store read). A socket's
+// compare no generation (lostAtStoredHead's store read). A socket's
 // admission check reads LoadRoom instead (loadTree), because the state it decodes reaches a
 // room's load through a preload, which that load takes only while the head and the generation
 // the preload carries are still the stored ones (takePreload).
@@ -571,7 +571,9 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 	if err := p.pruneTransactions(ctx, conn, room, target, rolledBack); err != nil {
 		return err
 	}
-	if _, err := conn.Exec(ctx, unlockRoomSessionStatement, room); err != nil {
+	unlockCtx, cancel := duty.LeaseCall()
+	defer cancel()
+	if _, err := conn.Exec(unlockCtx, unlockRoomSessionStatement, room); err != nil {
 		p.log().Warn("dispatch: free the document prune's room lock; the close of its connection frees it instead", "room", room, "error", err)
 	}
 	return nil
@@ -582,7 +584,11 @@ func (p *PgVersioned) pruneTransactions(ctx context.Context, conn *pgx.Conn, roo
 	if err != nil {
 		return fmt.Errorf("begin checkpoint document prune: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func(tx pgx.Tx) {
+		cleanup, cancel := duty.LeaseCall()
+		defer cancel()
+		_ = tx.Rollback(cleanup)
+	}(tx)
 	var exists bool
 	if err := tx.QueryRow(ctx, `select exists(select 1 from doc_updates where artifact_id = $1)`, room).Scan(&exists); err != nil {
 		return fmt.Errorf("check document room: %w", err)
@@ -607,7 +613,11 @@ func (p *PgVersioned) pruneTransactions(ctx context.Context, conn *pgx.Conn, roo
 	if err != nil {
 		return fmt.Errorf("begin finish document prune: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func(tx pgx.Tx) {
+		cleanup, cancel := duty.LeaseCall()
+		defer cancel()
+		_ = tx.Rollback(cleanup)
+	}(tx)
 	if _, err := tx.Exec(ctx, finishPruneStatement, room, int64(target)); err != nil {
 		return fmt.Errorf("delete pruned document updates: %w", err)
 	}

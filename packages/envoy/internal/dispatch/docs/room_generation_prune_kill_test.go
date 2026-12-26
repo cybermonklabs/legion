@@ -3,9 +3,11 @@ package docs
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
@@ -137,13 +139,14 @@ func TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration(t *testing.T) 
 		t.Fatalf("start the copy that prunes: %v", err)
 	}
 	killed := false
+	var killErr, waitErr error
 	kill := func() {
 		if killed {
 			return
 		}
 		killed = true
-		_ = copied.Process.Kill()
-		_ = copied.Wait()
+		killErr = copied.Process.Kill()
+		waitErr = copied.Wait()
 		if output.Len() > 0 {
 			t.Logf("the killed copy's output:\n%s", output.String())
 		}
@@ -164,6 +167,16 @@ func TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration(t *testing.T) 
 		return waiting, waiting >= 1
 	})
 	kill()
+	if killErr != nil {
+		t.Fatalf("send SIGKILL to the pruning copy: %v", killErr)
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(waitErr, &exitErr) {
+		t.Fatalf("wait for the SIGKILLed pruning copy = %v, want a signaled process exit", waitErr)
+	}
+	if status, ok := exitErr.Sys().(syscall.WaitStatus); !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
+		t.Fatalf("the pruning copy's exit status = %v, want SIGKILL", exitErr.Sys())
+	}
 	if _, err := database.Pool.Exec(ctx, `
 		select pg_terminate_backend(pid) from pg_stat_activity
 		where datname = current_database() and application_name like 'dispatch-prune %'

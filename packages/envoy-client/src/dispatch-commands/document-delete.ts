@@ -28,7 +28,7 @@ export async function artifactDeleteCommand(context: CommandContext): Promise<Di
   const names = documentNames(resolved);
   const text =
     at === undefined
-      ? `Removed ${names} permanently: Dispatch keeps no row of it, and its name takes a new upload.`
+      ? `Removed ${names} permanently. Dispatch deletes its artifact row and keeps its room state marked removed. Its name takes a new upload. No restore brings it back.`
       : `${names} was already deleted${by === undefined ? "" : ` by ${actorText(by)}`} at ${at}; this delete changed nothing, and this Dispatch does not restore documents yet.`;
   return withWriteRecipients(
     {

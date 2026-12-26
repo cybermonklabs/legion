@@ -54,7 +54,7 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	}); err != nil {
 		return nil, 0, err
 	}
-	fork, err := op.write.reseatRebuilt(seed)
+	fork, err := op.write.reseatRebuilt(seed, stored.generation+1)
 	if err != nil {
 		return nil, 0, err
 	}

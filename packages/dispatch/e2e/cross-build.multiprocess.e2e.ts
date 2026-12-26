@@ -3655,6 +3655,7 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
       textReads: textReads.filter(({ at }) => at >= deletedAt),
     };
     const restoredAt = await meet(() => restoreDocument({ process: "a" }, document.id), "restore");
+    if (staleReconnect) await setHandshake("passthrough");
     await transport?.release();
     const staleSockets = async () =>
       (await documentSockets()).filter(
@@ -3663,17 +3664,32 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
           openedAt >= restoredAt &&
           (new URL(path, baseUrl).searchParams.get("delete_count") ?? "0") === "0"
       );
+    const staleUpgradeRefusals = async () =>
+      (await refusedUpgrades()).filter(
+        ({ at, path, upstream }) =>
+          upstream === "a" &&
+          at >= restoredAt &&
+          path.startsWith(`/ws/doc/${document.id}?`) &&
+          (new URL(path, baseUrl).searchParams.get("delete_count") ?? "0") === "0"
+      );
     if (staleReconnect) {
       await expect
         .poll(
           async () => {
-            if ((await staleSockets()).length > 0) return true;
-            await page.clock.fastForward(RECONNECT_SPREAD_MS);
-            return false;
+            const refusals = (await staleUpgradeRefusals()).map(
+              ({ status, body }) => `${status} ${body.split(":")[0]}`
+            );
+            if (!refusals.includes("409 EARLIER_PAGE_REFUSED")) {
+              await page.clock.fastForward(RECONNECT_SPREAD_MS);
+            }
+            return refusals;
           },
-          { message: "Dispatch A sees a count-0 socket after the restore", timeout: 12_000 }
+          {
+            message: "Dispatch A refuses the count-0 upgrade after the restore",
+            timeout: 12_000,
+          }
         )
-        .toBe(true);
+        .toContain("409 EARLIER_PAGE_REFUSED");
     } else {
       await expect
         .poll(() => textReads.some(({ at, status }) => at >= restoredAt && status === 200), {
@@ -3715,6 +3731,7 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
         closed,
         path,
       })),
+      staleUpgradeRefusalsAfterRestore: await staleUpgradeRefusals(),
       storedRun,
       typedAfterTheDeleteAndSaved: Math.max(0, keptRun - beforeDelete),
       textReadsAfterRestore: textReads.filter(({ at }) => at >= restoredAt),

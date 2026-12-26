@@ -31,16 +31,23 @@ type roomInstance struct {
 }
 
 type roomLoad struct {
-	mu         sync.Mutex
-	head       int64
+	mu           sync.Mutex
+	head         int64
+	generation   int64
+	state        []byte
+	guarded      []byte
+	reservations []*loadReservation
+	instance     *roomInstance
+	size         int
+	rendered     admissionRendering
+}
+
+type loadReservation struct {
 	generation int64
-	state      []byte
-	guarded    []byte
-	appended   []int64
-	reserved   []int64
-	instance   *roomInstance
-	size       int
-	rendered   admissionRendering
+	versions   []persistence.Version
+	cursor     *roomCursor
+	resolved   bool
+	stored     bool
 }
 
 func (s *Service) beginRoomLoad(room string) *roomLoad {
@@ -88,39 +95,25 @@ func (s *Service) takeLoadedState(room string) []byte {
 	return nil
 }
 
-func (load *roomLoad) took(versions []persistence.Version) {
+func (load *roomLoad) took(runs []inFlightRun, generation int64, versions []persistence.Version) []inFlightRun {
 	load.mu.Lock()
 	defer load.mu.Unlock()
 	if load.instance != nil {
-		recordInFlight(&load.instance.cursor, versions)
-		return
-	}
-	for _, version := range versions {
-		load.reserved = append(load.reserved, int64(version))
-	}
-}
-
-func (load *roomLoad) resolve(versions []persistence.Version, stored bool) {
-	load.mu.Lock()
-	defer load.mu.Unlock()
-	if load.instance != nil {
-		resolveInFlight(&load.instance.cursor, versions, stored)
-		return
-	}
-	for _, version := range versions {
-		if load.dropReservedLocked(int64(version)) && stored {
-			load.appended = append(load.appended, int64(version))
+		if load.instance.cursor.historyGeneration() == generation {
+			return recordInFlightRun(runs, &load.instance.cursor, versions)
 		}
+		return runs
 	}
+	reservation := &loadReservation{generation: generation, versions: versions}
+	load.reservations = append(load.reservations, reservation)
+	return append(runs, inFlightRun{load: load, reservation: reservation})
 }
 
-func (load *roomLoad) dropReservedLocked(version int64) bool {
-	at := slices.Index(load.reserved, version)
-	if at < 0 {
-		return false
-	}
-	load.reserved = slices.Delete(load.reserved, at, at+1)
-	return true
+func (load *roomLoad) resolve(reservation *loadReservation, stored bool) {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	reservation.resolved, reservation.stored = true, stored
+	resolveInFlight(reservation.cursor, reservation.versions, stored)
 }
 
 func (load *roomLoad) start(deletes int64) *roomInstance {
@@ -131,26 +124,33 @@ func (load *roomLoad) start(deletes int64) *roomInstance {
 		cursor:    roomCursor{through: load.head, generation: load.generation, deletes: deletes},
 		committed: roomHeadWatermark{generation: load.generation, head: load.head},
 	}
-	for _, version := range load.appended {
-		advanceRoomCursor(&load.instance.cursor, persistence.Version(version))
+	for _, reservation := range load.reservations {
+		if reservation.generation != load.generation {
+			continue
+		}
+		if !reservation.resolved {
+			reservation.cursor = &load.instance.cursor
+			recordInFlight(reservation.cursor, reservation.versions)
+		} else if reservation.stored {
+			for _, version := range reservation.versions {
+				advanceRoomCursor(&load.instance.cursor, version)
+			}
+		}
 	}
-	slices.Sort(load.reserved)
-	load.instance.cursor.inFlight = load.reserved
-	load.appended, load.reserved = nil, nil
+	load.reservations = nil
 	return load.instance
 }
 
-func (s *Service) tookResidentVersions(room string, versions []persistence.Version) []inFlightRun {
+func (s *Service) tookResidentVersions(room string, generation int64, versions []persistence.Version) []inFlightRun {
 	if len(versions) == 0 {
 		return nil
 	}
 	var runs []inFlightRun
 	if loading, ok := s.roomLoads.Load(room); ok {
 		load := loading.(*roomLoad)
-		load.took(versions)
-		runs = append(runs, inFlightRun{load: load, versions: versions})
+		runs = load.took(runs, generation, versions)
 	}
-	if live := s.srv.GetDoc(room); live != nil {
+	if live := s.srv.GetDoc(room); live != nil && s.roomAtGeneration(room, live, generation) {
 		runs = recordInFlightRun(runs, s.cursorOf(live), versions)
 	}
 	return runs
@@ -259,9 +259,8 @@ func recordInFlight(cursor *roomCursor, versions []persistence.Version) {
 	defer cursor.mu.Unlock()
 	for _, version := range versions {
 		at := int64(version)
-		if index, found := slices.BinarySearch(cursor.inFlight, at); !found {
-			cursor.inFlight = slices.Insert(cursor.inFlight, index, at)
-		}
+		index, _ := slices.BinarySearch(cursor.inFlight, at)
+		cursor.inFlight = slices.Insert(cursor.inFlight, index, at)
 	}
 }
 
@@ -303,15 +302,16 @@ func resolveInFlight(cursor *roomCursor, versions []persistence.Version, stored 
 }
 
 type inFlightRun struct {
-	cursor   *roomCursor
-	load     *roomLoad
-	versions []persistence.Version
+	cursor      *roomCursor
+	load        *roomLoad
+	reservation *loadReservation
+	versions    []persistence.Version
 }
 
 func resolveInFlightRuns(runs []inFlightRun, stored bool) {
 	for _, run := range runs {
 		if run.load != nil {
-			run.load.resolve(run.versions, stored)
+			run.load.resolve(run.reservation, stored)
 			continue
 		}
 		resolveInFlight(run.cursor, run.versions, stored)

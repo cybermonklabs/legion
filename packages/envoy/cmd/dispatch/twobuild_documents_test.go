@@ -509,7 +509,7 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 			t.Run(directions[index], func(t *testing.T) {
 				project := projects[index]
 				t.Run("a room resident on the reader takes the writer's edit", func(t *testing.T) {
-					requireResidentRoomTakesTheWritersEdit(t, writer, reader, project)
+					requireResidentRoomTakesTheWritersEdit(t, builds, writer, reader, project)
 				})
 				t.Run("approval carry", func(t *testing.T) {
 					requireApprovalCarriedAcrossBuilds(t, writer, reader, project)
@@ -723,23 +723,61 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 		len(created), writer.name, reader.name, admittedScope(writer, reader, fleet), fleet.minVersion, fleet.maxCreatable)
 }
 
-func requireResidentRoomTakesTheWritersEdit(t *testing.T, writer, reader documentSide, project string) {
+func requireResidentRoomTakesTheWritersEdit(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) {
 	t.Helper()
 	const seed = "The reader's room is open across the writer's edit.\n"
-	_, artifactID := createDocument(t, writer.process, project, "A room resident on the "+reader.name, seed)
+	_, artifactID := createDocument(t, builds.current(), project, "A room resident on the "+reader.name, seed)
+	type storedRoomState struct {
+		generation int64
+		head       int64
+		removed    bool
+		storedHead int64
+	}
+	readState := func() storedRoomState {
+		t.Helper()
+		var state storedRoomState
+		if err := builds.database.Pool.QueryRow(testwait.Context(t), `
+			select generation, head, removed,
+			       coalesce((select ceiling from doc_checkpoints where artifact_id = $1),
+			                (select max(version) from doc_updates where artifact_id = $1), 0)
+			from doc_room_state where artifact_id = $1
+		`, artifactID).Scan(&state.generation, &state.head, &state.removed, &state.storedHead); err != nil {
+			t.Fatalf("read the raw room state row for document %s: %v", artifactID, err)
+		}
+		return state
+	}
+	seeded := readState()
+	if seeded.removed || seeded.head == 0 || seeded.head != seeded.storedHead {
+		t.Fatalf("candidate-created document %s has raw room state %+v, want a present row recording its stored history", artifactID, seeded)
+	}
 	socket := openDocumentSocket(t, reader.process, artifactID, reader.page)
 	socket.askRoomForState(t)
 	socket.awaitRoomAnswer(t)
 	before := socket.text(t)
 	if before != seed {
-		t.Fatalf("the room of document %s on the %s answered the socket's sync step 1 with\n%q\nwant the document as the %s created it\n%q",
-			artifactID, reader.name, before, writer.name, seed)
+		t.Fatalf("the room of document %s on the %s answered the socket's sync step 1 with\n%q\nwant the document as the current build created it\n%q",
+			artifactID, reader.name, before, seed)
 	}
 	paragraph := "Appended on the " + writer.name + " while the " + reader.name + " held its room open."
 	appendParagraph(t, writer.process, artifactID, paragraph)
+	written := readState()
+	if written.removed || written.generation != seeded.generation || written.storedHead <= seeded.storedHead {
+		t.Fatalf("the %s's append changed raw room state from %+v to %+v, want the same present generation and a higher stored head", writer.name, seeded, written)
+	}
+	if writer.process == builds.previous() {
+		if written.head != seeded.head || written.head >= written.storedHead {
+			t.Fatalf("the previous build's append left raw room state %+v after seed %+v, want the existing row unchanged and behind the stored history", written, seeded)
+		}
+	} else if written.head != written.storedHead {
+		t.Fatalf("the current build's append left raw room state %+v, want its row to record the stored head", written)
+	}
 	socket.awaitText(t, withParagraph(before, paragraph))
 	if socket.closed() {
 		t.Errorf("the %s closed the socket its room sent the %s's edit to: %v", reader.name, writer.name, socket.endErr)
+	}
+	afterRead := readState()
+	if afterRead != written {
+		t.Errorf("the %s's resident read changed raw room state from %+v to %+v, want the writer's row and history unchanged", reader.name, written, afterRead)
 	}
 }
 

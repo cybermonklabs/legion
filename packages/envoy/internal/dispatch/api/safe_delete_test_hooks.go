@@ -76,7 +76,13 @@ const deleteMarkHookStatement = `
 	on conflict (artifact_id) do update
 		set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by, delete_count = d.delete_count + 1`
 
-const clearMarkHookStatement = `update artifact_deletions set deleted_at = null, deleted_by = null where artifact_id = $1`
+const clearMarkHookStatement = `
+	with cleared as (
+		update artifact_deletions set deleted_at = null, deleted_by = null where artifact_id = $1
+		returning artifact_id
+	)
+	update doc_room_state as state set removed = false, removed_at = null
+	from cleared where state.artifact_id = cleared.artifact_id`
 
 func (s *server) writeDeleteMarkHook(w http.ResponseWriter, r *http.Request) {
 	actor, _, err := s.optionalActor(r)

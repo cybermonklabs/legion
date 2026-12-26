@@ -882,13 +882,15 @@ func (l *Ledger) takeRoomCursors() {
 	taken := make(map[*RoomFlush]bool, len(l.flushes))
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
-		if flush := l.flushOf(artifactID, write.point.cursor); flush != nil {
-			taken[flush] = true
-			l.recordInFlight(flush.cursor, flush.appended(write.versions))
-		} else {
-			l.recordInFlight(write.point.cursor, write.versions)
+		if write.point.cursor != nil && write.point.cursor.historyGeneration() == write.generation {
+			if flush := l.flushOf(artifactID, write.point.cursor); flush != nil {
+				taken[flush] = true
+				l.recordInFlight(flush.cursor, flush.appended(write.versions))
+			} else {
+				l.recordInFlight(write.point.cursor, write.versions)
+			}
 		}
-		l.inFlight = append(l.inFlight, l.service.tookResidentVersions(artifactID, write.versions)...)
+		l.inFlight = append(l.inFlight, l.service.tookResidentVersions(artifactID, write.generation, write.versions)...)
 	}
 	for _, flush := range l.flushes {
 		if !taken[flush] {
