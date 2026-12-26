@@ -72,18 +72,6 @@ The models exit record retains Bun's raw exit and signal fields without identify
 An absent marker, exit 143 or null signal field does not identify a timeout cause.
 These fixed-count observations change no command, child timeout or cache assertion and are not written into cache artifacts.
 
-The CI disk observer reserves a fixed 99 KiB pressure record before the build.
-Low free space or inodes trigger one bounded directory sample without stopping the build.
-Partial counts, missing roots and unmeasured rows remain explicit.
-Parent context totals and paths that share hardlinks are not disjoint usage totals.
-The observer resolves command-line roots and can follow their symlinks.
-Its sample and command limits do not guarantee interruption of blocked filesystem I/O.
-The before, observe and after commands use the candidate checkout's observer, while the build executor stays in the target checkout.
-The workflow records the observer revision and digest before reservation.
-A missing observer supplies no directory or pressure observation.
-The reserved record can survive a local allocation failure, but summary writes and artifact uploads can still fail.
-The before-build free-space reading is retained in the existing BEP artifact when collection succeeds.
-
 A successful later build is not evidence of the earlier failure's cause or a functional repair.
 
 ## Cache and reruns

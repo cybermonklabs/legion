@@ -31,7 +31,6 @@ jobs:
     timeout-minutes: 100
     env:
       BAZELISK_SKIP_WRAPPER: ${{ github.event_name == 'pull_request' && '1' || '' }}
-      CI_DISK_GUARD: ${{ format('{0}/{1}.github/scripts/ci-disk-guard.py', github.workspace, github.event_name == 'pull_request' && 'source/' || '') }}
     defaults:
       run:
         working-directory: ${{ github.event_name == 'pull_request' && 'source' || '.' }}
@@ -226,7 +225,6 @@ jobs:
           fi
           [[ -x "$target_bazel" && -x "$binary" ]]
           printf 'BAZEL=%s\nLEGION_TARGET_BAZEL=%s\n' "$binary" "$target_bazel" >> "$GITHUB_ENV"
-          printf 'CI_SETUP_GOROOT=%s\n' "${GOROOT:-}" >> "$GITHUB_ENV" || true
           head_go=$(bash "$reader/go-version.sh" "$PWD/go.work")
           target_go=$(bash "$reader/go-version.sh")
           if [[ "$head_go" != "$target_go" ]]; then
@@ -394,97 +392,13 @@ jobs:
       - wait: free-disk
 
       - name: Report free space before build
-        continue-on-error: true
-        run: |
-          guard="$CI_DISK_GUARD"
-          if [[ -s "$guard" ]]; then
-            /usr/bin/timeout --kill-after=1s 4s /usr/bin/git -C "${guard%/.github/scripts/ci-disk-guard.py}" rev-parse HEAD || true
-            /usr/bin/timeout --kill-after=1s 4s /usr/bin/sha256sum "$guard" || true
-            /usr/bin/python3 -I "$guard" reserve ||
-              printf '%s\n' '::warning::Could not reserve the in-build disk sample.'
-          else
-            printf '%s\n' '::warning::Candidate disk observer unavailable; no reservation or directory observation.'
-          fi
-          sample_df() {
-            local LC_ALL=C reading
-            if reading=$(set -o pipefail
-              /usr/bin/timeout --kill-after=1s 4s /usr/bin/df "$1" / 2>/dev/null |
-                /usr/bin/head -c 2001 && printf .
-            ) && (( ${#reading} <= 2001 )); then
-              printf '%s' "${reading%.}"
-            else
-              printf 'df %s /: unavailable' "$1"
-            fi
-          }
-          blocks=$(sample_df -h)
-          inodes=$(sample_df -i)
-          printf -v sample '%s\n\n%s\n' "$blocks" "$inodes"
-          /usr/bin/python3 -I - "$sample" <<'PY' || printf '%s\n' '::warning::Could not retain the before-build disk sample.'
-          import os
-          import sys
-
-          data = os.fsencode(sys.argv[1])
-          if len(data) > 4096:
-              raise SystemExit(1)
-          try:
-              root = os.open(os.environ["RUNNER_TEMP"], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-              try:
-                  name = "disk-before-build.txt"
-                  fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=root)
-                  try:
-                      with os.fdopen(fd, "wb") as output:
-                          output.write(data)
-                  except OSError:
-                      os.unlink(name, dir_fd=root)
-                      raise
-              finally:
-                  os.close(root)
-          except OSError:
-              raise SystemExit(1)
-          PY
-          if [[ -s "$guard" ]]; then
-            /usr/bin/python3 -I "$guard" before "$sample"
-          else
-            printf '%s' "$sample"
-          fi
-        working-directory: .
+        run: df -h /
 
       - name: Build and test
         # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
         timeout-minutes: 60
         run: |
           set -euo pipefail
-          guard="$CI_DISK_GUARD"
-          if [[ -s "$guard" ]]; then
-            /usr/bin/setsid -- /usr/bin/python3 -I -c '
-          import os, select, signal, subprocess, sys
-
-          try:
-              entry = os.pidfd_open(int(sys.argv[1]))
-          except ProcessLookupError:
-              sys.exit(0)
-          watch = select.poll()
-          watch.register(entry, select.POLLIN)
-          if watch.poll(0):
-              sys.exit(0)
-          keys = ("HOME", "RUNNER_TEMP", "RUNNER_TRACKING_ID", "GITHUB_RUN_ID",
-                  "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "CI_SETUP_GOROOT", "GOROOT",
-                  "GOCACHE", "GOMODCACHE")
-          observer = subprocess.Popen(
-              [sys.executable, "-I", sys.argv[2], "observe", sys.argv[1]],
-              start_new_session=True, env={key: os.environ[key] for key in keys if key in os.environ},
-          )
-          try:
-              watch.register(os.pidfd_open(observer.pid), select.POLLIN)
-              watch.poll()
-          finally:
-              try:
-                  os.killpg(observer.pid, signal.SIGKILL)
-              except ProcessLookupError:
-                  pass
-              observer.wait(timeout=1)
-          ' "$$" "$guard" >/dev/null 2>&1 &
-          fi
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
             PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 3590
@@ -528,20 +442,6 @@ jobs:
           # the complete selection above.
           if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
 
-      - name: Report free space after build
-        if: always()
-        continue-on-error: true
-        run: |
-          guard="$CI_DISK_GUARD"
-          if [[ -s "$guard" ]]; then
-            /usr/bin/python3 -I "$guard" after
-          else
-            printf '%s\n' '::warning::Candidate disk observer unavailable; no pressure replay or directory observation.'
-            df -h /
-            df -i /
-          fi
-        working-directory: .
-
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
         run: bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
@@ -558,43 +458,6 @@ jobs:
           }
           trap capture_cache_access EXIT
           export BEP_DIR="$RUNNER_TEMP/bazel-bep"
-          /usr/bin/python3 -I - <<'PY' || printf '%s\n' '::warning::Could not collect the before-build disk sample.'
-          import os
-          import stat
-          from contextlib import ExitStack
-
-          name = "disk-before-build.txt"
-          directory = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-          try:
-              with ExitStack() as files:
-                  root = os.open(os.environ["RUNNER_TEMP"], directory)
-                  files.callback(os.close, root)
-                  source = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
-                  with os.fdopen(source, "rb") as reading:
-                      info = os.fstat(reading.fileno())
-                      if not (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1):
-                          raise SystemExit(1)
-                      data = reading.read(4097)
-                  if not 0 < len(data) <= 4096:
-                      raise SystemExit(1)
-                  try:
-                      os.mkdir("bazel-bep", 0o700, dir_fd=root)
-                  except FileExistsError:
-                      pass
-                  evidence = os.open("bazel-bep", directory, dir_fd=root)
-                  files.callback(os.close, evidence)
-                  target = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=evidence)
-                  try:
-                      with os.fdopen(target, "wb") as output:
-                          output.write(data)
-                  except OSError:
-                      os.unlink(name, dir_fd=evidence)
-                      raise
-          except FileNotFoundError:
-              pass
-          except OSError:
-              raise SystemExit(1)
-          PY
           # Run after a failure or step timeout as well as after a successful Bazel exit.
           if [[ -s "$RUNNER_TEMP/oom-kills-before" ]]; then
             "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" "$RUNNER_TEMP/oom-kills-before" > "$BEP_DIR/oom-kills.json"
