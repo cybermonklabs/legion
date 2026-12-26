@@ -1427,6 +1427,24 @@ func (s *statementTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pg
 	s.mu.Unlock()
 }
 
+func (s *statementTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+// TraceBatchQuery records a statement the server sent in a batch. pgx reports those statements
+// here and nowhere else, so a query sent with store.ExecLockWait is invisible to a test that
+// waits for it to end unless the trace reads them from the batch as well.
+func (s *statementTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	pid := conn.PgConn().PID()
+	s.mu.Lock()
+	s.events = append(s.events,
+		statementTraceEvent{pid: pid, sql: data.SQL},
+		statementTraceEvent{ended: true, pid: pid, sql: data.SQL, err: data.Err})
+	s.mu.Unlock()
+}
+
+func (s *statementTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 func (s *statementTrace) holdStart(t *testing.T, sql string) *statementTraceHold {
 	t.Helper()
 	hold := newStatementTraceHold(t)
