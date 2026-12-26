@@ -544,8 +544,10 @@ target runs the pinned Oh My Pi as the declared `omp` tool, a file that starts a
 starts a NATS server of its own (the `nats` service), and the tmux place target runs the pinned tmux
 (the `tmux` tool, which sets `LEGION_TEST_TMUX`). The targets are `small` with `--timeout 50000`.
 Bazel declares the `omp` tool for linux x86_64 alone (the pinned release's only Linux archive is
-linux-x64), so Bazel skips these targets on another machine. `extensions/envoy.test.ts` runs in
-three targets, each a part of its rows by name:
+linux-x64), so Bazel skips these targets on another machine. The original `bun_test` selection
+is partitioned across three disjoint `small` targets with `--timeout 50000`:
+`bun_test_lifecycle`, `bun_test_registration` and `bun_test`.
+`extensions/envoy.test.ts` runs in three other targets, each a part of its rows by name:
 `bun_test_envoy_host_switches`, `bun_test_envoy_a_rows` and `bun_test_envoy`.
 
 ## Published package

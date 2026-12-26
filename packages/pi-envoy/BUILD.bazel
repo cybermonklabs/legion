@@ -90,12 +90,50 @@ _OMP_PARTS = {
 
 _LONG_SESSION_TEST = "extensions/live-stop-long-session-omp.test.ts"
 
+_LIFECYCLE_TESTS = [
+    "extensions/envoy-relay-socket.test.ts",
+    "extensions/stopping-gates.test.ts",
+    "extensions/stopping-registration.test.ts",
+    "extensions/stopping-session.test.ts",
+    "src/skills-guard.test.ts",
+]
+
+_REGISTRATION_TESTS = [
+    "extensions/consumer-delivery-outage.test.ts",
+    "extensions/heartbeat-registration.test.ts",
+    "extensions/registration-retry.test.ts",
+]
+
+bun_test(
+    name = "bun_test_lifecycle",
+    size = "small",
+    srcs = _LIFECYCLE_TESTS,
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "bun_test_registration",
+    size = "small",
+    srcs = _REGISTRATION_TESTS,
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+    tools = ["omp"],
+)
+
 bun_test(
     name = "bun_test",
     size = "small",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _OMP + [
+        exclude = _OMP + _LIFECYCLE_TESTS + _REGISTRATION_TESTS + [
             _ENVOY,
             "extensions/role-topics.test.ts",
             "scripts/prepack.test.ts",
