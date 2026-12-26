@@ -319,7 +319,12 @@ func TestTheWorkerEventIDLedgerOutlivesEveryOwedResult(t *testing.T) {
 
 func TestAWakesStartReachesTheMachineWithTheWakeAsItsReason(t *testing.T) {
 	t.Parallel()
-	rig := newIdleRigIn(t, phase.AwaitingChildren)
+	waited := time.Now().UTC().Add(-time.Hour)
+	rig := newIdleRigOf(t, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.AwaitingChildren, Generation: 1,
+		Status: "in_progress", Rank: "U", LastDispatchSeq: 1, ChildrenWaitedAt: &waited,
+		ChildrenWait: &record.ChildrenWait{Start: phase.Implementing, Task: "implement it", Since: waited,
+			Reason: "the admission pass stopped the implementer's implementing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"}})
 	enqueueOutbox(t, rig.pool, rig.issues, mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree,
 		Role: claim.RoleImplementer, Generation: 1, Task: "the checks of head1 failed", WakeKind: pods.WakeChecks, WakeDetail: "head1 failed build"},
 		time.Now().UTC()))

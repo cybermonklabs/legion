@@ -503,9 +503,11 @@ A dispatch after an answered one gets an id of its own, and so does one that run
 A 422 to a keyed dispatch may be the key's fault, which GitHub answers where a workflow no longer declares `request_id` at the ref and the kept read has gone stale, or the agent's own, such as a value an input does not take. The relay reads the workflow's file at the ref again and keeps that read. Where the workflow still declares `request_id`, the 422 is the agent's own, and gh gets it as GitHub wrote it, with nothing sent again. Where it no longer does, or the file cannot be read, the relay sends the agent's own body once, unkeyed, and GitHub either takes it or answers the agent's own fault.
 Before that send, the relay marks the attempt answered, so nothing it records holds a later identical dispatch, which goes out at once. That send carries no `request_id`, so no look could tell its run from another agent's, and the relay never answers gh with a run it found by listing. An identical dispatch made while that send is in flight finds the new read, which takes no key, and goes out as written with nothing journaled: the relay records no keyed attempt for a send that carried no key.
 Where that send's answer is lost, or GitHub answers it with a 5xx, the call fails with the relay's own answer, a 502 for a lost answer and GitHub's status for a 5xx. Its message says that the outcome is unknown and a run may have started, to check `gh run list --workflow <w> --event workflow_dispatch` (`<w>` the workflow dispatched) before dispatching again, and carries GitHub's 422 message. Where the relay's new read showed the workflow without `request_id`, the message also says that the workflow would need to declare it, as a string input carried in its `run-name`, to have its dispatches keyed; where that read failed, it says nothing of it, since the workflow may declare it already and the 422 be the agent's own.
-The `worker-image-build.yaml`, `image-candidate-build.yaml` and `docs-pages.yaml` dispatches declare `request_id` and carry it in their run names.
-The Listener candidate builder holds no registry write permission. The `Image Candidate` workflow on `main` publishes its successful build's archives.
-Wait for that publisher before using the test image.
+The `release.yaml` and `docs-pages.yaml` dispatches declare `request_id` and carry it in their run names.
+To build test images, run `gh workflow run release.yaml --ref <branch-or-tag>` on a ref other than `main`.
+The release workflow builds the Listener, worker and loadtest images at that commit without registry write permission.
+After the build succeeds, the "Publish the Envoy Listener release" workflow on `main` pushes only `test-<full commit SHA>` tags.
+Find its `Publish test images · <full commit SHA>` run and use the digest of the image you need from the run summary.
 Production releases run only on a push to `main`.
 Retry only the newest push-triggered release after this cutover with `gh run rerun <run-id> --failed`.
 An older rerun keeps its original workflow and trigger and can replace the newest pending release.
@@ -1279,10 +1281,10 @@ The rest of the prompt follows as for Legion's roles: the sentence that says whi
 Where the role names a `model`, which must be one `models` lists, its agent runs that model (`--model <model>`); without one, Oh My Pi runs its `default` model role (`--model @default`).
 The role acts on GitHub as the implement App where its type is `implementation`, and as the review App for another type or none.
 Under `runtime: kubernetes` an issue pod is built with a launcher and a role Secret for each agent of the issue's plan in force whose name none of Legion's roles has, the agent of a role the plan defines among them.
-An issue pod built before the plan named such an agent runs it once the pod's update round or its release replaces the pod.
-Until then a start of the agent waits on its row, and a launch the supervisor makes itself, such as a resume or a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
+An issue pod built before the plan named such an agent runs it once the pod's update round replaces the pod.
+Until then a start of the agent waits on its row, and a launch the supervisor makes itself, such as a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
 Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and replaces the pod only when no work that origin does not hold is left on it; where an earlier read of the pod's workspace, made after the wait began, found such work or failed, the round waits until a role of the issue starts or runs a turn, an hour after a read that failed, or until the pod goes, and the project's controller is told once.
-Where no claim records the pod, no round opens, and the project's controller is told once when the idle release is off, when the decline of the pod on record holds it against the idle release, or when a suspension the operator or the controller holds keeps the pod ([Kubernetes](kubernetes.md)).
+Where no claim records the pod, no round opens, and no idle time ends the pod; the project's controller is told once where the decline of the pod on record holds it ([Releasing a pod nothing uses](kubernetes/releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)), and the start waits until one of the ends in [The disk dies with its pod](kubernetes/the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) ends the pod.
 
 ## Phase workers on Claude Code
 
@@ -1862,11 +1864,11 @@ A name in no row of this table is the pane's as the daemon holds it.
   from its id, may grow before a launch the daemon makes of it starts a fresh session instead of
   resuming it: every launch of the controller that no operator's request raised, a death's, a
   launch failure's, a pod update's or displacement's, a stale-plugin refresh's, a turn ended past
-  its bound, the keeper's retry or resume, and the boot relaunch of an unfinished launch among
-  them. The daemon stops no live controller for its age, and an operator's own resume, or a task
-  an operator delivers to a suspended controller, keeps the session. Each replacement writes one
-  Warn line naming the claim, the old session and the reason, and the fresh session's ready one
-  line naming both sessions; the fresh session's first
+  its bound, the keeper's start or retry, and the boot relaunch of an unfinished launch among
+  them. The daemon stops no live controller for its age. The operator's retry of a controller
+  held for failed launches keeps the session. Each replacement writes one Warn line naming the
+  claim, the old session and the
+  reason, and the fresh session's ready one line naming both sessions; the fresh session's first
   prompt names the old session and the reason and says that messages sent to the old session may
   be lost. The old session's transcript stays in the session store. A session that never finished
   a turn, the controller's first or a fresh one, is not replaced: the keeper retries it with its
@@ -2540,7 +2542,7 @@ The instance lock of `legion start` is still a file on each machine, claim recor
    (an architect relaunches on its session, or on a new one once supervise's `forgetSession` has
    dropped it; a phase worker whose issue is held for its own role retries that phase).
 5. Remove `take_over` once no claim can still wake on a session a pod recorded: every claim that
-   was running has relaunched in a pane, and no claim the Kubernetes daemon suspended (a
+   was running has relaunched in a pane, and no claim whose session the Kubernetes daemon ended (a
    production check's checking role — the one the project's `production_check` names — waiting
    for the look its own `wake_at` asked for among them) is left to wake. From then on a resume
    over a locator of the other runtime is refused, and a tmux daemon pointed at a store a
