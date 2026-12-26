@@ -241,11 +241,8 @@ func TestTheRunnerExhaustsItsRetryBudgetUnderAHolderThenAFreshRunCompletes(t *te
 	t.Parallel()
 }
 
-// A plain fill blocks neither the reader nor the writer. Its proof holds the table it updates, not
-// a foreign-key neighbour that the typed reader names before it.
 func TestRetryProofHoldsUpdatedTableNotForeignKeyNeighbors(t *testing.T) {
-	t.Parallel()
-	result, _, _, added := judgeAdded(t, "20261207170000_fill_things.up.sql",
+	judging := startAdded(t, "20261207170000_fill_things.up.sql",
 		"set local lock_timeout = '500ms'; update things set kind = 'filled';\n", `
 		alter table things add column person_email text references people (email);
 		create table alpha_child (thing_id bigint references things (id));
@@ -253,6 +250,8 @@ func TestRetryProofHoldsUpdatedTableNotForeignKeyNeighbors(t *testing.T) {
 		insert into things (kind, person_email) values ('empty', 'owner@example.invalid');
 		insert into alpha_child (thing_id) select id from things;
 	`)
+	t.Parallel()
+	result, _, _, added := judging.finish(t)
 	people := slices.IndexFunc(result.Selection.Kept, func(r relationInfo) bool { return r.Name == "people" })
 	things := slices.IndexFunc(result.Selection.Kept, func(r relationInfo) bool { return r.Name == "things" })
 	if people < 0 || things <= people {

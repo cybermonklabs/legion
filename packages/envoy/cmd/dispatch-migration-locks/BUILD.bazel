@@ -24,6 +24,8 @@ ALONE = {
         "TestReaderProbeRejectsUnresolvedRequestBounds",
         "TestRetryBlockerPrefersExecutedDependencies",
         "TestRetryProofHoldsTheActualSequence",
+        "TestRetryProofHoldsUpdatedTableNotForeignKeyNeighbors",
+        "TestSettingAComputedSequenceDefaultDoesNotExecuteIt",
         "TestTheApplyChildUsesItsTestLockTimeoutOnlyWhenRequested",
         "TestTheControls",
     ],
@@ -49,8 +51,6 @@ ALONE = {
         "TestAFillThroughAViewPassesUnderHoldersOnTheViewAndItsTable",
         "TestAnExistingValidConcurrentIndexSurvivesTheRetryProof",
         "TestConcurrentDropUsesTheExactQualifiedTarget",
-        "TestRetryProofHoldsUpdatedTableNotForeignKeyNeighbors",
-        "TestSettingAComputedSequenceDefaultDoesNotExecuteIt",
         "TestTheRunnerExhaustsItsRetryBudgetUnderAHolderThenAFreshRunCompletes",
     ],
 }

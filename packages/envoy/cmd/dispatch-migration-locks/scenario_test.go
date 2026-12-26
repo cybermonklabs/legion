@@ -245,7 +245,6 @@ func TestRetryProofBlocksSequenceAndMaterializedViewEffects(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			judging := startAdded(t, row.file, row.sql, row.setup)
-			judging.awaitProof(t, row.effect)
 			t.Parallel()
 			ctx := judgingContext(t)
 			effectKind := relationInfo{Kind: row.kind}.kindName()

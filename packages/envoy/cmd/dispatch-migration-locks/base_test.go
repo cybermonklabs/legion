@@ -242,9 +242,7 @@ func TestAChangeWithNoMigrationPassesAndSaysSo(t *testing.T) {
 	}
 }
 
-// A target that its deadline ends names each migration whose verdict it did not write.
 func TestADeadlineNamesEachMigrationItLeftUnjudged(t *testing.T) {
-	t.Parallel()
 	const quick, slow = "20261207110000_quick.up.sql", "20261207120000_slow.up.sql"
 	var out logtest.Buffer
 	c := testChecker(t, &out)
@@ -267,6 +265,7 @@ func TestADeadlineNamesEachMigrationItLeftUnjudged(t *testing.T) {
 	ended := errors.New("this target's time ended")
 	cancel(ended)
 	got := testwait.Receive(t, "the judging's end", answered)
+	t.Parallel()
 	passed, err := got.passed, got.err
 	output := out.String()
 	if err != nil || passed {
