@@ -124,7 +124,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		Envelope:      target.envelope,
 	}}
 	subject := listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID)
-	msgID := "legion.handoff." + handoff.Envelope.DedupeKey + ":" + subject
+	msgID := "legion.handoff." + bus.MsgIDKey(handoff.Envelope).String() + ":" + subject
 	if target.msgID != "" {
 		lane := bus.ExceptionTopicPrefix + target.envelope.Topic
 		if h.client.UndeployedRefusal(ctx, lane) == nil {

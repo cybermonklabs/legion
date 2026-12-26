@@ -87,6 +87,7 @@ type Runtime struct {
 	controllerSlackChannels                  []string
 	agent                                    []string
 	setup                                    []string
+	plugins                                  *runtime.PluginInstall
 	testPostgres                             bool
 	bootTimeout                              time.Duration
 	registrationIntervals                    int
@@ -383,7 +384,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, cacheStartBound: workspace.CacheStartTimeout, renames: opts.RepositoryRenames, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
 		busyBackoff: opts.BusyBackoff, markRowBound: markRowAttemptBound, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
-		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
+		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup), plugins: opts.Plugins,
 		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
 		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, pauseStopCovers: opts.PauseStopCovers, pauseStopKept: opts.PauseStopKept,
 		launchMarkRefused: opts.LaunchMarkRefused, launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
@@ -1021,6 +1022,12 @@ func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token cl
 		return work, fallbackErr
 	case errors.Is(err, runtime.ErrShimCannotReadWorkspace):
 		return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, []string{shimCannotRead(token, err)})
+	case err != nil && refusedSideHeadWidth(err.Error()):
+		work, fallbackErr := r.launcherWorkspaceRead(ctx, issue, pod, true, mergedHeads)
+		if fallbackErr != nil {
+			return work, fmt.Errorf("read %s's workspace over %s: %w; the all-head read through the pod's launcher: %w", issue, token, err, fallbackErr)
+		}
+		return work, nil
 	case err != nil:
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
 	}

@@ -177,7 +177,7 @@ func keyedSendMsgID(item contracts.Envelope, idempotencyKey string) string {
 	if idempotencyKey == "" {
 		return ""
 	}
-	return bus.ForwardMsgID(item.DedupeKey, item.Topic)
+	return bus.KeyedMsgID(item, item.Topic)
 }
 
 type keyedRepeat struct {
