@@ -98,7 +98,7 @@ func newReconcileRig(t *testing.T) *reconcileRig {
 	t.Helper()
 	direct, faulted, fault := faultedPools(t)
 	logged, log := watchedLog()
-	listing := []dispatch.IssueSummary{{Key: listedRoot, ResolvedRepo: "acme/widgets", Title: listedRoot, Status: "todo", Rank: "A", HandedOver: true, LastSeq: 1}}
+	listing := []dispatch.IssueSummary{{Key: listedRoot, ResolvedRepo: "acme/widgets", Title: listedRoot, Status: "todo", Rank: "A", HandedOver: true, Eligible: new(true), LastSeq: 1}}
 	client := &bootClaimDispatch{outboxDispatch: &outboxDispatch{}, shown: map[string]dispatch.Issue{}, listing: listing}
 	w := catchUpRigOn(t, faulted, client, 1, log)
 	w.consumers = bootClaimConsumers(t, direct)

@@ -2014,8 +2014,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 		moved = strings.ReplaceAll(strings.ReplaceAll(string(captured), "CAPTURE", project), `"dispatch-15"`, `"dispatch-9015"`)
 		moved = strings.Replace(moved, `"source_event_id": "15"`, `"source_event_id": "9015"`, 1)
 		moved = strings.Replace(moved, `{\"id\":15,`, `{\"id\":9015,`, 1)
-		moved = strings.Replace(moved, `\"labels\":[]`, `\"labels\":[\"legion\"]`, 1)
-		moved = strings.Replace(moved, `\"resolved_repo\":\"sjawhar/legion\"`, `\"resolved_repo\":\"acme/widgets\"`, 1)
+		moved = strings.Replace(moved, `\"labels\":[]`, `\"labels\":[\"legion\"],\"unmet_blockers\":[],\"eligible\":true`, 1)
 		var envelope struct {
 			Payload string `json:"payload"`
 		}
@@ -2043,7 +2042,8 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key && r.URL.RawQuery == "exclude=artifacts" {
 				w.Header().Set("Content-Type", "application/json")
 				if err := json.NewEncoder(w).Encode(map[string]any{"key": key, "project": project, "title": viewTitle,
-					"status": "todo", "rank": "UUU", "labels": []string{"legion"}, "last_seq": 2, "resolved_repo": "acme/widgets"}); err != nil {
+					"status": "todo", "rank": "UUU", "labels": []string{"legion"}, "last_seq": 2, "resolved_repo": "acme/widgets",
+					"unmet_blockers": []string{}, "eligible": true}); err != nil {
 					t.Errorf("write Dispatch issue: %v", err)
 				}
 				return
