@@ -5,6 +5,8 @@ body: |-
   still fail, including ordered keys, indexes, composite fields, function arguments and view
   outputs. The down-file test and baseline command keep their exact column-order comparisons.
   No stored table layout or migration changes.
+  The file-read cancellation test stops its fake clock at the read's cutoff so an unfinished
+  advance cannot expire the evaluator notification's separate timeout.
 time: 2026-12-26T07:41:55Z
 custom:
   Issue: INFRA-8755
