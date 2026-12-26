@@ -71,6 +71,7 @@ test("managed Codex working-copy keeps the retained checkout and trusts only the
   const sentinel = join(privateDir, "synthetic-sentinel")
   const witness = join(workspace, "checkout-transport-ran")
   const sandboxWitness = join(workspace, "trusted-git-filesystem")
+  const headDiagnostic = join(workspace, "native-head-diagnostic.log")
   const helper = join(workspace, "checkout-transport")
   const certificate = join(root, "tls.crt")
   const privateKey = join(privateDir, "tls.key")
@@ -128,6 +129,43 @@ test("managed Codex working-copy keeps the retained checkout and trusts only the
     'extends = "legion_worker"',
     `filesystem = { ${JSON.stringify(privateDir)} = "deny", ${JSON.stringify(receiptDir)} = "deny", ${JSON.stringify(copyState)} = "read" }`,
   ].join("\n"), { mode: 0o600 })
+  const inspectHead = `
+view=$2
+expected=$3
+real=$4
+"$real" --version
+for name in . config HEAD refs objects refs/heads/main; do
+  entry="$view/$name"
+  readable=no; if [ -r "$entry" ]; then readable=yes; fi
+  searchable=no; if [ -d "$entry" ] && [ -x "$entry" ]; then searchable=yes; fi
+  link=$(readlink -- "$entry" 2>/dev/null || true)
+  kind=$(stat -c '%F %a' -- "$entry" 2>/dev/null || true)
+  target=$(stat -Lc '%F %a' -- "$entry" 2>/dev/null || true)
+  printf 'native-view: %s lstat=%s dereferenced=%s readable=%s searchable-directory=%s symlink=%s\\n' \\
+    "$name" "$kind" "$target" "$readable" "$searchable" "$link"
+done
+if [ "$(cat -- "$view/HEAD" 2>/dev/null)" = 'ref: refs/heads/main' ]; then
+  printf 'native-view: HEAD bytes match fixture symbolic ref\\n'
+fi
+run_git() {
+  status=0
+  answer=$("$real" "--git-dir=$2" remote get-url origin 2>&1) || status=$?
+  if [ "$answer" = "$expected" ]; then
+    answer='trusted logical origin'
+  fi
+  printf 'native-head: %s exit=%s result=%s\\n' "$1" "$status" "$answer"
+}
+run_git original "$view"
+control=$(mktemp -d "$PWD/git-head-control.XXXXXX") || exit 1
+trap 'rm -rf -- "$control"' EXIT
+for name in config HEAD refs objects packed-refs shallow; do
+  cp -P -- "$view/$name" "$control/$name" || exit 1
+done
+run_git copied-symlink "$control"
+rm -- "$control/HEAD" || exit 1
+printf 'ref: refs/heads/main\\n' > "$control/HEAD"
+run_git regular-head "$control"
+`
   const gitObserver = join(mockBin, "git")
   await writeFile(gitObserver, [
     "#!/bin/sh",
@@ -139,6 +177,13 @@ test("managed Codex working-copy keeps the retained checkout and trusts only the
     `case "$1" in --git-dir=${shellWord(copyState)}/git-*)`,
     `  if [ -w "\${1#--git-dir=}/config" ]; then printf '%s\\n' config-writable >> ${shellWord(sandboxWitness)}`,
     `  else printf '%s\\n' config-read-only >> ${shellWord(sandboxWitness)}; fi ;;`,
+    "esac",
+    `case "$1" in --git-dir=${shellWord(copyState)}/git-*)`,
+    "  a= b= c=",
+    '  for word; do a=$b b=$c c=$word; done',
+    '  if [ "$a:$b:$c" = remote:get-url:origin ]; then',
+    `    /bin/sh -c ${shellWord(inspectHead)} native-head-probe unused "\${1#--git-dir=}" "$LEGION_GIT_BASE_URL/${logical}" ${shellWord(git)} >> ${shellWord(headDiagnostic)} 2>&1 || true`,
+    "  fi ;;",
     "esac",
     `exec ${shellWord(git)} "$@"`,
   ].join("\n"), { mode: 0o700 })
@@ -321,6 +366,7 @@ test("managed Codex working-copy keeps the retained checkout and trusts only the
     expect(await checked([git, "-C", clone, "config", "--local", "--get", "remote.origin.url"], root, commandEnv)).toBe(gitOrigin)
     expect(await checked([git, "-C", clone, "config", "--local", "--get", "core.sshCommand"], root, commandEnv)).toBe(shellWord(helper))
   } finally {
+    if (await exists(headDiagnostic)) console.log(await readFile(headDiagnostic, "utf8"))
     await client.close()
     await Promise.all([daemon.stop(true), origin.stop(true)])
   }
