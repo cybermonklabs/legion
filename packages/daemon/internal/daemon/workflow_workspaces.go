@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -90,6 +91,60 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 func (w *workflowRuntime) taskWorkingCopy(ctx context.Context, c supervise.Claim, task string) (string, error) {
 	rewritten, _, err := w.workingCopy(ctx, c, supervise.Delivery{Task: task})
 	return rewritten, err
+}
+
+func (w *workflowRuntime) ownerStepWorkingCopy(ctx context.Context, rt runtime.Runtime, policy *codexIssuePolicy, issue record.Issue, owner supervise.Claim, task string, startPending func() (bool, error)) (string, bool, error) {
+	owner, placed, err := waitingOwnerCheckout(ctx, rt, policy, issue, owner, startPending)
+	if err != nil || !placed {
+		return "", placed, err
+	}
+	rendered, err := w.taskWorkingCopy(ctx, owner, task)
+	return rendered, true, err
+}
+
+func waitingOwnerCheckout(ctx context.Context, rt runtime.Runtime, policy *codexIssuePolicy, issue record.Issue, owner supervise.Claim, startPending func() (bool, error)) (supervise.Claim, bool, error) {
+	missing := owner.Token == "" && owner.Issue == ""
+	if policy == nil || policy.cfg.Runtime.Name != "kubernetes" || (!missing && owner.Issue != issue.Key) {
+		return owner, true, nil
+	}
+	scoped, err := policy.wasAdmitted(ctx, issue.Key)
+	if err != nil {
+		return owner, false, err
+	}
+	if !scoped {
+		return owner, true, nil
+	}
+	if missing {
+		pending, err := startPending()
+		return owner, !pending, err
+	}
+	loc := owner.Locator
+	if !supervise.SaidReady(owner.State) || loc == nil || loc.Sandbox == nil || loc.Claim != owner.Token ||
+		loc.Sandbox.Generation != owner.Generation {
+		return owner, false, nil
+	}
+	pods, ok := rt.(runtime.IssuePodReader)
+	if !ok {
+		return owner, false, nil
+	}
+	uid, read := pods.IssuePod(issue.Key)
+	if !read || uid == "" || uid != loc.Sandbox.PodUID {
+		return owner, false, nil
+	}
+	process, err := rt.Probe(ctx, *loc)
+	if err != nil || process.Kind != runtime.Alive {
+		return owner, false, err
+	}
+	physical, err := rt.PodRepository(ctx, runtime.Known{Claim: owner.Token, Locator: loc})
+	if err != nil || physical == "" {
+		return owner, false, err
+	}
+	repo, err := ghrepo.Parse("the retained checkout of "+issue.Key, physical)
+	if err != nil {
+		return owner, false, err
+	}
+	owner.WorkingRepository = &repo
+	return owner, true, nil
 }
 
 func (w *workflowRuntime) identityAs(ctx context.Context, app appauth.AppRole, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {

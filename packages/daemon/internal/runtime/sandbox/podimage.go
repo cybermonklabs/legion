@@ -142,22 +142,48 @@ func storedClaimTemplates(u *unstructured.Unstructured) ([]volumeClaimTemplate, 
 }
 
 func (r *Runtime) IssuePod(issue string) (string, bool) {
+	pod, read := r.ownedIssuePod(issue)
+	if pod == nil {
+		return "", read
+	}
+	return string(pod.UID), read
+}
+
+// IssuePodProcess reports whether the original Pod is absent, available, or still present but unavailable.
+func (r *Runtime) IssuePodProcess(issue, podUID string) runtime.IssuePodProcessState {
+	if podUID == "" {
+		return runtime.IssuePodProcessUnread
+	}
+	pod, read := r.ownedIssuePod(issue)
+	switch {
+	case !read:
+		return runtime.IssuePodProcessUnread
+	case pod == nil || string(pod.UID) != podUID:
+		return runtime.IssuePodProcessAbsent
+	case terminal(pod) || pod.DeletionTimestamp != nil:
+		return runtime.IssuePodProcessUnavailable
+	default:
+		return runtime.IssuePodProcessAvailable
+	}
+}
+
+func (r *Runtime) ownedIssuePod(issue string) (*corev1.Pod, bool) {
 	name, err := r.issueSandbox(issue)
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 	u, err := r.storedObject(name)
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 	if u == nil {
-		return "", true
+		return nil, true
 	}
 	pod := r.storedPod(name)
 	if !ownedBy(pod, u.GetUID()) {
-		return "", true
+		return nil, true
 	}
-	return string(pod.UID), true
+	return pod, true
 }
 
 func (r *Runtime) VirtualWorkspaceOf(loc runtime.Locator) (bool, error) {
