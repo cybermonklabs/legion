@@ -578,3 +578,84 @@ test("a read model built by the first schema takes the new column and the step p
   ).toBe(1);
   db.close();
 });
+
+test("reads changed paths only for a repository placed by folder, never for one deployed whole", async () => {
+  const root = await temp();
+  const byFolder = await build(root, widgets, ["alpha", "nested/beta"]);
+  const whole = await build(root, oneApp, ["alpha"]);
+  expect(byFolder.mirrors).toBe(whole.mirrors);
+  const db = model();
+  const read: Record<string, string[]> = {};
+  const counts = { folders: 0, paths: 0 };
+  const repository: RepositoryReader = {
+    async programFolders(repo) {
+      counts.folders++;
+      // Only the first repository's programs are folders of it.
+      return repo === widgets ? ["alpha", "nested/beta"] : [];
+    },
+    async changedPaths(repo, commit) {
+      counts.paths++;
+      read[repo] = [...(read[repo] ?? []), commit];
+      return ["alpha/main.go"];
+    },
+  };
+  await refresh(db, {
+    mirrors: byFolder.mirrors,
+    deploys: [
+      {
+        repo: widgets,
+        program: "alpha",
+        commit: byFolder.commits.both ?? "",
+        deployedAt: at("09:00:00"),
+      },
+      {
+        repo: widgets,
+        program: "nested-beta",
+        commit: byFolder.commits.both ?? "",
+        deployedAt: at("09:00:00"),
+      },
+      {
+        repo: oneApp,
+        program: "blue",
+        commit: whole.commits.both ?? "",
+        deployedAt: at("08:00:00"),
+      },
+      {
+        repo: oneApp,
+        program: "green",
+        commit: whole.commits.both ?? "",
+        deployedAt: at("08:00:00"),
+      },
+    ],
+    merges: [
+      merge(widgets, 1, byFolder.commits.alphaOnly ?? ""),
+      merge(oneApp, 2, whole.commits.alphaOnly ?? ""),
+      merge(oneApp, 3, whole.commits.docsOnly ?? ""),
+    ],
+    repository,
+  });
+  // One read, for the folder-placed repository alone: the repository deployed whole needs none.
+  expect(counts.paths).toBe(1);
+  expect(read[widgets]).toEqual([byFolder.commits.alphaOnly ?? ""]);
+  expect(read[oneApp]).toBeUndefined();
+  const production = readProduction(db, [
+    { repository: widgets, number: 1 },
+    { repository: oneApp, number: 2 },
+    { repository: oneApp, number: 3 },
+  ]);
+  // The whole-repository merges are placed with no path read at all, over every program.
+  // #2's commit is an ancestor of the deploy, so both programs run it; #3's is not, so neither.
+  expect(production?.rows.get(`${oneApp}#2`)).toEqual({ deployed: 2, affected: 2, reason: null });
+  expect(production?.rows.get(`${oneApp}#3`)).toEqual({ deployed: 0, affected: 2, reason: null });
+  expect(production?.rows.get(`${widgets}#1`)?.affected).toBe(1);
+  expect(production?.counts).toEqual({ inProduction: 2, partly: 0, waiting: 1, notKnown: 0 });
+  // No changed-path row is kept for the repository deployed whole.
+  expect(
+    db
+      .query<{ n: number }, [string]>(
+        "SELECT count(*) AS n FROM overview_deploy_change WHERE repo = ?"
+      )
+      .get(oneApp)?.n
+  ).toBe(0);
+  db.close();
+});

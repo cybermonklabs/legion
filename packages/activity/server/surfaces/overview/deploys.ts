@@ -362,6 +362,12 @@ export function deploysStep({
             results.push(notKnown(merge, notKnownReasons.mirrorLacksMerge));
             continue;
           }
+          // A repository deployed whole affects every program whatever a merge changed, so its
+          // paths are never read: the budget belongs to the repositories placed by folder.
+          if (!state.folders) {
+            results.push(place(state, merge, null, reach));
+            continue;
+          }
           let dirs = known.get(`${repo}\n${merge.commit}`) ?? fresh.get(merge.commit);
           const timeLeft = budgetEndsAt - now() > pathReadMarginMs;
           if (dirs === undefined && budget > 0 && timeLeft) {
