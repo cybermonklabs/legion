@@ -1218,14 +1218,21 @@ func TestACheckReportNamingAWakeWhereNoLookFollowsIsRefused(t *testing.T) {
 		name    string
 		verdict string
 		last    bool
+		parked  bool
 	}{
 		{name: "a pass", verdict: "pass"},
 		{name: "a fail", verdict: "fail"},
 		{name: "a pending on the last look", verdict: "pending", last: true},
+		{name: "a pending on the last look while its issue is parked", verdict: "pending", last: true, parked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-			seedIssueAt(t, h, "LEGION-208", phase.Done)
+			if tc.parked {
+				recordtest.Seed(t, h.store.Pool(), record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Tree: "LEGION-208", Project: testProject, Title: "LEGION-208", Generation: 1, Status: "backlog"}, phase.Verifying)
+			} else {
+				seedIssueAt(t, h, "LEGION-208", phase.Done)
+			}
 			seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, tc.last)
 			implementer := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
 
@@ -1233,6 +1240,9 @@ func TestACheckReportNamingAWakeWhereNoLookFollowsIsRefused(t *testing.T) {
 				http.StatusBadRequest, "CHECK_WAKE_UNEXPECTED")
 			if !strings.Contains(message, "wakeAt") {
 				t.Fatalf("refusal of %s = %q, want it to name the field", tc.name, message)
+			}
+			if tc.parked && (!strings.Contains(message, "resume") || strings.Contains(message, "not run")) {
+				t.Fatalf("refusal of %s = %q, want it to say the issue's resume starts the last look again, not that the check closes as not run", tc.name, message)
 			}
 			if got := facts.recorded(); len(got) != 0 {
 				t.Fatalf("facts = %#v, want none", got)

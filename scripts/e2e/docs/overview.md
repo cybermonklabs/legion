@@ -40,6 +40,11 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 `bun scripts/semantic-line-breaks.ts scripts/e2e/README.md $(find scripts/e2e/docs -type f -name '*.md')` checks the layout of the guide and every page, including untracked ones, and `--write` fixes it.
 `bun test scripts/semantic-line-breaks.guides.test.ts` runs the same layout check.
 
+## Proof commands and Bazel tests
+
+[Running end-to-end proofs](./running-proofs.md) has the build-cluster and local commands.
+The entry scripts that [`lib/proofs.bzl`](../lib/proofs.bzl) lists also run as Bazel tests on declared inputs; see [its page](./lib/proofs.md#libproofsbzl).
+
 ## Running the proofs
 
 Every `docker run` or `docker create` in these scripts or their Go drivers sets a CPU and a memory limit inline, and its container is removed when the run ends (an `EXIT` trap's `docker rm -f -v`, `--rm`, or a surviving reaper):

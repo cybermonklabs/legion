@@ -96,7 +96,7 @@ func (r *priorityWakeRig) seedRole(state supervise.ClaimState, role claim.Role) 
 		c.Locator = nil
 		c.LaunchFrom = supervise.LaunchFrom{Origin: "automatic"}
 	}
-	if _, _, err := createPinnedForTest(r.t, r.sup, r.t.Context(), c, ""); err != nil {
+	if _, _, err := createPinnedForTest(r.t, r.sup, r.t.Context(), c); err != nil {
 		r.t.Fatal(err)
 	}
 	return c

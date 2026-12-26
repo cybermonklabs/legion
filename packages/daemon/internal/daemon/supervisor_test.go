@@ -179,6 +179,7 @@ type relaunchingStore struct {
 	currentHash []byte
 	current     supervise.Claim
 	supervisetest.Holds
+	supervisetest.AnsweredMarks
 }
 
 func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) (supervise.Claim, bool, error) {
@@ -623,7 +624,7 @@ func (r *issueRig) readyOn(issue string, role claim.Role, conn runtime.Conn) (cl
 		r.t.Fatalf("the token of %s: %v", role, err)
 	}
 	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-208",
-		Issue: issue, Role: role, State: supervise.StateQueued}, "")
+		Issue: issue, Role: role, State: supervise.StateQueued})
 	if err != nil {
 		r.t.Fatalf("create %s: %v", token, err)
 	}
@@ -851,7 +852,7 @@ func TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother(t *testing.T) 
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
 		token := mustClaimToken(t, "LEGION-208", role)
 		machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
-			Issue: "LEGION-208", Role: role, State: supervise.StateQueued}, "")
+			Issue: "LEGION-208", Role: role, State: supervise.StateQueued})
 		if err != nil {
 			t.Fatalf("create %s: %v", token, err)
 		}
@@ -875,7 +876,7 @@ func TestSupervisedReadersRaceWithNoAdd(t *testing.T) {
 		issue := fmt.Sprintf("LEGION-%d", 300+i)
 		token := mustClaimToken(t, issue, claim.RoleImplementer)
 		machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
-			Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+			Role: claim.RoleImplementer, State: supervise.StateQueued})
 		if err != nil {
 			t.Errorf("create %s: %v", token, err)
 		}

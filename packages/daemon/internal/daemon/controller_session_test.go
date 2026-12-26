@@ -49,7 +49,7 @@ func keptControllerAged(t *testing.T, c supervise.Claim, maxAge time.Duration) (
 			Tmux: &runtime.TmuxLocator{Window: "@99", Pane: "%99"}}
 	}
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-	if _, _, err := createPinnedForTest(t, sup, context.Background(), c, ""); err != nil {
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), c); err != nil {
 		t.Fatalf("create the controller's claim: %v", err)
 	}
 	k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 90*time.Minute, log)
@@ -90,7 +90,7 @@ func TestTheControllerKeeperRetriesWithAutomaticLaunchOrigin(t *testing.T) {
 	sup.deps.Store = st
 	token := claim.ControllerToken("legion")
 	m, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
-		State: supervise.StateFailed, Generation: 1}, "")
+		State: supervise.StateFailed, Generation: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

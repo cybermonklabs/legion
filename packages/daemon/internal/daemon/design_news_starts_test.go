@@ -329,7 +329,7 @@ func TestAnAcceptingChildsNewsPassesOverItsExitedArchitect(t *testing.T) {
 				return err
 			})
 			machine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: own, Project: "legion", Tree: reconcileRoot, Issue: reconcileChild,
-				Role: claim.RoleArchitect, State: supervise.StateQueued, Generation: 1, Session: tc.session}, "")
+				Role: claim.RoleArchitect, State: supervise.StateQueued, Generation: 1, Session: tc.session})
 			if err != nil {
 				t.Fatalf("create the claim of %s's own architect: %v", reconcileChild, err)
 			}

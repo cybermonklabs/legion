@@ -54,6 +54,33 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 		h.wantState(StateIdle)
 		h.wantCalls("Resume", 0)
 	})
+
+	t.Run("in a turn of its own a restart left open, so it is relaunched once the reconnected shim says that turn is over", func(t *testing.T) {
+		h := updateHarness(t, PodUpdateContract-1)
+		h.reach(StateIdle)
+		h.must(StreamTurnStart{Claim: h.token})
+		h.wantState(StateWorking)
+		h.restart()
+		if !h.m.askFirst {
+			t.Fatal("the restored claim has nothing to ask its agent; this test needs the question a restart leaves open")
+		}
+		h.m.deps.PluginContract = PodUpdateContract
+		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
+		if h.m.staleRelaunch == nil {
+			t.Fatal("no relaunch is held for the turn")
+		}
+		h.conn.SetStreaming(false)
+
+		if err := h.handle(StreamHello{Claim: h.token, Generation: h.generation()}); err != nil {
+			t.Fatalf("the reconnected shim's hello = %v, want nil: the turn's end runs the relaunch held for it", err)
+		}
+
+		h.wantState(StateLaunching)
+		h.wantCalls("Resume", 1)
+		if c := h.claim(); c.PluginRelaunchFor != PodUpdateContract {
+			t.Errorf("PluginRelaunchFor after the turn ended = %d, want this daemon's %d", c.PluginRelaunchFor, PodUpdateContract)
+		}
+	})
 }
 
 func TestAStalePluginBelowTheUpdateContractKeepsItsProcessAfterItsTask(t *testing.T) {

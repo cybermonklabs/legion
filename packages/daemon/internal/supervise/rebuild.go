@@ -191,7 +191,9 @@ func (m *Machine) giveBackHeld() {
 	m.disarmAll()
 	m.wake, m.relaunch = nil, nil
 	m.staleRelaunch, m.turnRepoint, m.pluginRelaunch = nil, nil, nil
+	early := m.refusedEarly
 	m.forgetSend()
+	m.refusedEarly = early
 	m.forgetOutstanding()
 	m.awaitingRecord = afterRecord{}
 }

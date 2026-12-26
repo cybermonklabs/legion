@@ -271,7 +271,7 @@ func parkedOverItsProcess(t *testing.T, sup *supervisor, issue string, role clai
 		ID: "outbox:marked-work", Task: "continue the plan", Generation: live.Generation,
 		QueuedAt: time.Now(), MinPluginContract: sup.deps.PluginContract,
 	}
-	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, live)
 	if err != nil {
 		t.Fatalf("create the live %s's claim: %v", role, err)
 	}
@@ -320,7 +320,7 @@ func queuedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Mach
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role),
 		Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: role, Generation: 1, ServingGeneration: 1,
 		State:   supervise.StateQueued,
-		Session: "ses-" + string(role), SessionFile: t.TempDir() + "/session.jsonl"}, "")
+		Session: "ses-" + string(role), SessionFile: t.TempDir() + "/session.jsonl"})
 	if err != nil {
 		t.Fatalf("create the queued %s's claim: %v", role, err)
 	}

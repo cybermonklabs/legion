@@ -151,7 +151,7 @@ func architectClaim(t *testing.T, sup *supervisor, issue string, state supervise
 	token := mustClaimToken(t, issue, claim.RoleArchitect)
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: "LEGION-1", Issue: issue, Role: claim.RoleArchitect, State: state,
-	}, ""); err != nil {
+	}); err != nil {
 		t.Fatalf("create the architect claim of %s: %v", issue, err)
 	}
 	return token
@@ -458,7 +458,7 @@ func TestANoticeForASubArchitectWhoseSessionEndedWaitsForItsNextStart(t *testing
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-2", claim.RoleArchitect), Project: "legion",
-		Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleArchitect, State: supervise.StateQueued, Session: "ses-sub"}, ""); err != nil {
+		Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleArchitect, State: supervise.StateQueued, Session: "ses-sub"}); err != nil {
 		t.Fatalf("create the sub-architect's claim: %v", err)
 	}
 	clock := time.Now()
@@ -718,7 +718,7 @@ func TestANoticeForARootArchitectWhoseSessionEndedStartsIt(t *testing.T) {
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			token := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
 			if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
-				Role: claim.RoleArchitect, State: supervise.StateQueued, Session: tc.session}, ""); err != nil {
+				Role: claim.RoleArchitect, State: supervise.StateQueued, Session: tc.session}); err != nil {
 				t.Fatalf("create the root architect's claim: %v", err)
 			}
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))

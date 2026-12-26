@@ -84,6 +84,7 @@ func promptRanNoTurn(t *testing.T, h *harness, clock *turnClock, c liveClaim, id
 // session the claim does not record and an unknown claim are each claim.InvalidSecret. Its twin, in
 // the same test: the claim's own token, session and secret are answered.
 func TestClaimTaskRefusesACallerThatCannotProveItsClaim(t *testing.T) {
+	t.Parallel()
 	h, _, tester := taskHarness(t)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	for _, tc := range []struct {
@@ -114,6 +115,7 @@ func TestClaimTaskRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 // the type's, where such a body decoded and the route's own check answered "<field> is required".
 // Its plant (prs1-plant-task-schema.patch, run off-box): the type requires nothing.
 func TestClaimTaskRequestRequiresItsClaimSessionAndSecret(t *testing.T) {
+	t.Parallel()
 	h, _, tester := taskHarness(t)
 	whole := func() map[string]string {
 		return map[string]string{"claimToken": string(tester.token), "sessionId": tester.session, "secret": tester.secret}
@@ -156,6 +158,7 @@ func TestClaimTaskRequestRequiresItsClaimSessionAndSecret(t *testing.T) {
 // reminder that can reach no running worker ends. A wrong secret is refused, and so is another
 // session.
 func TestClaimTaskIsNoTaskForARetiredOrAFailedClaim(t *testing.T) {
+	t.Parallel()
 	t.Run("retired", func(t *testing.T) {
 		h := newHarness(t)
 		token, boot := h.launch("LEGION-208", claim.RoleImplementer)
@@ -206,6 +209,7 @@ func TestClaimTaskIsNoTaskForARetiredOrAFailedClaim(t *testing.T) {
 // retires the task, and no prompt of it goes again meanwhile, not even at a hello, which sends a
 // task left waiting.
 func TestClaimTaskIsThePendingTaskAPromptOfItRanNoTurnFor(t *testing.T) {
+	t.Parallel()
 	h, clock, tester := taskHarness(t)
 	conn, sent := promptRanNoTurn(t, h, clock, tester, "outbox:42")
 
@@ -264,6 +268,7 @@ func (askerGone) Err() error { return context.Canceled }
 // request, run off-box): the forgotten mark left standing, under which the hello sends nothing;
 // the ended request read and answered, under which it is written to.
 func TestClaimTaskMarkIsLeftByNoAnswerTheAgentDidNotGet(t *testing.T) {
+	t.Parallel()
 	for _, lost := range []string{"forgotten by the plugin", "cancelled by the asker"} {
 		t.Run(lost, func(t *testing.T) {
 			h, clock, tester := taskHarness(t)
@@ -340,6 +345,7 @@ func standingRunWait(t *testing.T, h *harness, c liveClaim, id string, wakeAt ti
 // Its controls: the same claim is answered its task once the wait ends, and a wait whose time has
 // come holds nothing back.
 func TestClaimTaskIsNoTaskWhileTheClaimsDeclaredWaitStands(t *testing.T) {
+	t.Parallel()
 	h, clock, tester := taskHarness(t)
 	_, sent := promptRanNoTurn(t, h, clock, tester, "outbox:42")
 	run := standingRunWait(t, h, tester, "wait-a", time.Now().UTC().Add(time.Hour))
@@ -367,6 +373,7 @@ func TestClaimTaskIsNoTaskWhileTheClaimsDeclaredWaitStands(t *testing.T) {
 // A claim that holds no task and owes nothing is answered no task: the tester of an issue that
 // has moved on to reviewing, between turns.
 func TestClaimTaskIsNoTaskForAClaimThatHoldsNoTaskAndOwesNothing(t *testing.T) {
+	t.Parallel()
 	h, _, tester := taskHarness(t)
 	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Reviewing })
 	if got := tester.task(t); got != (taskAnswer{}) {

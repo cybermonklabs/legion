@@ -54,7 +54,7 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 	}
 	budgets := supervise.Budgets{LaunchFailures: 1, Deaths: 1, PromptFailures: 2, PromptRetires: 1}
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue, Issue: issue,
-		Role: claim.RolePlanner, State: supervise.StateQueued, Budgets: budgets}, "")
+		Role: claim.RolePlanner, State: supervise.StateQueued, Budgets: budgets})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue, Issue: issue,
-		Role: claim.RolePlanner, State: supervise.StateQueued}, "")
+		Role: claim.RolePlanner, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -101,7 +101,7 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
-		Issue: "LEGION-209", Role: claim.RoleReviewer, State: supervise.StateQueued}, "")
+		Issue: "LEGION-209", Role: claim.RoleReviewer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create the reviewer's claim: %v", err)
 	}
@@ -191,7 +191,7 @@ func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 	live := liveClaim(1, token, sup.deps.PluginContract)
 	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", "CAPTURE-1", "CAPTURE-1", claim.RoleReviewer, supervise.StateIdle
 	live.ReviewLaunchHead, live.ReviewLaunchGeneration = first, live.Generation
-	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, live)
 	if err != nil {
 		t.Fatalf("re-adopt the reviewer past its step: %v", err)
 	}
@@ -382,7 +382,7 @@ func newHeldReviewMessage(t *testing.T, role claim.Role, commits stepplan.RoleCo
 	if role != claim.RoleReviewer {
 		live.ReviewLaunchHead, live.ReviewLaunchGeneration = "sha-1", live.Generation
 	}
-	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, live)
 	if err != nil {
 		t.Fatalf("create the %s's claim: %v", role, err)
 	}

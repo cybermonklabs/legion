@@ -85,7 +85,11 @@ func (r *outbox) startOnAnotherAgentsSession(ctx context.Context, row record.Out
 }
 
 func workflowStart(payload record.SuperviseRequest) bool {
-	return payload.CheckLook == 0 && !checkWaitStart(payload) && !afterCloseStart(payload)
+	return !checkerStart(payload) && !afterCloseStart(payload)
+}
+
+func checkerStart(payload record.SuperviseRequest) bool {
+	return payload.CheckLook > 0 || checkWaitStart(payload)
 }
 
 func checkWaitStart(payload record.SuperviseRequest) bool {

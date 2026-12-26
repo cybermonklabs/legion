@@ -240,7 +240,7 @@ func TestAnIssueThatLeavesWhileAClaimOfItIsAdmittedEvictsTheAdmittedMachine(t *t
 	}
 	created := make(chan creation, 1)
 	go func() {
-		machine, unpin, _, err := r.sup.Create(r.ctx, c, "")
+		machine, unpin, _, err := r.sup.Create(r.ctx, c)
 		created <- creation{machine: machine, release: unpin, err: err}
 	}()
 	if bound := testwait.Receive(t, "the admission of the implementer of LEGION-451 to commit", admitted); bound.Over {
@@ -377,7 +377,7 @@ func (r *overRig) queued(issue string, role claim.Role) supervise.Claim {
 
 func (r *overRig) supervised(c supervise.Claim) {
 	r.t.Helper()
-	_, release, _, err := r.sup.Create(r.ctx, c, "")
+	_, release, _, err := r.sup.Create(r.ctx, c)
 	if err != nil {
 		r.t.Fatalf("admit %s: %v", c.Token, err)
 	}
@@ -388,7 +388,7 @@ func (r *overRig) running(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	c := r.queued(issue, role)
 	c.Session, c.SessionFile = "", ""
-	machine, release, _, err := r.sup.Create(r.ctx, c, "")
+	machine, release, _, err := r.sup.Create(r.ctx, c)
 	if err != nil {
 		r.t.Fatalf("admit %s: %v", c.Token, err)
 	}

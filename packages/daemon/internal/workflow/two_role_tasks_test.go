@@ -31,6 +31,9 @@ func seedRolesAToE(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 		planTask{id: "c", steps: []string{"reviewer:c"}, agents: []claim.Agent{"reviewer"}, needs: []string{"b"}, state: record.TaskWaiting},
 		planTask{id: "d", steps: []string{"tester:d"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "c"}, state: record.TaskWaiting},
 		planTask{id: "e", steps: []string{"implementer:e"}, agents: []claim.Agent{"implementer"}, needs: []string{"d"}, state: record.TaskWaiting})
+	for task, agent := range map[string]claim.Agent{"b": "tester", "c": "reviewer", "d": "tester"} {
+		ranBefore(t, pool, root.Key, root.Generation, task, agent)
+	}
 }
 
 func stoppedC(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
@@ -63,8 +66,8 @@ func TestAStoppedTaskOfOneRoleLeavesTheTaskOfAnotherRunning(t *testing.T) {
 	if stops := superviseRowsOf(t, pool, root.Key, "step_stop"); len(stops) != 1 || stops[0].Role != claim.RoleImplementer || stops[0].Reason != stopsBy {
 		t.Fatalf("the step stops of %s = %+v, want the one of a's implementer, naming why", root.Key, stops)
 	}
-	if sessionEnds := superviseRowsOf(t, pool, root.Key, "end_session"); len(sessionEnds) != 0 {
-		t.Fatalf("the stop wrote the session ends %+v, want none: the stopped agent keeps its session", sessionEnds)
+	if ends := superviseRowsOf(t, pool, root.Key, "end_session"); len(ends) != 0 {
+		t.Fatalf("the stop wrote the session ends %+v, want none: the stopped agent keeps its session", ends)
 	}
 	notices := noticesOf(t, pool, root.Key, "task-stopped")
 	if len(notices) != 1 || notices[0].Role != claim.RoleImplementer || notices[0].Phase != phase.Implementing ||

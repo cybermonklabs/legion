@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "supervisetest",
     srcs = [
+        "answered.go",
         "holds.go",
         "mark.go",
     ],

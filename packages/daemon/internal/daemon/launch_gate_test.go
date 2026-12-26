@@ -79,7 +79,7 @@ func newOwnedWaitRigOn(t *testing.T, task string, wrap func(*fake.Runtime) runti
 		r.sup.deps.Runtime = wrap(r.rt)
 	}
 	m, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key,
-		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+		Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create the implementer claim: %v", err)
 	}
@@ -280,7 +280,7 @@ func TestTheGateOverAClosedIssuesCheckerWakeReadsInOneTransaction(t *testing.T) 
 	}
 	id := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	if _, created, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: id, Project: "legion", Issue: issue.Key, Tree: issue.Tree,
-		Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil || !created {
+		Role: claim.RoleImplementer, State: supervise.StateQueued}); err != nil || !created {
 		t.Fatalf("store the unstarted claim: created=%t, err=%v", created, err)
 	}
 	check := openCheck(issue, "a1b2c3d4")

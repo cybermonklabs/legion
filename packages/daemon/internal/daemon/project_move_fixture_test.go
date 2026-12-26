@@ -168,7 +168,7 @@ func (m *projectMove) awaitLaunchInFlight(t *testing.T, issue idleRigIssue) {
 	token := r.token(issue)
 	moveEventually(t, "the pod of "+issue.name+" standing with its claim's launch in flight", func() bool {
 		c := r.claimsByToken()[token]
-		return r.kube.pod(issue.pod) && c.State == string(api.ClaimStarting) && !r.saidReady(c)
+		return r.kube.pod(issue.pod) && c.State == string(api.ClaimStarting)
 	})
 }
 

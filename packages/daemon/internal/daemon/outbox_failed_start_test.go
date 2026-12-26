@@ -27,7 +27,7 @@ func TestTheStartRowRetriesAFailedClaimOnFreshBudgets(t *testing.T) {
 		t.Fatalf("claim token: %v", err)
 	}
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree,
-		Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+		Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create implementer claim: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestAWorkflowRetryNamesItsStartRowToTheGate(t *testing.T) {
 	}
 	m, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue,
 		Issue: issue, Role: claim.RoleImplementer, State: supervise.StateFailed, Generation: 1,
-		LastStartRow: 19, Failure: "previous launch failed"}, "")
+		LastStartRow: 19, Failure: "previous launch failed"})
 	if err != nil {
 		t.Fatal(err)
 	}
