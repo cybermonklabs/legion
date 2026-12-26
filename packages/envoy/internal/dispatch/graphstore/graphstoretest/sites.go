@@ -203,8 +203,8 @@ func StoreWriteCallSites() map[string]string {
 		// under the issue's owner row and its asks' rows: each document's version and its event, the
 		// index pass's facts under that event through Caused, then the moves, the restored asks'
 		// relations and the carried Keeps, with the person node a Keep names, under the spec's event.
-		"docs/decision_restore.go#writeVersion": "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
-		"docs/decision_restore.go#writeFacts":   "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
+		"docs/decision_restore.go#recordVersionEvent": "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
+		"docs/decision_restore.go#writeFacts":         "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
 		// A person's own write that takes an answered ask's block out of its document: the person's
 		// node at the sentinel, after the version's block index and before the event that records the
 		// version, and the removed_by tuple appended with the index's facts under that event. A

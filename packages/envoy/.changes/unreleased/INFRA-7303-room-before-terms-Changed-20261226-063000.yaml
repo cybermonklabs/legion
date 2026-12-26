@@ -7,7 +7,8 @@ body: |-
   work in deterministic order before acquiring any spec-root `spec-terms` lock, leaving unrelated
   active documents unlocked and preserving approval carry, shared-request completion, event order
   and live browser content. `advisorystore.Order` and the registry README now publish
-  `document-room` before `spec-terms` with configured-root recording coverage.
+  `document-room` before `spec-terms` with configured-root recording coverage. Store-writer,
+  index-pass and graph-census declarations identify the decisions version-event helper.
 time: 2026-12-26T06:30:00Z
 custom:
     Issue: INFRA-7303

@@ -97,7 +97,7 @@ var IndexPasses = map[string]string{
 	"docs/retire.go#retireDocument":                            "the document the caller retires, the prevented_by tuples the store asserts at its blocks, and the document.retired event it appended",
 	"docs/retire.go#writeRetiredNode":                          "the retired document's row, the node the store holds of it and the facts its caller states beside it",
 	"api/decisions.go#keepDecisionNode":                        "the Keep request, the decision the person read, and the kept_by its node holds",
-	"docs/decision_restore.go#writeVersion":                    "the facts the version's index pass stated and the event that recorded the version",
+	"docs/decision_restore.go#recordVersionEvent":              "the facts the version's index pass stated and the event that recorded the version",
 	"docs/decision_restore.go#writeFacts":                      "the restore's and the conversion's plan, read off the documents and the asks rows it locked",
 	"docs/removed_by.go#queueRemovals":                         "the answered asks a person's own write took the blocks of out and the person it was made for",
 	"api/block_cut_hook.go#writeBlockCut":                      "the hook request's own body (the block's excerpt, and the text the cut was made from or the loss of it) and the block's document_blocks row of the document's latest indexed version, which it updates",
