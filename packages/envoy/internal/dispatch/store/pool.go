@@ -981,8 +981,10 @@ const registryPoolSize = 1
 // RegistryPoolSize returns the maximum number of connections in the server process registry's pool.
 func RegistryPoolSize() int32 { return registryPoolSize }
 
-// ListenerConnections counts the production listener rows for all roles. The test hooks'
-// fan-out is not included because production never enables it.
+// ListenerConnections counts the production listener rows for all roles: the shared hub,
+// room-sync sender, event relay, delivery hub and outbox LISTEN. The event relay and delivery
+// hub hold their listeners only while subscribed, including while a live view is open.
+// The test hooks' fan-out is not included because production never enables it.
 const ListenerConnections = int(poolKindCount - hubListener)
 
 // HNSWFreezeConnections counts the one direct per-pass connection on which hnswfreeze
