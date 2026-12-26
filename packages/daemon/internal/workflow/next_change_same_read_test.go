@@ -244,8 +244,14 @@ func sameReadUnresolved(t *testing.T, a, b dispatch.CheckBlock, state record.Che
 	if !reflect.DeepEqual(states, []record.CheckState{state}) {
 		t.Errorf("A's computed wait states = %v, want [%s]", states, state)
 	}
-	if got := len(noticesOfKind(t, rig.pool, waitRoot, "check-unknown")); got != unknownNotices {
-		t.Errorf("check-unknown notices = %d, want %d", got, unknownNotices)
+	notices := noticesOfKind(t, rig.pool, waitRoot, "check-unknown")
+	if len(notices) != unknownNotices {
+		t.Fatalf("check-unknown notices = %d, want %d", len(notices), unknownNotices)
+	}
+	if a.PassStands.Reason == dispatch.PassStandsReasonPassAndFail &&
+		(len(notices) != 1 || notices[0].Role != claim.RoleArchitect ||
+			!strings.Contains(notices[0].Reason, "ask an independent reviewer to record a supersession")) {
+		t.Errorf("check-unknown notices = %+v, want the architect to be told how to resolve a branch conflict", notices)
 	}
 }
 
@@ -296,6 +302,7 @@ func sameReadOtherUnknown(t *testing.T) {
 		notices        int
 	}{
 		{"pass_and_fail", dispatch.PassStandsUnknown, dispatch.PassStandsReasonPassAndFail, 1},
+		{"same_recorded_time", dispatch.PassStandsUnknown, dispatch.PassStandsReasonSameRecordedTime, 1},
 		{"not_placed", dispatch.PassStandsUnknown, dispatch.PassStandsReasonNotPlaced, 0},
 		{"read_failed", dispatch.PassStandsUnknown, dispatch.PassStandsReasonReadFailed, 0},
 		{"empty_answer_and_reason", "", "", 0},
@@ -305,7 +312,7 @@ func sameReadOtherUnknown(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := check("c-after", waitRootMerge, tc.answer, tc.reason)
-			if tc.reason == dispatch.PassStandsReasonPassAndFail {
+			if tc.reason == dispatch.PassStandsReasonPassAndFail || tc.reason == dispatch.PassStandsReasonSameRecordedTime {
 				a.PassStands.Results = []string{"result-pass", "result-c-after"}
 				a.PassStands.Commit = waitRootMerge
 			}

@@ -155,6 +155,22 @@ test("with no named commit each check reads as it stands on its own", () => {
   expect(statementState([])).toBe("unknown");
 });
 
+test("a code branch check with tied results stays unknown in either order", () => {
+  const created_at = "2026-11-14T09:00:00Z";
+  const pass = result({ created_at, id: "tied-pass" });
+  const fail = result({ created_at, failed: 1, id: "tied-fail", verdict: "fail" });
+  for (const results of [[pass, fail], [fail, pass]]) {
+    const tied = check({
+      block_id: "c-tied",
+      when: "after_merge",
+      results,
+      pass_stands: { answer: "unknown", reason: "same_recorded_time", results: [pass.id, fail.id] },
+    });
+    expect(checkStanding(tied)).toEqual({ state: "unmarked" });
+    expect(statementState(atNamedCommit([tied]))).toBe("unknown");
+  }
+});
+
 const LIVE = "c-live";
 
 const PASS_AT_BASIS = result({ check_block_id: LIVE, id: "pass-basis" });
@@ -288,10 +304,10 @@ test("a code check after the merge with a pass and then a fail at its basis read
   });
   const code = liveCheck({
     pass_stands: {
-      answer: "unknown",
+      answer: "no",
       commit: COMMIT,
-      reason: "pass_and_fail",
-      results: [PASS_AT_BASIS.id, fail.id],
+      reason: "fail",
+      results: [fail.id],
     },
     results: [fail, PASS_AT_BASIS],
     subject: undefined,

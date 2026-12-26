@@ -561,17 +561,26 @@ func (r *doneByChecksRig) record(verdict, commit string) string {
 }
 
 func (r *doneByChecksRig) recordCheck(check, verdict, commit string) string {
+	r.t.Helper()
+	return r.recordCheckOnBranch(check, verdict, commit, "")
+}
+
+func (r *doneByChecksRig) recordCheckOnBranch(check, verdict, commit, branch string) string {
 	t := r.t
 	t.Helper()
 	tester, ok := r.claims[r.token(claim.RoleTester)]
 	if !ok {
 		t.Fatalf("no tester of %s registered before its result", r.key)
 	}
-	status, answer := r.agent(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]any{
+	body := map[string]any{
 		"actor": map[string]string{"kind": "session", "id": tester.session}, "check": check, "role": "tester",
 		"verdict": verdict, "commit": commit, "surface": "cli", "run": "go test ./internal/widgets/", "observed": "the widgets reported " + verdict,
 		"negative_control": "a widget built broken fails go test ./internal/widgets/",
-	})
+	}
+	if branch != "" {
+		body["run_branch"] = branch
+	}
+	status, answer := r.agent(http.MethodPost, "/api/v1/issues/"+r.key+"/results", body)
 	if status != http.StatusCreated {
 		t.Fatalf("record a %s of %s at %s = %d %s, want 201", verdict, check, commit, status, answer)
 	}
