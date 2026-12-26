@@ -822,7 +822,7 @@ while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
     NOT_RUN)
       IFS=, read -r -a result_packages <<<"$packages"
       for package in "${result_packages[@]}"; do
-        if [[ ! ${ci_only_packages[$subtest_key:$package]:-} ]]; then
+        if [[ ! ${ci_only_packages["$subtest_key:$package"]:-} ]]; then
           printf 'Not run here: %s in %s requires an image helper.\n' "$name" "$package"
           ((not_run_count+=1))
         fi

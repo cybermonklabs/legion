@@ -1186,19 +1186,25 @@ function readWord(
  *  what a variable or a substitution brings it stays. */
 function taintOfWord(reading: Reading, unit: Unit, word: ShellNode, scope: string): Taint {
   const read = readWord(reading, unit, word, scope, true);
-  let { found, unread } = read;
-  if (found.some(({ through }) => through === undefined) || unread.some(({ whole }) => whole)) {
+  let { found, unread, tails } = read;
+  const written = tails.length > 0 && expansionsIn(word).length === 0;
+  if (
+    written ||
+    found.some(({ through }) => through === undefined) ||
+    unread.some(({ whole }) => whole)
+  ) {
     const site = `${unit.file}: ${sourceOf(unit.text, word)}`;
     if (clearedWrites().has(site)) {
       reading.cleared.add(site);
       found = found.filter(({ through }) => through !== undefined);
       unread = unread.filter(({ whole }) => !whole);
+      if (written) tails = [];
     }
   }
   return {
     names: new Set(found.map(({ name }) => name)),
     cased: new Set(read.cased),
-    tails: new Set(read.tails),
+    tails: new Set(tails),
     unread: new Set(unread.flatMap(({ text, from }) => from ?? [text])),
     runs: read.runs,
   };

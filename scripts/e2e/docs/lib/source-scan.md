@@ -171,7 +171,7 @@ The row that asks for no finding matches this table by file and finding, not by 
 ### Written settings that hold no credential
 
 All scanned files share one variable namespace, so a setting that one call gives a common helper would reach every script that uses the same argument names.
-Each word below names a secret, or builds a name that could be one, and holds no credential, so the reader carries no setting of its text.
+Each word below names a secret, ends in the name of one, or builds a name that could be one, and holds no credential, so the reader carries no setting of its text.
 An entry clears that whole word in that file, as the script writes it, and nothing that a variable or a substitution brings to it.
 The row fails when a listed word no longer stands in its file.
 The line helps a reader find the word, and the row does not check it.
@@ -179,6 +179,9 @@ The line helps a reader find the word, and the row does not check it.
 | Site | Word | Why the word holds no credential |
 | --- | --- | --- |
 | `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh:36` | `"DATABASE_URL=$base"` | `base` is a fixed commit id (`:11`), the value of `--build-dispatch NAME=COMMIT`; the test expects the client to refuse that name. |
+| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh:36` | `'a build over the runner-owned DATABASE_URL'` | The label of that test. |
+| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh:36` | `DATABASE_URL` | The name the refusal must print. |
+| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh:37` | `'--env of the runner-owned DATABASE_URL'` | The label of that test. |
 | `scripts/e2e/lib/daemon-go-job-run.sh:583` | `"$build_name=$scratch/build-dispatch/bin/$build_name"` | The path of a program the Job built, under the name that `--build-dispatch` gave it; the client refuses the names the runner sets, `DATABASE_URL` among them. |
 | `scripts/e2e/lib/daemon-go-job-script-runner-steps.test.sh:75` | `"$name=x"` | The value is `x`; the test expects the client to refuse each name. |
 | `scripts/e2e/lib/daemon-go-job-script-step.test.sh:174` | `'^DATABASE_URL='` | A search pattern that `named` gives `grep` to read a step's log. |
