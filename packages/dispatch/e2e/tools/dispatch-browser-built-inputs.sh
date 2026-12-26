@@ -21,7 +21,7 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
   case $1 in
     --web-dist) web_dist=$(resolve "$2") ;;
     --binaries) binaries=$(resolve "$2") ;;
-    --chromium-netlink) netlink=$(resolve "$2") ;;
+    --chromium-netlink) netlink=$2 ;;
     --verified-github-binaries) verified=$(resolve "$2") ;;
     *) usage ;;
   esac
@@ -41,7 +41,8 @@ export DISPATCH_E2E_ISSUER_BIN=$binaries/dev-oidc-issuer
 export DISPATCH_E2E_BROKER_BIN_DIR=$binaries
 export DISPATCH_E2E_PG_CONNECTIONS=$connections
 if [ -n "$netlink" ] && [ -z "${DISPATCH_E2E_CHROMIUM_NETLINK:-}" ]; then
-  export DISPATCH_E2E_CHROMIUM_NETLINK=$netlink
+  export DISPATCH_E2E_CHROMIUM_NETLINK
+  DISPATCH_E2E_CHROMIUM_NETLINK=$(resolve "$netlink")
   unset DISPATCH_E2E_CHROMIUM_NETLINK_OWNED
 fi
 if [ -n "$verified" ]; then
