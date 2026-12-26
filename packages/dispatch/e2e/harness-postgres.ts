@@ -426,7 +426,6 @@ async function startRestoredCluster(
   const url = socketUrl("postgres", databaseName, dir);
   const settings = await serverSettings(env);
   if (signal?.aborted) throw new Interrupted("interrupted before starting the restored Postgres");
-  // Own the postmaster as a direct child. Cleanup does not depend on pg_ctl or its pid file.
   const supervisor = new Supervisor();
   const argv = [
     join(bin, "postgres"),

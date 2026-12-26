@@ -365,7 +365,6 @@ bun_script_test(
     tools = ["node"],
 )
 
-# Tailwind also scans the web sources that no JavaScript import reaches.
 _PRODUCTION_BUILD_DATA = [path for path in _LOCAL_BUILD_DATA if path.startswith("web/")] + [
     "bunfig.toml",
     "e2e/tsconfig.json",

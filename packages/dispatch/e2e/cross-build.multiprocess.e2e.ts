@@ -1153,8 +1153,6 @@ interface ReadAnswer {
   readonly status: number;
 }
 
-/**
- *  polls `answers` up to `sent`. */
 async function watchReads(
   page: Page,
   path: string
@@ -2987,8 +2985,6 @@ test("safe delete: store across processes: receipt on B: a socket on B gets no r
     for (const probe of opened) await probe.close();
   }
 });
-
-//
 
 const noEarlierPageOfB =
   webDistOf("b") === webDistOf("a")
