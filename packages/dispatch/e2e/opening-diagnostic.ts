@@ -310,6 +310,7 @@ export async function pendingReadBeforeOpening(
   key: string
 ): Promise<void> {
   if (mode !== "reader-move-pending-read") return;
+  await page.goto("/");
   const held = await holdRequests(
     page,
     "GET",
