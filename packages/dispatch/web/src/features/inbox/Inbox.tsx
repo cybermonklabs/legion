@@ -53,7 +53,7 @@ import { askUrgency } from "../../components/list/urgency-words";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { pillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
-import { SearchBox } from "../../components/SearchBox";
+import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import type { SegmentedControlProps } from "../../components/SegmentedControl";
 import {
   focusListStop,
@@ -236,7 +236,7 @@ import {
   placeAmongRows,
   useInboxOwnSend,
 } from "./own-send-landing";
-import { PaneDivider, usePaneWidth } from "./PaneDivider";
+import { PaneDivider } from "./PaneDivider";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
 import { usePaneSelection } from "./pane-selection";
@@ -246,7 +246,6 @@ import { ReadingPane } from "./ReadingPane";
 import { type HeadReviews, HeadReviewsContext } from "./ReadingPaneHead";
 import {
   PANE_SCROLLER_SELECTOR,
-  ReadingView,
   type ReadingViewTarget,
   useReadingViewLanding,
 } from "./ReadingView";
@@ -279,6 +278,13 @@ import { AskSnoozeContext, AskSnoozeWritesProvider, useAskSnooze } from "./useAs
 import { useControlName } from "./useControlName";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxHandOff } from "./useInboxHandOff";
+import {
+  columnTemplate,
+  type InboxMode,
+  useInboxLayout,
+  usePhoneItem,
+  useSearchFocusAcrossLayouts,
+} from "./useInboxLayout";
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
 import { canListThreadRows } from "./write-scope";
@@ -1365,7 +1371,7 @@ export interface InboxProps {
 
 /**
  * The Inbox: the bar, the bands of rows, and the row the reader is reading - in the reading
- * column beside the list from 1280 px, and below that width in a reading view that takes the
+ * column beside the list from the split width, and below that width in a reading view that takes the
  * list's place (`ReadingView`). It draws under its own ask writes (`InboxAskWrites`): every
  * control it draws for an ask shows that ask's one write of its kind, which the Inbox holds,
  * whichever control pressed it. The compose dialog that **New message** and `n` open stands here,
@@ -1452,14 +1458,11 @@ function InboxBody({
   const navigate = useAddressNavigate();
   const queryClient = useQueryClient();
   const filter = filterOverride ?? addressRoute;
-  // The reading column stands beside the list from 1280 px, on the page alone (`columns`).
-  // Below that width the page draws the same short rows, and a row the reader opens is read in
-  // place of the list; the drawer is the list of cards at every width.
-  const wideEnoughForPane = useMediaQuery(READING_PANE_QUERY);
-  const columns = pane && wideEnoughForPane;
-  // The Inbox page on a phone: its header is the one bar of `PhoneInboxBar`, a short row shows
-  // who wrote, what it is about and what they wrote, and an opened row is `PhoneReadingView`.
-  const phonePage = useMediaQuery(PHONE_VIEWPORT_QUERY) && pane;
+  // The reading column stands beside the list from the Inbox's split width, 1024 px
+  // (`useInboxLayout`), on the page alone (`columns`). Below that width the page draws the same
+  // short rows, and a row the reader opens is read in place of the list; the drawer is the list
+  // of cards at every width. At the middle widths the head stands tight over the columns.
+  const { columns, listWidth, phonePage, setListWidth, tightHead } = useInboxLayout(pane);
   const [phoneItemControlsHost, setPhoneItemControlsHost] = useState<HTMLSpanElement | null>(null);
   const phoneOverflow = useRef<SelectionOverflow | null>(null);
   /** The control of the phone's bars that holds the focus, noted by the document's `focusin`
@@ -1549,11 +1552,6 @@ function InboxBody({
    *  is rendered. */
   const paneScroller = () =>
     paneRef.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR) ?? null;
-  /** The grid the list, the divider and the reading column share, whose width a drag of the
-   *  divider is measured against. */
-  const columnsRef = useRef<HTMLDivElement>(null);
-  /** How much of that grid the reading column takes, kept for the reader's browser. */
-  const [paneWidth, setPaneWidth] = usePaneWidth();
   // A refetch can land while a pointer travels between rows; adopt it once that pointer settles.
   const adoptedInbox = useMotionHold(inbox.data, listRef);
   // The credential requests the Inbox lists above its asks: the section, the Blocked on you
@@ -1610,6 +1608,7 @@ function InboxBody({
     );
   /** The search box, so `f` can land the reader's focus in it from anywhere on the page. */
   const searchRef = useRef<HTMLInputElement>(null);
+  useSearchFocusAcrossLayouts(phonePage, searchRef, phoneSearching, setPhoneSearching);
   // What the box narrows by: the address's text, cut as the box itself cuts what it writes, and
   // split into words once per render rather than once per row. An address that arrived with a
   // longer `?q=` is left as it is: the list is filtered by the cut text, while the box shows
@@ -1635,23 +1634,17 @@ function InboxBody({
   // the room between and the others keeping their width. The search box is centred on the line.
   // It stands 8 px over the control bar, and every return below draws it first in one fragment,
   // while the list loads and where it failed too.
-  // A reading view from 768 px to below 1280 px keeps the title and what ends the line above it,
-  // and hides the search box there (`reading`), mounted so the reader comes back to the box as
-  // they left it. A phone draws its own list bar or reading strip instead of this line.
+  // A reading view from 768 px to below the Inbox's split width keeps the title and what ends the
+  // line above it, and hides the search box there (`reading`), mounted so the reader comes back to
+  // the box as they left it. A phone draws its own list bar or reading strip instead of this line.
   const headerLineOf = (reading: boolean): ReactNode =>
     phonePage ? null : (
       <div className="mb-2 flex flex-nowrap justify-between gap-3" data-inbox-header-line="">
-        {header.kind === "page" ? (
-          <h1 className="flex shrink-0 items-center text-[22px] font-semibold tracking-tight">
-            Inbox
-          </h1>
-        ) : (
-          <h2
-            className={`flex shrink-0 items-center text-base font-semibold ${textPrimaryOnSurface}`}
-          >
-            Inbox
-          </h2>
-        )}
+        <h2
+          className={`flex shrink-0 items-center text-base font-semibold ${textPrimaryOnSurface}`}
+        >
+          Inbox
+        </h2>
         <SearchBox
           className="flex-1"
           hidden={reading}
@@ -1666,21 +1659,17 @@ function InboxBody({
           ref={searchRef}
           value={filter.q ?? ""}
         />
-        {header.kind === "page" ? (
+        <span className="flex shrink-0 items-center gap-2">
           <DoneControl done={done} onPress={toggleDone} />
-        ) : (
-          <span className="flex shrink-0 items-center gap-2">
-            <DoneControl done={done} onPress={toggleDone} />
-            <button
-              className={`min-h-11 shrink-0 rounded-lg px-3 text-sm font-medium ${textMutedOnSurface}`}
-              onClick={header.onClose}
-              ref={header.closeRef}
-              type="button"
-            >
-              Close
-            </button>
-          </span>
-        )}
+          <button
+            className={`min-h-11 shrink-0 rounded-lg px-3 text-sm font-medium ${textMutedOnSurface}`}
+            onClick={header.onClose}
+            ref={header.closeRef}
+            type="button"
+          >
+            Close
+          </button>
+        </span>
       </div>
     );
   /** Opens the phone bar's search box with the focus in it: the box is drawn in this commit, so
@@ -2288,23 +2277,14 @@ function InboxBody({
     }
     ownSend.afterSelection();
   });
-  /**
-   * How this Inbox reads its rows, chosen once here for every binding and the layout below:
-   *
-   * - `cards`: the drawer (`pane` false), each row its own card, nothing selected;
-   * - `list`: the page below 1280 px with no row open - the keys act on the focused row, and the
-   *   four that act inside a row's reading view open it first (`openFocused`);
-   * - `reading`: the page below 1280 px, a row's reading view in the list's place;
-   * - `columns`: the page from 1280 px, the reading column beside the list.
-   */
-  const mode: "cards" | "columns" | "list" | "reading" = !pane
-    ? "cards"
-    : columns
-      ? "columns"
+  const mode: InboxMode = columns
+    ? "columns"
+    : !phonePage
+      ? "cards"
       : paneSelection.id === undefined
         ? "list"
         : "reading";
-  const phoneReading = phonePage && mode === "reading" && paneSelection.id !== undefined;
+  const phoneReading = mode === "reading";
   /** Whether the keys act on the row the reading column or view shows rather than on the focused
    *  row. */
   const keysOnShownRow = mode === "columns" || mode === "reading";
@@ -2955,7 +2935,7 @@ function InboxBody({
   // it away: where the row's own Send took it out (`ownSend.tookRow` at that commit, or
   // `rowGone` kept from a commit that drew no column to the next), it moves the focus with no
   // scroll to the column's stop, from which the column's own hand-off above decides again as the
-  // column goes, or below 1280 px to where the row stood among the rows (`landWhereRowStood`).
+  // column goes, or below the split width to where the row stood among the rows (`landWhereRowStood`).
   // Where the commit draws no column or view stop, it moves a loss of the reader's to the list's
   // own stop where the list holds no row (`focusEmptyList`; `components/focus-place.ts`'s doc has
   // the rule).
@@ -3457,7 +3437,7 @@ function InboxBody({
         }
         paneScroller()?.focus();
       },
-      // One test for all three cases the key does nothing in: in the drawer, and below 1280 px
+      // One test for all three cases the key does nothing in: in the drawer, and below the split width
       // with no row open, the keys act on no row shown (`mode` is `cards` or `list`), and with
       // no row selected no column is rendered at all, so `paneRef.current` is null and there is
       // no scroller under it.
@@ -3658,7 +3638,7 @@ function InboxBody({
       // The box is one key away from anywhere on the page, and `f` is not `inEditable`: inside
       // the box itself a `search` input takes typed text (`keymap.ts`'s `TEXT_INPUT_TYPES`), so
       // the registry passes the key through and the reader types an `f` rather than re-focusing
-      // what they are already in. A reading view below 1280 px hides the box with the list. On a
+      // what they are already in. A reading view below the split width hides the box with the list. On a
       // phone the bar draws the box only while it is open, and `f` opens it once the Inbox has
       // loaded and drawn the bar.
       effect: "moves the reader",
@@ -3885,6 +3865,11 @@ function InboxBody({
   // with the rows it snoozed, is the reader's doing, and its hand-off lands the focus: at the
   // reading column's width the short rows draw no Snooze of their own to hold the pick.
   const bulkSnoozeHeld = useHeldThroughAnswer(bulkSnoozing.size !== 0);
+  const phoneItem = usePhoneItem(
+    (delta) => paneSelection.neighbour(delta) !== undefined,
+    move,
+    paneScroller
+  );
 
   // The list waits for the asks and the sign-in reads, and says it could not load where a read
   // failed, rather than drawing a list without the rows that read answers for. The header line
@@ -3894,7 +3879,7 @@ function InboxBody({
   if (inbox.isPending || whoAmI.isPending) {
     return (
       <>
-        {headerLineOf(false)}
+        {headerLineOf()}
         <LoadingSkeleton label="Loading your inbox" />
       </>
     );
@@ -3902,7 +3887,7 @@ function InboxBody({
   if (inbox.isError || viewer === undefined || place === undefined) {
     return (
       <>
-        {headerLineOf(false)}
+        {headerLineOf()}
         <p className={dangerText}>Could not load your inbox.</p>
         {header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
       </>
@@ -4054,7 +4039,7 @@ function InboxBody({
   // search text, with every other narrowing, the order, the banding and the view at their
   // defaults. On the page the move pushes a history entry, as following a link does, so Back
   // gives the agent's asks back. The entry it pushes keeps whether the column picked the row by
-  // itself, but it is no row's opening (`inboxOverList`): a row opened below 1280 px, the window
+  // itself, but it is no row's opening (`inboxOverList`): a row opened below the split width, the window
   // widened and the filter cleared, the view's Inbox control still leaves in one step. A host
   // that owns the filter (the drawer) is told of the move instead, as it is of every other
   // chip's removal.
@@ -4620,6 +4605,7 @@ function InboxBody({
       chips={chips}
       clear={phonePage ? undefined : clearFilters}
       display={displayMenu}
+      lead={header.kind === "page" ? doneControl : undefined}
       main={{ icon: NEW_MESSAGE_GLYPH, label: "New message", onPress: onCompose }}
       narrowDisplayInMore
       phone={phonePage ? { label: "Inbox options" } : undefined}
@@ -4635,6 +4621,8 @@ function InboxBody({
             }
           : undefined
       }
+      search={header.kind === "page" ? pageSearch : undefined}
+      searchGivesWay={header.kind === "page"}
       switch={inboxSwitch}
       trigger={{
         actionName: "Inbox filter",
@@ -4665,7 +4653,8 @@ function InboxBody({
   );
   const aboveList = (credentialElementTiming: string | undefined) => (
     <div className={phonePage ? undefined : "space-y-4"}>
-      <div hidden={phonePage && bulkBarShown}>{listControls}</div>
+      {}
+      {columns ? null : <div hidden={phonePage && bulkBarShown}>{listControls}</div>}
       {markAllFailure}
       <CredentialRequestsSection
         credentials={credentials}
@@ -4678,7 +4667,7 @@ function InboxBody({
   // this write had already taken off the page - a dismiss of this view a reload ended without
   // Dispatch's verdict, said here for the same reason, with Retry and Discard, and that a row
   // they were reading left the view they are in. A sibling of the header rather than part of it,
-  // so the reading view below 1280 px, which hides the header with the list, still shows both
+  // so the reading view below the split width, which hides the header with the list, still shows both
   // where the reader is: a Dismiss pressed in the view's head is refused there. The selection bar
   // stands over the list on its own (`selectionBar`), so `h` with rows marked reaches its Snooze
   // from the view as well.
@@ -4721,7 +4710,7 @@ function InboxBody({
     </>
   );
 
-  // Two columns from 1280 px, the reading column to the right of the list, each scrolling in
+  // Two columns from the split width, the reading column to the right of the list, each scrolling in
   // itself inside the height the page gives them (`app.tsx` makes the Inbox page fill the
   // viewport here). Below that width, a row the reader opened is read in place of the list
   // and its header, under the view's own Inbox control, in a box that scrolls in itself for the
@@ -4740,8 +4729,6 @@ function InboxBody({
     credentialElementTiming?: string
   ): ReactNode => {
     const readingView = mode === "reading" && subject !== undefined;
-    // Keep the divider between selections while a row is available to the pane.
-    const showPaneDivider = subject !== undefined || presented.current.length !== 0;
     // A row the column or the reading view keeps for the reader's writing after it left their
     // view - a thread whose reply is under way, a question whose answer they have typed, open
     // or closed - is no row of the view's any more: the page says it left, and the row draws no
@@ -4797,7 +4784,7 @@ function InboxBody({
                 aria-label="Inbox"
                 className={`focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
                   mode === "columns" || readingView
-                    ? `flex min-h-0 flex-1 flex-col ${phonePage && bulkBarShown ? "" : "gap-4"}`
+                    ? `flex min-h-0 flex-1 flex-col ${phonePage && bulkBarShown ? "" : tightHead ? "gap-2" : "gap-4"}`
                     : phonePage
                       ? ""
                       : "space-y-4"
@@ -4825,59 +4812,39 @@ function InboxBody({
                   // document's top however far down it the reader's section sat.
                   <div
                     className="grid min-h-0 flex-1"
-                    ref={columnsRef}
                     style={{
-                      gridTemplateColumns: showPaneDivider
-                        ? `minmax(0, ${1 - paneWidth}fr) auto minmax(0, ${paneWidth}fr)`
-                        : "minmax(0, 1fr)",
+                      gridTemplateColumns: columnTemplate(listWidth, subject !== undefined),
                       gridTemplateRows: "minmax(0, 1fr)",
                     }}
                   >
                     {listColumn}
-                    {showPaneDivider ? (
-                      <PaneDivider
-                        columns={columnsRef}
-                        onWidthChange={setPaneWidth}
-                        width={paneWidth}
-                      />
-                    ) : null}
                     {subject === undefined ? null : (
-                      // biome-ignore lint/a11y/noStaticElementInteractions: only reads where the focus has gone.
-                      <div className="min-h-0 min-w-0" onBlur={forgetPaneReturn} ref={holdPane}>
-                        {readingPane}
-                      </div>
+                      <>
+                        <PaneDivider onWidthChange={setListWidth} width={listWidth} />
+                        {/* biome-ignore lint/a11y/noStaticElementInteractions: only reads where the focus has gone. */}
+                        <div className="min-h-0 min-w-0" onBlur={forgetPaneReturn} ref={holdPane}>
+                          {readingPane}
+                        </div>
+                      </>
                     )}
                   </div>
                 ) : (
                   <>
                     <div hidden={readingView}>{listColumn}</div>
                     {readingView ? (
-                      phonePage ? (
+                      <div className="inbox-phone-item" ref={phoneItem.ref}>
                         <PhoneReadingView
                           itemControlsHost={phoneItemControlsHost}
                           more={phoneMore}
                           onBack={paneSelection.close}
                           row={subject}
                           selectionShown={bulkBarShown}
-                          steps={{
-                            next:
-                              paneSelection.neighbour(1) === undefined
-                                ? undefined
-                                : (event) => move(1, event),
-                            previous:
-                              paneSelection.neighbour(-1) === undefined
-                                ? undefined
-                                : (event) => move(-1, event),
-                          }}
+                          steps={phoneItem.steps}
                           viewRef={holdPane}
                         >
                           {readingPane}
                         </PhoneReadingView>
-                      ) : (
-                        <ReadingView onBack={paneSelection.close} row={subject} viewRef={holdPane}>
-                          {readingPane}
-                        </ReadingView>
-                      )
+                      </div>
                     ) : null}
                   </>
                 )}
@@ -4980,7 +4947,7 @@ function InboxBody({
     const failureOnly = onlyCredentialSection && credentials.requests.length === 0;
     return (
       <>
-        {headerLineOf(mode === "reading" && emptySubject !== undefined)}
+        {headerLineOf(listControls)}
         {page(empty, emptySubject, credentialElementTiming)}
         {failureOnly && header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
       </>

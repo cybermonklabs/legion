@@ -38,9 +38,11 @@ import {
   inboxIssue,
   mockIssueReads,
   onChangeAnswer,
+  PHONE_LAYOUT_WIDTH,
   renderInbox,
   rowIds,
   selectedIds,
+  selectionActions,
   setInboxViewport,
   shortRow,
   widenToReadingPane,
@@ -408,7 +410,7 @@ test("a thread kept beside the list for the reply typed in its box lets the colu
 });
 
 test.each([
-  ["a tablet", 1024],
+  ["a tablet", PHONE_LAYOUT_WIDTH],
   ["a phone", 390],
 ])(
   "below the column's width, on %s, a reading view whose thread leaves the Inbox while the reader types keeps the view, the box, the words and the focus, the next letters land in the box, and Back leaves it for the list",
@@ -484,7 +486,7 @@ test("beside the list, the reader's own Dismiss from the column's head takes a t
 
 test("below the column's width, the bar's Dismiss of the open thread whose box holds words hands the reading view on to the next row", async () => {
   const user = userEvent.setup();
-  const restoreWidth = setInboxViewport({ width: 1024 });
+  const restoreWidth = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
   const reads = threadAboveAsk();
   const settle = Promise.withResolvers<{ dismissed: number }>();
   const dismisses = answerInboxDismisses().mockReturnValue(settle.promise);
@@ -497,7 +499,11 @@ test("below the column's width, the bar's Dismiss of the open thread whose box h
     await user.click(within(view).getByTestId("inbox-pane-scroller"));
     await user.keyboard("x");
     await screen.findByText("1 selected");
-    await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
+    await user.click(
+      (await selectionActions(user, "Dismiss selected threads")).getByRole("button", {
+        name: "Dismiss selected threads",
+      })
+    );
     await waitFor(() => expect(dismisses).toHaveBeenCalledTimes(1));
     await waitFor(() =>
       expect(screen.getByTestId("inbox-reading-view").dataset.inboxReadingRow).toBe(NEXT)
@@ -701,7 +707,7 @@ function doneThreads() {
   };
 }
 
-test.each([1440, 1024])(
+test.each([1440, 1024, PHONE_LAYOUT_WIDTH])(
   "in Done at %i px, a dismissed thread whose box holds words keeps its box when a reply of someone else's takes it back into the Inbox, and the page says it left Done",
   async (px) => {
     const user = userEvent.setup();
@@ -713,17 +719,28 @@ test.each([1440, 1024])(
         expect([...rowIds()].sort()).toEqual(["reply:comment-1", "reply:comment-9"])
       );
       await user.click(shortRow(THREAD));
-      const shown = screen.queryByTestId("inbox-pane") ?? screen.getByTestId("inbox-reading-view");
+      const phoneView = screen.queryByTestId("inbox-reading-view");
+      const shown = phoneView ?? screen.getByTestId("inbox-pane");
       const box = await within(shown).findByRole("textbox", { name: "Reply" });
       await user.click(box);
       await user.keyboard("Raise it");
+      if (phoneView !== null) {
+        await user.click(within(phoneView).getByRole("button", { name: "More" }));
+      }
       expect(within(shown).getByRole("button", { name: /^Move to Inbox/ })).toBeTruthy();
+      if (phoneView !== null) {
+        await user.click(within(phoneView).getByRole("button", { name: "More" }));
+        await user.click(box);
+      }
 
       await reads.back(queryClient);
       expect(rowIds()).toEqual(["reply:comment-9"]);
       expect(within(shown).getByRole("textbox", { name: "Reply" })).toBe(box);
       expect(box).toHaveFocus();
       expect(box).toHaveValue("Raise it");
+      if (phoneView !== null) {
+        await user.click(within(phoneView).getByRole("button", { name: "More" }));
+      }
       expect(within(shown).queryByRole("button", { name: /^Move to Inbox/ })).toBeNull();
       expect(screen.getByText(LEFT_DONE).getAttribute("role")).toBe("status");
       expect(screen.queryByText(LEFT_LINE)).toBeNull();
@@ -735,8 +752,8 @@ test.each([1440, 1024])(
   }
 );
 
-test("in Done at 1024 px, a dismissed thread opened with nothing typed closes its reading view when it goes back into the Inbox, and the page says it left Done", async () => {
-  const restoreWidth = setInboxViewport({ width: 1024 });
+test("in Done below the split width, a dismissed thread opened with nothing typed closes its reading view when it goes back into the Inbox, and the page says it left Done", async () => {
+  const restoreWidth = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
   const reads = doneThreads();
   const { queryClient, unmount } = renderInbox(
     `/?show=done&group=none&item=${encodeURIComponent(THREAD)}`
@@ -895,7 +912,7 @@ function openQuestions(first: Partial<InboxRow> = {}) {
   };
 }
 
-test.each([1440, 1024])(
+test.each([1440, 1024, PHONE_LAYOUT_WIDTH])(
   "at %i px, an open question kept for the answer typed into it after it left the Inbox draws no Snooze, and the page says it left",
   async (px) => {
     const user = userEvent.setup();
@@ -904,7 +921,7 @@ test.each([1440, 1024])(
     const { queryClient, unmount } = renderInbox("/?group=none&item=ask-a");
     try {
       const shown = await waitFor(
-        () => screen.queryByTestId("inbox-pane") ?? screen.getByTestId("inbox-reading-view")
+        () => screen.queryByTestId("inbox-reading-view") ?? screen.getByTestId("inbox-pane")
       );
       const answer = await within(shown).findByLabelText("Your answer");
       await user.click(answer);

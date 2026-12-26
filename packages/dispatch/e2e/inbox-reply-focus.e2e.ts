@@ -27,6 +27,7 @@ import {
   selectRow,
 } from "./inbox-pane";
 import { asSession, replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { type APIResponse, expect, type Locator, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
 
@@ -389,7 +390,7 @@ test("another tab dismissing the Inbox's one thread while its Reply is pending l
 });
 
 // SLOW(>=2s): seed a thread, commit a Reply in the reading view whose response is held, then
-test("below 1280 px another tab dismissing the Inbox's one thread open in the reading view while its Reply is pending leaves the focus on the body, not on the empty list, and scrolls nothing once the Reply lands @webkit", async ({
+test("another tab dismissing the Inbox's one thread open in the phone reading view while its Reply is pending leaves the focus on the body, not on the empty list, and scrolls nothing once the Reply lands @webkit", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
@@ -399,7 +400,7 @@ test("below 1280 px another tab dismissing the Inbox's one thread open in the re
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 1024 });
+    await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await page.goto("/");
     await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(1);
     await selectRow(page, replyRowId(thread));
@@ -517,7 +518,7 @@ test("after a step to the next thread and a pick back, another tab dismissing a 
 });
 
 // SLOW(>=2s): seed an ask's thread and close its issue, commit a Reply whose response is held, then
-for (const layout of ["reading column", "reading view below 1280 px"] as const) {
+for (const layout of ["reading column", "phone reading view"] as const) {
   test(`another session reopening a withdrawn ask's issue while the reader's Inbox Reply on its thread in the ${layout} is pending takes the Reply's form with the thread still listed, and leaves the focus on the body and scrolls nothing @webkit`, async ({
     browser,
   }) => {
@@ -549,7 +550,7 @@ for (const layout of ["reading column", "reading view below 1280 px"] as const) 
       if (layout === "reading column") {
         await openColumnOf(page, [ask.id], ask.id);
       } else {
-        await page.setViewportSize({ height: 900, width: 1024 });
+        await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
         await page.goto("/");
         await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(1);
         await selectRow(page, replyRowId(ask.id));

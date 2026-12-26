@@ -53,7 +53,7 @@ import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
 import { openedRecord, threadsPath } from "./issue-page-threads";
-import { isPhone } from "./reading-pane";
+import { isPhone, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { standingValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
@@ -131,6 +131,8 @@ interface Surface {
   open(page: Page, seed: AskTodaySeed): Promise<Locator>;
 }
 
+const INBOX_PHONE_SURFACE = `Inbox reading view at ${PHONE_LAYOUT_WIDTH} px`;
+
 const SURFACES: readonly Surface[] = [
   {
     id: (seed) => seed.asks.byOption.id,
@@ -144,10 +146,10 @@ const SURFACES: readonly Surface[] = [
   },
   {
     id: (seed) => seed.asks.byOption.id,
-    name: "Inbox reading view at 1279 px",
+    name: INBOX_PHONE_SURFACE,
     question: ASK_TODAY.optionQuestion,
     async open(page, seed) {
-      await narrow(page);
+      await page.setViewportSize(viewportAt(PHONE_LAYOUT_WIDTH));
       await page.goto("/");
       const row = inboxRow(page, seed.asks.byOption.id);
       await expect(row).toBeVisible();
@@ -844,7 +846,7 @@ test("in the Inbox 1 to 9 pick only real options and Enter reaches the box", asy
   await page.keyboard.press("Enter");
   await expect(field).toBeFocused();
 
-  await narrow(page);
+  await page.setViewportSize(viewportAt(PHONE_LAYOUT_WIDTH));
   await page.goto("/?assignee=everyone");
   const short = inboxRow(page, data.records.block);
   await expect(short).toBeVisible();
@@ -1328,7 +1330,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     }
     if (inbox) {
       if (surface === "ThreadBody") return replyPaneReads.has(path);
-      if (surface === "Inbox reading view at 1279 px") {
+      if (surface === INBOX_PHONE_SURFACE) {
         return path === askRead(data.asks.byOption.id);
       }
       if (surface === "Inbox drawer") {

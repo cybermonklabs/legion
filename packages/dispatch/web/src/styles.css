@@ -618,6 +618,10 @@ html[data-issue-page-drawn] {
   label:has(input[type="radio"]) {
     min-height: 44px;
   }
+
+  #ref-preview > a {
+    display: block;
+  }
 }
 
 :root {
@@ -694,6 +698,17 @@ html[data-issue-page-drawn] {
   }
 }
 
+@layer components {
+  .inbox-phone-item {
+    @apply flex min-h-0 min-w-0 flex-1 flex-col;
+  }
+
+  /* The browser reads touch-action on the scroller that takes the pan, not on its wrapper. */
+  .inbox-phone-item [data-testid="inbox-pane-scroller"] {
+    overscroll-behavior-x: none;
+    touch-action: pan-y pinch-zoom;
+  }
+}
 @media (width < 80rem) and (any-pointer: coarse) {
   [data-node-row] button:is([data-node-bullet], .dispatch-inline-link),
   [data-node-words] a[data-row-reference][href] {
@@ -715,7 +730,7 @@ html[data-issue-page-drawn] {
   }
 }
 
-@media (max-width: 767px) and (any-pointer: coarse) {
+@media (width < 1024px) and (any-pointer: coarse) {
   [data-inbox-row-head] a[data-inbox-owner][href] {
     min-width: 0;
     min-height: 0;
