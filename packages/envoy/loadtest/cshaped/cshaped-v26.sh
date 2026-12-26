@@ -247,7 +247,9 @@ elif name == "fill-wait":
     change("refs/backlink_fill.go", "\t\treturn round, fmt.Errorf(\"start the fill of backlink count definition %s: %w\", w.Definition, err)\n\t}\n",
            "\t\treturn round, fmt.Errorf(\"start the fill of backlink count definition %s: %w\", w.Definition, err)\n\t} else if started.RowsAffected() == 1 {\n\t\ttime.Sleep(4 * time.Minute)\n\t}\n")
 elif name == "sweep-stop":
-    change("refs/backlink_sweep.go", "\tfor _, issue := range issues {\n", "\tfor _, issue := range issues[:min(len(issues), " + stop_after + ")] {\n")
+    ranked = "\t\tissues, err := w.sweepRank(ctx)\n\t\tif err != nil {\n\t\t\treturn swept, err\n\t\t}\n"
+    change("refs/backlink_sweep.go", ranked + "\t\tprogress.remaining = issues\n",
+           ranked + "\t\tprogress.remaining = issues[:min(len(issues), " + stop_after + ")]\n")
 elif name == "noform-delay":
     change("api/issue_queries.go", read,
            "\tctx := r.Context()\n\tif len(r.URL.Query()[\"referenced_by_count\"]) == 0 {\n\t\tctx = context.WithValue(ctx, cShapedSixthControl{}, true)\n\t}\n"
