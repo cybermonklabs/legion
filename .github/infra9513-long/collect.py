@@ -93,7 +93,7 @@ for label in labels:
     if status == 'PASSED' and (xml_bad or not ledgers):
         errors.append(f'{label}: nonpassing XML or missing ledger')
     rows.append({'label': label, 'status': status, 'expected_cases': wanted, 'xml_cases': xml_names, 'nonpassing_xml_cases': xml_bad, 'ledgers': ledgers})
-report = {'labels': labels, 'results': rows, 'failures': failures, 'errors': errors, 'limit': 'The 85 long-case targets and the heaviest shards alone, not the whole suite.'}
+report = {'labels': labels, 'results': rows, 'failures': failures, 'errors': errors, 'limit': 'Only the four targets that hold the parts of TestAHeldSendReachesNoServerAfterTheConfirmation whose placement changed or stands near the cut.'}
 (arm / 'reconciliation.json').write_text(json.dumps(report, indent=2) + '\n')
 print(json.dumps({'labels': len(labels), 'failures': failures, 'errors': errors}), flush=True)
 sys.exit(70 if errors else (1 if failures else 0))
