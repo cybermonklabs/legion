@@ -6,13 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -86,59 +84,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 		if !implementerStartHolds(task, moved.ChildrenWait.Task, claim.IssueBranch(startedParent)) {
 			t.Fatalf("the implementer's start carries %q, want the task it held, %q, with the implementer's branch preparation", task, moved.ChildrenWait.Task)
-		}
-	})
-
-	t.Run("a release of the waiting parent's pod arms no backstop", func(t *testing.T) {
-		ctx := context.Background()
-		pool := isolatedOutboxPool(t)
-		client := &tickDispatch{summaries: []dispatch.IssueSummary{filed}}
-		w := tickRuntime(t, pool, client)
-		seedStartedParent(t, pool, startedParent)
-		project, err := claim.ProjectToken("CAPTURE")
-		if err != nil {
-			t.Fatalf("project token: %v", err)
-		}
-		token, err := claim.NewToken(project, startedParent, claim.RoleImplementer)
-		if err != nil {
-			t.Fatalf("claim token: %v", err)
-		}
-		st := outboxTreeStore(t, pool)
-		if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: project, Tree: startedParent, Issue: startedParent,
-			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
-			SuspendedBy: supervise.SuspendedByReleased, Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl",
-			PluginContract: api.DaemonAPIVersion()}); err != nil {
-			t.Fatalf("seed the released implementer: %v", err)
-		}
-		runner := &outbox{pool: pool, records: record.NewStore(), project: project, dispatchProject: "CAPTURE", trees: st,
-			log: quietLogger(), backstop: time.Hour, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-		armed := func() int {
-			t.Helper()
-			var open int
-			if err := pool.QueryRow(ctx, `select count(*) from pod_wake_backstops where issue = $1 and not fired`, startedParent).Scan(&open); err != nil {
-				t.Fatalf("count the open backstops: %v", err)
-			}
-			return open
-		}
-
-		if err := runner.armBackstops(ctx, recordOf(t, pool, record.NewStore(), startedParent)); err != nil {
-			t.Fatalf("arm the earlier release's backstops: %v", err)
-		}
-		if open := armed(); open != 1 {
-			t.Fatalf("open backstops after the release in implementing = %d, want the implementer's one", open)
-		}
-
-		w.applyControllerTick(ctx, time.Now())
-		waiting := recordOf(t, pool, record.NewStore(), startedParent)
-		if waiting.Phase != phase.AwaitingChildren {
-			t.Fatalf("%s after the turn = %s, want awaiting_children", startedParent, waiting.Phase)
-		}
-
-		if err := runner.armBackstops(ctx, waiting); err != nil {
-			t.Fatalf("arm the release's backstops: %v", err)
-		}
-		if open := armed(); open != 0 {
-			t.Fatalf("open backstops after the release in awaiting_children = %d, want none", open)
 		}
 	})
 }

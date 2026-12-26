@@ -104,8 +104,9 @@ func (h *memoryHarness) tryWaitForSettled(ctx context.Context, testName, artifac
 }
 
 const memoryTestCollectEnv = "DISPATCH_MEMORY_TEST_COLLECT_ON_SIGNAL"
+const memoryTestMeasureGCEnv = "DISPATCH_MEMORY_TEST_MEASURE_GOGC"
 
-var collectedLine = regexp.MustCompile(`memory test: collection (\d+) found (\d+) bytes live\n`)
+var collectedLine = regexp.MustCompile(`memory test: collection (\d+) found (\d+) bytes live at GOGC=(-?\d+)\n`)
 
 type memoryServer struct {
 	command       *exec.Cmd
@@ -137,18 +138,28 @@ func init() {
 }
 
 func collectOnSignal() {
+	measureGC, _ := strconv.Atoi(os.Getenv(memoryTestMeasureGCEnv))
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGUSR1)
 	go func() {
-		samples := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}, {Name: "/gc/heap/live:bytes"}}
+		samples := []metrics.Sample{
+			{Name: "/gc/cycles/total:gc-cycles"},
+			{Name: "/gc/heap/live:bytes"},
+			{Name: "/gc/gogc:percent"},
+		}
 		for range signals {
+			if measureGC > 0 {
+				debug.SetGCPercent(measureGC)
+				measureGC = 0
+			}
 			debug.FreeOSMemory()
 			for {
 				metrics.Read(samples)
 				number, live := samples[0].Value.Uint64(), samples[1].Value.Uint64()
+				gcPercent := int(samples[2].Value.Uint64())
 				metrics.Read(samples[:1])
 				if samples[0].Value.Uint64() == number {
-					fmt.Fprintf(os.Stderr, "memory test: collection %d found %d bytes live\n", number, live)
+					fmt.Fprintf(os.Stderr, "memory test: collection %d found %d bytes live at GOGC=%d\n", number, live, gcPercent)
 					break
 				}
 			}
@@ -287,7 +298,8 @@ func (p *memoryServer) awaitReady(t *testing.T) error {
 	}); err != nil {
 		return err
 	}
-	if _, _, err := p.tryCollect(); err != nil {
+	collected, _, err := p.tryCollect()
+	if err != nil {
 		return err
 	}
 	idle, err := p.tryResident("VmRSS")
@@ -297,8 +309,10 @@ func (p *memoryServer) awaitReady(t *testing.T) error {
 	p.idle = idle
 	p.endMu.Lock()
 	p.readyAt = time.Now()
+	bootGC := p.gogc
+	p.gogc = strconv.Itoa(collected.gcPercent)
 	p.endMu.Unlock()
-	t.Logf("memory server start: pid=%d test=%s db=%s healthz=%s idle=%dMiB gogc=%s godebug=%s", p.pid, p.testName, p.dbName, healthzDur.Round(time.Millisecond), p.idle>>20, p.gogc, p.godebug)
+	t.Logf("memory server start: pid=%d test=%s db=%s healthz=%s idle=%dMiB gogc=%d godebug=%s boot_gc_pct=%s", p.pid, p.testName, p.dbName, healthzDur.Round(time.Millisecond), p.idle>>20, collected.gcPercent, p.godebug, bootGC)
 	if p.prepareWindow != nil {
 		return p.prepareWindow()
 	}
@@ -306,8 +320,9 @@ func (p *memoryServer) awaitReady(t *testing.T) error {
 }
 
 type collection struct {
-	number int
-	live   int64
+	number    int
+	live      int64
+	gcPercent int
 }
 
 type owedBeforeStart struct {
@@ -630,7 +645,11 @@ func (p *memoryServer) tryCollect() (collection, int, error) {
 			if err != nil {
 				return "", false, fmt.Errorf("read the collection's live heap %q: %w", logged[at[4]:at[5]], err)
 			}
-			reported = collection{number: number, live: live}
+			gcPercent, err := strconv.Atoi(logged[at[6]:at[7]])
+			if err != nil {
+				return "", false, fmt.Errorf("read the collection's GOGC %q: %w", logged[at[6]:at[7]], err)
+			}
+			reported = collection{number: number, live: live, gcPercent: gcPercent}
 			return "", true, nil
 		}
 		select {

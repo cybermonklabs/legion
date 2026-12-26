@@ -150,41 +150,34 @@ go_library(
 
 NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
 
-DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
-
-ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
-
-ACCESS_CASES = [
-    "TestTheAccessCaseMarksIgnoreOnlySessionAnswerCursorTimestamps",
-    "TestTheAccessCaseMarksTellOneSeededRowFromAnother",
-    "TestTheAccessCasesReadAsTheLedgerSays",
-    "TestTheWaitingCountReadingTellsARefusalFromAMissingProject",
-]
-
-ARCHITECTURE_NOTES = ["TestTheHeadsNotesImportWithTheirKinds"]
-
-NORACE_COUNTED = [
-    "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
-    "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
-]
+# Put one empty file named for each top-level Go test in test_membership/<group>/.
+# The shard exclusions and dedicated parts use the same names.
+_TEST_MEMBERSHIP = {
+    group: [
+        path.removeprefix("test_membership/" + group + "/")
+        for path in glob(["test_membership/" + group + "/*"])
+    ]
+    for group in [
+        "access_cases",
+        "access_plan",
+        "alone",
+        "append_cost",
+        "architecture_notes",
+        "board_telemetry",
+        "dispatch_cli",
+        "norace",
+        "norace_counted",
+        "pg_stat",
+        "source_guards",
+        "worker_authority",
+    ]
+}
 
 COUNTED_WALK_PACKAGES = [
     "github.com/sjawhar/envoy/internal/dispatch/api",
     "slices",
     "sort",
     "maps",
-]
-
-APPEND_COST = ["TestAnAppendWaitsAtMostOneFillBatchWithThePairStored"]
-
-BOARD_TELEMETRY = [
-    "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
-]
-
-WORKER_AUTHORITY = [
-    "TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess",
-    "TestS7PrivateWorkerTLSReplyRequiresVisibleEvidence",
-    "TestS7PrivateWorkerTLSWaitingPlanRequiresGrant",
 ]
 
 _API_ENV = {
@@ -197,7 +190,16 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY + WORKER_AUTHORITY),
+        anchored(
+            NO_DATABASE +
+            _TEST_MEMBERSHIP["dispatch_cli"] +
+            _TEST_MEMBERSHIP["access_plan"] +
+            _TEST_MEMBERSHIP["access_cases"] +
+            _TEST_MEMBERSHIP["architecture_notes"] +
+            _TEST_MEMBERSHIP["append_cost"] +
+            _TEST_MEMBERSHIP["board_telemetry"] +
+            _TEST_MEMBERSHIP["worker_authority"],
+        ),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -478,7 +480,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(ACCESS_PLAN),
+        anchored(_TEST_MEMBERSHIP["access_plan"]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_access_plan_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -493,7 +495,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(ACCESS_CASES),
+        anchored(_TEST_MEMBERSHIP["access_cases"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
@@ -509,7 +511,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(WORKER_AUTHORITY),
+        anchored(_TEST_MEMBERSHIP["worker_authority"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 300,
@@ -525,7 +527,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(DISPATCH_CLI),
+        anchored(_TEST_MEMBERSHIP["dispatch_cli"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [
@@ -539,6 +541,7 @@ go_test_part(
     tools = [
         "bun",
         "bun_checkout",
+        "git",
         "source_tree",
     ],
 )
@@ -551,7 +554,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(ARCHITECTURE_NOTES),
+        anchored(_TEST_MEMBERSHIP["architecture_notes"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = ["//:dispatch_architecture"],
@@ -568,7 +571,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(BOARD_TELEMETRY),
+        anchored(_TEST_MEMBERSHIP["board_telemetry"]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_board_telemetry_containers_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -616,10 +619,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(APPEND_COST + [
-            "TestAnEditPastTheDecodeCapAnswersOverHTTP",
-            "TestTheReadRouteAnswersAndStopsTheJudgmentOfADocumentOfOneMebibyte",
-        ]),
+        anchored(_TEST_MEMBERSHIP["append_cost"] + _TEST_MEMBERSHIP["norace"]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_norace_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
@@ -636,11 +636,7 @@ go_test_part(
     of = "api_norace_test",
     args = [
         "-test.run",
-        anchored([
-            "TestAPriorityListAnswersWhileAWriterHoldsItsTables",
-            "TestAPriorityListAnswersWithinItsBoundOnEveryPlan",
-            "TestTheListsBufferBoundFailsEachPlantedRead",
-        ]),
+        anchored(_TEST_MEMBERSHIP["alone"]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_alone_test.tsv",
     deadline = 300,
@@ -681,12 +677,7 @@ go_test_part(
     of = "api_norace_test",
     args = [
         "-test.run",
-        anchored([
-            "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
-            "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns",
-            "TestThePrioritiesReadKeepsItsPlansWithAProjectNamed",
-            "TestThePrioritiesReadWalksIssuesOnceOnTheCorpus",
-        ]),
+        anchored(_TEST_MEMBERSHIP["pg_stat"]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_pg_stat_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
@@ -708,7 +699,7 @@ go_test_part(
     of = "api_norace_test",
     args = [
         "-test.run",
-        anchored(NORACE_COUNTED),
+        anchored(_TEST_MEMBERSHIP["norace_counted"]),
     ],
     data = [":api_counted_walk_binary"],
     deadline = 60,
@@ -744,9 +735,7 @@ go_test_part(
     of = "api_norace_test",
     args = [
         "-test.run",
-        anchored([
-            "TestTheLockFunctionsAreTheLockWaitsAnalyzersList",
-        ]),
+        anchored(_TEST_MEMBERSHIP["source_guards"]),
     ],
     data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
     deadline = 60,

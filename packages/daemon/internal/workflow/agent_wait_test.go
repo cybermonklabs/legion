@@ -188,7 +188,7 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
 		keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+		keyedTask{id: "z", steps: []string{"implementer", "reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 
 	firstStep(t, pool, engine, root.Key)
 
@@ -223,7 +223,7 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "y", record.TaskDone, stepPlace(1))
 	assertWaits(t, tasks, "z", stepPlace(1), record.StepWaitNone)
-	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleReviewer), "z")
+	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "z")
 }
 
 func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
@@ -387,25 +387,25 @@ func seedSuspendedAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim
 	t.Helper()
 	token := agentClaim(t, key, agent)
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, 'legion', $2, $2, $3, 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'daemon')`,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $2, $3, 1, 'ses', '/sessions/ses.jsonl', 'queued', 0, 0, 0, 0)`,
 		string(token), key, string(role)); err != nil {
 		t.Fatalf("seed the suspended claim of %s on %s: %v", agent, key, err)
 	}
 	return token
 }
 
-func bootOwners(t *testing.T, pool *pgxpool.Pool, engine *Engine) []suspendedOwner {
+func bootOwners(t *testing.T, pool *pgxpool.Pool, engine *Engine) []queuedOwner {
 	t.Helper()
 	var owners phaseOwners
 	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 		var err error
-		owners, err = engine.suspendedPhaseOwners(t.Context(), tx)
+		owners, err = engine.queuedPhaseOwners(t.Context(), tx)
 		return err
 	}); err != nil {
 		t.Fatalf("read the boot's owners: %v", err)
 	}
-	return owners.suspended
+	return owners.queued
 }
 
 func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
