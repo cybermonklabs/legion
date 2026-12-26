@@ -11,7 +11,6 @@ const ScopeCacheReadLimit = 256
 
 var ScopeCacheTriggers = func() []StorageTrigger {
 	triggers := make([]StorageTrigger, 0, 48)
-	triggers = append(triggers, StorageTrigger{Table: "route_roster", Name: "route_roster_session_projects_sync"})
 	for _, table := range []string{"scope_cache_pending", "scope_cache_state", "scope_cache_sources", "scope_cache_reach", "scope_cache_sessions", "scope_cache_retired"} {
 		triggers = append(triggers, StorageTrigger{Table: table, Name: table + "_guard"}, StorageTrigger{Table: table, Name: table + "_guard_truncate"})
 	}
@@ -27,7 +26,7 @@ var ScopeCacheTriggers = func() []StorageTrigger {
 var scopeCacheFunctions = []string{
 	"scope_cache_uuid(text)", "scope_cache_note(jsonb)", "scope_cache_guard()", "scope_cache_source_written()", "scope_cache_access_written()",
 	"scope_cache_truncated()", "scope_cache_dependencies(text,text)", "scope_cache_children(text,text,text,text,integer)",
-	"scope_cache_process(bigint,bigint,integer)", "scope_cache_mark(text[])", "sync_route_roster_session_projects()",
+	"scope_cache_process(bigint,bigint,integer)", "scope_cache_mark(text[])",
 	"session_clause_visible(text,jsonb,boolean)", "session_content_visible(text,jsonb)",
 	"comment_list_mark(text,uuid,uuid)", "question_owner_bump(text,uuid)", "question_document_bump(uuid)",
 }
@@ -46,7 +45,7 @@ var ScopeCacheManifestSQL = func() string {
 	for _, trigger := range ScopeCacheTriggers {
 		triggers = append(triggers, `(`+QuoteLiterals([]string{trigger.Table, trigger.Name})+`)`)
 	}
-	named := `(t.tgrelid,t.tgname) in (select to_regclass(kept.rel),kept.name from (values `+strings.Join(triggers, ",")+`) kept(rel,name))`
+	named := `(t.tgrelid,t.tgname) in (select to_regclass(kept.rel)::oid,kept.name::name from (values `+strings.Join(triggers, ",")+`) kept(rel,name))`
 	return `select coalesce(md5(string_agg(definition,E'\n' order by definition)),'') from (
 		select pg_get_triggerdef(t.oid) as definition from pg_trigger t where `+named+`
 		union all
@@ -82,7 +81,7 @@ var ScopeCacheReadCTE = `scope_pending as materialized (
 	select s.generation, s.complete and s.storage <> '' and s.storage = ` + ScopeCacheStorageSQL + `
 		and (select count(*) from scope_pending) <= ` + strconv.Itoa(ScopeCacheReadLimit) + `
 		and not exists(select from scope_pending p where p.kind='everything')
-		and '` + ScopeCacheManifest + `' <> '' and (` + ScopeCacheManifestSQL + `) = '` + ScopeCacheManifest + `' as ready
+		and '` + ScopeCacheManifest + `' <> '' and s.definition = '` + ScopeCacheManifest + `' as ready
 	from public.scope_cache_state s where s.id=true
 )`
 

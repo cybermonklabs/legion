@@ -17,8 +17,6 @@ const (
 	cacheReaderValue = "(select value from cache_reader)"
 )
 
-// scopeCacheReadWith resolves the full viewer, the acting author's scope reader, pending facts and
-// storage once, so one validation statement binds every tag input it compares.
 func scopeCacheReadWith(viewerParam, authorParam string) string {
 	return `with ` + store.ScopeCacheReadCTE + `, cache_viewer as materialized(select ` + cacheViewerSQL(viewerParam) + ` as value),
 		cache_reader as materialized(select ` + refs.ScopeReaderSQL(authorParam, cacheViewerValue) + ` as value) `

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -625,9 +626,26 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, readsDeleted)
+	ctx, tx, err := s.beginScopeCacheSnapshot(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	r = r.WithContext(ctx)
+	artifact, owner, err := s.documentOwnerFromRequest(ctx, tx, r, readsDeleted)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	viewer, _ := viewerFrom(ctx)
+	var admitted bool
+	if err := tx.QueryRow(ctx, sightArtifactStatement, artifact.ID, access.VisibilityArgument(viewer)).Scan(&admitted); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !admitted {
+		s.writeHandlerError(w, r, errorf(apicode.ArtifactNotFound, "no document %s", artifact.ID))
 		return
 	}
 	query := v2Query[artifactCommentsV2Query](r).pageQuery
@@ -648,23 +666,6 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	kept := listAnswerKeyFor(r.WithContext(validation), artifactCommentsV2Route, artifact.ID, etag)
 	if s.listAnswers.answer(w, kept) {
-		return
-	}
-	ctx, tx, err := s.beginScopeCacheSnapshot(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	r = r.WithContext(ctx)
-	artifact, owner, err = s.documentOwnerFromRequest(ctx, tx, r, readsDeleted)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	basis, err = s.readCommentListBasis(ctx, owner)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
 		return
 	}
 	etag = s.artifactCommentsV2ETag(scopeCacheReader(ctx, who), artifact.ID, basis, query, trees)

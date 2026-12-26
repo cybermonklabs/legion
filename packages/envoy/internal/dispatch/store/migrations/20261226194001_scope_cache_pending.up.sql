@@ -55,6 +55,7 @@ create table public.scope_cache_state (
   id boolean primary key default true check (id),
   generation bigint not null default 0,
   storage text not null default '',
+  definition text not null default '',
   phase integer not null default 0,
   after_key text not null default '',
   complete boolean not null default false,
@@ -467,7 +468,7 @@ begin
     values(fact.kind,fact.key,p_generation,1,p_id,fact.present,fact.work_owner_kind,fact.work_owner_key)
     on conflict(source_kind,source_key) do update set generation=excluded.generation,revision=s.revision+1,
       publication=excluded.publication,present=excluded.present,owner_kind=excluded.owner_kind,owner_key=excluded.owner_key;
-    if fact.present and fact.origin<>2 then marked:=fact.kind||' '||fact.key; end if;
+    if fact.present and fact.origin=1 then marked:=fact.kind||' '||fact.key; end if;
     fact.stage:=3;
     update public.scope_cache_pending set stage=3 where id=p_id;
   end if;

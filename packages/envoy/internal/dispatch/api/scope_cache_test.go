@@ -8,10 +8,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func drainScopeCache(t testing.TB, database *store.Store) {
+func drainScopeCache(t testing.TB, database *store.Store, manifest ...string) {
 	t.Helper()
 	ctx := t.Context()
 	worker := refs.ScopeCache{Pool: database.Pool}
+	if len(manifest) != 0 {
+		worker.Manifest = manifest[0]
+	}
 	for {
 		worked, err := worker.Pass(ctx)
 		if err != nil {

@@ -93,11 +93,11 @@ func (w *ScopeCache) Pass(ctx context.Context) (worked bool, err error) {
 		return false, nil
 	}
 	var generation, active int64
-	var previous, after string
+	var previous, definition, after string
 	var phase int
 	var complete bool
-	if err := tx.QueryRow(ctx, `select generation,storage,phase,after_key,complete,active from public.scope_cache_state where id=true`).Scan(
-		&generation, &previous, &phase, &after, &complete, &active); err != nil {
+	if err := tx.QueryRow(ctx, `select generation,storage,definition,phase,after_key,complete,active from public.scope_cache_state where id=true`).Scan(
+		&generation, &previous, &definition, &phase, &after, &complete, &active); err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return false, err
 		}
@@ -113,8 +113,8 @@ func (w *ScopeCache) Pass(ctx context.Context) (worked bool, err error) {
 	if resets, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
 		return false, err
 	}
-	if previous != storage || len(resets) != 0 {
-		if _, err := tx.Exec(ctx, `update public.scope_cache_state set generation=generation+1,storage=$1,phase=0,after_key='',complete=false,active=0 where id=true`, storage); err != nil {
+	if previous != storage || definition != store.ScopeCacheManifest || len(resets) != 0 {
+		if _, err := tx.Exec(ctx, `update public.scope_cache_state set generation=generation+1,storage=$1,definition=$2,phase=0,after_key='',complete=false,active=0 where id=true`, storage, store.ScopeCacheManifest); err != nil {
 			return false, err
 		}
 		if _, err := tx.Exec(ctx, `delete from public.scope_cache_pending where id=any($1::bigint[])`, resets); err != nil {

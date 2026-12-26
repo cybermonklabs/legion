@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func scopeGrant(t *testing.T, f dynamicScopeFixture) {
@@ -331,6 +332,35 @@ func TestScopeProjectionResetRecoversWithoutRestart(t *testing.T) {
 	}
 }
 
+func TestAScopeDefinitionChangeCannotBeBlessedByRefill(t *testing.T) {
+	t.Parallel()
+	f := newDynamicScopeFixture(t)
+	tags := f.warm(t, f.document)
+	var original string
+	if err := f.server.database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.scope_cache_access_written()'::regprocedure)`).Scan(&original); err != nil {
+		t.Fatal(err)
+	}
+	scopeFunctionMutation(t, f, "public.scope_cache_access_written()",
+		"if tg_table_name = 'route_roster_session_projects' then",
+		"if tg_table_name='access_group_members' then return null; end if;\n  if tg_table_name = 'route_roster_session_projects' then")
+	scopeGrant(t, f)
+	f.requireChanged(t, tags, "")
+	worker := refs.ScopeCache{Pool: f.server.database.Pool}
+	if worked, err := worker.Pass(t.Context()); err != nil || worked {
+		t.Fatalf("refill accepted a changed definition: worked=%t error=%v", worked, err)
+	}
+	var ready bool
+	if err := f.server.database.Pool.QueryRow(t.Context(), store.ScopeCacheWith(`select `+store.ScopeCacheReadySQL)).Scan(&ready); err != nil {
+		t.Fatal(err)
+	}
+	if ready {
+		t.Fatal("changed definition left the projection trusted")
+	}
+	seedExec(t, f.server.database, "the authentic tracked function", original)
+	drainScopeCache(t, f.server.database)
+	f.warm(t, "")
+}
+
 func TestPendingScopeProofControlsObserveStaleResponses(t *testing.T) {
 	t.Parallel()
 	for _, fault:=range []string{"omit access fact","omit topology reach","retire root early","delete unrelated facts","omit temporal phase","reuse saved quoted scope"} {
@@ -338,31 +368,37 @@ func TestPendingScopeProofControlsObserveStaleResponses(t *testing.T) {
 	}
 }
 
-func scopeFunctionMutation(t *testing.T,f dynamicScopeFixture,signature,old,new string) {
+func scopeFunctionMutation(t *testing.T,f dynamicScopeFixture,signature,old,new string) string {
 	t.Helper()
 	var definition string
 	if err:=f.server.database.Pool.QueryRow(t.Context(),`select pg_get_functiondef($1::regprocedure)`,signature).Scan(&definition);err!=nil { t.Fatal(err) }
 	if !strings.Contains(definition,old) { t.Fatalf("mutation %s has no exact operand %q",signature,old) }
 	if _,err:=f.server.database.Pool.Exec(t.Context(),strings.Replace(definition,old,new,1));err!=nil { t.Fatal(err) }
+	var manifest string
+	if err := f.server.database.Pool.QueryRow(t.Context(), store.ScopeCacheManifestSQL).Scan(&manifest); err != nil {
+		t.Fatal(err)
+	}
+	return manifest
 }
 
 func pendingScopeControl(t *testing.T,fault string) {
 	t.Helper()
 	f:=newDynamicScopeFixture(t)
 	target:="/api/v1/issues/"+f.issue+"/comments"
+	manifest := ""
 	switch fault {
 	case "omit access fact":
-		scopeFunctionMutation(t,f,"public.scope_cache_access_written()","if tg_table_name = 'route_roster_session_projects' then","if tg_table_name='access_group_members' then return null; end if;\n  if tg_table_name = 'route_roster_session_projects' then")
+		manifest = scopeFunctionMutation(t,f,"public.scope_cache_access_written()","if tg_table_name = 'route_roster_session_projects' then","if tg_table_name='access_group_members' then return null; end if;\n  if tg_table_name = 'route_roster_session_projects' then")
 	case "omit topology reach":
 		pendingTopologyControl(t, f)
 		return
 	case "retire root early":
-		scopeFunctionMutation(t,f,"public.scope_cache_process(bigint,bigint,integer)","last_kind:=fact.after_kind;","delete from public.scope_cache_pending where id=p_id; return;\n  last_kind:=fact.after_kind;")
+		manifest = scopeFunctionMutation(t,f,"public.scope_cache_process(bigint,bigint,integer)","last_kind:=fact.after_kind;","delete from public.scope_cache_pending where id=p_id; return;\n  last_kind:=fact.after_kind;")
 	case "delete unrelated facts":
-		scopeFunctionMutation(t,f,"public.scope_cache_process(bigint,bigint,integer)","if fact.origin<>0 then","if fact.origin<>0 then if fact.origin=1 then delete from public.scope_cache_pending where id<>p_id; end if;")
+		manifest = scopeFunctionMutation(t,f,"public.scope_cache_process(bigint,bigint,integer)","if fact.origin<>0 then","if fact.origin<>0 then if fact.origin=1 then delete from public.scope_cache_pending where id<>p_id; end if;")
 	}
 	if fault=="omit access fact" || fault=="retire root early" || fault=="delete unrelated facts" {
-		drainScopeCache(t,f.server.database)
+		drainScopeCache(t,f.server.database,manifest)
 	}
 	if fault=="omit temporal phase" || fault=="reuse saved quoted scope" {
 		scopeGrant(t, f)
@@ -393,7 +429,7 @@ func pendingScopeControl(t *testing.T,fault string) {
 	}
 	scopeGrant(t,f)
 	if fault=="retire root early" || fault=="delete unrelated facts" {
-		drainScopeCache(t,f.server.database)
+		drainScopeCache(t,f.server.database,manifest)
 	}
 	response,_:=f.server.pollPath(t,"bob",target,tags[target])
 	if fault=="delete unrelated facts" {
