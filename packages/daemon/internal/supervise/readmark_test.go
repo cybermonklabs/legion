@@ -80,8 +80,8 @@ func TestARefusalAfterTheBoundStillTakesTheTaskBackUnread(t *testing.T) {
 	if after.ID != queued.ID {
 		t.Fatalf("pending id = %s after the late refusal, want the id the bound queued, %s", after.ID, queued.ID)
 	}
-	if budgets := h.claim().Budgets; budgets.PromptFailures != 1 {
-		t.Fatalf("prompt failures = %d after the late refusal, want the bound's one", budgets.PromptFailures)
+	if budgets := h.claim().Budgets; budgets != (Budgets{}) {
+		t.Fatalf("budgets = %+v after the late refusal, want the bound's charge ended by the answer", budgets)
 	}
 }
 
@@ -300,8 +300,8 @@ func TestAnAnswerToAGivenUpPromptNeitherMovesNorChargesTheTask(t *testing.T) {
 	if p := h.pending(); p.ID != resent.ID {
 		t.Fatalf("pending id = %s after the old prompt's refusal, want the send in flight's %s", p.ID, resent.ID)
 	}
-	if budgets := h.claim().Budgets; budgets.PromptFailures != 1 {
-		t.Fatalf("prompt failures = %d, want the one the bound charged", budgets.PromptFailures)
+	if budgets := h.claim().Budgets; budgets != (Budgets{}) {
+		t.Fatalf("budgets = %+v, want the bound's charge ended by the answer and nothing charged for it", budgets)
 	}
 }
 
@@ -381,7 +381,7 @@ func TestAGivenUpPromptsRefusalLeavesTheSendInFlightToItsOwnAnswer(t *testing.T)
 	if !h.armed(TimerTurn) {
 		t.Fatal("the next send's acknowledgement armed no wait for its turn")
 	}
-	h.wantBudgets(Budgets{PromptFailures: 1})
+	h.wantBudgets(Budgets{})
 }
 
 func TestAnOldRefusalHandledAfterTheNextSendsAcknowledgementLeavesItsMark(t *testing.T) {
@@ -497,7 +497,7 @@ func TestTheGivenUpPromptsRefusalEndsTheWaitTheShimsAnswerArmed(t *testing.T) {
 		t.Fatal("the wait the shim's answer armed for the refused prompt is still armed")
 	}
 	h.advance(testRPC)
-	h.wantBudgets(Budgets{PromptFailures: 1})
+	h.wantBudgets(Budgets{})
 
 	h.observe(runtime.Alive)
 	if sent := h.wantPrompts(base + 3)[base+2]; sent.DeliveryID != first.DeliveryID {
@@ -558,8 +558,8 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 		Error: "the model provider refused the request", ConnSequence: old}); err != nil {
 		t.Fatal(err)
 	}
-	if budgets := h.claim().Budgets; budgets.PromptFailures != 1 {
-		t.Fatalf("prompt failures = %d after the old process's refusal, want the one the wait charged", budgets.PromptFailures)
+	if budgets := h.claim().Budgets; budgets.PromptFailures != 0 {
+		t.Fatalf("prompt failures = %d after the old process's refusal, want the wait's charge ended by the answer", budgets.PromptFailures)
 	}
 
 	gated.release <- struct{}{}

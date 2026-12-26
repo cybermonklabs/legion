@@ -201,7 +201,7 @@ if [ "$BS_SHARD" = 1 ]; then
   bun e2e/browser-select-closure.ts "$W/res/closure.json" "${specs[@]}" > "$W/closure.log" 2>&1 || say "closure failed: $(tail -c 400 "$W/closure.log")"
 fi
 
-export BROWSERSELECT_OUT=$W/cov BROWSERSELECT_COVER_DIR=$W/gocover GOCOVERDIR=$W/goexit TEST_UNDECLARED_OUTPUTS_DIR=$W/out RUNNER_TEMP=$W/rt
+export BROWSERSELECT_OUT=$W/cov BROWSERSELECT_COVER_DIR=$W/gocover GOCOVERDIR=$W/goexit TEST_UNDECLARED_OUTPUTS_DIR=$W/out RUNNER_TEMP=$W/rt DISPATCH_E2E_CPU_BUDGET=4
 mkdir -p "$W/gocover" "$W/rt"
 if [ "$BS_STACK" = real ]; then
   suite=(--target $((900 + BS_SHARD)) real --split "$BS_SHARD/$BS_SHARDS" -- "${specs[@]}")

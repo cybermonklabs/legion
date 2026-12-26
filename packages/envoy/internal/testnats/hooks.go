@@ -85,6 +85,7 @@ type Event struct {
 	Recovering                                                      bool
 	Window, NewWindow                                               time.Duration
 	Remembered                                                      int
+	At                                                              time.Time
 }
 
 func (e Event) String() string {
@@ -265,6 +266,7 @@ func (h *Hooks) report(me *natsserver.MeasureEvent) {
 	var released []*Hold
 	h.mu.Lock()
 	e.N = len(h.events) + 1
+	e.At = time.Now()
 	for _, fail := range h.fails {
 		if fail.fired || !accepts(e, fail.point, fail.match) {
 			continue
@@ -402,7 +404,7 @@ func (h *Hooks) Hold(point Point, match ...Match) *Hold {
 	if ok, why := point.Exists(); !ok {
 		h.t.Fatalf("nats-server %s has no hold point %s: %s", natsserver.VERSION, point, why)
 	}
-	hold := &Hold{point: point, match: match, reached: make(chan struct{}), release: make(chan struct{})}
+	hold := &Hold{hooks: h, point: point, match: match, reached: make(chan struct{}), release: make(chan struct{})}
 	h.mu.Lock()
 	h.holds = append(h.holds, hold)
 	h.mu.Unlock()
@@ -411,6 +413,7 @@ func (h *Hooks) Hold(point Point, match ...Match) *Hold {
 }
 
 type Hold struct {
+	hooks     *Hooks
 	point     Point
 	match     []Match
 	reached   chan struct{}
@@ -443,11 +446,20 @@ func (hold *Hold) wasReached() bool {
 
 func (hold *Hold) Release() { hold.once.Do(func() { close(hold.release) }) }
 
-// Disarm takes back a hold, as Release does, and the test's end does not fail for it if it was
-// never reached: a writer that, by what it read, answers before it reaches the hold's point.
-func (hold *Hold) Disarm() {
+// Disarm takes back a hold the server has not reported reached, as Release does, and the test's
+// end does not fail for it: a writer that, by what it read, answers before it reaches the hold's
+// point. It answers whether the hold was reached, and leaves a reached hold as it was. It decides
+// under the hooks' lock, which a report holds while it marks a hold reached, so no report falls
+// between the look and the disarm.
+func (hold *Hold) Disarm() bool {
+	hold.hooks.mu.Lock()
+	defer hold.hooks.mu.Unlock()
+	if hold.fired {
+		return true
+	}
 	hold.disarmed.Store(true)
 	hold.Release()
+	return false
 }
 
 func (hold *Hold) Released() bool {

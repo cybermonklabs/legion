@@ -211,7 +211,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		paths := documents[route.Version]
 		name, method, pattern, shape := route.Method+" "+route.Pattern, route.Method, route.Pattern, route.Shape
-		for _, refusal := range shape.Refusals {
+		for _, refusal := range route.richRefusals(shape) {
 			status := fmt.Sprint(refusal.Status)
 			operation, _ := paths[pattern].(map[string]any)[strings.ToLower(method)].(map[string]any)
 			response, _ := operation["responses"].(map[string]any)[status].(map[string]any)

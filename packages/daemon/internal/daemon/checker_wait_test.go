@@ -626,15 +626,23 @@ func idleRigAwaitCopyWake(t *testing.T, wakes *nats.Subscription, session string
 	t.Helper()
 	event, ok := idleRigAgentWakeOf(t, wakes, session, copied)
 	if !ok {
-		t.Fatalf("the listener held %s for the consumer of %s, which it still read live, and no wake report keyed legion.wake.agent.%s.%s followed within %s",
-			what, session, session, copied.DedupeKey, idleRigHoldBound)
+		t.Fatalf("the listener held %s for the consumer of %s, which it still read live, and no agent wake under key %s followed within %s",
+			what, session, idleRigAgentWakeKey(session, copied), idleRigHoldBound)
 	}
 	return event
 }
 
+func idleRigAgentWakeKey(session string, item listenerwire.Envelope) string {
+	base := item.DedupeKey
+	if item.Source != "dispatch" {
+		base = "envoy.caller." + base
+	}
+	return "legion.wake.agent." + session + "." + base
+}
+
 func idleRigAgentWakeOf(t *testing.T, wakes *nats.Subscription, session string, item listenerwire.Envelope) (listenerwire.Envelope, bool) {
 	t.Helper()
-	key := "legion.wake.agent." + session + "." + item.DedupeKey
+	key := idleRigAgentWakeKey(session, item)
 	var event listenerwire.Envelope
 	came := testwait.Holds(min(idleRigHoldBound, testwait.Remaining(t)), testwait.Poll, func() bool {
 		msg, err := wakes.NextMsg(100 * time.Millisecond)

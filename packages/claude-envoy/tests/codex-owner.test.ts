@@ -474,7 +474,7 @@ describe("the owner of a codex process's Envoy session", () => {
       const directory = join(root, "c")
       await registerServer(directory, 101, "s101")
       const abort = new AbortController()
-      const table = probeOf({ 101: "s101", [process.pid]: "me" })
+      const table = probeOf({ 101: "s101", 303: "me" })
       let looks = 0
       const probe: ProcessProbe = {
         ...table,
@@ -487,7 +487,7 @@ describe("the owner of a codex process's Envoy session", () => {
       const state = () => `${looks} looks, published ${published.join(", ") || "nothing"}`
       const waited = waitForOwnership(
         directory,
-        process.pid,
+        303,
         "me",
         abort.signal,
         (entry) => published.push(entry.seq),

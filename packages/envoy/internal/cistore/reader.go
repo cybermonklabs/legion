@@ -21,11 +21,13 @@ import (
 type Reader struct {
 	bucket  bus.KeyValue
 	settler bool
+	clock   clock.Clock
 	maxAge  atomic.Int64
 }
 
 type readerOpts struct {
 	settler bool
+	clock   clock.Clock
 }
 
 type ReaderOption func(*readerOpts)
@@ -36,8 +38,18 @@ func WithSettlerLookup() ReaderOption {
 	}
 }
 
+// WithReaderClock sets the clock a settler lookup's key scan, bounded by RecordWait, is timed on,
+// clock.Real() by default and when c is nil.
+func WithReaderClock(c clock.Clock) ReaderOption {
+	return func(o *readerOpts) {
+		if c != nil {
+			o.clock = c
+		}
+	}
+}
+
 func OpenReader(conn *nats.Conn, js nats.JetStreamContext, opts ...ReaderOption) (*Reader, error) {
-	var o readerOpts
+	o := readerOpts{clock: clock.Real()}
 	for _, f := range opts {
 		f(&o)
 	}
@@ -45,7 +57,7 @@ func OpenReader(conn *nats.Conn, js nats.JetStreamContext, opts ...ReaderOption)
 	if err != nil {
 		return nil, err
 	}
-	return &Reader{bucket: bucket, settler: o.settler}, nil
+	return &Reader{bucket: bucket, settler: o.settler, clock: o.clock}, nil
 }
 
 type ClientReader struct {
@@ -128,7 +140,7 @@ func (r *Reader) Head(ctx context.Context, owner, repo, number, sha string) (Sta
 }
 
 func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
-	scanned, err := headKeys(ctx, clock.Real(), r.bucket, number, sha, Key(owner, repo, number, sha))
+	scanned, err := headKeys(ctx, r.clock, r.bucket, number, sha, Key(owner, repo, number, sha))
 	if err != nil || len(scanned) == 0 {
 		return State{}, false, err
 	}
@@ -178,6 +190,7 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 	}
 	merged := MergeStates(states...)
 	merged.ExpiresAt, merged.LastExpiresAt, merged.MultiKey = expiresAt, lastExpiresAt, len(states) > 1
+	merged.HeadRecords = states
 	return merged, true, nil
 }
 

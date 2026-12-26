@@ -133,7 +133,7 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 
 				sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 				machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
-					Role: role, State: supervise.StateQueued}, "")
+					Role: role, State: supervise.StateQueued})
 				if err != nil {
 					t.Fatalf("create the %s's claim: %v", role, err)
 				}

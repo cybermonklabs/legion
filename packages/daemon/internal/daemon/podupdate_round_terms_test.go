@@ -94,7 +94,7 @@ func TestThePodWentMessageStatesTheRestatedTerms(t *testing.T) {
 		t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
 	}
 	if want := "The reasons were: " + termsRestated + "."; !strings.Contains(messages[0], want) {
-		t.Errorf("the message on the issue does not say %q:\n%s", want, messages[0])
+		t.Errorf("the comment on the issue does not say %q:\n%s", want, messages[0])
 	}
 }
 
