@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -114,6 +115,7 @@ type anchorArtifactsRig struct {
 	documents                            *docs.Service
 	handler                              http.Handler
 	database                             *store.Store
+	deps                                 Deps
 	issue                                string
 	spec                                 string
 	document                             string
@@ -123,11 +125,11 @@ type anchorArtifactsRig struct {
 
 func newAnchorArtifactsRig(t *testing.T) *anchorArtifactsRig {
 	t.Helper()
-	documents, handler, database := browserDocumentService(t)
+	documents, handler, database, served := browserDocumentServer(t)
 	issue := createInteractionIssue(t, handler, "TEST", "The anchored comments' issue", anchorArtifactsSpec)
 	document := createProjectDocument(t, handler, "TEST", "Anchor notes", anchorArtifactsNotes)
 	rig := &anchorArtifactsRig{
-		documents: documents, handler: handler, database: database,
+		documents: documents, handler: handler, database: database, deps: served.deps,
 		issue: issue.Key, spec: issue.PrimaryArtifactID, document: document.ID,
 	}
 	rig.issueComment = createThreadComment(t, handler, issue.Key, map[string]any{
@@ -784,130 +786,215 @@ func databaseDeadlocks(t *testing.T, database *store.Store) int64 {
 	return counted
 }
 
+type commentFill struct {
+	function    string
+	owe         func(*testing.T, *store.Store)
+	state       string
+	finish      func(*testing.T, *store.Store)
+	requireKept func(*testing.T, *store.Store, string)
+}
+
+func commentFills() []commentFill {
+	return []commentFill{
+		{
+			function:    "comment_anchor_artifacts_fill_batch",
+			owe:         oweTheAnchorFill,
+			state:       `select id::text, (select count(*) from comment_anchor_artifacts) from comment_anchor_artifacts_fill`,
+			finish:      fillAnchorArtifacts,
+			requireKept: requireAnchorArtifactsKept,
+		},
+		{
+			function: "comment_scope_facts_fill_batch",
+			owe:      oweTheScopeFill,
+			state:    `select id::text, (select count(*) from comment_scope_facts) + (select count(*) from comment_scope_dependencies) from comment_scope_facts_fill`,
+			finish:   fillScopeFacts,
+			requireKept: func(t *testing.T, database *store.Store, _ string) {
+				t.Helper()
+				requireCommentHydrationRowsMatchWalk(t, database.Pool, true)
+			},
+		},
+	}
+}
+
+func oweTheScopeFill(t *testing.T, database *store.Store) {
+	t.Helper()
+	execAll(t, database.Pool, "owe the scope fill every comment",
+		`delete from comment_scope_facts`,
+		`delete from comment_scope_dependencies`,
+		`delete from comment_scope_facts_fill`,
+		`insert into comment_scope_facts_fill default values`)
+}
+
+func fillScopeFacts(t *testing.T, database *store.Store) {
+	t.Helper()
+	var owed int64
+	if err := database.Pool.QueryRow(testwait.Context(t), `
+		select count(*) from comments
+		where id > coalesce((select id from comment_scope_facts_fill), '00000000-0000-0000-0000-000000000000'::uuid)`).Scan(&owed); err != nil {
+		t.Fatalf("count the comments above the scope fill's cursor: %v", err)
+	}
+	if passed, err := database.FillCommentScopeFacts(testwait.Context(t)); err != nil || passed != owed {
+		t.Fatalf("fill comment_scope_facts as the boot does: passed %d comments, %v, want the %d above the cursor", passed, err, owed)
+	}
+	requireFillCursorEmpty(t, database, "comment_scope_facts_fill")
+}
+
 func TestTheCommentAnchorFillNeverQueuesBehindAnOverlappingSuggestionWrite(t *testing.T) {
 	t.Parallel()
-	rig := newAnchorArtifactsRig(t)
-	earlier := createThreadComment(t, rig.handler, rig.issue, map[string]any{
-		"body": "The narrower replacement.", "anchor": map[string]any{"artifact": "spec", "quote": "fox"},
-		"suggestion": map[string]string{"replace_with": "cat"},
-	}, "alice")
-	later := createThreadComment(t, rig.handler, rig.issue, map[string]any{
-		"body": "The overlapping replacement.", "anchor": map[string]any{"artifact": "spec", "quote": "brown fox"},
-		"suggestion": map[string]string{"replace_with": "brown dog"},
-	}, "alice")
-	const first = "00000000-0000-4000-8000-000000000001"
-	insertCommentAsBaseWithID(t, rig.database.Pool, first, rig.issue, storedAnchor(t, rig.spec, "quick", ""))
-	oweTheAnchorFill(t, rig.database)
-	reached, release := make(chan struct{}), make(chan struct{})
-	var reachedOnce sync.Once
-	let := sync.OnceFunc(func() { close(release) })
-	defer let()
-	request := newDispatchRequest(t, http.MethodPost, "/api/v1/comments/"+later.ID+"/accept", nil, "alice")
-	request = request.WithContext(store.WithBeforeCommit(request.Context(), func(ctx context.Context, tx pgx.Tx) error {
-		var orphaned bool
-		if err := tx.QueryRow(ctx, `select coalesce((anchor->>'orphaned')::boolean, false) from comments where id = $1`, earlier.ID).Scan(&orphaned); err != nil {
-			return err
-		}
-		if !orphaned {
-			return nil
-		}
-		reachedOnce.Do(func() { close(reached) })
-		select {
-		case <-release:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}))
-	written := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response := httptest.NewRecorder()
-		rig.handler.ServeHTTP(response, request)
-		written <- response
-	}()
-	testwait.Receive(t, "the actual overlapping suggestion writer before its commit", reached)
-	ctx, cancel := context.WithCancel(testwait.Context(t))
-	defer cancel()
-	conn, err := rig.database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
+	for _, fill := range commentFills() {
+		t.Run(fill.function, func(t *testing.T) {
+			t.Parallel()
+			rig := newAnchorArtifactsRig(t)
+			earlier := createThreadComment(t, rig.handler, rig.issue, map[string]any{
+				"body": "The narrower replacement.", "anchor": map[string]any{"artifact": "spec", "quote": "fox"},
+				"suggestion": map[string]string{"replace_with": "cat"},
+			}, "alice")
+			later := createThreadComment(t, rig.handler, rig.issue, map[string]any{
+				"body": "The overlapping replacement.", "anchor": map[string]any{"artifact": "spec", "quote": "brown fox"},
+				"suggestion": map[string]string{"replace_with": "brown dog"},
+			}, "alice")
+			const first = "00000000-0000-4000-8000-000000000001"
+			insertCommentAsBaseWithID(t, rig.database.Pool, first, rig.issue, storedAnchor(t, rig.spec, "quick", ""))
+			fill.owe(t, rig.database)
+			reached, release := make(chan struct{}), make(chan struct{})
+			var reachedOnce sync.Once
+			let := sync.OnceFunc(func() { close(release) })
+			request := newDispatchRequest(t, http.MethodPost, "/api/v1/comments/"+later.ID+"/accept", nil, "alice")
+			request = request.WithContext(store.WithBeforeCommit(request.Context(), func(ctx context.Context, tx pgx.Tx) error {
+				var orphaned bool
+				if err := tx.QueryRow(ctx, `select coalesce((anchor->>'orphaned')::boolean, false) from comments where id = $1`, earlier.ID).Scan(&orphaned); err != nil {
+					return err
+				}
+				if !orphaned {
+					return nil
+				}
+				reachedOnce.Do(func() { close(reached) })
+				select {
+				case <-release:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}))
+			written := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				defer close(written)
+				response := httptest.NewRecorder()
+				rig.handler.ServeHTTP(response, request)
+				written <- response
+			}()
+			testcleanup.Add(t, func() {
+				let()
+				testwait.ReceiveInCleanup(t, "the overlapping suggestion writer to return", written)
+			})
+			testwait.Receive(t, "the actual overlapping suggestion writer before its commit", reached)
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			conn, err := rig.database.Pool.Acquire(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			filled := make(chan error, 1)
+			go func() {
+				defer close(filled)
+				var taken int
+				filled <- conn.QueryRow(ctx, `select `+fill.function+`(100000)`).Scan(&taken)
+			}()
+			testcleanup.Add(t, func() {
+				cancel()
+				testwait.ReceiveInCleanup(t, "the fill batch to return before its connection goes back", filled)
+				conn.Release()
+			})
+			var fillErr error
+			testwait.Until(t, "the fill to refuse the busy source batch without queuing", func() (bool, bool) {
+				select {
+				case fillErr = <-filled:
+					return true, true
+				default:
+				}
+				var queued bool
+				if err := rig.database.Pool.QueryRow(testwait.Context(t),
+					`select cardinality(pg_blocking_pids($1)) > 0`, conn.Conn().PgConn().PID()).Scan(&queued); err != nil {
+					t.Fatal(err)
+				}
+				if queued {
+					t.Error("the comment-source fill queued a blocking row lock behind the overlapping suggestion writer")
+					cancel()
+					fillErr = testwait.Receive(t, "the cancelled queued fill batch", filled)
+					return false, true
+				}
+				return false, false
+			})
+			var refused *pgconn.PgError
+			if !errors.As(fillErr, &refused) || refused.Code != "55P03" {
+				t.Errorf("busy fill batch returned %v, want NOWAIT refusal 55P03", fillErr)
+			}
+			var cursor *string
+			var kept int
+			if err := rig.database.Pool.QueryRow(testwait.Context(t), fill.state).Scan(&cursor, &kept); err != nil {
+				t.Fatal(err)
+			}
+			if cursor != nil || kept != 0 {
+				t.Errorf("an aborted batch advanced its cursor to %v or wrote %d rows, want an unchanged empty projection and null cursor", cursor, kept)
+			}
+			let()
+			wantStatus(t, "accept the overlapping suggestion beside the refused fill", testwait.Receive(t, "the overlapping suggestion's answer", written), http.StatusOK)
+			fill.finish(t, rig.database)
+			fill.requireKept(t, rig.database, "the refused batch's retry after the overlapping suggestion committed")
+		})
 	}
-	defer conn.Release()
-	filled := make(chan error, 1)
-	go func() {
-		var taken int
-		filled <- conn.QueryRow(ctx, `select comment_anchor_artifacts_fill_batch(100000)`).Scan(&taken)
-	}()
-	var fillErr error
-	testwait.Until(t, "the fill to refuse the busy source batch without queuing", func() (bool, bool) {
-		select {
-		case fillErr = <-filled:
-			return true, true
-		default:
-		}
-		var queued bool
-		if err := rig.database.Pool.QueryRow(testwait.Context(t),
-			`select cardinality(pg_blocking_pids($1)) > 0`, conn.Conn().PgConn().PID()).Scan(&queued); err != nil {
-			t.Fatal(err)
-		}
-		if queued {
-			t.Error("the comment-source fill queued a blocking row lock behind the overlapping suggestion writer")
-			cancel()
-			fillErr = testwait.Receive(t, "the cancelled queued fill batch", filled)
-			return false, true
-		}
-		return false, false
-	})
-	var refused *pgconn.PgError
-	if !errors.As(fillErr, &refused) || refused.Code != "55P03" {
-		t.Errorf("busy fill batch returned %v, want NOWAIT refusal 55P03", fillErr)
-	}
-	var cursor *string
-	var kept int
-	if err := rig.database.Pool.QueryRow(testwait.Context(t),
-		`select id::text, (select count(*) from comment_anchor_artifacts) from comment_anchor_artifacts_fill`).Scan(&cursor, &kept); err != nil {
-		t.Fatal(err)
-	}
-	if cursor != nil || kept != 0 {
-		t.Errorf("an aborted batch advanced its cursor to %v or wrote %d rows, want an unchanged empty projection and null cursor", cursor, kept)
-	}
-	let()
-	wantStatus(t, "accept the overlapping suggestion beside the refused fill", testwait.Receive(t, "the overlapping suggestion's answer", written), http.StatusOK)
-	fillAnchorArtifacts(t, rig.database)
-	requireAnchorArtifactsKept(t, rig.database, "the refused batch's retry after the overlapping suggestion committed")
 }
 
 func TestAnOverlappingSuggestionWaitsForOneCompleteCommentAnchorFillBatch(t *testing.T) {
 	t.Parallel()
-	rig := newAnchorArtifactsRig(t)
-	earlier := createThreadComment(t, rig.handler, rig.issue, map[string]any{
-		"body": "The narrower replacement.", "anchor": map[string]any{"artifact": "spec", "quote": "fox"},
-		"suggestion": map[string]string{"replace_with": "cat"},
-	}, "alice")
-	later := createThreadComment(t, rig.handler, rig.issue, map[string]any{
-		"body": "The overlapping replacement.", "anchor": map[string]any{"artifact": "spec", "quote": "brown fox"},
-		"suggestion": map[string]string{"replace_with": "brown dog"},
-	}, "alice")
-	oweTheAnchorFill(t, rig.database)
-	batch := beginRowTx(t, rig.database)
-	var taken int
-	if err := batch.QueryRow(testwait.Context(t), `select comment_anchor_artifacts_fill_batch(100000)`).Scan(&taken); err != nil || taken < 2 {
-		t.Fatalf("take the fill's complete source batch: %d, %v", taken, err)
+	for _, fill := range commentFills() {
+		t.Run(fill.function, func(t *testing.T) {
+			t.Parallel()
+			rig := newAnchorArtifactsRig(t)
+			earlier := createThreadComment(t, rig.handler, rig.issue, map[string]any{
+				"body": "The narrower replacement.", "anchor": map[string]any{"artifact": "spec", "quote": "fox"},
+				"suggestion": map[string]string{"replace_with": "cat"},
+			}, "alice")
+			later := createThreadComment(t, rig.handler, rig.issue, map[string]any{
+				"body": "The overlapping replacement.", "anchor": map[string]any{"artifact": "spec", "quote": "brown fox"},
+				"suggestion": map[string]string{"replace_with": "brown dog"},
+			}, "alice")
+			acceptHandler, acceptPID := oneConnectionHandler(t, rig.deps)
+			fill.owe(t, rig.database)
+			batch := beginRowTx(t, rig.database)
+			var taken int
+			if err := batch.QueryRow(testwait.Context(t), `select `+fill.function+`(100000)`).Scan(&taken); err != nil || taken < 2 {
+				t.Fatalf("take the fill's complete source batch: %d, %v", taken, err)
+			}
+			written := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				defer close(written)
+				written <- dispatchRequest(t, acceptHandler, http.MethodPost, "/api/v1/comments/"+later.ID+"/accept", nil, "alice")
+			}()
+			testcleanup.Add(t, func() {
+				_ = batch.Rollback(context.Background())
+				testwait.ReceiveInCleanup(t, "the overlapping suggestion writer to return", written)
+			})
+			if response, early := storetest.WaitForQueuedBehind(t, batch, acceptPID, written); early {
+				t.Fatalf("the serving suggestion answered %d before waiting for the fill: %s", response.Code, response.Body.String())
+			}
+			var onSourceRow bool
+			if err := batch.QueryRow(testwait.Context(t), `select exists (
+				select 1 from pg_locks
+				where pid = $1 and not granted and locktype = 'transactionid' and pg_backend_pid() = any(pg_blocking_pids(pid))
+			)`, acceptPID).Scan(&onSourceRow); err != nil || !onSourceRow {
+				t.Fatalf("the overlapping suggestion waits for a source row the batch holds = %t, %v, want true, not an advisory guard alone", onSourceRow, err)
+			}
+			commitTx(t, batch, "the complete fill batch that the serving suggestion writer waits behind")
+			wantStatus(t, "accept the overlapping suggestion after the fill's one batch",
+				testwait.Receive(t, "the overlapping suggestion's answer after the fill committed", written), http.StatusOK)
+			read := readThreadComment(t, rig.handler, earlier.ID)
+			if read.Anchor == nil || !read.Anchor.Orphaned {
+				t.Fatalf("the overlapping suggestion left the narrower anchor %#v, want it orphaned", read.Anchor)
+			}
+			fill.finish(t, rig.database)
+			fill.requireKept(t, rig.database, "the fill-first lock order with the actual overlapping suggestion writer")
+		})
 	}
-	written := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		written <- dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+later.ID+"/accept", nil, "alice")
-	}()
-	storetest.WaitForLockWaiters(t, batch, 1)
-	commitTx(t, batch, "the complete fill batch that the serving suggestion writer waits behind")
-	wantStatus(t, "accept the overlapping suggestion after the fill's one batch",
-		testwait.Receive(t, "the overlapping suggestion's answer after the fill committed", written), http.StatusOK)
-	read := readThreadComment(t, rig.handler, earlier.ID)
-	if read.Anchor == nil || !read.Anchor.Orphaned {
-		t.Fatalf("the overlapping suggestion left the narrower anchor %#v, want it orphaned", read.Anchor)
-	}
-	fillAnchorArtifacts(t, rig.database)
-	requireAnchorArtifactsKept(t, rig.database, "the fill-first lock order with the actual overlapping suggestion writer")
 }
 
 func TestTheCommentAnchorFillCannotMakeAnOverlappingSuggestionTheDeadlockVictim(t *testing.T) {
@@ -935,6 +1022,7 @@ func TestTheCommentAnchorFillCannotMakeAnOverlappingSuggestionTheDeadlockVictim(
 	insertCommentAsBaseWithID(t, rig.database.Pool, gateID, rig.issue, storedAnchor(t, rig.spec, "quick", ""))
 	execNamed(t, rig.database.Pool, "keep the gate comment outside the open-anchor refresh", `update comments set resolved = true where id = $1`, gateID)
 	oweTheAnchorFill(t, rig.database)
+	acceptHandler, acceptPID := oneConnectionHandler(t, rig.deps)
 	gate := beginRowTx(t, rig.database)
 	execNamed(t, gate, "hold the row between the two suggestions", `select 1 from comments where id = $1 for update`, gateID)
 	ctx := testwait.Context(t)
@@ -966,7 +1054,7 @@ func TestTheCommentAnchorFillCannotMakeAnOverlappingSuggestionTheDeadlockVictim(
 	})
 	written := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		written <- dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+accepted.ID+"/accept", nil, "alice")
+		written <- dispatchRequest(t, acceptHandler, http.MethodPost, "/api/v1/comments/"+accepted.ID+"/accept", nil, "alice")
 	}()
 	var response *httptest.ResponseRecorder
 	if finished {
@@ -976,19 +1064,9 @@ func TestTheCommentAnchorFillCannotMakeAnOverlappingSuggestionTheDeadlockVictim(
 		}
 		response = testwait.Receive(t, "the overlapping suggestion while the middle row remains held", written)
 	} else {
-		testwait.Until(t, "the actual overlapping suggestion writer to wait for the accepted comment the fill holds", func() (int, bool) {
-			select {
-			case response = <-written:
-				t.Fatalf("the serving suggestion answered %d before waiting for the fill: %s", response.Code, response.Body.String())
-			default:
-			}
-			var queued int
-			if err := rig.database.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
-				where datname = current_database() and $1::integer = any(pg_blocking_pids(pid))`, fillPID).Scan(&queued); err != nil {
-				t.Fatal(err)
-			}
-			return queued, queued > 0
-		})
+		if answer, early := storetest.WaitForQueuedBehindBackend(t, rig.database, fillPID, acceptPID, written); early {
+			t.Fatalf("the serving suggestion answered %d before waiting for the fill: %s", answer.Code, answer.Body.String())
+		}
 	}
 	if err := gate.Rollback(ctx); err != nil {
 		t.Fatal(err)

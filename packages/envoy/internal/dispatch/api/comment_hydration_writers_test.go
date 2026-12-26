@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 
@@ -11,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -509,6 +512,398 @@ func TestAnEarlyDeferredEventAndLaterScopeEventNeverReverseOwnersAfterFirstRaise
 			requireMovedValidator(t, handler, targetOne, etagOne, "early deferred event + later scope on one")
 			requireMovedValidator(t, handler, targetTwo, etagTwo, "early deferred event + later scope on two")
 			wantStatus(t, "read final cold list", dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+two.Key+"/comments?limit=1&offset=1", nil, "alice"), http.StatusOK)
+		})
+	}
+}
+
+func commentHydrationRaceIDs(t *testing.T, db *store.Store, count int, excluded ...string) []string {
+	t.Helper()
+	var ids []string
+	if err := db.Pool.QueryRow(testwait.Context(t), `
+		with candidates as (
+			select ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid as id
+			from generate_series(1, 2048) n
+		), striped as (
+			select id, (hashtextextended('comment/' || id::text, 0) & 255)::integer as stripe from candidates
+		), distinct_stripes as (
+			select distinct on (stripe) id, stripe from striped
+			where stripe <> all(array(select (hashtextextended(named.identity, 0) & 255)::integer from unnest($2::text[]) named(identity)))
+			order by stripe, id
+		)
+		select array(select id::text from distinct_stripes order by stripe limit $1)`, count, excluded).Scan(&ids); err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != count {
+		t.Fatalf("found %d distinct comment guard stripes, want %d", len(ids), count)
+	}
+	return ids
+}
+
+func waitForCommentHydrationGuard(t *testing.T, holder, waiter pgx.Tx, identity string, call func(context.Context) error) <-chan error {
+	t.Helper()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	answered := make(chan error, 1)
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		answered <- call(ctx)
+	}()
+	testcleanup.Add(t, func() {
+		_ = holder.Rollback(context.Background())
+		cancel()
+		testwait.Receive(t, "the waiting comment hydration call to return before its transaction ends", returned)
+	})
+	pid := waiter.Conn().PgConn().PID()
+	if answer, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
+		t.Fatalf("comment hydration returned %v without waiting for %s", answer, identity)
+	}
+	var advisory bool
+	if err := holder.QueryRow(ctx, `select exists (
+		select 1 from pg_locks
+		where pid = $1 and not granted and locktype = 'advisory' and objsubid = 2
+			and database = (select oid from pg_database where datname = current_database())
+			and classid = hashtext('dispatch-comment-hydration')::oid
+			and objid = ((hashtextextended($2::text, 0) & 255)::integer)::oid
+			and pg_backend_pid() = any(pg_blocking_pids(pid))
+	)`, pid, identity).Scan(&advisory); err != nil {
+		t.Fatal(err)
+	}
+	if !advisory {
+		waits, err := storetest.LockWaitsOf(ctx, holder, pid)
+		t.Fatalf("comment hydration waits for %s (%v), not the advisory guard of %s", waits, err, identity)
+	}
+	return answered
+}
+
+func requireCommentHydrationScope(t *testing.T, q store.Queryer, id, document, author string, dependencies ...string) {
+	t.Helper()
+	var actualDocument string
+	var ordinary, sameAuthor bool
+	var actualDependencies []string
+	if err := q.QueryRow(testwait.Context(t), `select coalesce(document_id::text, ''),
+		coalesce(author_key, 'null'::jsonb) = $2::jsonb,
+		not blocked and edited_at is null and deleted_at is null and deleted_by is null and status_projects = '{}'::text[],
+		array(select dependency from comment_scope_dependencies where comment_id = $1::uuid order by dependency)
+		from comment_scope_facts where comment_id = $1::uuid`, id, author).Scan(
+		&actualDocument, &sameAuthor, &ordinary, &actualDependencies); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(dependencies)
+	if actualDocument != document || !sameAuthor || !ordinary || !slices.Equal(actualDependencies, dependencies) {
+		t.Fatalf("comment %s: document=%s, author matches %s=%t, ordinary fields=%t, dependencies=%q; want document=%s, dependencies=%q",
+			id, actualDocument, author, sameAuthor, ordinary, actualDependencies, document, dependencies)
+	}
+}
+
+func requireCommentHydrationRowsMatchWalk(t *testing.T, q store.Queryer, match bool) {
+	t.Helper()
+	var facts, dependencies []string
+	if err := q.QueryRow(testwait.Context(t), `
+		with walked as materialized (
+			select distinct on (w.start_id) w.* from comment_scope_walk(array(select id from comments)) w
+			order by w.start_id, w.depth desc
+		), live_facts as (
+			select c.id as comment_id, w.document_id, w.author_key, w.blocked, c.edited_at, c.deleted_at, c.deleted_by,
+				case when c.author->>'kind' = 'system' and c.author->>'id' = 'parent-status-rule'
+					then comment_scope_status_projects(c.body) else '{}'::text[] end as status_projects
+			from comments c join walked w on w.start_id = c.id
+		), live_dependencies as (
+			select distinct w.start_id as comment_id, d.dependency from walked w
+			cross join lateral unnest(w.dependencies || comment_hydration_quote_dependencies(w.start_id)) d(dependency)
+		), fact_differences as (
+			(select * from live_facts except select * from comment_scope_facts)
+			union all
+			(select * from comment_scope_facts except select * from live_facts)
+		), dependency_differences as (
+			(select * from live_dependencies except select * from comment_scope_dependencies)
+			union all
+			(select * from comment_scope_dependencies except select * from live_dependencies)
+		)
+		select array(select row_to_json(f)::text from fact_differences f),
+			array(select row_to_json(d)::text from dependency_differences d)`).Scan(&facts, &dependencies); err != nil {
+		t.Fatal(err)
+	}
+	if (len(facts) == 0) != match || (len(dependencies) == 0) != match {
+		t.Fatalf("stored rows match the live walk: facts=%t, dependencies=%t, want both=%t\nfact differences: %q\ndependency differences: %q",
+			len(facts) == 0, len(dependencies) == 0, match, facts, dependencies)
+	}
+}
+
+func TestCommentHydrationRediscoversMovedRootAndNewReplyAfterAdvisoryWaitInBothOrders(t *testing.T) {
+	t.Parallel()
+	for _, moveFirst := range []bool{true, false} {
+		t.Run(map[bool]string{true: "move-first", false: "reply-first"}[moveFirst], func(t *testing.T) {
+			t.Parallel()
+			_, handler, db, served := browserDocumentServer(t)
+			issue := createInteractionIssue(t, handler, "GUARDGROW", "A root gains an ancestor", "The spec.\n")
+			notes := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "The new root's document.\n").Artifact
+			ids := commentHydrationRaceIDs(t, db, 3, "spec/"+issue.Key, "artifact/"+issue.PrimaryArtifactID, "artifact/"+notes.ID)
+			root, ancestor, child := ids[0], ids[1], ids[2]
+			execNamed(t, db.Pool, "seed two separate roots", `insert into comments(id, issue_key, author, body, anchor) values
+				($1, $3, '{"kind":"user","id":"alice"}', 'R.', null),
+				($2, $3, '{"kind":"user","id":"alice"}', 'G.', jsonb_build_object('artifact_id', $4::text))`,
+				root, ancestor, issue.Key, notes.ID)
+			move := func(tx pgx.Tx) {
+				execNamed(t, tx, "move R below G", `update comments set reply_to = $2 where id = $1`, root, ancestor)
+			}
+			reply := func(tx pgx.Tx) {
+				execNamed(t, tx, "insert a reply below R", `insert into comments(id, issue_key, author, body, reply_to)
+					values($1, $2, '{"kind":"user","id":"alice"}', 'The new reply.', $3)`, child, issue.Key, root)
+			}
+			first, second := beginRowTx(t, db), beginRowTx(t, db)
+			if moveFirst {
+				move(first)
+				immediately(t, first)
+				reply(second)
+			} else {
+				reply(first)
+				immediately(t, first)
+				move(second)
+			}
+			answered := waitForCommentHydrationGuard(t, first, second, "comment/"+root, func(ctx context.Context) error {
+				_, err := second.Exec(ctx, `set constraints all immediate`)
+				return err
+			})
+			commitTx(t, first, "the already-settled first root/reply writer")
+			if err := testwait.Receive(t, "the root/reply settlement after its advisory wait", answered); err != nil {
+				t.Fatal(err)
+			}
+			var parent string
+			var discoveredAncestor, discoveredChild bool
+			if err := second.QueryRow(testwait.Context(t), `select reply_to::text,
+				exists(select 1 from pg_temp.comment_hydration_identities where identity = 'comment/' || $2::text),
+				exists(select 1 from pg_temp.comment_hydration_affected where id = $3::uuid)
+				from comments where id = $1::uuid`, root, ancestor, child).Scan(
+				&parent, &discoveredAncestor, &discoveredChild); err != nil {
+				t.Fatal(err)
+			}
+			if parent != ancestor || !discoveredAncestor || !discoveredChild {
+				t.Fatalf("fresh discovery: R parent=%s, G guarded=%t, child affected=%t; want parent=%s and both true",
+					parent, discoveredAncestor, discoveredChild, ancestor)
+			}
+			requireCommentHydrationScope(t, second, ancestor, notes.ID, "null", "comment/"+ancestor)
+			requireCommentHydrationScope(t, second, root, notes.ID, "null", "comment/"+root, "comment/"+ancestor)
+			requireCommentHydrationScope(t, second, child, notes.ID, "null", "comment/"+child, "comment/"+root, "comment/"+ancestor)
+			requireCommentHydrationRowsMatchWalk(t, second, true)
+			commitTx(t, second, "the root/reply writer that rediscovered after waiting")
+			requireCommentHydrationRowsMatchWalk(t, db.Pool, true)
+			requirePagedCommentHydrationLive(t, served, issueOwner(issue.Key), "overlapping root move and reply")
+		})
+	}
+}
+
+func TestCommentHydrationRediscoversAnAskDependentPublishedDuringAdvisoryWait(t *testing.T) {
+	t.Parallel()
+	for _, firstDiscoveryOnly := range []bool{false, true} {
+		t.Run(map[bool]string{false: "rediscover", true: "first-discovery-only-control"}[firstDiscoveryOnly], func(t *testing.T) {
+			t.Parallel()
+			_, handler, db, served := browserDocumentServer(t)
+			issue := createInteractionIssue(t, handler, "ASKGROW", "An ask gains a dependent", "The old document.\n")
+			notes := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "The new document.\n").Artifact
+			ask := uuid.NewString()
+			child := commentHydrationRaceIDs(t, db, 1, "ask/"+ask, "spec/"+issue.Key, "artifact/"+notes.ID)[0]
+			execNamed(t, db.Pool, "seed an unanchored ask", `insert into asks(id, issue_key, author, question)
+				values($1, $2, '{"kind":"user","id":"alice"}', 'Which document?')`, ask, issue.Key)
+			if firstDiscoveryOnly {
+				execNamed(t, db.Pool, "accept the first discovery only in this isolated database", `
+					do $$
+					declare
+						definition text;
+					begin
+						select replace(pg_get_functiondef('public.comment_hydration_acquire(boolean)'::regprocedure),
+							'perform public.comment_hydration_discover(exclusive_facts);',
+							'if cardinality(held_stripes) = 0 then perform public.comment_hydration_discover(exclusive_facts); end if;')
+							into definition;
+						execute definition;
+					end $$`)
+			}
+			publisher, anchorWriter := beginRowTx(t, db), beginRowTx(t, db)
+			execNamed(t, publisher, "publish Y on K without committing", `insert into comments(id, issue_key, author, body, ask_id)
+				values($1, $2, '{"kind":"user","id":"alice"}', 'Y on K.', $3)`, child, issue.Key, ask)
+			immediately(t, publisher)
+			requireCommentHydrationScope(t, publisher, child, issue.PrimaryArtifactID, "null", "comment/"+child, "ask/"+ask, "spec/"+issue.Key)
+			execNamed(t, anchorWriter, "anchor K while Y remains unpublished", `update asks
+				set anchor = jsonb_build_object('artifact_id', $2::text) where id = $1`, ask, notes.ID)
+			answered := waitForCommentHydrationGuard(t, publisher, anchorWriter, "ask/"+ask, func(ctx context.Context) error {
+				_, err := anchorWriter.Exec(ctx, `set constraints all immediate`)
+				return err
+			})
+			commitTx(t, publisher, "Y, whose dependency was invisible to the anchor writer's first discovery")
+			if err := testwait.Receive(t, "the ask anchor settlement after Y commits", answered); err != nil {
+				t.Fatal(err)
+			}
+			var discovered bool
+			if err := anchorWriter.QueryRow(testwait.Context(t), `select exists(
+				select 1 from pg_temp.comment_hydration_affected where id = $1::uuid)`, child).Scan(&discovered); err != nil {
+				t.Fatal(err)
+			}
+			if discovered == firstDiscoveryOnly {
+				t.Fatalf("Y affected after the advisory wait=%t, first-discovery-only control=%t", discovered, firstDiscoveryOnly)
+			}
+			commitTx(t, anchorWriter, "the ask anchor writer")
+			var liveDocument string
+			var liveDependencies []string
+			if err := db.Pool.QueryRow(testwait.Context(t), `select document_id::text, dependencies
+				from comment_scope_walk(array[$1::uuid]) order by depth desc limit 1`, child).Scan(&liveDocument, &liveDependencies); err != nil {
+				t.Fatal(err)
+			}
+			wantDependencies := []string{"ask/" + ask, "comment/" + child}
+			slices.Sort(liveDependencies)
+			if liveDocument != notes.ID || !slices.Equal(liveDependencies, wantDependencies) {
+				t.Fatalf("fresh Y scope=%s %q, want document=%s dependencies=%q", liveDocument, liveDependencies, notes.ID, wantDependencies)
+			}
+			if firstDiscoveryOnly {
+				requireCommentHydrationScope(t, db.Pool, child, issue.PrimaryArtifactID, "null", "comment/"+child, "ask/"+ask, "spec/"+issue.Key)
+			} else {
+				requireCommentHydrationScope(t, db.Pool, child, notes.ID, "null", "comment/"+child, "ask/"+ask)
+				requirePagedCommentHydrationLive(t, served, issueOwner(issue.Key), "an ask dependent published during the guard wait")
+			}
+			requireCommentHydrationRowsMatchWalk(t, db.Pool, !firstDiscoveryOnly)
+		})
+	}
+}
+
+func TestCommentHydrationIntermediateAncestorChangesOverlapDescendantSettlementInBothOrders(t *testing.T) {
+	t.Parallel()
+	for _, change := range []string{"anchor", "visibility"} {
+		for _, ancestorFirst := range []bool{true, false} {
+			t.Run(change+"/"+map[bool]string{true: "ancestor-first", false: "descendant-first"}[ancestorFirst], func(t *testing.T) {
+				t.Parallel()
+				_, handler, db, served := browserDocumentServer(t)
+				issue := createInteractionIssue(t, handler, "MIDRACE", "An intermediate ancestor changes", "The root's spec.\n")
+				notes := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "M's document.\n").Artifact
+				ids := commentHydrationRaceIDs(t, db, 3, "spec/"+issue.Key, "artifact/"+issue.PrimaryArtifactID, "artifact/"+notes.ID)
+				root, middle, child := ids[0], ids[1], ids[2]
+				execNamed(t, db.Pool, "seed R and its distinct child M", `insert into comments(id, issue_key, author, body, reply_to) values
+					($1, $3, '{"kind":"user","id":"alice"}', 'R.', null),
+					($2, $3, '{"kind":"user","id":"alice"}', 'M.', $1)`, root, middle, issue.Key)
+				execNamed(t, db.Pool, "seed M's project visibility", `insert into graph_nodes(kind, id, supertag, visibility, state, made_at, made_by, source_event)
+					values('comment', $1, 'comment', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)`, middle)
+				ancestorWrite := func(tx pgx.Tx) {
+					if change == "anchor" {
+						execNamed(t, tx, "anchor M, not R", `update comments set anchor = jsonb_build_object('artifact_id', $2::text) where id = $1`, middle, notes.ID)
+					} else {
+						execNamed(t, tx, "reserve M, not R", `update graph_nodes set visibility = 'author' where kind = 'comment' and id = $1`, middle)
+					}
+				}
+				descendantWrite := func(tx pgx.Tx) {
+					execNamed(t, tx, "insert a descendant below M", `insert into comments(id, issue_key, author, body, reply_to)
+						values($1, $2, '{"kind":"user","id":"bob"}', 'Below M.', $3)`, child, issue.Key, middle)
+				}
+				first, second := beginRowTx(t, db), beginRowTx(t, db)
+				if ancestorFirst {
+					ancestorWrite(first)
+					immediately(t, first)
+					descendantWrite(second)
+				} else {
+					descendantWrite(first)
+					immediately(t, first)
+					ancestorWrite(second)
+				}
+				answered := waitForCommentHydrationGuard(t, first, second, "comment/"+middle, func(ctx context.Context) error {
+					_, err := second.Exec(ctx, `set constraints all immediate`)
+					return err
+				})
+				commitTx(t, first, "the settled first intermediate/descendant writer")
+				if err := testwait.Receive(t, "the intermediate/descendant settlement after its guard wait", answered); err != nil {
+					t.Fatal(err)
+				}
+				commitTx(t, second, "the second intermediate/descendant writer")
+				requireCommentHydrationScope(t, db.Pool, root, issue.PrimaryArtifactID, "null", "comment/"+root, "spec/"+issue.Key)
+				if change == "anchor" {
+					requireCommentHydrationScope(t, db.Pool, middle, notes.ID, "null", "comment/"+middle)
+					requireCommentHydrationScope(t, db.Pool, child, notes.ID, "null", "comment/"+child, "comment/"+middle)
+				} else {
+					const alice = `{"kind":"person","id":"alice"}`
+					requireCommentHydrationScope(t, db.Pool, middle, issue.PrimaryArtifactID, alice, "comment/"+middle, "comment/"+root, "spec/"+issue.Key)
+					requireCommentHydrationScope(t, db.Pool, child, issue.PrimaryArtifactID, alice, "comment/"+child, "comment/"+middle, "comment/"+root, "spec/"+issue.Key)
+				}
+				requireCommentHydrationRowsMatchWalk(t, db.Pool, true)
+				requirePagedCommentHydrationLive(t, served, issueOwner(issue.Key), "overlapping intermediate "+change+" and descendant insertion")
+			})
+		}
+	}
+}
+
+func TestNonemptyCommentScopeFillAndRelatedAncestorWriterWaitOnAdvisoryGuardsInBothOrders(t *testing.T) {
+	t.Parallel()
+	for _, fillFirst := range []bool{true, false} {
+		t.Run(map[bool]string{true: "fill-first", false: "writer-first"}[fillFirst], func(t *testing.T) {
+			t.Parallel()
+			_, handler, db, served := browserDocumentServer(t)
+			issue := createInteractionIssue(t, handler, "FILLRACE", "A nonempty scope fill overlaps a writer", "The old spec.\n")
+			notes := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "The new document.\n").Artifact
+			ids := commentHydrationRaceIDs(t, db, 2, "spec/"+issue.Key, "artifact/"+issue.PrimaryArtifactID, "artifact/"+notes.ID)
+			slices.Sort(ids)
+			child, middle := ids[0], ids[1]
+			execNamed(t, db.Pool, "seed a child that sorts before its ancestor", `insert into comments(id, issue_key, author, body, reply_to) values
+				($2, $3, '{"kind":"user","id":"alice"}', 'M outside the first batch.', null),
+				($1, $3, '{"kind":"user","id":"bob"}', 'C in the first batch.', $2)`, child, middle, issue.Key)
+			execAll(t, db.Pool, "owe a fresh scope fact fill", `delete from comment_scope_facts`, `delete from comment_scope_dependencies`,
+				`delete from comment_scope_facts_fill`, `insert into comment_scope_facts_fill default values`)
+			fill := func(ctx context.Context, tx pgx.Tx) error {
+				var taken int
+				if err := tx.QueryRow(ctx, `select comment_scope_facts_fill_batch(1)`).Scan(&taken); err != nil {
+					return err
+				}
+				if taken != 1 {
+					return fmt.Errorf("first nonempty scope fill took %d comments, want 1", taken)
+				}
+				var cursor string
+				if err := tx.QueryRow(ctx, `select id::text from comment_scope_facts_fill`).Scan(&cursor); err != nil {
+					return err
+				}
+				if cursor != child {
+					return fmt.Errorf("first scope fill cursor=%s, want child %s, not ancestor %s", cursor, child, middle)
+				}
+				return nil
+			}
+			first, second := beginRowTx(t, db), beginRowTx(t, db)
+			var answered <-chan error
+			if fillFirst {
+				if err := fill(testwait.Context(t), first); err != nil {
+					t.Fatal(err)
+				}
+				immediately(t, first)
+				execNamed(t, second, "change only the ancestor outside the fill batch", `update comments
+					set anchor = jsonb_build_object('artifact_id', $2::text) where id = $1`, middle, notes.ID)
+				answered = waitForCommentHydrationGuard(t, first, second, "comment/"+middle, func(ctx context.Context) error {
+					_, err := second.Exec(ctx, `set constraints all immediate`)
+					return err
+				})
+			} else {
+				execNamed(t, first, "change only the ancestor outside the fill batch", `update comments
+					set anchor = jsonb_build_object('artifact_id', $2::text) where id = $1`, middle, notes.ID)
+				immediately(t, first)
+				answered = waitForCommentHydrationGuard(t, first, second, "comment/"+middle, func(ctx context.Context) error {
+					return fill(ctx, second)
+				})
+			}
+			commitTx(t, first, "the first settled scope fill/ancestor writer")
+			if err := testwait.Receive(t, "the nonempty scope fill/ancestor writer after its advisory wait", answered); err != nil {
+				t.Fatal(err)
+			}
+			commitTx(t, second, "the second scope fill/ancestor writer")
+			requireCommentHydrationScope(t, db.Pool, middle, notes.ID, "null", "comment/"+middle)
+			requireCommentHydrationScope(t, db.Pool, child, notes.ID, "null", "comment/"+child, "comment/"+middle)
+			requireCommentHydrationRowsMatchWalk(t, db.Pool, true)
+			var taken int
+			var cursor string
+			if err := db.Pool.QueryRow(testwait.Context(t), `select comment_scope_facts_fill_batch(1)`).Scan(&taken); err != nil || taken != 1 {
+				t.Fatalf("remaining ancestor fill batch=%d, %v, want 1, nil", taken, err)
+			}
+			if err := db.Pool.QueryRow(testwait.Context(t), `select id::text from comment_scope_facts_fill`).Scan(&cursor); err != nil || cursor != middle {
+				t.Fatalf("remaining fill cursor=%s, %v, want ancestor %s", cursor, err, middle)
+			}
+			if err := db.Pool.QueryRow(testwait.Context(t), `select comment_scope_facts_fill_batch(1)`).Scan(&taken); err != nil || taken != 0 {
+				t.Fatalf("completed scope fill=%d, %v, want 0, nil", taken, err)
+			}
+			var owed bool
+			if err := db.Pool.QueryRow(testwait.Context(t), `select exists(select 1 from comment_scope_facts_fill)`).Scan(&owed); err != nil || owed {
+				t.Fatalf("scope fill remains owed=%t, %v", owed, err)
+			}
+			requireCommentHydrationRowsMatchWalk(t, db.Pool, true)
+			requirePagedCommentHydrationLive(t, served, issueOwner(issue.Key), "nonempty scope fill overlapping an outside-batch ancestor writer")
 		})
 	}
 }
