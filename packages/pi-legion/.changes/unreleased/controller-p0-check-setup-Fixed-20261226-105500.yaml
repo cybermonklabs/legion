@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    Controller process checks select the kept-tick and captured-write cases in
+    separate targets with their existing 60-second deadlines. Profiles can install
+    prepacked plugins, and default world, launch and plan checks have their own
+    required target.
+time: 2026-12-26T10:55:00Z
+custom:
+    Issue: INFRA-7284
