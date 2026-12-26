@@ -23,5 +23,9 @@ export function useDraftReveal(
     const release = window.setTimeout(() => setShown(undefined), SETTLE_HOLD_MS);
     return () => window.clearTimeout(release);
   }, [done]);
-  return { markdown: shown, revealing: shown !== undefined && target !== undefined && !done };
+  const markdown = holds ? (frame ?? shown) : frame;
+  return {
+    markdown,
+    revealing: markdown !== undefined && target !== undefined && !done,
+  };
 }

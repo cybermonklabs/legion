@@ -44,3 +44,36 @@ test("a question inside a document holds nothing: the words end with the stream"
   expect(hook.result.current.markdown).toBeUndefined();
   expect(jest.getTimerCount()).toBe(0);
 });
+
+test("each new frame is the words of the render it arrives in, before any effect runs", () => {
+  const seen: (string | undefined)[] = [];
+  const hook = renderHook(
+    (press: Press) => {
+      const reveal = useDraftReveal(press.frame, press.settled, press.holds);
+      seen.push(reveal.markdown);
+      return reveal;
+    },
+    { initialProps: { frame: "Ship", holds: true, settled: undefined } }
+  );
+  expect(seen[0]).toBe("Ship");
+  hook.rerender({ frame: "Ship the", holds: true, settled: undefined });
+  expect(seen.at(-1)).toBe("Ship the");
+  hook.rerender({ frame: "Ship the release", holds: false, settled: undefined });
+  expect(seen.at(-1)).toBe("Ship the release");
+  expect(seen).not.toContain(undefined);
+});
+
+test("a question that holds nothing draws no words in the render its stream ends", () => {
+  const seen: (string | undefined)[] = [];
+  const hook = renderHook(
+    (press: Press) => {
+      const reveal = useDraftReveal(press.frame, press.settled, press.holds);
+      seen.push(reveal.markdown);
+      return reveal;
+    },
+    { initialProps: { frame: "Ship the rele", holds: false, settled: undefined } }
+  );
+  hook.rerender({ frame: undefined, holds: false, settled: "Ship the release" });
+  expect(seen.at(-1)).toBeUndefined();
+  expect(hook.result.current.markdown).toBeUndefined();
+});
