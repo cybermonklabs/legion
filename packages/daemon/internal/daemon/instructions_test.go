@@ -122,7 +122,7 @@ func (r *composingRuntime) prompt(token claim.Token) string {
 }
 
 func worker(issue string, role claim.Role) api.SpawnRequest {
-	return api.SpawnRequest{Tree: "LEGION-1", Issue: issue, Role: role, Prompt: "Reply ready and wait."}
+	return api.SpawnRequest{Tree: "LEGION-1", Issue: issue, Role: role, OldPrompt: "Reply ready and wait."}
 }
 
 func recordTree(t *testing.T, cfg config.Config, key string) {

@@ -86,6 +86,8 @@ go_test(
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubtest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

@@ -72,6 +72,7 @@ func TestALaunchIntoAKeptPodWritesItsSlotsCredentialAtOnce(t *testing.T) {
 	})
 	g.clearActions()
 	spec := workerSpec(t)
+	before := len(g.sent(spec.Claim))
 	if loc := g.spawn(spec); loc.Sandbox.PodUID != root.Sandbox.PodUID {
 		t.Fatalf("the launch started in pod %s, want %s", loc.Sandbox.PodUID, root.Sandbox.PodUID)
 	}
@@ -86,6 +87,31 @@ func TestALaunchIntoAKeptPodWritesItsSlotsCredentialAtOnce(t *testing.T) {
 		t.Errorf("launch record = %q, want generation %d and role %s", got, spec.Generation, spec.Role)
 	}
 	checkCredentialStart(t, g, name, spec.Claim, spec.Generation, token)
+	frames := g.sent(spec.Claim)[before:]
+	start := slices.IndexFunc(frames, func(frame shimwire.Frame) bool {
+		command, ok := frame.(shimwire.LauncherStart)
+		return ok && command.Generation == spec.Generation
+	})
+	if start < 0 {
+		t.Fatal("the kept pod's launcher received no start")
+	}
+	replays := 0
+	for i, frame := range frames {
+		replay, ok := frame.(shimwire.LauncherRefreshGitHub)
+		if !ok {
+			continue
+		}
+		replays++
+		if i >= start {
+			t.Fatalf("the credential update at frame %d must precede start at frame %d", i, start)
+		}
+		if got, err := ghconfig.TokenFromHosts([]byte(replay.GH["sjawhar/hosts.yml"])); err != nil || got != token {
+			t.Fatalf("the tester update does not carry the new GitHub token: %v", err)
+		}
+	}
+	if replays != 1 {
+		t.Fatalf("the kept pod's launcher received %d credential updates, want one before start", replays)
+	}
 	if lines := linesHolding(logs.String(), waitLine); len(lines) != 1 || !strings.Contains(lines[0], "slot=tester") || !strings.Contains(lines[0], "app=review") {
 		t.Fatalf("wait lines = %q, want one naming the tester slot and review App", lines)
 	}

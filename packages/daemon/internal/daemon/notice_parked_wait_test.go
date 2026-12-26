@@ -42,7 +42,7 @@ func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
 			token := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
 			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
 				Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
-				SuspendedBy: supervise.SuspendedByReleased, Session: "ses-architect", SessionFile: t.TempDir() + "/session.jsonl"}, "")
+				SuspendedBy: supervise.SuspendedByReleased, Session: "ses-architect", SessionFile: t.TempDir() + "/session.jsonl"})
 			if err != nil {
 				t.Fatalf("create the released architect's claim: %v", err)
 			}

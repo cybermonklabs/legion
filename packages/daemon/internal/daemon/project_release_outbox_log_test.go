@@ -30,7 +30,7 @@ func releaseLogRow(t *testing.T, sup *supervisor, attempts int) *logtest.Buffer 
 	putOutboxIssue(t, pool, records, issue)
 	token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
+		Role: claim.RoleImplementer, State: supervise.StateQueued}); err != nil {
 		t.Fatalf("create the implementer's claim: %v", err)
 	}
 	logs := &logtest.Buffer{}

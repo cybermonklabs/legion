@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
 )
 
-var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
+var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns()))
 
 var censusTableRead = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:only\s+)?(?:\w+\.)?(` + literalAlternation(projectedTables) +
 	`)\b(?:\s+(?:as\s+)?([a-z_][a-z0-9_]*))?`)
@@ -28,8 +28,7 @@ var unaliasedTableWords = []string{
 	"left", "limit", "natural", "offset", "on", "order", "right", "union", "using", "where", "window",
 }
 
-func TestEveryColumnTheCensusComparesIsOneTheStoreStates(t *testing.T) {
-
+func TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds(t *testing.T) {
 	compared := map[string]map[string][]string{}
 	statements := 0
 	for _, held := range projections {
@@ -56,6 +55,7 @@ func TestEveryColumnTheCensusComparesIsOneTheStoreStates(t *testing.T) {
 	if len(projectedTables) == 0 {
 		t.Fatal("censustest.ProjectedColumns lists no table, so no table that projects the store is held to the census")
 	}
+	projected := censustest.ProjectedColumns()
 	for _, table := range projectedTables {
 		if len(compared[table]) == 0 {
 			t.Errorf("the census's row sides read no column of %s, a table that projects the store: either the census no longer holds it against the store, or this reading of its statements broke", table)
@@ -63,8 +63,8 @@ func TestEveryColumnTheCensusComparesIsOneTheStoreStates(t *testing.T) {
 		}
 		columns := slices.Sorted(maps.Keys(compared[table]))
 		for _, column := range columns {
-			if _, listed := censustest.ProjectedColumns[table][column]; !listed {
-				t.Errorf("the census compares %s.%s (the row side of %s), which censustest.ProjectedColumns does not list for %s: a column the census holds against the store is one the store states",
+			if _, listed := projected[table][column]; !listed {
+				t.Errorf("the census compares %s.%s (the row side of %s), which censustest.ProjectedColumns does not list for %s: a column the census holds against the store is one the store states, so an update of it outside the store writer's path must fail api's TestNoProjectionRowIsWrittenWithoutTheStore",
 					table, column, strings.Join(compared[table][column], ", "), table)
 			}
 		}

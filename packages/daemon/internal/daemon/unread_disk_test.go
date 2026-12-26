@@ -46,7 +46,7 @@ func noRoleRig(t *testing.T, parked bool) (*idleRig, *outboxPublisher) {
 	quietPod(t, rig)
 	if _, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: mustClaimToken(t, rig.issue.Tree, claim.RoleArchitect),
 		Project: "legion", Tree: rig.issue.Tree, Issue: rig.issue.Tree, Role: claim.RoleArchitect,
-		State: supervise.StateWorking}, ""); err != nil {
+		State: supervise.StateWorking}); err != nil {
 		t.Fatalf("create the root's architect: %v", err)
 	}
 	if rig.declined(t) {

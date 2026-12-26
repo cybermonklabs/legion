@@ -28,9 +28,20 @@ This requires a sandbox implementation that isolates the network, such as CI's l
 Under gVisor, such as a build-cluster pod, a linux-sandbox action that gets a network namespace of its own fails (`"ioctl": Inappropriate ioctl for device`): gVisor refuses the loopback ioctl that namespace needs.
 `.bazelrc` gives every action without `requires-network` such a namespace, so there add `build --sandbox_default_allow_network` to `~/.bazelrc`, which Bazel reads after the workspace's `.bazelrc`.
 An action tagged `block-network` still gets the namespace with that line, so run those targets on a host whose kernel gives linux-sandbox its namespaces.
-On GitHub Actions, `setup-bazel` configures Linux's namespace-isolating sandbox before running Bazel.
+On GitHub Actions, `setup-bazel` configures Linux's namespace-isolating sandbox and mounts a dedicated tmpfs at `/mnt/legion-bazel-sandbox` for test sandboxes, including their `TEST_TMPDIR` and private `/tmp`.
+The mount is outside `/dev/shm`, which Bazel makes writable in every action, and has a different filesystem device so tests can exercise real cross-filesystem operations.
+Its `size=50%` is a ceiling, not reserved memory: both tmpfs mounts, the tests and Bazel share the runner's RAM.
 `--config=ci` pins no sandbox, so it runs on machines without that CI sandbox configuration.
-On Linux with unprivileged user namespaces, run both canaries with `bazel --bazelrc=.github/actions/setup-bazel/sandbox.bazelrc test --config=ci //tools/testservices/sandboxcanary:all`.
+On Linux with unprivileged user namespaces, the manual canary command also requires that mount.
+If `setup-bazel` has not mounted it, create it before running the canaries:
+
+```sh
+sudo mkdir -p /mnt/legion-bazel-sandbox
+sudo mount -t tmpfs -o "size=50%,nosuid,nodev,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs /mnt/legion-bazel-sandbox
+bazel --bazelrc=.github/actions/setup-bazel/sandbox.bazelrc test --config=ci //tools/testservices/sandboxcanary:all
+```
+
+Keep it mounted while Bazel is running; run `bazel shutdown` before `sudo umount /mnt/legion-bazel-sandbox`.
 One canary asks for a separate network namespace; the other checks that the default gives it one.
 Both also check that the runner's sockets are unreachable.
 CI adds its sandbox policy digest to the test environment, and both canaries declare `.bazelrc` because it sets the default network policy.

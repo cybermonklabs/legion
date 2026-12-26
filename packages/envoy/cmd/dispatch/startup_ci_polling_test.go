@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -33,15 +35,17 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 		github := startCIReconcileGitHub(t)
 		_, pem := githubtest.Key(t)
 		boot := bootConfig{
-			CIReconcileAtStart: true,
-			GitHubAPIBase:      github.URL,
-			VerdictAppID:       ciReconcileVerdictApp,
+			CIReconcileAtStart:      true,
+			CIReconcilePassDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
+			GitHubAPIBase:           github.URL,
+			VerdictAppID:            ciReconcileVerdictApp,
 		}
 		s := &startupState{
 			database:            database,
 			natsClient:          client,
 			appCfg:              &auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem},
 			ciReconcileInterval: 3 * time.Second,
+			ciRecordClock:       clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 			ciInstance:          &registeredInstance{},
 			leases:              startupLeases{ciReconcile: storetest.Leases(t, database.Pool)},
 			boot:                boot,

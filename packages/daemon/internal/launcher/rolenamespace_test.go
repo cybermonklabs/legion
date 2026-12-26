@@ -133,10 +133,13 @@ func roleInitByTestBinary(t *testing.T) roleInitLauncher {
 
 func layOutRoles(rolesDir, fixed string, tokens map[string]string) error {
 	for role, token := range tokens {
-		for _, name := range []string{RoleLauncherDir, RoleGHDir, RolePrivateDir, RoleStateDir, RoleAgentSecretsDir} {
+		for _, name := range []string{RoleLauncherDir, RoleGHDir, RolePrivateDir, RoleStateDir} {
 			if err := os.MkdirAll(filepath.Join(rolesDir, role, name), 0o755); err != nil {
 				return err
 			}
+		}
+		if err := os.MkdirAll(brokerKeysForSlot(rolesDir, role), 0o755); err != nil {
+			return err
 		}
 		if err := os.WriteFile(filepath.Join(rolesDir, role, RoleLauncherDir, LauncherTokenFile), []byte(token), 0o400); err != nil {
 			return err

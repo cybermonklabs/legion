@@ -43,7 +43,7 @@ func loadingPair(t *testing.T, sup *supervisor, waiting supervise.ClaimState) po
 	p := podPair{loadingToken: mustClaimToken(t, pauseIssue, claim.RoleImplementer), waitingToken: mustClaimToken(t, pauseIssue, claim.RoleTester)}
 	var err error
 	p.loading, _, err = createPinnedForTest(t, sup, ctx, supervise.Claim{Token: p.loadingToken, Project: "legion", Tree: pauseIssue, Issue: pauseIssue,
-		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+		Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create the implementer: %v", err)
 	}
@@ -61,7 +61,7 @@ func loadingPair(t *testing.T, sup *supervisor, waiting supervise.ClaimState) po
 	case supervise.StateFailed:
 		tester.Failure = "launch failures ran out: the runtime refused the start"
 	}
-	p.waiting, _, err = createPinnedForTest(t, sup, ctx, tester, "")
+	p.waiting, _, err = createPinnedForTest(t, sup, ctx, tester)
 	if err != nil {
 		t.Fatalf("create the tester: %v", err)
 	}

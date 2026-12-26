@@ -13,6 +13,8 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -75,12 +77,10 @@ func wantKept(t *testing.T, what string, kept map[string]keptRun, record cistore
 func (r *recordWatchRig) recordRun(owner, repo string, number int, sha, name string, id uint64, status, conclusion string) {
 	r.t.Helper()
 	observed := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC).Add(time.Duration(id) * time.Second).Format(time.RFC3339)
-	if err := writeRecord(r.t, func() error {
-		return r.listener.Record(r.ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
-			AppID: keptAppID, CheckName: contracts.CheckNameKey(name), CheckRunID: id,
-			URL:    fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
-			Status: status, Conclusion: conclusion, ObservedAt: observed})
-	}); err != nil {
+	if err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
+		AppID: keptAppID, CheckName: contracts.CheckNameKey(name), CheckRunID: id,
+		URL:    fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
+		Status: status, Conclusion: conclusion, ObservedAt: observed}); err != nil {
 		r.t.Fatalf("record run %d of %s/%s#%d at %.7s: %v", id, owner, repo, number, sha, err)
 	}
 }
@@ -91,7 +91,7 @@ func (r *recordWatchRig) settlerRecord(number int, sha string) cistore.State {
 	if err != nil {
 		r.t.Fatalf("jetstream: %v", err)
 	}
-	reader, err := cistore.OpenReader(r.conn, js, cistore.WithSettlerLookup())
+	reader, err := cistore.OpenReader(r.conn, js, cistore.WithSettlerLookup(), cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real())))
 	if err != nil {
 		r.t.Fatalf("open the settler's CI reader: %v", err)
 	}
@@ -302,7 +302,7 @@ func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T)
 	intake := newIntake(tuningFor(t), client, r.pool, deliveryTestLeases(t, r.pool), gitHub,
 		events.NewBroker(), loadedSettingsCache(t, r.ctx, r.pool), NewAttributor())
 	var firstDeliveryRequests int64
-	records := &failingFirstRecords{first: cistore.NewClientReader(closed, cistore.WithSettlerLookup()), then: intake.mergedHeadRecords,
+	records := &failingFirstRecords{first: cistore.NewClientReader(closed, cistore.WithSettlerLookup(), cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))), then: intake.mergedHeadRecords,
 		atFirst: func() { firstDeliveryRequests = gitHubRequests.Load() }}
 	intake.mergedHeadRecords = records
 	startIntake(t, intake)
@@ -392,7 +392,7 @@ func TestAMergeReplayRepairsTheWriteThatOwedIt(t *testing.T) {
 					t.Errorf("the merge was not stored while the %s write failed", tc.table)
 				}
 			}
-			pass := NewReconcile(rig.pool, github, events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(client))
+			pass := NewReconcile(rig.pool, github, events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(client, tuningFor(t).mergedHeadClock))
 			pass.runOnce(rig.ctx)
 			if !owed() {
 				t.Error("replay cleared the envelope while its write still failed")
@@ -454,7 +454,7 @@ func TestASavedMergeGetsItsTimelineRowWhileItsHeadOrCIWriteFails(t *testing.T) {
 			}
 			guid := testID(t)
 			oweEnvelope(t, rig.ctx, rig.pool, guid, fmt.Sprintf("notifications.github.acme.tools.pr.%d", number), string(raw), "")
-			NewReconcile(rig.pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(client)).runOnce(rig.ctx)
+			NewReconcile(rig.pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(client, tuningFor(t).mergedHeadClock)).runOnce(rig.ctx)
 			var stored bool
 			var attempts int64
 			if err := rig.pool.QueryRow(rig.ctx, `select

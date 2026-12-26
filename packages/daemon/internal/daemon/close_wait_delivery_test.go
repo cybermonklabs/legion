@@ -126,7 +126,7 @@ func newCloseWaitRig(t *testing.T, checkRole claim.Role) *closeWaitRig {
 	}
 	if r.architect, _, err = createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root, Issue: root,
 		Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: supervise.StateIdle, Locator: &locator,
-		Session: "ses-architect", SessionFile: t.TempDir() + "/session.jsonl"}, ""); err != nil {
+		Session: "ses-architect", SessionFile: t.TempDir() + "/session.jsonl"}); err != nil {
 		t.Fatalf("create the root architect's claim: %v", err)
 	}
 	r.trees = outboxTreeStore(t, r.pool, root)
