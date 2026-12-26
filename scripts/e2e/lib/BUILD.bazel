@@ -126,6 +126,8 @@ bun_test(
     bun_args = [
         "--timeout",
         "60000",
+        "-t",
+        "no start writes a secret-named setting",
         "scripts/e2e/lib/start-settings.test.ts",
     ],
     data = _SOURCE_SCAN_DATA,

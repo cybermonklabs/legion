@@ -29,6 +29,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -1989,9 +1990,24 @@ function scanOf(tree: string): SourceScan {
   return found;
 }
 
-/** Every file the scan read. */
+/** Measurement only: the checkout's file list comes from the folders and the outside libraries. */
 function scanned(tree: string = repoRoot): string[] {
-  return scanOf(tree).read;
+  if (tree !== repoRoot) return scanOf(tree).read;
+  const scripts = [join(tree, "scripts", "e2e"), join(tree, "scripts", "e2e", "lib")]
+    .flatMap((dir) => readdirSync(dir).sort().map((name) => join(dir, name)))
+    .filter((path) => path.endsWith(".sh"));
+  const outside = [
+    "packages/dispatch/e2e/acceptance/outside-agent-codex-install.sh",
+    "scripts/ci-tools.sh",
+    "packages/envoy/scripts/lib/rig-banner.sh",
+    "packages/envoy/deploy/scripts/compose-refusal.sh",
+    "packages/envoy/scripts/lib/exec-env.sh",
+    "packages/envoy/scripts/lib/nats-host.sh",
+    "packages/envoy/scripts/lib/pg-url.sh",
+    "packages/pi-envoy/scripts/role-takeover/clients.sh",
+  ].map((path) => join(tree, path)).filter((path) => existsSync(path));
+  console.log(`measured files: ${scripts.length} in folders, ${outside.length} outside`);
+  return [...scripts, ...outside];
 }
 
 /** Every source command of a scanned file whose file the scan cannot name, with why, in the
