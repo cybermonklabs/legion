@@ -18,7 +18,7 @@ from pathlib import Path
 
 from dispatch_read import NoRedirect, ReadOnlyDispatch, SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
 from quality_set import (HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, diagnostic_id, jsonl_object_lines, read_set,
-                         select_half, with_diagnostics)
+                         select_half, with_diagnostics, worker_query_marker)
 
 MODES = ("full", "keywords_only")
 
@@ -372,7 +372,8 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
                 last_start, request, results = dispatch.search(parameters, result_hook=result_hook)
             except RunRefused as error:
                 raise with_diagnostics(RunRefused(f"query {qid}: {error}"),
-                                       Diagnostic("search", "invalid response", row=row, query_id=qid)) from None
+                                       Diagnostic("search", "invalid response", row=row,
+                                                  query_id=worker_query_marker(qid))) from None
             last_end = last_start + request["wall_ms"] / 1000
             requests.append(request)
             if request["status"] == 200:
@@ -381,7 +382,8 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
         if not _valid_last_status(status):
             failure = request["error"] or f"HTTP status {status}"
             raise with_diagnostics(RunRefused(f"query {qid}: last try {failure}"),
-                                   Diagnostic("search", "request failed", row=row, query_id=qid, http_status=status))
+                                   Diagnostic("search", "request failed", row=row,
+                                              query_id=worker_query_marker(qid), http_status=status))
         lines.append({"id": qid, "requests": requests, "results": results})
         if len(lines) % 25 == 0 or len(lines) == len(queries):
 

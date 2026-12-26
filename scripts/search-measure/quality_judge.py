@@ -83,7 +83,7 @@ def model_family(model):
     raise ScoreRefused(f"unknown model name: {model}")
 
 
-def parse_models_under_test(models_under_test):
+def parse_models_under_test(models_under_test, *, blind_gate=False):
     """Validate the model selection before either judge is known."""
     models = tuple(models_under_test or ())
     if not models:
@@ -92,8 +92,12 @@ def parse_models_under_test(models_under_test):
         if any(model != "none" for model in models):
             raise ScoreRefused("do not combine --model-under-test none with a model name")
         return ()
-    for model in models:
-        model_family(model)
+    for position, model in enumerate(models, 1):
+        try:
+            model_family(model)
+        except ScoreRefused as error:
+            raise with_diagnostics(error, Diagnostic("--model-under-test", "unknown model or route", row=position),
+                                   blind=blind_gate) from None
     return models
 
 
@@ -517,6 +521,10 @@ class JudgingResult:
                     print(f"  {label} pairs, held-out: {len(rows) - len(visible)}")
             else:
                 visible = rows
+            if query_set.version >= 3:
+                scope = "" if production else ", tuning"
+                print(f"  {label} pairs{scope}: {len(visible)}")
+                continue
             for (model, qid, key), reason in sorted(visible.items()):
                 print(f"  {model} {qid} {key}: {reason}")
         print(f"second judge {self.second_model}: {self.agreement}")

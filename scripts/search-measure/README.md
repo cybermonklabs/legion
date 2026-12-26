@@ -261,7 +261,7 @@ They print the offending query IDs to stderr, exit non-zero, and report no score
 A saved run's last request for each query must be HTTP 200 or 5xx.
 Otherwise, the reader refuses the run and reports each affected query ID with its last status or transport error class.
 From set version 3, gate and copy-run comparison refusals report only program-supplied descriptions and structured fields such as a source, row, count, or HTTP status.
-When a diagnostic identifies a query, it shows the tuning ID or `<held-out>` as the fixed split rule determines.
+Gate diagnostics show a tuning ID only when it belongs to the validated set. They replace held-out IDs and unknown IDs with separate markers and report stored judge refusals by count.
 The copy worker formats structured search failures before writing its stderr log and discards other stderr lines for these comparisons.
 A final HTTP 5xx with no successful request scores as an empty answer.
 Each measure line gives the failed-query count for its group.
@@ -274,6 +274,7 @@ If `--no-judge` refuses a run for missing grades, `Ungraded items` gives the tot
 For each compared mode, the gate reads the verdict once with failed queries scored as misses.
 It reads the verdict again without any query that failed on either side.
 The record keeps both readings, and the gate passes only if both pass in every compared mode.
+From version 3, each reading fails if neither people's part has a paired held-out nDCG@10 score.
 The class minimum is 20 scored held-out agent queries (the held-out queries of the class that no leave-out list removes), even if fewer have a paired nDCG@10.
 The report and record show both the class size and the number of scored pairs.
 The gate leaves out a query whose id or folded text matches a query in a source set or a scored wording in a source cases file.
@@ -489,7 +490,7 @@ The command leaves these placeholders for the Job:
 | `rates_issue` | Issue holding the newest `embedder-rates.json` and `copy-run-times.json`. Required for export runs. A seeded run without it uses the default restore time and has no measured rates. |
 | `set` | `{"issue":"ACME-1","version":null}` picks the newest frozen set. An integer selects that set version. Omit the field or use `null` for runs without a set. |
 | `models_under_test` | List of model names under test. Required when `set` is not `null`, and not allowed otherwise. Use `["none"]` if the run tests no model. |
-| `judge_model`, `second_judge` | Required for a gate or dry run on set version 3 or later. Set `judge_model` to `claude-opus-5-5` and `second_judge` to `kimi-k3.1-pro`. |
+| `judge_model`, `second_judge` | Required for a gate or dry run on set version 3 or later. Use `openai/gpt-6.2-sol` when `models_under_test` includes Claude and `claude-opus-5-5` otherwise. Use `kimi-k3.1-pro` as the second judge for both. |
 | `builds` | List of objects with `name`, `commit`, `rows`, `mark`, `production_model`, and `scripts`. Defaults to `[]`. |
 | `cache` | `null` or `{"mode":"cache","upstreams":[URL, ...]}`. Use `passthrough` to count calls without caching. |
 | `gateway_token` | `null` or `{"period_seconds":1200}`. A build row with `{gateway_token_file}` also requests the token writer. The period defaults to 1,200 seconds. |

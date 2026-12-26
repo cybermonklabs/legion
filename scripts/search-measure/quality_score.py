@@ -161,12 +161,12 @@ def validate_run_queries(query_set, runs, *, blind_gate=False):
     errors = []
     diagnostics = []
     for label, run in runs.items():
-        answer_ids = {line["id"] for line in run.lines}
-        for qid in sorted(answer_ids - query_ids):
+        answer_rows = {line["id"]: number for number, line in enumerate(run.lines, 2)}
+        for qid in sorted(answer_rows.keys() - query_ids):
             display_id = diagnostic_id(qid, blind_gate=blind_gate)
             errors.append(f"{label}: answer for query {display_id} not in the set")
-            diagnostics.append(Diagnostic("saved run", "answer not in the set", query_id=qid))
-        missing = sorted(query_ids - answer_ids)
+            diagnostics.append(Diagnostic("saved run", "answer not in the set", row=answer_rows[qid], query_id=qid))
+        missing = sorted(query_ids - answer_rows.keys())
         if missing:
             missing_ids = ", ".join(diagnostic_id(qid, blind_gate=blind_gate) for qid in missing)
             errors.append(f"{label}: missing queries: {missing_ids}")

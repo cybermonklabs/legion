@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from copy_run import _score_runs
+import copy_run_test
 from dispatch_read import DispatchUnanswered
 from quality_gate import GATE_RECORD, case_wordings, compare, fold_query, leave_out_queries
 from quality_gate_test import CHANGE, DispatchFixture
@@ -254,6 +254,42 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertIn("requires a held-out query from people", err)
         self.assertEqual(self.records, {})
 
+    def test_v3_gate_fails_a_reading_with_no_surviving_people_scores(self):
+        self.version_three()
+        qid = self.held[-1]
+        for side in ("main", "change"):
+            no_hit = answer(qid) if side == "main" else answer(qid, requests=[request(status=503)])
+            write_saved_run(self.paths[side, "full"], {"mode": "full", "set_version": 3},
+                            [no_hit if value == qid else answer(value, ITEM) for value in self.ids])
+        out, err = self.gate(status=1)
+        self.assertEqual(err, "")
+        record = json.loads(self.records[CHANGE, GATE_RECORD][-1])
+        full = record["numbers"]["modes"]["full"]["readings"]
+        self.assertEqual(full["failed_as_misses"]["people"]["b"]["n"], 1)
+        self.assertEqual(full["failed_as_misses"]["verdict"], "pass")
+        self.assertEqual(full["failed_left_out"]["people"]["b"]["n"], 0)
+        self.assertEqual(full["failed_left_out"]["verdict"], "fail")
+        self.assertIn("People's parts have no paired held-out nDCG@10", full["failed_left_out"]["reasons"])
+        self.assertEqual(record["numbers"]["modes"]["keywords_only"]["verdict"], "pass")
+        self.assertIn("Gate verdict: fail", out)
+        self.assertNotIn(qid, out)
+
+    def test_v3_gate_passes_when_peoples_queries_have_paired_scores(self):
+        self.version_three()
+        qid = self.held[-1]
+        for mode in MODES:
+            write_saved_run(self.paths["main", mode], {"mode": mode, "set_version": 3},
+                            [answer(value) if value == qid else answer(value, ITEM) for value in self.ids])
+        out, err = self.gate()
+        self.assertEqual(err, "")
+        record = json.loads(self.records[CHANGE, GATE_RECORD][-1])
+        for mode in MODES:
+            for reading in record["numbers"]["modes"][mode]["readings"].values():
+                self.assertEqual(reading["people"]["b"]["n"], 1)
+                self.assertEqual(reading["people"]["b"]["mean"], 1.0)
+                self.assertEqual(reading["verdict"], "pass")
+        self.assertIn("Gate verdict: pass", out)
+
     def test_v3_gate_refuses_missing_default_sources_before_writing(self):
         self.version_three()
         prefix = f"/api/v1/issues/{ISSUE}/artifacts"
@@ -386,6 +422,24 @@ class LeaveOutGateTest(unittest.TestCase):
                 _, err = self.gate("--leave-out-cases", "blue parcel", status=1)
                 self.assertEqual(err, "--leave-out-cases row 1: expected ISSUE/FILE@VERSION\n")
 
+    def test_gate_parser_does_not_echo_an_invalid_integer(self):
+        hidden = "P003"
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit) as refused:
+            main(["gate", "--issue", CHANGE, "--commit", "deadbeef", "--leave-out-set-version", hidden])
+        self.assertEqual(refused.exception.code, 2)
+        self.assertIn("--leave-out-set-version", err.getvalue())
+        self.assertNotIn(hidden, err.getvalue())
+
+    def test_gate_cli_does_not_echo_an_unknown_model_value(self):
+        hidden = person("P003")["text"]
+        err = io.StringIO()
+        with redirect_stderr(err):
+            status = main(["gate", "--issue", CHANGE, "--commit", "deadbeef", "--model-under-test", hidden])
+        self.assertEqual(status, 1)
+        self.assertIn("--model-under-test row 1:", err.getvalue())
+        self.assertNotIn(hidden, err.getvalue())
+
     def test_v3_gate_refuses_an_invalid_saved_run_without_a_held_out_id(self):
         self.version_three()
         qid = self.held[-1]
@@ -406,7 +460,7 @@ class LeaveOutGateTest(unittest.TestCase):
             answer(tuning, requests=[request(status=None) | {"error": "TimeoutError"}]),
         ])
         _, err = self.gate(status=1)
-        self.assertIn("whole change main row 2 query <held-out>: invalid HTTP status", err)
+        self.assertIn("whole change main row 2 query <unknown query ID>: invalid HTTP status", err)
         self.assertIn(f"whole change main row 3 query {tuning}: transport error", err)
         self.assertNotIn("older", err)
         self.assertEqual(self.records, {})
@@ -422,8 +476,20 @@ class LeaveOutGateTest(unittest.TestCase):
             with self.subTest(flags=flags):
                 out, err = self.gate(*flags, status=1)
                 self.assertEqual(out, "")
-                self.assertIn("query <held-out>: answer not in the set", err)
+                self.assertIn("query <unknown query ID>: answer not in the set", err)
                 self.assertNotIn(older, err)
+
+    def test_v3_gate_does_not_echo_an_unknown_saved_answer_id_that_hashes_as_tuning(self):
+        self.version_three()
+        unknown = "invoice"
+        self.assertFalse(held_out(unknown))
+        path = self.paths["main", "full"]
+        write_saved_run(path, {"mode": "full", "set_version": 3},
+                        [answer(qid, ITEM) for qid in [*self.ids, unknown]])
+        out, err = self.gate(status=1)
+        self.assertEqual(out, "")
+        self.assertIn(f"saved run row {len(self.ids) + 2} query <unknown query ID>: answer not in the set", err)
+        self.assertNotIn(unknown, err)
 
     def test_v3_gate_hides_an_earlier_held_out_id_from_duplicate_judgments(self):
         self.version_three()
@@ -436,9 +502,31 @@ class LeaveOutGateTest(unittest.TestCase):
         judgments.write_text((json.dumps(row) + "\n") * 2, encoding="utf-8")
         out, err = self.gate("--judgments", str(judgments), status=1)
         self.assertEqual(out, "")
-        self.assertIn("judgments row 2 query <held-out>: duplicate judgment", err)
+        self.assertIn("judgments row 2 query <unknown query ID>: duplicate judgment", err)
         self.assertNotIn("older", err)
         self.assertEqual(self.records, {})
+
+    def test_v3_gate_reports_stored_refusals_without_echoing_their_reasons(self):
+        self.version_three()
+        self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts"].append(
+            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"})
+        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
+        tuning = self.tuning[-1]
+        held = person("P003")
+        extra = "issue:ACME-900"
+        path = self.paths["main", "full"]
+        write_saved_run(path, {"mode": "full", "set_version": 3}, [
+            answer(qid, ITEM, extra) if qid == tuning else answer(qid, ITEM) for qid in self.ids])
+        judgments = self.root / "judgments.jsonl"
+        row = {"query": tuning, "item": extra, "grade": None, "refused": f"{held['id']} {held['text']}",
+               "at": header(3)["frozen_at"], "model": header(3)["judge_model"], "prompt": JudgePrompt.parse(PROMPT).hash}
+        judgments.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        out, err = self.gate("--judgments", str(judgments))
+        self.assertEqual(err, "")
+        self.assertIn("0 judge calls; 0 unjudged pairs; 1 refused pairs", out)
+        self.assertIn("refused pairs, tuning: 1", out)
+        self.assertNotIn(held["id"], out)
+        self.assertNotIn(held["text"], out)
 
     def test_gate_hides_ids_when_a_v3_header_uses_an_older_artifact_name(self):
         qid = self.held[0]
@@ -448,6 +536,18 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertIn("set-v2.jsonl.gz: header declares set version 3", err)
         self.assertNotIn(qid, err)
+
+    def test_read_set_refuses_a_mismatched_local_filename_before_reporting_rows(self):
+        qid = self.held[0]
+        path = self.root / "set-v2.jsonl.gz"
+        path.write_bytes(data(agent(qid, held_out=False), meta=header(1)))
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            status = main(["read-set", "--issue", ISSUE, "--file", str(path)])
+        self.assertEqual(status, 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("set-v2.jsonl.gz: header declares set version 1", err.getvalue())
+        self.assertNotIn(qid, err.getvalue())
 
     def test_v4_gate_requires_the_earlier_v3_to_be_frozen(self):
         self.version_three()
@@ -499,25 +599,38 @@ class LeaveOutGateTest(unittest.TestCase):
             {"pair": f"{self.tuning[1]}|{ITEM}", "model": OTHER_MODEL, "score": 3}).encode()
         self.enterContext(patch("quality_judge._gateway_settings"))
         self.enterContext(patch("quality_judge._gateway_grade", side_effect=AssertionError("unexpected grading call")))
-        spec = {"set": {"issue": ISSUE}, "models_under_test": ["none"], "dry_run": None,
-                "gate": {"issue": CHANGE, "aim": ["short"], "main": "main", "change": "change", "steps": {}}}
-        builds = [{"name": "main", "commit": "cafebabe"}, {"name": "change", "commit": "deadbeef"}]
-        output = []
+        copy = copy_run_test.CommandTest()
+        copy.setUp()
+        self.addCleanup(copy.doCleanups)
+        original_run = copy.runner.run
+        judges = copy_run_test.PLACEMENT_JUDGES
 
-        def invoke(argv, **_):
+        def invoke(argv, **options):
+            if Path(argv[1]).name != "score_set.py":
+                return original_run(argv, **options)
             out, err = io.StringIO(), io.StringIO()
-            self.assertEqual(Path(argv[1]).name, "score_set.py")
             self.assertEqual(argv[2], "gate")
             self.assertNotIn("--leave-out-set-version", argv)
             self.assertNotIn("--leave-out-cases", argv)
+            self.assertIn("--judge-model", argv)
+            self.assertIn("--second-judge", argv)
+            self.assertEqual(argv[argv.index("--judge-model") + 1], judges["judge_model"])
+            self.assertEqual(argv[argv.index("--second-judge") + 1], judges["second_judge"])
             with redirect_stdout(out), redirect_stderr(err):
-                status = main(argv[2:])
+                status = main([*argv[2:], "--no-judge", "--cache", str(self.root / "cache")])
             self.assertEqual(err.getvalue(), "")
             return SimpleNamespace(returncode=status, stdout=out.getvalue())
 
-        result = _score_runs(spec, builds, None, self.paths, None, SimpleNamespace(run=invoke), output.append)
-        self.assertEqual(result, 0)
-        self.assert_default_sources("\n".join(output) + "\n", excluded)
+        request = copy_run_test.spec(
+            builds=[copy_run_test.build("main", "main"), copy_run_test.build("change")],
+            record_issue=CHANGE, set={"issue": ISSUE}, gate={"issue": CHANGE, "aim": ["short"]}, **judges)
+        with (patch("copy_run.REFERENCE_SET_ISSUE", ISSUE),
+              patch.object(copy.runner, "run", side_effect=invoke),
+              patch("quality_judge.check_judging", wraps=copy_run_test.copy_run.quality_judge.check_judging) as check):
+            self.assertEqual(copy.invoke(request, client=self.client), 0, copy.error)
+        check.assert_called_once()
+        self.assertEqual({field: check.call_args.kwargs.get(field) for field in judges}, judges)
+        self.assert_default_sources("\n".join(copy.out) + "\n", excluded)
 
     def test_gate_reads_the_list_prints_and_records_the_scored_count_and_hash(self):
         rule = ClassRule.parse(CLASS_RULE)

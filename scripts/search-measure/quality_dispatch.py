@@ -16,6 +16,26 @@ from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, SetRefused, item_key, 
                          read_set, read_set_header, with_diagnostics)
 
 
+def read_versioned_set(data, issue, version=None, *, meta=None, blind_gate=False):
+    """Check the expected version before validating rows from local or Dispatch files."""
+    if meta is None:
+        meta = read_set_header(data)
+    declared = meta.get("version")
+    source = f"set-v{version}.jsonl.gz" if version is not None else "local set"
+    if version is not None and (type(declared) is not int or declared != version):
+        reason = (f"header declares set version {declared}" if type(declared) is int
+                  else "header version must be an integer")
+        raise with_diagnostics(SetRefused(f"{source}: {reason}"), Diagnostic(source, reason), blind=blind_gate)
+    try:
+        return read_set(data, issue)
+    except SetRefused as error:
+        if not blind_gate or (type(declared) is int and declared in (1, 2)):
+            raise
+        rows = [replace(detail, source=source) for detail in getattr(error, "safe_diagnostics", ())]
+        raise with_diagnostics(SetRefused(f"{source}: invalid frozen set"),
+                               Diagnostic(source, "invalid frozen set"), *rows, blind=True) from None
+
+
 class SetArtifacts:
     """Read a set issue's artifacts, pinned to the versions listed at construction."""
 
@@ -98,7 +118,7 @@ class SetArtifacts:
         if chosen is None:
             return None
         data, version, meta = chosen
-        return data, self._read(data, version, meta=meta, blind_gate=blind_gate)
+        return data, read_versioned_set(data, self.issue, version, meta=meta, blind_gate=blind_gate)
 
     def frozen_version(self):
         """Check the selected artifact's header when formatting a rejected invocation."""
@@ -109,31 +129,12 @@ class SetArtifacts:
         declared = meta.get("version")
         return version if type(declared) is int and declared == version else None
 
-    def _read(self, data, version, *, meta=None, blind_gate=False):
-        if meta is None:
-            meta = read_set_header(data)
-        declared = meta.get("version")
-        if type(declared) is not int or declared != version:
-            source = f"set-v{version}.jsonl.gz"
-            reason = f"header declares set version {declared}" if type(declared) is int else "header version must be an integer"
-            raise with_diagnostics(SetRefused(f"{source}: {reason}"), Diagnostic(source, reason), blind=blind_gate)
-        try:
-            query_set = read_set(data, self.issue)
-        except SetRefused as error:
-            if not blind_gate or version < 3:
-                raise
-            source = f"set-v{version}.jsonl.gz"
-            rows = [replace(detail, source=source) for detail in getattr(error, "safe_diagnostics", ())]
-            raise with_diagnostics(SetRefused(f"{source}: invalid frozen set"),
-                                   Diagnostic(source, "invalid frozen set"), *rows, blind=True) from None
-        return query_set
-
     def read_input(self, version=None, *, blind_gate=False):
         """Return the gzip bytes and validated set, with opaque row errors for a blind gate."""
         if version is not None:
             slug = f"set-v{version}-jsonl-gz"
             data = self.read_file(slug)
-            return data, self._read(data, version, blind_gate=blind_gate)
+            return data, read_versioned_set(data, self.issue, version, blind_gate=blind_gate)
         frozen = self._newest_frozen(min_version=1, blind_gate=blind_gate)
         if frozen is None:
             raise SetRefused(f"{self.issue}: no frozen set")

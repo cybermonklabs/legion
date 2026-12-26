@@ -189,7 +189,7 @@ def _part_a_class_sizes(queries):
     return Counter(query.query_class for query in queries if query.part == "a")
 
 
-def mode_numbers(paired, aimed, class_sizes, *, half="held-out"):
+def mode_numbers(paired, aimed, class_sizes, *, half="held-out", require_people=False):
     """Read the verdict from one half's paired nDCG estimates for one mode."""
     def estimate(part, query_class=None):
         return paired.get((part, query_class, half), {}).get(METRIC, NO_ESTIMATE)
@@ -219,6 +219,8 @@ def mode_numbers(paired, aimed, class_sizes, *, half="held-out"):
             if value.hi is not None and value.hi < 0:
                 reasons.append(f"People's part ({part}) interval is wholly below 0")
             people[part] = asdict(value)
+    if require_people and not any(part["n"] for part in people.values()):
+        reasons.append(f"People's parts have no paired {half} nDCG@10")
 
     return {"verdict": "fail" if reasons else "pass", "reasons": reasons,
             "agents": asdict(agents), "agent_classes": agent_classes, "people": people,
@@ -255,7 +257,7 @@ def compare(query_set, runs, judge_id, grades, aimed, *, left_out=frozenset(), *
     for name, excluded in (("failed_as_misses", left_out), ("failed_left_out", left_out | failed_queries)):
         paired = paired_differences(query_set, main, change, measures=(METRIC,), halves=(("held-out", True),),
                                     exclude_queries=excluded)
-        reading = mode_numbers(paired, aimed, class_sizes)
+        reading = mode_numbers(paired, aimed, class_sizes, require_people=query_set.version >= 3)
         for part, query_class, estimate in [
             ("a", None, reading["agents"]),
             *(("a", name, value) for name, value in reading["agent_classes"].items()),

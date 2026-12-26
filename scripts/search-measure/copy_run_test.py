@@ -1169,18 +1169,49 @@ class RefusalTest(CommandTest):
         client.files["judge2-sample-v3.jsonl"] = ("judge2-sample-v3-jsonl", quality_set_test.json_lines(sample))
         request = spec(builds=[build("main", "main"), build("change")],
                        gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE})
-        with patch("copy_run.start_check"):
+        with (patch("copy_run.start_check"),
+              patch("quality_judge.check_judging", wraps=copy_run.quality_judge.check_judging) as check):
             self.refused(request, "judge_model=claude-opus-5-5 and second_judge=kimi-k3.1-pro", client=client)
             self.refused(request | (PLACEMENT_JUDGES | {"second_judge": "openai/gpt-6.2-sol"}),
                          "judge_model=claude-opus-5-5 and second_judge=kimi-k3.1-pro", client=client)
             self.assertFalse(self.runner.scores)
             self.assertEqual(self.invoke(request | PLACEMENT_JUDGES, client=client), 0, self.error)
+            check.assert_called_once()
+            self.assertEqual({field: check.call_args.kwargs.get(field) for field in PLACEMENT_JUDGES}, PLACEMENT_JUDGES)
         [argv] = self.runner.scores
         self.assertEqual(argv[argv.index("--judge-model") + 1], "claude-opus-5-5")
         self.assertEqual(argv[argv.index("--second-judge") + 1], "kimi-k3.1-pro")
         [receipt] = [json.loads(data) for _, name, data in self.uploads
                      if name.startswith("copy-run-") and name != "copy-run-times.json"]
         self.assertEqual({field: receipt[field] for field in PLACEMENT_JUDGES}, PLACEMENT_JUDGES)
+
+    def test_v3_gate_enforces_the_judge_pair_for_the_model_under_test(self):
+        client = reference_set_v3(quality_set_test.person("P003"))
+        claude, sol = "claude-opus-5-5", "openai/gpt-6.2-sol"
+        check_judging = copy_run.quality_judge.check_judging
+        with patch("copy_run.start_check"), patch("quality_judge.check_judging", wraps=check_judging) as check:
+            for model, expected, other in (("none", claude, sol), (claude, sol, claude)):
+                for judge in (expected, other):
+                    with self.subTest(model=model, judge=judge):
+                        self.runner = Runner(self.kubeconfig)
+                        self.uploads.clear()
+                        check.reset_mock()
+                        request = spec(
+                            builds=[build("main", "main"), build("change")],
+                            gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE},
+                            models_under_test=[model], judge_model=judge, second_judge="kimi-k3.1-pro")
+                        if judge == other:
+                            self.refused(request, f"judge_model={expected} and second_judge=kimi-k3.1-pro", client=client)
+                            check.assert_not_called()
+                            self.assertFalse(self.runner.scores)
+                        else:
+                            self.assertEqual(self.invoke(request, client=client), 0, self.error)
+                            check.assert_called_once()
+                            self.assertEqual(check.call_args.kwargs["judge_model"], expected)
+                            self.assertEqual(check.call_args.kwargs["second_judge"], "kimi-k3.1-pro")
+                            [argv] = self.runner.scores
+                            self.assertEqual(argv[argv.index("--judge-model") + 1], expected)
+                            self.assertEqual(argv[argv.index("--second-judge") + 1], "kimi-k3.1-pro")
 
     def test_v3_gate_requires_held_out_peoples_queries(self):
         request = spec(builds=[build("main", "main"), build("change")],
@@ -1239,9 +1270,23 @@ class RefusalTest(CommandTest):
                        **PLACEMENT_JUDGES)
         with patch("copy_run.start_check"):
             self.assertEqual(self.invoke(request, client=client), 1)
-        self.assertIn("sample row 2 query <held-out>: duplicate sample pair", self.error)
+        self.assertIn("sample row 2 query <unknown query ID>: duplicate sample pair", self.error)
         self.assertNotIn(qid, self.error)
         self.assertFalse(self.runner.kube)
+        self.assertFalse(self.uploads)
+
+    def test_v3_copy_preflight_does_not_echo_an_unknown_sample_id_that_hashes_as_tuning(self):
+        client = reference_set_v3(quality_set_test.person("P003"))
+        unknown = "invoice"
+        self.assertFalse(quality_set_test.held_out(unknown))
+        row = {"pair": f"{unknown}|{quality_set_test.ITEM}", "score": 2, "model": "openai/gpt-6.2-sol"}
+        client.files["judge2-sample-v1.jsonl"] = ("judge2-sample-v1-jsonl", quality_set_test.json_lines(row, row))
+        request = spec(builds=[build("main", "main"), build("change")],
+                       gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE},
+                       **PLACEMENT_JUDGES)
+        with patch("copy_run.start_check"):
+            self.refused(request, "sample row 2 query <unknown query ID>: duplicate sample pair", client=client)
+        self.assertNotIn(unknown, self.error)
         self.assertFalse(self.uploads)
 
     def test_v3_copy_gate_retains_worker_failure_coordinates_without_free_text(self):
@@ -1249,14 +1294,15 @@ class RefusalTest(CommandTest):
         self.runner.frames = self.runner.frame_log(
             {"kind": "start"},
             {"kind": "error", "step": "search", "message": "blue parcel", "build_index": 1,
-             "search_mode": "full", "search_failure": [1, "<held-out>", 403]})
+             "search_mode": "full", "search_failure": [1, "invoice", 403]})
         request = spec(builds=[build("main", "main"), build("change")],
                        gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE},
                        **PLACEMENT_JUDGES)
         with patch("copy_run.start_check"):
             self.assertEqual(self.invoke(request, client=client), 1)
-        self.assertIn("build 1 full search row 1 query <held-out>: request failed (HTTP 403)", self.error)
+        self.assertIn("build 1 full search row 1 query <unknown query ID>: request failed (HTTP 403)", self.error)
         self.assertNotIn("blue parcel", self.error)
+        self.assertNotIn("invoice", self.error)
         [log] = [Path(line.removeprefix("Raw log: ")) for line in self.out if line.startswith("Raw log: ")]
         self.assertIn(f"see raw log {log.name}", self.error)
         self.assertFalse(self.uploads)

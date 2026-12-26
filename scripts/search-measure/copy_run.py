@@ -393,9 +393,10 @@ def load_spec(path, profile, *, env=None):
         models = spec.get("models_under_test", [])
         _strings(models, "models_under_test")
         try:
-            quality_judge.parse_models_under_test(models)
+            quality_judge.parse_models_under_test(
+                models, blind_gate=spec["gate"] is not None or spec["dry_run"] is not None)
         except (ScoreRefused, SetRefused, quality_run.RunRefused, DispatchRefused) as exc:
-            raise Refused(str(exc)) from None
+            raise Refused(format_diagnostic(exc)) from None
     elif "models_under_test" in raw:
         raise Refused("models_under_test requires a set")
     if spec["gate"] is not None:
@@ -577,7 +578,7 @@ def strip_set(query_set, *, seeded, blind_gate=False):
             problem = "the runner only accepts a project filter"
             raise with_diagnostics(Refused(f"query {identifier}: {problem}"),
                                    Diagnostic("frozen set", problem, row=number, query_id=query.id),
-                                   blind=blind_gate)
+                                   blind=blind_gate, query_ids={query.id})
         row = {"id": query.id, "text": query.text, "filters": query.filters}
         if seeded:
             row["pool"] = list(query.pool)
@@ -858,21 +859,26 @@ def select_set(spec, builds, main_commit, read_dispatch):
         raise Refused(f"gate or dry run requires the newest frozen set (version {query_set.version})")
     blind_gate = bool(comparisons) and query_set.version >= 3
     try:
+        models_under_test = quality_judge.parse_models_under_test(spec["models_under_test"])
         judges = {field: spec[field] for field in GATE_JUDGES if field in spec}
         if blind_gate:
             require_held_out_people(query_set)
-            if judges != GATE_JUDGES:
-                models = " and ".join(f"{field}={model}" for field, model in GATE_JUDGES.items())
+            # INFRA-5540 RE7 chooses a judge from another family than the declared reranker.
+            has_claude = any(quality_judge.model_family(model) == "anthropic" for model in models_under_test)
+            expected = (GATE_JUDGES | {"judge_model": "openai/gpt-6.2-sol"}) if has_claude else GATE_JUDGES
+            if judges != expected:
+                models = " and ".join(f"{field}={model}" for field, model in expected.items())
                 reason = f"set version {query_set.version} requires explicit {models}"
                 raise with_diagnostics(ScoreRefused(reason), Diagnostic("judge preflight", reason))
         quality_judge.check_judging(
-            query_set, artifacts, models_under_test=quality_judge.parse_models_under_test(spec["models_under_test"]),
+            query_set, artifacts, models_under_test=models_under_test,
             blind_gate=blind_gate, **judges)
     except Exception as exc:
         if not blind_gate and not isinstance(exc, (ScoreRefused, SetRefused, quality_run.RunRefused, DispatchRefused)):
             raise
         details = getattr(exc, "safe_diagnostics", (Diagnostic("judge preflight", "cannot validate judge settings"),))
-        raise with_diagnostics(Refused(str(exc)), *details, blind=blind_gate) from None
+        raise with_diagnostics(Refused(str(exc)), *details, blind=blind_gate,
+                               query_ids={query.id for query in query_set.queries} if blind_gate else ()) from None
     return query_set
 
 

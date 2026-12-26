@@ -18,7 +18,8 @@ from itertools import pairwise
 from pathlib import Path
 
 from dispatch_read import DispatchRefused, DispatchUnanswered, ReadOnlyDispatch, SEARCH_USER_AGENT
-from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, reference_tree, require_issue, write_artifact
+from quality_dispatch import (ItemReads, SetArtifacts, read_seeded_items, read_versioned_set, reference_tree,
+                              require_issue, write_artifact)
 from quality_gate import RUN_LABEL as _RUN_LABEL
 from quality_gate import compare as compare_gate
 from quality_gate import (
@@ -88,16 +89,25 @@ def _attach_context(query_set, path, artifacts, issue):
 def _read_set(args):
     artifacts = None
     if args.file:
-        query_set = read_set(args.file.read_bytes(), args.issue)
-        if args.set_version is not None and args.set_version != query_set.version:
-            raise SetRefused(f"header version: expected {args.set_version}, got {query_set.version}")
+        filename = re.fullmatch(r"set-v([1-9][0-9]*)\.jsonl\.gz", args.file.name)
+        version = int(filename[1]) if filename else args.set_version
+        if args.set_version is not None and args.set_version != version:
+            raise SetRefused("--set-version does not match the set filename")
+        try:
+            data = args.file.read_bytes()
+        except OSError as error:
+            raise with_diagnostics(SetRefused(str(error)), Diagnostic("--file", "cannot read local set"),
+                                   blind=True) from None
+        query_set = read_versioned_set(data, args.issue, version, blind_gate=True)
     else:
         artifacts = SetArtifacts(args.issue)
-        query_set = artifacts.read(args.set_version)
+        query_set = artifacts.read(args.set_version, blind_gate=True)
+    args.blind_gate = query_set.version >= 3
     if args.show_prompt:
         query = next((query for query in query_set.queries if query.id == args.show_prompt), None)
         if query is None:
-            raise SetRefused(f"unknown query id: {args.show_prompt}")
+            raise with_diagnostics(SetRefused(f"unknown query id: {args.show_prompt}"),
+                                   Diagnostic("--show-prompt", "query ID not in the set"))
         if artifacts is None:
             artifacts = SetArtifacts(args.issue)
         prompt = load_prompt(artifacts, query_set.meta["judge_prompt"])
@@ -600,6 +610,8 @@ def _gate(args):
     query_set, artifacts = _scoring_set(args, client, blind_gate=True)
     blind_gate = query_set.version >= 3
     args.blind_gate = blind_gate
+    if blind_gate:
+        args.query_ids = {query.id for query in query_set.queries}
     versions = args.leave_out_set_version
     if query_set.version in versions:
         raise ScoreRefused(f"--leave-out-set-version {query_set.version}: that is the set version the gate scores, "
@@ -707,10 +719,24 @@ def _outcome_arguments(parser, *, allow_local_set=False):
     add_judge_arguments(parser)
 
 
+class _SearchArgumentParser(argparse.ArgumentParser):
+    """Keep data out of usage errors before a gate can load its set."""
+
+    def __init__(self, *args, private_errors=False, **kwargs):
+        self.private_errors = private_errors
+        super().__init__(*args, exit_on_error=not private_errors, **kwargs)
+
+    def error(self, message):
+        super().error("invalid or missing arguments" if self.private_errors else message)
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    argv = sys.argv[1:] if argv is None else argv
+    parser = _SearchArgumentParser(description=__doc__,
+                                   private_errors=bool(argv and argv[0] in ("gate", "read-set", "gate-check")))
     commands = parser.add_subparsers(dest="command", required=True)
-    read = commands.add_parser("read-set", help="validate a set and print its counts and second-judge agreement")
+    read = commands.add_parser("read-set", private_errors=True,
+                               help="validate a set and print its counts and second-judge agreement")
     read.add_argument("--issue", default=REFERENCE_SET_ISSUE)
     read.add_argument("--set-version", type=int)
     read.add_argument("--file", type=Path, help="read a local gzipped set")
@@ -765,6 +791,7 @@ def main(argv=None):
 
     gate = commands.add_parser(
         "gate", help="score a build against main and record the no-loss verdict",
+        private_errors=True,
         description="From set version 3, the leave-out report prints query IDs for tuning queries only. "
                     "It reports the held-out counts and a SHA-256 of the scored held-out IDs.",
     )
@@ -791,14 +818,18 @@ def main(argv=None):
                            f"leave-out flag, {_DEFAULT_LEAVE_OUT_CASES} is required")
     add_judge_arguments(gate)
 
-    check = commands.add_parser("gate-check", help="read the kept classes and count without scoring")
+    check = commands.add_parser("gate-check", private_errors=True, help="read the kept classes and count without scoring")
     check.add_argument("--issue", required=True)
     check.add_argument("--aim", action="append", choices=CLASSES, default=[])
 
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except argparse.ArgumentError as error:
+        # ArgumentError takes this name from the registered option, never from its value.
+        parser.exit(2, f"{error.argument_name or 'arguments'}: invalid or missing argument value\n")
     try:
         if hasattr(args, "model_under_test"):
-            args.model_under_test = parse_models_under_test(args.model_under_test)
+            args.model_under_test = parse_models_under_test(args.model_under_test, blind_gate=args.command == "gate")
         if args.command in ("score", "outcome"):
             if args.set_file and not args.sample:
                 raise ScoreRefused("--set-file needs --sample, the second-judge sample file")
@@ -817,8 +848,8 @@ def main(argv=None):
         elif (getattr(args, "blind_gate", False) or getattr(error, "blind_diagnostic", False)
               or isinstance(error, (SetRefused, ScoreRefused, RunRefused, DispatchRefused, OSError, RuntimeError,
                                     json.JSONDecodeError))):
-            print(format_diagnostic(error, blind=getattr(args, "blind_gate", False), source="gate"),
-                  file=sys.stderr)
+            print(format_diagnostic(error, blind=getattr(args, "blind_gate", False),
+                                    source=args.command, query_ids=getattr(args, "query_ids", None)), file=sys.stderr)
         else:
             raise
         return 1

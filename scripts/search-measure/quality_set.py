@@ -119,14 +119,8 @@ def held_out(query_id):
 
 
 def diagnostic_id(query_id, *, blind_gate):
-    """Show a tuning ID in validation errors and keep a held-out ID private."""
-    if blind_gate:
-        try:
-            if held_out(query_id):
-                return "<held-out>"
-        except UnicodeEncodeError:
-            return "<invalid query ID>"
-    return query_id
+    """Legacy callers can display raw IDs. Blind rendering needs set membership."""
+    return _visible_query_id(query_id) if blind_gate else query_id
 
 
 @dataclass(frozen=True)
@@ -134,7 +128,7 @@ class Diagnostic:
     """Render program-supplied source names and descriptions, with typed locations.
 
     Parsed wording and free-form values belong in the legacy exception only.
-    Query IDs are a distinct field and the formatter applies the held-out rule.
+    Only a validated set's query IDs can be rendered as tuning IDs.
     """
 
     source: str
@@ -143,37 +137,49 @@ class Diagnostic:
     query_id: str | None = None
     http_status: int | None = None
 
-    def render(self):
+    def render(self, *, query_ids=()):
         location = self.source
         if self.row is not None:
             location += f" row {self.row}"
         if self.query_id is not None:
-            location += f" query {_visible_query_id(self.query_id)}"
+            location += f" query {_visible_query_id(self.query_id, query_ids=query_ids)}"
         status = f" (HTTP {self.http_status})" if type(self.http_status) is int else ""
         return f"{location}: {self.problem}{status}"
 
 
-def _visible_query_id(query_id):
-    if query_id == "<held-out>":
+def _visible_query_id(query_id, *, query_ids=()):
+    if query_id in ("<held-out>", "<tuning>", "<unknown query ID>", "<invalid query ID>"):
         return query_id
+    if query_id not in query_ids:
+        return "<unknown query ID>"
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", query_id):
         return "<invalid query ID>"
-    return diagnostic_id(query_id, blind_gate=True)
+    return "<held-out>" if held_out(query_id) else query_id
 
 
-def with_diagnostics(error, *details, blind=False):
+def worker_query_marker(query_id):
+    """For a row the search worker is executing, carry its split without its ID."""
+    marker = _visible_query_id(query_id, query_ids={query_id})
+    return "<tuning>" if marker == query_id else marker
+
+
+def with_diagnostics(error, *details, blind=False, query_ids=()):
     """Attach trusted fields without changing the exception seen by older callers."""
     error.safe_diagnostics = details
     error.blind_diagnostic = blind
+    error.diagnostic_query_ids = query_ids
     return error
 
 
-def format_diagnostic(error, *, blind=False, source="search quality"):
+def format_diagnostic(error, *, blind=False, source="search quality", query_ids=None):
     """At a blind sink, render only diagnostic fields supplied by the producing code."""
     if not blind and not getattr(error, "blind_diagnostic", False):
         return str(error)
     details = getattr(error, "safe_diagnostics", ())
-    return "\n".join(detail.render() for detail in details) if details else f"{source}: operation failed"
+    if query_ids is None:
+        query_ids = getattr(error, "diagnostic_query_ids", ())
+    return ("\n".join(detail.render(query_ids=query_ids) for detail in details)
+            if details else f"{source}: operation failed")
 
 
 def worker_failure_fields(detail):
