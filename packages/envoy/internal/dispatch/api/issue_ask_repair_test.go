@@ -640,6 +640,7 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 	}
 	closer := repairActor("session-older-closer")
 	closeWithoutWithdrawing(t, f, older.Key, &closer, time.Now().Add(-time.Hour))
+	peer.awaitLetGo(t)
 
 	if first := repairNow(t, f); first.Withdrawn != 1 || first.Swept != 1 || first.Restored != 0 {
 		t.Fatalf("first repair = %+v, want the plain ask withdrawn and the unindexed block swept", first)

@@ -272,6 +272,7 @@ type testServerOptions struct {
 	shares                       *accesslog.Shares
 	issueCreateScope             bool
 	outageIssueProjects          []string
+	deployRecorderRows           DeployRecorderRows
 	projectRepositoryReaders     []ServiceSubject
 	sessionMoveConsumers         []ServiceSubject
 	exclusionRosterReaders       map[string]string
@@ -543,6 +544,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Shares:                   options.shares,
 		IssueCreateScope:         options.issueCreateScope,
 		OutageIssueProjects:      options.outageIssueProjects,
+		DeployRecorderRows:       options.deployRecorderRows,
 		ProjectRepositoryReaders: options.projectRepositoryReaders,
 		SessionMoveConsumers:     options.sessionMoveConsumers,
 		ExclusionRosterReaders:   options.exclusionRosterReaders,

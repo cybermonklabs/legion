@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestQuoteAnchorWritesServerMark(t *testing.T) {
@@ -224,6 +226,20 @@ func browserDocumentServerLoggingTo(t testing.TB, logger *slog.Logger) (*docs.Se
 		return documentService
 	})
 	return documentService, handler, database, served
+}
+
+func browserDocumentServiceOn(t *testing.T, settles *clocktest.Fake) (*docs.Service, http.Handler, *store.Store) {
+	t.Helper()
+	var documentService *docs.Service
+	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+		documentService = docs.New(docs.Deps{
+			Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Settle: time.Hour, MarkWait: 50 * time.Millisecond,
+			Identity: headerIdentity(database), Clock: settles,
+		})
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
+		return documentService
+	})
+	return documentService, handler, database
 }
 
 func writeBrowserDocument(t *testing.T, documentService *docs.Service, artifactID, markdown string) {
