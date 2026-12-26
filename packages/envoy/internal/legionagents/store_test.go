@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"slices"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -49,17 +51,18 @@ type registry struct {
 	clock *clock
 }
 
-func openRegistry(t *testing.T) *registry {
+func openRegistry(t *testing.T, options ...legionagents.Option) *registry {
 	t.Helper()
-	return openRegistryAt(t, testnats.URL(t))
+	return openRegistryAt(t, testnats.URL(t), options...)
 }
 
-func openRegistryAt(t *testing.T, uri string) *registry {
+func openRegistryAt(t *testing.T, uri string, options ...legionagents.Option) *registry {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
 	c := &clock{now: time.Date(2026, 10, 26, 4, 0, 0, 0, time.UTC)}
-	store, err := legionagents.Open(t.Context(), conn, legionagents.WithReplicas(1), legionagents.WithClock(c.Now))
+	defaults := []legionagents.Option{legionagents.WithReplicas(1), legionagents.WithClock(c.Now)}
+	store, err := legionagents.Open(t.Context(), conn, append(defaults, options...)...)
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
@@ -502,6 +505,45 @@ func TestListingsFilterByIssueAndRoleToken(t *testing.T) {
 	if err != nil || !slices.Equal(sessionIDs(other), []string{"ses-other-issue"}) {
 		t.Fatalf("by issue INFRA-4480 = %v, %v", sessionIDs(other), err)
 	}
+}
+
+func TestListingWarnsWhichRegistryRowItIgnored(t *testing.T) {
+	var logs logtest.Buffer
+	r := openRegistry(t, legionagents.WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))))
+	const issue = "SAMPLE-17"
+	const session = "ses-actual"
+	const key = "issue.SAMPLE-17.ses-other"
+	entry := agent("sample", issue, "tester", session, r.clock.Now().Format(time.RFC3339))
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.raw.Put(key, raw); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := r.store.ByIssue(ctx(t), issue)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("list returned %d entries, error %v; want the mismatched row skipped", len(got), err)
+	}
+	for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
+		if len(line) == 0 {
+			continue
+		}
+		var warning struct {
+			Level     string `json:"level"`
+			Key       string `json:"key"`
+			SessionID string `json:"session_id"`
+			Issue     string `json:"issue"`
+		}
+		if err := json.Unmarshal([]byte(line), &warning); err != nil {
+			t.Fatal("registry emitted an invalid JSON log record")
+		}
+		if warning.Level == "WARN" && warning.Key == key && warning.SessionID == session && warning.Issue == issue {
+			return
+		}
+	}
+	t.Fatal("no warning identified the skipped registry row by key, session ID and issue")
 }
 
 func TestAnEntryOfAPlanRoleIsValidAndListedAfterTheSix(t *testing.T) {
