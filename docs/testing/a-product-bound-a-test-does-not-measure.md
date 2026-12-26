@@ -84,6 +84,15 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   A broker test of a route bound, the identity or exchange keys deadline, the member-kind read or the edge health ping keeps the server clock it measures unwrapped and the arm of the bound it measures unset.
   An issuer read the test does not measure can stay armed beside it.
 
+- The configured-name WebSocket success tests hold `natscallout.Deps.Clock`, leave proof time in `Deps.Now` unchanged, and use test-local patient hubs derived from the same render as the stalled cases.
+  The helper compares loaded limits for separately rendered control and no-fallback hubs; same-render comparisons do not establish absolute defaults.
+  The actual failover cases retain the selected rendered or default decision, reply, handshake and CONNECT limit one at a time, and require its refusal before releasing stalled work.
+  The unchanged hub also refuses a silent TCP client before CONNECT.
+  `natscallout.Settings.SilentCutPingInterval` can make only the fixture service connection patient; unset keeps the deployed one-second interval.
+  The rolling-cluster test keeps its hub limits and real stops during traffic, and waits for callout subscription interest before first access and after each restart.
+  Its session clients use an explicit two-second connect attempt: a longer client wait lets the hub's callout refusal end a lost request, and two identical authorization refusals stop the session.
+  The configured-key publisher keeps its give-up client timeout because its admission bypasses the callout; its hub's two-second CONNECT limit remains.
+
 - A test that runs the real `cipherd` binary cannot set these Go-only arms through its environment.
   An in-process test that calls `config.Load` and `boot.Open` itself can arm the returned settings with `Settings.WithWaitArm`.
   Keep the distinction even when that test lives in `cmd/cipherd`.

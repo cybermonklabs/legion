@@ -114,6 +114,7 @@ go_test(
         "clusteredhub_stray_probe_live_linux_test.go",
         "clusteredhub_tailnet_test.go",
         "clusteredhub_test.go",
+        "clusteredhub_websocket_limits_live_test.go",
         "clusteredhub_websocket_live_test.go",
         "clusteredhub_websocket_roll_live_test.go",
         "construct_test.go",
@@ -188,6 +189,7 @@ go_test(
     tags = ["resources:memory:1300"],  # keep
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
         "//packages/envoy/infra/internal/natschart",
@@ -207,6 +209,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",

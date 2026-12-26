@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The WebSocket hub success fixtures hold the authorization service's decision clock
+  and wait for routed callout interest before connecting. Separate stalled failover
+  cases retain the deployed decision, reply, TLS handshake and CONNECT limits, and
+  an unchanged hub refuses a silent TCP client. The rolling fixture keeps its hub
+  limits and real stops, and sets session clients' explicit connect timeout
+  from the test give-up to two seconds. Authorization-service callers can select
+  a positive SilentCutPingInterval for their service connection; an unset value
+  keeps its one-second keepalive interval.
+time: 2026-12-26T21:12:15Z
+custom:
+  Issue: INFRA-8088

@@ -3,6 +3,7 @@
 package gcp_test
 
 import (
+	"bufio"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -35,6 +36,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -63,7 +65,7 @@ func websocketConfig(t *testing.T, r *clusteredHubRender) map[string]any {
 	return ws
 }
 
-func websocketServer(t *testing.T, auth string, ws map[string]any, certDir string, configure ...func(*natsserver.Options)) *natsserver.Server {
+func websocketOptions(t *testing.T, auth string, ws map[string]any, certDir string) *natsserver.Options {
 	t.Helper()
 	ws = mapsCloneWebsocket(ws)
 	tlsConfig := ws["tls"].(map[string]any)
@@ -81,6 +83,12 @@ func websocketServer(t *testing.T, auth string, ws map[string]any, certDir strin
 	opts.Port, opts.Websocket.Port, opts.HTTPPort = -1, -1, -1
 	opts.NoSigs = true
 	opts.DisableShortFirstPing = true
+	return opts
+}
+
+func websocketServer(t *testing.T, auth string, ws map[string]any, certDir string, configure ...func(*natsserver.Options)) *natsserver.Server {
+	t.Helper()
+	opts := websocketOptions(t, auth, ws, certDir)
 	for _, configureOptions := range configure {
 		configureOptions(opts)
 	}
@@ -179,6 +187,7 @@ func TestClusteredNatsHubWebsocketIdleHandshakeBound(t *testing.T) {
 	varz, err := server.Varz(nil)
 	require.NoError(t, err)
 	require.Equal(t, 2*time.Second, varz.Websocket.HandshakeTimeout, "the rendered hub's websocket handshake_timeout")
+	require.EqualValues(t, 2, varz.AuthTimeout, "the running hub's authorization timeout after defaults")
 	logged := &serverErrors{}
 	server.SetLogger(logged, false, false)
 
@@ -202,6 +211,24 @@ func TestClusteredNatsHubWebsocketIdleHandshakeBound(t *testing.T) {
 	testwait.Next(t, "the server's line that its handshake bound closed "+conn.LocalAddr().String(), &logged.Stream, func(line string) bool {
 		return strings.HasPrefix(line, from) && strings.HasSuffix(line, "i/o timeout")
 	})
+
+	tcpAddress, err := url.Parse(server.ClientURL())
+	require.NoError(t, err)
+	silent, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp", tcpAddress.Host)
+	require.NoError(t, err)
+	defer silent.Close()
+	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
+		require.NoError(t, silent.SetReadDeadline(giveUp))
+	}
+	reader := bufio.NewReader(silent)
+	info, err := reader.ReadString('\n')
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(info, "INFO "), "the silent TCP client must reach the NATS protocol")
+	refused, err := reader.ReadString('\n')
+	require.NoError(t, err, "the hub must refuse before the test's read deadline")
+	require.Equal(t, "-ERR 'Authentication Timeout'\r\n", refused)
+	_, err = reader.ReadByte()
+	require.ErrorIs(t, err, io.EOF, "the hub must close after refusing the silent TCP client's CONNECT")
 }
 
 type serverErrors struct {
@@ -250,6 +277,7 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	require.True(t, certificateVolume, "websocket TLS Secret was not mounted")
 
 	certDir, tlsConfig := websocketTLS(t)
+	stalledLimits := loadedWebsocketLimits(t, websocketOptions(t, r.authConf, ws, certDir))
 
 	controlArgs := websocketArgs(t, keys, staticKey, fallbackKey)
 	require.NoError(t, json.Unmarshal([]byte(`{"websocket":null}`), controlArgs))
@@ -257,7 +285,7 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	require.NoError(t, err)
 	controlWS := mapsCloneWebsocket(ws)
 	delete(controlWS, "no_auth_user")
-	control := websocketServer(t, controlSettings.AuthConf, controlWS, certDir)
+	control := websocketServer(t, controlSettings.AuthConf, controlWS, certDir, patientWebsocketOptions(t, stalledLimits, websocketNoLimit))
 	controlStatic, err := testnats.ConnectSeed(t, control.WebsocketURL()+"/", staticSeed, natsgo.Secure(tlsConfig), natsgo.Timeout(testwait.UntilGiveUp(t)))
 	require.NoError(t, err, "control: the unmodified static user must connect over WSS")
 	controlStatic.Close()
@@ -267,7 +295,7 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	control.Shutdown()
 	control.WaitForShutdown()
 
-	server := websocketServer(t, r.authConf, ws, certDir)
+	server := websocketServer(t, r.authConf, ws, certDir, patientWebsocketOptions(t, stalledLimits, websocketNoLimit))
 	seedDir := t.TempDir()
 	require.NoError(t, keys.WriteSeeds(seedDir))
 	key, err := proof.NewKey()
@@ -279,13 +307,13 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	answer := oauthwire.Introspection{Active: true, Session: "ses_wss", Person: "person@example.com",
 		ClientID: ciphertoken.ExchangeClientID, ProjectScope: ciphertoken.ProjectScopePerson,
 		Thumbprint: base64.RawURLEncoding.EncodeToString(thumb), ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8))}
-	deps := natscallout.Deps{Introspect: func(_ context.Context, got string) (oauthwire.Introspection, error) {
+	deps := natscallout.Deps{Clock: clocktest.New(time.Now()), Introspect: func(_ context.Context, got string) (oauthwire.Introspection, error) {
 		if got != token || revoked.Load() {
 			return oauthwire.Introspection{}, nil
 		}
 		return answer, nil
 	}}
-	callout, err := natscallout.Start(t.Context(), natscallout.Settings{URLs: []string{server.ClientURL()},
+	callout, err := natscallout.Start(t.Context(), natscallout.Settings{URLs: []string{server.ClientURL()}, SilentCutPingInterval: time.Duration(1<<63 - 1),
 		SeedFile: filepath.Join(seedDir, "service.seed"), IssuerSeedFile: filepath.Join(seedDir, "issuer.seed"),
 		XKeySeedFile: filepath.Join(seedDir, "xkey.seed")}, deps)
 	require.NoError(t, err)
@@ -423,8 +451,8 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	withoutWS := websocketConfig(t, without)
 	_, set := withoutWS["no_auth_user"]
 	require.False(t, set)
-	noFallback := websocketServer(t, without.authConf, withoutWS, certDir)
-	noFallbackCallout, err := natscallout.Start(t.Context(), natscallout.Settings{URLs: []string{noFallback.ClientURL()},
+	noFallback := websocketServer(t, without.authConf, withoutWS, certDir, patientWebsocketOptions(t, stalledLimits, websocketNoLimit))
+	noFallbackCallout, err := natscallout.Start(t.Context(), natscallout.Settings{URLs: []string{noFallback.ClientURL()}, SilentCutPingInterval: time.Duration(1<<63 - 1),
 		SeedFile: filepath.Join(seedDir, "service.seed"), IssuerSeedFile: filepath.Join(seedDir, "issuer.seed"),
 		XKeySeedFile: filepath.Join(seedDir, "xkey.seed")}, deps)
 	require.NoError(t, err)
@@ -468,57 +496,6 @@ func (d fixedNameDialer) Dial(network, address string) (net.Conn, error) {
 	return conn, nil
 }
 
-func websocketTCPRoute(t *testing.T, initial string) (string, *atomic.Value) {
-	t.Helper()
-	listener, err := net.Listen("tcp", net.JoinHostPort(testport.LoopbackIP().String(), "0"))
-	require.NoError(t, err)
-	ctx, cancel := context.WithCancel(testwait.Context(t))
-	var dialer net.Dialer
-	target := &atomic.Value{}
-	target.Store(initial)
-	var workers sync.WaitGroup
-	workers.Add(1)
-	go func() {
-		defer workers.Done()
-		for {
-			in, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			out, err := dialer.DialContext(ctx, "tcp", target.Load().(string))
-			if err != nil {
-				in.Close()
-				continue
-			}
-			stopClose := context.AfterFunc(ctx, func() {
-				in.Close()
-				out.Close()
-			})
-			workers.Add(2)
-			go func() {
-				defer workers.Done()
-				defer stopClose()
-				io.Copy(out, in)
-				out.Close()
-				in.Close()
-			}()
-			go func() {
-				defer workers.Done()
-				defer stopClose()
-				io.Copy(in, out)
-				in.Close()
-				out.Close()
-			}()
-		}
-	}()
-	t.Cleanup(func() {
-		cancel()
-		listener.Close()
-		workers.Wait()
-	})
-	return listener.Addr().String(), target
-}
-
 type websocketRefusalLog struct {
 	serverErrors
 }
@@ -537,20 +514,20 @@ type websocketRefusalObservation struct {
 
 func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	t.Parallel()
-	testClusteredNatsHubWebsocketReconnect(t, 0, 0)
+	testClusteredNatsHubWebsocketReconnect(t, 0, 0, websocketNoLimit)
 }
 
 func TestClusteredNatsHubWebsocketTemporaryRefusal(t *testing.T) {
 	t.Parallel()
 	t.Run("initial", func(t *testing.T) {
-		testClusteredNatsHubWebsocketReconnect(t, 1, 0)
+		testClusteredNatsHubWebsocketReconnect(t, 1, 0, websocketNoLimit)
 	})
 	t.Run("reconnect", func(t *testing.T) {
-		testClusteredNatsHubWebsocketReconnect(t, 0, 2)
+		testClusteredNatsHubWebsocketReconnect(t, 0, 2, websocketNoLimit)
 	})
 }
 
-func testClusteredNatsHubWebsocketReconnect(t *testing.T, initialRefusals, reconnectRefusals int) {
+func testClusteredNatsHubWebsocketReconnect(t *testing.T, initialRefusals, reconnectRefusals int, limit websocketFailoverLimit) {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	staticSeed, staticKey := testnats.User(t)
@@ -570,10 +547,11 @@ func testClusteredNatsHubWebsocketReconnect(t *testing.T, initialRefusals, recon
 		opts.Cluster.Port = -1
 		opts.Cluster.NoAdvertise = noAdvertise
 	}
-	first := websocketServer(t, r.authConf, ws, certDir, configureCluster)
+	stalledLimits := loadedWebsocketLimits(t, websocketOptions(t, r.authConf, ws, certDir))
+	first := websocketServer(t, r.authConf, ws, certDir, configureCluster, patientWebsocketOptions(t, stalledLimits, websocketNoLimit))
 	route, err := url.Parse("nats://" + first.ClusterAddr().String())
 	require.NoError(t, err)
-	second := websocketServer(t, r.authConf, ws, certDir, configureCluster, func(opts *natsserver.Options) {
+	second := websocketServer(t, r.authConf, ws, certDir, configureCluster, patientWebsocketOptions(t, stalledLimits, limit), func(opts *natsserver.Options) {
 		opts.Routes = []*url.URL{route}
 	})
 	testwait.Until(t, "both NATS servers to form a route", func() ([2]int, bool) {
@@ -597,6 +575,8 @@ func testClusteredNatsHubWebsocketReconnect(t *testing.T, initialRefusals, recon
 		Thumbprint: base64.RawURLEncoding.EncodeToString(thumb), ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8))}
 	temporary := initialRefusals+reconnectRefusals > 0
 	reconnectPhase := &atomic.Bool{}
+	fake := clocktest.New(time.Now())
+	probe := newWebsocketFailoverProbe(t, limit, reconnectPhase, fake)
 	var initialRemaining, reconnectRemaining atomic.Int64
 	initialRemaining.Store(int64(initialRefusals))
 	reconnectRemaining.Store(int64(reconnectRefusals))
@@ -605,7 +585,7 @@ func testClusteredNatsHubWebsocketReconnect(t *testing.T, initialRefusals, recon
 		sync.Mutex
 		items []websocketRefusalObservation
 	}
-	deps := natscallout.Deps{Introspect: func(_ context.Context, got string) (oauthwire.Introspection, error) {
+	deps := natscallout.Deps{Clock: fake, Metrics: natscallout.NewMetrics(probe.registry), Introspect: func(_ context.Context, got string) (oauthwire.Introspection, error) {
 		if got != token {
 			return oauthwire.Introspection{}, nil
 		}
@@ -641,31 +621,38 @@ func testClusteredNatsHubWebsocketReconnect(t *testing.T, initialRefusals, recon
 			return decision, err
 		}
 	}
-	callout, err := natscallout.StartDeciding(t.Context(), natscallout.Settings{URLs: []string{second.ClientURL()},
+	decide = probe.deciding(decide)
+	callout, err := natscallout.StartDeciding(t.Context(), natscallout.Settings{URLs: []string{second.ClientURL()}, SilentCutPingInterval: time.Duration(1<<63 - 1),
 		SeedFile: filepath.Join(seedDir, "service.seed"), IssuerSeedFile: filepath.Join(seedDir, "issuer.seed"),
 		XKeySeedFile: filepath.Join(seedDir, "xkey.seed")}, deps, decide)
 	require.NoError(t, err)
 	t.Cleanup(callout.Close)
+	t.Cleanup(probe.release)
 	require.NoError(t, callout.Ready(testwait.Context(t)))
+	testwait.Until(t, "the first hub's routed auth-service subscription", func() (bool, bool) {
+		interested := first.GlobalAccount().SubscriptionInterest("$SYS.REQ.USER.AUTH")
+		return interested, interested
+	})
 	firstRefusals, secondRefusals := &websocketRefusalLog{}, &websocketRefusalLog{}
-	if temporary {
+	if temporary || limit != websocketNoLimit {
 		first.SetLogger(firstRefusals, false, false)
 		second.SetLogger(secondRefusals, false, false)
+		if limit == websocketCalloutReplyLimit {
+			second.SetLogger(&probe.log, true, false)
+		} else if limit != websocketNoLimit {
+			second.SetLogger(&probe.log, false, false)
+		}
 	}
 
 	firstURL, err := url.Parse(first.WebsocketURL())
 	require.NoError(t, err)
 	secondURL, err := url.Parse(second.WebsocketURL())
 	require.NoError(t, err)
-	address, target := websocketTCPRoute(t, firstURL.Host)
+	routeState := startWebsocketFailoverRoute(t, firstURL.Host, probe)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	t.Cleanup(cancel)
-	dialer := fixedNameDialer{ctx: ctx, address: address, reconnectPhase: reconnectPhase, attempts: &testwait.Stream[websocketDialAttempt]{}}
-	var retryErrors struct {
-		sync.Mutex
-		attempts     []error
-		asynchronous []error
-	}
+	dialer := fixedNameDialer{ctx: ctx, address: routeState.address, reconnectPhase: reconnectPhase, attempts: &testwait.Stream[websocketDialAttempt]{}}
+	var retryErrors websocketRetryErrors
 	recordRetryError := func(err error, attempt bool) {
 		retryErrors.Lock()
 		if attempt {
@@ -689,19 +676,25 @@ func testClusteredNatsHubWebsocketReconnect(t *testing.T, initialRefusals, recon
 		natsgo.SetCustomDialer(dialer), natsgo.SkipHostLookup(), natsgo.IgnoreDiscoveredServers(),
 		natsgo.Timeout(testwait.UntilGiveUp(t)),
 		natsgo.UserJWT(func() (string, error) { return "-", nil }, func(nonce []byte) ([]byte, error) {
+			probe.beforeProof(routeState)
 			p, err := cipherclient.ConnectionProof(key, token, string(nonce))
 			return []byte(p), err
 		}), natsgo.Token(token), natsgo.ReconnectWait(50 * time.Millisecond), natsgo.MaxReconnects(-1),
 		natsgo.ReconnectErrHandler(func(_ *natsgo.Conn, err error) { recordRetryError(err, true) }),
 		natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { recordRetryError(err, false) }),
 		natsgo.ReconnectHandler(func(*natsgo.Conn) { reconnect() }),
+		natsgo.ClosedHandler(func(conn *natsgo.Conn) { probe.closed.Add(conn.LastError()) }),
 	}
 	if temporary {
 		options = append(options, natsgo.IgnoreAuthErrorAbort(), natsgo.RetryOnFailedConnect(true))
 	}
+	if limit != websocketNoLimit {
+		options = append(options, natsgo.Name(t.Name()))
+	}
 	conn, err := natsgo.Connect("wss://nats.internal.example:443/", options...)
 	require.NoError(t, err)
 	t.Cleanup(func() {
+		probe.release()
 		cancel()
 		conn.Close()
 	})
@@ -712,9 +705,13 @@ func testClusteredNatsHubWebsocketReconnect(t *testing.T, initialRefusals, recon
 	require.Equal(t, first.ID(), conn.ConnectedServerId())
 	require.Equal(t, "nats.internal.example:443", testwait.Next(t, "the initial WSS dial destination", dialer.attempts, func(websocketDialAttempt) bool { return true }).address)
 	reconnectPhase.Store(true)
-	target.Store(secondURL.Host)
+	routeState.target.Store(secondURL.Host)
 	first.Shutdown()
 	first.WaitForShutdown()
+	if limit != websocketNoLimit {
+		probe.requireLimit(t, second, routeState, callout, conn, reconnected, &retryErrors, dialer.attempts, token)
+		return
+	}
 	testwait.Receive(t, "the WSS client to reconnect after the first backend stopped", reconnected)
 	require.Equal(t, second.ID(), conn.ConnectedServerId())
 	require.Equal(t, "nats.internal.example:443", testwait.Next(t, "the WSS reconnect dial destination", dialer.attempts, func(attempt websocketDialAttempt) bool { return attempt.reconnect }).address)

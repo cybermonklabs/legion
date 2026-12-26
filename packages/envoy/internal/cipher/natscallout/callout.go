@@ -54,7 +54,10 @@ type Settings struct {
 	SeedFile, IssuerSeedFile, XKeySeedFile string
 	Services                               []config.NATSService
 	Account                                string
-	replica                                *replicaSettings
+	// SilentCutPingInterval overrides the service connection's keepalive interval when positive.
+	// Zero or a negative value preserves the deployed one-second interval.
+	SilentCutPingInterval time.Duration
+	replica               *replicaSettings
 }
 
 type Service struct {
@@ -180,6 +183,9 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		return "", false
 	}
 	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithPromptReconnect()}
+	if settings.SilentCutPingInterval > 0 {
+		options = append(options, bus.WithSilentCutPingInterval(settings.SilentCutPingInterval))
+	}
 	if rs.redialWait != nil {
 		options = append(options, bus.WithRedialWait(rs.redialWait))
 	}

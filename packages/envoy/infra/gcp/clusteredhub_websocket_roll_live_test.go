@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -458,17 +459,18 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 			id: id, key: key, token: token, held: make(chan *natsgo.Msg, 1), refresh: make(chan struct{}, 1),
 		})
 	}
-	deps := natscallout.Deps{Introspect: func(_ context.Context, token string) (oauthwire.Introspection, error) {
+	deps := natscallout.Deps{Clock: clocktest.New(time.Now()), Introspect: func(_ context.Context, token string) (oauthwire.Introspection, error) {
 		return answers[token], nil
 	}}
 	for i, server := range cluster.Servers {
-		service, err := natscallout.Start(t.Context(), natscallout.Settings{URLs: []string{server.URL()},
+		service, err := natscallout.Start(t.Context(), natscallout.Settings{URLs: []string{server.URL()}, SilentCutPingInterval: time.Duration(1<<63 - 1),
 			SeedFile: filepath.Join(seedDir, "service.seed"), IssuerSeedFile: filepath.Join(seedDir, "issuer.seed"),
 			XKeySeedFile: filepath.Join(seedDir, "xkey.seed")}, deps)
 		require.NoError(t, err, "start auth service %d", i)
 		t.Cleanup(service.Close)
 		require.NoError(t, service.Ready(t.Context()), "auth service %d", i)
 	}
+	cluster.AwaitInterest(t, "$SYS.REQ.USER.AUTH")
 
 	var backends [3]string
 	for i, server := range cluster.Servers {
@@ -487,7 +489,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 			natsgo.UserJWT(func() (string, error) { return "-", nil }, func(nonce []byte) ([]byte, error) {
 				p, err := cipherclient.ConnectionProof(session.key, session.token, string(nonce))
 				return []byte(p), err
-			}), natsgo.Token(session.token), natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond), natsgo.Timeout(testwait.UntilGiveUp(t)),
+			}), natsgo.Token(session.token), natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond), natsgo.Timeout(2*time.Second),
 			natsgo.DisconnectErrHandler(func(*natsgo.Conn, error) { session.disconnected() }),
 			natsgo.ReconnectHandler(func(*natsgo.Conn) { session.reconnected() }))
 		require.NoError(t, err)
@@ -657,6 +659,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 			firstRestart = restartedAt
 		}
 		server.Start(t)
+		cluster.AwaitInterest(t, "$SYS.REQ.USER.AUTH")
 		testnats.AwaitStreamCopies(t, js, bus.Stream, len(cluster.Servers))
 		address, _ := rollWebsocketAddress(t, server)
 		route.set(i, address)
