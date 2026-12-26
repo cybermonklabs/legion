@@ -28,11 +28,11 @@
   ],
   "control": {
     "case": "TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack",
-    "diagnostic": "recorder control planted one refused duplicate index publication; the part request published the text 1 times and its follower index key 2 times",
+    "diagnostic": "recorder control planted an overwritten forbidden publication; the part request published on $KV.envoy_context_records.fixture_forbidden",
     "expected": "FAIL",
-    "name": "lost-ack-duplicate-index-proxy",
-    "patch": "source-controls/lost-ack-duplicate-index-proxy.patch",
-    "patch_sha256": "0f2793224c3b1d4be52056a6c553a5c6330e7494b4c8ec9a9b1df1ec36d336a9",
+    "name": "lost-ack-forbidden-overwritten-pinned",
+    "patch": "source-controls/lost-ack-forbidden-overwritten-pinned.patch",
+    "patch_sha256": "82248e7c8a7a95020578075447153a3eb385288255c3937042f8a2fec1ad1e80",
     "source_paths": [
       "packages/envoy/internal/catchup/collect_live_test.go"
     ],
@@ -381,7 +381,7 @@
     "packages/envoy/internal/catchup/closing_send_live_test.go": "4f7e3e9ca21c95243d5b96cd2d8ecc3305d2ab421b75798ca0c6732c27421d10",
     "packages/envoy/internal/catchup/collect.go": "dc17400a094436da408f694c649866e9f025c90302ff4dbe6f42c25cf5b1bc92",
     "packages/envoy/internal/catchup/collect_export_test.go": "8068944229e2c203b3bc56d8a3cdeabd1c7e252c0983b4523d5ff3fa1cc42bba",
-    "packages/envoy/internal/catchup/collect_live_test.go": "b3cbba5de70f2a5f97e9219e2f8596b1ccd0406905dbf338fda370e8d0bfc89c",
+    "packages/envoy/internal/catchup/collect_live_test.go": "59a5d49fa2796afa337073f16fafca226c40c340c95cec6390424ba4d3f5f312",
     "packages/envoy/internal/catchup/collect_read_error_live_test.go": "cd17fbfac45b161b3943c150484814d209cbe62be0b46ff81669eb01b892b86c",
     "packages/envoy/internal/catchup/collector_absence_live_test.go": "9aeab2d4734cbbaa6477bd93ffda1bd7f4da5bd15c09c28fb0c3b1f9a2b370ca",
     "packages/envoy/internal/catchup/collector_notifications_restore_live_test.go": "49beadc738dc9cdbafc9c450bc81c7530aabe9ff54e8766d828ffecc3295efd4",
@@ -798,6 +798,6 @@
     "packages/envoy/internal/testnats/timing.go": "a266b98fd715a10e3846e718c8407476651603015f1a8683bcccb4f242e12230",
     "packages/envoy/internal/testnats/unanswered_relay.go": "59b12450d65a8965501e4aeba2b40313e6f74f39b8cf2e61c162e88c74a76e93"
   },
-  "source_sha": "b5fc3dd941691b5507d9aa6b6453e67db2a0e5fe",
-  "source_tree": "4d15964bc65d3c408ccee1c8fb88a70c4e1d6616"
+  "source_sha": "8d74f67f0a9eafa5e36fb30867a072e4c6308485",
+  "source_tree": "3ac27559f3b4c88edcb2be1879a77c60ff9e1f9a"
 }
