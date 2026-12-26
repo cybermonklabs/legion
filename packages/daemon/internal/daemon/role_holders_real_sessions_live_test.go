@@ -223,6 +223,7 @@ func (r *rhrRun) startProxy() {
 		forward.ServeHTTP(w, req)
 	}))
 	r.t.Cleanup(proxy.Close)
+	r.dispatch.acceptProofsAt(proxy.URL)
 	r.cfg.DispatchURL = proxy.URL
 }
 

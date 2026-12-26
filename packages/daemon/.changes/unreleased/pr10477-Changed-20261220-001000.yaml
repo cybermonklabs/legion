@@ -6,6 +6,8 @@ body: >-
   HTTP readiness; access checks retain exact request matching and the daemon's user agent.
   The admission-order proof prepares its independent daemon template alongside Dispatch setup
   without changing readiness gates or execution deadlines.
+  Nondefault role-holder proof modes register their test-owned proxy origin before the daemon
+  starts, keeping the same broker authentication and publication-fault controls.
 time: 2026-12-20T00:10:00Z
 custom:
   Issue: pr10477
