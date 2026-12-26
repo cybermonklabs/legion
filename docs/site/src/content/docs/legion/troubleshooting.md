@@ -1447,9 +1447,15 @@ idle, and, in the log, either the boot's one line per claim for the degraded dae
 A restart re-adopts every process still running, but a claim with no process runs again only when
 something starts it. A worker is started by the workflow when its phase begins, a tree's architect
 by its admission, and a child's own architect by the child's first phase start, and again after a
-failure by the child's next phase start. A notice starts no architect. A failed root architect's
-own `worker-died` waits for its next session. A notice for a child whose own architect does not
-hold its role goes to the architect above.
+failure by the child's next phase start.
+
+When Envoy reports no holder for the root architect's role, a notice routed to that role can queue a start.
+The root must still be in the workflow and not lingering, and its architect's claim must be `queued` with a saved session.
+If a start is already queued, the notice waits for it.
+A failed root architect's own `worker-died` notice does not queue a start.
+It waits for the architect's next session.
+A notice for a child whose own architect does not hold its role goes to the architect above, without starting the child's architect.
+
 The daemon ends the session of an agent it stops; when the desired state wants the agent again, it
 starts it, resuming its saved conversation where one is kept.
 A boot does not start a claim whose launches ran out, except for a root architect that admission
