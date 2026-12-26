@@ -120,6 +120,11 @@ func (s LegacyTaskSource) retainedReviewInputs(raw json.RawMessage, taskID strin
 func (s LegacyTaskSource) RequireRetainedReviewCoverage(raw json.RawMessage, issue, taskID string,
 	check LegacyTaskRun, head string, attested []string,
 ) error {
+	normalized, err := s.WithEndedReports(issue)
+	if err != nil {
+		return err
+	}
+	s = normalized
 	inputs, err := s.retainedReviewInputs(raw, taskID, check, head)
 	if err != nil {
 		return err

@@ -203,7 +203,6 @@ type legacyTaskWorkflow struct {
 	} `json:"issue"`
 	Phases       []legacyTaskPhaseReport        `json:"phases"`
 	PersonWait   *dispatch.TaskImportPersonWait `json:"person_wait"`
-	Outbox       []record.OutboxRow             `json:"outbox"`
 	PlanVersions []struct {
 		Generation int64  `json:"generation"`
 		Version    int    `json:"version"`
@@ -252,7 +251,11 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 	if err := json.Unmarshal(stage.Tasks, &all); err != nil {
 		return dispatch.TaskWorkflowImport{}, fmt.Errorf("decode staged tasks of %s: %w", issue, err)
 	}
-	source.Runs = source.runsWithEndedReports(issue)
+	normalized, err := source.LegacyTaskSource.WithEndedReports(issue)
+	if err != nil {
+		return dispatch.TaskWorkflowImport{}, err
+	}
+	source.LegacyTaskSource = normalized
 	generation := int64(0)
 	for _, task := range all {
 		generation = max(generation, task.Generation)
@@ -396,15 +399,19 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 		}
 	}
 	for i, row := range converted {
-		input.Attempts[i].Inputs = source.inputs(i, row, converted, input.Attempts)
-		if row.run.Role == string(claim.RoleReviewer) && row.run.State == "open" && input.Attempts[i].Report == nil {
-			for j := range input.Attempts[i].Launches {
-				launch := &input.Attempts[i].Launches[j]
+		attempt := &input.Attempts[i]
+		attempt.Inputs = source.inputs(i, row, converted, input.Attempts)
+		if row.run.Role == string(claim.RoleReviewer) && row.run.State == "open" && (attempt.Report == nil || attempt.LegacyReviewID != 0) {
+			for j := range attempt.Launches {
+				launch := &attempt.Launches[j]
 				if launch.Retired || launch.Placement == nil ||
-					verifyImportedReviewInputs(issue, source.LegacyTaskSource, stage.Tasks, row.run, input.Attempts[i], launch.Placement.Revision) == nil {
+					verifyImportedReviewInputs(issue, source.LegacyTaskSource, stage.Tasks, row.run, *attempt, launch.Placement.Revision) == nil {
 					continue
 				}
 				launch.Retired, launch.EndResult = true, report.CheckoutMismatch
+				if attempt.LegacyReviewID != 0 {
+					attempt.Report, attempt.LegacyReviewID = nil, 0
+				}
 			}
 		}
 		if row.run.Kind == "merge" && row.run.State == "open" && input.Attempts[i].Current {
@@ -421,69 +428,6 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 		input.Plan = nil
 	}
 	return input, nil
-}
-
-func (s legacyTaskWorkflow) runsWithEndedReports(issue string) []store.LegacyTaskRun {
-	type completion struct {
-		record.StepRecord
-		ambiguous bool
-	}
-	ended := make(map[string]completion)
-	for _, row := range s.Outbox {
-		if row.Kind != record.OutboxKindStepRecord || row.Issue != issue {
-			continue
-		}
-		var write record.StepRecord
-		if json.Unmarshal(row.Payload, &write) != nil || write.ID == "" || write.EndedAt == nil || write.Result == nil {
-			continue
-		}
-		if prior, found := ended[write.ID]; found &&
-			(prior.ambiguous || *prior.Result != *write.Result || legacyText(prior.EndCommit) != legacyText(write.EndCommit) ||
-				legacyText(prior.Report) != legacyText(write.Report) || legacyText(prior.Session) != legacyText(write.Session) ||
-				!sameLegacyPull(prior.StepPullRequest, write.StepPullRequest)) {
-			ended[write.ID] = completion{StepRecord: write, ambiguous: true}
-			continue
-		}
-		ended[write.ID] = completion{StepRecord: write}
-	}
-	runs := slices.Clone(s.Runs)
-	for i := range runs {
-		run := &runs[i]
-		write, found := ended[run.Record.ID]
-		if !found || write.ambiguous || run.State != "ended" || run.Kind != "step" || run.Record.Result != "" ||
-			run.StartedAt == nil || write.StartedAt == nil || !run.StartedAt.Equal(*write.StartedAt) ||
-			write.EndedAt.Before(*run.StartedAt) || write.Generation != uint64(run.Generation) ||
-			write.Task != run.Task || write.Kind != run.Kind || write.Step != run.Place || write.Role != run.Role ||
-			write.Agent != run.Claim || *write.Result != "passed" || write.EndCommit == nil ||
-			!commitid.Valid(run.EndCommit) || *write.EndCommit != run.EndCommit {
-			continue
-		}
-		if target := write.StepPullRequest; target != nil {
-			known := run.PRRepo != "" || run.PRNumber != 0
-			if target.Number <= 0 || target.Repo == "" ||
-				known && !sameLegacyPull(target, &record.StepPullRequest{Repo: run.PRRepo, Number: run.PRNumber}) {
-				continue
-			}
-			run.PRNumber, run.PRRepo = target.Number, target.Repo
-		}
-		run.Record.EndedAt, run.Record.Result, run.Record.EndCommit = write.EndedAt, *write.Result, *write.EndCommit
-		run.Record.Session, run.Record.Model, run.Record.Report = legacyText(write.Session), legacyText(write.Model), legacyText(write.Report)
-	}
-	return runs
-}
-
-func legacyText(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
-}
-
-func sameLegacyPull(a, b *record.StepPullRequest) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return a.Number == b.Number && strings.EqualFold(a.Repo, b.Repo)
 }
 
 type legacyTaskPlace struct {

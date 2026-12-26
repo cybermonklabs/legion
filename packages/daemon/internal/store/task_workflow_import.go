@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -150,6 +152,142 @@ type LegacyTaskSource struct {
 	Tasks        []LegacyTaskState       `json:"tasks"`
 	Deliveries   []LegacyTaskDelivery    `json:"deliveries"`
 	Attestations []LegacyTaskAttestation `json:"attestations"`
+	Outbox       json.RawMessage         `json:"outbox"`
+
+	endedReportsNormalized bool
+}
+
+// Keep the archived field types so malformed positional records cannot authorize imports.
+type legacyStepCompletion struct {
+	ID         string  `json:"id"`
+	Task       string  `json:"task"`
+	Step       int     `json:"step"`
+	Kind       string  `json:"kind"`
+	Role       string  `json:"role"`
+	Type       string  `json:"type"`
+	Agent      string  `json:"agent"`
+	Generation uint64  `json:"generation"`
+	Reportable bool    `json:"reportable"`
+	Session    *string `json:"session"`
+	Model      *string `json:"model"`
+	SetModel   *string `json:"set_model"`
+	Answers    *[]struct {
+		Model string `json:"model"`
+		Calls uint64 `json:"calls"`
+	} `json:"answers"`
+	Profile      *string    `json:"profile"`
+	StartedAt    *time.Time `json:"started_at"`
+	EndedAt      *time.Time `json:"ended_at"`
+	Result       *string    `json:"result"`
+	ReturnedTo   *int       `json:"returned_to"`
+	Report       *string    `json:"report"`
+	StartCommit  *string    `json:"startCommit"`
+	EndCommit    *string    `json:"endCommit"`
+	Rating       int        `json:"rating"`
+	RatingReason string     `json:"rating_reason"`
+	Experiment   string     `json:"experiment"`
+	Variant      string     `json:"variant"`
+	*LegacyCompletionPull
+}
+
+// LegacyCompletionPull is the optional pull identity flattened into a stored step record.
+type LegacyCompletionPull struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"pull_request"`
+}
+
+// WithEndedReports recovers exact pending positional completions in the decoded import source.
+func (s LegacyTaskSource) WithEndedReports(issue string) (LegacyTaskSource, error) {
+	if s.endedReportsNormalized || len(s.Outbox) == 0 {
+		return s, nil
+	}
+	var rows []struct {
+		ID             int64
+		Kind           string
+		Issue          string
+		Payload        json.RawMessage
+		Attempts       int
+		NextAt         time.Time
+		LastError      string
+		CreatedAt      time.Time
+		LeaseToken     string
+		LeaseUntil     *time.Time
+		HeldByPause    int64
+		AwaitsPodSince *time.Time
+		StateSeq       int64
+		StateAt        time.Time
+		StateTx        int64
+		FirstPublish   *struct {
+			Message   string `json:"message"`
+			Payload   string `json:"payload"`
+			DedupeKey string `json:"dedupe_key"`
+		}
+	}
+	if err := json.Unmarshal(s.Outbox, &rows); err != nil {
+		return LegacyTaskSource{}, fmt.Errorf("decode retained completion outbox of %s: %w", issue, err)
+	}
+	type completion struct {
+		legacyStepCompletion
+		ambiguous bool
+	}
+	ended := make(map[string]completion)
+	for _, row := range rows {
+		if row.Kind != "step_record" || row.Issue != issue {
+			continue
+		}
+		var write legacyStepCompletion
+		if json.Unmarshal(row.Payload, &write) != nil || write.ID == "" || write.EndedAt == nil || write.Result == nil {
+			continue
+		}
+		if prior, found := ended[write.ID]; found &&
+			(prior.ambiguous || *prior.Result != *write.Result || legacyText(prior.EndCommit) != legacyText(write.EndCommit) ||
+				legacyText(prior.Report) != legacyText(write.Report) || legacyText(prior.Session) != legacyText(write.Session) ||
+				!sameLegacyPull(prior.LegacyCompletionPull, write.LegacyCompletionPull)) {
+			ended[write.ID] = completion{legacyStepCompletion: write, ambiguous: true}
+			continue
+		}
+		ended[write.ID] = completion{legacyStepCompletion: write}
+	}
+	runs := slices.Clone(s.Runs)
+	for i := range runs {
+		run := &runs[i]
+		write, found := ended[run.Record.ID]
+		if !found || write.ambiguous || run.State != "ended" || run.Kind != "step" || run.Record.Result != "" ||
+			run.StartedAt == nil || write.StartedAt == nil || !run.StartedAt.Equal(*write.StartedAt) ||
+			write.EndedAt.Before(*run.StartedAt) || write.Generation != uint64(run.Generation) ||
+			write.Task != run.Task || write.Kind != run.Kind || write.Step != run.Place || write.Role != run.Role ||
+			write.Agent != run.Claim || *write.Result != "passed" || write.EndCommit == nil ||
+			!commitid.Valid(run.EndCommit) || *write.EndCommit != run.EndCommit {
+			continue
+		}
+		if target := write.LegacyCompletionPull; target != nil {
+			known := run.PRRepo != "" || run.PRNumber != 0
+			if target.Number <= 0 || target.Repo == "" ||
+				known && !sameLegacyPull(target, &LegacyCompletionPull{Repo: run.PRRepo, Number: run.PRNumber}) {
+				continue
+			}
+			run.PRNumber, run.PRRepo = target.Number, target.Repo
+		}
+		run.Record.EndedAt, run.Record.Result, run.Record.EndCommit = write.EndedAt, *write.Result, *write.EndCommit
+		run.Record.Session, run.Record.Model, run.Record.Report = legacyText(write.Session), legacyText(write.Model), legacyText(write.Report)
+	}
+	s.Runs = runs
+	s.endedReportsNormalized = true
+	return s, nil
+}
+
+func legacyText(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+func sameLegacyPull(a, b *LegacyCompletionPull) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Number == b.Number && strings.EqualFold(a.Repo, b.Repo)
 }
 
 type LegacyTaskBinding struct {
@@ -589,6 +727,11 @@ func StageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 func (s LegacyTaskSource) requireUnsealedReviewCoverage(tasks json.RawMessage, issue, taskID string, issueGeneration int64,
 	check LegacyTaskRun, head string, live map[string]LegacyTaskBinding,
 ) error {
+	normalized, err := s.WithEndedReports(issue)
+	if err != nil {
+		return err
+	}
+	s = normalized
 	inputs, err := s.retainedReviewInputs(tasks, taskID, check, head)
 	if err != nil || len(inputs) == 0 || check.Generation == issueGeneration {
 		return err
