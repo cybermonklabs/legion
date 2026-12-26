@@ -1,4 +1,4 @@
-import { readFileSync, readlinkSync, unwatchFile, watchFile } from "node:fs"
+import { existsSync, readFileSync, readlinkSync, unwatchFile, watchFile } from "node:fs"
 import { access, mkdir, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
@@ -100,7 +100,10 @@ export async function seedSharedCodexResume({
       signal.throwIfAborted()
       if (readCodexResumedThread(launch)?.thread !== resumed.thread) return
       const existing = await readCodexSessionRecord(file)
-      if (existing === undefined || !recordOfProcess(existing, started)) {
+      if (
+        (existing === undefined || !recordOfProcess(existing, started)) &&
+        !(await sharedCodexThreadEnded(file, launch.marker))
+      ) {
         await writeCodexSessionRecord(file, {
           session_id: resumed.thread,
           transcript_path: resumed.transcript,
@@ -292,6 +295,7 @@ export async function reclaimEndedSharedCodexRecords(
   options: {
     readonly owns: () => Promise<boolean>
     readonly hasRuntime: (thread: string) => boolean
+    readonly launch?: CodexLaunch
     readonly signal?: AbortSignal
     readonly removeRecord?: (file: string) => Promise<void>
   },
@@ -331,10 +335,19 @@ export async function reclaimEndedSharedCodexRecords(
             return
         }
         const names = await sharedNames(dirname(file))
+        const launch = options.launch
+        const pendingResume =
+          launch && existsSync(join(launch.directory, CODEX_RESUMED_THREAD_FILE))
+            ? launch.marker
+            : undefined
         if (record !== undefined && !stale) {
           for (const name of names) {
             const marker = endedMarker(name)
-            if (marker?.thread === thread && marker.generation !== record.generation)
+            if (
+              marker?.thread === thread &&
+              marker.generation !== record.generation &&
+              marker.generation !== pendingResume
+            )
               await rm(join(dirname(file), name), { force: true })
           }
         }
@@ -362,6 +375,7 @@ export async function reclaimEndedSharedCodexRecords(
           const marker = endedMarker(name)
           if (
             marker?.thread === thread &&
+            marker.generation !== pendingResume &&
             (stale || record === undefined || marker.generation === record.generation)
           )
             await rm(join(dirname(file), name), { force: true })

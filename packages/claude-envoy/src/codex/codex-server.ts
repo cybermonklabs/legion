@@ -1257,6 +1257,7 @@ async function runSharedCodexOwner(
               )
             },
             hasRuntime: (thread) => threads.has(thread),
+            ...(launch === undefined ? {} : { launch }),
             signal,
           })
         await collect().catch((error: unknown) => {

@@ -1,4 +1,4 @@
-import { rm } from "node:fs/promises"
+import { mkdir, rm } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
@@ -75,11 +75,17 @@ async function sessionEnd(raw: unknown): Promise<void> {
   if (pluginData === undefined) return
   const pid = codexProcessId()
   const deadline = hookDeadline(SESSION_END_HOOK_TIMEOUT_MS)
+  const sharedFile = threadIdShape(input.session_id)
+    ? sharedCodexRecordFile(pluginData, pid, input.session_id)
+    : undefined
+  const launch = nearestCodexLaunch(process.env)?.launch
+  if (sharedFile && launch?.pid === pid && codexThreadAdmitted(launch, input.session_id)) {
+    await mkdir(dirname(sharedFile), { mode: 0o700, recursive: true })
+    await markSharedCodexThreadEnded(sharedFile, launch.marker)
+  }
   const files = [
     { file: codexSessionRecordFile(pluginData, pid), shared: false },
-    ...(threadIdShape(input.session_id)
-      ? [{ file: sharedCodexRecordFile(pluginData, pid, input.session_id), shared: true }]
-      : []),
+    ...(sharedFile === undefined ? [] : [{ file: sharedFile, shared: true }]),
   ]
   const records: { file: string; shared: boolean; record: CodexSessionRecord }[] = []
   for (const { file, shared } of files) {

@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { connect, StringCodec } from "nats";
 import { createCodexDelivery } from "../../../packages/claude-envoy/src/codex/codex-delivery";
 import { acceptingCodexOwner } from "../../../packages/claude-envoy/src/codex/codex-owner";
@@ -55,6 +56,43 @@ import { type Case, inbox, type Rig, requireCase } from "./no-native-ask-common"
 
 type Runtime = Awaited<ReturnType<typeof codexRuntime>>;
 type Pane = Awaited<ReturnType<Runtime["pane"]>>;
+
+export function findQueuedTake(
+  rows: readonly WireRow[],
+  queued: WireRow,
+  thread: string,
+  afterSequence: number
+) {
+  const { input, clientUserMessageId: queueId } = fields(queued.forwarded.params);
+  if (typeof queueId !== "string" || !queueId || !Array.isArray(input)) return undefined;
+  if (
+    rows.some((row) => {
+      const request = fields(row.forwarded.params);
+      return (
+        row.direction === "client" &&
+        row.sequence > afterSequence &&
+        row.sequence !== queued.sequence &&
+        Array.isArray(request.input) &&
+        request.clientUserMessageId === queueId
+      );
+    })
+  )
+    return undefined;
+  return rows.find((row) => {
+    const params = fields(row.packet.params);
+    const item = fields(params.item);
+    return (
+      row.direction === "server" &&
+      row.connection === queued.connection &&
+      row.sequence > queued.sequence &&
+      row.packet.method === "item/completed" &&
+      params.threadId === thread &&
+      item.type === "userMessage" &&
+      item.clientId === queueId &&
+      isDeepStrictEqual(item.content, input)
+    );
+  });
+}
 
 export function liveQuestionSurface(row: Fields, marker: string): boolean {
   const data = fields(row.data);
@@ -783,7 +821,7 @@ export function deliveryCases(rig: Rig): Case[] {
               changes: [
                 {
                   source: "packages/claude-envoy/hooks/codex-hook.ts",
-                  find: "if (!codexThreadAdmitted(nearestCodexLaunch(process.env)?.launch, input.session_id)) {",
+                  find: "if (!codexThreadAdmitted(launch, input.session_id)) {",
                   replace: "if (false) {",
                 },
               ],
@@ -1059,20 +1097,7 @@ export function deliveryCases(rig: Rig): Case[] {
               );
               const nativeTake = await waitFor(
                 "the resumed app server consuming the queued input",
-                async () =>
-                  runtime.wire.backend.find((row) => {
-                    const params = fields(row.packet.params);
-                    const item = fields(params.item);
-                    return (
-                      row.direction === "server" &&
-                      row.connection === queued.connection &&
-                      row.sequence > queued.sequence &&
-                      row.packet.method === "item/completed" &&
-                      params.threadId === thread &&
-                      item.type === "userMessage" &&
-                      item.clientId === queueId
-                    );
-                  }),
+                async () => findQueuedTake(runtime.wire.backend, queued, thread, held.sequence),
                 35_000
               );
               const message = sent;
@@ -1134,6 +1159,10 @@ export function deliveryCases(rig: Rig): Case[] {
               requireCase(
                 runtime.rollout(thread).includes(turn.prompt),
                 "The original Send did not become a native turn and reply"
+              );
+              requireCase(
+                findQueuedTake(runtime.wire.backend, queued, thread, held.sequence) === nativeTake,
+                "Another Codex input request used the queue's client input ID"
               );
               writeFileSync(
                 join(runtime.evidence, "restart-queued-send.json"),

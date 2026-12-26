@@ -1,8 +1,10 @@
-import { expect, test } from "bun:test"
-import { mkdirSync, readlinkSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { expect, spyOn, test } from "bun:test"
+import { existsSync, mkdirSync, readlinkSync, rmSync, writeFileSync } from "node:fs"
+import * as fs from "node:fs/promises"
+import { dirname, join, resolve } from "node:path"
 import {
   CODEX_RESUMED_THREAD_FILE,
+  codexThreadAdmitted,
   setCodexThreadAdmission,
 } from "@legion/envoy-client/codex-dispatch"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -96,4 +98,79 @@ test("a resume record is consumed once and cannot revive an ended generation", a
   await records.markSharedCodexThreadEnded(run.file, active.generation)
   await run.seed()
   expect((await run.read()).live.size).toBe(0)
+})
+
+test("SessionEnd before the first receiver record prevents an in-flight resume from seeding", async () => {
+  const run = fixture("admitted")
+  const hook = resolve(import.meta.dir, "../hooks/codex-hook.ts")
+  const preload = join(run.stateDirectory, "launch.ts")
+  mkdirSync(run.stateDirectory)
+  writeFileSync(
+    preload,
+    `
+      import { spyOn } from "bun:test"
+      import * as dispatch from ${JSON.stringify(resolve(import.meta.dir, "../../envoy-client/src/codex-dispatch.ts"))}
+      spyOn(dispatch, "nearestCodexLaunch").mockReturnValue(${JSON.stringify({ launch: run.launch })})
+    `,
+  )
+  const reading = Promise.withResolvers<void>()
+  const closed = Promise.withResolvers<void>()
+  const readFile = fs.readFile
+  const readAfterClose = async (...args: Parameters<typeof readFile>) => {
+    if (args[0] === run.file) {
+      reading.resolve()
+      await closed.promise
+    }
+    return readFile(...args)
+  }
+  const pause = spyOn(fs, "readFile").mockImplementation(readAfterClose as typeof readFile)
+  const seeded = run.seed()
+  const handoff = join(run.launch.directory, CODEX_RESUMED_THREAD_FILE)
+  try {
+    await Promise.race([
+      reading.promise,
+      seeded.then(() => {
+        throw new Error("the seeder did not reach the receiver record read")
+      }),
+    ])
+    expect(existsSync(run.file)).toBe(false)
+    const end = Bun.spawn([process.execPath, "--preload", preload, hook, "session-end"], {
+      env: { ...process.env, PLUGIN_DATA: run.stateDirectory },
+      stdin: new TextEncoder().encode(JSON.stringify({ session_id: thread })),
+      stdout: "ignore",
+      stderr: "pipe",
+    })
+    const [status, stderr] = await Promise.all([end.exited, new Response(end.stderr).text()])
+    expect(status).toBe(0)
+    expect(stderr).toBe("")
+    rmSync(handoff)
+    expect(codexThreadAdmitted(run.launch, thread)).toBe(true)
+  } finally {
+    closed.resolve()
+    pause.mockRestore()
+    await seeded
+  }
+  expect(existsSync(run.file)).toBe(false)
+  expect((await run.read()).live.size).toBe(0)
+})
+
+test("record cleanup preserves the end of a launch that can still seed a receiver", async () => {
+  const run = fixture("admitted")
+  mkdirSync(dirname(run.file), { recursive: true })
+  await records.markSharedCodexThreadEnded(run.file, run.launch.marker)
+  const collect = async () =>
+    records.reclaimEndedSharedCodexRecords(
+      run.stateDirectory,
+      run.launch.pid,
+      run.started,
+      await run.read(),
+      { owns: async () => true, hasRuntime: () => false, launch: run.launch },
+    )
+  writeFileSync(join(run.launch.directory, thread), "checking")
+  await collect()
+  setCodexThreadAdmission(run.launch.directory, thread, true)
+  await run.seed()
+  expect(existsSync(run.file)).toBe(false)
+  await collect()
+  expect(await records.sharedCodexThreadEnded(run.file, run.launch.marker)).toBe(false)
 })
