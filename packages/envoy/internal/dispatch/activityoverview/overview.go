@@ -138,7 +138,18 @@ type Overview struct {
 	AsOf       time.Time `json:"asOf"`
 	Claims     Claims    `json:"claims"`
 
-	Done       *Done       `json:"done"`
+	Done *Done `json:"done"`
+	// Production is always nil inside Dispatch. Answering it needs the ancestry of a merge
+	// against each program's running build, which needs git, and Dispatch's server runs none:
+	// every git call in this repository's server package is in a command-line tool or a test.
+	// That is a decision, not unfinished work (INFRA-9398). A mirror this server kept would be a
+	// new thing to own with its own staleness: a stale mirror answers "not an ancestor" for a
+	// commit the branch holds, which is the fault class where a repository-level property
+	// quietly changes what another tool reports. A compare call per merge and build was measured
+	// and rejected by the design this read follows, and reversing that here would undo another
+	// route's decision instead of revisiting it. The preview keeps this card, where the mirror
+	// exists. If someone shows a decision that turns on this card inside Dispatch, it comes back
+	// with that decision named and the dependency weighed against it.
 	Production *Production `json:"production"`
 	NotMerged  *NotMerged  `json:"notMerged"`
 	OpenWork   *OpenWork   `json:"openWork"`
