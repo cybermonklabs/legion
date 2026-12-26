@@ -57,7 +57,7 @@ type Admission struct {
 	unsettled   PassReport
 	owedTimer   OwedPassTimer
 
-	waitsLogged map[string][]string
+	waitsLogged map[string]waitObservation
 	waitsPass   uint64
 
 	openCapabilities func() []string
@@ -77,8 +77,9 @@ type Admission struct {
 
 type operation struct {
 	*Admission
-	fact factRun
-	last *passJudgement
+	fact           factRun
+	last           *passJudgement
+	declaredReturn string
 }
 
 func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
@@ -155,11 +156,14 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 	}
 	return &Admission{store: store, engine: engine, cap: cap, project: project, log: log, now: time.Now,
 		pending: make(map[string]heldSummary), unclassifiedLogged: make(map[string]uint64),
-		waitsLogged: make(map[string][]string)}
+		waitsLogged: make(map[string]waitObservation)}
 }
 
 func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	op := &operation{Admission: a, fact: startFact(fact, a.now())}
+	if debt, ok := ctx.Value(factDebtKey{a}).(*factDebt); ok {
+		op.declaredReturn, debt.declaredReturn = debt.declaredReturn, ""
+	}
 	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
 	if read, ok := fact.(intake.RankDecisionRead); ok {
 		matched, err := op.applyRankRead(ctx, tx, read)
@@ -362,6 +366,11 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		if err := a.recordP0BoundChange(ctx, tx, changed.Change); err != nil {
 			return nil, nil, err
 		}
+		_, returned, err := a.promote(ctx, tx)
+		return returned, nil, err
+	}
+
+	if a.declaredReturn != "" {
 		_, returned, err := a.promote(ctx, tx)
 		return returned, nil, err
 	}
@@ -1603,13 +1612,22 @@ func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues 
 		if !waiting {
 			continue
 		}
-		if err := a.store.ReleaseSlotForWait(ctx, tx, slot.Issue, a.now()); err != nil {
+		at := a.now().Truncate(time.Microsecond)
+		if err := a.store.ReleaseSlotForWait(ctx, tx, slot.Issue, at); err != nil {
 			return released, fmt.Errorf("release the slot of %s for what it waits on: %w", slot.Issue, err)
 		}
 		inUse--
 		released = append(released, slot.Issue)
 		a.logSlot(ctx, "released", slot.Issue, inUse)
-		moves.take(slot.Issue, waitReason(slot.Issue, waits, facts), inUse)
+		reason := waitReason(slot.Issue, waits, facts)
+		moves.take(slot.Issue, reason, inUse)
+		runs := facts.DeclaredWaits[slot.Issue]
+		var release declaredRelease
+		if reason == record.TakenDeclaredWait && len(runs) == 1 {
+			run := runs[0]
+			release = declaredRelease{at: at, run: run.Ref, id: run.Wait.ID, declaredAt: run.Wait.DeclaredAt}
+		}
+		a.observeWaitRelease(ctx, slot.Issue, release)
 	}
 	return released, nil
 }
@@ -1676,6 +1694,40 @@ func owedStartsByIssue(rows []record.OwedStart) map[string][]record.OwedStart {
 	return owed
 }
 
+type waitObservation struct {
+	blockers []string
+	release  declaredRelease
+}
+
+type declaredRelease struct {
+	at         time.Time
+	run        record.StepRef
+	id         string
+	declaredAt time.Time
+}
+
+func (a *Admission) observeWaitRelease(ctx context.Context, key string, release declaredRelease) {
+	afterCommitBeforeNextFact(ctx, func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		observed := a.waitsLogged[key]
+		observed.release = release
+		if release.id == "" && len(observed.blockers) == 0 {
+			delete(a.waitsLogged, key)
+		} else {
+			a.waitsLogged[key] = observed
+		}
+	})
+}
+
+func (a *Admission) declaredWaitReleased(issue record.Issue, run record.Run) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	release := a.waitsLogged[issue.Key].release
+	return release.run == run.Ref && release.id == run.Wait.ID &&
+		release.declaredAt.Equal(run.Wait.DeclaredAt) && release.at.Equal(*issue.ReleasedForWaitAt)
+}
+
 type passWaits struct {
 	pass      uint64
 	on        map[string][]string
@@ -1708,7 +1760,13 @@ func (w *passWaits) stop(rest []record.LineEntry) {
 	}
 }
 
-func (a *Admission) logWaits(ctx context.Context, waits *passWaits) {
+func (a *Admission) logWaits(ctx context.Context, waits *passWaits, issues []record.Issue) {
+	released := make(map[string]time.Time)
+	for _, issue := range issues {
+		if issue.ReleasedForWaitAt != nil {
+			released[issue.Key] = *issue.ReleasedForWaitAt
+		}
+	}
 	pg.OnCommit(ctx, func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -1716,19 +1774,29 @@ func (a *Admission) logWaits(ctx context.Context, waits *passWaits) {
 			return
 		}
 		for _, key := range slices.Sorted(maps.Keys(a.waitsLogged)) {
-			if _, unreached := waits.unreached[key]; unreached || len(waits.on[key]) > 0 {
-				continue
+			observed := a.waitsLogged[key]
+			if !observed.release.at.Equal(released[key]) {
+				observed.release = declaredRelease{}
 			}
-			a.log.Info("admission no longer waits for what this issue waited on", "issue", key, "blockers", a.waitsLogged[key])
-			delete(a.waitsLogged, key)
+			if _, unreached := waits.unreached[key]; !unreached && len(waits.on[key]) == 0 && len(observed.blockers) != 0 {
+				a.log.Info("admission no longer waits for what this issue waited on", "issue", key, "blockers", observed.blockers)
+				observed.blockers = nil
+			}
+			if len(observed.blockers) == 0 && observed.release.id == "" {
+				delete(a.waitsLogged, key)
+			} else {
+				a.waitsLogged[key] = observed
+			}
 		}
 		for _, key := range waits.order {
 			on := waits.on[key]
-			if logged, seen := a.waitsLogged[key]; len(on) == 0 || seen && sameIssues(logged, on) {
+			observed := a.waitsLogged[key]
+			if len(on) == 0 || sameIssues(observed.blockers, on) {
 				continue
 			}
 			a.log.Info("admission waits for what this issue waits on", "issue", key, "blockers", on)
-			a.waitsLogged[key] = slices.Clone(on)
+			observed.blockers = slices.Clone(on)
+			a.waitsLogged[key] = observed
 		}
 	})
 }
@@ -1831,6 +1899,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err != nil {
 		return 0, nil, err
 	}
+	gate.declaredReturn = a.declaredReturn
 	read, err := a.adoptQueuedRoots(ctx, tx, respectHolds)
 	if err != nil {
 		return 0, nil, err
@@ -2132,7 +2201,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			}
 		}
 	}
-	a.logWaits(ctx, waits)
+	a.logWaits(ctx, waits, issues)
 	if err := a.resumeSlottedWorkers(ctx, tx, issues, slots, facts, floor); err != nil {
 		return admitted, released, err
 	}
@@ -2165,7 +2234,7 @@ func (a *Admission) capLets(entry record.LineEntry, held record.SlotHolders, fac
 }
 
 func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, facts record.LineFacts, gate passGate) record.SlotPassedReason {
-	if _, returns := facts.DeclaredWaitReturns[entry.Issue.Key]; returns && entry.Kind == record.LineWaitingOnIssue {
+	if entry.Issue.Key == gate.declaredReturn && entry.Kind == record.LineWaitingOnIssue {
 		return ""
 	}
 	if a.cap <= 0 {
@@ -2927,10 +2996,7 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 		if held.role == claim.RoleArchitect || !held.currentEntry(claimRun.Claim) {
 			continue
 		}
-		c := claimRun.Claim
-		checkLoss := (c == nil || c.State == supervise.StateFailed || c.State == supervise.StateQueued) &&
-			workflow.OwedEntry(claimRun, held.root, held.role, held.run.Entry.Entry)
-		candidates = append(candidates, workflowcore.StepEntryCandidate{Run: &held.run, CheckLoss: checkLoss})
+		candidates = append(candidates, workflowcore.StepRepairCandidate(&held.run, claimRun, held.root))
 	}
 	repairs, err := workflowcore.StepEntryRepairs(ctx, tx, a.store, a.project, candidates)
 	if err != nil {
@@ -2950,8 +3016,22 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 			if entry.Entry == 0 && run.Claim != nil {
 				send = raiseArchitectEntry
 			}
+			if send != raiseArchitectEntry && !workflow.OwedEntry(run, held.root, held.role, entry.Entry) {
+				continue
+			}
+			if c := run.Claim; c != nil && c.Pending != nil &&
+				c.Pending.StillWorked(held.issue.GenerationOf("start", held.role), current, c.State) {
+				continue
+			}
+			reached, err := a.architectReached(ctx, tx, held.issue, entry, run)
+			if err != nil {
+				return nil, err
+			}
+			if !reached {
+				continue
+			}
 		} else {
-			if !held.currentEntry(run.Claim) || repair.NoLegacySend {
+			if !held.currentEntry(run.Claim) || !workflowcore.CanRepairStepEntry(held.run, run, held.issue, held.root, current, repair) {
 				continue
 			}
 			if repair.Ref.Episode != 0 {
@@ -2959,22 +3039,6 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 					continue
 				}
 				send = resendOpenStepEntry
-			}
-		}
-		if send != resendOpenStepEntry && send != raiseArchitectEntry && !workflow.OwedEntry(run, held.root, held.role, entry.Entry) {
-			continue
-		}
-		if c := run.Claim; send != resendOpenStepEntry && c != nil && c.Pending != nil &&
-			c.Pending.StillWorked(held.issue.GenerationOf("start", held.role), current, c.State) {
-			continue
-		}
-		if held.role == claim.RoleArchitect {
-			reached, err := a.architectReached(ctx, tx, held.issue, entry, run)
-			if err != nil {
-				return nil, err
-			}
-			if !reached {
-				continue
 			}
 		}
 		role := owedEntryRole{Issue: held.issue, Role: held.role, Entry: entry.Entry, Run: held.run, Step: held.step,
@@ -3009,24 +3073,13 @@ func (held *phaseWorker) entryCovered(run record.RoleRun) bool {
 		!supervise.IsGone(c.State) && c.State != supervise.StateQueued {
 		return true
 	}
-	task, branch := held.run.Ref.Task().String(), held.run.Branch
-	matchesWork := func(gotTask, gotBranch string) bool {
-		return (gotTask == task || gotTask == "" && task == "default") &&
-			cmp.Or(gotBranch, claim.IssueBranch(held.issue.Key)) == branch
-	}
-	generation := held.issue.GenerationOf("start", held.role)
-	if c != nil && c.Pending != nil && c.PendingHasText && c.Tree == held.root.Key {
-		p := c.Pending
-		if p.StillWorked(generation, held.deliveryPhase, c.State) && cmp.Or(p.Role, c.Role) == held.role &&
-			(p.Entry == entry || p.PhaseAssignment && p.PhaseAssignmentEntry == entry) && matchesWork(p.PlanTask, p.Branch) {
-			return true
-		}
+	if record.PhaseEntryPending(c, held.issue, held.run, held.deliveryPhase) {
+		return true
 	}
 	stop := workflow.ActingStop(run, held.root)
 	for _, queued := range run.Queued {
 		q := queued.Request
-		if workflow.StartActs(queued, stop, held.deliveryPhase) && q.Role == held.role && q.Tree == held.root.Key &&
-			q.Generation == generation && q.Entry == entry && q.Task != "" && matchesWork(q.PlanTask, q.Branch) && (queued.Running ||
+		if q.Task != "" && record.PhaseStartActs(queued, stop, held.issue, held.run, held.deliveryPhase) && (queued.Running ||
 			(given < entry || q.ResendEntry) && (c == nil || c.State != supervise.StateFailed || !q.RuleResume)) {
 			return true
 		}

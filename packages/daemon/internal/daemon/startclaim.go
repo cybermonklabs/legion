@@ -53,7 +53,7 @@ func resumeOrWake(payload record.SuperviseRequest) bool {
 }
 
 func (r *outbox) startOnAnotherAgentsSession(ctx context.Context, row record.OutboxRow, issue record.Issue,
-	payload record.SuperviseRequest, machine *supervise.Machine, found bool) (finished bool, err error) {
+	payload record.SuperviseRequest, machine *supervise.Machine, found bool, waitRun record.Run) (finished bool, err error) {
 	if !found || payload.Agent != "" {
 		return false, nil
 	}
@@ -65,6 +65,13 @@ func (r *outbox) startOnAnotherAgentsSession(ctx context.Context, row record.Out
 	var stepAgent stepplan.AgentID
 	var standsInStep bool
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if payload.WaitID != "" && waitRun.Ref.Kind() == record.PlaceStep {
+			stepRole = waitRun.Role
+			var err error
+			stepAgent, err = record.WaitRunAgent(ctx, tx, r.records, waitRun.Ref)
+			standsInStep = stepAgent != ""
+			return err
+		}
 		var err error
 		stepRole, stepAgent, standsInStep, err = workflow.StandingStepAgent(ctx, r.records, tx, issue)
 		return err
@@ -96,6 +103,29 @@ func checkWaitStart(payload record.SuperviseRequest) bool {
 	return payload.CheckLook == 0 && !payload.CheckOpenedAt.IsZero() && payload.WakeKind != ""
 }
 
-func entryHolds(taskEntry, roleEntry int64) bool {
-	return taskEntry >= roleEntry
+func (r *outbox) launchQueuedStart(ctx context.Context, machine *supervise.Machine, key string, q record.SuperviseRequest, event supervise.Event) error {
+	if !workflowStart(q) || q.AfterSignOff {
+		return machine.Handle(ctx, event)
+	}
+	c := machine.Claim()
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			return supervise.ErrStartLeft
+		}
+		eligible, err := record.CheckQueuedStart(ctx, tx, r.records, *issue, c.Token, q, c.State)
+		if err != nil {
+			return err
+		}
+		if eligible.Refusal != "" {
+			return fmt.Errorf("%s: %w", eligible.Refusal, supervise.ErrStartLeft)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return machine.Handle(ctx, event)
 }
