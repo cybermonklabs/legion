@@ -135,14 +135,14 @@ func storedHeadsCause(repo, sha string, err error) readCause {
 	return readCause{key: causeKey{dependency: dependencyStoredHeads, repo: repo, commit: sha}, err: err}
 }
 
-func (c *comparisonReader) unattributedCauses(repo, sha string, heads []delivery.StoredHead) []readCause {
+func (c *comparisonReader) unattributedCauses(sha string, heads []delivery.StoredHead) []readCause {
 	var causes []readCause
 	for _, head := range heads {
 		if !head.Unattributed {
 			continue
 		}
-		key := causeKey{dependency: dependencyStoredHeads, repo: repo, commit: sha, number: head.Number}
-		causes = append(causes, *c.pullCause(key, repo, head.Number, head.Incomplete, errStoredHeadIncomplete))
+		key := causeKey{dependency: dependencyStoredHeads, repo: head.Repo, commit: sha, number: head.Number}
+		causes = append(causes, *c.pullCause(key, head.Repo, head.Number, head.Incomplete, errStoredHeadIncomplete))
 	}
 	return causes
 }
@@ -183,7 +183,9 @@ func restsOnNotKnownRead(check displaymodel.CheckBlock) bool {
 
 type causeKey struct {
 	dependency, issue, repo, commit, branch, merge string
-	number                                         int
+	objectKind, objectName                         string
+	objectID                                       int64
+	number, attempt                                int
 }
 
 type readCause struct {
@@ -195,6 +197,7 @@ func (c readCause) attrs(checks []string) []any {
 	attrs := []any{"dependency", c.key.dependency}
 	for _, field := range []struct{ name, value string }{
 		{"issue", c.key.issue}, {"repo", c.key.repo}, {"commit", c.key.commit}, {"branch", c.key.branch}, {"merge", c.key.merge},
+		{"object_kind", c.key.objectKind}, {"object_name", c.key.objectName},
 	} {
 		if field.value != "" {
 			attrs = append(attrs, field.name, field.value)
@@ -202,6 +205,12 @@ func (c readCause) attrs(checks []string) []any {
 	}
 	if c.key.number != 0 {
 		attrs = append(attrs, "number", c.key.number)
+	}
+	if c.key.objectKind != "" || c.key.objectID != 0 {
+		attrs = append(attrs, "object_id", c.key.objectID)
+	}
+	if c.key.attempt != 0 {
+		attrs = append(attrs, "attempt", c.key.attempt)
 	}
 	attrs = append(attrs, "checks", checks, "error", c.err)
 	var earlier *delivery.EarlierReadError

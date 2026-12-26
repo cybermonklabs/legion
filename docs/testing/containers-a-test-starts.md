@@ -19,6 +19,7 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   The daemon's NATS fixture (`packages/daemon/internal/testnats`) takes its pool from the target's `nats_jetstream` service, a `rules_itest` service that runs the nats-server release Bazel declares and needs no Docker;
   only a test of a published release itself starts a container, through the Testcontainers NATS module in one helper process per test binary, `packages/envoy/internal/testnats/cmd/natsimage`, which links the library so the self-starting test binary does not, and which runs the release's own binary as a process instead where it is given one, on a machine with no Docker ([A Go test that opens a NATS client](a-go-test-that-opens-a-nats-client.md)).
   The event-store Bazel targets start ClickHouse, JetStream and PostgreSQL where needed from declared binaries in the test's sandbox.
+  Their ClickHouse configuration (`bazel/clickhouse/config.xml`) writes the query log with a 64 KiB compression block (`max_compress_block_size`), since a wide part of that log takes a compression buffer for each substream it writes, beside the memory the store's own queries take.
   The test starts Redpanda Connect from a declared binary after migrating the store.
   Two-replica tests give the reader both IPv4 loopback endpoints.
   Two-replica tests use the service controller to stop or kill either ClickHouse process and start it again on the same data.

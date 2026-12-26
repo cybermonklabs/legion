@@ -492,13 +492,35 @@ func (m *CommitMessageReads) ReadError(repoFull string, number int) error {
 		if key.repo != repo || key.number != number {
 			continue
 		}
-		select {
-		case <-held.done:
-			if held.err != nil && !held.abandoned {
-				return held.err
-			}
-		default:
+		if err := held.failed(); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// ReadErrorAt is ReadError of the one read m holds of pull request number of repoFull's history at
+// head, the key the read is held by (CommitMessageReads): repoFull is the pull request's own
+// repository, which for a parent's pull request learned through a fork is the parent.
+func (m *CommitMessageReads) ReadErrorAt(repoFull string, number int, head string) error {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.reads[historyKey{repo: strings.ToLower(repoFull), number: number, head: head}].failed()
+}
+
+func (r *commitMessageRead) failed() error {
+	if r == nil {
+		return nil
+	}
+	select {
+	case <-r.done:
+		if !r.abandoned {
+			return r.err
+		}
+	default:
 	}
 	return nil
 }

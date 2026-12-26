@@ -108,6 +108,21 @@ func freshRepositoryRows(t *testing.T, eventStore *telemetrytest.Store, stream, 
 	return fresh, held
 }
 
+func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *testing.T) {
+	testRepositoriesNamedAfterBoot(t, keptEventStore(t))
+}
+
+func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing.T) {
+	testPrivateRepositoryReads(t, keptEventStore(t))
+}
+
+func keptEventStore(t *testing.T) *telemetrytest.Store {
+	t.Helper()
+	options := telemetrytest.EnvOptions()
+	options.KeepStore = true
+	return telemetrytest.Start(t, options)
+}
+
 func testPrivateRepositoryReads(t *testing.T, eventStore *telemetrytest.Store) {
 	ctx := t.Context()
 	eventStore.MigrateSchema(t)

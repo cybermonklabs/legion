@@ -17,6 +17,7 @@ scripts/e2e/daemon-go-job.sh --ref <commit> --no-nats \
 
 The wrapper takes the other [inputs](./results-many-heads.md#inputs) of `results-many-heads.sh` and keeps the same evidence.
 It does not download a released client.
+Every invocation builds the servers and supporting binaries it needs and packs the checkout's client into its own fresh work directory, and takes no server binary and no packed client from an earlier run, including where `RESULTS_MANY_HEADS_CACHE_DIR` is inherited.
 
 ## Cold long-history comparison miss
 

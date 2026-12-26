@@ -22,20 +22,23 @@ set +x
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check-private-names-test-lib.sh"
 
 assert_each_refused() {
-  local prefix=$1 label=$2 index
+  local prefix=$1 label=$2 index root path
   local -n lines=$3
   local line=${4:-1}
+  root=$(fixture "$prefix")
   for index in "${!lines[@]}"; do
-    root=$(fixture "$prefix-$index")
+    path="$root/docs/note-$index.md"
     if [ "$line" = 2 ]; then
-      printf 'line one\n%s\n' "${lines[index]}" > "$root/docs/notes.md"
+      printf 'line one\n%s\n' "${lines[index]}" > "$path"
     else
-      printf '%s\n' "${lines[index]}" > "$root/docs/notes.md"
+      printf '%s\n' "${lines[index]}" > "$path"
     fi
-    run_check "$root"
-    check "$prefix-$index fails" "$(is "$status" 1)"
+  done
+  run_check "$root"
+  check "$prefix spellings are refused" "$(is "$status" 1)"
+  for index in "${!lines[@]}"; do
     check "$prefix-$index is named at its file and line" \
-      "$(contains "$out" "docs/notes.md:$line: $label")"
+      "$(contains "$out" "docs/note-$index\\.md:$line: $label")"
   done
 }
 
@@ -453,12 +456,12 @@ check "names private-names.yaml, over a same-repository pull request" \
   "$(contains "$out" "workflows/private-names\.yaml over the head and text of a same-repository pull request (not a fork's)")"
 check "names docs-pages.yaml's site_names job, over the built site" \
   "$(contains "$out" "docs-pages\.yaml's site_names job over the built site")"
-check "names the release workflows' names jobs, over their packages' changelog entries" \
-  "$(contains "$out" "names jobs of release\.yaml and release-envoy-listener\.yaml over their packages' changelog entries")"
-check "names pi_legion_names, over the whole packed pi-legion package" \
-  "$(contains "$out" "release\.yaml's pi_legion_names job over the whole packed pi-legion package")"
-check "names claude_envoy_names, over the Claude Code plugin's dist/ and legion/ and the whole Codex plugin" \
-  "$(contains "$out" "release\.yaml's claude_envoy_names job over the packed Claude Code plugin's dist/ and legion/, less the community skills it bundles, and over the whole packed Codex plugin\.")"
+check "names the two publish jobs that scan release notes" \
+  "$(contains "$out" "the publish jobs in worker-image\.yaml and release-envoy-listener\.yaml over their changelog entries")"
+check "names the publisher that scans the packed Pi Legion package" \
+  "$(contains "$out" "worker-image\.yaml's publish job over the whole packed pi-legion package")"
+check "names the Claude Code plugin paths and the packed Codex plugin" \
+  "$(contains "$out" "the packed Claude Code plugin's dist/ and legion/, less the community skills it bundles, and over the whole packed Codex plugin\.")"
 check "names the command that checks it by hand" "$(contains "$out" "$by_hand")"
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 run_public_only_stdout "$root" docs/notes.md
@@ -474,6 +477,27 @@ check "a public-only run with a hit of the rules the script spells: fails" "$(is
 check "and its stdout still says the list was not checked" \
   "$(contains "$out" "^check-private-names: $unchecked")"
 check "with the command that checks it by hand" "$(contains "$out" "$by_hand")"
+
+echo "case: public rules still reject separate content and path findings"
+root=$(fixture public-rules)
+printf 'Ask the %s team.\n' "$company_proper" > "$root/docs/people.md"
+printf 'See %s-%s-example for context.\n' "$company" "$labs" > "$root/docs/team.md"
+printf 'Use listener.%s.%s for the service.\n' "$internal" "$private_host_suffix" > "$root/docs/service.md"
+printf 'See %s for context.\n' "$repo_en_dash" > "$root/docs/project.md"
+printf 'Clean contents.\n' > "$root/docs/$key-8.md"
+printf 'See %s for context.\n' "$repo_en_dash" > "$root/docs/bun.lock"
+printf 'See %s for context.\n' "$repo_en_dash" > "$root/outside.md"
+ln -s ../outside.md "$root/docs/linked.md"
+PRIVATE_NAME_PUBLIC_ONLY=yes run_check_as pull_request '' "$root" docs
+check "exits 1" "$(is "$status" 1)"
+check "keeps the case-sensitive content finding" "$(contains "$out" 'docs/people.md:1: names the company')"
+check "keeps the two-word content finding" "$(contains "$out" 'docs/team.md:1: names the company')"
+check "keeps the internal host finding" "$(contains "$out" 'docs/service.md:1: names')"
+check "keeps the repository content finding" "$(contains "$out" 'docs/project.md:1: names the private deployment repository')"
+check "checks the path of a file with clean contents" \
+  "$(contains "$out" '::error::docs/<name>[^:]*: names the private deployment repository or its Dispatch project key in its path')"
+check "does not read lockfile contents" "$(is "$(contains "$out" 'docs/bun\.lock')" false)"
+check "does not follow a named tree's file symlink" "$(is "$(contains "$out" 'docs/linked\.md')" false)"
 
 finish_self_log
 summary "check-private-names.sh"

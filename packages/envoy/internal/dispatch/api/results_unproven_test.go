@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 )
 
 var wholeCommitListDowns = []string{
+	"migrations/20261224055605_pull_request_heads_read_failed.down.sql",
 	"migrations/20261224055604_pull_request_incomplete_stamp.down.sql",
 	"migrations/20261224055603_delivery_pull_requests_whole_read.down.sql",
 	"migrations/20261224055602_pull_request_heads_whole_read.down.sql",
@@ -434,6 +436,18 @@ func storeUnprovenHead(t *testing.T, database *store.Store, repo string, number 
 	}
 }
 
+func storeUnprovenParentHead(t *testing.T, database *store.Store, number int, head, issue string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+			title, url, event_at, checked_at, attribution_rule, read_via)
+		values ($1, $2::integer, $3, 'legion/x', 'main', 'open', $4, 'commit_message', 'Tidy the build',
+			'https://github.com/' || $1 || '/pull/' || $2::integer::text, '2026-10-20T00:00:00Z', '2026-10-20T00:00:00Z', 14, $5)`,
+		parityParentRepo, number, head, issue, parityRepo); err != nil {
+		t.Fatalf("store the unproven head of %s#%d read via %s: %v", parityParentRepo, number, parityRepo, err)
+	}
+}
+
 // TestAnUnprovenHeadInALinkedRepositoryLeavesTheOwnRepositorysHeadProven: two pull requests 7, one
 // of the issue's own repository and one of parityLinkedRepo, are open at one commit, where k1 holds
 // a pass, and only one is proven. The two are two heads: the pass stands at the proven one, which is
@@ -479,6 +493,33 @@ func TestAnUnprovenHeadInALinkedRepositoryLeavesTheOwnRepositorysHeadProven(t *t
 			rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitAtBasis+" "+linked)
 			wantPass(t, read, "k1", model.PassStandsUnknown, linked+": yes", own+": unknown (read_failed)")
 		})
+	})
+}
+
+// TestAForksProvenHeadStandsBesideItsParentsUnprovenHeadOfOneNumber: pull request 7 of the issue's
+// repository, a fork, and pull request 7 of the fork's parent, which Dispatch learned through the
+// fork (read_via), are open at one commit of the fork, where k1 holds a pass. The fork's own row has
+// a whole read's marker; the parent's is credited by a commit trailer no whole read proved, and no
+// writer stored a proof of it, so the read answers it from the store and asks GitHub nothing. Both
+// rows name the fork as the repository of the head's commit, and only the parent's row is keyed
+// under the parent, so the two are two heads: the pass stands at the fork's, a subject whose pass
+// stands, and only the parent's subject reads not known. Were the proof keyed by the repository of
+// the head's commit, the parent's unproven row would make the fork's head not known too.
+func TestAForksProvenHeadStandsBesideItsParentsUnprovenHeadOfOneNumber(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	own := fmt.Sprintf("pull request 7 at %.7s", headCommit)
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig := newDiscoveryRig(t, appKey, "UPF")
+		rig.upload(t, parityBeforeMergeCheck)
+		rig.record(t, passAtHead, "k1", "pass", headCommit)
+		storeParityHead(t, rig.stack.rig.database, 7, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+		storeUnprovenParentHead(t, rig.stack.rig.database, 7, headCommit, rig.issue)
+		rig.github.answer(parityPull+" of "+parityParentRepo, discoveryServerError)
+		read, asked := rig.read(t, caller, "the read of the fork's and its parent's pull requests 7")
+		wantAsked(t, asked, parityPull+" of "+parityParentRepo, 0)
+		rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+own)
+		wantPass(t, read, "k1", model.PassStandsUnknown, own+": yes", own+" of "+parityParentRepo+": unknown (read_failed)")
 	})
 }
 
@@ -711,4 +752,156 @@ func TestAnIssueWithNoRepositoryKeepsTwoRepositoriesHeadsApart(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestAnOlderUnprovenPassDoesNotObscureANewerProvenMergedSubject: the issue merged pull request 62
+// at unheadedCommit, credited by a commit trailer no whole read proved, and pull request 61 at
+// headCommit, with a whole read's marker, where k1 holds a pass at each head. The newest merge
+// decides k1, and the older pass, unproven or not, neither obscures it nor loses its own
+// uncertainty; the read asks GitHub nothing of either row.
+func TestAnOlderUnprovenPassDoesNotObscureANewerProvenMergedSubject(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	for _, newerUnproven := range []bool{false, true} {
+		for _, failAtProven := range []bool{false, true} {
+			t.Run(fmt.Sprintf("unproven-newer=%t/fail-at-proven=%t", newerUnproven, failAtProven), func(t *testing.T) {
+				forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+					rig := newDiscoveryRig(t, appKey, "OLDER")
+					rig.upload(t, parityBeforeMergeCheck)
+					rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+					if failAtProven {
+						rig.record(t, "failure at the proven head", "k1", "fail", headCommit)
+					}
+					older, newer := time.Duration(0), time.Hour
+					if newerUnproven {
+						older, newer = newer, older
+					}
+					storeIssueMerge(t, rig.stack.rig.database, parityRepo, rig.issue,
+						issueMerge{62, unheadedCommit, "work/62", "main", unprovenOlderMerge, true, true, older})
+					storeIssueMerge(t, rig.stack.rig.database, parityRepo, rig.issue,
+						issueMerge{61, headCommit, "work/61", "main", afterMergeM, true, false, newer})
+					rig.github.answer(parityPull+" of "+parityRepo, discoveryServerError)
+					read, asked := rig.read(t, caller, "the read of an unproven pass beside the selected merged subject")
+					wantAsked(t, asked, parityPull+" of "+parityRepo, 0)
+					check := checkOf(t, read, "k1")
+					want, commit := model.PassStandsNo, headCommit
+					if newerUnproven {
+						want, commit = model.PassStandsUnknown, unheadedCommit
+					}
+					if check.PassStands.Answer != want || len(check.PassStands.Subjects) != 1 ||
+						check.PassStands.Subjects[0].Basis.Commit != commit || check.PassStands.Subjects[0].Answer != want {
+						t.Errorf("k1 stands %+v, want %s with sole subject %s", check.PassStands, want, commit)
+					}
+					for _, result := range check.Results {
+						if result.CommitSHA == unheadedCommit && (result.CommitStands == nil || result.CommitStands.Answer != model.CommitUnknown) {
+							t.Errorf("the unproven pass stands %+v, want its individual uncertainty retained", result.CommitStands)
+						}
+					}
+				})
+			})
+		}
+	}
+}
+
+// TestACIDerivedResultUsesTheProvenForkBasisBesideItsUnprovenParent: pull request 7 of the issue's
+// repository, a fork, and pull request 7 of its parent, learned through the fork, are open at one
+// commit where c1's run passed. Only the fork's row is proven, whichever Dispatch learned last, so
+// the result CI derives names the fork's pull request and never the parent's; the read asks GitHub
+// nothing of the parent's row.
+func TestACIDerivedResultUsesTheProvenForkBasisBesideItsUnprovenParent(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	for _, parentLast := range []bool{false, true} {
+		t.Run(fmt.Sprintf("parent-learned-last=%t", parentLast), func(t *testing.T) {
+			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+				rig := newDiagnosticsRig(t, appKey, "FORKCI", nil)
+				rig.upload(t, ciCheckBlock("c1", ciCheckKept))
+				proven := func() {
+					storeParityHead(t, rig.stack.rig.database, 7, unheadedCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+				}
+				parent := func() {
+					storeUnprovenParentHead(t, rig.stack.rig.database, 7, unheadedCommit, rig.issue)
+				}
+				if parentLast {
+					proven()
+					parent()
+				} else {
+					parent()
+					proven()
+				}
+				early, late := rig.clock.now().Add(-2*time.Hour), rig.clock.now().Add(-time.Hour)
+				forkAt, parentAt := late, early
+				if parentLast {
+					forkAt, parentAt = early, late
+				}
+				if _, err := rig.stack.rig.database.Pool.Exec(t.Context(), `update pull_request_heads
+					set event_at = case when repo = $1 then $3::timestamptz else $4::timestamptz end,
+					    checked_at = case when repo = $1 then $3::timestamptz else $4::timestamptz end
+					where number = 7 and repo in ($1, $2)`, parityRepo, parityParentRepo, forkAt, parentAt); err != nil {
+					t.Fatal(err)
+				}
+				rig.github.answer(parityPull+" of "+parityParentRepo, discoveryServerError)
+				rig.stack.record.webhook(parityRepo, unheadedCommit, ciCheckRun, 11, "completed", "success", ciRunCompletedAt)
+				read, asked := rig.read(t, caller, "the read of CI shared by a proven fork and unproven parent")
+				wantAsked(t, asked, parityPull+" of "+parityParentRepo, 0)
+				check := checkOf(t, read, "c1")
+				if check.CI == nil || check.CI.State != model.CIStatePass {
+					t.Fatalf("CI is %+v, want the shared commit's pass", check.CI)
+				}
+				if check.PassStands.Answer != model.PassStandsUnknown || len(check.PassStands.Subjects) != 2 {
+					t.Fatalf("c1 stands %+v, want two subjects and unknown", check.PassStands)
+				}
+				for _, subject := range check.PassStands.Subjects {
+					want := model.PassStandsYes
+					if subject.Basis.Repo == parityParentRepo {
+						want = model.PassStandsUnknown
+					}
+					if subject.Answer != want {
+						t.Errorf("subject %+v answers %s, want %s", subject.Basis, subject.Answer, want)
+					}
+				}
+				found := false
+				for _, result := range check.Results {
+					if result.ID != check.CI.Result {
+						continue
+					}
+					found = true
+					standing := result.CommitStands
+					if standing == nil || standing.Answer != model.CommitAtBasis || standing.Basis == nil ||
+						standing.Basis.PullRequest == nil || *standing.Basis.PullRequest != 7 || standing.Basis.Repo == parityParentRepo {
+						t.Errorf("derived result stands %+v, want the proven fork's pull request 7, never the unproven parent's", standing)
+					}
+				}
+				if !found {
+					t.Fatalf("CI names derived result %q absent from %+v", check.CI.Result, check.Results)
+				}
+			})
+		})
+	}
+}
+
+// TestALoneUnprovenParentsCIDetailNamesTheParentPullRequest: the only head at the commit c1's run
+// passed at is pull request 7 of the fork's parent, learned through the fork and credited by a
+// commit trailer no whole read proved. CI reads unread for read_failed, and its detail names the
+// parent's pull request, not a pull request 7 of the fork; the read asks GitHub nothing of the row.
+func TestALoneUnprovenParentsCIDetailNamesTheParentPullRequest(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig := newDiagnosticsRig(t, appKey, "PARENTCI", nil)
+		rig.upload(t, ciCheckBlock("c1", ciCheckKept))
+		storeUnprovenParentHead(t, rig.stack.rig.database, 7, unheadedCommit, rig.issue)
+		rig.github.answer(parityPull+" of "+parityParentRepo, discoveryServerError)
+		rig.stack.record.webhook(parityRepo, unheadedCommit, ciCheckRun, 11, "completed", "success", ciRunCompletedAt)
+		read, asked := rig.read(t, caller, "the CI read whose only head is an unproven parent pull request")
+		wantAsked(t, asked, parityPull+" of "+parityParentRepo, 0)
+		ci := checkOf(t, read, "c1").CI
+		if ci == nil || ci.State != model.CIStateUnread || ci.Case != ciCaseReadFailed {
+			t.Fatalf("CI is %+v, want unread for read_failed", ci)
+		}
+		want, wrong := parityParentRepo+"#7", parityRepo+"#7"
+		if !strings.Contains(ci.Detail, want) || strings.Contains(ci.Detail, wrong) {
+			t.Errorf("CI detail %q must name the parent pull request %s, not the fork's %s", ci.Detail, want, wrong)
+		}
+	})
 }

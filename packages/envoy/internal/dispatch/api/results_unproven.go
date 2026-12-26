@@ -3,11 +3,24 @@ package api
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+type headProof struct {
+	issue, repo, commit string
+	number              int
+	proven              bool
+}
+
+func (c *comparisonReader) rememberHeadProof(issue, repo, commit string, number int, proven bool) {
+	if c.headProofs != nil && proven {
+		c.headProofs[headProof{issue: issue, repo: strings.ToLower(repo), commit: commit, number: number, proven: proven}] = struct{}{}
+	}
+}
 
 type basisKey struct {
 	repo   string
@@ -19,6 +32,9 @@ func basisKeyOf(repo string, basis model.CheckBasis) (basisKey, bool) {
 	if basis.PullRequest == nil {
 		return basisKey{}, false
 	}
+	if basis.HeadRepo != "" {
+		repo = basis.Repo
+	}
 	return basisKey{repo: strings.ToLower(repo), commit: basis.Commit, number: *basis.PullRequest}, true
 }
 
@@ -28,6 +44,23 @@ func (c comparison) unprovenAt(repo string, basis model.CheckBasis) string {
 		return ""
 	}
 	return c.unproven[key]
+}
+
+func (c comparison) onlyUnprovenNonSubjects(commit string) bool {
+	if slices.ContainsFunc(c.subjects, func(subject headSubject) bool { return subject.basis.Commit == commit }) {
+		return false
+	}
+	found := false
+	for index, basis := range c.bases {
+		if basis.Commit != commit {
+			continue
+		}
+		if index >= len(c.headRepos) || c.unprovenAt(c.headRepos[index], basis) == "" {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 func (c *comparisonReader) unprovenBases(heads []delivery.AttributedHead) map[basisKey]string {
@@ -44,7 +77,7 @@ func (c *comparisonReader) unprovenBases(heads []delivery.AttributedHead) map[ba
 		}
 		cause := c.unprovenCause(head.RowRepo(), head.Number, head.Incomplete, head.Refused)
 		c.met(cause)
-		unproven[basisKey{repo: strings.ToLower(head.Repo), commit: head.HeadSHA, number: head.Number}] = cmp.Or(reasonOf([]readCause{cause}), model.ReasonReadFailed)
+		unproven[basisKey{repo: strings.ToLower(head.RowRepo()), commit: head.HeadSHA, number: head.Number}] = cmp.Or(reasonOf([]readCause{cause}), model.ReasonReadFailed)
 	}
 	return unproven
 }

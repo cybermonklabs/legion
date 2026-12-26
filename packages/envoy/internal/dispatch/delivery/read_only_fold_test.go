@@ -37,7 +37,6 @@ var resultsHeadsReads = []resultsHeadsRead{
 }
 
 var answeredReads = []string{
-	"headsStatement.query",
 	"readMerged",
 	"headStandIn.judge",
 }
@@ -843,7 +842,7 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 	args := question.args
 	switch question.read {
 	case "headsAttributedQuery":
-		heads, err := attributor.HeadsAttributedTo(ctx, q, args[0], answers)
+		heads, err := attributor.HeadsAttributedTo(ctx, q, args[0], answers, nil)
 		return describeAttributedHeads(heads), err
 	case "HeadStoredAt":
 		heads, err := HeadStoredAt(ctx, q, args[0], args[1], args[2], answers)
@@ -884,7 +883,7 @@ func describeStoredHeads(heads []StoredHead, issue string) string {
 	unattributed := slices.ContainsFunc(heads, func(head StoredHead) bool { return head.Unattributed })
 	rows := make([]string, len(heads))
 	for index, head := range heads {
-		rows[index] = fmt.Sprintf("#%d unattributed %t stamp %s", head.Number, head.Unattributed, describeStamp(head.Incomplete))
+		rows[index] = fmt.Sprintf("%s#%d unattributed %t stamp %s", head.Repo, head.Number, head.Unattributed, describeStamp(head.Incomplete))
 	}
 	return fmt.Sprintf("stored %t, unattributed for %s %t, rows [%s]", len(heads) > 0, issue, unattributed, strings.Join(rows, "; "))
 }

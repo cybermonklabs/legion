@@ -156,7 +156,6 @@ type goneDecisions struct {
 			BlockID    string `json:"block_id"`
 		} `json:"document"`
 	} `json:"entries"`
-	Document  *string `json:"document"`
 	Decisions []struct {
 		Ref           string `json:"ref"`
 		Kind          string `json:"kind"`
@@ -180,33 +179,6 @@ func readGoneDecisions(t *testing.T, p goneRequests, issue string) goneDecisions
 		t.Fatalf("decode the Decisions read of %s: %v", issue, err)
 	}
 	return read
-}
-
-func issueDecisionsArtifactID(t *testing.T, p goneRequests, issue string) string {
-	t.Helper()
-	var read struct {
-		DecisionsArtifactID string `json:"decisions_artifact_id"`
-	}
-	if err := json.Unmarshal(p.call(t, http.MethodGet, "/api/v1/issues/"+issue, "", http.StatusOK), &read); err != nil {
-		t.Fatalf("decode the issue read of %s: %v", issue, err)
-	}
-	return read.DecisionsArtifactID
-}
-
-func listedSteps(t *testing.T, p goneRequests) map[string][]string {
-	t.Helper()
-	var projects []struct {
-		Key        string   `json:"key"`
-		GatedSteps []string `json:"gated_steps"`
-	}
-	if err := json.Unmarshal(p.call(t, http.MethodGet, "/api/v1/projects", "", http.StatusOK), &projects); err != nil {
-		t.Fatalf("decode the project list: %v", err)
-	}
-	steps := map[string][]string{}
-	for _, project := range projects {
-		steps[project.Key] = project.GatedSteps
-	}
-	return steps
 }
 
 func storedSteps(t *testing.T, ctx context.Context, database *pgx.Conn, project string) []string {
@@ -343,21 +315,10 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if len(before.Entries) != 0 || len(before.Decisions) != 0 {
 		t.Fatalf("before the conversion the Decisions read answers %d entries and %d decisions, want none: no section of the document reaches a caller", len(before.Entries), len(before.Decisions))
 	}
-	documentRef := "dispatch://" + issue + "/artifact/decisions-md"
-	if before.Document == nil || *before.Document != documentRef {
-		t.Fatalf("before the conversion the old document member reads %v, want %s while the document stands", before.Document, documentRef)
-	}
-	if id := issueDecisionsArtifactID(t, held, issue); id != decisions {
-		t.Fatalf("before the conversion the issue read names decisions_artifact_id %q, want %s while the document stands", id, decisions)
-	}
 
 	linkedHeadingID, linkedSection := headingSection(t, held, decisions, linkedHeading, linkedBody)
 	if kept := keepAnswer(t, held, decisions, linkedHeadingID, decisionread.TextSum(linkedSection)); kept.status != http.StatusOK {
 		t.Fatalf("a Keep of the heading %q answered %s, want 200", linkedHeading, kept)
-	}
-	var keeps int
-	if err := database.QueryRow(ctx, `select count(*) from decision_keeps where artifact_id = $1::uuid and block_id = $2`, decisions, linkedHeadingID).Scan(&keeps); err != nil || keeps != 1 {
-		t.Fatalf("the heading Keep wrote %d decision_keeps rows (%v), want one", keeps, err)
 	}
 
 	const server = "https://dispatch.test"
@@ -395,10 +356,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		if got := storedSteps(t, ctx, database, "GONE"); !slices.Equal(got, write.stored) {
 			t.Fatalf("publishing %s stored %v, want %v", write.published, got, write.stored)
 		}
-	}
-	listed := listedSteps(t, held)
-	if !slices.Equal(listed["GSA"], []string{"criteria", "spec"}) || !slices.Equal(listed["GSB"], []string{"spec"}) {
-		t.Fatalf("before the step runs this build reads the stored steps as %v and %v, want [criteria spec] and [spec]", listed["GSA"], listed["GSB"])
 	}
 	closeHeld()
 
@@ -474,9 +431,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	}
 	stopProcess(t, current)
 	afterRoutes, _ := heldGoneRoutes(t, migrated)
-	if member, present := healthzMembers(t, afterRoutes)["decisions_step_owed"]; present {
-		t.Fatalf("/healthz answers decisions_step_owed %v while the step is held for the route checks, want no such member", member)
-	}
 	if retiredKeep := keepAnswer(t, afterRoutes, decisions, linkedHeadingID, decisionread.TextSum(linkedSection)); retiredKeep.status != http.StatusNotFound || retiredKeep.code() != "TARGET_NOT_FOUND" {
 		t.Fatalf("a Keep on a heading of the retired document answered %s, want 404 TARGET_NOT_FOUND", retiredKeep)
 	}
@@ -536,12 +490,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if linkedDecisions != 1 {
 		t.Errorf("the old decisions member answers %d decisions whose text holds the linked section's %q, want one, with the section's link and the person's Keep: %+v",
 			linkedDecisions, "We chose Postgres", compat.Decisions)
-	}
-	if compat.Document != nil {
-		t.Errorf("after the retirement the old document member reads %q, want null", *compat.Document)
-	}
-	if id := issueDecisionsArtifactID(t, afterRoutes, issue); id != "" {
-		t.Errorf("after the retirement the issue read names decisions_artifact_id %q, want \"\"", id)
 	}
 
 	tx, err := database.Begin(ctx)

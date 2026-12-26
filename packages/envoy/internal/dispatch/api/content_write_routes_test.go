@@ -332,7 +332,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	const instructedQuestion = "\nWhich way should the tour go?\n:::\n"
 	instructed := uploadDocument(t, handler, owner, "instructed.md",
 		":::ask{#instructed_v1 urgency=\"med\" multiple=\"false\"}"+instructedQuestion+
-		"\n:::ask{#instructed_v2 urgency=\"med\" multiple=\"false\"}"+instructedQuestion).Artifact
+			"\n:::ask{#instructed_v2 urgency=\"med\" multiple=\"false\"}"+instructedQuestion).Artifact
 	threads := uploadDocument(t, handler, owner, "threads.md", "Threads.\n\nA passage the comments quote.\n").Artifact
 	awaitSettled(t, tour.database, removedV1.ID, removedV2.ID, reviewed.ID, plan.ID, premortem.ID, choices.ID, questions.ID, rewrites.ID, instructed.ID, threads.ID)
 	question := func(block string) string { return askOfBlock(t, handler, owner+"/asks", questions.ID, block) }
@@ -357,6 +357,16 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 				waitAskRewrite(t, tour.database, id, model.RewriteRewritten)
 				if got := strings.Count(documentMarkdown(t, handler, instructed.ID), rewrittenQuestion); got != want {
 					t.Errorf("%s instructed Rewrite left %d rewritten questions in the document, want %d", version, got, want)
+				}
+				var question, stored string
+				if err := tour.database.Pool.QueryRow(t.Context(), `
+					select asks.question, ask_rewrites.instructions from asks
+					join ask_rewrites on ask_rewrites.ask_id = asks.id where asks.id = $1`, id).Scan(&question, &stored); err != nil {
+					t.Fatalf("%s: read the rewritten ask and run: %v", version, err)
+				}
+				if question != rewrittenQuestion || stored != instructions {
+					t.Errorf("%s: question = %q, instructions = %q; want model wording %q and run instructions %q",
+						version, question, stored, rewrittenQuestion, instructions)
 				}
 			}
 			return response

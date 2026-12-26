@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The Darwin vet target covers the move and pre-push fixture tags together. Workflow and CLI
-  tests receive their declared Jujutsu and GitHub CLI tools in the isolated test environment.
-time: 2026-12-23T20:13:00Z
-custom:
-    Issue: pr11645

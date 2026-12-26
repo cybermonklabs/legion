@@ -6,7 +6,7 @@ The main fixture has ten open heads in three repositories, 196 merged heads, and
 The history fixture has its own repository, `acme/many-heads-history`, and includes a pull request with 6,829 commits and an intake width check with 9,999 commits.
 
 Tools: `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `nproc`, `sha256sum`, `base64`.
-Cases: `c1`, `c2`, `c3`, `c4`, `c5a`, `c5b`, `c5b2`, `c5c`, `c5d`, `c5e`, `c5f`, `c5g`, `c5h`, `c5i`, `c6`, `c7`, `c9a`, `c9b`, `c9c`, `c9d`, `c9e`, `c9f`, `c9g`, `c9h`, `c9i`, `c9j`, `c9k`, `c9l`, `c9m`, `c9n`, `c9o`, `c9q`, `c9508-unrecorded-pull`, `c7179-cold-long-history-miss`.
+Cases: `c1`, `c2`, `c3`, `c4`, `c5a`, `c5b`, `c5b2`, `c5c`, `c5d`, `c5e`, `c5f`, `c5g`, `c5h`, `c5i`, `c5j`, `c6`, `c7`, `c9a`, `c9b`, `c9c`, `c9d`, `c9e`, `c9f`, `c9g`, `c9h`, `c9i`, `c9j`, `c9k`, `c9l`, `c9m`, `c9n`, `c9o`, `c9q`, `c9508-unrecorded-pull`, `c7179-cold-long-history-miss`.
 
 ```sh
 scripts/e2e/daemon-go-job.sh --ref <commit> --no-nats \
@@ -20,6 +20,7 @@ scripts/e2e/daemon-go-job.sh --ref <commit> --no-nats \
 See the [build Job's script-step contract](./daemon-go-job.md#script-steps) and the [history-only wrapper](./results-many-heads-history.md).
 The report writes a receipt only when all cells in a declared case have a result.
 A filtered run is useful for diagnosis but does not satisfy the build Job's full case inventory.
+Every invocation fetches the baseline and each named older commit from the checkout's origin, builds them and the head's own binaries into its fresh work directory, and packs the checkout's client there; it takes no server binary and no packed client from an earlier run.
 
 ## Inputs
 
@@ -28,7 +29,7 @@ A filtered run is useful for diagnosis but does not satisfy the build Job's full
 - `RESULTS_MANY_HEADS_PRIOR` and `RESULTS_MANY_HEADS_BEFORE`: optional revisions for the older history controls. The prior build treats the truncated list as complete, and the build before reads compare pages serially.
   Each older build seeds a blank database using its own migrations. The head migrates a copy of the prior seed forward, so the whole-history trigger cannot change the old writer's seed before the control reads it.
 - `RESULTS_MANY_HEADS_CELLS`: comma-separated cell names or prefixes ending in `*`. The driver includes the controls and oracle cells on which the selection depends.
-- `RESULTS_MANY_HEADS_EVIDENCE_DIR` and `RESULTS_MANY_HEADS_CACHE_DIR`: the evidence destination and the build cache. The evidence defaults to a fresh directory under `TMPDIR`.
+- `RESULTS_MANY_HEADS_EVIDENCE_DIR`: the evidence destination, a fresh directory under `TMPDIR` by default. The run keeps no build cache, and an inherited `RESULTS_MANY_HEADS_CACHE_DIR` changes nothing.
 - `RESULTS_MANY_HEADS_PG_DELAY`: `on` by default. The proxy holds each PostgreSQL TCP chunk in each direction so a cold read measures production-like statement latency. Use `off` to check that the latency judge rejects the old cold-read cells. The cold long-history miss requires the proxy.
 - `RESULTS_MANY_HEADS_DISPATCH_PORT`, `RESULTS_MANY_HEADS_PROXY_PORT`, `RESULTS_MANY_HEADS_ENVOY_PORT`, `RESULTS_MANY_HEADS_GITHUB_PORT` and `RESULTS_MANY_HEADS_PG_PROXY_PORT`: optional loopback ports. Unset, the run chooses ports.
 
@@ -45,6 +46,7 @@ Discovery-fault cells remove only the facts their writer must attempt again, fro
 The unrecorded-pull cell instead leaves #404 only on GitHub, with a recorded result at its head.
 Both results routes must retain the check and result, answer `not_recorded`, name the repository and commit on the request's cause line, and make no GitHub call.
 The baseline must fail that assertion through an observed discovery send and a different standing or cause.
+The middle-merge cells plant their own merged rows with SQL in a project and issue of their own, and read the planted rows back before the read.
 
 The driver plants commit-pulls faults before a real result write, history faults before a normalized intake envelope, and merge or branch faults before intake settles a merge.
 The fake's counters separate the writer's attempts from the results GET.
@@ -68,7 +70,8 @@ The older build's GET that asks GitHub for CI is a negative control.
 | 1–4, 6 | The default answers keep every head and the recorded standings. Named-commit reads keep their own basis. The undelayed oracle is compared in both JSON and printed text. The serial build under the delay times out; the head and the released clients complete. Two concurrent reads both keep the oracle's answer. |
 | 5a–5d | Refused commit-pulls and comparisons are not a pass or `other_commit`. A 502 takes three sends for one fetch; a 500 takes one. The primary-rate hold admits no send after release. |
 | 5e–5i | Unread CI, failed commit messages and missing merged-only discovery leave the check not known. The packed client gives the cause beside the tally and the released client keeps its tally. Reading at a known head still gives that named basis. |
-| 7, 8 | Credential behavior stays the same, including a read-only token's refusal on a write route. The judge rejects a planted omitted head, false pass, named-commit answer used as the default, changed CI URL or stripped diagnostic, and the other corruptions printed by the report. |
+| 5j | Where two unproven merges could each be the newest, the scoped and the unscoped `default_branch` check read `not_placed` and never a pass that discarded the middle merge, the unscoped `after_merge` check reads `not_placed` beside the linked proven pass, and the scoped one, whose own selection rests on a refused read, reads `read_failed`. The read-only caller and the writer caller each complete inside 60 s and name both refused pull-request reads on their own request. |
+| 7, 8 | Credential behavior stays the same, including a read-only token's refusal on a write route. The judge rejects a planted omitted head, false pass, named-commit answer used as the default, changed CI URL or stripped diagnostic, a middle-merge pass made definite, and the other corruptions printed by the report. |
 | 9a–9g, 9q | Whole history, page width, attribution, and the intake deadline are checked against the fake's writer counts and stored heads. The read keeps the expected basis or leaves the check not known for an unread history. An incomplete closed pull request changes no comparison. |
 | 9h–9o | A hold, a refused read, or a route that never answers leaves the expected check not known, with the cause attached to the request. Cold reads record their end-to-end time, database costs and GitHub sends. |
 | Unrecorded pull and cold long-history miss | A pull request nobody stored does not become a basis. A missing fixed-commit comparison is the only allowed GitHub read. The [cold case](./results-many-heads-history.md#cold-long-history-comparison-miss) checks exactly six misses and no warm send. |
@@ -84,6 +87,7 @@ It normalizes the order of URL query parameters but does not drop query values, 
 - `cells/<id>/writer.github-requests.json` and `<read>.github-requests.json`: separate counters for the writer and the read.
 - `cells/<id>/writer.coverage.json`: stored commit-pulls answers and writer failure identifiers for result-writer cells.
 - `cells/<id>/comparison-miss.json`: the cold and warm comparison evidence.
+- `cells/<id>/middle-merge.json`: the middle-merge issue and the merged rows it planted, read back from the database.
 - `cells/<id>/exchanges/` and `logs/`: response bodies, request logs and failure details. The proxy redacts credential headers.
 - `timings.txt`, `summary.json` and `summary.md`: durations, case and control verdicts, and failures.
 

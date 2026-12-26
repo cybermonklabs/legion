@@ -43,13 +43,18 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch credits a pull request to an issue from its whole commit history: where GitHub's list of the pull request's commits holds 250, the most GitHub's REST documentation says it lists, and the pull request counts more, it reads the history through GitHub's comparison of the base and head (`internal/dispatch/delivery/commit_history.go`).
   A complete write of a pull request's head row stores a whole-read marker (`attribution_whole_read_at`).
-  A trigger clears that marker on a write that changes the head, base branch, issue, source or completeness without naming a marker.
+  A trigger clears that marker on a write that leaves it and changes the head, base branch, issue, source or completeness, or names `title`.
+  `title` counts since the row stores no body, which an older build's write of an edit may change while a commit trailer comes to decide: every build's head upsert names `title`, and no stamp does, so a stamp keeps the marker.
   A complete write's marker is always later than the stored one, so the trigger sees the write name its marker, and the insert that takes the lock of a pull request with no head row writes the row incomplete, so the trigger does not cap the rule of a row the write has yet to judge and leave it for the reconcile to read again.
   `attribution_history_decided` says a whole history decided the credit: its deciding source ranks at a commit trailer or below, or no source named an issue, which the stored source cannot say, since `title_body` also holds a body trailer, which ranks above the commit trailers.
   A write stores it only with keys read at the row's head, never on a copy of the head a push replaced or a row the walk of stored attributions moves, and a read counts it only beside the marker; it goes with the keys where the head or base branch moves, since they are of the history at one head and base, so the keys' check constraint never refuses a write.
   `facts_at` follows `checked_at`'s rule branch for branch, so a write whose read time the row does not take proves no new facts to the GitHub read proxy, which trusts a row only where both are equal.
-  A head row of a source a history can change (any but a branch, an external link or a GitHub issue link) that is not both complete and marked is unproven, and a results read that names no commit trusts no unproven credit.
-  Such a read leaves unread the CI of a commit where only unproven heads of the issue stand, and a proven head of the issue at the same repository and commit keeps that commit's CI answer.
+
+- A head row is unproven where it is incomplete, or where its source is one a history can change (any but a branch, an external link or a GitHub issue link) and no whole-read marker proves it.
+  A results read that names no commit reads those rows again, including incomplete rows of sources a history cannot change, and answers not known only where their uncertain credit can change the required heads or a result's standing.
+  It leaves unread the CI of a commit where only unproven heads of the issue stand, and a proven head of the issue at the same repository and commit keeps that commit's CI answer.
+  A shared CI repository and commit identifies one fetch, not one pull-request basis: a derived result uses a proven matching basis where one is available.
+  The close transaction confirms the head proofs the passing comparison used, including proof learned during discovery, before it can close from that answer.
   The delivery reconcile retries unproven merged parent pull requests through the fork's installation after transient history or pull-request failures.
   A refusal of the history, pull request or repository can end that retry without proving the credit.
   A read whose history went unanswered leaves the row unread for a pass to read again, but an open parent row stays stamped, since the parent pull requests step reads every open parent row again once its last read is old enough, whatever that read left.
@@ -62,7 +67,7 @@ The three share one module, which pins their dependency versions, and one image;
   The history read asks for more commits a comparison page than the 100 GitHub documents, because GitHub answers more, and sizes its pages from what page 1 holds, so a GitHub that serves 100 costs more pages, never a cut history.
   A history that does not add up is refused for good only for a pull request that is not open, since a merged one's base and head never move again and a closed one's do not while it stays closed; a short list that ends at another head than the caller's is no final answer, since a later read names the new head.
   GitHub's list of a commit's pull requests carries no count of a pull request's commits, so a history read of a pull request learned from that list reads the pull request itself where it needs the count.
-  The intake's own history read ends at two thirds of the handler's message timeout, so the head write that follows keeps the rest.
+  The intake's own history read runs for at most two thirds of the handler's message timeout, counted from the read's start, so the head write that follows keeps the rest of the message's timeout, less what the handler spent before the read.
   A merge completion whose history read fails or is incomplete writes nothing, since a delivery row completed from what was read would record its sessions and commit-message keys short for good.
 
 - Per process, the results computations and the legacy CI reads share a pool of 64 GitHub calls in flight (`internal/dispatch/api/server_results_state.go`).
@@ -138,6 +143,13 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
+- Dispatch sends each `controller.feed` copy only to the project's controller role.
+  It publishes no copy on an owner topic, issue route or follower's subject.
+  A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.
+  Each project's feeds use an outbox owner key apart from its ordinary events, so a vacancy cannot hold up those events.
+  A new claim wakes that project's pending feeds; the outbox's ordinary retries still run if the claim wake is missed.
+  An unread takeover copy that the listener reports expired waits in Dispatch under its takeover key, not a second expiring keep.
+
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
 
 - Dispatch runs the push sender under one renewable hold, woken by event commits and a timer.
@@ -194,6 +206,14 @@ The three share one module, which pins their dependency versions, and one image;
 - A session's state comes from its last registration alone.
   An `unresponsive` session keeps its claims, and messages wait for it.
 
+- A session's interest row is deleted only once the session is gone, save a row this build cannot decode, which a removal of every topic deletes: a removal that empties a row stores it with no topics.
+  Every registration stores the session's own agent subject, so a row with no topics is a session that follows nothing, which every reader that decides delivery takes as no row: it names no listener that owns the session's direct messages.
+  So a row missing while the session is not gone is one the bucket lost, or one this build could not decode, and a rebuild of the session consumer's filter holds on it: the filter stays and no pull starts until the row is stored again or the session is gone.
+  The hold sends the session's next registration to the full path, which stores the row: the unchanged path decides from the listener's copy of the bucket, and a copy that missed the loss would keep the row unstored and the hold open.
+
+- A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
+  A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.
+
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per private project and the completion marker `synced`.
@@ -205,6 +225,7 @@ The three share one module, which pins their dependency versions, and one image;
   The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
   An entry or a known-session record that records no scope, one an earlier build wrote or rewrote, is held as a private project's the token does not name while such a project exists, so a rolling deploy fails closed rather than open: each carries the time of the write that recorded its credential, which an earlier build's write leaves behind.
   A role claim records its credential only once it lands, on the entry and, for a broker token, on the known-session record, so a stopped session is judged by the token that last claimed with it; both writes land only while the entry carries the admission token and registration time of the claim's own refresh.
+  A registration refused for a private project's topic while the leader confirms the session's interest row missing narrows the entry's projects to those its token names before it answers, so every relay withholds such a project while the hold keeps its topic in the consumer's filter, and an entry it leaves with none reads as one whose scope nothing recorded, never as a token of no project's, which every token is shown; the write lands only while the entry carries the admission token, broker-token mark and projects its first read found, so a registration admitted since, or a role claim's credential naming other projects recorded since, keeps its own token's projects.
   A clean stop judges its conditions on one live revision, copies that revision's credential and admission token onto the record only while the leader still holds that revision, whatever registration the record names, and deletes that same revision, fenced on it, so the record always holds the scope of the revision deleted and never an older revision's over a newer registration's; a claim whose record write comes after that delete lands only where the record names its registration's token, so a newer registration keeps its own credential.
   Two Dispatch processes write the bucket at once with no lease; a write that deleted a key reads the private projects again, lists the bucket after that read, and puts each key of that read the bucket lacks, so a project private at a write's last read holds its key once that write and every write that deleted it before that read have ended.
 

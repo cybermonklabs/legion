@@ -233,7 +233,7 @@ the run's own, and posts each head whole, signed: each run's `check_run`, its ch
 `workflow_run` and, once its runs completed, the suite's completed `check_suite`. Each `check_run`
 and `check_suite` carries the suite's `created_at`, the start of its workflow run's first attempt,
 as GitHub's do. A re-run adds the next attempt's `workflow_run` and each run's `workflow_job`. It
-waits until the server's CI intake has bound `dispatch-ci` (`ci_event_positions`) before the first
+waits until the server's CI intake has bound `dispatch-ci-copies` or `dispatch-ci` (`ci_event_positions`) before the first
 post, and after each head until the intake has applied each delivery (`applied_deliveries`).
 
 Before the first post, the script seeds an already-serving generation in a test database with no

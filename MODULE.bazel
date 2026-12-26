@@ -105,8 +105,6 @@ go_module_proxy_repository(
     name = "go_module_proxy_graph",
     srcs = ["@@//:go_work"],
     graph = True,
-    skeleton = "@@//bazel/go:workspace_import_skeleton",
-    worker_drops = "@@//bazel/go:worker_workspace_drops",
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
@@ -493,6 +491,12 @@ deb_package(
     name = "zsh",
     executables = {"zsh": "bin/zsh"},
     lock = "//bazel/deb:zsh.lock.json",
+)
+
+deb_package(
+    name = "zstd",
+    executables = {"zstd": "usr/bin/zstd"},
+    lock = "//bazel/deb:zstd.lock.json",
 )
 
 dispatch_build_pins = use_repo_rule("//bazel:dispatch_pins.bzl", "dispatch_build_pins")

@@ -219,6 +219,7 @@ go_test(
         "//packages/contracts:fixtures/dispatch-openapi-v2-cli-members.json",  # keep
         "//packages/contracts:fixtures/live/event.json",  # keep
         "//packages/contracts:fixtures/priority-ids.json",  # keep
+        "//packages/contracts:fixtures/references-sections.json",  # keep
         "//packages/contracts:srcs",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
@@ -502,19 +503,15 @@ go_test_part(
         anchored(DISPATCH_CLI),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    data = [
-        "//packages/contracts:srcs",
-        "//packages/envoy-client:dispatch_cli",
-        "//packages/envoy-client:srcs",
-    ],
+    data = ["//packages/envoy-client:dispatch_cli_bundle"],
     deadline = 60,
+    env = dict(
+        _API_ENV,
+        LEGION_TEST_FIXTURE_DISPATCH_CLI = "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)/dispatch.js",
+    ),
     shared = True,
     tags = _API_PART_TAGS,
-    tools = [
-        "bun",
-        "bun_checkout",
-        "source_tree",
-    ],
+    tools = ["bun"],
 )
 
 # keep

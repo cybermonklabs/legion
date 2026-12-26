@@ -43,9 +43,13 @@ func TestADeleteOfAnInterestRecordCreatesNoConsumer(t *testing.T) {
 	if _, err := reg.Upsert(Interest{SessionID: session, MachineID: machine}, []string{topic}); err != nil {
 		t.Fatalf("store the record: %v", err)
 	}
+	read, revision, err := reg.readRow(testwait.Context(t), session, readBucket)
+	if err != nil {
+		t.Fatalf("read the record: %v", err)
+	}
 	created := consumersCreated(t, conn, "KV_"+bus.InterestBucket)
-	if _, err := reg.Remove(testwait.Context(t), session, nil, RoleReleaseAuthority{Force: true}, nil); err != nil {
-		t.Fatalf("remove the record: %v", err)
+	if deleted, err := reg.deleteInterestAt(testwait.Context(t), session, revision, read.layout, nil); err != nil || !deleted {
+		t.Fatalf("delete the record at revision %d = %t, %v; want it deleted", revision, deleted, err)
 	}
 	if got := created(); got != 0 {
 		t.Errorf("the delete created %d consumers on the interest bucket's stream, want none", got)

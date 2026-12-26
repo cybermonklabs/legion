@@ -222,13 +222,18 @@ var _ = declareRoute(routeDecl{
 		"rows fails (read_failed). A repository GitHub refused the App is left out, as an unreadable one is. " +
 		"How each check then reads is in the first paragraph above. A Dispatch with no GitHub App makes no " +
 		"discovery, and answers each fact the store lacks as one the App cannot read.\n\n" +
-		"Dispatch counts the credit of some pull request heads and merges it holds as unproven, such as a " +
-		"credit that rests on a list of the pull request's commits that GitHub cut short. A read takes each " +
-		"credit as stored. A credit still unproven reads not known, for not_recorded, or for read_failed where " +
-		"a writer's read of the pull request failed or GitHub refused it: the head stays a basis, each " +
-		"recorded result placed at it reads unknown for that reason, the head where it is a subject reads " +
-		"unknown for read_failed, and an unproven merge can leave a branch check comparing with nothing for " +
-		"that reason. A read that names a commit (?at=) takes each stored credit as it stands.\n\n" +
+		"Dispatch counts a pull request head or merge as unproven where its row is incomplete, including a " +
+		"credit from a branch or link, or where its credit could depend on history and no whole-read marker " +
+		"proves it. A read takes each credit as stored. A credit still unproven reads not known, for " +
+		"not_recorded, or for read_failed where a writer's read of the pull request failed or GitHub refused " +
+		"it: the head stays a basis, each recorded result placed at it reads unknown for that reason, the " +
+		"head where it is a subject reads unknown for read_failed, and an unproven merge can leave a branch " +
+		"check comparing with nothing for that reason. Its uncertainty changes the aggregate only where it " +
+		"can change the required heads or whether a result stands: an older unproven pass does not hide a " +
+		"definite newer proven before_merge subject. A default_branch comparison accounts for each " +
+		"independently possible newest merge, and an uncertain after_merge selection retains the known " +
+		"branch to rule out commits it does not carry. A read that names a commit (?at=) takes each stored " +
+		"credit as it stands.\n\n" +
 		"A read at the present time reads Dispatch's store alone, but for one GitHub read: where a branch " +
 		"check needs whether a commit holds a merge, two fixed commits, and the store holds no answer and no " +
 		"writer's unread row of the pair, the read asks GitHub's compare of the two, once across every Dispatch " +
@@ -332,9 +337,10 @@ var _ = declareRoute(routeDecl{
 		"is taken, until its caller stops waiting. It waits on no GitHub call, its comparison of two fixed " +
 		"commits included, past " +
 		countInWords(wholeDurationUnits(resultsGitHubTimeout, time.Second), "second") + " after it starts to wait " +
-		"for its slot, so its wait for the slot counts against them, and its read of the check runs of all its " +
-		"heads ends sooner where its own " +
-		countInWords(wholeDurationUnits(ciReadDeadline, time.Second), "second") + " end first. " +
+		"for its slot, so its wait for the slot counts against them. In legacy mode its read of the check runs " +
+		"of all its heads ends sooner where its own " +
+		countInWords(wholeDurationUnits(ciReadDeadline, time.Second), "second") + " end first; in event mode " +
+		"it reads them from Dispatch's CI record, a read of the database that neither bound ends. " +
 		"A GitHub call the deadline cuts is a GitHub read that failed (above), so an answer that needed it reads " +
 		"not known, with that failure as its cause, and the deadline leaves an answer that needed no GitHub call " +
 		"as it would otherwise be. The read goes on and answers.\n\n" +

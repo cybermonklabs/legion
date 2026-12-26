@@ -895,7 +895,7 @@ func TestLinkedHeadReadAcceptsSchemeAndHostCaseOnly(t *testing.T) {
 			} else if len(pulls) != 0 {
 				t.Errorf("LinkedPullRequests(%q) = %+v, want none", tc.url, pulls)
 			}
-			heads, err := a.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+			heads, err := a.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -938,7 +938,7 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
 	}
 	assertHeads := func() {
 		t.Helper()
-		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -981,7 +981,7 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
 			t.Fatal(err)
 		}
 	}
-	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1235,8 +1235,8 @@ func TestCommitPullsAndCommitOnBranchReadThroughTheApp(t *testing.T) {
 
 // TestAFailedReadOfTheCandidatesIssuesIsTheDatabases: a commit-pulls read whose attribution's read
 // of the issues a pull request's candidates name fails in the database answers that failure as a
-// StoreReadError, which its caller tells from GitHub's. The control is the same read with the
-// statement NewAttributor builds, which answers the pull request.
+// StoreReadError, which its caller tells from GitHub's. The control is the same read before the
+// test's own database loses the issues table, which answers the pull request.
 func TestAFailedReadOfTheCandidatesIssuesIsTheDatabases(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1253,12 +1253,13 @@ func TestAFailedReadOfTheCandidatesIssuesIsTheDatabases(t *testing.T) {
 	if pulls, err := read(NewAttributor()); err != nil || len(pulls.Heads) != 1 {
 		t.Fatalf("the control read answered %+v and %v, want #3", pulls.Heads, err)
 	}
-	failing := NewAttributor()
-	failing.candidatesQuery += " limit 1/0"
-	_, err := read(failing)
+	if _, err := pool.Exec(ctx, `alter table issues rename to issues_gone`); err != nil {
+		t.Fatalf("premise: rename the test database's issues table: %v", err)
+	}
+	_, err := read(NewAttributor())
 	var stored *StoreReadError
 	var refused *pgconn.PgError
-	if !errors.As(err, &stored) || !errors.As(stored.Err, &refused) || refused.Code != pgerrcode.DivisionByZero {
+	if !errors.As(err, &stored) || !errors.As(stored.Err, &refused) || refused.Code != pgerrcode.UndefinedTable {
 		t.Fatalf("the read whose read of the candidates' issues fails in the database answered %v, want a StoreReadError holding Postgres's refusal", err)
 	}
 }
@@ -2361,6 +2362,39 @@ func TestAttributionAndAHeadRefreshAnswerWithRepoProjectsDropped(t *testing.T) {
 	}
 }
 
+// TestAStaleCompareCannotOverwriteStoredBranchMembership: a comparison already in flight when a
+// merged head's seed stores the branch's membership of its merge commit (RecordCommitOnBranch, in
+// branch_commit_reads) answers the no of the moment before. Neither that no, nor one compared at a
+// newer tip and read later, takes the stored yes away: a yes holds for good (StoredOnBranch).
+func TestAStaleCompareCannotOverwriteStoredBranchMembership(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const (
+		repo, base = "acme/widgets", "integration/138"
+		tip        = "5151515151515151515151515151515151515151"
+		laterTip   = "5252525252525252525252525252525252525252"
+	)
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: repo, Number: 96, HeadSHA: landedCommit, HeadRef: "legion/INFRA-1691",
+		BaseRef: base, State: "merged", AttributionSource: "none", Title: "A change",
+		URL: "https://github.com/acme/widgets/pull/96", MergeCommitSHA: mergeCommit,
+	}); err != nil {
+		t.Fatalf("store the head of a merged pull request: %v", err)
+	}
+	requireOnBranch(t, ctx, pool, repo, base, mergeCommit, OnBranchYes)
+
+	asked := time.Now().UTC().Truncate(time.Microsecond)
+	if err := RecordCommitOnBranch(ctx, pool, repo, base, mergeCommit, false, tip, asked.Add(-time.Minute)); err != nil {
+		t.Fatalf("record the no of the comparison that was in flight: %v", err)
+	}
+	requireOnBranch(t, ctx, pool, repo, base, mergeCommit, OnBranchYes)
+
+	if err := RecordCommitOnBranch(ctx, pool, repo, base, mergeCommit, false, laterTip, asked.Add(time.Hour)); err != nil {
+		t.Fatalf("record a no compared at a newer tip: %v", err)
+	}
+	requireOnBranch(t, ctx, pool, repo, base, mergeCommit, OnBranchYes)
+}
+
 const (
 	landedCommit  = "9999999999999999999999999999999999999999"
 	unaskedCommit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -2514,7 +2548,7 @@ func TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead(t *testing.T) {
 	storeAttributedHead(t, ctx, pool, deliveryRepo, 70, shared, issue, at)
 	storeAttributedHead(t, ctx, pool, gadgetsRepo, 70, shared, issue, at)
 	repos := func() []string {
-		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
 		if err != nil {
 			t.Fatalf("read the heads of %s: %v", issue, err)
 		}

@@ -37,8 +37,8 @@ The stand-in reads no word of a prompt or a daemon message: which act a turn tak
 Where an act must follow the driver's read, the stand-in holds that answer open, writing a ping every fifteen seconds, until the driver lets it go.
 It holds the turn that pushes work 2 open after the push, so the second round's bound replaces the pod while that turn runs.
 
-The image the run starts from is the one `ghcr.io/cybermonklabs/legion-worker` publishes for the checkout's commit (`sha-<first 12 hex>`), or `LEGION_E2E_IMAGE`.
-If the tag is absent, dispatch `worker-image.yaml` on a ref at that commit before starting the proof.
+The proof starts from `LEGION_E2E_IMAGE` or [the worker image of the checkout's commit](./lib/kind-sandbox.md#libkind-sandboxsh).
+If neither is available, dispatch `worker-image-build.yaml` on a ref at that commit.
 The image the run upgrades to is built from it with one label more (`docker build`) and loaded into the kind node (`kind load docker-image`).
 kind's load runs `ctr images import --all-platforms --digests` on the node, which names the image by its tag and by `import-<date>@<digest>` alone, so the `upgrade-image` step reads the digest the node's tag names (`ctr images ls`), tags it there as `docker.io/library/legion-e2e-upgrade@<digest>`, the reference the driver pins, and waits up to 30 s for the node's CRI to resolve that reference, so a pod's start finds it on the node with no registry pull.
 

@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 func readEntries(t *testing.T, handler http.Handler, key string) []decisionEntry {
@@ -861,7 +860,17 @@ func runDispatchCLI(t *testing.T, url string, args ...string) cliRun {
 	if err != nil {
 		t.Fatalf("this case runs the dispatch command under bun, which is not on PATH: %v", err)
 	}
-	entry := testcheckout.In(t, filepath.Join("..", "..", "..", "..", "envoy-client", "bin", "dispatch.ts"))
+	entry := os.Getenv("LEGION_TEST_FIXTURE_DISPATCH_CLI")
+	if entry == "" {
+		t.Fatal("LEGION_TEST_FIXTURE_DISPATCH_CLI is unset: run //packages/envoy/internal/dispatch/api:api_dispatch_cli_test with Bazel or set it to the absolute path of the built dispatch.js")
+	}
+	if !filepath.IsAbs(entry) {
+		root := os.Getenv("TEST_SRCDIR")
+		if root == "" {
+			t.Fatal("LEGION_TEST_FIXTURE_DISPATCH_CLI is a relative runfile but TEST_SRCDIR is unset")
+		}
+		entry = filepath.Join(root, filepath.FromSlash(entry))
+	}
 	home := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()

@@ -166,6 +166,26 @@ func wantCause(t *testing.T, lines []map[string]any, logID string, want causeWan
 		logID, want.dependency, want.fields, want.errorPart, strings.Join(written, "\n"))
 }
 
+func wantCauseOnceFor(t *testing.T, lines []map[string]any, logID string, want causeWant, checks ...string) {
+	t.Helper()
+	found := causeLines(lines, logID, want)
+	if len(found) != 1 {
+		t.Errorf("%d lines at Info or above name log_id %s, the dependency %q, %v and an error holding %q, want one; they are:\n%v",
+			len(found), logID, want.dependency, want.fields, want.errorPart, found)
+		return
+	}
+	listed, _ := found[0]["checks"].([]any)
+	named := make([]string, len(listed))
+	for index, check := range listed {
+		named[index] = fmt.Sprint(check)
+	}
+	slices.Sort(named)
+	slices.Sort(checks)
+	if !slices.Equal(named, checks) {
+		t.Errorf("the line of the dependency %q whose error holds %q names the checks %q, want %q", want.dependency, want.errorPart, named, checks)
+	}
+}
+
 func wantNotKnown(t *testing.T, read issueResults, check string) {
 	t.Helper()
 	answered := checkOf(t, read, check)
@@ -728,7 +748,6 @@ func TestANotKnownSubjectsCheckRunFailureWritesItsCause(t *testing.T) {
 	appKey := fixtureAppPEM(t)
 	failed := fmt.Sprintf("pull request 42 at %.7s", headCommit)
 	t.Run("a subject whose check runs answer 500", func(t *testing.T) {
-		t.Parallel()
 		rig := newDiagnosticsRig(t, appKey, "NSA", legacyServing(nil))
 		rig.upload(t, ciCheckBlock("c1", ciCheckKept))
 		storeParityHead(t, rig.stack.rig.database, 42, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
@@ -747,7 +766,6 @@ func TestANotKnownSubjectsCheckRunFailureWritesItsCause(t *testing.T) {
 		wantCause(t, lines, logID, causeWant{dependencyCheckRuns, map[string]any{"repo": parityRepo, "commit": unreadRunsCommit}, "500"})
 	})
 	t.Run("an unproven subject with no result at its head", func(t *testing.T) {
-		t.Parallel()
 		rig := newDiagnosticsRig(t, appKey, "NSB", nil)
 		rig.upload(t, parityBeforeMergeCheck)
 		storeParityHead(t, rig.stack.rig.database, 42, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
@@ -760,7 +778,6 @@ func TestANotKnownSubjectsCheckRunFailureWritesItsCause(t *testing.T) {
 		wantEarlier(t, lines, logID, causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, "proved its credit"}, stamp)
 	})
 	t.Run("control: a subject unknown for pass_and_fail", func(t *testing.T) {
-		t.Parallel()
 		rig := newDiagnosticsRig(t, appKey, "NSC", nil)
 		rig.upload(t, parityBeforeMergeCheck)
 		storeParityHead(t, rig.stack.rig.database, 42, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))

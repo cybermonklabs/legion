@@ -11,14 +11,12 @@ import {
   useNavigationType,
 } from "react-router-dom";
 
-import {
-  // biome-ignore lint/style/noRestrictedImports: the route table's test holds the router's literal path to this constant
-  INBOX_PATH,
-} from "./app-route-paths";
+import { INBOX_PATH } from "./app-route-paths";
 import { buildInboxPath } from "./features/inbox/inbox-route";
+import { InboxPage } from "./features/inbox/inbox-surface";
 import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
 import { RouteRedirect } from "./route-redirect";
-import { ROUTE_COMPONENTS, routeAt } from "./route-table";
+import { preloadRoute, ROUTE_COMPONENTS, routeAt } from "./route-table";
 
 const entries: readonly (RouteEntry & { readonly id: RouteId })[] = ROUTES;
 
@@ -132,4 +130,11 @@ test("T15: routeAt answers the entry the router draws at a path, with its Markdo
   expect(routeAt("/settings")).toMatchObject({ id: "settings", markdown: false });
   expect(routeAt("/priorities/zlib")?.markdown).toBe(false);
   expect(routeAt("/no-such-page")?.markdown).not.toBe(true);
+});
+
+test("the Inbox loads through the route preloader on both of its entry paths", async () => {
+  const page = preloadRoute(routeAt("/"));
+  expect(page).toBeDefined();
+  expect(preloadRoute(routeAt("/credentials"))).toBe(page);
+  expect(await page).toBe(InboxPage);
 });

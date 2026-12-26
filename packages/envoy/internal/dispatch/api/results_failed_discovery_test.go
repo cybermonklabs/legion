@@ -219,7 +219,6 @@ func forEachCaller(t *testing.T, row func(t *testing.T, caller discoveryCaller))
 	t.Helper()
 	for _, caller := range discoveryCallers {
 		t.Run(caller.who, func(t *testing.T) {
-			t.Parallel()
 			row(t, caller)
 		})
 	}

@@ -180,7 +180,6 @@ func TestTheSettlerReadsNoProofForACheckWhoseCIRepoIsNotARepository(t *testing.T
 		{"pull request 2 unproven", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			rig := newCheckStatesRig(t, valid)
 			writeSettlerBranchHead(t, rig, ciJobRepository, 1, settlerWholeBranch, "", formerA, formerSecond(0))
 			if row.unproven {
@@ -242,7 +241,7 @@ func TestTheSettlerUnionsChecksOfParentAndForkPullRequestsWithTheSameNumber(t *t
 	writeSettlerBranchHead(t, rig, parent, 70, settlerWholeBranch, "", formerA, formerSecond(10))
 	rig.exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 70`, ciJobRepository, parent)
 
-	heads, err := rig.settler.heads.HeadsAttributedTo(t.Context(), rig.database.Pool, rig.issue, delivery.HeadAnswers{})
+	heads, err := rig.settler.heads.HeadsAttributedTo(t.Context(), rig.database.Pool, rig.issue, delivery.HeadAnswers{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

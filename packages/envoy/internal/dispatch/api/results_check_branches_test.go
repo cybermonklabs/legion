@@ -560,7 +560,7 @@ func TestAFailedDiscoveryLeavesABranchCheckNotKnown(t *testing.T) {
 	const recorded = "a pass at a commit no pull request heads"
 	for _, check := range []struct{ name, block, verification string }{
 		{"named branch", "b1", ciCheckBlock("b1", `branches="`+partRef+`"`)},
-		{"unnamed branch", "whole", ciCheckBlock("named", `branches="legion/work"`)+"\n"+ciCheckBlock("whole", "")},
+		{"unnamed branch", "whole", ciCheckBlock("named", `branches="legion/work"`) + "\n" + ciCheckBlock("whole", "")},
 	} {
 		t.Run(check.name, func(t *testing.T) {
 			for _, row := range []struct {

@@ -1,8 +1,9 @@
 -- 20261224055603_delivery_pull_requests_whole_read.down.sql
 --
 -- The rollback an operator runs by hand on a lasting image rollback, with no process of the release
--- that carries 20261224055603 serving, after the down file of 20261224055604 and before those of
--- 20261224055602 and 20261224055601: it restores delivery_pull_requests as it stood before the
+-- that carries 20261224055603 serving, after the down files of 20261224055605 and 20261224055604
+-- and before those of 20261224055602 and 20261224055601: it restores delivery_pull_requests as it
+-- stood before the
 -- up file, with delivery_pull_requests_changed as 20261215043907 left it and
 -- delivery_pull_requests_attribution_unread as 20261222235000 left it, and neither the trigger, its function nor the marker column. It locks
 -- delivery_pull_requests alone, so it never holds one table's lock while it waits for another's,
