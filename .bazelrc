@@ -23,6 +23,7 @@ test --test_output=errors
 build:ci --verbose_failures
 build:ci --lockfile_mode=error
 build:ci --rewind_lost_inputs
+build:ci --nobuild_runfile_links
 build:ci --keep_going
 build:ci --jobs=HOST_CPUS
 build:ci --local_resources=memory=HOST_RAM*0.5
