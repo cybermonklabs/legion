@@ -185,7 +185,8 @@ func (w *rankWindow) startWorker() string {
 	listener.Close()
 	cmd := exec.Command(binary)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "MERGE_WINDOW_LISTEN=" + address,
-		"MERGE_WINDOW_GIT_DIR=" + t.TempDir(), "MERGE_WINDOW_ORIGIN=file://" + w.server, "MERGE_WINDOW_PARALLEL=2"}
+		"MERGE_WINDOW_GIT_DIR=" + t.TempDir(), "MERGE_WINDOW_ORIGIN=file://" + w.server, "MERGE_WINDOW_PARALLEL=2",
+		"MERGE_WINDOW_STAGING_REF_PREFIXES=automation/merge-bot/"}
 	logs := &syncBuffer{}
 	cmd.Stdout, cmd.Stderr = logs, logs
 	if err := cmd.Start(); err != nil {

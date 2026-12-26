@@ -36,7 +36,7 @@ func pushStagingRig(t *testing.T) (*stagingRig, *stagingPushRuns) {
 
 func restartStagingBot(r *stagingRig) {
 	r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s,
-		StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log}
+		StagingConfig: legionStagingConfig, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log}
 }
 
 func pushJobs(conclusion string) []mergebot.RunJob {

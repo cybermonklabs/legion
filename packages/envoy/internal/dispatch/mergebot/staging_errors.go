@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-const StagingStallAfter = 30 * time.Minute
-
 func stagingPushPosition(pushes []StagingPush) (int, int64) {
 	if len(pushes) == 0 {
 		return 0, 0
@@ -19,10 +17,13 @@ func stagingPushPosition(pushes []StagingPush) (int, int64) {
 	return p.N, p.Run
 }
 
-func stagingStallReason(s Staging, now time.Time) string {
+func stagingStallReason(s Staging, now time.Time, after time.Duration) string {
+	if after <= 0 {
+		return ""
+	}
 	if s.SHA == "" || len(s.Pushes) == 0 {
-		if now.Sub(s.StartedAt) >= StagingStallAfter {
-			return "the initial build and push did not finish within 30 minutes"
+		if now.Sub(s.StartedAt) >= after {
+			return fmt.Sprintf("the initial build and push did not finish within %s", after)
 		}
 		return ""
 	}
@@ -32,12 +33,12 @@ func stagingStallReason(s Staging, now time.Time) string {
 		if push.N > 1 {
 			start = push.IntendedAt
 		}
-		if now.Sub(start) >= StagingStallAfter {
-			return "the staging push did not finish within its 30-minute send budget"
+		if now.Sub(start) >= after {
+			return fmt.Sprintf("the staging push did not finish within its %s send budget", after)
 		}
 	}
-	if !push.CompletedAt.IsZero() && now.Sub(push.CompletedAt) >= StagingStallAfter {
-		return "the completed staging run had no verdict within 30 minutes of its completion observation"
+	if !push.CompletedAt.IsZero() && now.Sub(push.CompletedAt) >= after {
+		return fmt.Sprintf("the completed staging run had no verdict within %s of its completion observation", after)
 	}
 	return ""
 }

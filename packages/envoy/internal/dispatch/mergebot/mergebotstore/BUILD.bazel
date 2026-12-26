@@ -37,6 +37,7 @@ go_library(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergewindow",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",

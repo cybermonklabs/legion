@@ -302,7 +302,7 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 	if moved {
 		return moved, err
 	}
-	if reason := stagingStallReason(s, dbNow); reason != "" {
+	if reason := stagingStallReason(s, dbNow, b.StagingConfig.StallAfter); reason != "" {
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: transition could not move before ending stalled staging", "repo", s.Repo, "error", err)
 		}
@@ -394,8 +394,8 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			}
 			return stagingCAS(b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, pushRun.ID))
 		}
-		if dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace {
-			return b.cancelStaging(ctx, s, push, []string{"start"}, PushOutsideCancel)
+		if grace := b.intervals().StagingRunGrace; grace > 0 && dbNow.Sub(push.SentAt) > grace {
+			return b.retryMissingStagingRun(ctx, s, push)
 		}
 		return false, nil
 	}
@@ -405,8 +405,8 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		return true, nil
 	}
-	if completionErr == nil && pushRun.ID == 0 && dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace {
-		return b.cancelStaging(ctx, s, push, []string{"start"}, PushOutsideCancel)
+	if grace := b.intervals().StagingRunGrace; completionErr == nil && pushRun.ID == 0 && grace > 0 && dbNow.Sub(push.SentAt) > grace {
+		return b.retryMissingStagingRun(ctx, s, push)
 	}
 	jobs, err := b.StagingGitHub.RunJobs(ctx, s.Repo, push.Run)
 	if err != nil {
@@ -422,13 +422,13 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		failedJobs = failures.Jobs
 	}
-	if recovery := recoveryOf(jobs, failedJobs); recovery.Restart {
+	if recovery := b.StagingConfig.recoveryOf(jobs, failedJobs); recovery.Restart {
 		return b.cancelStaging(ctx, s, push, recovery.Works, PushOutsideCancel)
 	}
 	if completionErr != nil || pushRun.ID == 0 {
 		return false, completionErr
 	}
-	state := judgeRun(jobs, s.SHA)
+	state := b.StagingConfig.judgeRun(jobs, s.SHA)
 	switch cievidence.Conclusion(pushRun.Conclusion).Class() {
 	case cievidence.ClassFail:
 		if pushRun.Completed {
@@ -460,6 +460,10 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	}
 	if pushRun.Completed && cievidence.Conclusion(pushRun.Conclusion).Class() == cievidence.ClassCancelled && state != RunRed {
 		return b.cancelStaging(ctx, s, push, []string{"workflow"}, PushOutsideCancel)
+	}
+	if pushRun.Completed && state == RunIncomplete && b.StagingConfig.verdictJobName(jobs) == "" {
+		return false, fmt.Errorf("staging workflow %q run %d at %s (%s) has no configured verdict job (aggregate %q, sole job %q)",
+			b.StagingConfig.Workflow, push.Run, push.Ref, s.SHA, b.StagingConfig.VerdictJob, b.StagingConfig.SingleJob)
 	}
 	if push.CompletedAt.IsZero() || state == RunIncomplete {
 		return false, nil
@@ -574,7 +578,13 @@ func (b *Bot) endMode(s Staging) string {
 	return b.Modes.Of(s.Repo)
 }
 func (b *Bot) intendStagingPush(ctx context.Context, s Staging, after int, run int64, reason string) (bool, error) {
-	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: conflicts.StagingRef(conflicts.GitHubStagingRefs, s.ID.String(), after+1), Reason: reason}))
+	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: conflicts.StagingRef(b.StagingConfig.RefPrefix, s.ID.String(), after+1), Reason: reason}))
+}
+
+func (b *Bot) retryMissingStagingRun(ctx context.Context, s Staging, push StagingPush) (bool, error) {
+	b.log().WarnContext(ctx, "dispatch: merge bot: staging run did not appear; check the workflow's push filters",
+		"repo", s.Repo, "ref", push.Ref, "sha", s.SHA, "workflow", b.StagingConfig.Workflow, "grace", b.intervals().StagingRunGrace)
+	return b.cancelStaging(ctx, s, push, []string{"start"}, PushOutsideCancel)
 }
 func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, works []string, reason string) (bool, error) {
 	works = slices.Clone(works)

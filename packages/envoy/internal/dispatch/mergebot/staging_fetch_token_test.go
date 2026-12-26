@@ -49,7 +49,7 @@ exec %s "$@"
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	worker := func() *conflicts.Client {
 		t.Helper()
-		server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 2))
+		server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 2, "automation/merge-bot/"))
 		t.Cleanup(server.Close)
 		return conflicts.NewClient(server.URL, server.Client())
 	}

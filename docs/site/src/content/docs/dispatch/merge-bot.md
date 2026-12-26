@@ -117,6 +117,49 @@ GitHub's queue capacity and recorded outcomes do not change N. A label, numeric 
 readiness comes first, then the pull-request number. Infra component inputs are documented in
 the [Envoy infrastructure guide](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md).
 
+### GitHub Actions staging
+
+Set the staging workflow filename, its verdict job, the branch prefix and both time limits before starting Dispatch in stage, land or drain mode.
+Use the exact job names shown in the Actions run.
+The same workflow contract works with GitHub-hosted and self-hosted runners.
+
+For Legion, give Dispatch these values:
+
+```dotenv
+DISPATCH_MERGE_BOT_STAGING_REF_PREFIX=automation/merge-bot/
+DISPATCH_MERGE_BOT_STAGING_WORKFLOW=ci.yaml
+DISPATCH_MERGE_BOT_STAGING_VERDICT_JOB=ci-ok
+DISPATCH_MERGE_BOT_STAGING_SINGLE_JOB=ci
+DISPATCH_MERGE_BOT_STAGING_EXEMPT_JOB=private-names
+DISPATCH_MERGE_BOT_STAGING_RUN_GRACE=10m
+DISPATCH_MERGE_BOT_STAGING_STALL_AFTER=30m
+DISPATCH_MERGE_BOT_OWN_CI_REPOS=cybermonklabs/legion
+```
+
+Give Legion's conflict worker `MERGE_WINDOW_STAGING_REF_PREFIXES=automation/merge-bot/`.
+For another prefix such as `integration/queue/`, give Dispatch and the worker that prefix.
+If you reuse Legion's workflow, make all three changes in the workflow:
+
+1. Add `integration/queue/**` under `on.push.branches` so GitHub starts the workflow when the bot pushes.
+2. Use `refs/heads/integration/queue/*` in the comparison step's `GITHUB_REF` guard so the running job accepts the staged ref.
+3. Fetch your default branch and use its remote-tracking ref for the comparison so the job finds the base of the staged commit chain.
+
+That workflow trigger is a convention Dispatch does not validate at startup.
+The staging settings apply to every repository staged by the Dispatch process.
+The worker rejects push and delete requests outside its allowlist.
+Keep the old prefix in that allowlist and in the workflow trigger while earlier staging branches still need runs or cleanup.
+Wait for in-flight staging to finish before changing the prefix, workflow or job names.
+The build and shadow namespaces stay separate from the GitHub Actions push trigger.
+
+The startup log `merge bot GitHub staging configuration` shows the effective workflow, prefix, job names and time limits.
+In stage mode, check that the staging record has a push ref, a run ID at the same commit, and a passing verdict.
+A missing-run warning names the ref, commit and workflow whose trigger to check.
+A completed run without the expected job names the run and the configured job names.
+Dispatch reads the repository's default branch from GitHub when it looks for base-run evidence.
+
+Set `DISPATCH_MERGE_BOT_OWN_CI_REPOS` for repositories that use Legion's additional pull-request CI proof.
+Repositories outside that list must still pass each required head check discovered from their own branch rules.
+
 ## Readiness and issue acceptance
 
 A candidate needs an affirmative mergeability answer for its current head and base branch, not
@@ -323,14 +366,11 @@ the merge base.
 
 The bot writes each numbered push intent before sending it. A contents-write installation token
 is used for the worker's fetch/build, push and later ref deletion; it is not persisted in staging
-rows. The ref is `<prefix><lowercase UUIDv7>/<positive push number>`, numbered from 1, with one
-prefix for each tester: `automation/merge-bot/` for the GitHub tester and
-`automation/merge-bot-build/` for the build-service tester. The shadow's prefix is
-`automation/merge-bot-shadow/`. A restart or a retry pushes the same commit to the next number
-under the same prefix. No ref is the bare `<prefix><UUIDv7>`, which Git cannot hold beside the
-numbered refs. Only the GitHub tester's prefix is under the push trigger of `ci.yaml`, so only its
-push starts a run of GitHub Actions. On a send, the
-worker rebuilds the chain and refuses to push if it no longer matches the persisted staging SHA.
+rows.
+The GitHub tester uses the configured prefix followed by `<lowercase UUIDv7>/<positive push number>`, numbered from 1.
+A retry pushes the same commit to the next number.
+The worker reserves `automation/merge-bot-build/` and `automation/merge-bot-shadow/` for the build and shadow testers.
+On a send, the worker rebuilds the chain and refuses to push if it no longer matches the persisted staging SHA.
 Its create-only push accepts a retry only when the remote ref already points at that exact SHA.
 The worker does not consult the CI workflow-dispatch journal to recover a staging push.
 
@@ -351,13 +391,11 @@ against the `main` commit the group is built on and runs their small tests.
 `.github/workflows/main-cache.yaml` runs the same steps on pushes to `main`, and only its
 `main-cache` job saves the Bazel repository cache.
 
-For a repository that publishes GitHub Actions CI on staging pushes, the staging reader binds to a
-`push` run of `ci.yaml` on the intended branch and staged commit, chooses the lowest matching run
-ID and reads attempt 1. It reads `ci-ok` for a split workflow or `ci` for a one-job workflow.
-A completed failed run is red even when it published no verdict job. With no matching run after
-**10 database-time minutes** from the send, the reader takes the `start` restart below. Before
-accepting a verdict, it records the run's completion using database time and rereads readiness
-for the exact built heads.
+The staging reader binds the configured workflow's `push` run to the intended branch, staged commit and bot actor.
+It chooses the lowest matching run ID and reads attempt 1.
+It looks for the configured verdict job, or the configured sole job when the run lists just that job.
+A completed failed run is red even when it published no verdict job.
+Before accepting a verdict, Dispatch records the run's completion using database time and rereads readiness for the exact built heads.
 
 A split preserves stacked chains as units and chooses two ordered halves nearest the midpoint
 by member count. The bot considers earlier unconsumed halves first. It uses current recorded
@@ -441,11 +479,10 @@ The file records `vmstat.before` and `vmstat.after` for the runner and `cgroup.b
 This describes the staging result, not a file-based match to a member.
 The job listing supplies separate setup and cancellation evidence.
 
-For a base comparison, the bot reads existing failed-target files from stagings at the exact
-base commit and recorded dispatches of `ci.yaml` on `main` at that commit. It starts no base run
-and does not wait for one. It reads only a completed run's newest attempt. A dispatch must have
-readable event fields and may set only `request_id`, `migration-base`, `fresh=false`,
-`daily-comparison=false`, or an empty `job` or `two-builds-previous`.
+For a base comparison, the bot reads existing failed-target files from stagings at the exact base commit and recorded dispatches of the configured workflow at that commit on the repository's default branch.
+It starts no base run and does not wait for one.
+It reads only a completed run's newest attempt.
+A dispatch must have readable event fields and may set only `request_id`, `migration-base`, `fresh=false`, `daily-comparison=false`, or an empty `job` or `two-builds-previous`.
 
 A file counts only when it is readable and explains the failure of the same leg with the
 same recorded Bazel options. A `FAILED` target with one or more failure records is left
@@ -522,17 +559,14 @@ Recovery pushes the same staging SHA to the next numbered ref. It records each a
 once for that push; counts survive new runs, attempts and process restarts. The **third**
 observation for any work ends `cancelled_three_times` and records the affected work names for all
 members. This does not create an own-failure exclusion, but it starts an infrastructure cooldown.
-If no matching run appears more than **10 database-time minutes** after a sent push, the same
-counter is advanced for the work `start`. A selected run that disappears from a successfully
-read listing on its ref after that grace takes the same path, retaining its selected run id.
-An unreadable listing is not evidence that the run disappeared. Production staging claims
-are paced at **2 minutes**; the same-SHA recovery is designed to occur within the 15-minute bound.
+If no matching run appears within `DISPATCH_MERGE_BOT_STAGING_RUN_GRACE`, the same counter advances for the work `start`.
+A selected run that disappears from a successfully read listing after that grace takes the same path, retaining its selected run ID.
+An unreadable listing is not evidence that the run disappeared.
+Production staging claims are paced at two minutes.
 
-The loop tries a normal transition before testing a stall deadline, so an available result is
-not discarded merely because its deadline passed. [stagingStallReason](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_errors.go)
-uses **30 database-time minutes** for the initial build/first-send budget from staging start,
-each later push's send budget from its own intent time, and a concluded-run verdict budget from
-its first persisted completion observation. Completed jobs alone do not start the last budget.
+The loop tries a normal transition before testing whether the staging has stalled.
+`DISPATCH_MERGE_BOT_STAGING_STALL_AFTER` bounds the initial build and first send from staging start, each later send from its intent, and the verdict from the first persisted run completion observation.
+Completed jobs alone do not start the verdict budget.
 
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
 SHA, push number, run, send time and completion time. Another process's progress prevents a

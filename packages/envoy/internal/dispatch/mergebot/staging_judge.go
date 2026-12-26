@@ -3,6 +3,7 @@ package mergebot
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
 )
@@ -17,11 +18,24 @@ const (
 
 const StagingRunEvent = "push"
 
-func judgeRun(jobs []RunJob, head string) RunState {
-	verdict := VerdictJobName(
-		slices.ContainsFunc(jobs, func(j RunJob) bool { return j.Name == CIOKCheck }),
-		len(jobs) == 1 && jobs[0].Name == CICheck,
-	)
+type StagingConfig struct {
+	RefPrefix, Workflow              string
+	VerdictJob, SingleJob, ExemptJob string
+	RunGrace, StallAfter             time.Duration
+}
+
+func (config StagingConfig) verdictJobName(jobs []RunJob) string {
+	switch {
+	case config.VerdictJob != "" && slices.ContainsFunc(jobs, func(j RunJob) bool { return j.Name == config.VerdictJob }):
+		return config.VerdictJob
+	case len(jobs) == 1 && jobs[0].Name == config.SingleJob:
+		return config.SingleJob
+	}
+	return ""
+}
+
+func (config StagingConfig) judgeRun(jobs []RunJob, head string) RunState {
+	verdict := config.verdictJobName(jobs)
 	if verdict == "" {
 		return RunIncomplete
 	}
@@ -30,7 +44,7 @@ func judgeRun(jobs []RunJob, head string) RunState {
 		if job.Status != "completed" {
 			return RunIncomplete
 		}
-		if job.Name == PrivateNamesCheck {
+		if config.ExemptJob != "" && job.Name == config.ExemptJob {
 			continue
 		}
 		class := cievidence.Conclusion(job.Conclusion).Class()

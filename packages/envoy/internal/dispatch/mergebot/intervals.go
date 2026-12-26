@@ -5,7 +5,6 @@ import "time"
 const (
 	StepInterval    = time.Minute
 	StagingInterval = 2 * time.Minute
-	StagingRunGrace = 10 * time.Minute
 )
 
 type Intervals struct {
@@ -21,7 +20,7 @@ func (b *Bot) intervals() Intervals {
 	for _, d := range []struct {
 		value    *time.Duration
 		fallback time.Duration
-	}{{&i.Step, StepInterval}, {&i.Staging, StagingInterval}, {&i.StagingRunGrace, StagingRunGrace}} {
+	}{{&i.Step, StepInterval}, {&i.Staging, StagingInterval}, {&i.StagingRunGrace, b.StagingConfig.RunGrace}} {
 		if *d.value <= 0 {
 			*d.value = d.fallback
 		}

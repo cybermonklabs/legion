@@ -186,22 +186,23 @@ type cacheEntry struct {
 }
 
 type handler struct {
-	gitDir, origin string
-	gitSpace       func() error
-	parallel       int
-	unchanged      bool
-	mux            *http.ServeMux
-	slots          chan struct{}
-	reposMu        sync.Mutex
-	repos          map[string]*repository
-	cacheMu        sync.Mutex
-	cache          map[cacheKey]*list.Element
-	lru            list.List
-	deadlineWork   sync.WaitGroup
-	clock          deadlineClock
-	observePut     func(k int, kept bool)
-	stall          time.Duration
-	pause          func(req Request, pending int)
+	gitDir, origin  string
+	gitSpace        func() error
+	stagingPrefixes []string
+	parallel        int
+	unchanged       bool
+	mux             *http.ServeMux
+	slots           chan struct{}
+	reposMu         sync.Mutex
+	repos           map[string]*repository
+	cacheMu         sync.Mutex
+	cache           map[cacheKey]*list.Element
+	lru             list.List
+	deadlineWork    sync.WaitGroup
+	clock           deadlineClock
+	observePut      func(k int, kept bool)
+	stall           time.Duration
+	pause           func(req Request, pending int)
 }
 
 type deadlineClock interface {
@@ -209,12 +210,12 @@ type deadlineClock interface {
 	WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc)
 }
 
-func NewHandler(gitDir, origin string, parallel int) http.Handler {
-	return newHandler(gitDir, origin, parallel, false)
+func NewHandler(gitDir, origin string, parallel int, githubPrefixes ...string) http.Handler {
+	return newHandler(gitDir, origin, parallel, false, githubPrefixes...)
 }
 
-func NewDiskGuardedHandler(gitDir, origin string, parallel int) http.Handler {
-	h := newHandler(gitDir, origin, parallel, false)
+func NewDiskGuardedHandler(gitDir, origin string, parallel int, githubPrefixes ...string) http.Handler {
+	h := newHandler(gitDir, origin, parallel, false, githubPrefixes...)
 	h.gitSpace = func() error { return checkGitVolume(h.gitDir, syscall.Statfs) }
 	return h
 }
@@ -223,7 +224,7 @@ func NewUnchangedHandler(gitDir, origin string, parallel int) http.Handler {
 	return newHandler(gitDir, origin, parallel, true)
 }
 
-func newHandler(gitDir, origin string, parallel int, unchanged bool) *handler {
+func newHandler(gitDir, origin string, parallel int, unchanged bool, githubPrefixes ...string) *handler {
 	if parallel <= 0 {
 		parallel = runtime.GOMAXPROCS(0)
 	}
@@ -232,14 +233,15 @@ func newHandler(gitDir, origin string, parallel int, unchanged bool) *handler {
 		dir = gitDir
 	}
 	h := &handler{
-		gitDir:    dir,
-		origin:    strings.TrimRight(origin, "/"),
-		parallel:  parallel,
-		unchanged: unchanged,
-		slots:     make(chan struct{}, parallel),
-		repos:     make(map[string]*repository),
-		cache:     make(map[cacheKey]*list.Element),
-		stall:     defaultStall,
+		gitDir:          dir,
+		origin:          strings.TrimRight(origin, "/"),
+		stagingPrefixes: append([]string{BuildStagingRefs, ShadowStagingRefs}, githubPrefixes...),
+		parallel:        parallel,
+		unchanged:       unchanged,
+		slots:           make(chan struct{}, parallel),
+		repos:           make(map[string]*repository),
+		cache:           make(map[cacheKey]*list.Element),
+		stall:           defaultStall,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })

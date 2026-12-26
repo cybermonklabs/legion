@@ -13,16 +13,16 @@ type Recovery struct {
 	Works   []string // sorted job names
 }
 
-// Only the split layout has an aggregate failure which can be skipped during recovery.
-func aggregateFailureJob(name string) bool { return name == CIOKCheck }
-
-func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
+func (config StagingConfig) recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
+	aggregate := config.VerdictJob
+	if len(jobs) == 1 && jobs[0].Name == config.SingleJob {
+		aggregate = ""
+	}
 	restart, setup, test := false, false, false
 	var setupWorks []string
 	for _, job := range jobs {
-		// The run's private-names is no recovery evidence: a failure of it is the members' own
-		// text, which a restart cannot erase, so the run stays red as the staging step reads it.
-		if job.Name == PrivateNamesCheck {
+		// The exempt job's failure still counts in the workflow's conclusion.
+		if config.ExemptJob != "" && job.Name == config.ExemptJob {
 			continue
 		}
 		if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
@@ -37,7 +37,7 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 		if class == cievidence.ClassCancelled || lostStagingRunner(job) {
 			restart = true
 		}
-		if aggregateFailureJob(job.Name) {
+		if aggregate != "" && job.Name == aggregate {
 			if cievidence.Conclusion(job.Conclusion).IsExactFailure() && failedInSetupOnly(failures, job.CheckRunID) {
 				setup = true
 				setupWorks = append(setupWorks, job.Name)
@@ -67,11 +67,11 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	}
 	works := setupWorks
 	for _, job := range jobs {
-		if job.Name == PrivateNamesCheck {
+		if config.ExemptJob != "" && job.Name == config.ExemptJob {
 			continue
 		}
 		if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled || lostStagingRunner(job) ||
-			(cievidence.Conclusion(job.Conclusion).IsExactFailure() && !aggregateFailureJob(job.Name)) {
+			(cievidence.Conclusion(job.Conclusion).IsExactFailure() && job.Name != aggregate) {
 			works = append(works, job.Name)
 		}
 	}

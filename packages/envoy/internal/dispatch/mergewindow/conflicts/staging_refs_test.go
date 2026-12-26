@@ -10,15 +10,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// The worker pushes and deletes the staging refs of each tester and of the shadow: <staging>/<n>
-// from n = 1, under automation/merge-bot/ for the GitHub tester, automation/merge-bot-build/ for the
-// build-service tester and automation/merge-bot-shadow/ for the shadow. It refuses any other ref,
-// the bare <prefix><staging> among them.
+// The worker accepts refs in the configured GitHub staging namespaces and in the
+// namespaces reserved for the build tester and the shadow.
 func TestTheWorkerPushesAndDeletesTheStagingRefsOfEachTester(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
-	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 2))
+	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 2, "automation/merge-bot/", "integration/queue/"))
 	defer server.Close()
 	client := conflicts.NewClient(server.URL, server.Client())
 	req := conflicts.StageRequest{Repo: "o/r", Base: o.SHA("main"), Members: []conflicts.StageMember{{Number: 1, Head: o.SHA("m_new")}}}
@@ -34,7 +32,8 @@ func TestTheWorkerPushesAndDeletesTheStagingRefsOfEachTester(t *testing.T) {
 	}
 	var pushed []string
 	for _, tc := range []struct{ prefix, want string }{
-		{conflicts.GitHubStagingRefs, "automation/merge-bot/"},
+		{"automation/merge-bot/", "automation/merge-bot/"},
+		{"integration/queue/", "integration/queue/"},
 		{conflicts.BuildStagingRefs, "automation/merge-bot-build/"},
 		{conflicts.ShadowStagingRefs, "automation/merge-bot-shadow/"},
 	} {
@@ -55,7 +54,7 @@ func TestTheWorkerPushesAndDeletesTheStagingRefsOfEachTester(t *testing.T) {
 	if err := client.DeleteStagingRefs(t.Context(), conflicts.DeleteRefsRequest{Repo: "o/r", Refs: pushed}); err != nil {
 		t.Fatalf("delete %v: %v", pushed, err)
 	}
-	if refs := o.Git(t, work, "ls-remote", "origin", "refs/heads/automation/*"); refs != "" {
+	if refs := o.Git(t, work, "ls-remote", "origin", "refs/heads/automation/*", "refs/heads/integration/*"); refs != "" {
 		t.Fatalf("refs left after their delete: %s", refs)
 	}
 	for _, ref := range []string{
@@ -65,6 +64,7 @@ func TestTheWorkerPushesAndDeletesTheStagingRefsOfEachTester(t *testing.T) {
 		"automation/merge-bot-build/" + staging + "/0",
 		"automation/merge-bot/build/" + staging + "/1",
 		"automation/merge-bot-other/" + staging + "/1",
+		"integration/unconfigured/" + staging + "/1",
 		"automation/merge-bot-build/" + strings.ToUpper(staging) + "/1",
 	} {
 		if answer, err := push(ref); err == nil || !strings.Contains(err.Error(), "ref must be") {
@@ -74,7 +74,7 @@ func TestTheWorkerPushesAndDeletesTheStagingRefsOfEachTester(t *testing.T) {
 			t.Fatalf("delete %s = %v; want the worker's refusal of the ref", ref, err)
 		}
 	}
-	if refs := o.Git(t, work, "ls-remote", "origin", "refs/heads/automation/*"); refs != "" {
+	if refs := o.Git(t, work, "ls-remote", "origin", "refs/heads/automation/*", "refs/heads/integration/*"); refs != "" {
 		t.Fatalf("a refused ref reached origin: %s", refs)
 	}
 }

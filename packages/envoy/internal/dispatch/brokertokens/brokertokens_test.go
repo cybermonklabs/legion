@@ -269,7 +269,7 @@ func TestBrokerTokensPushThroughTheProxy(t *testing.T) {
 	origin := newHTTPOrigin(t, rig)
 	grant, err := newClient(t, rig).Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
 	require.NoError(t, err)
-	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), "https://github.test", 2))
+	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), "https://github.test", 2, "automation/merge-bot/"))
 	t.Cleanup(worker.Close)
 	stage := conflicts.NewClient(worker.URL, worker.Client())
 	request := func(n int, proxy *conflicts.Proxy, expect string) conflicts.StageRequest {

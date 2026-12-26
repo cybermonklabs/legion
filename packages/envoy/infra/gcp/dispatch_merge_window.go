@@ -141,18 +141,67 @@ func dispatchRepositoryList(names []string) string {
 	return strings.Join(slices.Sorted(slices.Values(names)), ",")
 }
 
-func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
+func (a *DispatchMergeBotStagingArgs) envSettings() []struct{ name, value string } {
+	if a == nil {
+		return nil
+	}
+	return []struct{ name, value string }{
+		{"DISPATCH_MERGE_BOT_STAGING_REF_PREFIX", a.RefPrefix},
+		{"DISPATCH_MERGE_BOT_STAGING_WORKFLOW", a.Workflow},
+		{"DISPATCH_MERGE_BOT_STAGING_VERDICT_JOB", a.VerdictJob},
+		{"DISPATCH_MERGE_BOT_STAGING_SINGLE_JOB", a.SingleJob},
+		{"DISPATCH_MERGE_BOT_STAGING_EXEMPT_JOB", a.ExemptJob},
+		{"DISPATCH_MERGE_BOT_STAGING_RUN_GRACE", a.RunGrace},
+		{"DISPATCH_MERGE_BOT_STAGING_STALL_AFTER", a.StallAfter},
+		{"DISPATCH_MERGE_BOT_OWN_CI_REPOS", dispatchRepositoryList(a.OwnCIRepos)},
+	}
+}
+
+func refuseDispatchStagingSettings(args *DispatchArgs) error {
+	if a := args.MergeBotStaging; a != nil {
+		if a.RefPrefix != "" {
+			if err := conflicts.CheckGitHubStagingRefPrefix(a.RefPrefix); err != nil {
+				return core.InputErrorf("mergeBotStaging.refPrefix", "mergeBotStaging.refPrefix: %v", err)
+			}
+		}
+		if err := refuseDispatchRepositoryList("mergeBotStaging.ownCIRepos", a.OwnCIRepos, args.MergeWindowRepos); err != nil {
+			return err
+		}
+	}
+	for i, prefix := range args.MergeWindowStagingRefPrefixes {
+		if err := conflicts.CheckGitHubStagingRefPrefix(prefix); err != nil {
+			return core.InputErrorf("mergeWindowStagingRefPrefixes", "mergeWindowStagingRefPrefixes[%d]: %v", i, err)
+		}
+	}
+	return nil
+}
+
+func dispatchWorkerStagingRefPrefixes(args *DispatchArgs) []string {
+	prefixes := slices.Clone(args.MergeWindowStagingRefPrefixes)
+	if a := args.MergeBotStaging; a != nil && a.RefPrefix != "" {
+		prefixes = append(prefixes, a.RefPrefix)
+	}
+	slices.Sort(prefixes)
+	return slices.Compact(prefixes)
+}
+
+func dispatchMergeWindowPod(image string, stagingPrefixes []string) corev1.PodSpecArgs {
 	probe := &corev1.ProbeArgs{HttpGet: &corev1.HTTPGetActionArgs{Path: pulumi.String("/livez"), Port: pulumi.Int(dispatchMergeWindowPort)}}
 	podSecurity := restrictedPodSecurity(dispatchMergeWindowUID)
 	podSecurity.FsGroup = pulumi.Int(dispatchMergeWindowUID)
 	containerSecurity := restrictedContainerSecurity()
 	containerSecurity.ReadOnlyRootFilesystem = pulumi.Bool(true)
+	var env corev1.EnvVarArrayInput
+	if len(stagingPrefixes) > 0 {
+		env = corev1.EnvVarArray{valueEnv("MERGE_WINDOW_STAGING_REF_PREFIXES", strings.Join(stagingPrefixes, ","))}
+	}
 	return corev1.PodSpecArgs{
 		AutomountServiceAccountToken: pulumi.Bool(false),
 		EnableServiceLinks:           pulumi.Bool(false),
 		SecurityContext:              podSecurity,
 		Containers: corev1.ContainerArray{corev1.ContainerArgs{
 			Name: pulumi.String("merge-window"), Image: pulumi.String(image), Resources: sizedResources("16", "32Gi", "1Gi"),
+			Env:           env,
 			Ports:         corev1.ContainerPortArray{corev1.ContainerPortArgs{ContainerPort: pulumi.Int(dispatchMergeWindowPort)}},
 			LivenessProbe: probe, ReadinessProbe: probe,
 			VolumeMounts:    corev1.VolumeMountArray{corev1.VolumeMountArgs{Name: pulumi.String("git"), MountPath: pulumi.String(dispatchMergeWindowGitDir)}},

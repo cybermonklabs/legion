@@ -31,6 +31,8 @@ func ExpireStagingRefusalLogForTest(b *Bot, repo, permission string) {
 	b.stagingLogs.refused[repo+"\x00"+permission] = time.Now().Add(-time.Hour)
 }
 
+var legionVerdict = StagingConfig{VerdictJob: "ci-ok", SingleJob: "ci", ExemptJob: "private-names"}
+
 func TestMergeBotStagingSplitsAtTheNearestWholeUnitBoundary(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -82,11 +84,11 @@ func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *tes
 		{{Name: CIOKCheck, HeadSHA: "other", Status: "completed", Conclusion: "failure"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
 		{{Name: CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "skipped"}, {Name: PrivateNamesCheck, Status: "completed", Conclusion: "failure"}},
 	} {
-		if got := judgeRun(jobs, "sha"); got != RunIncomplete {
+		if got := legionVerdict.judgeRun(jobs, "sha"); got != RunIncomplete {
 			t.Fatalf("missing mandatory work can reach cause-based landing: %s", got)
 		}
 	}
-	if got := judgeRun([]RunJob{{Name: CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+	if got := legionVerdict.judgeRun([]RunJob{{Name: CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
 		{Name: PrivateNamesCheck, Status: "completed", Conclusion: "failure"}}, "sha"); got != RunGreen {
 		t.Fatalf("a green ci-ok beside a failed private-names = %s, want green", got)
 	}
@@ -163,7 +165,7 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 		{"two ci-ok jobs", []RunJob{job(CIOKCheck, "success"), job(CIOKCheck, "success")}, RunIncomplete},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := judgeRun(tc.jobs, "sha"); got != tc.want {
+			if got := legionVerdict.judgeRun(tc.jobs, "sha"); got != tc.want {
 				t.Fatalf("judgeRun = %s, want %s", got, tc.want)
 			}
 		})

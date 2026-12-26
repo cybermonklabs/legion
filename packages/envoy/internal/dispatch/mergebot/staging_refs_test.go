@@ -34,7 +34,7 @@ func TestMergeBotStagingRefOfEachTesterAndCI(t *testing.T) {
 		name, workflow, prefix string
 		runs                   bool
 	}{
-		{"github_starts_ci", string(text), conflicts.GitHubStagingRefs, true},
+		{"github_starts_ci", string(text), "automation/merge-bot/", true},
 		{"build_starts_no_ci", string(text), conflicts.BuildStagingRefs, false},
 		{"shadow_starts_no_ci", string(text), conflicts.ShadowStagingRefs, false},
 		{"ci_widened", widened, conflicts.BuildStagingRefs, true},
@@ -80,7 +80,7 @@ func TestMergeBotStagingRefOfEachTesterAndEveryWorkflow(t *testing.T) {
 				t.Errorf("%s: a push to %s starts a run: %t, %v; want no run", name, ref, runs, err)
 			}
 		}
-		runs, err := pushStartsRun(string(text), conflicts.StagingRef(conflicts.GitHubStagingRefs, staging, 1))
+		runs, err := pushStartsRun(string(text), conflicts.StagingRef("automation/merge-bot/", staging, 1))
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 		}

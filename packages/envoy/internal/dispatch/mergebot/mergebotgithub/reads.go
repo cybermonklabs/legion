@@ -31,13 +31,14 @@ const FailedTargetsLimit = 32 << 20
 
 // Reads supplies the bot's narrow GitHub read interfaces on the same App client and caches.
 type Reads struct {
-	client   *githubapp.Client
-	writer   *writerApp
-	clock    clock.Clock
-	attempts *completedAttempts
-	ownCI    *ownCIKept
-	staging  bool
-	log      *slog.Logger
+	client        *githubapp.Client
+	writer        *writerApp
+	clock         clock.Clock
+	attempts      *completedAttempts
+	ownCI         *ownCIKept
+	staging       bool
+	stagingConfig *mergebot.StagingConfig
+	log           *slog.Logger
 }
 
 type writerApp struct {
@@ -59,6 +60,27 @@ func New(client *githubapp.Client) Reads {
 func (r Reads) ForStaging(log *slog.Logger) Reads {
 	r.staging, r.log = true, log
 	return r
+}
+
+// WithStagingConfig selects the deployed Actions workflow and job names. The other readers keep
+// their own conventions for pull requests, queue runs and historical reports.
+func (r Reads) WithStagingConfig(config mergebot.StagingConfig) Reads {
+	r.stagingConfig = &config
+	return r
+}
+
+func (r Reads) stagingWorkflow() string {
+	if r.stagingConfig != nil {
+		return r.stagingConfig.Workflow
+	}
+	return "ci.yaml"
+}
+
+func (r Reads) stagingJobs() (verdict, single string) {
+	if r.stagingConfig != nil {
+		return r.stagingConfig.VerdictJob, r.stagingConfig.SingleJob
+	}
+	return mergebot.CIOKCheck, mergebot.CICheck
 }
 
 // WithWriterApp names the App the bot's writes are made as, where that is not the client's own:
@@ -190,7 +212,8 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		return mergebot.RunFailures{}, err
 	}
 	var byName map[string]delivery.FetchedArtifact
-	return RunFailuresOf(jobs, r.staging, func() (map[string]bool, error) {
+	verdict, single := r.stagingJobs()
+	return runFailuresOf(jobs, r.staging, verdict, single, func() (map[string]bool, error) {
 		artifacts, err := delivery.ListWorkflowRunArtifacts(ctx, r.clock, r.client, owner, name, run.ID, "")
 		if err != nil {
 			return nil, err
@@ -224,10 +247,13 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 
 // RunFailuresOf keeps one-job failures as work failures, not as a roll-up.
 func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (map[string]bool, error), read func(artifact string) (mergebot.FailedTargetEvidence, error)) (mergebot.RunFailures, error) {
+	return runFailuresOf(jobs, staging, mergebot.CIOKCheck, mergebot.CICheck, uploaded, read)
+}
+
+func runFailuresOf(jobs []delivery.FetchedJob, staging bool, verdict, single string, uploaded func() (map[string]bool, error), read func(artifact string) (mergebot.FailedTargetEvidence, error)) (mergebot.RunFailures, error) {
 	var failed []delivery.FetchedJob
 	cancelled := 0
-	oneJob := onlyCIJob(jobs)
-	verdictName := mergebot.CIOKCheck
+	oneJob := onlyCIJob(jobs, single)
 	for _, job := range jobs {
 		if job.Conclusion != nil {
 			switch cievidence.Conclusion(*job.Conclusion).Class() {
@@ -237,7 +263,7 @@ func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (ma
 				cancelled++
 				continue
 			case cievidence.ClassFail:
-				if job.Name == verdictName && ranToAFailure(job) &&
+				if !oneJob && verdict != "" && job.Name == verdict && ranToAFailure(job) &&
 					(!staging || (failedExactly(job.Conclusion) && !failedInSetup(job, oneJob))) {
 					continue
 				}
@@ -270,7 +296,7 @@ func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (ma
 		}
 		identified := oneJob || job.CheckRunID != 0
 		entry.SetupOnly = identified && !names[artifact] && failedInSetup(job, oneJob)
-		if !identified || !names[artifact] || !explains(job) {
+		if !identified || !names[artifact] || !explains(job, single) {
 			continue
 		}
 		evidence, err := read(artifact)
@@ -316,7 +342,7 @@ func failedInSetup(job delivery.FetchedJob, oneJob bool) bool {
 	return first != "" && isSetup(first) && !(workRan && laterFailed)
 }
 
-func explains(job delivery.FetchedJob) bool {
+func explains(job delivery.FetchedJob, single string) bool {
 	if job.Status != "completed" || !failedExactly(job.Conclusion) || len(job.Steps) == 0 {
 		return false
 	}
@@ -330,7 +356,7 @@ func explains(job delivery.FetchedJob) bool {
 			return false
 		case cievidence.ClassFail:
 			if groupsFailed || !failedExactly(step.Conclusion) ||
-				(step.Name != mergebot.FailedTargetsStep && !(job.Name == mergebot.CICheck && step.Name == runner.BazelBuildStep)) {
+				(step.Name != mergebot.FailedTargetsStep && !(single != "" && job.Name == single && step.Name == runner.BazelBuildStep)) {
 				return false
 			}
 			groupsFailed = true
@@ -492,7 +518,7 @@ func (r Reads) MergeBotCheck(ctx context.Context, repo, head string) (string, er
 	return latest.Conclusion, nil
 }
 
-// EventRuns lists ci.yaml's runs of event at the exact commit that the App making the bot's writes
+// EventRuns lists the configured staging workflow's runs of event at the exact commit that the App making the bot's writes
 // started (writerSlug), each as its first attempt: a staging's push run (mergebot.StagingRunEvent).
 // A run another account's push started at the same commit is none of the bot's, whatever its
 // branch. The caller picks the run of its own branch.
@@ -505,7 +531,7 @@ func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergeb
 	if err != nil || slug == "" {
 		return nil, fmt.Errorf("cannot identify the App whose %s runs are the bot's: %w", event, err)
 	}
-	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, event, sha)
+	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, r.stagingWorkflow(), event, sha)
 	if err != nil {
 		return nil, err
 	}

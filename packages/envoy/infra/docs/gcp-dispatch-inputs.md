@@ -76,6 +76,13 @@ An empty map is the default: the component omits the variable and every reposito
 Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, any other mode, and the map with `clusterOnly`.
 Production stays in off or print mode until the owner's cutover approval.
 
+`mergeBotStaging` gives the app the GitHub Actions staging settings documented in the merge-bot guide.
+Its fields are `refPrefix`, `workflow`, `verdictJob`, `singleJob`, `exemptJob`, `runGrace`, `stallAfter` and `ownCIRepos`.
+Its `refPrefix` is also added to the conflict worker's allowlist.
+`mergeWindowStagingRefPrefixes` extends the worker's allowlist independently, for example while the worker still needs to finish or delete branches under an older prefix.
+For an active installation, set `mergeWindowStagingRefPrefixes` and update the worker first.
+Set `mergeBotStaging` in the same update that selects the new Dispatch image, since the previous image's configuration checker rejects the new Dispatch variables.
+
 `mergeBotGroupSizes` is a map of repository names to their fixed maximum N, rendered in `DISPATCH_MERGE_BOT_GROUP_SIZES` as name-sorted `owner/name=<N>` entries.
 Each name must be in `mergeWindowRepos`, named once without regard to case, and N must be from 1 through 2147483647.
 Stage, drain and land repositories require N at most 43, so a stack's unit, which takes a group to N plus half of N, fits the staging worker's 64 members.
