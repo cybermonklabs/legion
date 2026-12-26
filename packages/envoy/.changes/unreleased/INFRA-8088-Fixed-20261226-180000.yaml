@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The broker's judge clients, startup aggregate and access-account reads now share one constructor-owned IO clock, so startup cannot receive a different clock.
+  Access-account startup reads retain that clock when no Dispatch reader is configured.
+  Nil-clock production timeouts and credential lifetimes are unchanged.
+custom:
+  Issue: INFRA-8088

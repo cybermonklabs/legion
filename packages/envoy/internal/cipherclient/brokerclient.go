@@ -19,6 +19,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -173,6 +174,7 @@ type Client struct {
 	log                  *slog.Logger
 	now                  func() time.Time
 	after                func(time.Duration) <-chan time.Time
+	timeouts             clock.Timeouts
 	wake                 chan struct{}
 
 	mu   sync.Mutex
@@ -222,6 +224,16 @@ func New(cfg Config) (*Client, error) {
 	if client.after == nil {
 		client.after = time.After
 	}
+	return client, nil
+}
+
+// NewWithTimeouts keeps IO give-up separate from token and proof time.
+func NewWithTimeouts(cfg Config, timeouts clock.Timeouts) (*Client, error) {
+	client, err := New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	client.timeouts = timeouts
 	return client, nil
 }
 
@@ -598,7 +610,12 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 	if _, outage := c.outageLeft(c.now()); outage != nil {
 		return nil, shown, outage
 	}
-	ctx, cancel := context.WithTimeout(ctx, tradeTimeout)
+	var cancel context.CancelFunc
+	if c.timeouts == nil {
+		ctx, cancel = context.WithTimeout(ctx, tradeTimeout)
+	} else {
+		ctx, cancel = c.timeouts.WithTimeout(ctx, tradeTimeout)
+	}
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {

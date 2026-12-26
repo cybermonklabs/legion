@@ -83,6 +83,27 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
 
 - A test that runs the real `cipherd` binary gives it `BROKER_TEST_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, on the `cipher_test_time_unit` build (`brokerGivingUp` in `cmd/cipherd`'s tests).
   The binary gives that give-up to the approval page's code flow, the sign-in client check, the Google and GitHub key sources, the Kubernetes provider's issuer set (`boot.Settings.WithWaitArm`), the exchange's keys deadline, and the API server's clock, whose `WithTimeout` arms the route bounds, the machine-login page's member-kind read and the edge health ping.
+  The same admitted process clock covers the judge's exchange, Dispatch and access-account HTTP clients, the internal token sender, the startup aggregate and both standalone `judge-dispatch-check` invocations.
+  All direct startup tests construct their judge value through `judgeDispatch` with that clock; together they cover configured and absent Dispatch URLs.
+  With a Dispatch URL, the judge-phase aggregate test covers loss of the constructor's stored clock.
+  `TestTheServingJudgeClientTakesTheAdmittedGiveUpInPlaceOfItsTenSecondGuard` covers the clock `main` gives that constructor.
+  It gives the tagged build `BROKER_TEST_GIVE_UP=none` instead of `brokerGivingUp`'s give-up, so no product arm ends the read it holds and only the test's own give-up bounds its wait.
+  Its Dispatch stand-in holds the startup check's first authenticated judge issue read for 12 s, then releases it, and the test requires the remaining startup reads and an orderly stop.
+  A nil clock in `main` ends that read at the client's 10 s `Client.Timeout`; the test reports that end with its classified assertion only after it has seen the broker healthy, the issue's status 0, the judge's ask, the `Client.Timeout` warning and the four access-account results, and has stopped everything it started.
+  Without a Dispatch URL, stored-clock coverage comes from the supporting requested-bound test, not from the access-phase aggregate test.
+  A direct test may replace the reader's HTTP client to isolate the aggregate, but never assigns the stored clock itself.
+  Nil keeps the three 10 s `Client.Timeout` values, the sender's 30 s `tradeTimeout` and the startup aggregate's 80 s context.
+  Armed clocks receive the same requested 10 s, 30 s and 80 s expressions, but an absolute give-up replaces those spans and `none` adds no deadline.
+  The shared Dispatch client also serves judge runs and assignee lookups, so arming it lifts their per-read 10 s guard too.
+  The judge's 35 s run budget, its nearer 5 s Dispatch phase and the assignee lookup's own 3 s parent remain.
+  The sender's existing two-minute outage-wait fallback applies in place of the unarmed client's 10 s request deadline for an armed `none` caller without a deadline; it does not bound a silent attempt.
+  Keep signing, nonce, redirect, response-body cleanup and token, proof, grant and hold lifetimes unchanged.
+  Each standalone process declares its own registered development store, such as `BROKER_SECRETS_STORE=memory`, for admission only, without opening it or identifying the remote broker's store.
+  With give-up unset, the diagnostic reads no store declaration and keeps normal in-pod use, even with `KUBERNETES_SERVICE_HOST` set.
+  Cover exact requested spans with recording or fake clocks, body lifetime and earlier cancellation with held reads, and the unarmed judge-read and assignee-parent bounds separately.
+  `cipherd_judge_timeout_controls_test` runs the cold-trade test and both startup-aggregate tests with no server, and `cipherd_judge_serving_s1_test` runs the serving test with a PostgreSQL server of its own; the eight `cipherd_test` shards skip those four tests by name.
+  The serving test fails, rather than skips, without `BROKER_TEST_DATABASE_URL`.
+  The two parts keep `deadline = 60`, below the aggregate's 80 s, and a manual control runs its test through its part's wrapper, so the aggregate tests' parent-live checks reject a return that only the end of their test's parent caused.
   The 45 s request deadline, the 60 s write timeout and the 30 s boot discovery bound stay.
   Every ordinary build refuses the setting, and every build refuses it on a production store.
   In a cluster every build refuses it too, but for the test-only link `cipherd_test_time_unit_in_cluster` (config's `testGiveUpInCluster`), which a test that starts its broker in a cluster takes (`brokerGivingUpInCluster`).

@@ -61,6 +61,7 @@ go_test(
         "introspection_clock_test.go",
         "introspectors_test.go",
         "minted_entry_test.go",
+        "narrow_inputs_test.go",
         "nats_callout_test.go",
         "nats_clickhouse_test.go",
         "nats_intake_test.go",

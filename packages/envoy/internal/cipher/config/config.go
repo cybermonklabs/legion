@@ -1194,14 +1194,14 @@ type Config struct {
 	// every ordinary build of the broker refuses it (cmd/cipherd), and so does a broker in a
 	// cluster (KUBERNETES_SERVICE_HOST set) or on a store that is no development store.
 	TestSecond time.Duration
-	// BROKER_TEST_GIVE_UP: the moment a test gives up, in RFC 3339, or none for a test with no end
-	// (clock.ParseDeadline). Set, every bound of the broker's reads of the test's issuers below the
-	// request's deadline, and every bound the API server arms on its clock, ends then in place of
-	// its production duration (cmd/cipherd's give-up clock); unset, the zero value keeps them. For
-	// tests alone: every ordinary build of the broker refuses it (cmd/cipherd), and so does a broker
-	// on a store that is no development store, and one in a cluster (KUBERNETES_SERVICE_HOST set)
-	// unless it is the one test-only link that sets testGiveUpInCluster (cmd/cipherd's
-	// cipherd_test_time_unit_in_cluster, which only its tests start).
+	// BROKER_TEST_GIVE_UP is an RFC 3339 absolute instant, or none for no added deadline.
+	// Test-issuer, API and judge IO use this give-up instead of their product bounds; earlier
+	// caller, judge-run, Dispatch-phase and assignee parents remain authoritative.
+	// Unset preserves product bounds. Token, proof, grant and hold lifetimes keep their own clocks.
+	// For tests alone: every ordinary build and non-development store refuses it, as does a
+	// cluster unless the existing test-only cluster link permits it.
+	// A diagnostic's declared/default registered backend admits only that process, without
+	// opening a store. Unset imposes no store requirement and preserves ordinary in-pod use.
 	TestGiveUp clock.Deadline
 	// BROKER_SESSION_CARRY_SECONDS: how long what a session holds — its grants and its pending
 	// requests — waits on the enrollment of a box the session has left, for the next enrollment of
@@ -2702,6 +2702,15 @@ const testGiveUpInClusterOn = "on"
 
 var testGiveUpInCluster = ""
 
+// LoadTestGiveUp reads the test deadline without loading server or store configuration.
+func LoadTestGiveUp(getenv func(string) string) (clock.Deadline, error) {
+	raw := getenv("BROKER_TEST_GIVE_UP")
+	if raw == "" {
+		return clock.Deadline{}, nil
+	}
+	return parseTestGiveUp(raw, getenv("KUBERNETES_SERVICE_HOST"))
+}
+
 func parseTestGiveUp(raw, kubernetesServiceHost string) (clock.Deadline, error) {
 	if kubernetesServiceHost != "" && testGiveUpInCluster != testGiveUpInClusterOn {
 		return clock.Deadline{}, errors.New("BROKER_TEST_GIVE_UP is for tests alone and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out")
@@ -3297,10 +3306,8 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if raw := getenv("BROKER_TEST_GIVE_UP"); raw != "" {
-		if cfg.TestGiveUp, err = parseTestGiveUp(raw, cfg.kubernetesServiceHost); err != nil {
-			return Config{}, err
-		}
+	if cfg.TestGiveUp, err = LoadTestGiveUp(getenv); err != nil {
+		return Config{}, err
 	}
 	if !cfg.PolicyConfiguration.SignInOff {
 		if cfg.SignIn, err = parseSignIn(getenv, time.Duration(sessionSeconds)*time.Second); err != nil {
