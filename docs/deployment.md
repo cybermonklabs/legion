@@ -1101,7 +1101,8 @@ Missing, incompatible, aborted, incomplete, remote or unrequested results fail t
 Only after every label, declared attempt, run, shard and report passes validation does the collector publish case counts and mode-appropriate completeness.
 Any refusal leaves `cases` empty, per-report case counts null and completeness unknown, with no certified Go-event references.
 Every available confined XML and log is then retained as an UNVERIFIED diagnostic, including reports copied before a later label or attempt failed; its bytes prove no attempt or case ran.
-An unreadable XML encoding or malformed BEP event is a refusal, not permission to omit the proof or the remaining available diagnostics.
+An unreadable XML encoding, malformed BEP event or invalid consumed BEP scalar is a refusal, not permission to omit the proof or the remaining available diagnostics.
+Run and shard coverage is checked against the observed attempts, without allocating the declared run/shard product.
 `proof.json` distinguishes an observed client exit (`termination: exited`, with `exit_code`) from interruption; neither a failed client nor an incomplete event stream certifies cases.
 The default `evidence=target-exit` proves target exit only.
 A Bazel-generated wrapper report counts no native cases and leaves nested case completeness unknown, including when it wraps a nested suite that skipped.

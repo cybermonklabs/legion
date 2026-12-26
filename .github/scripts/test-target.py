@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import math
@@ -15,6 +16,10 @@ from urllib.parse import unquote, urlsplit
 
 SHA = re.compile(r"[0-9a-f]{40}")
 LABEL = re.compile(r"//[A-Za-z0-9_./-]*:[A-Za-z0-9_./+-]+")
+INT32_MIN = -(2**31)
+INT32_MAX = 2**31 - 1
+INT64_MAX = 2**63 - 1
+MAX_DURATION_SECONDS = 315_576_000_000
 GENERATED_LOG_MARKER = "Generated test.log (if the file is not UTF-8, then this may be unreadable):"
 
 
@@ -409,6 +414,22 @@ def retain_unverified_reports(output, logs, labels, errors):
     return retained
 
 
+def bep_integer(value, name, minimum, maximum, quoted=False):
+    if quoted and isinstance(value, str):
+        if not re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", value):
+            raise ValueError(f"BEP {name} must encode an integer")
+        try:
+            value = Decimal(value)
+        except InvalidOperation as error:
+            raise ValueError(f"BEP {name} must encode an integer") from error
+        if not minimum <= value <= maximum or value != value.to_integral_value():
+            raise ValueError(f"BEP {name} is outside its integer domain")
+        return int(value)
+    if type(value) is not int or not minimum <= value <= maximum:
+        raise ValueError(f"BEP {name} must be an integer from {minimum} to {maximum}")
+    return value
+
+
 def read_bep_event(line):
     event = json.loads(line)
     if not isinstance(event, dict):
@@ -422,11 +443,11 @@ def read_bep_event(line):
     children = event.get("children", [])
     if not isinstance(children, list) or any(not isinstance(child, dict) for child in children):
         raise ValueError("BEP children must be an array of objects")
-    result_ids = [child["testResult"] for child in children if "testResult" in child]
+    result_ids = [(child["testResult"], True) for child in children if "testResult" in child]
     for name in ("testResult", "testSummary", "targetConfigured", "targetCompleted"):
         if name in identity:
-            result_ids.append(identity[name])
-    for result_id in result_ids:
+            result_ids.append((identity[name], name == "testResult"))
+    for result_id, coordinates in result_ids:
         if not isinstance(result_id, dict) or not isinstance(result_id.get("label"), str):
             raise ValueError("BEP target identity must be an object with a label")
         configuration = result_id.get("configuration", {})
@@ -434,15 +455,43 @@ def read_bep_event(line):
             "id" in configuration and not isinstance(configuration["id"], str)
         ):
             raise ValueError("BEP configuration must be an object with a string id")
+        if coordinates:
+            for name in ("run", "shard", "attempt"):
+                if name in result_id:
+                    bep_integer(result_id[name], f"invalid or duplicate run/shard/attempt: {name}", 1, INT32_MAX)
     metadata = event.get("buildMetadata", {}).get("metadata", {})
     if not isinstance(metadata, dict):
         raise ValueError("BEP build metadata must be an object")
+    for name in ("COMMIT_SHA", "WORKFLOW_COMMIT_SHA"):
+        if name in metadata and not isinstance(metadata[name], str):
+            raise ValueError(f"BEP metadata {name} must be a string")
+    for payload, name in (("started", "command"), ("configured", "targetKind")):
+        if name in event.get(payload, {}) and not isinstance(event[payload][name], str):
+            raise ValueError(f"BEP {payload} {name} must be a string")
+    completed = event.get("completed", {})
+    if "success" in completed and type(completed["success"]) is not bool:
+        raise ValueError("BEP completed success must be a boolean")
     finished = event.get("finished", {})
     if "exitCode" in finished and not isinstance(finished["exitCode"], dict):
         raise ValueError("BEP finished exitCode must be an object")
+    if "code" in finished.get("exitCode", {}):
+        bep_integer(finished["exitCode"]["code"], "exitCode code", INT32_MIN, INT32_MAX)
+    summary = event.get("testSummary", {})
+    for name in ("totalRunCount", "runCount", "shardCount"):
+        if name in summary:
+            bep_integer(summary[name], f"testSummary {name}", 0, INT32_MAX)
     result = event.get("testResult", {})
-    if not isinstance(result.get("executionInfo", {}), dict):
+    execution = result.get("executionInfo", {})
+    if not isinstance(execution, dict):
         raise ValueError("BEP executionInfo must be an object")
+    if "strategy" in execution and not isinstance(execution["strategy"], str):
+        raise ValueError("BEP executionInfo strategy must be a string")
+    for container, name in ((result, "cachedLocally"), (execution, "cachedRemotely")):
+        if name in container and type(container[name]) is not bool:
+            raise ValueError(f"BEP {name} must be a boolean")
+    for payload, name in ((summary, "overallStatus"), (result, "status")):
+        if name in payload and not isinstance(payload[name], str):
+            raise ValueError(f"BEP {name} must be a test status string")
     outputs = result.get("testActionOutput", [])
     if not isinstance(outputs, list) or any(not isinstance(item, dict) for item in outputs):
         raise ValueError("BEP testActionOutput must be an array of objects")
@@ -450,12 +499,18 @@ def read_bep_event(line):
         for name in ("name", "uri", "digest"):
             if name in item and not isinstance(item[name], str):
                 raise ValueError(f"BEP output {name} must be a string")
-        if "length" in item and type(item["length"]) not in {int, str}:
-            raise ValueError("BEP output length must be an integer or string")
-    if "testAttemptDurationMillis" in result and type(result["testAttemptDurationMillis"]) not in {int, float, str}:
-        raise ValueError("BEP testAttemptDurationMillis must be a number or string")
-    if "testAttemptDuration" in result and not isinstance(result["testAttemptDuration"], str):
-        raise ValueError("BEP testAttemptDuration must be a string")
+        if "length" in item:
+            item["length"] = bep_integer(item["length"], "output length", 0, INT64_MAX, quoted=True)
+    if "testAttemptDurationMillis" in result:
+        result["testAttemptDurationMillis"] = bep_integer(
+            result["testAttemptDurationMillis"], "testAttemptDurationMillis", 0, INT64_MAX, quoted=True,
+        )
+    if "testAttemptDuration" in result:
+        duration = result["testAttemptDuration"]
+        if not isinstance(duration, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,9})?s", duration):
+            raise ValueError("BEP testAttemptDuration must be a nonnegative protobuf duration")
+        if Decimal(duration[:-1]) >= MAX_DURATION_SECONDS + 1:
+            raise ValueError("BEP testAttemptDuration exceeds the protobuf duration range")
     if "lastMessage" in event and type(event["lastMessage"]) is not bool:
         raise ValueError("BEP lastMessage must be a boolean")
     return event
@@ -586,7 +641,7 @@ def collect(args):
         seen = set()
         for identity, result in attempts:
             numbers = tuple(identity.get(key) for key in ("run", "shard", "attempt"))
-            if not all(type(number) is int and number >= 1 for number in numbers) or numbers in seen:
+            if not all(type(number) is int and 1 <= number <= INT32_MAX for number in numbers) or numbers in seen:
                 errors.append(f"{label}: invalid or duplicate run/shard/attempt")
                 continue
             seen.add(numbers)
@@ -621,7 +676,7 @@ def collect(args):
                     if request["evidence"] == "go-cases":
                         if item.get("digest") and hashlib.sha256(report.read_bytes()).hexdigest() != item["digest"]:
                             raise ValueError(f"{name} differs from BEP output digest")
-                        if "length" in item and int(item["length"]) != report.stat().st_size:
+                        if "length" in item and item["length"] != report.stat().st_size:
                             raise ValueError(f"{name} differs from BEP output length")
                     if name == "test.xml":
                         cases, provenance = read_report(report)
@@ -653,13 +708,14 @@ def collect(args):
                     }))
                 except (OSError, ValueError, ET.ParseError) as error:
                     errors.append(f"{label} run/shard/attempt {numbers}: {error}")
-        try:
-            runs = int(summary.get("runCount", 1))
-            shards = max(1, int(summary.get("shardCount", 1)))
-            if runs < 1 or {(run, shard) for run, shard, _ in seen} != {(r, s) for r in range(1, runs + 1) for s in range(1, shards + 1)}:
-                errors.append(f"{label}: missing run or shard results")
-        except (TypeError, ValueError):
-            errors.append(f"{label}: invalid run or shard count")
+        runs = summary.get("runCount", 1)
+        shards = max(1, summary.get("shardCount", 0))
+        coordinates = {(run, shard) for run, shard, _ in seen}
+        if (
+            runs < 1 or len(coordinates) != runs * shards
+            or any(run > runs or shard > shards for run, shard in coordinates)
+        ):
+            errors.append(f"{label}: missing run or shard results")
     unverified = retain_unverified_reports(args.output, logs, request["labels"], errors) if errors else []
     if not errors:
         for label, attempts in candidates.items():

@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import resource
 import shutil
 import subprocess
 import sys
@@ -84,8 +85,13 @@ class TestTargetProof(unittest.TestCase):
         env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
         return subprocess.check_output(["git", "-C", str(path), *args], text=True, env=env)
 
-    def command(self, *args, succeeds=True):
-        result = subprocess.run([sys.executable, "-B", str(HELPER), *map(str, args)], text=True, capture_output=True)
+    def command(self, *args, succeeds=True, memory_limit=None, timeout=None):
+        result = subprocess.run(
+            [sys.executable, "-B", str(HELPER), *map(str, args)], text=True, capture_output=True,
+            preexec_fn=(lambda: resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit)))
+            if memory_limit is not None else None,
+            timeout=timeout,
+        )
         if succeeds:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         else:
@@ -127,8 +133,12 @@ class TestTargetProof(unittest.TestCase):
     def save_events(self, events):
         (self.output / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in events))
 
-    def collect(self, succeeds=True):
-        return self.command("collect", "--tested-checkout", self.tested, "--output", self.output, succeeds=succeeds)
+    def collect(self, succeeds=True, memory_limit=None, timeout=None):
+        (self.output / "proof.json").unlink(missing_ok=True)
+        return self.command(
+            "collect", "--tested-checkout", self.tested, "--output", self.output,
+            succeeds=succeeds, memory_limit=memory_limit, timeout=timeout,
+        )
 
     def go_fixture(self):
         events, report = self.fixture(xml=GO_XML)
@@ -565,7 +575,10 @@ class TestTargetProof(unittest.TestCase):
                         declaration = '<?xml version="1.0" encoding="unsupported-example"?>' if label == unsupported else ""
                         report.write_text(declaration + xml)
                     self.collect(succeeds=False)
-                    self.assert_refusal(files)
+                    proof = self.assert_refusal(files)
+                    valid = next(label for label in labels if label != unsupported)
+                    self.assertEqual(len(proof["report_evidence"][valid]), 1)
+                    self.assertTrue(any("unsupported-example" in error for error in proof["errors"]))
                     request = json.loads((self.output / "request.json").read_text())
                     request["labels"].reverse()
                     (self.output / "request.json").write_text(json.dumps(request))
@@ -610,7 +623,10 @@ class TestTargetProof(unittest.TestCase):
     def test_invalid_and_duplicate_attempt_coordinates_withdraw_all_cases(self):
         for mode in ("target-exit", "go-cases"):
             events, files = self.request_fixture(mode, coordinates=((1, 1, 1), (1, 1, 2)))
-            for name, value in (("run", 0), ("shard", -1), ("attempt", "2"), ("attempt", True), ("duplicate", 1)):
+            for name, value in (
+                ("run", 0), ("shard", -1), ("attempt", "2"), ("attempt", True), ("duplicate", 1),
+                ("run", 2147483648), ("shard", 1.5), ("attempt", 10 ** 400),
+            ):
                 with self.subTest(evidence=mode, coordinate=name, value=value):
                     changed = json.loads(json.dumps(events))
                     second = [event for event in changed if "testResult" in event][1]
@@ -619,6 +635,40 @@ class TestTargetProof(unittest.TestCase):
                     self.collect(succeeds=False)
                     proof = self.assert_refusal(files)
                     self.assertTrue(any("invalid or duplicate run/shard/attempt" in error for error in proof["errors"]))
+
+    def test_out_of_range_run_and_shard_coordinates_withdraw_all_cases(self):
+        for mode in ("target-exit", "go-cases"):
+            events, files = self.request_fixture(mode, coordinates=((1, 1, 1), (1, 1, 2)))
+            for coordinate in ("run", "shard"):
+                with self.subTest(evidence=mode, coordinate=coordinate):
+                    changed = json.loads(json.dumps(events))
+                    for event in changed:
+                        if "testResult" in event:
+                            event["id"]["testResult"][coordinate] = 2
+                        for child in event.get("children", []):
+                            if "testResult" in child:
+                                child["testResult"][coordinate] = 2
+                    self.save_events(changed)
+                    self.collect(succeeds=False)
+                    proof = self.assert_refusal(files)
+                    self.assertEqual(len(proof["report_evidence"][LABEL]), 2)
+                    self.assertTrue(any("missing run or shard" in error for error in proof["errors"]))
+
+    def test_large_declared_coverage_refuses_with_bounded_collector_resources(self):
+        events, files = self.request_fixture("target-exit")
+        for declaration in (
+            {"runCount": 2147483647},
+            {"shardCount": 2147483647},
+            {"runCount": 2147483647, "shardCount": 2147483647},
+        ):
+            with self.subTest(declaration=declaration):
+                changed = json.loads(json.dumps(events))
+                next(event["testSummary"] for event in changed if "testSummary" in event).update(declaration)
+                self.save_events(changed)
+                self.collect(succeeds=False, memory_limit=256 * 1024 * 1024, timeout=10)
+                proof = self.assert_refusal(files)
+                self.assertEqual(len(proof["report_evidence"][LABEL]), 1)
+                self.assertTrue(any("missing run or shard" in error for error in proof["errors"]))
 
     def test_announced_result_absent_from_stream_withdraws_all_cases(self):
         for mode in ("target-exit", "go-cases"):
@@ -746,6 +796,127 @@ class TestTargetProof(unittest.TestCase):
                     proof = self.assert_refusal(files)
                     self.assertTrue(any("incomplete or malformed BEP" in error for error in proof["errors"]))
                     self.assertEqual(set(proof["report_evidence"]), {LABEL, "//example:second_test"})
+
+    def test_malformed_bep_scalars_refuse_before_certification_and_retain_reports(self):
+        variants = (
+            ("finished", ("exitCode", "code"), False),
+            ("finished", ("exitCode", "code"), 0.0),
+            ("finished", ("exitCode", "code"), 2147483648),
+            ("finished", ("exitCode", "code"), None),
+            ("started", ("command",), []),
+            ("configured", ("targetKind",), []),
+            ("completed", ("success",), "true"),
+            ("completed", ("success",), 1),
+            ("buildMetadata", ("metadata", "COMMIT_SHA"), []),
+            ("buildMetadata", ("metadata", "WORKFLOW_COMMIT_SHA"), False),
+            ("testSummary", ("overallStatus",), True),
+            ("testSummary", ("totalRunCount",), True),
+            ("testSummary", ("totalRunCount",), 1.0),
+            ("testSummary", ("runCount",), 1.5),
+            ("testSummary", ("runCount",), float("inf")),
+            ("testSummary", ("runCount",), -1),
+            ("testSummary", ("runCount",), 2147483648),
+            ("testSummary", ("shardCount",), True),
+            ("testSummary", ("shardCount",), -1),
+            ("testSummary", ("totalRunCount",), None),
+            ("testSummary", ("runCount",), "1"),
+            ("testSummary", ("shardCount",), 1.5),
+            ("testResult", ("status",), ["PASSED"]),
+            ("testResult", ("executionInfo", "strategy"), ["remote"]),
+            ("testResult", ("executionInfo", "strategy"), None),
+            ("testResult", ("cachedLocally",), 0),
+            ("testResult", ("executionInfo", "cachedRemotely"), ""),
+            ("testResult", ("testActionOutput", 0, "name"), []),
+            ("testResult", ("testActionOutput", 0, "uri"), []),
+            ("testResult", ("testActionOutput", 0, "digest"), []),
+            ("testResult", ("testActionOutput", 0, "length"), True),
+            ("testResult", ("testActionOutput", 0, "length"), -1),
+            ("testResult", ("testActionOutput", 0, "length"), "1.5"),
+            ("testResult", ("testActionOutput", 0, "length"), "9223372036854775808"),
+            ("testResult", ("testActionOutput", 0, "length"), "1e10000"),
+            ("testResult", ("testAttemptDurationMillis",), True),
+            ("testResult", ("testAttemptDurationMillis",), 1.5),
+            ("testResult", ("testAttemptDurationMillis",), float("nan")),
+            ("testResult", ("testAttemptDurationMillis",), 10 ** 400),
+            ("testResult", ("testAttemptDurationMillis",), "x"),
+            ("testResult", ("testAttemptDurationMillis",), "Infinity"),
+            ("testResult", ("testAttemptDurationMillis",), "-1"),
+            ("testResult", ("testAttemptDurationMillis",), None),
+            ("testResult", ("testAttemptDurationMillis",), "1e10000"),
+            ("testResult", ("testAttemptDuration",), "NaNs"),
+            ("testResult", ("testAttemptDuration",), "1.5"),
+            ("testResult", ("testAttemptDuration",), "1e10000s"),
+            ("testResult", ("testAttemptDuration",), "1.0000000001s"),
+            ("testResult", ("testAttemptDuration",), "315576000001s"),
+            ("testResult", ("testAttemptDuration",), "-0.001s"),
+            ("testResult", ("testAttemptDuration",), None),
+            ("testResult", ("testAttemptDuration",), 1.5),
+        )
+        for mode in ("target-exit", "go-cases"):
+            events, files = self.request_fixture(mode)
+            for payload, path, value in variants:
+                duration_field = path[0] in {"testAttemptDurationMillis", "testAttemptDuration"}
+                if duration_field != (mode == "go-cases"):
+                    continue
+                with self.subTest(evidence=mode, payload=payload, path=path, value=value):
+                    changed = json.loads(json.dumps(events))
+                    field = next(event[payload] for event in changed if payload in event)
+                    for key in path[:-1]:
+                        field = field[key]
+                    field[path[-1]] = value
+                    self.save_events(changed)
+                    self.collect(succeeds=False)
+                    proof = self.assert_refusal(files)
+                    self.assertTrue(any("incomplete or malformed BEP" in error for error in proof["errors"]))
+
+    def test_bep_integer_encodings_finite_durations_and_omitted_defaults_pass(self):
+        for mode in ("target-exit", "go-cases"):
+            events, files = self.request_fixture(mode)
+            for name, milliseconds, duration, shard_count in (
+                ("integer-milliseconds", 1500, None, 0),
+                ("string-milliseconds", "1500", None, None),
+                ("exponent-integer-strings", "15e2", None, 0),
+                ("duration-seconds", None, "1.5s", None),
+                ("duration-nanoseconds", None, "0.000000001s", 0),
+                ("maximum-milliseconds", "9223372036854775807", None, None),
+                ("maximum-duration", None, "315576000000.999999999s", 0),
+                ("both-duration-forms", "1500", "1.5s", None),
+            ):
+                with self.subTest(evidence=mode, encoding=name):
+                    changed = json.loads(json.dumps(events))
+                    summary = next(event["testSummary"] for event in changed if "testSummary" in event)
+                    summary.pop("runCount")
+                    if shard_count is None:
+                        summary.pop("shardCount")
+                    else:
+                        summary["shardCount"] = shard_count
+                    result = next(event["testResult"] for event in changed if "testResult" in event)
+                    if name == "integer-milliseconds":
+                        result["cachedLocally"] = False
+                        result["executionInfo"] = {"strategy": "", "cachedRemotely": False}
+                    else:
+                        result.pop("cachedLocally", None)
+                        result.pop("executionInfo")
+                    result.pop("testAttemptDurationMillis", None)
+                    if milliseconds is not None:
+                        result["testAttemptDurationMillis"] = milliseconds
+                    if duration is not None:
+                        result["testAttemptDuration"] = duration
+                    for output, path in zip(result["testActionOutput"], files[LABEL]):
+                        size = path.stat().st_size
+                        output["length"] = (
+                            f"{size}e0" if name == "exponent-integer-strings"
+                            else size if name == "integer-milliseconds" else str(size)
+                        )
+                    changed[-1]["finished"]["exitCode"].pop("code")
+                    self.save_events(changed)
+                    self.collect()
+                    proof = json.loads((self.output / "proof.json").read_text())
+                    self.assertEqual(proof["errors"], [])
+                    self.assertEqual(proof["unverified_reports"], [])
+                    self.assertEqual(proof["cases"], {LABEL: 2})
+                    self.assertEqual(proof["report_evidence"][LABEL][0]["nested_case_completeness"],
+                                     "verified" if mode == "go-cases" else "reported")
 
     def test_independent_commits_and_complete_reports_are_retained(self):
         self.fixture()
