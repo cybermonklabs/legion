@@ -22,6 +22,8 @@ A fact passes through one pipeline:
   The bridge waits for the phase lifecycle's acknowledgment of each event. A failed write, a missing acknowledgment or a lifecycle exit ends the bridge after bounded settlement of any current prompt, so the worker can resume the same native thread.
   Queued turns report numbered provider outcomes through the claim API. The supervisor orders them with direct prompt results from the shim and defers wait-expiry or design news while the exact retired assignment can still be restored.
   Wait news names an exact wait. An update-ask delivery leaves that wait standing only when the daemon recognizes the claim's issued key, including its once-forwarded form.
+  The bridge records the declaration fence from the private phase journal when it observes a managed input in the parent turn, before it forwards the input to the role lifecycle.
+  A hook context reaches wait news only after the installed synchronous hook succeeds in the parent turn and the lifecycle matches the reserved inbox receipt by digest.
 
 - Clients carry the daemon's own writes out to other services, among them Dispatch, the Envoy listener and GitHub.
 
