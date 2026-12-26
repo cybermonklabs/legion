@@ -1270,6 +1270,9 @@ func (r *keptRun) applyHandOverEvent(member *keptTree, parent string) {
 func (r *keptRun) applyHandOverEventErr(member *keptTree, parent string) error {
 	seq := member.issue.LastDispatchSeq + 1
 	eligible := r.mirroredEligibility(member.key)
+	if eligible == nil {
+		eligible = new(true)
+	}
 	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("hand-over:%s:%d", member.key, seq),
 		intake.DispatchIssue{Key: member.key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
 			Title: member.issue.Title, Parent: parent, Rank: member.issue.Rank, Eligible: eligible, HandedOver: true,
