@@ -28,11 +28,11 @@
   ],
   "control": {
     "case": "TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack",
-    "diagnostic": "recorder control planted one refused duplicate text publication; the part request published the text 2 times and its follower index key 1 times",
+    "diagnostic": "recorder control planted one refused duplicate index publication; the part request published the text 1 times and its follower index key 2 times",
     "expected": "FAIL",
-    "name": "lost-ack-duplicate-text-pinned",
-    "patch": "source-controls/lost-ack-duplicate-text-pinned.patch",
-    "patch_sha256": "e31fc244ca6c3a3899d962c4ce78ac07dc175a30d65d65ad932dc23c78eb2181",
+    "name": "lost-ack-duplicate-index-pinned",
+    "patch": "source-controls/lost-ack-duplicate-index-pinned.patch",
+    "patch_sha256": "ce6321d129c6dba52083211994aa38f7a3fd2d6a8cb966bda8ed9dc9d0f21a98",
     "source_paths": [
       "packages/envoy/internal/catchup/collect_live_test.go"
     ],
@@ -381,7 +381,7 @@
     "packages/envoy/internal/catchup/closing_send_live_test.go": "4f7e3e9ca21c95243d5b96cd2d8ecc3305d2ab421b75798ca0c6732c27421d10",
     "packages/envoy/internal/catchup/collect.go": "dc17400a094436da408f694c649866e9f025c90302ff4dbe6f42c25cf5b1bc92",
     "packages/envoy/internal/catchup/collect_export_test.go": "8068944229e2c203b3bc56d8a3cdeabd1c7e252c0983b4523d5ff3fa1cc42bba",
-    "packages/envoy/internal/catchup/collect_live_test.go": "f652855b8beb07361b7b1aa8f90fe678fa2dcb99abe292fce7efac0d43dda03a",
+    "packages/envoy/internal/catchup/collect_live_test.go": "2b873c7b5adfeee45ca8d80d5d6167e17b347ecc435f621b94bc0ac8c11a334c",
     "packages/envoy/internal/catchup/collect_read_error_live_test.go": "cd17fbfac45b161b3943c150484814d209cbe62be0b46ff81669eb01b892b86c",
     "packages/envoy/internal/catchup/collector_absence_live_test.go": "9aeab2d4734cbbaa6477bd93ffda1bd7f4da5bd15c09c28fb0c3b1f9a2b370ca",
     "packages/envoy/internal/catchup/collector_notifications_restore_live_test.go": "49beadc738dc9cdbafc9c450bc81c7530aabe9ff54e8766d828ffecc3295efd4",
@@ -798,6 +798,6 @@
     "packages/envoy/internal/testnats/timing.go": "a266b98fd715a10e3846e718c8407476651603015f1a8683bcccb4f242e12230",
     "packages/envoy/internal/testnats/unanswered_relay.go": "59b12450d65a8965501e4aeba2b40313e6f74f39b8cf2e61c162e88c74a76e93"
   },
-  "source_sha": "d09f6d8954a9d5ffe44df13ace4225a5759b41ae",
-  "source_tree": "570df8c9f486d75de4e0f33a0c7245f6aaa58da1"
+  "source_sha": "93056f4b1f884a2bb7ee4db8fff31d1981ecf665",
+  "source_tree": "d7bcd81dadc58959134585bc7a3cc4aa1a7ed161"
 }
