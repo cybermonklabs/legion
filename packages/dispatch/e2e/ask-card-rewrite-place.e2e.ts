@@ -749,3 +749,332 @@ test("a card with no Rewrite draws its question once and never moves", async ({ 
     await alice.close();
   }
 });
+
+const BELOW: readonly Measure[] = ["options", "answer", "scrollY", "pane"];
+const HOLD_BOUND_MS = 1_000;
+const LATE_TEXT_MS = 1_600;
+
+function belowBound(samples: readonly Sample[], last: number, name: string): Move {
+  const move = noted(name, largestMove(samples, 1, last, BELOW));
+  expect(
+    Math.abs(move.px),
+    `what is below the question moves ${move.px} px of ${move.measure} in one frame, ${move.at} ms after sampling began`
+  ).toBeLessThanOrEqual(STEP_PX);
+  return move;
+}
+
+function movedBelow(px: number, at: number): Sample[] {
+  const samples = drawnSamples(0);
+  return samples.map((sample, index) =>
+    index < at
+      ? sample
+      : { ...sample, answer: (sample.answer ?? 0) + px, options: (sample.options ?? 0) + px }
+  );
+}
+
+test("the below-the-question bound refuses a jump and passes a still page", () => {
+  expect(() => belowBound(drawnSamples(0), 500, "control, still")).not.toThrow();
+  expect(() => belowBound(movedBelow(24, 200), 500, "control, jumped")).toThrow(/24 px of/);
+  expect(() => belowBound(movedBelow(8, 200), 500, "control, eased")).not.toThrow();
+});
+
+function stepsAcross(samples: readonly Sample[], last: number, name: string): HeightChange[] {
+  const changes = heightChanges(samples, last);
+  test.info().annotations.push({
+    description: changes.map((change) => `${change.px} px: ${change.steps.join(" ")}`).join(" | "),
+    type: name,
+  });
+  return changes;
+}
+
+async function heldDraft(opened: Opened): Promise<void> {
+  await expect(opened.frame, "the block's own text is hidden for the draft").toHaveAttribute(
+    "data-ask-original",
+    /.*/,
+    { timeout: 30_000 }
+  );
+}
+
+async function editorBack(opened: Opened): Promise<void> {
+  await expect(opened.frame, "the editor's text is visible again").not.toHaveAttribute(
+    "data-ask-original",
+    /.*/,
+    { timeout: 30_000 }
+  );
+  await expect(opened.question, "the editor draws the question").toBeVisible();
+}
+
+function fitsItsPlace(samples: readonly Sample[], last: number): void {
+  const settled = samples[last];
+  test.info().annotations.push({
+    description: `${settled?.content} px of text inside a place of ${settled?.height} px`,
+    type: "the question's text against its place once it settles",
+  });
+  expect(
+    settled?.content ?? 0,
+    `the question's text is cut off by its place: ${settled?.content} px inside ${settled?.height} px`
+  ).toBeLessThanOrEqual((settled?.height ?? 0) + STILL_PX);
+}
+
+async function openHeldBlock(
+  page: Page,
+  seeded: Seeded
+): Promise<{ opened: Opened; place: Place }> {
+  const place: Place = "document page";
+  const opened = await openPlace(page, place, seeded);
+  await placeBeforePress(page, opened, place);
+  await startSampler(page, opened, seeded.askId);
+  await pressRewrite(page, seeded.askId);
+  await heldDraft(opened);
+  return { opened, place };
+}
+
+async function blockRule(seeded: Seeded): Promise<void> {
+  await setModelRules([
+    rewriteRule(await longerDescription(seeded.askId), { chunkMs: 50, delayMs: 1_000 }),
+  ]);
+}
+
+// SLOW(>=2s): a Rewrite held at a block, then `w` while the drawn words are still held.
+test("w during the hold leaves the editor visible and the question inside its place", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedBlock();
+  await blockRule(seeded);
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  try {
+    const page = await alice.newPage();
+    const { opened } = await openHeldBlock(page, seeded);
+    await page.keyboard.press("w");
+    await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
+    await page.waitForTimeout(AFTER_END_MS);
+    await editorBack(opened);
+
+    const samples = await samplesOf(page);
+    const last = lastIndexBy(samples, (samples[0]?.t ?? 0) + AFTER_END_MS);
+    expectMeasured(samples, last);
+    stepsAcross(samples, last, "steps of each change of the question's height");
+    belowBound(samples, last, "largest one-frame move below the question after w");
+    fitsItsPlace(samples, last);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a Rewrite held at a block whose question slot is taken away mid-hold.
+test("losing the question slot during the hold leaves the editor visible", async ({ browser }) => {
+  await seedProject();
+  const seeded = await seedBlock();
+  await blockRule(seeded);
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  try {
+    const page = await alice.newPage();
+    const { opened } = await openHeldBlock(page, seeded);
+    const removed = await page.evaluate((selector) => {
+      const slot = document.querySelector(`${selector} [data-dispatch-ask-question]`);
+      slot?.remove();
+      return slot !== null;
+    }, opened.frameSelector);
+    expect(removed, "the question slot was there to remove").toBe(true);
+    await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
+    await page.waitForTimeout(AFTER_END_MS);
+    await editorBack(opened);
+
+    const samples = await samplesOf(page);
+    const last = lastIndexBy(samples, (samples[0]?.t ?? 0) + AFTER_END_MS);
+    expectMeasured(samples, last);
+    stepsAcross(samples, last, "steps of each change of the question's height");
+    belowBound(samples, last, "largest one-frame move below the question after the slot went");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the editor's wording is held back past the bound, so the re-aim fires.
+test("a late editor hurries the ease and still moves nothing below the question", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedBlock();
+  await blockRule(seeded);
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  try {
+    const page = await alice.newPage();
+    let late = false;
+    await page.route("**/api/v1/**/text**", async (route) => {
+      if (late) await new Promise((wake) => setTimeout(wake, LATE_TEXT_MS));
+      await route.continue();
+    });
+    const opened = await openPlace(page, "document page", seeded);
+    await placeBeforePress(page, opened, "document page");
+    await startSampler(page, opened, seeded.askId);
+    late = true;
+    await pressRewrite(page, seeded.askId);
+    await heldDraft(opened);
+    await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
+    await page.waitForTimeout(AFTER_END_MS + LATE_TEXT_MS);
+    await editorBack(opened);
+
+    const samples = await samplesOf(page);
+    const last = lastIndexBy(samples, (samples[0]?.t ?? 0) + AFTER_END_MS + LATE_TEXT_MS);
+    expectMeasured(samples, last);
+    const held = samples.findIndex((sample) => sample.original);
+    expect(held, "a frame held the draft's words").toBeGreaterThanOrEqual(0);
+    const changes = stepsAcross(samples, last, "steps across the re-aim");
+    const hurried = changes.filter((change) => change.steps.length > 1);
+    test.info().annotations.push({
+      description: `${hurried.length} eased change(s) after a hold of ${HOLD_BOUND_MS} ms or more`,
+      type: "changes that the re-aim eased rather than snapped",
+    });
+    belowBound(samples, last, "largest one-frame move below the question across the re-aim");
+    for (const change of changes) {
+      expect(easesOut(change.steps), `the steps ${change.steps.join(", ")} never grow`).toBe(true);
+    }
+    fitsItsPlace(samples, last);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): two presses on one ask, the second while the first is still held.
+test("a second press during the hold opens its own stream and draws its own words", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedBlock();
+  await blockRule(seeded);
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  try {
+    const page = await alice.newPage();
+    const streams: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === "GET" && path.endsWith(`/asks/${seeded.askId}/rewrites/stream`))
+        streams.push(request.url());
+    });
+    const { opened } = await openHeldBlock(page, seeded);
+    await setModelRules([
+      rewriteRule(await relabelled(seeded.askId), { chunkMs: 50, delayMs: 1_000 }),
+    ]);
+    await pressRewrite(page, seeded.askId);
+    await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
+    await page.waitForTimeout(AFTER_END_MS);
+    await editorBack(opened);
+
+    const samples = await samplesOf(page);
+    const last = lastIndexBy(samples, (samples[0]?.t ?? 0) + AFTER_END_MS);
+    expectMeasured(samples, last);
+    test.info().annotations.push({
+      description: `${streams.length} stream request(s) for two presses`,
+      type: "one stream per press",
+    });
+    expect(streams.length, "each press opens its own draft stream").toBe(2);
+    belowBound(samples, last, "largest one-frame move below the question across two presses");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the reader answers while the drawn words are still held.
+test("an answer during the hold ends it and moves nothing after", async ({ browser }) => {
+  await seedProject();
+  const seeded = await seedBlock();
+  await blockRule(seeded);
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  try {
+    const page = await alice.newPage();
+    const { opened } = await openHeldBlock(page, seeded);
+    await opened.card.locator("[data-ask-option]").first().click();
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(AFTER_END_MS);
+    await editorBack(opened);
+
+    const samples = await samplesOf(page);
+    const last = lastIndexBy(samples, (samples[0]?.t ?? 0) + AFTER_END_MS);
+    expectMeasured(samples, last);
+    stepsAcross(samples, last, "steps of each change of the question's height");
+    belowBound(samples, last, "largest one-frame move below the question after the answer");
+    const ended = samples.findIndex((sample, index) => index > 0 && !sample.original);
+    expect(ended, "a frame gave the editor its text back").toBeGreaterThan(0);
+    const after = noted(
+      "largest one-frame move after the hold ended",
+      largestMove(samples, ended + 2, last, ALL)
+    );
+    expect(
+      Math.abs(after.px),
+      `after the hold ended ${after.measure} moves ${after.px} px, ${after.at} ms after sampling began`
+    ).toBeLessThanOrEqual(STEP_PX);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the reader leaves the page while the drawn words are still held.
+test("closing the page during the hold leaves the editor's text settled", async ({ browser }) => {
+  await seedProject();
+  const seeded = await seedBlock();
+  await blockRule(seeded);
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  try {
+    const page = await alice.newPage();
+    await openHeldBlock(page, seeded);
+    const samples = await samplesOf(page);
+    const held = samples.filter((sample) => sample.original).length;
+    expect(held, "the draft's words were held before the page closed").toBeGreaterThan(0);
+    await page.goto("/");
+    await expect(
+      page.locator('[data-testid="inbox-pane"], [data-testid="inbox-list"]')
+    ).toHaveCount(1, { timeout: 30_000 });
+    const again = await openPlace(page, "document page", seeded);
+    await editorBack(again);
+    await expect(again.question, "the editor holds the settled wording").toContainText(
+      REWRITTEN_PARAGRAPHS[0] ?? ""
+    );
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): stillness is turned on after the draft has started, not at entry.
+test("reduced motion turned on mid-run lands the move and the saved wording together", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedBlock();
+  await blockRule(seeded);
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  try {
+    const page = await alice.newPage();
+    const opened = await openPlace(page, "document page", seeded);
+    await placeBeforePress(page, opened, "document page");
+    await startSampler(page, opened, seeded.askId);
+    await pressRewrite(page, seeded.askId);
+    await heldDraft(opened);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
+    await page.waitForTimeout(AFTER_END_MS);
+    await editorBack(opened);
+
+    const samples = await samplesOf(page);
+    const last = lastIndexBy(samples, (samples[0]?.t ?? 0) + AFTER_END_MS);
+    expectMeasured(samples, last);
+    const firstWords = firstWordsAt(samples);
+    const replaced = handBackAt(samples, firstWords);
+    const moved = samples
+      .map((_, index) => index)
+      .filter((index) => index <= last && Math.abs(gapMove(samples, index)) > STILL_PX);
+    test.info().annotations.push({
+      description: `frames ${moved.join(", ") || "none"}, the hand-back in frame ${replaced}`,
+      type: "frames that move what is below the question, against the hand-back",
+    });
+    stepsAcross(samples, last, "steps of each change of the question's height");
+    expect(
+      moved.filter((index) => index !== replaced),
+      `what is below the question moves in the frames ${moved.join(", ")}, and the editor takes its text back in frame ${replaced}`
+    ).toStrictEqual([]);
+    belowBound(samples, last, "largest one-frame move below the question under stillness");
+  } finally {
+    await alice.close();
+  }
+});
