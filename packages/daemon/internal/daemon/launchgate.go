@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -116,4 +119,96 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		return fmt.Errorf("readmission was superseded for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
 	return nil
+}
+
+type architectStart struct {
+	issue      string
+	starts     *sync.Map
+	revoke     func(context.Context) (bool, error)
+	done       chan struct{}
+	unresolved func(context.Context) error
+	settling   sync.Mutex
+}
+
+func (s *architectStart) Error() string {
+	return fmt.Sprintf("the architect of %s is starting", s.issue)
+}
+
+func (s *architectStart) finish(unresolved func(context.Context) error) {
+	s.unresolved = unresolved
+	close(s.done)
+	if unresolved == nil {
+		s.starts.CompareAndDelete(s.issue, s)
+	}
+}
+
+func (s *architectStart) SettleProcessStart(ctx context.Context) error {
+	s.settling.Lock()
+	defer s.settling.Unlock()
+	if current, _ := s.starts.Load(s.issue); current != s {
+		return nil
+	}
+	select {
+	case <-s.done:
+	default:
+		if s.revoke != nil {
+			stopped, err := s.revoke(ctx)
+			if err != nil {
+				return err
+			}
+			if stopped {
+				s.starts.CompareAndDelete(s.issue, s)
+				return nil
+			}
+		}
+		select {
+		case <-s.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if s.unresolved != nil {
+		if err := s.unresolved(ctx); err != nil {
+			return err
+		}
+	}
+	s.starts.CompareAndDelete(s.issue, s)
+	return nil
+}
+
+func (w *workflowRuntime) orderArchitectStart(ctx context.Context, issue string, revoke func(context.Context) (bool, error)) (runtime.FinishProcessStart, error) {
+	start := &architectStart{issue: issue, starts: &w.architectStarts, revoke: revoke, done: make(chan struct{})}
+	if prior, loaded := w.architectStarts.LoadOrStore(issue, start); loaded {
+		previous := prior.(*architectStart)
+		select {
+		case <-previous.done:
+			if err := previous.SettleProcessStart(ctx); err != nil {
+				return nil, errors.Join(supervise.ErrLaunchWaits, err)
+			}
+		default:
+			return nil, fmt.Errorf("%s: %w", previous, supervise.ErrLaunchWaits)
+		}
+		if _, loaded := w.architectStarts.LoadOrStore(issue, start); loaded {
+			return nil, supervise.ErrLaunchWaits
+		}
+	}
+	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var by string
+		err := tx.QueryRow(ctx, `select stopped_by from issues where key = $1 for share`, issue).Scan(&by)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("check the stop of %s before starting its architect: %w", issue, err)
+		}
+		if by != "" {
+			return fmt.Errorf("the architect of %s is stopped by %s", issue, by)
+		}
+		return nil
+	})
+	if err != nil {
+		start.finish(nil)
+		return nil, errors.Join(supervise.ErrLaunchWaits, err)
+	}
+	return start.finish, nil
 }

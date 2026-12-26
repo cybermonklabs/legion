@@ -132,8 +132,8 @@ func TestALateReviewersReportLandsOnItsCountedRecordAcrossARollback(t *testing.T
 	pool := migratedPool(t)
 	seedReview(t, pool, "green")
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	apply := applyFacts(t, pool, engine)
-	apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, Author: testReviewApp,
+	observeAndContinueReview(t, pool, engine, "review", intake.PullRequestReview{
+		Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: headOne, Author: testReviewApp,
 		Body: "the review", Submitted: reviewerSubmitted(headOne)})
 	if got := issueAt(t, pool, "LEGION-208"); got != phase.Accepting {
 		t.Fatalf("LEGION-208 stands at %s after the approval, want accepting", got)

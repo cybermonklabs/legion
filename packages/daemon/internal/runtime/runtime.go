@@ -533,11 +533,22 @@ type TaskGitHubRole struct {
 	Profile string
 }
 
+// OrderProcessStart registers one physical launch. A revoke result of true
+// proves the backend cannot create the process. Otherwise a stop waits for finish.
+type OrderProcessStart func(ctx context.Context, issue string, revoke func(context.Context) (bool, error)) (FinishProcessStart, error)
+
+// FinishProcessStart reports a known outcome with nil. An unanswered launch
+// supplies the operation that must succeed before a stop or replacement.
+type FinishProcessStart func(unresolved func(context.Context) error)
+
+var ErrProcessStartStopped = errors.New("the issue stopped before process creation")
+
 type SpawnSpec struct {
 	TaskRepositoryCredential *TaskGitHubRole
 	TaskPodUID               string
 	PrepareTaskPodStart      func(context.Context, Locator) error `json:"-"`
 	CheckProcessStart        func(context.Context) error          `json:"-"`
+	OrderProcessStart        OrderProcessStart                    `json:"-"`
 
 	TaskScope         bool
 	Claim             claim.Token

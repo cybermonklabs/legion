@@ -339,6 +339,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.recordStartFailure = workflow.startFailures.record
 		if workflow.taskIssues != nil {
 			plan.checkProcessStart = workflow.checkArchitectProcessStart
+			plan.orderProcessStart = workflow.orderArchitectStart
 		}
 		plan.launchStarted = workflow.launchStarted
 		plan.sessionLost, plan.sessionStoreFault = workflow.sessionLost, workflow.sessionStoreFault

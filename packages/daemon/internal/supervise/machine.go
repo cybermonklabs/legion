@@ -383,6 +383,7 @@ type Deps struct {
 	Conns                   runtime.Conns
 	Store                   Store
 	CheckProcessStart       func(context.Context, Claim) error
+	OrderProcessStart       runtime.OrderProcessStart
 	Specs                   Specs
 	Clock                   Clock
 	Log                     *slog.Logger
@@ -2401,6 +2402,9 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			}
 		}
 		loc, way, specRepository, err := m.start(starting, token, nil)
+		if errors.Is(err, runtime.ErrProcessStartStopped) {
+			err = errors.Join(ErrLaunchWaits, err)
+		}
 		if !errors.Is(err, runtime.ErrAwaitingPodRound) {
 			m.awaitsPod = nil
 		}
@@ -3144,6 +3148,7 @@ func (m *Machine) prepareProcessStart(ctx context.Context, spec *runtime.SpawnSp
 	}
 	if !spec.TaskScope && spec.Role == claim.RoleArchitect && m.deps.CheckProcessStart != nil {
 		check, standing := m.deps.CheckProcessStart, m.claim
+		spec.OrderProcessStart = m.deps.OrderProcessStart
 		spec.CheckProcessStart = func(ctx context.Context) error {
 			return check(ctx, standing)
 		}

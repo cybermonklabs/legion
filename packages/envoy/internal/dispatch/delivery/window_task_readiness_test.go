@@ -241,6 +241,18 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 		if got := read(t, currentHead).GitHubReadiness; got == nil || got.State != "YES" || got.Head != currentHead {
 			t.Fatalf("approval with known branch policy: %+v, want YES at %s", got, currentHead)
 		}
+		requireApproval.Reviews.CodeOwners = true
+		writeWithRules(t, currentHead, "APPROVED", windowTestStart.Add(9*time.Second), &requireApproval, 1)
+		if got := read(t, currentHead).GitHubReadiness; got == nil || got.State != "UNKNOWN" {
+			t.Fatalf("approval with unresolved code-owner evidence: %+v, want UNKNOWN", got)
+		}
+		if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set github_readiness =
+			jsonb_set(github_readiness, '{all_approvals_current}', 'true') where repo = $1 and number = $2`, repository, number); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(t, currentHead).GitHubReadiness; got == nil || got.State != "YES" {
+			t.Fatalf("code-owner decision with all approvals on the current head: %+v, want YES", got)
+		}
 		if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set github_readiness =
 			jsonb_set(github_readiness, '{open_review_requests}', '1') where repo = $1 and number = $2`, repository, number); err != nil {
 			t.Fatal(err)
@@ -249,6 +261,63 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 			t.Fatalf("approval with an open review request: %+v, want NO", got)
 		}
 	})
+	for _, immediate := range []bool{true, false} {
+		name := "trunk push defers readiness debt until commit"
+		if immediate {
+			name = "control locks debt during the trunk push"
+		}
+		t.Run(name, func(t *testing.T) {
+			sweep, err := r.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sweep.Rollback(ctx)
+			moved, err := recordWindowTaskBase(ctx, sweep, repository, "main", "new-tip", time.Now())
+			if err != nil || !moved {
+				t.Fatalf("record the uncommitted tip: moved=%t, %v", moved, err)
+			}
+			push, err := r.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer push.Rollback(ctx)
+			if immediate {
+				if _, err := push.Exec(ctx, `set constraints owe_workflow_task_readiness_trunk immediate`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := push.Exec(ctx, `update merge_window_repositories
+				set base_sha = 'new-tip', base_moved_at = clock_timestamp() where repo = $1`, repository); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sweep.Exec(ctx, `set local lock_timeout = '250ms'`); err != nil {
+				t.Fatal(err)
+			}
+			err = oweWindowTaskReadiness(ctx, sweep, repository, 0, "main")
+			if immediate {
+				if err == nil || !strings.Contains(err.Error(), "SQLSTATE 55P03") {
+					t.Fatalf("sweep against an immediate trunk wake: %v, want debt row lock timeout", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("sweep against a pending trunk update: %v", err)
+			}
+			if err := sweep.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := advanceWindowTaskBase(ctx, push, repository, "main", "base", "new-tip", nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := push.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var pending bool
+			if err := r.pool.QueryRow(ctx, `select pending from workflow_task_github_readiness_owed where issue_key = $1`, issue).Scan(&pending); err != nil || !pending {
+				t.Errorf("wake after the committed base change = %t, %v, want pending", pending, err)
+			}
+		})
+	}
 }
 
 func TestCurrentHeadApprovalsIgnoreEarlierHeads(t *testing.T) {
@@ -257,18 +326,20 @@ func TestCurrentHeadApprovalsIgnoreEarlierHeads(t *testing.T) {
 	for _, tc := range []struct {
 		name, opinions string
 		want           int
+		allCurrent     bool
 	}{
-		{"earlier opinion only", earlier, 0},
-		{"earlier and current", earlier + "," + current, 1},
-		{"current and earlier", current + "," + earlier, 1},
+		{"earlier opinion only", earlier, 0, false},
+		{"earlier and current", earlier + "," + current, 1, false},
+		{"current and earlier", current + "," + earlier, 1, false},
+		{"current opinion only", current, 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var pull windowGitHubPull
 			if err := json.Unmarshal([]byte(`{"headRefOid":"h2","latestOpinionatedReviews":{"nodes":[`+tc.opinions+`]}}`), &pull); err != nil {
 				t.Fatal(err)
 			}
-			if got := currentHeadApprovals(pull); got != tc.want {
-				t.Fatalf("approvals of h2 = %d, want %d", got, tc.want)
+			if got, allCurrent := currentHeadApprovals(pull); got != tc.want || allCurrent != tc.allCurrent {
+				t.Fatalf("approvals of h2 = %d, all at h2 = %t, want %d and %t", got, allCurrent, tc.want, tc.allCurrent)
 			}
 		})
 	}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -23,12 +24,16 @@ func TestJoinWaitMoveAHeldApprovalAfterTheRejoinedReviewersRequestForChanges(t *
 	t.Parallel()
 	r := rejoinedAtItsReviewer(t, "head-a", "head-a")
 	f, apply, key := r.f, r.apply, r.f.issue.Key
-	mustTake(t, "the second request for changes", apply("review-2", r.review(2, "head-a", "changes_requested", "Again.")))
-	held := apply("review-3", r.review(3, "head-a", "approved", "Looks good."))
+	returnJoinedInputFromRetainedReview(t, r, r.review(2, "head-a", "changes_requested", "Again."))
+	approval := r.review(3, "head-a", "approved", "Looks good.")
+	r.observe(t, approval)
+	seedRetainedTaskReview(t, f.pool, f.engine, key, "c", record.ReviewDecision{
+		State: approval.State, Head: approval.CommitID, ReviewID: approval.ID, Body: approval.Body, Person: true,
+	})
 	mid := tasksOf(t, f.pool, f.engine, key)
 	row := reviewerRowOf(t, f.pool, key, "c")
-	t.Logf("after the held approval: result %+v (refusal %+v); A = state %s, pass %d; C = state %s, place %+v, wait %q, join attempt %d; C's reviewer's row: commit %q, record %q, completed %t, completed at %v, verdict %q, decision %s",
-		held, held.Refusal, mid["a"].State, mid["a"].Counts.Pass, mid["c"].State, mid["c"].Place, mid["c"].StepWait, mid["c"].JoinAttempt,
+	t.Logf("after retaining the approval: A = state %s, pass %d; C = state %s, place %+v, wait %q, join attempt %d; C's reviewer's row: commit %q, record %q, completed %t, completed at %v, verdict %q, decision %s",
+		mid["a"].State, mid["a"].Counts.Pass, mid["c"].State, mid["c"].Place, mid["c"].StepWait, mid["c"].JoinAttempt,
 		row.HandoffCommit, row.HandoffRecord, row.Completed(), row.CompletedAt, row.Verdict, joinWaitDecision(row))
 	if mid["a"].State != record.TaskRunning || mid["c"].StepWait != record.StepWaitAttestation {
 		t.Fatalf("setup: after the second request for changes and the approval, A = state %s, C = wait %q; want A back at its implementation and C waiting for its attestation",
@@ -52,6 +57,8 @@ func TestJoinWaitMoveAHeldApprovalAfterTheRejoinedReviewersRequestForChanges(t *
 	done := completedBy(t, key, claim.RoleReviewer, "rev-c", "c", "")
 	done.Commit, done.HandoffRecord = "head-a", "c-review-new-join"
 	done.Entry = taskRoleRun(t, f.pool, f.engine, key, "c", claim.RoleReviewer).Entry.Entry
+	done.AttestationRead = &intake.AttestationRead{Task: "c", Position: 1, Entry: done.Entry,
+		Attempt: later["c"].JoinAttempt, Head: "head-a", Inputs: map[string]string{"a": "head-a"}}
 	reported := r.apply("c-review-new-join", done)
 	final := tasksOf(t, f.pool, f.engine, key)
 	row = reviewerRowOf(t, f.pool, key, "c")
@@ -252,30 +259,29 @@ func TestJoinWaitMoveADismissedHeldApprovalPassesNothing(t *testing.T) {
 		t.Run(variant, func(t *testing.T) {
 			r := rejoinedAtItsReviewer(t, "head-a", "head-a")
 			f, apply, key := r.f, r.apply, r.f.issue.Key
-			mustTake(t, "the second request for changes", apply("review-2", r.review(2, "head-a", "changes_requested", "Again.")))
+			returnJoinedInputFromRetainedReview(t, r, r.review(2, "head-a", "changes_requested", "Again."))
 			approval := r.review(3, "head-a", "approved", "Looks good.")
 			dismissal := approval
 			dismissal.State = "dismissed"
-			switch variant {
-			case "held":
-				apply("review-3", approval)
-			case "held then dismissed":
-				apply("review-3", approval)
-				apply("dismiss-3", dismissal)
-			case "dismissed then held":
-				apply("dismiss-3", dismissal)
-				apply("review-3", approval)
+			if variant == "dismissed then held" {
+				mustTake(t, "dismissal before the late approval", apply("dismiss-3", dismissal))
+				requireObservedDismissal(t, f.pool, dismissal)
+			}
+			r.observe(t, approval)
+			seedRetainedTaskReview(t, f.pool, f.engine, key, "c", record.ReviewDecision{
+				State: approval.State, Head: approval.CommitID, ReviewID: approval.ID, Body: approval.Body, Person: true,
+			})
+			if variant == "held then dismissed" {
+				mustTake(t, "dismissal after the held approval", apply("dismiss-3", dismissal))
+				requireObservedDismissal(t, f.pool, dismissal)
 			}
 			if tasks := tasksOf(t, f.pool, f.engine, key); tasks["a"].State != record.TaskRunning ||
 				tasks["c"].StepWait != record.StepWaitAttestation {
 				t.Fatalf("before A's repair, A = %+v, C = %+v; want A back at implementation and C waiting for attestation", tasks["a"], tasks["c"])
 			}
-			if d := reviewerRowOf(t, f.pool, key, "c").Decision; variant == "held" {
-				if d == nil || d.ReviewID != approval.ID || d.State != "approved" || d.Head != "head-a" || !d.Person {
-					t.Fatalf("C's reviewer holds %+v during the wait; want the maintainer's approval of head-a", d)
-				}
-			} else if d != nil && d.State == "approved" {
-				t.Fatalf("C's reviewer still holds %+v after the dismissal", d)
+			if d := reviewerRowOf(t, f.pool, key, "c").Decision; d == nil || d.ReviewID != approval.ID ||
+				d.State != "approved" || d.Head != "head-a" || !d.Person {
+				t.Fatalf("C's saved review during the input wait = %+v; want approval %d at head-a until recovery", d, approval.ID)
 			}
 			deliverStart(t, f.pool, key, "a", claim.RoleImplementer)
 			third := completedBy(t, key, claim.RoleImplementer, "impl-a", "a", "")
@@ -323,6 +329,14 @@ func TestJoinWaitMoveADismissedHeldApprovalPassesNothing(t *testing.T) {
 	}
 	if a, b := ends["held then dismissed"], ends["dismissed then held"]; a != b {
 		t.Errorf("the end depends on the delivery order: held then dismissed = %+v; dismissed then held = %+v", a, b)
+	}
+}
+
+func requireObservedDismissal(t *testing.T, pool *pgxpool.Pool, dismissal intake.PullRequestReview) {
+	t.Helper()
+	pr := storedPullRequest(t, pool, dismissal.Repo, dismissal.Number)
+	if pr == nil || !slices.Equal(pr.DismissedReviewIDs, []int64{dismissal.ID}) {
+		t.Fatalf("the GitHub dismissal of approval %d was not observed exactly once: %+v", dismissal.ID, pr)
 	}
 }
 

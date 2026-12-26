@@ -696,14 +696,17 @@ func (a *Admission) applyReread(ctx context.Context, tx pgx.Tx, reread map[strin
 }
 
 func (a *Admission) wakeForFreeSlot(ctx context.Context, tx pgx.Tx, released []string, final func() (*passJudgement, error)) error {
-	if len(released) == 0 {
+	// The native admission pass refills capacity itself. A positively identified
+	// positional release can still wake the controller while that path is served.
+	index := slices.IndexFunc(released, func(issue string) bool { return !a.UsesTypedAdmission(ctx, issue) })
+	if index < 0 {
 		return nil
 	}
 	judged, err := final()
 	if err != nil || !a.slotFree(judged) {
 		return err
 	}
-	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.SlotFreeNotice}, released[0], a.now())
+	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.SlotFreeNotice}, released[index], a.now())
 	return err
 }
 

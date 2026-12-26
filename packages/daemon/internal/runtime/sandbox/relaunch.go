@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -579,8 +580,29 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("check the issue before starting its architect", err)
 		}
 	}
+	var taken atomic.Bool
+	var unresolved func(context.Context) error
+	if spec.OrderProcessStart != nil {
+		finish, err := spec.OrderProcessStart(starting, spec.Issue, func(context.Context) (bool, error) {
+			return taken.CompareAndSwap(false, true), nil
+		})
+		if err != nil {
+			return fail("order its start with the issue's stop", err)
+		}
+		defer func() { finish(unresolved) }()
+	}
+	if r.launchers.beforeStart != nil {
+		r.launchers.beforeStart(starting, spec.Claim)
+	}
+	if spec.OrderProcessStart != nil && !taken.CompareAndSwap(false, true) {
+		return fail("start through its authenticated launcher", runtime.ErrProcessStartStopped)
+	}
 	if err := r.launchers.start(starting, spec.Claim, session, command); err != nil {
-		return fail("start through its authenticated launcher", errors.Join(err, r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)))
+		stopErr := r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)
+		if stopErr != nil && spec.OrderProcessStart != nil {
+			unresolved = r.retryIssuedStop(spec.Claim, pod.Name, string(pod.UID), spec.Generation)
+		}
+		return fail("start through its authenticated launcher", errors.Join(err, stopErr))
 	}
 	if l.kept != nil && len(l.kept.leftOut) > 0 {
 		r.log.Warn("sandbox runtime: the pod this launch keeps cannot be shown to hold these settings overlays, so its role starts without them until the pod is replaced",
@@ -826,6 +848,26 @@ func (r *Runtime) stopIssuedChild(ctx context.Context, token claim.Token, podUID
 		return fmt.Errorf("stop generation %d, which its unanswered Start may have begun: %w", generation, err)
 	}
 	return nil
+}
+
+func (r *Runtime) retryIssuedStop(token claim.Token, name, uid string, generation uint64) func(context.Context) error {
+	return func(ctx context.Context) error {
+		stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
+		defer cancel()
+		if _, connected := r.launchers.state(token, uid); !connected {
+			current, err := r.kube.CoreV1().Pods(r.namespace).Get(stopping, name, metav1.GetOptions{})
+			if fault.Kubernetes(fault.KubePodGet, err).Class == fault.Gone {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if string(current.UID) != uid || terminal(current) {
+				return nil
+			}
+		}
+		return r.launchers.stop(stopping, token, uid, r.stopFrame(generation))
+	}
 }
 
 func boundRanOut(parent, bounded context.Context, bound time.Duration, err error) error {

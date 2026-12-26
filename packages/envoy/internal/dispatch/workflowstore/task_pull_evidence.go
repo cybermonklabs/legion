@@ -204,15 +204,16 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 }
 
 type taskPullWindowReadiness struct {
-	Head               string                `json:"head"`
-	BaseRef            string                `json:"base_ref"`
-	Review             string                `json:"review"`
-	Conflict           string                `json:"conflict"`
-	NonCandidate       bool                  `json:"non_candidate"`
-	HeadApprovals      int                   `json:"head_approvals"`
-	OpenReviewRequests *int                  `json:"open_review_requests"`
-	Rules              *taskPullReviewPolicy `json:"rules"`
-	HeadChecks         *struct {
+	Head                string                `json:"head"`
+	BaseRef             string                `json:"base_ref"`
+	Review              string                `json:"review"`
+	Conflict            string                `json:"conflict"`
+	NonCandidate        bool                  `json:"non_candidate"`
+	HeadApprovals       int                   `json:"head_approvals"`
+	AllApprovalsCurrent bool                  `json:"all_approvals_current"`
+	OpenReviewRequests  *int                  `json:"open_review_requests"`
+	Rules               *taskPullReviewPolicy `json:"rules"`
+	HeadChecks          *struct {
 		Commit   string          `json:"commit"`
 		Contexts []taskPullCheck `json:"contexts"`
 	} `json:"head_checks"`
@@ -268,6 +269,9 @@ func (o *taskPullWindowReadiness) reviewPolicyMet() bool {
 	if o.Review == "NONE" {
 		return reviews.Approvals == 0 && !reviews.CodeOwners && !reviews.LastPushApproval &&
 			!reviews.ThreadResolution && !reviews.RequiredReviewers
+	}
+	if (reviews.CodeOwners || reviews.RequiredReviewers || reviews.LastPushApproval) && !o.AllApprovalsCurrent {
+		return false
 	}
 	return o.Review == "APPROVED" && o.HeadApprovals >= max(1, reviews.Approvals)
 }
@@ -345,7 +349,7 @@ const taskPullEvidenceQuery = `
 	               and not c.joined_withdrawn and c.landed_sha = h.merge_commit_sha),
 	       w.github_readiness, watched.repo is not null,
 	       coalesce(w.github_readiness->>'base' = workflow_task_readiness_base_tip(
-	           h.base_ref, tip.sha, tip.observed_at, r.default_branch, r.base_sha, r.read_at), false),
+	           h.base_ref, tip.sha, tip.observed_at, r.default_branch, r.base_sha, greatest(r.read_at, r.base_moved_at)), false),
 	       coalesce(w.github_readiness#>>'{rules,ref}' =
 	          workflow_task_readiness_policy_ref(h.base_ref, h.head_sha, w.stack_head, w.stack_base, w.stack_base_ref)
 	          and (w.github_readiness#>>'{rules,policy_at}')::timestamptz is not distinct from

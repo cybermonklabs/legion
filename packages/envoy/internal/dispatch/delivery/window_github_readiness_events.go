@@ -425,9 +425,6 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], p["after"], envelopeTime(p["pushed_at"])); err != nil {
 				return err
 			}
-			if err := oweWindowTaskReadiness(ctx, tx, source.repo, 0, branch); err != nil {
-				return err
-			}
 			_, err := tx.Exec(ctx, `select pg_notify($2, $1) where exists (`+windowReadinessLandingMembers+`)`,
 				source.repo, MergeWindowRefreshChannel)
 			return err
@@ -579,7 +576,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if known && !s.requiredBy(rules, h.required, h.apps) {
 				continue
 			}
-			invalidate = known && !s.answeredBy(checks)
+			invalidate = !s.answeredBy(checks) && (known || h.o != nil && s.SHA == h.head)
 			if !h.f.rememberStatus(s) {
 				continue
 			}

@@ -1875,6 +1875,13 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	var unnamed []PullRequestLink
 	for attempt := 1; ; {
 		result, err := applyFactAttempt(ctx, pool, source, eventID, fact, unnamed, handlers, hooks, joins, resolver, attempt)
+		var pending interface{ SettleProcessStart(context.Context) error }
+		if !joins && errors.As(err, &pending) {
+			if err := pending.SettleProcessStart(ctx); err != nil {
+				return Result{}, err
+			}
+			continue
+		}
 		var refused *pullRequestKeyNotHeld
 		if errors.As(err, &refused) && !joins && len(unnamed) < unnamedKeysBound &&
 			!slices.ContainsFunc(unnamed, func(pr PullRequestLink) bool { return pr.Number == refused.number }) {

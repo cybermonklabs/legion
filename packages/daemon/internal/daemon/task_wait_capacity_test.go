@@ -134,6 +134,98 @@ func TestStoppedArchitectRetryRequiresOwnResume(t *testing.T) {
 	}
 }
 
+func TestArchitectStartOrdersTheLocalChildStop(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	w := &workflowRuntime{pool: pool}
+	w.records = projectRecords{Store: record.NewStore(), starts: &w.architectStarts}
+	const root, child = "LEGION-910", "LEGION-911"
+	for _, key := range []string{root, child} {
+		if _, err := pool.Exec(ctx, `insert into issues
+			(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ($1, $2, 'LEGION', 'Architect start', 'admitted', 1, 'in_progress', 'A', 10)`, key, root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var revoked int
+	rootFinish, err := w.orderArchitectStart(ctx, root, func(ctx context.Context) (bool, error) {
+		revoked++
+		_, err := pool.Exec(ctx, `select key from issues where key = $1 for update nowait`, root)
+		return err == nil, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unanswered := errors.New("the launcher could not confirm its stop")
+	var resolved bool
+	finish, err := w.orderArchitectStart(ctx, child, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish(func(context.Context) error {
+		if !resolved {
+			return unanswered
+		}
+		return nil
+	})
+	stop := func() error {
+		_, err := intake.ApplyFact(ctx, pool, "dispatch", "local-child-stop", intake.ControllerTick{},
+			taskLifecycleWrite(func(ctx context.Context, tx pgx.Tx) error {
+				_, err := w.records.MarkStopped(ctx, tx, []string{root}, root)
+				return err
+			}),
+			taskLifecycleWrite(func(ctx context.Context, tx pgx.Tx) error {
+				_, err := w.records.MarkStopped(ctx, tx, []string{child}, root)
+				return err
+			}))
+		return err
+	}
+	if err := stop(); !errors.Is(err, unanswered) {
+		t.Fatalf("stop with no launcher acknowledgment = %v", err)
+	}
+	if revoked != 1 {
+		t.Fatalf("the stop revoked the pending root %d times", revoked)
+	}
+	rootFinish(nil)
+	retry, err := w.orderArchitectStart(ctx, root, nil)
+	if err != nil {
+		t.Fatalf("the rolled-back stop still holds the root: %v", err)
+	}
+	retry(nil)
+	for _, key := range []string{root, child} {
+		if got := readIssue(t, pool, key).StoppedBy; got != "" {
+			t.Fatalf("the failed stop committed %s on %s", got, key)
+		}
+	}
+	if _, err := w.orderArchitectStart(ctx, child, nil); !errors.Is(err, unanswered) || !errors.Is(err, supervise.ErrLaunchWaits) {
+		t.Fatalf("replacement before the earlier generation settled = %v", err)
+	}
+	resolved = true
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{root, child} {
+		if got := readIssue(t, pool, key).StoppedBy; got != root {
+			t.Fatalf("the retried stop of %s recorded %q", key, got)
+		}
+		if _, err := w.orderArchitectStart(ctx, key, nil); !errors.Is(err, supervise.ErrLaunchWaits) {
+			t.Fatalf("start after stop of %s = %v", key, err)
+		}
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := w.records.ResumeStopped(ctx, tx, child)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	finish, err = w.orderArchitectStart(ctx, child, nil)
+	if err != nil {
+		t.Fatalf("start after the child's own resume = %v", err)
+	}
+	finish(nil)
+}
+
 func TestRevokedNativeSlotRefusesTheQueuedArchitectAtProcessStart(t *testing.T) {
 	testFreshGrantAfterDispatchChange(t, revokeBeforeProcess)
 }

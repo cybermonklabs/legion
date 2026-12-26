@@ -166,10 +166,19 @@ func TestCheckedAdmissionStatusWriteRefusesAReopenedBlockerAndReplaysItsReceipt(
 
 func checkAdmissionStatusReplay(t *testing.T, version string) {
 	t.Helper()
-	rig := newTaskWorkflowRig(t)
-	key := rig.issue.Key
-	blocker := newRule7Issue(t, rig, "Admission dependency")
-	writeRule7Issue(t, rig, blocker, map[string]any{"status": "done"})
+	dependency := newCloseRig(t, "KADR")
+	blocker := dependency.issue
+	rig := taskWorkflowRig{routeTour: dependency.routeTour, issue: tourIssue{Key: blocker}, daemon: dependency.daemon}
+	key := newRule7Issue(t, rig, "Waiter for the verified dependency")
+	publishGatedSteps(t, rig.handler, dependency.project, []string{model.GatedStepCriteria})
+	dependency.approveVerification(t, closeDocumentCheck)
+	dependency.record(t, "d1", "pass", mergeCommit)
+	dependency.passStands(t, "d1", model.PassStandsYes)
+	closeBlocker := func() {
+		t.Helper()
+		wantClosed(t, dependency.close(t, rig.daemon, uuid.NewString(), dependency.revision(t)), closeOutcomeClosed)
+	}
+	closeBlocker()
 	writeRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{blocker}})
 	readRevision := func() int64 {
 		t.Helper()
@@ -205,7 +214,7 @@ func checkAdmissionStatusReplay(t *testing.T, version string) {
 	if got := readRule7(t, rig, key); got.Status != "todo" || got.Admission == nil || got.Admission.Eligible || !strings.Contains(refused.Body.String(), "ISSUE_CHANGED") {
 		t.Fatalf("the refused status or eligibility changed: %+v, %s", got, refused.Body.String())
 	}
-	writeRule7Issue(t, rig, blocker, map[string]any{"status": "done"})
+	closeBlocker()
 	requestKey := uuid.NewString()
 	accepted := wantStatus(t, "write admission status with a satisfied dependency", send("in_progress", requestKey), http.StatusOK)
 	receipt := accepted.Body.String()

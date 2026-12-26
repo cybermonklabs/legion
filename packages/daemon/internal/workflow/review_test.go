@@ -131,9 +131,9 @@ func TestAnApprovalWaitsWhileGitHubHasNotAnsweredForTheHead(t *testing.T) {
 			pool := migratedPool(t)
 			seedMergeStateRound(t, pool, tc.state)
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			apply := applyFacts(t, pool, engine)
+			github := newGitHubFake(t, pool, engine, record.MergeStateClean)
 
-			apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
+			github.retainApproval("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: headOne,
 				HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 			if got := issuePhase(t, pool); got != phase.Reviewing {
 				t.Fatalf("after the approval the issue is in %s, want reviewing: GitHub has not answered for the head", got)
@@ -149,8 +149,7 @@ func TestAnApprovalWaitsWhileGitHubHasNotAnsweredForTheHead(t *testing.T) {
 				t.Fatalf("the architect was told the round was stuck %+v, want nothing: an approval waiting for GitHub's answer is not stuck", told)
 			}
 
-			apply("merge-state", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
-				Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+			github.read()
 			if got := issuePhase(t, pool); got != phase.Accepting {
 				t.Fatalf("after GitHub reported the head clean the issue is in %s, want accepting", got)
 			}
@@ -170,10 +169,15 @@ func TestAnApprovalOnADraftHeadNamesTheStateAndEveryCheckGitHubReported(t *testi
 		Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateDraft,
 		CheckedHead: headOne, CheckRuns: []record.AttemptRun{{Name: "unit tests", ID: 1, Head: headOne, Conclusion: record.RunSucceeded}}}
 	seedPR(t, pool, draft)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	github := newGitHubFake(t, pool, engine, record.MergeStateClean)
+	apply := applyFacts(t, pool, engine)
 
-	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
+	github.retainApproval("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: headOne,
 		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
+	mustTake(t, "the first draft read", apply("first-draft-read", intake.PullRequestMergeability{
+		Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft, HeadChecks: record.HeadChecksConcluded}))
 
 	want := stuckMergeStateReason(draft, classify.MergeWaitsTold)
 	told := reviewStuckNotices(t, pool)
@@ -207,8 +211,7 @@ func TestAnApprovalOnADraftHeadNamesTheStateAndEveryCheckGitHubReported(t *testi
 		{Role: treeRoleToken(t, "LEGION-208", claim.RoleReviewer), Body: "The round you approved is stuck: " + want + "."},
 	})
 
-	apply("merge-state", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
-		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+	github.read()
 	if got := issuePhase(t, pool); got != phase.Accepting {
 		t.Fatalf("after GitHub reported the head clean the issue is in %s, want accepting", got)
 	}
@@ -225,9 +228,11 @@ func TestAnApprovalWhoseHeadHasACheckRunningTellsNobodyUntilItConcludes(t *testi
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
 		Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateDraft}
 	seedPR(t, pool, running)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	github := newGitHubFake(t, pool, engine, record.MergeStateDraft)
+	apply := applyFacts(t, pool, engine)
 
-	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
+	github.retainApproval("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: headOne,
 		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the approval the issue is in %s, want reviewing: GitHub would not merge a head it is still checking", got)
@@ -301,7 +306,9 @@ func TestASynchronizeBeforeItsPushLeavesNoVerdictToMoveAnApprovalOn(t *testing.T
 	t.Parallel()
 	pool := migratedPool(t)
 	seedMergeStateRound(t, pool, record.MergeStateClean)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	github := newGitHubFake(t, pool, engine, record.MergeStateClean)
+	apply := applyFacts(t, pool, engine)
 
 	apply("sync", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
 		HeadSHA: headTwo, Before: headOne, Sender: testReviewApp})
@@ -310,7 +317,7 @@ func TestASynchronizeBeforeItsPushLeavesNoVerdictToMoveAnApprovalOn(t *testing.T
 			got.HeadSHA, got.MergeState)
 	}
 
-	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headTwo,
+	github.retainApproval("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: headTwo,
 		HeadSHA: headTwo, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headTwo)})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the approval of the new head the issue is in %s, want reviewing: GitHub's clean was about the head the branch has left", got)
@@ -319,8 +326,13 @@ func TestASynchronizeBeforeItsPushLeavesNoVerdictToMoveAnApprovalOn(t *testing.T
 		t.Fatalf("the architect was told the round was stuck %+v, want nothing: GitHub has answered nothing for this head", told)
 	}
 
-	apply("read", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo,
-		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+	mustTake(t, "the late read of the replaced head", apply("old-read", intake.PullRequestMergeability{
+		Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean}))
+	if got := recordedPR(t, pool, "LEGION-208"); got.HeadSHA != headTwo || got.MergeState != record.MergeStateUnread {
+		t.Fatalf("the late read of the old head changed the current pull to %s with merge state %q", got.HeadSHA, got.MergeState)
+	}
+	github.read()
 	if got := issuePhase(t, pool); got != phase.Accepting {
 		t.Fatalf("after GitHub answered for the head the branch stands at the issue is in %s, want accepting", got)
 	}
@@ -952,28 +964,46 @@ func TestAReopenedPullRequestKeepsItsNewestReview(t *testing.T) {
 
 func TestADismissalDeliveredBeforeItsReviewStillDismissesIt(t *testing.T) {
 	t.Parallel()
-	apply, decision, approval := dismissalRound(t, false)
+	apply, _, approval, pool := dismissalFixture(t, false, false)
 	dismissal := approval
 	dismissal.State = "dismissed"
 	apply(dismissal)
 	apply(approval)
-	if got := decision(); got != "" {
-		t.Fatalf("review decision = %q after dismissal then approval; want no decision", got)
+	requireObservedDismissal(t, pool, dismissal)
+	requireObservedApproval(t, pool, approval)
+	if got := reviewerDecision(t, pool); got != nil {
+		t.Fatalf("the late GitHub approval supplied a review decision: %+v", got)
+	}
+	seedRecoveredApproval(t, pool, approval)
+	recoverReviewAfterDismissal(t, pool)
+	if got := reviewerDecision(t, pool); got != nil {
+		t.Fatalf("the recovered round restored dismissed approval %d: %+v", approval.ID, got)
 	}
 }
 
 func TestADismissalDeliveredAfterItsReviewDismissesIt(t *testing.T) {
 	t.Parallel()
-	apply, decision, approval := dismissalRound(t, false)
+	apply, _, approval, pool := dismissalFixture(t, false, false)
+	apply(approval)
+	requireObservedApproval(t, pool, approval)
+	if got := reviewerDecision(t, pool); got != nil {
+		t.Fatalf("the GitHub approval supplied a review decision: %+v", got)
+	}
+	decision := seedRecoveredApproval(t, pool, approval)
+	recoverReviewAfterDismissal(t, pool)
+	if got := reviewerDecision(t, pool); !reflect.DeepEqual(got, &decision) {
+		t.Fatalf("the recovered round lost its approval before dismissal: %+v, want %+v", got, decision)
+	}
 	dismissal := approval
 	dismissal.State = "dismissed"
-	apply(approval)
-	if got := decision(); got != "approved" {
-		t.Fatalf("review decision = %q before dismissal; want approved", got)
-	}
 	apply(dismissal)
-	if got := decision(); got != "" {
-		t.Fatalf("review decision = %q after approval then dismissal; want no decision", got)
+	requireObservedDismissal(t, pool, dismissal)
+	if got := reviewerDecision(t, pool); !reflect.DeepEqual(got, &decision) {
+		t.Fatalf("the dismissal observation rewrote the saved decision before recovery: %+v", got)
+	}
+	recoverReviewAfterDismissal(t, pool)
+	if got := reviewerDecision(t, pool); got != nil {
+		t.Fatalf("the recovered round kept dismissed approval %d: %+v", approval.ID, got)
 	}
 }
 
@@ -989,21 +1019,33 @@ func TestAReviewerCanApproveAgainAfterADismissal(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			apply, decision, approval := dismissalRound(t, false)
+			apply, _, approval, pool := dismissalFixture(t, false, false)
 			dismissal := approval
 			dismissal.State = "dismissed"
 			apply(approval)
+			requireObservedApproval(t, pool, approval)
+			seedRecoveredApproval(t, pool, approval)
 			apply(dismissal)
-			if got := decision(); got != "" {
-				t.Fatalf("review decision before re-approval = %q; want no decision", got)
+			requireObservedDismissal(t, pool, dismissal)
+			recoverReviewAfterDismissal(t, pool)
+			if got := reviewerDecision(t, pool); got != nil {
+				t.Fatalf("recovered review decision before re-approval = %+v; want none", got)
 			}
 			again := approval
 			again.ID += tc.id
 			again.SubmittedAt = again.SubmittedAt.Add(tc.delay)
 			apply(again)
+			requireObservedApproval(t, pool, again)
+			if got := reviewerDecision(t, pool); got != nil {
+				t.Fatalf("the new GitHub approval supplied a review decision: %+v", got)
+			}
+			decision := seedRecoveredApproval(t, pool, again)
 			apply(dismissal)
-			if got := decision(); got != "approved" {
-				t.Fatalf("review decision after re-approval and a redelivered dismissal = %q; want approved", got)
+			requireObservedDismissal(t, pool, dismissal)
+			requireObservedApproval(t, pool, again)
+			recoverReviewAfterDismissal(t, pool)
+			if got := reviewerDecision(t, pool); !reflect.DeepEqual(got, &decision) {
+				t.Fatalf("review decision after re-approval and a redelivered dismissal = %+v; want %+v", got, decision)
 			}
 		})
 	}
@@ -1096,14 +1138,27 @@ func TestADismissalClearsTheApprovalCopiedToALinkedPullRequest(t *testing.T) {
 	apply, _, approval, pool := dismissalFixture(t, false, false)
 	linked := seedDismissalLink(t, pool, approval.Repo)
 	apply(approval)
-	pr := storedPullRequest(t, pool, linked.Repo, linked.Number)
-	if pr == nil || pr.ReviewDecision == nil || pr.ReviewDecision.ReviewID != approval.ID {
-		t.Fatalf("linked pull request = %+v; want a copy of review %d", pr, approval.ID)
-	}
-	approval.State = "dismissed"
-	apply(approval)
+	requireObservedApproval(t, pool, approval)
 	if pr := storedPullRequest(t, pool, linked.Repo, linked.Number); pr == nil || pr.ReviewDecision != nil {
-		t.Fatalf("linked pull request after dismissal = %+v; want no decision", pr)
+		t.Fatalf("the GitHub observation wrote a linked approval: %+v", pr)
+	}
+	decision := seedRecoveredApproval(t, pool, approval)
+	linked.ReviewDecision = &decision
+	seedPR(t, pool, linked)
+	recoverReviewAfterDismissal(t, pool)
+	if pr := storedPullRequest(t, pool, linked.Repo, linked.Number); pr == nil || !reflect.DeepEqual(pr.ReviewDecision, &decision) {
+		t.Fatalf("the recovered linked pull lost its approval before dismissal: %+v", pr)
+	}
+	dismissal := approval
+	dismissal.State = "dismissed"
+	apply(dismissal)
+	requireObservedDismissal(t, pool, dismissal)
+	recoverReviewAfterDismissal(t, pool)
+	if pr := storedPullRequest(t, pool, linked.Repo, linked.Number); pr == nil || pr.ReviewDecision != nil {
+		t.Fatalf("the recovered linked pull kept dismissed approval %d: %+v", approval.ID, pr)
+	}
+	if got := reviewerDecision(t, pool); got != nil {
+		t.Fatalf("the recovered reviewer's row kept dismissed approval %d: %+v", approval.ID, got)
 	}
 }
 
@@ -1398,6 +1453,65 @@ func seedDismissalLink(t *testing.T, pool *pgxpool.Pool, repo string) record.Pul
 	})
 	seedPR(t, pool, linked)
 	return linked
+}
+
+func requireObservedApproval(t *testing.T, pool *pgxpool.Pool, approval intake.PullRequestReview) {
+	t.Helper()
+	pr := storedPullRequest(t, pool, approval.Repo, approval.Number)
+	if pr == nil || pr.ReviewSeen.ID != approval.ID || !pr.ReviewSeen.SubmittedAt.Equal(approval.SubmittedAt) {
+		t.Fatalf("the GitHub approval %d at %s was not observed: %+v", approval.ID, approval.SubmittedAt, pr)
+	}
+}
+
+func seedRecoveredApproval(t *testing.T, pool *pgxpool.Pool, approval intake.PullRequestReview) record.ReviewDecision {
+	t.Helper()
+	decision := record.ReviewDecision{State: "approved", Head: approval.CommitID, ReviewID: approval.ID, Person: true}
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	onStored(t, pool, engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		scope, err := engine.mergingScope(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		row, err := engine.phaseRowOn(ctx, tx, issue, scope.walk, claim.RoleReviewer)
+		if err != nil {
+			return err
+		}
+		row.Decision = &decision
+		return engine.store.PutPhase(ctx, tx, row)
+	})
+	return decision
+}
+
+func recoverReviewAfterDismissal(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	const key = "LEGION-208"
+	var task string
+	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		scope, err := engine.mergingScope(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		task = scope.walk.Task
+		if _, err := recordtest.SeedLegacyJoinWait(ctx, tx, issue.Key, issue.Generation, task, reviewTestedAt); err != nil {
+			return err
+		}
+		return engine.store.KeepWaitedStart(ctx, tx, issue.Key, issue.Generation, task,
+			record.WaitedStart{StepWaitFrom: phase.Implementing, StartFirst: true})
+	})
+	before := tasksOf(t, pool, engine, key)[task]
+	if before.StepWait != record.StepWaitJoin || before.State != record.TaskRunning {
+		t.Fatalf("the saved review did not enter a legacy join wait: %+v", before)
+	}
+	settleOnce(t, pool, engine, key)
+	after := tasksOf(t, pool, engine, key)[task]
+	if after.StepWait != record.StepWaitNone || after.State != record.TaskRunning ||
+		after.Place != before.Place || after.JoinAttempt != before.JoinAttempt {
+		t.Fatalf("dismissal recovery did not resume the same saved join: before %+v, after %+v", before, after)
+	}
+	if got := issuePhase(t, pool); got != phase.Reviewing {
+		t.Fatalf("dismissal recovery moved the task to %s, want reviewing", got)
+	}
 }
 
 func dismissalRound(t *testing.T, legacyApproval bool) (func(intake.PullRequestReview), func() string, intake.PullRequestReview) {

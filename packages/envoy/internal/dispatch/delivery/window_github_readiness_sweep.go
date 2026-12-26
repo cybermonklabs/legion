@@ -257,7 +257,7 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 			if observation != nil && (observation.Review == "APPROVED" || observation.Review == "NONE") {
 				_ = r.finishWindowReviews(ctx, repo.windowRepo, &p, p.Head, cost)
 				if !p.ReviewsUnread {
-					observation.HeadApprovals = currentHeadApprovals(p)
+					observation.HeadApprovals, observation.AllApprovalsCurrent = currentHeadApprovals(p)
 					verified = r.readVerifiedReadinessReviews(ctx, repo.windowRepo, p, observation.Review, reviewFences[p.Number].reviewsToVerify(p), cost)
 				}
 			}
@@ -280,20 +280,23 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 	return incomplete
 }
 
-func currentHeadApprovals(p windowGitHubPull) int {
+func currentHeadApprovals(p windowGitHubPull) (count int, allCurrent bool) {
 	approvals := make(map[string]bool)
+	allCurrent = true
 	for _, review := range p.Reviews.Nodes {
 		if review.State != "APPROVED" {
 			continue
 		}
 		if !review.opinion() || review.Author.Login == "" || review.Commit.OID == "" {
-			return 0
+			return 0, false
 		}
-		if review.Commit.OID == p.Head {
-			approvals[strings.ToLower(review.Author.Login)] = true
+		if review.Commit.OID != p.Head {
+			allCurrent = false
+			continue
 		}
+		approvals[strings.ToLower(review.Author.Login)] = true
 	}
-	return len(approvals)
+	return len(approvals), allCurrent && len(approvals) > 0
 }
 
 func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHubReadiness) bool {

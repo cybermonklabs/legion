@@ -17,11 +17,12 @@ create function owe_workflow_task_readiness(p_repo text, p_number integer, p_bas
         select i.key, w.repo, w.number, h.head_sha, jsonb_build_array(
             w.github_readiness->>'base_ref', w.github_readiness->>'base', w.github_readiness->>'review',
             w.github_readiness->>'conflict', w.github_readiness->>'non_candidate', w.github_readiness->'head_approvals',
+            w.github_readiness->'all_approvals_current',
             w.github_readiness->'open_review_requests',
             workflow_task_readiness_policy_ref(h.base_ref, h.head_sha, w.stack_head, w.stack_base, w.stack_base_ref),
             w.github_readiness->'head_checks', w.github_readiness#>'{rules,reviews}', w.github_readiness#>'{rules,required}',
             w.github_readiness#>'{rules,checks}', w.github_readiness#>'{rules,ref}', w.github_readiness#>'{rules,policy_at}',
-            workflow_task_readiness_base_tip(h.base_ref, tip.sha, tip.observed_at, r.default_branch, r.base_sha, r.read_at),
+            workflow_task_readiness_base_tip(h.base_ref, tip.sha, tip.observed_at, r.default_branch, r.base_sha, greatest(r.read_at, r.base_moved_at)),
             (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = w.repo)), true
         from pull_request_window_facts w
         join workflow_task_readiness_repositories watched on watched.repo = w.repo
@@ -61,12 +62,21 @@ create trigger owe_workflow_task_readiness_write
 
 create function owe_workflow_task_readiness_trunk() returns trigger language plpgsql as $$
 begin
-    if tg_op = 'INSERT' or (old.default_branch, old.base_sha) is distinct from (new.default_branch, new.base_sha) then
+    if tg_op = 'UPDATE' and old.default_branch is distinct from new.default_branch then
+        insert into workflow_task_readiness_base_tips as held (repo, base_ref, sha, observed_at)
+        select lower(old.repo), old.default_branch, nullif(old.base_sha, ''), greatest(old.read_at, old.base_moved_at)
+        where exists (select from workflow_task_readiness_repositories watched where watched.repo = lower(old.repo))
+        on conflict (repo, base_ref) do update
+        set sha = excluded.sha, observed_at = excluded.observed_at
+        where held.observed_at < excluded.observed_at;
+        perform owe_workflow_task_readiness(lower(new.repo), 0, '');
+    elsif tg_op = 'INSERT' or (old.default_branch, old.base_sha) is distinct from (new.default_branch, new.base_sha) then
         perform owe_workflow_task_readiness(lower(new.repo), 0, new.default_branch);
     end if;
     return new;
 end $$;
 
-create trigger owe_workflow_task_readiness_trunk
+create constraint trigger owe_workflow_task_readiness_trunk
     after insert or update of default_branch, base_sha on merge_window_repositories
+    deferrable initially deferred
     for each row execute function owe_workflow_task_readiness_trunk();
