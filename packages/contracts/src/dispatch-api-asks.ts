@@ -157,7 +157,6 @@ export const askFields = {
   author: ActorSchema,
   kind: AskKindSchema,
   question: z.string(),
-  question_document: z.string().nullable().optional(),
   options: z.array(AskOptionSchema),
   multiple: z.boolean(),
   urgency: z.enum(ASK_URGENCIES),
@@ -189,7 +188,12 @@ export const askFields = {
   rewrite: TextRewriteSchema.optional(),
 };
 
-export const AskSchema = z.strictObject(askFields).readonly();
+export const AskSchema = z
+  .strictObject({
+    ...askFields,
+    question_document: z.string().nullable().optional(),
+  })
+  .readonly();
 
 export type Ask = Omit<
   AskWithTrees,

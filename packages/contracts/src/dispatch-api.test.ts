@@ -60,6 +60,7 @@ import {
   signInScopes,
   sleep,
   WrittenArtifactReviewEventPayloadSchema,
+  WrittenAskEventPayloadSchema,
   WrittenCommentEventPayloadSchema,
   WrittenIssueEventPayloadSchema,
 } from "./dispatch-api";
@@ -639,6 +640,9 @@ test("an ask keeps the document of its question map, null, or an absent document
   for (const question_document of ["0b3c7f4e-6a51-4c55-9d8e-2f6a1d3b9c10", null]) {
     const shape = { ...ask, question_document };
     expect(AskSchema.parse(shape)).toEqual(shape);
+    expect(WrittenAskEventPayloadSchema.safeParse({ ...shape, thread_logins: [] }).success).toBe(
+      false
+    );
   }
   expect(AskSchema.parse(ask)).toEqual(ask);
   expect(AskSchema.safeParse({ ...ask, question_document: 42 }).success).toBe(false);
