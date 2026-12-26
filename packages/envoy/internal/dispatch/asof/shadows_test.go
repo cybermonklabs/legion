@@ -250,6 +250,13 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	w.exec(`insert into check_result_retractions (result_id, reason, actor, created_at) values ($1, 'wrong commit', $2, $3)`,
 		result, w.encode(alice), made)
 
+	// The protected-delivery evidence a blocker is judged by (store.IssueBlockerFact), whose
+	// shadows hold no row at any cut.
+	w.exec(`insert into merge_window_repositories (repo, default_branch) values ('acme/widgets', 'main')`)
+	w.exec(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_complete, event_at, checked_at)
+		values ('acme/widgets', 7, $1, 'legion/asof-1', 'main', 'merged', 'ASOF-1', true, $2, $2)`, strings.Repeat("b", 40), made)
+	w.exec(`insert into workflow_task_slots (issue_key, task_key, task_id) values ('ASOF-1', 'default/work', 'work')`)
+
 	askID := "00000000-0000-4000-8000-0000000000a1"
 	key := "ASOF-1"
 	ask := model.Ask{ID: askID, IssueKey: &key, Author: sessionActor("s-1"), Kind: "question", Question: "Ship it?",
