@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -210,10 +211,24 @@ func (s *Service) dispatchFollowers(ctx context.Context, conn *bus.Client, reque
 			candidate.topics[digest] = matched
 		}
 	}
+	var opening evidenceOpening
+	if len(ordered) != 0 {
+		opening.read(ctx, conn)
+		if opening.failure != nil {
+			return nil, opening.failure
+		}
+		if opening.historyErr != nil {
+			return nil, opening.historyErr
+		}
+		if opening.epochErr != nil {
+			return nil, opening.epochErr
+		}
+		opening.selected = resolutionHistory(opening.history)
+	}
 	heads := make([]head, len(ordered))
 	if err := readAll(len(ordered), func(ctx context.Context, i int) error {
 		candidate := ordered[i]
-		h, follows, err := s.followingHead(ctx, conn, candidate.sid, candidate.cid)
+		h, follows, err := s.followingHead(ctx, conn, candidate.sid, candidate.cid, opening)
 		if err != nil {
 			return err
 		}
@@ -223,6 +238,23 @@ func (s *Service) dispatchFollowers(ctx context.Context, conn *bus.Client, reque
 		return nil
 	}); err != nil {
 		return nil, err
+	}
+	if len(ordered) != 0 {
+		notifications, err := conn.StreamStatus(ctx, bus.Stream, "")
+		if err != nil {
+			return nil, err
+		}
+		bucket, err := conn.StreamStatus(ctx, contextRecordsStream, "")
+		if err != nil {
+			return nil, err
+		}
+		epoch, err := headEpochOf(bucket, notifications)
+		if err != nil {
+			return nil, err
+		}
+		if bucket.ID != opening.bucket.ID || notifications.ID != opening.notifications.ID || !opening.epoch.same(epoch) {
+			return nil, errEpochChanged
+		}
 	}
 	sessions := map[string]map[string]bool{}
 	for i, candidate := range ordered {
@@ -277,7 +309,7 @@ func (s *Service) dispatchFollowers(ctx context.Context, conn *bus.Client, reque
 	return followsPage(request.RequestID, entries)
 }
 
-func (s *Service) followingHead(ctx context.Context, conn *bus.Client, sid, cid string) (head, bool, error) {
+func (s *Service) followingHead(ctx context.Context, conn *bus.Client, sid, cid string, pageOpening evidenceOpening) (head, bool, error) {
 	for {
 		h, err := s.readHead(ctx, conn, sid, cid)
 		if err != nil {
@@ -287,20 +319,11 @@ func (s *Service) followingHead(ctx context.Context, conn *bus.Client, sid, cid 
 			return h, false, nil
 		}
 		h.decodedValue = h.value
-		var opening evidenceOpening
-		opening.read(ctx, conn)
-		if opening.failure != nil {
-			return head{}, false, opening.failure
-		}
-		if opening.epochErr != nil {
-			return head{}, false, opening.epochErr
-		}
-		epoch := opening.epoch
-		_, subject, _ := headSubjects(sid, cid)
-		landed, proof, err := s.headLanded(ctx, conn, h, subject, epoch)
+		opening, landed, err := s.followingOpening(ctx, conn, h, pageOpening)
 		if err != nil {
 			return head{}, false, err
 		}
+		epoch := opening.epoch
 		if !landed {
 			through, anchor, err := s.sourcedRevision(ctx, conn, epoch)
 			if err != nil {
@@ -318,7 +341,6 @@ func (s *Service) followingHead(ctx context.Context, conn *bus.Client, sid, cid 
 			}
 			return head{}, false, err
 		}
-		opening.landed = &proof
 		c, stale, err := s.classifyHeadWithOpening(ctx, conn, h, s.now(), "", &opening)
 		if err != nil {
 			return head{}, false, err
@@ -347,6 +369,41 @@ func (s *Service) followingHead(ctx context.Context, conn *bus.Client, sid, cid 
 		}
 		return witnessed, true, nil
 	}
+}
+
+func (s *Service) followingOpening(ctx context.Context, conn *bus.Client, h head, page evidenceOpening) (evidenceOpening, bool, error) {
+	_, subject, _ := headSubjects(h.sid, h.cid)
+	if h.registered() {
+		included := func(pair native.ContextRetirementPair) bool {
+			mapped, reached := contextstate.MapPair(page.history, page.selected, pair.Stream, pair.Seq)
+			return reached && mapped == pair.Seq
+		}
+		reg := h.value.Registration
+		if reg.Witness != nil && included(reg.Witness.ContextRetirementPair) || reg.ContextRetirementPair != nil && included(*reg.ContextRetirementPair) {
+			landed, proof, err := s.headLanded(ctx, conn, h, subject, page.epoch)
+			if err != nil {
+				return evidenceOpening{}, false, err
+			}
+			if landed {
+				page.landed, page.pageScoped = &proof, true
+				return page, true, nil
+			}
+		}
+	}
+	var opening evidenceOpening
+	opening.read(ctx, conn)
+	if opening.failure != nil {
+		return evidenceOpening{}, false, opening.failure
+	}
+	if opening.epochErr != nil {
+		return evidenceOpening{}, false, opening.epochErr
+	}
+	landed, proof, err := s.headLanded(ctx, conn, h, subject, opening.epoch)
+	if err != nil {
+		return evidenceOpening{}, false, err
+	}
+	opening.landed = &proof
+	return opening, landed, nil
 }
 
 func followsPage(requestID string, entries []listenerwire.CatchupDispatchFollower) (*listenerwire.CatchupDispatchFollowsPage, error) {

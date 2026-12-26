@@ -268,10 +268,12 @@ type evidenceOpening struct {
 	bucket        bus.StreamStatus
 	notifications bus.StreamStatus
 	history       listenerwire.RecoveryChain
+	selected      listenerwire.CatchupResolutionHistory
 	historyErr    error
 	epoch         headEpoch
 	epochErr      error
 	landed        *landing
+	pageScoped    bool
 	failure       error
 }
 
@@ -311,7 +313,11 @@ func (s *Service) resolutionEvidenceWithOpening(ctx context.Context, conn *bus.C
 	if opening.historyErr != nil {
 		return read
 	}
-	read.ev.History, read.ev.HistoryRead = resolutionHistory(read.history), true
+	read.ev.History = opening.selected
+	if !opening.pageScoped {
+		read.ev.History = resolutionHistory(read.history)
+	}
+	read.ev.HistoryRead = true
 	epoch, epochErr := opening.epoch, opening.epochErr
 	read.epoch = epoch
 	var err error
@@ -361,6 +367,14 @@ func (s *Service) resolutionEvidenceWithOpening(ctx context.Context, conn *bus.C
 		if read.seen, err = s.generationSeen(ctx, conn, read.ev.Generation); err != nil {
 			return failed(err)
 		}
+	}
+	if opening.pageScoped {
+		again, err := s.readHeadAgain(ctx, conn, h)
+		if err != nil {
+			return failed(err)
+		}
+		read.ev.Again = listenerwire.CatchupResolutionAgain{HeadRevision: again.revision, Notifications: opening.notifications.ID, Generation: opening.bucket.ID}
+		return read
 	}
 	notifications, err := conn.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
