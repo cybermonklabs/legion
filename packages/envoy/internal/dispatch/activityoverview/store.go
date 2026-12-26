@@ -75,6 +75,13 @@ func (t *Tables) Counts(ctx context.Context, selection Selection) (counts, error
 
 // fill rewrites the derived rows of every issue that changed since the last pass, and records the
 // pass. It runs in one transaction, so a read sees one pass or the one before it, never a mix.
+//
+// It reads the `issues` table directly, which is this server's pattern for that table rather
+// than an exception to the ownership rule: 172 files of other modules read it, among them
+// delivery, access, going and the api package, and dispatch-issues exports no issue-row reader
+// to use instead. The pass reads six of its columns: the key, the project, the status, the
+// priority, whether a session holds it now (the claim, never the assignee) and when it last
+// changed.
 func (t *Tables) fill(ctx context.Context, now time.Time) (int, error) {
 	tx, err := t.Pool.Begin(ctx)
 	if err != nil {
@@ -82,7 +89,7 @@ func (t *Tables) fill(ctx context.Context, now time.Time) (int, error) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	tag, err := tx.Exec(ctx, `insert into activity_overview_issue
-			(issue_key, project_key, state, blocked, filed_at, changed_at)
+			(issue_key, project_key, state, blocked, filed_at, changed_at, priority, claimed, changed_at_source)
 		select i.key, i.project_key,
 			case
 				when i.status = 'done' then 'done'
@@ -91,14 +98,18 @@ func (t *Tables) fill(ctx context.Context, now time.Time) (int, error) {
 				else 'open'
 			end,
 			exists (select 1 from issue_blockers b where b.issue_key = i.key and b.cleared_at is null),
-			i.created_at, $1
+			i.created_at, $1, i.priority, i.claimed_by is not null, i.last_event_at
 		from issues i
 		on conflict (issue_key) do update set project_key = excluded.project_key,
 			state = excluded.state, blocked = excluded.blocked, filed_at = excluded.filed_at,
-			changed_at = excluded.changed_at
+			changed_at = excluded.changed_at, priority = excluded.priority, claimed = excluded.claimed,
+			changed_at_source = excluded.changed_at_source
 		where (activity_overview_issue.state, activity_overview_issue.blocked,
-			activity_overview_issue.project_key, activity_overview_issue.filed_at)
-			is distinct from (excluded.state, excluded.blocked, excluded.project_key, excluded.filed_at)`, now)
+			activity_overview_issue.project_key, activity_overview_issue.filed_at,
+			activity_overview_issue.priority, activity_overview_issue.claimed,
+			activity_overview_issue.changed_at_source)
+			is distinct from (excluded.state, excluded.blocked, excluded.project_key, excluded.filed_at,
+			excluded.priority, excluded.claimed, excluded.changed_at_source)`, now)
 	if err != nil {
 		return 0, fmt.Errorf("fill the overview's issue rows: %w", err)
 	}

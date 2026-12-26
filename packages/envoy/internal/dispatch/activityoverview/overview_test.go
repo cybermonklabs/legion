@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 // stubPulls answers the pull request figures a test gives it, or the error it holds.
@@ -284,5 +285,52 @@ func TestAnUnreadableReasonNamesWhatIsNotReadRatherThanGuessing(t *testing.T) {
 		if !strings.Contains(reasonUnreadable, rows) {
 			t.Errorf("the unreadable reason does not name %s, so a reader cannot check it", rows)
 		}
+	}
+}
+
+// stubMoves answers the Should move card a test gives it.
+type stubMoves struct {
+	card    *ShouldMove
+	gap     string
+	unknown string
+}
+
+func (s stubMoves) ShouldMove(context.Context, Selection) (*ShouldMove, string, string, error) {
+	return s.card, s.gap, s.unknown, nil
+}
+
+func TestShouldMoveShowsItsCountsWithTheGapTheyCarry(t *testing.T) {
+	card := &ShouldMove{Count: 3, Unclaimed: 11}
+	answer := readWith(t, &Reader{Moves: stubMoves{card: card, gap: inheritedPriorityGap}}, current())
+	if answer.ShouldMove == nil || answer.ShouldMove.Count != 3 || answer.ShouldMove.Unclaimed != 11 {
+		t.Fatalf("shouldMove = %+v, want the card its rule counted", answer.ShouldMove)
+	}
+	if answer.Claims.ShouldMove.State != Partial {
+		t.Errorf("claims.shouldMove = %q, want partial: the inherited priority is not read here",
+			answer.Claims.ShouldMove.State)
+	}
+	if detail := answer.Claims.ShouldMove.Detail; detail == nil || !strings.Contains(*detail, "inherits") {
+		t.Errorf("detail = %v, want it to name the inherited priority it cannot read", detail)
+	}
+}
+
+// At the edge of the retained rows the card shows no count at all: a zero there reads as
+// "nothing is ignored" exactly where the rows can see least.
+func TestShouldMoveShowsNoCountWhenTheCheckpointReachesPastTheRows(t *testing.T) {
+	oldest := cut.Add(-48 * time.Hour)
+	answer := readWith(t, &Reader{Moves: stubMoves{unknown: retentionRefusal(oldest)}}, current())
+	if answer.ShouldMove != nil {
+		t.Fatalf("shouldMove = %+v, want no count at the edge of the rows", answer.ShouldMove)
+	}
+	claim := answer.Claims.ShouldMove
+	if claim.State != Unknown {
+		t.Fatalf("claims.shouldMove = %q, want unknown", claim.State)
+	}
+	if claim.Detail == nil || !strings.Contains(*claim.Detail, "oldest change") {
+		t.Errorf("detail = %v, want it to name the oldest change the rows hold", claim.Detail)
+	}
+	// The refusal names the moment, so a reader can tell how far back the rows reach.
+	if !strings.Contains(retentionRefusal(oldest), moment(oldest)) {
+		t.Error("the refusal does not name the oldest change's time")
 	}
 }

@@ -44,6 +44,7 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request) {
 		Tables: tables,
 		Merges: &activityoverview.Merges{Pool: s.deps.Store.Pool, Source: attributor, Tables: tables},
 		Open:   &activityoverview.Open{Pool: s.deps.Store.Pool, Source: attributor, Tables: tables},
+		Moves:  &activityoverview.ShouldMoveReader{Tables: tables},
 	}
 	answer, err := reader.Read(r.Context(), activityoverview.Selection{
 		Project: project, Checkpoint: to.Add(-overviewWindow), To: to,

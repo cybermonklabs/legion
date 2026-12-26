@@ -185,6 +185,9 @@ type Reader struct {
 	// builds; both nil until their source is built.
 	Open    OpenReader
 	Deploys DeployReader
+	// Moves answers the Should move card; nil leaves it unknown with the reason that its rule is
+	// not built here.
+	Moves ShouldMoveSource
 	// Hours answers each tree's agent time; nil where none is configured.
 	Hours HoursReader
 }
@@ -200,6 +203,12 @@ type MergeReader interface {
 // OpenReader answers the Not merged groups, whose counts sum to the open total.
 type OpenReader interface {
 	Open(ctx context.Context, selection Selection) (NotMerged, error)
+}
+
+// ShouldMoveSource answers the Should move card: the counts and the gap they carry, or no card
+// and the reason it shows no count, which is never a zero.
+type ShouldMoveSource interface {
+	ShouldMove(ctx context.Context, selection Selection) (card *ShouldMove, gap, unknown string, err error)
 }
 
 // DeployReader answers how far each merge has reached the running builds.
@@ -257,9 +266,7 @@ func (r *Reader) assemble(ctx context.Context, selection Selection, pass Source,
 		answer.OpenWork = &OpenWork{Open: counts.Open, Blocked: counts.Blocked}
 		answer.Done = &Done{Finished: counts.Done}
 	}
-	// The Should move card's own rule is not built here, so it shows no count at all: a number
-	// reached another way under that heading would be trusted for what the heading says.
-	answer.Claims.ShouldMove = figure("Dispatch issues", selection.To, nil, shouldMoveAbsent, nil)
+	r.readShouldMove(ctx, selection, pass, &answer)
 	r.readPulls(ctx, selection, pass, &answer)
 	r.readHours(ctx, selection, &answer)
 	return answer
@@ -326,6 +333,26 @@ func (r *Reader) readOpen(ctx context.Context, selection Selection, pass Source,
 	default:
 		answer.Claims.Production = figure("deploy records", selection.To, []Source{pass}, "", nil)
 		answer.Production = &production
+	}
+}
+
+// readShouldMove fills the Should move card, or leaves it with no count and the reason. A
+// checkpoint older than the rows refuses both counts rather than showing a zero where the rows
+// can see least.
+func (r *Reader) readShouldMove(ctx context.Context, selection Selection, pass Source, answer *Overview) {
+	if r.Moves == nil {
+		answer.Claims.ShouldMove = figure("Dispatch issues", selection.To, nil, shouldMoveAbsent, nil)
+		return
+	}
+	card, gap, unknown, err := r.Moves.ShouldMove(ctx, selection)
+	switch {
+	case err != nil:
+		answer.Claims.ShouldMove = figure("Dispatch issues", selection.To, nil, err.Error(), nil)
+	case unknown != "":
+		answer.Claims.ShouldMove = figure("Dispatch issues", selection.To, nil, unknown, nil)
+	default:
+		answer.ShouldMove = card
+		answer.Claims.ShouldMove = figure("Dispatch issues", selection.To, []Source{pass}, "", []string{gap})
 	}
 }
 
