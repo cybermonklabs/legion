@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The conflict worker fetches the commits of the requests waiting on its fetch lock
+  together with its own, so a worker that holds none of a base's commits runs fewer
+  git fetches over a merge-window pass than it has requests.
+  Each request keeps its own answer and its own error.
+time: 2026-12-26T05:10:43Z
+custom:
+  Issue: INFRA-9656

@@ -66,6 +66,9 @@ var keepFetchedRefs = 1024
 type repository struct {
 	gitSpace         func() error
 	fetch            sync.Mutex
+	wantMu           sync.Mutex
+	wantCalls        int64
+	wanted           map[int64][]string
 	objects          sync.RWMutex
 	work             atomic.Int64
 	maintainAt       atomic.Int64
@@ -360,7 +363,43 @@ func (r *repository) recordHaveCommit(sha string) {
 	r.haveCommits[sha] = true
 }
 
+func (r *repository) wantCommits(shas []string) int64 {
+	r.wantMu.Lock()
+	defer r.wantMu.Unlock()
+	if r.wanted == nil {
+		r.wanted = make(map[int64][]string)
+	}
+	r.wantCalls++
+	r.wanted[r.wantCalls] = shas
+	return r.wantCalls
+}
+
+func (r *repository) dropCommits(call int64) {
+	r.wantMu.Lock()
+	defer r.wantMu.Unlock()
+	delete(r.wanted, call)
+}
+
+func (r *repository) commitsWantedBesides(call int64) []string {
+	r.wantMu.Lock()
+	defer r.wantMu.Unlock()
+	calls := make([]int64, 0, len(r.wanted))
+	for other := range r.wanted {
+		if other != call {
+			calls = append(calls, other)
+		}
+	}
+	slices.Sort(calls)
+	var shas []string
+	for _, other := range calls {
+		shas = append(shas, r.wanted[other]...)
+	}
+	return shas
+}
+
 func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string) (bool, error) {
+	call := r.wantCommits(shas)
+	defer r.dropCommits(call)
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
 	if r.gitSpace != nil {
@@ -382,9 +421,9 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 	}
 	var unknown []string
 	var seen map[string]bool
-	for _, sha := range shas {
+	want := func(sha string) {
 		if sha == "" || r.haveCommits[sha] || seen[sha] {
-			continue
+			return
 		}
 		if seen == nil {
 			seen = make(map[string]bool, len(shas))
@@ -392,8 +431,21 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 		seen[sha] = true
 		unknown = append(unknown, sha)
 	}
+	for _, sha := range shas {
+		want(sha)
+	}
 	if len(unknown) == 0 {
 		return false, nil
+	}
+	own := len(unknown)
+	format := r.objectFormat()
+	for _, sha := range r.commitsWantedBesides(call) {
+		if len(unknown) >= keepFetchedRefs {
+			break
+		}
+		if objectFormatOf(sha) == format {
+			want(sha)
+		}
 	}
 
 	g := gitRunner{repo: r, dir: r.dir, via: via}
@@ -405,8 +457,16 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 		stdin.WriteString("^{commit}\n")
 	}
 
-	var refspecs []string
-	var toFetch []string
+	var refspecs, toFetch, waitingSpecs, waitingFetch []string
+	missing := func(i int, sha string) {
+		if i < own {
+			refspecs = append(refspecs, sha+":"+stamp+sha)
+			toFetch = append(toFetch, sha)
+			return
+		}
+		waitingSpecs = append(waitingSpecs, sha+":"+stamp+sha)
+		waitingFetch = append(waitingFetch, sha)
+	}
 	out, err := g.execute(ctx, stdin.Bytes(), false, "cat-file", "--batch-check=%(objecttype)")
 	if err == nil {
 		trimmed := strings.TrimSuffix(string(out), "\n")
@@ -419,8 +479,7 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 				if strings.TrimSpace(lines[i]) == "commit" {
 					r.recordHaveCommit(sha)
 				} else {
-					refspecs = append(refspecs, sha+":"+stamp+sha)
-					toFetch = append(toFetch, sha)
+					missing(i, sha)
 				}
 			}
 		} else {
@@ -431,13 +490,12 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		for _, sha := range unknown {
+		for i, sha := range unknown {
 			if _, checkErr := g.local(ctx, "cat-file", "-e", "--", sha+"^{commit}"); checkErr != nil {
 				if ctx.Err() != nil {
 					return false, ctx.Err()
 				}
-				refspecs = append(refspecs, sha+":"+stamp+sha)
-				toFetch = append(toFetch, sha)
+				missing(i, sha)
 			} else {
 				r.recordHaveCommit(sha)
 			}
@@ -446,9 +504,24 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 	if len(refspecs) == 0 {
 		return false, nil
 	}
-	_, err = g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--", "origin"}, refspecs...)...)
+	fetch := func(alsoFor []string) error {
+		args := make([]string, 0, 6+len(refspecs)+len(alsoFor))
+		args = append(args, "fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--", "origin")
+		args = append(args, refspecs...)
+		args = append(args, alsoFor...)
+		_, err := g.run(ctx, nil, args...)
+		return err
+	}
+	err = fetch(waitingSpecs)
+	if err != nil && len(waitingSpecs) > 0 && ctx.Err() == nil {
+		waitingFetch = nil
+		err = fetch(nil)
+	}
 	if err == nil {
 		for _, sha := range toFetch {
+			r.recordHaveCommit(sha)
+		}
+		for _, sha := range waitingFetch {
 			r.recordHaveCommit(sha)
 		}
 	}

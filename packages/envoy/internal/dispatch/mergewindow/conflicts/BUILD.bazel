@@ -22,6 +22,7 @@ go_test(
         "client_proxy_redaction_test.go",
         "client_redaction_boundary_test.go",
         "export_test.go",
+        "fetch_queue_test.go",
         "gitrepo_argv_test.go",
         "main_test.go",
         "maintain_test.go",

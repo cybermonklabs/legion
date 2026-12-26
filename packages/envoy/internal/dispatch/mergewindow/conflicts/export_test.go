@@ -193,6 +193,30 @@ func HoldFetch(t testing.TB, h http.Handler, repo string) func() {
 	return release
 }
 
+// CommitsWanted answers the commits the calls inside fetchMissing want, which are the commits of
+// the requests waiting on the fetch lock while a test holds it (HoldFetch).
+func CommitsWanted(t testing.TB, h http.Handler, repo string) []string {
+	t.Helper()
+	r, err := heldRepository(h, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.commitsWantedBesides(0)
+}
+
+// WantCommits records shas as a call of fetchMissing waiting on the fetch lock records them, and
+// drops them when the test ends, so a test gives the next call commits to fetch for a waiting one
+// without a request of its own, whose turn at the lock it could not order.
+func WantCommits(t testing.TB, h http.Handler, repo string, shas ...string) {
+	t.Helper()
+	r, err := heldRepository(h, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := r.wantCommits(shas)
+	t.Cleanup(func() { r.dropCommits(call) })
+}
+
 func RollCount(weights []int64) int { return rollCount(weights) }
 
 func sumRepos(h http.Handler, count func(*repository) int64) int64 {
