@@ -63,3 +63,34 @@ func TestStatementsSplitsAtTheSemicolonsOutsideQuotesAndComments(t *testing.T) {
 		}
 	}
 }
+
+func TestMisplacedMarkerDistinguishesHeaderLinesFromLiteralText(t *testing.T) {
+	t.Parallel()
+	const header = "-- pgmigrate:baseline\r\n-- pgmigrate:from a\r\n-- pgmigrate:release b\r\n-- pgmigrate:covers c\r\n"
+	for name, tc := range map[string]struct {
+		sql  string
+		want string
+	}{
+		"no directive":               {"select 1;", ""},
+		"header alone":               {header, ""},
+		"body without directives":    {header + "select 1;", ""},
+		"first line after header":    {header + "-- pgmigrate:release a\r\nselect 1;", "line 5: -- pgmigrate:release is read only in a baseline's header"},
+		"nontransactional in header": {"-- pgmigrate:baseline\r\n-- pgmigrate:non-transactional\r\n", "line 2: the -- pgmigrate:non-transactional marker is read on the first line alone"},
+		"inside a dollar body":       {header + "do $$\n-- pgmigrate:covers a\n$$;", ""},
+		"inside a continued string":  {header + "select 'a'\n-- pgmigrate:release a\n'b';", ""},
+		"upper case":                 {header + "-- PGMIGRATE:release a\nselect 1;", ""},
+		"longer directive name":      {header + "-- pgmigrate:release_extra a\nselect 1;", ""},
+		"tab after directive name":   {header + "-- pgmigrate:release\ta\nselect 1;", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := misplacedMarker("0001_test.up.sql", tc.sql, 4)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("misplacedMarker: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("misplacedMarker = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

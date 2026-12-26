@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"testing"
@@ -8,21 +9,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const judgingShares = 4
+var judgingShares = flag.Int("judging-shares", 1, "number of judging targets sharing the added migrations")
 
 // TestTheAddedMigrationsKeepTheirLocksInBounds is the job: it judges each forward migration that
 // the change adds to the staged base.
 func TestTheAddedMigrationsKeepTheirLocksInBounds(t *testing.T) {
-	for share := range judgingShares {
+	for share := range *judgingShares {
 		t.Run(fmt.Sprintf("share_%d", share+1), func(t *testing.T) {
 			ch, err := readChange(changeBase(t), store.Migrations())
 			if err != nil {
 				t.Fatal(err)
 			}
-			c := &checker{out: os.Stdout, share: share, shares: judgingShares}
+			c := &checker{out: os.Stdout, share: share, shares: *judgingShares}
 			if share < len(ch.Added) {
 				c = testChecker(t, os.Stdout)
-				c.share, c.shares = share, judgingShares
+				c.share, c.shares = share, *judgingShares
 			}
 			passed, err := c.judgeChange(judgingContext(t), ch)
 			switch {

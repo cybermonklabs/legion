@@ -300,6 +300,54 @@ func TestTheStatementsHookAnswersOneRequestsRelations(t *testing.T) {
 			t.Errorf("request_keys holds %d rows after two keyed calls of the hook, and %d before: a key kept an answer", after, before)
 		}
 	})
+
+	t.Run("nonempty_inbox_timeout_save_stays_precise", func(t *testing.T) {
+		issue, _ := rig.created(t, "/api/v1/issues", map[string]any{"project": "PAGE", "title": "Nonempty Inbox"})["key"].(string)
+		if issue == "" {
+			t.Fatal("the issue's create answered no key")
+		}
+		ask, _ := rig.created(t, "/api/v1/issues/"+issue+"/asks", map[string]any{
+			"question": "Does the Inbox backlink timeout wrapper keep relation attribution exact?",
+			"asked_of": statementsPerson,
+		})["id"].(string)
+		if ask == "" {
+			t.Fatal("the ask's create answered no id")
+		}
+		reply, _ := rig.created(t, "/api/v1/issues/"+issue+"/comments", map[string]any{
+			"ask_id": ask,
+			"body":   "Initial reply.",
+		})["id"].(string)
+		if reply == "" {
+			t.Fatal("the reply's create answered no id")
+		}
+		unseen := "Unseen Inbox reply: **" + rand.Text() + "**"
+		if _, err := rig.database.Pool.Exec(context.Background(), `update comments set body = $2 where id = $1::uuid`, reply, unseen); err != nil {
+			t.Fatalf("update the ask reply: %v", err)
+		}
+		cold := rig.replay(t, replayOf("/api/v1/inbox"), http.Header{"Dispatch-Trees": {"1"}})
+		warm := rig.replay(t, replayOf("/api/v1/inbox"), http.Header{"Dispatch-Trees": {"1"}})
+		for _, row := range []struct {
+			phase  string
+			answer statementsAnswer
+		}{{"cold", cold}, {"warm", warm}} {
+			requireRelations(t, row.phase+" GET /api/v1/inbox", row.answer, "asks", "backlink_counts", "issues")
+			if len(row.answer.Reasons) != 0 {
+				t.Errorf("%s GET /api/v1/inbox fell back to every table: %v", row.phase, row.answer.Reasons)
+			}
+			for _, wanted := range []string{store.SaveStatementTimeout, store.RestoreStatementTimeout} {
+				if _, found := statementWith(row.answer.Statements, wanted); !found {
+					t.Errorf("%s GET /api/v1/inbox sent no %q; statements:\n%s", row.phase, wanted, strings.Join(row.answer.Statements, "\n"))
+				}
+			}
+		}
+		requireRelations(t, "cold GET /api/v1/inbox", cold, "text_trees")
+		if _, found := statementWith(cold.Statements, "from text_trees"); !found {
+			t.Errorf("cold GET /api/v1/inbox made no text_trees SELECT:\n%s", strings.Join(cold.Statements, "\n"))
+		}
+		if statement, found := statementWith(warm.Statements, "from text_trees"); found {
+			t.Errorf("warm GET /api/v1/inbox still queried text_trees: %q", statement)
+		}
+	})
 }
 
 // The hook's replay authenticates as the replayed request does, and records what that costs: a

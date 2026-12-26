@@ -283,18 +283,24 @@ A run in CI that stages no base fails.
 An empty PostgreSQL 18 database gets the base's schema as a fresh database does, through `MigrateSet`: the base's baseline, then each file that the baseline does not cover, in the runner's order.
 The log names each base file as applied or covered, and the job judges none of their locks.
 Then it applies the added migrations before a judged one, which makes that one's starting schema and stands for no verdict.
+Starting-schema setup batches the intervening migrations through the ordinary runner between the targets' before-migration snapshots.
+Each batch shares one production retry budget; each added baseline has boundaries before and after it, so it cannot hide an earlier migration's setup.
+All starting schemas are built before any migration is judged, and a failed batch preserves the child's error and leaves later migrations unjudged.
 An added baseline is recorded and not judged, since its statements run on no database that records a version.
 The four rules bind every other added migration.
 
 **Sessions hold every existing table that the migration touches.**
 Whether a release uses a table is not asked: a release builds table names at run time, so no reading of its source can rule one out.
 The typed reader (`StatementLocks` in `internal/pgmigrate`) gives the tables, through views, called functions, triggers, column defaults, foreign keys, inheritance and owned sequences, and the locks of a first run with no session add any it missed.
+It follows the applicable replacement function body, executable defaults and triggers, and catalog operator, cast, constraint and rewrite expressions.
+An ordinary view contributes its physical row targets; a materialized view reads its stored rows unless it is refreshed.
 SQL that the reader cannot resolve, such as a dynamic `execute`, touches every table and leaves its lock bound unknown, so it fails.
 A table that the migration creates gets no session.
 Each table gets two runs, each a fresh process of the runner on its own copy of the starting schema:
 in the holder run, a reader holds `ACCESS SHARE` and a writer `ROW EXCLUSIVE` on it until the first attempt is over or its wait and the probes behind it are recorded, and in the unheld run nothing holds it.
 In both, a reader and a writer probe run against each lock that the migration waits for or holds.
 A target makes these runs one at a time, because its verdicts time them, and no other test runs beside it on the runner.
+All retry proofs in a target share six slots; they may overlap the timed runs, which share one whole-run mutex.
 
 Each migration gets five verdicts for the four rules, since the read bound has two:
 
@@ -304,6 +310,7 @@ Each migration gets five verdicts for the four rules, since the read bound has t
   `//packages/dispatch:e2e_every_page_tables` replays every request that the web shell makes on every page, and fails, naming the request and the table, where one reads a table that the list lacks.
 
 - `read-probe`: no reader waits longer than the request's lock bound plus 500 ms.
+  If the observations cannot distinguish requests on the same table with different bounds, a reader wait above 500 ms fails with unresolved attribution rather than borrowing one request's bound.
 
 - `hold-timer`: no lock that blocks a release's reads or writes is held more than 500 ms from its grant to the end of its transaction, each batch of a fill on its own.
   The job reads `pg_locks` every 10 ms and judges the upper bound, from the last reading that saw no grant.
@@ -311,6 +318,7 @@ Each migration gets five verdicts for the four rules, since the read bound has t
 - `write-bound`: no request that blocks writers runs under a lock bound that is unknown, zero or above 500 ms, and no writer waits past 500 ms.
 
 A request's lock bound is the last `set` or `set local` of `lock_timeout` before its statement, else the runner's 5 s (`pgmigrate.LockTimeout`), or the 5 min of a concurrent index build or drop (`pgmigrate.IndexBuildLockTimeout`).
+`ROLLBACK TO SAVEPOINT` restores the bound and definitions that were in force at that savepoint.
 Any other statement that can change `lock_timeout`, such as `set_config`, `reset` or `discard`, leaves the bound unknown.
 A later `set` restores a known bound only where relation resolution stays known; `reset all`, `discard` and changes to resolution settings keep subsequent relation requests unknown.
 A failure names the migration, the table, the lock mode, the rule and the remedy: `set local lock_timeout = '500ms'` before the statement for `write-bound`, and one transaction per table, or a table of its own, for the others.
@@ -324,12 +332,14 @@ Every other reading stays on the table, so a compliant drop can in a rare case b
 A holder blocks the migration through at least three attempts and every further one that the run's retry budget allows, until the runner refuses another, exits non-zero and leaves no row of the version.
 A transactional migration leaves its schema unchanged; a concurrent build can leave a partial index for the fresh process to repair, and a concurrent drop of an existing index keeps its original target present, possibly INVALID.
 Then the holder ends, and a fresh process under production's settings completes on that same database.
+If a concurrent `IF NOT EXISTS` build finds an existing valid index of its own name on its target table, the proof holds a conflicting lock on that table and checks that the original index identity, definition and validity survive both children.
 The holder is the reader and the writer where they block the migration, a lock on the index's `pg_class` row for an index rename, or a session with `ACCESS EXCLUSIVE` on another relation that it touches.
-Only this proof's first process leaves production's settings, through `MigrateOptions` of its one `MigrateSet` call.
+Only the retry proof's first process uses its invocation's `MigrateOptions` to shorten the concurrent-index bound and retry budget.
 Its budget is three times the migration's longest lock bound plus 10 s, and at least 25 s, in place of the 3 min of `pgmigrate.LockTimeoutRetryBudget`; a concurrent index operation waits under 1 s in it.
 A migration with a `lock_timeout` above 10 s, of 0, or that the reader cannot tell fails before the proof, since three attempts at it need not fit CI's 60 s for one test.
 A cancelled run, a watchdog's end and a failed observer prove nothing.
 No target runs the proof under production's budget: `DISPATCH_MIGRATION_LOCKS_PRODUCTION_BUDGET=1` with `go test -run` does.
+The timeout-off control separately gives its child store a test-only transactional lock bound; normal judging and restart children keep production's bound.
 
 A target that its deadline ends has failed, and its log says `NOT JUDGED` for each migration that it did not finish; split the change.
 

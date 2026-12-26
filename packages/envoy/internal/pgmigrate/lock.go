@@ -137,12 +137,6 @@ func (l Locking) timeoutRefusal() error {
 	return fmt.Errorf("%w; its %s is %v: Postgres takes lock_timeout in whole milliseconds, reads 0 as no bound at all and refuses one above %d ms", errUnpinnableTimeout, name, refused, maxLockTimeout.Milliseconds())
 }
 
-// statementTimeoutRefusal is why Postgres cannot take m's StatementTimeout as statement_timeout,
-// nil where it is zero (no declaration) or a whole number of milliseconds from 1 to 2147483647
-// (maxLockTimeout). Exec and ExecNonTransactional return it before pinning the transaction or the
-// session, so a Migration built in Go with a bound Postgres cannot take is refused as Load refuses
-// one in a file (statementTimeoutDeclaration), and never runs under 0ms (no bound) or a rounded
-// bound.
 func (m Migration) statementTimeoutRefusal() error {
 	if pinnable(m.StatementTimeout) {
 		return nil
@@ -265,8 +259,6 @@ const LockTimeoutRetryBudget = 3 * time.Minute
 const deadlineCancelTimeout = 1 * time.Second
 
 const deadlineInterval = 100 * time.Millisecond
-
-const deadlineCleanup = deadlineCancelTimeout + watchCloseTimeout + LockTimeout + diagnosisCleanupTimeout
 
 var errNegativeRetryBudget = errors.New("a Locking's RetryBudget is zero, for LockTimeoutRetryBudget, or positive")
 

@@ -62,6 +62,7 @@ func TestTheBaseSchemaIsTheBasesFilesInTheRunnersOrder(t *testing.T) {
 	var out bytes.Buffer
 	c := testChecker(t, &out)
 	template, err := c.buildBase(ctx, ch.Base, ch.BaseMigrations)
+	t.Logf("base setup:\n%s", out.String())
 	if err != nil {
 		t.Fatalf("build the base: %v\n%s", err, out.String())
 	}
@@ -114,11 +115,31 @@ func TestTheBaseSchemaIsTheBasesFilesInTheRunnersOrder(t *testing.T) {
 // each is judged under all five verdicts, on the schema that the base and the ones before it make.
 // The base's own ACCESS EXCLUSIVE on messages, a table every page reads, fails nothing.
 func TestEachAddedMigrationIsJudgedAndNoBaseMigrationIs(t *testing.T) {
-	t.Parallel()
-	var out bytes.Buffer
+	var out logtest.Buffer
 	c := testChecker(t, &out)
-	passed, err := c.judgeChange(judgingContext(t), fixtureChange(t, twoAddedMigrations...))
+	ctx, cancel := context.WithCancel(judgingContext(t))
+	t.Cleanup(cancel)
+	ch := fixtureChange(t, twoAddedMigrations...)
+	done := make(chan struct{})
+	var passed bool
+	var err error
+	go func() {
+		passed, err = c.judgeChange(ctx, ch)
+		close(done)
+		out.Notify()
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		if t.Failed() {
+			t.Logf("judging ended: passed %t, error %v\n%s", passed, err, out.String())
+		}
+	})
+	awaitRetryProof(t, &out, "gadgets", done)
+	t.Parallel()
+	<-done
 	output := out.String()
+	t.Logf("report:\n%s", output)
 	if err != nil || !passed {
 		t.Fatalf("the check passed %t (%v), want true:\n%s", passed, err, output)
 	}
@@ -199,6 +220,7 @@ func TestAnAddedBaselineIsRecordedNotJudged(t *testing.T) {
 		after, "create table after_baseline (id bigint);\n",
 	)))
 	output := out.String()
+	t.Logf("baseline report:\n%s", output)
 	if err != nil || !passed {
 		t.Fatalf("the check passed %t (%v), want true: a baseline's statements run on no database that records a version:\n%s", passed, err, output)
 	}

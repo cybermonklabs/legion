@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -210,12 +211,27 @@ func testChecker(t *testing.T, out io.Writer) *checker {
 	return checkerOn(t, s, out)
 }
 
+type addedJudging struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	checker *checker
+	judging *judging
+	applied string
+	out     logtest.Buffer
+}
+
 func judgeAdded(t *testing.T, file, sql, setupSQL string) (migrationResult, *checker, string, pgmigrate.Migration) {
 	t.Helper()
-	ctx := judgingContext(t)
+	return startAdded(t, file, sql, setupSQL).finish(t)
+}
+
+func startAdded(t *testing.T, file, sql, setupSQL string) *addedJudging {
+	t.Helper()
+	ctx, cancel := context.WithCancel(judgingContext(t))
+	t.Cleanup(cancel)
 	shared := fixtureBase.of(t, func() fstest.MapFS { return setOf(baseFiles) })
-	var out bytes.Buffer
-	c := checkerOn(t, shared.server, &out)
+	a := &addedJudging{ctx: ctx, cancel: cancel}
+	c := checkerOn(t, shared.server, &a.out)
 	template, applied := shared.server.nextName("t"), shared.server.nextName("t")
 	m, dir := addedSet(t, c, "set", shared.set, file, sql)
 	t.Cleanup(func() {
@@ -236,11 +252,57 @@ func judgeAdded(t *testing.T, file, sql, setupSQL string) (migrationResult, *che
 		t.Fatalf("apply %s once: %v %s", file, err, run.Error)
 	}
 	tg := &target{Migration: m, Set: dir, Template: template}
-	result := c.judgeMigration(ctx, tg)
+	a.checker, a.judging, a.applied = c, c.startJudging(ctx, tg), applied
+	t.Cleanup(func() {
+		cancel()
+		a.judging.proving.Wait()
+		if t.Failed() {
+			t.Logf("judging %s: failures %v\n%s", file, a.judging.facts.Failures, a.out.String())
+		}
+	})
+	return a
+}
+
+func (a *addedJudging) awaitProof(t *testing.T, relation string) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		a.judging.proving.Wait()
+		close(done)
+		a.out.Notify()
+	}()
+	t.Cleanup(func() {
+		a.cancel()
+		<-done
+	})
+	awaitRetryProof(t, &a.out, relation, done)
+}
+
+func awaitRetryProof(t *testing.T, out *logtest.Buffer, relation string, done <-chan struct{}) {
+	t.Helper()
+	want := "run stages retry proof " + relation + ": FILE_COPY "
+	output := testwait.UntilChanged(t, "the retry proof on "+relation+" to acquire its slot", func() (string, bool, <-chan struct{}) {
+		output, changed := out.Snapshot()
+		select {
+		case <-done:
+			return out.String(), true, nil
+		default:
+			return output, strings.Contains(output, want), changed
+		}
+	})
+	if !strings.Contains(output, want) {
+		t.Errorf("judging ended before the retry proof on %s acquired its slot:\n%s", relation, output)
+	}
+}
+
+func (a *addedJudging) finish(t *testing.T) (migrationResult, *checker, string, pgmigrate.Migration) {
+	t.Helper()
+	a.checker.runTables(a.ctx, a.judging)
+	result := a.judging.finish()
 	var report bytes.Buffer
 	result.Report.write(&report)
 	t.Logf("report:\n%s", report.String())
-	return result, c, applied, m
+	return result, a.checker, a.applied, a.judging.target.Migration
 }
 
 func execOn(t *testing.T, c *checker, database, sql string) {

@@ -384,7 +384,6 @@ func (s *replaySocketServing) close() {
 }
 
 func statementRelations(ctx context.Context, q pgmigrate.Querier, statements []string) ([]string, []string, error) {
-	resolver := pgmigrate.NewRelationResolver(q)
 	relations, reasons := []string{}, []string{}
 	read := map[string]bool{}
 	for _, statement := range statements {
@@ -392,7 +391,7 @@ func statementRelations(ctx context.Context, q pgmigrate.Querier, statements []s
 			continue
 		}
 		read[statement] = true
-		reading, err := resolver.RelationsRead(ctx, statement)
+		reading, err := pgmigrate.RelationsRead(ctx, q, statement)
 		if err != nil {
 			return nil, nil, fmt.Errorf("read the relations of the replayed statement %q: %w", clipStatement(statement), err)
 		}
