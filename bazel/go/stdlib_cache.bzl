@@ -1,4 +1,4 @@
-"""Build the pinned Go standard library for tests that compile temporary modules."""
+"""Build pinned Go caches for temporary modules, including trimmed test dependencies."""
 
 _BUILD = """set -euo pipefail
 goroot=$1
@@ -18,6 +18,7 @@ done < "$files" | (cd "$goroot" && xargs -0 -r cp -L --reflink=auto --parents -t
 cd "$tmp"
 export HOME="$tmp" GOROOT="$tmp/sdk" GOCACHE="$out" GOPATH="$tmp/gopath" GOMODCACHE="$tmp/modules"
 "$GOROOT/bin/go" build std
+"$GOROOT/bin/go" build -trimpath testing testing/internal/testdeps
 # The source replay case runs Go with -trimpath from a materialized registry.
 cp -L "$source" .
 "$GOROOT/bin/go" run -trimpath -exec /bin/true "${source##*/}"
