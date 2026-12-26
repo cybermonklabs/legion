@@ -255,6 +255,23 @@ def _reference_coverage(findings, compared, references):
                      label=target["label"])
 
 
+def _writer_problems(findings, compared, document, kind):
+    """Each target of this run whose reports came from another writer than the inventory's did.
+    Bazel writes a report only where the test wrote none, so the two runs did not report the same
+    thing, whatever names their reports hold."""
+    rows = {row["label"]: row for row in document.get("targets", ())}
+    for target, _ in compared:
+        row = rows.get(target["label"])
+        if row is None or not target.get("writer"):
+            continue
+        found = row.get("writers")
+        if found != [target["writer"]]:
+            _finding(findings, f"{kind}-writer",
+                     f"the inventory expects the report {target['writer']} writes and this run's "
+                     f"came from {', '.join(found) if found else 'no writer it names'}",
+                     run=document.get("run"), label=target["label"])
+
+
 def _inventory_problems(findings, inventory, observed, *, subset):
     """What the inventory does not say about itself: each item it could not read, the commit it
     is of, what a target selection left out of it, and the run its evidence came from."""
@@ -365,6 +382,7 @@ def compare(inventory, observations, *, require_uncached=False, references=(), s
     known |= {row["label"] for row in inventory.get("excluded") or ()}
     for reference in references:
         _against_reference(findings, expected, known, reference)
+        _writer_problems(findings, compared, reference, "reference")
 
     if not observations:
         _finding(findings, "observation-unknown", "no observation file was given")
@@ -372,6 +390,7 @@ def compare(inventory, observations, *, require_uncached=False, references=(), s
     for observation in observations:
         run = observation.get("run")
         _document_problems(findings, observation, "observation", commit)
+        _writer_problems(findings, compared, observation, "observation")
         observed_targets = {entry["label"]: entry for entry in observation.get("targets", [])}
         for label in sorted(set(observed_targets) - known):
             _finding(findings, "unexpected-target",

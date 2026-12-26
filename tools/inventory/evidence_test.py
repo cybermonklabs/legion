@@ -824,5 +824,71 @@ class ObserveTests(unittest.TestCase):
                          if "the gatherer of this run" in line])
 
 
+BAZEL_WROTE = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="{name}" tests="1" failures="0" errors="0">
+    <testcase name="{name}" status="run" duration="0" time="0"></testcase>
+      <system-out>
+Generated test.log (if the file is not UTF-8, then this may be unreadable):
+<![CDATA[Executing tests from //p:shell_test
+]]>
+      </system-out>
+  </testsuite>
+</testsuites>
+"""
+
+TEST_WROTE = """<testsuites>
+	<testsuite errors="0" failures="0" skipped="0" tests="2" time="12.782" name="github.com/sjawhar/legion/daemon/internal/daemon.TestComposedWorkflowsLive" timestamp="2026-12-26T21:01:03.281Z">
+		<testcase classname="daemon" name="TestComposedWorkflowsLive" time="12.780"></testcase>
+		<testcase classname="daemon" name="TestComposedWorkflowsLive/readers" time="12.780"></testcase>
+	</testsuite>
+</testsuites>
+"""
+
+
+class ReportWriterTests(unittest.TestCase):
+    """Who wrote a report: Bazel, where the test wrote none, or the test. The two shapes are cut
+    from reports real runs left on this machine."""
+
+    def writer(self, text):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "test.xml"
+            path.write_text(text)
+            return evidence.report_writer(path)
+
+    def test_bazels_own_report_is_bazels(self):
+        self.assertEqual(self.writer(BAZEL_WROTE.format(name="p/shell_test")), "bazel")
+
+    def test_a_report_the_test_wrote_is_the_tests(self):
+        self.assertEqual(self.writer(TEST_WROTE), "test")
+
+    def test_a_go_report_of_one_case_is_the_tests(self):
+        """One case and one suite is not enough: the case of Bazel's own report carries the run
+        status of the whole test and no class name, and a converter's does neither."""
+        self.assertEqual(self.writer(
+            '<testsuites><testsuite name="p" tests="1">'
+            '<testcase classname="p" name="TestA" time="1"/></testsuite></testsuites>'), "test")
+
+
+class RecordedRunTests(unittest.TestCase):
+    """A run that records what its Go tests execute passes `--//bazel/go:record`, under which
+    every Go package compiles a rewritten copy of each of its own sources: no test file is left
+    out and no test is added (`bazel/go/record.bzl`), so the set of tests is the set without it.
+    Any other setting of that package stays UNKNOWN."""
+
+    def test_the_recorder_setting_leaves_the_tests_alone(self):
+        for word in ("--//bazel/go:record=true", "--@@//bazel/go:record=true",
+                     "--//bazel/go:record"):
+            with self.subTest(word=word):
+                options, unknown = evidence.read_options([word])
+                self.assertEqual((options, unknown), ([], []))
+
+    def test_another_setting_of_the_same_package_is_unknown(self):
+        options, unknown = evidence.read_options(["--//bazel/go:recorder=true"])
+        self.assertEqual(options, [])
+        self.assertEqual(len(unknown), 1)
+        self.assertIn("--//bazel/go:recorder", unknown[0])
+
+
 if __name__ == "__main__":
     unittest.main()

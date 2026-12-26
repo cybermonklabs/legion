@@ -40,10 +40,14 @@ LEAVES_TESTS_ALONE = re.compile(
     r"target_pattern_file|build_tests_only|build_tag_filters|test_tag_filters|test_size_filters|"
     r"skip_incompatible_explicit_targets"
     r")(=|$)")
-# The Starlark settings of `.bazelrc` that leave the tests of a target alone. Any other is
-# UNKNOWN: `--@rules_go//go/config:tags` decides which test files compile at all.
+# The Starlark settings that leave the tests of a target alone: two of `.bazelrc`, and
+# `//bazel/go:record`, under which every Go package compiles a rewritten copy of each of its own
+# sources and one generated registration file (`bazel/go/record.bzl`), so no test file is left out
+# and no test is added. Any other is UNKNOWN: `--@rules_go//go/config:tags` decides which test
+# files compile at all.
 SETTINGS_LEAVE_TESTS_ALONE = re.compile(
-    r"^--@@?(rules_itest\+?//:allow_configuring_tmpdir|rules_go\+?//go/config:gc_linkopts)(=|$)")
+    r"^--(@@?(rules_itest\+?//:allow_configuring_tmpdir|rules_go\+?//go/config:gc_linkopts)|"
+    r"(@@?)?//bazel/go:record)(=|$)")
 # An option that sets a variable is judged by the variable. `--action_env` reaches a test action
 # as `--test_env` does; `--repo_env` reaches repository rules alone, so any variable of it is known.
 ENV_OPTIONS = ("--test_env", "--action_env", "--repo_env")
@@ -179,6 +183,21 @@ def read_report(path, directory=None):
             raise Incomplete(f"{path}: a Bun report whose runner's directory nothing names")
         return _bun_results(root, path, directory)
     return _go_results(root, path)
+
+
+def report_writer(path):
+    """`bazel` where Bazel wrote the report because the test wrote none, `test` where the test
+    wrote its own. Bazel's (`tools/test/generate-xml.sh`) is one suite of one case, the two named
+    alike after the file it ran, with a run status and no class name. The shape decides and never
+    the name, so a Bazel report whose case name is not the file Bazel ran is read as Bazel's and
+    refused by its reader for the name."""
+    root = _tree(path)
+    suites, cases = list(root.iter("testsuite")), list(root.iter("testcase"))
+    if (len(suites) == 1 and len(cases) == 1 and cases[0].get("status") == "run"
+            and cases[0].get("classname") is None
+            and suites[0].get("name") == cases[0].get("name")):
+        return "bazel"
+    return "test"
 
 
 def _normalise_label(label):
@@ -518,6 +537,8 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
     A result names the attempt it came from so that a comparison can tell a retry from a second
     report of one attempt. The run names the commit it tested, the configuration it ran in and
     its role, which a later reader cannot derive: reference, under-test, decision or control.
+    `writers` says who wrote each target's reports, Bazel or the test itself: Bazel writes one
+    only where the test wrote none, so two runs whose writers differ did not report one thing.
 
     `bun_directories` binds a label to the directory its Bun runner runs in, as the plan gives
     it. A Bun report of a label it does not name is UNKNOWN, naming the label: the identity of a
@@ -568,6 +589,7 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
                            "result of it names its attempt")
         tests = []
         read = []
+        writers = set()
         for report_path in found:
             relative = report_path.name
             try:
@@ -588,6 +610,7 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
             try:
                 for name, result in read_report(report_path, directories.get(label)):
                     tests.append({"name": name, "result": result, "attempt": identity})
+                writers.add(report_writer(report_path))
             except Incomplete as error:
                 unknown.append(f"{label}: {error}")
         for attempt in attempts:
@@ -604,6 +627,7 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
             "status": status,
             "cached": cached,
             "runs": runs,
+            "writers": sorted(writers),
             "tests": tests,
         })
     return {

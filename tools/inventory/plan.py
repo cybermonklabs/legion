@@ -5,21 +5,20 @@ The mapping of a public target to its inner Go binary, its variant and its Bun c
 
 A target whose runner enumerates no case of its own is read by the file Bazel runs for it: the
 one case of a report Bazel writes itself is named after that executable. A rule declares its
-executable in its implementation, so no loading-phase query holds it and the entry takes it from
-the configured graph, which `collect.sh` gathers.
+executable in its implementation, so `bazel query` does not hold it, and the entry takes it from
+the configured graph, which `collect.sh` asks with the flags of the run it serves.
 """
 
 from pathlib import Path
 
 from bazel_patterns import path_of
 from casecap import bun_timeouts
-from casecap.go_census import go_binaries, go_inputs, go_request
+from casecap.go_census import GO_BINARIES, go_binaries, go_inputs, go_request
 from casecap.graph import route, runners_of
 
 CI_INNER = "ci-inner"
 MANUAL = "manual"
 SCHEMA = "legion.inventory.plan.v1"
-GO_BINARIES = {"go_test", "go_test_binary"}
 
 
 def public_tests(graph):
@@ -87,7 +86,10 @@ def read_executables(path):
             label, tab, found = line.partition("\t")
             if not label or not tab:
                 raise ValueError(f"{path}: a row is not <label>\\t<executable path>")
-            rows[label.removeprefix("@@").removeprefix("@")] = found
+            label = label.removeprefix("@@").removeprefix("@")
+            if rows.setdefault(label, found) != found:
+                raise ValueError(f"{path}: {label} is given two executables, "
+                                 f"{rows[label]} and {found}")
     return rows
 
 
@@ -107,6 +109,19 @@ def executable_of(label, executables, unknown):
     return found
 
 
+def shards_of(graph, label, unknown):
+    """How many shards the rule asks Bazel to run it in, 0 where it asks for none. Bazel writes a
+    report for each shard, and names the case of each after the shard it ran."""
+    held = graph.rules[label].attrs.get("shard_count")
+    if held is None:
+        return 0
+    if "intValue" not in held:
+        unknown.append(f"{label}: the graph gives its shard_count no one value, so how many "
+                       "reports Bazel writes for it is unread")
+        return 0
+    return max(0, held["intValue"])
+
+
 def entry(graph, label, architecture, files, root, executables=None):
     """One plan entry: the label, its runner and the sections that runner needs."""
     unknown = []
@@ -117,12 +132,13 @@ def entry(graph, label, architecture, files, root, executables=None):
     except (ValueError, KeyError) as error:
         unknown.append(f"{label}: cannot route the target: {error}")
         found["executable"] = executable_of(label, executables, unknown)
+        found["shards"] = shards_of(graph, label, unknown)
         return found
-    if "go" in runners and not go_binaries(graph, chain):
-        # The case-cap tag says the target caps the Go cases it runs; the graph names no Go test
-        # binary in its chain, so it runs none and there is no list of Go tests to enumerate.
-        # What it does report comes from the runner it does have.
-        runners.discard("go")
+    if runners == {"go", "bun"} and not go_binaries(graph, chain):
+        # Its Bun cases run Go programs under the Go case cap, which is what the tag declares.
+        # The graph names no Go test binary of it, so there is no list of Go tests to enumerate,
+        # and its report holds the cases of the runner it does have.
+        runners = {"bun"}
     if runners == {"go", "bun"}:
         found["runner"] = "go+bun"
     elif runners:
@@ -144,6 +160,7 @@ def entry(graph, label, architecture, files, root, executables=None):
             unknown.append(f"{label}: cannot read its Bun command: {error}")
     if found["runner"] == "target":
         found["executable"] = executable_of(label, executables, unknown)
+        found["shards"] = shards_of(graph, label, unknown)
     return found
 
 

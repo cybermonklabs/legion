@@ -17,6 +17,28 @@ def write(path, text):
     path.write_text(text)
 
 
+BAZEL_WROTE = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="{name}" tests="1" failures="0" errors="0">
+    <testcase name="{name}" status="run" duration="0" time="0"></testcase>
+      <system-out>
+Generated test.log (if the file is not UTF-8, then this may be unreadable):
+<![CDATA[Executing tests from //p:shell_test
+]]>
+      </system-out>
+  </testsuite>
+</testsuites>
+"""
+
+TEST_WROTE = """<testsuites>
+	<testsuite errors="0" failures="0" skipped="0" tests="2" time="12.782" name="github.com/sjawhar/legion/daemon/internal/daemon.TestComposedWorkflowsLive" timestamp="2026-12-26T21:01:03.281Z">
+		<testcase classname="daemon" name="TestComposedWorkflowsLive" time="12.780"></testcase>
+		<testcase classname="daemon" name="TestComposedWorkflowsLive/readers" time="12.780"></testcase>
+	</testsuite>
+</testsuites>
+"""
+
+
 def go_xml(cases):
     body = ""
     for name, result in cases:
@@ -223,6 +245,11 @@ class Scene:
     def report(self, label, xml):
         package, name = label[2:].split(":")
         write(self.testlogs / package / name / "test.xml", xml)
+
+    def shard_report(self, label, number, shards, xml):
+        """The report of one shard, where Bazel's test-logs tree holds one for each."""
+        package, name = label[2:].split(":")
+        write(self.testlogs / package / name / f"shard_{number}_of_{shards}" / "test.xml", xml)
 
     def build(self, plan_doc, *, census, cases, bun_rows=None, skips=None, skips_path="skips.sh",
               hand=(), commit="c0ffee", labels=None, unreadable=()):
@@ -1075,38 +1102,110 @@ class BunCompilerDeclarationTests(unittest.TestCase):
 
 
 class HarnessTargetTests(unittest.TestCase):
-    """A harness target's one expected test is the target itself, and the run's report for it is
-    the only evidence that it ran."""
+    """A target whose runner enumerates no case of its own, read by the writer of its report.
 
-    def plan_doc(self):
-        return {"targets": [{"label": "//p:shell_test", "runner": "target", "unknown": []}]}
+    The two reports are cut from reports real runs left: Bazel's own, which it writes where the
+    test wrote none, and one a test wrote.
+    """
 
-    def test_a_harness_target_the_run_reported_is_complete(self):
+    def plan_doc(self, *, executable="p/shell_test", shards=0):
+        return {"targets": [{"label": "//p:shell_test", "runner": "target", "unknown": [],
+                             "executable": executable, "shards": shards}]}
+
+    def built(self, scene, **named):
+        document = scene.build(self.plan_doc(**named), census=[], cases=[])
+        return targets_by_label(document)["//p:shell_test"]
+
+    def test_the_case_of_bazels_own_report_is_the_file_bazel_ran(self):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
-            scene.report("//p:shell_test", go_xml([("//p:shell_test", "pass")]))
-            document = scene.build(self.plan_doc(), census=[], cases=[])
-        target = targets_by_label(document)["//p:shell_test"]
+            scene.report("//p:shell_test", BAZEL_WROTE.format(name="p/shell_test"))
+            target = self.built(scene)
         self.assertEqual(target["status"], "complete", target["unknown"])
-        self.assertEqual(target["tests"],
-                         [{"name": "//p:shell_test", "kind": "target", "evidence": ["run"]}])
+        self.assertEqual(target["writer"], "bazel")
+        self.assertEqual(target["tests"], [{"name": "p/shell_test", "kind": "target",
+                                            "evidence": ["graph", "run"]}])
+
+    def test_a_case_of_bazels_own_report_that_is_another_name_is_unknown(self):
+        """The name comes from the graph and the report must hold it: a report that holds another
+        name is no report of the file Bazel runs for this target."""
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.report("//p:shell_test", BAZEL_WROTE.format(name="p/other_test"))
+            target = self.built(scene)
+        self.assertEqual(target["status"], "unknown")
+        self.assertTrue(any("name its cases differently" in line for line in target["unknown"]),
+                        target["unknown"])
+
+    def test_a_harness_target_whose_file_nothing_names_is_unknown(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.report("//p:shell_test", BAZEL_WROTE.format(name="p/shell_test"))
+            target = self.built(scene, executable=None)
+        self.assertEqual(target["status"], "unknown")
+        self.assertEqual(target["tests"], [])
+        self.assertTrue(any("nothing names the file Bazel runs" in line
+                            for line in target["unknown"]), target["unknown"])
+
+    def test_the_cases_of_a_report_the_test_wrote_come_from_the_run_that_executed_it(self):
+        """Nothing but a run that executed them names these cases, and this run is the evidence
+        run, which `compare` refuses where it is the run under test."""
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.report("//p:shell_test", TEST_WROTE)
+            target = self.built(scene)
+        self.assertEqual(target["status"], "complete", target["unknown"])
+        self.assertEqual(target["writer"], "test")
+        self.assertEqual([test["name"] for test in target["tests"]],
+                         ["TestComposedWorkflowsLive", "TestComposedWorkflowsLive/readers"])
+
+    def test_a_sharded_target_expects_the_case_of_each_shard(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            for number in (1, 2):
+                scene.shard_report("//p:shell_test", number, 2, BAZEL_WROTE.format(
+                    name=f"p/shell_test_shard_{number}/2"))
+            target = self.built(scene, shards=2)
+        self.assertEqual(target["status"], "complete", target["unknown"])
+        self.assertEqual([test["name"] for test in target["tests"]],
+                         ["p/shell_test_shard_1/2", "p/shell_test_shard_2/2"])
+
+    def test_a_shard_whose_report_is_missing_is_unknown(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.shard_report("//p:shell_test", 1, 2, BAZEL_WROTE.format(
+                name="p/shell_test_shard_1/2"))
+            target = self.built(scene, shards=2)
+        self.assertEqual(target["status"], "unknown")
+        self.assertTrue(any("p/shell_test_shard_2/2" in line for line in target["unknown"]),
+                        target["unknown"])
+
+    def test_reports_of_two_writers_in_one_tree_are_unknown(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.shard_report("//p:shell_test", 1, 2, BAZEL_WROTE.format(
+                name="p/shell_test_shard_1/2"))
+            scene.shard_report("//p:shell_test", 2, 2, TEST_WROTE)
+            target = self.built(scene, shards=2)
+        self.assertEqual(target["status"], "unknown")
+        self.assertTrue(any("the test wrote others" in line for line in target["unknown"]),
+                        target["unknown"])
 
     def test_a_harness_target_whose_report_cannot_be_read_expects_nothing(self):
         """The report is the only evidence the target ran, so one that cannot be read leaves no
-        expected test: a target row written anyway would be an expectation with nothing behind it."""
+        expected test: a target row written anyway would be an expectation with nothing behind
+        it."""
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
             scene.report("//p:shell_test", "<?xml version=\"1.0\"?><notatestsuites/>")
-            document = scene.build(self.plan_doc(), census=[], cases=[])
-        target = targets_by_label(document)["//p:shell_test"]
+            target = self.built(scene)
         self.assertEqual(target["tests"], [])
         self.assertEqual(target["status"], "unknown")
 
     def test_a_harness_target_with_no_report_is_unknown(self):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
-            document = scene.build(self.plan_doc(), census=[], cases=[])
-        target = targets_by_label(document)["//p:shell_test"]
+            target = self.built(scene)
         self.assertEqual(target["status"], "unknown")
         self.assertTrue(any("//p:shell_test" in line for line in target["unknown"]))
 

@@ -151,11 +151,40 @@ class PlanTests(unittest.TestCase):
             root = Path(temp)
             (root / "rules.jsonl").write_text(
                 rule("//p:shell_test", "sh_test", srcs=["//p:run.sh"]) + "\n")
+            (root / "executables.tsv").write_text("//p:shell_test\tp/shell_test\n")
             code = cli.main(["plan", "--rules", str(root / "rules.jsonl"), "--root", str(root),
+                             "--executables", str(root / "executables.tsv"),
                              "--out", str(root / "plan.json")])
             document = json.loads((root / "plan.json").read_text())
         self.assertEqual(code, 0)
         self.assertEqual([target["label"] for target in document["targets"]], ["//p:shell_test"])
+        self.assertEqual(document["targets"][0]["executable"], "p/shell_test")
+
+    def test_a_plan_with_no_answer_of_the_configured_graph_is_incomplete(self):
+        """Without it nothing but the run under test names the case of a report Bazel writes."""
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "rules.jsonl").write_text(
+                rule("//p:shell_test", "sh_test", srcs=["//p:run.sh"]) + "\n")
+            code = cli.main(["plan", "--rules", str(root / "rules.jsonl"), "--root", str(root),
+                             "--out", str(root / "plan.json")])
+            document = json.loads((root / "plan.json").read_text())
+        self.assertEqual(code, 2)
+        self.assertIsNone(document["targets"][0]["executable"])
+
+    def test_an_executables_answer_that_cannot_be_read_is_named(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "rules.jsonl").write_text(
+                rule("//p:shell_test", "sh_test", srcs=["//p:run.sh"]) + "\n")
+            (root / "executables.tsv").write_text("//p:shell_test p/shell_test\n")
+            code = cli.main(["plan", "--rules", str(root / "rules.jsonl"), "--root", str(root),
+                             "--executables", str(root / "executables.tsv"),
+                             "--out", str(root / "plan.json")])
+            document = json.loads((root / "plan.json").read_text())
+        self.assertEqual(code, 2)
+        self.assertTrue(any("executables of the configured graph" in line
+                            for line in document["unknown"]), document["unknown"])
 
     def test_a_graph_that_names_no_test_is_incomplete(self):
         with TemporaryDirectory() as temp:
@@ -486,6 +515,147 @@ def required_flags(command):
         if getattr(action, "required", False) and action.option_strings:
             found.add(action.option_strings[0].lstrip("-"))
     return found
+
+
+HARNESS = "//p:shell_test"
+# The two shapes, cut from reports real runs left on this machine: Bazel writes the first where
+# the test wrote none; the test wrote the second.
+BAZEL_WROTE = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="{name}" tests="1" failures="0" errors="0">
+    <testcase name="{name}" status="run" duration="0" time="0"></testcase>
+  </testsuite>
+</testsuites>
+"""
+TEST_WROTE = """<testsuites>
+	<testsuite errors="0" failures="0" skipped="0" tests="{count}" time="12.782" name="d.TestLive">
+{cases}	</testsuite>
+</testsuites>
+"""
+TEST_CASE = '\t\t<testcase classname="daemon" name="{name}" time="1.0"></testcase>\n'
+
+
+def test_wrote(names):
+    return TEST_WROTE.format(count=len(names),
+                             cases="".join(TEST_CASE.format(name=name) for name in names))
+
+
+class HarnessRunTests(unittest.TestCase):
+    """A target whose runner enumerates no case of its own, through build, observe and compare,
+    on each shape of report. Before this rule every such target was refused: the inventory
+    expected the label and the run reported the file Bazel ran, so all 2,585 of them, 60% of the
+    public test targets, were incomplete however complete their run."""
+
+    def tree(self, root, name, report, invocation):
+        """One run's gathered evidence: its report, the invocation its events name beside it, and
+        the events themselves."""
+        where = root / name
+        (where / "testlogs/p/shell_test").mkdir(parents=True)
+        (where / "testlogs/p/shell_test/test.xml").write_text(report)
+        (where / f"testlogs/{evidence.INVOCATION}").write_text(invocation + "\n")
+        words = ["--cache_test_results=0", "--run_under=//bazel/sh:test_path_ci"]
+        events = [
+            {"id": {"started": {}}, "started": {"uuid": invocation}},
+            {"id": {"optionsParsed": {}}, "optionsParsed": {"cmdLine": words}},
+            {"id": {"structuredCommandLine": {"commandLineLabel": "canonical"}},
+             "structuredCommandLine": {"commandLineLabel": "canonical", "sections": [
+                 {"sectionLabel": "command options", "optionList": {"option": [
+                     {"combinedForm": word} for word in words]}}]}},
+            {"id": {"testResult": {"label": HARNESS, "run": 1, "shard": 1, "attempt": 1}},
+             "testResult": {"status": "PASSED", "cachedLocally": False, "testActionOutput": [
+                 {"name": "test.xml", "uri": "file:///out/testlogs/p/shell_test/test.xml"}]}},
+            {"id": {"testSummary": {"label": HARNESS}},
+             "testSummary": {"overallStatus": "PASSED"}},
+        ]
+        (where / "bep.json").write_text(
+            "".join(json.dumps(event) + "\n" for event in events))
+        return where
+
+    def judge(self, root, reference_report, run_report, *, executable="p/shell_test"):
+        """The inventory from the reference run, the observations of both runs, and the verdict
+        of the run under test against them. Returns the exit code of each step."""
+        entry = {"label": HARNESS, "runner": "target", "unknown": [], "shards": 0,
+                 "executable": executable}
+        (root / "plan.json").write_text(json.dumps(
+            {"schema": "legion.inventory.plan.v1", "targets": [entry], "excluded": [],
+             "restricted": [], "unknown": []}))
+        for name in ("census.jsonl", "cases.jsonl"):
+            (root / name).write_text("")
+        (root / "unknown.txt").write_text("")
+        reference = self.tree(root, "ref", reference_report, "ref-1")
+        under = self.tree(root, "under", run_report, "under-1")
+        built = cli.main([
+            "build", "--plan", str(root / "plan.json"), "--root", str(root),
+            "--census", str(root / "census.jsonl"), "--cases", str(root / "cases.jsonl"),
+            "--testlogs", str(reference / "testlogs"), "--bep", str(reference / "bep.json"),
+            "--unreadable", str(root / "unknown.txt"), "--commit", "c0ffee",
+            "--out", str(root / "inventory.json")])
+        watched = []
+        for name, role, run in (("ref", "reference", "ref-run"), ("under", "under-test", "under")):
+            watched.append(cli.main([
+                "observe", "--plan", str(root / "plan.json"),
+                "--bep", str(root / name / "bep.json"),
+                "--testlogs", str(root / name / "testlogs"), "--commit", "c0ffee",
+                "--configuration", CONFIGURATION, "--role", role, "--run-id", run,
+                "--unreadable", str(root / "unknown.txt"),
+                "--out", str(root / f"{name}.json")]))
+        judged = cli.main([
+            "compare", "--inventory", str(root / "inventory.json"),
+            "--reference", str(root / "ref.json"), "--observed", str(root / "under.json"),
+            "--out", str(root / "verdict.json")])
+        return built, watched, judged, json.loads((root / "verdict.json").read_text())
+
+    def test_a_complete_run_of_a_report_bazel_wrote_passes(self):
+        with TemporaryDirectory() as temp:
+            report = BAZEL_WROTE.format(name="p/shell_test")
+            built, watched, judged, verdict = self.judge(Path(temp), report, report)
+        self.assertEqual((built, watched, judged), (0, [0, 0], 0), verdict["findings"])
+        self.assertEqual(verdict["summary"]["tests"], 1)
+
+    def test_a_complete_run_of_a_report_the_test_wrote_passes(self):
+        with TemporaryDirectory() as temp:
+            report = test_wrote(["TestLive", "TestLive/readers"])
+            built, watched, judged, verdict = self.judge(Path(temp), report, report)
+        self.assertEqual((built, watched, judged), (0, [0, 0], 0), verdict["findings"])
+        self.assertEqual(verdict["summary"]["tests"], 2)
+
+    def test_a_case_taken_out_of_the_run_is_refused_though_its_run_passed(self):
+        """The planted run reports one case of the two and exits as the whole one does."""
+        with TemporaryDirectory() as temp:
+            built, watched, judged, verdict = self.judge(
+                Path(temp), test_wrote(["TestLive", "TestLive/readers"]),
+                test_wrote(["TestLive"]))
+        self.assertEqual((built, watched), (0, [0, 0]))
+        self.assertEqual(judged, 2)
+        finding, = [row for row in verdict["findings"] if row["kind"] == "test-not-observed"]
+        self.assertIn("TestLive/readers", finding["detail"])
+
+    def test_a_run_whose_report_came_from_the_other_writer_is_refused(self):
+        """Bazel writes a report only where the test wrote none, so a run whose report the test
+        wrote did not run the thing the reference ran, whatever names it holds."""
+        with TemporaryDirectory() as temp:
+            built, watched, judged, verdict = self.judge(
+                Path(temp), BAZEL_WROTE.format(name="p/shell_test"), test_wrote(["p/shell_test"]))
+        self.assertEqual(built, 0)
+        self.assertEqual(judged, 2)
+        self.assertIn("observation-writer", {row["kind"] for row in verdict["findings"]})
+
+    def test_a_run_whose_report_bazel_wrote_under_another_name_is_refused(self):
+        with TemporaryDirectory() as temp:
+            built, watched, judged, verdict = self.judge(
+                Path(temp), BAZEL_WROTE.format(name="p/shell_test"),
+                BAZEL_WROTE.format(name="p/other_test"))
+        self.assertEqual(built, 0)
+        self.assertEqual(judged, 2)
+        self.assertIn("test-not-observed", {row["kind"] for row in verdict["findings"]})
+
+    def test_a_target_whose_file_nothing_names_does_not_pass(self):
+        with TemporaryDirectory() as temp:
+            report = BAZEL_WROTE.format(name="p/shell_test")
+            built, watched, judged, verdict = self.judge(Path(temp), report, report,
+                                                         executable=None)
+        self.assertEqual(built, 2)
+        self.assertEqual(judged, 2)
 
 
 if __name__ == "__main__":

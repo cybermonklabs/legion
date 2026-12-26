@@ -46,13 +46,16 @@ def graph():
     ])
 
 
+EXECUTABLES = {"//p:shell_test": "p/shell_test", "//p:api_test": "p/api_test"}
+
+
 def by_label(document):
     return {target["label"]: target for target in document["targets"]}
 
 
 class PlanTests(unittest.TestCase):
     def test_classifies_the_go_target_and_reports_its_variant(self):
-        document = plan.plan(graph(), [])
+        document = plan.plan(graph(), [], executables=EXECUTABLES)
         self.assertTrue(plan.complete(document))
         target = by_label(document)["//p:api_test"]
         self.assertEqual(target["runner"], "go")
@@ -63,10 +66,28 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(target["variant"]["Files"], ["p/a_test.go"])
         self.assertEqual(target["variant"]["Tags"], ["integration"])
 
-    def test_a_harness_target_expects_only_itself(self):
-        target = by_label(plan.plan(graph(), []))["//p:shell_test"]
+    def test_a_harness_target_names_the_file_bazel_runs_and_its_shards(self):
+        """The one case of a report Bazel writes is named after that file, so the plan carries
+        it: the alternative is to take the name from the run the inventory judges."""
+        target = by_label(plan.plan(graph(), [], executables=EXECUTABLES))["//p:shell_test"]
         self.assertEqual(target["runner"], "target")
         self.assertNotIn("variant", target)
+        self.assertEqual(target["executable"], "p/shell_test")
+        self.assertEqual(target["shards"], 0)
+        self.assertEqual(target["unknown"], [])
+
+    def test_a_harness_target_nothing_names_the_file_of_is_unknown(self):
+        """Nobody asked the configured graph, and the answer naming no file of it, are two
+        documents, and neither leaves the target's one case named by its own run."""
+        for executables, words in ((None, "nothing gathered the executables"),
+                                   ({}, "name no file Bazel runs")):
+            with self.subTest(executables=executables):
+                document = plan.plan(graph(), [], executables=executables)
+                target = by_label(document)["//p:shell_test"]
+                self.assertFalse(plan.complete(document))
+                self.assertIsNone(target["executable"])
+                self.assertTrue(any(words in line for line in target["unknown"]),
+                                target["unknown"])
 
     def test_excludes_the_inner_and_the_manual_with_their_reasons(self):
         excluded = {item["label"]: item["reason"] for item in plan.plan(graph(), [])["excluded"]}
@@ -150,6 +171,84 @@ class TargetSelectionTests(unittest.TestCase):
         document = plan.plan(graph(), set(), targets=("//p:api_test", "//x:gone_test"))
         self.assertEqual(document["restricted"], ["//p:shell_test"])
         self.assertTrue(any("//x:gone_test" in line for line in document["unknown"]))
+
+
+class ExecutablesTests(unittest.TestCase):
+    """The answer of the configured graph, as collect.sh writes it: one label and the path of the
+    file Bazel runs for it, a tab between them."""
+
+    def read(self, text):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "executables.tsv"
+            path.write_text(text)
+            return plan.read_executables(path)
+
+    def test_it_reads_a_row_of_each_repository_spelling(self):
+        self.assertEqual(self.read("@@//p:shell_test\tp/shell_test\n//p:other\tp/other.sh\n"),
+                         {"//p:shell_test": "p/shell_test", "//p:other": "p/other.sh"})
+
+    def test_a_label_with_no_file_is_no_file_found(self):
+        self.assertEqual(self.read("//p:shell_test\t\n"), {"//p:shell_test": ""})
+        document = plan.plan(graph(), [], executables=self.read("//p:shell_test\t\n"))
+        self.assertFalse(plan.complete(document))
+
+    def test_a_row_that_is_no_row_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.read("//p:shell_test p/shell_test\n")
+
+    def test_two_files_for_one_label_are_refused(self):
+        with self.assertRaises(ValueError):
+            self.read("//p:a\tp/a\n//p:a\tp/a.sh\n")
+
+
+class ShardedHarnessTests(unittest.TestCase):
+    """Bazel writes one report for each shard of a rule that asks for shards, and names the case
+    of each after the shard, so the plan carries the count the rule asks for."""
+
+    def graph(self):
+        return RuleGraph([
+            rule("//p:shard_test", "sh_test", srcs=["//p:run.sh"]).replace(
+                '"stringListValue": []}]',
+                '"stringListValue": []}, {"name": "shard_count", "intValue": 4}]'),
+        ])
+
+    def test_the_plan_carries_the_count_the_rule_asks_for(self):
+        document = plan.plan(self.graph(), [], executables={"//p:shard_test": "p/shard_test"})
+        self.assertEqual(by_label(document)["//p:shard_test"]["shards"], 4)
+        self.assertTrue(plan.complete(document))
+
+
+class RigBesideBunTests(unittest.TestCase):
+    """//packages/pi-legion:bun_test declares the Go case cap because its Bun cases run Go
+    programs under it, and the graph names no Go test binary of it. Its cases are its Bun
+    runner's, and reading it as a Go target left the whole repository's inventory UNKNOWN."""
+
+    def graph(self):
+        """The shape that matters: both case-cap tags, the Bun runner's own command, and no Go
+        test binary in srcs or data. The real target reaches its runner through a service rule,
+        which decides nothing here."""
+        return RuleGraph([
+            rule("//l:bun_test", "sh_test",
+                 args=["$(rlocationpath @bun//:bun)", "--directory", "packages/pi-legion",
+                       "--junit", "--", "bun", "run", "test:main"],
+                 data=["//bazel/go:wrapper.sh"],
+                 tags=["bun-case-cap", "go-case-cap", "bun-runner"]),
+        ])
+
+    def test_a_rig_with_no_go_test_binary_is_a_bun_target(self):
+        with TemporaryDirectory() as temp:
+            location = Path(temp)
+            (location / "packages/pi-legion").mkdir(parents=True)
+            (location / "packages/pi-legion/package.json").write_text(
+                json.dumps({"scripts": {"test:main": "bun test"}}))
+            document = plan.plan(
+                self.graph(), ["packages/pi-legion/package.json",
+                               "packages/pi-legion/src/x.test.ts"], root=location)
+        target = by_label(document)["//l:bun_test"]
+        self.assertEqual(target["unknown"], [])
+        self.assertEqual(target["runner"], "bun")
+        self.assertEqual(target["bun"]["files"], ["packages/pi-legion/src/x.test.ts"])
+        self.assertTrue(plan.complete(document))
 
 
 if __name__ == "__main__":

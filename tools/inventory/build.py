@@ -11,7 +11,7 @@ import re
 from inventory import evidence
 
 SCHEMA = "legion.inventory.v1"
-EVIDENCE_ORDER = ("list", "run", "source", "declared", "hand")
+EVIDENCE_ORDER = ("graph", "list", "run", "source", "declared", "hand")
 
 
 class HandList(Exception):
@@ -489,24 +489,76 @@ def _bun_target(target, *, bun_rows, testlogs_dir, skips, skips_path, hand):
     return out
 
 
-def _harness_target(target, *, testlogs_dir):
-    """A public test whose runner enumerates no case of its own: its one expected test is the
-    target, and the report the run left for it is the only evidence that it ran."""
+def _bazel_cases(executable, shards):
+    """The case of each report Bazel writes for a test that wrote none: the file it ran, and for
+    a rule Bazel shards, that file with the shard it ran, as its test-logs tree holds one report
+    for each shard."""
+    if shards < 1:
+        return [executable]
+    return [f"{executable}_shard_{number}/{shards}" for number in range(1, shards + 1)]
+
+
+def _harness_target(target, *, testlogs_dir, skips, skips_path):
+    """A public test whose runner enumerates no case of its own, read by the writer of its report.
+
+    Where the test wrote no report, Bazel writes one, whose single case is named after the file
+    Bazel ran. That name comes from the plan, which has it from the configured graph, so it is
+    derived from the rule and from no run's account of itself; a report that holds another name,
+    and a target nothing names the file of, are UNKNOWN and named.
+
+    Where the test wrote its own report, nothing but a run that executed it names its cases, so
+    they are those of this evidence run, which `compare` refuses where it is the run under test.
+
+    `writer` says which of the two it is, and `compare` holds every run to it: a run whose report
+    came from the other writer did not report the same thing, whatever names it holds."""
     label = target["label"]
     unknown = list(target.get("unknown", []))
-    out = {"label": label, "runner": "target", "tests": [], "unknown": unknown}
+    executable = target.get("executable")
+    out = {"label": label, "runner": "target", "executable": executable, "writer": None,
+           "tests": [], "unknown": unknown}
     paths = evidence.report_paths(testlogs_dir, label) if testlogs_dir else []
-    ran = False
-    for report_path in paths:
-        try:
-            evidence.read_go_report(report_path)
-            ran = True
-        except evidence.Incomplete as error:
-            unknown.append(str(error))
     if not paths:
         unknown.append(f"{label}: no uncached run report under {testlogs_dir}")
-    if ran:
-        out["tests"].append({"name": label, "kind": "target", "evidence": ["run"]})
+    writers, reported, skipped_run = set(), set(), set()
+    for report_path in paths:
+        try:
+            for name, result in evidence.read_report(report_path):
+                reported.add(name)
+                if result == "skip":
+                    skipped_run.add(name)
+            writers.add(evidence.report_writer(report_path))
+        except evidence.Incomplete as error:
+            unknown.append(str(error))
+    if len(writers) > 1:
+        unknown.append(f"{label}: Bazel wrote some of its reports and the test wrote others, so "
+                       "nothing says which names it is to report")
+    elif writers == {"bazel"}:
+        out["writer"] = "bazel"
+        if executable is None:
+            unknown.append(f"{label}: Bazel wrote its report, and nothing names the file Bazel "
+                           "runs for it, so its one case is named by that run alone")
+        else:
+            expected = _bazel_cases(executable, target.get("shards") or 0)
+            if set(expected) != reported:
+                unknown.append(
+                    f"{label}: the report Bazel wrote and the graph name its cases differently "
+                    f"(only in the report: {sorted(reported - set(expected))}; "
+                    f"only in the graph: {sorted(set(expected) - reported)})")
+            out["tests"] = [
+                {"name": name, "kind": "target",
+                 "evidence": _order({"graph"} | ({"run"} if name in reported else set()))}
+                for name in expected]
+    elif writers == {"test"}:
+        out["writer"] = "test"
+        for name in sorted(reported):
+            case = {"name": name, "kind": "case", "evidence": ["run"]}
+            condition, needs = _conditional(name, label, skipped_run, skips, skips_path, ())
+            if needs:
+                unknown.append(f"{label}: {name}: a case reported skipped with no configuration "
+                               "that makes it run")
+            elif condition is not None:
+                case["conditional"] = condition
+            out["tests"].append(case)
     out["status"] = target_status(out["tests"], unknown)
     return out
 
@@ -627,7 +679,8 @@ def build(plan_doc, *, root, census, cases, bun_rows, lists_dir, shard_lists_dir
             built = _bun_target(target, bun_rows=bun_rows, testlogs_dir=testlogs_dir,
                                 skips=skips, skips_path=skips_path, hand=hand)
         else:
-            built = _harness_target(target, testlogs_dir=testlogs_dir)
+            built = _harness_target(target, testlogs_dir=testlogs_dir, skips=skips,
+                                    skips_path=skips_path)
         targets.append(built)
 
     complete = bool(targets) and not unknown and all(t["status"] == "complete" for t in targets)

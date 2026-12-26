@@ -316,6 +316,25 @@ fi
 plan_status=0
 target_args=()
 for label in "${labels[@]}"; do target_args+=(--target "$label"); done
+
+run_flags=(--config=ci --nocache_test_results)
+for argument in "${test_args[@]}"; do
+  run_flags+=("--test_arg=$argument")
+done
+
+# The one case of a report Bazel writes itself is named after the file Bazel ran. A rule declares
+# that file in its implementation, so no `bazel query` holds it: the configured graph is asked for
+# it here, with the flags of the run it serves, since another configuration can build another file.
+executables=$out/executables.tsv
+executable_of='str(target.label) + "\t" + (target.files_to_run.executable.short_path if target.files_to_run and target.files_to_run.executable else "")'
+printf 'set(%s)\n' "${labels[*]}" > "$scratch/executables.query"
+if "$bazel" cquery "${run_flags[@]}" --output=starlark "--starlark:expr=$executable_of" \
+  "--query_file=$scratch/executables.query" > "$executables" 2> "$out/bazel-cquery.log"; then
+  target_args+=(--executables "$executables")
+else
+  rm -f "$executables"
+  note "bazel cquery of the test executables failed, as $out/bazel-cquery.log says: nothing names the file Bazel runs for a target, and each target whose report Bazel writes is UNKNOWN"
+fi
 python3 tools/inventory/cli.py plan --rules "$rules_file" --out "$plan" "${target_args[@]}" || plan_status=$?
 if [[ ! -f $plan ]]; then
   echo "collect.sh: cli.py plan exited $plan_status and wrote no plan, so the run gathered nothing" >&2
@@ -326,14 +345,10 @@ if (( plan_status != 0 )); then
 fi
 
 bep=$out/bep.json
-run_flags=()
-for argument in "${test_args[@]}"; do
-  run_flags+=("--test_arg=$argument")
-done
 test_status=0
-if "$bazel" test --config=ci --nocache_test_results \
+if "$bazel" test "${run_flags[@]}" \
   "--build_event_json_file=$bep" --nobuild_event_json_file_path_conversion \
-  "${run_flags[@]}" "${labels[@]}" 2>&1 | tee "$out/bazel-test.log"; then
+  "${labels[@]}" 2>&1 | tee "$out/bazel-test.log"; then
   test_status=0
 else
   test_status=${PIPESTATUS[0]}

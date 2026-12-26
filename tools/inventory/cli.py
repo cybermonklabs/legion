@@ -58,8 +58,15 @@ def _unreadable(path):
 
 def run_plan(args):
     graph = RuleGraph.load(saved=args.rules)
+    executables, unread = None, []
+    if args.executables:
+        try:
+            executables = plan.read_executables(args.executables)
+        except (ValueError, OSError) as error:
+            unread.append(f"the executables of the configured graph could not be read: {error}")
     document = plan.plan(graph, _tracked(), targets=tuple(args.target or ()),
-                         architecture=args.arch, root=pathlib.Path(args.root))
+                         architecture=args.arch, root=pathlib.Path(args.root),
+                         executables=executables, unread=unread)
     write_json(args.out, document)
     if plan.complete(document):
         return 0
@@ -134,6 +141,9 @@ def parser():
     make.add_argument("--rules", required=True)
     make.add_argument("--root", default=".")
     make.add_argument("--target", action="append")
+    make.add_argument("--executables",
+                      help="the file Bazel runs for each test target, one `<label><tab><path in "
+                           "the runfiles tree>` a line, as collect.sh asks the configured graph")
     make.add_argument("--arch", default="amd64")
     make.add_argument("--out", required=True)
     make.set_defaults(handler=run_plan)
