@@ -73,9 +73,9 @@ func TestCommentListMarkScopeMigrationDownAndUpPreserveMarksAndDistinguishBuffer
 		priorRead := requireScopeCalls(t, database, []string{scopeCommentID(1)}, scopeCycleMarks())
 		up()
 		again := measureScopeMarkBuffers(t, database)
-		if again > repaired+64 {
-			t.Errorf("reapplied function at %d unrelated comments reads %.0f shared buffers; initial up read %.0f, want at most +64", size, again, repaired)
-		}
+		reapplied := fmt.Sprintf("reapplied scope function at %d unrelated comments", size)
+		requireScopeBufferObservations(t, reapplied, repaired, again)
+		requireScopeBufferGrowth(t, reapplied, repaired, again)
 		if i == 0 {
 			before, oldBefore = repaired, prior
 			readBefore, oldReadBefore = repairedRead, priorRead
@@ -85,15 +85,19 @@ func TestCommentListMarkScopeMigrationDownAndUpPreserveMarksAndDistinguishBuffer
 		}
 		t.Logf("unrelated comments %d; production up %.0f, down %.0f, up again %.0f; scope read with local recorder up %.0f, down %.0f shared hit+read buffers", size, repaired, prior, again, repairedRead, priorRead)
 	}
+	requireScopeBufferObservations(t, "repaired scope function", before, after)
+	requireScopeBufferObservations(t, "repaired scope read with local recorder", readBefore, readAfter)
+	requireScopeBufferObservations(t, "prior scope function", oldBefore, oldAfter)
+	requireScopeBufferObservations(t, "prior scope read with local recorder", oldReadBefore, oldReadAfter)
 	requireScopeBufferGrowth(t, "repaired scope function", before, after)
 	requireScopeBufferGrowth(t, "repaired scope read with local recorder", readBefore, readAfter)
 	explaintest.RequireControlFails(t, "scope marking with unrelated-table growth", "the restored prior function",
 		"a scope walk from the redundant owner refetch over unrelated comments",
-		fmt.Appendf(nil, "old function shared hit+read buffers %.0f -> %.0f", oldBefore, oldAfter),
+		nil,
 		func(tb testing.TB) { requireScopeBufferGrowth(tb, "prior scope function", oldBefore, oldAfter) })
 	explaintest.RequireControlFails(t, "scope read with unrelated-table growth", "the restored prior read with local recorder",
 		"a scope walk from the redundant owner refetch over unrelated comments",
-		fmt.Appendf(nil, "old scope read shared hit+read buffers %.0f -> %.0f", oldReadBefore, oldReadAfter),
+		nil,
 		func(tb testing.TB) {
 			requireScopeBufferGrowth(tb, "prior scope read with local recorder", oldReadBefore, oldReadAfter)
 		})

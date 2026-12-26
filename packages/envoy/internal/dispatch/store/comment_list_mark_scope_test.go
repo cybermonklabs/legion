@@ -333,12 +333,46 @@ func measureScopeMarkBuffers(t *testing.T, database *Store) float64 {
 	return top.SharedHitBlocks + top.SharedReadBlocks
 }
 
+func TestCommentListMarkScopeBufferObservationsRejectMissingMeasurements(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		before, after float64
+		present       bool
+	}{
+		{name: "positive measurements", before: 1, after: 1, present: true},
+		{name: "positive measurements at growth bound", before: 1, after: 65, present: true},
+		{name: "missing before", after: 1},
+		{name: "missing after", before: 1},
+		{name: "missing both"},
+		{name: "negative before", before: -1, after: 1},
+		{name: "negative after", before: 1, after: -1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			requireScopeBufferGrowth(t, row.name, row.before, row.after)
+			if row.present {
+				requireScopeBufferObservations(t, row.name, row.before, row.after)
+				return
+			}
+			explaintest.RequireControlFails(t, "scope buffer observations", row.name,
+				"positive buffer measurements from missing ones", nil,
+				func(tb testing.TB) {
+					requireScopeBufferObservations(tb, row.name, row.before, row.after)
+				})
+		})
+	}
+}
+
+func requireScopeBufferObservations(t testing.TB, name string, before, after float64) {
+	t.Helper()
+	if before <= 0 || after <= 0 {
+		t.Errorf("%s counted %.0f shared buffers before growth and %.0f after; want positive measurements for both", name, before, after)
+	}
+}
+
 func requireScopeBufferGrowth(t testing.TB, name string, before, after float64) {
 	t.Helper()
 	const slack = 64
-	if before <= 0 {
-		t.Errorf("%s counted %.0f shared buffers before growth; want a nonempty measured scope", name, before)
-	}
 	if after > before+slack {
 		t.Errorf("%s shared hit+read buffers grew from %.0f to %.0f with the same six reached comments; want at most %.0f (+%d)", name, before, after, before+slack, slack)
 	}
@@ -356,8 +390,10 @@ func TestCommentListMarkScopeBuffersIgnoreUnrelatedComments(t *testing.T) {
 	beforeRead := requireScopeCalls(t, database, []string{scopeCommentID(1)}, scopeCycleMarks())
 	growScopeUnrelatedComments(t, database, 1025, 8192)
 	after := measureScopeMarkBuffers(t, database)
+	requireScopeBufferObservations(t, "production scope function", before, after)
 	requireScopeBufferGrowth(t, "production scope function", before, after)
 	afterRead := requireScopeCalls(t, database, []string{scopeCommentID(1)}, scopeCycleMarks())
+	requireScopeBufferObservations(t, "scope read with local call recording", beforeRead, afterRead)
 	requireScopeBufferGrowth(t, "scope read with local call recording", beforeRead, afterRead)
 	t.Logf("same six reached comments; unrelated comments 1024 -> 8192; production shared hit+read buffers %.0f -> %.0f; scope read with local recorder %.0f -> %.0f; each growth bound +64", before, after, beforeRead, afterRead)
 }

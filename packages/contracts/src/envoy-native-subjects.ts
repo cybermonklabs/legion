@@ -164,7 +164,7 @@ export const ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES = Math.min(
   )
 );
 
-export const SUBJECT_TOKEN_PATTERN = new RegExp(`^[^.*>\\p{Cc}\\p{Cs}${GO_SPACE_CLASS}]+$`, "u");
+const SUBJECT_TOKEN_PATTERN = new RegExp(`^[^.*>\\p{Cc}\\p{Cs}${GO_SPACE_CLASS}]+$`, "u");
 
 export function isSubjectToken(token: string): boolean {
   return SUBJECT_TOKEN_PATTERN.test(token);
@@ -376,7 +376,7 @@ export function dispatchAgentSubject(project: string, sid: string): string {
   return underProjectSession(DISPATCH_AGENT_PREFIX, project, sid);
 }
 
-export const PULL_REQUEST_NUMBER_PATTERN = /^[1-9][0-9]*$/;
+const PULL_REQUEST_NUMBER_PATTERN = /^[1-9][0-9]*$/;
 
 /** The owner and name are written as `githubSubject` writes them. */
 export function mergeStateSubject(
