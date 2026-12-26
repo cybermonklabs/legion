@@ -28,10 +28,9 @@ for patch in "${patches[@]}"; do
     exit 1
   fi
 done
-scratch=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/proof-controls.XXXXXXXX")
-trap 'rm -rf -- "$scratch"' EXIT
-export GIT_CEILING_DIRECTORIES=${scratch%/*}
-mkdir -p -- "$scratch/$model"
+scratch_root=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/proof-controls.XXXXXXXX")
+trap 'rm -rf -- "$scratch_root"' EXIT
+export GIT_CEILING_DIRECTORIES=$scratch_root
 in_scope() {
   LC_ALL=C awk -v root="$scratch" -v name="${1##*/}" '
     function refuse(why) {
@@ -119,6 +118,8 @@ in_scope() {
 }
 for patch in "${patches[@]}"; do
   name=${patch##*/}
+  scratch=$scratch_root/${name%.patch}
+  mkdir -p -- "$scratch/$model"
   cp -- "$model"/*.qnt "$scratch/$model/"
   if ! log=$(git -C "$scratch" apply --check -v -- "$repo/$patch" 2>&1); then
     printf 'proof-controls: %s does not apply\n' "$name" >&2
