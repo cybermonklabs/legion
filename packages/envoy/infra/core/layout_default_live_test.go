@@ -43,12 +43,6 @@ func completesFirstRequest(t *testing.T, store, conn *natsgo.Conn, kind string) 
 	requireSucceeded(t, conn, first)
 }
 
-// With no step tag, Cipher's real decisions place every callout kind, the operator in each phase,
-// ClickHouse's reader and a session in the account BROKER_NATS_ACCOUNT names, $G here, each
-// completing one operation: its first reviewed request succeeds on the stores it names, which a
-// test-only admin provides; the probe's own subject comes back to it; a session receives a
-// delivery. The hold census user is placed in $SYS while the row is held, its CONNZ answered, and
-// refused released, so its grant never sits in the configured account.
 func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
@@ -64,13 +58,23 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 			c, err := service(t, s.url, entry.kind, "", "")
 			require.NoError(t, err)
 			require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
-			if entry.kind == natsgrant.KindProbe {
-				subject := natsgrant.HoldProbe().Publish[0]
+			switch entry.kind {
+			case natsgrant.KindCatchupStore:
+				first := parseAPIRequest(t, "$JS.API.STREAM.INFO."+bus.Stream)
+				provideReviewedStores(t, store, []apiRequest{first}, 1)
+				requireSucceeded(t, c.Conn, first)
+				return
+			case natsgrant.KindProbe, natsgrant.KindCatchupAnswer:
+				subject := "$SRV.PING.envoy-catchup"
+				if entry.kind == natsgrant.KindProbe {
+					subject = natsgrant.HoldProbe().Publish[0]
+				}
 				sub, err := c.SubscribeSync(subject)
 				require.NoError(t, err)
 				require.NoError(t, c.Publish(subject, []byte("probe")))
-				_, err = sub.NextMsg(testwait.UntilGiveUp(t))
-				require.NoError(t, err, "the probe's own subject did not come back")
+				msg, err := sub.NextMsg(testwait.UntilGiveUp(t))
+				require.NoError(t, err, "the kind's own subject did not come back")
+				require.Equal(t, []byte("probe"), msg.Data)
 				return
 			}
 			completesFirstRequest(t, store, c.Conn, entry.kind)

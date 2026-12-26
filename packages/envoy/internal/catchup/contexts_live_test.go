@@ -1228,9 +1228,6 @@ func retiredTail(t *testing.T, r *rig, c *contextClient, what string, seq uint64
 	boundBy(t, r, c, answer.RequestID, challenge, bindingWant{reason: native.ContextChallengeRetired, retirement: &native.ContextRetirementPair{Seq: seq, Stream: r.writer.RegistrationStream()}}, from, time.Now())
 }
 
-// A context subject with no record answers the unknown challenge at the tail check, which binds the
-// key's absence and carries no generation_seen while the generation's key does not exist, and its
-// retirement is refused unknown; neither stores a record.
 func TestAContextSubjectWithNoRecordAnswersUnknown(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
@@ -1244,7 +1241,14 @@ func TestAContextSubjectWithNoRecordAnswersUnknown(t *testing.T) {
 	}
 	result, refusal := c.retireAs(newChangeID())
 	contextRefusedAs(t, "the retirement of a context with no record", native.ContextRefusalUnknown, result, refusal)
-	c.noRecords("the tail check and the retirement of a context with no record")
+	text, err := listenerwire.EncodeCatchupTopicText(betaTopic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	partRefused(t, c, listenerwire.CatchupVerbFollow, native.ContextPartRequest{
+		Change: newChangeID(), Items: []native.ContextPartItem{{Kind: native.ContextPartTopicText, Bytes: text}},
+	}, native.ContextRefusalUnknown)
+	c.noRecords("the tail check, retirement and follow part request of a context with no record")
 }
 
 // The third history of case (25h): while no collection pass has run, the replica's own collection

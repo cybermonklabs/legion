@@ -707,17 +707,11 @@ func twoCreatesRun(t *testing.T, l *leaseRig, afterCover bool) {
 	}
 }
 
-// restoreRun: a holder covers every slot; the bucket is restored under a writer hold that ends
-// every connection, from its messages below the holder's last renewal of slot 0, under a new
-// identity, and a taker's value of slot 0 lands at that renewal's revision. On its next pinned
-// connection the holder reads the new identity and drops every slot before its next renewal: no
-// write of a slot on that connection is acknowledged before 20 seconds after its first take-round
-// read there, it covers no slot from that read until a take of it is acknowledged, and it then
-// covers only slots whose values name it.
 func restoreRun(t *testing.T, l *leaseRig) {
 	holder := l.holdAll("holder", 1)
 	_, revision := l.slotValue(0)
 	before := catchup.PinnedClientForTest(holder.service)
+	sendingBefore := catchup.SendingClientForTest(holder.service)
 	restoreBucketBelow(t, l.rig, revision, func() {
 		if ack, err := l.js.Publish(testnats.Context(t), slotSubjects[0], []byte("taker-instance")); err != nil || ack.Sequence != revision {
 			t.Fatalf("store the taker's value of slot 0: %+v, %v, want it at %d", ack, err, revision)
@@ -726,6 +720,11 @@ func restoreRun(t *testing.T, l *leaseRig) {
 	testwait.Until(t, "the holder's next pinned connection", func() (bool, bool) {
 		now := catchup.PinnedClientForTest(holder.service)
 		return now != nil && now != before && now.Connected(), now != nil && now != before && now.Connected()
+	})
+	testwait.Until(t, "the restored holder to serve before its slot clock advances", func() (string, bool) {
+		sending := catchup.SendingClientForTest(holder.service)
+		recovered := sending != nil && sending != sendingBefore && sending.Connected()
+		return holder.logs.String(), recovered && holder.service.Health().Status == listenerwire.HealthHealthy && catchup.ServingForTest(holder.service)
 	})
 	// The run stood still across the restore, so what the seam saw before it is told apart by its
 	// place in the seam's record, not by its run time.

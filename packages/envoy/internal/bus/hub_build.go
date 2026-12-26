@@ -40,10 +40,14 @@ type gateLink struct {
 	checked    *nats.Conn
 	socket     *hubSocket
 	err        error
+	read       natsversion.HubBuild
+	readErr    error
 }
 
 // errNoConnection is what a gate made with no connection answers, since it has no server to pass.
 var errNoConnection = fmt.Errorf("%w: the gate has no connection to the hub to check", natsversion.ErrHubUnread)
+
+var errHubSocketChanged = fmt.Errorf("%w: a connection left the socket its check passed", natsversion.ErrHubUnread)
 
 // NewHubGate is the gate of service over clients, its connections to the hub: each check reads the
 // connection a client holds then (Client.Connection), so a gate follows the replacement a client
@@ -78,6 +82,18 @@ func newHubGate(refusal func(context.Context, func(context.Context) (natsversion
 // again whenever it would serve after a connection event. A check waits out a reconnect, up to
 // natsversion.VersionWait or the end of ctx, and then answers natsversion.ErrNotConnected, wrapped.
 func (g *HubGate) Serving(ctx context.Context) error {
+	return g.serving(ctx, nil)
+}
+
+// ServingWithBuilds runs Serving and reports each connection's build by its zero-based position.
+// A judged connection reports the socket that supplied its verdict, even if it has since closed.
+// A connection the rule did not read is observed without waiting.
+// observed runs under the gate's turn and must not call the gate.
+func (g *HubGate) ServingWithBuilds(ctx context.Context, observed func(int, natsversion.HubBuild, error)) error {
+	return g.serving(ctx, observed)
+}
+
+func (g *HubGate) serving(ctx context.Context, observed func(int, natsversion.HubBuild, error)) error {
 	select {
 	case g.turn <- struct{}{}:
 	case <-ctx.Done():
@@ -87,36 +103,88 @@ func (g *HubGate) Serving(ctx context.Context) error {
 	if len(g.links) == 0 {
 		return errNoConnection
 	}
+	var verdict error
+	judged := 0
 	for _, link := range g.links {
-		if err := g.check(ctx, link); err != nil {
-			return err
+		verdict = g.check(ctx, link)
+		judged++
+		if verdict != nil {
+			break
 		}
 	}
-	return nil
+	if observed != nil {
+		for i, link := range g.links {
+			if i < judged && (link.socket != nil || link.readErr != nil) {
+				observed(i, link.read, link.readErr)
+				continue
+			}
+			build, err := currentHubBuild(link.connection())
+			observed(i, build, err)
+		}
+	}
+	if verdict == nil {
+		for _, link := range g.links {
+			if link.socket != nil && !link.stands() {
+				verdict = errHubSocketChanged
+				break
+			}
+		}
+	}
+	return verdict
+}
+
+func (link *gateLink) stands() bool {
+	conn := link.connection()
+	if conn != link.checked {
+		return false
+	}
+	socket, _ := currentHubSocket(conn)
+	return socket == link.socket
 }
 
 func (g *HubGate) check(ctx context.Context, link *gateLink) error {
 	conn := link.connection()
-	if conn != nil {
-		if dialer, ok := conn.Opts.CustomDialer.(*severableDialer); ok {
-			if socket := dialer.current(); socket != nil && conn == link.checked && socket == link.socket {
-				return link.err
-			}
-		}
+	if socket, err := currentHubSocket(conn); err == nil && conn == link.checked && socket == link.socket {
+		return link.err
 	}
 	var socket *hubSocket
+	var read natsversion.HubBuild
+	var readErr error
 	err := g.refusal(ctx, func(ctx context.Context) (natsversion.HubBuild, error) {
-		var err error
-		socket, err = connectedHubSocket(ctx, conn)
-		if err != nil {
-			return natsversion.HubBuild{}, err
+		socket, readErr = connectedHubSocket(ctx, conn)
+		if readErr != nil {
+			return natsversion.HubBuild{}, readErr
 		}
-		return socketHubBuild(socket)
+		read, readErr = socketHubBuild(socket)
+		return read, readErr
 	})
 	if ctx.Err() == nil {
-		link.checked, link.socket, link.err = conn, socket, err
+		link.checked, link.socket, link.err, link.read, link.readErr = conn, socket, err, read, readErr
 	}
 	return err
+}
+
+func currentHubSocket(conn *nats.Conn) (*hubSocket, error) {
+	if conn == nil {
+		return nil, errNoConnection
+	}
+	dialer, ok := conn.Opts.CustomDialer.(*severableDialer)
+	if !ok {
+		return nil, errors.New("the connection was not dialled by the bus, so no INFO of its server was kept")
+	}
+	socket := dialer.current()
+	if socket == nil {
+		return nil, fmt.Errorf("%w: it reported no server", natsversion.ErrNotConnected)
+	}
+	return socket, nil
+}
+
+func currentHubBuild(conn *nats.Conn) (natsversion.HubBuild, error) {
+	socket, err := currentHubSocket(conn)
+	if err != nil {
+		return natsversion.HubBuild{}, err
+	}
+	return socketHubBuild(socket)
 }
 
 const hubBuildPoll = 20 * time.Millisecond

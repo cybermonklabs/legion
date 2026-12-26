@@ -23,6 +23,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The stored-read subjects are no NATS Services endpoints: each replica holds one queue subscription to each of them, in the endpoints' queue group, for each leased rate slot it covers, so the servers hand it the share of the stored reads its slots give it, and a replica that covers no slot gets none.
   Beside a session's verbs it serves a Legion daemon's trusted read, Dispatch's removal of a session's follow (`envoy.catchup.v1.unfollow.dispatch.<identity>`) and its read of a topic's native followers (`envoy.catchup.v1.follows.dispatch.<identity>`), each of which `natsgrant.Dispatch` lets Dispatch publish to for its own identity alone, and the operator's replay, and it answers each kind of caller only on a reply subject of that caller's family, the operator's under `natsgrant.OperatorInbox`.
   The followers read finds candidates through the topic's follower and pattern index keys and checks each against its newest head.
+  A page reads indexes and resolves candidate heads with bounded concurrency, keeping each candidate's landing, recovery-epoch and witness checks independent.
+  A landed candidate uses one opening observation for its source and landing proof, followed by the resolver's terminal checks; sharing that observation between candidates or pages would hide a source change.
   It writes only the registration witness required by the resolver and its replica's shared tail-check sync, and answers `unavailable` rather than omitting an unreadable candidate.
   Each page fits 524,288 encoded bytes, and each replica admits one read per topic in flight within a token bucket whose `ENVOY_CATCHUP_FOLLOWS_RATE` defaults to 40 page requests a second.
   Dispatch reads catch-up's `served` key of `envoy_context_records` through `envoybus.ConnectCatchupServed`, by the one direct get of that key that `natsgrant.Dispatch` grants, and takes only catch-up's own marker as served.
@@ -32,6 +34,10 @@ The four share one module, which pins their dependency versions, and one image; 
   The program reads all three facts at its start and again every 5 seconds until all hold, never after, and its readiness does not wait for them.
   Its start check reads fan-out's partition ownership through `fanoutready` (`internal/fanout/readiness`), using only the direct get of the readiness key in `envoy_fanout`, whose other keys include the secret `wake-key`.
   Any replica may answer the read; an older entry must meet the same freshness and ownership checks.
+
+- Dispatch reads its hub's legacy-relay retirement through `envoybus.ConnectLegacyRelayRetirement`, using only the direct get of `envoy_retirements.legacy-relay`.
+  A positive result requires a writer-owned put with the canonical bounded record.
+  Absence, an unreadable record and a delete marker grant no permission to start closing.
 
 - `internal/contextstate`: the pure reducer, `ResolveRegistration` and the restore's comparison of a head with a record.
   It sits below the serving adapters and outside `infra`, so every reader of a context's records decides from one copy of these rules; catch-up imports it.
@@ -272,6 +278,9 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Every catch-up attempt that writes `envoy_context_records` makes all its calls on the storage streams on the replica's one pinned connection, made with `bus.WithoutReconnect`, that stands at the attempt's start.
   A write held across a drop then ends with its connection and stores nothing, where on a connection that reconnects in place it could land after a restore of the bucket, at a revision the restore reused.
+  Confirmed requests on a non-reconnecting client share one healthy reply subscription for that physical connection, but register separate waiters before their publish-and-flush fence.
+  A reply queued before connection loss still answers its own waiter even when the dispatcher has not delivered it yet; cancellation removes only that request's waiter.
+  A later call replaces a refused reply subscription without moving or resending an existing request.
   Work that writes no context record and sends no message content stays on the reconnecting storage client, such as the queue's pull, the sender budget, the collector's scan, and the pull and acknowledgement of `catchup-retirements`.
   The context-record attempts, the dead-letter records, the sender notices, the witnesses, the confirmation records and the writes of a predecessor's progress go on the pinned connection.
   Predecessor dead-letter intake validates its progress revision on that same pinned connection before accepting first-letter work, and that validation is its acceptance point rather than cross-stream physical letter storage.

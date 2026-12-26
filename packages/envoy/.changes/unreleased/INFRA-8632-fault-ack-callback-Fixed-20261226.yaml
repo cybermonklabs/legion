@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Catch-up's last-sequence fault contenders report their operation answers through
+  the fault harness's acknowledgement callback, including registration batches and
+  planted writes. Guarded contenders can report a refusal without publishing.
+time: 2026-12-26T03:03:12Z
+custom:
+    Issue: INFRA-8632

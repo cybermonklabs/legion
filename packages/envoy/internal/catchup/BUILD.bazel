@@ -173,6 +173,7 @@ go_test(
         "dispatch_follows_admission_test.go",
         "dispatch_follows_export_test.go",
         "dispatch_follows_live_test.go",
+        "dispatch_follows_parallel_live_test.go",
         "dispatch_follows_repair_live_test.go",
         "dispatch_follows_resolution_live_test.go",
         "dispatch_follows_settings_test.go",
@@ -192,6 +193,7 @@ go_test(
         "export_test.go",
         "fence_live_test.go",
         "first_deploy_live_test.go",
+        "first_watermark_creation_live_test.go",
         "first_watermark_end_live_test.go",
         "form_gate_regression_live_test.go",
         "frames_live_test.go",
@@ -205,6 +207,7 @@ go_test(
         "guard_rows_budget_live_test.go",
         "guard_rows_collect_live_test.go",
         "guard_rows_fence_live_test.go",
+        "head_payload_reuse_live_test.go",
         "head_reads_live_test.go",
         "heads_export_test.go",
         "heads_live_test.go",
@@ -434,7 +437,7 @@ go_tagged_test(
         "LEGION_TEST_NATS_IMAGE_2_15_4": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
     },
     images = ["//bazel/images:ci_nats_2_15_4_alpine"],
-    shards = 654,
+    shards = 679,
     tag = "natslive",
     tags = [
         "requires-docker",
@@ -445,7 +448,7 @@ go_tagged_test(
 # keep
 test_suite(
     name = "catchup_natslive_test",
-    tests = [":catchup_natslive_sharded_test"] + [":catchup_natslive_sharded_test_shard_%d" % n for n in range(2, 655)],
+    tests = [":catchup_natslive_sharded_test"] + [":catchup_natslive_sharded_test_shard_%d" % n for n in range(2, 680)],
 )
 
 # keep

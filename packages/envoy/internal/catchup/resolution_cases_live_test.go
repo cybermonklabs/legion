@@ -146,6 +146,11 @@ func restoreStreamFrom(t *testing.T, r *rig, name string, snapshot testnats.Stre
 		t.Fatalf("restore %s: %v", name, err)
 	}
 	r.cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, name)
+	admin, err := r.operator.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open the operator's JetStream: %v", err)
+	}
+	r.cluster.AwaitStreamRestored(t, admin, testnats.CatchupStoreAccount, name)
 }
 
 // attachPausedHeadSource attaches epoch's source of the head keys from start, as

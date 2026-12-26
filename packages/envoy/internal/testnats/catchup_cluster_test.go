@@ -1017,3 +1017,97 @@ func TestTheRouteConditionRefusesAMissingOrADuplicateRoute(t *testing.T) {
 		})
 	}
 }
+
+func TestARestoredStreamWaitsForEveryLiveHostToBeCurrent(t *testing.T) {
+	const stream = "RESTORED"
+	const account = natsserver.DEFAULT_GLOBAL_ACCOUNT
+	c := StartCluster(t, 3)
+	js := c.JetStream(t)
+	if _, err := js.AddStream(&natsgo.StreamConfig{Name: stream, Subjects: []string{"restored"}, Replicas: 2, Storage: natsgo.MemoryStorage}); err != nil {
+		t.Fatal(err)
+	}
+	ack, err := js.Publish("restored", []byte("snapshot"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	AwaitStreamCopies(t, js, stream, 2)
+	c.AwaitStreamStored(t, account, stream, 2, ack.Sequence)
+	current := func(srv *natsserver.Server) bool { return srv.JetStreamIsStreamCurrent(account, stream) }
+	untilErr(t, boundOf(t), "both hosts to be current", func() (error, bool) {
+		err := c.streamRestored(account, stream, current)
+		return err, err == nil
+	})
+	var hosts []int
+	nonhost := -1
+	for i, member := range c.Servers {
+		detail, hosted, err := ownStream(member.natsServer(), account, stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !hosted {
+			nonhost = i
+			continue
+		}
+		if detail.State.LastSeq != ack.Sequence {
+			t.Fatalf("%s stores through %d, want %d", c.Name(i), detail.State.LastSeq, ack.Sequence)
+		}
+		hosts = append(hosts, i)
+	}
+	if len(hosts) != 2 || nonhost < 0 {
+		t.Fatalf("hosts %v, nonhost %d, want two hosts and one nonhost", hosts, nonhost)
+	}
+	short := c.Servers[hosts[1]].natsServer()
+	if err := c.streamRestored(account, stream, func(srv *natsserver.Server) bool {
+		return srv != short && current(srv)
+	}); err == nil {
+		t.Fatal("restore completed with the same hosts and stored sequences but one host not current")
+	}
+	if err := c.streamRestored(account, stream, func(srv *natsserver.Server) bool {
+		if srv == c.Servers[nonhost].natsServer() {
+			t.Error("restore checked whether a nonhost was current")
+		}
+		return current(srv)
+	}); err != nil {
+		t.Fatalf("current hosts with a nonhost: %v", err)
+	}
+	missing := &Cluster{Servers: []*Server{c.Servers[hosts[0]], c.Servers[nonhost]}}
+	if err := missing.streamRestored(account, stream, current); err == nil {
+		t.Fatal("restore completed with only one of two expected hosts")
+	}
+	if err := (&Cluster{}).streamRestored(account, stream, current); err == nil {
+		t.Fatal("restore completed without any running host")
+	}
+	if err := c.streamRestored(account, "MISSING", current); err == nil {
+		t.Fatal("restore completed for a missing stream")
+	}
+	c.Servers[nonhost].stop(t)
+	if err := c.streamRestored(account, stream, current); err != nil {
+		t.Fatalf("current hosts with a stopped nonhost: %v", err)
+	}
+	if err := c.streamRestored("MISSING", stream, current); err == nil {
+		t.Fatal("restore treated a running member's unreadable account as stopped")
+	}
+}
+
+func TestARestoredStreamOmitsStoppedMembersFromItsExpectedCopies(t *testing.T) {
+	const stream = "RESTORED"
+	const account = natsserver.DEFAULT_GLOBAL_ACCOUNT
+	c := StartCluster(t, 3)
+	js := c.JetStream(t)
+	if _, err := js.AddStream(&natsgo.StreamConfig{Name: stream, Subjects: []string{"restored"}, Replicas: 3, Storage: natsgo.MemoryStorage}); err != nil {
+		t.Fatal(err)
+	}
+	c.AwaitStreamRestored(t, js, account, stream)
+	stopped := -1
+	for i, member := range c.Servers {
+		if !member.natsServer().JetStreamIsStreamLeader(account, stream) {
+			stopped = i
+			break
+		}
+	}
+	if stopped < 0 {
+		t.Fatal("no follower to stop")
+	}
+	c.Servers[stopped].stop(t)
+	c.AwaitStreamRestored(t, js, account, stream)
+}

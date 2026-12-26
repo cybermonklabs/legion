@@ -550,7 +550,7 @@ func newGoalTimerRigWith(t *testing.T, extra string, realClock bool) *goalTimerR
 		t.Fatal(err)
 	}
 	cfg.AdmissionCap = 4
-	cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.IdleReleaseConfig{IdleMinutes: 10}}}
+	cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{}}
 	cfg.WorkerWakesPerMinute = 4
 	pool := isolatedOutboxPool(t)
 	r := &goalTimerRig{t: t, ctx: t.Context(), pool: pool, trees: outboxTreeStore(t, pool), records: record.NewStore(), cfg: cfg, seq: 10}
@@ -587,7 +587,7 @@ func (r *goalTimerRig) configure(intervalOverride time.Duration) {
 	runner.engine, runner.handlers = engine, handlers
 	r.engine, r.runner = engine, runner
 	w := &workflowRuntime{pool: r.pool, handlers: handlers}
-	a, err := newProjectPause(r.ctx, r.cfg, r.trees, "legion", w, r.clock, log, nil)
+	a, err := newProjectPause(r.cfg, r.trees, w, r.clock, log, nil)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -789,7 +789,7 @@ func (r *goalTimerRig) resume(keepOldOpening bool) {
 	if err != nil {
 		r.t.Fatalf("resume without invalidating the opening: %v", err)
 	}
-	r.projectPause.applyResumePass(r.ctx, resumed.Pause)
+	r.projectPause.applyResumePass(r.ctx, resumed.Pause, fmt.Sprintf("project-resumed:%s:%d", r.cfg.Project, resumed.Pause.ID))
 }
 
 func (r *goalTimerRig) advance(by time.Duration) { r.clock.(*waveClock).advance(by) }

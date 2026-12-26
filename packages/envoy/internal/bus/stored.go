@@ -327,6 +327,9 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 			return nil, err
 		}
 	}
+	if c != nil && c.withoutReconnect {
+		return c.requestConfirmedSharedOn(ctx, watch, msg)
+	}
 	inbox := conn.NewInbox()
 	replies, err := conn.SubscribeSync(inbox)
 	if err != nil {

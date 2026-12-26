@@ -970,6 +970,12 @@
   {
     "kind": "dispatch",
     "operation": "request",
+    "subject": "$JS.API.DIRECT.GET.KV_envoy_retirements.$KV.envoy_retirements.legacy-relay",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
     "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
     "crosses": true
   },

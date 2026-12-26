@@ -221,11 +221,8 @@ func ReadSettings(environ []string) (Values, error) {
 		}
 	}
 	if raw, ok := set[ReadBoundSetting]; ok {
-		parsed, err := time.ParseDuration(raw)
-		if err != nil {
-			return Values{}, fmt.Errorf("invalid %s %q: want a Go duration such as 5m", ReadBoundSetting, raw)
-		}
-		if !validReadBound(parsed) {
+		parsed, err := serviceboot.ParseDuration(ReadBoundSetting, raw, time.Second)
+		if err != nil || !validReadBound(parsed) {
 			return Values{}, fmt.Errorf("invalid %s %q: want %s", ReadBoundSetting, raw, readBoundRuleText)
 		}
 		v.ReadBound = parsed

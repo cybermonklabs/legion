@@ -1224,29 +1224,28 @@ func TestCollectionAnAbandonedRegistrationInPartsHasAnIdentifiableCreationHead(t
 }
 
 func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testing.T) {
-	const secondSession = "ses_collect_second"
+	const (
+		secondSession      = "ses_collect_second"
+		contextsPerSession = 4
+	)
 	r := newRig(t, rigConfig{sessions: []string{secondSession}, storeRoom: 112 << 20})
 	clock := &collectionClock{}
 	a := r.start("a", 0, replicaConfig{now: clock.now})
 	clients := make([]*contextClient, 0, 8)
 	for _, sid := range []string{rigSession, secondSession} {
-		for index := range 4 {
+		for index := range contextsPerSession {
 			c := r.contextOf(1, sid, index)
 			c.registered()
 			clients = append(clients, c)
 		}
 	}
-	jobs := make(chan *contextClient, len(clients))
-	for _, c := range clients {
-		jobs <- c
-	}
-	close(jobs)
 	var workers sync.WaitGroup
-	for range len(clients) {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			for c := range jobs {
+	for sessionClients := range slices.Chunk(clients, contextsPerSession) {
+		var registrations sync.Mutex
+		for _, c := range sessionClients {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
 				parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
 				if err != nil {
 					t.Error(err)
@@ -1264,20 +1263,25 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 						{Kind: native.ContextPartStagedAuthorityPart, Bytes: parts[0]},
 					}})
 					manifest := native.ContextManifest{Change: change, Kind: native.ContextChangeRegistration, Topics: []native.ContextManifestTopic{{Digest: digest, Follows: true}}, Parts: 1}
-					raw := collectionManifest(c, listenerwire.CatchupVerbRegister, manifest)
-					for range unavailableRetries {
-						if refusal, err := native.DecodeContextRefusal(raw); err != nil || refusal.Refused != native.ContextRefusalUnavailable {
-							break
+					raw := func() []byte {
+						registrations.Lock()
+						defer registrations.Unlock()
+						raw := collectionManifest(c, listenerwire.CatchupVerbRegister, manifest)
+						for range unavailableRetries {
+							if refusal, err := native.DecodeContextRefusal(raw); err != nil || refusal.Refused != native.ContextRefusalUnavailable {
+								break
+							}
+							raw = collectionManifest(c, listenerwire.CatchupVerbRegister, manifest)
 						}
-						raw = collectionManifest(c, listenerwire.CatchupVerbRegister, manifest)
-					}
+						return raw
+					}()
 					if result, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterResult](raw); err != nil || result.Commit.Change != change {
 						t.Errorf("staged registration %s = %q, %v", change, raw, err)
 						return
 					}
 				}
-			}
-		}()
+			}()
+		}
 	}
 	workers.Wait()
 	if t.Failed() {
@@ -1301,11 +1305,8 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 		digest, _ := native.TopicDigest(followed)
 		key, _ := native.ContextTopicKeySubject(c.sid, c.ctx, digest)
 		wanted[key] = true
-		// The last registration follows its topic, which keeps the topic's follower index key.
 		follower, _ := indexKeysOf(t, c, followed, false)
 		wanted["$KV."+native.ContextRecordsBucket+"."+follower] = true
-		// A session that holds a head keeps its read-fence key, which its contexts' challenges stored,
-		// and its slot record.
 		wanted[fenceSubject(t, c.sid)] = true
 		wanted[slotSubject(t, c.sid)] = true
 	}

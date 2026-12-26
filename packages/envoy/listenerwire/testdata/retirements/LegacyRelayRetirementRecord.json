@@ -1,0 +1,112 @@
+{
+  "direct_get": "$JS.API.DIRECT.GET.KV_envoy_retirements.$KV.envoy_retirements.legacy-relay",
+  "valid": [
+    {
+      "name": "complete public tagged image example",
+      "bytes": 213,
+      "value": "{\"v\":1,\"s\":\"example/prod\",\"g\":\"0123456789abcdef0123456789abcdef01234567\",\"r\":\"2026-12-26T03:00:00Z\",\"w\":\"2026-12-26T04:00:00Z\",\"b\":{\"n\":\"auth-retirement\",\"r\":\"v1.2.3\",\"i\":\"ghcr.io/example/demo:v1.2.3-retirement\"}}",
+      "record": {"stack":"example/prod","grant_revision":"0123456789abcdef0123456789abcdef01234567","last_restart_at":"2026-12-26T03:00:00Z","wait_ended_at":"2026-12-26T04:00:00Z","build":{"name":"auth-retirement","release":"v1.2.3","image":"ghcr.io/example/demo:v1.2.3-retirement"}}
+    },
+    {
+      "name": "exactly 256 encoded bytes with complete image tag",
+      "bytes": 256,
+      "value": "{\"v\":1,\"s\":\"example/prod\",\"g\":\"0123456789abcdef0123456789abcdef01234567\",\"r\":\"2026-12-26T03:00:00Z\",\"w\":\"2026-12-26T04:00:00Z\",\"b\":{\"n\":\"auth-retirement\",\"r\":\"v1.2.3\",\"i\":\"ghcr.io/example/demo:v1.2.3-retirement-0123456789abcdef0123456789abcdef0123456789\"}}",
+      "record": {"stack":"example/prod","grant_revision":"0123456789abcdef0123456789abcdef01234567","last_restart_at":"2026-12-26T03:00:00Z","wait_ended_at":"2026-12-26T04:00:00Z","build":{"name":"auth-retirement","release":"v1.2.3","image":"ghcr.io/example/demo:v1.2.3-retirement-0123456789abcdef0123456789abcdef0123456789"}}
+    },
+    {
+      "name": "exactly 256 UTF-8 bytes rather than characters",
+      "bytes": 256,
+      "value": "{\"v\":1,\"s\":\"example/例例例例例例例例例例例例例例例ab\",\"g\":\"0123456789abcdef0123456789abcdef01234567\",\"r\":\"2026-12-26T03:00:00Z\",\"w\":\"2026-12-26T04:00:00Z\",\"b\":{\"n\":\"auth-retirement\",\"r\":\"v1.2.3\",\"i\":\"ghcr.io/example/demo:v1.2.3-retirement\"}}",
+      "record": {"stack":"example/例例例例例例例例例例例例例例例ab","grant_revision":"0123456789abcdef0123456789abcdef01234567","last_restart_at":"2026-12-26T03:00:00Z","wait_ended_at":"2026-12-26T04:00:00Z","build":{"name":"auth-retirement","release":"v1.2.3","image":"ghcr.io/example/demo:v1.2.3-retirement"}}
+    },
+    {
+      "name": "JSON escaping reaches exactly 256 bytes without changing the source string",
+      "bytes": 256,
+      "value": "{\"v\":1,\"s\":\"example/prod\",\"g\":\"0123456789abcdef0123456789abcdef01234567\",\"r\":\"2026-12-26T03:00:00Z\",\"w\":\"2026-12-26T04:00:00Z\",\"b\":{\"n\":\"auth-retirement\",\"r\":\"v1.2.3\",\"i\":\"ghcr.io/example/demo:v1.2.3-retirement-0123456789abcdef0123456789abcdef01234567\\\"\"}}",
+      "record": {"stack":"example/prod","grant_revision":"0123456789abcdef0123456789abcdef01234567","last_restart_at":"2026-12-26T03:00:00Z","wait_ended_at":"2026-12-26T04:00:00Z","build":{"name":"auth-retirement","release":"v1.2.3","image":"ghcr.io/example/demo:v1.2.3-retirement-0123456789abcdef0123456789abcdef01234567\""}}
+    },
+    {
+      "name": "equal instants and unrestricted short revision",
+      "bytes": 107,
+      "value": "{\"v\":1,\"s\":\"s\",\"g\":\"g\",\"r\":\"2026-12-26T03:00:00Z\",\"w\":\"2026-12-26T03:00:00Z\",\"b\":{\"n\":\"n\",\"r\":\"r\",\"i\":\"i\"}}",
+      "record": {"stack":"s","grant_revision":"g","last_restart_at":"2026-12-26T03:00:00Z","wait_ended_at":"2026-12-26T03:00:00Z","build":{"name":"n","release":"r","image":"i"}}
+    },
+    {
+      "name": "nanosecond instants and non-ASCII text without normalization",
+      "bytes": 135,
+      "value": "{\"v\":1,\"s\":\"例/😀\",\"g\":\"é\",\"r\":\"2026-12-26T03:00:00.000000001Z\",\"w\":\"2026-12-26T03:00:00.000000002Z\",\"b\":{\"n\":\"n\",\"r\":\"r\",\"i\":\"i\"}}",
+      "record": {"stack":"例/😀","grant_revision":"é","last_restart_at":"2026-12-26T03:00:00.000000001Z","wait_ended_at":"2026-12-26T03:00:00.000000002Z","build":{"name":"n","release":"r","image":"i"}}
+    },
+    {
+      "name": "JSON escaping preserves punctuation and Unicode separators",
+      "bytes": 120,
+      "value": "{\"v\":1,\"s\":\"s\\\"\\\\\",\"g\":\"<>&\",\"r\":\"2026-12-26T03:00:00Z\",\"w\":\"2026-12-26T03:00:00Z\",\"b\":{\"n\":\"n\",\"r\":\"r\",\"i\":\"a\u2028\u2029b\"}}",
+      "record": {"stack":"s\"\\","grant_revision":"<>&","last_restart_at":"2026-12-26T03:00:00Z","wait_ended_at":"2026-12-26T03:00:00Z","build":{"name":"n","release":"r","image":"a\u2028\u2029b"}}
+    },
+    {
+      "name": "whitespace member order and escaped names do not change semantics",
+      "bytes": 114,
+      "value": " {\"b\":{\"i\":\"i\",\"r\":\"r\",\"n\":\"n\"},\"w\":\"2026-12-26T03:00:00Z\",\"r\":\"2026-12-26T03:00:00Z\",\"g\":\"g\",\"\\u0073\":\"s\",\"v\":1} ",
+      "encoded": "{\"v\":1,\"s\":\"s\",\"g\":\"g\",\"r\":\"2026-12-26T03:00:00Z\",\"w\":\"2026-12-26T03:00:00Z\",\"b\":{\"n\":\"n\",\"r\":\"r\",\"i\":\"i\"}}",
+      "record": {"stack":"s","grant_revision":"g","last_restart_at":"2026-12-26T03:00:00Z","wait_ended_at":"2026-12-26T03:00:00Z","build":{"name":"n","release":"r","image":"i"}}
+    }
+  ],
+  "refused": [
+    {"name":"257-byte complete image tag","bytes":257,"replace":[{"at":"v1.2.3-retirement","with":"v1.2.3-retirement-0123456789abcdef0123456789abcdef01234567893"}]},
+    {"name":"257 raw bytes including legal JSON whitespace","bytes":257,"replace":[{"at":"v1.2.3-retirement","with":"v1.2.3-retirement-0123456789abcdef0123456789abcdef0123456789"},{"at":"{","with":" {"}]},
+    {"name":"UTF-8 bytes exceed bound despite fewer characters","bytes":257,"replace":[{"at":"example/prod","with":"example/例例例例例例例例例例例例例例例abc"}]},
+    {"name":"JSON escaping exceeds the byte bound without truncation","bytes":257,"replace":[{"at":"v1.2.3-retirement","with":"v1.2.3-retirement-0123456789abcdef0123456789abcdef012345678\\\""}]},
+    {"name":"wait ends before restart","replace":[{"at":"2026-12-26T04:00:00Z","with":"2026-12-26T02:59:59Z"}]},
+    {"name":"nanosecond time order","replace":[{"at":"2026-12-26T03:00:00Z","with":"2026-12-26T03:00:00.000000002Z"},{"at":"2026-12-26T04:00:00Z","with":"2026-12-26T03:00:00.000000001Z"}]},
+    {"name":"unsupported version","replace":[{"at":"\"v\":1","with":"\"v\":2"}]},
+    {"name":"version string","replace":[{"at":"\"v\":1","with":"\"v\":\"1\""}]},
+    {"name":"version null","replace":[{"at":"\"v\":1","with":"\"v\":null"}]},
+    {"name":"version fraction","replace":[{"at":"\"v\":1","with":"\"v\":1.0"}]},
+    {"name":"version exponent","replace":[{"at":"\"v\":1","with":"\"v\":1e0"}]},
+    {"name":"missing version","replace":[{"at":"\"v\":1,","with":""}]},
+    {"name":"unknown top-level member","replace":[{"at":"{","with":"{\"x\":1,"}]},
+    {"name":"unknown build member","replace":[{"at":"\"b\":{","with":"\"b\":{\"x\":1,"}]},
+    {"name":"duplicate version","replace":[{"at":"\"v\":1","with":"\"v\":2,\"v\":1"}]},
+    {"name":"duplicate text","replace":[{"at":"\"s\":","with":"\"s\":\"other\",\"s\":"}]},
+    {"name":"escaped duplicate text member","replace":[{"at":"\"s\":","with":"\"\\u0073\":\"other\",\"s\":"}]},
+    {"name":"duplicate build member","replace":[{"at":"\"n\":","with":"\"n\":\"other\",\"n\":"}]},
+    {"name":"empty stack","replace":[{"at":"example/prod","with":""}]},
+    {"name":"empty grant revision","replace":[{"at":"0123456789abcdef0123456789abcdef01234567","with":""}]},
+    {"name":"empty build name","replace":[{"at":"auth-retirement","with":""}]},
+    {"name":"empty release","replace":[{"at":"\"r\":\"v1.2.3\"","with":"\"r\":\"\""}]},
+    {"name":"empty image","replace":[{"at":"ghcr.io/example/demo:v1.2.3-retirement","with":""}]},
+    {"name":"missing stack","replace":[{"at":"\"s\":\"example/prod\",","with":""}]},
+    {"name":"missing grant revision","replace":[{"at":"\"g\":\"0123456789abcdef0123456789abcdef01234567\",","with":""}]},
+    {"name":"missing restart","replace":[{"at":"\"r\":\"2026-12-26T03:00:00Z\",","with":""}]},
+    {"name":"missing wait end","replace":[{"at":"\"w\":\"2026-12-26T04:00:00Z\",","with":""}]},
+    {"name":"missing build","replace":[{"at":",\"b\":{\"n\":\"auth-retirement\",\"r\":\"v1.2.3\",\"i\":\"ghcr.io/example/demo:v1.2.3-retirement\"}","with":""}]},
+    {"name":"missing build name","replace":[{"at":"\"n\":\"auth-retirement\",","with":""}]},
+    {"name":"missing build release","replace":[{"at":"\"r\":\"v1.2.3\",","with":""}]},
+    {"name":"missing build image","replace":[{"at":",\"i\":\"ghcr.io/example/demo:v1.2.3-retirement\"","with":""}]},
+    {"name":"text not string","replace":[{"at":"\"example/prod\"","with":"1"}]},
+    {"name":"build not object","replace":[{"at":"{\"n\":\"auth-retirement\",\"r\":\"v1.2.3\",\"i\":\"ghcr.io/example/demo:v1.2.3-retirement\"}","with":"[]"}]},
+    {"name":"build null","replace":[{"at":"{\"n\":\"auth-retirement\",\"r\":\"v1.2.3\",\"i\":\"ghcr.io/example/demo:v1.2.3-retirement\"}","with":"null"}]},
+    {"name":"build image not string","replace":[{"at":"\"ghcr.io/example/demo:v1.2.3-retirement\"","with":"true"}]},
+    {"name":"time not string","replace":[{"at":"\"2026-12-26T03:00:00Z\"","with":"null"}]},
+    {"name":"non-UTC time","replace":[{"at":"2026-12-26T03:00:00Z","with":"2026-12-26T03:00:00+01:00"}]},
+    {"name":"UTC offset is not canonical Z","replace":[{"at":"2026-12-26T03:00:00Z","with":"2026-12-26T03:00:00+00:00"}]},
+    {"name":"zero time","replace":[{"at":"2026-12-26T03:00:00Z","with":"0001-01-01T00:00:00Z"}]},
+    {"name":"invalid date","replace":[{"at":"2026-12-26T03:00:00Z","with":"2026-02-30T03:00:00Z"}]},
+    {"name":"fraction trailing zero","replace":[{"at":"2026-12-26T03:00:00Z","with":"2026-12-26T03:00:00.100Z"}]},
+    {"name":"more than nanoseconds","replace":[{"at":"2026-12-26T03:00:00Z","with":"2026-12-26T03:00:00.1234567891Z"}]},
+    {"name":"control NUL","replace":[{"at":"example/prod","with":"a\\u0000b"}]},
+    {"name":"control newline","replace":[{"at":"example/prod","with":"a\\nb"}]},
+    {"name":"control DEL","replace":[{"at":"example/prod","with":"a\\u007fb"}]},
+    {"name":"Unicode C1 control","replace":[{"at":"example/prod","with":"a\\u0085b"}]},
+    {"name":"Unicode C1 final control","replace":[{"at":"example/prod","with":"a\\u009fb"}]},
+    {"name":"raw invalid UTF-8","splice":{"at":"example/prod","bytes":[255]}},
+    {"name":"overlong UTF-8","splice":{"at":"example/prod","bytes":[192,175]}},
+    {"name":"UTF-8 surrogate","splice":{"at":"example/prod","bytes":[237,160,128]}},
+    {"name":"escaped high surrogate","replace":[{"at":"example/prod","with":"a\\ud800b"}]},
+    {"name":"escaped low surrogate","replace":[{"at":"example/prod","with":"a\\udfffb"}]},
+    {"name":"malformed JSON","value":"{"},
+    {"name":"trailing value","replace":[{"at":"{","with":"{} {"}]},
+    {"name":"not object","value":"[]"},
+    {"name":"null","value":"null"}
+  ]
+}
