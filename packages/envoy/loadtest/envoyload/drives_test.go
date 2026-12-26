@@ -679,9 +679,6 @@ const (
 	driveTestOtherSubject = "notifications.agent.ses-other"
 )
 
-// driveTestPrograms are two listeners, m0, which the drives act on, and m1, and a Dispatch. left are
-// the interest keys a deregistration leaves, and onPass acts for a reaper pass and answers how many
-// chunks it collected.
 type driveTestPrograms struct {
 	logs      map[string]*bytes.Buffer
 	listener  *slog.Logger
@@ -699,7 +696,6 @@ func (p *driveTestPrograms) reaped(collected int) {
 	p.listener.Info("reaper cycle", slog.Int("reaped", 0), slog.Int("stopped", 0), slog.Int("chunks_collected", collected), slog.Int64("elapsed_ms", 1))
 }
 
-// eventContext runs on a clock only its sleeps move, on which m0's reaper passes every 5 minutes.
 func (p *driveTestPrograms) eventContext() *EventContext {
 	clock := &eventTestClock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 	started, passes := clock.Now(), 0

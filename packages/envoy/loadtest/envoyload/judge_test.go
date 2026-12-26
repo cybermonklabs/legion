@@ -106,13 +106,11 @@ func judgeOffered() jobj {
 	}
 }
 
-// judgeStepLoad is a step's load that sent share of its 1,200 scheduled webhooks and all else.
 func judgeStepLoad(share float64) jobj {
 	return jobj{"load_point": share >= 0.8, "short": []any{}, "lag": jobj{"webhook": jlatency(1200)}, "waited": jobj{"bound": 0, "turn": 0}, "not_started": 0, "refused": jobj{},
 		"steady": jobj{"live_sessions": jobj{"planned": 400.0, "sent": 400.0, "accepted": 400.0}, "webhook_deliveries_per_s/github/push": jobj{"planned": 1200.0, "sent": 1200 * share, "accepted": 1200 * share}}}
 }
 
-// refuseWebhooks has the system refuse n of the phase's webhooks, explained or unexplained.
 func refuseWebhooks(phase jobj, why string, n int) {
 	load := phase["load"].(jobj)
 	refused := jobj{"explained": jobj{}, "unexplained": jobj{}}

@@ -984,8 +984,6 @@ type jvPhase struct {
 	Fault                   *string            `json:"fault"`
 }
 
-// loadIssue says why the phase is no load point, "" where it is one: its load fell short of its
-// schedule, or its record does not say what the schedule planned.
 func (p jvPhase) loadIssue() string {
 	if p.Load == nil || len(p.Load.Steady) == 0 {
 		return "records no planned load beside what it sent"
@@ -1698,7 +1696,6 @@ func judgeEventsSideA(ctx context.Context, in *JudgeInput) ([]ClauseVerdict, err
 	return out, nil
 }
 
-// stepReadIssues says what of a step's reads was not whole within their bound.
 func stepReadIssues(s StepRecord) []string {
 	var issues issueList
 	for _, failure := range s.Failures {
@@ -1707,8 +1704,6 @@ func stepReadIssues(s StepRecord) []string {
 	return issues
 }
 
-// refusalsVerdict judges a check's refusals clause (refusals): the system accepted each load action
-// but those an event explains, and answered each consumer sample and each step's reads in time.
 func refusalsVerdict(rec *EndRecord, id string) ClauseVerdict {
 	if rec.Execution.Executor != ExecutorLoad {
 		return ClauseVerdict{ID: id, Status: ClausePass, Detail: "the run is an external test's, which sends none of the harness's load"}
@@ -3491,8 +3486,6 @@ func driveSpecificIssues(id, at string, d jvDrive) []string {
 	return issues
 }
 
-// driveReadAs is a drive's read as the type its maker recorded, its zero value where the record
-// holds none.
 func driveReadAs[T any](d jvDrive, name string) (T, error) {
 	var read T
 	value, _ := driveRead(d, name)
@@ -3610,9 +3603,6 @@ func nextHolderIssues(at string, d jvDrive) []string {
 	return issues
 }
 
-// resendIssues judges each resend of resend_in_process: sent before its first was answered, it is
-// answered with the first's stored copy, or, where the route's time ran out, that the stream may yet
-// store it.
 func resendIssues(at string, d jvDrive) []string {
 	var issues issueList
 	answers, err := driveReadAs[[]DriveAnswer](d, "answers")

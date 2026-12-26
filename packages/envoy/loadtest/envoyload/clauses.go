@@ -190,9 +190,6 @@ func sideAEventClauses() []ManifestClause {
 		"no-loss", "drop", "count-at-send", "drive-faults"), refusals(SideA, "events"))
 }
 
-// refusals is the clause that the system refused nothing a run asked of it, but what an event
-// explains. Every check that sends load has it but the two of the stepped schedule, whose load
-// goes on past what the system can serve: a run ends on no refusal, so the check has to say it.
 func refusals(side, prefix string) ManifestClause {
 	return ManifestClause{ID: prefix + ".refusals", Side: side, Shared: true}
 }

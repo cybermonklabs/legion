@@ -50,7 +50,6 @@ func (r *TimedRead) finish(at time.Time, err error) {
 	r.CompletedAt = &at
 }
 
-// stored keeps where the read's reply was stored, or why it was not.
 func (r *TimedRead) stored(ref *ObjectRef, failure string) {
 	r.Object = ref
 	if failure != "" {
@@ -190,8 +189,6 @@ func (c *StepCollector) read(ctx context.Context, server StepServer, path string
 	return r
 }
 
-// storeReads stores the replies of a step's reads beside each other, once the last read has ended:
-// the reads have five seconds together, which are the servers' and not the store's.
 func (c *StepCollector) storeReads(ctx context.Context, servers []StepServerReads) error {
 	if c.StoreRead == nil {
 		return nil
@@ -336,7 +333,6 @@ func jszPagePath(limit, offset int) string {
 	return "/jsz?accounts=true&streams=true&consumers=true&config=true&limit=" + strconv.Itoa(limit) + "&offset=" + strconv.Itoa(offset)
 }
 
-// stepReads are server's reads, but the pages of /jsz and the subscriber reads last.
 func stepReads(server *StepServerReads) []*TimedRead {
 	reads := []*TimedRead{&server.HeapProfile, &server.HeapDebug1, &server.Varz, &server.Raftz, &server.MemoryCurrent, &server.MemoryStat, &server.IOStat, &server.IOPressure, &server.DiskStats}
 	for i := range server.JSZPages {
@@ -348,8 +344,6 @@ func stepReads(server *StepServerReads) []*TimedRead {
 	return reads
 }
 
-// lateReads names each read that ended after the five seconds from earliest, and the read that took
-// its server longest, so that a slow server can be told from a harness that asked late.
 func lateReads(servers []StepServerReads, earliest time.Time) string {
 	var said []string
 	for i := range servers {
@@ -372,7 +366,6 @@ func lateReads(servers []StepServerReads, earliest time.Time) string {
 	return strings.Join(said, "; ")
 }
 
-// stepReadSpan is how long a step's reads may take from the first one's start to the last one's end.
 const stepReadSpan = 5 * time.Second
 
 // Collect reads each server and records the step. A missing interval, a parser failure and a

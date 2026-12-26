@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-// The kinds of a load action, as a step's record names them (StepLoad.Lag, LoadError.Action). A
-// service durable's fetches are a kind of their own, fetchKind.
 const (
 	actionRegistration = "registration"
 	actionChurn        = "churn"
@@ -23,7 +21,6 @@ const (
 
 func serviceDurableName(n int) string { return fmt.Sprintf("load-service-%d", n) }
 
-// fetchKind names a service durable's fetches, as the kind of the action and as its axis.
 func fetchKind(durable string) string { return "fetches/" + durable }
 
 // ScheduleRunOptions supplies only the operations outside Sessions. A schedule
@@ -190,8 +187,6 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 	return records, err
 }
 
-// runLanes runs a step's load and its events beside each other from now on, and answers the first
-// error of either once both have ended.
 func (e *EventContext) runLanes(ctx context.Context, duration time.Duration, actions []loadAction, events []laneEvent, opts ScheduleRunOptions) error {
 	lane := newLoadLane(e.now, e.sleep, maxOutstandingActions)
 	e.load.lane = lane
@@ -227,8 +222,6 @@ func (e *EventContext) runLanes(ctx context.Context, duration time.Duration, act
 	return context.Cause(runCtx)
 }
 
-// loadActions is the schedule's load, each operation with what it adds to the profile's axes. A
-// send waits while its session, its role's holder or its sender is stopped and started again.
 func loadActions(e *EventContext, sched Schedule, opts ScheduleRunOptions) []loadAction {
 	holder := opts.RoleHolder
 	if holder == nil {
@@ -438,8 +431,6 @@ func loadActions(e *EventContext, sched Schedule, opts ScheduleRunOptions) []loa
 	return actions
 }
 
-// runBounded calls fn for each of 0 to n-1, at most workers at once, and answers the first error,
-// after which it starts no more.
 func runBounded(ctx context.Context, n, workers int, fn func(int) error) error {
 	workCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)

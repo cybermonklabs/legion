@@ -14,7 +14,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The line of /proc/diskstats of a build-farm node's disk.
 const testDiskLine = " 259       0 nvme1n1 39709 6334 3519699 39391 564228 1938248 67993346 2932671 0 219818 2972062 0 0 0 0 0 0\n"
 
 const testIOPressure = "some avg10=1.67 avg60=2.59 avg300=1.75 total=12873977\nfull avg10=1.67 avg60=2.57 avg300=1.73 total=12836496\n"

@@ -894,8 +894,6 @@ func (c *runCheck) loadRun(rf *RunFile, eff *EffectiveRun) {
 	eff.Duration = DefaultLoadBuildAllowance + startAllowance(eff.Phases, listenerStarts{})
 	waits := EventRun{Settle: settle, Listeners: len(idx.listeners)}
 	for _, p := range eff.Phases {
-		// After its schedule each step waits for its last answers, up to loadDrainBound, then
-		// settles for up to the settle bound (settleDeliveries).
 		eff.Duration += p.Length + time.Duration(len(p.Profiles))*(loadDrainBound+settle)
 		for _, event := range p.Events {
 			eff.Duration += eventWaitTime(event, waits)
@@ -925,19 +923,12 @@ func (c *runCheck) loadRun(rf *RunFile, eff *EffectiveRun) {
 	}
 }
 
-// A sessionStarter is a session driver as a run's deadline reckons the starts it makes before
-// each step's clock (startAllowance): how many sessions it starts or registers again for a step
-// of profile p after a step of previous, nil before the run's first step; how many it starts a
-// second; and the longest it then waits before the step's clock.
 type sessionStarter interface {
 	stepStarts(previous *ResolvedProfile, p ResolvedProfile) int
 	startsPerSecond() float64
 	clockWait() time.Duration
 }
 
-// startAllowance is the time a run's deadline holds for the session starts of phases' steps, in
-// run order, as s makes them: each step's starts at s's rate, rounded up to the second, and s's
-// wait before the step's clock.
 func startAllowance(phases []EffectivePhase, s sessionStarter) time.Duration {
 	var allowance time.Duration
 	var previous *ResolvedProfile
@@ -951,15 +942,8 @@ func startAllowance(phases []EffectivePhase, s sessionStarter) time.Duration {
 	return allowance
 }
 
-// listenerStartsPerSecond is the rate at which the listener's driver starts a step's sessions, as
-// a run's deadline reckons it: the slowest step of a stepped run on the harness's own cluster, at
-// workloadSessionConcurrency, where each start waits on a registration that the live sessions'
-// keep-alive registrations slow down.
 const listenerStartsPerSecond = 15
 
-// listenerStarts is the listener's driver as a run's deadline reckons its starts. The schedule
-// numbers a step's sessions from 0, and a step carries each session the step before holds, so it
-// starts only those it adds; it waits for nothing before its clock.
 type listenerStarts struct{}
 
 func (listenerStarts) stepStarts(previous *ResolvedProfile, p ResolvedProfile) int {

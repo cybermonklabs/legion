@@ -269,8 +269,6 @@ func newEventTestContext(t *testing.T, population int) (*EventContext, *eventTes
 	return e, s, r
 }
 
-// newLaneTestContext is newEventTestContext with no session, on the bubble's own clock, which the
-// load and the events can wait on at once.
 func newLaneTestContext(t *testing.T) (*EventContext, *eventTestSessions, *eventTestReplicas) {
 	t.Helper()
 	e, s, r := newEventTestContext(t, 0)

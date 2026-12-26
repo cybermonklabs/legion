@@ -57,27 +57,26 @@ func TestMain(m *testing.M) {
 }
 
 type workloadTestRig struct {
-	mu              sync.Mutex
-	conn            *nats.Conn
-	js              nats.JetStreamContext
-	kv              nats.KeyValue
-	registrations   map[string]listenerwire.SubscribeRequest
-	roles           map[string]string
-	sequence        atomic.Uint64
-	probes          atomic.Int64
-	frames          atomic.Int64
-	webhooks        atomic.Int64
-	metricsReads    atomic.Int64
-	secretFile      string
-	subscribes      []workloadTestSubscribe
-	unsubscribes    []workloadTestUnsubscribe
-	roleInstances   map[string]string
-	deletes         []workloadTestDelete
-	beforeSubscribe func(*http.Request, listenerwire.SubscribeRequest) error
-	withhold        bool
-	loadBefore      bool
-	refuseWebhook   func() int
-	// refuseRegistration answers a session's registration 503, and lapsed a send to it 404.
+	mu                         sync.Mutex
+	conn                       *nats.Conn
+	js                         nats.JetStreamContext
+	kv                         nats.KeyValue
+	registrations              map[string]listenerwire.SubscribeRequest
+	roles                      map[string]string
+	sequence                   atomic.Uint64
+	probes                     atomic.Int64
+	frames                     atomic.Int64
+	webhooks                   atomic.Int64
+	metricsReads               atomic.Int64
+	secretFile                 string
+	subscribes                 []workloadTestSubscribe
+	unsubscribes               []workloadTestUnsubscribe
+	roleInstances              map[string]string
+	deletes                    []workloadTestDelete
+	beforeSubscribe            func(*http.Request, listenerwire.SubscribeRequest) error
+	withhold                   bool
+	loadBefore                 bool
+	refuseWebhook              func() int
 	refuseRegistration, lapsed func(session string) bool
 	metrics                    []byte
 	countAtSend                bool
@@ -429,9 +428,6 @@ func signedWithSecretIn(req *http.Request, file string) (bool, error) {
 	return req.Header.Get("X-Slack-Signature") == signature, nil
 }
 
-// deliver stores a message and sends its recipients their frames. With loadBefore set, each
-// message an event marked comes after one of the load's to the same recipients, as a load that
-// goes on during the event can send it.
 func (r *workloadTestRig) deliver(subject, original, role, sender, text, inbox string, recipients []string) error {
 	if r.loadBefore && strings.HasPrefix(text, "load event ") {
 		if err := r.deliver(subject, original, role, "", "Load workload", inbox, recipients); err != nil {
@@ -3350,8 +3346,6 @@ func TestADeadlineCutDuringAStepsStartsNamesTheStep(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	run := newWorkloadTestRun(ctx, t, nil)
-	// The listener client gives a registration 10 s, so the work deadline falls inside the held one;
-	// the rig's setup before the step takes well under the 6 s left before it.
 	run.deadlineAt = time.Now().Add(DeadlineReserve + 6*time.Second)
 	run.rig.beforeSubscribe = func(req *http.Request, body listenerwire.SubscribeRequest) error {
 		if body.SessionID == "load-session-00000001" {
@@ -3390,7 +3384,6 @@ func requireRecordPhases(t *testing.T, end EndRecord) []json.RawMessage {
 // only that project's role publishes and whose broker stand-in resolves it to the workload's
 // repository.
 func TestTheEdgeListenerServesTheWorkloadProject(t *testing.T) {
-	// Not parallel: t.Setenv applies the edge process's environment to the real config loader.
 	testEdgeListenerServesProject(t, RunProgram{
 		Program: "listener", MachineID: "machine-edge", Edge: true,
 		Generations: []RunGeneration{{
@@ -3399,10 +3392,6 @@ func TestTheEdgeListenerServesTheWorkloadProject(t *testing.T) {
 	})
 }
 
-// startWorkloadTestListeners prepares run's cluster and broker stand-in as a load run does
-// (prepareCluster, startBroker), then starts the first generation of each program from this
-// checkout's listener build (startProgram), each until its /readyz answers 200. commands are the
-// processes it started, in the programs' order.
 func startWorkloadTestListeners(ctx context.Context, t *testing.T, run *workloadTestRun, runID string, programs ...RunProgram) (w *loadWorkload, commands []*exec.Cmd) {
 	t.Helper()
 	w = newLoadWorkload(&ObserverContext{
@@ -3508,8 +3497,6 @@ func TestANormalLoadLeavesNoSessionMessageUnacknowledged(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The server acknowledges a publish before the consumer counts it as pending, so an
-	// acknowledgement floor short of the session's last message is an unsettled one too.
 	last := map[string]uint64{}
 	for _, session := range schedule.Sessions {
 		id := scheduleSessionID(session.ID)
@@ -6043,7 +6030,6 @@ func registerTestSessionIdentitySource(t *testing.T, name string, source Session
 // id, an id no session took is never registered, and an id no source reserved has no user: the
 // workload refuses its connect and NATS refuses its user.
 func TestSessionIdentitySourcesProvisionBeforeNATSStarts(t *testing.T) {
-	// Not parallel: RegisterSessionIdentitySource adds a source every load run reads.
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	run := newWorkloadTestRun(ctx, t, nil)
@@ -6148,7 +6134,6 @@ func TestSessionIdentitySourcesProvisionBeforeNATSStarts(t *testing.T) {
 // reserve, and a reserved id the schedule, a register event or the probe already names are each
 // refused, naming the source, before the run writes its authorization or starts NATS.
 func TestSessionIdentitySourcesRefuseConflictsBeforeWritingAuthorization(t *testing.T) {
-	// Not parallel: RegisterSessionIdentitySource adds sources every load run reads.
 	var first, second map[string]int
 	var firstErr error
 	registerTestSessionIdentitySource(t, "test-first", func(*EffectiveRun) (map[string]int, error) { return first, firstErr })
@@ -6204,7 +6189,6 @@ func TestSessionIdentitySourcesRefuseConflictsBeforeWritingAuthorization(t *test
 // A source registration with no name, no function or a name already registered panics and
 // registers nothing.
 func TestASessionIdentitySourceWithNoNameOrATakenNameIsRefused(t *testing.T) {
-	// Not parallel: RegisterSessionIdentitySource adds a source every load run reads.
 	source := func(*EffectiveRun) (map[string]int, error) { return nil, nil }
 	registerTestSessionIdentitySource(t, "test-taken", source)
 	registered := func() int {

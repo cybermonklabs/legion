@@ -8,12 +8,8 @@ import (
 	"time"
 )
 
-// loadShortfall is how far below its schedule an axis may be sent, and accepted, and still be that
-// load: the share by which h-v-profiles lets an offered axis differ from its profile.
 const loadShortfall = 0.2
 
-// An axisLoad is what one action adds to an axis of the profile: one registration and the topics
-// it names, or one message of its family and its recipients of each kind.
 type axisLoad struct {
 	axis string
 	n    float64
@@ -85,8 +81,6 @@ const (
 	waitedForTurn  = "turn"
 )
 
-// stepLoad sums how a step's load kept its schedule, whose steady window is [ramp, end) from its
-// start. gauges holds the axes a step keeps rather than sends, its live sessions and held roles.
 func stepLoad(kept ScheduleKept, ramp, end time.Duration, gauges map[string]LoadCounts) StepLoad {
 	load := StepLoad{Short: []string{}, Steady: maps.Clone(gauges), Refused: map[string]AxisRefusals{}, Lag: map[string]LatencySummary{},
 		Waited: map[string]int{waitedForBound: 0, waitedForTurn: 0}}
@@ -175,7 +169,6 @@ func (l StepLoad) shortAxes() []string {
 	return short
 }
 
-// shortfall says how far below its schedule a step's load is, "" for a load point.
 func (l StepLoad) shortfall() string {
 	short := l.shortAxes()
 	said := make([]string, len(short))

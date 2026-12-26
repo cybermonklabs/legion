@@ -268,7 +268,6 @@ func senderStatus(sends []FaultSend) (string, time.Time) {
 
 var plantedFaults = []namedWaits{
 	{"drop_after_storage", []EventWait{FixedWait(faultFinalizeBound)}},
-	// runStep reads the listeners' /metrics after the window for this fault's cut, not finalize.
 	{"count_at_send", []EventWait{FixedWait(faultMetricsBound)}},
 	{"lost_publish_answer", []EventWait{SettleWait, FixedWait(answerHopCloseGrace), FixedWait(faultFinalizeBound)}},
 	{"paused_former_holder", []EventWait{FixedWait(faultFinalizeBound), SettleWait}},

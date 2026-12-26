@@ -252,8 +252,6 @@ func RegisteredEventMakers() map[string]string {
 	return maps.Clone(eventMakers.kinds)
 }
 
-// eventWaitTime is the most event's maker can wait in run: the sum of the bounds of the waits its
-// kind declares.
 func eventWaitTime(event ScheduledEvent, run EventRun) time.Duration {
 	eventMakers.RLock()
 	defer eventMakers.RUnlock()
@@ -582,8 +580,6 @@ type namedWaits struct {
 	waits []EventWait
 }
 
-// The samplers hold their locks for one read at most: sampleMu for the process sampler's node read
-// (sampleProcesses), authReloadMu for the consumer sampler's JetStream API read (sampleConsumers).
 var (
 	sampleLockWait = FixedWait(defaultNodeLostAfter)
 	authLockWait   = FixedWait(bus.RequestTimeout)
@@ -867,8 +863,6 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 	return record, err
 }
 
-// stopSession stops a session, and starts it again where again says so, with the load's sends to it
-// waiting meanwhile.
 func (e *EventContext) stopSession(ctx context.Context, record *EventRecord, spec SessionSpec, again bool) error {
 	open, err := e.load.gates.shut(ctx, spec.ID)
 	if err != nil {
@@ -918,22 +912,14 @@ func (e *EventContext) recordWait(ctx context.Context, replica ReplicaProcess, r
 	return nil
 }
 
-// prompt are those of specs whose client reads and answers each message at once: none that an
-// earlier event made slow or absent, and none whose credential it revoked.
 func prompt(specs []SessionSpec) []SessionSpec {
 	return slices.DeleteFunc(slices.Clone(specs), func(s SessionSpec) bool {
 		return s.Revoked || s.Policy.Absent || s.Policy.SlowInterval > 0
 	})
 }
 
-// revokedWatch is how long revoke_credential watches for a message it sent a session after the
-// session's credential was revoked.
 const revokedWatch = 2 * time.Second
 
-// revokeCredentials revokes sessions that read their messages at once, since only these show when
-// the last one came. Each is sent a message on each path before its revocation, which it must
-// receive, and one after them all, which it must not: a last message with nothing sent after it
-// would say nothing of the revocation.
 func (e *EventContext) revokeCredentials(ctx context.Context, event ScheduledEvent, record *EventRecord, own map[string]bool) error {
 	count, err := eventCount(event.Params, "sessions", 1)
 	if err != nil {

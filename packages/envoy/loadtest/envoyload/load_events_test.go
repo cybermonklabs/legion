@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
-// slowRestartSessions take 2 seconds to start a session again after its churn stopped it.
 type slowRestartSessions struct {
 	*eventTestSessions
 	stopped bool
@@ -96,7 +95,6 @@ func TestASendWaitsOnlyWhileItsSessionIsStopped(t *testing.T) {
 	}
 }
 
-// timedSends logs when each send went.
 type timedSends struct{ *slowRestartSessions }
 
 func (s *timedSends) SendDirect(_ context.Context, _, to, _ string) error {
@@ -203,7 +201,6 @@ func TestAnEventExplainsOnlyTheLoadErrorsItCauses(t *testing.T) {
 	}
 }
 
-// refusingSessions refuse each registration, and the first starts that follow a stop.
 type refusingSessions struct {
 	*eventTestSessions
 	refuse        func() error
@@ -303,7 +300,6 @@ func TestAnEventHoldsTheSessionsItChanges(t *testing.T) {
 	})
 }
 
-// lateAnswerSessions answer a moved session's registration only after a while.
 type lateAnswerSessions struct {
 	*eventTestSessions
 	after time.Duration

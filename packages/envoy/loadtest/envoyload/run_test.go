@@ -1746,8 +1746,6 @@ func TestALoadRunsDeadlineHoldsAMoveEventsWaitsRunToTheirBounds(t *testing.T) {
 	}
 }
 
-// lateEventSessions shows each registration answer and each frame only once the clock reaches its
-// time.
 type lateEventSessions struct {
 	*eventTestSessions
 	now func() time.Time
@@ -1761,7 +1759,6 @@ func (s lateEventSessions) Transcripts() []FrameTranscript {
 	return slices.DeleteFunc(s.eventTestSessions.Transcripts(), func(f FrameTranscript) bool { return f.ReceivedAt.After(s.now()) })
 }
 
-// waitingStarter is a sessionStarter's starts with a wait of its own before each step's clock.
 type waitingStarter struct {
 	sessionStarter
 	wait time.Duration

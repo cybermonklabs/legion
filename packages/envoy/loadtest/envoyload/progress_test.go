@@ -15,8 +15,6 @@ import (
 	"time"
 )
 
-// progressEvents are the values of the progress events among store's event parts, with when each
-// was written.
 func progressEvents(t *testing.T, store memoryStore) (at []time.Time, values []StepProgress) {
 	t.Helper()
 	for i := 0; ; i++ {

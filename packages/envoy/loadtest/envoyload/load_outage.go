@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
-// How a load action failed, beside an HTTP or JetStream status.
 const (
 	loadTimeout     = "timeout"
 	loadRefused     = "connection_refused"
@@ -29,8 +28,6 @@ const (
 	loadOtherError  = "error"
 )
 
-// loadErrorStatus names how a load action failed: the status of an answer that refused it, or the
-// way its connection failed.
 func loadErrorStatus(err error) string {
 	var refusal *listenerclient.Refusal
 	var api *jetstream.APIError
@@ -60,42 +57,27 @@ func loadErrorStatus(err error) string {
 	return loadOtherError
 }
 
-// serviceAway is an outage's rule where a server or a listener generation is gone: it explains an
-// action that reached no server, or that a server refused because the one it needs is gone or did
-// not answer it in time.
 func serviceAway(failed LoadError) bool {
 	return slices.Contains([]string{loadTimeout, loadRefused, loadReset, loadNoResponder, loadLeaderMoved,
 		strconv.Itoa(http.StatusServiceUnavailable), strconv.Itoa(http.StatusGatewayTimeout)}, failed.Status)
 }
 
-// systemRefused is whether the system under test refused the action: it gave no answer in time,
-// lost or refused the connection, had no responder, or answered a 5xx. That is a result of the
-// load. Any other failure is the harness's: it asked for what the run did not plan, could not read
-// an answer, or could not act.
 func systemRefused(failed LoadError) bool {
 	status, err := strconv.Atoi(failed.Status)
 	return serviceAway(failed) || err == nil && status/100 == 5
 }
 
-// credentialRevoked is an outage's rule where the event revoked sessions' credentials: it explains
-// a refusal of an action on one of them, and nothing of any other session.
 func credentialRevoked(sessions map[string]bool) func(LoadError) bool {
 	return func(failed LoadError) bool {
 		return failed.refused() && failed.SessionID != nil && sessions[*failed.SessionID]
 	}
 }
 
-// authReloading is an outage's rule while NATS reloads its authorization, which takes the account's
-// JetStream import away for an instant: it explains an action that found no responder, a server's
-// refusal that says the server found none, and a registration refused because the listener's
-// consumer call failed, whose answer leaves the cause to the listener's log.
 func authReloading(failed LoadError) bool {
 	return failed.Status == loadNoResponder || strings.Contains(failed.Error, nats.ErrNoResponders.Error()) ||
 		failed.Action == actionRegistration && failed.Status == strconv.Itoa(http.StatusServiceUnavailable) && strings.Contains(failed.Error, `"reason":"consumer_error"`)
 }
 
-// roleLaneRevoked is an outage's rule where the event took the listeners' role lane away: it
-// explains a refusal of an action that sends to a role.
 func roleLaneRevoked(failed LoadError) bool {
 	return failed.refused() && (failed.Action == actionRoleSend || failed.Action == actionMessage)
 }
@@ -120,8 +102,6 @@ func (failed LoadError) refused() bool {
 	return err == nil && status/100 != 2
 }
 
-// outage is one window of the event whose record is the step's record'th: opened when the event
-// takes a service away, closed when it sees the service back, and never open past its bound.
 type outage struct {
 	event    string
 	record   int
@@ -130,8 +110,6 @@ type outage struct {
 	closed   time.Time
 }
 
-// outages holds the windows of a step's events, which the event lane opens and closes while the
-// load asks whether they explain an error, and each error the step went on after.
 type outages struct {
 	mu      sync.Mutex
 	windows []*outage
@@ -159,10 +137,6 @@ func (o *outages) open(event string, record int, now, until time.Time, explains 
 	}
 }
 
-// keep keeps err, the error of the call failed names, and answers whether the step goes on: where
-// an event explains it, or the system refused the call, or the call was for a session that lapsed
-// because the system refused its registrations. An event explains a call that overlaps its window:
-// one that began before the window closed and ended after it opened.
 func (o *outages) keep(failed LoadError, err error, lapsed bool) (LoadError, bool) {
 	failed.Status, failed.Error = loadErrorStatus(err), err.Error()
 	o.mu.Lock()
@@ -187,8 +161,6 @@ func (o *outages) keep(failed LoadError, err error, lapsed bool) (LoadError, boo
 	return failed, true
 }
 
-// kept is each load error the step went on after, and for each event that opened a window, by its
-// place in the step, how many it explained of each action's kind and status.
 func (o *outages) kept() ([]LoadError, map[int]map[string]map[string]int) {
 	o.mu.Lock()
 	defer o.mu.Unlock()

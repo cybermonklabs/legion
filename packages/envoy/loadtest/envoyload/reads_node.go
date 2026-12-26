@@ -53,12 +53,8 @@ type Pressure struct {
 	TotalUS uint64  `json:"total_us"`
 }
 
-// stepNodeFiles are the files a step reads of each server's container through its node: its cgroup's
-// and, as diskstats, the line of /proc/diskstats for the disk that holds the server's store.
 var stepNodeFiles = []string{"memory.current", "memory.stat", "io.stat", "io.pressure", "diskstats"}
 
-// file is one of stepNodeFiles as the kernel writes it, from the node's one read of them all; empty
-// where the node did not read it.
 func (a nodeAnswer) file(name string) []byte {
 	if name == "diskstats" {
 		return []byte(a.Disk)
@@ -292,7 +288,6 @@ func ParseDiskLine(line string) (*DiskStat, error) {
 		Writes: counts[4], WritesMerged: counts[5], WriteBytes: counts[6] * diskSectorBytes, BusyMS: counts[9]}, nil
 }
 
-// readDiskLine is the line of procRoot's diskstats for the disk that holds dir.
 func readDiskLine(procRoot, dir string) (string, error) {
 	var st syscall.Stat_t
 	if err := syscall.Stat(dir, &st); err != nil {

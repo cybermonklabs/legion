@@ -287,8 +287,6 @@ func TestASettlingSessionAnswersReceivedThenDone(t *testing.T) {
 		m.Header.Set(listenerclient.HeaderDelivered, "1")
 		return m
 	}
-	// The session answers in the order it read, so once a probe's answer is here, so is each answer
-	// to a frame sent before it.
 	deliver := func(policy AnswerPolicy, seqs ...int) {
 		t.Helper()
 		if err := driver.SetAnswerPolicy(id, policy); err != nil {

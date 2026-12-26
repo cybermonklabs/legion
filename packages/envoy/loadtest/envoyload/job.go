@@ -76,8 +76,6 @@ type StoreVolume struct {
 	FasterThanProduction bool    `json:"faster_than_production"`
 }
 
-// natsStoreRates is Google's default provisioning of a Hyperdisk Balanced volume of gib GiB:
-// 3,000 operations a second and 6 more for each GiB, and 140 MiB/s and 1.5 more for each GiB.
 func natsStoreRates(gib int) StoreVolume {
 	ioPerS := 3000 + 6*float64(gib)
 	return StoreVolume{StorageClass: natsStoreClass, SizeGiB: gib, IOPerS: ioPerS, MiBPerS: min(140+1.5*float64(gib), 2400),

@@ -7,25 +7,14 @@ import (
 	"time"
 )
 
-// progressBound is how long a load run may write no event part, no process sample and no progress
-// event among them, before its progress watch ends it failed (watchProgress). A step reports each
-// start and stop of its preparation and each poll of its waits (reportProgress), and none of its
-// reads that reports nothing lasts past 5 minutes, a planted fault's finalization
-// (faultFinalizeBound) the longest, so the watch ends no run that progresses.
 const progressBound = 10 * time.Minute
 
-// progressReports is how many progress events the watch's bound holds while a step progresses:
-// one each 30 seconds of progressBound, so a step that finishes an operation a minute writes one a
-// minute at least.
 const progressReports = 20
 
-// noProgress is the reason the progress watch ends a run: it wrote no event part for bound.
 type noProgress struct{ bound time.Duration }
 
 func (e noProgress) Error() string { return fmt.Sprintf("no progress for %s", e.bound) }
 
-// watchProgress ends work through stop, with noProgress, once bound has passed since the run's last
-// event part (lastPart). It returns when work ends.
 func (w *loadWorkload) watchProgress(work context.Context, bound time.Duration, stop context.CancelCauseFunc) {
 	timer := time.NewTimer(bound)
 	defer timer.Stop()
@@ -44,9 +33,6 @@ func (w *loadWorkload) watchProgress(work context.Context, bound time.Duration, 
 	}
 }
 
-// The stages of a step's progress (StepProgress.Stage): its preparation, which stops the sessions
-// it drops and starts or carries the rest; its schedule, whose sampler writes process samples, so
-// no progress event; its settle; and the reads and record after it.
 const (
 	stagePreparing = "preparing"
 	stageSchedule  = "schedule"
@@ -70,28 +56,23 @@ type StepProgress struct {
 	Operations uint64 `json:"operations"`
 }
 
-// stepProgress is the current step's progress, which reportProgress writes.
 type stepProgress struct {
 	mu    sync.Mutex
 	value StepProgress
 }
 
-// begin makes step index of phase the current step, preparing, with the sessions it starts or
-// carries.
 func (p *stepProgress) begin(phase string, index, sessions int) {
 	p.mu.Lock()
 	p.value = StepProgress{Phase: phase, Step: index, Stage: stagePreparing, Sessions: sessions}
 	p.mu.Unlock()
 }
 
-// to moves the step to stage.
 func (p *stepProgress) to(stage string) {
 	p.mu.Lock()
 	p.value.Stage = stage
 	p.mu.Unlock()
 }
 
-// plan adds sessions to start or carry and stops to the step's preparation.
 func (p *stepProgress) plan(sessions, stops int) {
 	p.mu.Lock()
 	p.value.Sessions += sessions
@@ -99,7 +80,6 @@ func (p *stepProgress) plan(sessions, stops int) {
 	p.mu.Unlock()
 }
 
-// started counts one session the preparation started or carried.
 func (p *stepProgress) started() {
 	p.mu.Lock()
 	p.value.Started++
@@ -107,7 +87,6 @@ func (p *stepProgress) started() {
 	p.mu.Unlock()
 }
 
-// stopped counts one session the preparation stopped.
 func (p *stepProgress) stopped() {
 	p.mu.Lock()
 	p.value.Stopped++
@@ -115,7 +94,6 @@ func (p *stepProgress) stopped() {
 	p.mu.Unlock()
 }
 
-// polled counts one poll of a wait.
 func (p *stepProgress) polled() {
 	p.mu.Lock()
 	p.value.Operations++
@@ -128,9 +106,6 @@ func (p *stepProgress) snapshot() StepProgress {
 	return p.value
 }
 
-// reportProgress writes the current step's progress as an event each every, where it finished an
-// operation since the event before and is not in its schedule, until the stop it answers returns.
-// An event it could not write is written at the next tick.
 func (w *loadWorkload) reportProgress(ctx context.Context, every time.Duration) (stop func()) {
 	done := make(chan struct{})
 	var reporter sync.WaitGroup

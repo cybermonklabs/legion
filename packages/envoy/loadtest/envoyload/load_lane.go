@@ -8,19 +8,10 @@ import (
 	"time"
 )
 
-// maxOutstandingActions is how many of a step's load actions run at once. At the bound the next
-// action waits, and its lag is recorded; none is dropped. It is about 1.3 s of the provisional
-// profile's whole rate at ten times, 1,530 actions a second.
 const maxOutstandingActions = 2048
 
-// loadDrainBound is how long a step waits, once its schedule ends, for the load actions still
-// running: the workload's HTTP client gives each request as long.
 const loadDrainBound = 10 * time.Second
 
-// A loadAction is one operation of a step's load, due at an offset from the step's clock, with
-// what it adds to the profile's axes. Actions that name the same turn run one after another in
-// schedule order: a session's, since each changes that session, and a service durable's fetches.
-// An action that names none waits for no other.
 type loadAction struct {
 	at   time.Duration
 	kind string
@@ -29,9 +20,6 @@ type loadAction struct {
 	run  func(context.Context) error
 }
 
-// loadTiming is how one load action kept its time, and what it waited for, if anything
-// (waitedForBound, waitedForTurn). startedAt is zero for an action that never ran, because the
-// step ended first.
 type loadTiming struct {
 	startedAt time.Time
 	lag       time.Duration
@@ -39,8 +27,6 @@ type loadTiming struct {
 	outcome   loadOutcome
 }
 
-// loadOutcome is what the system refused of one load action: the whole of it, or an amount of some
-// of its axes, as one recipient of a message.
 type loadOutcome struct {
 	whole *loadRefusal
 	parts []partRefusal
@@ -58,9 +44,6 @@ type partRefusal struct {
 
 type loadOutcomeKey struct{}
 
-// refuse keeps a refusal of lost, or of the whole action where lost is empty. An action refused
-// more than once, as a session that is started again until it runs, counts as one refusal, and as
-// one that nothing explains where any of them is.
 func (o *loadOutcome) refuse(refusal loadRefusal, lost []axisLoad) {
 	for _, axis := range lost {
 		o.parts = append(o.parts, partRefusal{axis, refusal})
@@ -70,7 +53,6 @@ func (o *loadOutcome) refuse(refusal loadRefusal, lost []axisLoad) {
 	}
 }
 
-// of is how much of axis, an axis of the action, the system refused, and each refusal's own part.
 func (o *loadOutcome) of(axis axisLoad) (float64, []partRefusal) {
 	if o.whole != nil {
 		return axis.n, []partRefusal{{axis, *o.whole}}
@@ -85,9 +67,6 @@ func (o *loadOutcome) of(axis axisLoad) (float64, []partRefusal) {
 	return refused, parts
 }
 
-// loadLane starts each action of a step's load at its time, whether or not earlier ones have
-// answered. Open-loop load is what makes a slow answer show as a slow answer: a loop that waits
-// for each answer offers less than its schedule as soon as the system slows.
 type loadLane struct {
 	now   func() time.Time
 	sleep func(context.Context, time.Duration) error
@@ -105,14 +84,8 @@ func newLoadLane(now func() time.Time, sleep func(context.Context, time.Duration
 
 type scheduledAtKey struct{}
 
-// errLoadUnanswered ends the load actions that have no answer loadDrainBound after the schedule's
-// end.
 var errLoadUnanswered = fmt.Errorf("no answer %s after the schedule's end", loadDrainBound)
 
-// run starts actions, which are in order of their offsets, each at its time, and starts none after
-// the end offset. It returns once those that started have ended, by their own answer or at
-// loadDrainBound after the end. The first error an action returns ends the lane, cancels the
-// others and is the lane's error.
 func (l *loadLane) run(ctx context.Context, start time.Time, end time.Duration, actions []loadAction) error {
 	runCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -223,8 +196,6 @@ func (l *loadLane) fail(err error) bool {
 	return true
 }
 
-// queue takes the caller's place in the turn's line, behind whoever holds the turn and those that
-// queued before, and returns the channel that closes when the turn is the caller's.
 func (l *loadLane) queue(turn string) <-chan struct{} {
 	granted := make(chan struct{})
 	if turn == "" {
@@ -243,7 +214,6 @@ func (l *loadLane) queue(turn string) <-chan struct{} {
 	return granted
 }
 
-// await waits for a place queue gave. Where ctx ends first, the turn passes on once it comes.
 func (l *loadLane) await(ctx context.Context, turn string, granted <-chan struct{}) error {
 	select {
 	case <-granted:
@@ -272,15 +242,11 @@ func (l *loadLane) leave(turn string) {
 	close(line[0])
 }
 
-// heldTurns are the turns an event holds. The sessions' later actions wait until it gives them
-// back.
 type heldTurns struct {
 	lane  *loadLane
 	turns []string
 }
 
-// hold takes each turn for an event that changes its session, waiting for the action that is
-// running in it.
 func (l *loadLane) hold(ctx context.Context, turns []string) (*heldTurns, error) {
 	held := &heldTurns{lane: l, turns: make([]string, 0, len(turns))}
 	for _, turn := range turns {
@@ -295,7 +261,6 @@ func (l *loadLane) hold(ctx context.Context, turns []string) (*heldTurns, error)
 
 func (h *heldTurns) release() { h.keep(nil) }
 
-// keep gives back every turn but those of kept.
 func (h *heldTurns) keep(kept map[string]bool) {
 	var still []string
 	for _, turn := range h.turns {

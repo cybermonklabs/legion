@@ -125,7 +125,6 @@ type HeldMentionMoment struct {
 	Detail string    `json:"detail"`
 }
 
-// The moments of held_first_delivery_mention.
 const (
 	heldEventStored      = "event_stored"
 	heldDeliveryRefused  = "event_delivery_held"
@@ -136,7 +135,6 @@ const (
 	heldMentionReceived  = "mention_received"
 )
 
-// heldMentionSteps are those moments in the order the drive must show them.
 var heldMentionSteps = []string{heldEventStored, heldDeliveryRefused, heldMentionStored, heldMentionWaiting,
 	heldDeliveryReleased, heldEventReceived, heldMentionReceived}
 
@@ -190,7 +188,6 @@ type RoleCopies struct {
 	KeptLane []DriveMessage `json:"kept_lane"`
 }
 
-// driveResendSuffix ends the name of a resend's request, after the name of the first's.
 const driveResendSuffix = "_resend"
 
 // DriveAnswer is one answer a drive reads: an HTTP route's, or a NATS request's. EventID is the
@@ -244,10 +241,6 @@ type driveStep struct {
 	waits []EventWait
 }
 
-// Each loop can begin one more round as its bound ends: moveLeader a pause, a cluster read and a
-// step-down past the drive bound; a settle loop one pause past the settle bound; the standby's
-// take-over one fetch past the drive bound; two_failed_requests a pause and a connect past its
-// connect deadline.
 var (
 	leaderOverrun  = FixedWait(driveLeaderPoll + 2*driveRequestWait)
 	settleOverrun  = FixedWait(drivePoll)
@@ -256,13 +249,9 @@ var (
 )
 
 const (
-	// driveReaperPeriod is how often a listener's interest reaper runs, and driveKeptSweepPeriod how
-	// often its sweep walks the kept lanes (cmd/listener's main.go).
 	driveReaperPeriod    = 5 * time.Minute
 	driveKeptSweepPeriod = 5 * time.Minute
-	// driveCollectionWait holds the first reaper pass that can take a chunk whose own delete failed:
-	// the collection leaves a chunk alone for kvchunk.Grace, and a pass may have just run then.
-	driveCollectionWait = kvchunk.Grace + driveReaperPeriod
+	driveCollectionWait  = kvchunk.Grace + driveReaperPeriod
 )
 
 var driveSteps = map[string]driveStep{
@@ -302,8 +291,6 @@ func init() {
 	}
 }
 
-// driveRun is one drive as its maker runs it. own tells the drive's own lines from those the load
-// beside it causes in the same log; nil takes every line.
 type driveRun struct {
 	e      *EventContext
 	hooks  *DriveHooks
@@ -342,12 +329,10 @@ func makeDrive(ctx context.Context, e *EventContext, event ScheduledEvent) (reco
 }
 
 const (
-	driveLogPoll = time.Second
-	// driveLongLogPoll spaces the reads of a wait of minutes: each read is of the whole log.
+	driveLogPoll     = time.Second
 	driveLongLogPoll = 10 * time.Second
 )
 
-// logMarks is how many bytes each generation's log held when a drive began to read it.
 type logMarks map[string]int
 
 func (d *driveRun) logs(ctx context.Context) ([]ProgramLog, error) {
@@ -496,7 +481,6 @@ func (d *driveRun) interestRegistration(ctx context.Context) error {
 		return fmt.Errorf("interest_registration: read the interest record: %w", err)
 	}
 	d.read("interest_record", stored)
-	// A session whose registration was refused can claim no role, and its refusal is the read.
 	var before, after uint64
 	if registered {
 		if err := h.Claim(ctx); err != nil {
@@ -527,10 +511,6 @@ func (d *driveRun) interestRegistration(ctx context.Context) error {
 	return d.interestCollected(ctx)
 }
 
-// interestCollected reads the interest keys after the first reaper pass that logs since the
-// removal. The removal deletes the record's chunks itself, so that read normally holds none; one
-// whose delete failed is the collection's, so while a chunk is left the drive waits for the passes
-// that may take it.
 func (d *driveRun) interestCollected(ctx context.Context) error {
 	from, err := d.logStart(ctx)
 	if err != nil {
@@ -842,8 +822,6 @@ func (d *driveRun) undecodableRoleEnvelope(ctx context.Context) error {
 	return nil
 }
 
-// driveFrameMark is the text a drive finds its own frame by. The listener's copy of a frame its
-// decoder refuses keeps only the fields that decode, so the frame carries the mark in one that does.
 func driveFrameMark(eventID int64) string { return "envoyload-drive-" + strconv.FormatInt(eventID, 10) }
 
 func undecodableRoleFrame(role string, eventID int64) ([]byte, error) {
@@ -1199,9 +1177,6 @@ func (m *DriveLogMatch) refuse(l DriveLogLine, why string) {
 
 func (m *DriveLogMatch) miss(why string) { m.Missing = append(m.Missing, why) }
 
-// A driveLogRule is what the log of a drive's program must show. every reads the log of each
-// running generation, for a line any of them can write, their lines one log after another; else the
-// log of the one the drive acts on.
 type driveLogRule struct {
 	program string
 	every   bool
@@ -1242,8 +1217,6 @@ var driveLogRules = map[string]driveLogRule{
 			m.miss("no pass of the reaper logs chunks_collected")
 		}
 	}},
-	// A build whose outbox sends a mention in the owner's own order logs no wait of its own: the
-	// failed publishes of the event the mention waits behind show it.
 	"held_first_delivery_mention": {"dispatch", false, func(m *DriveLogMatch, lines []DriveLogLine) {
 		waited := false
 		for _, l := range lines {
@@ -1303,8 +1276,6 @@ var driveLogRules = map[string]driveLogRule{
 			m.miss(fmt.Sprintf("no INFO %q after the last probe failure that names the role lane", recoveredLine))
 		}
 	}},
-	// A delivery exception with a message id of its own is never in process, so a build that gives
-	// it one logs no in-process line for it.
 	"webhook_replay_in_process": {"listener", false, func(m *DriveLogMatch, lines []DriveLogLine) {
 		replayed := false
 		for _, l := range lines {

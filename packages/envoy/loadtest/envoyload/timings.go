@@ -20,8 +20,6 @@ type ObservationParts struct {
 	Count int      `json:"count"`
 }
 
-// ScheduledAt is when the step's schedule had the request's action due, nil for a request no
-// schedule made. An action that makes several requests gives each the same time.
 type workloadAnswer struct {
 	RequestID   uint64     `json:"request_id"`
 	ScheduledAt *time.Time `json:"scheduled_at,omitempty"`
@@ -224,9 +222,6 @@ func (window *answerWindow) contains(answer workloadAnswer) bool {
 	return window != nil && answer.Phase != nil && answer.Step != nil && *answer.Phase == window.phase && *answer.Step == window.step
 }
 
-// sinceScheduled is an answer's time from when its schedule had it due, for an action due in the
-// steady window. It counts an answer that came after the window's end too: those of a stall at the
-// end are the slowest the step saw.
 func (window *answerWindow) sinceScheduled(answer workloadAnswer) (float64, bool) {
 	due := answer.ScheduledAt
 	if !window.contains(answer) || due == nil || due.Before(window.rampEnd) || !due.Before(window.ended) {
@@ -250,13 +245,8 @@ func (window *answerWindow) label(answer workloadAnswer) string {
 	}
 }
 
-// answerPartBound is how long one part of a step's answers may take to store. The parts have no
-// bound together: their number grows with the load, and a cut would lose the answers of the
-// largest steps alone.
 const answerPartBound = 30 * time.Second
 
-// writeAnswers stores the answers recorded since the last call, those of a step that was cut as
-// well, and sums the ones of window.
 func (w *loadWorkload) writeAnswers(ctx context.Context, window *answerWindow) (R3Answers, ObservationParts, error) {
 	ctx = context.WithoutCancel(ctx)
 	w.answerSpills.Wait()

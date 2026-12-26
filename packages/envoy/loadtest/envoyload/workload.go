@@ -175,13 +175,9 @@ type loadWorkload struct {
 	labels            *stepLabels
 	sessionIdentities sessionIdentityPool
 
-	// lastPart is when the last event part was written, in Unix nanoseconds, which the progress
-	// watch reads (watchProgress); progress is the current step's (reportProgress).
 	lastPart atomic.Int64
 	progress stepProgress
 
-	// programMu guards clients, children and auth against the load, which reads them while an event
-	// starts a replacement or changes the authorization. The event lane alone writes them, under it.
 	programMu          sync.RWMutex
 	mu                 sync.Mutex
 	partMu             sync.Mutex
@@ -326,8 +322,6 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 	}
 	transport := client.Transport
 	if transport == nil {
-		// Go's default keeps two idle connections for each host, so concurrent load would open a new
-		// connection for almost every request.
 		pooled := http.DefaultTransport.(*http.Transport).Clone()
 		pooled.MaxIdleConns, pooled.MaxIdleConnsPerHost = 0, maxOutstandingActions
 		transport = pooled
@@ -432,7 +426,6 @@ func (w *loadWorkload) writePart(ctx context.Context, lines []json.RawMessage) (
 	return ref, err
 }
 
-// emitLoadErrors writes each load error the step's events explained as an event line of its own.
 func (w *loadWorkload) emitLoadErrors(ctx context.Context, failed []LoadError) error {
 	w.partMu.Lock()
 	defer w.partMu.Unlock()
@@ -735,8 +728,6 @@ func (w *loadWorkload) connectSession(id string) (*nats.Conn, error) {
 	return nats.Connect(w.natsURLs(user.Name), nats.Name(sessionConnectionName(id)), nats.Timeout(5*time.Second))
 }
 
-// applyAuth reloads each server with next. The reload is the harness's own, so the load errors it
-// causes are recorded against the event that runs in e.
 func (w *loadWorkload) applyAuth(ctx context.Context, e *EventContext, next AuthClusterSpec) error {
 	w.authReloadMu.Lock()
 	defer w.authReloadMu.Unlock()
@@ -1809,8 +1800,6 @@ type consumerDirectReadRecord struct {
 	Error   string     `json:"error,omitempty"`
 }
 
-// sampleMissed is a consumer sample that the cluster did not answer whole within its bound. It is
-// recorded as a miss and ends no run: a cluster too busy to answer is what a load run looks for.
 type sampleMissed struct{ error }
 
 func (m sampleMissed) Unwrap() error { return m.error }
@@ -1820,9 +1809,6 @@ func isSampleMissed(err error) bool {
 	return missed
 }
 
-// sampleReplies stores the replies of one consumer sample beside each other. A sample at ten times
-// the profile holds about 90, and the next sample waits until the last is stored, so one after
-// another they would break the samples' ten-second cadence.
 type sampleReplies struct {
 	w       *loadWorkload
 	ctx     context.Context
@@ -1834,7 +1820,6 @@ type sampleReplies struct {
 
 const sampleReplyWriters = 16
 
-// store stores raw and gives done its reference, or why it was not stored.
 func (r *sampleReplies) store(server, request, path string, raw []byte, done func(ref *ObjectRef, failure string)) {
 	if r.slots == nil {
 		r.slots = make(chan struct{}, sampleReplyWriters)
@@ -1854,7 +1839,6 @@ func (r *sampleReplies) store(server, request, path string, raw []byte, done fun
 	})
 }
 
-// stored waits for the replies store was given since the last call, and answers what failed.
 func (r *sampleReplies) stored() error {
 	r.writing.Wait()
 	err := r.err
@@ -2093,14 +2077,10 @@ type restartRead struct {
 	reply restartReply
 }
 
-// jszReadAgain spaces a sample's reads of the survivors.
 const jszReadAgain = 250 * time.Millisecond
 
 var errConsumerUnnamed = errors.New("consumer sample incomplete")
 
-// readSurvivors reads the survivors' /jsz until its answers together name every consumer that one of
-// them counts, or ctx ends. A server counts a stream's consumers before it lists them, so one that
-// ends in between is counted and not named, which the next read settles.
 func (w *loadWorkload) readSurvivors(caller, ctx context.Context, window *consumerKillWindow) (killWindowRead, error) {
 	read, err := w.readKillWindow(caller, ctx, window)
 	read.reads, read.rounds = read.answers, 1
@@ -3015,8 +2995,6 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	watch.Go(func() { w.watchProgress(workCtx, w.opts.ProgressBound, stall) })
 	var cluster map[string]any
 	defer func() {
-		// A stall the watch found before this stop is the run's failure, and the step's error is
-		// only its cancellation.
 		stall(nil)
 		watch.Wait()
 		if stuck := (noProgress{}); errors.As(context.Cause(workCtx), &stuck) {
@@ -3270,8 +3248,6 @@ type stepSessions struct {
 	DropsEndedAt   *time.Time `json:"drops_ended_at"`
 }
 
-// startProgress says how far the current step's starts have come: the step, and how many of its
-// sessions have started and how many it carried from the step before.
 func (s *workloadSessions) startProgress() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -3484,9 +3460,6 @@ func (s *workloadSessions) beginStep(ctx context.Context, step string, schedule 
 	return nil
 }
 
-// retryRefused makes a listener call again where the system refused it, as the shipped client does,
-// so that one refusal does not end a step's preparation or an event. A load action's call is made
-// once: its refusal is a result of the load (EventContext.refused).
 func retryRefused(ctx context.Context, fn func() error) error {
 	if ctx.Value(loadOutcomeKey{}) != nil {
 		return fn()
@@ -3561,7 +3534,6 @@ func (s *workloadSessions) recordRegistrations() []RegistrationTranscript {
 	return all
 }
 
-// roleHolder is the session that holds role, "" for a role none holds.
 func (s *workloadSessions) roleHolder(role string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -3584,8 +3556,6 @@ func (s *workloadSessions) revoked(id string) {
 	}
 }
 
-// absentSessions are the running sessions that read nothing: those an event made absent, and those
-// whose credential one revoked.
 func (s *workloadSessions) absentSessions() map[string]bool {
 	absent := map[string]bool{}
 	s.mu.Lock()
@@ -4051,8 +4021,6 @@ func (w *loadWorkload) recordReplay(ctx context.Context, result ReplayResult, wi
 	return nil
 }
 
-// kvSequences is the last sequence of each bucket the cluster names before ctx ends. A bucket it
-// does not name has no write rate, and the judge fails a phase that holds none.
 func (w *loadWorkload) kvSequences(ctx context.Context) map[string]uint64 {
 	result := map[string]uint64{}
 	for info := range w.legacy.StreamsInfo(nats.Context(ctx)) {
@@ -4063,8 +4031,6 @@ func (w *loadWorkload) kvSequences(ctx context.Context) map[string]uint64 {
 	return result
 }
 
-// lastStored is the stream's last sequence. A busy cluster drops a request it has no room for, so
-// one with no answer is made again.
 func (w *loadWorkload) lastStored(ctx context.Context) (uint64, error) {
 	for {
 		tryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -4082,7 +4048,6 @@ func (w *loadWorkload) lastStored(ctx context.Context) (uint64, error) {
 	}
 }
 
-// keepEventRecords writes a step's event records and keeps each under its kind for the record.
 func (w *loadWorkload) keepEventRecords(ctx context.Context, records []EventRecord, frames []FrameTranscript, ended time.Time, step int) error {
 	eventCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
@@ -4776,8 +4741,6 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	return err
 }
 
-// sendOnPaths sends session id a marked message on each path: to the session, to a role it holds
-// and to a topic it follows. The role and the topic are its own, so no other session receives them.
 func (w *loadWorkload) sendOnPaths(ctx context.Context, sessions *workloadSessions, id string) (map[string]StoredMessage, error) {
 	spec, ok := sessions.spec(id)
 	if !ok {
@@ -4889,7 +4852,6 @@ const (
 	faultMetricsBound  = 30 * time.Second
 )
 
-// eventMarker is a text no other message of the run holds, for what one event sends.
 func (w *loadWorkload) eventMarker(name string) string {
 	return fmt.Sprintf("load event %d: %s", w.readID.Add(1), name)
 }
@@ -4907,9 +4869,6 @@ func (w *loadWorkload) markedMessages(ctx context.Context, fence uint64, marker 
 	return found, err
 }
 
-// markedStored is each message the stream stored after fence on a subject on accepts whose body
-// holds marker. An event that reads a session's messages takes its own by such a mark: the load
-// goes on sending to the same session meanwhile.
 func (w *loadWorkload) markedStored(ctx context.Context, fence uint64, marker string, on func(subject string) bool) ([]StoredMessage, error) {
 	var found []StoredMessage
 	if _, err := w.drainStream(ctx); err != nil {
@@ -5807,8 +5766,6 @@ func (w *loadWorkload) driveHooks(e *EventContext, sessions *workloadSessions, b
 	return hooks
 }
 
-// programLogs is the log of each running generation of program, a listener's in the order the
-// drives take them (driveListener).
 func (w *loadWorkload) programLogs(ctx context.Context, program string) ([]ProgramLog, error) {
 	reader, ok := w.oc.Recorder.Store.(ObjectReader)
 	if !ok {
@@ -5843,8 +5800,6 @@ func (w *loadWorkload) programLogs(ctx context.Context, program string) ([]Progr
 	return logs, nil
 }
 
-// publishMark publishes data on subject and answers the sequence at which the stream stored it,
-// which mark, a text of data's own, tells from the load's messages.
 func (w *loadWorkload) publishMark(ctx context.Context, e *EventContext, subject, mark string, data []byte) (uint64, error) {
 	fence, err := w.drainStream(ctx)
 	if err != nil {
@@ -5876,11 +5831,6 @@ const (
 	driveInterestRole    = "load-drive-interest-role"
 )
 
-// interestTopics are n topics whose JSON list takes totalBytes. The first covers the next quarter of
-// them: the listener's filter on the session's consumer, and the part of a chunked record that a
-// build before chunks reads, each hold only the topics no other covers and must each fit one
-// message. The listener finds a topic covered only on a subject its own stream list carries, as
-// notifications.load is not.
 func interestTopics(n, totalBytes int) ([]string, error) {
 	if n < 2 {
 		return nil, fmt.Errorf("interest_registration: %d topics, not two or more", n)
@@ -5912,7 +5862,6 @@ func interestTopics(n, totalBytes int) ([]string, error) {
 func (w *loadWorkload) interestHooks(e *EventContext) InterestDriveHooks {
 	var topics []string
 	var epoch string
-	// others are the chunks the store held before the drive's registration.
 	var others map[string]bool
 	post := func(ctx context.Context, request, route string, body any) (DriveAnswer, error) {
 		_, client, err := w.driveListener()
@@ -6020,8 +5969,6 @@ func (w *loadWorkload) interestHooks(e *EventContext) InterestDriveHooks {
 	}
 }
 
-// interestCopy is what the second live listener, which took none of the drive's requests, answers
-// for the drive's session once it holds each of topics, or at the settle bound.
 func (w *loadWorkload) interestCopy(ctx context.Context, e *EventContext, topics []string) (InterestCopyRead, error) {
 	replicas := w.liveReplicas()
 	if len(replicas) < 2 {
@@ -6171,10 +6118,6 @@ func (w *loadWorkload) receivedCopies(sessions *workloadSessions, receiver strin
 	return copies
 }
 
-// roleCopies are the copies of the frame that holds mark: each the other session received, and each
-// the role's holder received once the stream held the frame's copy on the role's kept lane. The
-// listener forwards a kept copy to the holder's own subject, so the holder's copy is of the kept
-// lane where the stream stored it after the kept one.
 func (w *loadWorkload) roleCopies(ctx context.Context, e *EventContext, sessions *workloadSessions, role DriveRole, mark string) (RoleCopies, error) {
 	kept := bus.KeptRoleSubject(role.Key)
 	marked := map[uint64]bool{}
@@ -6247,15 +6190,13 @@ func (s *workloadSessions) otherSession(except ...string) string {
 }
 
 const (
-	driveMinBound       = 30 * time.Second
-	driveRequestWait    = 2 * time.Second
-	driveConnectWait    = 5 * driveRequestWait
-	drivePoll           = 100 * time.Millisecond
-	driveLeaderPoll     = 250 * time.Millisecond
-	driveInProcessPause = 500 * time.Millisecond
-	driveFreezeHold     = 2 * time.Second
-	// driveExceptionHold is past a registration's time, and has the paused durable deliver again
-	// where a drive ends before its second pause.
+	driveMinBound        = 30 * time.Second
+	driveRequestWait     = 2 * time.Second
+	driveConnectWait     = 5 * driveRequestWait
+	drivePoll            = 100 * time.Millisecond
+	driveLeaderPoll      = 250 * time.Millisecond
+	driveInProcessPause  = 500 * time.Millisecond
+	driveFreezeHold      = 2 * time.Second
 	driveExceptionHold   = time.Minute
 	driveExceptionPause  = 2 * time.Second
 	driveRegistryWait    = time.Second
@@ -6268,14 +6209,9 @@ const (
 	driveUnreadableMode  = `{"delivery":{"mode":"envoyload-drive"}}`
 	driveMentionDelivery = "steer"
 
-	// driveHeldMentionHold is past the minute after which Dispatch reports a held mention.
-	// driveHeldRetryWait is the longest its outbox then leaves the held event before it tries the
-	// publish again: its back-off starts at a second and doubles, so the try after 63 s is 64 s off.
 	driveHeldMentionHold = 75 * time.Second
 	driveHeldRetryWait   = 64 * time.Second
-	// driveSecondCopyWait is how long a second copy of the mention has to arrive after the first:
-	// Dispatch decides the copy of the comment's own event right behind the mention's send.
-	driveSecondCopyWait = 5 * time.Second
+	driveSecondCopyWait  = 5 * time.Second
 )
 
 func driveBound(e *EventContext) time.Duration {
@@ -6404,8 +6340,6 @@ func (w *loadWorkload) connectionServer(ctx context.Context, replica ReplicaProc
 	return WorkloadServer{}, fmt.Errorf("no server holds the connection %q", name)
 }
 
-// connectionOf answers whether a connection named held is the program's connection name: a program
-// names it so, alone or with its build after a space (internal/bus's connectionName).
 func connectionOf(held, name string) bool {
 	return held == name || strings.HasPrefix(held, name+" ")
 }
@@ -6511,9 +6445,6 @@ func (f *streamFreeze) release(ctx context.Context) error {
 	return f.err
 }
 
-// advertise registers the session again as its own client does, but as one that takes capability. The
-// caller holds the session's turn for as long as that must stand: the client's next registration
-// advertises nothing.
 func (sess *listenerSession) advertise(ctx context.Context, capability string) error {
 	sess.mu.Lock()
 	request := listenerwire.SubscribeRequest{
@@ -6528,13 +6459,6 @@ func (sess *listenerSession) advertise(ctx context.Context, capability string) e
 	return err
 }
 
-// heldMention holds the first delivery of an issue's event to one session while Dispatch stores a
-// mention of that session on the issue. The issue is routed to the session, so its events are owed
-// to it, and the session advertises the delivery a mention asks for. The hold refuses Dispatch's own
-// publish to the session's subject alone: a mention's send goes through the listener, whose grant
-// stands, so only Dispatch's order keeps it back. The run gives its Dispatch no identity at the
-// listener, so a build that needs one for a send lets the outbox carry the mention instead, in the
-// copy of its comment's event.
 func (w *loadWorkload) heldMention(ctx context.Context, e *EventContext, sessions *workloadSessions, refused AwaitRefusedPublish) (reads HeldMentionReads, err error) {
 	if w.questionURL == "" {
 		return reads, errors.New("the run serves no Dispatch")
@@ -6695,8 +6619,6 @@ func (w *loadWorkload) heldMention(ctx context.Context, e *EventContext, session
 	return reads, nil
 }
 
-// routedIssue makes an issue routed to session and answers its key once the session's subject holds
-// the event of that route, the issue's newest, so that no earlier event of the issue is still owed.
 func (w *loadWorkload) routedIssue(ctx context.Context, e *EventContext, base, title, session string, after uint64) (string, error) {
 	write := func(method, address string, body map[string]any) (key string, lastSeq int, err error) {
 		raw, _, err := w.call(ctx, method, address, body)
@@ -6747,8 +6669,6 @@ func (w *loadWorkload) routedIssue(ctx context.Context, e *EventContext, base, t
 	}
 }
 
-// dispatchEventSeq is the place, among its owner's events, of the Dispatch event the stream holds
-// at streamSeq.
 func (w *loadWorkload) dispatchEventSeq(ctx context.Context, streamSeq uint64) (int, error) {
 	raw, err := w.legacy.GetMsg(bus.Stream, streamSeq, nats.Context(ctx))
 	if err != nil {
@@ -6767,8 +6687,6 @@ func (w *loadWorkload) dispatchEventSeq(ctx context.Context, streamSeq uint64) (
 	return event.Seq, nil
 }
 
-// refusePublish refuses program's publishes to subjects by a reload of the servers' authorization,
-// and answers what grants them again.
 func (w *loadWorkload) refusePublish(ctx context.Context, e *EventContext, program string, subjects ...string) (restore func(context.Context) error, err error) {
 	var user string
 	for _, p := range w.oc.Run.Run.Programs {
@@ -6802,10 +6720,8 @@ func (w *loadWorkload) refusePublish(ctx context.Context, e *EventContext, progr
 	}, nil
 }
 
-// dispatchDeliveryPending is the state of a mention's delivery that Dispatch has not sent.
 const dispatchDeliveryPending = "pending"
 
-// dispatchComment is a comment as Dispatch answers it, with each delivery of its mentions.
 type dispatchComment struct {
 	ID         string    `json:"id"`
 	CreatedAt  time.Time `json:"created_at"`
@@ -7136,13 +7052,10 @@ func (w *loadWorkload) twoFailedRequests(ctx context.Context, e *EventContext) (
 	return answers, nil
 }
 
-// driveMark is a text of a drive's own request that no other message of the run holds, and that is
-// no part of another drive's: its number has a fixed width.
 func (w *loadWorkload) driveMark(what string) string {
 	return fmt.Sprintf("load-drive-%s-%08d", what, w.readID.Add(1))
 }
 
-// lineNames answers whether a log line holds mark in its message or in an attribute.
 func lineNames(l DriveLogLine, mark string) bool {
 	if strings.Contains(l.Msg, mark) {
 		return true
@@ -7155,8 +7068,6 @@ func lineNames(l DriveLogLine, mark string) bool {
 	return false
 }
 
-// resendInProcess resends a team publish and a captured publish while the first of each waits on a
-// stream that has no quorum. Each answer says whether the stream holds one copy of its message.
 func (w *loadWorkload) resendInProcess(ctx context.Context, e *EventContext) (answers []DriveAnswer, err error) {
 	replica, client, err := w.driveListener()
 	if err != nil {
@@ -7186,7 +7097,6 @@ func (w *loadWorkload) resendInProcess(ctx context.Context, e *EventContext) (an
 		return nil, err
 	}
 	address := client.URL + "/v1/messages/publish"
-	// The listener names the copy the stream already held only to a caller that says it reads that.
 	header := http.Header{listenerwire.ReadsHeader: {listenerwire.ReadsKeyTaken}}
 	var sent []<-chan DriveAnswer
 	send := func(suffix string) {
@@ -7230,7 +7140,6 @@ func (w *loadWorkload) resendInProcess(ctx context.Context, e *EventContext) (an
 	}
 }
 
-// pauseConsumer has the stream deliver nothing to consumer for d.
 func (w *loadWorkload) pauseConsumer(ctx context.Context, consumer string, d time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, driveRequestWait)
 	defer cancel()
@@ -7271,9 +7180,6 @@ func (w *loadWorkload) webhookReplayInProcess(ctx context.Context, e *EventConte
 	durable := bus.ListenerDurable(replica.MachineID)
 	exception := DriveAnswer{Request: "delivery_exception", Subject: bus.ExceptionTopicPrefix + topic}
 	var before uint64
-	// The listener raises an exception only for a message the session's own consumer does not hold,
-	// so the message is stored before the session registers, and the durable that reads it stays
-	// paused until then.
 	freeze, err := w.freezeStream(ctx, e, replica, []string{durable}, func(ctx context.Context) error {
 		var err error
 		if before, err = w.drainStream(ctx); err != nil {
@@ -7329,7 +7235,6 @@ func (w *loadWorkload) webhookReplayInProcess(ctx context.Context, e *EventConte
 	if replay != nil {
 		reads.Answers = append(reads.Answers, *replay)
 	}
-	// A webhook line of a build that names no delivery in it is taken for the drive's.
 	reads.Own = func(l DriveLogLine) bool {
 		return lineNames(l, topic) || webhookPublishResult(l.Msg) != "" && (lineNames(l, id) || !strings.Contains(l.Msg, "delivery="))
 	}

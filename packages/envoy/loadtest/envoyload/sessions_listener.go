@@ -79,14 +79,12 @@ type RelayFrameArrival struct {
 // the records only a run whose observers read the record so far needs (observed): its
 // registration and role ledger (driverLedger) and its connections' gaps (connectionGapRecords).
 type ListenerSessionsConfig struct {
-	Connect        func(sessionID string) (*nats.Conn, error)
-	Listeners      map[string]*listenerclient.Client
-	Seed           int64
-	Now            func() time.Time
-	RecordArrivals bool
-	observed       bool
-	// registrationRetry draws the pause before a session registers again after a registration the
-	// listener did not accept: registrationRetry where nil.
+	Connect           func(sessionID string) (*nats.Conn, error)
+	Listeners         map[string]*listenerclient.Client
+	Seed              int64
+	Now               func() time.Time
+	RecordArrivals    bool
+	observed          bool
 	registrationRetry func() time.Duration
 }
 
@@ -107,15 +105,10 @@ type listenerSession struct {
 	wake          chan struct{}
 	turn          chan struct{}
 
-	mu             sync.Mutex
-	interval       time.Duration
-	lastRegistered time.Time
-	// retryAt is when the session registers again after a registration that was not accepted, zero
-	// after one that was.
-	retryAt time.Time
-	// refusedFrom and refusedUntil bound the newest time in which the system refused each of the
-	// session's registrations: from the first one's request to the answer that accepted one, zero
-	// until then.
+	mu                        sync.Mutex
+	interval                  time.Duration
+	lastRegistered            time.Time
+	retryAt                   time.Time
 	refusedFrom, refusedUntil time.Time
 	rng                       *rand.Rand
 	policy                    AnswerPolicy
@@ -225,7 +218,6 @@ func (s *ListenerSessions) StartSession(ctx context.Context, spec SessionSpec) e
 	return nil
 }
 
-// errCredentialRevoked is Connect's answer for a session whose credential the run revoked.
 var errCredentialRevoked = errors.New("the session's credential is revoked")
 
 func (s *ListenerSessions) open(ctx context.Context, sess *listenerSession) error {
@@ -388,7 +380,6 @@ func (s *ListenerSessions) registerEvery(ctx context.Context, sess *listenerSess
 	}
 }
 
-// wakeRegistrations has the session's registration loop read again when it is due.
 func (sess *listenerSession) wakeRegistrations() {
 	select {
 	case sess.wake <- struct{}{}:
@@ -396,9 +387,6 @@ func (sess *listenerSession) wakeRegistrations() {
 	}
 }
 
-// A session registers again this long after a registration the listener did not accept, as the
-// plugin's heartbeat does (HEARTBEAT_RETRY_MIN_MS and HEARTBEAT_RETRY_MAX_MS of
-// packages/envoy-client/src/envoy-settings.ts).
 const (
 	registrationRetryMin = 20 * time.Second
 	registrationRetryMax = 40 * time.Second
@@ -408,8 +396,6 @@ func registrationRetry() time.Duration {
 	return registrationRetryMin + rand.N(registrationRetryMax-registrationRetryMin+1)
 }
 
-// unregistered is whether a call from started to ended overlaps a time in which the system refused
-// each registration of the session, so that the listener can have no live session for it.
 func (s *ListenerSessions) unregistered(sessionID string, started, ended time.Time) bool {
 	sess, err := s.running(sessionID)
 	if err != nil {

@@ -103,11 +103,8 @@ type EligibleResult struct {
 // RecipientLedger is the harness's independent session, topic, role and durable state. Its methods
 // are safe for concurrent use.
 type RecipientLedger struct {
-	mu       sync.Mutex
-	sessions map[string]SessionRecord
-	// exact and wildcard hold the sessions that follow each topic, and holds how many roles each
-	// session holds. A step's accounting asks for each stored message's recipients, so a scan of
-	// every session for each would take time that grows with the square of the load.
+	mu               sync.Mutex
+	sessions         map[string]SessionRecord
 	exact            map[string]map[string]bool
 	wildcard         map[string]map[string]bool
 	holds            map[string]int
