@@ -419,6 +419,9 @@ func (s *server) routes() []apiRoute {
 	if faults := applyDelegationPolicy(routes, declared); len(faults) > 0 {
 		panic("api: the route table's delegation list is an invalid mapping: " + strings.Join(faults, "; "))
 	}
+	routes = slices.DeleteFunc(routes, func(route apiRoute) bool {
+		return route.Method == http.MethodGet && route.Pattern == "/api/v2/projects"
+	})
 	return routes
 }
 
