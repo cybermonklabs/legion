@@ -86,8 +86,14 @@ func (data Loaded) inRankOrder(keys []string) []string {
 	if ordered == nil {
 		ordered = []string{}
 	}
-	slices.SortFunc(ordered, func(a, b string) int { return int(CompareRanked(data.ranked[a], data.ranked[b])) })
+	slices.SortFunc(ordered, func(a, b string) int {
+		return int(CompareAdmission(data.admission(a), data.admission(b)))
+	})
 	return ordered
+}
+
+func (data Loaded) admission(key string) Admission {
+	return Admission{Ranked: data.ranked[key], Standing: data.standing[key]}
 }
 
 // UnorderedStatuses is the statuses whose issues a project's committed order leaves out: an issue
@@ -95,8 +101,9 @@ func (data Loaded) inRankOrder(keys []string) []string {
 var UnorderedStatuses = []string{"done", "triage", "icebox", "backlog"}
 
 // ProjectOrder is a project's committed delivery-rank order: Keys, its issues of no status of
-// UnorderedStatuses, in rank order (CompareRanked, each rank the highest of its own and of each
-// issue of any project it blocks through unfinished blocked_by links), and Revision, the project's
+// UnorderedStatuses, in the order CompareAdmission gives them (each rank the highest of its own
+// and of each issue of any project it blocks through unfinished blocked_by links, and at one rank
+// an eligible active issue before one in todo, as R48 asks), and Revision, the project's
 // delivery-rank revision. Unread says why the order cannot be read, as Load says it, and then Keys
 // is nil.
 type ProjectOrder struct {

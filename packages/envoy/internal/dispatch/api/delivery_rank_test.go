@@ -444,6 +444,34 @@ func TestAClosedIssueLeavesTheOrder(t *testing.T) {
 	requirePublishedOrder(t, handler, database, "the close of "+b, "CORE", 2, a, c)
 }
 
+// R48: at one rank, the committed order a project publishes and answers puts an eligible active
+// issue before the issue in todo, whatever their creation order. A rank of its own still decides
+// first; an active issue with an unmet blocker takes no turn from the issue in todo, and takes it
+// back when that blocker is done; and two issues that carry no rank keep the order of their
+// creation.
+func TestTheCommittedOrderPlacesAnEligibleActiveIssueBeforeTheTodoOfItsRank(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	keys := rankOrderIssues(t, handler, database, "CORE", "a", "m", "m")
+	higher, waiting, active := keys[0], keys[1], keys[2]
+	seedExec(t, database, "the higher issue and the older one of the pair to do",
+		`update issues set status = 'todo' where key = any($1)`, []string{higher, waiting})
+	patchRankOrderIssue(t, handler, active, map[string]any{"status": "in_progress"})
+	requirePublishedOrder(t, handler, database, "the start of "+active, "CORE", 1, higher, active, waiting)
+
+	blocker := rankOrderIssues(t, handler, database, "SIDE", "b")[0]
+	patchRankOrderIssue(t, handler, active, map[string]any{"needs_add": []string{blocker}})
+	requirePublishedOrder(t, handler, database, "the blocker "+blocker+" of "+active, "CORE", 2, higher, waiting, active)
+	patchRankOrderIssue(t, handler, blocker, map[string]any{"status": "done"})
+	requirePublishedOrder(t, handler, database, "the close of "+blocker, "CORE", 3, higher, active, waiting)
+
+	unranked := createListedIssues(t, handler, "EDGE", 2)
+	seedExec(t, database, "the older unranked issue to do",
+		`update issues set status = 'todo' where key = $1`, unranked[0])
+	patchRankOrderIssue(t, handler, unranked[1], map[string]any{"status": "in_progress"})
+	requirePublishedOrder(t, handler, database, "the start of the newer unranked issue", "EDGE", 1, unranked[0], unranked[1])
+}
+
 // A board move takes its project's board-rank lock before the issues' owner locks and the owner
 // lock of the project whose committed order it publishes, and a create takes the board-rank lock
 // before its project's owner lock. A create beside a move waiting for an issue's owner lock so

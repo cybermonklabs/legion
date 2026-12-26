@@ -84,6 +84,47 @@ func TestCompareRanked(t *testing.T) {
 	}
 }
 
+// R48: at one rank an eligible active issue comes before one in todo. A rank of its own still
+// decides first, an ineligible active issue takes no turn from the issue in todo, and two issues
+// that carry no rank keep the order of their creation.
+func TestCompareAdmission(t *testing.T) {
+	active := Standing{Eligible: true}
+	waiting := Standing{Todo: true, Eligible: true}
+	at := func(key, board string, minute int, standing Standing) Admission {
+		base := own(key, board, minute)
+		return Admission{Ranked: Ranked{Own: base, Effective: base}, Standing: standing}
+	}
+	for _, tc := range []struct {
+		name string
+		a, b Admission
+		want Order
+	}{
+		{"at one rank the eligible active issue comes before the older issue in todo",
+			at("CORE-2", "m", 5, active), at("CORE-1", "m", 0, waiting), Higher},
+		{"a higher rank comes before the eligible active issue at the rank below",
+			at("CORE-1", "a", 0, waiting), at("CORE-2", "m", 5, active), Higher},
+		{"an active issue no blocker of which is met takes no turn from the issue in todo",
+			at("CORE-1", "m", 0, waiting), at("CORE-2", "m", 5, Standing{}), Higher},
+		{"two issues of no rank keep the order of their creation",
+			at("CORE-1", "", 0, waiting), at("CORE-2", "", 5, active), Higher},
+		{"two eligible active issues at one rank keep the order of their creation",
+			at("CORE-1", "m", 0, active), at("CORE-2", "m", 5, active), Higher},
+		{"at one rank the eligible active issue that inherits it comes before the issue in todo",
+			Admission{Ranked: Ranked{Own: own("CORE-9", "z", 9), Effective: own("OTHER-1", "m", 0)}, Standing: active},
+			at("CORE-1", "m", 0, waiting), Higher},
+		{"one issue", at("CORE-1", "m", 0, active), at("CORE-1", "m", 0, active), Same},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CompareAdmission(tc.a, tc.b); got != tc.want {
+				t.Fatalf("CompareAdmission(a, b) = %v, want %v", got, tc.want)
+			}
+			if got := CompareAdmission(tc.b, tc.a); got != -tc.want {
+				t.Fatalf("CompareAdmission(b, a) = %v, want %v", got, -tc.want)
+			}
+		})
+	}
+}
+
 func buildTestLoaded(bases ...Base) Loaded {
 	data := Loaded{ranked: map[string]Ranked{}, readSet: ReadSet{
 		Issues: map[string]int64{"CORE-1": 11}, Projects: map[string]int64{"CORE": 1},
