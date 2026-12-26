@@ -214,6 +214,15 @@ const SCOPED_BODY = [
     fields: exclusions(["verdict", "state or routing tags"]),
   },
   {
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/result-carries"],
+      ["POST", "/api/v1/issues/{key}/result-carries/dry-run"],
+      ["POST", "/api/v2/issues/{key}/result-carries"],
+      ["POST", "/api/v2/issues/{key}/result-carries/dry-run"],
+    ]),
+    fields: exclusions(["carried_from", "the earlier full commit id of a carried pass"]),
+  },
+  {
     match: routes([["POST", "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert"]]),
     fields: exclusions(["prevented_by.[].checks.[]", "references to other records"]),
   },
@@ -265,6 +274,13 @@ const SCOPED_BODY = [
       "negative_control observed run surface",
       "result dry run; nothing is recorded",
     ]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/result-carries/dry-run"],
+      ["POST", "/api/v2/issues/{key}/result-carries/dry-run"],
+    ]),
+    fields: exclusions(["reason", "result-carry dry run; nothing is recorded"]),
   },
   {
     match: routes([
@@ -376,13 +392,31 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([
+      ["POST", "/api/v2/going-requests"],
+      ["POST", "/api/v2/going-runs"],
+    ]),
+    fields: exclusions([
+      "context.block context.issue context.path context.project",
+      "references to the page, project, issue and block the question was asked from",
+    ]),
+  },
+  {
     match: routes([["POST", "/api/v2/going-runs"]]),
     fields: exclusions(
-      [
-        "continues context.block context.issue context.path context.project",
-        "references to other records (the run it follows, and the page, project, issue and block it was asked from)",
-      ],
+      ["continues", "reference to the preceding run"],
       ["level line mode", "state or routing tags"]
+    ),
+  },
+  {
+    match: routes([["PUT", "/api/v2/going-requests/{id}/cancellation"]]),
+    fields: exclusions(["reason", "cancellation enum: stopped, superseded or empty"]),
+  },
+  {
+    match: routes([["PUT", "/api/v2/going-runs/{id}/plan-review"]]),
+    fields: exclusions(
+      ["decision", "plan review enum: approve or reject"],
+      ["version", "the digest of the displayed plan, a write precondition"]
     ),
   },
   {
