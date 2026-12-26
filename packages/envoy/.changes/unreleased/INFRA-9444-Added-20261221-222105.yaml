@@ -27,9 +27,13 @@ body: |-
   generic implementations and values bound through a type constraint.
   The store audit matches each observed request to one server-confirmed record on its source
   connection, rejects serving processes that exit early, and observes retried missing-store opens.
-  Its derived source index uses the analyzer's typed call allocation and register matching, so
-  repeated object reads retain distinct receiver and linked-target attribution. Missing or
-  mismatched index inputs fail the audit instead of falling back to syntax-only attribution.
+  Its derived source index uses the analyzer's typed call allocation and register matching.
+  Reaching method-value bindings and recorded inner invocations distinguish callbacks that ran
+  from values merely passed as arguments. Repeated object reads retain independent receiver and
+  linked-target attribution through their observed verbs and native causal frames.
+  One cached Bazel action runs the generator from its staged source with the selected SDK and
+  offline module proxy. The audit requires that declared input and prebuilt binaries; missing or
+  mismatched inputs fail rather than accepting an external direct-Go index or syntax-only keys.
 time: 2026-12-21T22:21:05Z
 custom:
     Issue: INFRA-9444

@@ -62,6 +62,10 @@ const (
 // nats-server of its own, for the lines a real server writes. Each row fails where its judgment is
 // removed.
 func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
+	t.Run("production Bazel prerequisites", productionAttributionRequiresBazelPrerequisites)
+	if os.Getenv("ENVOY_TEST_INDEX_ROUTE_CHILD") != "" {
+		return
+	}
 	t.Run("confirmed exact socket requests", func(t *testing.T) {
 		candidate := siteRecord{ID: 1, Event: "candidate", Package: "github.com/nats-io/nats.go", Type: "JetStream", Method: "Subscribe", Subject: "$JS.API.STREAM.NAMES", Verb: "NAMES", LocalAddr: "127.0.0.1:40001", RemoteAddr: "127.0.0.1:4222"}
 		observed := streamObservation{member: "n1", client: "127.0.0.1:40001", subject: "$JS.API.STREAM.NAMES", source: "n1:100"}
@@ -1138,6 +1142,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		key := storesites.SiteKey{Package: root, Function: "read", Call: "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo", Store: "S"}
 		index := &storesites.Index{Version: storesites.IndexVersion, Sites: []storesites.IndexedSite{{
 			Package: root, Function: "read", Call: key.Call, Origin: storesites.Origin{Path: "fixture/alias.go", Line: 3, Column: 15},
+			Verbs:   []storesites.Verb{storesites.VerbInfo},
 			Runtime: []storesites.Location{{Path: "fixture/alias.go", Line: 4, EndLine: 4}, {Path: "fixture/alias.go", Line: 5, EndLine: 5}}, Keys: []storesites.SiteKey{key},
 		}}}
 		consumer, err := audit.NewAttributor(index)
@@ -1145,7 +1150,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, line := range []int{4, 5} {
-			reached, unlisted, err := consumer.Attribute(root, []audit.Record{{Store: "S", Frames: []audit.Frame{{Function: root + ".read", File: "alias.go", Line: line}}}})
+			reached, unlisted, err := consumer.Attribute(root, []audit.Record{{Store: "S", Verb: storesites.VerbInfo, Frames: []audit.Frame{{Function: root + ".read", File: "alias.go", Line: line}}}})
 			if err != nil || !reached[key] || len(reached) != 1 || len(unlisted) != 0 {
 				t.Fatalf("alias at line %d reached %v, unlisted %v, error %v", line, reached, unlisted, err)
 			}

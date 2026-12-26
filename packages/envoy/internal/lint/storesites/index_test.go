@@ -77,8 +77,17 @@ func TestSemanticIndexKeepsIndependentObjectCalls(t *testing.T) {
 		t.Run(row.function, func(t *testing.T) {
 			var records []storeaudit.Record
 			for _, line := range row.lines {
-				for _, store := range row.stores {
-					records = append(records, storeaudit.Record{Store: store, Frames: []storeaudit.Frame{{Function: root + "." + row.function, File: "main.go", Line: line}}})
+				for i, store := range row.stores {
+					nativePackage, recursive := "github.com/nats-io/nats%2ego", "Get"
+					if row.function == "modern" {
+						nativePackage, recursive = "github.com/nats-io/nats.go/jetstream", "get"
+					}
+					frames := []storeaudit.Frame{{Function: nativePackage + ".(*obs)." + recursive, File: "object.go", Line: 1}}
+					if i == 1 {
+						frames = append(frames, frames[0])
+					}
+					frames = append(frames, storeaudit.Frame{Function: root + "." + row.function, File: "main.go", Line: line})
+					records = append(records, storeaudit.Record{Store: store, Verb: register.VerbMsgGet, Frames: frames})
 				}
 			}
 			for _, test := range []struct {
@@ -107,17 +116,29 @@ func TestSemanticIndexKeepsIndependentObjectCalls(t *testing.T) {
 		})
 	}
 	for _, line := range []int{32, 33} {
-		reached, unlisted, err := consumer.Attribute(root, []storeaudit.Record{{Store: "S", Frames: []storeaudit.Frame{{Function: root + ".aliases", File: "main.go", Line: line}}}})
+		reached, unlisted, err := consumer.Attribute(root, []storeaudit.Record{{Store: "S", Verb: register.VerbInfo, Frames: []storeaudit.Frame{{Function: root + ".aliases", File: "main.go", Line: line}}}})
 		key := register.SiteKey{Package: root, Function: "aliases", Call: streamInfo, Store: "S"}
 		if err != nil || len(unlisted) != 0 || !reached[key] || len(reached) != 1 {
 			t.Fatalf("alias line %d reached %v, unlisted %v, error %v", line, reached, unlisted, err)
 		}
 	}
-	reached, _, err := consumer.Attribute(root, []storeaudit.Record{{Store: "OBJ_A", Frames: []storeaudit.Frame{{Function: root + ".ambiguous", File: "main.go", Line: 38}}}})
-	if err == nil || len(reached) != 0 {
-		t.Fatalf("ambiguous line reached %v, error %v", reached, err)
+	for _, frames := range [][]storeaudit.Frame{
+		{
+			{Function: "github.com/nats-io/nats%2ego.(*obs).Get", File: "object.go", Line: 1},
+			{Function: "github.com/nats-io/nats%2ego.(*obs).GetFile", File: "object.go", Line: 2},
+			{Function: root + ".ambiguous", File: "main.go", Line: 38},
+		},
+		{
+			{Function: "github.com/nats-io/nats%2ego.(*obs).Get", File: "object.go", Line: 1},
+			{Function: root + ".ambiguous", File: "main.go", Line: 38},
+		},
+	} {
+		reached, _, err := consumer.Attribute(root, []storeaudit.Record{{Store: "OBJ_A", Verb: register.VerbMsgGet, Frames: frames}})
+		if err == nil || len(reached) != 0 {
+			t.Fatalf("ambiguous line with %v reached %v, error %v", frames, reached, err)
+		}
 	}
-	reached, unlisted, err := consumer.Attribute(root, []storeaudit.Record{{Store: "OBJ_A", Frames: []storeaudit.Frame{{Function: root + ".legacy", File: "tag_only.go", Line: 14}}}})
+	reached, unlisted, err := consumer.Attribute(root, []storeaudit.Record{{Store: "OBJ_A", Verb: register.VerbMsgGet, Frames: []storeaudit.Frame{{Function: root + ".legacy", File: "tag_only.go", Line: 14}}}})
 	if err != nil || len(reached) != 0 || len(unlisted) != 1 {
 		t.Fatalf("tag-only frame reached %v, unlisted %v, error %v", reached, unlisted, err)
 	}

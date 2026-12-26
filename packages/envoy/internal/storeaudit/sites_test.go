@@ -293,10 +293,13 @@ func (r siteRecord) callPath() string {
 const modulePath = "github.com/sjawhar/envoy"
 
 var attributionIndex = sync.OnceValues(func() (*audit.Attributor, error) {
-	path := os.Getenv("ENVOY_STOREAUDIT_INDEX")
-	if path != "" && !filepath.IsAbs(path) && os.Getenv("TEST_SRCDIR") != "" {
-		path = filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(path))
+	root := os.Getenv("TEST_SRCDIR")
+	workspace := os.Getenv("TEST_WORKSPACE")
+	path := filepath.FromSlash(os.Getenv("ENVOY_STOREAUDIT_INDEX"))
+	if root == "" || workspace == "" || os.Getenv("ENVOY_TEST_BINARIES") == "" || !filepath.IsLocal(path) {
+		return nil, fmt.Errorf("production store attribution requires the Bazel audit target's declared semantic index and prebuilt binaries")
 	}
+	path = filepath.Join(root, path)
 	list, err := storesites.Load()
 	if err != nil {
 		return nil, err
@@ -316,7 +319,7 @@ func attribute(t testing.TB, _ storesites.List, p storesites.Process, records []
 	}
 	input := make([]audit.Record, len(records))
 	for i, record := range records {
-		input[i] = audit.Record{Store: record.Store, Frames: record.Frames, Description: record.callPath()}
+		input[i] = audit.Record{Store: record.Store, Verb: storesites.Verb(record.Verb), Frames: record.Frames, Description: record.callPath()}
 	}
 	reached, unlisted, err := consumer.Attribute(mainPackage, input)
 	if err != nil {

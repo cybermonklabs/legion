@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -216,10 +218,13 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 // violation the server sends the connection, so that violation ends the attempt's context, with
 // itself as the cause, and the request ends with its refusal rather than waiting for an answer.
 type attempt struct {
-	conn   *nats.Conn
-	owner  *acquisitionState
-	work   context.Context
-	cancel context.CancelCauseFunc
+	conn          *nats.Conn
+	owner         *acquisitionState
+	work          context.Context
+	cancel        context.CancelCauseFunc
+	callbacksDone chan struct{}
+	slotOnce      sync.Once
+	requestSlot   chan struct{}
 }
 
 func admitted(ctx context.Context, c admissionClock, servers, seedFile string, readToken func(context.Context, bool) (string, error), wait time.Duration, end time.Time, stderr io.Writer, bounded bool) (*attempt, error) {
@@ -227,23 +232,65 @@ func admitted(ctx context.Context, c admissionClock, servers, seedFile string, r
 		return nil, err
 	}
 	work, cancel := context.WithCancelCause(ctx)
-	handler := nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
-		if errors.Is(err, nats.ErrPermissionViolation) {
-			cancel(err)
+	held := &attempt{work: work, cancel: cancel}
+	handler := func(options *nats.Options) error {
+		done := make(chan struct{})
+		held.callbacksDone = done
+		options.AsyncErrorCB = func(_ *nats.Conn, _ *nats.Subscription, err error) {
+			if errors.Is(err, nats.ErrPermissionViolation) {
+				cancel(err)
+			}
 		}
-	})
+		options.ClosedCB = func(*nats.Conn) { close(done) }
+		return nil
+	}
 	acquired, err := awaitAdmission(work, c, servers, seedFile, readToken, wait, end, stderr, handler, bounded)
 	if err != nil {
 		cancel(nil)
 		return nil, err
 	}
-	return &attempt{conn: acquired.conn, owner: acquired.owner, work: work, cancel: cancel}, nil
+	held.conn, held.owner = acquired.conn, acquired.owner
+	return held, nil
 }
 
 func (a *attempt) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	a.slotOnce.Do(func() { a.requestSlot = make(chan struct{}, 1) })
+	select {
+	case a.requestSlot <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	const (
+		reserved = iota
+		launched
+		declined
+	)
+	var launch atomic.Uint32
 	msg, _, err := bus.Bounded(ctx, nil, func() (*nats.Msg, error) {
+		if !launch.CompareAndSwap(reserved, launched) {
+			return nil, ctx.Err()
+		}
+		defer func() { <-a.requestSlot }()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		return a.conn.RequestWithContext(ctx, subject, data)
 	})
+	if launch.CompareAndSwap(reserved, declined) {
+		<-a.requestSlot
+	}
+	if errors.Is(err, nats.ErrConnectionClosed) {
+		select {
+		case <-a.callbacksDone:
+		case <-ctx.Done():
+		}
+		if canceled := ctx.Err(); canceled != nil {
+			return nil, canceled
+		}
+	}
 	return msg, err
 }
 

@@ -43,8 +43,9 @@ type Entry struct {
 // funcFact is the object fact of an exported function of the module whose result the rule folds
 // (Returns, over its parameters), or that is a helper (Entries).
 type funcFact struct {
-	Returns []template
-	Entries []Entry
+	Returns     []template
+	Entries     []Entry
+	Invocations []callbackInvocation
 }
 
 func (*funcFact) AFact() {}
@@ -55,6 +56,7 @@ type found struct {
 	store        string
 	folded       bool
 	verbs        []register.Verb
+	role         register.Role
 	unclassified string
 	pos          token.Pos
 	origin       token.Pos
@@ -77,6 +79,7 @@ type finder struct {
 	decls     map[*types.Func]*ast.FuncDecl
 	summaries map[*types.Func]*summary
 	results   map[resultKey]*resultValues
+	callbacks map[*types.Func][]callbackInvocation
 }
 
 // resultKey names a field path of one result of a function of the package.
@@ -93,7 +96,7 @@ type resultValues struct {
 }
 
 func newFinder(pass *analysis.Pass, list register.List, files []*ast.File) *finder {
-	f := &finder{pass: pass, methods: map[string]register.Method{}, helpers: map[string]register.Helper{}, decls: map[*types.Func]*ast.FuncDecl{}, summaries: map[*types.Func]*summary{}, results: map[resultKey]*resultValues{}}
+	f := &finder{pass: pass, methods: map[string]register.Method{}, helpers: map[string]register.Helper{}, decls: map[*types.Func]*ast.FuncDecl{}, summaries: map[*types.Func]*summary{}, results: map[resultKey]*resultValues{}, callbacks: map[*types.Func][]callbackInvocation{}}
 	for _, method := range register.Methods {
 		f.methods[method.Call()] = method
 	}
@@ -216,7 +219,7 @@ type request struct {
 	subject bool
 	t       template
 	verbs   []register.Verb
-	linked  bool
+	role    register.Role
 }
 
 // read is each site in body, the declaration of function, and each request among them whose
@@ -267,28 +270,31 @@ func (s *scope) read(body ast.Node, function string) ([]found, []Entry) {
 }
 
 func (s *scope) found(function, callee string, pos token.Pos, requests []request, entries *[]Entry) []found {
-	stores := map[string][]register.Verb{}
-	var unfolded, linked []register.Verb
+	type identity struct {
+		store string
+		role  register.Role
+	}
+	stores := map[identity][]register.Verb{}
+	unfolded := map[register.Role][]register.Verb{}
 	var sites []found
 	for _, req := range requests {
 		for _, store := range s.classify(req, entries) {
 			if store.unclassified != "" {
 				sites = append(sites, found{function: function, call: callee, unclassified: store.unclassified, pos: pos})
 			} else if store.folded {
-				stores[store.name] = mergeVerbs(stores[store.name], req.verbsOf(store))
-			} else if req.linked {
-				linked = mergeVerbs(linked, req.verbsOf(store))
+				key := identity{store.name, req.role}
+				stores[key] = mergeVerbs(stores[key], req.verbsOf(store))
 			} else {
-				unfolded = mergeVerbs(unfolded, req.verbsOf(store))
+				unfolded[req.role] = mergeVerbs(unfolded[req.role], req.verbsOf(store))
 			}
 		}
 	}
-	for name, verbs := range stores {
-		sites = append(sites, found{function: function, call: callee, store: name, folded: true, verbs: verbs, pos: pos})
+	for key, verbs := range stores {
+		sites = append(sites, found{function: function, call: callee, store: key.store, role: key.role, folded: true, verbs: verbs, pos: pos})
 	}
-	for _, verbs := range [2][]register.Verb{unfolded, linked} {
-		if verbs != nil {
-			sites = append(sites, found{function: function, call: callee, verbs: verbs, pos: pos})
+	for _, role := range []register.Role{"", register.RoleObjectReceiver, register.RoleObjectLink} {
+		if verbs := unfolded[role]; verbs != nil {
+			sites = append(sites, found{function: function, call: callee, role: role, verbs: verbs, pos: pos})
 		}
 	}
 	return sites
@@ -465,9 +471,9 @@ func (s *scope) methodRequests(stores []template, method register.Method) []requ
 	if method.Form == register.FormObjectGet {
 		out := make([]request, len(stores)+1)
 		for index, store := range stores {
-			out[index] = request{t: store, verbs: objectGetReceiverVerbs}
+			out[index] = request{t: store, verbs: objectGetReceiverVerbs, role: register.RoleObjectReceiver}
 		}
-		out[len(stores)] = request{t: unknownValue[0], verbs: method.Verbs, linked: true}
+		out[len(stores)] = request{t: unknownValue[0], verbs: method.Verbs, role: register.RoleObjectLink}
 		return out
 	}
 	return s.storeRequests(stores, method.Verbs)

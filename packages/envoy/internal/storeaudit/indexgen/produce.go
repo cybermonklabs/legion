@@ -17,17 +17,13 @@ import (
 	register "github.com/sjawhar/envoy/internal/storesites"
 )
 
-func produce(root string, list register.List, roots []string, selection register.Selection) (*register.Index, error) {
+func produce(root string, list register.List) (*register.Index, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
 	}
-	if selection.CGO {
-		return nil, fmt.Errorf("semantic index requires the audit's pure build selection")
-	}
-	if selection != register.AuditSelection() {
-		return nil, fmt.Errorf("semantic index build selection differs from the producer")
-	}
+	selection := register.AuditSelection()
+	roots := []string{"github.com/sjawhar/envoy/cmd/listener", "github.com/sjawhar/envoy/cmd/dispatch"}
 	build.Default.CgoEnabled = false
 	build.Default.BuildTags = nil
 	env := append(os.Environ(), "CGO_ENABLED=0", "GOOS="+selection.GOOS, "GOARCH="+selection.GOARCH, "GOPACKAGESDRIVER=off")
@@ -92,7 +88,7 @@ func produce(root string, list register.List, roots []string, selection register
 		}
 		dirs[rel] = true
 	}
-	for _, dir := range []string{"internal/lint/storesites", "internal/lint/internal/report", "internal/storesites", "cmd/store-site-index"} {
+	for _, dir := range []string{"internal/lint/storesites", "internal/lint/internal/report", "internal/storesites", "internal/storeaudit/indexgen"} {
 		dirs[dir] = true
 	}
 	paths := []string{"go.mod", "go.sum", "internal/storesites/sites.json"}

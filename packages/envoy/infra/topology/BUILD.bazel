@@ -30,13 +30,16 @@ go_test(
     size = "small",  # keep
     srcs = [
         "acquisition_blocked_linux_test.go",
+        "acquisition_callback_completion_test.go",
         "acquisition_dialer_test.go",
         "acquisition_file_darwin_test.go",
         "acquisition_file_linux_test.go",
         "acquisition_lifetime_linux_test.go",
         "acquisition_lifetime_test.go",
+        "acquisition_request_slot_test.go",
         "acquisition_seed_lifetime_test.go",
         "acquisition_wait_test.go",
+        "acquisition_wss_lifetime_test.go",
         "command_test.go",
         "export_test.go",
         "grant_wait_test.go",

@@ -118,6 +118,7 @@ An acquisition that ends at or after the bound cannot start an apply.
 The first acquisition before any refusal and the requests of an admitted connection gain no deadline from this flag.
 An already-canceled caller starts no credential read or connection.
 An accepted connection has no acquisition deadline, but disposing its attempt cancels its credential-reader lifetime before the replacement starts.
+Disposal also closes the latest dialed socket, including a reconnect held in its TLS handshake.
 Disposal joins reads whose descriptors support cancellation, including pollable non-FIFO inputs, and does not wait for opaque connection cleanup.
 On an authorization refusal, the command logs the refusal and its time.
 With a positive wait, it retries every 10 seconds until admission or the bound.
@@ -126,8 +127,10 @@ Any other connection error ends the command immediately, and cancellation ends e
 
 The auth service answers each connection with the topology identity's grant at that moment, and a connection keeps that grant.
 When the hub refuses a request or a subscription of `apply` that the grant lacks, as it does until the broker grants the identity a new row's calls, `apply` logs `<time> refused: <subject>` and closes the connection.
-The command stops waiting for a refused request even when the client's cancellation cleanup is held by a reconnect.
-It keeps the changes completed before that refusal.
+The command stops waiting for a refused request even when the client's cancellation cleanup is held by a reconnect, and keeps the changes completed before that refusal.
+Each attempt keeps at most one unfinished native request; a later request waits for that slot only within its own context.
+Cancellation does not join native request cleanup, and an already-entered call can still publish after a successful reconnect.
+When a connection closes, the request waits within its context for earlier queued permissions callbacks before classifying the close.
 With a positive wait, it connects again 10 seconds later, which takes the grant the auth service answers then, and applies again from the first row, until a run is taken or the bound passes.
 At the bound it exits 1 with `grant wait of <bound> ended; last refused subject: <subject>`, and prints each change the attempts made, once.
 If admission refusals consume the remaining bound after a grant refusal, the final error includes both the admission refusal and that last refused subject.

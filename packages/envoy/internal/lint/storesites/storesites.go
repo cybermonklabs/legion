@@ -164,6 +164,7 @@ type Site struct {
 	Folded  bool
 	Ordinal int
 	Verbs   []register.Verb
+	Role    register.Role
 	At      report.Site
 	Origin  register.Origin
 	Runtime []register.Location
@@ -274,7 +275,7 @@ func (f *finder) sites(files []*ast.File) ([]Site, []Unclassified) {
 		source, _ := report.SiteOf(f.pass, origin)
 		positions = append(positions, at)
 		allocated = append(allocated, register.Obligation{
-			Function: found.function, Call: found.call, Store: found.store, Folded: found.folded, Verbs: found.verbs,
+			Function: found.function, Call: found.call, Store: found.store, Folded: found.folded, Verbs: found.verbs, Role: found.role,
 			Origin: register.Origin{Path: source.Path, Line: source.Line, Column: source.Column}, Runtime: locations[origin],
 		})
 	}
@@ -282,7 +283,7 @@ func (f *finder) sites(files []*ast.File) ([]Site, []Unclassified) {
 	sites := make([]Site, len(allocated))
 	for i, site := range allocated {
 		sites[i] = Site{
-			Function: site.Function, Call: site.Call, Store: site.Store, Folded: site.Folded, Ordinal: site.Ordinal, Verbs: site.Verbs,
+			Function: site.Function, Call: site.Call, Store: site.Store, Folded: site.Folded, Ordinal: site.Ordinal, Verbs: site.Verbs, Role: site.Role,
 			At: positions[i], Origin: site.Origin, Runtime: site.Runtime,
 		}
 	}
@@ -297,8 +298,9 @@ func (f *finder) exportFacts() {
 			continue
 		}
 		sum := f.summarize(fn)
-		if len(sum.returns) > 0 || len(sum.entries) > 0 {
-			f.pass.ExportObjectFact(fn, &funcFact{Returns: sum.returns, Entries: sum.entries})
+		invocations := f.callbackCalls(fn, nil)
+		if len(sum.returns) > 0 || len(sum.entries) > 0 || len(invocations) > 0 {
+			f.pass.ExportObjectFact(fn, &funcFact{Returns: sum.returns, Entries: sum.entries, Invocations: invocations})
 		}
 	}
 }

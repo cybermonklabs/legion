@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library", "go_tagged_test")
+
+# gazelle:build_tags storeaudit
 
 go_library(
     name = "storesites",
@@ -18,6 +20,7 @@ go_library(
         "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/storesites",
         "@org_golang_x_tools//go/analysis",
+        "@org_golang_x_tools//go/cfg",
         "@org_golang_x_tools//go/types/typeutil",
     ],
 )
@@ -26,16 +29,32 @@ go_analysis_test(
     name = "storesites_test",
     size = "small",
     srcs = [
+        "callback_index_test.go",
         "index_test.go",
+        "object_causal_storeaudit_test.go",
         "storesites_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + ["//packages/envoy/internal/lint/storesites/testdata/objectcausal:all_files"],  # keep
     embed = [":storesites"],
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/lint/internal/linttest",
+        "//packages/envoy/internal/lint/storesites/testdata/objectcausal",
         "//packages/envoy/internal/storeaudit",
         "//packages/envoy/internal/storesites",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
+)
+
+# keep
+go_tagged_test(
+    name = "storesites_storeaudit_test",
+    of = "storesites_test",
+    deadline = 60,
+    tag = "storeaudit",
+    tools = ["go"],
 )
