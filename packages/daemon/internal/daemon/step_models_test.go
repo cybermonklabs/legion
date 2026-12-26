@@ -244,6 +244,55 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		r.waitPhase(phase.Testing)
 		r.waitModels(r.key, 2, 2, stepModels{result: "passed", setModel: stepRecordsModel, model: stepRecordsModel})
 	})
+	t.Run("a connected child whose end totals read expires during tree close", func(t *testing.T) {
+		t.Parallel()
+		r := rig(t)
+		child, number := r.seedChildInReviewing()
+		own := r.tokenOf(child, claim.RoleImplementer)
+		if _, err := r.st.AdmitClaim(t.Context(), supervise.Claim{
+			Token: own, Project: r.project, Tree: r.key, Issue: child, Role: claim.RoleImplementer,
+			Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+		}); err != nil {
+			t.Fatalf("record the unfinished launch of %s's implementer: %v", child, err)
+		}
+		writePrompt(t, r.cfg, own)
+		r.restart()
+		childImpl := r.workerOf(child, claim.RoleImplementer)
+		r.publishReview(number, "CHANGES_REQUESTED")
+		r.waitPhaseOf(child, phase.Implementing)
+		childImpl.take()
+		childImpl.answer()
+		start := r.waitUsedRead("the start of the child's implementing step to use its totals", func(line usedRead) bool {
+			return line.Issue == child && line.Claim == string(own) && line.Side == "start"
+		})
+		if !r.built.connected(childImpl.token) {
+			t.Fatalf("child worker %s has no connection before the tree closes", childImpl.token)
+		}
+
+		clock := holdReadClock(r)
+		childImpl.holdReads.Store(true)
+		t.Cleanup(func() { childImpl.holdReads.Store(false) })
+		r.personMoves(record.DoneStatus, "issue.closed")
+		testwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the tree close to bound its totals read", func() bool {
+			return readBoundsArmed(clock) == 1
+		})
+		clock.advance(streamDrainBound)
+		if fired := clock.fire(streamDrainBound); fired != 1 {
+			t.Fatalf("the tree close fired %d totals read bounds, want one", fired)
+		}
+		if read := r.waitEmptyRead(own, "no answer within the bound"); read.Waited != streamDrainBound {
+			t.Fatalf("the child's read waited %s, want %s", read.Waited, streamDrainBound)
+		}
+		stopped := r.waitModels(child, 2, 1, stepModels{result: "stopped", setModel: stepRecordsModel, model: stepRecordsModel})
+		if stopped.ID != start.Step {
+			t.Fatalf("tree close stopped step %s, want the step %s whose start had totals", stopped.ID, start.Step)
+		}
+		for _, line := range r.usedReads() {
+			if line.Step == stopped.ID && line.Side == "end" {
+				t.Fatalf("the end of %s used the read %+v, want none after its deadline", stopped.ID, line)
+			}
+		}
+	})
 	t.Run("a model whose name is outside the form", func(t *testing.T) {
 		t.Parallel()
 		r := rig(t)
@@ -479,6 +528,7 @@ func TestAStepAwaitsBothFinalsThatStartedAfterTheSample(t *testing.T) {
 	r.restart()
 	planner.exit(true)
 	r.relaunchTakes(planner)
+	clock := holdReadClock(r)
 
 	sampled := make(chan record.LaunchRead, 1)
 	sampleHeld, settleHeld := make(chan struct{}), make(chan struct{})
@@ -486,7 +536,7 @@ func TestAStepAwaitsBothFinalsThatStartedAfterTheSample(t *testing.T) {
 	allowSettlement := sync.OnceFunc(func() { close(settleHeld) })
 	t.Cleanup(allowSample)
 	t.Cleanup(allowSettlement)
-	var held atomic.Bool
+	var held, heldReplay atomic.Bool
 	r.onRead(func(_ []claim.Token, reads workflow.FactReads) {
 		if sample, ok := reads[record.LaunchKey{Claim: planner.token, Generation: first + 1}]; ok && held.CompareAndSwap(false, true) {
 			sampled <- sample
@@ -496,7 +546,7 @@ func TestAStepAwaitsBothFinalsThatStartedAfterTheSample(t *testing.T) {
 	const eventID = "stop-after-two-workers-send-finals"
 	beforeSettle := make(chan struct{}, 1)
 	restore := intake.UseTestHooks(intake.TestHooks{AfterPullRequestKeys: func(_ context.Context, source, id string, _ intake.Fact) {
-		if source == "test" && id == eventID {
+		if source == "test" && id == eventID && held.Load() && heldReplay.CompareAndSwap(false, true) {
 			beforeSettle <- struct{}{}
 			<-settleHeld
 		}
@@ -525,7 +575,7 @@ func TestAStepAwaitsBothFinalsThatStartedAfterTheSample(t *testing.T) {
 	}
 	r.relaunchTakes(planner)
 	allowSample()
-	testwait.Receive(t, "the stop entering its transaction after sampling", beforeSettle)
+	testwait.Receive(t, "the stop replaying its transaction after sampling", beforeSettle)
 
 	planner.mu.Lock()
 	planner.read++
@@ -548,6 +598,10 @@ func TestAStepAwaitsBothFinalsThatStartedAfterTheSample(t *testing.T) {
 	if generation != int64(last.Generation) || !live || pendingFinals != 0 {
 		t.Fatalf("at settlement the current launch was %d, live %t, with %d finals stored, want live launch %d with neither final stored",
 			generation, live, pendingFinals, last.Generation)
+	}
+	clock.advance(streamDrainBound)
+	if fired := clock.fire(streamDrainBound); fired != 1 {
+		t.Fatalf("the held stop fired %d totals read bounds, want one", fired)
 	}
 	allowSettlement()
 	if err := testwait.Receive(t, "the stop with both finals still held", stopped); err != nil {
