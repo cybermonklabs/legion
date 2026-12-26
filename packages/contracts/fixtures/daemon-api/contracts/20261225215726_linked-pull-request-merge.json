@@ -5,8 +5,10 @@
       "change": "add",
       "noBody": false,
       "addKeyPaths": [
+        "dependencyRecorded",
         "head",
-        "queueEntry"
+        "queueEntry",
+        "queueEvidence"
       ]
     }
   ],

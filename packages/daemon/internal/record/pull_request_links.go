@@ -24,15 +24,20 @@ func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
+	numbers := make([]int, 0, len(links))
 	given := make([]incomingPullRequestLink, len(links))
 	for at, link := range links {
 		if link.Repo == "" || link.Number < 1 {
 			return fmt.Errorf("%s: a link names a repository and a pull request; it names %q#%d", describe, link.Repo, link.Number)
 		}
+		numbers = append(numbers, link.Number)
 		given[at] = incomingPullRequestLink{Repo: link.Repo, Number: link.Number}
 		if partner, ok := renames.Partner(link.Repo); ok {
 			given[at].Alias = partner.String()
 		}
+	}
+	if err := lockMergeDependencyPullRequests(ctx, tx, numbers); err != nil {
+		return err
 	}
 	encoded, err := json.Marshal(given)
 	if err != nil {
@@ -56,8 +61,7 @@ func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	if changed > 0 && len(given) > 0 {
-		// Read after the link upsert has locked the previous holder's row. A request that
-		// already held that lock can have designated the dependency while the upsert waited.
+		// The pull request key covers both spellings, even when they have distinct link rows.
 		if err := inheritPullRequestMergeDependencies(ctx, tx, issue, encoded); err != nil {
 			return err
 		}
@@ -69,11 +73,24 @@ func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue
 }
 
 func (s *Postgres) InheritPullRequestMergeDependency(ctx context.Context, tx pgx.Tx, link PullRequestLink, alias ghrepo.Repository) error {
+	if err := lockMergeDependencyPullRequests(ctx, tx, []int{link.Number}); err != nil {
+		return err
+	}
 	encoded, err := json.Marshal([]incomingPullRequestLink{{Repo: link.Repo, Alias: alias.String(), Number: link.Number}})
 	if err != nil {
 		return fmt.Errorf("spell the linked pull request %s#%d: %w", link.Repo, link.Number, err)
 	}
 	return inheritPullRequestMergeDependencies(ctx, tx, link.Issue, encoded)
+}
+
+func lockMergeDependencyPullRequests(ctx context.Context, tx pgx.Tx, numbers []int) error {
+	if len(numbers) == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `select legion_take_pull_request_keys($1::int[])`, numbers); err != nil {
+		return fmt.Errorf("lock pull requests for merge dependency recording: %w", err)
+	}
+	return nil
 }
 
 func inheritPullRequestMergeDependencies(ctx context.Context, tx pgx.Tx, issue string, links []byte) error {
@@ -188,6 +205,9 @@ func readPullRequestLinks(ctx context.Context, tx pgx.Tx, describe, query string
 }
 
 func (s *Postgres) MarkPullRequestMergeDependency(ctx context.Context, tx pgx.Tx, issue, repo string, number int) (bool, error) {
+	if err := lockMergeDependencyPullRequests(ctx, tx, []int{number}); err != nil {
+		return false, err
+	}
 	tag, err := tx.Exec(ctx, `insert into pull_request_merge_dependencies (issue, repo, number)
 		select issue, lower(repo), number from pull_request_links
 		where issue = $1 and lower(repo) = lower($2) and number = $3 and refused = ''

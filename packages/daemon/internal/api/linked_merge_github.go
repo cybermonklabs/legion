@@ -247,7 +247,7 @@ func (p linkedQueuePolicy) permits(pull *linkedQueuePull, checks []linkedQueueCh
 			continue
 		}
 		if !check.passed() {
-			return "REQUIRED_CHECK", fmt.Sprintf("GitHub's required check %q has not passed at the requested head", name)
+			return "REQUIRED_CHECK", "a required GitHub check has not passed at the requested head"
 		}
 		seen[name] = true
 	}
@@ -258,11 +258,11 @@ func (p linkedQueuePolicy) permits(pull *linkedQueuePull, checks []linkedQueueCh
 	}
 	for _, name := range slices.Sorted(maps.Keys(p.checks)) {
 		if !seen[name] {
-			return "REQUIRED_CHECK", fmt.Sprintf("GitHub did not report the required check %q at the requested head", name)
+			return "REQUIRED_CHECK", "GitHub did not report all required checks at the requested head"
 		}
 	}
 	if pull.MergeState != "CLEAN" && pull.MergeState != "UNSTABLE" && pull.QueueEntry.ID == "" {
-		return "GITHUB_MERGE_HELD", fmt.Sprintf("GitHub reports the merge state as %q", pull.MergeState)
+		return "GITHUB_MERGE_HELD", "GitHub reports that the pull request is not ready to merge"
 	}
 	return "", ""
 }
@@ -282,8 +282,10 @@ func linkedQueuePositionStillStands(ctx context.Context, gh githubrest.Client, p
 		return false, err
 	}
 	node := answer.Node
-	return node != nil && node.ID == pull.ID && node.State == "OPEN" && !node.Draft &&
-		node.Base == pull.Base && node.Head == pull.Head &&
+	if node == nil || node.ID != pull.ID {
+		return false, fmt.Errorf("GitHub did not return the requested pull request")
+	}
+	return node.State == "OPEN" && !node.Draft && node.Base == pull.Base && node.Head == pull.Head &&
 		(pull.QueueEntry.ID == "" || node.QueueEntry.ID == pull.QueueEntry.ID), nil
 }
 

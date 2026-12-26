@@ -30,9 +30,16 @@ type LinkedMergeRequest struct {
 }
 
 type LinkedMergeResponse struct {
-	Head       string `json:"head"`
-	QueueEntry string `json:"queueEntry"`
+	Head               string `json:"head"`
+	QueueEntry         string `json:"queueEntry"`
+	QueueEvidence      string `json:"queueEvidence"`
+	DependencyRecorded bool   `json:"dependencyRecorded"`
 }
+
+const (
+	linkedQueueEnqueueConfirmed  = "enqueue_confirmed"
+	linkedQueueObservedFinalRead = "observed_at_final_read"
+)
 
 type mergeQueueTokens interface {
 	MergeQueueToken(context.Context, ghrepo.Repository) (appauth.Lease, error)
@@ -80,7 +87,7 @@ func (s *server) mergeLinkedPullRequest(w http.ResponseWriter, r *http.Request) 
 	}
 	target := s.serving(repo)
 	if s.served != nil && !s.served(target) {
-		s.writeFailure(w, r, http.StatusConflict, "REPOSITORY_NOT_SERVED", fmt.Sprintf("this project does not serve %s", target))
+		s.writeFailure(w, r, http.StatusConflict, "REPOSITORY_NOT_SERVED", "this project does not serve the requested repository")
 		return
 	}
 	read, err := s.tokens.ReadToken(ctx, appauth.Review, target.Owner())
@@ -99,16 +106,16 @@ func (s *server) mergeLinkedPullRequest(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if pull.Head != req.Head {
-		s.writeFailure(w, r, http.StatusConflict, "HEAD_NOT_CURRENT", fmt.Sprintf("GitHub reports head %s, but the request names %s", pull.Head, req.Head))
+		s.writeFailure(w, r, http.StatusConflict, "HEAD_NOT_CURRENT", "the requested head does not match GitHub's current head")
 		return
 	}
-	if owner, builtIn := claim.BranchIssue(pull.Branch); builtIn {
-		s.writeFailure(w, r, http.StatusConflict, "TASK_PULL_REQUEST", fmt.Sprintf("%s belongs to %s's workflow branch; request its merge through that workflow", pull.Branch, owner))
+	if _, builtIn := claim.BranchIssue(pull.Branch); builtIn {
+		s.writeFailure(w, r, http.StatusConflict, "TASK_PULL_REQUEST", "the pull request belongs to a workflow branch. Request its merge through that workflow")
 		return
 	}
 	allowedBase := func(branch string) bool { return s.nativeLinkedMerge != nil && s.nativeLinkedMerge(target, branch) }
 	if !allowedBase(pull.Base) {
-		s.writeFailure(w, r, http.StatusConflict, "NATIVE_QUEUE_REQUIRED", fmt.Sprintf("%s@%s is not configured for native linked dependency merges", target, pull.Base))
+		s.writeFailure(w, r, http.StatusConflict, "NATIVE_QUEUE_REQUIRED", "the pull request's base is outside the configured native queue branches")
 		return
 	}
 	repository := githubrest.Client{Token: read.Token, API: githubrest.RepositoryAPI(s.githubAPI, target)}
@@ -126,7 +133,8 @@ func (s *server) mergeLinkedPullRequest(w http.ResponseWriter, r *http.Request) 
 		s.linkedMergeGitHubFailure(w, r, "could not verify GitHub's native queue branch scope", err)
 		return
 	} else if refusal != "" {
-		s.writeFailure(w, r, http.StatusConflict, "NATIVE_QUEUE_REQUIRED", refusal)
+		s.log.Info("api: linked merge queue scope refused", "issue", req.Issue, "reason", refusal)
+		s.writeFailure(w, r, http.StatusConflict, "NATIVE_QUEUE_REQUIRED", "GitHub's native queues extend outside the configured branches")
 		return
 	}
 
@@ -159,7 +167,9 @@ func (s *server) mergeLinkedPullRequest(w http.ResponseWriter, r *http.Request) 
 		s.writeFailure(w, r, http.StatusConflict, "LINKED_MERGE_STALE", "the issue or its link changed while GitHub was read. Submit a new request")
 		return
 	}
+	evidence := linkedQueueObservedFinalRead
 	if entry == "" {
+		evidence = linkedQueueEnqueueConfirmed
 		entry, err = enqueueLinkedPull(ctx, gh, pull.ID, req.Head)
 		if err != nil {
 			s.linkedMergeGitHubFailure(w, r, "GitHub did not confirm the enqueue", err)
@@ -168,9 +178,11 @@ func (s *server) mergeLinkedPullRequest(w http.ResponseWriter, r *http.Request) 
 	} else if !s.confirmLinkedQueuePosition(ctx, w, r, gh, pull) {
 		return
 	}
-	s.log.Info("api: controller queued linked dependency", "session", grant.Session, "issue", req.Issue,
-		"repo", target.String(), "pullRequest", req.PullRequest, "head", req.Head, "queueEntry", entry)
-	s.writeAnswer(w, r, AnswerLinkedMerge, http.StatusOK, LinkedMergeResponse{Head: req.Head, QueueEntry: entry})
+	s.log.Info("api: linked merge dependency recorded", "session", grant.Session, "issue", req.Issue,
+		"repo", target.String(), "pullRequest", req.PullRequest, "head", req.Head, "queueEntry", entry, "queueEvidence", evidence)
+	s.writeAnswer(w, r, AnswerLinkedMerge, http.StatusOK, LinkedMergeResponse{
+		Head: req.Head, QueueEntry: entry, QueueEvidence: evidence, DependencyRecorded: true,
+	})
 }
 
 func (s *server) confirmLinkedQueuePosition(ctx context.Context, w http.ResponseWriter, r *http.Request, gh githubrest.Client, pull *linkedQueuePull) bool {
@@ -278,5 +290,5 @@ func (s *server) linkedMergeRecordFailure(w http.ResponseWriter, r *http.Request
 
 func (s *server) linkedMergeGitHubFailure(w http.ResponseWriter, r *http.Request, message string, err error) {
 	s.logRequestFailure(r, err, "api: "+message)
-	s.writeFailure(w, r, http.StatusBadGateway, "GITHUB_LINKED_MERGE", message+": "+err.Error())
+	s.writeFailure(w, r, http.StatusBadGateway, "GITHUB_LINKED_MERGE", message)
 }

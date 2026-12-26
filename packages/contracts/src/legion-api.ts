@@ -2031,6 +2031,8 @@ export const LegionLinkedMergeRequest = z.strictObject({
 export const LegionLinkedMergeResponse = z.object({
   head: z.string().regex(/^[0-9a-f]{40}$/),
   queueEntry: nonEmptyString,
+  queueEvidence: z.enum(["observed_at_final_read", "enqueue_confirmed"]),
+  dependencyRecorded: z.literal(true),
 });
 
 export const LegionProjectPauseRequest = z.strictObject({

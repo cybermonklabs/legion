@@ -1020,7 +1020,8 @@ export function createLegionTool(deps: {
         "phase or settings returns the full records it names; " +
         "The controller's merge_linked_pull_request (issue, repo, pull_request, head) requests a GitHub queue entry for a verified linked dependency. " +
         "Use the head held by the daemon and GitHub. The base must be enabled for GitHub's queue, and GitHub's required reviews and checks must pass. " +
-        "The answer names the queue entry. Wait for GitHub to report the merge. The issue's task stays at its current step. " +
+        "dependencyRecorded acknowledges the saved dependency. queueEvidence describes GitHub's answer when the daemon read an existing entry or requested an enqueue. " +
+        "Read GitHub for its current queue or merge state. The issue's task stays at its current step. " +
         "set_status (issue, status, sequence) moves an issue to todo, backlog or icebox. " +
         "sequence is the last_seq of your newest reading of the issue: .last_seq of dispatch api --path /api/v1/issues/<KEY>, read " +
         "right before the call and after your own last write on the issue (its legion label, a comment or a message), or, where " +

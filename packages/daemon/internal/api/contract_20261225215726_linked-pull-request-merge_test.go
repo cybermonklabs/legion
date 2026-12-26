@@ -14,7 +14,8 @@ func init() {
 		answers: func(*testing.T) map[AnswerID]answerFixture {
 			return map[AnswerID]answerFixture{
 				AnswerLinkedMerge: {roots: typesOf(LinkedMergeResponse{}), bodies: []any{
-					LinkedMergeResponse{Head: linkedMergeHead, QueueEntry: "queue-entry-5792"},
+					LinkedMergeResponse{Head: linkedMergeHead, QueueEntry: "queue-entry-5792", QueueEvidence: linkedQueueObservedFinalRead, DependencyRecorded: true},
+					LinkedMergeResponse{Head: linkedMergeHead, QueueEntry: "queue-entry-5792", QueueEvidence: linkedQueueEnqueueConfirmed, DependencyRecorded: true},
 				}},
 			}
 		},

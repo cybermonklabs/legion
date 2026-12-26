@@ -5,7 +5,9 @@ package api
 // It requires a verified link and matching daemon and GitHub heads. It records the link as a
 // dependency and submits the head to an opted-in native queue after GitHub reports its required
 // reviews and checks. The repository's GitHub queues must be scoped to the opted-in branches.
-// It answers {head, queueEntry}.
+// The answer acknowledges the committed dependency record and reports GitHub's queue evidence.
+// Its head and queue entry are the values observed at the final read for an existing entry,
+// or confirmed by GitHub's enqueue response. Queue evidence describes that past observation.
 // It creates no task run and takes no evidence of delivery.
 const linkedPullRequestMergeContract = 20261225215726
 

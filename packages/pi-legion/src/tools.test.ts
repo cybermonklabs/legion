@@ -3290,7 +3290,12 @@ function controllerTool(daemon: () => LegionDaemonClient, minted: string[]): Reg
 
 test("the registered controller sends the pinned linked merge and returns the queue entry", async () => {
   const head = "a".repeat(40);
-  const queued = { head, queueEntry: "queue-entry-5792" };
+  const queued = {
+    head,
+    queueEntry: "queue-entry-5792",
+    queueEvidence: "observed_at_final_read",
+    dependencyRecorded: true,
+  };
   const { calls, daemon } = recordingDaemon({ answers: { linkedMerge: queued } });
   const minted: string[] = [];
   const result = await controllerTool(daemon, minted).execute(

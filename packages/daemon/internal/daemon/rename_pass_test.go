@@ -240,7 +240,7 @@ func TestTheBootWritesEachRenamesNewNameOverItsOldOnce(t *testing.T) {
 	}
 	want := map[string]renameTableTally{"issues": {written: 3}, "pull_requests": {written: 1}, "cleared_pull_requests": {written: 2},
 		"production_checks": {written: 1}, "repo_notes": {written: 2}, "merge_snapshot": {written: 1}, "pull_request_links": {}, "outbox": {}, "review_assignments": {}}
-	addEmptyFlowRenameTallies(want)
+	addEmptyHistoryRenameTallies(want)
 	if got := renameTables(t, logged.String()); !reflect.DeepEqual(got, want) {
 		t.Errorf("table lines of the first boot = %+v, want %+v", got, want)
 	}
@@ -251,7 +251,7 @@ func TestTheBootWritesEachRenamesNewNameOverItsOldOnce(t *testing.T) {
 	renameBoot(t, cfg, &again)
 	want = map[string]renameTableTally{"issues": {}, "pull_requests": {}, "cleared_pull_requests": {}, "production_checks": {}, "repo_notes": {},
 		"merge_snapshot": {}, "pull_request_links": {}, "outbox": {}, "review_assignments": {}}
-	addEmptyFlowRenameTallies(want)
+	addEmptyHistoryRenameTallies(want)
 	if got := renameTables(t, again.String()); !reflect.DeepEqual(got, want) {
 		t.Errorf("table lines of the second boot = %+v, want nothing written and nothing left", got)
 	}
@@ -296,7 +296,7 @@ func TestARenameWriteThatFailsIsLoggedAndTheNextBootWritesIt(t *testing.T) {
 	}
 	want := map[string]renameTableTally{"issues": {written: 1, failed: 1, left: 1}, "pull_requests": {failed: 1, left: 1},
 		"cleared_pull_requests": {}, "production_checks": {}, "repo_notes": {}, "merge_snapshot": {}, "pull_request_links": {}, "outbox": {}, "review_assignments": {}}
-	addEmptyFlowRenameTallies(want)
+	addEmptyHistoryRenameTallies(want)
 	if got := renameTables(t, logged.String()); !reflect.DeepEqual(got, want) {
 		t.Errorf("table lines of the first boot = %+v, want %+v", got, want)
 	}
@@ -313,7 +313,7 @@ func TestARenameWriteThatFailsIsLoggedAndTheNextBootWritesIt(t *testing.T) {
 	}
 	want = map[string]renameTableTally{"issues": {written: 1}, "pull_requests": {written: 1}, "cleared_pull_requests": {}, "production_checks": {},
 		"repo_notes": {}, "merge_snapshot": {}, "pull_request_links": {}, "outbox": {}, "review_assignments": {}}
-	addEmptyFlowRenameTallies(want)
+	addEmptyHistoryRenameTallies(want)
 	if got := renameTables(t, again.String()); !reflect.DeepEqual(got, want) {
 		t.Errorf("table lines of the next boot = %+v, want %+v", got, want)
 	}
@@ -921,7 +921,7 @@ func TestTheRenamePassSendsGitHubNoRequestForAPairNoRowNames(t *testing.T) {
 	}
 	want := map[string]renameTableTally{"issues": {}, "pull_requests": {}, "cleared_pull_requests": {}, "production_checks": {}, "repo_notes": {},
 		"merge_snapshot": {}, "pull_request_links": {}, "outbox": {}, "review_assignments": {}}
-	addEmptyFlowRenameTallies(want)
+	addEmptyHistoryRenameTallies(want)
 	if got := renameTables(t, boot.String()); !reflect.DeepEqual(got, want) {
 		t.Errorf("the boot's table lines = %+v, want each table's, nothing written and nothing left", got)
 	}
@@ -949,6 +949,49 @@ func TestTheRenamePassSendsGitHubNoRequestForAPairNoRowNames(t *testing.T) {
 	}
 	if names := storedRepositoryNames(t, pool, "LEGION-3"); !namedAll(names, renameTo) {
 		t.Errorf("LEGION-3's stored names after the next boot = %v, want each on %s", names, renameTo)
+	}
+}
+
+func TestReplacingARenamePairMigratesHeldMergeDependencies(t *testing.T) {
+	t.Parallel()
+	const oldest, middle, latest = "acme/first", "acme/second", "acme/third"
+	for _, prior := range []bool{false, true} {
+		t.Run(fmt.Sprintf("already confirmed before upgrade=%t", prior), func(t *testing.T) {
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			const key = "LEGION-1"
+			recordtest.Seed(t, pool, record.Issue{Key: key, Tree: key, Project: "LEGION", Repo: oldest, GitHubRepo: oldest,
+				DefaultBranch: "main", Generation: 1, Status: "in_progress"}, phase.Implementing)
+			if _, err := pool.Exec(ctx, `insert into pull_request_merge_dependencies (issue, repo, number)
+				values ($1, $2, 42), ($1, 'acme/unrelated', 43)`, key, oldest); err != nil {
+				t.Fatal(err)
+			}
+			pass := renamePass{pool: pool, project: "LEGION", log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+				transferred: func(_ context.Context, pair ghrepo.Rename) (ghrepo.Repository, string) { return pair.To, "" },
+				keep:        func(string, []string) string { return renameKeptVolume }, written: func() {}}
+			if prior {
+				if _, err := pool.Exec(ctx, `insert into flow_repo_renames (project, old_repo, current_repo) values ('LEGION', $1, $2)`, oldest, middle); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				pass.renames = ghrepo.MustRenames(ghrepo.MustRename(oldest, middle))
+				pass.run(ctx, nil)
+			}
+
+			// The second deployment configures just the current pair. The earlier name
+			// is still held by the issue's workspace.
+			pass.renames = ghrepo.MustRenames(ghrepo.MustRename(middle, latest))
+			pass.run(ctx, nil)
+			var repo string
+			var found, unrelated bool
+			err := pool.QueryRow(ctx, `select repo,
+				exists (select 1 from pull_request_merge_dependencies where issue = $1 and repo = $2 and number = 42),
+				exists (select 1 from pull_request_merge_dependencies where issue = $1 and repo = $2 and number = 43)
+				from issues where key = $1`, key, latest).Scan(&repo, &found, &unrelated)
+			if err != nil || repo != oldest || !found || unrelated {
+				t.Fatalf("kept issue repo = %q, migrated dependency = %t, unrelated match = %t: %v", repo, found, unrelated, err)
+			}
+		})
 	}
 }
 
@@ -988,10 +1031,11 @@ func TestFlowRenameRunsWhenOnlyRepositoryHistoryNamesTheOldRepo(t *testing.T) {
 	}
 }
 
-func addEmptyFlowRenameTallies(want map[string]renameTableTally) {
+func addEmptyHistoryRenameTallies(want map[string]renameTableTally) {
 	want["flow_runs"] = renameTableTally{}
 	want["flow_merge_observations"] = renameTableTally{}
 	want["flow_legacy_repos"] = renameTableTally{}
+	want["pull_request_merge_dependencies"] = renameTableTally{}
 }
 
 func TestFlowRenameKeepsHistoryWhileALiveWorkspaceKeepsTheOldName(t *testing.T) {

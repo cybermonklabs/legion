@@ -39,16 +39,20 @@ func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.
 	}{
 		{name: "eligible", review: "APPROVED", check: "SUCCESS", route: "queue", status: http.StatusOK},
 		{name: "classic queue", review: "APPROVED", check: "SUCCESS", route: "classic", status: http.StatusOK},
-		{name: "GitHub refuses a head that moved before enqueue", review: "APPROVED", check: "SUCCESS", route: "moved", status: http.StatusBadGateway, refusal: "GITHUB_LINKED_MERGE", word: "head has changed"},
+		{name: "GitHub refuses a head that moved before enqueue", review: "APPROVED", check: "SUCCESS", route: "moved", status: http.StatusBadGateway, refusal: "GITHUB_LINKED_MERGE"},
 		{name: "existing entry still names the same head and base", review: "APPROVED", check: "SUCCESS", route: "existing-current", status: http.StatusOK},
+		{name: "existing entry cannot be read", review: "APPROVED", check: "SUCCESS", route: "existing-unreadable", status: http.StatusBadGateway, refusal: "GITHUB_LINKED_MERGE"},
+		{name: "existing entry cannot acknowledge a failed record write", review: "APPROVED", check: "SUCCESS", route: "existing-record-fails", status: http.StatusServiceUnavailable, refusal: "RECORD_UNAVAILABLE"},
+		{name: "provider head is not disclosed", review: "APPROVED", check: "SUCCESS", route: "live-head", status: http.StatusConflict, refusal: "HEAD_NOT_CURRENT"},
+		{name: "provider workflow branch is not disclosed", review: "APPROVED", check: "SUCCESS", route: "live-task-branch", status: http.StatusConflict, refusal: "TASK_PULL_REQUEST"},
 		{name: "existing entry no longer names the current head", review: "APPROVED", check: "SUCCESS", route: "existing-head-moved", status: http.StatusConflict, refusal: "LINKED_MERGE_STALE"},
 		{name: "existing entry no longer names the current base", review: "APPROVED", check: "SUCCESS", route: "existing-base-moved", status: http.StatusConflict, refusal: "LINKED_MERGE_STALE"},
 		{name: "existing entry disappeared", review: "APPROVED", check: "SUCCESS", route: "existing-removed", status: http.StatusConflict, refusal: "LINKED_MERGE_STALE"},
 		{name: "existing entry was replaced", review: "APPROVED", check: "SUCCESS", route: "existing-replaced", status: http.StatusConflict, refusal: "LINKED_MERGE_STALE"},
 		{name: "existing entry disappears while recording the dependency", review: "APPROVED", check: "SUCCESS", route: "existing-removed-during-mark", status: http.StatusConflict, refusal: "LINKED_MERGE_STALE"},
 		{name: "changes requested with passing required checks", review: "CHANGES_REQUESTED", check: "SUCCESS", route: "queue", status: http.StatusConflict, refusal: "REQUIRED_REVIEW", word: "CHANGES_REQUESTED"},
-		{name: "approved but a required check failed", review: "APPROVED", check: "FAILURE", route: "queue", status: http.StatusConflict, refusal: "REQUIRED_CHECK", word: "required-build"},
-		{name: "configured required check absent", review: "APPROVED", check: "SUCCESS", route: "missing-check", status: http.StatusConflict, refusal: "REQUIRED_CHECK", word: "required-build"},
+		{name: "approved but a required check failed", review: "APPROVED", check: "FAILURE", route: "queue", status: http.StatusConflict, refusal: "REQUIRED_CHECK"},
+		{name: "configured required check absent", review: "APPROVED", check: "SUCCESS", route: "missing-check", status: http.StatusConflict, refusal: "REQUIRED_CHECK"},
 		{name: "required review decision absent", check: "SUCCESS", route: "queue", status: http.StatusConflict, refusal: "REQUIRED_REVIEW", word: "unavailable"},
 		{name: "optional merge window held despite another App's success", review: "APPROVED", check: "SUCCESS", route: "held-window", status: http.StatusConflict, refusal: "MERGE_WINDOW_HELD"},
 		{name: "merge window label holds before the check exists", review: "APPROVED", check: "SUCCESS", route: "held-label", status: http.StatusConflict, refusal: "MERGE_WINDOW_HELD"},
@@ -58,8 +62,8 @@ func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.
 		{name: "deployment owns submission", review: "APPROVED", check: "SUCCESS", route: "external", status: http.StatusConflict, refusal: "NATIVE_QUEUE_REQUIRED"},
 		{name: "deployment branch in an opted-in repository owns submission", review: "APPROVED", check: "SUCCESS", route: "managed-base", status: http.StatusConflict, refusal: "NATIVE_QUEUE_REQUIRED"},
 		{name: "repository also queues a deployment branch after the last read", review: "APPROVED", check: "SUCCESS", route: "unsafe-retarget", status: http.StatusConflict, refusal: "NATIVE_QUEUE_REQUIRED"},
-		{name: "classic deployment queue outside the allowed branches", review: "APPROVED", check: "SUCCESS", route: "unsafe-classic", status: http.StatusConflict, refusal: "NATIVE_QUEUE_REQUIRED", word: "release"},
-		{name: "GitHub refuses retarget during enqueue to a branch without a native queue", review: "APPROVED", check: "SUCCESS", route: "provider-retarget", status: http.StatusBadGateway, refusal: "GITHUB_LINKED_MERGE", word: "release has no merge queue"},
+		{name: "classic deployment queue outside the allowed branches", review: "APPROVED", check: "SUCCESS", route: "unsafe-classic", status: http.StatusConflict, refusal: "NATIVE_QUEUE_REQUIRED"},
+		{name: "GitHub refuses retarget during enqueue to a branch without a native queue", review: "APPROVED", check: "SUCCESS", route: "provider-retarget", status: http.StatusBadGateway, refusal: "GITHUB_LINKED_MERGE"},
 		{name: "unresolved link cannot be queued", review: "APPROVED", check: "SUCCESS", route: "unresolved", status: http.StatusConflict, refusal: "PULL_REQUEST_LINK_UNVERIFIED"},
 		{name: "live head agrees with request but the recorded head is older", review: "APPROVED", check: "SUCCESS", route: "old-recorded-head", status: http.StatusConflict, refusal: "HEAD_NOT_RECORDED"},
 		{name: "pull request is unlinked", review: "APPROVED", check: "SUCCESS", route: "queue", unlinked: true, status: http.StatusConflict, refusal: "PULL_REQUEST_NOT_LINKED"},
@@ -108,6 +112,11 @@ func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.
 					t.Fatal(err)
 				}
 			}
+			if tc.route == "existing-record-fails" {
+				if _, err := h.store.Pool().Exec(h.ctx, `alter table pull_request_merge_dependencies add constraint refuse_marker_test check (false) not valid`); err != nil {
+					t.Fatal(err)
+				}
+			}
 			assertLinkedMergeIssueStillImplements(t, h)
 			var grant GrantResponse
 			switch {
@@ -143,6 +152,11 @@ func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.
 				if !strings.Contains(body, tc.word) {
 					t.Errorf("refusal %s must name %q", body, tc.word)
 				}
+				for _, private := range []string{"9999999999999999999999999999999999999999", "legion/PRIVATE-17", "private-provider-detail"} {
+					if strings.Contains(body, private) {
+						t.Errorf("refusal disclosed a GitHub detail: %s", body)
+					}
+				}
 			}
 			var wantWrites int32
 			if tc.status == http.StatusOK && !strings.HasPrefix(tc.route, "existing-") || tc.route == "moved" || tc.route == "provider-retarget" {
@@ -151,6 +165,19 @@ func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.
 			if tc.status == http.StatusOK {
 				if !strings.Contains(got.Body.String(), "queue-entry-5792") {
 					t.Errorf("response does not include GitHub's queue entry: %s", got.Body)
+				}
+				var response struct {
+					Head, QueueEntry, QueueEvidence string
+					DependencyRecorded              bool
+				}
+				decodeInto(t, got, &response)
+				evidence := "enqueue_confirmed"
+				if strings.HasPrefix(tc.route, "existing-") {
+					evidence = "observed_at_final_read"
+				}
+				if response.Head != linkedMergeHead || response.QueueEntry != "queue-entry-5792" ||
+					response.QueueEvidence != evidence || !response.DependencyRecorded {
+					t.Errorf("queue response = %+v, want %s evidence and a committed record", response, evidence)
 				}
 			}
 			if writes := submissions.Load(); writes != wantWrites {
@@ -301,6 +328,10 @@ func linkedMergeGitHub(t *testing.T, h *harness, review, check, route string, su
 				if !strings.Contains(request.Query, "mergeQueueEntry { id }") {
 					t.Error("the final read must request the current queue entry")
 				}
+				if route == "existing-unreadable" {
+					fmt.Fprint(w, `{"data":{"node":null}}`)
+					return
+				}
 				target, head, currentEntry := base, linkedMergeHead, entry
 				switch route {
 				case "retargeted", "existing-base-moved":
@@ -333,7 +364,7 @@ func linkedMergeGitHub(t *testing.T, h *harness, review, check, route string, su
 					t.Errorf("the dependency must be recorded before the enqueue: %t, %v", marked, err)
 				}
 				if route == "moved" {
-					fmt.Fprint(w, `{"errors":[{"message":"the pull request head has changed"}]}`)
+					fmt.Fprint(w, `{"errors":[{"message":"the pull request head has changed: private-provider-detail"}]}`)
 					return
 				}
 				if route == "provider-retarget" {
@@ -365,7 +396,14 @@ func linkedMergeGitHub(t *testing.T, h *harness, review, check, route string, su
 			if route == "classic" {
 				queue = `{"id":"classic-queue"}`
 			}
-			fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"id":"PR_5792","number":5792,"state":"OPEN","isDraft":false,"isCrossRepository":false,"headRefName":"feature/fast-class","headRefOid":%q,"baseRefName":%q,"reviewDecision":%q,"mergeStateStatus":"CLEAN","mergeQueue":%s,"mergeQueueEntry":%s,"labels":{"nodes":%s},"commits":{"nodes":[{"commit":{"oid":%q,"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[%s]}}}}]}}}}}`, linkedMergeHead, base, review, queue, entry, labels, linkedMergeHead, checks)
+			head, branch := linkedMergeHead, "feature/fast-class"
+			switch route {
+			case "live-head":
+				head = "9999999999999999999999999999999999999999"
+			case "live-task-branch":
+				branch = "legion/PRIVATE-17"
+			}
+			fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"id":"PR_5792","number":5792,"state":"OPEN","isDraft":false,"isCrossRepository":false,"headRefName":%q,"headRefOid":%q,"baseRefName":%q,"reviewDecision":%q,"mergeStateStatus":"CLEAN","mergeQueue":%s,"mergeQueueEntry":%s,"labels":{"nodes":%s},"commits":{"nodes":[{"commit":{"oid":%q,"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[%s]}}}}]}}}}}`, branch, head, base, review, queue, entry, labels, head, checks)
 		default:
 			if r.Method != http.MethodGet {
 				submissions.Add(1)
