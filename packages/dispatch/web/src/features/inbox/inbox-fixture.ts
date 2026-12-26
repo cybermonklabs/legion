@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, type Mock, spyOn } from "bun:test";
+import { http } from "msw";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import type {
   Comment,
@@ -47,6 +49,12 @@ export function installInboxApiMocks(): InboxApiMocks {
     mocks.getReferences.mockRestore();
   });
   return mocks;
+}
+
+export function installInboxIssueAskReads(issueKey: string): void {
+  beforeEach(() => {
+    answerRequests(http.get(`/api/v1/issues/${issueKey}/asks`, () => Response.json([])));
+  });
 }
 
 export function postedComment(issueKey: string, askId: string, body: string): Comment {
