@@ -1,22 +1,22 @@
 package delivery
 
 import (
-	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
-	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/prtext"
 )
 
 // AttributionRuleVersion names the rule this build judges a pull request by: the first source, of
@@ -63,6 +63,13 @@ import (
 // (attributionInputsUnread). Without that, the head pass reads the head row under the new rule and
 // moves it, with its events, and the walk then judges the old stored keys and moves it back, with
 // its own; the head row now carries the new rule, so nothing reads it again.
+// Two other stores of such inputs record the parser that read them instead, prtext.Version, and
+// read as none at another: the commit keys a head write stores (pull_request_heads.commit_keys and
+// commit_trailer_keys beside commit_keys_version, storedCommitKeys), and the body inputs a
+// listener carries in a cut envelope (`body_inputs`, prtext.ParseBodyInputs). The digest of a
+// read's other inputs (read_inputs_digest, readInputsDigest) folds the version in, so a digest of
+// another version equals no event's. A change to prtext's readings raises prtext.Version, and those
+// inputs are read again from GitHub rather than judged by this rule.
 const AttributionRuleVersion = 18
 
 type attributionSource string
@@ -112,29 +119,19 @@ type AttributionInputs struct {
 	pull              PullRequestKey
 }
 
-var dispatchTrailer = regexp.MustCompile(`(?im)^[ \t]*dispatch:[ \t]+(.*)$`)
-
-func trailerKeys(text string) []string {
-	keys := distinct.New()
-	addTrailerKeys(keys, text)
-	return keys.List()
-}
-
-func addTrailerKeys(keys *distinct.Strings, text string) {
-	for _, line := range dispatchTrailer.FindAllStringSubmatch(text, -1) {
-		keys.Add(issueKeyCandidate.FindAllString(line[1], -1)...)
-	}
-}
-
 func commitTrailerKeys(messages []string) []string {
-	keys := distinct.New()
-	for _, message := range messages {
-		_, below, _ := strings.Cut(message, "\n")
-		addTrailerKeys(keys, below)
+	belows := make([]string, len(messages))
+	for i, message := range messages {
+		_, belows[i], _ = strings.Cut(message, "\n")
 	}
-	return keys.List()
+	return prtext.TrailerKeys(belows...)
 }
 
+// attributionFacts is what the attribution reads of a pull request. body is the inputs the
+// listener read from the whole body of an envelope whose body it cut (prtext.ReadBody), which stand
+// in for Body, nil where Body is the whole body; commits is the keys the commit messages at the head
+// name as a write stored them (storedCommitKeys), which stand in for CommitMessages, nil where
+// CommitMessages are the messages read.
 type attributionFacts struct {
 	Repo           string
 	URL            string
@@ -142,101 +139,63 @@ type attributionFacts struct {
 	Body           string
 	HeadRef        string
 	CommitMessages []string
+	body           *prtext.BodyInputs
+	commits        *commitKeys
 	pull           PullRequestKey
 }
 
-var (
-	githubIssuePath     = regexp.MustCompile(`/([\w.-]+)/([\w.-]+)/issues/([1-9][0-9]*)\b`)
-	githubBareReference = regexp.MustCompile(`(?:^|[^\w&/#])#([1-9][0-9]{1,5})\b`)
-)
-
-const (
-	maxHostName   = 253
-	citationReach = 2*maxHostName + 1
-)
-
-func citesGitHubIssue(text string, pathAt int) bool {
-	host := authorityBefore(text, pathAt)
-	if host < 0 {
-		return false
-	}
-	parsed, err := url.Parse("//" + text[host:])
-	return err == nil && strings.EqualFold(parsed.Hostname(), "github.com") &&
-		parsed.EscapedPath() == text[pathAt:]
+type commitKeys struct {
+	keys, trailerKeys []string
 }
 
-func authorityBefore(body string, pathAt int) int {
-	at := pathAt
-	digits := at
-	for digits > 0 && at-digits < maxHostName && isDigitByte(body[digits-1]) {
-		digits--
+func (f *attributionFacts) bodyInputs() prtext.BodyInputs {
+	if f.body != nil {
+		return *f.body
 	}
-	if digits < at && digits > 0 && body[digits-1] == ':' {
-		at = digits - 1
-	}
-	start := at
-	for start > 0 && at-start < maxHostName && isHostByte(body[start-1]) {
-		start--
-	}
-	if start == at || at-start >= maxHostName {
-		return -1
-	}
-	return start
+	return prtext.ReadBody(f.Repo, f.Body)
 }
 
-func isDigitByte(b byte) bool { return b >= '0' && b <= '9' }
-
-func isHostByte(b byte) bool {
-	return isDigitByte(b) || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '.' || b == '-'
+func (f *attributionFacts) bodyTrailerLines() []string {
+	if f.body != nil {
+		return f.body.Trailers
+	}
+	return prtext.TrailerLines(f.Body)
 }
 
 func attributionInputsFrom(facts attributionFacts) AttributionInputs {
+	body := facts.bodyInputs()
 	titleAndBody := distinct.New()
-	titleAndBody.Add(issueKeyCandidate.FindAllString(facts.Title, -1)...)
-	titleOnly := titleAndBody.List()
-	titleAndBody.Add(issueKeyCandidate.FindAllString(facts.Body, -1)...)
-	return AttributionInputs{
-		TitleOnlyKeys:     titleOnly,
+	titleAndBody.Add(prtext.Keys(facts.Title)...)
+	titleAndBody.Add(body.Keys...)
+	inputs := AttributionInputs{
+		TitleOnlyKeys:     prtext.Keys(facts.Title),
 		TitleKeys:         titleAndBody.List(),
-		CitedIssues:       citedIssues(facts.Repo, citebody.New(facts.Body, nil)),
-		BranchKeys:        uniqueKeys(strings.ToUpper(facts.HeadRef)),
-		CommitKeys:        uniqueKeys(facts.CommitMessages...),
-		BodyTrailerKeys:   trailerKeys(facts.Body),
+		CitedIssues:       body.Cites,
+		BranchKeys:        prtext.Keys(strings.ToUpper(facts.HeadRef)),
+		CommitKeys:        prtext.Keys(facts.CommitMessages...),
+		BodyTrailerKeys:   prtext.TrailerKeys(body.Trailers...),
 		CommitTrailerKeys: commitTrailerKeys(facts.CommitMessages),
 		pull:              facts.pull,
 	}
+	if facts.commits != nil {
+		inputs.CommitKeys, inputs.CommitTrailerKeys = facts.commits.keys, facts.commits.trailerKeys
+	}
+	return inputs
 }
 
-func uniqueKeys(texts ...string) []string {
-	keys := distinct.New()
-	for _, text := range texts {
-		keys.Add(issueKeyCandidate.FindAllString(text, -1)...)
-	}
-	return keys.List()
-}
-
-func citedIssues(repo string, body citebody.Body) []string {
-	type citation struct {
-		at  int
-		url string
-	}
-	citations := []citation{}
-	for _, match := range body.Find(githubIssuePath) {
-		from := max(0, match[0]-citationReach)
-		if !citesGitHubIssue(body.Span(from, match[1]), match[0]-from) {
-			continue
-		}
-		citations = append(citations, citation{match[0], "https://github.com/" + body.Span(match[2], match[3]) + "/" + body.Span(match[4], match[5]) + "/issues/" + body.Span(match[6], match[7])})
-	}
-	for _, match := range body.Find(githubBareReference) {
-		citations = append(citations, citation{match[2], "https://github.com/" + repo + "/issues/" + body.Span(match[2], match[3])})
-	}
-	slices.SortStableFunc(citations, func(a, b citation) int { return cmp.Compare(a.at, b.at) })
-	urls := distinct.New()
-	for _, c := range citations {
-		urls.Add(c.url)
-	}
-	return urls.List()
+// readInputsDigest is the digest of the inputs other than the commits that a read of a pull
+// request decides its issue from (pull_request_heads.read_inputs_digest): the keys of its title,
+// of its title and body, of its branch and of its body's `Dispatch:` trailers, and the GitHub
+// issues its body cites, as prtext.Version reads them. Two reads of one head and base with one
+// digest differ at most in what Dispatch answers for those inputs, so an event whose digest is the
+// one the row's read stored cannot change the issue that read decided (keptHeadRead).
+func readInputsDigest(inputs AttributionInputs) string {
+	encoded, _ := json.Marshal(struct {
+		Version                                                 int
+		TitleOnly, TitleAndBody, Cited, Branch, BodyTrailerKeys []string
+	}{prtext.Version, inputs.TitleOnlyKeys, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.BodyTrailerKeys})
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
 }
 
 type attributionColumns struct {

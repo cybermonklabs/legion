@@ -923,7 +923,7 @@ const windowReviewPageInfo = `pageInfo{hasNextPage endCursor}`
 
 const windowReviewNodes = windowReviewPageInfo + ` nodes{databaseId state submittedAt author{login} commit{oid}}`
 
-const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft mergeable reviewDecision stack{number baseRefName} labels(first:100){pageInfo{hasNextPage} nodes{name}} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
+const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft lastEditedAt mergeable reviewDecision stack{number baseRefName} labels(first:100){pageInfo{hasNextPage} nodes{name}} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
 
 const windowApprovalCheckPage = 2
 
@@ -1056,6 +1056,7 @@ type windowGitHubPull struct {
 	Number         int             `json:"number"`
 	State          string          `json:"state"`
 	UpdatedAt      *time.Time      `json:"updatedAt"`
+	LastEditedAt   *time.Time      `json:"lastEditedAt"`
 	Head           string          `json:"headRefOid"`
 	HeadRef        string          `json:"headRefName"`
 	BaseRef        string          `json:"baseRefName"`
@@ -1613,7 +1614,7 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 			exists (select from pull_request_link_reads l where l.repo = lower($1) and l.number = $2)
 		from pull_request_heads h
 		where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open'
-		limit 1`, repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef, needsClaim, p.UpdatedAt).Scan(&differs, &linkOwed)
+		limit 1`, repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef, needsClaim, p.LastEditedAt).Scan(&differs, &linkOwed)
 	stored := err == nil
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -1641,7 +1642,7 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 			defer cancel()
 			if needsClaim {
 				if _, claimErr := r.pool.Exec(writeCtx, windowClaimRetryOwed, repo.full, p.Number, p.Head, p.HeadRef,
-					p.BaseRef, needsClaim, p.UpdatedAt, windowLinkRetryAfter, mergewindow.MergeWindowChannel); claimErr != nil {
+					p.BaseRef, needsClaim, p.LastEditedAt, windowLinkRetryAfter, mergewindow.MergeWindowChannel); claimErr != nil {
 					return errors.Join(failure, claimErr)
 				}
 			}

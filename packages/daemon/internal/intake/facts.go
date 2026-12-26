@@ -572,6 +572,7 @@ type DispatchResultChanged struct {
 	Verdict    string
 	Commit     string    `json:",omitempty"`
 	RecordedAt time.Time `json:",omitzero"`
+	Retracted  bool      `json:",omitempty"`
 }
 
 func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true }

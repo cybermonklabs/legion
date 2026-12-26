@@ -227,6 +227,11 @@ func (i Issue) LingersAt(generation uint64) bool {
 	return i.Lingers() && i.Generation == generation
 }
 
+// VerifiedClosedRoot reports whether the root still stands at its verified close.
+func (i Issue) VerifiedClosedRoot() bool {
+	return claim.IsTreeRoot(i.Key, i.Tree) && i.Parent == nil && i.ClosedOnChecksAt != nil && i.Status == DoneStatus
+}
+
 func (i Issue) Readmittable() bool {
 	return claim.IsTreeRoot(i.Key, i.Tree) && (i.Lingers() || i.Phase == phase.Done)
 }

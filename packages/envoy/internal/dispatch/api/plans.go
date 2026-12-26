@@ -980,6 +980,14 @@ func refusePlanDefectsAndCancellations(
 		if err != nil {
 			return nil, err
 		}
+		unbound := slices.DeleteFunc(slices.Clone(named), func(id string) bool { return slices.Contains(recorded, strings.ToLower(id)) })
+		if len(unbound) > 0 {
+			checks, err := retainedCheckDefectIDs(ctx, tx, issue, unbound, true)
+			if err != nil {
+				return nil, err
+			}
+			recorded = append(recorded, checks...)
+		}
 		for _, task := range tasks {
 			if task.FixesDefect != "" && !slices.Contains(recorded, strings.ToLower(task.FixesDefect)) {
 				return nil, errorf(apicode.PlanInput, "task %s names fixes_defect %s, which is no defect report recorded on %s", task.ID, task.FixesDefect, issue)

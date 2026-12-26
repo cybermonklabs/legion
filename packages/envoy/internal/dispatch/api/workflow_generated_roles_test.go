@@ -443,7 +443,7 @@ func TestGeneratedProductionFollowsEachProtectedMerge(t *testing.T) {
 		}
 	}
 	facts := report.Facts{Summary: "Check of the protected delivery", Body: "{}", Commit: first.head, Verdict: "pass"}
-	wantStatus(t, "refuse stale production evidence", f.submit(t, attempt, binding, worker, facts), http.StatusConflict)
+	wantStatus(t, "refuse a production report on the pull request head", f.submit(t, attempt, binding, worker, facts), http.StatusBadRequest)
 	facts.Commit = first.landed
 	f.reportFor(t, attempt, binding, worker, facts)
 	if result := taskAttemptIn(t, f.workflow(t), attempt); !result.PassStands || result.Decision != "pass" {

@@ -30,6 +30,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 		return e.recordChildUnderLiveTree(ctx, tx, fact)
 	}
+	if e.NeedsTaskRootReopen(*issue) && fact.Status != record.DoneStatus && !intake.TaskRootReopened(ctx, fact.Key, fact.Seq) {
+		return intake.Result{}, nil
+	}
 	if !issue.Outdates(record.EventSeq, fact.Seq) {
 		previousParent := ""
 		if issue.Parent != nil {
@@ -75,9 +78,21 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
-	if e.taskSynchronize && claim.IsTreeRoot(issue.Key, issue.Tree) && fact.Type == "issue.closed" &&
-		fact.Status == record.DoneStatus && (fact.VerifiedCloseAt != nil || issue.ClosedOnChecksAt != nil) {
+	taskRootClose := e.taskSynchronize && claim.IsTreeRoot(issue.Key, issue.Tree) && fact.Type == "issue.closed" && fact.Status == record.DoneStatus
+	verifiedTaskRootClose := taskRootClose && fact.VerifiedCloseAt != nil
+	if taskRootClose && (verifiedTaskRootClose || issue.ClosedOnChecksAt != nil) {
 		issue.ClosedOnChecksAt = fact.VerifiedCloseAt
+		if verifiedTaskRootClose && (issue.Phase == phase.Verifying || record.OnNextChange(*issue)) {
+			wait, err := storedWaitOf(*issue)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			wait.Closed = fact.VerifiedCloseAt
+			if err := putStoredWait(issue, wait); err != nil {
+				return intake.Result{}, err
+			}
+			issue.NextChange = 0
+		}
 		if err := e.WriteIssue(ctx, tx, *issue); err != nil {
 			return intake.Result{}, err
 		}
@@ -108,7 +123,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
 			return intake.Result{}, err
 		}
-		if fact.Status == record.DoneStatus {
+		if fact.Status == record.DoneStatus && !verifiedTaskRootClose {
 			switch {
 			case issue.Phase == phase.Verifying || record.OnNextChange(*issue):
 				if err := e.personClosedPast(ctx, tx, issue, fact.DispatchUser()); err != nil {

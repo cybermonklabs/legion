@@ -48,6 +48,13 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		if !fact.AdmissionBound() {
 			continue
 		}
+		if recorded := records[fact.Key]; fact.Parent == "" && recorded != nil && recorded.VerifiedClosedRoot() {
+			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
+			if !w.taskIssues.offer(ctx, hint, w.taskIssues.retryAfter(w.life, hint)) && ctx.Err() == nil {
+				w.taskIssues.deferRead(hint)
+			}
+			continue
+		}
 		keys[summary.Key] = struct{}{}
 		prepared, err := w.prepareListed(ctx, records, ancestry, fact, boot)
 		if err != nil {

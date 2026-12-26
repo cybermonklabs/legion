@@ -188,6 +188,8 @@ go_test(
         "status_change_test.go",
         "status_changed_test.go",
         "stream_decode_test.go",
+        "task_closed_period_test.go",
+        "task_reopen_recovery_test.go",
         "task_review_source_test.go",
         "unexpected_message_test.go",
         "version_refusal_test.go",

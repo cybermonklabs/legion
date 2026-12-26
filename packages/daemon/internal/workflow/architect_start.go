@@ -24,18 +24,19 @@ const (
 )
 
 type ArchitectStart struct {
-	Root          record.Issue
-	Carried       bool
-	GateCarried   bool
-	PhaseFinished bool
-	Runs          []record.Run
-	Gate          record.TreeGate
-	Served        uint64
-	ServedEntry   int64
-	MembersRun    bool
-	Decided       string
-	Requested      bool
-	RetainedChecks []record.Defect
+	Root            record.Issue
+	Carried         bool
+	GateCarried     bool
+	PhaseFinished   bool
+	Runs            []record.Run
+	Gate            record.TreeGate
+	Served          uint64
+	ServedEntry     int64
+	MembersRun      bool
+	Decided         string
+	Requested       bool
+	CarriedRequests []record.Defect
+	RetainedChecks  []record.Defect
 }
 
 func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, renames ghrepo.Renames, steps []record.DesignStep,
@@ -64,6 +65,7 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 			}
 			if defect.Kind == record.DefectKindRequest {
 				start.Requested = true
+				start.CarriedRequests = append(start.CarriedRequests, defect)
 			}
 			if retainedClosedCheck(root, defect) {
 				start.RetainedChecks = append(start.RetainedChecks, defect)
@@ -106,7 +108,12 @@ func ArchitectStartTask(start ArchitectStart) string {
 	}
 	switch {
 	case len(start.RetainedChecks) != 0:
-		fmt.Fprintf(&task, "%s has been reopened for the following check failures. Record the next change on this issue and leave completed tasks as they stand.", start.Root.Key)
+		fmt.Fprintf(&task, "%s is open again. Record the next change on this issue and leave completed tasks as they stand.", start.Root.Key)
+		if len(start.CarriedRequests) != 0 {
+			task.WriteString(" Read the requested scope on the issue, including any reason the requester recorded for reopening it. The change carries these requests:")
+			task.WriteString(bulleted(reasonLines(start.CarriedRequests)))
+		}
+		task.WriteString("\nDispatch kept these failed checks after the previous close:")
 		task.WriteString(bulleted(reasonLines(start.RetainedChecks)))
 	case start.Requested:
 		task.WriteString(requestedTask(start.Root))

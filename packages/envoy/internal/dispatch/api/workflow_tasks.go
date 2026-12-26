@@ -859,7 +859,7 @@ func taskLaunchPlacement(workflow *workflowstore.TaskWorkflow, a *workflowstore.
 	return place, nil
 }
 
-func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts, historical bool) (string, int64, []string, error) {
+func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts, historical, liveSubmission bool) (string, int64, []string, error) {
 	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
 		return "", 0, nil, errorf(apicode.RunReportInput, "a task report has a pass or fail verdict and no positional return")
 	}
@@ -871,7 +871,13 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 			return "", 0, nil, errReportStale
 		}
 		delivery := workflow.ReportedPull(source)
-		if delivery == nil || placement.Revision != delivery.Merge || facts.Commit != delivery.Merge {
+		if delivery == nil || placement.Revision != delivery.Merge {
+			return "", 0, nil, errReportStale
+		}
+		if facts.Commit != delivery.Merge {
+			if liveSubmission && !historical {
+				return "", 0, nil, errorf(apicode.RunReportInput, "the production report must name its recorded merge commit %s", delivery.Merge)
+			}
 			return "", 0, nil, errReportStale
 		}
 		if facts.Verdict == "" {
@@ -1020,7 +1026,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	if err := validateTaskMergeReport(ctx, write.tx, workflow, a, slot, launch.Placement, facts); err != nil {
 		return nil, err
 	}
-	decision, serial, failed, err := taskReportDecision(workflow, a, launch.Placement, facts, historical)
+	decision, serial, failed, err := taskReportDecision(workflow, a, launch.Placement, facts, historical, true)
 	if err != nil {
 		return nil, err
 	}

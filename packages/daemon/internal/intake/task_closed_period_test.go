@@ -68,3 +68,37 @@ func TestTaskClosedPeriodReturnsOnlyFailuresBetweenVerifiedCloseAndReopen(t *tes
 		})
 	}
 }
+
+func TestTaskIssueFactRequiresTheStoredEvent(t *testing.T) {
+	hint := IssueHint{Issue: "ACME-1", Event: 107, Revision: 7, Kind: "result.recorded"}
+	for _, tc := range []struct {
+		name  string
+		raw   json.RawMessage
+		found bool
+		valid bool
+	}{
+		{name: "missing stored event"},
+		{name: "wrong issue", found: true, raw: json.RawMessage(`{"id":107,"seq":7,"type":"result.recorded","issue_key":"ACME-2"}`)},
+		{name: "exact stored event", found: true, valid: true, raw: json.RawMessage(`{"id":107,"seq":7,"type":"result.recorded","issue_key":"ACME-1","payload":{"verdict":"fail","result_id":"late-fail","check_block_id":"doc"}}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(_ context.Context, issue string, event int64) (json.RawMessage, bool, error) {
+				if issue != hint.Issue || event != hint.Event {
+					t.Fatalf("read event %d of %s, want event %d of %s", event, issue, hint.Event, hint.Issue)
+				}
+				return tc.raw, tc.found, nil
+			}
+			fact, err := ReadTaskIssueFact(t.Context(), read, hint)
+			if !tc.valid {
+				if err == nil || fact != nil {
+					t.Fatalf("readback returned fact=%+v error=%v, want a retryable read error and no fact", fact, err)
+				}
+				return
+			}
+			result, ok := fact.(DispatchResultChanged)
+			if err != nil || !ok || result.ResultID != "late-fail" || result.Seq != hint.Revision {
+				t.Fatalf("readback returned fact=%+v error=%v, want the exact stored failure", fact, err)
+			}
+		})
+	}
+}

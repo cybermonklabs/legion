@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -38,6 +39,19 @@ var listedFencedReads = []string{
 
 func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) map[string]readCall {
 	blockerMerges := NewStoreWithBlockerMerges(testpg.Project, time.Hour, time.Now)
+	const taskID = "a"
+	const rowID = "f152995c-de90-4632-9abd-93ce64e33c20"
+	worker := claim.Token("legion-test-test-1-implementer")
+	locator := runtime.Locator{
+		Runtime: runtime.RuntimeSandbox, Claim: worker, Incarnation: runtime.SandboxIncarnation("scope-test-pod", 1),
+		Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "scope-test", PodUID: "scope-test-pod",
+			Container: runtime.IssuePodContainer, Generation: 1},
+	}
+	launch := store.SavedTaskLaunch{
+		TaskLaunch:      claim.TaskLaunch{Issue: "A-1", Task: taskID, Attempt: rowID, Launch: 1},
+		TaskLaunchProof: claim.TaskLaunchProof{TeamRun: rowID, BindingID: rowID},
+		Claim:           worker, ProcessGeneration: 1, ProcessLocator: &locator,
+	}
 	return map[string]readCall{
 		"record Postgres.InitFlowBoot": func(ctx context.Context, tx pgx.Tx) error {
 			return records.InitFlowBoot(ctx, tx, testpg.Project, time.Now())
@@ -141,6 +155,29 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := st.ScanConversations(ctx, []store.AgentConversation{{Session: "session-1", Project: "TEST", Issue: "TEST-1",
 				Role: "implementer", Token: "legion-test-test-1-implementer", Harness: runtime.BackendOmp, StartedAt: time.Now(), RecordedAt: time.Now()}})
 			return err
+		},
+		"store Store.BindTaskProcessAt": func(ctx context.Context, _ pgx.Tx) error {
+			return st.BindTaskProcessAt(ctx, launch, locator)
+		},
+		"store Store.RecordObservedTaskExit": func(ctx context.Context, _ pgx.Tx) error {
+			return st.RecordObservedTaskExit(ctx, launch, runtime.Observation{Kind: runtime.Gone, Locator: locator, At: time.Now()})
+		},
+		"store Store.RecordTaskTake": func(ctx context.Context, _ pgx.Tx) error {
+			return st.RecordTaskTake(ctx, store.SavedTaskTake{
+				Issue: "A-1", Task: taskID, TeamRun: rowID, RequestID: rowID, ReadinessRevision: 1,
+			}, rowID)
+		},
+		"store Store.RememberOutsideTaskGrants": func(ctx context.Context, _ pgx.Tx) error {
+			return st.RememberOutsideTaskGrants(ctx, []store.OutsideTaskGrant{
+				{Issue: "B-1", Task: taskID, Attempt: rowID, TeamRun: rowID, Team: "A-1"},
+			})
+		},
+		"store Store.ReserveOutsideTaskTake": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.ReserveOutsideTaskTake(ctx, "A-1", rowID, "B-1", taskID, 1, "test approval")
+			return err
+		},
+		"record Postgres.RetractCheckResultDefect": func(ctx context.Context, tx pgx.Tx) error {
+			return records.RetractCheckResultDefect(ctx, tx, "A-1", "test-check", rowID, "test-head", time.Now())
 		},
 		"record ReadLineFacts": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := ReadLineFacts(ctx, tx, records, "TEST", nil, nil)

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -36,6 +37,14 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 				Detail: "the session ses-abc this claim recorded is in no session store the runtime could resume it from"},
 			kind: "session-lost",
 			says: []string{"ses-abc", "lost the session it recorded", "fresh agent"},
+		},
+		{
+			name: "incompatible task model",
+			fact: intake.SessionLost{Issue: "LEGION-209", Role: claim.RoleTester, Cause: supervise.SessionLossTaskModelChanged, Session: session,
+				Detail: "the task needs model example/model-b and the recorded session used example/model-a"},
+			kind:   "session-lost",
+			says:   []string{session, "example/model-a", "example/model-b", "fresh agent"},
+			denies: []string{"no session store", "lost the session it recorded"},
 		},
 		{
 			name: "not-resumed-by-id",
@@ -92,8 +101,8 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 				}
 			}
 			notices := noticeKindReasons(t, pool, "LEGION-209")
-			if reason, told := notices[row.kind]; len(notices) != 1 || !told || !strings.Contains(reason, "fresh agent") {
-				t.Errorf("the architect was told %v, want one %s notice saying a fresh agent runs", notices, row.kind)
+			if reason, told := notices[row.kind]; len(notices) != 1 || !told || reason != posted[0] {
+				t.Errorf("the architect was told %v, want one %s notice with the same reason posted on the issue", notices, row.kind)
 			}
 			if got := controllerNoticesOn(t, pool, "LEGION-209"); len(got) != 0 {
 				t.Errorf("the controller was told %v, want nothing: a %s notice is its architect's", got, row.kind)

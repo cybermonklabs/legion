@@ -1093,6 +1093,9 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 	if err != nil {
 		return summaryApplied, fmt.Errorf("read reconciled issue %s: %w", summary.Key, err)
 	}
+	if stored != nil && a.engine.NeedsTaskRootReopen(*stored) && summary.Status != record.DoneStatus {
+		return summaryAwaitingReopen, nil
+	}
 	if store.InAdmission(ctx) && NeedsRetainedListing(stored, summary) {
 		return summaryApplied, fmt.Errorf("the admission listing of %s now needs retained tree settlement", summary.Key)
 	}
@@ -1147,10 +1150,13 @@ func (a *Admission) reconcileRetainedListings(ctx context.Context, tx pgx.Tx, li
 	slices.SortFunc(summaries, func(left, right intake.DispatchIssue) int { return cmp.Compare(left.Key, right.Key) })
 	inputs := make([]rankInput, 0, len(summaries))
 	for _, summary := range parentsFirst(summaries) {
-		if _, err := a.applySummary(ctx, tx, summary, live, false); err != nil {
+		outcome, err := a.applySummary(ctx, tx, summary, live, false)
+		if err != nil {
 			return nil, err
 		}
-		inputs = append(inputs, issueRankInput(summary.Key, summary.Seq, summary.RankRevision, summary.Status, summary.Blockers))
+		if outcome != summaryAwaitingReopen {
+			inputs = append(inputs, issueRankInput(summary.Key, summary.Seq, summary.RankRevision, summary.Status, summary.Blockers))
+		}
 	}
 	return inputs, nil
 }
@@ -1166,6 +1172,7 @@ const (
 	summaryApplied summaryOutcome = iota
 	summaryStale
 	summaryHeld
+	summaryAwaitingReopen
 )
 
 func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue, stored *record.Issue, live map[string]struct{}) error {
@@ -1264,6 +1271,9 @@ func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summa
 
 func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) error {
 	if stored.Outdates(record.EventSeq, observation.Seq) {
+		return nil
+	}
+	if a.engine.NeedsTaskRootReopen(stored) && observation.Status != record.DoneStatus && !intake.TaskRootReopened(ctx, observation.Key, observation.Seq) {
 		return nil
 	}
 	handed := observation.HandedOver
