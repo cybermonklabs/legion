@@ -357,6 +357,55 @@ func TestCollectionCASLossRunsTheStepAgainAndDeletesOnlyAfterItsRecordLands(t *t
 	holdsCounted(t, a.service, "landed")
 }
 
+func TestCollectionCASLossKeepsAnOrphanTopicOutOfTheCommittedFollow(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	hold := newBucketHold()
+	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{BucketWriting: hold.writing}})
+	t.Cleanup(hold.end)
+	c := r.contextOf(1, rigSession, 0)
+	c.registered()
+	const orphan = "notifications.test.collect.cas"
+	key := collectionTopic(t, c.ctx, orphan)
+	r.writer.WriteKey(key, []byte(orphan), 0)
+	clock.advance(73 * time.Hour)
+	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{})
+	attempt := collectionAttempt(t, collector, c.ctx)
+	hold.arm(catchuptest.HeadKey(t, c.sid, c.ctx))
+	done := make(chan error, 1)
+	go func() { done <- attempt.Collect(testnats.Context(t)) }()
+	testwait.Receive(t, "the collection record's append", hold.reached)
+	const winner = "notifications.test.collect.winner"
+	digest, err := native.TopicDigest(winner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphanDigest, err := native.TopicDigest(orphan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.followed(winner)
+	committed := r.writer.Head(c.sid, c.ctx)
+	if committed.Value == nil {
+		t.Fatalf("the head after the winner's follow is %+v, want its committed head", committed)
+	}
+	if got := committed.Value.Follows; !slices.Equal(got, []string{digest}) {
+		t.Errorf("the committed follow holds digests %v, orphan %s included %v; want only winner %s", got, orphanDigest, slices.Contains(got, orphanDigest), digest)
+	}
+	hold.end()
+	if err := testwait.Receive(t, "the collection step's end", done); err != nil {
+		t.Fatalf("collection over the head the follow moved = %v, want the held re-run to land its record", err)
+	}
+	h := r.writer.Head(c.sid, c.ctx)
+	if h.Value == nil || h.Value.Collect == nil || !slices.Contains(h.Value.Follows, digest) {
+		t.Fatalf("the head after the refused record is %+v, want the follow's head under the re-run's collection record", h)
+	}
+	if marker := collectionDeleted(t, r, key, "72h"); marker.Sequence <= h.Revision {
+		t.Fatalf("the unneeded text was deleted at %d, before the collection record landed on the follow's head at %d", marker.Sequence, h.Revision)
+	}
+	holdsCounted(t, a.service, "landed")
+}
+
 // A change that stores again a text after the collection record, while the collector's delete of
 // that text is in flight, keeps it: the delete is conditional on the revision the step read again.
 // So does the follower index key of a topic the context left more than 72 hours ago, whose text the
@@ -1650,11 +1699,13 @@ func TestCollectionRestoresAKeyDeletedAfterStepTwoReadIt(t *testing.T) {
 			if held := collectionPresent(t, r, key); held.Sequence != read.Sequence {
 				t.Errorf("the follow's step 1 stored the text again at %d, want it left at %d: its key holds a value", held.Sequence, read.Sequence)
 			}
-			storing.arm()
+			if deleteFirst {
+				storing.arm()
+			}
 			landing.let()
-			testwait.Receive(t, "step 2's store again of the text, after its read", storing.reached)
 			var marker bus.SubjectMessage
 			if deleteFirst {
+				testwait.Receive(t, "step 2's store again of the text, after its read", storing.reached)
 				deleting.Release()
 				if err := testwait.Receive(t, "the pass's collect", collected); err != nil {
 					t.Fatal(err)
@@ -1664,14 +1715,13 @@ func TestCollectionRestoresAKeyDeletedAfterStepTwoReadIt(t *testing.T) {
 				storing.let()
 				testwait.Receive(t, "step 2's first send of the text", lost.Held())
 				lost.Drop()
-			} else {
-				storing.let()
 			}
 			raw := collectionReply(t, done)
 			if answer, err := native.DecodeContextCommitAnswer(raw); err != nil || answer.Change != request.Change {
 				t.Fatalf("the follow whose text a pass chose to delete = %q, %v; want its commit, with no text_missing", raw, err)
 			}
 			if !deleteFirst {
+				t.Logf("the follow committed the head at %d, with the pass's delete of the text still held", r.writer.Head(c.sid, c.ctx).Revision)
 				deleting.Release()
 				if err := testwait.Receive(t, "the pass's collect", collected); err != nil {
 					t.Fatal(err)

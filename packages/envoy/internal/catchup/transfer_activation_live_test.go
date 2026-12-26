@@ -5,8 +5,10 @@ package catchup_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -373,31 +375,81 @@ func TestAStaleOpenReadAfterTheSessionsLastHeadIsCollectedStaysOrdinary(t *testi
 	}
 	clock := &collectionClock{}
 	histories := catchuptest.NewHistories()
-	a := r.start("a", 0, replicaConfig{now: clock.now, histories: histories})
+	operator := &bus.Client{Conn: r.operator}
+	subject := slotSubject(t, rigSession)
+	sends := &recorder[bus.ConditionalSend]{}
+	hooks := catchup.Hooks{ClientDialed: func(client *bus.Client) {
+		client.RecordConditionalSendsForTest(func(send bus.ConditionalSend) {
+			if send.Stream == catchuptest.ContextRecordsStream && send.Subject == subject {
+				sends.add(send)
+			}
+		})
+	}}
+	a := r.start("a", 0, replicaConfig{now: clock.now, histories: histories, hooks: hooks})
 	g := &gate{t: t, r: r, a: a, histories: histories, sid: rigSession, keyState: native.TransferOpen}
 	transferID := id.New()
 	history := moved(t, transferID)
 	histories.Set(rigSession, history)
 	open := g.put(g.key(native.TransferOpen, transferID, ""))
-	c, answer := g.register(0, nil)
-	g.activation(c, answer, open)
+	c, firstAnswer := g.register(0, nil)
+	first := g.activation(c, firstAnswer, open)
+	firstStored := c.recordAt(first.Commit.Seq)
+	if firstStored.record.Registration.ID != first.Commit.Change || firstStored.record.Change.ID != first.Commit.Change || firstStored.record.Change.Kind != listenerwire.CatchupChangeRegistration {
+		t.Fatalf("the first activation answered %s but stored %s, want the same committed registration", jsonText(t, firstAnswer), jsonText(t, firstStored.record))
+	}
+	t.Logf("latch-trace first-registration session=%s context=%s subject=%s answer=%s source_sequence=%d bucket_revision=%d stored=%s",
+		c.sid, c.ctx, c.contextSubject(), jsonText(t, firstAnswer), firstStored.seq, firstStored.revision, jsonText(t, firstStored.record))
 	keySubject, err := native.TransferKeySubject(c.sid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stale, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), transfersKV, keySubject)
+	stale, err := operator.LastBySubject(testnats.Context(t), transfersKV, keySubject)
 	if err != nil {
 		t.Fatal(err)
+	}
+	savedOpen, err := native.DecodeTransfer(stale.Data)
+	if err != nil || savedOpen.State != native.TransferOpen || savedOpen.SessionID != c.sid || savedOpen.TransferID != transferID || savedOpen.Commit == nil || savedOpen.Commit.Transition.Place != history.NewestMove.Place {
+		t.Fatalf("the saved open transfer at %d is %+v, error %v; want this session's matching open transfer", stale.Sequence, savedOpen, err)
 	}
 	c.retired()
 	landedHead(t, r, c)
 	g.keyState = native.TransferActivated
 	g.put(g.key(native.TransferActivated, transferID, ""))
-	slot, err := native.ContextSlotKey(c.sid)
-	if err != nil {
-		t.Fatal(err)
+	latch := &listenerwire.CatchupSlotLatch{Transfer: transferID, Place: history.NewestMove.Place}
+	observeSlot := func(ctx context.Context, checkpoint string) (bus.SubjectMessage, bool) {
+		t.Helper()
+		msg, err := operator.LastBySubject(ctx, catchuptest.ContextRecordsStream, subject)
+		if errors.Is(err, bus.ErrNoMessage) {
+			t.Errorf("latch-trace slot checkpoint=%q subject=%s present=false deletion_proven=false; want the retained latch", checkpoint, subject)
+			return bus.SubjectMessage{}, false
+		}
+		if err != nil {
+			t.Fatalf("read the slot record %s at %s: %v", subject, checkpoint, err)
+		}
+		operation := headerValueOf(msg.Header, "KV-Operation")
+		t.Logf("latch-trace slot checkpoint=%q subject=%s present=true operation=%q revision=%d stored_at=%s headers=%s",
+			checkpoint, msg.Subject, operation, msg.Sequence, msg.Time.Format(time.RFC3339Nano), jsonText(t, msg.Header))
+		if operation == "DEL" || operation == "PURGE" {
+			t.Errorf("the slot record at %s holds a %s marker at %d with headers %s; want the retained latch", checkpoint, operation, msg.Sequence, jsonText(t, msg.Header))
+			return msg, false
+		}
+		if operation != "" {
+			t.Errorf("the slot record at %s, revision %d, has unknown operation %q; it is neither a put nor deletion evidence", checkpoint, msg.Sequence, operation)
+			return msg, false
+		}
+		slots, err := listenerwire.DecodeCatchup[listenerwire.CatchupSlotRecord](msg.Data)
+		if err != nil {
+			t.Errorf("the slot put at %s, revision %d, does not decode: %v; it is not deletion evidence", checkpoint, msg.Sequence, err)
+			return msg, false
+		}
+		matching := reflect.DeepEqual(slots.Latch, latch) && len(slots.Slots) == 0
+		t.Logf("latch-trace slot-put checkpoint=%q revision=%d matching_latch=%t slots=%s", checkpoint, msg.Sequence, matching, jsonText(t, slots))
+		if !matching {
+			t.Errorf("the slot put at %s, revision %d, holds %s; want latch %s and zero slot entries", checkpoint, msg.Sequence, jsonText(t, slots), jsonText(t, latch))
+		}
+		return msg, matching
 	}
-	var activatedReads atomic.Int64
+	activatedReads := &recorder[bus.SubjectMessage]{}
 	restoreActivated := answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
 		msg, err := leader()
 		if err == nil && read.Stream == transfersKV && read.Subject == keySubject && read.Seq == 0 {
@@ -405,45 +457,113 @@ func TestAStaleOpenReadAfterTheSessionsLastHeadIsCollectedStaysOrdinary(t *testi
 			if err != nil {
 				return bus.SubjectMessage{}, err
 			}
-			if key.State == native.TransferActivated {
-				activatedReads.Add(1)
+			if key.State == native.TransferActivated && key.SessionID == c.sid && key.TransferID == transferID && key.Commit != nil && key.Commit.Transition.Place == latch.Place {
+				activatedReads.add(msg)
+				t.Logf("latch-trace activated-read subject=%s revision=%d stored_at=%s headers=%s answer=%s",
+					msg.Subject, msg.Sequence, msg.Time.Format(time.RFC3339Nano), jsonText(t, msg.Header), jsonText(t, key))
 			}
 		}
 		return msg, err
 	})
 	collector := passCollector(a)
+	type slotDeleteObservation struct {
+		message        bus.SubjectMessage
+		matching       bool
+		activatedReads int
+		sends          int
+	}
+	deleting := &recorder[slotDeleteObservation]{}
+	catchup.SetCollectorDeletesForTest(collector, func(ctx context.Context, deletingSubject string) {
+		if deletingSubject != subject {
+			return
+		}
+		msg, matching := observeSlot(ctx, "before the collector sends the slot delete")
+		reads := len(activatedReads.all())
+		deleting.add(slotDeleteObservation{message: msg, matching: matching, activatedReads: reads, sends: len(sends.all())})
+		t.Logf("latch-trace delete-attempt subject=%s revision=%d matching_latch=%t activated_reads=%d",
+			subject, msg.Sequence, matching, reads)
+		if !matching || reads == 0 {
+			t.Error("the slot delete attempt lacks a matching retained latch or a preceding matching activated read")
+		}
+	})
+	deletionObserved := false
+	afterPass := func(checkpoint string) {
+		t.Helper()
+		msg, _ := observeSlot(testnats.Context(t), checkpoint)
+		if headerValueOf(msg.Header, "KV-Operation") != "DEL" {
+			return
+		}
+		sent := sends.all()
+		for _, before := range deleting.all() {
+			if !before.matching || before.activatedReads == 0 || msg.Sequence <= before.message.Sequence ||
+				headerValueOf(msg.Header, jetstream.ExpectedLastSubjSeqHeader) != strconv.FormatUint(before.message.Sequence, 10) {
+				continue
+			}
+			for _, send := range sent[before.sends:] {
+				if send.Expects != subject || send.Expected != before.message.Sequence {
+					continue
+				}
+				if msg.Time.IsZero() || headerValueOf(msg.Header, "Nats-TTL") != "72h" {
+					t.Errorf("the slot DEL at %d has stored time %s and headers %s, want an actual stored 72h marker", msg.Sequence, msg.Time, jsonText(t, msg.Header))
+					return
+				}
+				deletionObserved = true
+				t.Logf("latch-trace slot-deleted checkpoint=%q subject=%s prior_revision=%d prior_latch=%s conditional_revision=%d send_expects=%s sent_at=%s connection=%d rests=%s revision=%d stored_at=%s headers=%s",
+					checkpoint, subject, before.message.Sequence, jsonText(t, latch), send.Expected, send.Expects, send.Sent.Format(time.RFC3339Nano), send.Conn, jsonText(t, send.Rests), msg.Sequence, msg.Time.Format(time.RFC3339Nano), jsonText(t, msg.Header))
+				return
+			}
+		}
+		t.Error("the actual slot DEL lacks matching pre-delete latch and conditional-send evidence")
+	}
 	monotonic := time.Now()
 	catchup.SetCollectorClockForTest(collector, func() time.Time { return monotonic })
 	clock.advance(73 * time.Hour)
 	collectionPass(t, collector)
 	headMarked(t, r, c.ctx)
-	latch := &listenerwire.CatchupSlotLatch{Transfer: transferID, Place: history.NewestMove.Place}
-	latchIs(t, r, "after collection of the session's last head", c.sid, latch)
-	slots, _ := slotRecord(t, r, c.sid)
-	if len(slots.Slots) != 0 {
-		t.Fatalf("the collected session still lists contexts: %+v", slots)
-	}
-	collectionPresent(t, r, slot)
+	afterPass("after collection of the session's last head")
 	monotonic = monotonic.Add(2 * time.Hour)
 	clock.advance(2 * time.Hour)
 	collectionPass(t, collector)
 	restoreActivated()
-	if activatedReads.Load() == 0 {
-		t.Fatal("the collector never read the activated transfer before the stale-open registration")
+	if len(activatedReads.all()) == 0 {
+		t.Fatal("the collector never read the matching activated transfer before the stale-open registration")
 	}
-	latchIs(t, r, "after another pass still reads activated", c.sid, latch)
+	afterPass("after another pass still reads activated")
 	var staleReads atomic.Int64
 	restore := answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
 		if read.Stream == transfersKV && read.Subject == keySubject && read.Seq == 0 {
 			staleReads.Add(1)
+			t.Logf("latch-trace saved-open-served subject=%s revision=%d stored_at=%s headers=%s answer=%s slot_deletion_observed=%t",
+				stale.Subject, stale.Sequence, stale.Time.Format(time.RFC3339Nano), jsonText(t, stale.Header), jsonText(t, savedOpen), deletionObserved)
 			return stale, nil
 		}
 		return leader()
 	})
 	next, answer := g.register(1, nil)
 	restore()
+	t.Logf("latch-trace second-answer session=%s context=%s answer=%s saved_open_reads=%d", next.sid, next.ctx, jsonText(t, answer), staleReads.Load())
 	if staleReads.Load() == 0 {
 		t.Fatal("the registration read no earlier open transfer")
+	}
+	if second := answer.Result; second != nil {
+		secondStored := next.recordAt(second.Commit.Seq)
+		t.Logf("latch-trace second-registration session=%s context=%s subject=%s source_sequence=%d bucket_revision=%d stored=%s",
+			next.sid, next.ctx, next.contextSubject(), secondStored.seq, secondStored.revision, jsonText(t, secondStored.record))
+		if second.Transfer != nil || second.Place != nil || secondStored.record.Registration.Transfer != nil || secondStored.record.Registration.Place != nil {
+			repeated := first.Transfer != nil && first.Transfer.ID == transferID && at(first.Place, latch.Place) &&
+				reflect.DeepEqual(firstStored.record.Registration.Transfer, first.Transfer) && at(firstStored.record.Registration.Place, latch.Place) &&
+				reflect.DeepEqual(second.Transfer, first.Transfer) && at(second.Place, latch.Place) &&
+				reflect.DeepEqual(secondStored.record.Registration.Transfer, firstStored.record.Registration.Transfer) && at(secondStored.record.Registration.Place, latch.Place) &&
+				next.sid == c.sid && next.ctx != c.ctx && second.Commit.Change != first.Commit.Change &&
+				secondStored.record.Registration.ID == second.Commit.Change && secondStored.record.Change.ID == second.Commit.Change &&
+				secondStored.record.Change.Kind == listenerwire.CatchupChangeRegistration && secondStored.seq != firstStored.seq &&
+				secondStored.revision != firstStored.revision && !sameCommit(second.Commit, first.Commit)
+			t.Logf("latch-trace repeated-binding same_transfer_place_distinct_context_change_commit=%t complete_trace=%t first_context=%s second_context=%s first_answer=%s second_answer=%s first_stored=%s second_stored=%s",
+				repeated, repeated && deletionObserved, c.ctx, next.ctx, jsonText(t, firstAnswer), jsonText(t, answer), jsonText(t, firstStored.record), jsonText(t, secondStored.record))
+			if !repeated || !deletionObserved {
+				t.Error("the stale-open registration is not ordinary, but the complete activated-read, matching-latch delete, stored DEL and distinct repeated-binding trace is not established")
+			}
+		}
 	}
 	g.ordinary(next, answer)
 	latchIs(t, r, "after the stale-open ordinary registration", c.sid, latch)
