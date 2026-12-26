@@ -48,8 +48,14 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 - `.github/workflows/ci.yaml`: CI, which runs the Bazel tests a change reaches; its header says how it selects them.
 
-- `.github/workflows/e2e.yaml`: [run named Go tests of a pushed public commit](scripts/e2e/docs/github-hosted-runner.md#named-go-tests).
-  Use [the daemon Go build Job](scripts/e2e/docs/daemon-go-job.md) for private inputs, unpushed commits or worker-image tests.
+- Use [the daemon Go build Job](scripts/e2e/docs/daemon-go-job.md) to run named Go tests and the guard scripts of `scripts/e2e` on the build cluster.
+
+## Researcher requests in `INFRA`
+
+If your Legion project is `INFRA` and a researcher asks for a change to Legion or Dispatch, learn what the researcher needs and what gets in their way.
+You can make a quick prototype to get their feedback.
+Document what you learn, what you try, and the feedback you get.
+For work in `INFRA`, get approval through a Dispatch ask to `sami@theorem.dev` for every change to Legion or Dispatch.
 
 ## Pull requests and merging
 

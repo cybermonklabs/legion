@@ -86,20 +86,19 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       return literalText(expr.arguments[0]);
     }
   }
-  function callee(expr) {
+  function callee(expr, onMissing) {
     expr = ts.skipOuterExpressions(expr);
     const module = directModule(expr);
     if (module === "bun:test") return "*";
     if (module === "bun") return "bun";
     if (ts.isIdentifier(expr)) {
       const name = symbol(expr);
-      return name
-        ? aliases.get(name)
-        : expr.text === "Bun"
-          ? "bun"
-          : globals.has(expr.text)
-            ? expr.text
-            : undefined;
+      if (name) {
+        const api = aliases.get(name);
+        if (api === undefined) onMissing?.(name);
+        return api;
+      }
+      return expr.text === "Bun" ? "bun" : globals.has(expr.text) ? expr.text : undefined;
     }
     if (propertyAccess(expr)) {
       const receiver = ts.skipOuterExpressions(expr.expression);
@@ -110,11 +109,11 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
         globalObjects.has(receiver.text)
       )
         return member === "Bun" ? "bun" : member === null ? computedBun : undefined;
-      const left = callee(expr.expression);
+      const left = callee(expr.expression, onMissing);
       return left ? memberAlias(left, member) : undefined;
     }
     if (ts.isCallExpression(expr)) {
-      const api = callee(expr.expression);
+      const api = callee(expr.expression, onMissing);
       return api === "bun.jest" ? "*" : api;
     }
   }
@@ -209,12 +208,10 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     ts.forEachChild(node, collect);
   }
   collect(source);
-  function bindPattern(name, value, unread) {
+  function bindPattern(name, value, unread, bind) {
     if (ts.isIdentifier(name)) {
-      const key = symbol(name);
-      if (!key || aliases.has(key)) return false;
-      aliases.set(key, value);
-      return true;
+      bind(symbol(name), value);
+      return;
     }
     const root = value.split(".")[0];
     if (
@@ -225,39 +222,57 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       !roots.has(root) &&
       !mockRoots.has(root)
     )
-      return false;
-    if (root === "bun" && value !== "bun" && !loaderApi(value)) return false;
+      return;
+    if (root === "bun" && value !== "bun" && !loaderApi(value)) return;
     if (!ts.isObjectBindingPattern(name)) {
       transformsModules ||= root === "bun" || root === computedBun;
       unread.set(name, "a Bun registration is used as a value, so its timeout is UNKNOWN");
-      return false;
+      return;
     }
-    let updated = false;
     for (const item of name.elements) {
       const property = item.propertyName ?? item.name;
       const member = ts.isComputedPropertyName(property)
         ? literalText(property.expression)
         : simple(property);
       if (item.dotDotDotToken && name.elements.length === 1 && !item.initializer) {
-        updated = bindPattern(item.name, value, unread) || updated;
+        bindPattern(item.name, value, unread, bind);
       } else if (item.dotDotDotToken || member === null || item.initializer) {
         unread.set(item, "computed Bun registration or mock binding is UNKNOWN");
         transformsModules ||= root === "bun" || root === computedBun;
       } else {
-        updated = bindPattern(item.name, memberAlias(value, member), unread) || updated;
+        bindPattern(item.name, memberAlias(value, member), unread, bind);
       }
     }
-    return updated;
   }
   function bindAliases() {
     const unread = new Map();
-    for (let updated = true; updated; ) {
-      updated = false;
-      for (const node of binds) {
-        const value = callee(node.initializer);
-        if (value) updated = bindPattern(node.name, value, unread) || updated;
+    const waiting = new Map();
+    const ready = [];
+    let missing;
+    const waitFor = (key) => {
+      missing = key;
+    };
+    const bind = (key, value) => {
+      if (!key || aliases.has(key)) return;
+      aliases.set(key, value);
+      const dependents = waiting.get(key);
+      if (!dependents) return;
+      waiting.delete(key);
+      for (const dependent of dependents) ready.push(dependent);
+    };
+    function read(node) {
+      missing = undefined;
+      const value = callee(node.initializer, waitFor);
+      if (value) {
+        bindPattern(node.name, value, unread, bind);
+      } else if (missing) {
+        const dependents = waiting.get(missing);
+        if (dependents) dependents.push(node);
+        else waiting.set(missing, [node]);
       }
     }
+    for (const node of binds) read(node);
+    for (let i = 0; i < ready.length; i++) read(ready[i]);
     return unread;
   }
   function initializer(operand) {
@@ -395,7 +410,10 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     function visit(node) {
       if (!node || seen.has(node)) return;
       seen.add(node);
-      if (ts.isCallExpression(node) && directModule(node)) modules.add(directModule(node));
+      if (ts.isCallExpression(node)) {
+        const module = directModule(node);
+        if (module) modules.add(module);
+      }
       if (ts.isIdentifier(node)) {
         const name = symbol(node);
         for (const declaration of name?.declarations ?? []) {

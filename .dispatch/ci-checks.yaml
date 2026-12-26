@@ -1,7 +1,8 @@
 # Dispatch reads this file to decide each check that CI proves in this repository.
 # app_id is the App whose runs prove a check; apps names another App for one check-run name.
 # A pull request that renames or splits a CI job maps the old name to the new names under checks.
-# An entry names only check runs that each prove the old name: never the roll-up ci-ok, and never
-# a packed leg such as test-x86_64 (3), test-arm64 (3) or test-browser (3), whose tests move
-# between legs from run to run.
+# Map a name only to check runs whose success proves the same checks at the same commit.
+# Do not use `ci`, `ci-ok`, or a packed leg whose tests change from run to run as an alias for
+# a retired suite. Those runs can pass without its tests. A merge-train receipt at a group
+# commit is not a named check run at the pull request's commit.
 app_id: 15368

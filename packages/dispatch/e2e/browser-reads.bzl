@@ -25,7 +25,6 @@ E2E_READS = {
     ],
     "e2e/layout-check.ts": ["e2e/fonts/**"],
     "e2e/served-addresses.e2e.ts": ["e2e/run-signin-issuer.sh"],
-    "e2e/shard-reporter.ts": ["e2e/shard-weights.json"],
     "e2e/task-drawing/paint-probes.ts": [
         "web/src/features/refs/MarkdownBody.tsx",
         "web/src/features/refs/markdown-engine.ts",

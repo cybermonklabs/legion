@@ -287,19 +287,25 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			received += " at commit " + req.Commit
 		}
 	}
-	counted := fmt.Sprint(pass)
-	if position.task != "" {
-		counted = position.task + ":" + counted
+	completionKey := func(pass int) string {
+		counted := fmt.Sprint(pass)
+		if position.task != "" {
+			counted = position.task + ":" + counted
+		}
+		key := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), of, counted,
+			entry, req.Commit, req.Verdict)
+		if req.ReturnTo != nil {
+			key += fmt.Sprintf(":%d", *req.ReturnTo)
+		}
+		if len(req.FailedTasks) > 0 {
+			key += failedTasksKey(req.FailedTasks)
+		}
+		return key
 	}
-	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), of, counted,
-		entry, req.Commit, req.Verdict)
+	eventID := completionKey(pass)
 	returnTo := 0
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
-		eventID += fmt.Sprintf(":%d", returnTo)
-	}
-	if len(req.FailedTasks) > 0 {
-		eventID += failedTasksKey(req.FailedTasks)
 	}
 	applied, err := intake.Applied(r.Context(), s.pool, "api", []string{eventID})
 	if err != nil {
@@ -328,7 +334,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	githubUnread := false
 	if works {
 		var goesOn bool
-		if proof, goesOn = s.readAttestation(w, r, position, req, role, entry); !goesOn {
+		if proof, goesOn = s.readAttestation(w, r, position, req, role, entry, completionKey); !goesOn {
 			return
 		}
 		if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && req.Report != "" {
@@ -804,12 +810,15 @@ func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant crede
 		return
 	}
 	if req.WakeAt != nil && (req.Verdict != "pending" || check.Last) {
-		why := fmt.Sprintf("a %s report closes the check", req.Verdict)
+		why := fmt.Sprintf("and no look follows it: a %s report closes the check", req.Verdict)
 		if req.Verdict == "pending" {
-			why = fmt.Sprintf("look %d is the check's last, after which it closes as not run", check.Looks)
+			why = fmt.Sprintf("and no look follows it: look %d is the check's last, after which it closes as not run", check.Looks)
+			if recorded != nil && record.VerificationParked(*recorded) {
+				why = fmt.Sprintf("for the check's last look, look %d, which names no wake: while the issue is parked the check stays open until the issue's resume starts that look again", check.Looks)
+			}
 		}
 		s.writeFailure(w, r, http.StatusBadRequest, "CHECK_WAKE_UNEXPECTED", fmt.Sprintf(
-			"this report names wakeAt and no look follows it: %s; send it again without a time, and nothing was recorded", why))
+			"this report names wakeAt %s; send it again without a time, and nothing was recorded", why))
 		return
 	}
 	if req.Commit != "" || req.Report != "" {

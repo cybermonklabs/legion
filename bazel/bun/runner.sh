@@ -180,7 +180,7 @@ fi
 
 if [ "$install" != - ]; then
   if [ "$store_in_copy" = true ]; then
-    LC_ALL=C TAR_OPTIONS= tar -xf "$TEST_SRCDIR/$install" -C "$ws"
+    LC_ALL=C TAR_OPTIONS='' tar -xf "$TEST_SRCDIR/$install" -C "$ws"
   else
     store=$(readlink -e "$TEST_SRCDIR/${install%/*}/store/.root") || {
       echo "runner.sh: no declared install outputs beside $install" >&2

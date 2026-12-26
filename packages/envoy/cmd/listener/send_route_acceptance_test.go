@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -55,10 +54,9 @@ func finishUnansweredPublish(t *testing.T, fake *clocktest.Fake, started time.Ti
 	}
 	fake.Set(stampEnd)
 	awaitPublish()
-	// The publish's acknowledgement bound ends after the budget, and the fake arms no timer for a
-	// deadline that ends after one above it, so only a publish outside the budget arms another.
-	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(budgetEnd) {
-		t.Fatalf("armed deadlines = %v, want only the route budget %s, which the publish's acknowledgement bound waits under", armed, budgetEnd)
+	armed := fake.AwaitArmed(t, "the route budget and publish acknowledgement bound", 2)
+	if len(armed) != 2 || !armed[0].Equal(budgetEnd) || !armed[1].After(budgetEnd) {
+		t.Fatalf("armed deadlines = %v, want route budget %s followed by the publish acknowledgement bound", armed, budgetEnd)
 	}
 	fake.Set(budgetEnd)
 }
@@ -138,9 +136,7 @@ func TestSendReadsTheSessionStoreWhileTheCacheIsCold(t *testing.T) {
 		t.Fatalf("subscribe to %s: %v", contracts.LegacyAgentSubject(target), err)
 	}
 	t.Cleanup(func() { _ = received.Unsubscribe() })
-	ctx, cancel := clock.WithShownDeadline(ctx)
-	defer cancel()
-	if err := cold.client.Conn.FlushWithContext(ctx); err != nil {
+	if err := cold.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 

@@ -7,16 +7,15 @@ import io
 import json
 import os
 import subprocess
-from contextlib import chdir, redirect_stderr, redirect_stdout
+from contextlib import chdir, redirect_stdout
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, main
 from unittest.mock import patch
 
-from casecap import bun_timeouts
 from bazel_patterns import RuleGraph
-
+from casecap import bun_timeouts
 from casecap.bun_timeouts import (
     DISCOVERY,
     Tree,
@@ -34,7 +33,6 @@ from casecap.bun_timeouts import (
     preload_paths,
     reduce_imports,
     registration_scope,
-    report,
     stale_source_rows,
     syntax_inputs,
     workspace_exports,
@@ -130,6 +128,23 @@ def row_alias_and_restored_default():
         (base, "\n\n" + base),
         *((base, imports + f"row('legacy', () => {{}}{operand});") for operand in ROW_OPERANDS),
     ]
+
+
+@pairs
+def literal_on_a_direct_dynamic_import():
+    source = 'const { test: row } = await import("bun:test"); row("legacy", () => {}, 5000);'
+    return [(source, source), (source, source.replace("5000", "6000"))]
+
+
+@pairs
+def literal_through_a_direct_require_or_deferred_alias():
+    sources = (
+        'const { test: row } = require("bun:test"); row("legacy", () => {}, 5000);',
+        ('import * as runner from "bun:test"; '
+         'function register() { const row = alias.test; row("legacy", () => {}, 5000); } '
+         'const alias = runner; register();'),
+    )
+    return [(source, source.replace("5000", "6000")) for source in sources]
 
 
 @pairs
@@ -561,13 +576,13 @@ SOURCES["worker"] = [f"{WORKER_DIRECTORY}/worker-clock.ts", WORKER]
 PAIRS["worker_default_from_command_preloads"] = [(WORKER, WORKER.replace("60000", "60001"))]
 SOURCES["scoped-object-loader"] = [
     FILE,
-    'import { plugin } from "bun";\nplugin({ name: "fixture", setup(build) { '
-    'build.module("@probe/external", () => ({ loader: "object", exports: { value: () => 1 } })); } });',
+    ('import { plugin } from "bun";\nplugin({ name: "fixture", setup(build) { '
+     'build.module("@probe/external", () => ({ loader: "object", exports: { value: () => 1 } })); } });'),
 ]
 SOURCES["safe-bun-receiver"] = [
     FILE,
-    'import { spyOn } from "bun:test"; const spawn = Bun.spawn;\n'
-    'spyOn(Bun, "spawn"); Reflect.apply(spawn, Bun, args);',
+    ('import { spyOn } from "bun:test"; const spawn = Bun.spawn;\n'
+     'spyOn(Bun, "spawn"); Reflect.apply(spawn, Bun, args);'),
 ]
 SOURCES["loader-receiver"] = [FILE, 'import { spyOn } from "bun:test"; spyOn(Bun, "plugin");']
 SOURCES["empty-loader"] = [FILE, 'Bun.plugin({ name: "empty", setup() {} });']
@@ -576,8 +591,8 @@ SOURCES["computed-global-loader"] = [
     FILE, 'const runtime = globalThis[key]; runtime.plugin({ setup(build) { build.onLoad({}, load); } });',
 ]
 SOURCES["global-controls"] = [
-    FILE, 'import { jest } from "bun:test"; globalThis.jest = jest; typeof globalThis.Bun; '
-          'const registry = globalThis[key]; if (registry) String(registry);',
+    FILE, ('import { jest } from "bun:test"; globalThis.jest = jest; typeof globalThis.Bun; '
+           'const registry = globalThis[key]; if (registry) String(registry);'),
 ]
 
 CENSUS_PATH = "web/sample.test.ts"
@@ -631,13 +646,11 @@ class BunTimeoutTest(TestCase):
                 bun_commands(rule_graph(records), {}, [])
             self.assertEqual(len(str(caught.exception).splitlines()), 1 + len(records))
 
-    def test_each_problem_is_its_own_prefixed_line(self):
-        with redirect_stderr(io.StringIO()) as printed:
-            report(ValueError("first problem\nsecond problem"))
-        self.assertEqual(printed.getvalue().splitlines(), [
-            "::error::Bun timeout ratchet: first problem",
-            "::error::Bun timeout ratchet: second problem",
-        ])
+    def test_each_problem_is_its_own_inventory_finding(self):
+        problems = []
+        with patch.object(bun_timeouts, "tree_objects", side_effect=ValueError("first problem\nsecond problem")):
+            bun_timeouts.check(None, "base", None, problems)
+        self.assertEqual(problems, ["first problem", "second problem"])
 
     def test_row_alias_and_restored_default(self):
         moved, *changed = self.results["row_alias_and_restored_default"]
@@ -645,6 +658,21 @@ class BunTimeoutTest(TestCase):
         for operand, problems in zip(ROW_OPERANDS, changed, strict=True):
             with self.subTest(operand=operand):
                 self.assertTrue(problems)
+
+    def test_literal_on_a_direct_dynamic_import(self):
+        unchanged, raised = self.results["literal_on_a_direct_dynamic_import"]
+        self.assertEqual(unchanged, [])
+        self.assertIn("timeout rose from 5000 to 6000", raised[0])
+
+    def test_literal_through_a_direct_require_or_deferred_alias(self):
+        for form, raised in zip(
+            ("direct require", "deferred alias"),
+            self.results["literal_through_a_direct_require_or_deferred_alias"],
+            strict=True,
+        ):
+            with self.subTest(form):
+                self.assertTrue(raised)
+                self.assertIn("timeout rose from 5000 to 6000", raised[0])
 
     def test_default_and_namespace_hook(self):
         kept, hook_raised, default_raised, opaque = self.results["default_and_namespace_hook"]
@@ -917,18 +945,29 @@ class BunTimeoutTest(TestCase):
             "package.json": '{"workspaces": ["lim", "other"]}',
             "lim/package.json": json.dumps({"name": "@fx/lim", "exports": {
                 "./x": {"types": "./x.d.ts", "import": "./real.ts", "bun": "./decoy.ts"},
-                "./n": {"node": "./n.ts", "bun": "./b.ts"},
             }}),
-            "lim/real.ts": "", "lim/decoy.ts": "", "lim/n.ts": "", "lim/b.ts": "",
+            "lim/real.ts": "", "lim/decoy.ts": "",
             "other/package.json": '{"name": "@fx/other"}',
             "unlisted/package.json": '{"name": "@fx/unlisted", "exports": {".": "./u.ts"}}', "unlisted/u.ts": "",
         }
         tree = tree_of(files)
         self.assertEqual(tree.resolve("t/a.test.ts", "@fx/lim/x"), "lim/real.ts")
-        self.assertEqual(tree.candidates("t/a.test.ts", "@fx/lim/n"), [])
         self.assertIsNone(tree.candidates("t/a.test.ts", "@fx/unlisted"))
         with self.assertRaisesRegex(ValueError, "^UNKNOWN: "):
             workspace_exports({**files, "other/package.json": '{"name": "@fx/lim"}'})
+
+    def test_workspace_node_before_bun_has_no_candidate(self):
+        for name, exports, expected in (
+            ("node before bun", {"node": "./n.ts", "bun": "./b.ts"}, []),
+            ("bun before node", {"bun": "./b.ts", "node": "./n.ts"}, ["lim/b.ts"]),
+        ):
+            with self.subTest(name):
+                tree = tree_of({
+                    "package.json": '{"workspaces": ["lim"]}',
+                    "lim/package.json": json.dumps({"name": "@fx/lim", "exports": {"./n": exports}}),
+                    "lim/n.ts": "", "lim/b.ts": "",
+                })
+                self.assertEqual(tree.candidates("t/a.test.ts", "@fx/lim/n"), expected)
 
     def test_worker_default_from_command_preloads(self):
         config = {f"{WORKER_DIRECTORY}/bunfig.toml": '[test]\npreload=["./worker-clock.ts"]'}
@@ -992,7 +1031,7 @@ class BunTimeoutTest(TestCase):
                 return "\0".join(edits)
             return output(args, **kwargs)
 
-        err, out = io.StringIO(), io.StringIO()
+        problems, out = [], io.StringIO()
         with TemporaryDirectory() as scratch, chdir(scratch):
             for path, text in head.items():
                 target = Path(path)
@@ -1001,17 +1040,14 @@ class BunTimeoutTest(TestCase):
             with (
                 patch.object(bun_timeouts, "tracked_files", lambda rev=None: set(base if rev else head)),
                 patch.object(bun_timeouts, "tree_objects", lambda rev: dict.fromkeys(base)),
-                patch.object(bun_timeouts, "git_files", lambda rev, paths, objects=None: {path: base[path] for path in paths}),
+                patch.object(bun_timeouts, "git_files", lambda rev, paths, *args, **kwargs: {path: base[path] for path in paths}),
                 patch.object(bun_timeouts, "source_candidates", wraps=bun_timeouts.source_candidates) as walk,
                 patch.object(bun_timeouts, "timeout_compiler", compiler),
                 patch.object(subprocess, "check_output", command),
-                redirect_stderr(err), redirect_stdout(out),
+                redirect_stdout(out),
             ):
-                try:
-                    bun_timeouts.check(graph, scratch, "base")
-                except SystemExit as exit:
-                    self.assertEqual(exit.code, 1)
-        return err.getvalue(), out.getvalue(), walk.called
+                bun_timeouts.check(graph, "base", graph, problems)
+        return "\n".join(problems), out.getvalue(), walk.called
 
     def test_bun_bindings_are_read_or_refused(self):
         rest, computed, mock, preset, literal, named, fallback, array = self.results["bun_bindings_are_read_or_refused"]

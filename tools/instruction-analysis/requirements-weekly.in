@@ -1,3 +1,0 @@
--r requirements-batch.in
-inspect-ai==0.3.291
-PyJWT[crypto]==2.15.1

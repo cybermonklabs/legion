@@ -66,7 +66,7 @@ The server runs in that checkout and serves its web files unless an explicit `sc
 An explicit `scratchDispatchOptions.binary`, an archived checkout's server, uses an empty private database and migrates it on its first start.
 Without one, testbuild builds the server, or takes the one `LEGION_E2E_PREBUILT_ENVOY` names, and the server uses a private clone of the database this process's first boot migrated.
 
-In an issue pod a run starts from a clone of the head under `$TMPDIR`, never from the shared workspace, whose files the issue's other roles change:
+In an issue pod, run from a clone of the exact head under `$TMPDIR` so edits in the session's working copy cannot change the proof:
 
 ```sh
 d=$(mktemp -d "$TMPDIR/rig.XXXXXX") && git clone -q "$LEGION_WORKSPACE" "$d/legion" && git -C "$d/legion" checkout -q --detach <head>
@@ -138,9 +138,8 @@ It holds:
 The work directory, `legion-e2e-SLUG.<pid>.*` under `TMPDIR`, holds the run's own git repository, the two pinned trees, the listener, the driver and the driver's own `TMPDIR`, and is removed on any exit.
 Nothing of the run writes to the checkout's git: a pinned commit the checkout's git holds is fetched from it by its path, a fetch that only reads it, and any other from the public repository with no credential.
 
-A proof whose script is a row of `.github/e2e-scripts.json`'s `hosted` list also runs on a GitHub-hosted runner (`gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=<script>`).
-That runner takes no secret, so the run there names no key: a `standin` or `either` proof runs on the stand-in, and a `gateway` proof is refused at `prerequisites`.
-Its checkout is one commit deep, so `pinned-listener` fetches both pinned commits from the public repository, and `listener.txt` says so.
+Run the proof as a standalone script with the prerequisites listed in its header.
+Use the stand-in on a host without model-routing credentials.
 
 ## Starting the rig in Go
 
@@ -251,7 +250,7 @@ The smoke's steps, in order:
 | The rig, its seed and its model | `startRig(t, rigOptions{script, model, dispatch})`, `r.seed`, `r.token`, `r.boot`, `r.step`, `r.fails`, `clockAt`; `r.listenerHealth()` | every step |
 | A daemon restarted on its own port | `r.restartDaemon()`, which answers when the old daemon stopped and when the new one served; the panes, the runtime and the relay stay | 7 |
 | The daemon's own connection to a shim | `conn, ok := r.conn(token)`, then `conn.GetState(ctx)` | 7 |
-| A role's notices | `r.noticesFor(session, kind)`, every notice of kind the listener stored for one session, each stored message read with `noticeIn` and kept with the notice (`data`), which step 9 reads for the controller's session; and `r.roleNotices(token, kind)`, the same read for the live holder of token's role, which fails the step where the listener names no live holder of the role, so no check reads an absence from a role nobody held; `TestNoticeInFindsTheDaemonsNoticeInTheListenersStoredMessage` (`rig_notices_test.go`, untagged) holds `noticeIn` to `testdata/rig/stored-role-message.json`, the message the pinned listener stored for the holder in a run's step 5, formatted, in which it finds the kind, the claim and the reason the step published, and no notice once the payload's `kind` is deleted; the listener stores a role's message on the holder's `notifications.agent.<session>` alone, so that one message is every form it stores | 5, 9 |
+| A role's notices | `r.noticesFor(session, kind)` reads notices the listener stored for the session; `r.roleNotices(token, kind)` resolves the role's live holder first and fails if there is none. Both read the stored message with `noticeIn`. Step 5 checks the kind, claim and reason on the live message and writes `stored-role-message.json` to the evidence. Step 9 reads the controller's notices. | 5, 9 |
 | A scratch Dispatch | `rigOptions{dispatch: true}` starts `r.scratch`; `createScratchDispatchIssue(r.t, r.scratch.base)` | 3, 6 |
 | The runtime | `r.rt.current(token)`, a claim's latest launch: the pane `localRuntime` started (`*localPane`), with its `spec`, `pid`, `cmd`, `locator` and `running()`; every secret of a spec beside its boot token written as a launch file (`rigSecretFiles`, which `startRig` sets as `localRuntime.secretFiles`); a state home of each claim's own, and the end of what a generation left under it (`rigRoleStateHome`, which `startRig` sets as `localRuntime.stateHome`, and `endRoleProcesses`) | 4, 7, 9, 10, 11; the teardown check |
 | The controller's launch | `r.cfg.ControllerLaunch = config.ControllerLaunchDaemon` before `r.boot()`: `localRuntime`'s launch runs the controller in window `controller`, from `<state>/controller` | 9 |
@@ -317,20 +316,27 @@ Step 10, `the-teardown-reader-names-the-rigs-processes`, is the teardown's posit
 Step 11, `a-killed-process-group-leaves-no-process`, ends the process group of the implementer's current launch with `killGroup` and reads that within 10 seconds `marked_processes` names neither its shim nor its Oh My Pi, each held to its pid and start time.
 It reads nothing of how the daemon answers the death: each piece proves that for itself.
 
-## The Sandbox checker-wait proof
+## The checker-wait safety test
 
-`idleWakeRig` is the ordinary Go test rig for pod release, rather than the tagged local-runtime rig above.
-It runs the real daemon, Envoy listener, JetStream, Sandbox runtime and launchers against isolated PostgreSQL and a Kubernetes API stand-in.
-Its recording role processes receive actual relay payloads.
-`TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod` adds real scratch Dispatch comment routing to that stack.
+`TestAWaitingCheckersPodIsNotTornDownBetweenLooks` runs the idle pass and the outbox against the
+fake pod runtime while a production checker waits between its looks. It holds another role's turn,
+then stops that role, leaves the pod quiet for 30 minutes and runs three idle passes: no pass queues
+a row or takes the pod, and the waiting check and the checker's session stay as they were. No idle
+pass tears a pod down between production checks.
+
+`TestAWaitingProductionCheckerReceivesMessagesAndRunsEachLook` sends role-topic, direct-session
+and Dispatch-comment messages to the live checker and checks that it receives each one without
+moving the saved check or issue. It also checks that two competing looks send no overlapping
+worker-stream prompts, that each sends once under its own look ID, and that the final looks
+and closed-check cleanup run. Its `done-` cases are open Dispatch children of `running-tree`, so
+that parent starts no phase while they are open (dispatch://INFRA-3320 R9): the rig waits for it to
+stand in `awaiting_children` on them, with no pod or role process, instead of waiting for its pod.
 
 ```sh
-go -C packages/daemon test -count=1 -v -timeout 30m ./internal/daemon \
-  -run '^TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod$'
 go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \
-  -run '^TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod$'
-go -C packages/daemon test -count=1 -v -timeout 10m ./internal/daemon \
-  -run '^(TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds|TestACheckerWakeQueuedBeforeAStopOrAFailureLeavesTheClaimAsItEnded)$'
+  -run '^TestAWaitingCheckersPodIsNotTornDownBetweenLooks$'
+go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \
+  -run '^TestA(Waiting|Lingering|Verifying)ProductionCheckerReceivesMessagesAndRunsEachLook$'
 ```
 
 Set `LEGION_TEST_PG_DSN` to an isolated test server.
@@ -338,47 +344,7 @@ Without Docker, also set `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_UR
 Keep build output and caches under `TMPDIR`.
 Run only one test command at a time.
 A run longer than three minutes belongs in an external build Job, not an issue pod.
-CI runs these tests in `//packages/daemon/internal/daemon:daemon_test`, under the race detector, in the `test-x86_64` legs of `.github/workflows/ci.yaml`.
-A merge group, a train and the daily run each run it: it reads the job's Postgres, so it is `external` and never answered from the cache.
-A pull request leaves it out, as its timeout is eternal and it is `external`.
+Bazel runs these tests under the race detector in `//packages/daemon/internal/daemon:daemon_test`, with PostgreSQL and JetStream supplied by the target.
+The merge bot's full Bazel suite runs this target; pull-request CI selects only affected small tests.
 
-The receiver trace must contain each distinct role-topic, direct-session and Dispatch-comment payload before and after release.
-Every resumed launch must name the retained session file in its actual `--resume` argument.
-The release trace must show stopped launcher processes and absence of both pod and Sandbox.
-The check's saved identity and schedule must remain unchanged by every message.
-Two checks of one role come due together while that role holds the turn of the first look it is sent: the other look waits as the claim's stored task, neither prompted nor delivered, and a message in that turn changes neither look's ownership.
-The role process records worker-stream prompt arrivals independently of its serial turn handler, before it acknowledges them, along with the delivery whose turn was running at each read.
-The queued look must have no wire arrival before the held turn ends and no arrival marked with another running turn, even if its send has not yet been acknowledged or persisted.
-Once the held turn ends, each look's fresh id reaches the role in exactly one prompt after the ones it held before, and both confirmed turns must finish and retire their tasks before the competing-look stage returns.
-Every other named look, and each last look at its bound, must reach the role in one prompt counted from a baseline taken before its timer was brought due, under a nonempty id of its own.
-The schedule stage advances the workflow and supervision clocks, while the outbox still reads wall time.
-It brings each named timer and newly queued immediate effect due through `next_at`, leaving timer payloads, saved check times, retry backoffs and live leases unchanged.
-A message must leave the issue's phase, status, generation and exact linger deadline as they were stored before it.
-The safety case keeps an active role's pod and an unpushed workspace until those conditions clear.
-In a done issue and a lingering tree, where only the open check makes the pod the release's, it also keeps the pod for the operator's or the controller's suspension of another role, until that holder resumes the role.
-The fence cases preserve independent holds, failed or retired claims, other roles and closed checks.
-A checker's wake queued while its claim was `released` and run after the claim failed or was stopped, a wake a pause held among them, leaves the claim's state, budgets, failed launches, session and last start as that end left them.
-An independent hold may keep the pod.
-A release that retains an otherwise idle checker pod, or relabels its claim without teardown, fails the process, pod or Sandbox assertion.
-A message that changes a check, or a scheduled look that is dropped, fails the saved-record or receiver assertion.
-The tagged `scripts/e2e/production-check-look-id.sh` proof remains the separate check of report identity and ended-task retirement.
-
-`TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon` also drives operator and controller suspensions, real failed launches, retirement, closed-check cleanup, another done-role, two new runs, an independent retro and project pause on the Sandbox rig.
-It captures the real listener's wake report and waits for the daemon to commit it before inspecting blocked starts.
-A retirement sends no clean stop of its session, so the listener would forward a message to the retired session as a live holder and report no wake; the retired and closed-check cases free that stale role claim through the listener's forced release first.
-In the `running-again` case, the new run's checker may still hold its role live, and then the listener's 200 delivery, with no wake, ends the message's effects before its receipt is read.
-The `retro` and `running-again` cases first message the role on its topic and its session while it holds the turn of the retro's task, or of a task of the new run: each payload reaches the saved session, and the claim's stored task, the look and the retro its turns serve, and its turn stay as they were.
-The `running-again-open-look` case starts the new run while look 1 is still open.
-The new run's idle pod must still go through ordinary idle release: its launchers stop and its pod and Sandbox go.
-The earlier look's record and the new run's phase, status and generation must stay unchanged.
-The pause case enables wake pacing before boot, because a daemon with pacing disabled cannot pause its project.
-It then stops the released checker while the pause holds the message's wake, and resumes the project: the held row runs and finishes without acting, so the stop stands on the same session, no pod starts and no process takes the message.
-The protected-pod observer reads durable hold rows independently of the protected claim's credential, so an erroneous retirement cannot hide pod loss behind an authentication failure.
-It counts only a running streak of the one reason its stage names, and only the passes counted after the stage began.
-
-```sh
-go -C packages/daemon test -count=1 -v -timeout 30m ./internal/daemon \
-  -run '^TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon$'
-go -C packages/daemon test -count=1 -v -timeout 30m ./internal/daemon \
-  -run '^TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon$/^running-again-open-look$'
-```
+The end-to-end proof `scripts/e2e/production-check-look-id.sh` checks that reports name their look and that completed tasks are retired.

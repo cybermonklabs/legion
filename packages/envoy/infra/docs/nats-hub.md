@@ -326,10 +326,13 @@ listener refuses the same `%` and length at start. The refusal names the field i
 (`a b` and `a-b` collide), or one giving the hub's own listener's (the `hostname`'s), would put
 two listeners on one durable and queue group, so the later one is refused, as
 `users[2]: dispatchMachineId gives the same durable name as users[0].machineId` or
-`… as the hub's own listener`. Every `dispatchMachineId` user also binds Dispatch's fixed durables
-`delivery-events`, `delivery-jobs`, `legion-state-events` and `dispatch-ci`, so a second one is refused the same
+`… as the hub's own listener`.
+Every `dispatchMachineId` user also reserves Dispatch's fixed durables
+(`core.DispatchReservedDurables()`): `delivery-events`, `delivery-jobs`, `legion-state-events`,
+`dispatch-ci`, `dispatch-ci-notifications` and `merge-bot-runner-events`, so a second one is refused the same
 way, as `users[3]: dispatchMachineId gives the same durable name as users[2].dispatchMachineId`.
-Dispatch creates `dispatch-ci` itself and its grant does not permit deleting it.
+Dispatch creates `dispatch-ci-notifications` on `ENVOY_NOTIFICATIONS` itself and binds the
+`dispatch-ci` that the topology declares on `ENVOY_CI_COPIES`; its grant permits deleting neither.
 So a machine's credential is rotated in its single entry, never beside it: the consumer declares
 a new secret, empty (see [Making a seed](../README.md#making-a-seed)); `envoy-infra seed generate`
 writes the new seed into it (it refuses a secret that does not exist or already holds a version);
@@ -1129,7 +1132,7 @@ no write.
 Whether a NATS release carries the fix is decided by the test that each service's go-live read
 applies to NATS's published releases, the go-live read's test: "NATS says so of that release or
 of an earlier published release of its line, where its notes name the closing or a backport pull
-request, or its tag holds the closing pull request's merge commit". The merge group's judge reads
+request, or its tag holds the closing pull request's merge commit". The fault cases' judge reads
 no release notes and checks the records below only against each other, so each statement that
 this test decides is checked by a reviewer.
 
@@ -1140,9 +1143,8 @@ this test decides is checked by a reviewer.
   release, so a cybermonklabs/legion pull request moves the module to that release first, back as
   well as forward. It edits `packages/envoy/go.mod`'s and `packages/envoy/infra/go.mod`'s
   nats-server and the `go.mod` and `go.sum` files that `go work sync` changes;
-  `testnats.HubImage` and its row in `.github/ci-images.yaml`; the `services:` NATS image of
-  `ci.yaml`'s test legs; `testnats.Image` and its row; and the release `lastseqfault.Run` requires
-  of the server it links. No test holds those images and rows to the module's release, so the
+  `testnats.HubImage`; `testnats.Image`; and the release `lastseqfault.Run` requires of the server
+  it links. No test holds those images to the module's release, so the
   moving pull request makes these edits together and its reviewer checks them. It also ports the
   hooks to the release (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and updates
   the fault cases' expected outcomes, dropping the earlier declarations on the run that links the
@@ -1154,13 +1156,15 @@ this test decides is checked by a reviewer.
   service on a list of patched builds that names only the patched build, a rollback to a stock
   release fails closed for that service, which refuses the hub until a release it passes runs
   again.
-- The regression run: the module pull request's merge-group run of `lastseqfault_test` and
-  `lastseqfault_listener_test`. The pin pull request is approved only once that pull request
-  merged with a clean run. Where the run's linked nats-server is at or above the rule's minimum,
-  or, with no minimum set, at or above a release that a shipped-fix record in
-  `packages/envoy/internal/lastseqfault/asks` names, the judge fails every harm, a declared one
-  and a varying trial's included, since a fixed release has none to declare. On harm there, the
-  pin does not move: the release goes on the rule's refused list instead, and that refused version
+- The regression run: the module pull request's `ci` run of the `lastseqfault_*` and
+  `lastseqfault_listener_*` targets (`packages/envoy/scripts/lastseqfault.bzl`), which its change
+  of nats-server reaches through the build graph. The reviewer reads their reports. Approve the pin
+  pull request only after the module pull request merges with a clean regression run. Where the
+  run's linked nats-server is at or above the rule's minimum, or, with no minimum set, at or above
+  a release that a shipped-fix record in
+  `packages/envoy/internal/lastseqfault/asks` names, the judge fails every harm, a declared one and
+  a varying trial's included, since a fixed release has none to declare. On harm there, the pin
+  does not move: the release goes on the rule's refused list instead, and that refused version
   reaches each service's release from `main` before any later pin move, so a running check
   refuses it before the hub can run it. Below the minimum, or with none set and no shipped-fix
   record naming a release at or below the run's, every release still has the fault, so the
@@ -1195,7 +1199,7 @@ this test decides is checked by a reviewer.
 - Build (2), from each pull request that makes `go.mod` name a release that carries the fix, a cut
   carrying the fix's member or a NATS release at or above the first fixed release that the
   shipped-fix record of that release's line names in its `FirstFixed`, until `General` or the
-  minimum is set. In that window the merge group runs the fault cases on two hooked builds: the
+  minimum is set. In that window `ci` runs the fault cases on two hooked builds: the
   linked release, where no trial of Envoy's own code may show harm, and build (2), the build without
   the fix, where the declarations apply. Each such pull request makes its release's build (2): for a
   cut on a release without the fix, the cut with the fix's member reverted by the fix's own diff,
@@ -1837,17 +1841,22 @@ number, and one route name can hold a forged line for each likely id. The auth s
 text is the same path, for any client that reaches the client port, at any stage: so the auth
 service must put no newline a client chose into its error text, and one that does lets a client
 force exit 1 as a route peer can during `env` and `routes` (below). A forged line of either kind
-can make the check stricter, and can turn exit 1 for that peer's own connections into exit 2, but
-cannot make it pass, on one condition: authorization loads more than 10 s after each pod's
-container started, which the `env` roll and the two applies after it give, each one after the one
-before has finished. Within those 10 s a reader with the password could forge a start line the
-start rule takes, so the check holds to it: when the runtime read the `Reloaded: cluster` line of
-the reload that loaded authorization within 10 s of the container's `startedAt`, it is exit 2.
-Measured in this change's review: env, the record, routes, authorization and the reader within
-4 s of the start let a forged start line pass; the same line written more than 11 s after the
-start gave exit 1. A log with any line that carries no time of the runtime's is judged by no rule,
-since which of its lines the server wrote cannot be told, and is exit 2; `routes check` always
-reads with `--timestamps`.
+can make the check stricter, and can turn exit 1 for that peer's own connections into exit 2, but,
+apart from the two exit 2s it can clear (below), cannot make it pass, on one condition:
+authorization loads more than 10 s after each pod's container started, which the `env` roll and
+the two applies after it give, each one after the one before has finished. Within those 10 s a
+reader with the password could forge a start line the start rule takes, so the check holds to it:
+when the runtime read the `Reloaded: cluster` line of the reload that loaded authorization within
+10 s of the container's `startedAt`, it is exit 2. Measured in this change's review: env, the
+record, routes, authorization and the reader within 4 s of the start let a forged start line
+pass; the same line written more than 11 s after the start gave exit 1. Forged lines can clear
+two exit 2s: a `Reloaded server configuration` line a peer writes after the `Reloaded: cluster`
+marker silences the finding that the reload logged no end, and a `Trapped "hangup" signal` line a
+peer writes between the routes stage's reload and that marker silences the finding that the log
+holds no hangup, and opens the window at its own line. Neither finding is the verdict on
+authorization, which the route port's INFO read gives. A log with any line that carries no time of
+the runtime's is judged by no rule, since which of its lines the server wrote cannot be told, and
+is exit 2; `routes check` always reads with `--timestamps`.
 
 - **Every route is the hub's own.** Every route's `ip` is one of the pod IPs and every `remote_id`
   another pod's `server_id`, from that pod's own IP, and each pod has a route to each of its
@@ -2267,6 +2276,45 @@ listener serves without, one WARN instead), and in its `envoy_kv_buckets_missing
 gauge; the AWS listener's `bucket-missing` alarm pages on that line
 ([the module README](../README.md#the-aws-components)). This module renders no alerting policy for
 Google Cloud: the deployment repository's companion change installs this query for its hubs.
+
+The deployment that scrapes the session listener's `/metrics` (9020, no credential; this module
+renders no scrape of it) reads there the mail the listener held rather than drop, the lines the
+AWS listener's `interest-row-held` and `handover-pending` alarms page on.
+`envoy_listener_interest_rows_held` is the number of sessions the listener holds now: sessions
+whose consumer filter a rebuild left as it was because the session's interest row is missing
+while the session is not gone. Such a consumer starts no pull and skips no followed-topic
+message. The hold ends within two heartbeats, or when the session is gone; for a held session, read
+the session's registration errors and the interest bucket's health.
+`envoy_listener_interest_row_held_total`, labelled `writer` and `cause`, counts the held rebuilds.
+Many sessions held at once mean `envoy_interests` lost rows (a restore, an expiry, damage). During
+a rolling release a listener of the earlier build still deletes a session's row at a
+deregistration (an unsubscribe of every topic, or `DELETE /v1/interests/<session_id>`), so a
+session such a listener deregistered holds its rebuilds on a listener of this build until its next
+registration writes the row, or, for a session that stopped with no clean stop, until it is gone.
+`envoy_listener_handovers_pending_total` counts the handover passes that copied nothing because the
+replaced session has no known-session record while its subject holds unread messages, or while the
+check for them did not finish in time: those messages wait until the handover record ends after the
+stream's retention or the replaced session registers again as the successor's principal, the
+successor was told once, and each five-minute pass counts it again; a subject too long to read in
+time counts at every pass until the handover record ends, whether or not it holds mail. On a rise,
+find why `envoy_known_sessions` lost the replaced session's record, and write no known-session
+record by hand: nothing verifies that a written copy is the session's last registration. The
+listener logs an ERROR at each held rebuild, each minute for each session it still holds and at
+each pending pass, naming the session and the hold (`session_id`, `writer`, `cause`) or the
+handover (`role`, `previous_session_id`, `session_id`, `record_ends_at`, when the handover record
+ends, and `mail_check`, `found mail` or `did not finish`). Alert, with no hold, while any session
+is held, and on each rise of the pending count over three passes:
+
+```promql
+sum(envoy_listener_interest_rows_held) > 0
+```
+
+```promql
+sum(increase(envoy_listener_handovers_pending_total[15m])) > 0
+```
+
+The deployment that scrapes the listener installs these two rules in its own alerting
+configuration; this module renders neither.
 
 A pod that is down, a hub pod (`<n>-0` to `<n>-2`, container `nats`), a tailnet host
 (`<n>-tailnet-…`, container `tailscale`) or the session listener (`<n>-listener-…`, container

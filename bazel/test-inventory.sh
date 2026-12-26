@@ -2,15 +2,28 @@
 set -euo pipefail
 
 rules=""
-case "$#:${1:-}" in
-  0:) ;;
-  2:--rules) case $2 in /*) rules=$2 ;; *) rules=$PWD/$2 ;; esac ;;
-  *) echo "usage: bazel/test-inventory.sh [--rules FILE]" >&2; exit 2 ;;
-esac
+base_rules=""
+usage() {
+  echo "usage: bazel/test-inventory.sh [--rules FILE] [--base-rules FILE]" >&2
+  exit 2
+}
+while (( $# > 0 )); do
+  [[ $# -ge 2 && -n $2 ]] || usage
+  case $2 in /*) file=$2 ;; *) file=$PWD/$2 ;; esac
+  case $1 in
+    --rules) [[ -z $rules ]] || usage; rules=$file ;;
+    --base-rules) [[ -z $base_rules ]] || usage; base_rules=$file ;;
+    *) usage ;;
+  esac
+  shift 2
+done
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 bazel=${BAZEL:-bazel}
+if [[ $bazel == */* && $bazel != /* ]]; then
+  bazel=$PWD/$bazel
+fi
 
 EXCLUDED='
 docs/research/temporal-evaluation-2026-11/prototype/* a research prototype module whose tests no job runs
@@ -21,12 +34,10 @@ packages/envoy/internal/dispatch/specgraph/testdata/citations/repo/* the module 
 packages/envoy-client/test/fixtures/*_test.go Go sources that the envoy-client ci-report tests read as their fixtures, in no Go module
 packages/envoy/infra/frontdoor-tailscale/servetest/*_test.go a Go module of its own outside go.work, on the Go of Tailscale, that requires tailscale.com, which no Bazel repository holds: the front-door image build runs it (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile, .github/workflows/frontdoor-tailscale-image.yaml)
 packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go //packages/pi-legion:bun_test runs these tests through daemon-pane.test.ts: go test -c -overlay compiles this file as packages/daemon/cmd/daemon-pane/main_test.go, then the Bun row runs that real test binary; no standalone Go package lives at this path
-tools/bazelci/cmd/ci-size/testdata/cases/* the case trees that TestCases of ci-size copies into a scratch repository and reads: their test-named files are the data its runner invocations select, which no runner runs as tests
-.github/scripts/check-fragment-contracts.test.sh no job runs it today: a harness of check-fragment-contracts.sh that a developer runs by hand
-.github/scripts/daemon-api-contract-merge-order.test.sh no job runs it today: a merge-order proof that archives the HEAD of the checkout and runs go test -update by hand
 docs/research/internet-of-cognition/check.test.sh no job runs it today: the self-test of a research deliverable
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
 packages/envoy/cmd/dispatch/proof_failover_test.go no CI job runs it: the DPoP proof-store failover drill behind //go:build failover runs with go test -tags failover,multiprocess in an external build Job as a before-merge check
+packages/envoy/internal/catchup/loadrun/*_test.go no CI job runs it: the catch-up load workloads behind //go:build catchupload run with go test -tags catchupload in builds Jobs as a before-merge check
 packages/envoy/internal/cipher/jws/recordproofs_test.go no job runs it today: the program behind //go:build recordproofs that writes synthetic proof serialization fixtures into the directory its -out flag names, which a developer runs by hand with go test -tags recordproofs -args -out <dir> (testdata/provenance.json)
 '
 
@@ -45,42 +56,19 @@ excluded() {
   return 1
 }
 
-fix_for() {
-  local path=$1 dir name kind near pkg
-  dir=$(dirname "$path")
-  case $path in
-    *_test.go)
-      echo "run bazel run //:gazelle from the repository root, which writes it into //$dir:$(basename "$dir")_test"
-      return ;;
-    *.test.sh)
-      [ "$dir" != . ] || dir=
-      name=$(basename "$path" .sh)
-      name=${name//[-.]/_}
-      if [ "$dir" = .github/scripts ]; then
-        echo "add a harness_test named $name for it to the family file of .github/scripts/families that holds its script's targets (//$dir:$name)"
-      else
-        echo "add a harness_test named $name for it to ${dir:+$dir/}BUILD.bazel (//$dir:$name)"
-      fi
-      return ;;
-    *.test.ts | *.test.tsx) kind='[.]test[.]tsx?$' ;;
-    *) kind='(^|/)(test_[^/]*|[^/]*_test)[.]py$' ;;
-  esac
-  near=$(awk -v d="$dir" -v k="$kind" '{ p = $0; if (!sub(/\/[^\/]*$/, "", p)) p = "."; if (p == d && $0 ~ k) { print; exit } }' "$scratch/other-held")
-  if [ -n "$near" ]; then
-    echo "add it to $(awk -F '\t' -v p="$near" '$1 == p { print $2 }' "$scratch/readers" | LC_ALL=C sort -u | paste -sd ' ' -), the test targets that hold $near"
-    return
-  fi
-  pkg=$dir
-  while [ "$pkg" != . ] && [ ! -f "$pkg/BUILD.bazel" ] && [ ! -f "$pkg/BUILD" ] && [ ! -f "$pkg/package.json" ]; do
-    pkg=$(dirname "$pkg")
-  done
-  [ "$pkg" != . ] || pkg=$dir
-  [ "$pkg" != . ] || pkg=
-  echo "add it to a test target in ${pkg:+$pkg/}BUILD.bazel"
-}
-
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
+: > "$scratch/finding-fields"
+
+inventory_error() {
+  local message=$1 file=${2:-}
+  if [[ -n $file ]]; then
+    printf '::error file=%s::%s\n' "$file" "$message"
+  else
+    printf '::error::%s\n' "$message"
+  fi
+  printf '%s\0%s\0' "$file" "$message" >> "$scratch/finding-fields"
+}
 
 tracked=$(git ls-files)
 go_tests=$(grep -E '(^|/)[^/]*_test\.go$' <<< "$tracked" | grep -Ev '(^|/)(testdata|[._][^/]*)/' || true)
@@ -107,17 +95,23 @@ done <<< "$other_tests" > "$scratch/other"
 WRAPPER_ATTRS=tags,target_compatible_with,env,env_inherit,args,data,size,timeout
 
 read -r -d '' READ_GRAPH <<'PY' || true
+import errno
 import json
 import os
-import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, "bazel")
 from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
 from casecap.graph import check as check_test_cases  # noqa: E402
-from size_ratchet import check as check_test_sizes  # noqa: E402
+from size_ratchet import check as check_test_sizes, check_deadlines  # noqa: E402
+
+sys.path.insert(0, "bazel/go")
+from go_name_lists import (  # noqa: E402
+    Manifests as name_list_manifests, field as name_list_field, logged as name_list_log,
+    verdict as name_list_verdict)
 
 scratch = Path(sys.argv[1])
 BUN_RUNNER = "//bazel/bun:runner.sh"
@@ -125,13 +119,27 @@ BUN_RUNNER = "//bazel/bun:runner.sh"
 # runner, deadline.sh before it, or with-tools.sh.
 BUN_TAG = "bun-runner"
 
+
+def report_errors(problems):
+    with (scratch / "finding-fields").open("ab") as fields:
+        for message in problems:
+            print(f"::error::{message}")
+            fields.write(b"\0" + message.encode() + b"\0")
+
+
 try:
-    graph = RuleGraph.load(sys.argv[2] if len(sys.argv) > 2 else None)
+    graph = RuleGraph.load(sys.argv[2])
 except QueryFailed as error:
     print(f"::error::bazel query {RuleGraph.QUERY} failed, so this check cannot say which test files a target holds, "
-          "how the wrappers hold their inner tests, what the Bun tests read or what budgets the tests declare:", file=sys.stderr)
+          "how the wrappers hold their inner tests, what the Bun tests read, what budgets the tests declare or "
+          "whether the Go test name lists hold:", file=sys.stderr)
     print(error.stderr or error.reason, file=sys.stderr)
     sys.exit(1)
+names_started = time.monotonic()
+with open(scratch / "go-name-problems", "w") as names_out, open(scratch / "go-name-errors", "w") as names_err:
+    go_names = subprocess.Popen([sys.executable, "bazel/go/go_name_lists.py", "--rules", sys.argv[2],
+                                 "--findings", str(scratch / "go-name-records")],
+                                stdout=names_out, stderr=names_err)
 tests = graph.tests()
 go_binaries = {name for name, rule in graph.rules.items()
                if rule.kind == "go_test_binary" and graph.listed(name, "tags", r"\bci-inner\b")}
@@ -146,21 +154,16 @@ service_shell_binaries = {name for name in service_runners if name in graph.rule
                           and graph.rules[name].kind == "sh_binary"}
 test_file_targets = test_names | service_shell_binaries
 
-holders, held_labels = set(), {}
+holders = set()
 for name in test_file_targets | go_binaries:
     kind = graph.rules[name].kind
     for label in graph.values(name, "srcs") + (graph.values(name, "data") if kind in ("sh_test", "sh_binary") else ()):
         path = path_of(label)
         if path is not None:
             holders.add((path, name))
-            held_labels[label] = path
 go_held = {path for path, name in holders if graph.rules[name].kind in ("go_test", "go_test_binary")}
 (scratch / "go-held").write_text("".join(f"{path}\n" for path in sorted(go_held)))
 (scratch / "holders").write_text("".join(f"{path}\t{name}\n" for path, name in sorted(holders)))
-readers = {(path, name) for label, path in held_labels.items()
-           for name in graph.dependents.get(label, ()) if name in test_file_targets}
-(scratch / "readers").write_text("".join(f"{path}\t{name}\n" for path, name in sorted(readers)))
-
 in_data = {label for name in tests for label in graph.values(name, "data")}
 inners = go_binaries | {name for name in tests
                        if graph.listed(name, "tags", r"\bci-inner\b") or (graph.listed(name, "tags", r"\bmanual\b") and name in in_data)}
@@ -174,6 +177,16 @@ with open(scratch / "wrappers.jsonl", "w") as wrappers:
 
 problems = []
 tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
+
+# One loader owns every package.json this run reads: it opens, reads and shapes each path once,
+# and every consumer (the Bun lock inputs, the Bun timeout ratchet and its workspace exports and
+# manifest commands) takes what it read. No consumer opens a manifest itself.
+manifests = name_list_manifests()
+workspace_manifest_paths = manifests.workspace_manifests("package.json")
+for path in tracked:
+    if path.rsplit("/", 1)[-1] == "package.json":
+        manifests.load(path)
+root_manifest = (manifests.value("package.json"), manifests.reason("package.json"), manifests.warnings)
 
 
 def label_of(path):
@@ -198,12 +211,32 @@ def held_by(paths, universe, what):
 
 
 def workspace_inputs():
-    root = json.loads(Path("package.json").read_text())
+    """The inputs every installing Bun test target must hold, or None where the root package.json
+    cannot be read.
+
+    The root package.json is one of those inputs and names the workspaces, so a root this check
+    cannot read leaves the whole list unknown: that is the one UNKNOWN here, and it names the
+    file. A workspace's own package.json is one workspace's input, so one this check cannot read
+    is a refusal naming that workspace, and every other workspace still reports: its manifest
+    stays in the inputs, and only the file: dependencies it would have named are missing."""
+    root, trouble, warnings = root_manifest
+    for warning in warnings:
+        print(warning, file=sys.stderr)
+    if root is None:
+        problems.append(f"Bun lock inputs: {trouble}, so which inputs every Bun test target must hold is UNKNOWN")
+        return None
     inputs = ["bun.lock", "package.json"]
     for workspace in root.get("workspaces") or []:
         manifest = f"{workspace}/package.json"
         inputs.append(manifest)
-        data = json.loads(Path(manifest).read_text()) if Path(manifest).is_file() else {}
+        # No permission question is asked of the path, and no second open: the loader read it,
+        # so a workspace a permission denies is a refusal of that workspace, not a silent nothing.
+        data, trouble = manifests.value(manifest), manifests.reason(manifest)
+        if data is None:
+            if not trouble.endswith(f"({os.strerror(errno.ENOENT)})"):
+                problems.append(f"Bun lock inputs: {trouble}, so the inputs {workspace} names are unread, and the "
+                                "other workspaces' inputs stand")
+            data = {}
         for field in ("dependencies", "devDependencies", "optionalDependencies"):
             for spec in (data.get(field) or {}).values():
                 if isinstance(spec, str) and spec.startswith("file:"):
@@ -223,16 +256,65 @@ else:
             problems.append(f"{name}: a {graph.rules[name].kind} carries the tag {BUN_TAG}, which belongs on "
                             f"the inner test that runs {BUN_RUNNER}, not on the service test that starts its servers")
     installing = [name for name in bun if not graph.listed(name, "tags", "bun-no-install")]
-    held_by(workspace_inputs(), installing, "every Bun test target that installs")
-(scratch / "graph-problems").write_text("".join(f"{problem}\n" for problem in problems))
-base = check_test_sizes(graph, scratch, check_cases=check_test_cases)
-if any("--junit" in graph.values(name, "args") for name in tests):
+    lock_inputs = workspace_inputs()
+    if lock_inputs is not None:
+        held_by(lock_inputs, installing, "every Bun test target that installs")
+# Every other package.json this run read and could not shape is a reason naming it: a consumer met
+# it as that reason, not as a raise, and the good manifests' findings above stand.
+for path in sorted(manifests.rejected - set(workspace_manifest_paths)):
+    reason = manifests.reason(path)
+    if not reason.endswith(f"({os.strerror(errno.ENOENT)})"):
+        problems.append(f"Bun manifests: {reason}, so no check reads it, and the other manifests stand")
+if not problems:
+    print("every Bun test target that installs holds the lock inputs")
+# The test case ratchet (the Go case-cap check among it) reads no package.json and runs whatever
+# the root manifest says; the root's one UNKNOWN comes only from the Bun lock input check above.
+result = check_test_sizes(
+    graph, scratch, check_cases=check_test_cases,
+    base_rules=Path(sys.argv[3]) if sys.argv[3] else None,
+)
+problems.extend(result.errors)
+for warning in result.warnings:
+    print(f"::warning::{warning}")
+if root_manifest[0] is None:
+    # The root manifest is the run's one UNKNOWN, already reported; the Bun timeout ratchet reads
+    # it too, so it cannot run, and it adds no second UNKNOWN of its own.
+    pass
+elif any("--junit" in graph.values(name, "args") for name in tests):
     from casecap.bun_timeouts import check as check_bun_timeouts
 
-    check_bun_timeouts(graph, scratch, base)
+    bun_problems = []
+    # The Bun timeout ratchet reads the same manifests; hand it the ones this run already read, so
+    # no package.json is read a second time.
+    check_bun_timeouts(graph, result.base, result.base_graph, bun_problems,
+                       preloaded=manifests.texts(), rejected=manifests.rejected)
+    problems.extend(f"Bun timeout ratchet: {finding}" for finding in bun_problems)
+else:
+    problems.append("test case ratchet: Bun timeout ratchet UNKNOWN: no Bun test target passes --junit, so it read no Bun timeout")
+go_name_status = go_names.wait()
+print(f"test inventory: bazel/go/go_name_lists.py ended {time.monotonic() - names_started:.0f} s after it started")
+go_name_problems, go_name_warnings = name_list_verdict(scratch / "go-name-records", go_name_status)
+wrote, log_problems, log_warnings = name_list_log(scratch / "go-name-errors")
+sys.stderr.buffer.write(wrote)
+for warning in go_name_warnings + log_warnings:
+    print(warning, file=sys.stderr)
+go_name_problems += log_problems
+if go_name_problems:
+    problems.extend(f"Go test name lists: {name_list_field(problem)}" for problem in go_name_problems)
+else:
+    print("the Go test name lists hold every rule of bazel/go/go_name_lists.py")
+if result.caps is not None:
+    deadline_problems = []
+    status = check_deadlines(graph, result.caps, deadline_problems)
+    if status == 2:
+        problems.extend(deadline_problems)
+        report_errors(problems)
+        sys.exit(status)
+    problems.extend(deadline_problems)
+report_errors(problems)
 PY
 
-BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" ${rules:+"$rules"} || exit 1
+BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" "${rules:-$scratch/rules.jsonl}" "$base_rules" || exit 1
 cut -f 1 "$scratch/holders" | LC_ALL=C sort -u > "$scratch/other-held"
 
 LC_ALL=C sort -u -o "$scratch/go" "$scratch/go"
@@ -244,19 +326,15 @@ checked=$(cat "$scratch/go" "$scratch/other" | wc -l)
 missing=$(cat "$scratch/go-missing" "$scratch/other-missing" | wc -l)
 
 while IFS= read -r path; do
-  echo "::error file=$path::$path is in the srcs of no go_test target: $(fix_for "$path"), or name it in EXCLUDED of bazel/test-inventory.sh with the reason"
+  inventory_error "$path is in the srcs of no go_test target: add it to its Go test target, or name it in EXCLUDED of bazel/test-inventory.sh with the reason" "$path"
 done < "$scratch/go-missing"
 while IFS= read -r path; do
-  echo "::error file=$path::$path is in no Bazel test target: $(fix_for "$path"), or name it in EXCLUDED of bazel/test-inventory.sh with the reason"
+  inventory_error "$path is in no Bazel test target: add it to a test target, or name it in EXCLUDED of bazel/test-inventory.sh with the reason" "$path"
 done < "$scratch/other-missing"
 
-failed=0
 if [ "$missing" -gt 0 ]; then
   count() { grep -cE "$1" "$scratch/go-missing" "$scratch/other-missing" | awk -F: '{ n += $2 } END { print n }'; }
-  echo "::error::$missing of $checked test files are in no Bazel test target" \
-    "(Go $(wc -l < "$scratch/go-missing"), Bun $(count '\.test\.tsx?$'), shell $(count '\.test\.sh$')," \
-    "Python $(count '\.py$')); $excluded_count more are excluded with a reason"
-  failed=1
+  inventory_error "$missing of $checked test files are in no Bazel test target (Go $(wc -l < "$scratch/go-missing"), Bun $(count '\.test\.tsx?$'), shell $(count '\.test\.sh$'), Python $(count '\.py$')); $excluded_count more are excluded with a reason"
 else
   echo "every test file git tracks is in a Bazel test target ($checked files; $excluded_count excluded with a reason)"
 fi
@@ -286,15 +364,15 @@ def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
       | select((.class == "timed_service_test" and
                 ((.attrs.service.values // []) | index($held.name) != null)) | not)] as $holders
    | select($holders | length > 0)
-   | "\($held.name) is tagged manual but not ci-inner, and \([$holders[].name] | join(", ")) holds it in its data: the legs select every test not tagged ci-inner and run it by its label, which manual does not stop, so it runs apart from that test too; tag it ci-inner as well"),
+   | "\($held.name) is tagged manual but not ci-inner, and \([$holders[].name] | join(", ")) holds it in its data: tag it ci-inner to identify it as a test run by a wrapper"),
   ($rules[] | select(.class == "service_test" or .class == "service_test_binary") | . as $wrapper | (.attrs.test.values // [])[] as $run
    | $by_name[$run] as $runner
    | select($runner != null and ($runner | tagged("ci-service-inner") | not))
-   | "\($run) is the test of the service wrapper \($wrapper.name) but is not tagged ci-service-inner: the legs select every test not tagged ci-inner or ci-service-inner and run it by its label, so it would run without the environment and servers \($wrapper.name) gives it; tag it ci-service-inner and manual"),
+   | "\($run) is the test of the service wrapper \($wrapper.name) but is not tagged ci-service-inner: tag it ci-service-inner and manual so wildcard test runs cannot start it without the servers and environment that the wrapper supplies"),
   ($rules[] | select(.class == "timed_service_test") | . as $wrapper | (.attrs.service.values // [])[] as $svc
    | $by_name[$svc] as $service
    | select($service != null and ($service | tagged("ci-service-inner") | not))
-   | "\($svc) is the service of the timed service wrapper \($wrapper.name) but is not tagged ci-service-inner: the legs select every test not tagged ci-inner or ci-service-inner and run it by its label, so it would run outside the deadline \($wrapper.name) gives it; tag it ci-service-inner and manual"),
+   | "\($svc) is the service of the timed service wrapper \($wrapper.name) but is not tagged ci-service-inner: tag it ci-service-inner and manual so wildcard test runs cannot start it apart from its timed wrapper"),
   ($rules[] | select(tagged("ci-inner")) | . as $inner
   | [($by_data[$inner.name] // [])[] | select($internal[.] == null) | $by_name[.]
      | select(tagged("ci-inner") | not)] as $wrappers
@@ -324,34 +402,19 @@ inners=$(jq -n '[inputs | select(.type == "RULE") | .rule | select(any(.attribut
 problems=$(wc -l < "$scratch/wrapper-problems")
 
 while IFS= read -r problem; do
-  echo "::error::$problem"
+  inventory_error "$problem"
 done < "$scratch/wrapper-problems"
 if [ "$problems" -gt 0 ]; then
-  echo "::error::$problems problems with the $inners inner tests of wrappers (tag ci-inner)"
-  failed=1
+  inventory_error "$problems problems with the $inners inner tests of wrappers (tag ci-inner)"
 else
   echo "each of the $inners inner tests of wrappers (tag ci-inner) is manual, run by a test that holds it in its data, and sets nothing that test does not"
 fi
-
-if [ -s "$scratch/graph-problems" ]; then
-  while IFS= read -r problem; do
-    echo "::error::$problem"
-  done < "$scratch/graph-problems"
-  failed=1
-else
-  echo "every Bun test target that installs holds the lock inputs"
+if [[ -n ${LEGION_INVENTORY_FINDINGS:-} ]]; then
+  jq -Rsc '
+    split("\u0000") as $fields
+    | range(0; ($fields | length) - 1; 2) as $i
+    | {file: $fields[$i], message: $fields[$i + 1]}
+  ' < "$scratch/finding-fields" > "$LEGION_INVENTORY_FINDINGS"
 fi
-
-if [ -s "$scratch/test-size-problems" ]; then
-  while IFS= read -r problem; do
-    echo "::error::test size ratchet: $problem"
-  done < "$scratch/test-size-problems"
-  failed=1
-fi
-if [ -s "$scratch/test-case-problems" ]; then
-  while IFS= read -r problem; do
-    echo "::error::test case ratchet: $problem"
-  done < "$scratch/test-case-problems"
-  failed=1
-fi
-exit "$failed"
+echo "test inventory: complete"
+[[ ! -s "$scratch/finding-fields" ]]
