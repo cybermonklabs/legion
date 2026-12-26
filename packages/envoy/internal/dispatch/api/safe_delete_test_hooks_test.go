@@ -266,6 +266,11 @@ func TestDocumentCompactionHookRefusesOtherRowCounts(t *testing.T) {
 	})
 	issue := createArtifactIssue(t, handler)
 	picture := uploadImage(t, handler, issue.Key, "diagram.png", "pixels").Artifact
+	empty := emptyDocument(t, handler, issue.Key, "Empty notes")
+	if empty.Kind != "doc" {
+		t.Fatalf("empty artifact kind = %q, want a document", empty.Kind)
+	}
+	seedExec(t, database, "remove the empty document's seed update", `delete from doc_updates where artifact_id = $1`, empty.ID)
 	document := createIssueDocument(t, handler, issue.Key, "notes.md", "A stored paragraph.\n")
 	seedExec(t, database, "append a truncated Yjs update the compactor cannot fold", `
 		insert into doc_updates (artifact_id, version, update, content_changed)
@@ -277,7 +282,8 @@ func TestDocumentCompactionHookRefusesOtherRowCounts(t *testing.T) {
 		id   string
 		rows int
 	}{
-		{"no updates", picture.ID, 0},
+		{"image", picture.ID, 0},
+		{"document without updates", empty.ID, 0},
 		{"unfoldable updates", document.ID, 2},
 	} {
 		t.Run(artifact.name, func(t *testing.T) {
