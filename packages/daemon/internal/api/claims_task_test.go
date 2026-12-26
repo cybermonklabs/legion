@@ -153,23 +153,6 @@ func TestClaimTaskRequestRequiresItsClaimSessionAndSecret(t *testing.T) {
 	}
 }
 
-// A claim the daemon relaunched for a later plugin contract is refused the stale-caller 409, as
-// every claim route refuses it, so a process on the earlier contract is answered no task. Its twin,
-// in the same test: the same claim, asked while its plugin is current, is answered.
-func TestClaimTaskRefusesAStaleClaim(t *testing.T) {
-	t.Parallel()
-	h, _ := newStaleHarness(t)
-	token, boot := h.launch("LEGION-208", claim.RoleTester)
-	session := "ses_tester"
-	current := h.registerContract(boot, session, DaemonAPIVersion(), true)
-	if recorder := askTask(h, token, session, current.Secret); recorder.Code != http.StatusOK {
-		t.Fatalf("the claim asking while its plugin is current = %d, want 200; body %s", recorder.Code, recorder.Body)
-	}
-	stale := DaemonAPIVersion() - 1
-	h.makeStale(t, token, session, current.Secret, stale)
-	wantRefusal(t, askTask(h, token, session, current.Secret), http.StatusConflict, claim.StalePluginContract(stale, DaemonAPIVersion()).Message)
-}
-
 // A retired claim and a failed one are answered no task, to the session each records, with the
 // secret of the claim's last launch (provesTerminalClaim), as claims/owed answers them nothing: a
 // reminder that can reach no running worker ends. A wrong secret is refused, and so is another

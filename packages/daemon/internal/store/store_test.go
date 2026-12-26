@@ -772,6 +772,7 @@ const (
 )
 
 const deliveryPluginContractFloorVersion = 20261223101324
+const startPluginContractFloorVersion = 20261226022227
 
 const coreAgentWaitVersion = 20261217084907
 

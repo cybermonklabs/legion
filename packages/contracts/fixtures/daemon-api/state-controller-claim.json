@@ -116,7 +116,7 @@
       "defaultBranch": "main",
       "architect": {
         "session": "ses_architect_208",
-        "state": "running",
+        "state": "starting",
         "inTurn": false,
         "locator": {
           "runtime": "sandbox",
@@ -167,7 +167,7 @@
           "role": "architect",
           "claim": {
             "session": "ses_architect_208",
-            "state": "running",
+            "state": "starting",
             "inTurn": false,
             "locator": {
               "runtime": "sandbox",
@@ -351,7 +351,7 @@
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
   "wakesWaiting": [],
-  "claimsToRefresh": 2,
+  "claimsToRefresh": 0,
   "controllerLocator": {
     "runtime": "kubernetes",
     "external": true,

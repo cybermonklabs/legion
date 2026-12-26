@@ -1467,7 +1467,7 @@
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -1913,7 +1913,7 @@
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -2363,7 +2363,7 @@
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -2829,7 +2829,7 @@
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -3295,7 +3295,7 @@
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -3751,7 +3751,7 @@
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -4233,7 +4233,7 @@
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -4716,7 +4716,7 @@
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -5206,7 +5206,7 @@
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -5696,7 +5696,7 @@
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",

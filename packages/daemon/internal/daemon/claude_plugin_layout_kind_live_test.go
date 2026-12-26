@@ -513,7 +513,7 @@ func (r *layoutCaptureRun) awaitStartupDrained(name string, ready api.OperatorCl
 			r.t.Fatalf("%s stored claim %s is %s before marker delivery", name, ready.Token, run.Claim.State)
 		}
 		return held, len(run.Queued) == 0 && run.Claim.State == supervise.StateIdle && run.Claim.Pending == nil &&
-			claimHeldIn(held, supervise.StateIdle, nil) && held.Pending == nil
+			claimBetweenTurns(held) && held.Pending == nil
 	}, testwait.Span(10*time.Minute))
 }
 

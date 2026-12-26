@@ -17,29 +17,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-func (s *Postgres) ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issue string, role claim.Role, token claim.Token) (bool, error) {
+func (s *Postgres) ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issue string) (bool, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return false, err
 	}
 	var pending bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
 		where kind = '`+string(OutboxKindControllerNotice)+`' and project = $1 and payload->>'kind' = $2
-		and ($3 = '' or issue = $3) and ($4 = '' or payload->>'role' = $4)
-		and (($4 = '' and $5 = '') or coalesce(payload->>'claim', '') = $5))`,
-		project, string(kind), issue, string(role), string(token)).Scan(&pending); err != nil {
+		and ($3 = '' or issue = $3))`,
+		project, string(kind), issue).Scan(&pending); err != nil {
 		return false, fmt.Errorf("read whether %s has a %s controller notice pending: %w", project, kind, err)
 	}
 	return pending, nil
 }
 
-func (s *Postgres) ControllerNoticesPending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issues []string, role claim.Role) (map[string]struct{}, error) {
+func (s *Postgres) ControllerNoticesPending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issues []string) (map[string]struct{}, error) {
 	if len(issues) == 0 {
 		return nil, nil
 	}
 	rows, err := tx.Query(ctx, `select distinct issue from outbox
-		where kind = $1 and project = $2 and payload->>'kind' = $3
-		and issue = any($4) and ($5 = '' or payload->>'role' = $5)`,
-		string(OutboxKindControllerNotice), project, string(kind), issues, string(role))
+		where kind = $1 and project = $2 and payload->>'kind' = $3 and issue = any($4)`,
+		string(OutboxKindControllerNotice), project, string(kind), issues)
 	if err != nil {
 		return nil, fmt.Errorf("read which of %v have a %s controller notice pending: %w", issues, kind, err)
 	}

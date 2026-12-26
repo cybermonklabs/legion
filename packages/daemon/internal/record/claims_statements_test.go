@@ -356,6 +356,18 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			return s.EnqueueStart(ctx, tx, OutboxRow{Issue: "LEGION-7", NextAt: since,
 				Payload: []byte(`{"op": "start", "role": "implementer", "task": "the task", "phase": "implementing", "generation": 1}`)})
 		}),
+		recordOne("internal/record Postgres.DueRows 1", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.DueRows(ctx, tx, "LEGION", "LEGION-7", nil, time.Now())
+			return err
+		}),
+		recordOne("internal/record Postgres.ClaimRow 1", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
+			_, _, err := s.ClaimRow(ctx, tx, outboxID, time.Now(), time.Minute)
+			return err
+		}),
+		recordOne("internal/record Postgres.HeldRows 1", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.HeldRows(ctx, tx, "LEGION", "", time.Now())
+			return err
+		}),
 	}
 	var keys []string
 	for _, row := range rows {

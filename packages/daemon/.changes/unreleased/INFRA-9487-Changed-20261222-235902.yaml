@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+    A provider outage no longer sends the project's controller a notice. When a role's turns end
+    six times in a row in an error the model's provider returned, the daemon tells the architect
+    that owns the issue, once per run, as before, and the controller gets nothing. A run of the
+    tree root's architect's own claim, which told only the controller, now tells nobody. A
+    `provider-errors` controller notice an earlier release queued is still delivered.
+time: 2026-12-22T23:59:02Z
+custom:
+    Issue: INFRA-9487

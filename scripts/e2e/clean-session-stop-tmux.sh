@@ -343,6 +343,25 @@ claim_pane_pid() {
   incarnation_pid "$inc"
 }
 
+ready_claim_filter='(.state == "running" or (.state == "starting" and .lastReady != null))
+  and (.session // "") != "" and .locator != null
+  and ($launch == "" or .locator.incarnation == $launch)'
+claim_said_ready_in_launch() {
+  claim_json "$1" | jq -e --arg launch "${2:-}" "$ready_claim_filter" >/dev/null
+}
+claim_launch() { claim_field "$1" '.locator.incarnation // empty'; }
+ready_launch=
+claim_ready_on_one_launch() {
+  local token=$1 launch
+  launch=$(claim_launch "$token") && [ -n "$launch" ] || { ready_launch=; return 1; }
+  claim_said_ready_in_launch "$token" "$launch" || { ready_launch=; return 1; }
+  claim_pane_pid "$token" >/dev/null || { ready_launch=; return 1; }
+  if [ "$launch" != "$ready_launch" ]; then
+    ready_launch=$launch
+    return 1
+  fi
+}
+
 daemon_said() {
   local count
   count=$(grep -c -- "$1" "$evidence/logs/daemon.log" 2>/dev/null) || count=0
@@ -624,14 +643,18 @@ note "$(jq -R -c 'fromjson? | select(.msg == "legion daemon resolved Claude Code
 echo "ok daemon"
 
 check_clean_stop_of_an_omp_role() {
-  local token session killed
+  local token session killed launch
   token=$(ensure_tree_root) ||
     refuse "the architect claim could not be spawned: $(tail -c 300 "$evidence/logs/legion-cli.log")" || return 1
-  wait_until 420 "the architect claim $token to be running" claim_is "$token" '.state == "running"' || return 1
+  ready_launch=
+  wait_until 420 "the architect claim $token to say ready on the launch it still runs" claim_ready_on_one_launch "$token" || return 1
+  launch=$ready_launch
   session=$(claim_field "$token" .session)
   [ -n "$session" ] && [ "$session" != null ] || refuse "the ready claim $token records no session" || return 1
   wait_until 120 "the architect's session to read live" state_is "$session" live || return 1
   note "claim $token is ready on session $session, pane $(claim_field "$token" .locator.tmux.pane)"
+  claim_said_ready_in_launch "$token" "$launch" ||
+    refuse "the architect claim $token left the launch $launch whose ready this proof saw, so the process it would kill never came up" || return 1
   killed=$(kill_the_agent "$token" omp) ||
     refuse "the architect pane runs no omp under a worker shim (its ancestry is above)" || return 1
   note "SIGKILLed the pane's omp process at $killed"
@@ -642,19 +665,23 @@ check_clean_stop_of_an_omp_role() {
 }
 
 check_clean_stop_of_a_claude_role() {
-  local token session killed root
+  local token session killed root launch
   root=$(ensure_tree_root) ||
     refuse "the tree's root architect could not be spawned: $(tail -c 300 "$evidence/logs/legion-cli.log")" || return 1
   note "the tree's root claim is $root"
   token=$(spawn_claim CSS-2 implementer) ||
     refuse "the implementer claim could not be spawned: $(tail -c 300 "$evidence/logs/legion-cli.log")" || return 1
-  wait_until 600 "the implementer claim $token to be running" claim_is "$token" '.state == "running"' || return 1
+  ready_launch=
+  wait_until 600 "the implementer claim $token to say ready on the launch it still runs" claim_ready_on_one_launch "$token" || return 1
+  launch=$ready_launch
   session=$(claim_field "$token" .session)
   [ -n "$session" ] && [ "$session" != null ] || refuse "the ready claim $token records no session" || return 1
   [ "$(claim_field "$token" .sessionFile)" != null ] ||
     refuse "the Claude Code claim $token registered no transcript" || return 1
   wait_until 120 "the implementer's session to read live" state_is "$session" live || return 1
   note "claim $token is ready on Claude Code session $session, transcript $(claim_field "$token" .sessionFile)"
+  claim_said_ready_in_launch "$token" "$launch" ||
+    refuse "the implementer claim $token left the launch $launch whose ready this proof saw, so the process it would kill never came up" || return 1
   killed=$(kill_the_agent "$token" claude) ||
     refuse "the implementer pane runs no claude under a worker shim (its ancestry is above)" || return 1
   note "SIGKILLed the pane's claude process at $killed"

@@ -1,7 +1,7 @@
 # Rolling back the release that starts a role on its first message
 
 This release queues a `supervise` start marked `firstMessage` (`record.SuperviseRequest.FirstMessage`) when Envoy keeps a message for a role of a live task of an issue that has no claim of that role.
-The start brings the role up so that the kept message is the first thing it reads: its row waits until the message starts a turn of the role, or until 3 hours 5 minutes after the row was made, and every start of that claim and generation that carries a phase or a task waits behind it.
+The start brings the role up so that the kept message is the first thing it reads: its row waits until the first turn the message started ends, and every start of that claim and generation that carries a phase or a task waits behind it.
 This change adds no database migration and no outbox kind.
 An earlier daemon decodes an outbox payload strictly (`record.DecodeOutboxPayload`, `DisallowUnknownFields`) and does not know `firstMessage`, so a queued row that carries it fails its decode at every attempt and is retried on its backoff for good.
 
@@ -28,4 +28,4 @@ The message still waits in Envoy's keep for the role's first holder while the ke
 For a reviewer whose issue has no recorded pull request yet, that start costs more: the earlier release refuses a reviewer launch with no recorded pull request (cybermonklabs/legion#7658), three times, and then the claim fails, so the issue's architect is told in a `worker-died` notice of the reviewer.
 That failure holds nothing, since reviewing is not the issue's phase, and the reviewer's later start relaunches it.
 Deleting such a row, instead of taking its key off, avoids that start.
-This page gives no statement for the delete: a row whose start already ran stays queued until its message starts a turn (`awaitFirstMessageTurn` in `internal/daemon`), and deleting it does not take back the claim that start made.
+This page gives no statement for the delete: a row whose start already ran stays queued until the first turn its message started ends (`awaitFirstMessageTurn` in `internal/daemon`), and deleting it does not take back the claim that start made.

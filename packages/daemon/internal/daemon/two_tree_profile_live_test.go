@@ -402,7 +402,7 @@ func (h *twoTreeHarness) predictFreshRegistrations(server, client twoTreeBuild, 
 			"serverContract": server.Contract, "clientContract": client.Contract, "predicted": predicted,
 			"scope":   "fresh registration if attempted; not a retained mid-turn claim",
 			"runtime": "tmux", "pluginRelaunchable": true, "noPluginInstall": false,
-			"sourcePredicates": []string{filepath.Join(server.Root, "packages/daemon/internal/supervise/plugin.go") + ": Machine.staleRegistration",
+			"sourcePredicates": []string{filepath.Join(server.Root, "packages/daemon/internal/supervise/table.go") + ": register, reregister",
 				filepath.Join(server.Root, "packages/daemon/internal/daemon/daemon_configuration.go") + ": tmux pluginRelaunchable wiring",
 				filepath.Join(server.Root, "packages/daemon/internal/daemon/daemon_supervision.go") + ": noPluginInstall wiring"},
 		})

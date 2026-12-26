@@ -1499,17 +1499,18 @@ async function refusalFrom(daemonContract: number | undefined): Promise<Error> {
 
 const BODY_SECRET = fixtureSecret("body");
 
+const BEHIND_THE_DAEMON =
+  "This process is behind the daemon, and waiting does not update it. If its launch installs the daemon's plugin, its next launch runs the newer build: the relaunch the daemon makes for a task that needs a newer contract, or any other, such as after a project pause or an operator's stop and retry. A Claude Code role in a pod runs its image's plugin and gets a newer build only when its pod is replaced.";
+
 // If this test fails because it is brittle, delete it.
-test("a refusal from a build below the daemon says the process waits for its replacement", async () => {
+test("a refusal from a build below the daemon says waiting does not update the process", async () => {
   const refused = await refusalFrom(CONTRACT + 1);
 
   expect(refused).toBeInstanceOf(LegionDaemonContractError);
   expect(refused.message).toContain("issues");
   expect(refused.message).toContain(`This build speaks daemon API contract ${CONTRACT}.`);
   expect(refused.message).toContain(`The daemon speaks ${CONTRACT + 1}.`);
-  expect(refused.message).toContain(
-    "This process is behind the daemon and waits for its replacement."
-  );
+  expect(refused.message).toContain(BEHIND_THE_DAEMON);
   expect(refused.message).not.toContain(BODY_SECRET);
 });
 
@@ -1521,7 +1522,7 @@ test("a refusal from a build above the daemon says the daemon is older than this
   expect(refused.message).toContain(`This build speaks daemon API contract ${CONTRACT}.`);
   expect(refused.message).toContain(`The daemon speaks ${CONTRACT - 1}.`);
   expect(refused.message).toContain("The daemon is older than this build.");
-  expect(refused.message).not.toContain("waits for its replacement");
+  expect(refused.message).not.toContain(BEHIND_THE_DAEMON);
   expect(refused.message).not.toContain(BODY_SECRET);
 });
 
@@ -1561,7 +1562,7 @@ test("a non-success answer that is not the daemon's refusal names both contracts
   const detail = (behind as LegionDaemonApiError).detail;
   expect(detail).toContain(`This build speaks daemon API contract ${CONTRACT}.`);
   expect(detail).toContain(`The daemon speaks ${CONTRACT + 1}.`);
-  expect(detail).toContain("This process is behind the daemon and waits for its replacement.");
+  expect(detail).toContain(BEHIND_THE_DAEMON);
   expect(detail).toContain(`${new TextEncoder().encode(page).length} bytes`);
   expect(detail).toContain("not the daemon's refusal shape");
   expect(detail).not.toContain("<html>");
@@ -1569,7 +1570,7 @@ test("a non-success answer that is not the daemon's refusal names both contracts
   expect(detail).not.toContain("x".repeat(8));
   expect(detail).not.toContain(BODY_SECRET);
   expect((behind as LegionDaemonApiError).message).not.toContain("\n");
-  expect((behind as LegionDaemonApiError).message.length).toBeLessThan(400);
+  expect((behind as LegionDaemonApiError).message.length).toBeLessThan(800);
 
   const ahead = await proxied(CONTRACT - 1)
     .state(READER)
@@ -1578,7 +1579,7 @@ test("a non-success answer that is not the daemon's refusal names both contracts
   expect(ahead).toMatchObject({ status: 503, code: undefined });
   expect((ahead as LegionDaemonApiError).detail).toContain(`The daemon speaks ${CONTRACT - 1}.`);
   expect((ahead as LegionDaemonApiError).detail).toContain("The daemon is older than this build.");
-  expect((ahead as LegionDaemonApiError).detail).not.toContain("waits for its replacement");
+  expect((ahead as LegionDaemonApiError).detail).not.toContain(BEHIND_THE_DAEMON);
   expect((ahead as LegionDaemonApiError).detail).not.toContain(BODY_SECRET);
 
   const bare = `${"a".repeat(180)}${BODY_SECRET}`;
@@ -1623,9 +1624,7 @@ test("a refusal raised on the retry of a dropped attempt says the earlier attemp
   expect(refused.message).toContain(
     "an earlier attempt of handoff_complete lost its connection before the daemon answered, and may have been applied: read_record of your own issue says whether it landed"
   );
-  expect(refused.message).toContain(
-    "This process is behind the daemon and waits for its replacement."
-  );
+  expect(refused.message).toContain(BEHIND_THE_DAEMON);
   expect(refused.message).not.toContain(BODY_SECRET);
 });
 

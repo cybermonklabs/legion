@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
@@ -44,7 +46,6 @@ func newPluginSupervisor(t *testing.T, contract int, relaunchable bool) (*superv
 		Timeouts:           supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:     contract,
 		PluginRelaunchable: relaunchable,
-		RefreshGate:        supervise.NewRefreshGate(0),
 	}
 	t.Cleanup(sup.stop)
 	return sup, rt
@@ -54,7 +55,243 @@ func pluginTestLocator(token claim.Token) *runtime.Locator {
 	return &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:1", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
 }
 
-func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *testing.T) {
+const (
+	staleRelaunchMessage = "supervise: the process speaks another plugin contract; relaunching it onto the current plugin"
+	staleHoldMessage     = "supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end"
+)
+
+func loggedOf(t *testing.T, logs *syncBuffer, msg string, token claim.Token) []map[string]any {
+	t.Helper()
+	var of []map[string]any
+	for _, line := range loggedLines(t, logs.String(), msg) {
+		if line["msg"] == msg && line["claim"] == string(token) {
+			of = append(of, line)
+		}
+	}
+	return of
+}
+
+func awaitHeldForTurn(t *testing.T, logs *syncBuffer, token claim.Token) map[string]any {
+	t.Helper()
+	var held []map[string]any
+	testwait.Eventually(t, "the relaunch of "+string(token)+" to wait for its turn's end", func() bool {
+		held = loggedOf(t, logs, staleHoldMessage, token)
+		return len(held) > 0
+	})
+	return held[0]
+}
+
+func staleShim(t *testing.T, record *built, bootToken string, inTurn bool) *shim {
+	t.Helper()
+	record.mu.Lock()
+	address := record.address
+	record.mu.Unlock()
+	sh := dialShim(t, address, bootToken)
+	sh.inTurn.Store(inTurn)
+	sh.serve(func() {
+		for {
+			line, err := sh.lines.ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			frame, err := shimwire.Decode(line)
+			if err != nil {
+				continue
+			}
+			switch f := frame.(type) {
+			case shimwire.NegotiateProtocol:
+				_ = sh.writer.WriteFrame(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+			case shimwire.GetState:
+				streaming := sh.inTurn.Load()
+				data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
+				_ = sh.writer.WriteFrame(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
+			}
+		}
+	})
+	return sh
+}
+
+type staleBoot struct {
+	controller, idle, working       claim.Token
+	idleBootToken, workingBootToken string
+}
+
+func seedStaleBoot(t *testing.T, cfg config.Config) staleBoot {
+	t.Helper()
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := cfg.Project + "-1"
+	idle, err := claim.NewToken(project, root, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	working, err := claim.NewToken(project, root, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := staleBoot{controller: claim.ControllerToken(project), idle: idle, working: working,
+		idleBootToken: "idle-" + randomSuffix(t), workingBootToken: "working-" + randomSuffix(t)}
+	live := func(token claim.Token, role claim.Role, state supervise.ClaimState, bootToken string) supervise.Claim {
+		return supervise.Claim{Token: token, Project: project, Tree: root, Issue: root, Role: role, Generation: 1, State: state,
+			Session: "ses_" + string(role), SessionFile: filepath.Join(cfg.StateDir, string(role)+".jsonl"),
+			PluginContract: 0, Locator: pluginTestLocator(token), BootTokenHash: supervise.HashBootToken(bootToken)}
+	}
+	inTurn := live(working, claim.RoleImplementer, supervise.StateWorking, seed.workingBootToken)
+	inTurn.LastTurnStart = time.Now().Add(-time.Hour)
+	seedWorkflowTree(t, cfg.PostgresDSN, project,
+		record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: cfg.Project, Tree: root, Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U"},
+		live(idle, claim.RoleArchitect, supervise.StateIdle, seed.idleBootToken), inTurn)
+	putClaim(t, cfg, supervise.Claim{Token: seed.controller, Project: project, Role: claim.RoleController, Generation: 1,
+		State: supervise.StateReady, Session: "ses_controller", SessionFile: filepath.Join(cfg.StateDir, "controller.jsonl"),
+		PluginContract: 0, Locator: pluginTestLocator(seed.controller), LaunchProfile: runtime.RebuiltRoleProfile})
+	return seed
+}
+
+func TestABootOnANewContractKeepsTheControllerAndWorkersWithoutWork(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	cfg := testConfig(t)
+	cfg.PostgresDSN = pool.Config().ConnString()
+	cfg.ControllerLaunch = config.ControllerLaunchDaemon
+	seed := seedStaleBoot(t, cfg)
+	rt := fake.NewRuntime()
+	record := &built{}
+	logs := &syncBuffer{}
+
+	d := startDaemonLogging(t, cfg, fakeRuntime(rt, record), jsonLogger(logs))
+	staleShim(t, record, seed.workingBootToken, true).send(shimwire.AgentEnd{})
+	testwait.Eventually(t, "the original worker's turn end", func() bool {
+		return d.claim(seed.working).LastTurnEnd != nil
+	})
+	for _, token := range []claim.Token{seed.controller, seed.working, seed.idle} {
+		got := d.claim(token)
+		if got.Locator == nil || got.Locator.Incarnation != pluginTestLocator(token).Incarnation || got.Generation != 1 {
+			t.Errorf("the boot replaced %s without work: %+v", token, got)
+		}
+		if resumed := resumesOf(rt, token); len(resumed) != 0 {
+			t.Errorf("the release resumed %s without work: %+v", token, resumed)
+		}
+	}
+	if lines := loggedLines(t, logs.String(), staleRelaunchMessage); len(lines) != 0 {
+		t.Fatalf("the release raised refreshes without work: %+v", lines)
+	}
+}
+
+func TestABootWithNoControllerOfItsOwnRelaunchesNoIdleSession(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	cfg := testConfig(t)
+	cfg.PostgresDSN = pool.Config().ConnString()
+	seed := seedStaleBoot(t, cfg)
+	rt := fake.NewRuntime()
+	logs := &syncBuffer{}
+
+	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), jsonLogger(logs))
+
+	if c := storedClaim(t, cfg, seed.controller); c.State != supervise.StateQueued {
+		t.Fatalf("the controller's claim an earlier daemon left is %s, want it stopped to queued: this daemon runs no controller", c.State)
+	}
+	if lines := loggedLines(t, logs.String(), staleRelaunchMessage); len(lines) != 0 {
+		t.Fatalf("the boot relaunched %v, want no session relaunched", lines)
+	}
+	if resumes := rt.CallsOf("Resume"); len(resumes) != 0 {
+		t.Fatalf("the boot resumed %v, want nothing", resumes)
+	}
+	if c := d.claim(seed.idle); c.State != string(api.ClaimRunning) || c.InTurn || c.Generation != 1 {
+		t.Fatalf("the idle session is %s (in a turn %t) at generation %d, want it left running out of a turn at 1", c.State, c.InTurn, c.Generation)
+	}
+}
+
+func TestAMessageTurnOnAnIdleStaleSessionAcrossASweepEndsWithNoRelaunch(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	cfg := testConfig(t)
+	cfg.PostgresDSN = pool.Config().ConnString()
+	seed := seedStaleBoot(t, cfg)
+	rt := fake.NewRuntime()
+	record := &built{}
+	o := fakeRuntime(rt, record)
+	o.orphanSweep = 20 * time.Millisecond
+	logs := &syncBuffer{}
+
+	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
+
+	if lines := loggedOf(t, logs, staleRelaunchMessage, seed.idle); len(lines) != 0 {
+		t.Fatalf("the boot relaunched the idle session (%v), want it left for its next task", lines)
+	}
+	sh := staleShim(t, record, seed.idleBootToken, false)
+	sh.send(shimwire.AgentStart{})
+	testwait.Eventually(t, "the message turn to put the idle session to work", func() bool {
+		c := d.claim(seed.idle)
+		return c.State == string(api.ClaimRunning) && c.InTurn
+	})
+	swept := len(rt.CallsOf("ReconcileOrphans"))
+	testwait.Eventually(t, "a whole sweep while the message turn runs", func() bool {
+		return len(rt.CallsOf("ReconcileOrphans")) >= swept+2
+	})
+
+	sh.send(shimwire.AgentEnd{})
+
+	testwait.Eventually(t, "the message turn's end", func() bool {
+		return !d.claim(seed.idle).InTurn
+	})
+	if c := d.claim(seed.idle); c.State != string(api.ClaimRunning) || c.InTurn || c.Generation != 1 {
+		t.Fatalf("after its message turn the session is %s (in a turn %t) at generation %d, want it running out of a turn at 1", c.State, c.InTurn, c.Generation)
+	}
+	for _, msg := range []string{staleRelaunchMessage, staleHoldMessage} {
+		if lines := loggedOf(t, logs, msg, seed.idle); len(lines) != 0 {
+			t.Fatalf("the session's message turn logged %v, want no relaunch raised or held for it", lines)
+		}
+	}
+	if resumes := resumesOf(rt, seed.idle); len(resumes) != 0 {
+		t.Fatalf("the session was resumed %v, want nothing", resumes)
+	}
+}
+
+func TestARestartDuringAMessageTurnKeepsTheSessionAfterItsTurn(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	cfg := testConfig(t)
+	cfg.PostgresDSN = pool.Config().ConnString()
+	seed := seedStaleBoot(t, cfg)
+	first := &built{}
+	firstLogs := &syncBuffer{}
+	d := startDaemonLogging(t, cfg, fakeRuntime(fake.NewRuntime(), first), jsonLogger(firstLogs))
+	if lines := loggedOf(t, firstLogs, staleRelaunchMessage, seed.idle); len(lines) != 0 {
+		t.Fatalf("the boot relaunched the idle session (%v), want it left for its next task", lines)
+	}
+	staleShim(t, first, seed.idleBootToken, false).send(shimwire.AgentStart{})
+	testwait.Eventually(t, "the store to hold the session in its message turn", func() bool {
+		return storedClaim(t, cfg, seed.idle).State == supervise.StateWorking
+	})
+
+	d.stop()
+	rebindHeldPorts(t, &cfg)
+	rt := fake.NewRuntime()
+	second := &built{}
+	logs := &syncBuffer{}
+	d = startDaemonLogging(t, cfg, fakeRuntime(rt, second), jsonLogger(logs))
+	before := d.claim(seed.idle)
+	if before.Locator == nil || before.LastTurnStart == nil || before.Generation != 1 {
+		t.Fatalf("the restart did not adopt the worker's original turn: %+v", before)
+	}
+
+	staleShim(t, second, seed.idleBootToken, true).send(shimwire.AgentEnd{})
+
+	testwait.Eventually(t, "the message turn's end in its original process", func() bool {
+		got := d.claim(seed.idle)
+		return got.LastTurnEnd != nil && got.LastTurnEnd.After(*before.LastTurnStart)
+	})
+	after := d.claim(seed.idle)
+	if after.Generation != before.Generation || after.Locator == nil || after.Locator.Incarnation != before.Locator.Incarnation ||
+		len(resumesOf(rt, seed.idle)) != 0 || len(loggedOf(t, logs, staleRelaunchMessage, seed.idle)) != 0 {
+		t.Fatalf("ending a message turn on the older plugin replaced its process: before %+v, after %+v", before, after)
+	}
+}
+
+func TestRunRelaunchesAClaimThatStillOwesWorkAfterItsTurnChargingNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	cfg := testConfig(t)
@@ -77,25 +314,34 @@ func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *test
 		implementer: filepath.Join(cfg.StateDir, "implementer.jsonl"),
 	}
 	contracts := map[claim.Token]int{architect: 0, implementer: 23}
+	bootTokens := map[claim.Token]string{architect: "architect-" + randomSuffix(t), implementer: "implementer-" + randomSuffix(t)}
+	began := time.Now().Add(-time.Hour)
+	inTurn := func(token claim.Token, role claim.Role) supervise.Claim {
+		return supervise.Claim{Token: token, Project: project, Tree: root, Issue: root, Role: role,
+			Generation: 1, State: supervise.StateWorking, Session: "ses_" + string(role), SessionFile: sessionFiles[token],
+			PluginContract: contracts[token], Locator: pluginTestLocator(token), LastTurnStart: began,
+			BootTokenHash: supervise.HashBootToken(bootTokens[token]),
+			Pending: &supervise.Delivery{ID: "outbox:before-boot", Task: "continue the plan", QueuedAt: began,
+				MinPluginContract: api.DaemonAPIVersion()}}
+	}
 	seedWorkflowTree(t, cfg.PostgresDSN, project,
 		record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: cfg.Project, Tree: root, Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U"},
-		supervise.Claim{Token: architect, Project: project, Tree: root, Issue: root, Role: claim.RoleArchitect,
-			Generation: 1, State: supervise.StateReady, Session: "ses_architect", SessionFile: sessionFiles[architect],
-			PluginContract: contracts[architect], Locator: pluginTestLocator(architect)},
-		supervise.Claim{Token: implementer, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer,
-			Generation: 1, State: supervise.StateReady, Session: "ses_implementer", SessionFile: sessionFiles[implementer],
-			PluginContract: contracts[implementer], Locator: pluginTestLocator(implementer)},
-	)
+		inTurn(architect, claim.RoleArchitect), inTurn(implementer, claim.RoleImplementer))
 	rt := fake.NewRuntime()
 	rt.RefuseRunningPrevious = true
-	o := fakeRuntime(rt, &built{})
+	record := &built{}
 	logs := &syncBuffer{}
 
-	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
+	d := startDaemonLogging(t, cfg, fakeRuntime(rt, record), jsonLogger(logs))
 
 	for _, token := range []claim.Token{architect, implementer} {
 		stale := *pluginTestLocator(token)
-		testwait.Eventually(t, "the stale-plugin relaunch of "+string(token), func() bool {
+		awaitHeldForTurn(t, logs, token)
+		if resumes := resumesOf(rt, token); len(resumes) != 0 {
+			t.Fatalf("%s was resumed %v while its turn runs, want its relaunch held for the turn's end", token, resumes)
+		}
+		staleShim(t, record, bootTokens[token], true).send(shimwire.AgentEnd{})
+		testwait.Eventually(t, "the stale-plugin relaunch of "+string(token)+" at its turn's end", func() bool {
 			loc := d.claim(token).Locator
 			return loc != nil && loc.Incarnation != stale.Incarnation
 		})
@@ -109,7 +355,7 @@ func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *test
 		}
 		wantStoppedBeforeResumed(t, rt, stale)
 	}
-	lines := loggedLines(t, logs.String(), "supervise: the process speaks another plugin contract; relaunching it onto the current plugin")
+	lines := loggedLines(t, logs.String(), staleRelaunchMessage)
 	if len(lines) != 2 {
 		t.Fatalf("relaunch log lines = %d, want one per claim (log: %s)", len(lines), logs.String())
 	}
@@ -135,31 +381,32 @@ func TestAStalePluginRelaunchTheLaunchPathRefusesIsRetriedAtTheNextSweep(t *test
 	pool := isolatedOutboxPool(t)
 	cfg := testConfig(t)
 	cfg.PostgresDSN = pool.Config().ConnString()
+	cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := cfg.Project + "-1"
-	stale, err := claim.NewToken(project, root, claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stale := claim.ControllerToken(project)
 	current, err := claim.NewToken(project, root, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sessionFile := filepath.Join(cfg.StateDir, "implementer.jsonl")
+	sessionFile := filepath.Join(cfg.StateDir, "controller.jsonl")
 	seedWorkflowTree(t, cfg.PostgresDSN, project,
 		record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: cfg.Project, Tree: root, Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U"},
-		supervise.Claim{Token: stale, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer,
-			Generation: 1, State: supervise.StateIdle, Session: "ses_implementer", SessionFile: sessionFile,
-			PluginContract: 0, Locator: pluginTestLocator(stale),
-			Pending: &supervise.Delivery{ID: "outbox:1", Task: "implement the plan", Generation: 1, Phase: phase.Implementing, QueuedAt: time.Now().Add(-time.Minute)},
-		},
 		supervise.Claim{Token: current, Project: project, Tree: root, Issue: root, Role: claim.RoleArchitect,
 			Generation: 1, State: supervise.StateReady, Session: "ses_architect", SessionFile: filepath.Join(cfg.StateDir, "architect.jsonl"),
 			PluginContract: api.DaemonAPIVersion(), Locator: pluginTestLocator(current)},
 	)
+	putClaim(t, cfg, supervise.Claim{Token: stale, Project: project, Role: claim.RoleController, Generation: 1,
+		State: supervise.StateReady, Session: "ses_controller", SessionFile: sessionFile,
+		PluginContract: 0, Locator: pluginTestLocator(stale), LaunchProfile: runtime.RebuiltRoleProfile})
+	if err := openOutboxStore(t, pool).PutDelivery(t.Context(), stale,
+		supervise.Delivery{ID: "outbox:controller-task", Task: "read the work queue", QueuedAt: time.Now(),
+			MinPluginContract: api.DaemonAPIVersion()}); err != nil {
+		t.Fatalf("seed the controller's pending task: %v", err)
+	}
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
 	o.orphanSweep = 20 * time.Millisecond
@@ -180,11 +427,8 @@ func TestAStalePluginRelaunchTheLaunchPathRefusesIsRetriedAtTheNextSweep(t *test
 	testwait.Eventually(t, "the launch gate asked more than once while refusing "+string(stale), func() bool {
 		return asked.Load() > 1
 	})
-	if c := storedClaim(t, cfg, stale); c.PluginRelaunchFor != 0 || c.State != supervise.StateIdle || c.Generation != 1 {
-		t.Fatalf("the stale claim after the refused boot relaunch = %+v, want it exactly as it was: idle at generation 1, no relaunch marked", c)
-	}
-	if p := storedClaim(t, cfg, stale).Pending; p == nil || p.ID != "outbox:1" || p.Interrupted {
-		t.Fatalf("pending after the refused relaunch = %+v, want the waiting task untouched", p)
+	if c := storedClaim(t, cfg, stale); c.PluginRelaunchFor != 0 || c.State != supervise.StateReady || c.Generation != 1 {
+		t.Fatalf("the stale claim after the refused boot relaunch = %+v, want it exactly as it was: ready at generation 1, no relaunch marked", c)
 	}
 	if lines := loggedLines(t, logs.String(), "relaunching it onto the current plugin"); len(lines) != 0 {
 		t.Fatalf("logs %s carry a relaunching line while the refusal lasted, want none", logs.String())
@@ -204,9 +448,6 @@ func TestAStalePluginRelaunchTheLaunchPathRefusesIsRetriedAtTheNextSweep(t *test
 	}
 	if c := storedClaim(t, cfg, stale); c.PluginRelaunchFor != api.DaemonAPIVersion() {
 		t.Fatalf("PluginRelaunchFor after the sweep's relaunch = %d, want %d", c.PluginRelaunchFor, api.DaemonAPIVersion())
-	}
-	if p := storedClaim(t, cfg, stale).Pending; p == nil || p.ID != "outbox:1" || p.Interrupted {
-		t.Fatalf("pending after the sweep's relaunch = %+v, want the task still waiting for the process the relaunch starts", p)
 	}
 	testwait.Eventually(t, "the sweep-triggered relaunch line", func() bool {
 		return len(loggedLines(t, logs.String(), `"trigger":"sweep"`)) > 0
@@ -239,10 +480,14 @@ func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 		record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: cfg.Project, Tree: root, Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U"},
 		supervise.Claim{Token: current, Project: project, Tree: root, Issue: root, Role: claim.RoleArchitect,
 			Generation: 1, State: supervise.StateReady, Session: "ses_architect", SessionFile: currentSessionFile,
-			PluginContract: api.DaemonAPIVersion(), Locator: pluginTestLocator(current)},
+			PluginContract: api.DaemonAPIVersion(), Locator: pluginTestLocator(current),
+			Pending: &supervise.Delivery{ID: "outbox:current", Task: "read the queue", QueuedAt: time.Now(),
+				MinPluginContract: api.DaemonAPIVersion()}},
 		supervise.Claim{Token: stale, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer,
-			Generation: 1, State: supervise.StateReady, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl"),
-			PluginContract: 0, Locator: pluginTestLocator(stale)},
+			Generation: 1, State: supervise.StateWorking, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl"),
+			PluginContract: 0, Locator: pluginTestLocator(stale), LastTurnStart: time.Now().Add(-time.Hour),
+			Pending: &supervise.Delivery{ID: "outbox:stale", Task: "continue the plan", QueuedAt: time.Now(),
+				MinPluginContract: api.DaemonAPIVersion()}},
 	)
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
@@ -250,9 +495,7 @@ func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 
 	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
 
-	testwait.Eventually(t, "the other claim's stale-plugin relaunch, proving the boot pass ran", func() bool {
-		return len(resumesOf(rt, stale)) == 1
-	})
+	awaitHeldForTurn(t, logs, stale)
 
 	if resumes := resumesOf(rt, current); len(resumes) != 0 {
 		t.Fatalf("resumed %v, want the current-contract claim left alone", resumes)
@@ -282,12 +525,14 @@ func TestBootLeavesALaunchingClaimToItsRegistration(t *testing.T) {
 	c := supervise.Claim{
 		Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleImplementer,
 		Generation: 1, State: supervise.StateLaunching, PluginContract: 0, Locator: pluginTestLocator(token),
+		Session: "ses_impl", SessionFile: "/sessions/impl.jsonl",
+		Pending: &supervise.Delivery{ID: "outbox:waiting-for-boot", Task: "implement the plan",
+			QueuedAt: time.Now(), MinPluginContract: 24},
 	}
 	if _, err := sup.restore(context.Background(), []supervise.Claim{c}); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
-	s := &supervision{log: quietLogger(), supervisor: sup, claims: []supervise.Claim{c}, plan: plan{pluginRelaunchable: true},
-		refreshGate: supervise.NewRefreshGate(0)}
+	s := &supervision{log: quietLogger(), supervisor: sup, claims: []supervise.Claim{c}, plan: plan{pluginRelaunchable: true}}
 
 	s.refreshStalePlugins(context.Background(), s.claims, "boot")
 
@@ -309,7 +554,7 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 	sup, rt := newPluginSupervisor(t, 24, true)
 	project, _ := claim.ProjectToken("legion")
 	live, _ := claim.NewToken(project, "LEGION-1", claim.RoleImplementer)
-	suspended, _ := claim.NewToken(project, "LEGION-1", claim.RoleTester)
+	queued, _ := claim.NewToken(project, "LEGION-1", claim.RoleTester)
 	round := supervise.PluginRoundPrefix + "24"
 	now := time.Now()
 	inRound := func(token claim.Token, role claim.Role, state supervise.ClaimState, loc *runtime.Locator) supervise.Claim {
@@ -318,34 +563,40 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 			Generation: 1, State: state, Session: "ses_" + string(role), SessionFile: "/sessions/" + string(role) + ".jsonl",
 			PluginContract: 23, Locator: loc,
 			UpdateRound: round, UpdateReasons: "plugin", UpdateOpenedAt: &now, UpdateSignalledAt: &now,
-			Pending: &supervise.Delivery{ID: "outbox:" + string(token), Task: "implement the plan", QueuedAt: now},
+			Pending: &supervise.Delivery{ID: "outbox:" + string(token), Task: "implement the plan", QueuedAt: now,
+				MinPluginContract: 24},
 		}
 	}
-	claims := []supervise.Claim{
-		inRound(live, claim.RoleImplementer, supervise.StateIdle, pluginTestLocator(live)),
-		inRound(suspended, claim.RoleTester, supervise.StateQueued, nil),
-	}
+	working := inRound(live, claim.RoleImplementer, supervise.StateWorking, pluginTestLocator(live))
+	working.LastTurnStart = now.Add(-time.Minute)
+	claims := []supervise.Claim{working, inRound(queued, claim.RoleTester, supervise.StateQueued, nil)}
 	passed := make(chan struct{})
 	var passedOnce sync.Once
 	letEndsGo := func() { passedOnce.Do(func() { close(passed) }) }
 	t.Cleanup(letEndsGo)
+	var mu sync.Mutex
+	posts := 0
 	sup.beforeDecision = func(token claim.Token, ev supervise.Event) {
 		if _, ends := ev.(supervise.PodUpdateEnded); ends && token == live {
 			<-passed
+		}
+		if _, stale := ev.(supervise.StalePlugin); stale && token == live {
+			mu.Lock()
+			posts++
+			mu.Unlock()
 		}
 	}
 	if _, err := sup.restore(context.Background(), claims); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
 	logs := &syncBuffer{}
-	s := &supervision{log: jsonLogger(logs), supervisor: sup, claims: claims, plan: plan{pluginRelaunchable: true},
-		refreshGate: supervise.NewRefreshGate(0)}
+	s := &supervision{log: jsonLogger(logs), supervisor: sup, claims: claims, plan: plan{pluginRelaunchable: true}}
 
 	s.endPluginRounds(s.claims)
 	s.refreshStalePlugins(context.Background(), s.claims, "boot")
 	letEndsGo()
 
-	for _, token := range []claim.Token{live, suspended} {
+	for _, token := range []claim.Token{live, queued} {
 		m, ok := sup.Machine(token)
 		if !ok {
 			t.Fatalf("%s is not supervised", token)
@@ -364,23 +615,38 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 	if len(lines) != 1 || lines[0]["claims"] != float64(len(claims)) {
 		t.Fatalf("the de-round pass logged %+v, want one line naming %d claims (log: %s)", lines, len(claims), logs.String())
 	}
+	handled := make(chan struct{})
+	sup.drained(live, handled)
+	testwait.ReceiveWithin(t, 30*time.Second, "the live claim's machine to take what the boot's passes posted", "a decision has not ended", handled)
+	mu.Lock()
+	got := posts
+	mu.Unlock()
+	if got != 1 {
+		t.Fatalf("the refresh pass posted the live claim %d times, want once, behind its round's end", got)
+	}
+	if calls := resumesOf(rt, live); len(calls) != 0 {
+		t.Fatalf("resumed the live claim %v mid-turn, want its relaunch held for the turn's end", calls)
+	}
 
-	testwait.Eventually(t, "the stale-plugin relaunch of the live claim", func() bool {
+	m, _ := sup.Machine(live)
+	if err := m.Handle(context.Background(), supervise.StreamTurnEnd{Claim: live}); err != nil {
+		t.Fatalf("the turn ended: %v", err)
+	}
+
+	testwait.Eventually(t, "the stale-plugin relaunch of the live claim at its turn's end", func() bool {
 		return len(resumesOf(rt, live)) == 1
 	})
-	m, _ := sup.Machine(live)
 	testwait.Returns(t, "the live claim's machine's decisions in flight to end", m.Wait)
 	if c := m.Claim(); c.State != supervise.StateLaunching {
-		t.Fatalf("the live claim after the boot's two passes is %s, want %s: the lane refreshes it in this same pass",
-			c.State, supervise.StateLaunching)
+		t.Fatalf("the live claim after its turn's end is %s, want %s", c.State, supervise.StateLaunching)
 	}
-	if calls := resumesOf(rt, suspended); len(calls) != 0 {
-		t.Fatalf("resumed the suspended claim %v, want it left suspended: it has no process to replace", calls)
+	if calls := resumesOf(rt, queued); len(calls) != 0 {
+		t.Fatalf("resumed the queued claim %v, want it left queued: it has no process to replace", calls)
 	}
-	sus, _ := sup.Machine(suspended)
-	testwait.Returns(t, "the queued claim's machine's decisions in flight to end", sus.Wait)
-	if c := sus.Claim(); c.State != supervise.StateQueued {
-		t.Fatalf("the suspended claim after the boot's two passes is %s, want %s", c.State, supervise.StateQueued)
+	q, _ := sup.Machine(queued)
+	testwait.Returns(t, "the queued claim's machine's decisions in flight to end", q.Wait)
+	if c := q.Claim(); c.State != supervise.StateQueued {
+		t.Fatalf("the queued claim after the boot's two passes is %s, want %s", c.State, supervise.StateQueued)
 	}
 }
 
@@ -393,8 +659,15 @@ func TestBootLeavesAStaleClaimInATurnRunningAndTheEndAskedAfterItEndsIt(t *testi
 	c := supervise.Claim{
 		Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleImplementer,
 		Generation: 1, State: supervise.StateWorking, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl",
-		PluginContract: 1, Locator: pluginTestLocator(token),
-		Pending: &supervise.Delivery{ID: "delivery-1", Task: "implement the plan", QueuedAt: now, DeliveredAt: now, ConfirmedAt: now},
+		PluginContract: 1, Locator: pluginTestLocator(token), LastTurnStart: now.Add(-time.Minute),
+		Pending: &supervise.Delivery{ID: "outbox:next-work", Task: "implement the plan", QueuedAt: now,
+			MinPluginContract: 24},
+	}
+	var posts atomic.Int64
+	sup.beforeDecision = func(_ claim.Token, ev supervise.Event) {
+		if _, stale := ev.(supervise.StalePlugin); stale {
+			posts.Add(1)
+		}
 	}
 	if _, err := sup.restore(context.Background(), []supervise.Claim{c}); err != nil {
 		t.Fatalf("restore: %v", err)
@@ -406,11 +679,16 @@ func TestBootLeavesAStaleClaimInATurnRunningAndTheEndAskedAfterItEndsIt(t *testi
 	if err := m.Handle(context.Background(), supervise.RequestEnd{Claim: token}); !errors.Is(err, supervise.ErrInTurn) {
 		t.Fatalf("end mid-turn = %v, want ErrInTurn", err)
 	}
-	s := &supervision{log: quietLogger(), supervisor: sup, claims: []supervise.Claim{c}, plan: plan{pluginRelaunchable: true},
-		refreshGate: supervise.NewRefreshGate(0)}
+	s := &supervision{log: quietLogger(), supervisor: sup, claims: []supervise.Claim{c}, plan: plan{pluginRelaunchable: true}}
 
 	s.refreshStalePlugins(context.Background(), s.claims, "boot")
 
+	handled := make(chan struct{})
+	sup.drained(token, handled)
+	testwait.ReceiveWithin(t, 30*time.Second, "the claim's machine to take the boot pass's post", "a decision has not ended", handled)
+	if got := posts.Load(); got != 1 {
+		t.Fatalf("the boot pass posted the claim %d times, want once for its marked pending work", got)
+	}
 	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 	if held := m.Claim(); held.State != supervise.StateWorking {
 		t.Fatalf("the claim after the boot pass = %s, want it left %s: its turn is not the boot pass's to cut",
@@ -435,7 +713,9 @@ func TestBootLeavesAStaleClaimInATurnRunningAndTheEndAskedAfterItEndsIt(t *testi
 
 func TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing(t *testing.T) {
 	t.Parallel()
+	pool := isolatedOutboxPool(t)
 	cfg := testConfig(t)
+	cfg.PostgresDSN = pool.Config().ConnString()
 	no := false
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
@@ -454,15 +734,24 @@ func TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing(t *testing.T) {
 		Generation: 1, State: supervise.StateReady, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl",
 		PluginContract: 1, Locator: pluginTestLocator(token),
 	})
+	floor := api.DaemonAPIVersion()
+	if err := openOutboxStore(t, pool).PutDelivery(t.Context(), token, supervise.Delivery{
+		ID: "outbox:marked-work", Task: "implement the plan", QueuedAt: time.Now(), MinPluginContract: floor,
+	}); err != nil {
+		t.Fatalf("record marked work: %v", err)
+	}
 
 	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
 
-	lines := loggedLines(t, logs.String(), "supervise: the process speaks another plugin contract, and this daemon knows no plugin versions to relaunch it onto")
-	if len(lines) != 1 || lines[0]["pluginContract"] != float64(1) || lines[0]["daemonApiVersion"] != float64(api.DaemonAPIVersion()) {
-		t.Fatalf("the no-source log lines = %+v, want one naming pluginContract 1 and daemonApiVersion %d", lines, api.DaemonAPIVersion())
+	lines := loggedLines(t, logs.String(), "supervise: the daemon cannot install a plugin that meets the claim's work")
+	if len(lines) != 1 || lines[0]["claim"] != string(token) || lines[0]["registered"] != float64(1) || lines[0]["required"] != float64(floor) {
+		t.Fatalf("the no-source log lines = %+v, want one naming %s with registered contract 1 and required contract %d", lines, token, floor)
 	}
 	if c := d.claim(token); c.Generation != 1 || !claimHeldIn(c, supervise.StateReady, d.stored(token)) || c.Budgets.LaunchFailures != 0 {
 		t.Fatalf("the stale claim = %+v, want untouched and uncharged", c)
+	}
+	if c := storedClaim(t, cfg, token); c.Pending == nil || c.Pending.MinPluginContract != floor || !c.Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("the unavailable refresh consumed the marked work: %+v", c.Pending)
 	}
 
 	fresh := d.spawn(architect())
@@ -482,66 +771,30 @@ func jsonLogger(buf *syncBuffer) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(buf, nil))
 }
 
-func TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing(t *testing.T) {
+func TestAnUnmarkedWorkerRegistersAnOlderPluginWithoutRelaunching(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	rt := fake.NewRuntime()
-	rt.RefuseRunningPrevious = true
 	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
 	token := d.spawn(architect())
 	launch := lastLaunch(t, rt, token)
-	var registered runtime.Locator
-	testwait.Eventually(t, "the spawned process", func() bool {
-		loc := d.claim(token).Locator
-		if loc != nil {
-			registered = *loc
-		}
-		return loc != nil
-	})
-	answered := make(chan struct{})
-	var stoppedAfterAnswer atomic.Bool
-	rt.HoldStop(func(loc runtime.Locator) {
-		if loc.Claim != token {
-			return
-		}
-		select {
-		case <-answered:
-			stoppedAfterAnswer.Store(true)
-		case <-time.After(refusalWait):
-		}
+	var original api.OperatorClaim
+	testwait.Eventually(t, "the unmarked worker's launched process", func() bool {
+		original = d.claim(token)
+		return original.Locator != nil
 	})
 
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: "ses_architect", OmpSessionFile: "/sessions/architect.jsonl",
 		AgentID: "agent", PluginContract: 1,
 	}, false)
-	close(answered)
-
-	wantSentence := fmt.Sprintf("pi-legion speaks daemon API contract 1; this daemon requires %d: the daemon is relaunching this process onto the current plugin", api.DaemonAPIVersion())
-	if status != http.StatusConflict || !strings.Contains(string(body), wantSentence) {
-		t.Fatalf("stale register = %d %s, want 409 naming %q", status, body, wantSentence)
+	c := d.claim(token)
+	if status != http.StatusOK || c.Generation != original.Generation || c.Locator == nil ||
+		original.Locator == nil || c.Locator.Incarnation != original.Locator.Incarnation || c.PluginContract != 1 ||
+		len(resumesOf(rt, token)) != 0 {
+		t.Fatalf("unmarked worker registration = %d %s, claim %+v; want the original process at contract 1", status, body, c)
 	}
-	testwait.Eventually(t, "the uncharged relaunch", func() bool {
-		loc := d.claim(token).Locator
-		return loc != nil && loc.Incarnation != registered.Incarnation
-	})
-	if !stoppedAfterAnswer.Load() {
-		t.Fatal("the relaunch stopped the process that registered before the refusal reached it, want the refusal first")
-	}
-	if c := d.claim(token); c.Generation != 2 || !claimHeldIn(c, supervise.StateLaunching, nil) || c.Budgets.LaunchFailures != 0 {
-		t.Fatalf("the claim after the first stale registration is %s at generation %d with budgets %+v, want launching at generation 2, charged nothing",
-			c.State, c.Generation, c.Budgets)
-	}
-	if c := d.claim(token); c.PluginContract != 1 {
-		t.Fatalf("recorded pluginContract = %d, want 1", c.PluginContract)
-	}
-	if resumes := resumesOf(rt, token); len(resumes) != 1 {
-		t.Fatalf("resumed %+v, want one resume", resumes)
-	}
-	wantStoppedBeforeResumed(t, rt, registered)
 }
-
-const refusalWait = 10 * time.Second
 
 func wantStoppedBeforeResumed(t *testing.T, rt *fake.Runtime, stale runtime.Locator) {
 	t.Helper()
@@ -559,7 +812,7 @@ func wantStoppedBeforeResumed(t *testing.T, rt *fake.Runtime, stale runtime.Loca
 	}
 }
 
-func TestAStaleControllerRegistrationIsRelaunchedAtOnce(t *testing.T) {
+func TestAnUnmarkedControllerRegistersAnOlderPluginWithoutRelaunching(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
@@ -578,16 +831,9 @@ func TestAStaleControllerRegistrationIsRelaunchedAtOnce(t *testing.T) {
 		AgentID: "ses_controller", PluginContract: 1,
 	}, false)
 
-	wantSentence := fmt.Sprintf("pi-legion speaks daemon API contract 1; this daemon requires %d: the daemon is relaunching this process onto the current plugin", api.DaemonAPIVersion())
-	if status != http.StatusConflict || !strings.Contains(string(body), wantSentence) {
-		t.Fatalf("the controller's stale register = %d %s, want 409 naming %q", status, body, wantSentence)
-	}
-	testwait.Eventually(t, "the controller's uncharged relaunch", func() bool {
-		c := d.claim(token)
-		return c.Generation == 2 && claimHeldIn(c, supervise.StateLaunching, nil)
-	})
-	if c := d.claim(token); c.Budgets.LaunchFailures != 0 {
-		t.Fatalf("the controller's first stale registration was charged: %+v", c.Budgets)
+	c := d.claim(token)
+	if status != http.StatusOK || c.Generation != launch.Generation || c.PluginContract != 1 || len(resumesOf(rt, token)) != 0 {
+		t.Fatalf("unmarked controller registration = %d %s, claim %+v; want the original launch at contract 1", status, body, c)
 	}
 }
 

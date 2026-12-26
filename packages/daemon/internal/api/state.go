@@ -802,9 +802,9 @@ func ClaimWordOf(state supervise.ClaimState) ClaimWord {
 	switch state {
 	case supervise.StateQueued:
 		return ClaimQueued
-	case supervise.StateLaunching, supervise.StateShimConnected, supervise.StateRegistered:
+	case supervise.StateLaunching, supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady:
 		return ClaimStarting
-	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
+	case supervise.StateWorking, supervise.StateIdle:
 		return ClaimRunning
 	case supervise.StateFailed:
 		return ClaimFailedToStart

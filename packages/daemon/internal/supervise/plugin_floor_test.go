@@ -1,9 +1,7 @@
 package supervise
 
 import (
-	"errors"
 	"strings"
-	"sync/atomic"
 	"testing"
 )
 
@@ -76,35 +74,6 @@ func TestAMarkedTaskIsNeverSentToAnOlderPluginNoRelaunchCanMove(t *testing.T) {
 	}
 }
 
-func TestAFlooredTaskReadsTheClaimsInstallOncePerDelivery(t *testing.T) {
-	t.Parallel()
-	h := floorHarness(t)
-	var reads atomic.Int32
-	h.m.deps.PluginRelaunchable = true
-	h.m.deps.NoPluginInstall = func(Claim) bool {
-		reads.Add(1)
-		return true
-	}
-
-	h.must(RequestDeliver{Claim: h.token, Task: markedTask, MinPluginContract: floorContract, ID: "outbox:1"})
-	for range 2 {
-		if err := h.handle(RequestDeliver{Claim: h.token, Task: "later work", ID: "outbox:2"}); !errors.Is(err, ErrDeliveryPending) {
-			t.Fatalf("a later task was answered %v, want it refused behind the held one", err)
-		}
-	}
-
-	h.wantPrompts(0)
-	if p := h.pending(); p.ID != "outbox:1" || p.MinPluginContract != floorContract {
-		t.Fatalf("the claim holds %+v, want the marked task held with its floor", p)
-	}
-	if got := reads.Load(); got != 1 {
-		t.Fatalf("three sends of one floored task read the claim's install %d times, want once", got)
-	}
-	if got := strings.Count(h.logs.String(), "the pending task needs a newer plugin than this session registered"); got != 1 {
-		t.Fatalf("the log says %d times why the task waits, want once; the log:\n%s", got, h.logs.String())
-	}
-}
-
 func TestAMarkedTaskToAnOlderPluginGoesWithTheRelaunchThatMovesIt(t *testing.T) {
 	t.Parallel()
 	h := floorHarness(t)
@@ -112,9 +81,10 @@ func TestAMarkedTaskToAnOlderPluginGoesWithTheRelaunchThatMovesIt(t *testing.T) 
 
 	h.must(RequestDeliver{Claim: h.token, Task: markedTask, MinPluginContract: floorContract})
 	before := len(h.wantPrompts(0))
-
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	h.wantCalls("Resume", 1)
+	if lines := h.logs.lines(staleRelaunchLine, "trigger=task"); len(lines) != 1 {
+		t.Fatalf("relaunch lines = %q, want one, raised by the task's delivery", lines)
+	}
 	h.relaunched()
 
 	prompts := h.conn.Prompts()

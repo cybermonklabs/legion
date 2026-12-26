@@ -77,12 +77,13 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 	})
 	mu.Lock()
 	defer mu.Unlock()
-	if len(seenAtWake) != 1 || seenAtWake[0] != 1 {
-		t.Fatalf("the lane was woken %d times, seeing %v committed notices, want once, with the notice committed", len(seenAtWake), seenAtWake)
+	if len(seenAtWake) != 1 || seenAtWake[0] != 1 || notices() != 1 {
+		t.Fatalf("the lanes were woken %d times, seeing %v committed notices, want once, with the architect's one notice committed and none for the controller",
+			len(seenAtWake), seenAtWake)
 	}
 }
 
-func TestAProviderErrorsNoticeReachesTheIssuesArchitect(t *testing.T) {
+func TestAProviderErrorsNoticeReachesTheIssuesArchitectAlone(t *testing.T) {
 	t.Parallel()
 	const reason = "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter"
 	for _, tc := range []struct {
@@ -126,7 +127,7 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitect(t *testing.T) {
 				topics = append(topics, architectTopic(t, tc.architect))
 			}
 			if len(delivered) != len(topics) || outboxRows(t, pool) != 0 {
-				t.Fatalf("delivered %+v with %d rows left, want one publish on each of %v, none on any other topic, and no row left",
+				t.Fatalf("delivered %+v with %d rows left, want one publish on each of %v, none on any other topic (the controller's among them), and no row left",
 					delivered, outboxRows(t, pool), topics)
 			}
 			want := record.Notice{Kind: record.ProviderErrorsNotice, Role: tc.role, Reason: reason}

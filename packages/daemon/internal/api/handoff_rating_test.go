@@ -437,6 +437,52 @@ func TestARatedRetroSentAgainKeepsItsFirstRating(t *testing.T) {
 	}
 }
 
+func TestAnOldPluginRetroStillCompletesWhereItIsServed(t *testing.T) {
+	old := DaemonAPIVersion() - 1
+	for _, tc := range []struct {
+		name  string
+		state supervise.ClaimState
+	}{{"in a turn", supervise.StateWorking}, {"idle", supervise.StateIdle}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			seedIssueAt(t, h, "LEGION-208", phase.Retro)
+			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+			grantID := implementer.grant(t)
+			if tc.state == supervise.StateIdle {
+				endTurn(t, h, implementer.token)
+			}
+			h.makeStale(t, implementer.token, implementer.session, implementer.secret, old)
+			if c := h.stored(implementer.token); c.State != tc.state || c.UpdateRound != "" || c.PluginContract != old {
+				t.Fatalf("the claim is %s in round %q at contract %d, want %s in no round at %d: this case proves nothing",
+					c.State, c.UpdateRound, c.PluginContract, tc.state, old)
+			}
+
+			completion(t, h.complete(HandoffCompleteRequest{GrantID: grantID, Summary: "retro done", Commit: "c0ffee"}))
+			if fact := lastCompletion(t, facts); fact.PlanRating != nil || fact.Summary != "retro done" {
+				t.Fatalf("the old plugin's retro fact = %+v, want it with no rating", fact)
+			}
+		})
+	}
+}
+
+func TestAnOldPluginAdoptedBeforeReadyCanCompleteItsRetro(t *testing.T) {
+	old := DaemonAPIVersion() - 1
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Retro)
+	implementer := newRegisteredClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	grantID := implementer.grant(t)
+	h.makeStale(t, implementer.token, implementer.session, implementer.secret, old)
+	if c := h.stored(implementer.token); c.State != supervise.StateRegistered || c.UpdateRound != "" || c.PluginContract != old {
+		t.Fatalf("the claim is %s in round %q at contract %d, want registered in no round at %d: this case proves nothing",
+			c.State, c.UpdateRound, c.PluginContract, old)
+	}
+
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: grantID, Summary: "retro done", Commit: "c0ffee"}))
+	if fact := lastCompletion(t, facts); fact.PlanRating != nil || fact.Summary != "retro done" {
+		t.Fatalf("the adopted plugin's retro fact = %+v, want it without a rating", fact)
+	}
+}
+
 func TestHandoffCompleteRequestRatedGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "handoff-complete-request-rated.json", HandoffCompleteRequest{

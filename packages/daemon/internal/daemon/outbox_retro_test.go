@@ -93,7 +93,6 @@ func newRetroOutboxRig(t *testing.T, issues []record.Issue, handlers ...intake.H
 		Limits:               supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:             supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:       24,
-		RefreshGate:          supervise.NewRefreshGate(0),
 	}
 	t.Cleanup(sup.stop)
 	r := &retroOutboxRig{t: t, ctx: ctx, pool: pool, records: records, st: st, sup: sup, rt: rt, facts: &outboxFactHandler{}}
@@ -291,12 +290,17 @@ func relaunchedInSession(t *testing.T, rt *fake.Runtime, token claim.Token, sess
 
 func bringUp(ctx context.Context, t *testing.T, machine *supervise.Machine, token claim.Token) {
 	t.Helper()
+	bringUpOn(ctx, t, machine, token, 0)
+}
+
+func bringUpOn(ctx context.Context, t *testing.T, machine *supervise.Machine, token claim.Token, contract int) {
+	t.Helper()
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	generation := machine.Claim().Generation
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: token, Generation: generation},
 		supervise.RequestRegister{Claim: token, Generation: generation, Session: retroAgentSession, SessionFile: retroAgentSessionFile,
-			CapabilityHash: []byte("capability-of-" + retroAgentSession)},
+			CapabilityHash: []byte("capability-of-" + retroAgentSession), PluginContract: contract},
 		supervise.RequestReady{Claim: token, Generation: generation, Session: retroAgentSession},
 	} {
 		if err := machine.Handle(ctx, ev); err != nil {
@@ -667,6 +671,7 @@ func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := checkRoot()
 			r := newRetroOutboxRig(t, []record.Issue{root})
+			r.sup.deps.PluginContract = api.DaemonAPIVersion()
 			check := openCheck(root, "a1b2c3d4")
 			putProductionCheck(t, r.pool, r.records, check)
 			machine, token := r.claimOf(root, claim.RoleImplementer, supervise.StateQueued)
@@ -701,7 +706,7 @@ func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 			if err := r.runner.execute(r.ctx, first); err != nil {
 				t.Fatalf("the first start = %v, want the implementer resumed with its task", err)
 			}
-			bringUp(r.ctx, t, machine, token)
+			bringUpOn(r.ctx, t, machine, token, r.sup.deps.PluginContract)
 			takeHeldTask(r.ctx, t, machine, token)
 			if err := r.runner.execute(r.ctx, second); err != nil {
 				t.Fatalf("the second start behind the running turn = %v, want its task queued", err)

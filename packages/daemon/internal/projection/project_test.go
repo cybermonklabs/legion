@@ -346,7 +346,7 @@ func TestProjectShowsOperatorSpawnedClaimsWithoutRecordIssue(t *testing.T) {
 		t.Fatalf("operator-spawned issue key = %q, want %q", view.Key, issue)
 	}
 	architectView := api.ClaimViewOf(supervise.Claim{Session: "session-1", State: supervise.StateReady})
-	architectView.State, architectView.InTurn, architectView.UpdateState = string(api.ClaimRunning), new(false), api.UpdateStateNone
+	architectView.State, architectView.InTurn, architectView.UpdateState = string(api.ClaimStarting), new(false), api.UpdateStateNone
 	if !reflect.DeepEqual(view.Architect, &architectView) {
 		t.Fatalf("operator-spawned architect = %#v, want %#v", view.Architect, &architectView)
 	}

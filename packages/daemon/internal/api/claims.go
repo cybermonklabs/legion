@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/http"
 	"reflect"
-	"strconv"
 	"strings"
 	"time"
 
@@ -99,19 +98,15 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	}
 	secret := rand.Text()
 	ctx, decided := s.decision(r, launch.Claim)
-	ended, err := s.registration(ctx, w, r, decided, m, supervise.RequestRegister{
+	defer decided()
+	if err := m.Handle(pg.Worker(ctx, pg.ClassAPI), supervise.RequestRegister{
 		Claim:          launch.Claim,
 		Generation:     launch.Generation,
 		Session:        req.SessionID,
 		SessionFile:    req.OmpSessionFile,
 		CapabilityHash: capabilityHash(secret),
 		PluginContract: req.PluginContract,
-	})
-	if !ended {
-		return
-	}
-	defer decided()
-	if err != nil {
+	}); err != nil {
 		s.claimFailure(w, r, "register", launch.Claim, err)
 		return
 	}
@@ -130,57 +125,6 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *server) registration(ctx context.Context, w http.ResponseWriter, r *http.Request, decided func(), m *supervise.Machine,
-	ev supervise.RequestRegister) (ended bool, err error) {
-	answered, written, done := m.HandleAnswering(pg.Worker(ctx, pg.ClassAPI), ev)
-	var answer error
-	select {
-	case err := <-done:
-		return true, err
-	case answer = <-answered:
-	}
-	held := &heldAnswer{header: w.Header()}
-	s.claimFailure(held, r, "register", ev.Claim, answer)
-	w.Header().Set("Content-Length", strconv.Itoa(held.body.Len()))
-	w.WriteHeader(held.status)
-	_, _ = w.Write(held.body.Bytes())
-	_ = http.NewResponseController(w).Flush()
-	written()
-	go func() {
-		end := <-done
-		decided()
-		s.logRegistrationEnded(ev.Claim, answer, end)
-	}()
-	return false, nil
-}
-
-type heldAnswer struct {
-	header http.Header
-	status int
-	body   bytes.Buffer
-}
-
-func (h *heldAnswer) Header() http.Header { return h.header }
-
-func (h *heldAnswer) WriteHeader(status int) {
-	if h.status == 0 {
-		h.status = status
-	}
-}
-
-func (h *heldAnswer) Write(b []byte) (int, error) {
-	h.WriteHeader(http.StatusOK)
-	return h.body.Write(b)
-}
-
-func (s *server) logRegistrationEnded(token claim.Token, answered, end error) {
-	if end == nil || errors.Is(end, answered) {
-		s.log.Info("api: a registration answered before its decision ended; the decision has ended", "claim", token, "answered", answered)
-		return
-	}
-	s.logFailure("api: a registration answered before its decision ended ended in an error", "claim", token, "answered", answered, "error", end)
-}
-
 func (s *server) refuseOperatorControllerLaunch(w http.ResponseWriter, r *http.Request, launch BootToken, session string) {
 	s.log.Warn("api: refused a launched controller's registration: this daemon leaves the controller to its operator",
 		"claim", launch.Claim, "generation", launch.Generation, "session", session)
@@ -191,10 +135,13 @@ func (s *server) refuseOperatorControllerLaunch(w http.ResponseWriter, r *http.R
 func (s *server) refusedPlanRole(w http.ResponseWriter, r *http.Request, c supervise.Claim, launch BootToken,
 	pluginContract int) bool {
 	first := entryNumber(deploymentRolesContract)
-	if floorRole(c.Role) || pluginContract >= first || s.pluginRelaunchable {
+	if floorRole(c.Role) || pluginContract >= first {
 		return false
 	}
-	const remedy = "this daemon relaunches onto no plugin until runtime.kubernetes.plugins names one"
+	remedy := "this daemon relaunches onto no plugin until runtime.kubernetes.plugins names one"
+	if s.pluginRelaunchable {
+		remedy = "this process must register with a plugin that reads that role: the claim's next launch installs one, and nothing else is asked of this process"
+	}
 	s.log.Warn("api: refused the registration of a role outside Legion's six from a plugin below "+
 		"the contract that reads such a role", "claim", c.Token, "role", c.Role,
 		"generation", launch.Generation, "pluginContract", pluginContract, "contract", first,
@@ -221,7 +168,7 @@ func (s *server) promptAgentsList() []string {
 
 func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 	var req claim.ReadyRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
+	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret},
 	) || !s.requireGeneration(w, r, req.Generation) {
 		return
@@ -229,9 +176,6 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 	m, _, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-		return
-	}
-	if s.refuseIfStaleClaim(w, r, m.Claim()) {
 		return
 	}
 	ctx, decided := s.decision(r, req.ClaimToken)
@@ -289,7 +233,7 @@ func (s *server) capabilityReport(c supervise.Claim, req claim.ReadyRequest) cap
 
 func (s *server) exit(w http.ResponseWriter, r *http.Request) {
 	var req claim.ExitRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
+	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret},
 		field{"reason", req.Reason},
 	) || !s.requireGeneration(w, r, req.Generation) {
@@ -298,9 +242,6 @@ func (s *server) exit(w http.ResponseWriter, r *http.Request) {
 	m, _, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-		return
-	}
-	if s.refuseIfStaleClaim(w, r, m.Claim()) {
 		return
 	}
 	ctx, decided := s.decision(r, req.ClaimToken)
@@ -317,7 +258,7 @@ func (s *server) exit(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 	var req claim.TurnOutcomeRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireGeneration(w, r, req.Generation) {
+	if !s.readBody(w, r, &req, nil) || !s.requireGeneration(w, r, req.Generation) {
 		return
 	}
 	if req.Sequence == 0 {
@@ -438,15 +379,12 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 		s.refuseReportClaim(w, r, caller.ClaimToken, caller.Secret)
 		return "", nil, false
 	}
-	if s.refuseIfStaleClaim(w, r, m.Claim()) {
-		return "", nil, false
-	}
 	return caller.ClaimToken, m, true
 }
 
 func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	var req claim.ActivityRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) {
+	if !s.readBody(w, r, &req, nil) {
 		return
 	}
 	if !s.requireFields(w, r,
@@ -460,13 +398,10 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusBadRequest, "activity.at is required")
 		return
 	}
-	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
+	_, held, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
 		reason := s.refuseReportClaim(w, r, req.ClaimToken, req.Secret)
 		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", reason)
-		return
-	}
-	if s.refuseIfStaleClaim(w, r, m.Claim()) {
 		return
 	}
 	if s.claimActivity == nil {
@@ -592,52 +527,9 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 	return true
 }
 
-func (s *server) staleClaim(c supervise.Claim) (int, bool) {
-	if c.State == supervise.StateWorking {
-		return c.PluginContract, false
-	}
-	return c.PluginContract, supervise.StaleRefusesCalls(c, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
-}
-
 func (s *server) logStaleRefusal(r *http.Request, identityKey, identityValue string, got int) {
 	s.log.Warn("api: refused a call from a process on another plugin contract",
 		"route", r.URL.Path, identityKey, identityValue, "pluginContract", got, "daemonApiVersion", DaemonAPIVersion())
-}
-
-func (s *server) refuseIfStaleClaim(w http.ResponseWriter, r *http.Request, c supervise.Claim) bool {
-	got, stale := s.staleClaim(c)
-	if !stale {
-		return false
-	}
-	s.logStaleRefusal(r, "claim", string(c.Token), got)
-	refusal := claim.StalePluginContract(got, DaemonAPIVersion())
-	s.writeAnswer(w, r, AnswerRefusal, refusal.Status, refusal)
-	return true
-}
-
-func (s *server) refuseIfStaleClaimFailure(w http.ResponseWriter, r *http.Request, c supervise.Claim) bool {
-	got, stale := s.staleClaim(c)
-	if !stale {
-		return false
-	}
-	s.logStaleRefusal(r, "claim", string(c.Token), got)
-	s.writeFailure(w, r, http.StatusConflict, "STALE_PLUGIN_CONTRACT", claim.StalePluginContract(got, DaemonAPIVersion()).Message)
-	return true
-}
-
-func (s *server) claimSecretCheck(w http.ResponseWriter, r *http.Request, body []byte) bool {
-	var id struct {
-		ClaimToken claim.Token `json:"claimToken"`
-		Secret     string      `json:"secret"`
-	}
-	if json.Unmarshal(body, &id) != nil || id.ClaimToken == "" || id.Secret == "" {
-		return false
-	}
-	m, _, ok := s.authenticated(id.ClaimToken, id.Secret)
-	if !ok {
-		return false
-	}
-	return s.refuseIfStaleClaim(w, r, m.Claim())
 }
 
 type field struct{ name, value string }

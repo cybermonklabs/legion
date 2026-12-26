@@ -388,7 +388,6 @@ type Deps struct {
 	WorkerRelease           string
 	ControllerSessionMaxAge time.Duration
 	WakePace                WakePace
-	RefreshGate             RefreshAdmitter
 	PodStarts               *PodStarts
 	PhaseRole               func(ctx context.Context, issue string) (claim.Role, error)
 	WaitsOnChildren         func(ctx context.Context, c Claim) (bool, error)
@@ -399,7 +398,7 @@ type Deps struct {
 	DeliveryWaits           func(c Claim, reviews bool, source string) error
 	DeliveryHoldEnds        func(c Claim, source string)
 	ReviewHead              func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
-	FirstMessageKeepEnds    func(ctx context.Context, c Claim) (time.Time, error)
+	FirstMessageHeld        func(ctx context.Context, c Claim) (bool, error)
 	StepStands              func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	WaitHolds               func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	WaitTaskCurrent         func(ctx context.Context, c Claim, id string) (bool, error)
@@ -553,7 +552,6 @@ type Machine struct {
 	reviewRaising         bool
 	reviewRaisedFor       reviewAt
 	reviewRefused         string
-	refreshCredit         *RefreshCredit
 	committing            rolePhase
 	refusedEarlierRelease uint64
 	outstanding           *awaitedPrompt
@@ -574,7 +572,6 @@ type Machine struct {
 	askFirst              bool
 	unansweredAsks        int
 	staleRelaunch         *string
-	floorHeld             string
 	turnRepoint           *runtime.Observation
 	busyTurn              bool
 	turnsDelivery         string
@@ -628,12 +625,6 @@ type Machine struct {
 	deciding              Event
 	section               string
 	launchWritten         chan struct{}
-	answering             *answering
-}
-
-type answering struct {
-	answer  chan error
-	written chan struct{}
 }
 
 type sending struct {
@@ -734,9 +725,6 @@ func (m *Machine) build(c Claim, event string) {
 	if pendingID(c.Pending) != m.staleHeldDelivery {
 		m.staleHeldDelivery = ""
 	}
-	if pendingID(c.Pending) != m.floorHeld {
-		m.floorHeld = ""
-	}
 	m.admitted.Store(nil)
 	m.endRetires = endRetiresOf(c)
 	m.restoredDoubt = restoredDoubt{}
@@ -770,7 +758,7 @@ func endRetiresOf(c Claim) string {
 }
 
 func (m *Machine) Handle(ctx context.Context, ev Event) error {
-	return m.handle(ctx, ev, nil, nil, nil)
+	return m.handle(ctx, ev, nil, nil)
 }
 
 type TurnOutcomeAnswer struct {
@@ -788,7 +776,7 @@ func (m *Machine) HandleTurnOutcome(ctx context.Context, r RequestTurnOutcome) (
 		}
 		answer = TurnOutcomeAnswer{RefusedRun: c.RefusedRun(), Failed: m.turnOutcomeFailed}
 		m.turnOutcomeFailed = false
-	}, nil, nil)
+	}, nil)
 	if m.turnOutcomeDecided != nil {
 		m.turnOutcomeDecided()
 	}
@@ -797,38 +785,8 @@ func (m *Machine) HandleTurnOutcome(ctx context.Context, r RequestTurnOutcome) (
 
 func (m *Machine) HandleStart(ctx context.Context, ev Event) (launched <-chan struct{}, done <-chan error) {
 	written, answer := make(chan struct{}), make(chan error, 1)
-	go func() { answer <- m.handle(ctx, ev, nil, written, nil) }()
+	go func() { answer <- m.handle(ctx, ev, nil, written) }()
 	return written, answer
-}
-
-func (m *Machine) HandleAnswering(ctx context.Context, ev Event) (answered <-chan error, written func(), done <-chan error) {
-	a := &answering{answer: make(chan error, 1), written: make(chan struct{})}
-	answer := make(chan error, 1)
-	go func() { answer <- m.handle(ctx, ev, nil, nil, a) }()
-	return a.answer, sync.OnceFunc(func() { close(a.written) }), answer
-}
-
-const earlyAnswerWait = 5 * time.Second
-
-func (m *Machine) answerEarly(ctx context.Context, err error) {
-	a := m.answering
-	if a == nil {
-		return
-	}
-	m.answering = nil
-	a.answer <- err
-	m.awaitWritten(ctx, a)
-}
-
-func (m *Machine) awaitWritten(ctx context.Context, a *answering) {
-	bound := make(chan struct{})
-	timer := m.deps.Clock.AfterFunc(earlyAnswerWait, func() { close(bound) })
-	defer timer.Stop()
-	select {
-	case <-a.written:
-	case <-bound:
-	case <-ctx.Done():
-	}
 }
 
 func askedByHolder(ev Event) bool {
@@ -844,7 +802,7 @@ func askedByHolder(ev Event) bool {
 	return by == AskedByOperator || by == AskedByController
 }
 
-func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched chan struct{}, answered *answering) (err error) {
+func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched chan struct{}) (err error) {
 	if m.evicted.Load() {
 		return ErrEvicted
 	}
@@ -888,11 +846,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	m.launchWritten = launched
 	defer func() { m.launchWritten = nil }()
-	m.answering = answered
-	defer func() { m.answering = nil }()
-	if stale, ok := ev.(StalePlugin); ok && stale.Credit != nil {
-		defer m.settleUntakenCredit(stale.Credit)
-	}
 	if carried := carriedPlace(ev); carried != nil {
 		defer m.leaveUntaken(carried)
 	}
@@ -1428,7 +1381,7 @@ func (m *Machine) unlock() {
 	}
 	m.armWindowEnd()
 	m.armRestoredResult()
-	m.endRefreshLane()
+	m.dropPluginIntent()
 	m.endPodPark()
 	m.endPodLoad()
 	m.endLoggedWake()
@@ -1808,10 +1761,10 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 	gate func(context.Context) (bool, error)) error {
 	again := func(ctx context.Context) error { return m.launchGated(ctx, charged, exempt, false, nil, cause, gate) }
 	if err := m.checkLaunch(ctx); err != nil {
-		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), again, err)
+		return m.relaunchRefused(ctx, again, err)
 	}
 	m.launchCheckWaiting = false
-	if left, err := m.startLeftWhileParked(ctx, m.pluginRelaunch.waitsUnder(), again); left {
+	if left, err := m.startLeftWhileParked(ctx, again); left {
 		return err
 	}
 	if until, full := m.launchFailuresFull(); full {
@@ -1827,7 +1780,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 	}, again)
 }
 
-func (m *Machine) startLeftWhileParked(ctx context.Context, kind WakeKind, again func(context.Context) error) (bool, error) {
+func (m *Machine) startLeftWhileParked(ctx context.Context, again func(context.Context) error) (bool, error) {
 	if m.claim.Locator != nil || (m.claim.State != StateLaunching && !m.bootRelaunchOwed) {
 		return false, nil
 	}
@@ -1838,7 +1791,7 @@ func (m *Machine) startLeftWhileParked(ctx context.Context, kind WakeKind, again
 	case errors.Is(err, ErrStartLeft):
 		holds, read := m.pendingWorkHolds(ctx)
 		if read != nil {
-			return true, m.startReadFailed(ctx, kind, again, "supervise: the read of whether the task the claim holds is still its work failed, where the launch it waited for is of work its issue has left; trying the launch again at the probe interval", start, read)
+			return true, m.startReadFailed(ctx, again, "supervise: the read of whether the task the claim holds is still its work failed, where the launch it waited for is of work its issue has left; trying the launch again at the probe interval", start, read)
 		}
 		if holds {
 			p := m.claim.Pending
@@ -1848,13 +1801,13 @@ func (m *Machine) startLeftWhileParked(ctx context.Context, kind WakeKind, again
 		}
 		return true, m.startLeft(ctx, err)
 	default:
-		return true, m.startReadFailed(ctx, kind, again, "supervise: the read of the phase of the start this launch waited for failed; trying the launch again at the probe interval", start, err)
+		return true, m.startReadFailed(ctx, again, "supervise: the read of the phase of the start this launch waited for failed; trying the launch again at the probe interval", start, err)
 	}
 }
 
-func (m *Machine) startReadFailed(ctx context.Context, kind WakeKind, again func(context.Context) error, line string, start StartWork, err error) error {
+func (m *Machine) startReadFailed(ctx context.Context, again func(context.Context) error, line string, start StartWork, err error) error {
 	m.log.Warn(line, "phase", string(start.Phase), "generation", start.Generation, "error", err)
-	return m.retryLaunchAtProbe(ctx, kind, again, err)
+	return m.retryLaunchAtProbe(ctx, again, err)
 }
 
 func (m *Machine) pendingWorkHolds(ctx context.Context) (bool, error) {
@@ -1900,14 +1853,10 @@ var ErrNoReviewPullRequest = errors.New("a reviewer reviews only commits the rec
 var ErrReviewPullRequestWaits = fmt.Errorf("the reviewer waits for a recorded pull request: %w", ErrLaunchWaits)
 
 func (m *Machine) firstMessageWaits(ctx context.Context) (bool, error) {
-	if m.deps.FirstMessageKeepEnds == nil {
+	if m.deps.FirstMessageHeld == nil {
 		return false, nil
 	}
-	ends, err := m.deps.FirstMessageKeepEnds(ctx, m.current())
-	if err != nil || ends.IsZero() {
-		return false, err
-	}
-	return m.deps.Clock.Now().Before(ends), nil
+	return m.deps.FirstMessageHeld(ctx, m.current())
 }
 
 func (m *Machine) reviewRefusal(ctx context.Context, err error) error {
@@ -1953,7 +1902,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				return err
 			}
 			if l.charged {
-				if left, err := m.startLeftWhileParked(ctx, l.intent.waitsUnder(), m.launchFromTop(l)); left {
+				if left, err := m.startLeftWhileParked(ctx, m.launchFromTop(l)); left {
 					return err
 				}
 			}
@@ -1984,7 +1933,8 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.previous = nil
 			m.stopUnconfirmed = false
 			m.credentialSince = time.Time{}
-			m.claim.Locator, m.claim.Start = &loc, StartWork{}
+			m.claim.Locator = &loc
+			m.claim.Start = StartWork{MinPluginContract: m.claim.Start.MinPluginContract}
 			m.claim.WorkingRepository = m.workingRepository(starting, loc, specRepository)
 			profile := m.launchProfiles.Load()
 			m.claim.LaunchProfile = profile.profile
@@ -2157,7 +2107,7 @@ func (m *Machine) relaunchAtProbe(l launchTry) {
 }
 
 func (m *Machine) relaunchAfter(l launchTry, delay time.Duration) {
-	m.relaunchLater(delay, l.intent.waitsUnder(), m.launchFromTop(l))
+	m.relaunchLater(delay, m.launchFromTop(l))
 }
 
 func (m *Machine) launchFromTop(l launchTry) func(context.Context) error {
@@ -2253,7 +2203,7 @@ func (m *Machine) startWaitsForStore(ctx context.Context, cause error, charged, 
 	m.logFarSideError(ctx, slog.LevelError, "supervise: the session store could not answer this start; trying it again every minute, charging nothing",
 		err, "generation", m.claim.Generation, "retry", sessionStoreRetry)
 	m.tellStoreFault(cause)
-	m.relaunchLater(sessionStoreRetry, WakeLaunch, func(ctx context.Context) error {
+	m.relaunchLater(sessionStoreRetry, func(ctx context.Context) error {
 		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
 	})
 	return errors.Join(err, m.persist(ctx))
@@ -2263,7 +2213,7 @@ func (m *Machine) startWaitsForRelease(ctx context.Context, cause error, charged
 	stopped := m.stopPrevious(ctx)
 	m.log.Info("supervise: the project release holds every pod of the project; this start charges nothing and waits",
 		"generation", m.claim.Generation, "retry", m.deps.Timeouts.Probe, "error", errors.Join(cause, stopped))
-	m.relaunchLater(m.deps.Timeouts.Probe, WakeLaunch, func(ctx context.Context) error {
+	m.relaunchLater(m.deps.Timeouts.Probe, func(ctx context.Context) error {
 		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
 	})
 	if failed := errors.Join(stopped, m.persist(ctx)); failed != nil {
@@ -2281,7 +2231,7 @@ func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charge
 	if !waiting {
 		m.log.Warn(podRoundWaitLine, "generation", m.claim.Generation, "retry", podRoundRetry, "error", err)
 	}
-	m.relaunchLater(podRoundRetry, WakeLaunch, func(ctx context.Context) error {
+	m.relaunchLater(podRoundRetry, func(ctx context.Context) error {
 		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
 	})
 	m.podRoundWaiting = true
@@ -2327,7 +2277,7 @@ func (m *Machine) credentialRetry(ctx, starting context.Context, l launchTry, an
 		m.logFarSideError(ctx, slog.LevelWarn, credentialWaitLine, report, "generation", m.claim.Generation, "retryAfter", delay, "waits", waits)
 		m.credentialWaits = waits
 	}
-	m.relaunchLater(delay, WakeLaunch, func(ctx context.Context) error {
+	m.relaunchLater(delay, func(ctx context.Context) error {
 		return m.launchAfter(ctx, l.charged, l.exempt, false, nil, noEnd)
 	})
 	return errors.Join(stopped, m.persist(starting))
@@ -3551,7 +3501,13 @@ func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
 		c.TerminalCapabilityHash, c.TerminalCapabilityGeneration, changed = nil, 0, true
 	}
 	if c.Locator != nil && c.Start != (StartWork{}) {
-		c.Start, changed = StartWork{}, true
+		start := StartWork{}
+		if Unregistered(c.State) || c.State == StateRegistered {
+			start.MinPluginContract = c.Start.MinPluginContract
+		}
+		if start != c.Start {
+			c.Start, changed = start, true
+		}
 	}
 	if c.Locator == nil {
 		if c.DeathCharged {
@@ -3658,6 +3614,8 @@ func claimOf(ev Event) claim.Token {
 	case Timer:
 		return ev.Claim
 	case StalePlugin:
+		return ev.Claim
+	case StaleTask:
 		return ev.Claim
 	case RecordedDeath:
 		return ev.Claim

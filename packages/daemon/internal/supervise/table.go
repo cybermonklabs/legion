@@ -130,7 +130,11 @@ type Timer struct {
 type StalePlugin struct {
 	Claim   claim.Token
 	Trigger string
-	Credit  *RefreshCredit
+}
+
+type StaleTask struct {
+	Claim      claim.Token
+	Generation uint64
 }
 
 type RecordedDeath struct {
@@ -405,6 +409,7 @@ func (PromptAcked) isEvent()           {}
 func (PromptRefused) isEvent()         {}
 func (Timer) isEvent()                 {}
 func (StalePlugin) isEvent()           {}
+func (StaleTask) isEvent()             {}
 func (RecordedDeath) isEvent()         {}
 func (StallBackstop) isEvent()         {}
 func (ReviewHeadMoved) isEvent()       {}
@@ -485,6 +490,7 @@ const (
 	onCompactEnded eventKind = "compact_ended"
 
 	onStalePlugin   eventKind = "stale_plugin"
+	onStaleTask     eventKind = "stale_task"
 	onRecordedDeath eventKind = "recorded_death"
 	onStallBackstop eventKind = "stall_backstop"
 	onReviewHead    eventKind = "review_head_moved"
@@ -536,6 +542,8 @@ func kindOf(ev Event) eventKind {
 		return timerPrefix + eventKind(ev.Kind)
 	case StalePlugin:
 		return onStalePlugin
+	case StaleTask:
+		return onStaleTask
 	case RecordedDeath:
 		return onRecordedDeath
 	case StallBackstop:
@@ -825,6 +833,12 @@ func fillTable(t *builder) {
 		[]ClaimState{StateLaunching, StateFailed}, StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onStalePlugin, "a claim still launching is left to its registration, which decides it the moment it arrives",
 		StateQueued, StateLaunching, StateShimConnected, StateFailed)
+
+	t.row(onStaleTask, "a task waits for a claim on another plugin contract: relaunch it onto the current one, whose ready sends the task", relaunchForStaleTask,
+		[]ClaimState{StateLaunching, StateFailed, StateQueued}, prompted...)
+	t.ignore(onStaleTask, "the claim is in a turn; the end of that turn sends the task again, which raises the relaunch again", StateWorking)
+	t.ignore(onStaleTask, "a launch is under way or none is made, and the process it starts speaks this daemon's contract", unready...)
+	t.ignore(onStaleTask, noProcess, gone...)
 
 	t.row(onRecordedDeath, "the record says the process's end is decided: raise again the relaunch the end raised", relaunchRecordedDeath,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, live...)
@@ -1566,7 +1580,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 func (m *Machine) afterTurn(ctx context.Context) error {
 	if held := m.staleRelaunch; held != nil {
 		m.staleRelaunch = nil
-		if err := m.refreshPlugin(ctx, *held, nil); err != nil {
+		if err := m.refreshPlugin(ctx, *held); err != nil {
 			return err
 		}
 	}
@@ -1924,9 +1938,6 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	m.claim.AgentResumeGeneration = 0
 	m.claim.CapabilityHash = bytes.Clone(r.CapabilityHash)
 	m.claim.PluginContract = r.PluginContract
-	if r.PluginContract == m.deps.PluginContract {
-		m.claim.PluginRelaunchFor = 0
-	}
 	m.claim.State = StateRegistered
 	m.disarm(TimerBoot)
 	m.armRegistration()
@@ -1934,8 +1945,10 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	m.registered(ctx)
-	if err := m.staleRegistration(ctx, r.PluginContract); err != nil {
-		return err
+	if r.PluginContract == m.deps.PluginContract {
+		if err := m.endCurrentPluginRound(ctx); err != nil {
+			return err
+		}
 	}
 	return m.ensureEnrolled(ctx)
 }
@@ -1951,17 +1964,21 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 	m.claim.SessionFile = r.SessionFile
 	m.claim.CapabilityHash = bytes.Clone(r.CapabilityHash)
 	m.claim.PluginContract = r.PluginContract
-	if r.PluginContract == m.deps.PluginContract {
-		m.claim.PluginRelaunchFor = 0
-	}
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
 	m.registered(ctx)
-	return m.staleRegistration(ctx, r.PluginContract)
+	if r.PluginContract == m.deps.PluginContract {
+		return m.endCurrentPluginRound(ctx)
+	}
+	return nil
 }
 
 func ready(m *Machine, ctx context.Context, _ Event) error {
+	if !m.claim.NeedsPluginContract(m.claim.PluginContractFloor()) {
+		m.claim.PluginRelaunchFor = 0
+	}
+	m.claim.Start.MinPluginContract = 0
 	m.keptPlace = wakepace.KeptPlace{}
 	m.claim.WakePlace = nil
 	m.claim.State = StateReady

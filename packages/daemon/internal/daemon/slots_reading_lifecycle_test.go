@@ -68,7 +68,7 @@ func (r *onItsWayRig) machine(role claim.Role, state supervise.ClaimState, shape
 		st: &onItsWayStore{Store: r.st}}
 	m.rt.Now = m.clock.Now
 	m.deps = supervise.Deps{Runtime: m.rt, Conns: fake.NewConns(), Store: m.st, Specs: outboxSpecs{}, Clock: m.clock,
-		Log: quietLogger(), PluginContract: 24, PluginRelaunchable: true, RefreshGate: supervise.NewRefreshGate(0),
+		Log: quietLogger(), PluginContract: 24, PluginRelaunchable: true,
 		ClaimActivity: r.st.ClaimActivity,
 		Limits:        supervise.Limits{LaunchFailures: 6, PromptFailures: 3, PromptRetires: 3},
 		Timeouts: supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 2, RPC: time.Second,
@@ -200,15 +200,17 @@ func goneUnderReplacement(kind string, verdict runtime.ObservationKind) func(*on
 		if kind == "plugin" || kind == "reviewer" {
 			state = supervise.StateIdle
 		}
-		if kind == "registration" {
-			state = supervise.StateRegistered
-		}
 		if kind == "reviewer" {
 			role = claim.RoleReviewer
 		}
+		queued := r.before(150 * time.Minute)
 		h := r.machine(role, state, func(c *supervise.Claim) {
 			if kind == "plugin" {
 				c.PluginContract = 23
+				c.Pending = &supervise.Delivery{
+					ID: "outbox:marked-work", Task: "continue the plan", Generation: c.Generation,
+					QueuedAt: queued, MinPluginContract: 24,
+				}
 			}
 		})
 		raised := h.clock.Now()
@@ -221,10 +223,8 @@ func goneUnderReplacement(kind string, verdict runtime.ObservationKind) func(*on
 				Deadline: c.Step.LastStep().Add(time.Minute), Step: c.Step})
 		case "plugin":
 			h.handle(supervise.StalePlugin{Claim: c.Token, Trigger: "sweep"})
-		case "registration":
-			if err := h.m.Handle(r.ctx, supervise.RequestRegister{Claim: c.Token, Generation: c.Generation,
-				Session: c.Session, SessionFile: c.SessionFile, PluginContract: 23}); err == nil {
-				r.t.Fatal("the stale registration was not refused")
+			if wake := h.m.View().WakeWaiting; wake == nil || wake.Kind != supervise.WakePluginRefresh {
+				r.t.Fatalf("the marked task's wake = %+v, want a parked plugin refresh", wake)
 			}
 		case "reviewer":
 			h.handle(supervise.ReviewHeadMoved{Claim: c.Token, Generation: c.Generation, Head: "new-head"})
@@ -235,6 +235,15 @@ func goneUnderReplacement(kind string, verdict runtime.ObservationKind) func(*on
 		h.clock.advance(time.Minute)
 		h.observe(verdict, nil)
 		h.parked()
+		if kind == "plugin" {
+			stored, found, err := r.st.ReadClaim(r.ctx, c.Token)
+			r.must("the plugin refresh's stored process end and launch time", err)
+			if !found || stored.ProcessEndedAt().IsZero() || !stored.OwedStartSince().Equal(raised) {
+				r.t.Fatalf("the reports lost the refresh's original raise: ended %v, owed since %v, want %v",
+					stored.ProcessEndedAt(), stored.OwedStartSince(), raised)
+			}
+			return "working", queued
+		}
 		return "working", raised
 	}
 }

@@ -81,7 +81,7 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 		return m.launchAfter(ctx, false, false, false, place, ending)
 	}
 	if err := m.checkLaunch(ctx); err != nil {
-		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), func(ctx context.Context) error {
+		return m.relaunchRefused(ctx, func(ctx context.Context) error {
 			return m.relaunchAfterFailure(ctx, o, ending, nil)
 		}, err)
 	}
@@ -187,7 +187,7 @@ func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, ca
 		"limit", m.deps.Limits.LaunchFailures, "window", launchFailureWindow, "until", until,
 		"cause", m.claim.lastLaunchFailureCause(), "pendingCause", string(m.claim.PendingCause),
 		"launchFailures", m.claim.Budgets.LaunchFailures)
-	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, func(ctx context.Context) error {
+	m.relaunchLater(until.Sub(m.deps.Clock.Now()), func(ctx context.Context) error {
 		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
 	})
 	m.relaunch.until = until

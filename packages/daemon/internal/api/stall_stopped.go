@@ -33,7 +33,7 @@ const stallStoppedSource = "stall-stopped"
 
 func (s *server) stallStopped(w http.ResponseWriter, r *http.Request) {
 	var req StallStoppedRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
+	if !s.readBody(w, r, &req, nil) || !s.requireFailureFields(w, r,
 		field{"grantId", req.GrantID}, field{"toolCallId", req.ToolCallID}, field{"tool", req.Tool}, field{"stop", req.Stop}) {
 		return
 	}

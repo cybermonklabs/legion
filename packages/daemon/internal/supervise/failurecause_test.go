@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
@@ -97,33 +96,6 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			detail:  "launch failures ran out",
 			budgets: Budgets{LaunchFailures: limit},
 		}, {
-			name: "a relaunch onto the daemon's own plugin contract that runs out",
-			drive: func(t *testing.T) (*harness, time.Time) {
-				h := newHarness(t)
-				h.launch()
-				h.m.deps.PluginRelaunchable = true
-				register := func() {
-					t.Helper()
-					err := h.handle(RequestRegister{
-						Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-						CapabilityHash: []byte("capability"), PluginContract: 1,
-					})
-					var refusal claim.Refusal
-					if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(1, h.deps.PluginContract) {
-						t.Fatalf("the stale registration returned %v, want the refusal naming both contracts", err)
-					}
-				}
-				for range limit {
-					register()
-				}
-				at := h.clock.Now()
-				register()
-				return h, at
-			},
-			cause:   CauseStalePlugin,
-			detail:  "launch failures ran out",
-			budgets: Budgets{LaunchFailures: limit},
-		}, {
 			name: "prompt retirements that run out",
 			drive: func(t *testing.T) (*harness, time.Time) {
 				h := newHarness(t)
@@ -191,6 +163,17 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			drive: func(t *testing.T) *harness {
 				h := newHarness(t)
 				h.ended()
+				return h
+			},
+		}, {
+			name: "an attempt that registers below the contract its work requires",
+			drive: func(t *testing.T) *harness {
+				h := newHarness(t)
+				h.must(RequestSpawn{Claim: h.token, Start: StartWork{MinPluginContract: h.deps.PluginContract}})
+				h.connect()
+				h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
+					SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 1})
+				h.wantState(StateRegistered)
 				return h
 			},
 		}, {

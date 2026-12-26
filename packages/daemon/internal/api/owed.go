@@ -29,7 +29,7 @@ type OwedResponse struct {
 
 func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	var req OwedRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
+	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret},
 	) {
 		return
@@ -96,9 +96,6 @@ func (s *server) askingClaim(w http.ResponseWriter, r *http.Request, token claim
 	}
 	if c.Session != "" && !c.HoldsSession(session) {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-		return nil, supervise.Claim{}, false
-	}
-	if s.refuseIfStaleClaim(w, r, c) {
 		return nil, supervise.Claim{}, false
 	}
 	return m, c, true

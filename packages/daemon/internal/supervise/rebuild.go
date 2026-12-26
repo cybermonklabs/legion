@@ -210,7 +210,7 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 		}
 	}
 	if row.UnfinishedLaunch() && !m.bootReleaseRefused {
-		m.relaunchLater(m.deps.Timeouts.Probe, WakeLaunch, m.launchFromTop(launchTry{}))
+		m.relaunchLater(m.deps.Timeouts.Probe, m.launchFromTop(launchTry{}))
 		m.publish()
 	}
 }

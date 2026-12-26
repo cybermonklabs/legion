@@ -279,15 +279,14 @@ func checkerRegistered(t *testing.T, h *harness, contract int) (claim.Token, *ht
 	}, nil)
 }
 
-func TestARelaunchableCheckerOnAnOlderPluginIsAnsweredByItsMachine(t *testing.T) {
+func TestARelaunchableCheckerOnAnOlderPluginIsRefusedWithoutAReplacement(t *testing.T) {
 	t.Parallel()
 	contract := entryNumber(deploymentRolesContract) - 1
 	h := newHarnessDeps(t, true)
 	token, answer := checkerRegistered(t, h, contract)
-	wantRefusal(t, answer, http.StatusConflict, claim.StalePluginContract(contract, DaemonAPIVersion()).Message)
-	if stored := h.stored(token); stored.PluginContract != contract {
-		t.Errorf("the claim records the plugin contract %d, want %d: its machine records the registration "+
-			"before it refuses it", stored.PluginContract, contract)
+	wantRoleContractRefusal(t, answer, "checker", contract, entryNumber(deploymentRolesContract), "must register")
+	if stored := h.stored(token); stored.Session != "" || stored.PluginContract != 0 || stored.Generation != 1 {
+		t.Fatalf("the unsupported role's registration changed its claim: %+v", stored)
 	}
 }
 

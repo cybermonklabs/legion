@@ -570,11 +570,11 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 	if err != nil || session == "" {
 		return false, err
 	}
-	of, from, named := "", claim.Role(""), claim.Token("")
-	if record.NoticePerClaim(notice.Kind) {
-		of, from, named = issue, notice.Role, notice.Claim
+	of := ""
+	if notice.Kind == record.TreeStalledNotice {
+		of = issue
 	}
-	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, notice.Kind, of, from, named)
+	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, notice.Kind, of)
 	if err != nil || pending {
 		return false, err
 	}
@@ -585,11 +585,6 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 		return false, err
 	}
 	return true, nil
-}
-
-func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string) error {
-	_, err := a.wakeController(ctx, tx, notice, issue, a.now())
-	return err
 }
 
 func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, observedStatus, source string) error {

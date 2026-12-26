@@ -2164,12 +2164,11 @@ Closing the terminal leaves the project without one, and the daemon logs
    The issue's next pod, made after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or by an update round that drift of a kind that breaks opens, runs the new image, and each agent comes back on it in its own session.
    A release whose daemon can no longer serve an older pod raises the floor, and the round
    that the floor opens replaces each pod below it (`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md` in the repository,
-   "Pinning a release that drops what a running pod still uses"). At a release that moves the
-   daemon API contract, the daemon moves its own controller (`controller: daemon`) for you where it
-   knows a plugin pair to install: it relaunches the controller at once onto the release's plugins,
-   and that relaunch replaces the controller's pod when the pod runs another image. `legion config
-   check` prints the gap that leaves it relaunching none. To install the release's plugins in a
-   long-running agent, stop its claim between its turns and retry it:
+   "Pinning a release that drops what a running pod still uses").
+   A new plugin contract does not restart an adopted agent, including the daemon-managed controller.
+   Ordinary tasks go to the existing session. A task can replace the process only when that task requires a higher plugin contract than the process registered.
+   `legion config check` prints when there is no plugin source for a replacement.
+   To request a replacement yourself, stop and retry the claim. Let the agent push its work before stopping it.
 
    ```sh
    legion claims list  --config legion.yaml --operator-token-file operator-token
@@ -2186,7 +2185,6 @@ Closing the terminal leaves the project without one, and the daemon logs
    reaches it is refused with a line naming the bound, and the daemon goes on with what it began
    under its own deadlines. The retried agent continues the same conversation. It comes back in
    the issue's pod where that pod is still there, with the workspace as the issue's roles left it.
-   Let the agent push before you stop it.
 
    The daemon keeps every role of an open issue live and idle between phases and while the root
    waits on a person.
@@ -2476,24 +2474,17 @@ Closing the terminal leaves the project without one, and the daemon logs
   to be installed on, one line each with why (`webhook App missing on <repo>: <reason>`), or say
   `none` ([The project's repositories](#the-projects-repositories)).
 
-  The `wakes waiting` line appears only while the daemon's pacing is holding a wake
-  (`worker_wakes_per_minute`, above): how many wait, and
-  each by claim token with the kind of wake it is — `launch`, a role process about to start;
-  `plugin-refresh`, the relaunch of a session whose plugin speaks an earlier daemon contract, which
-  the daemon replaces at that one wake and asks nothing of first; `catch-up`, the notice a start
-  writes to an architect that is already running — and the
-  pacing's estimate, at the read, of the moment it lets that wake out, by its place in the queues
-  (`wakes waiting: 2 —
-  legion-widgets-widgets-12-implementer launch due 2026-10-03T09:13:08Z; …`). A waiting wake
-  holds a place and no moment of its own. A change to the queues or to the pace can move that
-  moment earlier or later, so two reads can name two moments: for example, a wake ahead of it in
-  its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
-  moves it later. A returned kept place can also move the estimate. A controller's or operator's
-  stop/retry or fresh-session keeps a restarted launch ahead of later joins of its queue.
-  Nothing else waits outside a restart, a re-admission or a stale-plugin wave, which is why an
-  ordinary read has no such line.
-  It is what says whether a wave is still going out, and the latest `due` of its paced wakes is
-  the pacing's estimate of when the last of that wave goes.
+  The `wakes waiting` line appears only while the daemon's pacing is holding a wake (`worker_wakes_per_minute`, above).
+  With no rate set, no wake waits in the pacing and the line is absent.
+  The line identifies each claim and its wake: `launch` starts a process; `plugin-refresh` relaunches a process onto the current plugin because its waiting task needs a newer plugin contract than the process registered; `catch-up` tells an architect that already runs about new work.
+  A release alone does not restart existing processes. Before it relaunches a process for a newer plugin contract, the daemon waits for a running turn to end and checks again that the task still waits.
+  The controller is exempt from the pacing.
+  The line gives the pacing's estimate, at the read, of the moment it lets that wake out, by its place in the queues (`wakes waiting: 2 — legion-widgets-widgets-12-implementer launch due 2026-10-03T09:13:08Z; …`).
+  A waiting wake holds a place and no moment of its own.
+  A change to the queues or to the pace can move that moment earlier or later, so two reads can name two moments: for example, a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it moves it later.
+  A returned kept place can also move the estimate.
+  A controller's or operator's stop/retry or fresh-session keeps a restarted launch ahead of later joins of its queue.
+  The latest `due` of the paced wakes is the pacing's estimate of when the last wake currently waiting goes.
   A launch the daemon holds out of the pacing because its claim's launches failed
   `launch_failure_limit` times within the hour is not on the line: it holds no place and takes no
   turn. Its claim's `wake` in `legion state --json` names it as `launch-held`, with `dueAt` the
@@ -2501,14 +2492,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   retry by a person or the controller (`legion claims retry`), or a person's re-admission of the
   issue, launches the claim sooner.
 
-  The plain line does not say how much of a stale-plugin wave is still to come, and the JSON body
-  does: `legion state --json | jq .claimsToRefresh` is how many sessions the lane still has to
-  relaunch onto this daemon's plugin.
-  The lane holds at most one minute of the pacing at a time, so its `plugin-refresh` wakes are the
-  share of that count the pacing holds now, not a second number beside it: a claim keeps its place
-  in the count until the wake it is reserved for has run.
-  It is 0 whenever no session is on an earlier plugin, which is every moment but the minutes
-  after a boot onto a new plugin contract.
+  `legion state --json | jq .claimsToRefresh` counts the claims whose waiting task needs a higher plugin contract than the claim registered, among claims whose process has reported ready (ready, idle or in a turn).
+  It leaves out claims in a pod update round and Claude Code roles in pods.
+  The count can include a claim that has no wake in `wakesWaiting`, for example while its current turn runs.
+  Zero does not mean every session is on the current plugin.
 
   The `consumer` lines are the lag of the daemon's durable consumers on the
   `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),

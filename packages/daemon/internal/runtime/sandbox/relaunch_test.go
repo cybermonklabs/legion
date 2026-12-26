@@ -460,7 +460,7 @@ func sandboxRelaunchMachine(t *testing.T, g *rig, spec runtime.SpawnSpec, c supe
 		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 1, PromptRetires: 1},
 		Timeouts: supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 1, RPC: time.Hour,
 			Probe: probe, Stop: time.Hour, LaunchBackoff: time.Millisecond},
-		PluginContract: 24, RefreshGate: supervise.NewRefreshGate(0),
+		PluginContract: 24,
 	}, c)
 	if err != nil {
 		t.Fatal(err)
@@ -2288,7 +2288,6 @@ func loggedSandboxMachine(
 			Boot: time.Hour, RegistrationIntervals: 1, RPC: time.Hour, Probe: time.Hour, Stop: time.Hour, LaunchBackoff: time.Millisecond,
 		},
 		PluginContract: 24,
-		RefreshGate:    supervise.NewRefreshGate(0),
 	}, c)
 	if err != nil {
 		t.Fatalf("new Machine: %v", err)

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -41,6 +42,7 @@ func newCloseNoticeRig(t *testing.T, cfg workflow.Config, members ...pathMember)
 	r.runner.handlers = []intake.Handler{r.engine, r.admission}
 	answers := &workflowRuntime{pool: r.pool, records: r.records}
 	r.sup.deps.LookHolds, r.sup.deps.RetroAfterCloseHolds = answers.lookHolds, answers.retroAfterCloseHolds
+	r.sup.deps.PluginContract = api.DaemonAPIVersion()
 	return r
 }
 

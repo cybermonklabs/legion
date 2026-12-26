@@ -352,7 +352,6 @@ func newOperatorDaemon(t *testing.T, options ...func(*api.Options)) *operatorDae
 			Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second, Probe: 30 * time.Second, Stop: 10 * time.Second, LaunchBackoff: time.Millisecond,
 		},
 		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	records := testpg.CloneStore(t, "legion_cmd_claims")
 	opts := api.Options{
@@ -748,7 +747,7 @@ func TestClaimsListPrintsOneLinePerClaim(t *testing.T) {
 	out := d.succeed(append([]string{"list"}, d.reach()...)...)
 
 	wantOperatorRequest(t, d.lastOperatorRequest(), http.MethodGet, "/legion/v1/operator/claims")
-	want := "legion-legion-legion-208-architect architect LEGION-208 running - 1 " + thisBinarysContract + " - - - -\n" +
+	want := "legion-legion-legion-208-architect architect LEGION-208 starting - 1 " + thisBinarysContract + " - - - -\n" +
 		"legion-legion-legion-209-implementer implementer LEGION-209 starting - 1 0 - - - -\n" +
 		podUpdateNotSwept + "\n"
 	if out != want {

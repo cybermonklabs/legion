@@ -43,7 +43,10 @@ type catchUpPacing struct {
 }
 
 func (p *catchUpPacing) hold(id int64, issue string) {
-	join := func(ctx context.Context) error { return p.join(ctx, id, issue) }
+	join := func(ctx context.Context) error {
+		_, err := p.join(ctx, id, issue)
+		return err
+	}
 	p.again("queue a held catch-up", id, issue, join(p.ctx), join)
 }
 
@@ -59,14 +62,14 @@ func (p *catchUpPacing) again(what string, id int64, issue string, err error, wr
 	go writeAgainUntilMade(p.ctx, retry, write, failed)
 }
 
-func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) error {
+func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) (bool, error) {
 	if p.pacer == nil {
 		return p.release(ctx, id, issue, record.CatchUpLetOut{At: p.now()})
 	}
 	p.mu.Lock()
 	if _, joining := p.places[id]; joining {
 		p.mu.Unlock()
-		return nil
+		return false, nil
 	}
 	if p.places == nil {
 		p.places = make(map[int64]*wakepace.Place)
@@ -84,7 +87,7 @@ func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) error 
 	if err != nil || !held || !joining {
 		delete(p.places, id)
 		p.mu.Unlock()
-		return err
+		return false, err
 	}
 	place := p.pacer.Join(wakepace.Second)
 	p.places[id] = place
@@ -102,12 +105,12 @@ func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) error 
 	if let, out := place.Bind(letOut); out {
 		letOut(let)
 	}
-	return nil
+	return true, nil
 }
 
 func (p *catchUpPacing) letOut(id int64, issue string, out record.CatchUpLetOut) {
 	release := func(ctx context.Context) error {
-		if err := p.release(ctx, id, issue, out); err != nil {
+		if _, err := p.release(ctx, id, issue, out); err != nil {
 			return err
 		}
 		p.drop([]int64{id})
@@ -116,16 +119,19 @@ func (p *catchUpPacing) letOut(id int64, issue string, out record.CatchUpLetOut)
 	p.again("let out a held catch-up", id, issue, release(p.ctx), release)
 }
 
-func (p *catchUpPacing) release(ctx context.Context, id int64, issue string, out record.CatchUpLetOut) error {
+func (p *catchUpPacing) release(ctx context.Context, id int64, issue string, out record.CatchUpLetOut) (bool, error) {
 	ctx, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), readyReleaseTimeout)
 	defer cancel()
-	return store.Transact(ctx, p.pool, func(ctx context.Context, tx pgx.Tx) error {
-		moved, err := record.ReleaseHeldCatchUp(ctx, tx, id, out)
+	var moved bool
+	err := store.Transact(ctx, p.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		moved, err = record.ReleaseHeldCatchUp(ctx, tx, id, out)
 		if moved && p.wake != nil {
 			pg.OnCommit(ctx, func() { p.wake(issue, record.OutboxKindNotice) })
 		}
 		return err
 	})
+	return moved && err == nil, err
 }
 
 func (p *catchUpPacing) drop(ids []int64) {
@@ -160,11 +166,23 @@ func (p *catchUpPacing) restore(ctx context.Context, records record.Store, proje
 		return err
 	}
 	for _, row := range rows {
-		if record.CatchUpIsHeld(row.NextAt) {
-			if err := p.join(ctx, row.ID, row.Issue); err != nil {
-				return fmt.Errorf("restore held catch-up %d: %w", row.ID, err)
-			}
+		if !record.CatchUpIsHeld(row.NextAt) {
+			continue
 		}
+		restored, err := p.join(ctx, row.ID, row.Issue)
+		if err != nil {
+			return fmt.Errorf("restore held catch-up %d: %w", row.ID, err)
+		}
+		if !restored {
+			continue
+		}
+		attrs := []any{"row", row.ID, "issue", row.Issue}
+		if payload, err := record.DecodeOutboxPayload(row); err != nil {
+			attrs = append(attrs, "payloadError", err.Error())
+		} else if notice, ok := payload.(record.Notice); ok {
+			attrs = append(attrs, "heldFrom", notice.PacedFrom)
+		}
+		p.log.Info("wake: restored a held catch-up into the pacing", attrs...)
 	}
 	return nil
 }

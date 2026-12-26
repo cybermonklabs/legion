@@ -1,0 +1,41 @@
+kind: Changed
+body: |-
+  The wake pacing is off unless `worker_wakes_per_minute` is set. A positive rate bounds the
+  wakes the daemon causes a minute. A project pause and resume work with no rate set, and the
+  resume releases held work at once. A deployment can set a rate before it resumes a large
+  project. Contract entry 20261226022500 (`pause-without-pacing`) records that change.
+
+  A new plugin contract alone restarts no session, the daemon-managed controller included.
+  Work that needs no newer plugin runs on the plugin its session registered, however old, and the
+  daemon accepts that session's registration and serves its calls on its recorded contract. Work
+  can carry a minimum plugin contract (`MinPluginContract`): the number of the daemon API contract
+  that first carries what the work needs. A production look's task carries the number of contract
+  entry 20261127185859 (`report-gives-its-look-id`), since only a plugin at that contract sends
+  the look id its report needs. When a session registered below its work's minimum, the daemon
+  relaunches it once onto the current plugin with that work, at the end of any turn it is in, and
+  the new process gets the work in the same prompt as the record of the relaunch. The work never
+  goes to the older plugin: where the daemon cannot install a plugin at the minimum, the work
+  stays owed and the session keeps running. A registration below the minimum is accepted, a
+  launch's included, and a relaunched process that still registers below it is not relaunched
+  again for that work: it logs `supervise: the pending task needs a newer plugin than this
+  session registered, and no relaunch of this daemon can bring one, so the task stays owed and is
+  not sent` with `pluginContract` and `required`, and the work stays owed. The boot and the sweep
+  relaunch only a ready session that holds such work, and `claimsToRefresh` counts those
+  sessions. The separate
+  stale-plugin refresh gate and its credits are removed. The relaunches are paced only where a
+  rate is set, and the controller is exempt. A daemon that cannot install a plugin at a ready
+  session's minimum, or whose relaunch onto its plugin already ran for that work, logs, at boot,
+  `supervise: the daemon cannot install a plugin that meets the claim's work` with `registered`
+  and `required`, in place of the earlier line naming no plugin versions to relaunch onto.
+  Contract entry 20261226022501 (`lazy-plugin-relaunch`) records the rule.
+
+  At its start the daemon logs each held catch-up row it restores, with `row`, `issue` and
+  `heldFrom`, before `legion daemon started`; a row whose payload does not decode is restored
+  all the same, and its line carries the decode error in place of `heldFrom`. A catch-up's
+  `supervise: wake ran` line names its `row` too, so the log distinguishes inherited catch-ups
+  from wakes the restart caused.
+  With the pacing off, an inherited catch-up released at startup is logged as unpaced, without
+  queue or wait fields.
+time: 2026-12-12T23:01:59Z
+custom:
+  Issue: INFRA-9062

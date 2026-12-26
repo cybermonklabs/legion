@@ -1173,29 +1173,28 @@ func reflectEqualBody(shaped any, body map[string]string) bool {
 	return ok && len(given) == len(body) && given["shape"] == body["shape"]
 }
 
-func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
+func TestTheHeaderRefusesNoCaller(t *testing.T) {
 	t.Parallel()
 	h, logs := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
-	current := h.registerContract(boot, session, DaemonAPIVersion(), true)
+	current := h.registered(boot, session)
 	recorded := DaemonAPIVersion() - 1
-	h.makeStale(t, token, session, current.Secret, recorded)
+	h.makeStaleReplacement(t, token, session, current.Secret, recorded)
 	stated := http.Header{pluginContractHeader: []string{strconv.Itoa(ServingFloor)}}
 
-	wantRefusal(t,
-		h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-			ClaimToken: token, SessionID: session, Secret: current.Secret, Generation: current.Generation,
-		}, stated),
-		http.StatusConflict, claim.StalePluginContract(recorded, DaemonAPIVersion()).Message)
-	refused(t, h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
+	if ready := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: token, SessionID: session, Secret: current.Secret, Generation: current.Generation,
+	}, stated); ready.Code != http.StatusNoContent {
+		t.Fatalf("ready with a stated header from a claim recorded at %d = %d, want 204; body %s", recorded, ready.Code, ready.Body)
+	}
+	if grants := h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
 		SessionID: session, Secret: current.Secret, Tree: "LEGION-208", Issue: "LEGION-208",
-	}, stated), http.StatusConflict, "STALE_PLUGIN_CONTRACT")
+	}, stated); grants.Code != http.StatusOK {
+		t.Fatalf("grants with a stated header from a claim recorded at %d = %d, want 200; body %s", recorded, grants.Code, grants.Body)
+	}
 
 	logged := logs.String()
-	if !strings.Contains(logged, fmt.Sprintf(`"pluginContract":%d`, recorded)) {
-		t.Errorf("logs %s do not name the contract the claim's registration recorded", logged)
-	}
 	if strings.Contains(logged, fmt.Sprintf(`"pluginContract":%d`, ServingFloor)) {
 		t.Errorf("logs %s name the header's contract, which decides the shape and nothing else", logged)
 	}
@@ -1225,6 +1224,20 @@ func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 			},
 		},
 		{
+			name:    "a claim stored ready",
+			harness: newHarness,
+			seed: func(t *testing.T, h *harness, token claim.Token) {
+				staleWith(t, h, token, func(c *supervise.Claim) { c.State = supervise.StateReady })
+			},
+		},
+		{
+			name:    "a claim stored idle",
+			harness: newHarness,
+			seed: func(t *testing.T, h *harness, token claim.Token) {
+				staleWith(t, h, token, func(c *supervise.Claim) { c.State = supervise.StateIdle })
+			},
+		},
+		{
 			name:    "a claim stored working",
 			harness: newHarness,
 			seed: func(t *testing.T, h *harness, token claim.Token) {
@@ -1238,10 +1251,9 @@ func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := tc.harness(t)
-			relaunchable := tc.name != "a daemon that can relaunch nothing"
 			token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 			session := "ses_implementer"
-			current := h.registerContract(boot, session, DaemonAPIVersion(), relaunchable)
+			current := h.registered(boot, session)
 			h.makeStale(t, token, session, current.Secret, recorded)
 			if tc.seed != nil {
 				tc.seed(t, h, token)

@@ -35,6 +35,11 @@ func readyClaimOf(t *testing.T, sup *supervisor, token claim.Token, role claim.R
 
 func readyClaimAs(t *testing.T, sup *supervisor, token claim.Token, role claim.Role, session string) {
 	t.Helper()
+	readyClaimOn(t, sup, token, role, session, 0)
+}
+
+func readyClaimOn(t *testing.T, sup *supervisor, token claim.Token, role claim.Role, session string, contract int) {
+	t.Helper()
 	machine, ok := sup.Machine(token)
 	if !ok {
 		t.Fatalf("no machine for %s", token)
@@ -43,7 +48,7 @@ func readyClaimAs(t *testing.T, sup *supervisor, token claim.Token, role claim.R
 	file := "/tmp/" + strings.TrimPrefix(session, "ses-") + ".jsonl"
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: token, Generation: generation},
-		supervise.RequestRegister{Claim: token, Generation: generation, Session: session, SessionFile: file},
+		supervise.RequestRegister{Claim: token, Generation: generation, Session: session, SessionFile: file, PluginContract: contract},
 		supervise.RequestReady{Claim: token, Generation: generation, Session: session},
 	} {
 		if err := machine.Handle(context.Background(), ev); err != nil {

@@ -339,7 +339,6 @@ func (r *owedWriteRig) boot() {
 			Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond, ClaimWrite: r.write},
 		BoundWrite:     pg.BoundAfterAcquire,
 		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	if r.extend != nil {
 		r.extend(&sup.deps)

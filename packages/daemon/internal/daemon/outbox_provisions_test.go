@@ -274,7 +274,7 @@ func TestALaunchProvisionsAWorkspaceWhoseCheckoutFailed(t *testing.T) {
 	var r *outbox
 	r = &outbox{
 		stateDir: stateDir, tokens: outboxTokens{}, log: quietLogger(),
-		supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime(), RefreshGate: supervise.NewRefreshGate(0)}},
+		supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime()}},
 		acts: outboxActs{
 			provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
 				provisions++
@@ -345,7 +345,7 @@ func TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision(
 	provisions := 0
 	r := &outbox{
 		stateDir: stateDir, tokens: outboxTokens{}, log: quietLogger(),
-		supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime(), RefreshGate: supervise.NewRefreshGate(0)}},
+		supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime()}},
 		acts: outboxActs{
 			provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
 				provisions++

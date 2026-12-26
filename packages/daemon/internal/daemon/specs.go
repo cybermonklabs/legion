@@ -63,7 +63,7 @@ type specs struct {
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	prepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	reviewGit               string
-	reviewCommits           func(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error)
+	reviewCommits           func(ctx context.Context, issue string, role claim.Role, token claim.Token) (head, base string, err error)
 	roleFile                func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
 	controllerRoleFile      func(ctx context.Context) (prompts.RepositoryRole, error)
 	repositoryRoles         func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)
@@ -184,7 +184,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	}
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, c.Issue)
 	if reviews && s.reviewCommits != nil && !spec.Repository.IsZero() {
-		spec.ReviewHead, spec.ReviewBase, err = s.reviewCommits(ctx, c.Issue, c.Role, c.Token, c.OwedStartSince())
+		spec.ReviewHead, spec.ReviewBase, err = s.reviewCommits(ctx, c.Issue, c.Role, c.Token)
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the commits %s reviews: %w", c.Token, err)
 		}
@@ -370,7 +370,7 @@ func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, role cla
 	return pr.HeadSHA, nil
 }
 
-func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error) {
+func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string, role claim.Role, token claim.Token) (head, base string, err error) {
 	pr, reviews, assigned, err := w.recordedReviewPR(ctx, issue, role, token)
 	if err != nil || !reviews {
 		return "", "", err
@@ -378,14 +378,14 @@ func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string, role 
 	if pr == nil {
 		return "", "", fmt.Errorf("no pull request is recorded for %s, and no review of a pull request is assigned to it: %w", issue, supervise.ErrNoReviewPullRequest)
 	}
-	base, err = w.readReviewBase(ctx, *pr, assigned, raised)
+	base, err = w.readReviewBase(ctx, *pr, assigned)
 	return pr.HeadSHA, base, err
 }
 
-func (w *workflowRuntime) firstMessageKeepEnds(ctx context.Context, c supervise.Claim) (time.Time, error) {
-	var ends time.Time
+func (w *workflowRuntime) firstMessageHeld(ctx context.Context, c supervise.Claim) (bool, error) {
+	var held bool
 	if c.LastStartRow == 0 {
-		return ends, nil
+		return held, nil
 	}
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := w.records.Issue(ctx, tx, c.Issue)
@@ -398,15 +398,20 @@ func (w *workflowRuntime) firstMessageKeepEnds(ctx context.Context, c supervise.
 		}
 		for _, queued := range run.Queued {
 			if queued.ID == c.LastStartRow && queued.Request.Op == "start" && queued.Request.FirstMessage {
-				ends = queued.QueuedAt.Add(firstMessageKeepBound)
+				held = true
+			}
+		}
+		for _, queued := range run.Queued {
+			if queued.ID > c.LastStartRow && queued.Request.Op == "start" && (queued.Request.Phase != "" || queued.Request.Task != "") {
+				held = false
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		return time.Time{}, fmt.Errorf("read the first-message start of %s: %w", c.Token, err)
+		return false, fmt.Errorf("read the first-message start of %s: %w", c.Token, err)
 	}
-	return ends, nil
+	return held, nil
 }
 
 func (s specs) roleIdentities(ctx context.Context, c supervise.Claim, repository ghrepo.Repository, app appauth.AppRole, own runtime.GitIdentity) (map[claim.Role]runtime.GitIdentity, error) {
@@ -527,7 +532,9 @@ func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *r
 	if runtime.Of(backend) == runtime.BackendClaude || s.runtimeName != "kubernetes" || s.plugins == nil {
 		return nil
 	}
-	if (c.Session == "" || c.PluginContract == api.DaemonAPIVersion()) && c.SessionLost != supervise.SessionLossResumeDirectoryUnknown {
+	floor := c.PluginContractFloor()
+	marked := floor > 0 && floor <= api.DaemonAPIVersion() && (c.Session == "" || c.NeedsPluginContract(floor))
+	if !marked && (c.Session == "" || c.PluginContract == api.DaemonAPIVersion()) && c.SessionLost != supervise.SessionLossResumeDirectoryUnknown {
 		return nil
 	}
 	install := *s.plugins

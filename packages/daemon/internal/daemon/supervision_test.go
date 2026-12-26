@@ -369,7 +369,7 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 	sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 	testwait.Eventually(t, "the turn to end", func() bool {
 		c := d.claim(token)
-		return claimHeldIn(c, supervise.StateIdle, nil) && c.Pending == nil
+		return claimBetweenTurns(c) && c.Pending == nil
 	})
 
 	architectView := d.state().Issues["LEGION-1"].Architect
@@ -602,7 +602,7 @@ func TestRunRelaunchesAClaimWhoseAgentRegisteredAndNeverSaidReady(t *testing.T) 
 	if prompt := sh.prompt(); prompt.Message != "Say hello." {
 		t.Fatalf("the relaunched agent was prompted %+v, want the task the claim held", prompt)
 	}
-	if c := d.claim(token); !claimHeldIn(c, supervise.StateReady, nil) || c.Budgets.LaunchFailures != 0 {
+	if c := d.claim(token); !claimBetweenTurns(c) || c.Budgets.LaunchFailures != 0 {
 		t.Fatalf("after the relaunched agent's ready the claim is %s with %d launch failures, want ready with 0",
 			c.State, c.Budgets.LaunchFailures)
 	}
