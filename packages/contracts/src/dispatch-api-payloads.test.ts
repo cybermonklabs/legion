@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import type { z } from "zod";
 import {
   AskAnsweredEventPayloadSchema,
   AskApprovalApprovedSchema,
@@ -35,8 +36,8 @@ describe("check.state_changed as Go writes it", () => {
   }
 
   test("a notice names failed runs apart from the results that count", () => {
-    const payload = {
-      ...(fixture.check_form as Record<string, unknown>),
+    const payload: z.input<typeof CheckStateChangedEventPayloadSchema> = {
+      ...(fixture.check_form as z.input<typeof CheckStateChangedEventPayloadSchema>),
       ci_case: "failure",
       results: ["ci-run:12"],
       failed_ci_run_ids: [10],
