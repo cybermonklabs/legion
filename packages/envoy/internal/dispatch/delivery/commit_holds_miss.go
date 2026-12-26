@@ -48,13 +48,13 @@ const recordAttemptFailure = `
 // CommitHoldMisses answers the merge-hold pairs a results read finds missing from commit_holds:
 // the one read of GitHub a results read may start. The requests that miss one pair at once, in
 // one process or in several, make one read of it between them (Answer). Each send of that read
-// takes a permit of Share, the comparison share every process counts against
+// takes a Permit of the comparison share every process counts against
 // (ResultsComparisonAllowance), and its answer is stored for good. Clock is the clock of the
 // requests' waits and of the pair's hold, the real one where nil.
 type CommitHoldMisses struct {
 	Pool   *store.Pool
 	GitHub *githubapp.Client
-	Share  *SendAllowance
+	Permit func(context.Context) error
 	Clock  clock.Clock
 
 	outcomeFromToken bool
@@ -76,7 +76,7 @@ type CommitHoldMisses struct {
 // access-log line, where each send also counts as a comparison call
 // (accesslog.WithComparisonCalls). It runs on past its own caller's end, to that deadline, so the
 // requests that wait on it still get its answer. An answer is inserted into commit_holds, and the
-// hold released. A permit Share refuses answers ErrComparisonShareSpent, sends nothing and releases
+// hold released. A refused permit answers ErrComparisonShareSpent, sends nothing and releases
 // the hold. Any other failure stores nothing in commit_holds or commit_holds_unread: the attempt
 // writes its failure into commit_hold_attempts, deleting there each outcome older than ten minutes
 // in the same statement, records failed:<id>:<kind> as the hold's token, and lapses the hold.
@@ -143,7 +143,7 @@ type missAnswer struct {
 }
 
 func (m *CommitHoldMisses) read(ctx context.Context, hold *duty.Hold, attempt uuid.UUID, repo, commit, merge string) missAnswer {
-	asked := githubapp.WithRESTRequestPermit(accesslog.WithComparisonCalls(ctx), m.Share.Permit)
+	asked := githubapp.WithRESTRequestPermit(accesslog.WithComparisonCalls(ctx), m.Permit)
 	answer, err := ReadCommitHolds(asked, m.Pool, m.GitHub, repo, commit, merge, m.waits().Now())
 	var spent *AllowanceSpentError
 	switch {

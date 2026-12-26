@@ -415,6 +415,11 @@ func (c *comparisonReader) holds(ctx context.Context, repo, commit, merge string
 
 func (c *comparisonReader) storedHolds(ctx context.Context, repo, commit, merge string) heldAnswer[delivery.HoldAnswer] {
 	key := causeKey{dependency: dependencyHolds, repo: repo, commit: commit, merge: merge}
+	if c.readsMisses && c.keyed {
+		if forced, yes := c.resultsHoldOverride(ctx, repo, commit, merge, key); yes {
+			return forced
+		}
+	}
 	fact := delivery.MissingFact{Kind: delivery.FactHolds, Repo: repo, Commit: commit, Merge: merge}
 	unknown := heldAnswer[delivery.HoldAnswer]{answer: delivery.HoldUnknown}
 	pool := c.server.deps.Store.Pool

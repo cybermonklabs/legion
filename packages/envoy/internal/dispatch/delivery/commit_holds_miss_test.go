@@ -318,7 +318,7 @@ func TestAMissPastItsShareSendsNothing(t *testing.T) {
 	github := newMissGitHub(t)
 	misses := newCommitHoldMisses(pool, github.client(), clocktest.New(missStart))
 	for send := range 60 {
-		if err := misses.Share.Permit(ctx); err != nil {
+		if err := misses.Permit(ctx); err != nil {
 			t.Fatalf("permit %d of the hour's 60: %v", send+1, err)
 		}
 	}
@@ -482,9 +482,10 @@ func awaitMissWait(t *testing.T, waits *clocktest.Fake, what string, at time.Tim
 }
 
 func newCommitHoldMisses(pool *store.Pool, client *githubapp.Client, waits clock.Clock) *CommitHoldMisses {
+	share := &SendAllowance{Pool: pool, Name: ResultsComparisonAllowance, PerHour: 60}
 	return &CommitHoldMisses{
 		Pool: pool, GitHub: client, Clock: waits,
-		Share: &SendAllowance{Pool: pool, Name: ResultsComparisonAllowance, PerHour: 60},
+		Permit: share.Permit,
 	}
 }
 

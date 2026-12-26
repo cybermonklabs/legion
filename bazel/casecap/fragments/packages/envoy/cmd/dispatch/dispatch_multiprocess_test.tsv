@@ -57,6 +57,7 @@
 ["TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy"]	300
 ["TestOneProcessPublishesTheOutboxAtATime"]	300
 ["TestRebuildResumptionQueueAndColdWritesHoldAcrossProcesses"]	300
+["TestResultsComparisonMissAcrossProcesses"]	300
 ["TestTheKeywordFillContinuesFromItsCursorInANewProcess"]	300
 ["TestTheKeywordFillMovesToTheOtherProcessWhenItsHolderIsKilled"]	300
 ["TestTheOutboxPublishesEachEventOnceAcrossBothProcesses"]	300
