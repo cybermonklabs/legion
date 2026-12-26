@@ -3979,10 +3979,13 @@ func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) (bool,
 	if s.claims == nil {
 		s.claims = map[claim.Token]supervise.Claim{}
 	}
-	held := s.claims[c.Token].PodReplacement
+	held, known := s.claims[c.Token]
+	if known {
+		c.Step = held.Step
+	}
 	c.PodReplacement = supervise.PodReplacementHold{}
-	if held.Matches(c.Locator) {
-		c.PodReplacement = held
+	if held.PodReplacement.Matches(c.Locator) {
+		c.PodReplacement = held.PodReplacement
 	}
 	s.claims[c.Token] = c
 	hook := s.onPut
@@ -4089,7 +4092,22 @@ func (s *outboxClaimStore) PutClaimStep(_ context.Context, token claim.Token, st
 	if !known {
 		return false, nil
 	}
-	c.Step = step
+	held := c.Step
+	if !step.At.IsZero() && !held.At.IsZero() && step.At.Before(held.At) {
+		return true, nil
+	}
+	if !step.At.IsZero() {
+		held.At = step.At
+	}
+	if !step.TurnStartedAt.IsZero() {
+		held.TurnStartedAt = step.TurnStartedAt
+	}
+	if step.CallID != "" {
+		held.Tool, held.CallID = step.Tool, step.CallID
+		held.ArgsBytes, held.ArgsHash = step.ArgsBytes, step.ArgsHash
+		held.StartedAt, held.EndedAt = step.StartedAt, step.EndedAt
+	}
+	c.Step = held
 	s.claims[token] = c
 	return true, nil
 }
