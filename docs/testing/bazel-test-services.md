@@ -74,6 +74,11 @@ The `state_before_*` targets apply only the migrations older than their cutoff, 
 Both set `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
 A later `Start` in the same binary, for example under `-test.count`, clears the store.
 The `clickhouse` service starts empty and each test applies its migrations.
+
+The versions/blockers and stage-segments parts use `clickhouse_migrated_checkpoint`.
+It restores the same native backup once and copies the stopped server's data, access state, and Keeper state into that target's `TEST_TMPDIR`.
+Each case starts from that private state on the same assigned ports. The helper requires a clean stop and a ready new generation before it provisions the store.
+The checkpoint is not a Bazel output, and the cases still reset their NATS streams and check the schema.
 After migrating and before taking the backup, the fixture builder disables `fsync_after_insert` and `fsync_part_directory` on the test store's MergeTree tables so test inserts do not wait for other writes on a shared disk.
 Production migrations keep the syncs that make acknowledged rows survive a crash.
 `state_github_use_volume` keeps the GitHub history and its comparison clock in `events`, so restoring the database restores the clock with the rows it describes.
