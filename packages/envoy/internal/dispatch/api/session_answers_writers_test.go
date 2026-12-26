@@ -1268,9 +1268,9 @@ func otherWriterRows() []answersWriterRow {
 		{name: "the acceptance callback on a pending command", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{readers: commandReaders(answersSession)})
 			command := rig.directMessage(t, "/cost", "steer")
-			rig.checkListing(t, "a person's command to the session", command, false)
+			rig.checkListing(t, "a person's command to the session", command, true)
 			rig.accept(t, command)
-			rig.checkListing(t, "the session's acceptance of its pending attempt", command, false)
+			rig.checkListing(t, "the session's acceptance of its pending attempt", command, true)
 			rig.runOutbox(t, "the relay to settle the accepted command", rig.settled(t, command.id))
 			rig.checkListing(t, "the relay's settlement of the accepted command", command, true)
 		}},
@@ -1444,7 +1444,7 @@ func otherWriterRows() []answersWriterRow {
 			rig := newWritersRig(t, writersRigOptions{readers: commandReaders(answersSession)})
 			rig.listener.advertise(rig.session, "aside", "btw")
 			command := rig.directMessage(t, "/cost", "steer")
-			rig.checkListing(t, "a person's command to the session", command, false)
+			rig.checkListing(t, "a person's command to the session", command, true)
 			rig.runOutbox(t, "the relay to fail the command at its resolution", rig.settled(t, command.id))
 			rig.requireAttempts(t, command.id, model.DeliveryStateFailed)
 			if failed := rig.count(t, `

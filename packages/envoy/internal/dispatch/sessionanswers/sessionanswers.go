@@ -95,11 +95,12 @@ func answerBound(event, bound string) string {
 const personWords = `e.actor->>'kind' = 'user'
 		  and e.type in ` + model.PersonWordsEventTypesSQL
 
-// pendingIntents is the select of the posts whose delivery intents to the session $1 (target
-// session:<id>), of a kind the SQL predicate postKind holds of i.post_kind, were created since an
-// hour before the window's start $2 by their post's own write (ownWrite) and name an attempt that
-// was still pending at the position, read through delivery_intents_session_target (target,
-// created_at), or narrowed by filter, a condition appended to its where clause (sourceFilter).
+// pendingIntents is the select of the SQL list columns from the delivery intents i to the session $1
+// (target session:<id>), of a kind the SQL predicate postKind holds of i.post_kind, that were
+// created since an hour before the window's start $2 by their post's own write (ownWrite) and name
+// an attempt that was still pending at the position, read through delivery_intents_session_target
+// (target, created_at), or narrowed by filter, a condition appended to its where clause
+// (sourceFilter).
 // Such an intent lists its post from the write's commit until its attempt leaves pending, which
 // every writer of the attempt commits with the attempt's receipt (comment.delivery,
 // message.delivery), an event that names the post: once the attempt is taken, the arm of its
@@ -116,7 +117,7 @@ const personWords = `e.actor->>'kind' = 'user'
 // with the comparison inside, as an exists, the planner reads the whole of the partial index of
 // pending attempts whose predicate the comparison names (comment_deliveries_pending,
 // message_deliveries_pending) for each intent.
-func pendingIntents(postKind string, attempt attemptKind, atCut bool, filter, bound string) string {
+func pendingIntents(columns, postKind string, attempt attemptKind, atCut bool, filter, bound string) string {
 	createdByTheCut, own := "", ownWrite(bound)
 	var pending string
 	switch {
@@ -131,7 +132,7 @@ func pendingIntents(postKind string, attempt attemptKind, atCut bool, filter, bo
 		pending = `
 		  and not exists (select from ` + attempt.receipts("pending_receipt", "i.post_id::text", "i.target", "i.attempt::text", bound) + `)`
 	}
-	return `select i.post_id::text
+	return `select ` + columns + `
 		from delivery_intents i
 		where i.target = 'session:' || $1 and ` + postKind + `
 		  and i.created_at >= $2 - interval '1 hour'` + createdByTheCut + own + pending + filter
@@ -285,19 +286,6 @@ func failedCommandAt(post, attempt, outcomeAt, bound string) string {
 func receiptPost(receipt string) string {
 	return `coalesce(` + receipt + `.payload->>'comment_id', ` + receipt + `.payload->>'message_id')`
 }
-
-// noDirectCommand holds the message arm's pending intents i to those of no command a person sent
-// to the session itself (itemRows' cmd): such a command is listed only once the session takes an
-// attempt of it, with the outcome of its accepted attempt (itemRows' accepted and taken arms), and
-// before then its pending intent is no source of the list. At a cut, messages is the message's
-// shadow. The offset keeps the test a lookup of each intent's message by messages_pkey.
-var noDirectCommand = `
-		  and not exists (
-			select from messages direct_command
-			where direct_command.id = i.post_id and direct_command.issue_key is null
-			  and direct_command.broadcast_id is null and direct_command.target = 'session:' || $1
-			  and not (direct_command.author ? 'act') and ` + model.CommandHeadSQL("direct_command.body") + ` is not null
-			offset 0)`
 
 // query reads, in one statement, every item a person wrote that Dispatch addressed to the session
 // $1 since $2, of those the viewer $3 may read (access.VisibilityArgument), as the current state
@@ -480,7 +468,7 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 		from comment_deliveries cd
 		where cd.session_id = $1 and cd.state in ` + model.DeliveryTakenStatesSQL + ` and cd.created_at >= $2 - interval '1 hour'` + filter.mentions
 	messagesTaken := `
-		select md.message_id::text
+		select md.message_id::text as id
 		from message_deliveries md
 		where md.session_id = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
 		  and md.created_at >= $2 - interval '1 hour'` + filter.deliveries
@@ -515,7 +503,7 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 	}
 	return moved + `mentioned as (` + mentionsTaken + `
 		union
-		` + pendingIntents(`i.post_kind = '`+model.IntentPostComment+`'`, mentionAttempts, atCut, filter.mentionIntents, bound) + `
+		` + pendingIntents(`i.post_id::text`, `i.post_kind = '`+model.IntentPostComment+`'`, mentionAttempts, atCut, filter.mentionIntents, bound) + `
 	), ` + answers + `, answer_events as materialized (
 		select e.payload->>'id' as id, e.actor, e.payload->'answer' as answer
 		from ` + answerEvents + `
@@ -540,10 +528,16 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 		) s
 		group by id
 	), message_ids as (
-		select id from reached_by_destination where type in ('message.created', 'message.answered')
-		union` + messagesTaken + `
-		union
-		` + pendingIntents(`i.post_kind in ('`+model.IntentPostMessage+`', '`+model.IntentPostBroadcast+`')`, messageAttempts, atCut, noDirectCommand+filter.messageIntents, bound) + `
+		select id, max(delivery) as pending_delivery
+		from (
+			select id, null::text as delivery from reached_by_destination where type in ('message.created', 'message.answered')
+			union all
+			select id, null from (` + messagesTaken + `
+			) taken_messages
+			union all
+			` + pendingIntents(`i.post_id::text, i.delivery`, `i.post_kind in ('`+model.IntentPostMessage+`', '`+model.IntentPostBroadcast+`')`, messageAttempts, atCut, filter.messageIntents, bound) + `
+		) s
+		group by id
 	), failed_receipt_ids as (
 		` + failedReceipts + `
 	)`
@@ -705,7 +699,9 @@ func readableMessage(viewer string, atCut bool) string {
 // receipt names is listed where the session's accepted attempt of the command had failed with an
 // outcome or stopped: as of the position's event id bound where bound is not empty
 // (failedCommandAt), else as the attempt, or at a cut its shadow, holds it now, and either way with
-// its outcome as the attempt holds it.
+// its outcome as the attempt holds it. A command that its pending intent lists has the outcome it
+// has once its attempt is taken, by the delivery mode the intent holds (message_ids'
+// pending_delivery), since at a cut the shadow of an attempt with no receipt holds none.
 func itemRows(viewer string, atCut bool, bound string) string {
 	failedCommand := `accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)`
 	if bound != "" {
@@ -757,7 +753,7 @@ func itemRows(viewer string, atCut bool, bound string) string {
 			coalesce(accepted.command_outcome,
 				case when accepted.stopped then ` + notSent + ` end,
 				legacy.outcome, ` + notKnown + `)
-		    when taken.delivery in ('steer', 'aside')
+		    when cmd.head is not null and coalesce(taken.delivery, x.pending_delivery) in ('steer', 'aside')
 			 and (m.in_reply_to is null or ` + directCommandThread + `)
 		    then ` + notKnown + ` else '' end,
 	       m.target is not null

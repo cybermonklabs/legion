@@ -123,7 +123,7 @@ func (f *answersFixture) intent(postKind, id, target, addressee, reason, deliver
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, addressee, reason, delivery, dedupe_id,
 		                              state, created_at, settled_at)
 		values ($1, $2::uuid, $3, 1,
-		        (select e.id from events e where e.type in ('comment.created', 'message.created') and e.payload->>'id' = $2::text),
+		        (select e.id from events e where e.type in ('comment.created', 'message.created', 'message.answered') and e.payload->>'id' = $2::text),
 		        $4, $5, $6, $7, $8, $9, $10)
 	`, postKind, id, target, addressee, reason, delivery, key, state, createdAt, settledAt)
 }
@@ -140,36 +140,122 @@ func (f *answersFixture) mentionedComment(issue, body, target string, at time.Ti
 	return comment
 }
 
+// Each item addressed to a session is in its list once its write commits, before the outbox sends
+// anything, and once: a routed comment, a mention, and each message to the session, a / or ! command
+// among them. A pending command has the outcome not_known, as it has once the session takes it, and
+// a / message that no session runs as a command, a btw one or a reply in a broadcast copy's thread,
+// has none, as an ordinary message has none. So it is in the read, in the read as of a position, in
+// a read at a cut, and in the after read from a cursor that precedes them all.
 func TestASessionItemIsReadableInItsAnswersBeforeItsHintIsPublished(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
 	const session = "session-before-publish"
 	target := "session:" + session
 	at := f.now.Add(-time.Minute)
+	cursor := f.position(t)
 	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
 	f.issue("AN-1", 1, "Routed to the session", &target, nil)
 	f.issue("AN-2", 2, "Routed nowhere", nil, nil)
+
+	type expected struct {
+		name    string
+		outcome model.SessionAnswerCommandOutcome
+	}
+	want := map[answerItem]expected{}
 
 	routed := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The pool needs a resize.", at: at})
 	f.writeEvent(recipientsEvent{owner: routed.owner, eventType: "comment.created", actor: alice, payload: f.commentPayload(routed), at: at})
 	f.mark("comment.created", routed.ID)
 	f.recipient("comment.created", routed.ID, "session", session, "route", 1, true)
+	want[answerItem{"comment", routed.ID}] = expected{name: "a routed comment"}
 
 	mention := f.mentionedComment("AN-2", "Can you read the plan?", target, at.Add(time.Second), nil)
 	f.commentDelivery(mention, session, "pending", mention.CreatedAt)
 	f.intent("comment", mention.ID, target, session, "mention", "steer", "pending", mention.CreatedAt, nil)
+	want[answerItem{"comment", mention.ID}] = expected{name: "a mention"}
 
-	direct := f.message(fixtureMessage{author: alice, body: "Are you free?", target: &target, at: at.Add(2 * time.Second)})
-	f.writeEvent(recipientsEvent{
-		owner: direct.owner, eventType: "message.created", actor: alice, payload: model.MessageEventPayload{Message: direct.Message}, at: direct.CreatedAt,
-	})
-	f.mark("message.created", direct.ID)
-	f.messageDelivery(direct, session, "aside", "pending", direct.CreatedAt)
-	f.intent("message", direct.ID, target, session, "direct", "aside", "pending", direct.CreatedAt, nil)
+	pending := func(name, body, postKind, delivery string, inReplyTo *writtenMessage, outcome model.SessionAnswerCommandOutcome) *writtenMessage {
+		at = at.Add(2 * time.Second)
+		message := f.message(fixtureMessage{author: alice, body: body, target: &target, inReplyTo: inReplyTo, at: at})
+		eventType := "message.created"
+		if inReplyTo != nil {
+			eventType = "message.answered"
+		}
+		if postKind == model.IntentPostBroadcast {
+			f.exec(`
+				with sent as (insert into broadcasts (author, body, delivery) values ($1, $2, $3) returning id)
+				update messages set broadcast_id = (select id from sent) where id = $4
+			`, f.encode(alice), body, delivery, message.ID)
+		}
+		f.writeEvent(recipientsEvent{
+			owner: message.owner, eventType: eventType, actor: alice, payload: model.MessageEventPayload{Message: message.Message}, at: at,
+		})
+		f.mark(eventType, message.ID)
+		f.messageDelivery(message, session, delivery, "pending", at)
+		f.intent(postKind, message.ID, target, session, "direct", delivery, "pending", at, nil)
+		want[answerItem{"message", message.ID}] = expected{name: name, outcome: outcome}
+		return message
+	}
+	const known = model.SessionAnswerCommandNotKnown
+	direct := pending("an ordinary message", "Are you free?", model.IntentPostMessage, "aside", nil, "")
+	pending("an ordinary steer message", "Please look at the queue.", model.IntentPostMessage, "steer", nil, "")
+	pending("a / command", "/cost", model.IntentPostMessage, "steer", nil, known)
+	pending("a ! command", "!ls", model.IntentPostMessage, "aside", nil, known)
+	pending("a / message sent as a btw", "/tmp is full", model.IntentPostMessage, "btw", nil, "")
+	pending("a / command in a direct message's thread", "/context", model.IntentPostMessage, "steer", direct, known)
+	broadcast := pending("a / broadcast copy", "/etc/hosts moved.", model.IntentPostBroadcast, "steer", nil, "")
+	pending("a / reply in a broadcast copy's thread", "/etc/hosts is back.", model.IntentPostMessage, "steer", broadcast, "")
 	f.send()
 
-	requireListedItems(t, "the session's list", listItems(t, t.Context(), f, session, f.now.Add(-72*time.Hour)),
-		itemSet(answerItem{"comment", routed.ID}, answerItem{"comment", mention.ID}, answerItem{"message", direct.ID}))
+	window := f.now.Add(-Window)
+	week := f.now.Add(-7 * 24 * time.Hour)
+	for _, commandOutcomes := range []bool{false, true} {
+		for _, read := range []struct {
+			name string
+			list func() ([]model.SessionAnswer, error)
+		}{
+			{"the read", func() ([]model.SessionAnswer, error) {
+				return List(t.Context(), f.database.Pool, *model.ServerViewer, session, window, commandOutcomes)
+			}},
+			{"the read as of a position", func() ([]model.SessionAnswer, error) {
+				_, items, err := ListAsOf(t.Context(), f.database.Pool, *model.ServerViewer, session, f.newest(t), window, week, commandOutcomes)
+				return items, err
+			}},
+			{"the read at a cut", func() ([]model.SessionAnswer, error) {
+				return List(asof.WithCut(t.Context(), asof.CutAt(f.now)), f.database.Pool, *model.ServerViewer, session, window, commandOutcomes)
+			}},
+			{"the after read", func() ([]model.SessionAnswer, error) {
+				change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, session, cursor, f.newest(t), week, commandOutcomes)
+				if len(change.Removed) != 0 {
+					t.Errorf("the after read with command_outcomes=%t names %v removed, want nothing", commandOutcomes, change.Removed)
+				}
+				return change.Changed, err
+			}},
+		} {
+			name := fmt.Sprintf("%s with command_outcomes=%t", read.name, commandOutcomes)
+			items, err := read.list()
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			listed := map[answerItem]int{}
+			for _, item := range items {
+				key := answerItem{item.Kind, item.ID}
+				listed[key]++
+				wanted, ok := want[key]
+				switch {
+				case !ok:
+					t.Errorf("%s lists %s, which no write addressed to the session", name, key)
+				case item.CommandOutcome != wanted.outcome:
+					t.Errorf("%s lists %s with the outcome %q, want %q", name, wanted.name, item.CommandOutcome, wanted.outcome)
+				}
+			}
+			for key, wanted := range want {
+				if listed[key] != 1 {
+					t.Errorf("%s lists %s %d times, want once", name, wanted.name, listed[key])
+				}
+			}
+		}
+	}
 }
 
 func TestARoleDeliveryAddsNoItemToAnySessionsAnswers(t *testing.T) {

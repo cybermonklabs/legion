@@ -800,15 +800,15 @@ func readsAtNoPosition(t testing.TB, plan json.RawMessage, subject string) {
 	}
 }
 
-// While a message's own delivery intent to the session lists it, the list shows what the
-// deliveries show: an ordinary message whose attempt no session took yet is listed from its
-// intent, but a command the person sent to the session itself is listed only once the session
-// takes an attempt of it (noDirectCommand), and a message whose attempt the session accepted and
-// then failed is not listed from its intent, whose attempt the failure's receipt ended: a failed
-// command only through its failed receipt or its recorded outcome, which only a reader of command
-// outcomes takes. So it is in the read, in a read at a cut after that receipt, and in an after
-// read from a cursor taken before the four were written, which names changed only the ordinary
-// message and removed nothing: the list held none of the four at the cursor (reachStatement).
+// A message's own delivery intent to the session lists it while its attempt is pending, and no
+// longer: an ordinary message and a command, each of whose attempts no session took yet, are listed
+// from their intents, the command with the outcome not_known, and a message whose attempt the
+// session accepted and then failed is not, since the failure's receipt ended the attempt: a failed
+// command is listed only through its failed receipt or its recorded outcome, which only a reader of
+// command outcomes takes. So it is in the read, in a read at a cut after that receipt, and in an
+// after read from a cursor taken before the four were written, which names changed only the two
+// pending messages and removed nothing: the list held none of the four at the cursor
+// (reachStatement).
 func TestAPendingIntentListsOnlyWhatTheDeliveriesShow(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
@@ -828,7 +828,7 @@ func TestAPendingIntentListsOnlyWhatTheDeliveriesShow(t *testing.T) {
 		id               string
 	}{
 		{name: "an ordinary message no attempt took", body: "Please look at the queue.", listedWithout: true, listedWith: true},
-		{name: "a command no attempt took", body: "/cost"},
+		{name: "a command no attempt took", body: "/cost", listedWithout: true, without: "not_known", listedWith: true, withOut: "not_known"},
 		{name: "an ordinary message the session accepted and then failed", body: "Please look at the pool.", attempt: &failed},
 		{name: "a command the session accepted and then failed", body: "/context", attempt: &failed, listedWith: true, withOut: "not_sent"},
 	}
@@ -887,8 +887,11 @@ func TestAPendingIntentListsOnlyWhatTheDeliveriesShow(t *testing.T) {
 	for _, item := range change.Changed {
 		changed = append(changed, item.ID)
 	}
-	if !slices.Equal(changed, []string{cases[0].id}) {
-		t.Errorf("the after read names %v changed, want only %s, %s", changed, cases[0].name, cases[0].id)
+	slices.Sort(changed)
+	pending := []string{cases[0].id, cases[1].id}
+	slices.Sort(pending)
+	if !slices.Equal(changed, pending) {
+		t.Errorf("the after read names %v changed, want only %s and %s, %v", changed, cases[0].name, cases[1].name, pending)
 	}
 	if len(change.Removed) != 0 {
 		t.Errorf("the after read names %v removed, want nothing, since the list held none of the four at its cursor", change.Removed)
