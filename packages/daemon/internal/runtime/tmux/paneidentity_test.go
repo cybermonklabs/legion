@@ -276,7 +276,7 @@ func TestABrokerPaneWhoseRegistrationIsRefusedDoesNotOpen(t *testing.T) {
 
 func TestABrokerPanesEndReleasesItsRegistration(t *testing.T) {
 	t.Parallel()
-	for _, end := range []string{"Release", "Suspend"} {
+	for _, end := range []string{"Release", "Stop"} {
 		t.Run(end, func(t *testing.T) {
 			t.Parallel()
 			b, url := newPaneBrokerLog(t)
@@ -298,7 +298,7 @@ func TestABrokerPanesEndReleasesItsRegistration(t *testing.T) {
 			if end == "Release" {
 				err = f.Release(context.Background(), runtime.Known{Claim: spec.Claim, Locator: &loc})
 			} else {
-				err = f.Suspend(context.Background(), loc)
+				err = f.Stop(context.Background(), loc)
 			}
 			if err != nil {
 				t.Fatalf("%s: %v", end, err)
