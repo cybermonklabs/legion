@@ -64,6 +64,53 @@ func TestWhatTheDispatchBoundaryDoesWithTheRetiredChildActions(t *testing.T) {
 			requireChildStatusUnchanged(t, rig, before, sibling)
 			t.Logf("the intended child %s stands at todo and the sibling %s is untouched, rows and events alike", intended, sibling)
 		})
+		// The request the released v35.2.2 `dispatch issue-update --issue <KEY> --status todo`
+		// actually sends, captured by running that command's own code against a recording
+		// fetch: the GET it reads with, and the PATCH it writes with, body and all. The
+		// release's command carries an actor block naming its own session, which the simpler
+		// body above does not, so this is what decides whether the released command works
+		// rather than whether a hand-written write does.
+		t.Run("the released command's own request, as that command sends it", func(t *testing.T) {
+			t.Parallel()
+			rig := childStatusRigOn(t, testServerOptions{})
+			parent := rig.issue(t, []string{"legion"}, "", "in_progress")
+			rig.publishRoles(t, parent, architectOf(childStatusArchitect))
+			unstarted := rig.issue(t, []string{"legion"}, parent, "backlog")
+			started := rig.issue(t, []string{"legion"}, parent, "todo")
+			setChildStatusAsPerson(t, rig, started, "backlog")
+			architect := rig.provenSession(t, childStatusArchitect)
+
+			// What the released command sends, verbatim.
+			sent := func(key string) map[string]any {
+				return map[string]any{"status": "todo", "actor": map[string]any{
+					"kind": "session", "id": childStatusArchitect,
+					"origin": map[string]any{"cwd": "/home/legion", "machine": "legion-pod", "host": "omp"},
+				}}
+			}
+			read := architect.send(t, http.MethodGet, "/api/v1/issues/"+unstarted+"?referenced_by_count=none", nil)
+			if read.Code != http.StatusOK {
+				t.Fatalf("the released command's read of %s answered %d: %s", unstarted, read.Code, read.Body.String())
+			}
+			written := architect.send(t, http.MethodPatch, "/api/v1/issues/"+unstarted, sent(unstarted))
+			if written.Code != http.StatusOK {
+				t.Fatalf("the released command's own write of %s answered %d: %s; the command as shipped does not work here",
+					unstarted, written.Code, written.Body.String())
+			}
+			requireChildStatus(t, rig, unstarted, "todo")
+			t.Logf("the released command's own request took: %s stands at todo", unstarted)
+
+			// The same command, same body, on a child that ran and was parked: the case the
+			// child message must not send an operator to.
+			before := childStatusSnapshotOf(t, rig, started)
+			refused := architect.send(t, http.MethodPatch, "/api/v1/issues/"+started, sent(started))
+			if refused.Code == http.StatusOK {
+				t.Errorf("DEFECT: the released command resumed the parked %s, which R35 gives to a person or the controller", started)
+				return
+			}
+			requireChildStatusUnchanged(t, rig, before, started)
+			t.Logf("the same command on the parked %s is refused and changes nothing: %s", started, refused.Body.String())
+		})
+
 
 		t.Run("an authority the action does not have is refused and changes nothing", func(t *testing.T) {
 			t.Parallel()
