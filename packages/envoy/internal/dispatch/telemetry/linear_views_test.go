@@ -247,9 +247,6 @@ func viewInPlace(t *testing.T, store *telemetrytest.Store, view, file string) (r
 	}
 }
 
-// refreshSelect is the SELECT of the refresh of events.issue_timeline_rows as its newest migration
-// writes it: the stale issues from the refresh's mark on, the first 2,000, each with its visits,
-// segments and life from the live views.
 func refreshSelect(t *testing.T) string {
 	t.Helper()
 	create := "CREATE MATERIALIZED VIEW IF NOT EXISTS events." + timelineRefresh + "\n"
