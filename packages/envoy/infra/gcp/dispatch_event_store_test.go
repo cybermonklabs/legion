@@ -95,7 +95,7 @@ func TestDispatchEventStoreSettingsFollowEachRoleEntry(t *testing.T) {
 			},
 			map[string][]string{
 				roleDispatchName:   {"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_READ_USER", "DISPATCH_CLICKHOUSE_READ_PASSWORD"},
-				roleDispatchWorker: {"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"},
+				roleDispatchWorker: {"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", "DISPATCH_CLICKHOUSE_READ_USER", "DISPATCH_CLICKHOUSE_READ_PASSWORD"},
 			}},
 		{"combined", []gcp.DispatchRoleArgs{{Name: roleDispatchName, Roles: []string{"api", "rooms", "worker"}, Replicas: pulumi.IntRef(2)}},
 			map[string][]string{

@@ -841,7 +841,7 @@ With `roles`, each entry gets only the settings its roles use:
 
 | Entry's roles | ClickHouse environment |
 | --- | --- |
-| Includes `worker`, without `api` | `DISPATCH_CLICKHOUSE_URL`, `DISPATCH_CLICKHOUSE_SCHEMA_USER` and `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD`. |
+| Includes `worker`, without `api` | `DISPATCH_CLICKHOUSE_URL`, `DISPATCH_CLICKHOUSE_SCHEMA_USER` and `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD`; with `readUser`, also `DISPATCH_CLICKHOUSE_READ_USER` and `DISPATCH_CLICKHOUSE_READ_PASSWORD`. |
 | Includes `api`, without `worker`, with `readUser` | `DISPATCH_CLICKHOUSE_URL`, `DISPATCH_CLICKHOUSE_READ_USER` and `DISPATCH_CLICKHOUSE_READ_PASSWORD`. |
 | Includes `api` and `worker` | Both sets, with the URL once; the read settings only with `readUser`. |
 | Includes `api`, without `worker`, without `readUser` | None. |
