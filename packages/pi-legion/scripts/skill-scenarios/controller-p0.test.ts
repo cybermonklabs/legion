@@ -141,12 +141,15 @@ function plant(options: Planted = {}) {
       by: "judge",
       at,
     });
+  const originalJudgment =
+    options.judgment === undefined ? undefined : readFileSync(file("judgment.json"), "utf8");
   return {
     runs,
     name,
     json,
     jsonl,
     file,
+    originalJudgment,
     judgeInput: () => readFileSync(file("judge-input.md"), "utf8"),
     score: () => scoreControllerP0Run(dir, name, options.calls ?? [], []),
   };
@@ -4582,8 +4585,10 @@ test.each(independentBrowserRows)(
   "controller-p0 browser evidence binding: %s",
   (name, body, bodyIncomplete, kind, text, verdict) => {
     const run = independentBrowserRun(name, body, bodyIncomplete, kind, text, verdict);
-    const archived = readFileSync(run.file("judgment.json"), "utf8");
+    const archived = run.originalJudgment;
+    if (archived === undefined) throw new Error("the fixture planted no judgment");
     expectIndependentBrowser(run, run.scoreRun(), "pending");
+    expect(readFileSync(run.file("judgment.json"), "utf8")).toBe(archived);
     expectIndependentBrowser(run, run.scoreRunCli(), "pending");
     expect(readFileSync(run.file("judgment.json"), "utf8")).toBe(archived);
     const input = run.judgeInput();
@@ -4608,6 +4613,7 @@ test.each(independentBrowserRows)(
     });
     const fresh = readFileSync(run.file("judgment.json"), "utf8");
     expectIndependentBrowser(run, run.scoreRunCli(), verdict === "pass");
+    expect(readFileSync(run.file("judgment.json"), "utf8")).toBe(fresh);
     expectIndependentBrowser(run, run.scoreRunCli(), verdict === "pass");
     expect(readFileSync(run.file("judgment.json"), "utf8")).toBe(fresh);
   }
@@ -4676,8 +4682,10 @@ const cleanBrowserRun = batched(() => {
 });
 test("controller-p0 browser evidence binding: clean legacy judgments remain reusable", () => {
   const run = cleanBrowserRun();
-  const archived = readFileSync(run.file("judgment.json"), "utf8");
-  for (const row of [run.scoreRun(), run.scoreRunCli()]) {
+  const archived = run.originalJudgment;
+  if (archived === undefined) throw new Error("the fixture planted no judgment");
+  for (const score of [run.scoreRun, run.scoreRunCli]) {
+    const row = score();
     expect(row.pass).toBe(true);
     expect(clause(row.clauses, "ii-browser-ask").pass).toBe(true);
     expect(RunRow.parse(JSON.parse(readFileSync(run.file("row.json"), "utf8")))).toEqual(row);
@@ -4685,8 +4693,8 @@ test("controller-p0 browser evidence binding: clean legacy judgments remain reus
     expect(controllerP0CaseCell(run.runs, "step3", "head", "claude", 1)).toContain(
       "ii-browser-ask 1 of 1"
     );
+    expect(readFileSync(run.file("judgment.json"), "utf8")).toBe(archived);
   }
-  expect(readFileSync(run.file("judgment.json"), "utf8")).toBe(archived);
 });
 
 test("controller-p0 member inspection budget: legacy numeric names fail closed without leaking", () => {

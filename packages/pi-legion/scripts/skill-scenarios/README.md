@@ -167,6 +167,7 @@ The scorer emits it in the world's JSON object whenever `ii-browser-ask` is list
 The judge copies it unchanged into `judgment.json`; no scoring criterion changes.
 
 A bound browser verdict applies only when that digest matches the current projection.
+Edits to the browser-only judge input template or instructions change this digest and leave previously bound verdicts pending.
 A legacy verdict without the member remains valid on clean browser evidence.
 If ambiguous or inspection-limited request text was displaced and independent readable text remains, an unbound browser verdict stays pending on every rescore.
 The independent text remains eligible for a fresh semantic judgment, whether it is a browser request or only an acknowledgement.
