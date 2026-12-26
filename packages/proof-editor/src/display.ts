@@ -41,7 +41,13 @@ export {
   DISPLAY_HIGHLIGHT_MARK,
   type DisplaySchemaOptions,
 } from "./proof-schema";
-export { type QuoteAnchor, quoteAnchor } from "./quote-anchor";
+export {
+  type BlockQuoteRange,
+  blockQuoteRange,
+  type QuoteAnchor,
+  quoteAnchor,
+} from "./quote-anchor";
+export { documentQuoteRange } from "./quote-selection";
 export type {
   EditorReferences,
   OfferedReference,
@@ -49,3 +55,4 @@ export type {
   ReferenceTarget,
 } from "./reference-titles";
 export { isTaskFormCommentParagraph } from "./task-form-comment";
+export { isVersionBlockId, versionBlockIds } from "./version-block-ids";

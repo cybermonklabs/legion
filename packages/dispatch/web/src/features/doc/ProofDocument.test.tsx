@@ -615,7 +615,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
         stored: true,
       })
     );
-    await waiting;
+    await act(() => waiting);
     expect(answered).toBe(true);
 
     act(() =>
@@ -626,7 +626,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
         stored: true,
       })
     );
-    await bridge.whenSent(0);
+    await act(() => bridge.whenSent(0));
   } finally {
     view.unmount();
   }

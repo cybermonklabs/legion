@@ -14,7 +14,7 @@ import { issueAsksQuery } from "../../api/queries";
 import type { Actor, Comment, IssueDetails, MessageDelivery, MessageRead } from "../../api/types";
 import { abortOnReaderAct, useDelayedFocus } from "../../components/reader-acts";
 import { compareTimestamps } from "../../lib/timestamps";
-import type { ReplyTarget } from "../conversation/composer-model";
+import { issueComposerKey, type ReplyTarget } from "../conversation/composer-model";
 import { deliveryMode } from "../conversation/delivery";
 import { redirectedReplyTarget, useHeldReplyTo, useHeldSends } from "../conversation/held-sends";
 import {
@@ -148,7 +148,7 @@ export function OutlineWriterProvider({
   issueKey: string;
   openAsks: IssueDetails["open_asks"];
 }): ReactNode {
-  const sendKey = useMemo<MutationKey>(() => ["issue-composer", issueKey], [issueKey]);
+  const sendKey = useMemo(() => issueComposerKey(issueKey, true), [issueKey]);
   const store = useHeldSends();
   const [reply, setReply, replyKept] = useHeldReplyTo(sendKey);
   const [kind, setKind] = useState<WriterKind>(() =>
