@@ -270,8 +270,90 @@ func TestVerifyPlacesRefreshesAnAbsentHoldAnotherProcessWroteBeforeFreshnessExpi
 	}
 }
 
-type pacedGets struct {
+type laggingPlacementGets struct {
 	jetstream.KeyValue
+	key   string
+	entry jetstream.KeyValueEntry
+}
+
+func (g laggingPlacementGets) Get(ctx context.Context, key string) (jetstream.KeyValueEntry, error) {
+	if key != g.key {
+		return g.KeyValue.Get(ctx, key)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if g.entry == nil {
+		return nil, jetstream.ErrKeyNotFound
+	}
+	return g.entry, nil
+}
+
+func TestVerifyPlacesUsesTheLatestHeldTimestampWhenDirectReadsLag(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		absent bool
+	}{
+		{name: "an earlier held record"},
+		{name: "an absent record", absent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			fake := verifyFake()
+			s := openVerifyingStore(t, conn, fake)
+			readyHead(t, s)
+			holder := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+			revision, err := s.requestVerify(t.Context(), verifyHead, 1, "")
+			if err != nil {
+				t.Fatalf("write the verify request: %v", err)
+			}
+			request := listedRequest(t, holder, revision)
+			if listed, written, ok, err := holder.VerifyRequest(verifyHead); err != nil || !ok || listed != request {
+				t.Fatalf("the holder's request = %+v, %t, %v; want %+v", listed, ok, err, request)
+			} else {
+				fake.Set(written.Truncate(time.Millisecond).Add(time.Minute))
+			}
+			earlier := fake.Now()
+			if marked, err := holder.MarkHeld(t.Context(), request.Head, request.Revision, request.Stream); err != nil || !marked {
+				t.Fatalf("write the earlier hold: marked %t, %v", marked, err)
+			}
+			stale, err := s.kv().WatchHandle().Get(testnats.Context(t), verifyRecordKey)
+			if err != nil {
+				t.Fatalf("read the earlier held record: %v", err)
+			}
+			fake.Advance(time.Minute)
+			held := fake.Now()
+			if marked, err := holder.MarkHeld(t.Context(), request.Head, request.Revision, request.Stream); err != nil || !marked {
+				t.Fatalf("write the later hold: marked %t, %v", marked, err)
+			}
+			if stored, _ := recordRunsStored(t, s); stored.VerifyHeldAt != held.UnixMilli() || stored.VerifyHeldRev != request.Revision || stored.VerifyHeldStream != request.Stream {
+				t.Fatalf("the bucket holds %+v; want request %+v held at %s", stored, request, held)
+			}
+			if tc.absent {
+				stale = nil
+			}
+			reader := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)), WithWriterBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
+				direct := laggingPlacementGets{KeyValue: kv.WatchHandle(), key: verifyRecordKey, entry: stale}
+				return bus.NewKeyValue(kv.Legacy(), direct, kv.Streams())
+			}))
+			current := listedRequest(t, reader, revision)
+
+			places, err := reader.VerifyPlaces(t.Context(), []contracts.CIVerifyRequest{current})
+
+			if err != nil || len(places) != 1 {
+				t.Fatalf("placement with a lagging direct read = %+v, %v; want one current place", places, err)
+			}
+			if place := places[0]; place.Request != request || !place.Held.Equal(held) || !place.At().Equal(held) {
+				t.Fatalf("placement with %s = %+v, at %s; want request %+v at its later hold %s, not the earlier hold %s or its write", tc.name, place, place.At(), request, held, earlier)
+			}
+		})
+	}
+}
+
+type pacedGets struct {
+	natsgo.KeyValue
+	leader    bus.KeyValue
 	clock     *clocktest.Fake
 	each      time.Duration
 	failing   string
@@ -279,7 +361,7 @@ type pacedGets struct {
 	gets      atomic.Int64
 }
 
-func (g *pacedGets) Get(ctx context.Context, key string) (jetstream.KeyValueEntry, error) {
+func (g *pacedGets) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
 	read := g.gets.Add(1)
 	if key == g.failing || g.failEvery > 0 && read%g.failEvery == 0 {
 		return nil, errors.New("the bucket did not answer the get")
@@ -288,15 +370,15 @@ func (g *pacedGets) Get(ctx context.Context, key string) (jetstream.KeyValueEntr
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return g.KeyValue.Get(ctx, key)
+	return g.leader.NewestFromLeader(ctx, key)
 }
 
 func pacedReader(t *testing.T, conn *natsgo.Conn, fake *clocktest.Fake, each time.Duration) (*Writer, *pacedGets) {
 	t.Helper()
 	reader := dispatchWriter(t, conn, WithWriterClock(fake))
 	kv := reader.store.kv()
-	paced := &pacedGets{KeyValue: kv.WatchHandle(), clock: fake, each: each}
-	slowed := bus.NewKeyValue(kv.Legacy(), paced, kv.Streams())
+	paced := &pacedGets{KeyValue: kv.Legacy(), leader: kv, clock: fake, each: each}
+	slowed := bus.NewKeyValue(paced, kv.WatchHandle(), kv.Streams())
 	reader.store.kv = func() bus.KeyValue { return slowed }
 	return reader, paced
 }

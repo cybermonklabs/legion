@@ -14,6 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -2488,6 +2491,552 @@ func TestCIRequestedAPresentBoundaryKeepsAStandingFailureAfterItsWritersRecover(
 					}
 				})
 			}
+		})
+	}
+}
+
+func crRecoveredO(t *testing.T, fault string) (*crJudgment, *crJudgment, time.Time) {
+	t.Helper()
+	const head = crColdArrivalBase + 120
+	e := crValidEvidence("fixed")
+	o := e.run.ObservationEnd
+	e.record(head, o.Add(-time.Second))
+	e.until = e.run.WarmCensus.Retain.Started
+	dir := e.sealed(t)
+	remaining := slices.DeleteFunc(e.recordRows(), func(row crRecordRow) bool { return !row.T.After(e.until) })
+	remaining = e.appendRecord(func(row crRecordRow) {
+		crAppendRows(t, filepath.Join(dir, crFileRecord), []crRecordRow{row})
+	}, remaining, o.Add(-2*time.Second), o.Add(-2*time.Second))
+	saved := crRowsIn[crRecordRow](t, filepath.Join(dir, crFileRecord))
+	recordMarker := "unused_record_stall"
+	if fault == "record fault" {
+		recordMarker = "in_phase_ticker_fault"
+	}
+	rows, recordEntered, releaseRecord := crStalledWriter(t, filepath.Join(dir, crFileRecord), recordMarker)
+	recordClock := &crTestClock{at: o.Add(-2 * time.Second)}
+	rows.now = recordClock.now
+	t.Cleanup(func() { _ = rows.close() })
+	t.Cleanup(releaseRecord)
+	for _, row := range saved {
+		rows.writeAt(row.T, func(time.Time) any { return row })
+	}
+	faultDone := make(chan struct{})
+	if fault == "record fault" {
+		recordClock.set(o.Add(-time.Second))
+		go func() {
+			defer close(faultDone)
+			rows.write(func(at time.Time) any {
+				return crRecordRow{T: at, Fault: &crFaultRecord{At: at, Error: recordMarker}}
+			})
+		}()
+		testwait.Receive(t, "the in-phase fault row to stall", recordEntered)
+	} else {
+		close(faultDone)
+	}
+	markDone := make(chan struct{})
+	mark := func() {
+		defer close(markDone)
+		snapshot := crRunAt(e.run, o)
+		rows.writeAt(o, func(time.Time) any { return crRecordRow{T: o, Record: &snapshot} })
+	}
+	if fault == "record fault" {
+		go mark()
+	} else {
+		mark()
+	}
+	t.Cleanup(func() {
+		releaseRecord()
+		testwait.Receive(t, "the fault row to finish", faultDone)
+		testwait.Receive(t, "the O marker to finish", markDone)
+	})
+	kvMarker := "unused_kv_stall"
+	if fault == "late KV" {
+		kvMarker = crFixtureKey(head)
+	}
+	kv, kvEntered, releaseKV := crStalledWriter(t, filepath.Join(dir, crFileKV), kvMarker)
+	kvClock := &crTestClock{at: o.Add(-time.Second)}
+	kv.now = kvClock.now
+	t.Cleanup(func() { _ = kv.close() })
+	fed, notes := e.sorted()
+	observer := crKVFed(t, e.rev, kv, nil, fed)
+	t.Cleanup(releaseKV)
+	if fault == "late KV" {
+		testwait.Receive(t, "the non-request KV row to stall", kvEntered)
+	} else {
+		crWritten(t, observer, e.rev)
+	}
+	noteFile, err := os.Create(filepath.Join(dir, crFileNotifications))
+	if err != nil {
+		t.Fatal(err)
+	}
+	noteRows := newCrJSONL(noteFile.Name(), noteFile, noteFile)
+	noteRows.now = kvClock.now
+	t.Cleanup(func() { _ = noteRows.close() })
+	_, uri := testnats.Start(t)
+	hold := testnats.StartReplyHold(t, uri)
+	js, ctx := crStreamsAt(t, hold.URL())
+	target := uint64(len(notes))
+	stream, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: crTestNotes, Subjects: []string{"notes.>"}, FirstSeq: target, Storage: jetstream.FileStorage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := crPublish(t, ctx, js, "notes.fixture.target.checks"); got != target {
+		t.Fatalf("notification target %d, want %d", got, target)
+	}
+	noteObserver := newCrStreamObserver("notifications", stream, false, noteRows, nil, nil)
+	noteObserver.conn, noteObserver.filter = js.Conn(), "notes.fixture.*.checks"
+	t.Cleanup(func() {
+		noteObserver.closeChannel()
+		<-noteObserver.done
+	})
+	for _, note := range notes {
+		noteObserver.send(crObserved{seq: note.Seq, stored: note.T, line: note})
+	}
+	crWritten(t, noteObserver, target)
+	reading := observer.snapshot(o, time.Now().Add(time.Second), false)
+	var noteReading crBoundaryObserver
+	if fault == "target failure" {
+		withheld := hold.Hold("$JS.API.STREAM.MSG.GET." + crTestNotes).Withheld()
+		done := make(chan crBoundaryObserver, 1)
+		go func() { done <- noteObserver.snapshot(o, time.Now().Add(300*time.Millisecond), false) }()
+		testwait.Receive(t, "the O notification target reply to be withheld", withheld)
+		noteReading = testwait.Receive(t, "the bounded O target read to end", done)
+		if noteReading.Error == "" || !noteReading.Missed || noteReading.CaughtUp {
+			t.Fatalf("O notification reading %+v; want an actual failed target read", noteReading)
+		}
+		hold.Release()
+	} else {
+		noteReading = noteObserver.snapshot(o, time.Now().Add(time.Second), false)
+	}
+	sealer, err := newCrSealer(dir, map[string]*crJSONL{crFileKV: kv, crFileRecord: rows, crFileNotifications: noteRows})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealer.now = func() time.Time { return o.Add(crCatchUpBound + time.Second) }
+	boundary, err := crSealAt(sealer, crSealKindCold, o, []crBoundaryObserver{reading, noteReading}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fault == "late KV" {
+		if src := boundary.source(crFileKV); !src.Stalled || !src.Failed.Equal(o.Add(-time.Second)) {
+			t.Fatalf("O KV source %+v; want the real pre-O row still stalled at O+30s", src)
+		}
+		if observed, ok := crKVAt(boundary.Observers); !ok || observed.Error != "" || !observed.Missed || observed.HeldSeq != e.rev || !observed.HeldStored.Equal(o.Add(-time.Second)) {
+			t.Fatalf("O KV reading %+v; want its successful target read holding the pre-O non-request row", observed)
+		}
+	}
+	if fault == "record fault" {
+		if src := boundary.source(crFileRecord); !src.Stalled || !src.Failed.Equal(o.Add(-time.Second)) {
+			t.Fatalf("O record source %+v; want the fault row and queued O marker still unwritten", src)
+		}
+	}
+	before := crJudged(t, dir)
+	for _, entry := range before.Cold.Entries {
+		if len(entry.Excluded) != 0 {
+			t.Fatalf("cold entry %+v; this control requires the late fault outside every request window", entry)
+		}
+	}
+	recordClock.set(o.Add(31 * time.Second))
+	kvClock.set(o.Add(31 * time.Second))
+	releaseKV()
+	crWritten(t, observer, e.rev)
+	releaseRecord()
+	testwait.Receive(t, "the recovered fault row to flush", faultDone)
+	testwait.Receive(t, "the recovered O marker to flush", markDone)
+	exit := o.Add(40 * time.Second)
+	for _, row := range remaining {
+		if !row.T.After(exit) {
+			rows.writeAt(row.T, func(time.Time) any { return row })
+		}
+	}
+	snapshot := crRunAt(e.run, exit)
+	snapshot.Ended = exit
+	rows.writeAt(exit, func(time.Time) any { return crRecordRow{T: exit, Record: &snapshot} })
+	exitKV := observer.snapshot(exit, time.Now().Add(time.Second), false)
+	exitNotes := noteObserver.snapshot(exit, time.Now().Add(time.Second), false)
+	if !exitKV.CaughtUp || !exitNotes.CaughtUp || exitKV.Error != "" || exitNotes.Error != "" {
+		t.Fatalf("exit readings KV %+v, notifications %+v; want both later target reads successful", exitKV, exitNotes)
+	}
+	sealer.now = func() time.Time { return exit.Add(crCatchUpBound + time.Second) }
+	recovery, err := crSealAt(sealer, crSealKindExit, exit, []crBoundaryObserver{exitKV, exitNotes}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{crFileKV, crFileRecord, crFileNotifications} {
+		if src := recovery.source(file); src.Stalled || src.Error != "" {
+			t.Fatalf("exit source %+v; want the real writer recovered", src)
+		}
+	}
+	if fault == "late KV" && !recovery.source(crFileKV).Reached.Equal(o.Add(31*time.Second)) {
+		t.Fatalf("recovered KV source %+v; want the formerly held row completed at O+31s", recovery.source(crFileKV))
+	}
+	return before, crJudged(t, dir), o
+}
+
+func TestCIRequestedAValidOAndItsActualExitStayValid(t *testing.T) {
+	t.Parallel()
+	before, after, _ := crRecoveredO(t, "")
+	crRequireVerdict(t, before, "FIXED_PASS")
+	crRequireVerdict(t, after, "FIXED_PASS")
+	if !bytes.Equal(crMarshal(t, before.Warm), crMarshal(t, after.Warm)) {
+		t.Error("the actual exit changed the independently frozen warm judgment")
+	}
+}
+
+func TestCIRequestedALatePreOKVFlushDoesNotRepairOsDeadline(t *testing.T) {
+	t.Parallel()
+	before, after, _ := crRecoveredO(t, "late KV")
+	crRequireVerdict(t, before, "INVALID")
+	crRequireVerdict(t, after, "INVALID")
+}
+
+func TestCIRequestedAFailedOTargetReadIsNotRepairedByExit(t *testing.T) {
+	t.Parallel()
+	before, after, _ := crRecoveredO(t, "target failure")
+	crRequireVerdict(t, before, "INVALID")
+	crRequireVerdict(t, after, "INVALID")
+}
+
+func TestCIRequestedARecoveredPreOFaultReachesArmValidityAndMetadata(t *testing.T) {
+	t.Parallel()
+	before, after, o := crRecoveredO(t, "record fault")
+	crRequireVerdict(t, before, "INVALID")
+	if !after.End.Equal(o) {
+		t.Errorf("arm end %s; want recovered in-phase O marker %s", after.End, o)
+	}
+	crRequireVerdict(t, after, "INVALID", "in_phase_ticker_fault")
+}
+
+func TestCIRequestedInPhaseObserverFaultsOutsideRequestsSurviveExit(t *testing.T) {
+	t.Parallel()
+	for _, fault := range []string{"none", "KV gap", "notification note"} {
+		t.Run(fault, func(t *testing.T) {
+			t.Parallel()
+			e := crValidEvidence("fixed")
+			o := e.run.ObservationEnd
+			switch fault {
+			case "KV gap":
+				e.record(crColdArrivalBase+121, o.Add(-3*time.Minute))
+				e.next()
+				e.record(crColdArrivalBase+122, o.Add(-time.Minute))
+			case "notification note":
+				e.run.NotificationObserver.Errors = append(e.run.NotificationObserver.Errors, crFaultRecord{At: o.Add(-2 * time.Minute), Error: "in_phase_notification_fault"})
+			}
+			dir := e.sealed(t)
+			before := crJudged(t, dir)
+			want := "INVALID"
+			if fault == "none" {
+				want = "FIXED_PASS"
+			}
+			crRequireVerdict(t, before, want)
+			for _, entry := range before.Cold.Entries {
+				if len(entry.Excluded) != 0 {
+					t.Fatalf("cold entry %+v; this control requires a fault outside every request window", entry)
+				}
+			}
+			sealer, err := newCrSealer(dir, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			exit := o.Add(40 * time.Second)
+			snapshot := crRunAt(e.run, exit)
+			snapshot.Ended = exit
+			crAppendRows(t, filepath.Join(dir, crFileRecord), []crRecordRow{{T: exit, Record: &snapshot}})
+			if _, err := crSealAt(sealer, crSealKindExit, exit, e.catchUp(dir, e.coldObservers, exit), ""); err != nil {
+				t.Fatal(err)
+			}
+			after := crJudged(t, dir)
+			crRequireVerdict(t, after, want)
+			if !bytes.Equal(crMarshal(t, before.Warm), crMarshal(t, after.Warm)) {
+				t.Error("the exit changed the independently frozen warm judgment")
+			}
+			if fault == "none" {
+				if _, err := crSealFinal(dir, exit.Add(time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				crRequireVerdict(t, crJudged(t, dir), "FIXED_PASS")
+			}
+		})
+	}
+}
+
+func TestCIRequestedACompleteWDeadlineSurvivesAnIdenticalPrefixFinal(t *testing.T) {
+	t.Parallel()
+	for _, answer := range []string{"unanswered", "late in-phase", "timely in-phase"} {
+		t.Run(answer, func(t *testing.T) {
+			t.Parallel()
+			const head = 1_000_123
+			e := crSmallEvidence("fixed")
+			w := e.run.WarmEnd
+			deleted := w.Add(time.Minute)
+			switch answer {
+			case "late in-phase":
+				deleted = w.Add(-5 * time.Second)
+			case "timely in-phase":
+				deleted = w.Add(-40 * time.Second)
+			}
+			e.sent(head, crKindWithheld, e.run.MeasuredEnd.Add(-time.Minute), &e.arrivals)
+			e.readAnswered(head, w.Add(-crAnswerBound-20*time.Second), deleted, crDispatchB)
+			e.until = w
+			dir := e.sealed(t)
+			if err := os.Remove(filepath.Join(dir, crWarmArchive)); err != nil {
+				t.Fatal(err)
+			}
+			warm, _ := crSealOf(t, dir, crSealKindWarm)
+			seals, problems := crReadSeals(dir)
+			if len(problems) != 0 || len(seals) != 1 || seals[0].Kind != crSealKindWarm {
+				t.Fatalf("seals %+v, problems %q; want W with no retained-archive seal", seals, problems)
+			}
+			before := crJudged(t, dir)
+			entry := crEntryOf(t, before.Warm, crKeyRead, head)
+			fails := answer != "timely in-phase"
+			if !entry.Written.Add(crAnswerBound).Equal(w.Add(-20*time.Second)) || entry.Stands != fails || entry.Final != fails || len(entry.Excluded) != 0 {
+				t.Fatalf("W entry %+v; want deadline W-20s, final failure %t, and no exclusion", entry, fails)
+			}
+			if answer == "late in-phase" && (entry.Outcome != "late_answer" || !entry.AnsweredAt.Equal(deleted)) {
+				t.Fatalf("W entry %+v; want the current late answer at %s", entry, deleted)
+			}
+			final, err := crSealFinal(dir, w.Add(10*time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, source := range warm.Sources {
+				got := final.source(source.File)
+				if got.Bytes != source.Bytes || got.Lines != source.Lines || got.SHA256 != source.SHA256 {
+					t.Fatalf("final source %+v differs from W's deciding prefix %+v", got, source)
+				}
+			}
+			after := crJudged(t, dir)
+			if got := crEntryOf(t, after.Warm, crKeyRead, head); !bytes.Equal(crMarshal(t, got), crMarshal(t, entry)) {
+				t.Errorf("final entry %+v; want unchanged complete-W entry %+v", got, entry)
+			}
+			want := "INVALID"
+			if fails {
+				want = "FIXED_FAIL"
+			}
+			crRequireVerdict(t, before, want)
+			crRequireVerdict(t, after, want)
+		})
+	}
+}
+
+func TestCIRequestedACompleteODeadlineSurvivesExitWhenTheArmIsInvalid(t *testing.T) {
+	t.Parallel()
+	const head = crColdArrivalBase + 124
+	e := crSmallEvidence("fixed")
+	o := e.run.ObservationEnd
+	e.sent(head, crKindWithheld, e.run.ColdTrafficEnd.Add(-time.Minute), &e.coldArrivals)
+	e.readAnswered(head, o.Add(-crAnswerBound-20*time.Second), o.Add(time.Minute), crDispatchC)
+	dir := e.sealed(t)
+	before := crJudged(t, dir)
+	entry := crEntryOf(t, before.Cold, crKeyRead, head)
+	if !entry.Stands || !entry.Final || len(entry.Excluded) != 0 || len(before.Warm.Invalid) == 0 {
+		t.Fatalf("O entry %+v and warm invalidity %q; want an independently standing failure in an already invalid arm", entry, before.Warm.Invalid)
+	}
+	sealer, err := newCrSealer(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := crSealAt(sealer, crSealKindExit, o.Add(5*time.Second), e.catchUp(dir, e.coldObservers, o.Add(5*time.Second)), ""); err != nil {
+		t.Fatal(err)
+	}
+	after := crJudged(t, dir)
+	if got := crEntryOf(t, after.Cold, crKeyRead, head); !bytes.Equal(crMarshal(t, got), crMarshal(t, entry)) {
+		t.Errorf("exit entry %+v; want unchanged complete-O entry %+v", got, entry)
+	}
+	crRequireVerdict(t, before, "FIXED_FAIL")
+	crRequireVerdict(t, after, "FIXED_FAIL")
+}
+
+func TestCIRequestedARecoveredReadRewriteDoesNotInheritAnotherRevisionsHorizon(t *testing.T) {
+	t.Parallel()
+	const head = 1_000_125
+	e := crSmallEvidence("fixed")
+	w := e.run.WarmEnd
+	e.kv = slices.DeleteFunc(e.kv, func(row crKVEntry) bool { return row.T.After(w.Add(-26 * time.Minute)) })
+	e.rev = 0
+	for _, row := range e.kv {
+		e.rev = max(e.rev, row.Rev)
+	}
+	first := e.next()
+	e.kv = append(e.kv, crKVEntry{Rev: first, T: w.Add(-25 * time.Minute), Op: "put", Kind: crKeyRead, Key: "read." + crFixtureKey(head)})
+	rewrite := e.next()
+	e.kv = append(e.kv, crKVEntry{Rev: rewrite, T: w.Add(-crAnswerBound - 20*time.Second), Op: "put", Kind: crKeyRead, Key: "read." + crFixtureKey(head)})
+	e.record(head+1, w.Add(-time.Second))
+	e.until = w
+	dir := e.write(t)
+	kv, entered, release := crStalledWriter(t, filepath.Join(dir, crFileKV), `"rev":`+strconv.FormatUint(rewrite, 10)+`,`)
+	clock := &crTestClock{at: w.Add(-time.Second)}
+	kv.now = clock.now
+	t.Cleanup(func() { _ = kv.close() })
+	fed, _ := e.sorted()
+	observer := crKVFed(t, e.rev, kv, nil, fed)
+	t.Cleanup(release)
+	testwait.Receive(t, "the second read revision to stall", entered)
+	e.warmObservers[0] = observer.snapshot(w, time.Now().Add(time.Second), false)
+	e.beforeSeal = func(_ *testing.T, sealer *crSealer, _ time.Time) { sealer.writers[crFileKV] = kv }
+	e.seal(t, dir)
+	before := crJudged(t, dir)
+	old := crEntryOf(t, before.Warm, crKeyRead, head)
+	if old.Rev != first || !old.Stands || !old.Final || len(old.Excluded) != 0 {
+		t.Fatalf("earlier read %+v; want revision %d independently proved before the held rewrite", old, first)
+	}
+	if slices.ContainsFunc(before.Warm.Entries, func(entry crCensusEntry) bool { return entry.Kind == crKeyRead && entry.Rev == rewrite }) {
+		t.Fatal("W already contains the held rewrite")
+	}
+	clock.set(w.Add(31 * time.Second))
+	release()
+	crWritten(t, observer, e.rev)
+	if _, err := crSealFinal(dir, w.Add(40*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	after := crJudged(t, dir)
+	found := false
+	for _, entry := range after.Warm.Entries {
+		if entry.Kind != crKeyRead || entry.Head != crFixtureKey(head) {
+			continue
+		}
+		switch entry.Rev {
+		case first:
+			if !entry.Stands || !entry.Final {
+				t.Errorf("original revision lost its independent proof: %+v", entry)
+			}
+		case rewrite:
+			found = true
+			if entry.Stands || entry.Final || !entry.PastBound || len(entry.Excluded) != 0 {
+				t.Errorf("recovered rewrite %+v; its W-20s deadline has no independent proof and needs the 30s recovery margin", entry)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("the recovered census omitted the second native read revision")
+	}
+}
+
+func TestCIRequestedARecoveredInPhaseExclusionRevokesTheSameReadsFailure(t *testing.T) {
+	t.Parallel()
+	const head = 1_000_126
+	e := crSmallEvidence("fixed")
+	w := e.run.WarmEnd
+	e.sent(head, crKindWithheld, e.run.MeasuredEnd.Add(-time.Minute), &e.arrivals)
+	e.readAnswered(head, w.Add(-crAnswerBound-20*time.Second), w.Add(time.Minute), crDispatchB)
+	e.until = w
+	dir := e.write(t)
+	calls, entered, release := crStalledWriter(t, filepath.Join(dir, crFileCalls), `"status":500`)
+	clock := &crTestClock{at: w.Add(-time.Second)}
+	calls.now = clock.now
+	t.Cleanup(func() { _ = calls.close() })
+	t.Cleanup(release)
+	for _, call := range e.calls {
+		calls.write(func(time.Time) any { return call })
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		calls.write(func(at time.Time) any {
+			return crGitHubRequest{T: at.Add(-time.Millisecond), Done: at, Method: "GET", Route: crRouteCheckRuns, Status: 500, SHA: crHeadSHA(head), Number: head, Page: 1, PerPage: 100}
+		})
+	}()
+	t.Cleanup(func() {
+		release()
+		testwait.Receive(t, "the recovered GitHub error to finish", done)
+	})
+	testwait.Receive(t, "the in-phase GitHub error row to stall", entered)
+	e.beforeSeal = func(_ *testing.T, sealer *crSealer, _ time.Time) { sealer.writers[crFileCalls] = calls }
+	e.seal(t, dir)
+	before := crJudged(t, dir)
+	if entry := crEntryOf(t, before.Warm, crKeyRead, head); !entry.Stands || !entry.Final || len(entry.Excluded) != 0 {
+		t.Fatalf("W entry %+v; want its missed deadline proved before the disjoint source stall", entry)
+	}
+	clock.set(w.Add(31 * time.Second))
+	release()
+	testwait.Receive(t, "the contrary in-phase exclusion to flush", done)
+	if _, err := crSealFinal(dir, w.Add(40*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	after := crJudged(t, dir)
+	if entry := crEntryOf(t, after.Warm, crKeyRead, head); entry.Stands || entry.Final || len(entry.Excluded) == 0 {
+		t.Errorf("recovered entry %+v; the same native request now has a proved in-phase head exclusion", entry)
+	}
+	crRequireVerdict(t, before, "FIXED_FAIL")
+	crRequireVerdict(t, after, "INVALID")
+}
+
+func TestCIRequestedAVerifyHorizonFollowsItsNativeClaimAcrossARecoveredRewrite(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		claim string
+		late  bool
+		want  string
+	}{
+		{name: "same_claim", claim: "original", want: "FIXED_FAIL"},
+		{name: "same_claim_recovered_late_answer", claim: "original", late: true, want: "FIXED_FAIL"},
+		{name: "regenerated_claim_same_episode", claim: "replacement", want: "INVALID"},
+		{name: "unknown_claim_rewrite", want: "INVALID"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const head = 1_000_127
+			e := crSmallEvidence("fixed")
+			w := e.run.WarmEnd
+			e.kv = slices.DeleteFunc(e.kv, func(entry crKVEntry) bool { return entry.T.After(w.Add(-26 * time.Minute)) })
+			e.rev = 0
+			for _, entry := range e.kv {
+				e.rev = max(e.rev, entry.Rev)
+			}
+			first := e.request(head, w.Add(-crAnswerBound-20*time.Second))
+			e.kv[len(e.kv)-1].Value = json.RawMessage(`{"generation":1,"claim_id":"original"}`)
+			rewrite := e.rewrite(head, 1, w.Add(-10*time.Second))
+			if row.claim != "" {
+				e.kv[len(e.kv)-1].Value = crMarshal(t, map[string]any{"generation": 1, "claim_id": row.claim})
+			}
+			if row.late {
+				e.answer(head, rewrite, w.Add(-5*time.Second))
+			}
+			e.record(head+1, w.Add(-time.Second))
+			e.until = w
+			dir := e.write(t)
+			kv, entered, release := crStalledWriter(t, filepath.Join(dir, crFileKV), `"rev":`+strconv.FormatUint(rewrite, 10)+`,`)
+			clock := &crTestClock{at: w.Add(-time.Second)}
+			kv.now = clock.now
+			t.Cleanup(func() { _ = kv.close() })
+			fed, _ := e.sorted()
+			observer := crKVFed(t, e.rev, kv, nil, fed)
+			t.Cleanup(release)
+			testwait.Receive(t, "the same-episode verify rewrite to stall", entered)
+			e.warmObservers[0] = observer.snapshot(w, time.Now().Add(time.Second), false)
+			e.beforeSeal = func(_ *testing.T, sealer *crSealer, _ time.Time) { sealer.writers[crFileKV] = kv }
+			e.seal(t, dir)
+			before := crJudged(t, dir)
+			earlier := crEntryOf(t, before.Warm, crKeyVerify, head)
+			if !earlier.Stands || !earlier.Final || len(earlier.Excluded) != 0 {
+				t.Fatalf("W entry %+v; want the original claim's independently proved W-20s deadline", earlier)
+			}
+			clock.set(w.Add(31 * time.Second))
+			release()
+			crWritten(t, observer, e.rev)
+			if _, err := crSealFinal(dir, w.Add(40*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			after := crJudged(t, dir)
+			entry := crEntryOf(t, after.Warm, crKeyVerify, head)
+			if entry.Episode != 1 || !entry.Written.Equal(earlier.Written) || !entry.Fails || !entry.PastBound || len(entry.Excluded) != 0 {
+				t.Fatalf("recovered entry %+v; want the same grouped episode and first write with current failure classification", entry)
+			}
+			episode := after.Warm.Verify[slices.IndexFunc(after.Warm.Verify, func(ep *crVerifyEpisode) bool { return ep.Head == crFixtureKey(head) })]
+			if len(episode.Requests) != 2 || episode.Requests[0].Rev != first || episode.Requests[1].Rev != rewrite {
+				t.Fatalf("recovered native episode %+v; want first revision %d and newer revision %d", episode, first, rewrite)
+			}
+			if row.late && (entry.Outcome != "late_answer" || !entry.AnsweredAt.Equal(w.Add(-5*time.Second))) {
+				t.Errorf("recovered late answer %+v; keep its current late classification and nonzero answer timestamp", entry)
+			}
+			stands := row.claim == "original"
+			if entry.Stands != stands || entry.Final != stands {
+				t.Errorf("recovered entry %+v; native claim %q may inherit original claim's horizon: %t", entry, row.claim, stands)
+			}
+			crRequireVerdict(t, before, "FIXED_FAIL")
+			crRequireVerdict(t, after, row.want)
 		})
 	}
 }

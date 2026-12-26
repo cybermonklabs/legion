@@ -12,9 +12,13 @@ body: |-
   one. Boundary-attempt stamps survive stalled record writes and failed atomic seals in later
   evidence. The judge recovers the actual cold signal from verified prefixes, cuts every candidate
   before source fallback and prior-prefix coverage, even after a present boundary seal, and
-  validates the frozen archive independently of live marker damage. Successful same-stream
-  target witnesses keep wholly later KV gaps out of an earlier phase without hiding in-phase
-  or straddling gaps. When the cold end is unknown, only positively in-phase evidence can exclude
+  validates the frozen archive independently of live marker damage. Recovery does not clear an
+  actual boundary's target or catch-up failure, hide phase-eligible gaps outside request windows,
+  or drop recovered in-phase arm faults. Earlier independently established exact-request proof
+  horizons survive later capture margins without overriding current answers or exclusions.
+  Successful same-stream target witnesses keep wholly later KV gaps out of an earlier phase,
+  even when only a later postphase record marker is pending, without hiding in-phase or
+  straddling gaps. When the cold end is unknown, only positively in-phase evidence can exclude
   an earlier failure.
   Verified survivor-exit and fresh replacement-start events can establish only a missed-start
   exclusion without extending that evidence horizon or reconstructing the cold signal.

@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestCIRequestedASameStreamTargetBoundsLaterKVGapExclusions(t *testing.T) {
@@ -40,6 +41,10 @@ func TestCIRequestedASameStreamTargetBoundsLaterKVGapExclusions(t *testing.T) {
 		{name: "a_nonextending_target_KV_prefix_supplies_no_cap", evidence: "nonextending_kv", nextAhead: 2, excluded: true},
 		{name: "the_target_run_record_must_verify_on_its_own", evidence: "damaged_record", nextAhead: 2, excluded: true},
 		{name: "the_target_run_record_must_name_the_same_stream", evidence: "mismatched_record", nextAhead: 2, excluded: true},
+		{name: "a_terminal_candidate_record_failure_supplies_no_cap", evidence: "candidate_terminal_record", nextAhead: 2, excluded: true},
+		{name: "a_candidate_record_stalled_at_the_horizon_supplies_no_cap", evidence: "candidate_stall_at_horizon", nextAhead: 2, excluded: true},
+		{name: "a_candidate_record_stalled_before_the_horizon_supplies_no_cap", evidence: "candidate_stall_before_horizon", nextAhead: 2, excluded: true},
+		{name: "the_candidate_identity_prefix_must_not_conflict", evidence: "conflicting_candidate_record", nextAhead: 2, excluded: true},
 		{name: "a_hole_straddling_the_target_remains_conservative", targetAhead: 2, nextAhead: 4, excluded: true},
 		{name: "a_hole_below_the_target_remains_conservative", targetAhead: 2, nextAhead: 2, excluded: true},
 	} {
@@ -153,6 +158,67 @@ func TestCIRequestedASameStreamTargetBoundsLaterKVGapExclusions(t *testing.T) {
 				}
 				lrel()
 			}
+			switch row.evidence {
+			case "conflicting_candidate_record":
+				conflict := crRunAt(e.run, horizon.Add(6*time.Second))
+				conflict.KVIdentity++
+				restored := crRunAt(e.run, horizon.Add(7*time.Second))
+				crAppendRows(t, filepath.Join(dir, crFileRecord), []crRecordRow{
+					{T: horizon.Add(6 * time.Second), Record: &conflict},
+					{T: horizon.Add(7 * time.Second), Record: &restored},
+				})
+				rows, _ := crStallRecordSave(t, dir, horizon.Add(8*time.Second))
+				candidateSealer, err := newCrSealer(dir, map[string]*crJSONL{crFileRecord: rows})
+				if err != nil {
+					t.Fatal(err)
+				}
+				candidateSealer.now = func() time.Time { return horizon.Add(40 * time.Second) }
+				if _, err := crSealAt(candidateSealer, crSealKindExit, horizon.Add(8*time.Second), e.tick(dir, horizon.Add(8*time.Second)), ""); err != nil {
+					t.Fatal(err)
+				}
+			case "candidate_terminal_record", "candidate_stall_at_horizon", "candidate_stall_before_horizon":
+				failedAt := horizon
+				var rows *crJSONL
+				terminal := row.evidence == "candidate_terminal_record"
+				if terminal {
+					path := filepath.Join(dir, crFileRecord)
+					saved := crRowsIn[crRecordRow](t, path)
+					file, err := os.Create(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					rows = newCrJSONL(path, file, &crFailingFile{w: file, fail: func(line []byte) bool {
+						return strings.Contains(string(line), "terminal_save")
+					}})
+					t.Cleanup(func() { _ = rows.close() })
+					rows.now = func() time.Time { return horizon.Add(7 * time.Second) }
+					for _, record := range saved {
+						rows.write(func(time.Time) any { return record })
+					}
+					failedAt = horizon.Add(8 * time.Second)
+					rows.now = func() time.Time { return failedAt }
+					rows.write(func(at time.Time) any {
+						return crRecordRow{T: at, Record: &crRunRecord{Mode: "terminal_save"}}
+					})
+				} else {
+					if row.evidence == "candidate_stall_before_horizon" {
+						failedAt = failedAt.Add(-time.Nanosecond)
+					}
+					rows, _ = crStallRecordSave(t, dir, failedAt)
+				}
+				faultSealer, err := newCrSealer(dir, map[string]*crJSONL{crFileRecord: rows})
+				if err != nil {
+					t.Fatal(err)
+				}
+				faultSealer.now = func() time.Time { return horizon.Add(40 * time.Second) }
+				faulted, err := crSealAt(faultSealer, crSealKindExit, horizon.Add(8*time.Second), e.tick(dir, horizon.Add(8*time.Second)), "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if src := faulted.source(crFileRecord); src.Error == "" || src.Stalled == terminal || !src.Failed.Equal(failedAt) {
+					t.Fatalf("candidate record source %+v; want terminal=%t at %s", src, terminal, crTimeText(failedAt))
+				}
+			}
 			final, err := crSealFinal(dir, horizon.Add(10*time.Second))
 			if err != nil {
 				t.Fatal(err)
@@ -253,6 +319,225 @@ func TestCIRequestedASameStreamTargetBoundsLaterKVGapExclusions(t *testing.T) {
 				t.Errorf("arm %s (OK %t), cold %s (OK %t) at %s, invalid %q, reasons %q; preserving a failure changes neither O nor the invalid arm's pass/control qualification", j.Verdict, j.OK, j.Cold.Verdict, j.Cold.OK, crTimeText(j.Cold.End), j.Cold.Invalid, j.Reasons)
 			}
 		})
+	}
+}
+
+func TestCIRequestedAPostOMarkerStallKeepsAHealthyTargetCap(t *testing.T) {
+	t.Parallel()
+	const stood = crColdArrivalBase + 96
+	e := crSmallEvidence("fixed")
+	k, horizon := e.run.Cold.SignalAt, e.run.ObservationEnd
+	written := horizon.Add(-crAnswerBound - 40*time.Second)
+	request := e.request(stood, written)
+	dir := e.write(t)
+	file, err := os.Create(filepath.Join(dir, crFileKV))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := newCrJSONL(file.Name(), file, file)
+	t.Cleanup(func() { _ = out.close() })
+	out.now = func() time.Time { return horizon.Add(-2 * time.Second) }
+	observer := crKVFed(t, request, out, nil, nil)
+	identity := observer.stream.CachedInfo().Created.UnixNano()
+	if identity <= 0 {
+		t.Fatalf("the actual target stream has no positive Created identity: %d", identity)
+	}
+	e.run.KVIdentity = identity
+	for i := range e.kv {
+		if rec := e.kv[i].Rec; rec != nil && rec.VerifiedStream == crFixtureStream {
+			copied := *rec
+			copied.VerifiedStream = identity
+			e.kv[i].Rec = &copied
+		}
+	}
+	kv, notes := e.sorted()
+	for _, row := range kv {
+		observer.send(crObserved{seq: row.Rev, stored: row.T, line: row})
+	}
+	crWritten(t, observer, request)
+
+	js, err := jetstream.New(observer.conn, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testnats.Context(t)
+	stream, err := js.CreateStream(ctx, jetstream.StreamConfig{
+		Name: crTestNotes, Subjects: []string{crSettlementSubjects()}, FirstSeq: notes[len(notes)-1].Seq, Storage: jetstream.FileStorage,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noteTarget := crPublish(t, ctx, js, strings.ReplaceAll(crSettlementSubjects(), "*", "1"))
+	noteFile, err := os.Create(filepath.Join(dir, crFileNotifications))
+	if err != nil {
+		t.Fatal(err)
+	}
+	noteOut := newCrJSONL(noteFile.Name(), noteFile, noteFile)
+	t.Cleanup(func() { _ = noteOut.close() })
+	noteOut.now = out.now
+	noteObserver := newCrStreamObserver("notifications", stream, false, noteOut, nil, nil)
+	noteObserver.conn, noteObserver.filter = observer.conn, crSettlementSubjects()
+	t.Cleanup(func() {
+		noteObserver.closeChannel()
+		<-noteObserver.done
+	})
+	for _, note := range notes {
+		noteObserver.send(crObserved{seq: note.Seq, stored: note.T, line: note})
+	}
+	crWritten(t, noteObserver, noteTarget)
+	e.coldObservers = crObserve(horizon, time.Now().Add(time.Second), []*crStreamObserver{observer, noteObserver}, true)
+	for _, observed := range e.coldObservers {
+		if observed.Error != "" || !observed.covers(horizon) {
+			t.Fatalf("O observer %+v; want a healthy actual target read and complete output", observed)
+		}
+	}
+	e.seal(t, dir)
+	producer, _ := crSealOf(t, dir, crSealKindCold)
+	if target, created, ok := crKVTarget(&producer, horizon); !ok || target != request || created != identity {
+		t.Fatalf("O target=%d identity=%d eligible=%t; want revision %d and identity %d", target, created, ok, request, identity)
+	}
+	established := crJudged(t, dir)
+	before := crEntryOf(t, established.Cold, crKeyVerify, stood)
+	if before.Outcome != "unanswered" || !before.Fails || !before.PastBound || !before.Stands || !before.Final || len(before.Excluded) != 0 {
+		t.Fatalf("O entry %+v; the unanswered request's deadline is O-40s in complete evidence", before)
+	}
+	crRequireVerdict(t, established, "FIXED_FAIL")
+
+	for _, want := range []uint64{request + 1, request + 2} {
+		if got := crPublish(t, ctx, js, "kv.after-o"); got != want {
+			t.Fatalf("post-O stream revision %d, want %d", got, want)
+		}
+	}
+	exitAt := time.Now().UTC().Add(time.Second)
+	out.now = func() time.Time { return exitAt.Add(-2 * time.Millisecond) }
+	after := crKVEntry{Rev: request + 2, T: horizon.Add(5 * time.Second), Op: "put", Kind: crKeyOther, Key: "after-o"}
+	observer.send(crObserved{seq: after.Rev, stored: after.T, line: after})
+	crWritten(t, observer, after.Rev)
+
+	recordPath := filepath.Join(dir, crFileRecord)
+	saved := crRowsIn[crRecordRow](t, recordPath)
+	rows, entered, release := crStalledWriter(t, recordPath, `"t":"`+exitAt.Format(time.RFC3339Nano)+`"`)
+	rows.now = func() time.Time { return exitAt.Add(-time.Millisecond) }
+	for _, record := range saved {
+		rows.write(func(time.Time) any { return record })
+	}
+	rows.now = func() time.Time { return exitAt }
+	marked, done := make(chan time.Time, 1), make(chan struct{})
+	t.Cleanup(func() {
+		release()
+		testwait.Receive(t, "the post-O exit marker to finish", done)
+		_ = rows.close()
+	})
+	sealer, err := newCrSealer(dir, map[string]*crJSONL{crFileKV: out, crFileNotifications: noteOut, crFileRecord: rows})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealer.bound = 300 * time.Millisecond
+	stamp := true
+	pending := false
+	sealer.now = func() time.Time {
+		if stamp {
+			stamp = false
+			return exitAt
+		}
+		if !pending {
+			testwait.Receive(t, "the actual exit marker to enter its write", entered)
+			pending = true
+		}
+		return exitAt.Add(sealer.bound + time.Millisecond)
+	}
+	exit, err := sealer.boundary(crSealKindExit, []*crStreamObserver{observer, noteObserver}, func(at time.Time) {
+		defer close(done)
+		marked <- at
+		record := crRunAt(e.run, at)
+		record.Ended = at
+		rows.writeAt(at, func(time.Time) any { return crRecordRow{T: at, Record: &record} })
+	}, "")
+	if err == nil {
+		t.Fatal("the actual exit boundary returned no error for its stalled marker")
+	}
+	if at := testwait.Receive(t, "the actual exit marker to receive its stamp", marked); !at.Equal(exitAt) {
+		t.Fatalf("exit marker stamp %s, want %s", at, exitAt)
+	}
+	src, prior := exit.source(crFileRecord), producer.source(crFileRecord)
+	if !src.Stalled || src.Error == "" || !src.Failed.Equal(exitAt) || !src.Failed.After(horizon) ||
+		src.Bytes != prior.Bytes || src.Lines != prior.Lines || src.SHA256 != prior.SHA256 {
+		t.Fatalf("exit record source %+v, O record source %+v; only the new post-O marker may be pending", src, prior)
+	}
+	if state := rows.reached(crWholeCut.At); state.Error != "" || !state.writing || !state.stamp.Equal(exitAt) {
+		t.Fatalf("live record state %+v; the capture-local stall must not be a terminal writer failure", state)
+	}
+	for _, observed := range exit.Observers {
+		if observed.Error != "" || !observed.covers(exitAt) {
+			t.Fatalf("exit observer %+v; only the record marker may stall", observed)
+		}
+	}
+	if got := exit.source(crFileKV); got.Error != "" || got.Bytes <= producer.source(crFileKV).Bytes {
+		t.Fatalf("exit KV source %+v; want an intact extension of O's complete prefix", got)
+	}
+	seals, problems := crReadSeals(dir)
+	if len(problems) != 0 {
+		t.Fatal(problems)
+	}
+	if last := seals[len(seals)-1]; last.Number != exit.Number || last.Kind != crSealKindExit {
+		t.Fatalf("last seal %+v; want the actual exit, without a wrapper final", last)
+	}
+	reader := newCrSealReader(dir, seals)
+	complete, ok := crWitnessRows(reader, &exit, time.Time{}, crFileRecord, crRecordKept)
+	if !ok {
+		t.Fatal("the exit's complete record prefix does not verify")
+	}
+	completed := false
+	for _, row := range complete {
+		if row.Record == nil {
+			continue
+		}
+		if row.Record.KVIdentity != identity {
+			t.Fatalf("complete identity prefix contains %d, want only %d", row.Record.KVIdentity, identity)
+		}
+		completed = completed || row.T.Equal(horizon) && row.Record.Completed && row.Record.ObservationEnd.Equal(horizon)
+	}
+	if !completed {
+		t.Fatal("the complete prefix lost O's Completed marker")
+	}
+	view := reader.at(&exit, horizon)
+	eligible, ok := crKVAt(view.observers)
+	if !ok {
+		t.Fatal("the selected exit has no phase KV observer")
+	}
+	if slices.ContainsFunc(view.kv, func(row crKVEntry) bool { return row.Rev > request || row.T.After(horizon) }) {
+		t.Fatal("the target cap admitted post-O KV rows into the phase")
+	}
+	if gapProblem := slices.ContainsFunc(eligible.problems(horizon), func(problem string) bool {
+		return strings.Contains(problem, "recorded gaps=")
+	}); gapProblem {
+		t.Errorf("phase KV observer problems %q; O's healthy target R=%d makes the sole hole R+1 ineligible", eligible.problems(horizon), request)
+	}
+	j := crJudged(t, dir)
+	entry := crEntryOf(t, j.Cold, crKeyVerify, stood)
+	if entry.Outcome != "unanswered" || !entry.Fails || !entry.PastBound || entry.Episode != 1 ||
+		!entry.Written.Equal(written) || !entry.AnsweredAt.IsZero() {
+		t.Errorf("cold entry %+v; target provenance must not change the unanswered request", entry)
+	}
+	episode := slices.IndexFunc(j.Cold.Verify, func(ep *crVerifyEpisode) bool { return ep.Key == "verify."+crFixtureKey(stood) })
+	if episode < 0 || !slices.ContainsFunc(j.Cold.Verify[episode].Requests, func(revision crRevision) bool {
+		return revision.Rev == request
+	}) {
+		t.Errorf("cold verify evidence %+v; the original request revision %d must remain recorded", j.Cold.Verify, request)
+	}
+	if !entry.Stands || !entry.Final || len(entry.Excluded) != 0 {
+		t.Errorf("cold entry %+v; the intact O target and complete identity prefix must preserve the established failure despite the later marker's local stall", entry)
+	}
+	if j.Verdict != "FIXED_FAIL" || j.OK || j.Cold.Verdict != "FAIL" || j.Cold.OK {
+		t.Errorf("arm %s (OK %t), cold %s (OK %t); want the established failure, never a pass", j.Verdict, j.OK, j.Cold.Verdict, j.Cold.OK)
+	}
+	if j.Cold.VerifyEpisodes != 2 || j.Cold.VerifyFailures != 1 || j.Cold.ReadRequests != 1 || j.Cold.VerifyUnansweredAtEnd != 1 ||
+		j.VerifyEpisodes != established.VerifyEpisodes || j.VerifyFailures != established.VerifyFailures || j.ReadRequests != established.ReadRequests {
+		t.Errorf("cold census verify=%d failed=%d unanswered=%d reads=%d; the cap must change no request census", j.Cold.VerifyEpisodes, j.Cold.VerifyFailures, j.Cold.VerifyUnansweredAtEnd, j.Cold.ReadRequests)
+	}
+	if !j.End.Equal(horizon) || !j.Cold.End.Equal(horizon) || !j.ColdSignal.SignalAt.Equal(k) || !j.WarmEnd.Equal(established.WarmEnd) ||
+		!view.run.Completed || !view.run.ObservationEnd.Equal(horizon) || !view.run.Cold.SignalAt.Equal(k) {
+		t.Errorf("arm O=%s, cold O=%s, K=%s, selected record %+v; the cap must change neither K nor O", crTimeText(j.End), crTimeText(j.Cold.End), crTimeText(j.ColdSignal.SignalAt), view.run)
 	}
 }
 

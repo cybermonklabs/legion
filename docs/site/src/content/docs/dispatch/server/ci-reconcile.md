@@ -300,12 +300,13 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 - A verify pass that lists some requests answers them under the lease `ci-verify`, its own reservation of the lease pool and apart from the pass's own: up to 8 at once (`verifyAnswerConcurrency`, the number delivery's reconcile reads pull requests with and the results read reads heads with), the read requests among them.
   It takes them up from one queue, oldest first, whatever their heads stand at (below), so no backlog, which can end every pass at its 30-second bound, holds an older request back.
   Each write the pass makes to the CI bucket under that lease waits at most `cistore.RecordWait` (4 s) for the bucket's answer, as the CI writer's other writes do: the delete of a request it answered or read (`DoneVerifying`, `DoneReading`) and each compare-and-swap of a record outside the batched writes (`MarkHeld`, `RetireVerify`).
-  Once 30 seconds have passed under the lease after any listing of the read requests, the loop starts no more requests.
+  Once 30 seconds have passed after the joined read listing and placement refresh, the loop starts no more requests.
   A request already in progress can finish within its own 25-second budget, which starts at its first REST request (below), so its wait for its turn at the pace costs it nothing; until that request, the same 25 seconds from its take-up bound it.
   A request that exhausts that budget stays queued and backs off like other transient failures, so later heads can be read, and is limited (below).
   A request the pass did not start does not back off.
   A head whose full read still takes more than 25 seconds keeps retrying on that schedule; no partial read counts as an answer.
-  The lock can therefore cover the read listing, which `cistore.RecordWait` bounds, then the reads of the verify requests' records (below), which `cistore.RecordWait` bounds too and which the pass's 30 seconds do not count, then up to 80 seconds of work (30 seconds of take-ups, up to 25 seconds from a take-up to the answer's first REST request and 25 seconds after it), plus separately bounded cleanup such as rolling back a head transaction and unlocking the lease.
+  Under the lock, the read listing and the verify requests' placement refresh (below) run together, each bounded by `cistore.RecordWait`; both finish before the pass's 30 seconds start.
+  The lock can then cover up to 80 seconds of work (30 seconds of take-ups, up to 25 seconds from a take-up to the answer's first REST request and 25 seconds after it), plus separately bounded cleanup such as rolling back a head transaction and unlocking the lease.
   Pass starts are at least five seconds apart; a pass that reaches its admission deadline is due again after releasing the lease, without another five-second wait.
   If verify was disabled for a rollout, re-enable `ENVOY_CI_VERIFY` after Dispatch runs the new release.
   With pending requests, check that `ci verify reached its pass deadline` reports `elapsed` through cleanup, another pass takes the lease, and waiting requests receive answers.
@@ -326,7 +327,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A request written while a pass runs waits for the next pass's listing, which places it by its write.
   So a request waits past the listener's ten minutes only where more than ten minutes of older work stands ahead of it: about 830 heads at three requests a head, at one request each 200 milliseconds (below) with the pauses between passes, and fewer where reads that hang hold places; past that, requests are still answered in the same order.
 
-- To learn the holds, the pass refreshes each current verify request's record under its exclusive lease, with one `cistore.RecordWait` for the entire batch before the admission timer starts.
+- To learn the holds, the pass refreshes each current verify request's record from the stream leader under its exclusive lease, with one `cistore.RecordWait` for the entire batch.
+  This batch runs beside the fenced read listing; the pass joins both before it builds the queue or starts the admission timer, even if one preparation fails or its context ends.
   It reads unknown placement first, then the least recently refreshed placement, using a process-local successful-refresh ordinal rather than elapsed time.
   Successful reads and this process's held answers advance that ordinal, including when clock values tie; failed, timed-out, malformed and unvisited reads do not.
   Refresh order does not change service order: the queue still sorts by the request's write or last held answer.

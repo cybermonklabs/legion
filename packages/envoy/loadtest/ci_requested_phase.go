@@ -54,6 +54,20 @@ type crCensusEntry struct {
 	Qualifies    bool      `json:"qualifies_as_negative_control"`
 	Contribution string    `json:"contribution"`
 	until        time.Time
+	native       crRequestIdentity
+}
+
+type crRequestIdentity struct {
+	kind, key      string
+	stream         int64
+	episode, first uint64
+	request        uint64
+	created        int64
+	claim          string
+}
+
+func (id crRequestIdentity) valid() bool {
+	return id.stream > 0 && id.key != "" && id.first > 0 && id.created != 0 && (id.kind != crEntryGiveUp || id.request > 0)
 }
 
 type crColdHeads struct {
@@ -68,6 +82,7 @@ type crEvidenceSet struct {
 	at           time.Time
 	observers    []crBoundaryObserver
 	caughtUp     bool
+	boundary     *crEvidenceSet
 	warmEnd      time.Time
 	coldK        time.Time
 	resolvedK    bool
@@ -97,6 +112,31 @@ func (ev *crEvidenceSet) until(t time.Time) time.Time {
 func (ev *crEvidenceSet) kvTail(end time.Time) time.Time {
 	kv, _ := crKVAt(ev.observers)
 	return kv.tailFrom(end)
+}
+
+func (ev *crEvidenceSet) observerProblems(at time.Time, phase, boundary string) []string {
+	var out []string
+	target := ev.boundary
+	if target == nil && ev.caughtUp {
+		target = ev
+	}
+	if target != nil {
+		if len(target.observers) == 0 {
+			out = append(out, "no "+phase+" catch-up was recorded at "+boundary)
+		}
+		for _, o := range target.observers {
+			out = append(out, o.catchUpProblems(at)...)
+		}
+		for _, source := range target.sources {
+			if (source.file == crFileKV || source.file == crFileNotifications) && !source.from.After(at) {
+				out = append(out, source.describe())
+			}
+		}
+	}
+	for _, o := range ev.observers {
+		out = append(out, o.gapProblems(at)...)
+	}
+	return out
 }
 
 type crCensusSpec struct {
@@ -612,7 +652,7 @@ func (f crPhaseFaults) problems() []string {
 	return out
 }
 
-func crEntries(j *crJudgment, episodes []*crVerifyEpisode, from time.Time, f crPhaseFaults, window func(time.Time) string, until time.Time) []crCensusEntry {
+func crEntries(j *crJudgment, episodes []*crVerifyEpisode, kv []crKVEntry, from time.Time, f crPhaseFaults, window func(time.Time) string, until time.Time) []crCensusEntry {
 	var out []crCensusEntry
 	if n := len(j.Verify) + len(j.Reads) + len(j.GiveUps); n > 0 {
 		out = make([]crCensusEntry, 0, n)
@@ -621,12 +661,17 @@ func crEntries(j *crJudgment, episodes []*crVerifyEpisode, from time.Time, f crP
 		out = append(out, crCensusEntry{Kind: crKeyVerify, Key: ep.Key, Head: ep.Head, Episode: ep.Episode, Written: ep.Created, Window: window(ep.Created),
 			Outcome: ep.Outcome, AnsweredAt: ep.AcceptedAt, AnswerMs: ep.AnswerMs, GaveUpAt: ep.GaveUpAt, PastBound: ep.PastBound,
 			Fails: ep.Outcome != "settled", Excluded: f.exclusions(crKeyVerify, ep.Head, ep.Created)})
+		if len(ep.Requests) > 0 {
+			out[len(out)-1].native = crRequestIdentity{kind: crKeyVerify, key: ep.Key, stream: ep.Stream,
+				episode: ep.Episode, first: ep.Requests[0].Rev, request: ep.Requests[len(ep.Requests)-1].Rev, created: ep.Created.UnixNano()}
+		}
 	}
 	for _, r := range j.Reads {
 		past := r.Delete.Rev == 0 && f.end.Sub(r.Created) >= crAnswerBound || r.Delete.Rev != 0 && !crWithinBound(r.Created, r.Delete.T)
 		out = append(out, crCensusEntry{Kind: crKeyRead, Key: r.Key, Head: r.Head, Rev: r.Rev, Written: r.Created, Window: window(r.Created),
 			Outcome: r.Outcome, AnsweredAt: r.Delete.T, AnswerMs: r.AnswerMs, PastBound: past,
-			Fails: r.Outcome != "answered", Excluded: f.exclusions(crKeyRead, r.Head, r.Created)})
+			Fails: r.Outcome != "answered", Excluded: f.exclusions(crKeyRead, r.Head, r.Created),
+			native: crRequestIdentity{kind: crKeyRead, key: r.Key, stream: r.Stream, first: r.Rev, created: r.Created.UnixNano()}})
 	}
 	for _, l := range j.GiveUps {
 		head, request := l.head(), l.uint("request")
@@ -643,6 +688,10 @@ func crEntries(j *crJudgment, episodes []*crVerifyEpisode, from time.Time, f crP
 		e := crCensusEntry{Kind: crEntryGiveUp, Key: "verify." + head, Head: head, Rev: request, Window: window(l.T), Outcome: "gave_up", GaveUpAt: l.T, Fails: true}
 		if ep != nil {
 			e.Episode, e.Written, e.PastBound = ep.Episode, ep.Created, l.T.Sub(ep.Created) >= crAnswerBound
+			if len(ep.Requests) > 0 {
+				e.native = crRequestIdentity{kind: crEntryGiveUp, key: ep.Key, stream: ep.Stream,
+					episode: ep.Episode, first: ep.Requests[0].Rev, request: request, created: ep.Created.UnixNano()}
+			}
 		}
 		e.Excluded = f.exclusions(e.Kind, head, e.Written)
 		out = append(out, e)
@@ -650,7 +699,50 @@ func crEntries(j *crJudgment, episodes []*crVerifyEpisode, from time.Time, f crP
 	for i := range out {
 		out[i].until = until
 	}
+	crBindClaims(out, kv)
 	return out
+}
+
+func crBindClaims(entries []crCensusEntry, kv []crKVEntry) {
+	var pending map[uint64][]int
+	for i := range entries {
+		e := &entries[i]
+		if e.Kind == crKeyRead || !e.native.valid() || !e.Fails || !e.PastBound || len(e.Excluded) != 0 {
+			continue
+		}
+		if pending == nil {
+			pending = map[uint64][]int{}
+		}
+		pending[e.native.request] = append(pending[e.native.request], i)
+	}
+	if len(pending) == 0 {
+		return
+	}
+	for _, row := range kv {
+		indices := pending[row.Rev]
+		if len(indices) == 0 || row.Kind != crKeyVerify || row.Op != "put" {
+			continue
+		}
+		var request struct {
+			ClaimID string `json:"claim_id"`
+		}
+		valid := len(row.Value) == 0 || json.Unmarshal(row.Value, &request) == nil
+		for _, i := range indices {
+			e := &entries[i]
+			if !valid {
+				e.native = crRequestIdentity{}
+				continue
+			}
+			e.native.claim = request.ClaimID
+			if e.Kind == crKeyVerify && request.ClaimID != "" {
+				e.native.request = 0
+			}
+		}
+		delete(pending, row.Rev)
+		if len(pending) == 0 {
+			break
+		}
+	}
 }
 
 func (e crCensusEntry) describe() string {
@@ -901,15 +993,7 @@ func crJudgeWarm(ev *crEvidenceSet) (*crJudgment, []string) {
 	if len(run.Resources) == 0 {
 		invalid = append(invalid, "missing resource evidence")
 	}
-	switch {
-	case !ev.caughtUp:
-	case len(ev.observers) == 0:
-		invalid = append(invalid, "no warm catch-up was recorded at W")
-	default:
-		for _, o := range ev.observers {
-			invalid = append(invalid, o.problems(w)...)
-		}
-	}
+	invalid = append(invalid, ev.observerProblems(w, "warm", "W")...)
 	invalid = append(invalid, crUnexpectedExits(run.Processes, func(at time.Time) bool { return !at.After(w) })...)
 	invalid = append(invalid, c.invalid...)
 	invalid = append(invalid, crListenerAndLoops(ev, true, crDispatchA, crDispatchB)...)
@@ -957,7 +1041,7 @@ func crJudgeWarm(ev *crEvidenceSet) (*crJudgment, []string) {
 	kv, _ := crKVAt(ev.observers)
 	faults := crFaults(ev.kv, kv.Gaps, ev.kvTail(end), crMissedBounds(ev), ev.calls, end, ev.sources)
 	invalid = append(invalid, faults.problems()...)
-	j.Entries = crEntries(j, c.episodes, time.Time{}, faults, window, ev.until(w))
+	j.Entries = crEntries(j, c.episodes, ev.kv, time.Time{}, faults, window, ev.until(w))
 	return j, invalid
 }
 
@@ -985,15 +1069,7 @@ func crJudgeCold(ev *crEvidenceSet) (*crJudgment, []string) {
 	case !k.IsZero() && (!run.ColdTrafficEnd.Equal(trafficEnd) || run.ObservationEnd.Before(trafficEnd.Add(t.Drain)) || run.RealElapsedSeconds < trafficEnd.Add(t.Drain).Sub(run.T0).Seconds()):
 		invalid = append(invalid, "appended traffic or the cold drain was truncated")
 	}
-	switch {
-	case !ev.caughtUp:
-	case len(ev.observers) == 0:
-		invalid = append(invalid, "no cold catch-up was recorded at O")
-	default:
-		for _, o := range ev.observers {
-			invalid = append(invalid, o.problems(end)...)
-		}
-	}
+	invalid = append(invalid, ev.observerProblems(end, "cold", "O")...)
 	invalid = append(invalid, crUnexpectedExits(run.Processes, func(at time.Time) bool { return at.After(w) && !at.After(end) })...)
 	invalid = append(invalid, c.invalid...)
 	survivor := crSurvivor(run)
@@ -1072,7 +1148,7 @@ func crJudgeCold(ev *crEvidenceSet) (*crJudgment, []string) {
 	kv, _ := crKVAt(ev.observers)
 	faults := crFaults(ev.kv, kv.Gaps, ev.kvTail(end), crMissedBounds(ev), ev.calls, end, ev.sources)
 	invalid = append(invalid, faults.problems()...)
-	j.Entries = crEntries(j, c.episodes, w, faults, window, ev.until(end))
+	j.Entries = crEntries(j, c.episodes, ev.kv, w, faults, window, ev.until(end))
 	return j, invalid
 }
 
@@ -1383,9 +1459,25 @@ func crJudgePhase(r *crSealReader, seals []crSeal, end time.Time, sealed *crSeal
 	held := r.seals
 	last := &held[len(held)-1]
 	ev := r.evidence(last)
+	captures := map[int]*crEvidenceSet{len(held) - 1: ev}
+	captureAt := func(i int) *crEvidenceSet {
+		if known := captures[i]; known != nil {
+			return known
+		}
+		known := crReadSealed(r.dir, &held[i], held[:i+1], nil)
+		captures[i] = known
+		return known
+	}
+	var boundary *crEvidenceSet
+	if sealed != nil && sealed.At.Equal(end) {
+		if i := slices.IndexFunc(held, func(s crSeal) bool { return crKeyOf(&s) == crKeyOf(sealed) }); i >= 0 {
+			boundary = captureAt(i)
+		}
+	}
 	judgeAt := func(ev *crEvidenceSet) (*crJudgment, []string) {
 		view := *ev
 		view.warmEnd, view.coldK, view.resolvedK = r.warmEnd, r.coldK, true
+		view.boundary = boundary
 		return judge(&view)
 	}
 	j, invalid := judgeAt(ev)
@@ -1393,7 +1485,9 @@ func crJudgePhase(r *crSealReader, seals []crSeal, end time.Time, sealed *crSeal
 		invalid = append(invalid, "the selected seal has no explicit boundary-attempt witness: legacy absence is unknown and cannot qualify a pass or negative control")
 	}
 	judged := map[crSealKey]*crJudgment{}
+	selected := map[string]int{}
 	for _, kind := range crEveryKind {
+		selected[kind] = len(held) - 1
 		if ev.holds(crOfKind(kind)) {
 			continue
 		}
@@ -1428,9 +1522,67 @@ func crJudgePhase(r *crSealReader, seals []crSeal, end time.Time, sealed *crSeal
 			}
 		}
 		crTakeKind(j, earlier, kind)
+		selected[kind] = i
 		invalid = append(invalid, fmt.Sprintf("the %s requests are judged from %s, the latest seal whose sources of their kind match", kind, held[i].describe()))
 	}
+	crCarryHorizons(j, held, selected, captureAt, func(ev *crEvidenceSet) *crJudgment {
+		view := *ev
+		view.warmEnd, view.coldK, view.resolvedK, view.boundary = r.warmEnd, r.coldK, true, nil
+		earlier, _ := judge(&view)
+		return earlier
+	})
 	return j, invalid, held
+}
+
+func crCarryHorizons(j *crJudgment, held []crSeal, selected map[string]int, captureAt func(int) *crEvidenceSet, judge func(*crEvidenceSet) *crJudgment) {
+	var pending map[crRequestIdentity][]int
+	before := 0
+	for i := range j.Entries {
+		e := &j.Entries[i]
+		if !e.native.valid() || !e.Fails || !e.PastBound || len(e.Excluded) != 0 || e.Written.IsZero() ||
+			!e.Written.Add(crAnswerBound).After(e.until) {
+			continue
+		}
+		if pending == nil {
+			pending = map[crRequestIdentity][]int{}
+		}
+		pending[e.native] = append(pending[e.native], i)
+		before = max(before, selected[e.Kind])
+	}
+	for i := before - 1; i >= 0 && len(pending) > 0; i-- {
+		until := held[i].At
+		if !held[i].caughtUp() {
+			until = until.Add(-crCatchUpBound)
+		}
+		needed := false
+		for _, entries := range pending {
+			e := &j.Entries[entries[0]]
+			if i < selected[e.Kind] && !e.Written.Add(crAnswerBound).After(until) {
+				needed = true
+				break
+			}
+		}
+		if !needed {
+			continue
+		}
+		ev := captureAt(i)
+		earlier := judge(ev)
+		for _, proof := range earlier.Entries {
+			entries := pending[proof.native]
+			if len(entries) == 0 || i >= selected[proof.Kind] || !ev.holds(crOfKind(proof.Kind)) ||
+				!proof.Fails || !proof.PastBound || len(proof.Excluded) != 0 || proof.Written.IsZero() ||
+				proof.Written.Add(crAnswerBound).After(proof.until) {
+				continue
+			}
+			for _, n := range entries {
+				e := &j.Entries[n]
+				if proof.until.After(e.until) {
+					e.until = proof.until
+				}
+			}
+			delete(pending, proof.native)
+		}
+	}
 }
 
 func crTakeKind(dst, src *crJudgment, kind string) {
@@ -1803,38 +1955,11 @@ func crJudgeArm(dir string) *crJudgment {
 		w = warmPhase.End
 	}
 	arm = append(arm, warmProblems...)
-	switch {
-	case len(seals) == 0:
-		arm = append(arm, "no seal: nothing of the run is recorded")
-	case !recorded && archived != nil:
-		run.Mode, run.Preflight, run.Options.Inputs = archived.Mode, archived.Preflight, archived.Options.Inputs
-		arm = append(arm, "no seal holds a run record that matches it: the mode, preflight flag and inputs are those of the run record in the retained warm census")
-	case !recorded:
-		arm = append(arm, "no seal holds a run record that matches it")
-	}
 	if len(seals) > 0 && warm == nil {
 		arm = append(arm, "no W seal: the warm phase was never sealed at W, so the arm is INVALID and only the failures that stand in its seals are final")
 	}
 	if len(seals) > 0 && o == nil {
 		arm = append(arm, fmt.Sprintf("no O seal: the arm is judged from the seals up to %s, the newest, so it is INVALID and only the failures that stand in them are final", seals[len(seals)-1].describe()))
-	}
-	arm = append(arm, crFaultTexts(run.Errors)...)
-	if want := crScenarioTiming(run.Options.Drain, run.Options.Inputs.InjectedFailureWindow, run.Preflight); run.Timing != want {
-		arm = append(arm, fmt.Sprintf("the recorded chronology %+v is not the scenario's %+v", run.Timing, want))
-	}
-	if run.Options.Drain < crMinDrain {
-		arm = append(arm, fmt.Sprintf("-drain is %s, under Verification v28's %s: the drain D after each phase's traffic is at least 31 minutes, so this record's phases end too early", run.Options.Drain, crMinDrain))
-	}
-	arm = append(arm, crIdentityProblems(&run)...)
-	if !run.Preflight {
-		arm = append(arm, run.Options.Inputs.departures()...)
-		if d := run.Options.latenessDeparture(); d != "" {
-			arm = append(arm, d)
-		}
-	}
-	arm = append(arm, problems...)
-	if retained := run.WarmCensus.Retain; !retained.retained() || run.Retained.IsZero() {
-		arm = append(arm, fmt.Sprintf("the warm census was not retained outside the pod: the retain command ended with exit %d %s at %s", retained.Exit, retained.Error, crTimeText(retained.Ended)))
 	}
 	kLimit := time.Time{}
 	if o != nil {
@@ -1863,9 +1988,40 @@ func crJudgeArm(dir string) *crJudgment {
 		horizon = crBeforeBoundary(seals, true)
 		coldProblems = append(coldProblems, "the observation end O is unknown: only positively before-O producer evidence may be judged, and no pass or negative control qualifies")
 	}
+	phase := r.phase(horizon)
+	if !horizon.IsZero() {
+		run, recorded = phase.run(phase.seals)
+	}
+	switch {
+	case len(seals) == 0:
+		arm = append(arm, "no seal: nothing of the run is recorded")
+	case !recorded && archived != nil:
+		run.Mode, run.Preflight, run.Options.Inputs = archived.Mode, archived.Preflight, archived.Options.Inputs
+		arm = append(arm, "no seal holds a run record that matches it: the mode, preflight flag and inputs are those of the run record in the retained warm census")
+	case !recorded:
+		arm = append(arm, "no seal holds a run record that matches it")
+	}
+	arm = append(arm, crFaultTexts(run.Errors)...)
+	if want := crScenarioTiming(run.Options.Drain, run.Options.Inputs.InjectedFailureWindow, run.Preflight); run.Timing != want {
+		arm = append(arm, fmt.Sprintf("the recorded chronology %+v is not the scenario's %+v", run.Timing, want))
+	}
+	if run.Options.Drain < crMinDrain {
+		arm = append(arm, fmt.Sprintf("-drain is %s, under Verification v28's %s: the drain D after each phase's traffic is at least 31 minutes, so this record's phases end too early", run.Options.Drain, crMinDrain))
+	}
+	arm = append(arm, crIdentityProblems(&run)...)
+	if !run.Preflight {
+		arm = append(arm, run.Options.Inputs.departures()...)
+		if d := run.Options.latenessDeparture(); d != "" {
+			arm = append(arm, d)
+		}
+	}
+	arm = append(arm, problems...)
+	if retained := run.WarmCensus.Retain; !retained.retained() || run.Retained.IsZero() {
+		arm = append(arm, fmt.Sprintf("the warm census was not retained outside the pod: the retain command ended with exit %d %s at %s", retained.Exit, retained.Error, crTimeText(retained.Ended)))
+	}
 	coldPhase, invalid := &crJudgment{Phase: "cold"}, []string{"the appended phase never began: no seal holds evidence after W"}
 	if !horizon.IsZero() {
-		if j, inv, _ := crJudgePhase(r, seals, horizon, coldBound, crJudgeCold); j != nil {
+		if j, inv, _ := crJudgePhase(phase, seals, horizon, coldBound, crJudgeCold); j != nil {
 			coldPhase, invalid = j, inv
 		}
 	}

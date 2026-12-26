@@ -14,7 +14,9 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -413,5 +415,210 @@ func TestTheBacklogWaitDoesNotAgeRequestsWhileTheVerifyWatchCatchesUp(t *testing
 		if state := h.stateAt(gitHubRepository, pulls[i].number, pulls[i].sha); state == nil || state.VerifiedRev != request.Revision {
 			t.Fatalf("the record of #%d is %+v, want VerifiedRev at its original request's %d", pulls[i].number, state, request.Revision)
 		}
+	}
+}
+
+type verifyPreparationCall struct {
+	kind     string
+	ctx      context.Context
+	release  chan struct{}
+	returned chan struct{}
+}
+
+type gatedVerifyPreparation struct {
+	Writer
+	calls     chan *verifyPreparationCall
+	cancelled chan string
+}
+
+func (w *gatedVerifyPreparation) gate(ctx context.Context, kind string) *verifyPreparationCall {
+	call := &verifyPreparationCall{kind: kind, ctx: ctx, release: make(chan struct{}), returned: make(chan struct{})}
+	w.calls <- call
+	select {
+	case <-call.release:
+	case <-ctx.Done():
+		if w.cancelled != nil {
+			w.cancelled <- kind
+			<-call.release
+		}
+	}
+	return call
+}
+
+func (w *gatedVerifyPreparation) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, error) {
+	call := w.gate(ctx, "reads")
+	defer close(call.returned)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return w.Writer.ReadRequests(ctx)
+}
+
+func (w *gatedVerifyPreparation) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest) ([]cistore.VerifyPlace, error) {
+	call := w.gate(ctx, "places")
+	defer close(call.returned)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return w.Writer.VerifyPlaces(ctx, requests)
+}
+
+func holdVerifyPreparation(t *testing.T, h *harness, control *gatedVerifyPreparation, returned <-chan struct{}) map[string]*verifyPreparationCall {
+	t.Helper()
+	first := testwait.Receive(t, "the first leased preparation call", control.calls)
+	second, overlapped := testwait.Within(control.calls, time.Second)
+	if !overlapped {
+		close(first.release)
+		for {
+			select {
+			case call := <-control.calls:
+				close(call.release)
+			case <-returned:
+				t.Fatal("the read listing and placement refresh did not overlap under the verify lease")
+				return nil
+			case <-h.giveUp.Done():
+				t.Fatal("the serial preparation control did not return after releasing its calls")
+				return nil
+			}
+		}
+	}
+	if first.kind == second.kind {
+		t.Fatalf("preparation entered %q twice, want one read listing and one placement refresh", first.kind)
+	}
+	return map[string]*verifyPreparationCall{first.kind: first, second.kind: second}
+}
+
+func TestVerifyPreparationKeepsTheOtherBatchWhenOneFails(t *testing.T) {
+	t.Parallel()
+	for _, failed := range []string{"reads", "places"} {
+		t.Run(failed, func(t *testing.T) {
+			t.Parallel()
+			s := newVerifySim(t, 1)
+			h := s.h
+			verify, read := head(45001), head(45002)
+			h.listHeads(verify, read)
+			revision := h.askVerify(h.ciBucket(), verify)[0]
+			h.askRead(read)
+			h.reconciler.VerifyPace = 0
+			h.reconciler.passClock = nil
+			unavailable := errors.New("the preparation batch is unavailable")
+			if failed == "reads" {
+				s.readListingFailure = unavailable
+			} else {
+				s.placementFailure = unavailable
+			}
+			writer, err := h.reconciler.Open()
+			if err != nil {
+				t.Fatalf("open the preparation writer: %v", err)
+			}
+			control := &gatedVerifyPreparation{Writer: writer, calls: make(chan *verifyPreparationCall, 2)}
+			h.reconciler.Open = func() (Writer, error) { return control, nil }
+			passed := make(chan struct{})
+			go func() {
+				defer close(passed)
+				h.reconciler.Verify(h.ctx)
+			}()
+			calls := holdVerifyPreparation(t, h, control, passed)
+			close(calls[failed].release)
+			testwait.Receive(t, "the failed preparation call", calls[failed].returned)
+			other := "reads"
+			if failed == other {
+				other = "places"
+			}
+			if err := calls[other].ctx.Err(); err != nil {
+				t.Errorf("the %s failure cancelled %s preparation: %v", failed, other, err)
+			}
+			if reads := h.github.countPath(runsOf(verify)) + h.github.countPath(runsOf(read)); reads != 0 {
+				t.Errorf("admission sent %d head GETs before both preparation calls joined", reads)
+			}
+			close(calls[other].release)
+			testwait.Receive(t, "the pass after both preparation calls returned", passed)
+			if failed == "places" && s.placementReads.Load() != 1 {
+				t.Errorf("the failed placement batch made %d record reads, want its first failed read", s.placementReads.Load())
+			}
+			if state := h.stateAt(gitHubRepository, verify.number, verify.sha); state == nil || state.VerifiedRev != revision {
+				t.Errorf("the %s failure discarded the verify placement or its fallback: %+v, want revision %d", failed, state, revision)
+			}
+			wantReads := 1
+			if failed == "reads" {
+				wantReads = 0
+			}
+			if got := h.github.countPath(runsOf(read)); got != wantReads {
+				t.Errorf("the %s failure caused %d whole reads of #%d, want %d", failed, got, read.number, wantReads)
+			}
+			h.reconciler.Open = func() (Writer, error) { return writer, nil }
+			s.readListingFailure = nil
+			remaining := h.readRequests()
+			if failed == "reads" && (len(remaining) != 1 || remaining[0].Head != ciHeadOf(read)) || failed == "places" && len(remaining) != 0 {
+				t.Errorf("after %s preparation failed, the queued reads are %+v", failed, remaining)
+			}
+		})
+	}
+}
+
+func TestCancelledVerifyPreparationJoinsBothCallsBeforeReleasingTheLease(t *testing.T) {
+	t.Parallel()
+	h := newVerifyHarness(t, verdictAppID)
+	verify, read := head(46001), head(46002)
+	h.listHeads(verify, read)
+	h.askVerify(h.ciBucket(), verify)
+	h.askRead(read)
+	writer, err := h.reconciler.Open()
+	if err != nil {
+		t.Fatalf("open the preparation writer: %v", err)
+	}
+	control := &gatedVerifyPreparation{
+		Writer: writer, calls: make(chan *verifyPreparationCall, 2), cancelled: make(chan string, 2),
+	}
+	h.reconciler.Open = func() (Writer, error) { return control, nil }
+	leases, err := h.pool.Leases()
+	if err != nil {
+		t.Fatalf("the lease pool: %v", err)
+	}
+	holder, err := leases.For("cancelled verify preparation")
+	if err != nil {
+		t.Fatalf("reserve the preparation lease caller: %v", err)
+	}
+	probe, err := leases.For("cancelled verify preparation probe")
+	if err != nil {
+		t.Fatalf("reserve the probe lease caller: %v", err)
+	}
+	h.reconciler.VerifyLeases = holder
+	ctx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		h.reconciler.Verify(ctx)
+	}()
+	calls := holdVerifyPreparation(t, h, control, passed)
+	cancel()
+	seen := map[string]bool{}
+	for range 2 {
+		seen[testwait.Receive(t, "both preparation calls seeing cancellation", control.cancelled)] = true
+	}
+	if !seen["reads"] || !seen["places"] {
+		t.Errorf("cancellation reached preparation calls %v, want reads and places", seen)
+	}
+	close(calls["reads"].release)
+	testwait.Receive(t, "the cancelled read listing to return", calls["reads"].returned)
+	if held, err := duty.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || !held {
+		t.Errorf("the lease while the cancelled placement call has not joined is held=%v, error=%v; want held", held, err)
+	}
+	if reads := h.github.countPath(runsOf(verify)) + h.github.countPath(runsOf(read)); reads != 0 {
+		t.Errorf("cancelled preparation sent %d head GETs before joining", reads)
+	}
+	select {
+	case <-passed:
+		t.Error("the cancelled verify pass returned before the placement call joined")
+	default:
+	}
+	close(calls["places"].release)
+	testwait.Receive(t, "the cancelled verify pass to join preparation", passed)
+	if ran := duty.Exclusive(h.ctx, nil, probe, VerifyLease, time.Time{}, 0, func(context.Context) {}); !ran {
+		t.Error("the probe could not acquire the lease after both cancelled preparation calls joined")
+	}
+	if reads := h.github.countPath(runsOf(verify)) + h.github.countPath(runsOf(read)); reads != 0 {
+		t.Errorf("cancelled preparation sent %d head GETs, want no admission", reads)
 	}
 }

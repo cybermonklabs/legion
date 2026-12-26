@@ -49,6 +49,7 @@ type (
 	bucketMarks       = cistore.Marks
 	headCarriage      = cistore.Carriage
 	retirementOutcome = cistore.Retirement
+	verifyPlace       = cistore.VerifyPlace
 )
 
 func retirementEndsEpisode(outcome cistore.Retirement) bool {

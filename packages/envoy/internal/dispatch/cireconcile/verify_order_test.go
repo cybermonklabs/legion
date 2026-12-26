@@ -1176,7 +1176,7 @@ func TestAReplacedReadsFailureDoesNotApplyBeforeTheNextListing(t *testing.T) {
 		return reads, len(reads) == 2
 	})
 	advance(verifyRetry)
-	queue := h.reconciler.queueRequests(h.ctx, nil, nil, reads)
+	queue := h.reconciler.queueRequests(nil, reads)
 	heads := &headAnswers{running: map[contracts.CIHead]bool{}}
 	at := heads.next(&queue, h.reconciler.clock(), true)
 	if at < 0 || queue.waiting[at].head != ciHeadOf(older) {
@@ -1306,7 +1306,7 @@ func TestARecreatedBucketsReadAtTheSameRevisionIsNotLimited(t *testing.T) {
 		t.Fatalf("the recreated read kept the earlier write time: old %+v, fresh %+v", old, fresh)
 	}
 	reads := h.readRequests()
-	queue := h.reconciler.queueRequests(h.ctx, nil, nil, reads)
+	queue := h.reconciler.queueRequests(nil, reads)
 	heads := &headAnswers{running: map[contracts.CIHead]bool{}}
 	if at := heads.next(&queue, h.reconciler.clock(), false); at < 0 || queue.waiting[at].head != ciHeadOf(older) {
 		t.Fatalf("the fresh reads cannot start outside limited admission: next %d in %+v", at, queue.waiting)

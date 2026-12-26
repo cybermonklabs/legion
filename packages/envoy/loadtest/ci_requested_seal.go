@@ -577,9 +577,9 @@ func crKVTarget(s *crSeal, phase time.Time) (uint64, int64, bool) {
 	return target.TargetSeq, target.TargetStreamCreated, found && target.Error == "" && target.TargetStreamCreated > 0 && target.Filter == crKVSubjectPrefix+">"
 }
 
-func crKVRecordIdentity(dir string, s *crSeal) int64 {
+func crKVRecordIdentity(dir string, s *crSeal, allowStallAfter time.Time) int64 {
 	src := s.source(crFileRecord)
-	if src.Error != "" {
+	if src.Error != "" && (allowStallAfter.IsZero() || !src.Stalled || !src.Failed.After(allowStallAfter)) {
 		return 0
 	}
 	var identity int64
@@ -605,7 +605,7 @@ func crKVRecordIdentity(dir string, s *crSeal) int64 {
 }
 
 func (p *crKVProof) gapCap(dir string, s *crSeal, identity int64) (uint64, bool) {
-	if s.phase.IsZero() || identity <= 0 || len(p.targets) == 0 || crKVRecordIdentity(dir, s) != identity {
+	if s.phase.IsZero() || identity <= 0 || len(p.targets) == 0 || crKVRecordIdentity(dir, s, s.phase) != identity {
 		return 0, false
 	}
 	var limit uint64
@@ -615,7 +615,7 @@ func (p *crKVProof) gapCap(dir string, s *crSeal, identity int64) (uint64, bool)
 		if !ok || created != identity || found && seq >= limit {
 			continue
 		}
-		if target.Number != s.Number && crKVRecordIdentity(dir, target) != identity {
+		if target.source(crFileRecord).Error != "" || target.Number != s.Number && crKVRecordIdentity(dir, target, time.Time{}) != identity {
 			continue
 		}
 		limit, found = seq, true

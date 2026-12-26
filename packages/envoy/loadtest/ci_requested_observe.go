@@ -841,19 +841,27 @@ func (o crBoundaryObserver) covers(m time.Time) bool {
 	return o.tailFrom(m).After(m)
 }
 
-func (o crBoundaryObserver) problems(at time.Time) []string {
+func (o crBoundaryObserver) catchUpProblems(at time.Time) []string {
 	p := o.position()
-	var out []string
 	switch {
 	case o.Error != "":
-		out = append(out, fmt.Sprintf("observer %s did not read its target within %s of %s (%s), so it is cut at sequence %d, its own written position", o.Stream, crCatchUpBound, crTimeText(at), o.Error, p.written))
+		return []string{fmt.Sprintf("observer %s did not read its target within %s of %s (%s), so it is cut at sequence %d, its own written position", o.Stream, crCatchUpBound, crTimeText(at), o.Error, p.written)}
 	case !o.covers(at):
-		out = append(out, fmt.Sprintf("observer %s did not write every message its filter %s selects that was stored by %s within %s of it: its target was sequence %d and it wrote up to sequence %d", o.Stream, o.Filter, crTimeText(at), crCatchUpBound, o.TargetSeq, p.written))
+		return []string{fmt.Sprintf("observer %s did not write every message its filter %s selects that was stored by %s within %s of it: its target was sequence %d and it wrote up to sequence %d", o.Stream, o.Filter, crTimeText(at), crCatchUpBound, o.TargetSeq, p.written)}
+	default:
+		return nil
 	}
-	if len(o.Gaps) != 0 || len(o.Errors) != 0 {
-		out = append(out, fmt.Sprintf("observer %s recorded gaps=%d %+v among the sequences up to %d, and errors=%v up to %s", o.Stream, len(o.Gaps), o.Gaps, o.cut(), o.Errors, crTimeText(at)))
+}
+
+func (o crBoundaryObserver) gapProblems(at time.Time) []string {
+	if len(o.Gaps) == 0 && len(o.Errors) == 0 {
+		return nil
 	}
-	return out
+	return []string{fmt.Sprintf("observer %s recorded gaps=%d %+v among the sequences up to %d, and errors=%v up to %s", o.Stream, len(o.Gaps), o.Gaps, o.cut(), o.Errors, crTimeText(at))}
+}
+
+func (o crBoundaryObserver) problems(at time.Time) []string {
+	return append(o.catchUpProblems(at), o.gapProblems(at)...)
 }
 
 func crKVAt(observers []crBoundaryObserver) (crBoundaryObserver, bool) {

@@ -6,8 +6,10 @@ body: |-
   deletes in the same storage incarnation with two remote reads; shared bounded repair survives
   a listing's deadline. Cleanup preserves each request's identity when storage repeats revisions,
   including the verify watch's local copy while a replacement refill is incomplete. Each leased
-  pass refreshes held-answer placement within one shared bound, progressing through unread records
-  even when clock values tie; another holder's answer cannot remain hidden by a freshness timer.
+  pass refreshes held-answer placement from the leader within one shared bound, progressing through
+  unread records even when clock values tie. Placement refresh and fenced read listing run together
+  and join before admission, so their healthy delays do not add on every pass. Another holder's
+  answer cannot remain hidden by a freshness timer or a lagging direct read.
   Recreated requests inherit no earlier claim's backoff or limit, while rewrites of a surviving
   verify claim keep their failure state. A timed-out
   pass releases its lease and is due again without another cooldown; starts remain at least

@@ -37,13 +37,17 @@ const (
 type simClock struct {
 	*clocktest.Fake
 
-	mu      sync.Mutex
-	running map[*simBudget]bool
-	bounds  []context.Context
-	bound   context.Context
-	taken   []*simBudget
-	waiting int
-	next    simKey
+	mu          sync.Mutex
+	running     map[*simBudget]bool
+	bounds      []context.Context
+	bound       context.Context
+	taken       []*simBudget
+	waiting     int
+	next        simKey
+	preparation bool
+	preparing   int
+	sleeping    map[clock.Timer]time.Time
+	prepareWait map[context.Context]bool
 }
 
 type simBudget struct {
@@ -123,6 +127,7 @@ func (c *simClock) WithTimeout(ctx context.Context, d time.Duration) (context.Co
 }
 
 func (c *simClock) settled(armed []time.Time) bool {
+	now := c.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	open := c.bounds[:0]
@@ -133,6 +138,17 @@ func (c *simClock) settled(armed []time.Time) bool {
 	}
 	c.bounds = open
 	budgets := len(c.running)
+	if c.preparing > 0 {
+		if budgets != 0 || len(open) != 0 || c.preparing != len(c.sleeping) || len(armed) != len(c.sleeping)+len(c.prepareWait) {
+			return false
+		}
+		for _, until := range c.sleeping {
+			if !until.After(now) {
+				return false
+			}
+		}
+		return true
+	}
 	if budgets == 0 || len(armed) != 2*budgets+len(open) {
 		return false
 	}
@@ -147,6 +163,76 @@ func (c *simClock) picks() []simPick {
 		picks[i] = simPick{key: budget.key, at: budget.takenAt, started: budget.started, ended: budget.ended}
 	}
 	return picks
+}
+
+func (c *simClock) preparingCall() func() {
+	if !c.preparation {
+		return func() {}
+	}
+	c.mu.Lock()
+	c.preparing++
+	c.mu.Unlock()
+	return func() {
+		c.mu.Lock()
+		c.preparing--
+		c.mu.Unlock()
+		c.NewTimer(time.Hour).Stop()
+	}
+}
+
+func (c *simClock) preparationDelay(ctx context.Context, by time.Duration) error {
+	if by <= 0 {
+		return ctx.Err()
+	}
+	if !c.preparation {
+		c.Advance(by)
+		return ctx.Err()
+	}
+	c.mu.Lock()
+	timer := c.NewTimer(by)
+	if c.sleeping == nil {
+		c.sleeping = make(map[clock.Timer]time.Time)
+	}
+	c.sleeping[timer] = c.Now().Add(by)
+	c.mu.Unlock()
+	defer func() {
+		timer.Stop()
+		c.mu.Lock()
+		delete(c.sleeping, timer)
+		c.mu.Unlock()
+		c.NewTimer(time.Hour).Stop()
+	}()
+	select {
+	case <-timer.C():
+		return ctx.Err()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+type simWriterClock struct {
+	clock.Clock
+	sim *simClock
+}
+
+func (c simWriterClock) WithTimeout(ctx context.Context, by time.Duration) (context.Context, context.CancelFunc) {
+	if !c.sim.preparation || ctx.Value(simReadListing{}) != true && ctx.Value(simPlacementReads{}) != true {
+		return c.Clock.WithTimeout(ctx, by)
+	}
+	c.sim.mu.Lock()
+	bound, cancel := c.sim.Fake.WithTimeout(ctx, by)
+	if c.sim.prepareWait == nil {
+		c.sim.prepareWait = make(map[context.Context]bool)
+	}
+	c.sim.prepareWait[bound] = true
+	c.sim.mu.Unlock()
+	return bound, func() {
+		cancel()
+		c.sim.mu.Lock()
+		delete(c.sim.prepareWait, bound)
+		c.sim.mu.Unlock()
+		c.sim.NewTimer(time.Hour).Stop()
+	}
 }
 
 func (c *simClock) run(t *testing.T, pass func(), moved func()) {
@@ -295,6 +381,21 @@ type simWriter struct {
 	answers      *simAnswers
 	process      int
 	readRequests map[readFailureKey]contracts.CIReadRequest
+	preparation  *simPreparation
+}
+
+type simPreparation struct {
+	requests bool
+	reads    chan struct{}
+	places   chan struct{}
+}
+
+func (w simWriter) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyRequest, error) {
+	requests, err := w.Writer.VerifyRequests(ctx)
+	if w.preparation != nil {
+		w.preparation.requests = len(requests) > 0
+	}
+	return requests, err
 }
 
 func (w simWriter) VerifyRequest(head contracts.CIHead) (contracts.CIVerifyRequest, time.Time, bool, error) {
@@ -307,7 +408,16 @@ func (w simWriter) VerifyRequest(head contracts.CIHead) (contracts.CIVerifyReque
 
 type simReadListing struct{}
 
+type simPlacementReads struct{}
+
 func (w simWriter) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, error) {
+	defer w.answers.clock.preparingCall()()
+	if w.preparation != nil {
+		close(w.preparation.reads)
+	}
+	if w.preparation != nil && w.preparation.requests {
+		_, _ = testwait.Within(w.preparation.places, 250*time.Millisecond)
+	}
 	reads, err := w.Writer.ReadRequests(context.WithValue(ctx, simReadListing{}, true))
 	now := w.answers.clock.Now()
 	w.answers.mu.Lock()
@@ -324,7 +434,12 @@ func (w simWriter) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest,
 }
 
 func (w simWriter) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest) ([]cistore.VerifyPlace, error) {
-	places, err := w.Writer.VerifyPlaces(ctx, requests)
+	defer w.answers.clock.preparingCall()()
+	if w.preparation != nil {
+		close(w.preparation.places)
+		<-w.preparation.reads
+	}
+	places, err := w.Writer.VerifyPlaces(context.WithValue(ctx, simPlacementReads{}, true), requests)
 	w.answers.mu.Lock()
 	defer w.answers.mu.Unlock()
 	for i, request := range requests {
@@ -444,6 +559,11 @@ type verifySim struct {
 	readListingDelay time.Duration
 	readMetadata     atomic.Int64
 	readBarriers     atomic.Int64
+	placementDelay   time.Duration
+	placementReads   atomic.Int64
+
+	readListingFailure error
+	placementFailure   error
 }
 
 type slowReadWatches struct {
@@ -470,9 +590,45 @@ type simSlowReadListing struct {
 func (k simSlowReadListing) LastRevisionFromLeader(ctx context.Context, keys string) (uint64, error) {
 	if ctx.Value(simReadListing{}) == true {
 		k.sim.readBarriers.Add(1)
-		k.sim.clock.Advance(k.sim.readListingDelay)
+		if err := k.sim.clock.preparationDelay(ctx, k.sim.readListingDelay); err != nil {
+			return 0, err
+		}
+	}
+	if ctx.Value(simReadListing{}) == true && k.sim.readListingFailure != nil {
+		return 0, k.sim.readListingFailure
 	}
 	return k.kv.LastRevisionFromLeader(ctx, keys)
+}
+
+func (k simSlowReadListing) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	if ctx.Value(simPlacementReads{}) == true {
+		k.sim.placementReads.Add(1)
+		if err := k.sim.clock.preparationDelay(ctx, k.sim.placementDelay); err != nil {
+			return nil, err
+		}
+	}
+	if ctx.Value(simPlacementReads{}) == true && k.sim.placementFailure != nil {
+		return nil, k.sim.placementFailure
+	}
+	return k.kv.NewestFromLeader(ctx, key)
+}
+
+type simSlowPlacementReads struct {
+	jetstream.KeyValue
+	sim *verifySim
+}
+
+func (k simSlowPlacementReads) Get(ctx context.Context, key string) (jetstream.KeyValueEntry, error) {
+	if ctx.Value(simPlacementReads{}) == true {
+		k.sim.placementReads.Add(1)
+		if err := k.sim.clock.preparationDelay(ctx, k.sim.placementDelay); err != nil {
+			return nil, err
+		}
+	}
+	if ctx.Value(simPlacementReads{}) == true && k.sim.placementFailure != nil {
+		return nil, k.sim.placementFailure
+	}
+	return k.KeyValue.Get(ctx, key)
 }
 
 type slowReadStreamStates struct {
@@ -483,7 +639,9 @@ type slowReadStreamStates struct {
 func (s slowReadStreamStates) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
 	if ctx.Value(simReadListing{}) == true {
 		s.sim.readMetadata.Add(1)
-		s.sim.clock.Advance(s.sim.readListingDelay)
+		if err := s.sim.clock.preparationDelay(ctx, s.sim.readListingDelay); err != nil {
+			return nil, err
+		}
 	}
 	return s.JetStream.Stream(ctx, name)
 }
@@ -492,17 +650,23 @@ func (s *verifySim) openWriter(readWatchOpens time.Duration) func() (Writer, err
 	h := s.h
 	requests := cistore.NewVerifyWatch(logging.New("writer"))
 	h.t.Cleanup(func() { requests.End(h.natsGiveUp) })
-	options := []cistore.WriterOption{cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(h.t, clocktest.WithNow(clock.Real(), s.clock.Now)))}
+	writerClock := clocktest.TimeoutsAtGiveUp(h.t, clocktest.WithNow(clock.Real(), s.clock.Now))
+	options := []cistore.WriterOption{cistore.WithWriterClock(simWriterClock{Clock: writerClock, sim: s.clock})}
 	options = append(options, cistore.WithWriterBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
-		if readWatchOpens == 0 && s.readListingDelay == 0 {
+		if readWatchOpens == 0 && s.readListingDelay == 0 && s.placementDelay == 0 && s.readListingFailure == nil && s.placementFailure == nil {
 			return kv
 		}
 		legacy, watch, streams := kv.Legacy(), kv.WatchHandle(), kv.Streams()
 		if readWatchOpens > 0 {
 			watch = slowReadWatches{KeyValue: watch, clock: s.clock.Fake, by: readWatchOpens, opened: &s.readWatches}
 		}
-		if s.readListingDelay > 0 {
+		if s.placementDelay > 0 || s.placementFailure != nil {
+			watch = simSlowPlacementReads{KeyValue: watch, sim: s}
+		}
+		if s.readListingDelay > 0 || s.placementDelay > 0 || s.readListingFailure != nil || s.placementFailure != nil {
 			legacy = simSlowReadListing{KeyValue: legacy, kv: kv, sim: s}
+		}
+		if s.readListingDelay > 0 {
 			streams = slowReadStreamStates{JetStream: streams, sim: s}
 		}
 		return bus.NewKeyValue(legacy, watch, streams)
@@ -562,9 +726,14 @@ func newVerifySimWhereAReadWatchOpensIn(t *testing.T, processes int, readWatchOp
 			if err != nil {
 				return nil, err
 			}
+			var preparation *simPreparation
+			if sim.preparation {
+				preparation = &simPreparation{reads: make(chan struct{}), places: make(chan struct{})}
+			}
 			return simWriter{
 				Writer: writer, answers: s.answers, process: i,
 				readRequests: map[readFailureKey]contracts.CIReadRequest{},
+				preparation:  preparation,
 			}, nil
 		}
 		r.GitHub = h.github.clientAt(server.URL, nil, githubapp.WithHTTPClient(&http.Client{Transport: s.sends}))
@@ -994,6 +1163,88 @@ func TestAReadBurstJustAfterAnEmptyListingIsAnsweredWithinTenMinutesWhenEveryRea
 	}
 	if failed := len(s.h.lines("ci verify did not list the read requests")); failed != 0 {
 		t.Fatalf("%d read listings failed, want successful one-second remote reads within the listing's four-second bound", failed)
+	}
+}
+
+func TestAReadBurstBesideYoungerVerifiesIsAnsweredWithinTenMinutesWithHealthyPreparation(t *testing.T) {
+	t.Parallel()
+	const (
+		readHeads    = 831
+		verifyHeads  = 76
+		listingCall  = 1500 * time.Millisecond
+		placementGet = 50 * time.Millisecond
+	)
+	s := newVerifySim(t, 1)
+	s.clock.preparation = true
+	s.readListingDelay, s.placementDelay = listingCall, placementGet
+	if _, _, err := s.processes[0].GitHub.RepositoryTokenWithStatuses(s.h.ctx, gitHubOwner, gitHubName); err != nil {
+		t.Fatalf("mint the installation token and cache its status permission: %v", err)
+	}
+	s.pass()
+	if len(s.answers.listings) != 1 {
+		t.Fatalf("the first pass listed the read requests %d times, want one empty snapshot", len(s.answers.listings))
+	}
+	reads := s.quietHeads(30000, readHeads)
+	s.clock.Advance(time.Millisecond)
+	younger := s.opened(40000, verifyHeads, "open", openKind)
+	for _, request := range younger {
+		s.h.putRecordAt(gitHubOwner, gitHubName, request.pull, cistore.State{})
+		if request.revision <= reads[len(reads)-1].revision || !request.written.After(reads[len(reads)-1].written) {
+			t.Fatalf("verify request %+v is not younger than the complete read snapshot's last request %+v", request, reads[len(reads)-1])
+		}
+	}
+	for s.unanswered(reads) > 0 {
+		if s.turn == 32 {
+			t.Fatalf("%d reads remain after %d passes", s.unanswered(reads), s.turn)
+		}
+		s.pass()
+	}
+	picks := s.clock.picks()
+	if len(picks) < len(reads) {
+		t.Fatalf("%d read requests were answered after only %d admissions", len(reads), len(picks))
+	}
+	for i, request := range reads {
+		if pick := picks[i]; !pick.key.read || pick.key.head != request.head {
+			t.Fatalf("admission %d took %+v, want the older read request %+v at revision %d", i, pick.key, request.head, request.revision)
+		}
+		for _, path := range []string{runsOf(request.pull), suitesOf(request.pull), "/repos/" + gitHubRepository + "/commits/" + request.pull.sha + "/status"} {
+			if calls := s.h.github.countPath(path); calls != 1 {
+				t.Fatalf("the current read head #%d used %d GETs of %s, want one", request.pull.number, calls, path)
+			}
+		}
+		if _, err := s.kv.Get(readRequestKey(request.head)); err != nats.ErrKeyNotFound {
+			t.Fatalf("the answered read request of #%d remains in the bucket: %v", request.pull.number, err)
+		}
+	}
+	passes := int64(s.turn - 1)
+	if barriers, metadata := s.readBarriers.Load(), s.readMetadata.Load(); barriers != int64(s.turn) || metadata != int64(s.turn) {
+		t.Fatalf("%d passes delayed %d read barriers and %d metadata calls, want one of each per pass", s.turn, barriers, metadata)
+	}
+	if gets := s.placementReads.Load(); gets != verifyHeads*passes {
+		t.Fatalf("%d answering passes refreshed %d placements, want all %d younger current requests on each pass", passes, gets, verifyHeads)
+	}
+	for _, message := range []string{
+		"ci verify did not list the read requests",
+		"ci verify did not read where each of its requests stands; it places those it did not read by what it knew of them",
+	} {
+		if failed := len(s.h.lines(message)); failed != 0 {
+			t.Fatalf("%d preparation batches failed: %s", failed, message)
+		}
+	}
+	var longest time.Duration
+	var last simRequest
+	for _, request := range reads {
+		wait, _ := s.waitOf(request, s.clock.Now())
+		if wait > longest {
+			longest, last = wait, request
+		}
+	}
+	s.longestWaits()
+	t.Logf("%d old distinct read requests used three %v GETs each; %d younger verify placements took %v each and each read listing made two %v calls; the oldest workload ahead of the last read was %d GETs",
+		readHeads, gitHubLatency, verifyHeads, placementGet, listingCall, 3*(readHeads-1))
+	if longest > listenerEpisode {
+		t.Fatalf("read request #%d was answered %v after its write, past %v, with only %d older GETs and no older verify work; %d answering passes paid healthy preparation",
+			last.pull.number, longest, listenerEpisode, 3*(readHeads-1), passes)
 	}
 }
 

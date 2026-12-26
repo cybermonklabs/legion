@@ -182,14 +182,29 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 	var began time.Time
 	var timedOut bool
 	answer := func(ctx context.Context) {
+		var places []verifyPlace
+		var placeErr error
+		var placing sync.WaitGroup
+		if len(requests) > 0 {
+			placing.Add(1)
+			go func() {
+				defer placing.Done()
+				places, placeErr = writer.VerifyPlaces(ctx, requests)
+			}()
+		}
 		reads, listed := r.listReads(ctx, writer)
+		placing.Wait()
+		if placeErr != nil {
+			r.Logger.Warn("ci verify did not read where each of its requests stands; it places those it did not read by what it knew of them",
+				"requests", len(requests), "error", placeErr)
+		}
 		if listed {
 			r.forgetReadFailures(reads)
 		}
 		if len(requests) == 0 && len(reads) == 0 {
 			return
 		}
-		queue := r.queueRequests(ctx, writer, requests, reads)
+		queue := r.queueRequests(places, reads)
 		began = clock.Now()
 		pass, cancel := clock.WithTimeout(ctx, verifyPassTimeout)
 		defer cancel()
@@ -273,17 +288,10 @@ func (r *Reconciler) forgetVerifyCurrentness(requests []contracts.CIVerifyReques
 	}
 }
 
-func (r *Reconciler) queueRequests(ctx context.Context, writer Writer, requests []contracts.CIVerifyRequest, reads []contracts.CIReadRequest) answerQueue {
-	queue := answerQueue{waiting: make([]waitingRequest, 0, len(requests)+len(reads))}
-	if len(requests) > 0 {
-		places, err := writer.VerifyPlaces(ctx, requests)
-		if err != nil {
-			r.Logger.Warn("ci verify did not read where each of its requests stands; it places those it did not read by what it knew of them",
-				"requests", len(requests), "error", err)
-		}
-		for _, place := range places {
-			queue.waiting = append(queue.waiting, r.waitingVerify(place.Request, place.At()))
-		}
+func (r *Reconciler) queueRequests(places []verifyPlace, reads []contracts.CIReadRequest) answerQueue {
+	queue := answerQueue{waiting: make([]waitingRequest, 0, len(places)+len(reads))}
+	for _, place := range places {
+		queue.waiting = append(queue.waiting, r.waitingVerify(place.Request, place.At()))
 	}
 	for _, request := range reads {
 		waiting := waitingRequest{at: request.Created, head: request.Head, revision: request.Revision, read: true, readRequest: request}

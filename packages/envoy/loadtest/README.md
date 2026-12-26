@@ -480,6 +480,8 @@ Its original capture stamp must be at or after H, its positive `target_stream_cr
 Use the smallest qualifying target R and discard only holes whose first missing revision is greater than R, once when assembling the phase's gap list, so request exclusions and observer validity use the same list.
 A hole at or below R, including one straddling R, keeps its conservative rule without splitting.
 A failed, missing, legacy, pre-H, wrong-stream or damaged witness supplies no cap; neither a written position nor the wrapper's `final` supplies one.
+For the candidate's identity only, a pending record row stamped strictly after H does not invalidate its complete prefix: the source must be `stalled`, and its bytes, lines, digest, decoding and consistent positive identity must still verify.
+The successful target's own record evidence stays strict; a terminal error, a stall at or before H, an unknown failure time or a conflicting identity supplies no cap.
 This sequence bound neither widens census evidence nor resolves K/O or qualifies an otherwise invalid arm.
 The notification stream is filtered, so holes in its sequence are no gaps: its position is its state's last sequence as written, with that row's stored time (`written_stored`), and the sequence in flight in that state counts as held at any distance from it; its gaps are its `gap` rows of `record.jsonl`, and the notification observer writes none.
 One function answers up to when a seal's record of a stream is whole, from that one position: through `at` when it caught up, strictly before `held_stored` when it held a message that counts, and otherwise through the stored time of the KV position's own row (nothing when that row is not in the prefix), or strictly before the stored time of the notification observer's last written row (nothing when it has none), since a later message its filter selects can be stored at that same instant; the W and O catch-ups, ticks, the `final` seal and a seal cut at W or O all use it, the cut and the W and O problems read the same position, and the unwritten-KV tail opens where it ends.
@@ -487,6 +489,10 @@ A KV row at the written position stored at or after a moment thus covers that mo
 What a matching seal proved of the KV record stays proved: the reader also takes each earlier seal whose `kv.jsonl` entry is a line-whole prefix of this seal's verified prefix with that entry's own sha256, works out that earlier seal's horizon by the same function at its phase-cut time, from its own observer entry and the rows of that prefix, and the KV record of this seal is whole at least as far as the furthest of those horizons.
 Candidate selection, prior-prefix coverage and later exclusions share one phase-local reader and normalized seal list; raw capture times remain provenance, not a second evidence horizon.
 Thus an intact `final` after a queued post-boundary tick keeps the tick's phase-local coverage, while genuine in-phase holes and exclusions still apply.
+The actual W/O seal's target-read and 30-second catch-up obligations are checked from its own uncut, verified evidence, independently of later prefix recovery.
+Recovered rows cannot satisfy a deadline that boundary missed.
+Phase-eligible gaps and observer notes make the phase invalid even when no request window overlaps; a wholly postphase gap discarded by the target rule does not.
+After resolving the phase end, the arm's metadata and faults come from the latest verified record prefix cut to that end, not a seal-number ceiling.
 
 The run record is not in the seal.
 `loadgen` writes each run-record change, each child's start and exit, each fault and error, and each observer gap and note as a row of the run-record source `record.jsonl` when it detects it, each with that time.
@@ -532,6 +538,12 @@ When the end seal does not match for a kind, the requests of that kind are judge
 Each exclusion a later seal of the same phase records, where that seal matches for the exclusion's own source, is applied to such a request: a KV observer gap (where the run-record and KV sources match), a missed harness bound (where the run-record source matches) and a harness-made GitHub error (where the GitHub request source matches).
 For a seal with no catch-up, the 30 seconds bound only whether a failure stands: such a seal makes a request's failure stand only when its ten-minute deadline is at least 30 seconds before that seal's `at`, since every kind is decided by a child's log, whose last lines may not be flushed yet. Exclusions use the seal's whole moment: a harness-made GitHub error on a head excludes its requests whatever the error's time, one in those last 30 seconds included.
 A kind judged from an earlier seal takes its whole census from that seal: its requests, episodes, reads, give-ups, reports and window totals, each judged against that seal's end and margin. A seal holds a source for this choice only when its prefix's sha256 matches and every line in it decodes.
+An earlier complete capture can preserve an independently established request's proof horizon when a later matching capture has a shorter no-catch-up cutoff.
+That proof belongs to the exact native write identity, not just the head: the current outcome, answer bound and exclusions still decide whether it stands.
+Verify identity includes the stream, full key, episode, creation time, first revision and latest put's explicit claim; a same-claim rewrite can retain its deadline proof, while absent claim evidence requires the exact relevant revision.
+Read identity includes the stream, full key, revision and creation time; a give-up also requires its exact logged request and native claim.
+A late answer can retain the proved deadline miss; a timely answer, different request or relevant exclusion cannot inherit it.
+The earlier proof uses only prefixes and coverage available at its own capture, never later evidence retroactively.
 Dependency is per kind, an accepted limit: a source that does not match moves every request of its kinds to an earlier seal, even one whose outcome it could not change.
 
 The warm phase is judged from the retained archive when its sha256 is the one the `retain` seal records and, when a W seal exists, every source it holds is byte for byte the prefix the W seal holds.

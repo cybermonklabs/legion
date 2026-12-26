@@ -105,7 +105,7 @@ func (w *Writer) VerifyPlaces(ctx context.Context, requests []contracts.CIVerify
 		request := requests[next.index]
 		record := next.key[len(verifyKeyPrefix)+1:]
 		learned := verifyHold{revision: request.Revision, stream: request.Stream}
-		entry, err := kv.GetWithin(read, record)
+		entry, err := kv.GetFromLeader(read, record)
 		switch {
 		case errors.Is(err, nats.ErrKeyNotFound):
 		case err != nil:
