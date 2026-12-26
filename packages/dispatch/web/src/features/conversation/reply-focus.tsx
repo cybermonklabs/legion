@@ -20,49 +20,42 @@ const ReplyFocusContext = createContext<ReplyFocusKeeper>(noKeeper);
 
 export function ReplyFocusKeeperProvider({ children }: { children: ReactNode }): ReactNode {
   const focused = useRef(new Set<string>());
-  const live = useRef(new Map<string, Set<ReplyComposerId>>());
-  const leaving = useRef(new Set<string>());
-  const keeper = useMemo<ReplyFocusKeeper>(() => {
-    const others = (replyId: string, composer: ReplyComposerId) => {
-      const held = live.current.get(replyId);
-      if (held === undefined) return false;
-      for (const other of held) {
-        if (other !== composer) return true;
-      }
-      return false;
-    };
-    return {
+  const leaving = useRef(new Map<string, number>());
+  const tookOver = useRef(new Set<ReplyComposerId>());
+  const takenOver = useRef(new Set<string>());
+  const releases = useRef(0);
+  const keeper = useMemo<ReplyFocusKeeper>(
+    () => ({
       enterReply: (replyId, composer) => {
-        leaving.current.delete(replyId);
-        const held = live.current.get(replyId) ?? new Set<ReplyComposerId>();
-        held.add(composer);
-        live.current.set(replyId, held);
+        if (!leaving.current.has(replyId)) return;
+        tookOver.current.add(composer);
+        takenOver.current.add(replyId);
       },
       keepReply: (replyId, composer) => {
         leaving.current.delete(replyId);
+        takenOver.current.delete(replyId);
+        tookOver.current.delete(composer);
         focused.current.add(replyId);
-        const held = live.current.get(replyId) ?? new Set<ReplyComposerId>();
-        held.add(composer);
-        live.current.set(replyId, held);
       },
       leaveReply: (replyId, composer) => {
-        const held = live.current.get(replyId);
-        held?.delete(composer);
-        if (held?.size === 0) live.current.delete(replyId);
-        if (!focused.current.has(replyId) || others(replyId, composer)) return;
-        leaving.current.add(replyId);
+        tookOver.current.delete(composer);
+        takenOver.current.delete(replyId);
+        if (!focused.current.has(replyId)) return;
+        releases.current += 1;
+        const release = releases.current;
+        leaving.current.set(replyId, release);
         queueMicrotask(() => {
-          if (!leaving.current.delete(replyId)) return;
+          if (leaving.current.get(replyId) !== release) return;
+          leaving.current.delete(replyId);
+          if (takenOver.current.delete(replyId)) return;
           focused.current.delete(replyId);
         });
       },
-      onReply: (replyId, composer) => {
-        if (!focused.current.has(replyId) || others(replyId, composer)) return false;
-        leaving.current.delete(replyId);
-        return true;
-      },
-    };
-  }, []);
+      onReply: (replyId, composer) =>
+        focused.current.has(replyId) && tookOver.current.has(composer),
+    }),
+    []
+  );
   return <ReplyFocusContext.Provider value={keeper}>{children}</ReplyFocusContext.Provider>;
 }
 
