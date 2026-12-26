@@ -51,16 +51,21 @@ build() { # workdir
 		echo "$c" >"$inv.runfrom"
 		printf '%s\tTestOne\n%s\tTestOne/sub\n' "$DIR" "$DIR" >"$inv.subtests"
 		echo 0 >"$inv.subtests.status"
-		# One own package of the binary changed at C2; a second own package did not, and is the
-		# package the read-nothing run analyses and the kept run does not.
-		printf '%s\tpackages/envoy/fixture\t\ta.go|\t\n%s/other\tpackages/envoy/other\t\tb.go|\t\n' "$PKG" "$PKG" >"$W/meta/$c.$SLUG.plain.deps"
+		# The binary holds three own packages. `fixture` is the one under test and changes at C2.
+		# `other` embeds data.txt: an embedded file is hashed into its package's inputs exactly as
+		# source is, so a diff naming it changes that package, and the cases below edit it.
+		# `spare` is touched by no case, so every world keeps one package outside the changed set
+		# and its dependants, which is what the check's third condition is measured on.
+		printf '%s\tpackages/envoy/fixture\t\ta.go|\t\n%s/other\tpackages/envoy/other\t\tb.go|data.txt|\t\n%s/spare\tpackages/envoy/spare\t\tc.go|\t\n' "$PKG" "$PKG" "$PKG" >"$W/meta/$c.$SLUG.plain.deps"
 		echo 0 >"$W/meta/$c.$SLUG.plain.deps.status"
 		printf 'packages/envoy/fixture/a.go\n' >"$W/meta/$c.changed-files"
 	done
-	# The read-nothing arm must analyse every own package, the other one included.
+	# The read-nothing arm must analyse every own package; the kept arm, after the first commit,
+	# only the changed one.
 	for c in "$C1" "$C2"; do
-		printf 'check\t%s\tbodies\ncheck\t%s/other\tbodies\n' "$PKG" "$PKG" >"$W/results/$c/$SLUG.plain.fresh.trace"
+		printf 'check\t%s\tbodies\ncheck\t%s/other\tbodies\ncheck\t%s/spare\tbodies\n' "$PKG" "$PKG" "$PKG" >"$W/results/$c/$SLUG.plain.fresh.trace"
 	done
+	# At the first commit the store is empty, so the kept arm analyses everything the fresh one does.
 	cp "$W/results/$C1/$SLUG.plain.fresh.trace" "$W/results/$C1/$SLUG.plain.kept.trace"
 	printf 'check\t%s\tbodies\n' "$PKG" >"$W/results/$C2/$SLUG.plain.kept.trace"
 }
@@ -146,6 +151,38 @@ expect "the kept run only parsed a package outside the changed ones" FAIL "outsi
 build "$W"
 rm -f "$W/meta/$C1.$SLUG.plain.deps"
 expect "no package list at the commit before" INCOMPLETE "no go list -deps package list" "$W"
+
+build "$W"
+printf 'packages/envoy/other/data.txt\n' >>"$W/meta/$C2.changed-files"
+printf 'check\t%s\tbodies\ncheck\t%s/other\tbodies\n' "$PKG" "$PKG" >"$W/results/$C2/$SLUG.plain.kept.trace"
+expect "an edit to an embedded file, whose package the kept run analysed" PASS "c-stored-equals-fresh: PASS" "$W"
+
+build "$W"
+printf 'packages/envoy/other/data.txt\n' >>"$W/meta/$C2.changed-files"
+expect "an edit to an embedded file, whose package the kept run did not analyse" FAIL "did not type-check 1 changed package" "$W"
+
+# A file of the directory that `go list` names in no list of the package -- BUILD.bazel, a README,
+# a .changes entry -- is not one of "its files": golist.go hashes GoFiles, Others, Embeds and
+# Ignored, and nothing else per package. So a kept run that analyses a package for such a file did
+# work the check does not allow it, and one that skips it is right.
+build "$W"
+printf 'packages/envoy/other/notes.md\n' >>"$W/meta/$C2.changed-files"
+printf 'check\t%s\tbodies\ncheck\t%s/other\tbodies\n' "$PKG" "$PKG" >"$W/results/$C2/$SLUG.plain.kept.trace"
+expect "an edit to a file go list names nowhere, whose package the kept run analysed" FAIL "outside the changed ones" "$W"
+
+build "$W"
+printf 'packages/envoy/other/notes.md\n' >>"$W/meta/$C2.changed-files"
+expect "an edit to a file go list names nowhere, which the kept run skipped" PASS "c-stored-equals-fresh: PASS" "$W"
+
+# A name keyed under a test whose names the scanner refuses is unresolved, never a failure.
+build "$W"
+for arm in kept fresh; do printf 'TestOne/dyn\tkey-dyn\n' >>"$W/results/$C2/$SLUG.plain.$arm.keys"; done
+printf '%s\t?TestOne\ta_test.go:9\ta loop decides how often it runs: n\n' "$DIR" >>"$W/inventory/$C2/$SLUG.plain.subtests"
+expect "a name keyed under a test the scanner refuses" PASS "so unresolved: 1," "$W"
+
+build "$W"
+for arm in kept fresh; do printf 'TestOne/ghost\tkey-ghost\n' >>"$W/results/$C2/$SLUG.plain.$arm.keys"; done
+expect "a name keyed that the scanner decides and no run reports is a finding" PASS "decides and no run reports: 1," "$W"
 
 echo
 echo "compare.py self-test: $pass of $((pass + fail)) cases as wanted"

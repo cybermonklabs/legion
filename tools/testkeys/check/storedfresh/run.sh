@@ -164,7 +164,7 @@ inventory() { # commit dir variant tree cgo goflags...
 	# checkout is written relative to its root, so a package of the module cache is the one whose
 	# directory stays absolute.
 	(cd "$tree" && CGO_ENABLED=$cgo GOFLAGS= go list -deps -test "$@" \
-		-f '{{.ImportPath}}	{{.Dir}}	{{join .Deps " "}}	{{range .GoFiles}}{{.}}|{{end}}{{range .CgoFiles}}{{.}}|{{end}}{{range .CFiles}}{{.}}|{{end}}{{range .HFiles}}{{.}}|{{end}}{{range .SFiles}}{{.}}|{{end}}{{range .EmbedFiles}}{{.}}|{{end}}	{{range .IgnoredGoFiles}}{{.}}|{{end}}{{range .IgnoredOtherFiles}}{{.}}|{{end}}' "$dir") 2>"$W/meta/$commit.$slug.$variant.deps.err" |
+		-f '{{.ImportPath}}	{{.Dir}}	{{join .Deps " "}}	{{range .GoFiles}}{{.}}|{{end}}{{range .CgoFiles}}{{.}}|{{end}}{{range .SFiles}}{{.}}|{{end}}{{range .CFiles}}{{.}}|{{end}}{{range .CXXFiles}}{{.}}|{{end}}{{range .MFiles}}{{.}}|{{end}}{{range .FFiles}}{{.}}|{{end}}{{range .HFiles}}{{.}}|{{end}}{{range .SysoFiles}}{{.}}|{{end}}{{range .SwigFiles}}{{.}}|{{end}}{{range .SwigCXXFiles}}{{.}}|{{end}}{{range .EmbedFiles}}{{.}}|{{end}}{{range .TestEmbedFiles}}{{.}}|{{end}}	{{range .IgnoredGoFiles}}{{.}}|{{end}}{{range .IgnoredOtherFiles}}{{.}}|{{end}}' "$dir") 2>"$W/meta/$commit.$slug.$variant.deps.err" |
 		awk -F'\t' -v OFS='\t' -v r="$tree/" '{ if (index($2, r) == 1) $2 = substr($2, length(r) + 1); print }' \
 			>"$W/meta/$commit.$slug.$variant.deps"
 	echo "${PIPESTATUS[0]}" >"$W/meta/$commit.$slug.$variant.deps.status"

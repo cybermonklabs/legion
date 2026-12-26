@@ -188,8 +188,9 @@ def packages_of(path):
 
 
 verdicts = []
-findings = {"extra": 0, "scanner_only": 0, "run_only": 0, "skipped": 0, "inherited": 0}
-extra_examples, scanner_only_examples, run_only_examples, skipped_examples = [], [], [], []
+findings = {"extra": 0, "unresolved": 0, "scanner_only": 0, "run_only": 0, "skipped": 0, "inherited": 0}
+extra_examples, unresolved_examples = [], []
+scanner_only_examples, run_only_examples, skipped_examples = [], [], []
 spared_shown = []
 missing_rows = []
 
@@ -295,11 +296,20 @@ for index, commit in enumerate(COMMITS):
                 unkeyed = sorted(n for n in expected if n in got and got[n].startswith("not reusable"))
                 if unkeyed:
                     incomplete.append("the %s run gives %d expected name(s) no key: %s" % (arm, len(unkeyed), unkeyed[:5]))
-            extra = sorted(n for n in set(kept) | set(fresh) if n not in expected)
+            # The scanner refuses a registration it cannot decide, and then every name under that
+            # test is one neither side can settle from the source: such a key is unresolved. A key
+            # under a test the scanner did decide is a name that no run reports.
+            unexpected = sorted(n for n in set(kept) | set(fresh) if n not in expected)
+            unresolved = [n for n in unexpected if any("/".join(n.split("/")[:i]) in refused_parents for i in range(1, n.count("/") + 1))]
+            extra = [n for n in unexpected if n not in unresolved]
+            for kind, names, examples in (("unresolved", unresolved, unresolved_examples), ("extra", extra, extra_examples)):
+                if names:
+                    findings[kind] += len(names)
+                    examples.extend((commit, program, variant, n) for n in names[:3])
+            if unresolved:
+                notes.append("%d name(s) keyed under a test whose names the scanner refuses: %s" % (len(unresolved), unresolved[:3]))
             if extra:
-                findings["extra"] += len(extra)
-                extra_examples.extend((commit, program, variant, n) for n in extra[:3])
-                notes.append("%d name(s) keyed that are not in the expected list: %s" % (len(extra), extra[:3]))
+                notes.append("%d name(s) keyed that the scanner decides and no run reports: %s" % (len(extra), extra[:3]))
         if kept is not None and fresh is not None:
             differ = sorted(n for n in set(kept) | set(fresh) if kept.get(n) != fresh.get(n))
             if differ:
@@ -317,9 +327,10 @@ for index, commit in enumerate(COMMITS):
         elif kept_trace is not None and fresh_trace is not None:
             # A package changed where the diff names one of its own files, or where its files or its
             # directory are not those of the commit before: a file added or removed, a module moved.
-            # A test file belongs to the test variant alone, so an edit to the tests of a dependency
-            # changes no package of this binary. must holds what this build compiles; may adds the
-            # files its constraints leave out, which are the package's files all the same.
+            # Its embedded files are its files as its source is. A test file belongs to the test
+            # variant alone, and a file that go list names nowhere, such as BUILD.bazel, to no
+            # package, so a kept run that analyses a package for either did needless work. must
+            # holds what this build compiles or embeds; changed adds what its constraints leave out.
             diff = set(changed_files.splitlines())
 
             def moved(p, *columns):
@@ -419,7 +430,8 @@ for state, line in conditions:
 # ---------------------------------------------------------------- the findings, which decide nothing
 print()
 print("findings (the check's three lists name none of these, so none of them decides a verdict):")
-print("  names keyed that are not in the expected list: %d, for example %s" % (findings["extra"], extra_examples[:3]))
+print("  names keyed that the scanner decides and no run reports: %d, for example %s" % (findings["extra"], extra_examples[:3]))
+print("  names keyed under a test whose names the scanner refuses, so unresolved: %d, for example %s" % (findings["unresolved"], unresolved_examples[:3]))
 print("  subtests the scanner names and the executed run does not report: %d, for example %s" % (findings["scanner_only"], scanner_only_examples[:3]))
 print("  subtests the executed run reports and the scanner does not name: %d, for example %s" % (findings["run_only"], run_only_examples[:3]))
 print("  tests that skipped themselves in the reference run: %d, for example %s" % (findings["skipped"], skipped_examples[:3]))
