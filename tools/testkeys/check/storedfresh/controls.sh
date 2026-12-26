@@ -110,7 +110,14 @@ judge "$D/c2" >"$D/c2.verdict"
 sed -n '1,40p' "$D/c2.verdict"
 grep -q 'key(s) differ' "$D/c2.verdict"
 c2_differ=$?
-grep -qE 'type-checked [0-9]+ package\(s\) outside|read [0-9]+ stored record\(s\)' "$D/c2.verdict"
+# These patterns must be the judge's own words. A pattern that matches nothing it can print makes
+# c2 "stay quiet" whatever happens, so each is checked against the judge's source first.
+violation='(type-checked|analysed) [0-9]+ package\(s\)( or directory\(ies\))? outside|read [0-9]+ stored record\(s\)'
+for pattern in 'key\(s\) differ' "$violation"; do
+	grep -qE "$pattern" <(grep -oE '"[^"]*(differ|outside|stored record)[^"]*"' "$here/compare.py" | tr -d '"' | sed 's/%d/0/g; s/%s//g') ||
+		{ say "FATAL: no line compare.py can print matches /$pattern/, so c2 could not fail"; exit 70; }
+done
+grep -qE "$violation" "$D/c2.verdict"
 c2_violation=$?
 if [ $c2_differ -ne 0 ] && [ $c2_violation -ne 0 ]; then
 	say "CONTROL c2 STAYED QUIET, as it must: no key difference and no analysis or store violation"
