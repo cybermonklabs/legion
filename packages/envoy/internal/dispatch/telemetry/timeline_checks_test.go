@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// Dispatch appends result.recorded on the check's issue; its payload names the recording issue.
 func (f *timelineFixture) result(issue, checkIssue, when, worker, role, check, commit, verdict string) string {
 	f.t.Helper()
 	id := uuid.NewString()
@@ -441,7 +440,6 @@ func checkResultIsItsRecordingIssuesOwn(t *testing.T, store *telemetrytest.Store
 	if got, want := store.Query(t, telemetrytest.Admin, changes), privateProject+"\t"+privateIssue; got != want {
 		t.Errorf("the change feed's marks of %s after the fill: got %q, want %q", privateIssue, got, want)
 	}
-	// The refill marks the recording issue, not the stored visit under the wrong project.
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.timeline_changes (project, issue_key) VALUES ('"+publicProject+"', '"+privateIssue+"')"); err != nil {
 		t.Fatal(err)
 	}
@@ -712,7 +710,6 @@ func visitLinksTheNextComparableCheck(t *testing.T, store *telemetrytest.Store, 
 	if got := store.Query(t, telemetrytest.Reader, publicQuery); got != wantPublic {
 		t.Errorf("TL-51's next checks as legion_reader reads them:\n got %s\nwant %s", got, wantPublic)
 	}
-	// Replicated view replacement can consume the reader's observation deadline.
 	admin := store.Client(telemetrytest.Admin)
 	exec := func(statement string) {
 		t.Helper()

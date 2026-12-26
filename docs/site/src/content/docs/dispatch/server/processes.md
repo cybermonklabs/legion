@@ -224,6 +224,7 @@ What the two processes share, and what each keeps to itself:
   Each writes under a generation of its lease's name, a row of `duty_lease_generations` that a holder advances once it holds the lease and before its first write (`duty.ExclusiveFenced`, `duty.AdvanceGeneration`).
   Each of their writes reads that row `for share` in its own transaction (`duty.BeginFenced`); where the generation has moved past the holder's, the write writes nothing and the pass ends.
   An advance that timed out and landed late can move it under a holder that still owns its hold.
+  Once a write of the Legion state intake is refused for that, the intake stops delivering at a later check, and its next take-over advances the generation again.
   A build older than migration `20261225072844` advances no generation and checks none, so while a roll from it runs, a late write of its processes, or of a process one of them took the lease from, still commits.
   The new holder's advance waits for an open write of the old one, and Postgres ends such a transaction once it is idle for ten seconds.
   Its row lock ends at most ten seconds after its last statement ends.
