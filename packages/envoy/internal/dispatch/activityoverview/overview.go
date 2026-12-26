@@ -1,0 +1,290 @@
+package activityoverview
+
+import (
+	"context"
+	"fmt"
+	"time"
+)
+
+// NotMergedReason is why one open pull request is not merged, in the order the Overview decides
+// it: its one hold record, then draft, then, while a source is not ready, not known, then its
+// review decision.
+type NotMergedReason string
+
+// MergedPull is one merged pull request of a row.
+type MergedPull struct {
+	Repository string    `json:"repository"`
+	Number     int       `json:"number"`
+	Title      *string   `json:"title"`
+	Href       string    `json:"href"`
+	MergedAt   time.Time `json:"mergedAt"`
+}
+
+// OpenPull is one open pull request of a Not merged group.
+type OpenPull struct {
+	Repository string          `json:"repository"`
+	Number     int             `json:"number"`
+	Title      *string         `json:"title"`
+	Href       string          `json:"href"`
+	Reason     NotMergedReason `json:"reason"`
+	// Hold is the record that holds it, in the reader's words; nil when none is recorded.
+	Hold *string `json:"hold"`
+}
+
+// ReasonCount is one Not merged reason and how many of an issue's own open pull requests have it.
+type ReasonCount struct {
+	Reason NotMergedReason `json:"reason"`
+	Label  string          `json:"label"`
+	Count  int             `json:"count"`
+}
+
+// NotMergedGroup is the open pull requests of one reason, the largest group first.
+type NotMergedGroup struct {
+	Reason  NotMergedReason `json:"reason"`
+	Label   string          `json:"label"`
+	Count   int             `json:"count"`
+	Rows    []OpenPull      `json:"rows"`
+	HasMore bool            `json:"hasMore"`
+}
+
+// IssueRow is one issue tree that moved since the checkpoint, with its own numbers alone: the
+// totals stay in the cards.
+type IssueRow struct {
+	Key   string  `json:"key"`
+	Title *string `json:"title"`
+	Href  string  `json:"href"`
+	// Done is nil when the issues done are unknown, Merges nil when the merges are.
+	Done         *bool         `json:"done"`
+	Merges       *int          `json:"merges"`
+	NewestMerge  *time.Time    `json:"newestMerge"`
+	Pulls        []MergedPull  `json:"pulls"`
+	OpenByReason []ReasonCount `json:"openByReason"`
+	// AgentMs is the agent time of this tree in the period, in whole milliseconds; nil when it
+	// is not measured, which is never a zero.
+	AgentMs *int64 `json:"agentMs"`
+}
+
+// DoneIssue is one row of the Done list.
+type DoneIssue struct {
+	Key    string  `json:"key"`
+	Title  *string `json:"title"`
+	Href   string  `json:"href"`
+	Done   bool    `json:"done"`
+	Merges int     `json:"merges"`
+}
+
+// Claims is what each figure of the page may claim.
+type Claims struct {
+	Merged     Coverage `json:"merged"`
+	Finished   Coverage `json:"finished"`
+	Production Coverage `json:"production"`
+	OpenPulls  Coverage `json:"openPulls"`
+	Counts     Coverage `json:"counts"`
+	ShouldMove Coverage `json:"shouldMove"`
+	AgentHours Coverage `json:"agentHours"`
+}
+
+// Done is the Done card: what merged and what reached done since the checkpoint.
+type Done struct {
+	Merged   int `json:"merged"`
+	Finished int `json:"finished"`
+}
+
+// Production is the In production card: of the merges since the checkpoint, how far each has
+// reached the running builds. A merge that is not known is never counted as waiting.
+type Production struct {
+	InProduction int `json:"inProduction"`
+	Partly       int `json:"partly"`
+	Waiting      int `json:"waiting"`
+	NotKnown     int `json:"notKnown"`
+	// Reasons is each reason some merge is not known, the commonest first.
+	Reasons        []ProductionReason `json:"reasons"`
+	NewestDeployAt *time.Time         `json:"newestDeployAt"`
+}
+
+// ProductionReason is one reason and the merges it covers.
+type ProductionReason struct {
+	Reason string `json:"reason"`
+	Merges int    `json:"merges"`
+}
+
+// NotMerged is the Not merged card: the open pull requests by why each is not merged. The groups
+// sum to the total.
+type NotMerged struct {
+	Total  int              `json:"total"`
+	Groups []NotMergedGroup `json:"groups"`
+}
+
+// OpenWork is the Open work card.
+type OpenWork struct {
+	Open    int `json:"open"`
+	Blocked int `json:"blocked"`
+}
+
+// ShouldMove is the Should move, does not card: the issues on it, and the wider unclaimed count.
+type ShouldMove struct {
+	Count     int `json:"count"`
+	Unclaimed int `json:"unclaimed"`
+}
+
+// Overview is the whole page's read at one cut: every card, the issue rows and the lists the
+// cards link into. One read answers one pass, so no two cards of one answer disagree. A figure
+// whose sources say nothing is nil and its claim says why, which is never a count of zero.
+type Overview struct {
+	Checkpoint time.Time `json:"checkpoint"`
+	AsOf       time.Time `json:"asOf"`
+	Claims     Claims    `json:"claims"`
+
+	Done       *Done       `json:"done"`
+	Production *Production `json:"production"`
+	NotMerged  *NotMerged  `json:"notMerged"`
+	OpenWork   *OpenWork   `json:"openWork"`
+	ShouldMove *ShouldMove `json:"shouldMove"`
+
+	Rows         []IssueRow  `json:"rows"`
+	RowsTotal    int         `json:"rowsTotal"`
+	RowsHaveMore bool        `json:"rowsHaveMore"`
+	DoneByIssue  []DoneIssue `json:"doneByIssue"`
+	DoneHaveMore bool        `json:"doneHaveMore"`
+}
+
+// Selection is one read: the project the page shows, the checkpoint its lists start from and the
+// cut they are true through.
+type Selection struct {
+	Project    string
+	Checkpoint time.Time
+	To         time.Time
+}
+
+// Reader answers the Overview from the derived tables a pass fills, and from the event store for
+// the figures the derived tables do not hold.
+type Reader struct {
+	Tables *Tables
+	// Pulls answers the pull request figures; nil where no source of them is configured, and
+	// those figures are then unknown with that reason, never zeros.
+	Pulls PullReader
+	// Hours answers each tree's agent time; nil where none is configured.
+	Hours HoursReader
+}
+
+// PullReader answers the pull request figures of one selection: what merged, what is open and how
+// far each merge has reached the running builds.
+type PullReader interface {
+	Merged(ctx context.Context, selection Selection) (int, []IssueRow, error)
+	Open(ctx context.Context, selection Selection) (NotMerged, error)
+	Production(ctx context.Context, selection Selection) (Production, error)
+}
+
+// HoursReader answers the agent time of each tree in the period.
+type HoursReader interface {
+	TreeHours(ctx context.Context, selection Selection, keys []string) (map[string]int64, error)
+}
+
+// Reasons a figure is unknown where this deployment has no source of it. Each names what is
+// missing rather than leaving a zero that reads as a fact.
+const (
+	pullsAbsent = "this deployment reads no pull request rows for the Overview yet"
+	hoursAbsent = "this deployment reads no agent session hours for the Overview yet"
+)
+
+// Read answers one Overview. It reads the derived tables once, so every figure of one answer
+// reads one pass.
+func (r *Reader) Read(ctx context.Context, selection Selection) (Overview, error) {
+	pass, err := r.Tables.LastPass(ctx)
+	if err != nil {
+		return Overview{}, fmt.Errorf("read the overview's last pass: %w", err)
+	}
+	counts, err := r.Tables.Counts(ctx, selection)
+	if err != nil {
+		return Overview{}, fmt.Errorf("read the overview's issue counts: %w", err)
+	}
+	issueData := gap(pass, "The issue data", time.Time{}, selection.To)
+	answer := Overview{
+		Checkpoint:  selection.Checkpoint,
+		AsOf:        selection.To,
+		Rows:        []IssueRow{},
+		DoneByIssue: []DoneIssue{},
+	}
+	answer.Claims.Counts = figure("Dispatch issues", selection.To, []Source{pass},
+		missing(pass, issueData), []string{issueData})
+	answer.Claims.Finished = answer.Claims.Counts
+	answer.Claims.ShouldMove = answer.Claims.Counts
+	if !pass.Missing {
+		answer.OpenWork = &OpenWork{Open: counts.Open, Blocked: counts.Blocked}
+		answer.Done = &Done{Finished: counts.Done}
+		// Every issue of the selection whose rows name no state is unknown to this card, and the
+		// count says so rather than counting it as one that could move.
+		answer.ShouldMove = &ShouldMove{Count: counts.Open - counts.Blocked, Unclaimed: counts.Open}
+	}
+	r.readPulls(ctx, selection, pass, &answer)
+	r.readHours(ctx, selection, &answer)
+	return answer, nil
+}
+
+// readPulls fills the pull request figures, or leaves each unknown with the reason it is.
+func (r *Reader) readPulls(ctx context.Context, selection Selection, pass Source, answer *Overview) {
+	if r.Pulls == nil {
+		for _, claim := range []*Coverage{&answer.Claims.Merged, &answer.Claims.OpenPulls, &answer.Claims.Production} {
+			*claim = figure("GitHub pull requests", selection.To, nil, pullsAbsent, nil)
+		}
+		// The Done card counts merges too, so with no pull request source its merged half is
+		// unknown and the card shows no merge count at all.
+		answer.Done = nil
+		answer.Claims.Merged = figure("GitHub pull requests", selection.To, nil, pullsAbsent, nil)
+		return
+	}
+	merged, rows, err := r.Pulls.Merged(ctx, selection)
+	if err != nil {
+		answer.Claims.Merged = figure("GitHub pull requests", selection.To, nil, err.Error(), nil)
+		answer.Done = nil
+	} else {
+		answer.Claims.Merged = figure("GitHub pull requests", selection.To, []Source{pass}, "", nil)
+		if answer.Done != nil {
+			answer.Done.Merged = merged
+		}
+		answer.Rows, answer.RowsTotal = rows, len(rows)
+	}
+	open, err := r.Pulls.Open(ctx, selection)
+	if err != nil {
+		answer.Claims.OpenPulls = figure("GitHub pull requests", selection.To, nil, err.Error(), nil)
+	} else {
+		answer.Claims.OpenPulls = figure("GitHub pull requests", selection.To, []Source{pass}, "", nil)
+		answer.NotMerged = &open
+	}
+	production, err := r.Pulls.Production(ctx, selection)
+	switch {
+	case err != nil:
+		answer.Claims.Production = figure("deploy records", selection.To, nil, err.Error(), nil)
+	case production.InProduction+production.Partly+production.Waiting == 0 && production.NotKnown > 0:
+		// Nothing placed and something not known is no zero to show.
+		answer.Claims.Production = figure("deploy records", selection.To, nil,
+			"none of this selection's merges could be placed in a running build", nil)
+	default:
+		answer.Claims.Production = figure("deploy records", selection.To, []Source{pass}, "", nil)
+		answer.Production = &production
+	}
+}
+
+// readHours fills each row's agent time, or leaves the figure unknown with its reason. A row
+// whose time is not measured keeps a nil time, never a zero.
+func (r *Reader) readHours(ctx context.Context, selection Selection, answer *Overview) {
+	if r.Hours == nil {
+		answer.Claims.AgentHours = figure("session hours", selection.To, nil, hoursAbsent, nil)
+		return
+	}
+	keys := make([]string, 0, len(answer.Rows))
+	for _, row := range answer.Rows {
+		keys = append(keys, row.Key)
+	}
+	hours, err := r.Hours.TreeHours(ctx, selection, keys)
+	if err != nil {
+		answer.Claims.AgentHours = figure("session hours", selection.To, nil, err.Error(), nil)
+		return
+	}
+	answer.Claims.AgentHours = figure("session hours", selection.To, nil, "", nil)
+	for i := range answer.Rows {
+		if ms, ok := hours[answer.Rows[i].Key]; ok {
+			answer.Rows[i].AgentMs = &ms
+		}
+	}
+}
