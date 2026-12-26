@@ -216,3 +216,47 @@ func TestDecodeChecksKeepsTheCheckRunsOfAnUnreadableStatusList(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodeChecksPreservesContradictorySameNamedRunDetails(t *testing.T) {
+	t.Parallel()
+	payload := settlementPayload([]record.AttemptRun{{Name: "test", ID: 102}}, []string{}, []string{})
+	payload["passed"] = checkGroup([]string{"test"})
+	payload["check_run_details"] = []map[string]any{
+		{"name": "test", "id": 101, "status": "completed", "conclusion": "failure", "group": "failed", "disposition": "current",
+			"app_id": 15368, "check_suite_id": "501", "workflow": "experiment-tests", "workflow_run_id": "701"},
+		{"name": "test", "id": 102, "status": "completed", "conclusion": "success", "group": "passed", "disposition": "current",
+			"app_id": 15368, "check_suite_id": "502", "workflow": "grade-tests", "workflow_run_id": "702"},
+	}
+	checks := settledChecks(t, decodeSettlement(t, payload))
+	encoded, err := json.Marshal(checks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var observed struct {
+		Report struct {
+			Details []struct {
+				ID            int64  `json:"id"`
+				Conclusion    string `json:"conclusion"`
+				Group         string `json:"group"`
+				Workflow      string `json:"workflow"`
+				WorkflowRunID string `json:"workflow_run_id"`
+			} `json:"details"`
+		}
+	}
+	if err := json.Unmarshal(encoded, &observed); err != nil {
+		t.Fatal(err)
+	}
+	if len(observed.Report.Details) != 2 {
+		t.Fatalf("decoded reporting details = %+v; want failed run 101 from experiment-tests/701 and successful run 102 from grade-tests/702 despite the green legacy projection", observed.Report.Details)
+	}
+	failed, passed := observed.Report.Details[0], observed.Report.Details[1]
+	if failed.ID != 101 || failed.Conclusion != "failure" || failed.Group != "failed" ||
+		failed.Workflow != "experiment-tests" || failed.WorkflowRunID != "701" ||
+		passed.ID != 102 || passed.Conclusion != "success" || passed.Group != "passed" ||
+		passed.Workflow != "grade-tests" || passed.WorkflowRunID != "702" {
+		t.Fatalf("decoded reporting details = %+v; want the two planted identities with their actual outcomes", observed.Report.Details)
+	}
+	if len(checks.CheckRuns) != 1 || checks.CheckRuns[0].ID != 102 || len(checks.Failing) != 0 {
+		t.Fatalf("legacy policy projection changed: runs %+v, failing %v", checks.CheckRuns, checks.Failing)
+	}
+}
