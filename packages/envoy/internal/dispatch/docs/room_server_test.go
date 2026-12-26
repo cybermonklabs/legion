@@ -11,15 +11,12 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A room's close gate leaves with the last close or repair that held it: the server keeps none
-// for a room nothing is closing or repairing, however many documents were repaired, evicted, or
-// closed with their issue without ever loading.
 func TestCloseGatesDoNotOutliveTheirRooms(t *testing.T) {
 	t.Parallel()
 	service, first := newTestService(t)
@@ -58,9 +55,6 @@ func TestCloseGatesDoNotOutliveTheirRooms(t *testing.T) {
 	}
 }
 
-// A repair that meets a close of its room under way writes nothing and returns rather than waiting
-// for the close: the close waits for repairs already committing, and a settlement writing a repair
-// holds the document's lock, which a failed room's close compacts under (roomServer).
 func TestARepairRefusesRatherThanWaitsForACloseUnderWay(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -95,8 +89,6 @@ func TestARepairRefusesRatherThanWaitsForACloseUnderWay(t *testing.T) {
 	}
 }
 
-// A repair holds the exact document Server.Apply found. Once its room has retired that document,
-// holdOpen refuses and releases the gate it acquired for the check.
 // If this test fails because it is brittle, delete it.
 func TestHoldOpenRefusesRoomThatNoLongerHoldsItsDocument(t *testing.T) {
 	t.Parallel()
@@ -119,10 +111,6 @@ func TestHoldOpenRefusesRoomThatNoLongerHoldsItsDocument(t *testing.T) {
 	}
 }
 
-// A close whose caller stopped waiting must not still take a free room. Evict receives its
-// context from an API caller, and a cancellation before the close begins leaves the resident
-// editor connected for the next request rather than reporting a close that happened after its
-// caller gave up.
 func TestEvictWithACancelledContextLeavesTheRoomResident(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

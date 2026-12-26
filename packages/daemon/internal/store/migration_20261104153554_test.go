@@ -6,44 +6,22 @@ import (
 	"time"
 )
 
-// issueMemoryCarriedVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const issueMemoryCarriedVersion = 20261104153554
 
-// 20261104153554 adds memory_carried, the hand-over's own answer about a root handed over out of
-// another tree, and settles with it the hand-overs the release before this one recorded. Those
-// rows are the reason the backfill exists: handed_over_from has been written since 0059, the old
-// trees ran with no memory because the setting did not exist then, no carry ever ran for them, and
-// a child still waiting for a slot has no lifecycle row of its own, so its first open would
-// otherwise draw it and give work that has been running without memory the overlays and the memory
-// instructions at its next launch.
-//
-// The rule is the memory hand-over's own: the old tree's tree_lifecycles row, matched on the
-// project's normalized token and the tree, is the fact that the tree was opened at all, and a row
-// that already carries a draw is left alone. The rows are inserted as the previous release leaves
-// them, which is after 20261104073148 (the memory columns do not exist before it) and before this
-// migration.
 func TestThePreviousReleasesHandOversAreCarriedBy20261104153554(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, issueMemoryCarriedVersion-1)
 
-	// LEGION-X and Acme Widgets differ from their runtime tokens by more than case, so only the
-	// backfill's regexp_replace matches them, where lower() alone would not.
 	for _, row := range []struct {
 		key, project, from string
 		drawn              bool
 	}{
-		// Handed over out of a tree that was opened: the hand-over settles it.
 		{key: "LEGION-301", project: "LEGION-X", from: "LEGION-200"},
-		// Handed over out of a tree nothing ever opened: its own first open draws it.
 		{key: "LEGION-302", project: "LEGION", from: "LEGION-201"},
-		// A root that left no tree at all.
 		{key: "LEGION-303", project: "LEGION", from: ""},
-		// Its old tree's key holds a lifecycle row, but under another project's token.
 		{key: "LEGION-304", project: "LEGION", from: "LEGION-202"},
-		// Already carries a draw of its own, which the backfill must not touch.
 		{key: "LEGION-305", project: "Acme Widgets", from: "LEGION-203", drawn: true},
 	} {
 		if _, err := store.Pool().Exec(ctx, `insert into issues
@@ -61,9 +39,6 @@ func TestThePreviousReleasesHandOversAreCarriedBy20261104153554(t *testing.T) {
 			t.Fatalf("give %s a draw of its own: %v", row.key, err)
 		}
 	}
-	// The trees those roots left, as the lifecycle table keyed by the normalized runtime token
-	// holds them: LEGION-X is legionx and Acme Widgets is acmewidgets, and LEGION-201 is the tree
-	// nothing ever opened, which has no row here at all.
 	for _, life := range []struct{ project, tree string }{
 		{project: "legionx", tree: "LEGION-200"},
 		{project: "acmewidgets", tree: "LEGION-202"},
@@ -109,8 +84,6 @@ func TestThePreviousReleasesHandOversAreCarriedBy20261104153554(t *testing.T) {
 			"want the backfill to leave a settled draw alone")
 	}
 
-	// The draw is still the one the row carried before the migration, and the four others still
-	// carry none, so the backfill wrote the mark and nothing else.
 	var group, mode string
 	var drawnAt *time.Time
 	if err := store.Pool().QueryRow(ctx, `select memory_group, memory_draw_mode, memory_drawn_at

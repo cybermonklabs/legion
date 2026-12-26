@@ -112,38 +112,6 @@ func committedLine(s section) string {
 	return fmt.Sprintf("%s: %s holds a line, and `go run ./cmd/dispatch-modules lint` fills that section in the copy it lints with", lintFile, s.name)
 }
 
-func editSections(t *testing.T, root string, edit func(rules []rule, exclusions []exclusion) ([]rule, []exclusion)) {
-	t.Helper()
-	file := filepath.Join(root, filepath.FromSlash(fixtureLint))
-	data, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	read, err := readSections(lintFile, mustConfig(t, root))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rules, exclusions := edit(read.rules, read.exclusions)
-	data, err = fillSections(lintFile, data, rules, exclusions)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(file, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func editRule(t *testing.T, name string, edit func(*rule)) func([]rule, []exclusion) ([]rule, []exclusion) {
-	return func(rules []rule, exclusions []exclusion) ([]rule, []exclusion) {
-		i := slices.IndexFunc(rules, func(r rule) bool { return r.Name == name })
-		if i < 0 {
-			t.Fatalf("the committed section holds no rule %s", name)
-		}
-		edit(&rules[i])
-		return rules, exclusions
-	}
-}
-
 func editText(t *testing.T, root, name string, edit func(string) string) {
 	t.Helper()
 	file := filepath.Join(root, filepath.FromSlash(name))
@@ -446,9 +414,6 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 	})
 }
 
-// TestCheckRefusesALineCommittedBetweenTheMarkers plants a line between each pair of markers of the
-// fixture's lint file, whose sections lint fills in its copy, and holds that check and check
-// --exact fail, naming that section alone; a blank line there passes.
 // If this test fails because it is brittle, delete it.
 func TestCheckRefusesALineCommittedBetweenTheMarkers(t *testing.T) {
 	t.Parallel()

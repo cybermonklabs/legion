@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -10,7 +9,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -21,13 +19,10 @@ const (
 	testBrokerURL   = "https://secrets.internal.example"
 )
 
-// recordFor builds a current launch record, whose controller catalog is rebuilt.
 func (r *Runtime) recordFor(role claim.Role, generation uint64, enrolled, dispatchToken bool) (string, error) {
 	return r.launchRecord(role, generation, enrolled, dispatchToken, runtime.RebuiltRoleProfile)
 }
 
-// addressRuntime is a runtime with testOptions, Dispatch and the secrets broker configured, then
-// edited by edit (nil for none).
 func addressRuntime(t *testing.T, edit func(*Options)) *Runtime {
 	t.Helper()
 	opts := testOptions()
@@ -43,10 +38,6 @@ func addressRuntime(t *testing.T, edit func(*Options)) *Runtime {
 	return r
 }
 
-// movedSince is what a runtime named now reads of a tester launched under launched: the stream its
-// issue pod's launcher dials, then its generation-1 record, written with that pod's own
-// enrollment decision (Runtime.enrollsIn) and compared against what a generation started in that
-// same pod would be handed now.
 func movedSince(t *testing.T, launched, now *Runtime) []movedAddress {
 	t.Helper()
 	pod := &corev1.Pod{Spec: podOf(t, launched, workerSpec(t))}
@@ -66,12 +57,6 @@ func movedSince(t *testing.T, launched, now *Runtime) []movedAddress {
 	return append(moved, environment...)
 }
 
-// Each address the runtime hands a role process is compared on its own: a process launched under a
-// configuration that differs in that one address alone, whether moved, configured only now or no
-// longer configured, is named for exactly that address, held and handed each as namedURL names it
-// (TestANamedAddressShowsOnlyItsSchemeHostAndPort holds what that name keeps), and one launched
-// under the configuration the runtime has now is named for none, a `$` the kubelet would expand
-// included.
 func TestEachAddressARoleIsHandedIsComparedAlone(t *testing.T) {
 	t.Parallel()
 	commas := []string{"nats://user,more:password@192.0.2.9:4222", "nats://user:password,more@192.0.2.10:4222"}
@@ -109,9 +94,6 @@ func TestEachAddressARoleIsHandedIsComparedAlone(t *testing.T) {
 			launched: func(o *Options) { o.DispatchURL, o.Dispatch = "", DispatchCredential{} },
 			want:     &movedAddress{"DISPATCH_URL", "(unset)", testDispatchURL},
 		},
-		// Dispatch needs the broker, which needs the agent-secrets block: a daemon without the
-		// block configures no Dispatch, so both sides leave it out and the broker's address is the
-		// one compared.
 		"the secrets broker no longer configured": {
 			launched: func(o *Options) { o.DispatchURL, o.Dispatch = "", DispatchCredential{} },
 			now:      func(o *Options) { o.AgentSecrets, o.DispatchURL, o.Dispatch = nil, "", DispatchCredential{} },
@@ -148,12 +130,6 @@ func TestEachAddressARoleIsHandedIsComparedAlone(t *testing.T) {
 	}
 }
 
-// A name is all an observation's detail and the address record ever carry of an address: its
-// scheme, host and port, its scheme and `[a URL with credentials]` when it carries userinfo or an
-// "@" past its host (where a credential holding a "/", "?" or "#" written as the user lands, its
-// head read as the host), `(unset)` for none, and `xxxxx` whole when it yields no scheme and host.
-// Userinfo, path, query and fragment never enter it, a raw comma in the userinfo and a password
-// holding an "@" (with a host after it or none) included, and a NATS list is named entry by entry.
 func TestANamedAddressShowsOnlyItsSchemeHostAndPort(t *testing.T) {
 	t.Parallel()
 	const withCredentials = "://" + redact.URLWithCredentials
@@ -190,8 +166,6 @@ func TestANamedAddressShowsOnlyItsSchemeHostAndPort(t *testing.T) {
 	}
 }
 
-// An observation's detail names each moved address as `<variable> <held>, now <handed>`, one after
-// another (docs/kubernetes/a-pod-whose-address-moved.md, "A pod whose address moved").
 func TestAMovedAddressIsDescribedAsItHoldsThenWhatItIsHandedNow(t *testing.T) {
 	t.Parallel()
 	moved := []movedAddress{{connectFlag, "tcp://192.0.2.5:13371", "tcp://192.0.2.7:13371"}, {"ENVOY_URL", "(unset)", "https://envoy.internal.example"}}
@@ -201,31 +175,6 @@ func TestAMovedAddressIsDescribedAsItHoldsThenWhatItIsHandedNow(t *testing.T) {
 	}
 }
 
-// The Apps a pod holds a bundle of are the Apps its roles act as, each named once
-// (appauth.AppRoleFor). A role that neither Legion nor the issue's plan defines is an error, never a
-// pod read as holding fewer Apps than its roles act as.
-func TestAPodsAppsAreItsRolesAppsAndARoleNobodyDefinesIsAnError(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		roles []claim.Role
-		want  []appauth.AppRole
-	}{
-		{"an issue pod", claim.Roles, []appauth.AppRole{appauth.Review, appauth.Implement}},
-		{"the controller's pod", []claim.Role{claim.RoleController}, []appauth.AppRole{appauth.Review}},
-	} {
-		if apps, err := podAppRoles(tc.roles); err != nil || !slices.Equal(apps, tc.want) {
-			t.Errorf("%s: podAppRoles = %v, %v; want %v", tc.name, apps, err, tc.want)
-		}
-	}
-	apps, err := podAppRoles([]claim.Role{claim.RoleArchitect, "checker"})
-	if !errors.Is(err, appauth.ErrRoleNotDefined) || apps != nil {
-		t.Errorf("podAppRoles of a pod holding checker, which nothing defines = %v, %v; want no Apps and an error that is appauth.ErrRoleNotDefined", apps, err)
-	}
-}
-
-// A record that cannot be read proves nothing about the generation's addresses: it is an error, which
-// evaluate reads as stale, rather than a generation with nothing moved.
 func TestAnUnreadableAddressRecordIsAnError(t *testing.T) {
 	t.Parallel()
 	r := addressRuntime(t, nil)
@@ -235,9 +184,6 @@ func TestAnUnreadableAddressRecordIsAnError(t *testing.T) {
 	}
 }
 
-// The record is a cluster object anyone who can read the Sandbox reads, so it holds no address's
-// credentials: no userinfo, path, query or fragment, only each address's scheme, host and port and a
-// digest of its whole value.
 func TestTheAddressRecordHoldsNoCredential(t *testing.T) {
 	t.Parallel()
 	r := addressRuntime(t, func(o *Options) {

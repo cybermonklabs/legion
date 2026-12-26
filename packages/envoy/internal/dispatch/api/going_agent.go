@@ -21,8 +21,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -36,8 +36,6 @@ const (
 	goingCallSlots      = 16
 )
 
-// AgentListener serves the private agent/v1 protocol. The run store owns leases and deadlines.
-// Unix protocol fixtures use a local secret instead of a projected worker identity.
 type AgentListener struct {
 	s          *server
 	dir        string
@@ -348,14 +346,12 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 			var roster []byte
 			if tool == agentwire.ReadRoster {
 				const rosterNote = "Read the roster"
-				// A worker note can copy result text even when the projected body is absent.
 				if len(step.Body) == 0 {
 					step.Note = rosterNote
 					continue
 				}
 				saved, err := agentwire.ReadSavedResult(step.Body)
 				if err == nil && len(saved.Body) == 0 && !saved.Shortened && !saved.Counted {
-					// An empty roster result can still carry private call arguments or notes.
 					step.Body = nil
 					step.Note = rosterNote
 					continue
@@ -439,8 +435,6 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	return claimed, nil
 }
 
-// Claim already committed the lease. Stop on an ended grant, fail on inaccessible
-// evidence, and let another worker retry when the check could not complete.
 func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Claimed, refusal *agentwire.Error) *agentwire.Error {
 	if refusal.Code == agentwire.CodeStaleLease {
 		return refusal
@@ -589,6 +583,11 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 	if refusal := goingRunID(req.Run, req.LeaseToken); refusal != nil {
 		return agentwire.EndAnswer{}, refusal
 	}
+	if a.private != nil {
+		if _, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken}); refusal != nil {
+			return agentwire.EndAnswer{}, refusal
+		}
+	}
 	if req.State == agentwire.StateWaiting {
 		err := goingrun.ParkPlan(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken)
 		return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
@@ -599,11 +598,6 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 	for _, offer := range req.Offers {
 		if offer != agentwire.OfferContinue {
 			return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "invalid end offer %q", offer)
-		}
-	}
-	if a.private != nil {
-		if _, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken}); refusal != nil {
-			return agentwire.EndAnswer{}, refusal
 		}
 	}
 	err := goingrun.Finish(a.storeContext(ctx), a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingrun.End{

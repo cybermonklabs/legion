@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"os/exec"
 	"testing"
 
@@ -13,20 +14,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
 
-// Holds answers whether tip holds head as git's own ancestry answers it, over random histories of a
-// real repository: commits on four branches and merges of one into another, GitHub's compare of
-// each pair answered from that repository (githubtest.GitRepo). The close reads Holds for an
-// after_merge check's basis (the daemon's close read), so a wrong direction or a misread status
-// would count a basis that does not hold the merge. Every status GitHub answers (ahead, behind,
-// identical, diverged) must occur, or the property is reported as unread. The control asks Holds
-// with tip and head swapped, which disagrees with git on some pair, so the comparison can fail.
 func TestHoldsAgreesWithGitsAncestryOverRandomHistories(t *testing.T) {
 	t.Parallel()
 	for seed := uint64(1); seed <= 4; seed++ {
 		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
 			t.Parallel()
 			g := githubtest.GitRepository(t, "acme", "widgets", "main")
-			api, _ := serveRepo(t, g)
+			api := serveRepo(t, g)
 			client, repo, ctx := widgets(api), ghrepo.MustParse("acme/widgets"), context.Background()
 			r := rand.New(rand.NewPCG(seed, 3570))
 			branches := []string{"main", "b1", "b2", "b3"}
@@ -37,8 +31,11 @@ func TestHoldsAgreesWithGitsAncestryOverRandomHistories(t *testing.T) {
 					if base == head || g.Head(t, base) == "" || g.Head(t, head) == "" {
 						continue
 					}
-					if _, err := Merge(ctx, client, repo, base, head, fmt.Sprintf("join %s into %s", head, base), nil); err != nil {
-						t.Fatalf("merge %s into %s: %v", head, base, err)
+					status, err := client.PostStatus(ctx, "/merges", map[string]string{
+						"base": base, "head": head, "commit_message": fmt.Sprintf("join %s into %s", head, base),
+					}, nil)
+					if err != nil || status != http.StatusCreated && status != http.StatusNoContent {
+						t.Fatalf("seed a merge of %s into %s: HTTP %d, %v", head, base, status, err)
 					}
 					commits = append(commits, g.Head(t, base))
 					continue

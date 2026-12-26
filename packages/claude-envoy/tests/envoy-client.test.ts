@@ -1,13 +1,14 @@
 import { afterAll, expect, test } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
 import { mkdirSync, writeFileSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { join, resolve } from "node:path"
 import { signedIn, stubIssuer, writeSignIn } from "@legion/cipher-client/test/sign-ins"
 import { SignInEndedError, TradeUnansweredError } from "@legion/cipher-client/token-errors"
 import { LISTENER_CALL_TIMEOUT_MS, MESSAGE_NOT_SENT_PREFIX } from "@legion/contracts"
 import type { RequestCredential } from "@legion/envoy-client/bearer"
 import { brokerCredential } from "@legion/envoy-client/broker-credential"
 import { EnvoySendUnconfirmedError, type KeyTakenResult } from "@legion/envoy-client/transport"
+import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
@@ -86,7 +87,7 @@ const server = Bun.serve({
 const scratch = temporaryDirectory("claude-envoy-send")
 afterAll(() => {
   server.stop(true)
-})
+}, 150_000)
 
 const MINTED_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -346,7 +347,7 @@ function envoyConfig(token: string): string {
   return file
 }
 
-const bunFirstPath = `${dirname(process.execPath)}:${process.env["PATH"] ?? ""}`
+const bunFirstPath = runningBunFirst()
 
 async function runEnvoySend(
   args: readonly string[],

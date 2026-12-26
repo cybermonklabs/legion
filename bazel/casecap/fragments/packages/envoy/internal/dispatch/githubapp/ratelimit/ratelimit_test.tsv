@@ -1,0 +1,7 @@
+["TestARecordedLimitDoesNotKeepTheStrikeCountGoing"]	300
+["TestAStrikeAfterAnHourOfQuietStartsTheCountAgain"]	300
+["TestAStrikeInsideTheHourKeepsTheCountGoing"]	300
+["TestPreviewStrikeReadsTheResetAndWritesNothing"]	300
+["TestStrikesDoubleTheWaitWhileTheyKeepComing"]	300
+["TestTheLedgerDoesNotWrapTheLargestWait"]	300
+["TestTheResetNeverShortensALimitStillInForce"]	300

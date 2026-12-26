@@ -56,6 +56,14 @@
     "person": {
       "type": "string"
     },
+    "state": {
+      "enum": [
+        "defining",
+        "defined",
+        "failed"
+      ],
+      "type": "string"
+    },
     "version": {
       "type": [
         "null",

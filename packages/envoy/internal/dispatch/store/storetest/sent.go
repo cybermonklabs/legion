@@ -1,69 +1,80 @@
 package storetest
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
 	"net"
+	"regexp"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// PoolPing is the statement pgxpool sends to check a connection that sat idle before it hands the
-// connection out (pgconn.PgConn.Ping): a comment, which reads and writes nothing.
 const PoolPing = "-- ping"
 
-// SentStatements records every statement the server ran or refused on the connections of the store
-// SentStore opens. It reads the bytes each connection writes and the server's answers on the same
-// connection, so a statement shows whatever sent it: a query, a batch or pipeline, a statement
-// prepared and then run by its name, a portal bound in one round trip and run in a later one, or a
-// call on the pgconn under a pgx connection. A pgx tracer sees only some of these: a QueryTracer
-// misses a batch's statements, and no tracer sees a call on the pgconn.
-//
-// Every effect follows the server's answer, not the client's send. A Parse, a Bind and a Close
-// take effect on their ParseComplete, BindComplete and CloseComplete. A statement is recorded when
-// the server says it ran it: an Execute of a portal on its CommandComplete, EmptyQueryResponse or
-// PortalSuspended, with the SQL and values the portal was bound with; each statement of a simple
-// query on its CommandComplete or EmptyQueryResponse; a function call on its result. A statement
-// the server answers with an error is recorded as Failed, once; the messages the server then
-// discards, up to the next Sync, have no effect. A FATAL or PANIC error ends the connection: the
-// server answers nothing after it, and nothing after it is read. A Bind that no Execute follows
-// runs nothing and records nothing.
-//
-// Its boundary is the store's own connections: those of its pool, the lease and listener
-// connections opened from its configuration, and any connection opened from a copy of that
-// configuration, since each dials through the same recorder. A connection the code under test
-// opens itself from a connection string dials past it, and what that connection sends is not
-// recorded.
 type SentStatements struct {
-	mu    sync.Mutex
-	sent  []SentStatement
-	blind []string
+	mu             sync.Mutex
+	sent           []SentStatement
+	trips          []RoundTrip
+	blind          []string
+	nextConnection int
 }
 
-// SentStatement is one statement the server ran or refused (SentStatements). Failed is whether the
-// server answered it with an error, which Code holds: a statement refused before it ran, or one
-// that failed while it ran. ResultBytes is the bytes of the data rows the server answered for it:
-// the whole DataRow messages, each with its type byte and length, as they crossed the wire, of
-// every row it sent before the statement completed or failed. A statement that answers no row,
-// as a write without returning does, has none.
+type RoundTripKind string
+
+const (
+	RoundTripStartup  RoundTripKind = "startup"
+	RoundTripSync     RoundTripKind = "sync"
+	RoundTripSimple   RoundTripKind = "simple"
+	RoundTripFunction RoundTripKind = "function"
+)
+
+type RoundTrip struct {
+	Kind            RoundTripKind
+	Connection      int
+	ApplicationName string
+	Statements      []SentStatement
+	Prepared        []string
+	Closes          int
+	Refused         []RefusedStatement
+}
+
+type RefusalPhase string
+
+const (
+	RefusalParse    RefusalPhase = "parse"
+	RefusalDescribe RefusalPhase = "describe"
+	RefusalBind     RefusalPhase = "bind"
+)
+
+type RefusedStatement struct {
+	SQL   string
+	Phase RefusalPhase
+	Code  string
+}
+
 type SentStatement struct {
-	SQL         string
-	Failed      bool
-	Code        string
-	ResultBytes int
-	formats     []int16
-	values      [][]byte
+	SQL             string
+	Failed          bool
+	Code            string
+	Rows            int
+	MaxColumnBytes  int
+	ResultBytes     int
+	oids            []uint32
+	formats         []int16
+	values          [][]byte
+	ConnectionFirst bool
 }
 
-// Text is the index'th value bound to s, as text: a text value's bytes are the same in either
-// format.
 func (s SentStatement) Text(index int) (string, bool) {
 	if index >= len(s.values) || s.values[index] == nil {
 		return "", false
@@ -71,8 +82,6 @@ func (s SentStatement) Text(index int) (string, bool) {
 	return string(s.values[index]), true
 }
 
-// Int8 is the index'th value bound to s, as a bigint: eight bytes, big-endian, in the binary
-// format, and its decimal digits in the text format.
 func (s SentStatement) Int8(index int) (int64, bool) {
 	if index >= len(s.values) || s.values[index] == nil {
 		return 0, false
@@ -88,8 +97,67 @@ func (s SentStatement) Int8(index int) (int64, bool) {
 	return number, err == nil
 }
 
-// format is the format code of s's index'th value: none given is text for every value, and one
-// given is for every value.
+var sentArrayCast = regexp.MustCompile(`(?i)\$([1-9][0-9]*)\s*::\s*(?:pg_catalog\.)?(?:text|uuid)\s*\[\s*\]`)
+
+var sentTypeMaps = sync.Pool{New: func() any { return pgtype.NewMap() }}
+
+func (s SentStatement) Strings(index int) ([]string, bool) {
+	if index < 0 || index >= len(s.values) || s.values[index] == nil {
+		return nil, false
+	}
+	value, format := s.values[index], s.format(index)
+	var oid uint32
+	if index < len(s.oids) {
+		oid = s.oids[index]
+	}
+	if oid == 0 {
+		oid = inferredArrayOID(s.SQL, index, format, value)
+	}
+	if oid != pgtype.TextArrayOID && oid != pgtype.UUIDArrayOID {
+		return nil, false
+	}
+	if format == pgtype.TextFormatCode {
+		oid = pgtype.TextArrayOID
+	}
+	var array pgtype.Array[pgtype.Text]
+	types := sentTypeMaps.Get().(*pgtype.Map)
+	err := types.Scan(oid, format, value, &array)
+	sentTypeMaps.Put(types)
+	if err != nil || len(array.Dims) > 1 {
+		return nil, false
+	}
+	result := make([]string, len(array.Elements))
+	for i, element := range array.Elements {
+		if !element.Valid {
+			return nil, false
+		}
+		result[i] = element.String
+	}
+	return result, true
+}
+
+func inferredArrayOID(sql string, index int, format int16, value []byte) uint32 {
+	switch format {
+	case pgtype.BinaryFormatCode:
+		if len(value) >= 12 {
+			switch binary.BigEndian.Uint32(value[8:12]) {
+			case pgtype.TextOID:
+				return pgtype.TextArrayOID
+			case pgtype.UUIDOID:
+				return pgtype.UUIDArrayOID
+			}
+		}
+	case pgtype.TextFormatCode:
+		number := strconv.Itoa(index + 1)
+		for _, match := range sentArrayCast.FindAllStringSubmatch(sql, -1) {
+			if match[1] == number {
+				return pgtype.TextArrayOID
+			}
+		}
+	}
+	return 0
+}
+
 func (s SentStatement) format(index int) int16 {
 	switch {
 	case len(s.formats) == 0:
@@ -103,19 +171,35 @@ func (s SentStatement) format(index int) int16 {
 	}
 }
 
-// Statements is every statement recorded, in the order the server answered them.
 func (r *SentStatements) Statements() []SentStatement {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]SentStatement(nil), r.sent...)
 }
 
-// Blind is each thing the recorder could not read: a connection that asked for encryption, a
-// message it could not decode, or an answer of the server it could not pair with what the
-// connection sent - a statement run from a portal or prepared statement it never saw made, an
-// answer nothing sent asked for. A connection it could not read it reads no further. A test that
-// reads Statements must fail on any of them, since a statement the recorder could not read may be
-// the one the test looks for.
+func (r *SentStatements) RoundTrips() []RoundTrip {
+	return r.RoundTripsSince(0)
+}
+
+func (r *SentStatements) RoundTripCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.trips)
+}
+
+func (r *SentStatements) RoundTripsSince(from int) []RoundTrip {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	trips := slices.Clone(r.trips[from:])
+	for i := range trips {
+		trip := &trips[i]
+		trip.Statements = slices.Clone(trip.Statements)
+		trip.Prepared = slices.Clone(trip.Prepared)
+		trip.Refused = slices.Clone(trip.Refused)
+	}
+	return trips
+}
+
 func (r *SentStatements) Blind() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -134,15 +218,22 @@ func (r *SentStatements) blindTo(what string) {
 	r.mu.Unlock()
 }
 
-// SentStore is a store on database's database whose every connection records what it sends in
-// sent: the pool's connections, and the lease and listener connections opened from its
-// configuration (store.Pool.Leases, store.Pool.Listener). It opens no encrypted connection, since
-// sent could not read one: a server that requires encryption refuses the connection, and the test
-// fails rather than reading nothing. The store ends the settings restore and the lock-holder
-// diagnosis of its migrations at t's give-up (withTestDeadline).
-func SentStore(t testing.TB, database *store.Store, sent *SentStatements) *store.Store {
+type SentStoreOption func(*pgxpool.Config)
+
+func SentStoreWithMaxConns(maxConns int32) SentStoreOption {
+	return func(config *pgxpool.Config) {
+		config.MaxConns = maxConns
+		config.MinConns = min(config.MinConns, maxConns)
+		config.MinIdleConns = min(config.MinIdleConns, maxConns)
+	}
+}
+
+func SentStore(t testing.TB, database *store.Store, sent *SentStatements, options ...SentStoreOption) *store.Store {
 	t.Helper()
 	sending := &store.Store{Pool: reopenedPool(t, database.Pool, func(config *pgxpool.Config) {
+		for _, option := range options {
+			option(config)
+		}
 		config.ConnConfig.TLSConfig = nil
 		for _, fallback := range config.ConnConfig.Fallbacks {
 			fallback.TLSConfig = nil
@@ -162,8 +253,6 @@ func SentStore(t testing.TB, database *store.Store, sent *SentStatements) *store
 	return withTestDeadline(t, sending)
 }
 
-// The codes of the packets a client may send before its startup packet, in place of the protocol
-// version.
 const (
 	cancelRequestCode  = 80877102
 	sslRequestCode     = 80877103
@@ -172,65 +261,64 @@ const (
 	messageHeaderBytes = 5
 )
 
-// copyEnd is the kind of the mark a CopyDone or a CopyFail leaves among the messages waiting when
-// it is sent before the server's CopyInResponse is read: where copy-in will end (copyIn). The
-// server answers neither. It is left only while a message waiting may still start a copy
-// (copyMayStart).
 const copyEnd byte = 'c'
 
-// sent is one message a connection sent that the server answers, waiting for that answer: its
-// type, and what the answer makes of it.
 type sent struct {
-	kind byte
-	// name is a Parse's statement, a Bind's or an Execute's portal, a Close's or a Describe's
-	// object.
-	name string
-	// statement is a Bind's prepared statement.
+	kind      byte
+	name      string
 	statement string
-	// query is a Parse's SQL or a simple query's text.
-	query string
-	// object is a Close's or a Describe's object type: 'S' a statement, 'P' a portal.
-	object  byte
-	formats []int16
-	values  [][]byte
-	// function is a function call's object id.
-	function uint32
-	// refused is whether the server refused a simple query or a function call, which then waits
-	// for its ReadyForQuery: an error after it, such as the FATAL that ends the connection, records
-	// it no second time.
-	refused bool
-	// resultBytes is the bytes of the DataRow messages the server has answered an Execute or a
-	// simple query's current statement with so far (SentStatement.ResultBytes).
-	resultBytes int
+	query     string
+	oids      []uint32
+	object    byte
+	formats   []int16
+	values    [][]byte
+	function  uint32
+	refused   bool
 }
 
-// sendingConn is a connection whose writes and reads its SentStatements reads. written and
-// answered hold the bytes of a message not yet whole each way. waiting holds, in order, the
-// messages sent that the server has not yet answered; discarding is set from a refusal in an
-// extended query until the client's next Sync, since the server discards everything sent in
-// between. copying is set while the server is in copy-in, from its CopyInResponse until the
-// client's CopyDone or CopyFail, since the server ignores a Sync or a Flush sent then. prepared
-// holds the connection's prepared statements and portals its portals, by name, each as the server
-// last acknowledged it. lost is set once the recorder reads no more of the connection: one it
-// could not read (lose), or one the server ended with a FATAL error (refused).
+type sentPrepared struct {
+	query string
+	oids  []uint32
+	id    uint64
+}
+
+type sentPortal struct {
+	SentStatement
+	preparedID uint64
+}
+
 type sendingConn struct {
 	net.Conn
-	recorder   *SentStatements
-	mu         sync.Mutex
-	written    []byte
-	answered   []byte
-	started    bool
-	greeted    bool
-	lost       bool
-	waiting    []sent
-	discarding bool
-	copying    bool
-	prepared   map[string]string
-	portals    map[string]SentStatement
+	recorder       *SentStatements
+	mu             sync.Mutex
+	written        []byte
+	answered       []byte
+	started        bool
+	greeted        bool
+	lost           bool
+	waiting        []sent
+	discarding     bool
+	copying        bool
+	prepared       map[string]sentPrepared
+	portals        map[string]sentPortal
+	trip           RoundTrip
+	rows           int
+	maxColumn      int
+	resultBytes    int
+	nextPreparedID uint64
+	listedPrepared []uint64
+	ran            bool
 }
 
 func newSendingConn(conn net.Conn, recorder *SentStatements) *sendingConn {
-	return &sendingConn{Conn: conn, recorder: recorder, prepared: map[string]string{}, portals: map[string]SentStatement{}}
+	recorder.mu.Lock()
+	recorder.nextConnection++
+	number := recorder.nextConnection
+	recorder.mu.Unlock()
+	return &sendingConn{
+		Conn: conn, recorder: recorder, prepared: map[string]sentPrepared{}, portals: map[string]sentPortal{},
+		trip: RoundTrip{Connection: number},
+	}
 }
 
 func (c *sendingConn) Write(p []byte) (int, error) {
@@ -246,9 +334,6 @@ func (c *sendingConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// readWritten reads the whole messages the bytes written so far hold. A packet before the startup
-// packet has no type byte: its length, then a code. Every message after it has a type byte, then
-// its length, which counts itself and not the type byte.
 func (c *sendingConn) readWritten(p []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -276,6 +361,21 @@ func (c *sendingConn) readWritten(p []byte) {
 			case cancelRequestCode:
 			default:
 				c.started = true
+				parameters := c.written[startupHeaderBytes:length]
+				for len(parameters) > 1 {
+					key, rest, ok := bytes.Cut(parameters, []byte{0})
+					if !ok {
+						break
+					}
+					value, rest, ok := bytes.Cut(rest, []byte{0})
+					if !ok {
+						break
+					}
+					if string(key) == "application_name" {
+						c.trip.ApplicationName = string(value)
+					}
+					parameters = rest
+				}
 			}
 			c.written = c.written[length:]
 			continue
@@ -289,8 +389,6 @@ func (c *sendingConn) readWritten(p []byte) {
 	}
 }
 
-// readAnswered reads the whole messages the bytes read so far hold, every one of which, from the
-// server, has a type byte.
 func (c *sendingConn) readAnswered(p []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -308,8 +406,6 @@ func (c *sendingConn) readAnswered(p []byte) {
 	}
 }
 
-// next is the first message pending holds: its type, its body and its whole length, or false when
-// pending does not yet hold all of it. A length too short to be one loses the connection.
 func (c *sendingConn) next(pending []byte) (kind byte, body []byte, length int, whole bool) {
 	if len(pending) < messageHeaderBytes {
 		return 0, nil, 0, false
@@ -325,23 +421,12 @@ func (c *sendingConn) next(pending []byte) (kind byte, body []byte, length int, 
 	return pending[0], pending[messageHeaderBytes:length], length, true
 }
 
-// lose records what could not be read and reads nothing more of this connection, whose later
-// messages it can no longer pair with their answers.
 func (c *sendingConn) lose(what string) {
 	c.lost = true
 	c.written, c.answered, c.waiting = nil, nil, nil
 	c.recorder.blindTo(what)
 }
 
-// sentMessage reads one whole message the connection sent, and keeps the ones the server answers -
-// a Parse, a Bind, a Close, a Describe, an Execute, a Sync, a simple query, a function call - in
-// order, until their answers come. A Flush, a Terminate, a CopyData and the authentication
-// messages get no answer of their own. While the server discards what follows a refusal,
-// everything before the next Sync has no effect. In copy-in the server ignores a Sync and a Flush,
-// and a CopyDone or a CopyFail ends it; any other message ends the copy and the connection
-// (refused). A CopyDone or a CopyFail sent before the server's CopyInResponse is read is kept as
-// the mark where copy-in will end (copyIn), while a message waiting may still start a copy
-// (copyMayStart); one sent when none may is one the server ignores, and leaves no mark.
 func (c *sendingConn) sentMessage(kind byte, body []byte) {
 	if c.discarding {
 		if kind != 'S' {
@@ -357,9 +442,6 @@ func (c *sendingConn) sentMessage(kind byte, body []byte) {
 			c.copying = false
 			return
 		}
-		// Since PostgreSQL 14 the server checks the type of any other message before it reads
-		// the body: it refuses the copy with 08P01 and ends the connection with a FATAL 08P01. The
-		// message is kept as any other, and that FATAL drops it with everything else waiting.
 	}
 	switch kind {
 	case 'c', 'f':
@@ -372,7 +454,7 @@ func (c *sendingConn) sentMessage(kind byte, body []byte) {
 			c.lose(fmt.Sprintf("a Parse that does not decode: %v", err))
 			return
 		}
-		c.waiting = append(c.waiting, sent{kind: kind, name: parse.Name, query: parse.Query})
+		c.waiting = append(c.waiting, sent{kind: kind, name: parse.Name, query: parse.Query, oids: parse.ParameterOIDs})
 	case 'B':
 		var bind pgproto3.Bind
 		if err := bind.Decode(body); err != nil {
@@ -429,12 +511,6 @@ func (c *sendingConn) sentMessage(kind byte, body []byte) {
 	}
 }
 
-// copyMayStart is whether a message waiting may still be answered with a CopyInResponse: an
-// Execute, or a simple query the server has not refused. Once none may, a CopyDone or a CopyFail
-// the client sends ends no copy, and the server ignores it. pgx's CopyFrom sends its CopyDone after
-// it reads the server's refusal of the COPY, and that refusal's ReadyForQuery may not have been
-// read yet: the refused query still waits, but no copy will start for it, and a mark there would
-// be left at the head of the messages waiting, where the next statement's answers would meet it.
 func (c *sendingConn) copyMayStart() bool {
 	for _, waiting := range c.waiting {
 		if waiting.kind == 'E' || (waiting.kind == 'Q' && !waiting.refused) {
@@ -444,13 +520,11 @@ func (c *sendingConn) copyMayStart() bool {
 	return false
 }
 
-// answer reads one whole message from the server and pairs it with the oldest message sent that
-// waits for it. The startup's own messages, up to its ReadyForQuery, answer nothing sent; a
-// notice, a parameter status or a notification answers nothing either, wherever it comes.
 func (c *sendingConn) answer(kind byte, body []byte) {
 	if !c.greeted {
 		if kind == 'Z' {
 			c.greeted = true
+			c.endTrip(RoundTripStartup)
 		}
 		return
 	}
@@ -470,15 +544,20 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 	case kind == 'Z':
 		c.readyForQuery(body)
 	case kind == '1' && head.kind == 'P':
-		c.prepared[head.name] = head.query
+		c.nextPreparedID++
+		c.prepared[head.name] = sentPrepared{query: head.query, oids: head.oids, id: c.nextPreparedID}
+		c.listPrepared(head.query, c.nextPreparedID)
 		c.done()
 	case kind == '2' && head.kind == 'B':
-		query, known := c.prepared[head.statement]
+		statement, known := c.prepared[head.statement]
 		if !known {
 			c.lose(fmt.Sprintf("a BindComplete for the statement %q, which the server never acknowledged preparing", head.statement))
 			return
 		}
-		c.portals[head.name] = SentStatement{SQL: query, formats: head.formats, values: head.values}
+		c.portals[head.name] = sentPortal{
+			SentStatement: SentStatement{SQL: statement.query, oids: statement.oids, formats: head.formats, values: head.values},
+			preparedID:    statement.id,
+		}
 		c.done()
 	case kind == '3' && head.kind == 'C':
 		if head.object == 'S' {
@@ -486,9 +565,22 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 		} else {
 			delete(c.portals, head.name)
 		}
+		c.trip.Closes++
 		c.done()
 	case kind == 't' && head.kind == 'D' && head.object == 'S':
+		var params pgproto3.ParameterDescription
+		if err := params.Decode(body); err != nil {
+			c.lose(fmt.Sprintf("a ParameterDescription that does not decode: %v", err))
+			return
+		}
+		if statement, known := c.prepared[head.name]; known {
+			statement.oids = params.ParameterOIDs
+			c.prepared[head.name] = statement
+		}
 	case (kind == 'T' || kind == 'n') && head.kind == 'D':
+		if query, id := c.described(head); id != 0 && !slices.Contains(c.listedPrepared, id) {
+			c.listPrepared(query, id)
+		}
 		c.done()
 	case (kind == 'C' || kind == 'I' || kind == 's') && head.kind == 'E':
 		portal, bound := c.portals[head.name]
@@ -496,20 +588,16 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 			c.lose(fmt.Sprintf("the server ran the portal %q, which it never acknowledged binding", head.name))
 			return
 		}
-		portal.ResultBytes = head.resultBytes
-		c.recorder.record(portal)
+		c.record(portal.SentStatement)
 		c.done()
 	case (kind == 'C' || kind == 'I') && head.kind == 'Q':
-		// A simple query may hold several statements, each ended by its own CommandComplete: the
-		// rows read so far are this one's, and the next statement's start from none.
-		c.recorder.record(SentStatement{SQL: head.query, ResultBytes: head.resultBytes})
-		head.resultBytes = 0
+		c.record(SentStatement{SQL: head.query})
 	case kind == 'V' && head.kind == 'F':
-		c.recorder.record(SentStatement{SQL: fmt.Sprintf("a call of the function with object id %d", head.function)})
+		c.record(SentStatement{SQL: functionCallSQL(head.function)})
 	case kind == 'G' && (head.kind == 'E' || head.kind == 'Q'):
 		c.copyIn()
 	case kind == 'D' && (head.kind == 'E' || head.kind == 'Q'):
-		head.resultBytes += messageHeaderBytes + len(body)
+		c.dataRow(body)
 	case (kind == 'H' || kind == 'W' || kind == 'd' || kind == 'c') && (head.kind == 'E' || head.kind == 'Q'):
 	case kind == 'T' && head.kind == 'Q':
 	default:
@@ -517,16 +605,73 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 	}
 }
 
-// done drops the oldest message waiting, which its answer has ended.
+func functionCallSQL(oid uint32) string {
+	return fmt.Sprintf("a call of the function with object id %d", oid)
+}
+
+func (c *sendingConn) described(message *sent) (string, uint64) {
+	if message.object == 'S' {
+		statement := c.prepared[message.name]
+		return statement.query, statement.id
+	}
+	portal := c.portals[message.name]
+	return portal.SQL, portal.preparedID
+}
+
+func (c *sendingConn) listPrepared(sql string, id uint64) {
+	c.trip.Prepared = append(c.trip.Prepared, sql)
+	c.listedPrepared = append(c.listedPrepared, id)
+}
+
+func (c *sendingConn) dataRow(body []byte) {
+	wire := messageHeaderBytes + len(body)
+	if len(body) >= 2 {
+		columns := int(binary.BigEndian.Uint16(body))
+		body = body[2:]
+		longest := 0
+		for ; columns > 0 && len(body) >= 4; columns-- {
+			length := int(int32(binary.BigEndian.Uint32(body)))
+			body = body[4:]
+			if length < -1 || length > len(body) {
+				break
+			}
+			if length >= 0 {
+				longest = max(longest, length)
+				body = body[length:]
+			}
+		}
+		if columns == 0 && len(body) == 0 {
+			c.rows++
+			c.maxColumn = max(c.maxColumn, longest)
+			c.resultBytes += wire
+			return
+		}
+	}
+	c.lose("a DataRow whose column lengths do not match its body")
+}
+
+func (c *sendingConn) record(statement SentStatement) {
+	statement.ConnectionFirst = !c.ran
+	c.ran = true
+	statement.Rows, statement.MaxColumnBytes, statement.ResultBytes = c.rows, c.maxColumn, c.resultBytes
+	c.rows, c.maxColumn, c.resultBytes = 0, 0, 0
+	c.recorder.record(statement)
+	c.trip.Statements = append(c.trip.Statements, statement)
+}
+
+func (c *sendingConn) endTrip(kind RoundTripKind) {
+	c.trip.Kind = kind
+	c.recorder.mu.Lock()
+	c.recorder.trips = append(c.recorder.trips, c.trip)
+	c.recorder.mu.Unlock()
+	c.trip = RoundTrip{Connection: c.trip.Connection, ApplicationName: c.trip.ApplicationName}
+	c.listedPrepared = c.listedPrepared[:0]
+}
+
 func (c *sendingConn) done() {
 	c.waiting = c.waiting[1:]
 }
 
-// copyIn reads the server's CopyInResponse to the oldest message waiting: the server is in copy-in
-// until the client's CopyDone or CopyFail, and ignores every Sync the client sends before it. The
-// Syncs already waiting, up to a CopyDone or CopyFail already sent, are dropped; if none was sent
-// yet, the Syncs to come are dropped as they are sent (copying). Any other message waiting ends
-// the copy and the connection (refused).
 func (c *sendingConn) copyIn() {
 	for index := 1; index < len(c.waiting); {
 		switch c.waiting[index].kind {
@@ -542,26 +687,6 @@ func (c *sendingConn) copyIn() {
 	c.copying = true
 }
 
-// refused reads an ErrorResponse from the server. An Execute, a simple query or a function call
-// waiting for an answer that it refuses is recorded as Failed, once: a simple query or a function
-// call it refused waits for its ReadyForQuery, and an error after the refusal records it no second
-// time. A refusal ends any copy-in, and with it the marks of a CopyDone or CopyFail sent before a
-// CopyInResponse that will not come now (copyEnd): every mark up to the first message the server
-// will still run that may start a copy (an Execute or a simple query). In an extended query that is
-// past the next Sync, since the server discards everything before it, the Execute of the COPY
-// among them, though a client may send the copy's data and end after that Sync, all in one write.
-//
-// A FATAL or PANIC error ends the connection: the server closes it and answers nothing more, so
-// nothing after it is read and nothing still waiting ran. It ends a statement the server was
-// running, such as one a second connection terminates, and it follows the refusal of a message
-// the server cannot read, such as one sent in copy-in that is not the copy's own. With nothing
-// waiting it is no answer the recorder failed to pair; any other error with nothing waiting is
-// (lose).
-//
-// After any other refusal in an extended query the server discards every message up to the next
-// Sync, so none of them has any effect, and those sent after this answer are discarded as they
-// come (discarding). A simple query, a function call or a Sync it refuses still waits for its
-// ReadyForQuery.
 func (c *sendingConn) refused(body []byte) {
 	var refusal pgproto3.ErrorResponse
 	if err := refusal.Decode(body); err != nil {
@@ -603,18 +728,27 @@ func (c *sendingConn) refused(body []byte) {
 		head := &c.waiting[0]
 		switch head.kind {
 		case 'Q':
-			c.recorder.record(SentStatement{SQL: head.query, Failed: true, Code: refusal.Code, ResultBytes: head.resultBytes})
+			c.record(SentStatement{SQL: head.query, Failed: true, Code: refusal.Code})
 			head.refused = true
 		case 'F':
-			c.recorder.record(SentStatement{SQL: fmt.Sprintf("a call of the function with object id %d", head.function), Failed: true, Code: refusal.Code})
+			c.record(SentStatement{SQL: functionCallSQL(head.function), Failed: true, Code: refusal.Code})
 			head.refused = true
 		case 'E':
-			statement, bound := c.portals[head.name]
+			portal, bound := c.portals[head.name]
+			statement := portal.SentStatement
 			if !bound {
 				statement = SentStatement{SQL: fmt.Sprintf("the portal %q, which the server never acknowledged binding", head.name)}
 			}
-			statement.Failed, statement.Code, statement.ResultBytes = true, refusal.Code, head.resultBytes
-			c.recorder.record(statement)
+			statement.Failed, statement.Code = true, refusal.Code
+			c.record(statement)
+		case 'P':
+			c.trip.Refused = append(c.trip.Refused, RefusedStatement{SQL: head.query, Phase: RefusalParse, Code: refusal.Code})
+		case 'D':
+			query, _ := c.described(head)
+			c.trip.Refused = append(c.trip.Refused, RefusedStatement{SQL: query, Phase: RefusalDescribe, Code: refusal.Code})
+		case 'B':
+			statement := c.prepared[head.statement]
+			c.trip.Refused = append(c.trip.Refused, RefusedStatement{SQL: statement.query, Phase: RefusalBind, Code: refusal.Code})
 		}
 	}
 	if ends {
@@ -632,10 +766,6 @@ func (c *sendingConn) refused(body []byte) {
 	c.discarding = len(c.waiting) == 0
 }
 
-// readyForQuery reads the server's ReadyForQuery, which ends a Sync, a simple query or a function
-// call, and says whether a transaction is still open there. When none is ('I'), every portal has
-// ended with the transaction that held it; a simple query has also dropped the unnamed statement
-// and the unnamed portal.
 func (c *sendingConn) readyForQuery(body []byte) {
 	head := c.waiting[0]
 	if head.kind != 'S' && head.kind != 'Q' && head.kind != 'F' {
@@ -647,6 +777,14 @@ func (c *sendingConn) readyForQuery(body []byte) {
 		return
 	}
 	c.done()
+	switch head.kind {
+	case 'S':
+		c.endTrip(RoundTripSync)
+	case 'Q':
+		c.endTrip(RoundTripSimple)
+	case 'F':
+		c.endTrip(RoundTripFunction)
+	}
 	if head.kind == 'Q' {
 		delete(c.prepared, "")
 		delete(c.portals, "")

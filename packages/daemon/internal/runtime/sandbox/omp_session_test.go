@@ -42,17 +42,10 @@ func TestSessionEvidenceFlagNamesTheActualOhMyPiSession(t *testing.T) {
 	}
 }
 
-// recordedSessionID is the session id an Oh My Pi claim recorded at its registration, as a
-// resume's spec carries it (SpawnSpec.ResumeSessionID): another id than the one resumeSession's
-// name gives, so a launch that resumes by it is told apart from one that read the file's name.
 const recordedSessionID = "019a2b3c-4d5e-7f60-8a71-92b3c4d5e6f7"
 
-// unnamedSession is a recorded session file whose name gives no session id, `<timestamp>_<id>`
-// being the only name that gives one.
 const unnamedSession = ompSessionsDir + "/--legion-workspaces-sjawhar-legion-smoke-legion-208--/recorded.jsonl"
 
-// sessionWords are the words of an agent argv that name its session, in the argv's order:
-// `--session-id <id>`, `--resume <id>`, and `--resume=<file>` or `--resume=<id>`.
 func sessionWords(argv []string) []string {
 	var words []string
 	for i, word := range argv {
@@ -66,20 +59,11 @@ func sessionWords(argv []string) []string {
 	return words
 }
 
-// resumeAt is spec resumed at generation 2 from file, with the session id the claim recorded
-// beside it (id, "" for a claim that recorded none).
 func resumeAt(spec runtime.SpawnSpec, file, id string) runtime.SpawnSpec {
 	spec.Generation, spec.BootToken, spec.ResumeSessionFile, spec.ResumeSessionID = 2, "boot-"+string(spec.Claim)+"-g2", file, id
 	return spec
 }
 
-// An Oh My Pi role whose pod trades an exchange identity starts under a session id its daemon
-// chose before the role started (ompInputs), as a Claude Code role does: a fresh launch's agent
-// command carries `--session-id` on a fresh UUIDv7, and the runtime answers that same id for the
-// launch's incarnation (LaunchSession), which the daemon registers for the pod at the shim's
-// hello. A resumed launch carries `--resume` on the session id its claim recorded
-// (SpawnSpec.ResumeSessionID) and no path, while its start command still names the recorded file
-// (ResumeFile), by which the launcher looks the session up before it starts the agent.
 func TestAnOhMyPiRoleStartsUnderTheIdItsDaemonChose(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, exchangeKeyed())
@@ -119,11 +103,6 @@ func TestAnOhMyPiRoleStartsUnderTheIdItsDaemonChose(t *testing.T) {
 	}
 }
 
-// A claim that records its session and no file (dispatch://INFRA-4108) is resumed by that id in a
-// pod that trades as in any other: the agent command carries entry 189's one `--resume=<id>` and
-// no `--session-id`, through a launcher that looks the id up (resumeSession) and through one that
-// has the agent's own command resolve it (ResumeByAgent) alike, and the session the runtime
-// answers for the launch, which the daemon registers for the pod, is that id and no fresh one.
 func TestATradingLaunchResumesASessionRecordedWithNoFileByItsID(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -161,12 +140,6 @@ func TestATradingLaunchResumesASessionRecordedWithNoFileByItsID(t *testing.T) {
 	}
 }
 
-// A claim that records a session id and no file is resumed by that id: a pod that trades and one
-// that trades nothing both start the resume with the one word `--resume=<id>` (agentArgv), and
-// neither refuses it, an id that begins with `-` included. Only the two-word `--resume <id>` is
-// refused for an id of a shape sessionIDFault names
-// (TestAResumedIdNoParserCanMisreadIsTheOnlyOnePassed), and such a claim records no file a
-// refusal could name.
 func TestATradingResumeOfARecordedSessionIDIsNeverRefusedForAFileItHasNot(t *testing.T) {
 	t.Parallel()
 	const id = "-" + resumeSessionID
@@ -195,11 +168,6 @@ func TestATradingResumeOfARecordedSessionIDIsNeverRefusedForAFileItHasNot(t *tes
 	}
 }
 
-// A claim that recorded a session file and no session id beside it is resumed by the id its
-// file's name gives, `<timestamp>_<id>.jsonl` (the claim's file-id name, supervise.RecordedHolds):
-// its Oh My Pi starts with `--resume <id>`, and the start command still names the file. A recorded
-// file whose name gives no id is refused, naming the file, before anything of the pod is touched:
-// `--resume <id>` takes no path.
 func TestAnOldClaimResumesByTheIdInItsFileName(t *testing.T) {
 	t.Parallel()
 	const id = "0198f3a2-6b7c-7d8e-9f01-23456789abcd"
@@ -237,13 +205,6 @@ func TestAnOldClaimResumesByTheIdInItsFileName(t *testing.T) {
 	}
 }
 
-// A launch that trades and resumes a recorded file passes the id it resumes as a word of its own,
-// `--resume <id>`, so an id an argument parser would read as something else — one that begins
-// with `-`, or holds white space or a control character — is refused before anything of the pod is
-// touched, naming the claim and what is wrong with the id, whether the claim recorded it or its
-// file's name gives it. An id of a session id's shape, the control, resumes. A resume of a session
-// the claim records with no file passes the one word `--resume=<id>` instead, which no such id is
-// refused for (TestATradingResumeOfARecordedSessionIDIsNeverRefusedForAFileItHasNot).
 func TestAResumedIdNoParserCanMisreadIsTheOnlyOnePassed(t *testing.T) {
 	t.Parallel()
 	dir := ompSessionsDir + "/--legion-workspaces-sjawhar-legion-smoke-legion-208--/"
@@ -276,15 +237,6 @@ func TestAResumedIdNoParserCanMisreadIsTheOnlyOnePassed(t *testing.T) {
 	}
 }
 
-// With exchange_audience unset — every deployment before it, with no agent_secrets block or with
-// one that names no audience — no Oh My Pi launch names a session id: each agent command is the one
-// it was before the runtime chose ids, `--resume=<file>` on the recorded session, followed by the
-// `--resume-in-cwd` every Oh My Pi resume carries, when it resumes and no session word when it
-// starts one, a resume a launch that trades is refused (a file whose name gives no id and no
-// recorded id, or a recorded id that reads as a flag) resumes by its file as it always did, the
-// runtime answers no session for any launch, and every golden of manifestCases without the key is
-// byte for byte as it was. A Claude Code launch's command is claudelaunch's, which named its
-// session before this change too, so it is passed over.
 func TestNothingChangesWithoutTheKey(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -355,16 +307,6 @@ func TestNothingChangesWithoutTheKey(t *testing.T) {
 	}
 }
 
-// With exchange_audience set, a launch into a kept pod built before the exchange identity, which
-// carries no exchange token and so trades nothing (keptPod.trades), starts its Oh My Pi role as it
-// started before the runtime chose ids: the resumed role with `--resume=<file>` and no session id,
-// even where its claim recorded one, and a role started fresh in that pod with no session word at
-// all. The runtime records no chosen id for either, so the daemon registers the session the agent
-// reports at its registration, as it did before. Such a pod may run the Oh My Pi of an image older
-// than `--session-id`, which refuses a flag it does not know. A resume whose id is none a launch
-// that trades can pass — no id at all, or one that reads as a flag — needs no id here and resumes
-// by its file, where the same resume in a pod that trades, the control, is refused naming what it
-// lacks.
 func TestAKeptPodWithoutTheExchangeIdentityKeepsItsOhMyPiArgv(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(enrolledWith(keptBrokerURL)))

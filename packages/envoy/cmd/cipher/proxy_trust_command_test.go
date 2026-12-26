@@ -1,10 +1,3 @@
-// packages/envoy/cmd/cipher/proxy_trust_command_test.go
-//
-// What the exec form's command gets from the airlock: the skip decision and the bundle read the
-// environment the command runs with, released values included; a relative trust path is read from
-// the directory the command starts in and named on stderr; and each trust the command's settings
-// name gets its own directory under the grant, so a later command of the same grant never gets an
-// earlier command's bundle.
 package main
 
 import (
@@ -17,8 +10,6 @@ import (
 	"time"
 )
 
-// grantDirOf fails the test unless path is a file in one of grant's directories under root, and
-// answers that directory.
 func grantDirOf(t *testing.T, root, grant, path string) string {
 	t.Helper()
 	dir := filepath.Dir(path)
@@ -69,11 +60,6 @@ func TestPrepareProxyTrustForCommandDecidesOnTheReleasedValues(t *testing.T) {
 	}
 }
 
-// TestPrepareProxyTrustForCommandPlacesTheRootFromItsOwnEnvironment: the broker's released values
-// reach the command's environment, and a released XDG_RUNTIME_DIR or TMPDIR is the broker's text,
-// not agent-secrets' choice. So the root, where agent-secrets writes and tidies, comes from the
-// environment agent-secrets inherited alone: the bundle goes under the inherited directory, and
-// the released ones stay empty.
 func TestPrepareProxyTrustForCommandPlacesTheRootFromItsOwnEnvironment(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -108,13 +94,6 @@ func TestPrepareProxyTrustForCommandPlacesTheRootFromItsOwnEnvironment(t *testin
 	}
 }
 
-// TestPrepareProxyTrustForCommandReadsARelativeTrustPathFromTheStartDirectory: agent-secrets runs the
-// command in its own process (syscall.Exec), so the command starts in this directory, and a
-// relative trust path names here the file the command itself would read at its start. The bundle
-// carries what that file holds, under an absolute path that still holds after the command changes
-// directory, and one stderr line names each variable so read. The decision counts no relative path,
-// so such a command never skips the bundle: the control names the same file by its absolute path
-// and skips it.
 func TestPrepareProxyTrustForCommandReadsARelativeTrustPathFromTheStartDirectory(t *testing.T) {
 	// Not parallel: t.Chdir; swaps systemTrustFiles (useSystemTrustFiles)
 	root, other := proxyTestRoot(t, "test proxy root"), proxyTestRoot(t, "test private authority")
@@ -176,10 +155,6 @@ func TestPrepareProxyTrustForCommandReadsARelativeTrustPathFromTheStartDirectory
 	})
 }
 
-// TestExecFormNamesARelativeTrustPathItReadFromTheStartDirectory is the stderr line end to end:
-// the built binary, run in this package's directory with CURL_CA_BUNDLE naming a file relative to
-// it, puts that file in the bundle and names the variable on stderr before the line that names the
-// released secrets.
 func TestExecFormNamesARelativeTrustPathItReadFromTheStartDirectory(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -214,13 +189,6 @@ func TestExecFormNamesARelativeTrustPathItReadFromTheStartDirectory(t *testing.T
 	}
 }
 
-// TestPrepareAirlockGivesEachTrustItsOwnDirectory: agent-secrets reuses a live grant across the
-// commands of a session, and two commands of one grant can name different trust. The directory a
-// run's files go in is named for the grant and for what its clients will read (proxyTrustDirName),
-// so a run whose trust differs gets a directory and a bundle of its own, and the earlier run's
-// stays as its command may still be reading it. The name is of what was read, not of the
-// settings: the same path holding other bytes is other trust, and two paths holding the same bytes
-// are the same trust.
 func TestPrepareAirlockGivesEachTrustItsOwnDirectory(t *testing.T) {
 	t.Parallel()
 	runtimeDir := t.TempDir()
@@ -275,13 +243,6 @@ func TestPrepareAirlockGivesEachTrustItsOwnDirectory(t *testing.T) {
 	}
 }
 
-// TestPrepareAirlockRunsOfOneTrustShareOneFinishedDirectory: runs of one grant and one trust,
-// parallel tool calls of one agent among them, take one directory, and each answers it only once
-// it holds every file under its final name (the rename): no run reads a half-written one. Runs
-// that start together on a root with no key yet race to make the key the name is keyed with
-// (proxyTrustDirKey), and each ends with the key the winner put in place: the root holds that one
-// key, the one directory, and nothing a run left behind. Each round is a fresh root, so each
-// round races for the key again.
 func TestPrepareAirlockRunsOfOneTrustShareOneFinishedDirectory(t *testing.T) {
 	t.Parallel()
 	const rounds, runs = 8, 12
@@ -336,17 +297,12 @@ func TestPrepareAirlockRunsOfOneTrustShareOneFinishedDirectory(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// TestTidyAirlockDirsSweepsAnEndedGrantByItsName: each directory of a grant carries the grant's
-// expiry, so once the grant ends a tidy removes every one of them, whatever trust each holds. The
-// running grant's own directories stay whatever their expires files say, as before, and so does
-// every directory of a grant still live. A grant whose id begins with the running one's is a grant
-// of its own: ended, it goes.
 func TestTidyAirlockDirsSweepsAnEndedGrantByItsName(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	leave := func(grant, trust, expires string) string {
 		t.Helper()
-		dir := filepath.Join(root, proxyTrustDirName([]byte("a key"), grant, []byte(trust), nil))
+		dir := filepath.Join(root, proxyTrustDirName([]byte("a key"), grant, []byte(trust), nil, nil, nil))
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -375,12 +331,10 @@ func TestTidyAirlockDirsSweepsAnEndedGrantByItsName(t *testing.T) {
 	}
 }
 
-// TestProxyTrustDirGrantReadsTheNameProxyTrustDirNameGives: the grant id comes back from the
-// directory name whatever it holds, a dot among it, and a name of another form names no grant.
 func TestProxyTrustDirGrantReadsTheNameProxyTrustDirNameGives(t *testing.T) {
 	t.Parallel()
 	for _, grant := range []string{"grant-one", "grant.with.dots", "0193f6a2-7d1e-7c3b-9a4f-2b1c0d9e8f7a"} {
-		if got, ok := proxyTrustDirGrant(proxyTrustDirName([]byte("a key"), grant, []byte("a bundle"), []byte("a wgetrc"))); !ok || got != grant {
+		if got, ok := proxyTrustDirGrant(proxyTrustDirName([]byte("a key"), grant, []byte("a bundle"), []byte("a wgetrc"), nil, nil)); !ok || got != grant {
 			t.Errorf("proxyTrustDirGrant(proxyTrustDirName(%q)) = %q, %v; want %q, true", grant, got, ok, grant)
 		}
 	}

@@ -2,6 +2,8 @@ package telemetry_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -30,28 +32,27 @@ func TestIssueCIWaitReadsWithinReaderLimitsAtVolume(t *testing.T) {
 	f.send(store)
 
 	admin := store.Client(telemetrytest.Admin)
-	statements := []string{
-		`INSERT INTO events.pull_request_credit_events (project,event_id,issued_at,repo,number,to_issue,written_at)
-SELECT concat('P',toString(number % 20)),1000000+number,toDateTime64('2026-12-10 09:00:00',3,'UTC'),concat('zz/noise-repository-',toString(number % 50)),10000+number,concat('P',toString(number % 20),'-',toString(10000+number)),now64(3)
-FROM numbers(20000)`,
-		`INSERT INTO events.pull_request_head_events (repository,number,fact_key,head_sha,received_at)
-SELECT concat('zz/noise-repository-',toString(number % 50)),10000+number % 20000,concat('noise-',toString(number)),leftPad(toString(number),40,'0'),toDateTime64('2026-12-10 09:00:00',3,'UTC')
-FROM numbers(1000000)`,
-		`INSERT INTO events.ci_jobs_by_head (repository,head_sha,job_id,run_id,run_attempt,action_rank,status,conclusion,name,created_at,started_at,completed_at,received_at)
-SELECT if(number % 50 = 0, 'a/target', concat('zz/noise-repository-',toString(number % 50))),leftPad(toString(number % 1000000),40,'0'),number+1,number+1,1,4,'completed','success','noise',toDateTime64('2026-12-10 09:00:00',3,'UTC'),toDateTime64('2026-12-10 09:01:00',3,'UTC'),toDateTime64('2026-12-10 09:02:00',3,'UTC'),toDateTime64('2026-12-10 09:02:00',3,'UTC')
-FROM numbers(2000000)`,
-		`INSERT INTO events.ci_runs_by_head (repository,head_sha,run_id,run_attempt,action_rank,status,conclusion,name,created_at,run_started_at,updated_at,received_at)
-SELECT if(number % 50 = 0, 'a/target', concat('zz/noise-repository-',toString(number % 50))),leftPad(toString(number),40,'0'),number+1,1,3,'completed','success','noise',toDateTime64('2026-12-10 09:00:00',3,'UTC'),toDateTime64('2026-12-10 09:01:00',3,'UTC'),toDateTime64('2026-12-10 09:02:00',3,'UTC'),toDateTime64('2026-12-10 09:02:00',3,'UTC')
-FROM numbers(500000)`,
+	if count(t, store, "SELECT count() FROM events.ci_jobs_by_head") == 0 {
+		text, err := os.ReadFile(filepath.Join("testdata", "ci-wait-volume", "fill.sql"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fill, err := telemetry.Statements(string(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range fill {
+			if err := admin.Exec(t.Context(), statement); err != nil {
+				t.Fatalf("fill CI volume: %v", err)
+			}
+		}
+	}
+	for _, statement := range []string{
 		`INSERT INTO events.ci_jobs_by_head (repository,head_sha,job_id,run_id,run_attempt,action_rank,status,conclusion,name,created_at,started_at,completed_at,received_at) VALUES
 ('a/target','ffffffffffffffffffffffffffffffffffffffff',9000001,9000001,1,4,'completed','success','target','2026-12-10 09:00:00','2026-12-10 09:01:00','2026-12-10 09:02:00','2026-12-10 09:02:00')`,
 		`INSERT INTO events.ci_runs_by_head (repository,head_sha,run_id,run_attempt,action_rank,status,conclusion,name,created_at,run_started_at,updated_at,received_at) VALUES
 ('a/target','ffffffffffffffffffffffffffffffffffffffff',9000001,1,3,'completed','success','target','2026-12-10 09:00:00','2026-12-10 09:01:00','2026-12-10 09:02:00','2026-12-10 09:02:00')`,
-	}
-	for _, statement := range statements {
-		if strings.Contains(statement, "FROM numbers(") {
-			statement += " SETTINGS max_block_size = 16384, max_insert_block_size = 16384, min_insert_block_size_rows = 16384, max_threads = 1"
-		}
+	} {
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("fill CI volume: %v", err)
 		}
@@ -106,8 +107,8 @@ FROM numbers(500000)`,
 		{"pull_request_heads_public", "*", true},
 		{"issue_ci_jobs_public", "*", true},
 		{"issue_ci_runs_public", "*", true},
-		{"issue_ci_waits_public", "*", true},
-		{"issue_ci_totals_public", "*", true},
+		{"issue_ci_waits_public", "*", false},
+		{"issue_ci_totals_public", "*", false},
 		{"issue_pull_requests", "project, issue_key, repo, number, opened_at, reviewed_at, merged_at, closed_at", false},
 		{"issue_intervals", "project, issue_key, position, from_at, kind, segment, state, person, detail, ref, open", false},
 	}
@@ -127,23 +128,10 @@ FROM numbers(500000)`,
 // indexed IN clause, so the control takes the same join over the whole table.
 func removeCIJobIndexFilter(t *testing.T, store *telemetrytest.Store) func() {
 	t.Helper()
-	text, err := telemetry.SchemaFiles.ReadFile("schema/20261222150033_issue_ci_wait.up.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	statements, err := telemetry.Statements(string(text))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var original string
-	for _, statement := range statements {
-		if strings.Contains(statement, "CREATE OR REPLACE VIEW events.issue_ci_jobs\n") {
-			original = statement
-		}
-	}
+	original := timelineStatement(t, "CREATE OR REPLACE VIEW events.issue_ci_jobs_of\n")
 	const filter = `    WHERE (j.repository, j.head_sha) IN (
         SELECT repo, head_sha
-        FROM events.pull_request_heads(project = {project:String}, issue_key = {issue_key:String})
+        FROM events.pull_request_heads_of(issues = {issues:Array(Tuple(String, String))})
     )
 `
 	if !strings.Contains(original, filter) {

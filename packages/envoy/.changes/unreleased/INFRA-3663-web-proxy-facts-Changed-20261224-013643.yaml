@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  The dashboard's GitHub proxy (`/api/github/rest/...`) answers a pull request from the head row
+  Dispatch writes from each `pull_request` event, with no call to GitHub: its head commit, its
+  state (open, or closed and merged) and its title. It does so only where the write that last
+  carried the pull request's facts also made the row's last read time: each head write now records
+  that time in the new column `pull_request_heads.facts_at` (migration
+  `20261224040000_pull_request_heads_facts_at`), and a stamp after a refused read (the repository
+  unreadable, or the pull request gone) moves the read time alone. Any other row, and every row
+  stored before this release until its next head write, is read from GitHub. After
+  `envoy-dispatch ci-lane serve`, the proxy also answers a commit's check runs and workflow runs
+  from the CI record where the record knows the head and reads it whole, listing the check runs as
+  GitHub lists them by default: for a suite re-run past attempt 1, only the runs of its newest
+  attempt. Any other head is read from GitHub. A stored answer is served only under an installation
+  token that holds the permission GitHub's read would need (Pull requests read; for a head's check
+  runs or workflow runs, both Checks and Actions read). The proxy reads the store on every request,
+  so the request after an event answers what the event wrote. Every other read goes to GitHub as
+  before, revalidated with the ETag the proxy keeps. Each answer names its source in
+  `X-Dispatch-Source` (`stored` or `github`); where a head's check runs and workflow runs came from
+  both, the dashboard reads both again with `X-Dispatch-Source: github` on each request, which the
+  proxy answers from GitHub alone. A stored pull request answer carries only `head.sha`, `merged`,
+  `state` and `title`. Each workflow run in the proxy's answer now names its workflow file (`path`)
+  in place of its display name (`name`), since the CI record stores the file; the dashboard groups
+  a check by its name, its workflow file and its event.

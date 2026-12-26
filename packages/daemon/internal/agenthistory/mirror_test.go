@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/registrywrite"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -24,7 +26,6 @@ import (
 
 const listenerToken = "envoy-bearer"
 
-// fakeClock hands every wait the mirror asks for to the test, which fires it.
 type fakeClock struct {
 	mu    sync.Mutex
 	now   time.Time
@@ -52,7 +53,6 @@ func (c *fakeClock) After(d time.Duration) <-chan time.Time {
 	return w.fire
 }
 
-// wait is the next wait the mirror asks for, once its pass is over.
 func (c *fakeClock) wait(t *testing.T) fakeWait {
 	t.Helper()
 	select {
@@ -64,7 +64,6 @@ func (c *fakeClock) wait(t *testing.T) fakeWait {
 	}
 }
 
-// fire moves time to the wait's end and ends it.
 func (c *fakeClock) fire(w fakeWait) {
 	c.mu.Lock()
 	c.now = c.now.Add(w.d)
@@ -73,7 +72,6 @@ func (c *fakeClock) fire(w fakeWait) {
 	w.fire <- now
 }
 
-// fakeStore holds the history in memory.
 type fakeStore struct {
 	mu   sync.Mutex
 	rows []store.AgentConversation
@@ -87,8 +85,12 @@ func (s *fakeStore) RegisterConversation(_ context.Context, c store.AgentConvers
 	return c, nil
 }
 
-func (s *fakeStore) ScanConversation(context.Context, store.AgentConversation) (bool, error) {
-	return false, fmt.Errorf("the mirror scans nothing")
+func (s *fakeStore) ScanConversations(context.Context, []store.AgentConversation) (int, error) {
+	return 0, fmt.Errorf("the mirror scans nothing")
+}
+
+func (s *fakeStore) HeldSessions(context.Context, string) ([]store.HeldSession, error) {
+	return nil, fmt.Errorf("the mirror reads no held session")
 }
 
 func (s *fakeStore) AgentConversations(_ context.Context, project string) ([]store.AgentConversation, error) {
@@ -103,28 +105,49 @@ func (s *fakeStore) AgentConversations(_ context.Context, project string) ([]sto
 	return rows, nil
 }
 
-// beat is one heartbeat the stand-in took.
+type unreadStore struct {
+	fakeStore
+	failure error
+}
+
+func (s *unreadStore) AgentConversations(ctx context.Context, _ string) ([]store.AgentConversation, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("read the conversations: %w", err)
+	}
+	return nil, s.failure
+}
+
+func TestAHistoryReadTheStopEndedLogsNothing(t *testing.T) {
+	_, server := newStandIn(t)
+	log := &logs{}
+	st := &unreadStore{failure: errors.New("the database did not answer")}
+	m := NewMirror(MirrorConfig{BaseURL: server.URL + "/", Token: listenerToken, Project: legionProject, Store: st, Clock: newFakeClock(), Log: log.logger()})
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	if result := m.writeAll(stopped); result != registrywrite.Failed {
+		t.Fatalf("a read the stop ended came to %v, want it tried again (Failed)", result)
+	}
+	if lines := log.lines("could not read its conversation history"); len(lines) != 0 {
+		t.Fatalf("a read the stop ended was logged: %q", lines)
+	}
+	if result := m.writeAll(context.Background()); result != registrywrite.Failed {
+		t.Fatalf("a failed read came to %v, want it tried again (Failed)", result)
+	}
+	if lines := log.lines("level=WARN", "could not read its conversation history"); len(lines) != 1 {
+		t.Fatalf("a failed read under a live context logged %q, want one WARN line", lines)
+	}
+}
+
 type beat struct {
 	Answering bool   `json:"answering"`
 	UpdatedAt string `json:"updated_at"`
 }
 
-// standIn is the Envoy listener's Legion agent registry: PUT /v1/legion/agents/sessions/{id} with
-// one full entry whose session_id is the path's, PUT /v1/legion/agents with at most 256 entries,
-// each validated before any is written (400 naming the index), a re-put changing a session's
-// binding refused 409, a session whose stored entry does not decode answered 500, and PUT
-// /v1/legion/projects/{project} {answering, updated_at}; every route behind the listener's bearer.
-// It holds a batch to the mirror's own 1 MiB (batchBytes), what an older listener takes, rather
-// than today's 4 MiB. status answers a route in place of all that (0 for none).
 type standIn struct {
-	t      *testing.T
-	mu     sync.Mutex
-	status map[string]int
-	// conflict is a session whose stored binding every put of it changes.
-	conflict string
-	// unreadable is a session whose stored entry the listener cannot decode: every put of it, alone
-	// or in a batch, is answered 500 with the code listenerwire.CodeMalformedRecord, or with no
-	// code when uncoded is set.
+	t          *testing.T
+	mu         sync.Mutex
+	status     map[string]int
+	conflict   string
 	unreadable string
 	uncoded    bool
 
@@ -236,9 +259,6 @@ func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(`{}`))
 }
 
-// answerUnreadable is the listener's answer to a put of the session whose stored entry it cannot
-// decode (writeLegionAgentError of legionagents.ErrMalformedRecord): 500 with no Retry-After,
-// naming the record, and the code listenerwire.CodeMalformedRecord unless uncoded leaves it out.
 func (s *standIn) answerUnreadable(w http.ResponseWriter) {
 	answer := listenerwire.APIError{Error: "envoy: the legion agent registry holds a record it cannot decode: malformed legion agent registry record: legion agent " +
 		s.unreadable + ": invalid character 'o' in literal null (expecting 'u')"}
@@ -254,8 +274,6 @@ func (s *standIn) answerUnreadable(w http.ResponseWriter) {
 	_, _ = w.Write(body)
 }
 
-// entry is raw as the contract's entry: exactly its eight fields, an agent token of its role on
-// legion_project and issue, and the time RFC 3339 UTC.
 func (s *standIn) entry(raw []byte) (Entry, error) {
 	var fields map[string]any
 	if err := json.Unmarshal(raw, &fields); err != nil {
@@ -275,12 +293,19 @@ func (s *standIn) entry(raw []byte) (Entry, error) {
 		return Entry{}, err
 	}
 	role := claim.Role(entry.Role)
-	_, agent, ok := claim.Token(entry.RoleToken).Cut()
-	token, err := claim.AgentToken(entry.LegionProject, entry.Issue, agent)
-	numbered, isNumbered := claim.NumberedAgentRole(string(agent), []claim.Role{role})
-	ofRole := agent == claim.RoleAgentName(role) || isNumbered && numbered == role
-	if !ok || !ofRole || err != nil || string(token) != entry.RoleToken {
-		return Entry{}, fmt.Errorf("role_token %s is not the one %s, %s and %s build", entry.RoleToken, entry.LegionProject, entry.Issue, entry.Role)
+	if role == claim.RoleController {
+		if entry.Issue != "" || entry.RoleToken != string(claim.ControllerToken(entry.LegionProject)) {
+			return Entry{}, fmt.Errorf("the controller's entry names issue %q and role_token %s, want none and %s",
+				entry.Issue, entry.RoleToken, claim.ControllerToken(entry.LegionProject))
+		}
+	} else {
+		_, agent, ok := claim.Token(entry.RoleToken).Cut()
+		token, err := claim.AgentToken(entry.LegionProject, entry.Issue, agent)
+		numbered, isNumbered := claim.NumberedAgentRole(string(agent), []claim.Role{role})
+		ofRole := agent == claim.RoleAgentName(role) || isNumbered && numbered == role
+		if !ok || !ofRole || err != nil || string(token) != entry.RoleToken {
+			return Entry{}, fmt.Errorf("role_token %s is not the one %s, %s and %s build", entry.RoleToken, entry.LegionProject, entry.Issue, entry.Role)
+		}
 	}
 	if at, err := time.Parse(time.RFC3339, entry.StartedAt); err != nil || at.Location() != time.UTC || !strings.HasSuffix(entry.StartedAt, "Z") {
 		return Entry{}, fmt.Errorf("started_at %q is not RFC 3339 UTC", entry.StartedAt)
@@ -303,8 +328,6 @@ func (s *standIn) snapshot() (batches [][]Entry, puts []Entry, beats []beat) {
 	return slices.Clone(s.batches), slices.Clone(s.puts), slices.Clone(s.beats)
 }
 
-// testerRow is a registered conversation of LEGION-7's tester (in the Dispatch project LEGION,
-// under the Legion project token sjawharlegion).
 func testerRow(t *testing.T, session string, minute int) store.AgentConversation {
 	t.Helper()
 	return store.AgentConversation{
@@ -368,7 +391,7 @@ func TestMirrorPublishesNumberedAgentsActualTokenAtBootAndRegistration(t *testin
 			t.Errorf("boot entry = %+v; want session %s under its actual token %s", got, row.Session, row.Token)
 		}
 	}
-	recorder := Recorder{Store: st, Harness: func(claim.Role) runtime.Backend { return runtime.BackendOmp },
+	recorder := Recorder{Store: st, Harness: ompHarness,
 		Now: clock.Now, Mirror: m, Log: log.logger()}
 	recorder.Registered(context.Background(), supervise.Claim{
 		Token: numbered.Token, Project: legionProject, Tree: "LEGION-1", Issue: numbered.Issue, Role: numbered.Role,
@@ -381,15 +404,41 @@ func TestMirrorPublishesNumberedAgentsActualTokenAtBootAndRegistration(t *testin
 	}
 }
 
-// runMirror runs the mirror of a daemon whose answer loop runs over st against the stand-in until
-// the test ends.
+func TestTheRecorderRecordsTheControllersRegistrationAndTheMirrorPutsIt(t *testing.T) {
+	t.Parallel()
+	listener, server := newStandIn(t)
+	st := &fakeStore{}
+	log := &logs{}
+	m, clock := runMirror(t, server, st, log)
+	clock.wait(t)
+	recorder := Recorder{Store: st, Harness: ompHarness,
+		Now: clock.Now, Mirror: m, Log: log.logger()}
+	controller := supervise.Claim{Token: claim.ControllerToken(legionProject), Project: legionProject, Role: claim.RoleController}
+	recorder.Registered(context.Background(), controller)
+	controller.Session, controller.SessionFile = "ses-controller", "/sessions/ses-controller.jsonl"
+	recorder.Registered(context.Background(), controller)
+	clock.wait(t)
+	_, puts, _ := listener.snapshot()
+	want := Entry{SessionID: "ses-controller", LegionProject: legionProject, Role: "controller",
+		RoleToken: string(claim.ControllerToken(legionProject)), Title: "Legion controller", Harness: "omp"}
+	if len(puts) != 1 {
+		t.Fatalf("registration puts = %+v; want the controller's entry alone", puts)
+	}
+	got := puts[0]
+	got.StartedAt = ""
+	if got != want {
+		t.Fatalf("the controller's entry = %+v; want %+v", got, want)
+	}
+	if rows, _ := st.AgentConversations(context.Background(), legionProject); len(rows) != 1 || rows[0].Session != "ses-controller" {
+		t.Fatalf("recorded conversations = %+v; want the controller's alone", rows)
+	}
+}
+
 func runMirror(t *testing.T, server *httptest.Server, st Store, log *logs) (*Mirror, *fakeClock) {
 	t.Helper()
 	return runMirrorOf(t, server, MirrorConfig{Answering: true, Store: st, Log: log.logger()})
 }
 
-// runMirrorOf runs a mirror of cfg, with the stand-in's address and bearer, the Legion project and
-// a fake clock, against the stand-in until the test ends.
 func runMirrorOf(t *testing.T, server *httptest.Server, cfg MirrorConfig) (*Mirror, *fakeClock) {
 	t.Helper()
 	clock := newFakeClock()
@@ -408,17 +457,12 @@ func runMirrorOf(t *testing.T, server *httptest.Server, cfg MirrorConfig) (*Mirr
 	return m, clock
 }
 
-// The boot writes the whole history in batches of at most 256 entries and 1 MiB, oldest first,
-// each entry exactly the contract's fields with the Legion project token as legion_project, never
-// the Dispatch project its issue keys carry. A scanned conversation that would read as its role's
-// newest over a registered one is left out; an older one is written.
 func TestTheBootWritesTheHistoryInBatchesWithinTheMirrorsBounds(t *testing.T) {
 	listener, server := newStandIn(t)
 	st := &fakeStore{}
 	for i := range 600 {
 		st.rows = append(st.rows, testerRow(t, fmt.Sprintf("ses-%04d", i), 0))
 	}
-	// Session ids long enough that 256 entries would pass 1 MiB.
 	long := strings.Repeat("x", 8000)
 	for i := range 300 {
 		st.rows = append(st.rows, testerRow(t, fmt.Sprintf("long-%04d-%s", i, long), 1))
@@ -469,9 +513,6 @@ func TestTheBootWritesTheHistoryInBatchesWithinTheMirrorsBounds(t *testing.T) {
 	}
 }
 
-// A batch the listener refuses for one entry (a session it holds bound to another issue) is sent
-// again an entry at a time: every other entry is written, and the refused one is logged and
-// dropped, not sent again.
 func TestARefusedBatchIsSentAgainAnEntryAtATime(t *testing.T) {
 	listener, server := newStandIn(t)
 	listener.conflict = "ses-1"
@@ -496,15 +537,6 @@ func TestARefusedBatchIsSentAgainAnEntryAtATime(t *testing.T) {
 	}
 }
 
-// A stored entry the listener cannot decode costs only itself. The listener answers every put of
-// that session, alone or in a batch, 500 with the code listenerwire.CodeMalformedRecord: the boot's
-// batch holding it is sent again an entry at a time, every other entry of it is written, and the
-// bad one is logged once at ERROR naming its key, the listener's cause and the count, and is not
-// sent again, with nothing left to try on a backoff. A later registration of that session is
-// refused the same way, not logged a second time, and leaves nothing waiting behind it: the next
-// registration is written at once. The control is the same listener answering that 500 with no
-// code, as a fault it does not name: the batch is Failed and tried again whole on the backoff, no
-// entry of it is written or sent alone, and nothing is logged at ERROR.
 func TestAStoredEntryTheListenerCannotDecodeCostsOnlyItself(t *testing.T) {
 	history := func(t *testing.T) *fakeStore {
 		return &fakeStore{rows: []store.AgentConversation{testerRow(t, "ses-0", 0), testerRow(t, "ses-1", 1), testerRow(t, "ses-2", 2)}}
@@ -577,9 +609,6 @@ func TestAStoredEntryTheListenerCannotDecodeCostsOnlyItself(t *testing.T) {
 	})
 }
 
-// Each registration is one PUT of its session with exactly the contract's fields: the role's
-// harness, the registration's time, the title the agent gives itself. The daemon's own controller,
-// which is no agent of an issue, records and writes nothing.
 func TestEachRegistrationIsOnePutOfItsSession(t *testing.T) {
 	listener, server := newStandIn(t)
 	st := &fakeStore{}
@@ -589,12 +618,13 @@ func TestEachRegistrationIsOnePutOfItsSession(t *testing.T) {
 	clock.wait(t)
 
 	registeredAt := clock.Now()
-	recorder := Recorder{Store: st, Harness: func(claim.Role) runtime.Backend { return runtime.BackendClaude }, Now: clock.Now, Mirror: m, Log: log.logger()}
+	claudeHarness := func(claim.Role) runtime.Backend { return runtime.BackendClaude }
+	recorder := Recorder{Store: st, Harness: claudeHarness, Now: clock.Now, Mirror: m, Log: log.logger()}
 	implementer := supervise.Claim{Token: token(t, "LEGION-7", claim.RoleImplementer), Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-7",
 		Role: claim.RoleImplementer, Session: "4b1c7a52-0d55-4f0e-9b8e-2f1d6c3a9e10", SessionFile: "/state/claude/x/projects/-work/4b1c7a52-0d55-4f0e-9b8e-2f1d6c3a9e10.jsonl"}
 	recorder.Registered(context.Background(), implementer)
 	clock.wait(t)
-	recorder.Registered(context.Background(), supervise.Claim{Token: claim.ControllerToken(legionProject), Project: legionProject, Role: claim.RoleController, Session: "ses-controller"})
+	recorder.Registered(context.Background(), supervise.Claim{Token: token(t, "LEGION-8", claim.RoleTester), Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-8", Role: claim.RoleTester})
 
 	_, puts, _ := listener.snapshot()
 	want := Entry{SessionID: implementer.Session, LegionProject: legionProject, Issue: "LEGION-7", Role: "implementer",
@@ -608,8 +638,6 @@ func TestEachRegistrationIsOnePutOfItsSession(t *testing.T) {
 	}
 }
 
-// A daemon whose answer loop runs writes its project's answering key saying so at boot and then
-// every minute, each with the clock's time.
 func TestTheHeartbeatIsWrittenEveryMinute(t *testing.T) {
 	listener, server := newStandIn(t)
 	_, clock := runMirror(t, server, &fakeStore{}, &logs{})
@@ -635,9 +663,6 @@ func TestTheHeartbeatIsWrittenEveryMinute(t *testing.T) {
 	}
 }
 
-// A daemon whose answer loop does not run says so at boot and every minute, so the listener stops
-// handing its project's messages off. With `answers` set it still writes the history; without, it
-// writes no entry at all.
 func TestTheHeartbeatSaysNotAnsweringWhileTheLoopDoesNotRun(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -677,9 +702,6 @@ func TestTheHeartbeatSaysNotAnsweringWhileTheLoopDoesNotRun(t *testing.T) {
 	}
 }
 
-// A listener that predates the registry answers 404 on its routes: each route's first 404 is logged
-// once, every write is tried again each minute, and once the listener takes them everything held
-// is written.
 func TestAnOlderListenersNotFoundIsLoggedOnceAndRetriedEachMinute(t *testing.T) {
 	listener, server := newStandIn(t)
 	for _, route := range []string{"batch", "project"} {
@@ -716,8 +738,36 @@ func TestAnOlderListenersNotFoundIsLoggedOnceAndRetriedEachMinute(t *testing.T) 
 	}
 }
 
-// Any other failure is tried again on a backoff shorter than the minute a 404 waits, and the
-// heartbeat keeps its own minute meanwhile.
+func TestARefusedCredentialIsLoggedOnceAtErrorAndRetriedEachMinute(t *testing.T) {
+	listener, server := newStandIn(t)
+	listener.setStatus("batch", http.StatusForbidden)
+	listener.setStatus("project", http.StatusUnauthorized)
+	st := &fakeStore{rows: []store.AgentConversation{testerRow(t, "ses-0", 0)}}
+	log := &logs{}
+	_, clock := runMirror(t, server, st, log)
+	for range 3 {
+		w := clock.wait(t)
+		if w.d != time.Minute {
+			t.Fatalf("the mirror waits %s after a refused credential, want a minute", w.d)
+		}
+		clock.fire(w)
+	}
+	w := clock.wait(t)
+	for route, status := range map[string]string{"PUT /v1/legion/agents": "status=403", "PUT /v1/legion/projects/{project}": "status=401"} {
+		if lines := log.lines("level=ERROR", "refuses the daemon's credential", route, status); len(lines) != 1 {
+			t.Errorf("ERROR lines for %s after four tries = %d, want one:\n%s", route, len(lines), strings.Join(log.lines(), "\n"))
+		}
+	}
+	listener.setStatus("batch", 0)
+	listener.setStatus("project", 0)
+	clock.fire(w)
+	clock.wait(t)
+	batches, _, beats := listener.snapshot()
+	if len(batches) != 1 || batches[0][0].SessionID != "ses-0" || len(beats) != 1 {
+		t.Errorf("after the listener took the credential: batches %+v, beats %+v; want the history and a heartbeat", batches, beats)
+	}
+}
+
 func TestAnyOtherFailureIsRetriedOnABackoff(t *testing.T) {
 	listener, server := newStandIn(t)
 	listener.setStatus("batch", http.StatusServiceUnavailable)

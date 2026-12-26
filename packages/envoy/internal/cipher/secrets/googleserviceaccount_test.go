@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,27 +23,18 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// serviceAccountEmail is the account a google-service-account secret of a person's fleet names.
 const serviceAccountEmail = "dev-aditya@example-identities.iam.gserviceaccount.com"
 
-// serviceAccountPath is the resource the broker must ask for that account: the generateAccessToken
-// verb keeps its colon, which an escaped path would have turned into %3A.
 const serviceAccountPath = "/v1/projects/-/serviceAccounts/" + serviceAccountEmail + ":generateAccessToken"
 
-// serviceAccountValue is the stored value of such a secret.
 const serviceAccountValue = `{"service_account":"` + serviceAccountEmail + `"}`
 
-// brokerOwnToken is the broker's own Google credential, the one every request to IAM carries.
 const brokerOwnToken = "broker-own-token-4c91"
 
-// brokerSource is the fixed credential a test mints with, so no Google credential is ever looked
-// for on the machine running the test.
 func brokerSource() oauth2.TokenSource {
 	return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerOwnToken, TokenType: "Bearer"})
 }
 
-// iamServer is a fake IAM Service Account Credentials API answering handle, and the count of the
-// requests it received.
 func iamServer(t *testing.T, handle http.HandlerFunc) (*httptest.Server, *atomic.Int64) {
 	t.Helper()
 	var calls atomic.Int64
@@ -54,10 +46,6 @@ func iamServer(t *testing.T, handle http.HandlerFunc) (*httptest.Server, *atomic
 	return server, &calls
 }
 
-// TestGoogleServiceAccountMintImpersonatesTheStoredAccount pins what the broker asks Google for:
-// the generateAccessToken of the account the deployment binds to the secret, which is the one
-// its stored value names too, as the broker's own credential, for one hour at the cloud-platform
-// scope, and the bare access token back.
 func TestGoogleServiceAccountMintImpersonatesTheStoredAccount(t *testing.T) {
 	var gotPath, gotMethod, gotAuthorization, gotContentType, gotBody string
 	server, calls := iamServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -105,10 +93,96 @@ func TestGoogleServiceAccountMintImpersonatesTheStoredAccount(t *testing.T) {
 	}
 }
 
-// TestGoogleServiceAccountMintNamesGooglesVerdict: an IAM refusal, which is what a broker that may
-// not impersonate the account gets, is refused at its first attempt; an outage, a 5xx or a 408 that
-// times the request out, is the upstream's, asked three times under the Retry, so an operator
-// reads the class and knows whether to fix an IAM binding or wait.
+func TestGoogleServiceAccountMintUsesOnlyTheProfilesSource(t *testing.T) {
+	const source = "broker-source@example-project.iam.gserviceaccount.com"
+	const sourcePath = "/v1/projects/-/serviceAccounts/" + source + ":generateAccessToken"
+	const sourceToken = "intermediate-fixture-token"
+	const targetToken = "target-fixture-token"
+	const emailScope = "https://www.googleapis.com/auth/userinfo.email"
+	for _, tc := range []struct {
+		name          string
+		profile       string
+		sourceAllowed bool
+		paths         []string
+	}{
+		{"unset profile uses the broker", "OTHER", true, []string{serviceAccountPath}},
+		{"configured profile uses the named source", "DELEGATED", true, []string{sourcePath, serviceAccountPath}},
+		{"source denied with no fallback to the broker", "DELEGATED", false, []string{sourcePath}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var paths []string
+			server, calls := iamServer(t, func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				paths = append(paths, r.URL.Path)
+				mu.Unlock()
+				var body secrets.GenerateAccessTokenRequest
+				if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&body) != nil {
+					t.Error("IAM request was not a JSON POST")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				token, caller, scope, lifetime := targetToken, brokerOwnToken, emailScope, "3600s"
+				if r.URL.Path == sourcePath {
+					token, scope, lifetime = sourceToken, secrets.GoogleCloudPlatformScope, "300s"
+				} else if tc.profile == "DELEGATED" {
+					caller = sourceToken
+				}
+				if r.Header.Get("Authorization") != "Bearer "+caller || !slices.Equal(body.Scope, []string{scope}) || body.Lifetime != lifetime {
+					t.Error("IAM request used the wrong caller, scopes or lifetime")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if r.URL.Path == sourcePath && !tc.sourceAllowed {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = io.WriteString(w, `{"error":{"status":"PERMISSION_DENIED","message":"refusal-body-fixture"}}`)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(secrets.GenerateAccessTokenAnswer{AccessToken: token})
+			})
+			minter := &secrets.GoogleServiceAccount{
+				BaseURL: server.URL, HTTP: server.Client(), Source: brokerSource(),
+				Accounts:    map[string]string{"DELEGATED": serviceAccountEmail},
+				MintSources: map[string]string{"DELEGATED": source},
+			}
+			got, err := minter.Mint(t.Context(), secrets.MintRequest{
+				Name: tc.profile, Source: "DELEGATED", Value: serviceAccountValue, GoogleScopes: []string{emailScope},
+			})
+			if tc.sourceAllowed {
+				if err != nil || got.Value != targetToken {
+					t.Fatalf("Mint did not release exactly the target token: %v", err)
+				}
+			} else if !errors.Is(err, secrets.ErrMintRefused) || got.Value != "" || strings.Contains(err.Error(), "refusal-body-fixture") {
+				t.Fatalf("Mint did not refuse without revealing Google's response: %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if calls.Load() != int64(len(tc.paths)) || !slices.Equal(paths, tc.paths) {
+				t.Fatalf("IAM requests = %q, want %q", paths, tc.paths)
+			}
+		})
+	}
+}
+
+func TestGoogleServiceAccountMintSourceCannotMintAnotherTarget(t *testing.T) {
+	server, calls := iamServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("a mismatched target reached IAM")
+		w.WriteHeader(http.StatusBadRequest)
+	})
+	minter := &secrets.GoogleServiceAccount{
+		BaseURL: server.URL, HTTP: server.Client(), Source: brokerSource(),
+		Accounts: map[string]string{
+			"PROFILE": "other-target@example-project.iam.gserviceaccount.com",
+			"STORED":  serviceAccountEmail,
+		},
+		MintSources: map[string]string{"PROFILE": "broker-source@example-project.iam.gserviceaccount.com"},
+	}
+	req := secrets.MintRequest{Name: "PROFILE", Source: "STORED", Value: serviceAccountValue}
+	if _, err := minter.Mint(t.Context(), req); !errors.Is(err, secrets.ErrMintNotBound) || calls.Load() != 0 {
+		t.Fatalf("Mint for a mismatched target = %v with %d IAM requests, want binding refusal without a request", err, calls.Load())
+	}
+}
+
 func TestGoogleServiceAccountMintNamesGooglesVerdict(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -148,9 +222,6 @@ func TestGoogleServiceAccountMintNamesGooglesVerdict(t *testing.T) {
 	}
 }
 
-// TestGoogleServiceAccountMintErrorsQuoteNoToken: neither the broker's own credential, the token
-// Google minted nor the stored value reaches an error the broker logs and answers a session with,
-// however the answer fails.
 func TestGoogleServiceAccountMintErrorsQuoteNoToken(t *testing.T) {
 	const minted = "impersonated-access-token-7ab2"
 	for _, tc := range []struct {
@@ -188,10 +259,6 @@ func TestGoogleServiceAccountMintErrorsQuoteNoToken(t *testing.T) {
 	}
 }
 
-// TestGoogleServiceAccountMintRefusesAValueThatIsNoServiceAccount: a person's address, a list of
-// accounts and anything else that is not one service account email are the stored value's fault,
-// and the shape is checked before any credential is resolved or any call made, so a mistyped value
-// never asks Google to impersonate anything.
 func TestGoogleServiceAccountMintRefusesAValueThatIsNoServiceAccount(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -222,12 +289,6 @@ func TestGoogleServiceAccountMintRefusesAValueThatIsNoServiceAccount(t *testing.
 	}
 }
 
-// TestGoogleServiceAccountResolvesItsOwnCredentialsOnce: the broker's own credentials are found
-// by the first mint that needs them and kept, so a second release neither re-reads them nor
-// takes a token round trip of its own. The resolutions are counted at the token endpoint the
-// credentials file names: each resolution builds a token source of its own, with a token cache
-// of its own, so one call there is one resolution. The credentials are gcloud's authorized_user
-// shape, whose token_uri the file names, as the broker's own end-to-end fixture writes them.
 func TestGoogleServiceAccountResolvesItsOwnCredentialsOnce(t *testing.T) {
 	var resolutions atomic.Int64
 	own := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -284,12 +345,6 @@ func TestGoogleServiceAccountResolvesItsOwnCredentialsOnce(t *testing.T) {
 	}
 }
 
-// TestGoogleServiceAccountScopes pins what a release's scopes reach Google as: the whole scope
-// URLs the secret's scopes tag named, each under https://www.googleapis.com/auth/, in the one
-// order policy.ParseScopes answers and no other, beside the fixed one-hour lifetime; a release
-// whose secret names none asks for cloud-platform alone, as every token of this type did before
-// the tag existed. The list is built the way a release builds it, from a policy.Secret's
-// ScopeURLs, so what is pinned is the path a release takes and not a hand-written list.
 func TestGoogleServiceAccountScopes(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -341,12 +396,6 @@ func TestGoogleServiceAccountScopes(t *testing.T) {
 	}
 }
 
-// TestAGoogleProfileAsksForItsOwnScopes: a profile of a google-service-account source asks Google
-// for the scopes of its google block, which narrow the source's scopes tag, and never for the
-// source's. The release's scopes are built the way a release builds them: from the profile as the
-// policy serves it (policy.Secret.ScopeURLs), so what is pinned is the path a release takes. The
-// deployment binds the stored secret, GCP_FLEET, as BROKER_SERVICE_ACCOUNT_SECRETS names it, and
-// the profile mints under that binding by its source's name (MintRequest.Source), never its own.
 func TestAGoogleProfileAsksForItsOwnScopes(t *testing.T) {
 	source := policytest.TypeSecret("GCP_FLEET", "ada@example.com", policy.TierHuman, policy.TypeGoogleServiceAccount, serviceAccountValue)
 	source.Tags[policy.TagScopes] = "bigquery cloud-platform"
@@ -377,19 +426,6 @@ func TestAGoogleProfileAsksForItsOwnScopes(t *testing.T) {
 	}
 }
 
-// Which account the broker will impersonate is the deployment's binding of the secret, never the
-// account its stored value names on its own. Whoever may write a secret may store any account in
-// it, and the broker holds Token Creator on every account it is bound to, so a value rewritten
-// to name another person's dev-<name> account, and a secret the deployment binds to nothing at
-// all, are each refused before the broker's own credential is resolved and before any call is
-// made: each refused mint runs against a minter holding no Source, with
-// GOOGLE_APPLICATION_CREDENTIALS naming a file that is not there, so a mint resolving that
-// credential before it weighs the binding answers ErrMintUpstream and never the ErrMintNotBound
-// below, and the fake IAM endpoint sees no request of its own. The refusal names the secret and
-// the bound account, which an operator reads to fix the setting, and never the stored value.
-// The binding is the stored secret's (MintRequest.Source): a profile of a bound secret mints
-// under it whatever the profile is called, and a profile of an unbound one is refused even where
-// its own name is one the deployment binds, naming the profile and the source it is of.
 func TestGoogleServiceAccountBindingRefusesAnUnboundSecret(t *testing.T) {
 	const otherAccount = "dev-sami@example-identities.iam.gserviceaccount.com"
 	const otherValue = `{"service_account":"` + otherAccount + `"}`

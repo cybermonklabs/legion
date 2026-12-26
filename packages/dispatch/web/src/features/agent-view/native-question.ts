@@ -77,10 +77,6 @@ const TAG_KIND: Readonly<Record<string, "block" | "inline">> = {
   var: "inline",
 };
 
-/**
- * Read the native form's words, not its values or controls.
- * The terminal parser does not use style, hidden or aria-hidden attributes to decide what to draw.
- */
 export function readNativeQuestion(argsText: string): string | undefined {
   if (argsText.length > AGENT_STREAM_LIMITS.toolChars) return undefined;
   let args: unknown;
@@ -93,7 +89,6 @@ export function readNativeQuestion(argsText: string): string | undefined {
   const { html } = args;
   if (typeof html !== "string") return undefined;
 
-  // Template contents are inert. Never attach the template or copy its nodes into the page.
   const template = document.createElement("template");
   template.innerHTML = html;
   const form = template.content.querySelector("form");
@@ -109,7 +104,6 @@ export function readNativeQuestion(argsText: string): string | undefined {
   function hasDetachedLabel(id: string): boolean {
     if (id === "") return false;
     if (labelTargets === undefined) {
-      // A control's DOM labels list need not find labels in inert template contents.
       labelTargets = new Set();
       for (const label of template.content.querySelectorAll("label[for]")) {
         if (label instanceof HTMLLabelElement && Node.prototype.contains.call(root, label)) {
