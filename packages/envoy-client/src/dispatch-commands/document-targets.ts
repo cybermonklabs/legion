@@ -55,7 +55,7 @@ function listedDocument(artifact: Artifact): FoundDocument {
 async function readOneDocument(
   answer: (read: DocumentRead) => Promise<Artifact>,
   read: AsOfRead,
-  ambiguousIsNone = false
+  lookup: "exact-id" | "named"
 ): Promise<FoundDocument | undefined> {
   let retired = false;
   const documentRead: DocumentRead = {
@@ -72,9 +72,9 @@ async function readOneDocument(
   } catch (error) {
     if (dispatchAnswered(error, 404)) return undefined;
     if (
-      ambiguousIsNone &&
-      dispatchAnswered(error, 400) &&
-      error.code === "ARTIFACT_REFERENCE_AMBIGUOUS"
+      lookup === "named" &&
+      (dispatchAnswered(error, 410) ||
+        (dispatchAnswered(error, 400) && error.code === "ARTIFACT_REFERENCE_AMBIGUOUS"))
     ) {
       return undefined;
     }
@@ -90,7 +90,7 @@ async function documentByWholeId(
   owns: (artifact: Artifact) => boolean
 ): Promise<FoundDocument | undefined> {
   client.noteDocumentSelection?.("probe", id);
-  const found = await readOneDocument((opts) => client.getArtifact(id, opts), read);
+  const found = await readOneDocument((opts) => client.getArtifact(id, opts), read, "exact-id");
   return found?.artifact.id === id && owns(found.artifact) ? found : undefined;
 }
 
@@ -284,16 +284,12 @@ async function resolveDocumentSelection(
             ? client.getIssueArtifact(owner.issue, reference, opts)
             : client.getProjectArtifact(owner.project, reference, opts),
         read,
-        true
+        "named"
       );
     let routed: FoundDocument | undefined;
     if (kind === "slug") {
-      try {
-        routed = await named();
-        if (routed?.artifact.slug === reference) return { found: routed };
-      } catch (error) {
-        if (!dispatchAnswered(error, 410)) throw error;
-      }
+      routed = await named();
+      if (routed?.artifact.slug === reference) return { found: routed };
     }
     const candidates = await all();
     const matches = candidates.filter(
@@ -305,11 +301,7 @@ async function resolveDocumentSelection(
       /^[a-z0-9-]+$/.test(reference) &&
       !matches.some((row) => row.slug === reference)
     ) {
-      try {
-        routed = await named();
-      } catch (error) {
-        if (!dispatchAnswered(error, 410)) throw error;
-      }
+      routed = await named();
       const row = routed?.artifact;
       if (
         row !== undefined &&
@@ -322,6 +314,9 @@ async function resolveDocumentSelection(
     const match = soleMatch(matches, selector, owner);
     if (match !== undefined) {
       return { found: routed?.artifact.id === match.id ? routed : listedDocument(match) };
+    }
+    if (uploadName !== undefined) {
+      throw new DocumentNotFoundError(`No document matches "${reference}".`);
     }
     throw new DocumentNotFoundError(
       documentReferenceProblem(

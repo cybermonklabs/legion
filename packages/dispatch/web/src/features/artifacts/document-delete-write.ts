@@ -39,7 +39,6 @@ export class DocumentDeleteUnconfirmed extends WriteUnconfirmedError {
 export class DeleteModeRefused extends WriteConfirmationRequiredError {
   constructor(
     readonly problem: string,
-    // This is the fresh comparison that refused the turn, not the approval it replaced.
     readonly observed: ArtifactDeleteMode
   ) {
     super(`${problem} Open the document and confirm Delete again.`);

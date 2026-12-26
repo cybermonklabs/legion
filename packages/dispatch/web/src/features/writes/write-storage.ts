@@ -216,7 +216,10 @@ export interface ManagedDeleteSlot {
 
 function isManagedEnvelope(value: unknown): boolean {
   return (
-    shape.record({ kind: shape.oneOf(DOCUMENT_DELETE) })(value) &&
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Reflect.get(value, "kind") === DOCUMENT_DELETE &&
     (!("version" in value) || value.version !== FORMAT_VERSION)
   );
 }

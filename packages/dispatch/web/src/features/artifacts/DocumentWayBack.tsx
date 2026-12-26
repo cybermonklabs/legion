@@ -164,7 +164,6 @@ type DeletePrompt =
       readonly problem?: string;
     };
 
-/** The Delete button comes before its refusal. */
 export function RemoveDocument({
   artifact,
   documentDelete,
@@ -390,7 +389,6 @@ export function RemoveDocument({
   );
 }
 
-/** The Restore button comes before its refusal. */
 export function RestoreDocument({ artifact }: { readonly artifact: Artifact }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();

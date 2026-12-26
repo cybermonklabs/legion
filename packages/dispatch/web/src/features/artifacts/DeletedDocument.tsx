@@ -16,7 +16,6 @@ import { RestoreDocument } from "./DocumentWayBack";
 
 export type DeletedDocumentOwner = { readonly issue: string } | { readonly project: string };
 
-/** The header groups the title and deletion mark before the Restore control. */
 export function DeletedDocument({ artifact }: { readonly artifact: Artifact }): ReactNode {
   const deleted = postDeletion(artifact);
   return (

@@ -207,15 +207,15 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 				databaseOK = false
 			} else {
 				schemaVersion = &version
-				if roster != nil {
-					rosterStarted = probeClock.Now()
-					pods, err := announcer.FleetPods(probeCtx)
-					if err != nil {
-						slog.Warn("dispatch: live pod roster probe failed", "error", err)
-					} else {
-						roster.FleetPods = pods
-					}
-				}
+			}
+		}
+		if databaseOK && roster != nil {
+			rosterStarted = probeClock.Now()
+			pods, err := announcer.FleetPods(probeCtx)
+			if err != nil {
+				slog.Warn("dispatch: live pod roster probe failed", "error", err)
+			} else {
+				roster.FleetPods = pods
 			}
 		}
 		var natsOK *bool
