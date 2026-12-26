@@ -797,7 +797,9 @@ from casecap.bun_timeouts import command_words, manifest_commands, shaped_manife
 
 root = Path(sys.argv[1]); root.mkdir(parents=True, exist_ok=True)
 os.chdir(root)
-fields = (*MANIFEST_FIELDS, *MANIFEST_NAMES, 'workspaces', 'exports')
+# Bun and Node read a null as an exports target: a blocked subpath, or a fallback it skips. It
+# is no shape anywhere else, so the fields this case drives are every constrained field but that.
+fields = (*MANIFEST_FIELDS, *MANIFEST_NAMES, 'workspaces')
 good = '{"name": "good", "exports": {".": "./index.ts"}, "scripts": {"test": "bun test --timeout 5000"}}'
 
 # The head: a manifest whose field is null, one field at a time, each read by the loader.
@@ -832,14 +834,38 @@ except ValueError:
 except Exception as error:  # noqa: BLE001 - a raise of another kind is the fault this case finds
     words_raised = f'raised {type(error).__name__}'
 
+# The other direction: the exports Bun resolves are read, and their findings report. A blocked
+# subpath, a blocked condition and a fallback array are each a manifest this check takes.
+honoured = {
+    'a blocked subpath': '{"name": "blocked", "exports": {".": "./i.ts", "./x": null},'
+                         ' "scripts": {"test": "bun test --timeout 4000"}}',
+    'a blocked condition': '{"name": "cond", "exports": {".": {"bun": null, "default": "./i.ts"}}}',
+    'a fallback array': '{"name": "fall", "exports": {".": [null, "./i.ts"]}}',
+    'no exports at all': '{"name": "none", "exports": null}',
+}
+taken, honoured_problems = {}, []
+for which, text in honoured.items():
+    where = Path(f'honoured-{len(taken)}')
+    where.mkdir(exist_ok=True)
+    (where / 'package.json').write_text(text)
+    taken[which] = g.read_manifest(where / 'package.json')[0] is not None
+honoured_files = {f'blocked/package.json': honoured['a blocked subpath']}
+kept_honoured = shaped_manifests(honoured_files, honoured_problems, 'deadbeef:')
+blocked_reports = (sorted(command[0][0] for command in manifest_commands(kept_honoured))
+                   == ['blocked/package.json']
+                   and sorted(workspace_exports(kept_honoured)) == ['blocked']
+                   and not honoured_problems)
+
 print(sorted(head_reasons) == sorted(fields), head_taken,
       base_reasons == sorted(fields), named, null_manifest, words_raised,
       sorted(command[0][0] for command in manifest_commands(kept)),
-      sorted(workspace_exports(kept)), sep='|')
+      sorted(workspace_exports(kept)),
+      all(taken.values()), sorted(which for which, read in taken.items() if not read),
+      blocked_reports, sep='|')
 INNER
 ) || status=$?
-check "every constrained field refuses a null, head and base, and the good manifest still reports" \
-  "$(is "$status:$out" "0:True|[]|True|True|True|a reason|['good/package.json']|['good']")"
+check "a null is refused where Bun refuses it and read where Bun reads it, with the findings of both" \
+  "$(is "$status:$out" "0:True|[]|True|True|True|a reason|['good/package.json']|['good']|True|[]|True")"
 
 echo "case: two group files read end to end, framed as the inventory reads them, with a NUL in one file's bytes"
 printf 'GROUPS = [\n    "TestGoneCarried",\n]\nX = "a\000b" + unread\n' > "$root/$dir/test_groups.bzl"

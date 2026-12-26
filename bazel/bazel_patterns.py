@@ -98,11 +98,13 @@ def manifest_shape(path, data) -> str | None:
     "packages" is one, as Bun writes them; each of its dependencies, devDependencies,
     optionalDependencies and scripts, where it has one, an object of string to string; its name,
     version, main and module, where it has one, a string; and its exports, where it has one, a
-    string or an object of strings to that shape again (exports_shape).
+    string, a null, a fallback array or an object of names to those again (exports_shape), the
+    grammar Node and Bun resolve.
 
-    A field this rule constrains is absent or it is that shape: a null is no shape, and this rule
-    refuses it like any other, since a reader that takes `scripts` as an object and is given a
-    null ends on it. JSON of another shape is as unread as a file of broken bytes: the check
+    A field this rule constrains is absent or it is that shape, and a null is a shape in one
+    place alone: an exports target, where Node and Bun read it as a blocked subpath or a skipped
+    fallback. Everywhere else a null is refused like any other wrong value, since a reader that
+    takes `scripts` as an object, or joins `name` to a path, and is given a null ends on it. JSON of another shape is as unread as a file of broken bytes: the check
     names the path and reads none of it, where it raised on data.get or on a string it was given
     a list. The same rule judges a manifest of the change base, which no one can fix, so a base
     that was once wrong is a reason naming it rather than the end of the run."""
@@ -128,8 +130,8 @@ def manifest_shape(path, data) -> str | None:
         if field in data and not isinstance(data[field], str):
             return f"{path}: its {field} is {naming(data[field])}, where a manifest names a string"
     if "exports" in data and not exports_shape(data["exports"]):
-        return (f"{path}: its exports are {naming(data['exports'])}, where a manifest names a string or an "
-                "object of strings, which a reader of a package's entry points takes")
+        return (f"{path}: its exports hold a target that is no string, no null, no fallback array and no object "
+                "of them, which is the grammar a reader of a package's entry points resolves")
     return None
 
 
@@ -139,12 +141,19 @@ def naming(value) -> str:
 
 
 def exports_shape(entry) -> bool:
-    """Whether a manifest's exports are the shape a reader of entry points takes: a string, or an
-    object whose names are strings and whose values are this shape again, as a condition map
-    (bun, import, default) is. A number or a null where a name or an entry stands ends a reader
-    that joins it to a path, so neither is a shape this check reads."""
-    if isinstance(entry, str):
+    """Whether a manifest's exports are a target of the grammar Node and Bun resolve: a string, a
+    null, which blocks that subpath or is skipped in a fallback, a list of targets, which is a
+    fallback array, or an object whose names are strings (a subpath or a condition) and whose
+    values are targets again.
+
+    A null belongs here, and only here: `{"./internal/*": null}` blocks a subpath and
+    `["#a", null, "./a.js"]` skips one fallback, both of which Bun and Node take, so this check
+    reads such a manifest rather than refusing it. A number or any other value where a target
+    stands ends a reader that joins it to a path, so it is no shape this check reads."""
+    if entry is None or isinstance(entry, str):
         return True
+    if isinstance(entry, list):
+        return all(exports_shape(held) for held in entry)
     if isinstance(entry, dict):
         return all(isinstance(name, str) and exports_shape(held) for name, held in entry.items())
     return False
