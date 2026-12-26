@@ -60,10 +60,10 @@ type pkg struct {
 	linknamed map[string]bool
 	decls     []DeclReport
 
-	// skipped is how many declarations of the package run with no mark: those of a cgo file,
-	// which is copied through, and those a compiler directive or a missing body refuses. The
-	// registration carries the count into the run, because a record of a package that holds one
-	// can name less than its test read.
+	// skipped is how many declarations of the package hold code that runs with no mark: those of a
+	// cgo file, which is copied through, the C code of one, and those a compiler directive or a
+	// missing body refuses. The registration carries the count into the run, because a record of a
+	// package that holds one can name less than its test ran.
 	skipped int
 }
 
@@ -117,7 +117,7 @@ func Rewrite(o Options) error {
 		data := s.src
 		if s.cgo {
 			report.Skipped = append(report.Skipped, SkipReport{File: s.base, Reason: "cgo"})
-			s.pkg.skipped += functions(s.file)
+			s.pkg.skipped += unmarked(s)
 		} else if data, err = rewriteFile(s, recPrefix+o.Var, stub, report); err != nil {
 			return err
 		}
@@ -277,42 +277,34 @@ func apply(src []byte, splices []splice) []byte {
 
 func rewriteFile(s *source, variable string, stub *testingStub, report *Report) ([]byte, error) {
 	var splices []splice
-	var count counters
-	from := s.file.Name.End()
-	for _, d := range s.file.Decls {
-		above := from
-		from = d.End()
-		fn, ok := d.(*ast.FuncDecl)
-		if !ok {
-			continue
-		}
+	for _, d := range codedDecls(s) {
 		skip := func(reason string) {
-			report.Skipped = append(report.Skipped, SkipReport{Name: declName(fn), File: s.base, Line: s.line(fn.Pos()), Reason: reason})
+			report.Skipped = append(report.Skipped, SkipReport{Name: d.name, File: s.base, Line: s.line(d.decl.Pos()), Reason: reason})
 		}
-		id, reason := identity(s.pkg.path, s.base, fn, &count)
-		if reason == "" {
-			reason = refusal(s, fn, above)
-		}
-		if reason != "" {
-			skip(reason)
-			// A blank function can never be called, so its absence from the table is no hole.
-			if reason != blankReason {
+		if d.reason != "" {
+			skip(d.reason)
+			if d.reason != blankReason {
 				s.pkg.skipped++
 			}
 			continue
 		}
-		hash, err := DeclHash(s.pkg.path, id, directives(s, above, fn.End()), fn)
+		hash, err := DeclHash(s.pkg.path, d.id, directives(s, d.above, d.decl.End()), d.decl)
 		if err != nil {
 			return nil, err
 		}
 		index := len(s.pkg.decls)
-		s.pkg.decls = append(s.pkg.decls, DeclReport{Index: index, ID: id, Hash: hash, File: s.base, Line: s.line(fn.Pos())})
+		s.pkg.decls = append(s.pkg.decls, DeclReport{Index: index, ID: d.id, Hash: hash, File: s.base, Line: s.line(d.decl.Pos())})
 
-		start, named := stub.start(s, fn, variable)
-		splices = append(splices, named...)
-		splices = append(splices, s.insert(fn.Body.Lbrace+1, start+variable+".F("+strconv.Itoa(index)+"); "))
-		if isExample(s, fn) {
-			skip("example")
+		if fn, ok := d.decl.(*ast.FuncDecl); ok {
+			start, named := stub.start(s, fn, variable)
+			splices = append(splices, named...)
+			splices = append(splices, s.insert(fn.Body.Lbrace+1, start))
+			if isExample(s, fn) {
+				skip("example")
+			}
+		}
+		for _, body := range d.bodies {
+			splices = append(splices, s.insert(body.Lbrace+1, variable+".F("+strconv.Itoa(index)+"); "))
 		}
 	}
 	splices = append(splices, stub.subtests(s, variable, report)...)
@@ -322,12 +314,12 @@ func rewriteFile(s *source, variable string, stub *testingStub, report *Report) 
 	return apply(s.src, splices), nil
 }
 
-// functions counts the top-level functions and methods of a file, which are the declarations the
-// rewriter marks when it rewrites one.
-func functions(file *ast.File) int {
-	n := 0
-	for _, d := range file.Decls {
-		if _, ok := d.(*ast.FuncDecl); ok {
+// unmarked counts what of a cgo file runs with no mark: its C code, as one, and each declaration
+// the rewriter would mark in another file.
+func unmarked(s *source) int {
+	n := 1
+	for _, d := range codedDecls(s) {
+		if d.reason != blankReason {
 			n++
 		}
 	}

@@ -1,7 +1,8 @@
 // Package rechook records which declarations each test of a process ran.
 //
 // A rewritten package registers its declaration table with [Package] and calls [Pkg.F] at the
-// start of every declaration the table names. A test wrapper opens a record around each test and
+// start of each body of every declaration the table names: the function's own, and that of each
+// function literal written in it. A test wrapper opens a record around each test and
 // subtest with [Enter]. A mark lands in the record the goroutine's profile label holds, and the
 // runtime gives a new goroutine the label of the goroutine that started it, so work a test starts
 // is in the test's record and work started before it is not.
@@ -111,8 +112,19 @@ func (p *Pkg) mark(i int) {
 	}
 }
 
+// Result is how a test ended, in the word its line gives.
+type Result string
+
+// The results a test line holds. The testing package reports a test that failed and then skipped
+// itself as failed.
+const (
+	Pass Result = "pass"
+	Fail Result = "fail"
+	Skip Result = "skip"
+)
+
 // Enter starts a record for a test of the package p and returns the function that ends it and
-// writes its line. name is the test's full name, and failed reports the test's result when the
+// writes its line. name is the test's full name, and result gives how the test ended when the
 // end function runs. A nil p is a package that registered nothing: the record holds the test's
 // marks, and its line names no package, which a reader takes as a record that is not whole.
 //
@@ -123,7 +135,7 @@ func (p *Pkg) mark(i int) {
 // back the label it had, and so the record of the test around this one.
 //
 // Where the process does not record, Enter and the function it returns do nothing.
-func Enter(p *Pkg, name string, failed func() bool) func() {
+func Enter(p *Pkg, name string, result func() Result) func() {
 	if !Recording() {
 		return func() {}
 	}
@@ -139,11 +151,7 @@ func Enter(p *Pkg, name string, failed func() bool) func() {
 	return func() {
 		l.held.Store(nil)
 		setProfLabel(around)
-		result := "pass"
-		if failed() {
-			result = "fail"
-		}
-		writeTest(r, result)
+		writeTest(r, result())
 	}
 }
 

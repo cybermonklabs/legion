@@ -9,6 +9,13 @@ The generated file comes first in the source list, because Go initializes a pack
 in declaration order and the registration must be initialized before any variable whose
 initializer runs instrumented code. Its name carries the target's own suffix, because rules_go
 compiles a library's rewritten sources and its test's into one Go package.
+
+A public test whose sources are rewritten holds a recorded_as target in its data. In that
+configuration it is one file, <public test>.recorded, which gives the label the run is recorded
+for; wrapper.sh records a run where it finds the file, and fails one that then recorded nothing.
+In every other configuration the target is empty, so the test's action is the one it would be with
+no recorder. A `<name>_record` twin is not built in that configuration itself: it takes the file
+from its binary, which is.
 """
 
 load("@rules_go//go:def.bzl", "GoInfo")
@@ -133,6 +140,56 @@ def record_selects(name, srcs, deps, importpath = None, library = None, external
         }),
     }
 
+def record_refusal(record, named, itself):
+    """Why a go_test may not take record = True, or "" where it may or does not.
+
+    Args:
+      record: the test's record.
+      named: whether something names the declarations of its sources (_record_naming in defs.bzl).
+      itself: whether its package holds the recorder (records_itself)."""
+    if not record:
+        return ""
+    if itself:
+        return "record = True records nothing here: no rewrite reaches the recorder's own packages"
+    if not named:
+        return "record = True records nothing without an importpath or exactly one embed, which name the declarations of the test's sources"
+    return ""
+
+def _recorded_as_impl(ctx):
+    if not ctx.attr.recording:
+        return [DefaultInfo()]
+    files = []
+    for test in ctx.attr.tests:
+        out = ctx.actions.declare_file(test + ".recorded")
+        ctx.actions.write(out, ctx.attr.target + "\n")
+        files.append(out)
+    return [DefaultInfo(files = depset(files), runfiles = ctx.runfiles(files))]
+
+_recorded_as = rule(
+    implementation = _recorded_as_impl,
+    attrs = {
+        "target": attr.string(mandatory = True),
+        "tests": attr.string_list(mandatory = True),
+        "recording": attr.bool(mandatory = True),
+    },
+)
+
+def recorded_as(name, target, tests):
+    """What tells wrapper.sh that a run of each of the public tests is recorded for the label target.
+
+    Args:
+      name: the name of the target.
+      target: the label the records name.
+      tests: the names of the public tests of this package, a test's shards each among them."""
+    _recorded_as(
+        name = name,
+        target = target,
+        tests = tests,
+        recording = select({RECORD_SETTING: True, "//conditions:default": False}),
+        testonly = True,
+        visibility = ["//visibility:private"],
+    )
+
 def _record_transition_impl(_settings, _attr):
     return {RECORD_FLAG: True}
 
@@ -151,7 +208,8 @@ def _recorded_binary_impl(ctx):
         fail("%s: %s builds no executable to record" % (ctx.label, inner.label))
     out = ctx.actions.declare_file(ctx.label.name)
     ctx.actions.symlink(output = out, target_file = exe, is_executable = True)
-    return [DefaultInfo(executable = out, runfiles = info.default_runfiles)]
+    recorded_as = ctx.runfiles(transitive_files = depset(transitive = [t[DefaultInfo].files for t in ctx.attr.recorded_as]))
+    return [DefaultInfo(executable = out, runfiles = info.default_runfiles.merge(recorded_as))]
 
 recorded_binary = rule(
     implementation = _recorded_binary_impl,
@@ -160,6 +218,11 @@ recorded_binary = rule(
             mandatory = True,
             cfg = _record_transition,
             doc = "The test binary, built again with the recorder's rewrite on.",
+        ),
+        "recorded_as": attr.label(
+            mandatory = True,
+            cfg = _record_transition,
+            doc = "The recorded_as target of the public test that runs the binary.",
         ),
         "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
     },

@@ -1,10 +1,17 @@
 // Command rewrite rewrites one Go package's sources so that a run records the declarations it
 // executed.
 //
-// Each top-level function and method with a body gets a first statement that marks its declaration,
-// each package gets a generated file that registers the table those marks index, and each test, fuzz
-// target and subtest gets a record of its own. A declaration under a directive that limits what its
-// body may do is left alone.
+// Each body of a function, a method or a function literal gets a first statement that marks the
+// top-level declaration it is written in: the function, or the variable whose initializer holds the
+// literal. Go holds statements nowhere else, so what carries no mark is known and counted: the
+// declarations of a cgo file and its C code, a function with no body, which another language or
+// another package holds, and a function under a directive that limits what its body may do. Each
+// package gets a generated file that registers the table the marks index and that count, and each
+// test, fuzz target and subtest gets a record of its own.
+//
+// What a variable's initializer runs outside a literal runs once, before any test, and no mark
+// says so. It is part of how the process starts, which every test depends on alike, and not of
+// what one test ran.
 //
 // The caller compiles the generated files before the rewritten ones. Go initializes a package's
 // variables in declaration order, save where one refers to another. It follows a reference through
