@@ -576,6 +576,7 @@ func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 		"url":               scalar("https://github.com/" + full + "/pull/" + strconv.Itoa(number)),
 		"createdAt":         scalar(created),
 		"updatedAt":         scalar(updated),
+		"lastEditedAt":      scalar(nil),
 		"mergedAt":          scalar(merged),
 		"headRefOid":        scalar(head),
 		"headRefName":       scalar("head-" + strconv.Itoa(number)),

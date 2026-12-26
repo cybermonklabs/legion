@@ -392,9 +392,6 @@ func finishPrivateData(ctx context.Context, database *store.Store, renamed []str
 	if err := truncateNonKeptTables(ctx, database.Pool); err != nil {
 		return fmt.Errorf("truncate omit/derived/cache tables: %w", err)
 	}
-	if err := finishScrubbedSearchUpkeep(ctx, database.Pool); err != nil {
-		return err
-	}
 
 	return nil
 }
