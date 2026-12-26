@@ -62,8 +62,10 @@ const REPO_LAYOUTS: Readonly<Record<RepoLayoutMode, RepoLayout>> = {
     place: "inline-flex w-full min-w-0 max-w-md",
     placeText: "inline-flex w-full min-w-0",
   },
+  /* Chromium keeps the datalist indicator's width in the room an input gives its text even where
+     the indicator is not drawn. */
   "page-details": {
-    box: "w-full min-w-0 [&::-webkit-calendar-picker-indicator]:hidden",
+    box: "w-full min-w-0 [&::-webkit-calendar-picker-indicator]:hidden [&::-webkit-calendar-picker-indicator]:w-0",
     clear: "inline-flex min-h-11 min-w-11 md:min-h-7 md:min-w-8",
     line: "w-full min-w-0 max-w-full flex-wrap",
     place: "flex w-full min-w-0 max-w-full flex-wrap gap-y-1",

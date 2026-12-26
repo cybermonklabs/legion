@@ -805,3 +805,21 @@ func TestURLHasPasswordReadsEveryPlaceAReaderTakesOne(t *testing.T) {
 		})
 	}
 }
+
+func TestSetRuntimeParamLeavesOneKeyForTheSetting(t *testing.T) {
+	params := map[string]string{
+		"DEFAULT_TRANSACTION_ISOLATION": "repeatable read",
+		"Default_Transaction_Isolation": "serializable",
+		"application_name":              "dispatch",
+	}
+	SetRuntimeParam(params, "default_transaction_isolation", "read committed")
+	want := map[string]string{"default_transaction_isolation": "read committed", "application_name": "dispatch"}
+	if len(params) != len(want) {
+		t.Fatalf("params = %v, want %v", params, want)
+	}
+	for key, value := range want {
+		if params[key] != value {
+			t.Errorf("params = %v, want %v", params, want)
+		}
+	}
+}

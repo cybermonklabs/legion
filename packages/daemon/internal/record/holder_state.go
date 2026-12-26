@@ -26,8 +26,6 @@ type HolderFacts struct {
 	InTurn       []time.Time
 	OnItsWay     []time.Time
 	HeldSince    *time.Time
-	Stranded     bool
-	StoppedAt    *time.Time
 	Person       bool
 	PersonSince  *time.Time
 	WaitsOnIssue bool
@@ -43,8 +41,6 @@ func HolderStateOf(f HolderFacts) (HolderState, *time.Time) {
 		return HolderWorking, oldestTime(f.OnItsWay)
 	case f.Issue.Phase == phase.Held:
 		return HolderStopped, f.HeldSince
-	case f.Stranded:
-		return HolderStopped, f.StoppedAt
 	case f.Person:
 		return HolderPerson, f.PersonSince
 	case f.WaitsOnIssue:
@@ -84,40 +80,33 @@ type HolderClaim struct {
 	Role           claim.Role
 	Tree           string
 	State          supervise.ClaimState
-	SuspendedBy    supervise.SuspendSource
 	LastTurnStart  time.Time
 	LastTurnEnd    time.Time
 	QueuedAt       time.Time
 	StartingSince  time.Time
 	StartQueuedAt  time.Time
-	WakeAt         time.Time
 	Pending        bool
 	ProcessEndedAt time.Time
 	StartOwedSince time.Time
-	StoppedAt      time.Time
 }
 
 func HolderClaimsOf(claims []supervise.Claim) []HolderClaim {
 	read := make([]HolderClaim, 0, len(claims))
 	for _, c := range claims {
 		held := HolderClaim{
-			Token: c.Token, Issue: c.Issue, Role: c.Role, Tree: c.Tree, State: c.State, SuspendedBy: c.SuspendedBy,
+			Token: c.Token, Issue: c.Issue, Role: c.Role, Tree: c.Tree, State: c.State,
 			LastTurnStart: c.LastTurnStart, LastTurnEnd: c.LastTurnEnd,
 			ProcessEndedAt: c.ProcessEndedAt(), StartOwedSince: c.OwedStartSince(),
 		}
 		if c.Pending != nil && c.Pending.ConfirmedAt.IsZero() {
 			held.Pending, held.QueuedAt = true, c.Pending.QueuedAt
 		}
-		if c.State == supervise.StateFailed {
-			held.StoppedAt = c.FailedAt
-		}
 		read = append(read, held)
 	}
 	return read
 }
 
-func HolderClaimFacts(facts *HolderFacts, claims []HolderClaim, stranded map[claim.Token]bool) {
-	var stops []time.Time
+func HolderClaimFacts(facts *HolderFacts, claims []HolderClaim) {
 	for _, c := range claims {
 		if c.Issue != facts.Issue.Key {
 			continue
@@ -148,20 +137,8 @@ func HolderClaimFacts(facts *HolderFacts, claims []HolderClaim, stranded map[cla
 			(facts.LastTurnEnd == nil || c.ProcessEndedAt.After(*facts.LastTurnEnd)) {
 			facts.LastTurnEnd = KnownTime(c.ProcessEndedAt)
 		}
-		if stranded[c.Token] {
-			facts.Stranded = true
-			stops = append(stops, c.StoppedAt)
-			continue
-		}
 		if !c.StartQueuedAt.IsZero() {
 			facts.OnItsWay = append(facts.OnItsWay, c.StartQueuedAt)
 		}
-		released := c.State == supervise.StateSuspended && c.SuspendedBy == supervise.SuspendedByReleased
-		if !c.WakeAt.IsZero() && (released || !supervise.IsGone(c.State)) {
-			facts.OnItsWay = append(facts.OnItsWay, c.WakeAt)
-		}
-	}
-	if facts.Stranded {
-		facts.StoppedAt = oldestTime(stops)
 	}
 }
