@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "occurrence": {
+      "type": "integer"
+    },
+    "quote": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "quote",
+    "occurrence"
+  ],
+  "type": "object"
+}

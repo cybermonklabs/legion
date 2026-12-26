@@ -1,9 +1,10 @@
 ---
 title: Dispatch reference graph
 parent: dispatch-server
-depends_on: {dispatch-lib: build, dispatch-platform: build, dispatch-projects: build, dispatch-store: build, clock: build, contracts: build, pgmigrate: build, dispatch-broadcast: runtime, dispatch-versions: build}
+depends_on: {dispatch-lib: build, dispatch-platform: build, dispatch-projects: build, dispatch-store: build, clock: build, contracts: build, pgmigrate: build, dispatch-broadcast: runtime, dispatch-versions: build, dispatch-pmdoc: build}
 paths:
   - packages/envoy/internal/dispatch/graphstore
+  - packages/envoy/internal/dispatch/conversationnodes
   - packages/envoy/internal/dispatch/graphcensus
   - packages/envoy/internal/dispatch/prioritystore
   - packages/envoy/internal/dispatch/workflowstore

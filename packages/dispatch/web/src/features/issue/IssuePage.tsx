@@ -47,6 +47,10 @@ import {
   parseIssuePath,
   unknownToShell,
 } from "../refs/page-routes";
+import {
+  AuthoredConversationProjection,
+  ConversationAuthoring,
+} from "../issue-page/ConversationAuthoring";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
@@ -190,6 +194,29 @@ function RoleDocumentPanel({
   tab: "verification" | "plan";
 }): ReactNode {
   const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
+  const renderDocument = (hasAuthoredContent: boolean) =>
+    activated ? (
+      <Tab
+        active={active}
+        artifact={artifact}
+        documentHasWords={documentHasWords}
+        hasAuthoredContent={hasAuthoredContent}
+        issueKey={issueKey}
+      >
+        {artifact === undefined ? null : (
+          <ArtifactDocument
+            artifact={artifact}
+            firstTextTiming={PANEL_CONTENT}
+            onFirstText={setDocumentHasWords}
+            isClosed={isClosed}
+            owner={{ key: issueKey, kind: "issue" }}
+            onVersionChange={(version) => onVersionChange(artifact, version)}
+            showDiff={false}
+            version={undefined}
+          />
+        )}
+      </Tab>
+    ) : null;
   return (
     <div
       aria-hidden={!active}
@@ -198,35 +225,23 @@ function RoleDocumentPanel({
       id={`issue-${tab}-panel`}
       role="tabpanel"
     >
-      {activated ? (
-        <Tab
-          active={active}
-          artifact={artifact}
-          documentHasWords={documentHasWords}
-          issueKey={issueKey}
-        >
-          {artifact === undefined ? null : (
-            <ArtifactDocument
-              artifact={artifact}
-              firstTextTiming={PANEL_CONTENT}
-              onFirstText={setDocumentHasWords}
-              isClosed={isClosed}
-              owner={{ key: issueKey, kind: "issue" }}
-              onVersionChange={(version) => onVersionChange(artifact, version)}
-              showDiff={false}
-              version={undefined}
-            />
-          )}
-        </Tab>
-      ) : null}
+      {tab === "verification" && activated ? (
+        <AuthoredConversationProjection issue={issueKey} kind="check" visible={active}>
+          {renderDocument}
+        </AuthoredConversationProjection>
+      ) : (
+        renderDocument(false)
+      )}
     </div>
   );
 }
 
 function SpecDocument({
+  hasAuthoredContent,
   issueKey,
   ...documentProps
 }: Omit<ComponentProps<typeof ArtifactDocument>, "requirementCoverage"> & {
+  hasAuthoredContent: boolean;
   issueKey: string;
 }): ReactNode {
   const coverage = useQuery(issueCoverageQuery(issueKey, false));
@@ -247,7 +262,7 @@ function SpecDocument({
       {live && coverage.isError ? (
         <p className={dangerText}>Could not load the requirement coverage.</p>
       ) : null}
-      {live && requirements?.length === 0 ? (
+      {live && requirements?.length === 0 && !hasAuthoredContent ? (
         <EmptyState
           elementTiming={documentHasWords === false ? "issue-panel-empty" : undefined}
           key={documentHasWords === false ? "marked" : "unmarked"}
@@ -573,22 +588,31 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         role="tabpanel"
       >
         {activatedTabs.spec && !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
-          <SpecDocument
-            artifact={spec}
-            askId={askId}
-            commentId={commentId}
-            highlightTerm={highlightTerm}
-            isClosed={isClosed}
-            issueKey={issueKey}
-            onToolbarChange={handleSpecToolbarChange}
-            owner={{ key: issueKey, kind: "issue" }}
-            onVersionChange={(version) => {
-              setSpecShowDiff(false);
-              selectDocumentVersion(spec, version);
-            }}
-            showDiff={specShowDiff}
-            version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
-          />
+          <AuthoredConversationProjection
+            issue={issueKey}
+            kind="requirement"
+            visible={activeTab === "spec" && artifactRoute?.version === undefined}
+          >
+            {(hasAuthoredContent) => (
+              <SpecDocument
+                artifact={spec}
+                askId={askId}
+                commentId={commentId}
+                hasAuthoredContent={hasAuthoredContent}
+                highlightTerm={highlightTerm}
+                isClosed={isClosed}
+                issueKey={issueKey}
+                onToolbarChange={handleSpecToolbarChange}
+                owner={{ key: issueKey, kind: "issue" }}
+                onVersionChange={(version) => {
+                  setSpecShowDiff(false);
+                  selectDocumentVersion(spec, version);
+                }}
+                showDiff={specShowDiff}
+                version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
+              />
+            )}
+          </AuthoredConversationProjection>
         ) : null}
       </div>
       <RoleDocumentPanel
@@ -619,16 +643,24 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         role="tabpanel"
       >
         {activatedTabs.conversation ? (
-          <ConversationTab
-            issueArtifacts={issueArtifacts}
-            focusItemId={conversationFocusItemId}
-            {...(conversationHandoffId === undefined ? {} : { focusItemId: conversationHandoffId })}
-            isClosed={isClosed}
-            issueKey={issueKey}
-            onFirstPlacement={forgetConversationScroll}
-            state={state.data}
+          <ConversationAuthoring
+            closed={isClosed}
+            issue={issueKey}
             visible={activeTab === "conversation"}
-          />
+          >
+            <ConversationTab
+              issueArtifacts={issueArtifacts}
+              focusItemId={conversationFocusItemId}
+              {...(conversationHandoffId === undefined
+                ? {}
+                : { focusItemId: conversationHandoffId })}
+              isClosed={isClosed}
+              issueKey={issueKey}
+              onFirstPlacement={forgetConversationScroll}
+              state={state.data}
+              visible={activeTab === "conversation"}
+            />
+          </ConversationAuthoring>
         ) : null}
       </div>
       <div

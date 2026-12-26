@@ -32,6 +32,18 @@ func (a BlockAttributes) Has(name string) bool {
 	return ok
 }
 
+func EncodeAuthoredBlockField(kind, name string, value any) (string, error) {
+	definitions, ok := BlockTypeAttributes(kind)
+	definition, known := definitions.Lookup(name)
+	if !ok || !known || definition.Server {
+		return "", fmt.Errorf("attribute %q is not writable on %q", name, kind)
+	}
+	if err := validateAttributeValue(kind, name, definition, value); err != nil {
+		return "", err
+	}
+	return encodeTypedAttribute(kind, name, definition, value)
+}
+
 func (a *BlockAttributes) UnmarshalJSON(data []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	opening, err := decoder.Token()

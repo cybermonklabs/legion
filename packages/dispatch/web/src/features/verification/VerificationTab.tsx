@@ -423,7 +423,15 @@ function CheckResults({ check, issueKey }: { check: CheckBlock; issueKey: string
   );
 }
 
-function Checks({ issueKey, markEmpty }: { issueKey: string; markEmpty: boolean }): ReactNode {
+function Checks({
+  hasAuthoredContent,
+  issueKey,
+  markEmpty,
+}: {
+  hasAuthoredContent: boolean;
+  issueKey: string;
+  markEmpty: boolean;
+}): ReactNode {
   const results = useQuery(standingResultsQuery(issueKey, true));
 
   if (results.isPending) {
@@ -441,6 +449,7 @@ function Checks({ issueKey, markEmpty }: { issueKey: string; markEmpty: boolean 
     );
   }
   if ((results.data.checks ?? []).length === 0) {
+    if (hasAuthoredContent) return null;
     return (
       <div data-testid="verification-no-checks">
         <EmptyState
@@ -466,9 +475,11 @@ export function VerificationTab({
   artifact,
   children,
   documentHasWords,
+  hasAuthoredContent = false,
   issueKey,
 }: RoleDocumentTabProps): ReactNode {
   if (artifact === undefined) {
+    if (hasAuthoredContent) return null;
     return (
       <div data-testid="verification-empty">
         <EmptyState
@@ -489,7 +500,11 @@ export function VerificationTab({
   return (
     <section className="space-y-4" data-testid="verification-tab">
       {children}
-      <Checks issueKey={issueKey} markEmpty={documentHasWords === false} />
+      <Checks
+        hasAuthoredContent={hasAuthoredContent}
+        issueKey={issueKey}
+        markEmpty={documentHasWords === false}
+      />
     </section>
   );
 }

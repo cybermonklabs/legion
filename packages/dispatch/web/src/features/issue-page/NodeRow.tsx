@@ -43,6 +43,7 @@ import { parseNodeReference, referenceHref } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { agentRoleWord } from "./agent-role";
+import { ConversationAnswerWords } from "./ConversationAuthoring";
 import { type Clamp, clampRedrawn, sameClamp, watchClamp } from "./clamp-measurer";
 import type { PointMark } from "./current-point";
 import { DecisionActions } from "./DecisionActions";
@@ -823,6 +824,16 @@ export function AskAnswer({
   const answer = node.answer;
   if (answer === undefined) return null;
   const kind = answer.by.kind === "user" ? "person" : "agent";
+  const source = /\/ask\/([^/#]+)$/.exec(node.reference ?? "")?.[1];
+  const words = (
+    <RowText
+      focused={focused}
+      markdown={answer.text}
+      source={node.source}
+      tabStops={tabStops}
+      tree={answer.textTree}
+    />
+  );
   return (
     <div
       className={`mt-1 flex min-w-0 flex-col ${own ? pageOwnWordsRule : ""}`}
@@ -848,13 +859,16 @@ export function AskAnswer({
           data-answer-text=""
           {...authorText}
         >
-          <RowText
-            focused={focused}
-            markdown={answer.text}
-            source={node.source}
-            tabStops={tabStops}
-            tree={answer.textTree}
-          />
+          {source === undefined ? (
+            words
+          ) : (
+            <ConversationAnswerWords
+              eligible={kind === "person" && !answer.by.act?.session && !answer.by.act?.agent}
+              id={source}
+            >
+              {words}
+            </ConversationAnswerWords>
+          )}
         </div>
       )}
     </div>

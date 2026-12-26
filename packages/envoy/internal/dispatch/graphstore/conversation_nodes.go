@@ -1,0 +1,401 @@
+package graphstore
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const (
+	KindRequirement = "requirement"
+	KindCheck       = "check"
+	TupleOfIssue    = "of_issue"
+	TupleServes     = "serves"
+	AttributeRank   = "rank"
+)
+
+type NodeKey struct{ Kind, ID string }
+
+type SourcePlacement struct {
+	Issue, Kind, ParentKind, ParentID string
+	Serves                            []NodeKey
+}
+
+type NeedsSourceError struct{ Accepted []string }
+
+func (e *NeedsSourceError) Error() string {
+	return "a requirement or check needs a source from its issue or an ancestor: " + strings.Join(e.Accepted, "; ")
+}
+
+func needsSource(kind string) *NeedsSourceError {
+	accepted := []string{
+		"an ask answered by a person", "a person's comment or message", "an agent's comment or message with a person's reply",
+		"a constraint visible to every reader",
+	}
+	if kind == KindCheck {
+		accepted = append(accepted, "a requirement this check serves")
+	}
+	if kind == KindRequirement {
+		accepted = append(accepted, "an ancestor issue's requirement or plan task this requirement serves")
+	}
+	return &NeedsSourceError{Accepted: accepted}
+}
+
+func IsConversationNode(kind string) bool { return kind == KindRequirement || kind == KindCheck }
+
+func MaySettleConversationNode(proving model.Actor) bool {
+	return proving.Credential.Holds(model.ScopeApprove)
+}
+
+var ErrConversationState = errors.New("a requirement or check must keep its proposal until a credential with approve settles it")
+var ErrConversationFields = errors.New("a new requirement or check needs nonempty text and rank")
+var ErrConversationControl = errors.New("a before_merge check needs negative_control")
+
+func MayDeleteConversationNode(actor model.Actor, author model.Actor, state string) bool {
+	return actor.Credential.Holds(model.ScopePerson) ||
+		(state == StateProposed && actor.Proven && author.SameCredential(actor))
+}
+
+func StartState(proving model.Actor) string {
+	if MaySettleConversationNode(proving) {
+		return StateSettled
+	}
+	return StateProposed
+}
+
+func CheckSource(ctx context.Context, q store.Queryer, placement SourcePlacement) error {
+	statement, args, err := sourceCheck(placement)
+	if err != nil {
+		return err
+	}
+	return readSourceCheck(q.QueryRow(ctx, statement, args...), placement.Kind)
+}
+
+func readSourceCheck(row pgx.Row, kind string) error {
+	var allowed bool
+	if err := row.Scan(&allowed); err != nil {
+		return err
+	}
+	if !allowed {
+		return needsSource(kind)
+	}
+	return nil
+}
+
+func sourceCheck(p SourcePlacement) (string, []any, error) {
+	kinds := make([]string, len(p.Serves))
+	ids := make([]string, len(p.Serves))
+	for i, served := range p.Serves {
+		kinds[i], ids[i] = served.Kind, served.ID
+	}
+	return `with recursive proposed(kind, issue, parent_kind, parent_id, valid, changed) as (
+		values ($1::text, $2::text, $3::text, $4::text, true, true)
+	), serving as (select * from unnest($5::text[], $6::text[]) as held(kind,id)),` +
+		sourceValidationSQL(), []any{p.Kind, p.Issue, p.ParentKind, p.ParentID, kinds, ids}, nil
+}
+
+func sourceValidationSQL() string {
+	return `lineage as (
+		select own.key, own.parent_key, own.project_key, true as self from issues own
+		join proposed on own.key=proposed.issue
+		union
+		select ancestor.key, ancestor.parent_key, ancestor.project_key, false from issues ancestor
+		join lineage child on ancestor.key=child.parent_key
+	), readable as (
+		select lineage.key,lineage.self from lineage join projects on projects.key=lineage.project_key
+		where projects.visibility='public' or lineage.project_key=(select project_key from lineage where self)
+	)
+	select coalesce(proposed.valid and (not proposed.changed or (
+		(proposed.kind <> 'check' or exists(select 1 from serving))
+		and exists(select 1 from readable where readable.key=` + sourceOwnerSQL(`proposed.parent_kind`, `proposed.parent_id`) + `
+			and not (proposed.kind='requirement' and proposed.parent_kind in ('requirement','block') and readable.self))
+		and (proposed.parent_kind not in ('requirement','block')
+			or exists(select 1 from serving where kind=proposed.parent_kind and id=proposed.parent_id))
+		and not exists (
+			select 1 from serving where (kind <> 'requirement' and (proposed.kind <> 'requirement' or kind <> 'block'))
+				or not exists(select 1 from readable where readable.key=` + servedOwnerSQL(`serving.kind`, `serving.id`) + `)
+		)
+	)), false) from proposed`
+}
+
+func servedOwnerSQL(kind, id string) string {
+	return `(case ` + kind + ` when 'requirement' then (` + requirementSourceOwner(id) + `)
+		when 'block' then (` + planTaskSourceOwner(id) + `) end)`
+}
+
+func sourceUsesUUID(kind string) bool {
+	return kind == KindAsk || kind == KindComment || kind == KindMessage
+}
+
+func sourceOwnerSQL(kind, id string) string {
+	uuidID := `(case when pg_input_is_valid(` + id + `, 'uuid') then (` + id + `)::uuid end)`
+	return `(case ` + kind + `
+		when 'ask' then (select issue_key from asks where id=` + uuidID + ` and nullif(answer->>'user','') is not null
+			and answer->'act'->>'session' is null and answer->'act'->>'agent' is null)
+		when 'comment' then (` + postSourceOwner(`comments`, KindComment, `reply_to`, uuidID) + `)
+		when 'message' then (` + postSourceOwner(`messages`, KindMessage, `in_reply_to`, uuidID) + `)
+		when 'constraint' then (select parent.to_id from graph_nodes source cross join lateral (
+			` + currentRelationshipSQL(`source.kind`, `source.id`, TuplePartOf, KindIssue) + `
+		) parent where source.kind='constraint' and source.id=` + id + ` and source.state<>'gone'
+			and source.visibility='project' and cardinality(coalesce(source.parties,'{}'))=0)
+		when 'requirement' then (` + requirementSourceOwner(id) + `)
+		when 'block' then (` + planTaskSourceOwner(id) + `)
+	end)`
+}
+
+func requirementSourceOwner(id string) string {
+	return `select owner.to_id from graph_nodes held cross join lateral (
+		` + currentRelationshipSQL(`held.kind`, `held.id`, TupleOfIssue, KindIssue) + `
+	) owner where held.kind='requirement' and held.id=` + id + ` and held.state<>'gone' and held.visibility='project'`
+}
+
+func planTaskSourceOwner(id string) string {
+	return `select artifact.issue_key from document_blocks block join artifacts artifact on artifact.id=block.artifact_id
+		where block.node_id=` + id + ` and block.type='plan_task' and block.position is not null
+		and not exists (select 1 from artifact_retirements retired where retired.artifact_id=artifact.id)`
+}
+
+func postSourceOwner(table, kind, reply, id string) string {
+	return `select parent.issue_key from ` + table + ` parent
+		where parent.id=` + id + ` and parent.deleted_at is null and (
+			` + personAuthoredSQL(kind, `parent.id::text`) + ` or exists (
+				select 1 from ` + table + ` reply where reply.` + reply + `=parent.id
+				and reply.deleted_at is null and ` + personAuthoredSQL(kind, `reply.id::text`) + `
+			)
+		)`
+}
+
+func personAuthoredSQL(kind, id string) string {
+	return `exists (select 1 from (` + CurrentTupleRead(`t.to_id`, `t.asserted, t.who`,
+		`t.from_kind='`+kind+`' and t.from_id=`+id+` and t.kind='authored_by' and t.to_kind='person'`) + `) author
+		where author.asserted and author.who->'act'->>'session' is null and author.who->'act'->>'agent' is null)`
+}
+
+func currentRelationshipSQL(kind, id, relation, toKind string) string {
+	return `select held.to_id from (` + CurrentTupleRead(`t.to_id`, `t.to_id, t.asserted`,
+		`t.from_kind=`+kind+` and t.from_id=`+id+` and t.kind='`+relation+`' and t.to_kind='`+toKind+`'`) + `) held where held.asserted`
+}
+
+func ConversationSourcePresent(ctx context.Context, q store.Queryer, kind, id string) (bool, error) {
+	if sourceUsesUUID(kind) && uuid.Validate(id) != nil {
+		return false, nil
+	}
+	var statement string
+	switch kind {
+	case KindComment:
+		statement = `select exists(select 1 from comments where id=$1::uuid and deleted_at is null)`
+	case KindMessage:
+		statement = `select exists(select 1 from messages where id=$1::uuid and deleted_at is null)`
+	case KindAsk:
+		statement = `select exists(select 1 from asks where id=$1::uuid and state<>'retracted')`
+	case blockKind:
+		statement = `select exists(` + planTaskSourceOwner(`$1::text`) + `)`
+	default:
+		statement = `select exists(select 1 from graph_nodes where id=$1 and kind=$2 and state<>'gone')`
+		var found bool
+		err := q.QueryRow(ctx, statement, id, kind).Scan(&found)
+		return found, err
+	}
+	var found bool
+	err := q.QueryRow(ctx, statement, id).Scan(&found)
+	return found, err
+}
+
+type conversationChange struct {
+	node            NodeKey
+	owner           string
+	parent, removed NodeKey
+	serves          []Tuple
+	state           string
+	restates        bool
+	writer          model.Actor
+	needsReopening  bool
+	fields          map[string]string
+	invalid         bool
+}
+
+func queueConversationSources(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
+	changes := make(map[NodeKey]*conversationChange)
+	subject := func(kind, id string) *conversationChange {
+		key := NodeKey{Kind: kind, ID: id}
+		if changes[key] == nil {
+			changes[key] = &conversationChange{node: key}
+		}
+		return changes[key]
+	}
+	for _, node := range nodes {
+		if IsConversationNode(node.Kind) {
+			change := subject(node.Kind, node.ID)
+			change.state, change.writer = node.State, node.MadeBy
+			change.restates = node.Restates
+		}
+	}
+	for _, tuple := range tuples {
+		if !IsConversationNode(tuple.FromKind) {
+			continue
+		}
+		change := subject(tuple.FromKind, tuple.FromID)
+		if tuple.Kind == AttributeState {
+			queueRefusal(b, ErrConversationState)
+			return
+		}
+		if (tuple.Kind == TuplePartOf || tuple.Kind == TupleServes || tuple.ToKind == KindValue) &&
+			!MaySettleConversationNode(tuple.Who) {
+			change.needsReopening = true
+		}
+		if tuple.ToKind == KindValue {
+			if change.fields == nil {
+				change.fields = make(map[string]string)
+			}
+			value := ""
+			if tuple.Asserted {
+				value = tuple.ToID
+			}
+			change.fields[tuple.Kind] = value
+		}
+		target := NodeKey{Kind: tuple.ToKind, ID: tuple.ToID}
+		switch tuple.Kind {
+		case TupleOfIssue:
+			if !tuple.Asserted || tuple.ToKind != KindIssue || change.owner != "" && change.owner != tuple.ToID {
+				change.invalid = true
+			}
+			change.owner = tuple.ToID
+		case TuplePartOf:
+			if tuple.Asserted {
+				if change.parent.ID != "" && change.parent != target {
+					change.invalid = true
+				}
+				change.parent = target
+				b.RegisterGraphNode(target.Kind, target.ID)
+			} else {
+				change.removed = target
+				if change.parent == target {
+					change.invalid = true
+				}
+			}
+		case TupleServes:
+			for _, old := range change.serves {
+				if old.ToKind == tuple.ToKind && old.ToID == tuple.ToID {
+					change.invalid = true
+				}
+			}
+			change.serves = append(change.serves, tuple)
+			if tuple.Asserted {
+				b.RegisterGraphNode(target.Kind, target.ID)
+			}
+		}
+	}
+	keys := make([]NodeKey, 0, len(changes))
+	for key := range changes {
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, func(a, b NodeKey) int {
+		if order := cmp.Compare(a.Kind, b.Kind); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	for _, key := range keys {
+		queueConversationSource(b, *changes[key])
+	}
+}
+
+func queueConversationSource(b *store.WriteBatch, change conversationChange) {
+	var kinds, ids []string
+	var assertions []bool
+	for _, tuple := range change.serves {
+		kinds, ids, assertions = append(kinds, tuple.ToKind), append(ids, tuple.ToID), append(assertions, tuple.Asserted)
+	}
+	b.Queue("check the conversation node's source and state", `select placement.allowed, coalesce(held.state,''), held.made_by,
+			`+conversationValueSQL("when")+`, `+conversationValueSQL("negative_control")+`
+		from (`+conversationPlacementSQL+`) placement(allowed)
+		left join graph_nodes held on held.kind=$1 and held.id=$2`,
+		change.node.Kind, change.node.ID, change.owner, change.parent.Kind, change.parent.ID,
+		change.removed.Kind, change.removed.ID, kinds, ids, assertions, change.invalid).QueryRow(func(row pgx.Row) error {
+		var allowed bool
+		var previous, when, control string
+		var authorJSON []byte
+		if err := row.Scan(&allowed, &previous, &authorJSON, &when, &control); err != nil {
+			return err
+		}
+		if !allowed {
+			return needsSource(change.node.Kind)
+		}
+		return change.checkValues(previous, authorJSON, when, control)
+	})
+}
+
+func conversationValueSQL(kind string) string {
+	return `coalesce((select held.to_id from (` + CurrentTupleRead(`t.kind`, `t.to_id,t.asserted`,
+		`t.from_kind=$1 and t.from_id=$2 and t.to_kind='value' and t.kind='`+kind+`'`) +
+		`) held where held.asserted),'')`
+}
+
+func (c conversationChange) checkValues(previous string, authorJSON []byte, when, control string) error {
+	if (c.state == StateSettled && !MaySettleConversationNode(c.writer)) ||
+		(previous == StateSettled && c.needsReopening && (c.state != StateProposed || c.restates)) ||
+		(previous == "" && c.state != StateProposed && c.state != StateSettled) ||
+		(previous == StateGone && c.state != StateGone) {
+		return ErrConversationState
+	}
+	if c.state == StateGone && previous != StateGone {
+		var author model.Actor
+		if err := json.Unmarshal(authorJSON, &author); err != nil {
+			return err
+		}
+		if !MayDeleteConversationNode(c.writer, author, previous) {
+			return ErrConversationState
+		}
+	}
+	if previous == "" && (strings.TrimSpace(c.fields[AttributeText]) == "" || c.fields[AttributeRank] == "") {
+		return ErrConversationFields
+	}
+	writeWhen, setsWhen := c.fields["when"]
+	writeControl, setsControl := c.fields["negative_control"]
+	if c.node.Kind == KindCheck && (previous == "" || setsWhen || setsControl) {
+		if setsWhen {
+			when = writeWhen
+		}
+		if setsControl {
+			control = writeControl
+		}
+		if (when == "" || when == "before_merge") && strings.TrimSpace(control) == "" {
+			return ErrConversationControl
+		}
+	}
+	return nil
+}
+
+var conversationPlacementSQL = `with recursive current as (
+	` + CurrentTupleRead(`t.kind,t.to_kind,t.to_id`, `t.kind,t.to_kind,t.to_id,t.asserted`,
+	`t.from_kind=$1 and t.from_id=$2 and t.kind in ('part_of','of_issue','serves')`) + `
+), held_parent as (select to_kind,to_id from current where kind='part_of' and asserted),
+held_issue as (select to_id from current where kind='of_issue' and to_kind='issue' and asserted),
+incoming as (select * from unnest($8::text[], $9::text[], $10::boolean[]) as change(kind,id,asserted)),
+serving as (
+	select kind,id from incoming where asserted
+	union
+	select to_kind,to_id from current where kind='serves' and asserted
+		and not exists(select 1 from incoming where incoming.kind=current.to_kind and incoming.id=current.to_id)
+), proposed(kind,issue,parent_kind,parent_id,valid,changed) as (
+	select $1::text, coalesce(nullif($3::text,''), (select max(to_id) from held_issue)),
+		coalesce(nullif($4::text,''), (select max(to_kind) from held_parent)),
+		coalesce(nullif($5::text,''), (select max(to_id) from held_parent)),
+		not $11::boolean and
+			coalesce(nullif($3::text,''), (select max(to_id) from held_issue)) is not null and
+			coalesce(nullif($5::text,''), (select max(to_id) from held_parent)) is not null and
+			not exists(select 1 from held_issue where $3<>'' and to_id<>$3) and
+			not ($6<>'' and $4='') and not exists (
+				select 1 from held_parent where $5<>'' and (to_kind,to_id)<>($4,$5) and (to_kind,to_id)<>($6,$7)
+			),
+		$5<>'' or exists(select 1 from incoming) or not exists(select 1 from held_issue)
+),` + sourceValidationSQL()
