@@ -2,29 +2,88 @@ package contractsource
 
 import (
 	"context"
+	"fmt"
 	"go/ast"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testwait"
 )
 
 const sampleRevision = "0123456789abcdef0123456789abcdef01234567"
 
+var fixtureRoot string
+
+func TestMain(m *testing.M) {
+	root, err := os.MkdirTemp("", "contractsource-fixtures-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fixtureRoot = root
+	code := testwait.Run(m)
+	if err := os.RemoveAll(root); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
+	os.Exit(code)
+}
+
 func writeFixtureModule(t *testing.T, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
+	if err := writeFixtureFiles(root, files); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func writeFixtureFiles(root string, files map[string]string) error {
 	for name, body := range files {
 		full := filepath.Join(root, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
+			return err
 		}
 		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
+			return err
 		}
 	}
-	return root
+	return nil
+}
+
+func copyFixtureTree(from, to string) error {
+	return filepath.WalkDir(from, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(from, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(to, rel)
+		if entry.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, content, 0o644)
+	})
+}
+
+func loadFixtureProgram(root string, patterns ...string) (*Program, error) {
+	inputs, err := ComputeInputs(root, sampleRevision, BuildSelection{
+		GOOS: "linux", GOARCH: "amd64", Patterns: patterns,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return Load(context.Background(), root, inputs, patterns...)
 }
 
 func TestLoadVerifiesDeclaredInputsAndBuildsSSA(t *testing.T) {

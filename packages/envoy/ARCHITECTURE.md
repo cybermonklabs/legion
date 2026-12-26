@@ -199,6 +199,10 @@ The three share one module, which pins their dependency versions, and one image;
 - Each Dispatch table has one owner module named by its record under `internal/dispatch/tables/records/`, and only that module's store packages, functions and migrations write the table, except the existing writes listed under `internal/dispatch/tables/baseline/`.
   During the cutoff transition, an older pull request's migration below the version cutoff may omit its owner line and runs without the owner check; every table it creates still needs a record.
 
+- A schema contraction must preserve the operational SQL and installed schema dependencies of both the previous release and the comparison base.
+  Historical execution summaries and their independent coverage are bound to the original sources, selected build, dependencies and driver implementation, so today's source cannot authorize a change that an older build cannot use.
+  An unresolved execution or producer dependency refuses compatibility rather than becoming an unused table or column.
+
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.
   The rule lives in `natsversion`, a root package, so the daemon's module can read it too.

@@ -10,8 +10,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/tables/contractstore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/dispatch/tables",
         "//packages/envoy/internal/dispatch/tables/catalogstore",
+        "//packages/envoy/internal/dispatch/tables/contractsource",
         "//packages/envoy/internal/dispatch/tables/sqltree",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
@@ -28,5 +28,10 @@ go_test(
         "schema_test.go",
         "uses_test.go",
     ],
+    data = ["//packages/envoy/scripts:contract_producers"],  # keep
     embed = [":contractstore"],
+    deps = [
+        "//packages/envoy/internal/dispatch/tables/contractsource",
+        "//packages/envoy/internal/dispatch/tables/sqlsites",
+    ],
 )

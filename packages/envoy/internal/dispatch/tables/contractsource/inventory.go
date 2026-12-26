@@ -1,6 +1,7 @@
 package contractsource
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -79,67 +80,95 @@ func BuildInventory(program *Program) (ExecutionInventory, error) {
 		return b.result, fmt.Errorf("inventory: a built SSA program is required")
 	}
 	b.result.Inputs = program.Inputs
+	var failures []error
 	for _, pkg := range pkgs {
 		if pkg.Types == types.Unsafe {
 			continue
 		}
 		x, err := newInventorySyntax(program, pkg)
 		if err != nil {
-			return b.result, err
+			failures = append(failures, err)
+			continue
 		}
 		ssaPackage := program.SSA.Package(pkg.Types)
 		if ssaPackage == nil || ssaPackage.Prog != program.SSA {
-			return b.result, fmt.Errorf("inventory: %s has no compiler package mapping", pkg.PkgPath)
+			failures = append(failures, fmt.Errorf("inventory: %s has no compiler package mapping", pkg.PkgPath))
+			continue
 		}
 		initializer := ssaPackage.Func("init")
 		if initializer == nil || initializer.Synthetic != "package initializer" || initializer.Syntax() != nil || len(initializer.Blocks) == 0 {
-			return b.result, fmt.Errorf("inventory: %s has no compiler initializer body mapping", pkg.PkgPath)
+			failures = append(failures, fmt.Errorf("inventory: %s has no compiler initializer body mapping", pkg.PkgPath))
+		} else {
+			b.initializers[initializer] = true
+			if err := b.function(x, initializer); err != nil {
+				failures = append(failures, err)
+			} else {
+				for _, initialized := range pkg.TypesInfo.InitOrder {
+					if initialized == nil || initialized.Rhs == nil {
+						failures = append(failures, fmt.Errorf("inventory: %s has a missing initializer mapping", pkg.PkgPath))
+						continue
+					}
+					entry, err := x.initializer(initialized.Rhs)
+					if err != nil {
+						failures = append(failures, err)
+						continue
+					}
+					entry.Function = initializer
+					if err := b.add(entry); err != nil {
+						failures = append(failures, err)
+						continue
+					}
+					if err := b.source(x, initializer, initialized.Rhs); err != nil {
+						failures = append(failures, err)
+					}
+				}
+			}
 		}
-		b.initializers[initializer] = true
-		if err := b.function(x, initializer); err != nil {
-			return b.result, err
-		}
-		for _, initialized := range pkg.TypesInfo.InitOrder {
-			if initialized == nil || initialized.Rhs == nil {
-				return b.result, fmt.Errorf("inventory: %s has a missing initializer mapping", pkg.PkgPath)
-			}
-			entry, err := x.initializer(initialized.Rhs)
-			if err != nil {
-				return b.result, err
-			}
-			entry.Function = initializer
-			if err := b.add(entry); err != nil {
-				return b.result, err
-			}
-			if err := b.source(x, initializer, initialized.Rhs); err != nil {
-				return b.result, err
-			}
-		}
+		var definitions []*ast.Ident
 		for ident, object := range pkg.TypesInfo.Defs {
-			fn, ok := object.(*types.Func)
-			if !ok {
-				continue
+			if _, ok := object.(*types.Func); ok {
+				definitions = append(definitions, ident)
 			}
+		}
+		slices.SortFunc(definitions, func(a, b *ast.Ident) int {
+			if a.Pos() < b.Pos() {
+				return -1
+			}
+			if a.Pos() > b.Pos() {
+				return 1
+			}
+			return 0
+		})
+		for _, ident := range definitions {
+			fn := pkg.TypesInfo.Defs[ident].(*types.Func)
 			decl, sourceDeclaration := x.parents[ident].(*ast.FuncDecl)
 			if !sourceDeclaration {
 				if fn.Signature().Recv() != nil && types.IsInterface(fn.Signature().Recv().Type()) {
 					continue
 				}
-				return b.result, fmt.Errorf("inventory: %s has an unmatched function declaration %s", pkg.PkgPath, fn.FullName())
+				failures = append(failures, fmt.Errorf("inventory: %s has an unmatched function declaration %s", pkg.PkgPath, fn.FullName()))
+				continue
 			}
 			body := program.SSA.FuncValue(fn)
 			if body == nil || body.Object() != fn || body.Syntax() != decl || body.Origin() != nil || body.Synthetic != "" {
-				return b.result, fmt.Errorf("inventory: %s has no unambiguous source-to-SSA body mapping", fn.FullName())
+				failures = append(failures, fmt.Errorf("inventory: %s has no unambiguous source-to-SSA body mapping", fn.FullName()))
+				continue
 			}
 			if err := b.function(x, body); err != nil {
-				return b.result, err
+				failures = append(failures, err)
 			}
 		}
 	}
+	if err := errors.Join(failures...); err != nil {
+		return b.result, err
+	}
 	for _, fn := range b.queue {
 		if err := b.instructions(b.functions[fn], fn); err != nil {
-			return b.result, err
+			failures = append(failures, err)
 		}
+	}
+	if err := errors.Join(failures...); err != nil {
+		return b.result, err
 	}
 	for i := range b.result.Entries {
 		entry := &b.result.Entries[i]
@@ -221,15 +250,17 @@ func (b *inventoryBuilder) function(x *inventorySyntax, fn *ssa.Function) error 
 			return fmt.Errorf("inventory: %s has an unsupported source body %T", fn, syntax)
 		}
 	}
+	var failures []error
 	for _, child := range fn.AnonFuncs {
 		if child == nil || child.Parent() != fn || child.Syntax() == nil {
-			return fmt.Errorf("inventory: %s has a missing or ambiguous anonymous body mapping", fn)
+			failures = append(failures, fmt.Errorf("inventory: %s has a missing or ambiguous anonymous body mapping", fn))
+			continue
 		}
 		if err := b.function(x, child); err != nil {
-			return err
+			failures = append(failures, err)
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 func (b *inventoryBuilder) source(x *inventorySyntax, fn *ssa.Function, root ast.Node) error {
@@ -440,7 +471,6 @@ func (b *inventoryBuilder) wrapper(key InventoryKey, value ssa.Value) error {
 		}
 		return nil
 	}
-	b.wrappers[fn] = key
 	calls := 0
 	for _, block := range fn.Blocks {
 		for _, instruction := range block.Instrs {
@@ -465,5 +495,6 @@ func (b *inventoryBuilder) wrapper(key InventoryKey, value ssa.Value) error {
 	if calls != 1 {
 		return fmt.Errorf("inventory: %s has a missing or ambiguous synthetic execution mapping", fn)
 	}
+	b.wrappers[fn] = key
 	return nil
 }

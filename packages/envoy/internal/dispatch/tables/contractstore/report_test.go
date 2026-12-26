@@ -27,10 +27,10 @@ func TestCheckReportRefusalsAndControls(t *testing.T) {
 		Views:     map[string]string{},
 		Functions: map[string]string{},
 	}
-	emptyFS := fstest.MapFS{
+	emptySource := executionSource(t, fstest.MapFS{
 		"packages/envoy/internal/dispatch/store/schema.go":                 {Data: []byte("package store\nimport _ \"embed\"\n//go:embed all:migrations\nvar m embed.FS\n")},
 		"packages/envoy/internal/dispatch/store/migrations/1_shape.up.sql": {Data: []byte("create table entries(id bigint, label text);")},
-	}
+	})
 	dropLabel := Report{
 		Base: baseSnap,
 		Migrations: []MigrationChanges{{
@@ -40,7 +40,7 @@ func TestCheckReportRefusalsAndControls(t *testing.T) {
 	}
 
 	t.Run("column present in both schemas named only in historical migrations passes", func(t *testing.T) {
-		refused, err := CheckReport(dropLabel, pinnedSnap, emptyFS, emptyFS)
+		refused, err := CheckReport(dropLabel, pinnedSnap, emptySource, emptySource)
 		if err != nil || len(refused) != 0 {
 			t.Fatalf("refused = %v, %v; want pass", refused, err)
 		}
@@ -54,7 +54,7 @@ func TestCheckReportRefusalsAndControls(t *testing.T) {
 				Changes:   []Change{{Table: "entries", Column: "scratch", Kind: "dropped"}},
 			}},
 		}
-		refused, err := CheckReport(report, Snapshot{Tables: report.Base.Tables}, emptyFS, emptyFS)
+		refused, err := CheckReport(report, Snapshot{Tables: report.Base.Tables}, emptySource, emptySource)
 		if err != nil || len(refused) != 0 {
 			t.Fatalf("refused = %v, %v; want pass", refused, err)
 		}
@@ -62,7 +62,7 @@ func TestCheckReportRefusalsAndControls(t *testing.T) {
 
 	t.Run("column created after pinned release fails", func(t *testing.T) {
 		olderPinned := Snapshot{Tables: map[string]Table{"entries": {OID: 10, Columns: map[string]Column{"id": {Number: 1, Type: "bigint"}}}}}
-		refused, err := CheckReport(dropLabel, olderPinned, emptyFS, emptyFS)
+		refused, err := CheckReport(dropLabel, olderPinned, emptySource, emptySource)
 		if err != nil || len(refused) != 1 || !strings.Contains(refused[0], "created after the pinned previous release") {
 			t.Fatalf("refused = %v, %v; want post-pin refusal", refused, err)
 		}
@@ -74,7 +74,7 @@ func TestCheckReportRefusalsAndControls(t *testing.T) {
 			Tables: map[string]Table{"entries": fullTable},
 			Views:  map[string]string{"entry_labels": "select label from entries"},
 		}
-		refused, err := CheckReport(withView, pinnedSnap, emptyFS, emptyFS)
+		refused, err := CheckReport(withView, pinnedSnap, emptySource, emptySource)
 		if err != nil || len(refused) != 1 || !strings.Contains(refused[0], "view entry_labels") || !strings.Contains(refused[0], "entries.label") {
 			t.Fatalf("refused = %v, %v; want base view refusal naming entry_labels and entries.label", refused, err)
 		}
@@ -85,19 +85,38 @@ func TestCheckReportRefusalsAndControls(t *testing.T) {
 			Tables:    map[string]Table{"entries": fullTable},
 			Functions: map[string]string{"read_label()": "create function read_label() returns text language sql as $$ select label from entries limit 1 $$"},
 		}
-		refused, err := CheckReport(dropLabel, withFn, emptyFS, emptyFS)
+		refused, err := CheckReport(dropLabel, withFn, emptySource, emptySource)
 		if err != nil || len(refused) != 1 || !strings.Contains(refused[0], "function read_label()") {
 			t.Fatalf("refused = %v, %v; want pinned function refusal", refused, err)
 		}
 	})
 
 	t.Run("base-only source using dropped column fails", func(t *testing.T) {
-		baseWithUse := fstest.MapFS{
-			"packages/envoy/internal/dispatch/store/read.go": {Data: []byte("package store\nconst q = `select * from entries`\n")},
-		}
-		refused, err := CheckReport(dropLabel, pinnedSnap, baseWithUse, emptyFS)
+		baseWithUse := executionSource(t, nil, executionSite("packages/envoy/internal/dispatch/store/read.go", "select * from entries"))
+		refused, err := CheckReport(dropLabel, pinnedSnap, baseWithUse, emptySource)
 		if err != nil || len(refused) != 1 || !strings.Contains(refused[0], "the change base") {
 			t.Fatalf("refused = %v, %v; want base source refusal", refused, err)
+		}
+	})
+
+	t.Run("missing or empty artifact and missing source files fail", func(t *testing.T) {
+		if refused, err := CheckReport(dropLabel, pinnedSnap, emptySource, nil); err == nil {
+			t.Fatalf("missing pinned source authorized contraction: refused=%v", refused)
+		}
+		if refused, err := CheckReport(dropLabel, pinnedSnap, nil, emptySource); err != nil || len(refused) != 0 {
+			t.Fatalf("nil base source refused when absent: refused=%v, err=%v", refused, err)
+		}
+		if refused, err := CheckReport(dropLabel, pinnedSnap, &Source{Files: emptySource.Files}, emptySource); err == nil {
+			t.Fatalf("empty base artifact authorized contraction: refused=%v", refused)
+		}
+		if refused, err := CheckReport(dropLabel, pinnedSnap, emptySource, &Source{Files: emptySource.Files}); err == nil {
+			t.Fatalf("empty pinned artifact authorized contraction: refused=%v", refused)
+		}
+		if refused, err := CheckReport(dropLabel, pinnedSnap, &Source{Artifact: emptySource.Artifact}, emptySource); err == nil {
+			t.Fatalf("missing base historical files authorized contraction: refused=%v", refused)
+		}
+		if refused, err := CheckReport(dropLabel, pinnedSnap, emptySource, &Source{Artifact: emptySource.Artifact}); err == nil {
+			t.Fatalf("missing pinned historical files authorized contraction: refused=%v", refused)
 		}
 	})
 
@@ -110,40 +129,38 @@ func TestCheckReportRefusalsAndControls(t *testing.T) {
 			}},
 		}
 		pinnedFill := Snapshot{Tables: map[string]Table{"entries_fill": fullTable}}
-		seedOnly := fstest.MapFS{
-			"packages/envoy/cmd/dispatch-seed/mark.go": {Data: []byte("package main\nconst mark = `insert into entries_fill(id) values(1)`\n")},
-		}
-		refused, err := CheckReport(dropFill, pinnedFill, emptyFS, seedOnly)
+		seedOnly := executionSource(t, nil, executionSite("packages/envoy/cmd/dispatch-seed/mark.go", "insert into entries_fill(id) values(1)"))
+		refused, err := CheckReport(dropFill, pinnedFill, emptySource, seedOnly)
 		if err != nil || len(refused) != 0 {
 			t.Fatalf("seed fill mark was refused: %v, %v", refused, err)
 		}
-		writer := fstest.MapFS{
-			"packages/envoy/internal/dispatch/store/write.go": {Data: []byte("package store\nconst w = `insert into entries_fill(id) values(1)`\n")},
-		}
-		refused, err = CheckReport(dropFill, pinnedFill, emptyFS, writer)
+		writer := executionSource(t, nil, executionSite("packages/envoy/internal/dispatch/store/write.go", "insert into entries_fill(id) values(1)"))
+		refused, err = CheckReport(dropFill, pinnedFill, emptySource, writer)
 		if err != nil || len(refused) != 1 || !strings.Contains(refused[0], "the pinned previous release") {
 			t.Fatalf("refused = %v, %v; want pinned write refusal", refused, err)
 		}
 	})
 }
 
-func TestReadTarSourcesReadsAChangeBaseArchive(t *testing.T) {
+func TestExtractTarSourcesPreservesOperationalInputsAndPaths(t *testing.T) {
 	archivePath := filepath.Join(t.TempDir(), "files.tar")
 	file, err := os.Create(archivePath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	writer := tar.NewWriter(file)
-	data := []byte("package store\nconst q = `select label from entries`\n")
-	if err := writer.WriteHeader(&tar.Header{
-		Name: "./packages/envoy/internal/dispatch/store/read.go",
-		Mode: 0o644,
-		Size: int64(len(data)),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := writer.Write(data); err != nil {
-		t.Fatal(err)
+	for _, entry := range []struct{ name, data string }{
+		{"./packages/envoy/internal/dispatch/store/read.go", "package store\nconst q = `select label from entries`\n"},
+		{"./packages/envoy/internal/dispatch/audit/query.sql", "select label from entries"},
+		{"./packages/envoy/internal/dispatch/store/read_test.go", "package store\n"},
+		{"./packages/envoy/internal/dispatch/store/testdata/sample.sql", "select label from entries"},
+	} {
+		if err := writer.WriteHeader(&tar.Header{Name: entry.name, Mode: 0o644, Size: int64(len(entry.data))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Write([]byte(entry.data)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
@@ -151,12 +168,25 @@ func TestReadTarSourcesReadsAChangeBaseArchive(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	got, err := ReadTarSources(archivePath)
-	if err != nil {
+	dir := t.TempDir()
+	if err := ExtractTarSources(archivePath, dir); err != nil {
 		t.Fatal(err)
 	}
-	uses, err := SourceUses(got, []Change{{Table: "entries", Column: "label", Kind: "dropped"}})
-	if err != nil || len(uses) != 1 || uses[0].Source != "packages/envoy/internal/dispatch/store/read.go" {
-		t.Fatalf("the base's archived source must block the column drop: uses=%v, err=%v", uses, err)
+	got, err := os.ReadFile(filepath.Join(dir, "packages/envoy/internal/dispatch/store/read.go"))
+	if err != nil || string(got) != "package store\nconst q = `select label from entries`\n" {
+		t.Fatalf("extracted Go source = %q, %v; want archived source preserved", got, err)
+	}
+	uses, err := ProducerUses(os.DirFS(dir), []Change{{Table: "entries", Column: "label", Kind: "dropped"}})
+	if err != nil || len(uses) != 1 || uses[0].Source != "packages/envoy/internal/dispatch/audit/query.sql" {
+		t.Fatalf("extracted operational SQL = %v, %v; want query.sql preserved", uses, err)
+	}
+	for _, excluded := range []string{
+		"packages/envoy/internal/dispatch/store/read_test.go",
+		"packages/envoy/internal/dispatch/store/testdata/sample.sql",
+	} {
+		if _, err := os.Stat(filepath.Join(dir, excluded)); !os.IsNotExist(err) {
+			t.Fatalf("excluded test input %s was extracted: %v", excluded, err)
+		}
 	}
 }
+

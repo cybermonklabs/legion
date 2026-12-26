@@ -12,6 +12,9 @@ body: |-
   foreign-key actions remain allowed. A contraction names a released schema contract and
   must pass static checks of the previous release's and base's SQL, including ON CONFLICT
   assignment targets and whole-row reads, plus a previous-release boot, read and write test.
+  Historical SQL execution summaries and independent coverage bind to each build's original
+  sources and dependencies. Missing executions, changed artifact identities and unresolved
+  operational producer inputs refuse contraction instead of appearing unused.
 time: 2026-12-25T16:55:00Z
 custom:
   Issue: INFRA-7373

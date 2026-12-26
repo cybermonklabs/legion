@@ -1,27 +1,75 @@
 package contractsource
 
 import (
-	"context"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
+var thinFixture = sync.OnceValues(func() (*Program, error) {
+	root := filepath.Join(fixtureRoot, "thin")
+	if err := copyFixtureTree("testdata/thin", root); err != nil {
+		return nil, err
+	}
+	if err := writeFixtureFiles(root, map[string]string{
+		"execution/read.go": `package execution
+import "context"
+type Executor interface { Exec(context.Context, string, ...any) error }
+func Read(db Executor) error { return db.Exec(nil, "select id from entries") }
+`,
+		"captured/read.go": `package captured
+import "context"
+type Executor interface { Exec(context.Context, string, ...any) error }
+func captured(db Executor) error {
+	exec := db.Exec
+	callback := func() error { return exec(nil, "select id from entries") }
+	return callback()
+}
+func escaped(db Executor) func(context.Context, string, ...any) error {
+	exec := db.Exec
+	_ = func() error { return exec(nil, "select id from entries") }
+	return exec
+}
+func escapedInClosure(db Executor) func() func(context.Context, string, ...any) error {
+	exec := db.Exec
+	return func() func(context.Context, string, ...any) error { return exec }
+}
+`,
+		"accounting/main.go": `package main
+import "context"
+type Executor interface { Exec(context.Context, string, ...any) error }
+func read(db Executor) { db.Exec(nil, "select 1") }
+func empty() {}
+func main() { empty() }
+`,
+		"entry/entry.go": `package entry
+import _ "example.com/contractsource/thin/dependency"
+`,
+		"dependency/read.go": `package dependency
+import "context"
+var db interface { Exec(context.Context, string, ...any) error }
+func init() { read() }
+func read() { _ = db.Exec(nil, "select label from entries") }
+`,
+	}); err != nil {
+		return nil, err
+	}
+	return loadFixtureProgram(root, ".", "./execution", "./captured", "./accounting", "./entry")
+})
+
+func thinProgram(t *testing.T) *Program {
+	t.Helper()
+	program, err := thinFixture()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return program
+}
+
 func TestAnalyzeUnvisitedExecutionAndUnknownSQL(t *testing.T) {
-	root, err := filepath.Abs("testdata/thin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	inputs, err := ComputeInputs(root, "0123456789abcdef0123456789abcdef01234567", BuildSelection{GOOS: "linux", GOARCH: "amd64"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	program, err := Load(context.Background(), root, inputs, "./...")
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifest, err := Analyze(program)
+	manifest, err := Analyze(thinProgram(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,53 +88,43 @@ func TestAnalyzeUnvisitedExecutionAndUnknownSQL(t *testing.T) {
 			if site.Location.File != "queries.go" || site.Location.Line == 0 {
 				t.Errorf("location = %+v, want queries.go and a source line", site.Location)
 			}
-			if name == "unvisited" {
-				want := []Dependency{{Table: "records", Columns: []string{"id", "owner_id"}}}
-				if !reflect.DeepEqual(site.Dependencies, want) {
-					t.Errorf("dependencies = %+v, want %+v", site.Dependencies, want)
+			if len(site.Unknown) == 0 {
+				t.Errorf("%s has no explicit unknown for arbitrary Executor: %+v", name, site)
+			}
+			switch name {
+			case "unvisited":
+				want := "SELECT id FROM public.records WHERE owner_id = $1"
+				if !slices.Contains(site.Statements, want) {
+					t.Errorf("statements = %v, want %q", site.Statements, want)
 				}
-				if len(site.Unknown) == 0 {
-					t.Errorf("unresolved receiver has no effective-execution obligation: %+v", site)
+			case "dynamic":
+				if !strings.Contains(strings.Join(site.Unknown, "\n"), "parameter query") {
+					t.Errorf("dynamic SQL lost its parameter witness: %v", site.Unknown)
 				}
-			} else if len(site.Unknown) == 0 {
-				t.Errorf("%s SQL has no explicit unknown: %+v", name, site)
-			} else if name == "forward" && !strings.Contains(strings.Join(site.Unknown, "\n"), "parameter query") {
-				t.Errorf("forwarded SQL loses its parameter witness: %v", site.Unknown)
+			case "explain":
+				want := "EXPLAIN SELECT id FROM records"
+				if !slices.Contains(site.Statements, want) {
+					t.Errorf("statements = %v, want %q", site.Statements, want)
+				}
+			case "forward":
+				want := "SELECT id FROM records"
+				if !slices.Contains(site.Statements, want) {
+					t.Errorf("forwarded SQL lost caller statement %q: statements=%v unknown=%v", want, site.Statements, site.Unknown)
+				}
 			}
 		})
 	}
 }
 
 func TestAnalyzeFollowsImportedInitializer(t *testing.T) {
-	root := writeFixtureModule(t, map[string]string{
-		"go.mod": "module example.com/older\n\ngo 1.27\n",
-		"entry/entry.go": `package entry
-import _ "example.com/older/dependency"
-`,
-		"dependency/read.go": `package dependency
-import "context"
-var db interface { Exec(context.Context, string, ...any) error }
-func init() { read() }
-func read() { _ = db.Exec(nil, "select label from entries") }
-`,
-	})
-	inputs, err := ComputeInputs(root, sampleRevision, BuildSelection{GOOS: "linux", GOARCH: "amd64", Patterns: []string{"./entry"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	program, err := Load(context.Background(), root, inputs, "./entry")
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifest, err := Analyze(program)
+	manifest, err := Analyze(thinProgram(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, site := range manifest.Sites {
 		if strings.HasSuffix(site.Location.Function, "dependency.read") {
-			want := []Dependency{{Table: "entries", Columns: []string{"label"}}}
-			if !reflect.DeepEqual(site.Dependencies, want) {
-				t.Fatalf("imported execution dependencies = %+v; want %+v", site.Dependencies, want)
+			if !slices.Contains(site.Statements, "select label from entries") {
+				t.Fatalf("imported execution statements = %+v; want select label from entries", site.Statements)
 			}
 			return
 		}

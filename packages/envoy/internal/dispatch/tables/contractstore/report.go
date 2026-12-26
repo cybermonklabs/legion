@@ -9,7 +9,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"testing/fstest"
+
+	"github.com/sjawhar/envoy/internal/dispatch/tables/contractsource"
 )
 
 // Report keeps the base shape beside each contraction so checks can distinguish a column added by
@@ -47,9 +48,16 @@ func (c Change) Target() string {
 	return c.Table + "." + c.Column
 }
 
+// Source pairs a compiler-free artifact with its original verified source input.
+type Source struct {
+	Artifact contractsource.Artifact
+	Files    fs.FS
+}
+
 // CheckReport judges each contraction against the pinned previous release and the change base.
 // A table or column absent from the base was created by this change and needs no older build.
-func CheckReport(report Report, pinned Snapshot, baseFiles, pinnedFiles fs.FS) ([]string, error) {
+// A nil base means there was no change base, not that an applicable base artifact went missing.
+func CheckReport(report Report, pinned Snapshot, base, previous *Source) ([]string, error) {
 	var refused []string
 	var relevant []Change
 	for _, m := range report.Migrations {
@@ -82,65 +90,111 @@ func CheckReport(report Report, pinned Snapshot, baseFiles, pinnedFiles fs.FS) (
 			refused = append(refused, fmt.Sprintf("%s in %s still uses %s (%s); ship a release without that use first", use.Source, schema.label, use.Change.Target(), use.Change.Kind))
 		}
 	}
+	if previous == nil {
+		return nil, fmt.Errorf("the pinned previous release has no verified execution summary")
+	}
 	for _, tree := range []struct {
-		label string
-		files fs.FS
+		label  string
+		source *Source
 	}{
-		{"the pinned previous release", pinnedFiles},
-		{"the change base", baseFiles},
+		{"the pinned previous release", previous},
+		{"the change base", base},
 	} {
-		if tree.files == nil {
+		if tree.source == nil {
 			continue
 		}
-		uses, err := SourceUses(tree.files, relevant)
+		uses, err := ArtifactUses(tree.source.Artifact, relevant)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", tree.label, err)
 		}
-		for _, use := range uses {
+		if tree.source.Files == nil {
+			return nil, fmt.Errorf("read %s: original historical source input is missing", tree.label)
+		}
+		producers, err := ProducerUses(tree.source.Files, relevant)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", tree.label, err)
+		}
+		for _, use := range append(uses, producers...) {
 			refused = append(refused, fmt.Sprintf("%s in %s still uses %s (%s); ship a release without that use first", use.Source, tree.label, use.Change.Target(), use.Change.Kind))
 		}
 	}
 	return refused, nil
 }
 
-// ReadTarSources loads non-test Go and SQL files under packages/envoy from a tar archive, whose
-// names may start with ./ as those of change_base's files.tar do.
-func ReadTarSources(archivePath string) (fstest.MapFS, error) {
+// ExtractTarSources retains every source kind in a historical archive, except inputs excluded by
+// both generation and comparison. It refuses links and paths that leave the source tree.
+func ExtractTarSources(archivePath, dir string) error {
 	file, err := os.Open(archivePath)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer file.Close()
-	result := fstest.MapFS{}
 	reader := tar.NewReader(file)
+	seen := map[string]bool{}
 	for {
 		header, err := reader.Next()
 		if err == io.EOF {
-			break
+			return nil
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if header.Typeflag != tar.TypeReg {
+		if header.Typeflag == tar.TypeXGlobalHeader || header.Typeflag == tar.TypeXHeader {
 			continue
 		}
-		name := strings.TrimPrefix(path.Clean(header.Name), "./")
-		if !strings.HasPrefix(name, "packages/envoy/") {
+		name := path.Clean(header.Name)
+		if name == "." && header.Typeflag == tar.TypeDir {
 			continue
 		}
-		if !strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, ".sql") {
+		if !fs.ValidPath(name) || strings.Contains(name, "\\") {
+			return fmt.Errorf("invalid historical source archive path %q", header.Name)
+		}
+		if contractsource.Excluded(name) {
 			continue
 		}
-		if strings.HasSuffix(name, "_test.go") || strings.Contains(name, "/testdata/") || strings.HasPrefix(name, "packages/envoy/infra/") {
+		out := filepath.Join(dir, filepath.FromSlash(name))
+		if header.Typeflag == tar.TypeDir {
+			if err := os.MkdirAll(out, 0o755); err != nil {
+				return err
+			}
 			continue
 		}
-		data, err := io.ReadAll(reader)
-		if err != nil {
-			return nil, err
+		if seen[name] {
+			return fmt.Errorf("duplicate historical source archive path %q", name)
 		}
-		result[name] = &fstest.MapFile{Data: data}
+		seen[name] = true
+		for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
+			info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(parent)))
+			if err == nil && info.Mode()&fs.ModeSymlink != 0 {
+				return fmt.Errorf("historical source archive writes through a link: %s", name)
+			}
+			if err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+			return err
+		}
+		switch header.Typeflag {
+		case tar.TypeReg, tar.TypeRegA:
+			data, err := io.ReadAll(reader)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(out, data, 0o644); err != nil {
+				return err
+			}
+		case tar.TypeSymlink:
+			if path.IsAbs(header.Linkname) || !fs.ValidPath(path.Join(path.Dir(name), header.Linkname)) {
+				return fmt.Errorf("historical source archive link escapes the source tree: %s", name)
+			}
+			if err := os.Symlink(header.Linkname, out); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unsupported historical source archive member %q", name)
+		}
 	}
-	return result, nil
 }
 
 // ExtractTarMigrations writes Dispatch's migration files from a release source archive into dir.

@@ -1,0 +1,50 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "contractsource",
+    srcs = [
+        "analyze.go",
+        "coverage.go",
+        "effects.go",
+        "flow.go",
+        "identity.go",
+        "inventory.go",
+        "load.go",
+        "source.go",
+        "summary.go",
+        "types.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/tables/contractsource",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/tables",
+        "//packages/envoy/internal/dispatch/tables/sqlsites",
+        "@org_golang_x_tools//go/packages",
+        "@org_golang_x_tools//go/ssa",
+        "@org_golang_x_tools//go/ssa/ssautil",
+        "@org_golang_x_tools//go/types/typeutil",
+    ],
+)
+
+go_test(
+    name = "contractsource_test",
+    size = "small",  # keep
+    srcs = [
+        "address_test.go",
+        "analyze_test.go",
+        "assignment_test.go",
+        "execution_test.go",
+        "inventory_test.go",
+        "load_test.go",
+        "semantic_test.go",
+        "summary_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":contractsource"],
+    tools = ["go_stdlib"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/tables/sqlsites",
+        "@org_golang_x_tools//go/packages",
+        "@org_golang_x_tools//go/ssa",
+    ],
+)

@@ -4,6 +4,7 @@ load("@rules_oci//oci:defs.bzl", "oci_image", "oci_load")  # keep
 load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files")  # keep
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
+load("//bazel:dispatch_contract.bzl", "dispatch_contract_base_summary", "dispatch_contract_release_summary")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
@@ -448,6 +449,24 @@ sh_binary(
 )
 
 # keep
+dispatch_contract_base_summary(
+    name = "contract_base_summary",
+    testonly = True,
+    base = "@dispatch_contract_base//:base",
+    generator = "//packages/envoy/internal/dispatch/tables/cmd/contractcheck",
+    proxy = "@pmdoc_base_proxy//:proxy",
+)
+
+# keep
+dispatch_contract_release_summary(
+    name = "contract_previous_summary",
+    testonly = True,
+    commit = PINS["PREVIOUS_RELEASE_COMMIT"],
+    generator = "//packages/envoy/internal/dispatch/tables/cmd/contractcheck",
+    source = "@dispatch_previous_release_source//:release",
+)
+
+# keep
 with_tools_test(
     name = "contract_migrations",
     size = "small",
@@ -463,8 +482,20 @@ with_tools_test(
         "$${TEST_SRCDIR}/$(rlocationpath @dispatch_contract_base//:base)",
         "--pinned-source",
         "$${TEST_SRCDIR}/$(rlocationpath @dispatch_previous_release_source//:source.tar)",
+        "--base-summary",
+        "$${TEST_SRCDIR}/$(rlocationpath :contract_base_summary)/summary.json",
+        "--base-coverage",
+        "$${TEST_SRCDIR}/$(rlocationpath :contract_base_summary)/coverage.json",
+        "--pinned-summary",
+        "$${TEST_SRCDIR}/$(rlocationpath :contract_previous_summary)/summary.json",
+        "--pinned-coverage",
+        "$${TEST_SRCDIR}/$(rlocationpath :contract_previous_summary)/coverage.json",
+        "--pinned-revision",
+        PINS["PREVIOUS_RELEASE_COMMIT"],
     ],
     data = [
+        ":contract_base_summary",
+        ":contract_previous_summary",
         "//:bazel_pins",
         "//packages/envoy/internal/dispatch/tables/cmd/contractcheck",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -41,34 +40,11 @@ func ComputeInputs(root, revision string, build BuildSelection) (Inputs, error) 
 	if build.GOOS == "" || build.GOARCH == "" {
 		return Inputs{}, errors.New("build selection names no GOOS or no GOARCH")
 	}
-	source, dependencies := sha256.New(), sha256.New()
-	err = filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return err
-		}
-		name, err := filepath.Rel(root, file)
-		if err != nil {
-			return err
-		}
-		name = filepath.ToSlash(name)
-		if !entry.Type().IsRegular() {
-			return fmt.Errorf("%s is not a regular file, so its content is not bound to the revision", name)
-		}
-		data, err := os.ReadFile(file)
-		if err != nil {
-			return err
-		}
-		digest := source
-		if moduleFiles[name] {
-			digest = dependencies
-		}
-		sum := sha256.Sum256(data)
-		fmt.Fprintf(digest, "%q %x\n", name, sum)
-		return nil
-	})
+	files, err := RepositoryFiles(os.DirFS(root))
 	if err != nil {
 		return Inputs{}, fmt.Errorf("read the tree of %s: %w", revision, err)
 	}
+	inputs.SourceDigest, inputs.DependencyDigest = sourceDigests(files)
 	toolchainEnv, toolchainDigest, err := readToolchain(context.Background(), root, build)
 	if err != nil {
 		return Inputs{}, err
@@ -92,8 +68,7 @@ func ComputeInputs(root, revision string, build BuildSelection) (Inputs, error) 
 		return Inputs{}, err
 	}
 	selection := sha256.Sum256(encoded)
-	inputs.SourceDigest = hex.EncodeToString(source.Sum(nil))
-	inputs.DependencyDigest = hex.EncodeToString(dependencies.Sum(nil))
+	inputs.SourceDigest, inputs.DependencyDigest = sourceDigests(files)
 	inputs.BuildDigest = hex.EncodeToString(selection[:])
 	return inputs, nil
 }

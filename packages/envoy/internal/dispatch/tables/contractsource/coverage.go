@@ -6,6 +6,8 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -20,8 +22,12 @@ import (
 
 // InventoryCoverage is the independently expected source execution account.
 type InventoryCoverage struct {
-	Inputs  Inputs           `json:"inputs"`
-	Entries []InventoryEntry `json:"entries"`
+	Inputs          Inputs            `json:"inputs"`
+	Entries         []InventoryEntry  `json:"entries"`
+	API             string            `json:"api"`
+	SummaryDigest   string            `json:"summary_digest,omitempty"`
+	RepositoryFiles map[string]string `json:"repository_files"`
+	Packages        []string          `json:"packages"`
 }
 
 type inventorySyntax struct {
@@ -40,6 +46,16 @@ func ExpectedCoverage(program *Program) (InventoryCoverage, error) {
 		return result, err
 	}
 	result.Inputs = program.Inputs
+	result.API = APIIdentity()
+	result.RepositoryFiles, err = RepositoryFiles(os.DirFS(program.Root))
+	if err != nil {
+		return result, err
+	}
+	operational, err := operationalPackages(program)
+	if err != nil {
+		return result, err
+	}
+	result.Packages = slices.Sorted(maps.Keys(operational))
 	seen := make(map[InventoryKey]bool)
 	for _, pkg := range pkgs {
 		if pkg.Types == types.Unsafe {
@@ -290,6 +306,9 @@ func newInventorySyntax(program *Program, pkg *packages.Package) (*inventorySynt
 		}
 		compiled[name] = true
 	}
+	if len(compiled) == 0 && len(pkg.GoFiles) == 0 && len(pkg.Syntax) == 0 {
+		return x, nil
+	}
 	if len(compiled) == 0 || len(pkg.Syntax) == 0 {
 		return nil, fmt.Errorf("inventory: source package %s has no selected syntax", pkg.PkgPath)
 	}
@@ -539,6 +558,17 @@ func (x *inventorySyntax) functionValue(expr ast.Expr) (InventoryEntry, bool, er
 	if x.reference(expr) != expr {
 		return InventoryEntry{}, false, nil
 	}
+	child, parent := expr, x.parents[expr]
+	for {
+		paren, ok := parent.(*ast.ParenExpr)
+		if !ok {
+			break
+		}
+		child, parent = paren, x.parents[paren]
+	}
+	if assignment, ok := parent.(*ast.AssignStmt); ok && slices.Contains(assignment.Lhs, child) {
+		return InventoryEntry{}, false, nil
+	}
 	tv, present := x.pkg.TypesInfo.Types[expr]
 	if !present {
 		switch expr := expr.(type) {
@@ -555,18 +585,7 @@ func (x *inventorySyntax) functionValue(expr ast.Expr) (InventoryEntry, bool, er
 	if !present || tv.IsType() || tv.IsBuiltin() || inventorySignature(tv.Type) == nil {
 		return InventoryEntry{}, false, nil
 	}
-	child, parent := expr, x.parents[expr]
-	for {
-		paren, ok := parent.(*ast.ParenExpr)
-		if !ok {
-			break
-		}
-		child, parent = paren, x.parents[paren]
-	}
 	if call, ok := parent.(*ast.CallExpr); ok && x.reference(call.Fun) == expr {
-		return InventoryEntry{}, false, nil
-	}
-	if assignment, ok := parent.(*ast.AssignStmt); ok && slices.Contains(assignment.Lhs, child) {
 		return InventoryEntry{}, false, nil
 	}
 	kind := InventoryFunctionValue

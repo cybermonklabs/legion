@@ -14,10 +14,20 @@ func TestInventoryDistinguishesCallableStoresFromReads(t *testing.T) {
 type holder struct { Run func() }
 
 func assign(h *holder, queue []func(), index func() int, makeHolder func() *holder) func() {
+	var release func()
+	release = nil
+	(release) = h.Run
+	release, h.Run = h.Run, release
+	_ = release
 	h.Run = nil
 	queue[index()] = nil
 	makeHolder().Run = nil
 	return h.Run
+}
+func reassign(release func(error) error, acquire func() (func(error) error, error)) func(error) error {
+	release, err := acquire()
+	_ = err
+	return release
 }
 `,
 	})

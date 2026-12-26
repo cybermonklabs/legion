@@ -36,7 +36,7 @@ func buildEnv(build BuildSelection) []string {
 // compile it.
 func readToolchain(ctx context.Context, root string, build BuildSelection) (map[string]string, string, error) {
 	command := exec.CommandContext(ctx, "go", append([]string{"env", "-json"}, toolchainKeys...)...)
-	command.Dir = root
+	command.Dir = ModuleRoot(root)
 	command.Env = buildEnv(build)
 	output, err := command.Output()
 	if err != nil {
@@ -91,7 +91,7 @@ func fileDigest(name string) (string, error) {
 func loadPackages(ctx context.Context, root string, build BuildSelection, mode packages.LoadMode) ([]*packages.Package, error) {
 	loaded, err := packages.Load(&packages.Config{
 		Context:    ctx,
-		Dir:        root,
+		Dir:        ModuleRoot(root),
 		BuildFlags: []string{"-mod=readonly", "-tags=" + strings.Join(build.Tags, ",")},
 		Env:        buildEnv(build),
 		Mode:       mode,

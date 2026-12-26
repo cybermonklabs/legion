@@ -5,7 +5,10 @@ go_library(
     srcs = ["main.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/tables/cmd/contractcheck",
     visibility = ["//visibility:private"],
-    deps = ["//packages/envoy/internal/dispatch/tables/contractstore"],
+    deps = [
+        "//packages/envoy/internal/dispatch/tables/contractsource",
+        "//packages/envoy/internal/dispatch/tables/contractstore",
+    ],
 )
 
 go_binary(

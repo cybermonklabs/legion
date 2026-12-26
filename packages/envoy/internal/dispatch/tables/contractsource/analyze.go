@@ -1,235 +1,630 @@
 package contractsource
 
 import (
-	"cmp"
 	"fmt"
 	"go/token"
 	"go/types"
-	"path/filepath"
+	"maps"
+	"os"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables/sqlsites"
-	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/ssa"
 )
 
+type executionCall struct {
+	object   *types.Func
+	receiver ssa.Value
+	args     []ssa.Value
+	argument sqlsites.ExecutionArgument
+}
+
 type analyzer struct {
-	program   *Program
-	model     primitiveModel
-	manifest  Manifest
-	functions map[*ssa.Function]bool
-	queue     []*ssa.Function
+	program     *Program
+	flow        *valueFlow
+	manifest    Manifest
+	operational map[string]bool
+	boundary    string
 }
 
-func newAnalyzer(program *Program) *analyzer {
-	return &analyzer{
-		program:   program,
-		model:     newPrimitiveModel(program),
-		manifest:  Manifest{Inputs: program.Inputs},
-		functions: make(map[*ssa.Function]bool),
-	}
-}
-
-// Analyze records fixed execution dependencies and preserves unresolved execution paths.
+// Analyze records each SQL-capable execution of the selected operational code, unvisited code
+// included. It accounts for every inventory entry and judges only those that can execute SQL.
 func Analyze(program *Program) (Manifest, error) {
-	if program == nil || program.SSA == nil || program.SSA.Fset == nil {
+	if program == nil || program.SSA == nil {
 		return Manifest{}, fmt.Errorf("analyze: a loaded SSA program is required")
 	}
 	inventory, err := BuildInventory(program)
 	if err != nil {
-		return Manifest{}, fmt.Errorf("execution inventory: %w", err)
+		return Manifest{}, err
 	}
-	if err := VerifyInventory(program, inventory); err != nil {
-		return Manifest{}, fmt.Errorf("execution inventory coverage: %w", err)
+	operational, err := operationalPackages(program)
+	if err != nil {
+		return Manifest{}, err
 	}
-	a := newAnalyzer(program)
+	files, err := RepositoryFiles(os.DirFS(program.Root))
+	if err != nil {
+		return Manifest{}, err
+	}
+	flow, err := newValueFlow(program, inventory)
+	if err != nil {
+		return Manifest{}, err
+	}
+	a := &analyzer{program: program, flow: flow, operational: operational, boundary: driverBoundary(program)}
+	a.manifest = Manifest{Inputs: program.Inputs, API: APIIdentity(), Files: maps.Clone(program.SourceFiles), RepositoryFiles: files}
+	a.callbacks()
 	for _, entry := range inventory.Entries {
-		if entry.Unmapped {
-			a.manifest.Unknown = append(a.manifest.Unknown, fmt.Sprintf("%s:%d-%d (%s): source execution has no compiler instruction mapping", entry.Key.Source, entry.Key.Start, entry.Key.End, entry.Key.Lexical))
-		}
-		if entry.Key.Kind == InventoryFunctionAddress {
-			pos := entry.Function.Pos()
-			if len(entry.Instructions) != 0 {
-				pos = entry.Instructions[0].Pos()
-			}
-			a.unknown(entry.Function, pos, "callable address alias and escape effects are unresolved")
+		a.manifest.Accounting = append(a.manifest.Accounting, entry.Key)
+		if a.selected(entry) {
+			a.entry(entry)
 		}
 	}
-	packages.Visit(program.SourcePackages, nil, func(pkg *packages.Package) {
-		a.manifest.Packages = append(a.manifest.Packages, pkg.PkgPath)
-		for _, file := range pkg.CompiledGoFiles {
-			a.manifest.Sources = append(a.manifest.Sources, a.source(file))
-		}
-		for _, file := range pkg.EmbedFiles {
-			a.manifest.Sources = append(a.manifest.Sources, a.source(file))
-		}
-	})
-	for _, fn := range inventory.Functions {
-		a.function(fn)
+	for pkg := range operational {
+		a.manifest.Packages = append(a.manifest.Packages, pkg)
 	}
-	if len(a.manifest.Packages) == 0 {
-		a.manifest.Unknown = append(a.manifest.Unknown, "no source packages were analyzed")
+	for source := range program.SourceFiles {
+		a.manifest.Sources = append(a.manifest.Sources, source)
 	}
-	a.drain()
 	a.manifest.Packages = sortedUnique(a.manifest.Packages)
 	a.manifest.Sources = sortedUnique(a.manifest.Sources)
 	a.manifest.Unknown = sortedUnique(a.manifest.Unknown)
-	slices.SortFunc(a.manifest.Sites, func(x, y Site) int {
-		if c := compareLocations(x.Location, y.Location); c != 0 {
-			return c
-		}
-		return strings.Compare(strings.Join(x.Unknown, "\n"), strings.Join(y.Unknown, "\n"))
-	})
-	slices.SortFunc(a.manifest.Effects, func(x, y PrimitiveEffect) int {
-		if c := compareLocations(x.Location, y.Location); c != 0 {
-			return c
-		}
-		return strings.Compare(fmt.Sprint(x.Function, x.Callbacks), fmt.Sprint(y.Function, y.Callbacks))
-	})
 	return a.manifest, nil
 }
 
-func compareLocations(x, y Location) int {
-	if c := strings.Compare(x.File, y.File); c != 0 {
-		return c
+func (a *analyzer) entry(entry InventoryEntry) {
+	var calls []executionCall
+	for _, instruction := range entry.Instructions {
+		if call, ok := instruction.(ssa.CallInstruction); ok {
+			calls = append(calls, a.executions(call.Common())...)
+		}
 	}
-	if c := cmp.Compare(x.Line, y.Line); c != 0 {
-		return c
-	}
-	return strings.Compare(x.Function, y.Function)
-}
-
-func (a *analyzer) drain() {
-	for index := 0; index < len(a.queue); index++ {
-		a.scan(a.queue[index])
-	}
-}
-
-func (a *analyzer) function(fn *ssa.Function) {
-	if fn == nil || a.functions[fn] {
+	boundary := a.rawBoundary(entry)
+	if entry.Execution == nil && len(calls) == 0 && boundary == "" {
 		return
 	}
-	a.functions[fn] = true
-	a.queue = append(a.queue, fn)
-	for _, child := range fn.AnonFuncs {
-		a.function(child)
+	a.manifest.Executions = append(a.manifest.Executions, entry.Key)
+	site := Site{Key: entry.Key, Location: a.location(entry)}
+	if boundary != "" {
+		site.Unknown = append(site.Unknown, boundary)
+	}
+	if entry.Execution != nil {
+		switch {
+		case entry.Unmapped:
+			site.Unknown = append(site.Unknown, "typed execution has no compiler instruction mapping")
+		case entry.Key.Kind == InventoryFunctionAddress:
+			site.Unknown = append(site.Unknown, "SQL-capable callable address has unresolved alias and escape effects")
+		case entry.Key.Kind != InventoryCall:
+			if !a.functionValueCalled(entry) {
+				site.Unknown = append(site.Unknown, "SQL-capable function value has an unresolved caller or escape")
+			}
+		case len(calls) == 0:
+			site.Unknown = append(site.Unknown, "SQL-capable call has an unresolved target")
+		}
+	}
+	for _, call := range calls {
+		a.summarize(&site, call)
+	}
+	site.Statements = sortedUnique(site.Statements)
+	site.Unknown = sortedUnique(site.Unknown)
+	a.manifest.Sites = append(a.manifest.Sites, site)
+}
+
+func (a *analyzer) selected(entry InventoryEntry) bool {
+	return judged(entry.Key, a.operational)
+}
+
+func (a *analyzer) location(entry InventoryEntry) Location {
+	var pos token.Pos
+	function := entry.Key.Package + "." + entry.Key.Declaration.Name
+	if entry.Function != nil {
+		pos, function = entry.Function.Pos(), entry.Function.String()
+	}
+	if len(entry.Instructions) != 0 && entry.Instructions[0].Pos().IsValid() {
+		pos = entry.Instructions[0].Pos()
+	}
+	line := 0
+	if pos.IsValid() {
+		line = a.program.SSA.Fset.PositionFor(pos, false).Line
+	}
+	return Location{File: strings.TrimPrefix(entry.Key.Source, "root/"), Line: line, Function: function}
+}
+
+// executions resolves a call to the typed database operations it can perform, including
+// operations reached through method values.
+func (a *analyzer) executions(common *ssa.CallCommon) []executionCall {
+	if common.IsInvoke() {
+		argument, watched := sqlsites.Execution(common.Method, common.Value.Type())
+		if watched {
+			return []executionCall{{object: common.Method, receiver: common.Value, args: common.Args, argument: argument}}
+		}
+		return nil
+	}
+	targets, known := a.flow.callees(common.Value, map[ssa.Value]bool{})
+	if !known {
+		return nil
+	}
+	var result []executionCall
+	for _, target := range targets {
+		obj, ok := target.function.Object().(*types.Func)
+		if !ok {
+			continue
+		}
+		argument, watched := sqlsites.Execution(obj, nil)
+		if !watched {
+			continue
+		}
+		args := common.Args
+		var receiver ssa.Value
+		if obj.Signature().Recv() != nil {
+			if len(target.bindings) != 0 {
+				receiver = target.bindings[0]
+			} else if len(args) != 0 {
+				receiver, args = args[0], args[1:]
+			}
+		}
+		result = append(result, executionCall{object: obj, receiver: receiver, args: args, argument: argument})
+	}
+	return result
+}
+
+func (a *analyzer) functionValueCalled(entry InventoryEntry) bool {
+	for _, instruction := range entry.Instructions {
+		debug, ok := instruction.(*ssa.DebugRef)
+		if !ok || debug.IsAddr {
+			continue
+		}
+		if called, ok := a.flow.valueOnlyCalled(debug.X, map[ssa.Value]bool{}); ok && called {
+			return true
+		}
+	}
+	return false
+}
+
+// delegates reports an application method or function that is itself a typed execution: each of
+// its callers is a site of its own.
+func (a *analyzer) delegates(obj *types.Func) bool {
+	if obj == nil || obj.Pkg() == nil || !a.flow.application[obj.Pkg().Path()] {
+		return false
+	}
+	if _, watched := sqlsites.Execution(obj, nil); !watched {
+		return false
+	}
+	fn := a.program.SSA.FuncValue(obj)
+	return fn != nil && len(fn.Blocks) != 0
+}
+
+// forwarded reports an argument a delegating wrapper passes through unchanged.
+func (a *analyzer) forwarded(value ssa.Value) bool {
+	parameter, ok := value.(*ssa.Parameter)
+	if !ok {
+		return false
+	}
+	obj, ok := parameter.Parent().Object().(*types.Func)
+	if !ok || !a.delegates(obj) {
+		return false
+	}
+	argument, _ := sqlsites.Execution(obj, nil)
+	index := slices.Index(parameter.Parent().Params, parameter)
+	if obj.Signature().Recv() != nil {
+		index--
+	}
+	return index == argument.Index
+}
+
+// driverReceiver establishes positive provenance for an interface receiver: every value it can
+// hold is a driver handle or a delegating wrapper.
+func (a *analyzer) driverReceiver(value ssa.Value, method string, seen map[ssa.Value]bool) bool {
+	if value == nil || seen[value] {
+		return false
+	}
+	seen[value] = true
+	defer delete(seen, value)
+	if _, iface := value.Type().Underlying().(*types.Interface); !iface {
+		if pkg, _ := typeIdentity(value.Type()); apiPackage(pkg) {
+			return true
+		}
+		if obj, _, _ := types.LookupFieldOrMethod(value.Type(), false, nil, method); obj != nil {
+			fn, ok := obj.(*types.Func)
+			return ok && a.delegates(fn)
+		}
+		return false
+	}
+	sources, known := a.flow.sources(value)
+	if !known || len(sources) == 0 {
+		pkg, _ := typeIdentity(value.Type())
+		return apiPackage(pkg)
+	}
+	for _, source := range sources {
+		if !a.driverReceiver(source, method, seen) {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *analyzer) summarize(site *Site, call executionCall) {
+	id := functionIdentity(call.object)
+	switch {
+	case apiPackage(id.Package):
+		if a.boundary != "" {
+			site.Unknown = append(site.Unknown, a.boundary)
+		}
+	case !a.delegates(call.object) && !a.driverReceiver(call.receiver, id.Name, map[ssa.Value]bool{}):
+		site.Unknown = append(site.Unknown, "effective SQL receiver implementation is unresolved: "+call.object.FullName())
+	}
+	if call.argument.Index < 0 || call.argument.Index >= len(call.args) {
+		site.Unknown = append(site.Unknown, "typed execution arguments do not match the compiler signature")
+		return
+	}
+	value := call.args[call.argument.Index]
+	batched := strings.HasSuffix(id.Receiver, ".Batch") || strings.HasSuffix(id.Receiver, ".WriteBatch")
+	switch call.argument.Kind {
+	case sqlsites.StatementArgument:
+		if a.forwarded(value) {
+			return
+		}
+		texts, known := a.flow.texts(value, map[ssa.Value]bool{})
+		if !known {
+			reason := "SQL argument is unresolved"
+			if param, ok := value.(*ssa.Parameter); ok {
+				reason += ": parameter " + param.Name()
+			}
+			site.Unknown = append(site.Unknown, reason)
+			return
+		}
+		rewritten, handled := a.options(site, call, value)
+		if handled {
+			texts = rewritten
+		}
+		for _, text := range texts {
+			if sqlText(text) {
+				site.Statements = append(site.Statements, text)
+			} else if !batched {
+				a.addPrepared(site, call.receiver, text)
+			} else if !a.batchSent(call.receiver) {
+				site.Unknown = append(site.Unknown, "prepared name queued on a batch with no resolved SendBatch: "+text)
+			}
+		}
+	case sqlsites.PreparedNameArgument:
+		if batched {
+			if !a.batchSent(call.receiver) {
+				site.Unknown = append(site.Unknown, "prepared name queued on a batch with no resolved ExecBatch")
+			}
+			return
+		}
+		names, known := a.flow.texts(value, map[ssa.Value]bool{})
+		if !known {
+			site.Unknown = append(site.Unknown, "prepared statement name is unresolved")
+			return
+		}
+		for _, name := range names {
+			a.addPrepared(site, call.receiver, name)
+		}
+	case sqlsites.BatchArgument:
+		a.batch(site, call.receiver, value)
+	case sqlsites.IdentifierArgument:
+		a.copyTarget(site, call, value)
+	default:
+		site.Unknown = append(site.Unknown, "prepared statement description ownership and SQL are unresolved")
 	}
 }
 
-func (a *analyzer) scan(fn *ssa.Function) {
-	if len(fn.Blocks) == 0 {
-		a.unknown(fn, fn.Pos(), "function body is unavailable")
-		return
+func (a *analyzer) batchSent(batchValue ssa.Value) bool {
+	batch, known := a.flow.identity(batchValue, map[ssa.Value]bool{})
+	if !known {
+		return false
 	}
-	var operands [16]*ssa.Value
-	for _, block := range fn.Blocks {
-		for _, instruction := range block.Instrs {
-			if _, debug := instruction.(*ssa.DebugRef); debug {
+	for _, instruction := range a.flow.calls {
+		for _, call := range a.executions(instruction.Common()) {
+			if call.argument.Kind != sqlsites.BatchArgument || call.argument.Index >= len(call.args) {
 				continue
 			}
-			var common *ssa.CallCommon
-			if call, ok := instruction.(ssa.CallInstruction); ok {
-				common = call.Common()
-				a.call(fn, instruction.Pos(), common)
-			}
-			for _, operand := range instruction.Operands(operands[:0]) {
-				if common != nil && operand == &common.Value {
-					continue
-				}
-				if target, ok := (*operand).(*ssa.Function); ok {
-					if obj, ok := target.Object().(*types.Func); ok {
-						if _, watched := sqlsites.Execution(obj, nil); watched {
-							a.unknown(fn, instruction.Pos(), "execution function used as a value: "+obj.FullName()+"; alias and callback targets are unresolved")
-						}
-					}
-				}
+			sent, ok := a.flow.identity(call.args[call.argument.Index], map[ssa.Value]bool{})
+			if ok && sent == batch {
+				return true
 			}
 		}
 	}
+	return false
 }
 
-func (a *analyzer) call(fn *ssa.Function, pos token.Pos, common *ssa.CallCommon) {
-	if _, builtin := common.Value.(*ssa.Builtin); builtin {
+// batch resolves the names a batch queues on the sending session. Its queued SQL is recorded at
+// each queue call, so only the batch's origin and names are judged here.
+func (a *analyzer) batch(site *Site, session, value ssa.Value) {
+	batch, known := a.flow.identity(value, map[ssa.Value]bool{})
+	if _, allocated := batch.(*ssa.Alloc); !known || !allocated {
+		site.Unknown = append(site.Unknown, "batch queue has no proved local origin")
 		return
 	}
-	var obj *types.Func
-	var recv types.Type
-	offset := 0
-	callee := common.StaticCallee()
-	if common.IsInvoke() {
-		obj, recv = common.Method, common.Value.Type()
-	} else if callee != nil {
-		obj, _ = callee.Object().(*types.Func)
-		if obj != nil && obj.Signature().Recv() != nil {
-			offset = len(common.Args) - obj.Signature().Params().Len()
-			recv = obj.Signature().Recv().Type()
-			if offset == 1 {
-				recv = common.Args[0].Type()
+	for _, instruction := range a.flow.calls {
+		for _, queued := range a.executions(instruction.Common()) {
+			receiver, known := a.flow.identity(queued.receiver, map[ssa.Value]bool{})
+			if !known || receiver != batch || queued.argument.Index >= len(queued.args) {
+				continue
 			}
-		}
-	}
-	argument, watched := sqlsites.Execution(obj, recv)
-	if !watched && obj != nil && recv != nil {
-		argument, watched = sqlsites.Execution(obj, nil)
-	}
-	if watched {
-		site := Site{Location: a.location(fn, pos)}
-		index := argument.Index + offset
-		if offset < 0 || offset > 1 || index < 0 || index >= len(common.Args) {
-			site.Unknown = []string{"typed execution arguments do not match the compiler method signature"}
-		} else {
-			switch argument.Kind {
-			case sqlsites.StatementArgument:
-				if text, ok := constantSQL(common.Args[index]); ok {
-					site.Dependencies, site.Unknown = sqlDependencies(text)
+			texts, known := a.flow.texts(queued.args[queued.argument.Index], map[ssa.Value]bool{})
+			if !known {
+				site.Unknown = append(site.Unknown, "queued SQL or prepared name is unresolved")
+				continue
+			}
+			if queued.argument.Kind == sqlsites.StatementArgument {
+				if rewritten, handled := a.options(site, queued, queued.args[queued.argument.Index]); handled {
+					texts = rewritten
+				}
+			}
+			for _, text := range texts {
+				if queued.argument.Kind == sqlsites.PreparedNameArgument || !sqlText(text) {
+					a.addPrepared(site, session, text)
 				} else {
-					site.Unknown = []string{"SQL argument is unresolved: " + common.Args[index].String()}
+					site.Statements = append(site.Statements, text)
 				}
-			case sqlsites.IdentifierArgument:
-				site.Unknown = []string{"identifier execution requires unresolved aggregate and alias facts"}
-			case sqlsites.BatchArgument:
-				site.Unknown = []string{"batch execution requires unresolved queue identity and callback facts"}
-			default:
-				site.Unknown = []string{"execution argument kind is unsupported"}
 			}
 		}
-		if common.IsInvoke() {
-			site.Unknown = append(site.Unknown, "effective SQL is unresolved: the receiver implementation and its query transformations are unproved")
+	}
+}
+
+func (a *analyzer) copyTarget(site *Site, call executionCall, value ssa.Value) {
+	parts, known := a.strings(value)
+	if !known || len(parts) < 1 || len(parts) > 2 {
+		site.Unknown = append(site.Unknown, "copy target identifier is unresolved")
+		return
+	}
+	dependency := Dependency{Table: strings.TrimPrefix(strings.Join(parts, "."), "public."), AllColumns: true}
+	if call.argument.Index+1 < len(call.args) {
+		if columns, known := a.strings(call.args[call.argument.Index+1]); known && len(columns) != 0 {
+			dependency.AllColumns, dependency.Columns = false, columns
+		}
+	}
+	site.Dependencies = append(site.Dependencies, dependency)
+}
+
+func (a *analyzer) strings(value ssa.Value) ([]string, bool) {
+	elements, known := a.flow.elements(value)
+	if !known {
+		return nil, false
+	}
+	var result []string
+	for _, element := range elements {
+		texts, known := a.flow.texts(element, map[ssa.Value]bool{})
+		if !known || len(texts) != 1 {
+			return nil, false
+		}
+		result = append(result, texts[0])
+	}
+	return result, true
+}
+
+// sqlText separates statements from names: a single word is a prepared name unless it is a
+// statement PostgreSQL accepts on its own.
+func sqlText(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n();") || strings.HasPrefix(trimmed, "--") {
+		return true
+	}
+	switch strings.ToLower(trimmed) {
+	case "begin", "commit", "rollback", "vacuum", "analyze", "checkpoint":
+		return true
+	}
+	return false
+}
+
+func (a *analyzer) addPrepared(site *Site, receiver ssa.Value, name string) {
+	identity, known := a.flow.identity(receiver, map[ssa.Value]bool{})
+	found := false
+	for _, instruction := range a.flow.calls {
+		for _, call := range a.executions(instruction.Common()) {
+			if call.object.Name() != "Prepare" && call.object.Name() != "SendPrepare" || call.argument.Index < 1 || call.argument.Index >= len(call.args) {
+				continue
+			}
+			other, ok := a.flow.identity(call.receiver, map[ssa.Value]bool{})
+			if !known || !ok || other != identity {
+				continue
+			}
+			names, ok := a.flow.texts(call.args[call.argument.Index-1], map[ssa.Value]bool{})
+			if !ok || !slices.Contains(names, name) {
+				continue
+			}
+			texts, ok := a.flow.texts(call.args[call.argument.Index], map[ssa.Value]bool{})
+			if !ok {
+				site.Unknown = append(site.Unknown, "prepared SQL is unresolved: "+name)
+			}
+			site.Statements = append(site.Statements, texts...)
+			found = true
+		}
+	}
+	if !found {
+		site.Unknown = append(site.Unknown, "prepared name has no SQL on the same session: "+name)
+	}
+}
+
+// options checks pgx variadic option arguments for QueryRewriter implementations. Known
+// application rewriters are resolved from their RewriteQuery returns; unresolved or third-party
+// rewriters refuse.
+func (a *analyzer) options(site *Site, call executionCall, sqlArg ssa.Value) ([]string, bool) {
+	id := functionIdentity(call.object)
+	if !apiPackage(id.Package) || id.Package == driverPath+"/pgconn" || !call.object.Signature().Variadic() || len(call.args) == 0 {
+		return nil, false
+	}
+	values, known := a.flow.elements(call.args[len(call.args)-1])
+	if !known {
+		site.Unknown = append(site.Unknown, "query options or rewriter are unresolved")
+		return nil, false
+	}
+	var rewritten []string
+	var active bool
+	for _, value := range values {
+		raw := value
+		if boxed, ok := raw.(*ssa.MakeInterface); ok {
+			raw = boxed.X
+		}
+		if pkg, name := typeIdentity(raw.Type()); pkg == driverPath && (name == "NamedArgs" || name == "StrictNamedArgs") {
+			continue
+		}
+		selection := types.NewMethodSet(raw.Type()).Lookup(nil, "RewriteQuery")
+		if selection != nil {
+			methodObj, _ := selection.Obj().(*types.Func)
+			texts, ok := a.rewrite(methodObj, raw, sqlArg)
+			if !ok {
+				site.Unknown = append(site.Unknown, "a QueryRewriter transforms this SQL: "+types.TypeString(raw.Type(), nil))
+				continue
+			}
+			active = true
+			rewritten = append(rewritten, texts...)
+			continue
+		}
+		if _, iface := raw.Type().Underlying().(*types.Interface); iface {
+			site.Unknown = append(site.Unknown, "a query argument may be an unresolved QueryRewriter")
+		}
+	}
+	return sortedUnique(rewritten), active
+}
+
+func (a *analyzer) rewrite(methodObj *types.Func, receiver, sqlArg ssa.Value) ([]string, bool) {
+	if methodObj == nil {
+		return nil, false
+	}
+	fn := a.program.SSA.FuncValue(methodObj)
+	if fn == nil || len(fn.Blocks) == 0 || !a.flow.isApplication(fn) || len(fn.Params) < 4 {
+		return nil, false
+	}
+	prevRecv, hadRecv := a.flow.bindings[fn.Params[0]]
+	prevSQL, hadSQL := a.flow.bindings[fn.Params[3]]
+	a.flow.bindings[fn.Params[0]] = []ssa.Value{receiver}
+	a.flow.bindings[fn.Params[3]] = []ssa.Value{sqlArg}
+	defer func() {
+		if hadRecv {
+			a.flow.bindings[fn.Params[0]] = prevRecv
 		} else {
-			site.Unknown = append(site.Unknown, "effective SQL is unresolved: driver callbacks, rewriting and prepared-session state are unproved")
+			delete(a.flow.bindings, fn.Params[0])
 		}
-		a.manifest.Sites = append(a.manifest.Sites, site)
-		return
+		if hadSQL {
+			a.flow.bindings[fn.Params[3]] = prevSQL
+		} else {
+			delete(a.flow.bindings, fn.Params[3])
+		}
+	}()
+	var result []string
+	for _, block := range fn.Blocks {
+		for _, instruction := range block.Instrs {
+			ret, ok := instruction.(*ssa.Return)
+			if !ok || len(ret.Results) == 0 {
+				continue
+			}
+			texts, known := a.flow.texts(ret.Results[0], map[ssa.Value]bool{})
+			if !known {
+				return nil, false
+			}
+			for _, text := range texts {
+				if strings.TrimSpace(text) != "" {
+					result = append(result, text)
+				}
+			}
+		}
 	}
-	if callee != nil {
-		if len(callee.Blocks) == 0 {
-			a.boundary(fn, pos, common, callee)
-			return
-		}
-		if callee.Origin() != nil && a.functions[callee.Origin()] || obj != nil && a.functions[a.program.SSA.FuncValue(obj)] {
-			return
-		}
-		a.function(callee)
-		return
-	}
-	a.unknown(fn, pos, "dynamic callee is unresolved: "+common.Value.String())
+	return sortedUnique(result), len(result) != 0
 }
 
-func (a *analyzer) source(file string) string {
-	if relative, err := filepath.Rel(a.program.Root, file); err == nil {
-		return filepath.ToSlash(relative)
+// rawBoundary reports protocol escapes past the typed API.
+func (a *analyzer) rawBoundary(entry InventoryEntry) string {
+	id := entry.Key.Target
+	if !apiPackage(id.Package) {
+		return ""
 	}
-	return filepath.ToSlash(file)
+	if id.Name == "Frontend" || id.Name == "Conn" && id.Package == driverPath+"/pgconn" && strings.HasSuffix(id.Receiver, ".PgConn") {
+		return "raw driver protocol access is unresolved: " + id.Name
+	}
+	return ""
 }
 
-func (a *analyzer) location(fn *ssa.Function, pos token.Pos) Location {
-	position := a.program.SSA.Fset.PositionFor(pos, false)
-	return Location{File: a.source(position.Filename), Line: position.Line, Function: fn.String()}
+// callbacks judges the functions registered on driver configuration. Their SQL is enumerated with
+// every other application call; this binds each connection parameter to the connections its
+// configuration opens, and refuses a callback or protocol hook whose SQL cannot be enumerated.
+func (a *analyzer) callbacks() {
+	for _, store := range a.flow.stores {
+		field, ok := store.Addr.(*ssa.FieldAddr)
+		if !ok {
+			continue
+		}
+		base, owner, name, ok := a.field(field)
+		if !ok || !apiPackage(owner) {
+			continue
+		}
+		if name == "BuildFrontend" {
+			targets, known := a.flow.callees(store.Val, map[ssa.Value]bool{})
+			isDefault := known && len(targets) == 1 && a.boundary == ""
+			if isDefault {
+				obj, ok := targets[0].function.Object().(*types.Func)
+				id := functionIdentity(obj)
+				isDefault = ok && id.Package == driverPath+"/pgproto3" && id.Name == "NewFrontend"
+			}
+			if !isDefault {
+				a.manifest.Unknown = append(a.manifest.Unknown, "a custom protocol frontend can change SQL")
+			}
+			continue
+		}
+		switch name {
+		case "AfterConnect", "ValidateConnect", "BeforeConnect", "PrepareConn", "BeforeAcquire", "AfterRelease", "BeforeClose":
+		default:
+			continue
+		}
+		if value, ok := store.Val.(*ssa.Const); ok && value.IsNil() {
+			continue
+		}
+		targets, known := a.flow.callees(store.Val, map[ssa.Value]bool{})
+		if !known || slices.ContainsFunc(targets, func(target callable) bool { return !a.flow.isApplication(target.function) }) {
+			a.manifest.Unknown = append(a.manifest.Unknown, "a registered connection callback is not application code: "+name)
+			continue
+		}
+		sessions := a.sessions(base)
+		for _, target := range targets {
+			for _, parameter := range target.function.Params {
+				if pkg, _ := typeIdentity(parameter.Type()); apiPackage(pkg) && len(sessions) != 0 {
+					a.flow.bindings[parameter] = append(a.flow.bindings[parameter], sessions...)
+				}
+			}
+		}
+	}
 }
 
-func (a *analyzer) unknown(fn *ssa.Function, pos token.Pos, reason string) {
-	a.manifest.Sites = append(a.manifest.Sites, Site{Location: a.location(fn, pos), Unknown: []string{reason}})
+// sessions lists the connections opened from one configuration.
+func (a *analyzer) sessions(config ssa.Value) []ssa.Value {
+	var result []ssa.Value
+	for _, instruction := range a.flow.calls {
+		call, ok := instruction.(*ssa.Call)
+		if !ok {
+			continue
+		}
+		if id, ok := driverCallee(call.Common()); !ok || id.Name != "ConnectConfig" || len(call.Common().Args) != 2 {
+			continue
+		}
+		if other, known := a.flow.identity(call.Common().Args[1], map[ssa.Value]bool{}); known && other == config {
+			result = append(result, call)
+		}
+	}
+	return result
+}
+
+// field names the configuration value and driver field that a field store writes.
+func (a *analyzer) field(field *ssa.FieldAddr) (ssa.Value, string, string, bool) {
+	pointer, ok := field.X.Type().Underlying().(*types.Pointer)
+	if !ok {
+		return nil, "", "", false
+	}
+	structure, ok := pointer.Elem().Underlying().(*types.Struct)
+	if !ok || field.Field >= structure.NumFields() {
+		return nil, "", "", false
+	}
+	owner, _ := typeIdentity(pointer.Elem())
+	var value ssa.Value = field.X
+	for {
+		outer, ok := value.(*ssa.FieldAddr)
+		if !ok {
+			break
+		}
+		value = outer.X
+	}
+	identity, known := a.flow.identity(value, map[ssa.Value]bool{})
+	return identity, owner, structure.Field(field.Field).Name(), known
 }
 
 func sortedUnique(values []string) []string {

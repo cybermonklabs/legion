@@ -50,7 +50,7 @@ func field(h *holder) *func() { return &(h.Run) }
 				return true
 			}
 			entry := inventory.Entries[index]
-			if entry.Key.Kind != InventoryKind("function_address") || entry.Unmapped || len(entry.Instructions) == 0 {
+			if entry.Key.Kind != InventoryFunctionAddress || entry.Unmapped || len(entry.Instructions) == 0 {
 				t.Errorf("callable address has no distinct mapped obligation: %+v", entry)
 				return true
 			}
@@ -84,11 +84,7 @@ func field(h *holder) *func() { return &(h.Run) }
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"local", "field"} {
-		if !slices.ContainsFunc(manifest.Sites, func(site Site) bool {
-			return site.Location.Function == "example.com/callableaddress."+name && len(site.Unknown) != 0
-		}) {
-			t.Errorf("mapped callable address lost its unresolved alias/escape obligation: %s", name)
-		}
+	if len(manifest.Sites) != 0 || len(manifest.Unknown) != 0 {
+		t.Errorf("non-SQL callable address invented SQL unknowns: sites=%+v unknown=%v", manifest.Sites, manifest.Unknown)
 	}
 }

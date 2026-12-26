@@ -1,7 +1,6 @@
 package contractsource
 
 import (
-	"context"
 	"encoding/json"
 	"go/ast"
 	"go/token"
@@ -22,17 +21,11 @@ import (
 const inventoryDependency = "example.com/contractsource/inventory/dependency"
 
 var inventoryFixture = sync.OnceValues(func() (*Program, error) {
-	root, err := filepath.Abs("testdata/inventory")
-	if err != nil {
+	root := filepath.Join(fixtureRoot, "inventory")
+	if err := copyFixtureTree("testdata/inventory", root); err != nil {
 		return nil, err
 	}
-	inputs, err := ComputeInputs(root, sampleRevision, BuildSelection{
-		GOOS: "linux", GOARCH: "amd64", Patterns: []string{"./entry"},
-	})
-	if err != nil {
-		return nil, err
-	}
-	return Load(context.Background(), root, inputs, "./entry")
+	return loadFixtureProgram(root, "./entry")
 })
 
 func inventoryProgram(t *testing.T) *Program {
@@ -54,13 +47,10 @@ func TestInventoryAnalyzeIncludesImportedUnvisitedPrivateMethod(t *testing.T) {
 			!strings.Contains(site.Location.Function, "/dependency.private)") {
 			continue
 		}
-		for _, dependency := range site.Dependencies {
-			if dependency.Table == "entries" &&
-				(dependency.AllColumns || slices.Contains(dependency.Columns, "label")) {
-				return
-			}
+		if slices.Contains(site.Statements, "SELECT label FROM entries") {
+			return
 		}
-		t.Fatalf("imported private method has no entries.label dependency: %+v", site)
+		t.Fatalf("imported private method has no SELECT label FROM entries statement: %+v", site)
 	}
 	t.Fatalf("imported unvisited private method was omitted: sites=%+v unknown=%v", manifest.Sites, manifest.Unknown)
 }
@@ -393,18 +383,7 @@ func inventoryDependencyCopy(program *Program) *packages.Package {
 }
 
 func TestInventoryResolvesVendoredImports(t *testing.T) {
-	root := writeFixtureModule(t, map[string]string{
-		"go.mod":  "module example.com/vendoredimports\n\ngo 1.27\n",
-		"read.go": "package vendoredimports\n\nimport \"net\"\n\nvar Dial = net.Dial\n",
-	})
-	inputs, err := ComputeInputs(root, sampleRevision, BuildSelection{GOOS: "linux", GOARCH: "amd64"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	program, err := Load(context.Background(), root, inputs, "./...")
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := databaseFreeProgram(t)
 	pkgs, err := inventoryPackages(program)
 	if err != nil {
 		t.Fatal(err)

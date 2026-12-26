@@ -1,4 +1,5 @@
-// Package contractsource summarizes the execution dependencies of one historical Go build.
+// Package contractsource records the typed SQL executions of one historical Go build, bound to
+// its exact sources, dependencies, toolchain and supported driver API.
 package contractsource
 
 import (
@@ -6,75 +7,78 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-const AnalyzerVersion = "contractsource-execution-v3"
+const AnalyzerVersion = "contractsource-execution-v4"
 
 type BuildSelection struct {
-	GOOS string `json:"goos"`
-	GOARCH string `json:"goarch"`
-	CGO bool `json:"cgo"`
-	Tags []string `json:"tags,omitempty"`
+	GOOS     string   `json:"goos"`
+	GOARCH   string   `json:"goarch"`
+	CGO      bool     `json:"cgo"`
+	Tags     []string `json:"tags,omitempty"`
 	Patterns []string `json:"patterns"`
 }
 
 type Inputs struct {
-	Revision string `json:"revision"`
-	SourceDigest string `json:"source_digest"`
-	DependencyDigest string `json:"dependency_digest"`
-	BuildDigest string `json:"build_digest"`
-	ClosureDigest string `json:"closure_digest"`
-	ToolchainDigest string `json:"toolchain_digest"`
-	GoVersion string `json:"go_version"`
-	ToolchainEnv map[string]string `json:"toolchain_env"`
-	Analyzer string `json:"analyzer"`
-	Build BuildSelection `json:"build"`
+	Revision         string            `json:"revision"`
+	SourceDigest     string            `json:"source_digest"`
+	DependencyDigest string            `json:"dependency_digest"`
+	BuildDigest      string            `json:"build_digest"`
+	ClosureDigest    string            `json:"closure_digest"`
+	ToolchainDigest  string            `json:"toolchain_digest"`
+	GoVersion        string            `json:"go_version"`
+	ToolchainEnv     map[string]string `json:"toolchain_env"`
+	Analyzer         string            `json:"analyzer"`
+	Build            BuildSelection    `json:"build"`
 }
 
 type Location struct {
-	File string `json:"file"`
-	Line int `json:"line"`
+	File     string `json:"file"`
+	Line     int    `json:"line"`
 	Function string `json:"function"`
 }
 
+// Dependency names a relation an execution uses through a typed identifier rather than SQL text.
 type Dependency struct {
-	Table string `json:"table"`
-	Columns []string `json:"columns,omitempty"`
-	AllColumns bool `json:"all_columns,omitempty"`
+	Table      string   `json:"table"`
+	Columns    []string `json:"columns,omitempty"`
+	AllColumns bool     `json:"all_columns,omitempty"`
 }
 
-// Site retains unresolved execution effects as well as positively established dependencies.
+// Site is one SQL-capable execution. Statements are every SQL text it can send; Unknown says why
+// that set is incomplete. A site with neither still belongs to the account.
 type Site struct {
-	Key InventoryKey `json:"key"`
-	Location Location `json:"location"`
+	Key          InventoryKey `json:"key"`
+	Location     Location     `json:"location"`
+	Statements   []string     `json:"statements,omitempty"`
 	Dependencies []Dependency `json:"dependencies,omitempty"`
-	Origins []string `json:"origins,omitempty"`
-	SeedMarks []string `json:"seed_marks,omitempty"`
-	Unknown []string `json:"unknown,omitempty"`
+	Unknown      []string     `json:"unknown,omitempty"`
 }
 
 type Manifest struct {
-	Inputs Inputs `json:"inputs"`
-	API string `json:"api"`
-	Files map[string]string `json:"files"`
-	Accounting []InventoryKey `json:"accounting"`
-	Packages []string `json:"packages"`
-	Sources []string `json:"sources"`
-	Sites []Site `json:"sites"`
-	Unknown []string `json:"unknown,omitempty"`
+	Inputs          Inputs            `json:"inputs"`
+	API             string            `json:"api"`
+	Files           map[string]string `json:"files"`
+	RepositoryFiles map[string]string `json:"repository_files"`
+	Accounting      []InventoryKey    `json:"accounting"`
+	Executions      []InventoryKey    `json:"executions"`
+	Packages        []string          `json:"packages"`
+	Sources         []string          `json:"sources"`
+	Sites           []Site            `json:"sites"`
+	Unknown         []string          `json:"unknown,omitempty"`
 }
 
 // PrimitiveFunction is the compiler identity of a declaration, including its receiver.
 type PrimitiveFunction struct {
-	Package string `json:"package"`
+	Package  string `json:"package"`
 	Receiver string `json:"receiver,omitempty"`
-	Name string `json:"name"`
+	Name     string `json:"name"`
 }
 
 type Program struct {
-	SSA *ssa.Program
-	Packages []*ssa.Package
+	SSA            *ssa.Program
+	Packages       []*ssa.Package
 	SourcePackages []*packages.Package
-	Inputs Inputs
-	Root string
-	SourceFiles map[string]string
-	ToolchainRoot string
+	Inputs         Inputs
+	Root           string
+	SourceFiles    map[string]string
+	ToolchainRoot  string
 }

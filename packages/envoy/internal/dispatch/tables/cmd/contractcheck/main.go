@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/tables/contractsource"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/contractstore"
 )
 
@@ -19,30 +21,98 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
+type stringsFlag []string
+
+func (f *stringsFlag) String() string { return strings.Join(*f, ",") }
+func (f *stringsFlag) Set(value string) error {
+	*f = append(*f, value)
+	return nil
+}
+
 func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("contractcheck", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	summarize := flags.Bool("summarize", false, "generate typed execution and independent coverage artifacts")
+	root := flags.String("source-root", "", "original historical repository root or standalone module")
+	revision := flags.String("revision", "", "full historical commit id")
+	summaryOut := flags.String("summary-out", "", "execution summary JSON output")
+	coverageOut := flags.String("coverage-out", "", "independent execution account JSON output")
+	goos := flags.String("goos", "linux", "historical build GOOS")
+	goarch := flags.String("goarch", "amd64", "historical build GOARCH")
+	var tags, patterns stringsFlag
+	flags.Var(&tags, "tag", "historical Go build tag; repeatable")
+	flags.Var(&patterns, "pattern", "historical package pattern; repeatable, default ./...")
 	editedMigrations := flags.String("edited-migrations", "", "path to the edited-migrations executable")
 	postgres := flags.String("postgres", "", "path to the PostgreSQL 18 postgres executable")
 	migrationsBase := flags.String("migrations-base", "", "state file of @envoy_migrations_base")
 	contractBase := flags.String("contract-base", "", "state file of @dispatch_contract_base")
-	pinnedSource := flags.String("pinned-source", "", "path to @dispatch_previous_release_source//:source.tar")
+	pinnedSource := flags.String("pinned-source", "", "original pinned release source tar archive")
+	baseSummary := flags.String("base-summary", "", "historical change-base execution summary")
+	baseCoverage := flags.String("base-coverage", "", "historical change-base independent coverage")
+	pinnedSummary := flags.String("pinned-summary", "", "pinned release execution summary")
+	pinnedCoverage := flags.String("pinned-coverage", "", "pinned release independent coverage")
+	pinnedRevision := flags.String("pinned-revision", "", "full commit id supplied by the pinned source provider")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if flags.NArg() != 0 || *editedMigrations == "" || *postgres == "" || *migrationsBase == "" || *contractBase == "" || *pinnedSource == "" {
-		fmt.Fprintln(stderr, "usage: contractcheck --edited-migrations <exe> --postgres <exe> --migrations-base <state> --contract-base <state> --pinned-source <tar>")
+	fail := func(label string, err error) int {
+		fmt.Fprintf(stderr, "contractcheck: %s: %v\n", label, err)
 		return 2
+	}
+	if flags.NArg() != 0 {
+		return fail("arguments", fmt.Errorf("unexpected positional arguments"))
+	}
+	if *summarize {
+		if *root == "" || *revision == "" || *summaryOut == "" || *coverageOut == "" {
+			return fail("arguments", fmt.Errorf("--summarize needs --source-root --revision --summary-out --coverage-out"))
+		}
+		if len(patterns) == 0 {
+			patterns = []string{"./..."}
+		}
+		inputs, err := contractsource.ComputeInputs(*root, *revision, contractsource.BuildSelection{GOOS: *goos, GOARCH: *goarch, Tags: tags, Patterns: patterns})
+		if err != nil {
+			return fail("historical inputs", err)
+		}
+		program, err := contractsource.Load(context.Background(), *root, inputs, patterns...)
+		if err != nil {
+			return fail("historical source load", err)
+		}
+		summary, err := contractsource.Analyze(program)
+		if err != nil {
+			return fail("typed execution summary", err)
+		}
+		coverage, err := contractsource.ExpectedCoverage(program)
+		if err != nil {
+			return fail("independent execution account", err)
+		}
+		if err := contractsource.SealSummary(&summary, &coverage); err != nil {
+			return fail("summary coverage", err)
+		}
+		for _, output := range []struct {
+			path string
+			data any
+		}{{*summaryOut, summary}, {*coverageOut, coverage}} {
+			data, err := json.Marshal(output.data)
+			if err != nil {
+				return fail("encode artifact", err)
+			}
+			if err := os.WriteFile(output.path, append(data, '\n'), 0o644); err != nil {
+				return fail("write artifact", err)
+			}
+		}
+		fmt.Fprintf(stdout, "contractcheck: summarized %s: %d accounting entries, %d SQL execution sites\n", inputs.Revision, len(summary.Accounting), len(summary.Sites))
+		return 0
+	}
+	if *editedMigrations == "" || *postgres == "" || *migrationsBase == "" || *contractBase == "" || *pinnedSource == "" {
+		return fail("arguments", fmt.Errorf("comparison needs --edited-migrations --postgres --migrations-base --contract-base --pinned-source"))
 	}
 	raw, err := runCommand(*editedMigrations, "--base-state", *migrationsBase, "--postgres", *postgres, "--contractions")
 	if err != nil {
-		fmt.Fprintf(stderr, "contractcheck: read contractions: %v\n", err)
-		return 2
+		return fail("read contractions", err)
 	}
 	var report contractstore.Report
 	if err := json.Unmarshal(raw, &report); err != nil {
-		fmt.Fprintf(stderr, "contractcheck: decode contractions: %v\n", err)
-		return 2
+		return fail("decode contractions", err)
 	}
 	changes := report.Changes()
 	if len(changes) == 0 {
@@ -51,47 +121,66 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	pinnedDir, err := os.MkdirTemp("", "contract-pinned-")
 	if err != nil {
-		fmt.Fprintf(stderr, "contractcheck: scratch dir: %v\n", err)
-		return 2
+		return fail("scratch dir", err)
 	}
 	defer os.RemoveAll(pinnedDir)
-	if err := contractstore.ExtractTarMigrations(*pinnedSource, pinnedDir); err != nil {
-		fmt.Fprintf(stderr, "contractcheck: extract pinned migrations: %v\n", err)
-		return 2
+	if err := contractstore.ExtractTarSources(*pinnedSource, pinnedDir); err != nil {
+		return fail("extract pinned historical sources", err)
 	}
 	pinnedRaw, err := runCommand(*editedMigrations, "--schema-snapshot", pinnedDir, "--postgres", *postgres)
 	if err != nil {
-		fmt.Fprintf(stderr, "contractcheck: read pinned schema: %v\n", err)
-		return 2
+		return fail("read pinned schema", err)
 	}
 	var pinned contractstore.Snapshot
 	if err := json.Unmarshal(pinnedRaw, &pinned); err != nil {
-		fmt.Fprintf(stderr, "contractcheck: decode pinned schema: %v\n", err)
-		return 2
+		return fail("decode pinned schema", err)
 	}
-	pinnedFiles, err := contractstore.ReadTarSources(*pinnedSource)
-	if err != nil {
-		fmt.Fprintf(stderr, "contractcheck: read pinned sources: %v\n", err)
-		return 2
+	applicable := false
+	for _, change := range changes {
+		applicable = applicable || report.Base.Has(change.Table, change.Column) && pinned.Has(change.Table, change.Column)
 	}
-	stateBytes, err := os.ReadFile(*contractBase)
-	if err != nil {
-		fmt.Fprintf(stderr, "contractcheck: read contract base state: %v\n", err)
-		return 2
-	}
-	var baseFS fs.FS
-	if strings.TrimSpace(string(stateBytes)) == "base" {
-		loaded, err := contractstore.ReadTarSources(filepath.Join(filepath.Dir(*contractBase), "files.tar"))
-		if err != nil {
-			fmt.Fprintf(stderr, "contractcheck: read base sources: %v\n", err)
-			return 2
+	var base, previous *contractstore.Source
+	if applicable {
+		if *pinnedSummary == "" || *pinnedCoverage == "" || *pinnedRevision == "" {
+			return fail("arguments", fmt.Errorf("applicable contraction needs --pinned-summary --pinned-coverage --pinned-revision"))
 		}
-		baseFS = loaded
+		previous, err = readSource(*pinnedSummary, *pinnedCoverage, *pinnedRevision, os.DirFS(pinnedDir))
+		if err != nil {
+			return fail("pinned previous release artifact", err)
+		}
+		stateBytes, err := os.ReadFile(*contractBase)
+		if err != nil {
+			return fail("read contract base state", err)
+		}
+		switch state := strings.TrimSpace(string(stateBytes)); state {
+		case "none", "unset":
+		case "base":
+			if *baseSummary == "" || *baseCoverage == "" {
+				return fail("arguments", fmt.Errorf("change base needs --base-summary --base-coverage"))
+			}
+			dir, err := os.MkdirTemp("", "contract-base-")
+			if err != nil {
+				return fail("base scratch dir", err)
+			}
+			defer os.RemoveAll(dir)
+			if err := contractstore.ExtractTarSources(filepath.Join(filepath.Dir(*contractBase), "files.tar"), dir); err != nil {
+				return fail("read base original sources", err)
+			}
+			revision, err := os.ReadFile(filepath.Join(filepath.Dir(*contractBase), "revision"))
+			if err != nil {
+				return fail("read base revision", err)
+			}
+			base, err = readSource(*baseSummary, *baseCoverage, strings.TrimSpace(string(revision)), os.DirFS(dir))
+			if err != nil {
+				return fail("change base artifact", err)
+			}
+		default:
+			return fail("contract base state", fmt.Errorf("unsupported state %q", state))
+		}
 	}
-	refused, err := contractstore.CheckReport(report, pinned, baseFS, pinnedFiles)
+	refused, err := contractstore.CheckReport(report, pinned, base, previous)
 	if err != nil {
-		fmt.Fprintf(stderr, "contractcheck: %v\n", err)
-		return 2
+		return fail("historical execution dependencies", err)
 	}
 	for _, line := range refused {
 		fmt.Fprintf(stderr, "contractcheck: REFUSED %s\n", line)
@@ -101,6 +190,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "contractcheck: %d contraction(s) verified against pinned release and base\n", len(changes))
 	return 0
+}
+
+func readSource(summaryPath, coveragePath, revision string, files fs.FS) (*contractstore.Source, error) {
+	artifact, err := contractsource.ReadArtifact(summaryPath, coveragePath, revision, files)
+	if err != nil {
+		return nil, err
+	}
+	build := artifact.Summary.Inputs.Build
+	if build.GOOS != "linux" || build.GOARCH != "amd64" || build.CGO {
+		return nil, fmt.Errorf("historical execution artifact has a non-production build selection")
+	}
+	return &contractstore.Source{Artifact: artifact, Files: files}, nil
 }
 
 func runCommand(exe string, args ...string) ([]byte, error) {
