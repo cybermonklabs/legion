@@ -96,8 +96,8 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
 }, testInfo) => {
   const stage = (name: string) => console.log(`dashboard-control[${testInfo.project.name}]: ${name}`);
   test.setTimeout(60_000);
-  const recorder = await startRecordingServer();
   const canaries = syntheticCanaries();
+  const recorder = await startRecordingServer({ expectedMarker: canaries.formMarkerValue });
   try {
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ project: "CORE", title: "Dashboard interactions" });
@@ -148,6 +148,7 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       expect(opened).toEqual([]);
       expect(downloads).toEqual([]);
       expect(recorder.requests().filter((request) => request.path === "/form")).toEqual([]);
+      expect(recorder.markerWasWritten()).toBe(false);
       expect(recorder.requests().filter((request) => request.path === "/link")).toEqual([]);
       stage("blocked actions checked");
 
@@ -178,6 +179,7 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       expect(recorder.requests()).toEqual(
         expect.arrayContaining([expect.objectContaining({ method: "POST", path: "/form" })])
       );
+      await expect.poll(() => recorder.markerWasWritten()).toBe(true);
       stage("parent form control observed");
 
       // A user click on the same kind of link in the parent must emit the event.

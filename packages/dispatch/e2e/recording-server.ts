@@ -7,14 +7,18 @@ export interface RecordedRequest {
   readonly time: number;
 }
 
-/** A loopback-only site serving a synthetic library and recording the requested paths. */
-export async function startRecordingServer(): Promise<{
+/** A loopback-only site serving synthetic fixtures and recording request metadata. */
+export async function startRecordingServer(
+  { expectedMarker }: { expectedMarker?: string } = {}
+): Promise<{
   origin: string;
   paths(): readonly string[];
   requests(): readonly RecordedRequest[];
+  markerWasWritten(): boolean;
   stop(): Promise<void>;
 }> {
   const seen: RecordedRequest[] = [];
+  let markerWritten = false;
   const linkBody = readFileSync(
     new URL("./fixtures/file-kinds/link-control.html", import.meta.url)
   );
@@ -30,6 +34,23 @@ export async function startRecordingServer(): Promise<{
     if (path === "/link") {
       response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       response.end(linkBody);
+      return;
+    }
+    if (path === "/form" && request.method === "POST") {
+      let body = "";
+      let tooLong = false;
+      request.setEncoding("utf8");
+      request.on("data", (chunk: string) => {
+        if (body.length + chunk.length > 1_024) tooLong = true;
+        else body += chunk;
+      });
+      request.on("end", () => {
+        if (!tooLong && expectedMarker !== undefined) {
+          markerWritten ||= new URLSearchParams(body).get("marker") === expectedMarker;
+        }
+        response.writeHead(204);
+        response.end();
+      });
       return;
     }
     response.writeHead(204);
@@ -49,6 +70,7 @@ export async function startRecordingServer(): Promise<{
     origin: `http://127.0.0.1:${address.port}`,
     paths: () => seen.map((entry) => entry.path),
     requests: () => seen,
+    markerWasWritten: () => markerWritten,
     stop: () => {
       const stopped = Promise.withResolvers<void>();
       server.close((error) => (error === undefined ? stopped.resolve() : stopped.reject(error)));
