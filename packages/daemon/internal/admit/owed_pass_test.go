@@ -76,6 +76,21 @@ func seedNoRankRoute(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
+func seedDispatchCreationOrder(t *testing.T, pool *pgxpool.Pool, keys ...string) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		records := record.NewStore()
+		for place, key := range keys {
+			created := fixedNow.Add(time.Duration(place-len(keys)) * time.Minute)
+			if err := records.PutDispatchIssue(t.Context(), tx, record.DispatchReading{
+				Key: key, Project: testProject, CreatedAt: created,
+			}); err != nil {
+				t.Fatalf("record the Dispatch creation time of %s: %v", key, err)
+			}
+		}
+	})
+}
+
 func owedCounts(a *Admission) (owed, paid uint64) {
 	owed, paid, _ = a.OwedPasses()
 	return owed, paid
@@ -386,6 +401,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 				}
 			})
 			seedWaiting(t, pool, inventoryRoot, "A")
+			seedDispatchCreationOrder(t, pool, inventoryRoot, child)
 			seedNoRankRoute(t, pool)
 			return intake.Handover{Issue: child, Tree: lingering, Generation: 1}
 		}},
@@ -513,7 +529,7 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 		{name: "a held key's replay", hold: true, fact: intake.DispatchIssue{Key: "LEGION-9", ResolvedRepo: "acme/widgets", Seq: 20,
 			Type: "issue.updated", Status: "todo", Title: "LEGION-9", Rank: "0", HandedOver: handed}},
 		{name: "a new labelled root", fact: intake.DispatchIssue{Key: "LEGION-99999030", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created",
-			Status: "todo", Title: "LEGION-99999030", Rank: "Z", HandedOver: handed},
+			Status: "todo", Title: "LEGION-99999030", Rank: "Z", HandedOver: handed, CreatedAt: fixedNow},
 			after: func(t *testing.T, pool *pgxpool.Pool) {
 				if got := maybeIssue(t, pool, "LEGION-99999030"); got == nil || got.Status != "todo" {
 					t.Fatalf("the new root = %#v, want it recorded waiting in the line", got)
@@ -534,6 +550,9 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 				seedSlotted(t, pool, "LEGION-99999019", "0")
 			}
 			seedWaiting(t, pool, inventoryRoot, "A")
+			if !tc.fact.CreatedAt.IsZero() {
+				seedDispatchCreationOrder(t, pool, inventoryRoot)
+			}
 			seedNoRankRoute(t, pool)
 			if tc.hold {
 				admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-9": heldListing()}, 100)
@@ -688,6 +707,9 @@ func TestAPausedPassJudgesTheBlockOnlyWhereItPaysTheOweOfAWrite(t *testing.T) {
 			seedMirror(t, pool, held, "todo")
 			seedMirror(t, pool, first, "todo")
 			seedMirror(t, pool, blocker, "in_progress")
+			if !tc.paused {
+				seedDispatchCreationOrder(t, pool, held, first)
+			}
 			seedNoRankRoute(t, pool)
 			admission.HoldForCatchUp(held)
 			applySweep(t, pool, admission, "sweep")
@@ -952,6 +974,7 @@ func TestADispatchIssueFactThatSetsOrChangesAParentRunsItsOwnPass(t *testing.T) 
 				putIssue(t, pool, *tc.recorded)
 			}
 			seedWaiting(t, pool, root, "A")
+			seedDispatchCreationOrder(t, pool, root, moved)
 			seedNoRankRoute(t, pool)
 			reads.live = 0
 
@@ -1241,11 +1264,12 @@ func TestRootsArrivingWithinOneRestAreAdmittedInLineOrder(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedNoRankRoute(t, pool)
+	mirror := blockers.NewMirror(record.NewStore(), testProject)
 
 	applyUnsettled(t, pool, "dispatch", "first", intake.DispatchIssue{Key: first, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created",
-		Status: "todo", Title: first, Rank: "B", HandedOver: handed}, engineStub{}, admission)
+		Status: "todo", Title: first, Rank: "B", HandedOver: handed, CreatedAt: fixedNow}, mirror, engineStub{}, admission)
 	applyUnsettled(t, pool, "dispatch", "second", intake.DispatchIssue{Key: second, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created",
-		Status: "todo", Title: second, Rank: "A", HandedOver: handed}, engineStub{}, admission)
+		Status: "todo", Title: second, Rank: "A", HandedOver: handed, CreatedAt: fixedNow.Add(-time.Minute)}, mirror, engineStub{}, admission)
 	if applied := settleOwedPasses(t, pool, admission); applied != 1 {
 		t.Fatalf("%d owed passes settled the two arrivals, want one", applied)
 	}

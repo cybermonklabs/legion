@@ -37,6 +37,7 @@ func TestAdmissionGrantUsesObservedOrderRatherThanDisplayDates(t *testing.T) {
 		wantSecond   string
 		noRankRoute  bool
 		nullCreated  bool
+		queued       bool
 		missing      string
 		relist       bool
 		checkNext    bool
@@ -49,6 +50,7 @@ func TestAdmissionGrantUsesObservedOrderRatherThanDisplayDates(t *testing.T) {
 		{name: "an older Dispatch without a rank route still uses its observed creation order", createdFirst: second, movedFirst: first, noRankRoute: true, want: second},
 		{name: "a contested no route grant waits for unknown creation times", movedFirst: first, noRankRoute: true, nullCreated: true, relist: true},
 		{name: "reversing movement dates does not release the contested grant", movedFirst: second, noRankRoute: true, nullCreated: true, relist: true},
+		{name: "two undated queued roots cannot spend one free slot", queued: true, noRankRoute: true, nullCreated: true, relist: true},
 		{name: "an uncontested grant needs no creation time", omit: first, noRankRoute: true, nullCreated: true, want: second},
 		{name: "two free slots admit both undated candidates", capacity: 2, noRankRoute: true, nullCreated: true, want: first, wantSecond: second},
 		{name: "a blocked undated issue does not contest the slot", blocked: first, noRankRoute: true, nullCreated: true, want: second},
@@ -85,7 +87,7 @@ func TestAdmissionGrantUsesObservedOrderRatherThanDisplayDates(t *testing.T) {
 			}
 			for _, key := range candidates {
 				status := "in_progress"
-				if key == tc.blocked || key == tc.cleanup {
+				if tc.queued || key == tc.blocked || key == tc.cleanup {
 					status = "todo"
 				}
 				issue := record.Issue{
