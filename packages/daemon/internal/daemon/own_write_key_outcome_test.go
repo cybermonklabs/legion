@@ -608,7 +608,11 @@ func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var parent, child scratchIssue
-			dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues", map[string]string{"project": mnwProject, "title": c.childTitle}, &child)
+			// The rig seeds this issue's record handed over (mnwIssue), so its Dispatch issue
+			// carries the legion label too: an in-workflow record whose Dispatch issue has no
+			// label is a removal, and the engine stops such an issue.
+			dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": mnwProject, "title": c.childTitle, "labels": []string{dispatch.LegionLabel}}, &child)
 			dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues", map[string]string{"project": mnwProject, "title": c.parentTitle}, &parent)
 			dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"parent": parent.Key}, nil, asPerson)
 			opened := movedByPerson(t, board.base, child.Key, "in_progress")
