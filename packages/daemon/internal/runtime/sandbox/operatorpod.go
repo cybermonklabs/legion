@@ -221,8 +221,8 @@ func PodVolumeWarnings(pod Pod, roles []claim.Role) []string {
 		if prefix == "" {
 			continue
 		}
-		warnings = append(warnings, fmt.Sprintf("runtime.kubernetes.pod.volumes[%d].name %s has the form %s-<slot> of a volume Legion gives each slot of a pod, and collides with the %s volume of the slot of an agent named %s wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume",
-			i, volume.Name, prefix, prefix, agent))
+		warnings = append(warnings, fmt.Sprintf("runtime.kubernetes.pod.volumes[%d].name %s uses the %s-<slot> form reserved for the controller and earlier issue pods; in the earlier issue-pod layout it collides with the slot of %s: rename the volume",
+			i, volume.Name, prefix, agent))
 	}
 	return warnings
 }

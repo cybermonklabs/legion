@@ -258,6 +258,8 @@ does a computed import outside a callback Playwright runs in the browser (`page.
 `bazel test //packages/dispatch:e2e_full_suite` runs the numbered real and stub groups.
 Their assignments are in `browser-groups.bzl`; standalone targets such as
 `//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
+Only groups split across multiple targets declare `e2e/shard-weights.json` as runtime data.
+The runner stages the tracked table beside `e2e/shard-reporter.ts`, without copying it into the generated import closure.
 
 Bazel runs the browser targets side by side, and none runs alone. Each full shard keeps its
 writable files in its own test directory and holds its loopback ports until its services stop.
