@@ -372,13 +372,18 @@ func buildSupersedeValueHistory(database supersedeDatabase, fetched map[string]s
 					continue
 				}
 			}
+			supported := evidence[supersedeCellSource{table, columns[j]}]
+			var times [][]int
+			if len(supported) > 0 {
+				times = supersedeTimePattern.FindAllStringIndex(*cell, -1)
+			}
 			cursor := 0
-			for _, loc := range supersedeTimePattern.FindAllStringIndex(*cell, -1) {
+			for _, loc := range times {
 				parsed, ok := supersedeParseTimestamp((*cell)[loc[0]:loc[1]])
 				if !ok {
 					continue
 				}
-				class, clock, matched := supersedeClassifyTime(database.events, parsed, evidence[supersedeCellSource{table, columns[j]}], expected)
+				class, clock, matched := supersedeClassifyTime(database.events, parsed, supported, expected)
 				if !matched {
 					continue
 				}
@@ -642,7 +647,7 @@ func supersedeTimeSources(ctx context.Context, q pgmigrate.Querier, tables []*se
 			if err != nil {
 				return fmt.Errorf("read the time source of %s.%s, %s: %w", table, column, expression, err)
 			}
-			kind = supersedeTimeKind(tree.GetStmts()[0].GetStmt().GetSelectStmt().GetTargetList()[0].GetResTarget().GetVal())
+			kind = supersedeTimeKind(tree.GetStmts()[0].GetStmt().GetSelectStmt().GetTargetList()[0].GetResTarget().GetVal(), tree.GetVersion())
 			kinds[expression] = kind
 		}
 		evidence.add(supersedeCellSource{table, column}, kind)
@@ -722,13 +727,13 @@ func supersedeMigrationTimeSources(set []pgmigrate.Migration, tables []*seedTabl
 
 	type copied struct{ target, source supersedeCellSource }
 	var copies []copied
-	write := func(relation *pg_query.RangeVar, column string, value *pg_query.Node) {
+	write := func(relation *pg_query.RangeVar, column string, value *pg_query.Node, version int32) {
 		table := listed[relation.GetRelname()]
 		if table == "" || relation.GetSchemaname() != "" && relation.GetSchemaname() != "public" {
 			return
 		}
 		target := supersedeCellSource{table, column}
-		if kind := supersedeTimeKind(value); timed[target] || !strings.HasPrefix(kind, supersedeExpressionKind) {
+		if kind := supersedeTimeKind(value, version); timed[target] || !strings.HasPrefix(kind, supersedeExpressionKind) {
 			evidence.add(target, kind)
 		}
 		if fields := value.GetColumnRef().GetFields(); len(fields) > 0 {
@@ -737,32 +742,32 @@ func supersedeMigrationTimeSources(set []pgmigrate.Migration, tables []*seedTabl
 			}
 		}
 	}
-	defaults := func(relation *pg_query.RangeVar, definition *pg_query.ColumnDef) {
+	defaults := func(relation *pg_query.RangeVar, definition *pg_query.ColumnDef, version int32) {
 		for _, node := range definition.GetConstraints() {
 			if constraint := node.GetConstraint(); constraint.GetContype() == pg_query.ConstrType_CONSTR_DEFAULT {
-				write(relation, definition.GetColname(), constraint.GetRawExpr())
+				write(relation, definition.GetColname(), constraint.GetRawExpr(), version)
 			}
 		}
 	}
-	var visit func(protoreflect.Message)
-	visit = func(m protoreflect.Message) {
+	var visit func(protoreflect.Message, int32)
+	visit = func(m protoreflect.Message, version int32) {
 		switch statement := m.Interface().(type) {
 		case *pg_query.UpdateStmt:
 			for _, node := range statement.GetTargetList() {
 				target := node.GetResTarget()
-				write(statement.GetRelation(), target.GetName(), target.GetVal())
+				write(statement.GetRelation(), target.GetName(), target.GetVal(), version)
 			}
 		case *pg_query.CreateStmt:
 			for _, element := range statement.GetTableElts() {
-				defaults(statement.GetRelation(), element.GetColumnDef())
+				defaults(statement.GetRelation(), element.GetColumnDef(), version)
 			}
 		case *pg_query.AlterTableStmt:
 			for _, node := range statement.GetCmds() {
 				switch command := node.GetAlterTableCmd(); command.GetSubtype() {
 				case pg_query.AlterTableType_AT_AddColumn:
-					defaults(statement.GetRelation(), command.GetDef().GetColumnDef())
+					defaults(statement.GetRelation(), command.GetDef().GetColumnDef(), version)
 				case pg_query.AlterTableType_AT_ColumnDefault:
-					write(statement.GetRelation(), command.GetName(), command.GetDef())
+					write(statement.GetRelation(), command.GetName(), command.GetDef(), version)
 				}
 			}
 		}
@@ -770,16 +775,22 @@ func supersedeMigrationTimeSources(set []pgmigrate.Migration, tables []*seedTabl
 			switch {
 			case field.IsList() && field.Message() != nil:
 				for i := range value.List().Len() {
-					visit(value.List().Get(i).Message())
+					visit(value.List().Get(i).Message(), version)
 				}
 			case field.Message() != nil && !field.IsMap():
-				visit(value.Message())
+				visit(value.Message(), version)
 			}
 			return true
 		})
 	}
 	for _, migration := range set {
 		if migration.Baseline != nil {
+			continue
+		}
+		lowerFile := strings.ToLower(migration.SQL)
+		if !slices.ContainsFunc(tables, func(table *seedTable) bool {
+			return strings.Contains(lowerFile, strings.ToLower(table.relname)) || strings.ContainsAny(table.relname, " \t\r\n\f\v")
+		}) {
 			continue
 		}
 		for _, sql := range pgmigrate.Statements(migration.SQL) {
@@ -792,7 +803,7 @@ func supersedeMigrationTimeSources(set []pgmigrate.Migration, tables []*seedTabl
 			if err != nil {
 				return fmt.Errorf("read copied timestamp source in %s: %w", migration.Name, err)
 			}
-			visit(tree.ProtoReflect())
+			visit(tree.ProtoReflect(), tree.GetVersion())
 		}
 	}
 	for range len(copies) + 1 {
@@ -820,7 +831,7 @@ func (e supersedeTimeEvidence) add(source supersedeCellSource, kind string) bool
 	return true
 }
 
-func supersedeTimeKind(node *pg_query.Node) string {
+func supersedeTimeKind(node *pg_query.Node, version int32) string {
 	if node == nil {
 		return ""
 	}
@@ -836,7 +847,7 @@ func supersedeTimeKind(node *pg_query.Node) string {
 		Op:          pg_query.SetOperation_SETOP_NONE,
 		LimitOption: pg_query.LimitOption_LIMIT_OPTION_DEFAULT,
 	}
-	tree := &pg_query.ParseResult{Stmts: []*pg_query.RawStmt{{Stmt: &pg_query.Node{Node: &pg_query.Node_SelectStmt{SelectStmt: selected}}}}}
+	tree := &pg_query.ParseResult{Version: version, Stmts: []*pg_query.RawStmt{{Stmt: &pg_query.Node{Node: &pg_query.Node_SelectStmt{SelectStmt: selected}}}}}
 	sql, err := pgquery.Deparse(tree)
 	if err != nil {
 		return ""

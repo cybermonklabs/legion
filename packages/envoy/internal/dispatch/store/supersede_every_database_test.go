@@ -13,6 +13,12 @@ import (
 func TestASupersedingMigrationAgreesOnEveryDatabase(t *testing.T) {
 	t.Parallel()
 	copies := newSupersedeCopies(t)
+	t.Run("the embedded set", func(t *testing.T) {
+		t.Parallel()
+		if err := compareSupersededDatabases(t, t.Context(), migrationFiles, supersedecases.Entries, copies); err != nil {
+			t.Fatal(err)
+		}
+	})
 	for _, tc := range supersedeCraftedCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -69,12 +75,6 @@ func TestASupersedingMigrationAgreesOnEveryDatabase(t *testing.T) {
 			if !strings.Contains(got.Error(), text) {
 				t.Errorf("%v does not name %q", got, text)
 			}
-		}
-	})
-	t.Run("the embedded set", func(t *testing.T) {
-		t.Parallel()
-		if err := compareSupersededDatabases(t, t.Context(), migrationFiles, supersedecases.Entries, copies); err != nil {
-			t.Fatal(err)
 		}
 	})
 }

@@ -192,7 +192,32 @@ go_test(
         tools = ["postgresql"],
     )
     for name, test in SMALL_ISOLATED.items()
+    if name != "store_supersede_every_database_test"
 ]
+
+# keep
+go_test_part(
+    name = "store_supersede_every_database_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored([SMALL_ISOLATED["store_supersede_every_database_test"]]),
+    ],
+    data = glob(["testdata/**"]) + [
+        "migrations/20261203183106_issue_role_holders_by_session.up.sql",
+        ":files_migrations_any",
+        "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",
+        "//packages/envoy/loadtest:cluster/cluster.sh",
+        "//packages/envoy/loadtest:common_scripts",
+        "@dispatch_migrations_base//:base",
+    ],
+    deadline = 60,
+    gotags = ["pgquery_cgo"],
+    race = "on",
+    tools = ["postgresql"],
+)
 
 # keep
 filegroup(

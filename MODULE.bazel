@@ -160,6 +160,10 @@ go_deps.module_override(
     patches = ["//patches:pg_query_go-parser-headers.patch"],
     path = "github.com/pganalyze/pg_query_go/v6",
 )
+go_deps.gazelle_override(
+    directives = ["gazelle:build_tags pgquery_cgo"],
+    path = "github.com/wasilibs/go-pgquery",
+)
 use_repo(
     go_deps,
     "cc_mvdan_sh_v3",

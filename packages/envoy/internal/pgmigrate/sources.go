@@ -56,6 +56,17 @@ type columnPlace struct {
 
 func filePlaces(migration Migration, listed map[string][]string) ([]columnPlace, error) {
 	sql := migration.SQL
+	lower := strings.ToLower(sql)
+	named := false
+	for table := range listed {
+		if strings.Contains(lower, strings.ToLower(table)) || strings.ContainsAny(table, " \t\r\n\f\v") {
+			named = true
+			break
+		}
+	}
+	if !named {
+		return nil, nil
+	}
 	blanked := WithoutComments(sql)
 	var places []columnPlace
 	for _, span := range statementSpans(sql) {
