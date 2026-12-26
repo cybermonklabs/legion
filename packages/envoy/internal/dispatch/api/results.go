@@ -637,6 +637,19 @@ type resultsView struct {
 }
 
 func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
+	body, reader, err := s.discoverIssueChecksView(ctx, issueKey, at, gate, trees, view)
+	if reader != nil {
+		if flushErr := delivery.RequestCIWholeReads(ctx, s.deps.Store.Pool, reader.wholeReads); flushErr != nil {
+			return issueCheckResults{}, nil, flushErr
+		}
+	}
+	if err != nil {
+		return issueCheckResults{}, nil, err
+	}
+	return body, reader, nil
+}
+
+func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
@@ -710,7 +723,7 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, g
 	} else {
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index]); err != nil {
-				return issueCheckResults{}, nil, err
+				return issueCheckResults{}, reader, err
 			}
 		}
 	}

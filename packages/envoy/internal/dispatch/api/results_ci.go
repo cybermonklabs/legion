@@ -495,9 +495,7 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
 		}
 		wholeReads = append(wholeReads, delivery.CIWholeRead{Repo: open.RowRepo(), Number: open.Number, SHA: head.HeadSHA})
 	}
-	if err := delivery.RequestCIWholeReads(ctx, s.deps.Store.Pool, wholeReads); err != nil {
-		return nil, err
-	}
+	reader.wholeReads = wholeReads
 	return atHeads, nil
 }
 

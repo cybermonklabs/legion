@@ -1083,38 +1083,55 @@ func jsonRequest(t *testing.T, method, target string, body any, pathValues map[s
 
 func TestAKeyedCloseCanRetryAfterDiscoveryAndAnUnreadableCheck(t *testing.T) {
 	t.Parallel()
-	checks := newCheckRunsFake()
-	standIn := newReadThroughStandInWithChecks(t, checks.serve, closeCheckRepo)
-	handler, database, served := standIn.process(t, nil)
-	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Retry a refused close after head discovery").Key
-	closeCheckDocument(t, handler, issue, ciCheckBlock("manual", ciCheckOrdinary)+"\n"+ciCheckBlock("job", ciCheckKept))
-	closeCheckStoredMerge(t, database, issue)
-	closeCheckResult(t, handler, issue, "manual", "pass", headCommit)
-	standIn.fake.answers(openPullAt(91, issue))
-	forgetCommitPullReads(t, served)
-	const heldHead = `select count(*) from pull_request_heads where repo = $1 and number = 91 and issue_key = $2`
-	if got := countRows(t, database, heldHead, closeCheckRepo, issue); got != 0 {
-		t.Fatalf("the new head was already stored before the close")
-	}
+	for _, unavailable := range []bool{true, false} {
+		t.Run(fmt.Sprintf("GitHub unavailable %t", unavailable), func(t *testing.T) {
+			t.Parallel()
+			checks := newCheckRunsFake()
+			standIn := newReadThroughStandInWithChecks(t, checks.serve, closeCheckRepo)
+			handler, database, served := standIn.process(t, nil)
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Retry a refused close after head discovery").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("manual", ciCheckOrdinary)+"\n"+ciCheckBlock("job", ciCheckKept))
+			closeCheckStoredMerge(t, database, issue)
+			closeCheckResult(t, handler, issue, "manual", "pass", headCommit)
+			standIn.fake.answers(openPullAt(91, issue))
+			forgetCommitPullReads(t, served)
+			const heldHead = `select count(*) from pull_request_heads where repo = $1 and number = 91 and issue_key = $2`
+			if got := countRows(t, database, heldHead, closeCheckRepo, issue); got != 0 {
+				t.Fatalf("the new head was already stored before the close")
+			}
 
-	close := keyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
-	const key = "retry-close-after-discovery"
-	checks.failWith(http.StatusBadGateway)
-	closeCheckRefusal(t, close(key), http.StatusServiceUnavailable, closeCheckUnreadable, "job (unknown, read_failed)")
-	closeCheckStatus(t, database, issue, "triage", false)
-	if got := countRows(t, database, heldHead, closeCheckRepo, issue); got != 1 {
-		t.Fatalf("refused close stored %d discovered heads, want one", got)
-	}
+			close := keyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
+			const key = "retry-close-after-discovery"
+			passed := completedRun(91, ciCheckRun, "success")
+			if unavailable {
+				checks.failWith(http.StatusBadGateway)
+			} else {
+				checks.set(headCommit, passed)
+			}
+			closeCheckRefusal(t, close(key), http.StatusServiceUnavailable, closeCheckUnreadable, "job (unknown, read_failed)")
+			closeCheckStatus(t, database, issue, "triage", false)
+			if got := countRows(t, database, heldHead, closeCheckRepo, issue); got != 1 {
+				t.Fatalf("refused close stored %d discovered heads, want one", got)
+			}
+			if !unavailable {
+				if asked := ciReadWholeSHA(t, database, closeCheckRepo, 91); asked != headCommit {
+					t.Fatalf("refused close asked for a whole read of %q, want %s", asked, headCommit)
+				}
+			}
+			if got := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key); got != 0 {
+				t.Fatalf("discovery marked %d close keys committed, want none", got)
+			}
 
-	checks.failWith(0)
-	passed := completedRun(91, ciCheckRun, "success")
-	checks.set(headCommit, passed)
-	deliverListenerCIRuns(t, standIn.records, closeCheckRepo, 91, headCommit, []map[string]any{passed})
-	requireTaken(t, "retry the close under the same key", close(key), http.StatusOK)
-	closeCheckStatus(t, database, issue, "done", true)
-	requireTaken(t, "replay the successful close under the same key", close(key), http.StatusOK)
-	if got := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key); got != 1 {
-		t.Errorf("the successful close marked %d keys committed, want one", got)
+			checks.failWith(0)
+			checks.set(headCommit, passed)
+			deliverListenerCIRuns(t, standIn.records, closeCheckRepo, 91, headCommit, []map[string]any{passed})
+			requireTaken(t, "retry the close under the same key", close(key), http.StatusOK)
+			closeCheckStatus(t, database, issue, "done", true)
+			requireTaken(t, "replay the successful close under the same key", close(key), http.StatusOK)
+			if got := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key); got != 1 {
+				t.Errorf("the successful close marked %d keys committed, want one", got)
+			}
+		})
 	}
 }
 

@@ -13,6 +13,10 @@ body: |-
   `POST /api/v1/projects/{key}/results`, a CI job's result of a check of the spec files, takes no
   `negative_control` and is unchanged. While a release rolls, a process of the build before this
   one still takes a pass of an `after_merge` or `default_branch` check with no control.
+  A carried pass also requires a nonblank negative control copied from its source; both API
+  versions and their carry previews refuse a historical source with no control. A close's
+  check discovery commits a needed CI refresh separately from the close action, so a refused
+  close leaves its Idempotency-Key uncommitted while ordinary results reads keep one batch.
 time: 2026-12-03T07:32:11Z
 custom:
     Issue: INFRA-7388
