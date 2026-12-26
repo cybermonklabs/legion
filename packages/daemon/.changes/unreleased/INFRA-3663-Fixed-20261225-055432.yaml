@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  The close of an issue now reads a check that Dispatch answers as unknown for a reason the daemon
+  does not name, such as `not_recorded` or `comparison_budget_spent`, as it reads a check unknown
+  for `read_failed`: the close keeps waiting with the check unknown, and asks Dispatch to read the
+  checks again on the same backoff. Before, only `read_failed` held a `before_merge` check
+  unknown, so a pass at the merge head could close the issue while Dispatch could not say whether
+  that pass stands.
+time: 2026-12-25T05:54:32Z
+custom:
+    Issue: INFRA-3663
