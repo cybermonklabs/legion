@@ -39,6 +39,20 @@ A lost event that leaves no other evidence, a dismissal or request for changes, 
 The open pull request list the reconcile reads is GitHub's own record of open pull requests and their reviews, unlike the search index, which can trail an approval and omit an approved pull request.
 
 The approval check's read filters check suites by the App alone: GitHub's suite filter by name (`CheckSuiteFilter.checkName`) selects a suite by its own name, not by a run's, and on 2026-12-07 it answered no suite at a head of cybermonklabs/legion where the runs' filter by that name (`CheckRunFilter.checkName`) found three runs.
+
+For repositories whose merge bot is enabled, body-claim freshness uses GitHub's `lastEditedAt`, because reviews and comments can advance `updatedAt` without changing the body.
+A missed body-edit event still needs repair even when the head has not moved.
+
+A truncated webhook body does not establish that its omitted text names no Dispatch issue.
+For a head in the pull request's own repository, a truncated event without the current parser's inputs from the whole body leaves the existing attribution standing until a complete read can decide.
+
+GitHub can name a deleted fork's head repository as null.
+That is an answered absence of attribution and of a merge-bot claim, not an unread repository that needs another request.
+
+A failed read of commit messages cannot establish that the pull request names no issue, so incomplete attribution keeps the existing issue.
+A permanent refusal can end ordinary reconciliation retries without making the attribution complete.
+It does not settle an already-owed issue-link read.
+
 An App has one check suite at a commit unless it creates more, and the runs' filter answers one run in a suite, so the read asks for two suites and two runs in each (`windowApprovalCheckPage`).
 
 GitHub can return a review with no author after its account is deleted ([a reported null author for a deleted account](https://github.com/anthropics/claude-code-action/pull/1490)), so the window has no reviewer to credit and leaves the review out.
@@ -66,6 +80,17 @@ A review GitHub dismissed counts for nothing, and a writer's request for changes
 A pull request that is not in the merge queue waits while its merge would add a conflict to an entry that a queue read found in the queue at its head and that lands on the default branch, whatever that entry's rank, until that entry leaves the queue, and the check names that entry as the holder: the queue lands the entry first, so the pull request could not merge before it, and GitHub would only take it out of the queue later for the conflict.
 
 A layer of a stack enters the queue only after every layer below it, and GitHub queues a layer with the layers below it, so under a queue cap a layer is freed only where each layer below it in its landing run is queued or freed in the same pass: a lower layer takes its place before any layer above it, and a stack whose bottom is not ready while its top is takes places only after every ready pull request.
+
+A passing verdict for another pull request at the same head cannot establish that a pull request's own stack is current or that its queue place was read under strict head checks.
+A pull request missing either keeps its own verdict and is not offered to the merge bot.
+Under a queue cap, a head whose check still fails for that reason takes no place: the cap cannot free a head that its own check holds.
+
+A run that the window judges `Not judged` can still be published as a conflict with the default branch.
+Only a base-settled run qualifies: the worker has confirmed that its landing conflicts with the default branch and answered every conflict question of that run, and none of the run's own facts remains unread.
+Those facts include its delivery rank, readiness and stack, and its queue place at that head under strict head checks.
+GitHub blocks that landing until the default branch is merged in, whatever missing facts about other pull requests later say.
+The published conflict counts as a success, but changes no internal verdict: unread-fact replay, other pull requests at the head, queue-cap allocation and merge-bot admission keep their existing judgments.
+At a head with no queued pull request, another failing verdict still fails the shared check.
 
 An evaluator must run and reach its database and GitHub to replace an existing failure with a success.
 While all Dispatch processes are down, the existing check stays.
