@@ -27,7 +27,6 @@ go_library(
         "kept_decisions.go",
         "launch_replay.go",
         "left_sessions.go",
-        "merge_read_slot.go",
         "merged_heads.go",
         "p0_bound.go",
         "pause.go",
