@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    `@legion/contracts/going` exports the Going constants without the rest of the package index.
+    `@legion/contracts/dispatch-api-constants` exports `AGENT_INTERRUPT_NO_ANSWER_CAUSES` and
+    `parseAgentInterruptNoAnswerResponse`, which reads a Stop no-answer response as
+    `AgentInterruptNoAnswerResponseSchema` does and builds no schema.
+time: 2026-12-26T20:00:00Z
+custom:
+    Issue: INFRA-8094

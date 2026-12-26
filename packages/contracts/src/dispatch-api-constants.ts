@@ -1057,3 +1057,23 @@ export const DISPATCH_EVENT_TYPES: readonly EventType[] = (
 export function isEventType(value: string): value is EventType {
   return Object.hasOwn(EVENT_TYPE_MEMBERS, value);
 }
+
+export const AGENT_INTERRUPT_NO_ANSWER_CAUSES = ["no_responder", "timeout", "unreadable"] as const;
+export type AgentInterruptNoAnswerCause = (typeof AGENT_INTERRUPT_NO_ANSWER_CAUSES)[number];
+
+export type AgentInterruptNoAnswerResponse = {
+  code: "AGENT_NO_ANSWER";
+  error: string;
+  cause?: AgentInterruptNoAnswerCause | undefined;
+};
+
+export function parseAgentInterruptNoAnswerResponse(
+  value: unknown
+): AgentInterruptNoAnswerResponse | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const { code, error, cause } = value as Record<string, unknown>;
+  if (code !== "AGENT_NO_ANSWER" || typeof error !== "string") return undefined;
+  if (cause === undefined) return { code, error };
+  const known = AGENT_INTERRUPT_NO_ANSWER_CAUSES.find((name) => name === cause);
+  return known === undefined ? undefined : { code, error, cause: known };
+}
