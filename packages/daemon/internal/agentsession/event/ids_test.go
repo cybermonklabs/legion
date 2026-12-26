@@ -22,6 +22,43 @@ func TestStopIDsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestCompactionRequestSeqRoundTrip(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		value any
+	}{
+		{"checkpoint", Checkpoint{RequestSeq: 41}},
+		{"failure", CompactionFailed{RequestSeq: 41}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := json.Marshal(tc.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(body, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if string(fields["request_seq"]) != "41" {
+				t.Fatalf("request_seq = %s, want 41", fields["request_seq"])
+			}
+			switch tc.name {
+			case "checkpoint":
+				var decoded Checkpoint
+				if err := json.Unmarshal(body, &decoded); err != nil || decoded.RequestSeq != 41 {
+					t.Fatalf("decoded checkpoint request = %d, %v", decoded.RequestSeq, err)
+				}
+			case "failure":
+				var decoded CompactionFailed
+				if err := json.Unmarshal(body, &decoded); err != nil || decoded.RequestSeq != 41 {
+					t.Fatalf("decoded failure request = %d, %v", decoded.RequestSeq, err)
+				}
+			}
+		})
+	}
+}
+
 func TestStopKinds(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []Kind{

@@ -179,6 +179,7 @@ type CompactionFailed struct {
 	Usage             Usage     `json:"usage"`
 	Reason            string    `json:"reason"`
 	HistoryRefusalSeq int64     `json:"history_refusal_seq,omitempty"`
+	RequestSeq        int64     `json:"request_seq,omitempty"`
 }
 
 // ReasonNothingToCompact is a compaction_failed's reason when the core finds no exchange boundary
@@ -380,6 +381,7 @@ type Checkpoint struct {
 	Totals            CheckpointTotals `json:"totals"`
 	Usage             Usage            `json:"usage"`
 	HistoryRefusalSeq int64            `json:"history_refusal_seq,omitempty"`
+	RequestSeq        int64            `json:"request_seq,omitempty"`
 }
 
 // WindowHead is the head of a context window's requests: its system prompt, its tools, and the
