@@ -6,6 +6,8 @@ go_library(
     name = "catchupmain_lib",
     srcs = [
         "collection_ages.go",  # keep
+        "collection_ages_natslive.go",
+        "copy_ttl_natslive.go",
         "main.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/markcheck/catchupmain",
@@ -14,6 +16,7 @@ go_library(
         "//packages/envoy/internal/catchup",
         "//packages/envoy/internal/catchup/catchuptest",
         "//packages/envoy/internal/serviceboot",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/listenfd",
     ],
 )
@@ -31,4 +34,10 @@ go_test(
     deadline = 60,  # keep
     embed = [":catchupmain_lib"],
     tagged = "natslive",  # keep
+    deps = [
+        "//packages/envoy/internal/catchup",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire",
+    ],
 )
