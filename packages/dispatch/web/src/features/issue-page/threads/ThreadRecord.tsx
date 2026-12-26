@@ -18,7 +18,7 @@ import { EVENT_FRESH } from "../../refs/reference-target";
 import { takesText } from "../../shell/keymap";
 import { quoteInto, useQuoteTargetRef } from "../../threads/quote-reply";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
-import { useDrawing } from "../drawing";
+import { useDrawing, useFocusUnplaced } from "../drawing";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
@@ -101,13 +101,18 @@ export function OpenedRecord({
   const article = useRef<HTMLElement>(null);
   const focused = useRef<HTMLLIElement>(null);
   // The message the address names is placed once for each drawing of the page
-  // (`../drawing.tsx`).
+  // (`../drawing.tsx`), and only where the reader has placed no focus since that drawing.
   const drawing = useDrawing();
+  const unplaced = useFocusUnplaced();
+  const drawnFor = useRef(drawing);
   useEffect(() => {
+    const again = drawnFor.current !== drawing;
+    drawnFor.current = drawing;
     if (addressActs?.current?.signal.aborted === true) return;
+    if (again && !unplaced()) return;
     if (article.current !== null) placeInView(article.current, { block: "nearest" });
     focused.current?.focus();
-  }, [addressActs, drawing]);
+  }, [addressActs, drawing, unplaced]);
   const closed = issue.closed_at !== null;
   const newest = record.writes.reduce(
     (latest, write) => (compareTimestamps(write.at, latest.at) > 0 ? write : latest),

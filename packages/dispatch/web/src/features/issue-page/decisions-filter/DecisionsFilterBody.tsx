@@ -53,6 +53,7 @@ import {
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
 import { FailedReadLine } from "../slots/failed-read-line";
+import { useFollowing } from "../slots/following";
 import { FAILED_READ_RETRY } from "../tree-focus";
 import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
@@ -230,6 +231,7 @@ export function DecisionsFilterBody({
   // draws, and a placing of its own, since it leaves the focus where the reads leave it rather
   // than scrolling to it.
   const landingActs = addressActs ?? opening;
+  const landingFollowing = useFollowing();
   const drawnRows = useMemo(() => drawn.map((each) => each.node.id).join(" "), [drawn]);
   const entryOfAddress = useCallback(
     (id: string) => {
@@ -254,19 +256,22 @@ export function DecisionsFilterBody({
   // The agents' decisions are drawn behind the group the foot opens, so an address that names one
   // of them opens that group. It is the reader's to close again, and a page drawn again keeps it
   // as they left it: this reads the address, not the landing.
+  // Each following of an address opens the group its decision is behind once. The reader's own
+  // press on the group is theirs after that, for as long as they stay on that address.
   const shownFor = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (reveal === undefined) {
       shownFor.current = undefined;
       return;
     }
-    if (shownFor.current === reveal) return;
+    const visit = `${landingFollowing}:${reveal}`;
+    if (shownFor.current === visit) return;
     const { entry, restated } = entryOfAddress(reveal);
+    if (entry === undefined && restated === undefined && partOf.get(reveal) !== "agents") return;
+    shownFor.current = visit;
     if (entry !== undefined || restated !== undefined) return;
-    if (partOf.get(reveal) !== "agents") return;
-    shownFor.current = reveal;
     setFootShown(true);
-  }, [entryOfAddress, partOf, reveal]);
+  }, [entryOfAddress, landingFollowing, partOf, reveal]);
   const placeRow = useCallback(
     (row: HTMLElement) => {
       focusForFollowing(landingActs.current?.signal, row);

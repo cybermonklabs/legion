@@ -33,7 +33,7 @@ import { roleHolders } from "../../refs/role-holders";
 import { ownWords, useQuoteIntake, useQuotePlacement } from "../../threads/quote-reply";
 import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
-import { useDrawing } from "../drawing";
+import { useDrawing, useFocusUnplaced } from "../drawing";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 
@@ -116,11 +116,18 @@ export function MessageBox({
     },
     write: (press, bounds) => api.createMessage(issueKey, press.input, bounds),
   });
-  // The box takes the focus again for each drawing of the page (`../drawing.tsx`).
+  // The box takes the focus again for each drawing of the page (`../drawing.tsx`), and only
+  // where the reader has placed none since that drawing.
   const drawing = useDrawing();
+  const unplaced = useFocusUnplaced();
+  const drawnFor = useRef(drawing);
   useEffect(() => {
-    if (autoFocus) field.current?.focus();
-  }, [autoFocus, drawing]);
+    if (!autoFocus) return;
+    const again = drawnFor.current !== drawing;
+    drawnFor.current = drawing;
+    if (again && !unplaced()) return;
+    field.current?.focus();
+  }, [autoFocus, drawing, unplaced]);
   const placeQuote = useQuotePlacement(field, body);
   useQuoteIntake(name, (blocks) =>
     placeQuote(blocks, (quoted) => unsent.write(name, { body: quoted, replacement: "" }))

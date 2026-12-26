@@ -74,7 +74,14 @@ function askRow(): Element | null {
 function shellAt(
   at: string,
   reads: "asks" | "foot" | "threads",
-  holds: "agents" | "delivery" | "inbox" | "machines" | "priorities" | "settings" = "inbox"
+  holds:
+    | "agents"
+    | "broadcasts"
+    | "delivery"
+    | "inbox"
+    | "machines"
+    | "priorities"
+    | "settings" = "inbox"
 ): QueryClient {
   window.matchMedia = ((query: string) =>
     ({
@@ -371,4 +378,37 @@ test("a group the reader closed stays closed when the shell draws the page again
     group.getAttribute("aria-expanded"),
     "the page drawn again opened the group the reader had closed"
   ).toBe("false");
+});
+
+test("the view opens on its own row again when the control the reader left cannot take the focus", async () => {
+  shellAt(`${presetPath(issue.key, "decisions")}?issue_page=new`, "asks", "broadcasts");
+
+  await screen.findByTestId("issue-column");
+  await act(nextFrame);
+  await waitFor(() => expect(askRow()).not.toBeNull());
+  await waitFor(() => expect(focusedRow(), "the view opened on no row").toBe("ask-open"), {
+    timeout: 5_000,
+  });
+  const row = askRow() as HTMLElement;
+  // The reader goes on to a control of their own, which is gone by the time they come back.
+  const gone = document.createElement("button");
+  document.body.append(gone);
+  await act(async () => gone.focus());
+  expect(document.activeElement, "the reader's move left the control for nothing").toBe(gone);
+  gone.remove();
+
+  await awayAndBack("/agents/broadcasts");
+  await screen.findByTestId("issue-column");
+  await act(nextFrame);
+  await act(nextFrame);
+  await act(nextFrame);
+  expect(askRow(), "the shell drew another row rather than the one it had").toBe(row);
+  await waitFor(
+    () =>
+      expect(
+        focusedRow(),
+        "the view drawn again placed no focus where the reader's control had gone"
+      ).toBe("ask-open"),
+    { timeout: 5_000 }
+  );
 });
