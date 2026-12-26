@@ -2018,6 +2018,11 @@ of dispatch://INFRA-5540.
 DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-reads-compare.sh <base-checkout>
 ```
 
+The optional Bazel partition `//packages/envoy/internal/dispatch/api:api_measurements_test` runs `TestSearchReadsOnCorpus` alone with `DISPATCH_BENCH_DATABASE_URL` naming that disposable corpus.
+It is manual and excluded from CI; its database-skip guard rejects a missing corpus rather than reporting a passing measurement.
+Its public target has a 60-second deadline; the two-checkout comparison command above retains its own native measurement deadline.
+Ordinary API shards exclude this optional comparison and retain the independently seeded `TestSearchLatencyOnCorpus` correctness case.
+
 ## Measuring the card on a fixed set of questions
 
 `card-questions.sh` measures the command bar's card on a fixed set of questions with the real chat

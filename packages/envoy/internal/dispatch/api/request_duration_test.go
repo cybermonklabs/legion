@@ -166,6 +166,10 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 				t.Fatalf("ask: %d %s", asked.Code, asked.Body.String())
 			}
 			run := decodeBody[askedRun](t, asked)
+			stopped := dispatchRequest(t, rig.handler, http.MethodPut, prefix+run.ID+"/cancellation", map[string]string{"reason": "stopped"}, "alice")
+			if stopped.Code != http.StatusOK {
+				t.Fatalf("stop run: %d %s", stopped.Code, stopped.Body.String())
+			}
 			rig.requireTimedAtItsLastWrite(t, route, "4xx", prefix+"00000000-0000-4000-8000-000000000000/stream", "alice")
 			rig.requireTimedAtItsFirstByte(t, route, "2xx", prefix+run.ID+"/stream", "alice")
 		}

@@ -34,6 +34,11 @@ var storedFormatFixtures = []string{
 	"f26", "f27", "f28", "f24", "f29",
 }
 
+var storedFormatDecisions = scopedRead{
+	route: "/api/v1/issues/{key}/decisions",
+	texts: []scopedTextAt{{path: "entries[]", id: scopedReadNode}, {path: "decisions[]", id: scopedReadHolder}},
+}
+
 const (
 	storedFormatProject      = "FMT"
 	storedFormatSpec         = "The issue that holds a stored format.\n"
@@ -274,7 +279,16 @@ func (d *storedFormatDocument) answers(t *testing.T) map[string]storedFormatAnsw
 		changes := fmt.Sprintf("/changes?from=%d&to=%d", number, number+1)
 		answers["GET /api/v1/artifacts/{id}"+changes] = d.get(t, document+changes, false)
 	}
-	answers["GET /api/v1/issues/{key}/decisions"] = d.get(t, "/api/v1/issues/"+d.issue+"/decisions", false)
+	decisions := d.get(t, "/api/v1/issues/"+d.issue+"/decisions", false)
+	for _, text := range scopedTextsOf(decisions.Body, storedFormatDecisions) {
+		if text.kind == "ask" {
+			if document, present := text.object[text.field]; !present || document != d.id {
+				t.Errorf("%s's ask %s at %s names %s %v (present: %t), want the stored document %s",
+					storedFormatDecisions.key(), text.id, text.at, text.field, document, present, d.id)
+			}
+		}
+	}
+	answers[storedFormatDecisions.key()] = decisions
 	answers["POST /api/v1/issues/{key}/artifacts with version 1's stored text"] = storedFormatAnswerOf(t,
 		sessionRequest(t, d.handler, http.MethodPost, "/api/v1/issues/"+d.issue+"/artifacts", map[string]any{
 			"actor": sessionActor(), "name": storedFormatDocumentName, "content": d.rows[0].text(t, "markdown"),
@@ -352,6 +366,41 @@ func encodeStoredFormatValue(t *testing.T, value any) []byte {
 	return encoded.Bytes()
 }
 
+func extendStoredFormatDecisionAnswer(t *testing.T, fixture string, recorded any) {
+	t.Helper()
+	answer, ok := recorded.(map[string]any)
+	if !ok {
+		t.Fatalf("%s: the recorded decisions answer is not an object", fixture)
+	}
+	body, ok := answer["body"].(map[string]any)
+	if !ok {
+		t.Fatalf("%s: the recorded decisions body is not an object", fixture)
+	}
+	documents := map[string]string{}
+	for _, text := range scopedTextsOf(body, storedFormatDecisions) {
+		if text.kind != "ask" {
+			continue
+		}
+		document := documents[text.id]
+		if text.at == "entries[]" {
+			place, _ := text.object["document"].(map[string]any)
+			document, _ = place["artifact_id"].(string)
+			if document == "" {
+				t.Fatalf("%s: the recorded ask %s at %s has no document.artifact_id", fixture, text.id, text.at)
+			}
+			documents[text.id] = document
+		}
+		if document == "" {
+			t.Fatalf("%s: the recorded ask %s at %s has no document from entries", fixture, text.id, text.at)
+		}
+		if held, present := text.object[text.field]; present && held != document {
+			t.Fatalf("%s: the recorded ask %s at %s names %s %v, want its document %s",
+				fixture, text.id, text.at, text.field, held, document)
+		}
+		text.object[text.field] = document
+	}
+}
+
 func holdStoredFormatAnswers(t *testing.T, fixture string, answers map[string]storedFormatAnswer) {
 	t.Helper()
 	stable := stableStoredFormatAnswers(t, answers)
@@ -390,6 +439,9 @@ func holdStoredFormatAnswers(t *testing.T, fixture string, answers map[string]st
 		case !wasRecorded:
 			t.Errorf("%s: this build reads %s, which %s does not hold", fixture, name, path)
 		default:
+			if name == storedFormatDecisions.key() {
+				extendStoredFormatDecisionAnswer(t, fixture, recorded)
+			}
 			want, got := encodeStoredFormatValue(t, recorded), encodeStoredFormatValue(t, answered)
 			if !bytes.Equal(want, got) {
 				t.Errorf("%s: %s does not read back as at the base:\n%s", fixture, name, storedFormatDifference(want, got))

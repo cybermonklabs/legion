@@ -1,0 +1,5 @@
+kind: Fixed
+body: Repair API test fixtures for scoped reads, streamed answers, stored-format compatibility and lock tracing; keep seeded corpus read measurements out of ordinary API shards and reduce historical-search fixture setup.
+time: 2026-12-26T18:52:00Z
+custom:
+  Issue: INFRA-7301
