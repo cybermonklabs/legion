@@ -24,6 +24,8 @@ const (
 	PassDashboardAssets    = "dashboard-assets"
 )
 
+const passReceiptQuery = `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`
+
 var embeddedMigrations = sync.OnceValues(store.EmbeddedVersions)
 
 // Build identifies the executable and dashboard and the passes their settings require.
@@ -51,6 +53,14 @@ func RecordPassReceipt(ctx context.Context, pool *store.Pool, pass, build string
 		return fmt.Errorf("record completion of pass %s for build %s: %w", pass, build, err)
 	}
 	return nil
+}
+
+func HasPassReceipt(ctx context.Context, q store.Queryer, pass, build string) (bool, error) {
+	found, err := readBool(ctx, q, passReceiptQuery, pass, build)
+	if err != nil {
+		return false, fmt.Errorf("read receipt for pass %s and build %s: %w", pass, build, err)
+	}
+	return found, nil
 }
 
 // CheckAssets reports whether the dashboard build and all the requested links are stored.
@@ -126,18 +136,18 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 		{name: PassSessionTitlesFill, table: "session_titles_backfill",
 			query: `select not exists (select 1 from public.session_titles_backfill)`},
 		{name: PassVersionCountsFill, table: "release_pass_receipts",
-			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
+			query: passReceiptQuery,
 			args:  []any{PassVersionCountsFill, build.ReleaseBuild}},
 		{name: PassTaskRunStartsFill, table: "release_pass_receipts",
-			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
+			query: passReceiptQuery,
 			args:  []any{PassTaskRunStartsFill, build.ReleaseBuild}},
 		{name: PassIssueSessionsFill, table: "issue_sessions_fill",
 			query: `select not exists (select 1 from public.issue_sessions_fill)`},
 		{name: PassDecisionsPhase1, table: "release_pass_receipts",
-			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
+			query: passReceiptQuery,
 			args:  []any{PassDecisionsPhase1, build.ReleaseBuild}, skip: build.HoldDecisionsStep},
 		{name: PassParentStatusRepair, table: "release_pass_receipts",
-			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
+			query: passReceiptQuery,
 			args:  []any{PassParentStatusRepair, build.ReleaseBuild}, skip: !build.ParentStatusRepair},
 	} {
 		if pass.skip {
