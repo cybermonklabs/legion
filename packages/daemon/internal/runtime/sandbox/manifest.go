@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -230,6 +231,7 @@ type launch struct {
 	secrets          map[string]string
 	prompt           string
 	promptArms       string
+	harnesses        []corev1.EnvVar
 	cacheURL         string
 	gitCacheURL      string
 	gitHubDirs       map[claim.Role][]string
@@ -490,6 +492,10 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	}
 	slot, _ := spec.Claim.Slot()
 	l := launch{spec: spec, name: r.sandboxOf(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
+	var err error
+	if l.harnesses, err = r.harnessEnvironment(); err != nil {
+		return launch{}, refuse("%v", err)
+	}
 	where := r.sandboxConfig.Controller()
 	if _, issue := l.kind.(issuePod); issue {
 		where = r.sandboxConfig.Of(spec.Issue)
@@ -1044,9 +1050,42 @@ func (r *Runtime) providersPointers() []corev1.EnvVar {
 	return env
 }
 
+const harnessConfigFile = "LEGION_HARNESS_CONFIG_FILE"
+
+func (r *Runtime) harnessEnvironment() ([]corev1.EnvVar, error) {
+	file := r.pod.Env[harnessConfigFile]
+	if file == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", harnessConfigFile, err)
+	}
+	var selected map[string]string
+	if err := json.Unmarshal(data, &selected); err != nil {
+		return nil, fmt.Errorf("decode %s: %w", harnessConfigFile, err)
+	}
+	var env []corev1.EnvVar
+	for _, name := range sortedKeys(selected) {
+		switch name {
+		case "LEGION_HARNESS_OMP_VERSION", "LEGION_HARNESS_OMP_SHA256", "LEGION_HARNESS_CLAUDE_VERSION", "LEGION_HARNESS_CLAUDE_SHA256":
+			if selected[name] == "" {
+				return nil, fmt.Errorf("%s contains an empty %s", harnessConfigFile, name)
+			}
+			env = append(env, corev1.EnvVar{Name: name, Value: selected[name]})
+		default:
+			return nil, fmt.Errorf("%s names an unknown harness field %q", harnessConfigFile, name)
+		}
+	}
+	return env, nil
+}
+
 func (r *Runtime) operatorEnv() []corev1.EnvVar {
 	var env []corev1.EnvVar
 	for _, name := range sortedKeys(r.pod.Env) {
+		if name == harnessConfigFile {
+			continue
+		}
 		env = append(env, corev1.EnvVar{Name: name, Value: r.pod.Env[name]})
 	}
 	return env
@@ -1238,6 +1277,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.uid"},
 	}})
 	env = append(env, r.roleOperatorEnv(l)...)
+	env = append(env, l.harnesses...)
 	for _, name := range sortedKeys(spec.Env) {
 		add(name, spec.Env[name])
 	}

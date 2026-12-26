@@ -979,6 +979,18 @@ COPY --from=bazel /out/bazeliskrc /home/legion/.bazeliskrc
 COPY --from=plugin-deps /out/codegraph /opt/codegraph
 COPY --from=plugin-deps /opt/omp-plugins /opt/omp-plugins
 COPY --from=tools /opt/omp /opt/omp
+COPY --chmod=0555 packages/daemon/docker/harness-runtime.py /opt/legion/bin/harness-runtime
+COPY --chmod=0555 packages/daemon/docker/omp-runtime.sh /opt/legion/lib/omp-runtime
+RUN --mount=type=bind,source=.omp-pin,target=/tmp/omp-pin \
+    --mount=type=bind,source=packages/daemon/docker/claude-code/package.json,target=/tmp/claude-code.json \
+    set -eu; \
+    pin="$(cat /tmp/omp-pin)"; \
+    claude="$(python3 -c 'import json; print(json.load(open("/tmp/claude-code.json"))["dependencies"]["@anthropic-ai/claude-code"])')"; \
+    install -d -m 0755 /opt/omp/harness-defaults; \
+    hash="$(sha256sum /opt/omp/bin/omp)"; \
+    printf '%s %s\n' "${pin##*@}" "${hash%% *}" > /opt/omp/harness-defaults/omp; \
+    printf '%s\n' "${pin##*@}" > /opt/omp/harness-defaults/min-omp; \
+    printf '%s\n' "$claude" > /opt/omp/harness-defaults/min-claude
 COPY --chmod=555 packages/daemon/docker/legion-testpg /usr/local/bin/legion-testpg
 RUN install -m 0444 -o root -g root /dev/null /var/run/legion/testpg.log
 RUN /usr/bin/git config --system core.packedGitWindowSize 32m \
