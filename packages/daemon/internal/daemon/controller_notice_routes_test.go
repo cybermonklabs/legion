@@ -97,7 +97,7 @@ func TestTheOutboxFinishesLateBoardWakesWithoutPublishingThem(t *testing.T) {
 	}
 }
 
-func TestRetiredAlertsAreNotSentOrRecordedForTheController(t *testing.T) {
+func TestARetiredAlertKindReachesNoController(t *testing.T) {
 	t.Parallel()
 	for _, notice := range []record.ControllerNotice{
 		{Kind: record.ClaimWriteRefusedNotice, Role: claim.RoleImplementer, Reason: "the store refused the implementer's claim write"},

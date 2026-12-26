@@ -629,6 +629,7 @@
 ["TestARetargetedPullRequestIsFollowedOnTheBaseGitHubNames"]	120
 ["TestARetireLookRowMatchesBeforeAndAfterEviction"]	120
 ["TestARetireTaskRowMatchesBeforeAndAfterEviction"]	120
+["TestARetiredAlertKindReachesNoController"]	120
 ["TestARetiredArchitectRouteQueuesNothing"]	120
 ["TestARetiredClaimsOwedPauseStopHoldsAndCoversTheRoundsPod"]	120
 ["TestARetiredClaimsStepAgentMatchesBeforeAndAfterEviction"]	120
@@ -1299,7 +1300,6 @@
 ["TestResolveClaudeNamesEveryGap"]	120
 ["TestResolveToolsPrefersTheOverrideAndNamesEveryMissingTool"]	120
 ["TestResolveToolsRefusesAScriptAsTheRealGh"]	120
-["TestRetiredAlertsAreNotSentOrRecordedForTheController"]	120
 ["TestRetiredClaimsLeaveTheSupervisor"]	120
 ["TestRetiredControllerRegistrationMatchesBeforeAndAfterEviction"]	120
 ["TestRetiredHeldTopicMatchesBeforeAndAfterEviction"]	120

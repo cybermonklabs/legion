@@ -210,7 +210,7 @@ projects:
 	default:
 		t.Fatal("GitHub intake acknowledged the checks without applying them")
 	}
-	t.Log("the old subject delivered the cancellation, the independent alert published, and PR 42 and its failed unit check applied")
+	t.Log("the old subject delivered the cancellation, the control launch-fact alert published, and PR 42 and its failed unit check applied")
 	info, err := consumer.Info(ctx)
 	if err != nil || len(info.Config.FilterSubjects) == 0 {
 		t.Fatalf("could not read the GitHub consumer's nonempty filter list: info %v, error %v", info, err)

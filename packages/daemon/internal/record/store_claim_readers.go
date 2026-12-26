@@ -300,22 +300,6 @@ func (s *Postgres) IssueClaims(ctx context.Context, tx pgx.Tx, project, issue st
 	return claims, nil
 }
 
-func (s *Postgres) ControllerSession(ctx context.Context, tx pgx.Tx, project string) (string, error) {
-	token, err := claim.ProjectToken(project)
-	if err != nil {
-		return "", err
-	}
-	var session string
-	err = tx.QueryRow(ctx, "select session from controllers where project = $1", token).Scan(&session)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("read the session of %s's registered controller: %w", project, err)
-	}
-	return session, nil
-}
-
 func roleHoldingPairs() (states, sources []string) {
 	bys := append([]supervise.SuspendSource{""}, supervise.SuspendSources()...)
 	for _, state := range supervise.States() {

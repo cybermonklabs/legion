@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -82,10 +81,11 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 		sqlstate, constraint string
 		err                  error
 		architect            string
+		vacant               bool
 		says, saysNot        []string
 	}{
 		{name: "a phase worker's claim", issue: "LEGION-1", role: claim.RoleImplementer, sqlstate: "23514", constraint: checkConstraint, architect: "LEGION-1"},
-		{name: "the tree root's architect's own claim", issue: "LEGION-1", role: claim.RoleArchitect, sqlstate: "23514", constraint: checkConstraint},
+		{name: "the tree root's architect's own claim", issue: "LEGION-1", role: claim.RoleArchitect, sqlstate: "23514", constraint: checkConstraint, architect: "LEGION-1", vacant: true},
 		{name: "a child's own architect's claim", issue: "LEGION-2", role: claim.RoleArchitect, sqlstate: "23514", constraint: checkConstraint, architect: "LEGION-1"},
 		{name: "a phase worker's claim the store refused in Go", issue: "LEGION-2", role: claim.RoleTester, constraint: supervise.RuleInt4Fit, architect: "LEGION-2"},
 		{name: "a phase worker's retirement the store refused over another delivery", issue: "LEGION-2", role: claim.RoleReviewer,
@@ -116,20 +116,16 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 				t.Fatalf("register the controller = %t, %v", ok, err)
 			}
 			log := quietLogger()
-			architects := 0
-			if tc.architect != "" {
-				architects = 1
-			}
 			wantRows := func(when string) {
 				t.Helper()
-				if got := refusedWriteNotices(t, pool, record.OutboxKindNotice); got != architects {
-					t.Errorf("%s the outbox holds %d architect notices of the refusal, want %d", when, got, architects)
+				if got := refusedWriteNotices(t, pool, record.OutboxKindNotice); got != 1 {
+					t.Errorf("%s the outbox holds %d architect notices of the refusal, want one", when, got)
 				}
 				if got := refusedWriteNotices(t, pool, record.OutboxKindControllerNotice); got != 0 {
 					t.Errorf("%s the outbox holds %d controller notices of the refusal, want none", when, got)
 				}
-				if got := outboxRows(t, pool); got != architects {
-					t.Errorf("%s the outbox holds %d rows for a refusal, want only %d architect notices", when, got, architects)
+				if got := outboxRows(t, pool); got != 1 {
+					t.Errorf("%s the outbox holds %d rows for a refusal, want only the architect notice", when, got)
 				}
 			}
 
@@ -163,35 +159,44 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			wantRows("after the same refusal told by a new runtime over the same records")
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-			architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
+			if tc.vacant {
+				architectClaimOn(t, sup, "LEGION-1", supervise.StateFailed, "ses_failed")
+			} else {
+				architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
+			}
 			if tc.issue != "LEGION-1" {
 				architectClaim(t, sup, tc.issue, supervise.StateWorking)
 			}
-			publisher := &holderPublisher{}
+			publisher := &holderPublisher{keeps: tc.vacant}
+			if tc.vacant {
+				publisher.setAbsent(architectTopic(t, tc.architect))
+			}
 			publisher.holds(legionController, "ses-controller")
-			var logged bytes.Buffer
-			runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
+			runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records,
 				notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the notices: %v", err)
 			}
 			_, delivered := publisher.snapshot()
-			var topics []string
-			if tc.architect != "" {
-				topics = append(topics, architectTopic(t, tc.architect))
+			retained := publisher.keptCopies()
+			if tc.vacant {
+				if len(delivered) != 0 {
+					t.Errorf("the vacant architect received a live notice: %+v", delivered)
+				}
+				delivered = retained
+			} else if len(retained) != 0 {
+				t.Errorf("Envoy kept an extra copy for the live architect: %+v", retained)
 			}
-			if len(delivered) != len(topics) || outboxRows(t, pool) != 0 {
-				t.Fatalf("delivered %+v with %d rows left, want only the topics %v and no row left",
-					delivered, outboxRows(t, pool), topics)
-			}
-			if tc.architect == "" {
-				return
+			topic := architectTopic(t, tc.architect)
+			if len(delivered) != 1 || outboxRows(t, pool) != 0 {
+				t.Fatalf("published %+v with %d rows left, want one notice to %s and no row left",
+					delivered, outboxRows(t, pool), topic)
 			}
 			published := delivered[0]
 			notice, ok := published.payload.(record.Notice)
-			if !ok || published.topic != topics[0] || published.message != "claim-write-refused on "+tc.issue ||
+			if !ok || published.topic != topic || published.message != "claim-write-refused on "+tc.issue ||
 				notice.Kind != "claim-write-refused" || notice.Role != tc.role {
-				t.Fatalf("got %+v; want a refusal for %s on %s", published, tc.role, topics[0])
+				t.Fatalf("got %+v; want a refusal for %s on %s", published, tc.role, topic)
 			}
 			says := []string{"the " + string(tc.role) + " claim of " + tc.issue + " at generation 3", call, "is idle", "was suspended",
 				strconv.Quote(tc.constraint), strconv.Quote(supervise.RefusedWriteLine), strconv.Quote(supervise.RereadLine)}
@@ -210,14 +215,11 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 					t.Errorf("the notice's reason says %q, which is not true of this refusal:\n%s", words, notice.Reason)
 				}
 			}
-			if addressed := strings.Contains(notice.Reason, "Architect:"); addressed != (tc.architect != "") {
-				t.Errorf("the notice's reason addresses an architect: %t, want %t, as an architect is told:\n%s", addressed, tc.architect != "", notice.Reason)
-			}
-			if tc.architect != "" {
-				if !strings.Contains(notice.Reason, "If a person must decide, open a Dispatch ask") ||
-					strings.Contains(notice.Reason, "send the project's controller") || strings.Contains(notice.Reason, "escalate") || strings.Contains(notice.Reason, "probe interval") {
-					t.Errorf("the notice's reason does not leave the decision with the architect or the person:\n%s", notice.Reason)
-				}
+			if !strings.Contains(notice.Reason, "Architect:") ||
+				!strings.Contains(notice.Reason, "If a person must decide, open a Dispatch ask") ||
+				strings.Contains(notice.Reason, "send the project's controller") ||
+				strings.Contains(notice.Reason, "escalate") || strings.Contains(notice.Reason, "probe interval") {
+				t.Errorf("the notice's reason does not leave the decision with the architect or the person:\n%s", notice.Reason)
 			}
 
 			next := refusal

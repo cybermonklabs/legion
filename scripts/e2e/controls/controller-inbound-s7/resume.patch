@@ -1,11 +1,11 @@
 diff --git a/packages/daemon/internal/record/outbox_notice_kinds.go b/packages/daemon/internal/record/outbox_notice_kinds.go
 --- a/packages/daemon/internal/record/outbox_notice_kinds.go
 +++ b/packages/daemon/internal/record/outbox_notice_kinds.go
-@@ -116,3 +116,3 @@ func RetiredControllerNoticeKind(kind NoticeKind) bool {
+@@ -128,3 +128,3 @@ func RetiredControllerNoticeKind(kind NoticeKind) bool {
  		kind == TreeStalledNotice || kind == "worker-died" ||
--		kind == ProjectPausedNotice || kind == ProjectResumedNotice
-+		kind == ProjectPausedNotice
- }
+-		kind == ProjectPausedNotice || kind == ProjectResumedNotice ||
++		kind == ProjectPausedNotice ||
+ 		kind == ArchitectStalledNotice || kind == IntakeGaveUpNotice || kind == ProviderErrorsNotice ||
 diff --git a/packages/daemon/internal/pause/pause.go b/packages/daemon/internal/pause/pause.go
 index 366d52c8c8ff..de82abac9160 100644
 --- a/packages/daemon/internal/pause/pause.go
@@ -34,7 +34,7 @@ index 366d52c8c8ff..de82abac9160 100644
  		var err error
  		if resumed, err = s.store.Resume(ctx, req); err != nil {
  			return err
-@@ -336,3 +343,35 @@ func StopKey(pause store.Pause, issue string) string {
+@@ -336,3 +343,37 @@ func StopKey(pause store.Pause, issue string) string {
  	}
  	return pause.Project
  }
@@ -45,11 +45,13 @@ index 366d52c8c8ff..de82abac9160 100644
 +	}
 +	var registered bool
 +	if err := store.TransactWith(ctx, s.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-+		session, err := s.records.ControllerSession(ctx, tx, s.project)
-+		registered = session != ""
-+		return err
++		project, err := claim.ProjectToken(s.project)
++		if err != nil {
++			return err
++		}
++		return tx.QueryRow(ctx, "select exists(select 1 from controllers where project = $1 and session <> '')", project).Scan(&registered)
 +	}); err != nil {
-+		return false, fmt.Errorf("pause %s: %w", s.project, err)
++		return false, fmt.Errorf("resume %s: %w", s.project, err)
 +	}
 +	return registered, nil
 +}

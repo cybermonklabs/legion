@@ -6,6 +6,7 @@ body: >-
   A daemon using its own broker credential can leave an architect's fault notice in Envoy
   for the next holder of that role. Old fault copies are retired by their own project's
   sender, without changing any other project's queued messages.
+  A root architect's refused claim write still gets a notice on its own issue.
   The daemon accepts existing watched_workflows settings but no longer watches those workflows
   or sends their deployment alerts.
 time: 2026-12-22T20:43:52Z
