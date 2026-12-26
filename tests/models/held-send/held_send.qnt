@@ -383,7 +383,7 @@ module held_send {
       truth' = { ...truth, lost: truth.lost
         .union(if (lastChance) Set(if (not(env.nats)) "natsDownForWindow" else "dispatchDownForWindow") else Set())
         .union(if (undecided and not(env.nats)) Set("natsDownAtExpiry") else Set())
-        .union(if (undecided and env.nats and not(couldDecide)) Set("natsWhileUnread") else Set())
+        .union(if (undecided and env.nats and not(couldDecide) and (not(nats.vouched) or nats.home != nats.id)) Set("natsWhileUnread") else Set())
         .union(if (expires and nats.offer == "offered") Set("offeredUnheard") else Set()) },
     },
     agent' = agent,
