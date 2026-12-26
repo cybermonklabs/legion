@@ -188,6 +188,8 @@ const flowRunsMigration = 20261223063823
 
 const idleReleaseRemovedMigration = 20261225235258
 
+const issueStoppedByMigration = 20261225183748
+
 func withheldWithTheFence(version int) bool {
 	return version == treeFenceMigration || version == sharedReturnReportsFenceMigration ||
 		version == blockerMergeReadsMigration || version == workerEventsFenceMigration || version == flowRunsMigration ||
@@ -243,6 +245,17 @@ func migrateBeforeDaemonTaskWritesRemoval(t *testing.T, st *store.Store, version
 			return slices.Contains(versions, migration.Version)
 		}
 	}))
+	// The pre-release database stops at bootFixtureLastMigration, but this release's record code
+	// reads issues.stopped_by and the two claim columns that migration 20261225183748 adds. Apply
+	// just that one on top, as the store fixtures do, so a read does not fail on a missing column
+	// while the fixture still tests the older schema.
+	stoppedBy := slices.IndexFunc(all, func(migration migrations.Migration) bool {
+		return migration.Version == issueStoppedByMigration
+	})
+	if stoppedBy < 0 {
+		t.Fatalf("no embedded migration has version %d", issueStoppedByMigration)
+	}
+	applyMigrationsByHand(t, st, all[stoppedBy:stoppedBy+1])
 }
 
 func applyMigrationsByHand(t *testing.T, st *store.Store, set []migrations.Migration) {

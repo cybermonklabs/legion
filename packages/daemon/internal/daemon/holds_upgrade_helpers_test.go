@@ -42,6 +42,16 @@ func openHeldUpgradePredecessor(t *testing.T) *store.Store {
 		t.Fatal("the obsolete-holds migration and its predecessor schema must both be embedded")
 	}
 	applyMigrationsByHand(t, st, all[:at])
+	// The predecessor schema stops before the obsolete-holds migration, but this release's record
+	// code reads the columns that migration 20261225183748 adds. Apply just that one on top, as the
+	// other older-schema fixtures do.
+	stoppedBy := slices.IndexFunc(all, func(m migrations.Migration) bool {
+		return m.Version == issueStoppedByMigration
+	})
+	if stoppedBy < 0 {
+		t.Fatalf("no embedded migration has version %d", issueStoppedByMigration)
+	}
+	applyMigrationsByHand(t, st, all[stoppedBy:stoppedBy+1])
 	return st
 }
 
