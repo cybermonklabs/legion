@@ -162,12 +162,20 @@ test("an HTML file cannot read Dispatch or act as the reader @firefox @webkit", 
         type: "synthetic-webrtc-udp-packets",
         description: String(packets),
       });
+      console.log(
+        `sandbox-probe[${testInfo.project.name}] cookie=${JSON.stringify(frameCookies)} udpPackets=${packets}`
+      );
 
       // Only this local second version has its response sandbox and iframe sandbox relaxed.
       const pageAddress = `/api/v2/artifacts/${encodeURIComponent(first.artifact.id)}/versions/2/page`;
       await page.route(`**${pageAddress}`, async (route) => {
         const response = await route.fetch();
         const headers = response.headers();
+        console.log(
+          `permissive-control[${testInfo.project.name}] upstreamStatus=${response.status()} type=${headers["content-type"] ?? "absent"} disposition=${headers["content-disposition"] ?? "absent"} destination=${route.request().headers()["sec-fetch-dest"] ?? "absent"}`
+        );
+        expect(headers["content-type"]).toMatch(/^text\/html(?:;|$)/);
+        expect(headers["content-disposition"]).toMatch(/^inline(?:;|$)/);
         expect(headers["content-security-policy"]).toContain("sandbox allow-scripts");
         delete headers["content-security-policy"];
         await route.fulfill({ response, headers });
@@ -190,7 +198,18 @@ test("an HTML file cannot read Dispatch or act as the reader @firefox @webkit", 
         element.setAttribute("src", element.src);
       });
       await permissiveReload;
-      await expect(frame.locator("#done")).toHaveText("checked");
+      try {
+        await expect(frame.locator("#done")).toHaveText("checked");
+      } catch (error) {
+        const state = await iframe.evaluate((element: HTMLIFrameElement) => ({
+          sandbox: element.getAttribute("sandbox"),
+          src: element.getAttribute("src"),
+        }));
+        throw new Error(
+          `the permissive local frame did not load; iframe=${JSON.stringify(state)}; frames=${JSON.stringify(page.frames().map((entry) => entry.url()))}`,
+          { cause: error }
+        );
+      }
       for (const id of ["parent", "cookie", "storage", "indexeddb", "whoami", "write"]) {
         await expect(frame.locator(`#${id}`)).toHaveText("readable");
       }

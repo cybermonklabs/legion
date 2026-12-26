@@ -55,7 +55,10 @@
         mark('webrtc', 'attempted');
         setTimeout(() => peer.close(), 3000);
       } catch { mark('webrtc', 'unavailable'); }
-      document.getElementById('open').onclick = () => { mark('popup', window.open(`${config.recorder}/link`, '_blank') === null ? 'blocked' : 'opened'); };
+      document.getElementById('open').onclick = () => {
+        try { mark('popup', window.open(`${config.recorder}/link`, '_blank') === null ? 'blocked' : 'opened'); }
+        catch { mark('popup', 'blocked'); }
+      };
       document.getElementById('export').onclick = () => {
         const link = document.createElement('a');
         link.href = URL.createObjectURL(new Blob(['synthetic'], { type: 'text/plain' }));

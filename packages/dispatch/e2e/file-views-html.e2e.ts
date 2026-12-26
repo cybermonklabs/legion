@@ -352,6 +352,9 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
         }
       }
       testInfo.annotations.push({ type: "actual-version-dom", description: originalObservation });
+      console.log(
+        `actual-version[${testInfo.project.name}] response=${originalAnswer === undefined ? "not observed" : originalAnswer.status()} dom=${originalObservation}`
+      );
 
       const beforeAttachment = versionRequestCount();
       await appendControl("attachment control", attachmentNonce);
