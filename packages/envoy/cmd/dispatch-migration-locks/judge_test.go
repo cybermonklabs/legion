@@ -1,18 +1,18 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var judgingShares = flag.Int("judging-shares", 1, "number of judging targets sharing the added migrations")
 
-// TestTheAddedMigrationsKeepTheirLocksInBounds is the job: it judges each forward migration that
-// the change adds to the staged base.
 func TestTheAddedMigrationsKeepTheirLocksInBounds(t *testing.T) {
 	for share := range *judgingShares {
 		t.Run(fmt.Sprintf("share_%d", share+1), func(t *testing.T) {
@@ -25,7 +25,9 @@ func TestTheAddedMigrationsKeepTheirLocksInBounds(t *testing.T) {
 				c = testChecker(t, os.Stdout)
 				c.share, c.shares = share, *judgingShares
 			}
-			passed, err := c.judgeChange(judgingContext(t), ch)
+			ctx, cancel := context.WithTimeout(judgingContext(t), 15*time.Second)
+			defer cancel()
+			passed, err := c.judgeChange(ctx, ch)
 			switch {
 			case err != nil:
 				t.Fatalf("NOT OK: the job could not judge the change: %v", err)
