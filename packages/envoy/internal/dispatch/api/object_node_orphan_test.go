@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -68,9 +67,9 @@ func removeAsTheReleaseBefore(t *testing.T, database *store.Store, artifact mode
 }
 
 func deleteAsTheReleaseBefore(ctx context.Context, tx pgx.Tx, artifact model.Artifact) (int64, error) {
-	owners := events.OwnerRows{}
+	owners := store.OwnerRows{}
 	owners.Add(*artifact.IssueKey, artifact.ID)
-	if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
+	if err := store.LockOwnerRows(ctx, tx, owners); err != nil {
 		return 0, err
 	}
 	if err := deleteArtifactRows(ctx, tx, artifact); err != nil {

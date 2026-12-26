@@ -130,6 +130,22 @@ func oneEvent(appended *model.Event, err error) ([]model.Event, error) {
 	return []model.Event{*appended}, nil
 }
 
+func lockUndeliveredOwner(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64) error {
+	var owner model.Event
+	if err := tx.QueryRow(ctx, `
+		select issue_key, artifact_id::text, project_key from events where id = $1
+	`, eventID).Scan(&owner.IssueKey, &owner.ArtifactID, &owner.ProjectKey); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if owner.IssueKey == nil && owner.ArtifactID == nil && owner.ProjectKey == nil {
+		return nil
+	}
+	return deps.Broker.LockOwners(ctx, tx, owner)
+}
+
 func endRoleDelivery(ctx context.Context, deps Deps, tx pgx.Tx, record model.RoleUndeliveredEventPayload) (*model.Event, error) {
 	var ended bool
 	if err := tx.QueryRow(ctx, `
@@ -484,6 +500,9 @@ func recordExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID, rec
 func recordCannotKeep(ctx context.Context, deps Deps, instance uuid.UUID, row cannotKeep) error {
 	held := row.held
 	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) ([]model.Event, error) {
+		if err := lockUndeliveredOwner(ctx, deps, tx, held.eventID); err != nil {
+			return nil, err
+		}
 		var carried bool
 		if err := tx.QueryRow(ctx, `
 			select exists (

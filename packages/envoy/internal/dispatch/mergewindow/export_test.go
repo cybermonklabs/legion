@@ -24,6 +24,8 @@ func StackLendingOf(s Snapshot) []deliveryrank.StackLending {
 
 var StoreStackLending = storeStackLending
 
+var FinishPass = (*Evaluator).finishPass
+
 const (
 	PostSendBy  = postSendBy
 	CreateLands = createLands

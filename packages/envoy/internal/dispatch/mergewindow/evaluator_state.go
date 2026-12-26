@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 var passRetry = retry.Backoff{Base: 5 * time.Second, Cap: time.Minute}
@@ -234,21 +235,25 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 			repo, l.PullRequest.Number, l.Issue, l.LenderPullRequest.Number, l.Lender, l.Stack.Number, l.Stack.Trunk, passAt)
 		edges[i] = StackLendingEdge{Lower: l.PullRequest.Number, Lender: l.LenderPullRequest.Number, Stack: l.Stack.Number, Trunk: l.Stack.Trunk}
 	}
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return nil, err
-	}
 	slices.SortFunc(edges, func(a, b StackLendingEdge) int {
 		if a.Lower != b.Lower {
 			return a.Lower - b.Lower
 		}
 		return a.Lender - b.Lender
 	})
-	if told && slices.Equal(stored, edges) {
-		return nil, nil
+	changed := !told || !slices.Equal(stored, edges)
+	var projects []string
+	if changed {
+		projects, err = broker.LockRepositoryProjects(ctx, tx, repo)
+		if err != nil {
+			return nil, err
+		}
 	}
-	projects, err := events.RepositoryProjects(ctx, tx, repo)
-	if err != nil || len(projects) == 0 {
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
+	}
+	if !changed || len(projects) == 0 {
+		return nil, nil
 	}
 	var pass int64
 	if err := tx.QueryRow(ctx, `select nextval('merge_window_judgements')`).Scan(&pass); err != nil {
@@ -259,7 +264,8 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 }
 
 func lockPostBudget(ctx context.Context, tx pgx.Tx, installation string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1,hashtext($2))`, int32(0x4d575254), installation)
+	_, err := advisorystore.LockMergeWindowPostBudget(installation).Exec(ctx, tx)
+	return err
 }
 
 type repositoryToken struct {

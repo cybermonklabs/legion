@@ -36,8 +36,8 @@
 #   5. <out>/head-cache-stats.txt: envoy_dispatch_question_blocks_cache_entries and
 #      envoy_dispatch_question_blocks_cache_bytes, read every 30 s from the head polls step's
 #      window start on Dispatch's own /metrics, which this tree serves on Dispatch's HTTP port
-#      (cmd/dispatch's dispatchHandler; it reads no DISPATCH_METRICS_ADDR, so the stack's metrics
-#      port answers nothing), and the last reading at or before the window's end.
+#      (cmd/dispatch's dispatchHandler; it reads no DISPATCH_METRICS_ADDR, and the stack has no
+#      metrics port of its own), and the last reading at or before the window's end.
 #   6. <out>/revision-tables-stat.txt: pg_stat_user_tables' relname, n_live_tup, n_dead_tup,
 #      last_autovacuum and autovacuum_count of the four question-map revision tables in the
 #      database the head writes step loaded (`dispatch`), read after that step.

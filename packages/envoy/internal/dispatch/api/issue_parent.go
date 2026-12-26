@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func parseIssueParent(raw json.RawMessage) (parent *string, provided bool, err error) {
@@ -107,23 +108,24 @@ func needsAddWaits(adds []string) issueWaitsInput {
 }
 
 func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string) error {
-	if err := store.ExecLockWait(ctx, tx, `
-		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
-	`, project); err != nil {
+	if _, err := advisorystore.LockProjectIssueDependencies(project).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock project issue dependencies: %w", err)
 	}
 	return nil
 }
 
 func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
-	if err := store.ExecLockWait(ctx, tx, `
-		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
-	`); err != nil {
+	if _, err := advisorystore.LockDeploymentIssueDependencies().Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock deployment issue dependencies: %w", err)
 	}
 	return nil
 }
 
+// lockIssueDependencyWrite takes the dependency lock of project and of each project that parent
+// or a blocked_by target of waits belongs to (lockProjectIssueDependencies, in
+// docs.ProjectsInLockOrder's order), then the deployment's (lockDeploymentIssueDependencies). It
+// reads those projects with a plain read and every lock it takes is advisory, so it assigns no
+// transaction id. The issue create and the issue patch take it before their owner locks.
 func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller string, waits issueWaitsInput, parent string) error {
 	foreign, err := foreignDependencyTargets(ctx, tx, project, caller, waits, parent)
 	if err != nil {
@@ -212,6 +214,21 @@ func readDependencyKeys(ctx context.Context, q queryer, keys []string) ([]depend
 
 func parentNotFound(parent string) error {
 	return errorf(apicode.ParentInput, "parent issue %s not found", parent)
+}
+
+func refuseMissingPatchIssues(ctx context.Context, q queryer, key, parent string) error {
+	var issueFound, parentFound bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from issues where key = $1), $2 = '' or exists (select 1 from issues where key = $2)`,
+		key, parent).Scan(&issueFound, &parentFound); err != nil {
+		return fmt.Errorf("read whether %s and its named parent exist: %w", key, err)
+	}
+	if !issueFound {
+		return pgx.ErrNoRows
+	}
+	if !parentFound {
+		return parentNotFound(parent)
+	}
+	return nil
 }
 
 func lockIssueOwners(ctx context.Context, tx pgx.Tx, key string, others ...string) (*string, error) {

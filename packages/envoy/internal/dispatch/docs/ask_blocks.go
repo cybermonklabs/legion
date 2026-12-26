@@ -549,7 +549,17 @@ func (s *Service) reconcileAskBlocks(
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
-	restoredDecided, err := s.restoreDocumentDecidedWordings(ctx, tx, rows)
+	restoring, err := planDocumentDecidedWordings(ctx, tx, rows)
+	if err != nil {
+		return settlementReconciliation{}, err
+	}
+	retracted := retractedAsks(rows, blocks, invalidBlocks, issueClosed)
+	if len(restoring) > 0 || len(retracted) > 0 {
+		if err := lockProjectCopies(ctx, tx, owner); err != nil {
+			return settlementReconciliation{}, err
+		}
+	}
+	restoredDecided, err := s.restoreDocumentDecidedWordings(ctx, tx, rows, restoring)
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
@@ -804,11 +814,8 @@ func (s *Service) reconcileAskBlocks(
 
 	for _, ask := range rows {
 		reconciled.answeredGone = reconciled.answeredGone || ask.State == "answered"
-		if ask.State != "open" || issueClosed {
-			continue
-		}
-		reconciled.retracted = append(reconciled.retracted, ask)
 	}
+	reconciled.retracted = retracted
 	reconciled.owedCopies, err = owedCopiesOf(ctx, tx, nil, documentAsks{
 		artifactID: artifactID, owner: owner, asks: slices.Concat(reconciled.retracted, restoredDecided),
 	})
@@ -821,6 +828,26 @@ func (s *Service) reconcileAskBlocks(
 		}
 	}
 	return reconciled, nil
+}
+
+func retractedAsks(rows map[string]model.Ask, blocks []askBlock, invalid []invalidAskBlock, issueClosed bool) []model.Ask {
+	if issueClosed {
+		return nil
+	}
+	held := make(map[string]bool, len(blocks)+len(invalid))
+	for _, block := range blocks {
+		held[block.id] = true
+	}
+	for _, block := range invalid {
+		held[block.id] = true
+	}
+	var retracted []model.Ask
+	for id, ask := range rows {
+		if ask.State == "open" && !held[id] {
+			retracted = append(retracted, ask)
+		}
+	}
+	return retracted
 }
 
 type invalidAskBlock struct {

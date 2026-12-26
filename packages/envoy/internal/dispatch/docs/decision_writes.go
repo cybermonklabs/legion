@@ -22,7 +22,7 @@ import (
 
 // kept for one release: decisions-step
 func (r *issueRestore) writeDecisionsDocument(ctx context.Context) (int64, error) {
-	var drop map[string]bool
+	drop := r.decisionsDropped
 	dropped := func(node *pmdoc.Node) bool {
 		return drop[node.ID()]
 	}
@@ -31,11 +31,6 @@ func (r *issueRestore) writeDecisionsDocument(ctx context.Context) (int64, error
 		if tree == nil {
 			return fmt.Errorf("the decisions document of %s is outside the Proof schema, so the decisions step cannot read its sections", r.issue)
 		}
-		var err error
-		if drop, err = r.planSections(ctx, tree); err != nil {
-			return err
-		}
-		r.decisionsDropped = drop
 		left, _ := withoutBlocks(tree, dropped)
 		r.decisionsHoldAsks = pmdoc.HoldsAskBlock(left)
 		if len(drop) == 0 {

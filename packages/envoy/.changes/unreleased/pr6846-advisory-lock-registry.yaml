@@ -1,0 +1,106 @@
+kind: Changed
+body: |-
+  Every advisory lock that Dispatch takes is one row of one registry,
+  `internal/dispatch/store/advisorystore`: its name, key form, modes, scopes, what it guards and,
+  for a lock of the whole deployment, why one lock serves it. Each Go call takes its lock through
+  its row with the statement text and keys of the build before, so the two builds of a roll share
+  every lock; a test refuses two rows with one key, a migration lock that no row names, and a
+  `pg_advisory`/`pg_try_advisory` call outside the registry.
+  The search-index builder has its own session-lock row, held until its build ends even when the
+  build outlives its caller's cancellation.
+  Observation-history seeds and admission measurements wait for their observation lock under the
+  registry's timeout policy.
+  A take of the registry that waits for its lock lifts the session's default `statement_timeout`
+  for its wait alone and keeps a bound its transaction set of its own, as the server's other lock
+  waits do: it goes out between the statements that save the bound in force, lift the default
+  and give the saved bound back, in the take's round trip, whether it goes out alone, in a batch
+  beside other takes and the read they guard, or on a write phase's batch. On a connection that
+  has not prepared the wait's statements, it prepares them under that lift first, in a savepoint
+  of the caller's transaction or in a transaction of its own, so a prepare that queues behind a
+  table lock waits past the default too; the server's waits for a row's or a table's lock
+  (`store.ExecLockWait`, `store.ExecLockWaitTag`, `WriteBatch.QueueLockWait`) do the same. A
+  direct conditional take (`Take.Try`) or a caller's statement embedding a take runs alone under
+  the bound in force.
+  After a migration changes the result type of a statement that a wait prepared under its lift,
+  a connection closes at a SQLSTATE 0A000 that the registry's tracer takes for a statement of a
+  text so prepared, so a pool hands out another one; a 0A000 it takes for another text, in a batch
+  that also holds a text so prepared too, leaves the connection open, as pgx does.
+  A take behind a statement that failed answers that failure and records no wait and no hold.
+  `/metrics` gives `envoy_dispatch_advisory_lock_wait_seconds{lock}` and
+  `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name, with 20 ms and
+  50 ms among the buckets. A take in a batch is timed on the server's clock, since Postgres
+  answers a batch only at its end: its wait runs from its own statement's start to its grant, so
+  a statement queued before it counts in no wait, and its hold starts at its grant.
+  Its client-clock reference is the first write carrying the batch's opening clock statement,
+  after preparation or deallocation and before later TLS records. TLS control records cannot
+  claim that reference, including with the driver's direct execution mode. The opening clock's
+  rewriter exposes no request context or take state to argument-inspecting tracers, whose reads
+  no longer race with server state. Such a take
+  sends its statement inside a select that also answers the server's clock, which
+  `pg_stat_activity` shows. A batched take whose context ends before it answers records no wait
+  and no hold, and counts in `envoy_dispatch_advisory_lock_cancelled_total{lock}` instead. A
+  take behind a statement whose callback read its result cleanly and then failed, such as one
+  that found no row, is read and timed and holds its lock to the transaction's end; the batch
+  answers the callback's error, and the caller's later callbacks do not run. The load test's report reads
+  the timers from the server's own `/metrics`, a run on the VM deployment too, and sums each
+  bucket's increase from one scrape to the next, so a step with `--restart-at` counts the waits
+  the old Dispatch timed up to its last scrape before the restart and those the new one timed
+  from its start, even where the restart ends before the window's second scrape that worked
+  or its stack metadata records no PID. A failed restart uses direct reads of the local stack
+  file before and after the command to identify a replacement, not the sampler's cached PIDs.
+  A direct `loadgen run -restart-at` resolves the inherited command root once with read-only Bash
+  (`cd` then `pwd -P`), uses it for omitted `-stack` and default root inputs, and refuses a
+  selected stack file that does not identify that root's `stack.json` before reading the seed or
+  creating output; it never retargets `LOADTEST_ROOT`.
+  Its histogram percentiles take the upper nearest rank, so the p99 of two observations is
+  the slower one's bucket; and its commit-order lock probe, whose lock no build takes any more,
+  is gone.
+  Lock-wait and trace readers use the registry's sent statement, including its timing select.
+  A `summary.json` that still holds the probe's `commit_order_lock` is read with a warning that
+  names the key and `advisory_locks` and says to rerun the step against a Dispatch build with the
+  registry. The stack's standalone metrics port is gone too: `loadgen`
+  scrapes `/metrics` on Dispatch's API port (`ports.dispatch`). A `stack.json` that records
+  `ports.metrics` keeps the key, unused and outside every port check, and `stack.sh setup` and
+  each `loadgen` command that reads the file warn of it;
+  `stack.sh` warns of `LOADTEST_METRICS_PORT` and `DISPATCH_METRICS_ADDR` too, naming the variable
+  and not its value, and starts no listener at either. A `LOADTEST_DISPATCH_ENV` line that sets
+  either still reaches Dispatch, and its warning names the file too and says to remove the line.
+  Each warning records `would_refuse=true`.
+  A call that waits for owner locks takes one statement for each owner kind, documents, then
+  issues, then projects, so an Inbox mark and a write over one issue and one document no longer
+  deadlock in one build; a try (`store.TryLockOwners`) never waits and keeps one statement.
+  A deadlock of a write of this build and a write of the build before stays possible during a
+  roll, as the spec's decision accepts.
+  The join of an open outage and the outage end take the outage issue's owner lock before the
+  project's, as every other write over an existing issue and its project does; a join of an outage
+  that has ended takes the project's lock alone, so it waits on no writer of the issue. A write that takes the owner lock
+  of an issue its request names first reads that the issue exists, and refuses a missing one with
+  the answer it gave before, taking no lock, so no write waits for the lock of an issue a create is
+  numbering. `Take.Exec` refuses a try, whose answer it would drop, before it sends anything.
+  The issue-key census includes carried-result references and issue-valued plan-review edits.
+  Carried results read attributed pull requests and former-head membership through one
+  authoritative query in one PostgreSQL snapshot.
+  A create reads a scoped caller's project visibility again under the project's owner lock, and
+  results retraction reads the check's project again under the check's issue's owner lock, so a project
+  that turns private while either waits refuses it. A create whose external ref another project
+  imports while it waits for its locks is refused 400 `EXTERNAL_PROJECT_MISMATCH`, as it is when
+  the import came first, and no longer answers that project's issue.
+  `.github/scripts/dispatch-lock-order.sh`, run in a build Job with a real Postgres, runs the
+  server's concurrent write tests with the registry's recorder on and fails on a lock-order cycle
+  that the registry does not list, on a listed cycle that no longer occurs, and on an edge against
+  the published order.
+  A project document's settlement no longer waits for the project's copied-asks lock while it
+  holds the document's room, which ran against the published order: project-copies comes before
+  document-room, as an ask's block write takes them. Under the room it now tries the lock, and when
+  another transaction holds it, the settlement runs again, taking the lock after the document's
+  owner lock and before the room and holding it to its commit. A refused settlement that had
+  already given the room's blocks their ids commits those ids alone first, so the room keeps them
+  and does not fail. A settlement that reconciles no copied ask still takes no copy lock.
+  A take's row-reader failures close its result, retain the first error and finish its surrounding
+  timeout restore and any batch it owns, keeping a caller-owned batch's next result aligned where
+  pgx permits continuation.
+  Document peers retain update-frame history only when a caller requests recording, so browser
+  typing runs do not retain every frame they receive.
+time: 2026-12-03T20:09:50Z
+custom:
+    Issue: pr6846

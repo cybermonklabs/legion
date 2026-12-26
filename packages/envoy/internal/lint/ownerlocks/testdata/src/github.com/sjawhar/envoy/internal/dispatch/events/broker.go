@@ -1,13 +1,10 @@
-// Package events holds the write phase's owner-row lock.
+// Package events appends events: the write phase's owner-row lock is the store's (QueueOwnerRow),
+// so no function here is an owner-row lock site.
 package events
 
-// lockEventOwner takes the event's owner row at the no-key-update level, which OwnerRowLockSites
-// allows.
+// lockEventOwner locks the event's owner row, which OwnerRowLockSites does not allow here.
 func lockEventOwner(queue func(string, ...any)) {
-	queue(`select 1 from issues where key = $1 for no key update`)   // allowed: an owner-row lock site of OwnerRowLockSites
-	queue(`select 1 from artifacts where id = $1 for no key update`) // allowed: an owner-row lock site of OwnerRowLockSites
-	queue(`select 1 from projects where key = $1 for no key update`) // allowed: an owner-row lock site of OwnerRowLockSites
-	queue(`select 1 from projects where key = $1 for update`)        // want `^ownerlocks: the statement in lockEventOwner locks a row of`
+	queue(`select 1 from issues where key = $1 for no key update`) // want `^ownerlocks: the statement in lockEventOwner takes a row lock on`
 }
 
 // readOwner is not one of the sites.

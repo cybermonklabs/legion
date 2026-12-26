@@ -11,12 +11,41 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// The asks and their followers. An ask's node holds the documents it is
+// anchored to, owned by and part of, who asked it, its answer and the sessions that follow it, and
+// asks and ask_followers are the projection of those tuples from the moment a row names its node
+// (20261125163550's node_kind and node_address). A row a build before this release wrote names
+// none, and graph_edges' old arms answer it until these two passes state the row on the node and
+// mark it, on the store's backfill contract: each walks only the rows its marker does not mark,
+// states every fact of a row in the transaction that marks it, and reads no marked row, so a run
+// after another, or beside a live server, does only the rows still owed. They are the boot step's
+// first phase after the object nodes (docs' decision step), and `backfill-graph-store` runs them
+// too.
+//
+// Each batch takes the store's lock order (api/inbox_read.go's markInboxReadThreads): it reads
+// what it takes without a lock, then takes the owner lock of every ask of the batch, each once,
+// documents before issues and each kind by the hashtext of its lock keys (lockAskOwners), and only
+// then locks its rows, in key order, and reads them again under those locks, leaving out a row
+// marked since. A writer of an ask's answer or of its followers takes the ask's owner lock before
+// the ask's own rows, and settlement takes it before the room lock, the document's ask rows and the
+// nodes of their authors (createAskBlock), so a batch that locked its asks rows first, in id order
+// and across owners, could hold an approval ask a settlement of its issue goes on to answer while
+// it waited for the node of an author that settlement held, or hold one ask of a document and wait
+// for another that a settlement took in its own order. Holding the owner first, the batch waits
+// for such a writer holding nothing it wants, or the writer waits for it.
+
+// askRowsOwed is the asks rows the asks pass states (writeAskBatch): each row that names no node,
+// whose node the store holds, and none of whose three documents' addresses is past the store's
+// bound - such a row is left out whole, as a comment is (graphstore.AskPlaces.Fit). It is the from
+// and the where every read of those rows shares - the batch's read of what it takes
+// (askBatchRead), its read again under its locks (askRowsRead), the count of what is left and the
+// probe of whether any is owed (AsksOwed) - over asks k and its three documents, anchor, owner and
+// document.
 var askRowsOwed = `
 	from asks k
 	join graph_nodes node on node.kind = 'ask' and node.id = k.id::text
@@ -73,12 +102,18 @@ func readAskBatch(ctx context.Context, database *store.Store, read string, args 
 	})
 }
 
+// lockAskOwners takes the owner lock of every ask of batch, each once, documents before issues and
+// each kind by the hashtext of its lock keys (store.LockOwnerRows), the one order over owner locks,
+// which lockBlockDocuments takes a block batch's owners in: a batch over the asks of two issues
+// takes the two issues' locks in that order whatever order its asks' ids put them in. An owner
+// gone since the batch was read is locked all the same, and the read under the locks leaves out its
+// rows, which went with it.
 func lockAskOwners(ctx context.Context, tx pgx.Tx, batch []askBatchRow) error {
-	owners := events.OwnerRows{}
+	owners := store.OwnerRows{}
 	for _, row := range batch {
 		owners.Add(row.issue, row.document)
 	}
-	return events.LockOwnerRows(ctx, tx, owners)
+	return store.LockOwnerRows(ctx, tx, owners)
 }
 
 func backfillAsks(ctx context.Context, database *store.Store) (KindBackfill, error) {

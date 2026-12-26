@@ -507,7 +507,7 @@ It checks access before returning a GitHub commit lookup error and before a dry 
 It also checks access before an unversioned write retry reads the check again.
 Under the issue locks it checks access before returning a conflict about changed check words, writing a result, or appending its event.
 `POST /api/v1/results/{id}/retract` checks the scope of the result's issue and of the check's issue before it reads the `Idempotency-Key` or the body.
-It checks the scope of the check's issue again before taking that issue's owner lock.
+It checks the scope of the check's issue again under that issue's owner lock.
 For a check of a private project that the credential does not name, it answers `403 PROJECT_SCOPE` with the message of a result that does not exist, whatever the request holds.
 A status change's cascade can write a descendant of another project: `include_children` moves it or `unlink_children` unlinks it.
 `POST /api/v1/issues/{key}/status-change` and its dry run make the same check for each issue a step of the call writes, under the issues' owner locks and before the first step (`planStatusChangeUnderLocks`).

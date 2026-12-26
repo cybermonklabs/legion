@@ -10,8 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int) (int64, error) {
@@ -24,7 +24,15 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 	if err != nil {
 		return 0, err
 	}
-	if err := lockStoredPullRequests(ctx, tx, judged); err != nil {
+	owners := issueEventOwners{}
+	if broker != nil {
+		for _, j := range judged {
+			for _, event := range j.moveEvents() {
+				owners[*event.IssueKey] = struct{}{}
+			}
+		}
+	}
+	if err := lockStoredPullRequests(ctx, tx, judged, owners, broker); err != nil {
 		return 0, err
 	}
 	decideStoredWrites(judged)
@@ -33,10 +41,8 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 		for i := range judged {
 			moved = append(moved, judged[i].moveEvents()...)
 		}
-		if len(moved) > 0 {
-			if err := broker.LockOwners(ctx, tx, moved...); err != nil {
-				return 0, fmt.Errorf("attribute stored pull requests: %w", err)
-			}
+		if !owners.holds(moved) {
+			return 0, nil
 		}
 	}
 	if err := lockWrittenDeliveryRows(ctx, tx, judged); err != nil {
@@ -173,7 +179,7 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 	return judged, nil
 }
 
-func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudgement) error {
+func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudgement, owners issueEventOwners, broker *events.Broker) error {
 	writing := map[pullRequestKey]bool{}
 	for _, j := range judged {
 		if j.write != writeNothing {
@@ -196,8 +202,11 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	if len(repos) == 0 {
 		return nil
 	}
-	if err := lockStoredPullRequestHeads(ctx, tx, repos, numbers); err != nil {
+	if _, err := advisorystore.LockPullRequestLinkReadPairs(repos, numbers).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the stored pull requests the pass writes: %w", err)
+	}
+	if err := owners.lock(ctx, tx, broker); err != nil {
+		return fmt.Errorf("attribute stored pull requests: %w", err)
 	}
 	heads := map[pullRequestKey]followedHead{}
 	if len(headRepos) > 0 {
@@ -516,12 +525,4 @@ func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, numb
 		return "", nil
 	}
 	return repo, nil
-}
-
-func lockStoredPullRequestHeads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
-	return store.ExecLockWait(ctx, tx, `
-		select pg_advisory_xact_lock(key)
-		from (select distinct `+refs.PullRequestHeadLockKeyOf("pr.repo")+` as key
-			from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`,
-		repos, numbers)
 }

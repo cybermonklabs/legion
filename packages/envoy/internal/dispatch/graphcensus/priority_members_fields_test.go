@@ -259,7 +259,7 @@ func TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration(t *testi
 
 	oldTx := holdOlderTransaction(t, database)
 
-	if err := database.Migrate(ctx); err != nil {
+	if err := database.MigrateThrough(ctx, priorityMembersCensusFillSchema); err != nil {
 		t.Fatalf("apply the fields' migrations: %v", err)
 	}
 	before, err := CensusPriorityMembers(ctx, database)
@@ -340,6 +340,9 @@ func TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration(t *testi
 	}
 	if done, err := database.PriorityMembersFieldsFillDone(ctx); err != nil || !done {
 		t.Fatalf("PriorityMembersFieldsFillDone = %t (%v) after the fill, want true", done, err)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply the remaining migrations after the older transaction and fill ended: %v", err)
 	}
 	fillPriorityMembersOrder(t, database, "after the fields fill while writes went on")
 	report := requirePriorityMembersEqual(t, database, "after the fields fill while writes went on")

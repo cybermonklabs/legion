@@ -515,6 +515,7 @@ func readyAskFollow(t *testing.T, base routeFixture) lockedItemWrite {
 func readyProjectGatedSteps(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Gated steps")
+	var baseline int64
 	write := fixture.routeWrite(t, "the project's gated steps",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return agentRequest(t, handler, http.MethodPut, "/api/v1/projects/LOCK/gated-steps",
@@ -528,8 +529,29 @@ func readyProjectGatedSteps(t *testing.T, base routeFixture) lockedItemWrite {
 			if set := fixture.rowCount(t, `select count(*) from projects where key = $1 and gated_steps = array['spec']`, "LOCK"); set != 1 {
 				t.Fatal("the project gates nothing after the route answered 200")
 			}
+			if got := decodeBody[projectGatedSteps](t, answer); got.Project != "LOCK" || len(got.Steps) != 1 || got.Steps[0] != "spec" {
+				t.Fatalf("publish answered %+v, want LOCK gating only spec", got)
+			}
+			awaitSettledDocuments(t, fixture.database)
+			project, err := fixture.served.loadProject(context.Background(), fixture.database.Pool, "LOCK")
+			if err != nil {
+				t.Fatalf("read the updated project: %v", err)
+			}
+			var revision int64
+			if err := fixture.database.Pool.QueryRow(context.Background(),
+				"select "+store.ProjectRankRevisionOf("$1"), "LOCK").Scan(&revision); err != nil {
+				t.Fatalf("read the project's rank revision: %v", err)
+			}
+			project.RankRevision = &revision
+			requireOrderedWindowEvent(t, fixture.database, baseline, store.ProjectOwner("LOCK"), "project.updated",
+				model.Actor{Kind: "session", ID: sessionActor()["id"].(string)}, project)
 		})
 	write.owner = store.ProjectOwner("LOCK")
+	write.meanwhile = func(t *testing.T, holder pgx.Tx) {
+		requireOrderedOwnerWait(t, holder, write.pid, write.owner)
+	}
+	awaitSettledDocuments(t, fixture.database)
+	baseline = orderedWindowEventID(t, fixture.database)
 	return write
 }
 

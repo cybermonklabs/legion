@@ -826,6 +826,11 @@ seeded_run
 run_vm step --config "$config" 1x 1 --duration 10m
 ((RC == 0)) || fail "the step of the tunnel identity case failed: see the output above"
 
+run_line=$(tail -n1 "$fake/loadgen-run.log")
+[[ " $run_line " == *" -metrics http://10.138.0.21:8766 "* ]] ||
+  fail "the step's loadgen run names no -metrics at Dispatch's API port (http://10.138.0.21:8766), so under -allow-foreign its sampler scrapes no /metrics and the step reports no advisory lock: $run_line"
+pass "the step's loadgen run scrapes Dispatch's /metrics on Dispatch's API port, which needs no tunnel"
+
 tunnel_argv=$(tail -n1 "$fake/tunnel.log")
 identity=$(awk '{ for (i = 1; i < NF; i++) if ($i == "-i") { print $(i + 1); exit } }' <<<"$tunnel_argv")
 [ -n "$identity" ] ||

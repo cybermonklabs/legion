@@ -48,6 +48,49 @@ func isLifecycleWrite(ctx context.Context) bool {
 	return lifecycle
 }
 
+type restoredAskRoomsKey struct{}
+
+type restoredAskRooms struct {
+	tx        pgx.Tx
+	documents map[string][]string
+}
+
+// ReserveRestoredAskRooms reserves the active documents of issues whose non-approval
+// asks will be restored. The caller must hold every issue's owner lock.
+func (s *Service) ReserveRestoredAskRooms(ctx context.Context, issueKeys []string) (context.Context, error) {
+	tx, joined := txFromContext(ctx)
+	if !joined {
+		return ctx, errUnjoined
+	}
+	work := restoredAskRooms{tx: tx, documents: make(map[string][]string, len(issueKeys))}
+	var selected []string
+	for _, issue := range issueKeys {
+		rows, err := tx.Query(ctx, issueDocumentIDs, issue)
+		if err != nil {
+			return ctx, fmt.Errorf("list the restored asks' documents: %w", err)
+		}
+		documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return ctx, fmt.Errorf("list the restored asks' documents: %w", err)
+		}
+		work.documents[issue] = documents
+		selected = append(selected, documents...)
+	}
+	slices.Sort(selected)
+	selected = slices.Compact(selected)
+	for _, document := range selected {
+		if err := s.JoinWrite(ctx, document); err != nil {
+			return ctx, err
+		}
+	}
+	for _, document := range selected {
+		if _, _, err := headUnderDocumentLock(ctx, tx, document); err != nil {
+			return ctx, err
+		}
+	}
+	return context.WithValue(ctx, restoredAskRoomsKey{}, work), nil
+}
+
 func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, markUnindexed bool) ([]BlockRef, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
@@ -63,13 +106,20 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks
 		return nil, err
 	}
 	given := asksByID(asks)
-	rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
-	if err != nil {
-		return nil, fmt.Errorf("list the issue's documents: %w", err)
+	var documents []string
+	var selected bool
+	if work, prepared := ctx.Value(restoredAskRoomsKey{}).(restoredAskRooms); prepared && work.tx == tx {
+		documents, selected = work.documents[issueKey]
 	}
-	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("list the issue's documents: %w", err)
+	if !selected {
+		rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
+		if err != nil {
+			return nil, fmt.Errorf("list the issue's documents: %w", err)
+		}
+		documents, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, fmt.Errorf("list the issue's documents: %w", err)
+		}
 	}
 	ctx = withLifecycleWrite(withOwnerVerified(ctx))
 	owner := artifactOwner{IssueKey: &issueKey}

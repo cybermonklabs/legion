@@ -9,10 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// RecordReachedProjects takes each person's session owner lock (lockSessionOwnersSQL) through
-// store.ExecLockWait, so it waits for its holder past the role's default statement_timeout and
-// gives its transaction back the bound in force before: another change to one of those people's
-// projects holds the lock through its whole transaction (storetest.RequireLockWaitsPastTheRolesDefault).
+// RecordReachedProjects takes each person's session-owner lock (advisorystore.LockSessionOwners),
+// which waits for its holder past the role's default statement_timeout and gives its transaction
+// back the bound in force before, as every take of the advisory lock registry that waits does
+// (advisorystore's lockwait.go): another change to one of those people's projects holds the lock
+// through its whole transaction (storetest.RequireLockWaitsPastTheRolesDefault).
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheReachedProjectsLockWaitsPastTheRolesDefault(t *testing.T) {

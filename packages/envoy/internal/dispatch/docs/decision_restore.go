@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"time"
 
@@ -187,6 +189,8 @@ type issueRestore struct {
 	at                time.Time
 	spec              issueDocument
 	decisions         *issueDocument
+	decisionsTree     *pmdoc.Node
+	preliminary       func() error
 	rows              map[string]model.Ask
 	answered          map[string]bool
 	specBlocks        map[string]bool
@@ -302,6 +306,15 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 	if err := r.planRestores(ctx, work); err != nil {
 		return result, err
 	}
+	prepared, err := r.prepareRooms(ctx)
+	if err != nil {
+		return result, err
+	}
+	if r.preliminary != nil {
+		if err := r.preliminary(); err != nil {
+			return result, fmt.Errorf("settle rollback edits of the decisions document of %s: %w", issue, err)
+		}
+	}
 	specApproval, err := newestApproval(ctx, tx, spec.id)
 	if err != nil {
 		return result, err
@@ -311,6 +324,12 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 		if decisionsApproval, err = standingApproval(ctx, tx, r.decisions.id); err != nil {
 			return result, err
 		}
+	}
+	if prepared != nil {
+		r.restores, r.present, r.sections = prepared.restores, prepared.present, prepared.sections
+		r.sectionsLeft, r.decisionsDropped = prepared.sectionsLeft, prepared.decisionsDropped
+		r.indexedBlocks, r.indexedVersion = prepared.indexedBlocks, prepared.indexedVersion
+		*r.result = *prepared.result
 	}
 	if err := r.moveRows(ctx); err != nil {
 		return result, err
@@ -389,8 +408,26 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 		if err := r.service.JoinWrite(ctx, r.decisions.id); err != nil {
 			return err
 		}
-		if _, err := r.writeVersion(ctx, *r.decisions, &r.result.DecisionsVersion, true); err != nil {
+		var finish func() error
+		written, err := r.service.snapshotVersionWithApproval(ctx, r.decisions.id, DecisionStepActor, true, decisionStepCases{}, &finish)
+		if err != nil {
 			return fmt.Errorf("settle rollback edits of the decisions document of %s: %w", r.issue, err)
+		}
+		if !written.Wrote {
+			if err := r.indexHeldVersion(ctx, *r.decisions, written); err != nil {
+				return err
+			}
+		} else {
+			r.result.DecisionsVersion = written.Version.Number
+			r.preliminary = func() error {
+				if finish != nil {
+					if err := finish(); err != nil {
+						return err
+					}
+				}
+				_, err := r.recordVersionEvent(ctx, *r.decisions, written)
+				return err
+			}
 		}
 	}
 	removed, err := r.tx.Query(ctx, `
@@ -500,6 +537,7 @@ func (r *issueRestore) holdDecisionsRoomRemovals(ctx context.Context) error {
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return err
 	}
+	r.decisionsTree = live
 	authors, err := r.service.pendingRoomAuthors(ctx, r.tx, r.decisions.id, joinedLiveWrite(ctx, r.decisions.id))
 	if err != nil {
 		return err
@@ -519,6 +557,58 @@ func (r *issueRestore) holdDecisionsRoomRemovals(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (r *issueRestore) prepareRooms(ctx context.Context) (*issueRestore, error) {
+	var planned *issueRestore
+	if r.decisions != nil {
+		if r.decisionsTree == nil {
+			return nil, fmt.Errorf("the decisions document of %s is outside the Proof schema, so the decisions step cannot read its sections", r.issue)
+		}
+		projection := *r
+		projectedResult := *r.result
+		projection.result = &projectedResult
+		projection.rows = maps.Clone(r.rows)
+		projection.present = map[string]*presentEdits{}
+		projection.restores = make([]*restoredBlock, len(r.restores))
+		for index, restore := range r.restores {
+			copied := *restore
+			copied.shaped, copied.readings = slices.Clone(restore.shaped), slices.Clone(restore.readings)
+			projection.restores[index] = &copied
+			if !restore.rowless {
+				row := restore.row
+				row.BlockID, row.BlockArtifactID = new(restore.id), new(r.spec.id)
+				projection.rows[row.ID] = row
+			}
+		}
+		var err error
+		if projection.decisionsDropped, err = projection.planSections(ctx, r.decisionsTree); err != nil {
+			return nil, err
+		}
+		planned = &projection
+	}
+	selected := []string{r.spec.id}
+	if planned != nil {
+		for _, id := range slices.Sorted(maps.Keys(planned.present)) {
+			if id != r.spec.id && id != r.decisions.id {
+				if _, found := r.documents[id]; !found {
+					return nil, fmt.Errorf("the decisions step selected a document outside issue %s: %s", r.issue, id)
+				}
+				selected = append(selected, id)
+			}
+		}
+	}
+	for _, id := range selected {
+		if err := r.service.JoinWrite(ctx, id); err != nil {
+			return nil, err
+		}
+	}
+	for _, id := range selected {
+		if _, _, err := headUnderDocumentLock(ctx, r.tx, id); err != nil {
+			return nil, err
+		}
+	}
+	return planned, nil
 }
 
 // kept for one release: decisions-step
@@ -556,6 +646,10 @@ func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument,
 		return graphstore.NoEvent, nil
 	}
 	*number = written.Version.Number
+	return r.recordVersionEvent(ctx, document, written)
+}
+
+func (r *issueRestore) recordVersionEvent(ctx context.Context, document issueDocument, written VersionResult) (int64, error) {
 	event, err := r.service.events.Append(ctx, r.tx, model.Event{
 		IssueKey: new(r.issue), Type: "artifact.version", Actor: DecisionStepActor,
 		Payload: ArtifactVersionEventPayload(document.id, document.name, written.Version, nil, written.Changes),

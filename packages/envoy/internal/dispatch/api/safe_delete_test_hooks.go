@@ -196,6 +196,10 @@ func (s *server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	key := r.PathValue("key")
+	if err := refuseMissingIssue(ctx, s.deps.Store.Pool, key); err != nil {
+		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
+		return
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

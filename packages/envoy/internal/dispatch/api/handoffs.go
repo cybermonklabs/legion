@@ -118,6 +118,9 @@ func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string
 	if err != nil {
 		return model.HandoffSummary{}, err
 	}
+	if err := refuseMissingIssue(ctx, s.deps.Store.Pool, issueKey); err != nil {
+		return model.HandoffSummary{}, err
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.HandoffSummary{}, err

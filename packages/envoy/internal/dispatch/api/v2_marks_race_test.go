@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -146,6 +147,8 @@ func TestAV2ReadMarkOfAThreadWhoseRowLandsAfterItsWriteTookItsThreadsWritesNothi
 		t.Fatalf("alice's write answered %d %s before it queued behind LEFT's owner lock", early.Code, early.Body.String())
 	}
 	createThreadComment(t, handler, right, map[string]any{"body": "I will.", "reply_to": thread}, "alice")
+	before := threadStates(t, database, "alice", []string{thread})[thread]
+	eventsBefore := countRows(t, database, `select count(*) from events where type = 'user_thread_state.updated' and project_key = 'RIGHT'`)
 	owner := beginGateHold(t, database, "the thread's owner")
 	if err := store.LockOwner(ctx, owner.tx, store.IssueOwner(right)); err != nil {
 		t.Fatalf("hold %s's owner lock: %v", right, err)
@@ -164,6 +167,13 @@ func TestAV2ReadMarkOfAThreadWhoseRowLandsAfterItsWriteTookItsThreadsWritesNothi
 	}
 	if updated := decodeBody[markUpdatesV2](t, response).Updated; updated != 1 {
 		t.Fatalf("alice's write changed %d marks, want 1: the issue mark, and no read mark on a thread it never took", updated)
+	}
+	after := threadStates(t, database, "alice", []string{thread})[thread]
+	if !after.readThrough.Equal(before.readThrough) || after.unread != before.unread {
+		t.Fatalf("the late thread's read mark changed: before=%+v after=%+v", before, after)
+	}
+	if eventsAfter := countRows(t, database, `select count(*) from events where type = 'user_thread_state.updated' and project_key = 'RIGHT'`); eventsAfter != eventsBefore {
+		t.Fatalf("the late thread emitted %d events for its unlocked project, want none", eventsAfter-eventsBefore)
 	}
 }
 
@@ -305,7 +315,7 @@ func awaitMarksWrite(t *testing.T, holder pgx.Tx, login string, answered <-chan 
 			  and database = (select oid from pg_database where datname = current_database())
 			  and classid = ($1::bigint & 4294967295)::oid
 			  and objid = (hashtext($2)::bigint & 4294967295)::oid
-		`, int64(personMarksLockNamespace), login).Scan(&pid)
+		`, int64(advisorystore.PersonMarksNamespace), login).Scan(&pid)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, false
 		}

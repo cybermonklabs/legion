@@ -1,5 +1,11 @@
 # Dispatch store
 
+`advisorystore` names and times the advisory locks Go takes, including the delivery change log's explicit take in a session-group write.
+The delivery triggers and outbox drain take that same key inside PostgreSQL; those takes and the SQL-only owner-lock gate are not timed.
+Each take that waits for its lock goes out between the statements that lift the session's default `statement_timeout` for its wait alone and give the bound in force back after it (`advisorystore/lockwait.go`), the statements `statement_timeout.go` re-exports for the waits on a row's or a table's lock and queues through the registry (`advisorystore.QueueLift`).
+On a connection that has not prepared them, the wait's statements are prepared under that lift first, since pgx would otherwise prepare them under the default, ahead of the lift.
+The key fixture records keys read from PostgreSQL at the registry's original base and names the capture commit for each row added later.
+
 **Name a new migration for the UTC instant it was created.**
 Use `migrations/<UTC timestamp>_<name>.up.sql`, with the timestamp in `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`).
 Every numbered file keeps the number it merged with, and the numbered series closed at `0161_delivery_run_warnings.up.sql`, recorded in `migrationid`.
@@ -178,7 +184,7 @@ It keeps one `CREATE INDEX CONCURRENTLY` running until PostgreSQL finishes or th
 The migration version is recorded only after the index build succeeds.
 A failed build is reported, but the runner still tries the other deferred indexes.
 
-`Store.applyMigrationOnce` assigns the migration transaction's xid with `select pg_current_xact_id()` after the applied recheck and its early return, and before `Locking.Exec` takes any first-table lock or runs a migration statement.
+`Store.applyMigrationOnce` assigns the migration transaction's xid with `select pg_current_xact_id()` after the applied recheck, its early return and the owner-lock contract's drain where applicable, and before `Locking.Exec` takes any first-table lock or runs a migration statement.
 An already-applied migration takes no xid at that recheck.
 Recording the version already needs an xid, so this assigns it earlier rather than consuming another.
 The xid remains visible through the first-table locks and statements of each attempt, including lock-timeout retries, so the event horizon (`events.Horizon`) cannot use its fast path while that attempt runs.
@@ -255,6 +261,29 @@ The wait for a concurrent build or its leftover drop instead uses `pgmigrate.Ind
 With the step off, a series of waits and retries can still outlast the app's startup probe in [`infra/gcp/dispatch_kube.go`](../../../infra/gcp/dispatch_kube.go), so the kubelet can restart the pod before migration finishes; with the step on, the migrate Job's deadline bounds them instead.
 The Deployment's progress deadline reports a failed rollout but does not itself cancel a build or drop.
 
+**Contracting the retired owner-lock gate.**
+Migration `20261226053908_owner_lock_gate_contract` removes only `public.owner_lock_fleet(double precision, double precision)`, `public.owner_lock_fleet_read(double precision, double precision)` and `public.owner_lock_legacy_mark`.
+It ships no earlier than the release after `legion-envoy-v40.49.0` (`b57518e80412ee60b87e1e7054ec4df03b9c8830`), which carries retirement commit `098254b9fe225c544e610b619f8751778fd002e6` and migration `20261221082654`.
+Before live application, record the actual contract release identity.
+The supported five-argument `public.owner_lock`, its three modes and answer columns, and both permanent protocol-0 refusal triggers and their functions remain unchanged.
+The rollback floor remains `91be99d7ce57`.
+An image rollback to the retirement release needs no SQL; no down file attempts to reconstruct deleted compatibility-mark data.
+
+After the runner rechecks the version under its migration key, the store requires the committed retirement version and clears the activity snapshot.
+It captures a finite cohort of other current-database transactions by each granted exclusive virtual-id lock's `(pid, virtualxid)`.
+Read-only transactions count even without a permanent transaction id, visible query text, a registry row or a current heartbeat.
+The store observes only those captured pairs, at most once per second, under the injected clock's five-minute `pgmigrate.IndexBuildLockTimeout` bound for the whole observation, including database reads.
+New transactions do not extend the cohort.
+An unreadable observation, cancellation or an undrained cohort refuses the attempt with `ErrOwnerLockGateContractNotDrained` before explicit transaction-id assignment, preliminary table locks, drops or contract-version recording.
+Reconciliation may already have written version metadata and assigned an id.
+The contract SQL takes no lock on `server_processes` or `dashboard_builds`.
+
+On refusal, a pre-roll `envoy-dispatch migrate` exits nonzero and the previous processes continue serving.
+A step-off boot fails before app HTTP starts; a step-on boot retains its required-migration readiness gate.
+Let the reported transactions finish, or resolve an abandoned backend through the existing operations procedure, then retry the same migrate or boot path.
+The next attempt captures a fresh cohort; the store never terminates another backend or records a persistent drained flag.
+Build age, an absent registration and an expired heartbeat alone prove no transaction drain.
+
 Runs of the command bar are [interaction nodes](../../../../../docs/site/src/content/docs/dispatch/server/answering-a-question.md) with `going_requests` and `going_events` projections.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md) describes their recovery across releases; each expanding migration describes its own schema and rollback in its header.
 
@@ -286,8 +315,10 @@ One that retypes such a column drops the functions, or replaces them with bodies
 
 **Scoped session locks.**
 
-`Pool.WithSessionLock` excludes another owner of the same `hashtextextended(key, 0)` advisory key for its whole callback.
-Going apply and reversal use `going_plan_writes:<run>`, the same key as the transaction-level lock of an earlier build.
+`Pool.WithSessionLock` accepts only `going_plan_writes:<run>` with a nonempty run suffix.
+It refuses other keys before creating a local waiter slot or acquiring a connection.
+Going apply and reversal exclude another owner of that run's `hashtextextended(key, 0)` advisory key for the whole callback.
+The registry's session try and unlock use the same key as the transaction-level lock of an earlier build.
 The lock belongs to a session of the store's separate, lazy `session-locks` pool, not an open transaction.
 That pool reserves two connections from the shared request pool's ceiling, so `ConnectionsPerProcess` stays 138 and two unrelated runs can proceed at the smallest test budget.
 Local same-key waiters hold no connection.

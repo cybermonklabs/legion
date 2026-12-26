@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -56,9 +55,9 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 		if !isIssue {
 			return fmt.Errorf("%w: %s is no issue's document", ErrNotOrphaned, ref)
 		}
-		owners := events.OwnerRows{}
+		owners := store.OwnerRows{}
 		owners.Add(issue, "")
-		if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
+		if err := store.LockOwnerRows(ctx, tx, owners); err != nil {
 			return err
 		}
 		var state string
@@ -142,12 +141,12 @@ func StateStaleLensesGone(ctx context.Context, database *store.Store) (int, erro
 		if err != nil || len(issues) == 0 {
 			return err
 		}
-		owners, locked := events.OwnerRows{}, map[string]bool{}
+		owners, locked := store.OwnerRows{}, map[string]bool{}
 		for _, issue := range issues {
 			owners.Add(issue, "")
 			locked[issue] = true
 		}
-		if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
+		if err := store.LockOwnerRows(ctx, tx, owners); err != nil {
 			return err
 		}
 		lenses, issues, err := readStaleLenses(ctx, tx)

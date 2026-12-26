@@ -105,13 +105,13 @@ func outageJoinComment(input legionOutageInput) string {
 
 func (s *server) outageJoin(w http.ResponseWriter, r *http.Request, project string, input legionOutageInput, writer issueWriter, recovery recoveryHandle[outageRecovery]) {
 	ctx := r.Context()
-	issue, _, found, err := readOutageItem(ctx, s.deps.Store.Pool, project, input.Item)
+	issue, ended, found, err := readOutageItem(ctx, s.deps.Store.Pool, project, input.Item)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	if found {
-		s.joinExistingOutage(w, r, project, issue, input, writer, recovery)
+		s.joinExistingOutage(w, r, project, issue, !ended, input, writer, recovery)
 		return
 	}
 	title := fmt.Sprintf("Legion outage %d", input.Item)
@@ -165,7 +165,7 @@ func readOutageEffect(ctx context.Context, tx pgx.Tx, project string, input legi
 	return true, nil
 }
 
-func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, project, issue string, input legionOutageInput, writer issueWriter, recovery recoveryHandle[outageRecovery]) {
+func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, project, issue string, open bool, input legionOutageInput, writer issueWriter, recovery recoveryHandle[outageRecovery]) {
 	ctx := r.Context()
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -173,7 +173,11 @@ func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 		return
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
+	owners := []store.Owner{store.ProjectOwner(project)}
+	if open {
+		owners = append(owners, store.IssueOwner(issue))
+	}
+	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -184,6 +188,11 @@ func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 	}
 	if !found || current != issue {
 		s.writeHandlerError(w, r, pgx.ErrNoRows)
+		return
+	}
+	if !ended && !open {
+		_ = tx.Rollback(ctx)
+		s.joinExistingOutage(w, r, project, issue, true, input, writer, recovery)
 		return
 	}
 	seen, err := readOutageEffect(ctx, tx, project, input)
@@ -208,10 +217,6 @@ func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 	defer ledger.Discard()
 	var event *model.Event
 	if !ended {
-		if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
 		if event, _, err = s.queueIssueComment(ctx, tx, ledger, issue, writer.actor, outageJoinComment(input)); err != nil {
 			s.writeHandlerError(w, r, err)
 			return

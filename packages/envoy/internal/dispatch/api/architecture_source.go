@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *server) listArchitectureSources(w http.ResponseWriter, r *http.Request) {
@@ -142,6 +143,10 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if err := store.LockOwner(r.Context(), tx, store.ProjectOwner(key)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	source, err := architecture.ScanSource(tx.QueryRow(r.Context(), `
 		insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
 		values ($1, $2, $3, true, $4, $5)
@@ -223,6 +228,10 @@ func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if err := store.LockOwner(r.Context(), tx, store.ProjectOwner(key)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	source, err := architecture.ScanSource(tx.QueryRow(r.Context(), `
 		delete from architecture_sources where project_key = $1 and repo = $2
 		returning `+architecture.SourceColumns,

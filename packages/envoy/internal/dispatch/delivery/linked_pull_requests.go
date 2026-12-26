@@ -76,13 +76,14 @@ func (a *Attributor) LinkedPullRequests(ctx context.Context, q store.Queryer, is
 }
 
 // SharedPullRequestHeadRepo reads the repository of a stored open or merged issue pull request
-// that has held both commits as heads. An empty repository means no such pull request is stored.
+// that has held both commits as heads. With no error, an empty repository means no match.
+// A query completion error returns the repository already read alongside the error.
 func (a *Attributor) SharedPullRequestHeadRepo(ctx context.Context, q store.Queryer, issue, from, to string) (string, error) {
 	heads, err := a.HeadsAttributedTo(ctx, q, issue, HeadAnswers{}, nil, &HeadPair{From: from, To: to})
-	if err != nil || len(heads) == 0 {
+	if len(heads) == 0 {
 		return "", err
 	}
-	return heads[0].Repo, nil
+	return heads[0].Repo, err
 }
 
 func headAttributedQuery() string {

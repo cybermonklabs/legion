@@ -55,6 +55,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // The registry's intervals. Variables rather than constants only so this package's serial tests,
@@ -79,14 +80,15 @@ var (
 
 const heartbeatTimeout = 2 * time.Second
 
-const registryLock int64 = 0x4450524F43524547
+const registryLock = advisorystore.ProcessRegistryKey
 
-// LockRegistry takes registryLock in tx until tx ends, a wait that lifts the session's default
-// statement_timeout and keeps any bound the transaction set of its own (store.ExecLockWait): the
-// admission or the renewal of another process, or the dashboard prune, ahead holds it through its
-// whole transaction.
+// LockRegistry takes the registry's lock (advisorystore.ProcessRegistry, registryLock) in tx until
+// tx ends, a wait that lifts the session's default statement_timeout and keeps any bound the
+// transaction set of its own, as every registry take that waits does (advisorystore's
+// lockwait.go): the admission or the renewal of another process, or the dashboard prune, ahead
+// holds it through its whole transaction.
 func LockRegistry(ctx context.Context, tx pgx.Tx) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if _, err := advisorystore.LockProcessRegistry().Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the server process registry: %w", err)
 	}
 	return nil

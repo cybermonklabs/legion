@@ -337,7 +337,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 				}
 				userAgent := "write-attempts-half-close-" + edit.name
 				conn := sendBinaryHalfCloseRequest(t, process, http.MethodPost, path, editBody, userAgent, headers)
-				storetest.WaitForStatementBehind(t, database, holder, store.OwnerLockStatement)
+				storetest.WaitForStatementBehind(t, database, holder, storetest.OwnerLockStatement)
 				closeBinaryRequestWrite(t, conn)
 				if edit.requestKey != "" {
 					if err := holder.Rollback(t.Context()); err != nil {

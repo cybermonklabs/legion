@@ -7,9 +7,9 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-)
 
-const meaningVectorsPartitionAttachLockKey int64 = 0x4d56454350415254
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+)
 
 const meaningVectorProjectHasPartition = `exists (
 		  select 1 from pg_inherits h join pg_class c on c.oid=h.inhrelid
@@ -68,8 +68,8 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table
 	if _, err := tx.Exec(ctx, `set local lock_timeout='500ms'`); err != nil {
 		return err
 	}
-	var locked bool
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, meaningVectorsPartitionAttachLockKey).Scan(&locked); err != nil {
+	locked, err := advisorystore.TryMeaningVectorPartition().Try(ctx, tx)
+	if err != nil {
 		return err
 	}
 	if !locked {
@@ -84,7 +84,7 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table
 	if attached {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `lock table public.meaning_vectors_default in access exclusive mode`); err != nil {
+	if err := ExecLockWait(ctx, tx, `lock table public.meaning_vectors_default in access exclusive mode`); err != nil {
 		return err
 	}
 	var literal string
@@ -107,6 +107,6 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table
 		select distinct kind, case when kind = 'issue' then id else split_part(id, '#', 1) end from copied`, key); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `alter table public.meaning_vectors attach partition `+child+` for values in (`+literal+`)`)
+	_, err = tx.Exec(ctx, `alter table public.meaning_vectors attach partition `+child+` for values in (`+literal+`)`)
 	return err
 }

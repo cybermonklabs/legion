@@ -602,7 +602,7 @@ func writes(class Class) bool { return class == Write || class == Copy }
 
 func (s *transactionState) record(statement RanStatement) {
 	s.sent = true
-	if writes(statement.Class) {
+	if statement.Phase == "" && writes(statement.Class) {
 		s.active.wrote = true
 	}
 	if writeOracle != nil {

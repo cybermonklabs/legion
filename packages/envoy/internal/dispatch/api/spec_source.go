@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specsource"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type putSpecSourceInput struct {
@@ -79,6 +80,10 @@ func (s *server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if err := store.LockOwner(r.Context(), tx, store.ProjectOwner(key)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	source, err := scanSpecSource(tx.QueryRow(r.Context(), `
 		insert into spec_sources (project_key, repo, branch, enabled, created_by)
 		values ($1, $2, $3, true, $4)
@@ -150,6 +155,10 @@ func (s *server) deleteSpecSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if err := store.LockOwner(r.Context(), tx, store.ProjectOwner(key)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	source, err := scanSpecSource(tx.QueryRow(r.Context(), `
 		delete from spec_sources where project_key = $1 and repo = $2
 		returning `+specSourceColumns, key, repo))

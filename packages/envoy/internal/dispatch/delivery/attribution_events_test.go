@@ -335,7 +335,12 @@ func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 				return err
 			}
 			defer tx.Rollback(ctx)
-			if _, err := writeHeadAttributionAndLinkRead(ctx, tx, events.NewBroker(), head, &high, true); err != nil {
+			owners := issueEventOwners{}
+			owners.addMove(&high, &low)
+			if err := owners.lock(ctx, tx, events.NewBroker()); err != nil {
+				return err
+			}
+			if _, err := writeHeadAttributionAndLinkRead(ctx, tx, events.NewBroker(), head, &high, true, owners); err != nil {
 				return err
 			}
 			return tx.Commit(ctx)

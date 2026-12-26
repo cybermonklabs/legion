@@ -169,6 +169,11 @@ type issueWriteResult struct {
 	reopenedAbove   reopenedIssues
 }
 
+// writeIssueAttempt makes one attempt at an issue PATCH's write. It reads the issue's project in a
+// plain read, then takes the dependency locks (lockIssueDependencyWrite) before its owner locks
+// when its body sends parent, priority, a non-null needs or blocked_by, needs_add or needs_remove,
+// or refuse_open_foreign_children as true, or when it closes the issue while the parent-status rule
+// holds for its project.
 func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	input, actor := call.fields, call.writer.actor
 	mutation := goingMutation(ctx)
@@ -282,6 +287,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if parent != nil {
 		parentKey = *parent
 	}
+	if err := refuseMissingPatchIssues(ctx, s.deps.Store.Pool, key, parentKey); err != nil {
+		return issueWriteResult{}, err
+	}
 	targets := waits
 	if input.NeedsAdd != nil {
 		targets = needsAddWaits(blockerAdds)
@@ -370,19 +378,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 
-	if call.outageEnd != nil {
-		replayed, err := call.outageEnd.prepare(ctx, tx, key)
-		if err != nil {
-			return issueWriteResult{}, err
-		}
-		if replayed {
-			if err := tx.Commit(ctx); err != nil {
-				return issueWriteResult{}, err
-			}
-			return issueWriteResult{}, nil
-		}
-	}
-
 	var move priorityMove
 	var inheriting []refs.IssueDescendant
 	if priorityProvided || parentProvided {
@@ -431,6 +426,18 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	if err != nil {
 		return issueWriteResult{}, err
+	}
+	if call.outageEnd != nil {
+		replayed, err := call.outageEnd.prepare(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if replayed {
+			if err := tx.Commit(ctx); err != nil {
+				return issueWriteResult{}, err
+			}
+			return issueWriteResult{}, nil
+		}
 	}
 	if rankPlan.Equal {
 		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {
@@ -672,21 +679,38 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || input.Advances != nil
 	var closingAsks withdrawal
 	var restore restoration
+	var ancestorRows map[string]issueWriteRow
+	var preparedRestores map[string]restoration
+	if reopening {
+		targets := []restorationTarget{{key: key, actor: actor}}
+		if s.deps.ParentStatusRule.On() {
+			ancestorRows, err = readIssueWriteRows(documentCtx, tx, chain)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
+			for row := range s.deps.ParentStatusRule.ancestorsToReopen(chain, ancestorRows) {
+				targets = append(targets, restorationTarget{key: row.key, actor: parentStatusRuleActor})
+			}
+		}
+		preparedRestores, err = s.prepareRestorations(documentCtx, tx, targets)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	var restoredEvents []*model.Event
 	switch {
 	case closing:
 		closingAsks, err = s.prepareWithdrawal(documentCtx, tx, key, actor)
 	case reopening:
-		if restore, err = s.prepareRestoration(documentCtx, tx, key, actor); err == nil {
-			restoredEvents, err = s.recordRestoredAsksTx(documentCtx, tx, ledger, key, restore, actor)
-		}
+		restore = preparedRestores[key]
+		restoredEvents, err = s.recordRestoredAsksTx(documentCtx, tx, ledger, key, restore, actor)
 	}
 	if err != nil {
 		return issueWriteResult{}, err
 	}
 	var above reopenAbove
 	if reopening && s.deps.ParentStatusRule.On() {
-		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.deps.ParentStatusRule, key, chain); err != nil {
+		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.deps.ParentStatusRule, key, chain, ancestorRows, preparedRestores); err != nil {
 			return issueWriteResult{}, err
 		}
 		restoredEvents = append(restoredEvents, above.restoredEvents()...)

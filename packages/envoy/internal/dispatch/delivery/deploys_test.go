@@ -6,9 +6,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.T) {
@@ -305,5 +310,203 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 
 	if announced := deployEventsOf(t, ctx, pool); len(announced) != 0 {
 		t.Fatalf("control: deploy.recorded announced %v, want none, since no issue checks these programs live", announced)
+	}
+}
+
+func seedDeployProjectOwners(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	seedDeliveryProject(t, t.Context(), pool)
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('ELSE', 'Elsewhere', 'alice')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank, repo)
+			values ('ELSE-1', 'ELSE', 1, 'ELSE-1', 'todo', '{"kind":"system","id":"test"}', 'ELSE-1', 'acme/widgets')`,
+	} {
+		if _, err := pool.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func requireDeployProjectWait(t *testing.T, pool *store.Pool, holder pgx.Tx, pid uint32, answered <-chan error) {
+	t.Helper()
+	if early, returned := storetest.WaitForQueuedBehind(t, holder, pid, answered); returned {
+		t.Fatalf("deploy operation returned before waiting for its project owner: %v", early)
+	}
+	if held, err := storetest.HoldsTransactionID(t.Context(), &store.Store{Pool: pool}, pid); err != nil || held {
+		t.Fatalf("deploy backend %d holds a permanent transaction-id lock while waiting: %t, %v", pid, held, err)
+	}
+	if _, err := holder.Exec(t.Context(), `select pg_stat_clear_snapshot()`); err != nil {
+		t.Fatal(err)
+	}
+	var xid *string
+	var ownDatabase bool
+	if err := holder.QueryRow(t.Context(), `select backend_xid::text, datname = current_database()
+		from pg_stat_activity where pid = $1`, pid).Scan(&xid, &ownDatabase); err != nil || xid != nil || !ownDatabase {
+		t.Fatalf("deploy backend %d: backend_xid=%v, current database=%t, error=%v", pid, xid, ownDatabase, err)
+	}
+	var advisory int
+	if err := holder.QueryRow(t.Context(), `select count(*) from pg_locks
+		where pid = pg_backend_pid() and locktype = 'advisory' and granted`).Scan(&advisory); err != nil || advisory != 1 {
+		t.Fatalf("project holder has %d advisory locks, %v; want only its project owner", advisory, err)
+	}
+}
+
+func requireDeployProjectEvents(t *testing.T, pool *store.Pool, after int64, deploys ...displaymodel.Deploy) {
+	t.Helper()
+	var total int
+	if err := pool.QueryRow(t.Context(), `select count(*) from events where id > $1`, after).Scan(&total); err != nil || total != 2*len(deploys) {
+		t.Fatalf("event increment = %d, %v; want %d", total, err, 2*len(deploys))
+	}
+	for _, deploy := range deploys {
+		payload, err := json.Marshal(deploy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, project := range []string{deliveryProject, "ELSE"} {
+			var count int
+			if err := pool.QueryRow(t.Context(), `select count(*) from events where id > $1 and type = $2
+				and project_key = $3 and issue_key is null and artifact_id is null and not notify and payload = $4::jsonb`,
+				after, DeployWrittenEventType, project, payload).Scan(&count); err != nil || count != 1 {
+				t.Fatalf("deploy %d event on %s = %d, %v; want exactly one matching event", deploy.ID, project, count, err)
+			}
+		}
+	}
+}
+
+func TestRecordDeployWaitsForProjectOwnersWithoutXID(t *testing.T) {
+	t.Parallel()
+	for _, project := range []string{deliveryProject, "ELSE"} {
+		t.Run(project, func(t *testing.T) {
+			pool, ctx := deliveryTestPool(t)
+			seedDeployProjectOwners(t, pool)
+			var after int64
+			if err := pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&after); err != nil {
+				t.Fatal(err)
+			}
+			holder, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(ctx)
+			if err := store.LockOwner(ctx, holder, store.ProjectOwner(project)); err != nil {
+				t.Fatal(err)
+			}
+			caller, pid := oneConnectionPool(t, pool)
+			broker := events.NewBroker()
+			published, unsubscribe := broker.Subscribe()
+			defer unsubscribe()
+			answered := make(chan error, 1)
+			var recorded displaymodel.Deploy
+			go func() {
+				var created bool
+				var err error
+				recorded, created, err = RecordDeploy(ctx, caller, broker, routeDeploy("renderer", 1))
+				if err == nil && !created {
+					err = fmt.Errorf("the deploy was not created")
+				}
+				answered <- err
+			}()
+			requireDeployProjectWait(t, pool, holder, pid, answered)
+			select {
+			case event := <-published:
+				t.Fatalf("published before commit: %+v", event)
+			default:
+			}
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "record the deploy after its project owner is released", answered); err != nil {
+				t.Fatal(err)
+			}
+			requireDeployProjectEvents(t, pool, after, recorded)
+			for range 2 {
+				event := testwait.Receive(t, "publish the committed deploy event", published)
+				if event.Type != DeployWrittenEventType {
+					t.Fatalf("published event = %+v", event)
+				}
+			}
+			current, err := currentDeploy(ctx, pool, recorded.Repo, recorded.Program)
+			if err != nil || current.ID != recorded.ID {
+				t.Fatalf("current deploy = %+v, %v; want %+v", current, err, recorded)
+			}
+			if again, created, err := RecordDeploy(ctx, caller, broker, routeDeploy("renderer", 1)); err != nil || created || again.ID != recorded.ID {
+				t.Fatalf("repeat = %+v, created=%t, %v", again, created, err)
+			}
+			requireDeployProjectEvents(t, pool, after, recorded)
+		})
+	}
+}
+
+func TestRecordProductionDeploysWaitsForProjectOwnersWithoutXID(t *testing.T) {
+	t.Parallel()
+	for _, project := range []string{deliveryProject, "ELSE"} {
+		t.Run(project, func(t *testing.T) {
+			pool, ctx := deliveryTestPool(t)
+			settings := seedDeliverySettings(t, ctx, pool)
+			seedDeployProjectOwners(t, pool)
+			base := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+			for _, run := range []int64{100, 200} {
+				seedDeployRun(t, ctx, pool, run, base, base.Add(time.Duration(run)*time.Minute), DeliveryJobConclusionSuccess)
+			}
+			var after int64
+			if err := pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&after); err != nil {
+				t.Fatal(err)
+			}
+			holder, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(ctx)
+			if err := store.LockOwner(ctx, holder, store.ProjectOwner(project)); err != nil {
+				t.Fatal(err)
+			}
+			caller, pid := oneConnectionPool(t, pool)
+			broker := events.NewBroker()
+			published, unsubscribe := broker.Subscribe()
+			defer unsubscribe()
+			answered := make(chan error, 1)
+			go func() {
+				count, err := RecordProductionDeploys(withDeliveryID(ctx, "project-owner-window"), caller, broker, settings)
+				if err == nil && count != 2 {
+					err = fmt.Errorf("recorded %d production deploys, want 2", count)
+				}
+				answered <- err
+			}()
+			requireDeployProjectWait(t, pool, holder, pid, answered)
+			select {
+			case event := <-published:
+				t.Fatalf("production deploy published before commit: %+v", event)
+			default:
+			}
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "record production deploys after their project owner is released", answered); err != nil {
+				t.Fatal(err)
+			}
+			var recorded []displaymodel.Deploy
+			for _, run := range []int64{100, 200} {
+				deploy, err := scanDeploy(pool.QueryRow(ctx, `select `+deployColumns+` from deploys where source = 'delivery_run' and run_id = $1`, run))
+				if err != nil || deploy.RunID == nil || *deploy.RunID != run || deploy.Commit != fmt.Sprintf("%040d", run) {
+					t.Fatalf("run %d deploy = %+v, %v", run, deploy, err)
+				}
+				recorded = append(recorded, deploy)
+			}
+			requireDeployProjectEvents(t, pool, after, recorded...)
+			for range 4 {
+				event := testwait.Receive(t, "publish the committed production deploy event", published)
+				if event.Type != DeployWrittenEventType {
+					t.Fatalf("published production deploy event = %+v", event)
+				}
+			}
+			var claimed bool
+			if err := pool.QueryRow(ctx, `select exists (select 1 from applied_deliveries where delivery_id = 'project-owner-window' and effect = $1)`, effectDeployRecorded).Scan(&claimed); err != nil || !claimed {
+				t.Fatalf("production deploy claim = %t, %v; want true", claimed, err)
+			}
+			if count, err := RecordProductionDeploys(withDeliveryID(ctx, "project-owner-window"), caller, broker, settings); err != nil || count != 0 {
+				t.Fatalf("repeat production pass = %d, %v; want 0", count, err)
+			}
+			requireDeployProjectEvents(t, pool, after, recorded...)
+		})
 	}
 }
