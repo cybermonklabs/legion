@@ -73,5 +73,5 @@ That connection needs no bus client, but one that can dial a socket or leave the
 
 The bus's native JetStream Bubble fixtures run each selected leaf in a fresh copy of their test binary.
 This keeps the server's process-global access-time worker and nats.go's timer pool inside one Bubble lifetime.
-The parent joins the child under its existing give-up, and the child keeps the inherited synthetic budget and cancellation behavior.
+The parent joins the child under its existing give-up, and the child keeps the inherited synthetic budget, effective CPU selection and cancellation behavior.
 Successful completion follows native cleanup and Bubble exit; terminating a child does not count as cleanup.

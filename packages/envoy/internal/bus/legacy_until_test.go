@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -56,9 +57,15 @@ func runUntilBubble(t *testing.T, f func(testing.TB)) {
 	guard := flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration)
 	stdout, stderr, err := testwait.RunChild(t, os.Args[0], guard, strings.Join(parts, "/"),
 		untilBubbleChildEnv+"="+name, "TESTBRIDGE_TEST_ONLY=", "TEST_TOTAL_SHARDS=", "TEST_SHARD_INDEX=",
-		"TEST_SHARD_STATUS_FILE=", "GO_TEST_WRAP=0")
+		"TEST_SHARD_STATUS_FILE=", "GO_TEST_WRAP=0", fmt.Sprintf("GOMAXPROCS=%d", runtime.GOMAXPROCS(0)))
+	completions := 0
+	for line := range strings.SplitAfterSeq(stdout, "\n") {
+		if line == "bus until bubble completed: "+name+"\n" {
+			completions++
+		}
+	}
 	output := fmt.Sprintf("child stdout: %s\nchild stderr: %s", strings.ReplaceAll(stdout, "\n", "\nchild stdout: "), strings.ReplaceAll(stderr, "\n", "\nchild stderr: "))
-	if err != nil || strings.Count("\n"+stdout, "\nbus until bubble completed: "+name+"\n") != 1 {
+	if err != nil || completions != 1 {
 		t.Fatalf("the child must finish exactly one bubble for %s (%v):\n%s", name, err, output)
 	}
 	t.Log(output)
@@ -391,7 +398,7 @@ func TestDirectLegacySetupDisposesASubscriptionThatAnswersAfterItsWallEnd(t *tes
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+				if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 					t.Fatal(err)
 				}
 				end := time.Now().Add(300 * time.Millisecond)
