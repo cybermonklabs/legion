@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -203,12 +202,44 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		return denied("the approved row no longer translates to one route")
 	}
 	mutation := &goingRouteMutation{item: row.Item, fields: row.Fields, session: backend.lookups.SessionID}
-	mutation.beforeIssue = func(ctx context.Context, tx pgx.Tx) error {
-		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
+	var publication *goingrun.Publication
+	abortWrite := func(ctx context.Context, err error) error {
+		if publication == nil {
 			return err
 		}
+		var refusal *agentwire.Error
+		if errors.As(err, &refusal) && refusal.Code == agentwire.CodeStaleLease {
+			err = pgx.ErrNoRows
+		}
+		return publication.Abort(ctx, a.markDeniedPublication(err))
+	}
+	if a.private != nil {
+		mutation.beginPublication = func(ctx context.Context, tx pgx.Tx) (pgx.Tx, error) {
+			var err error
+			publication, err = goingrun.BeginLeasedWrite(a.publicationContext(ctx, request.Run), tx, request.Run, request.LeaseToken, func(ctx context.Context, tx pgx.Tx) error {
+				if err := a.s.confirmGoingApproval(ctx, tx, request.Run, plan.Number, caller.actor.ID); err != nil {
+					return err
+				}
+				if _, refusal := holdGoingCookie(ctx, tx, request.Run); refusal != nil {
+					return a.markDeniedPublication(refusal)
+				}
+				return goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken)
+			})
+			if err != nil {
+				return nil, err
+			}
+			if _, refusal := a.authorizeCallOn(ctx, publication, request, true); refusal != nil {
+				return nil, abortWrite(ctx, refusal)
+			}
+			return publication, nil
+		}
+	}
+	mutation.beforeIssue = func(ctx context.Context, tx pgx.Tx) error {
+		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
+			return abortWrite(ctx, err)
+		}
 		if _, refusal := a.authorizeCallOn(ctx, tx, request, true); refusal != nil {
-			return refusal
+			return abortWrite(ctx, refusal)
 		}
 		return nil
 	}
@@ -235,41 +266,13 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		}
 		mutation.sequence = &issue.LastSeq
 	}
-	var landingConn *pgx.Conn
-	var workDeadline time.Time
-	var commitRefusal *agentwire.Error
-	writeContext := ctx
-	if a.private != nil {
-		writeContext = store.WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			if tx.Conn() != landingConn {
-				return nil
-			}
-			landingConn = nil
-			if err := a.s.confirmGoingApproval(ctx, tx, request.Run, plan.Number, caller.actor.ID); err != nil {
-				return err
-			}
-			if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
-				return err
-			}
-			err := checkWorkerGrantDeadline(ctx, tx, request.Run, workDeadline)
-			errors.As(err, &commitRefusal)
-			return err
-		})
-	}
 	mutation.keep = func(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, status int) error {
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
-			return err
+			return abortWrite(ctx, err)
 		}
 		current, refused := a.authorizeCallOn(ctx, tx, request, true)
 		if refused != nil {
-			return refused
-		}
-		if a.private != nil {
-			var err error
-			workDeadline, err = goingrun.WorkBudgetDeadline(ctx, tx, request.Run)
-			if err != nil {
-				return err
-			}
+			return abortWrite(ctx, refused)
 		}
 		if err := a.s.confirmGoingApproval(ctx, tx, request.Run, plan.Number, current.actor.ID); err != nil {
 			return err
@@ -282,22 +285,24 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 			return err
 		}
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
-			return err
+			return abortWrite(ctx, err)
 		}
 		landing.Answer = goingLandedAnswer(status, effect)
 		if mutation.answerBody != nil {
 			landing.Answer.Body = mutation.answerBody
 		}
 		landing.Effect = effect
-		if err := goingplan.KeepLanding(ctx, tx, request.Run, landing, "done"); err != nil {
-			return err
-		}
-		landingConn = tx.Conn()
-		return nil
+		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
 	}
-	answer := a.s.serveGoingWrite(writeContext, caller, calls[0], mutation)
-	if commitRefusal != nil {
-		return none, commitRefusal
+	answer := a.s.serveGoingWrite(ctx, caller, calls[0], mutation)
+	if publication != nil && publication.CommitError() != nil {
+		var refused *agentwire.Error
+		if errors.As(publication.CommitError(), &refused) {
+			return none, refused
+		}
+		if errors.Is(publication.CommitError(), pgx.ErrNoRows) {
+			return none, goingStaleLease(request.Run)
+		}
 	}
 	landings, err = goingplan.Landings(ctx, guard, request.Run)
 	if err != nil {

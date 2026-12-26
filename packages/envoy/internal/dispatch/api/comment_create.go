@@ -505,7 +505,7 @@ func (s *server) readCommentRoutes(ctx context.Context, owner owner, askID *stri
 }
 
 func (s *server) beginCommentWrite(ctx context.Context, owner owner, resolved commentResolution, write closedWrite) (commentWrite, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginGoingWrite(ctx)
 	if err != nil {
 		return commentWrite{}, err
 	}

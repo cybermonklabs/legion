@@ -794,7 +794,7 @@ func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 		}
 		workerTLSRequireCode(t, callErr, agentwire.CodeWriteNotApproved)
 	})
-	for _, name := range []string{"refresh_expires_during_park", "approved_landing_expires_during_write", "refresh_retains_lease_on_refusal", "finish_retains_lease_on_refusal"} {
+	for _, name := range []string{"refresh_expires_during_park", "approved_landing_expires_during_write", "approved_landing_retains_expiring_lease", "refresh_retains_lease_on_refusal", "finish_retains_lease_on_refusal"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			w := newCommandWitness(t)
@@ -816,7 +816,7 @@ func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 			wantTitle := original
 			var err error
 			reason := goingGrantSignInExpired
-			if name == "refresh_expires_during_park" || name == "approved_landing_expires_during_write" {
+			if name == "refresh_expires_during_park" || name == "approved_landing_expires_during_write" || name == "approved_landing_retains_expiring_lease" {
 				target := "before insert on going_plan_landings for each row"
 				if name == "refresh_expires_during_park" {
 					requireCommandStatus(t, "change the approved issue", dispatchRequest(t, w.alice, http.MethodPatch,
@@ -835,6 +835,9 @@ func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 					end $$`)
 				s7Exec(t, w.db, `create trigger await_approved_write_expiry `+target+` execute function await_approved_write_expiry()`)
 				s7Exec(t, w.db, `update going_run_grants set expires_at = clock_timestamp() + interval '2 seconds' where run_id = $1`, id)
+				if name == "approved_landing_retains_expiring_lease" {
+					s7Exec(t, w.db, `update going_runs set lease_ends_at = (select expires_at from going_run_grants where run_id = $1) where id = $1`, id)
+				}
 				_, err = client.Call(ctx, request)
 			} else {
 				reason = agentwire.CodeGrantEnded
