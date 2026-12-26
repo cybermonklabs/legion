@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/observed.go
++++ b/packages/envoy/internal/catchup/observed.go
+@@ -201,7 +201,7 @@
+ 		return 0, fmt.Errorf("read the context's position: %w", err)
+ 	}
+ 	if held && position.MailboxStreamID != taken.identity {
+-		position = native.NativePosition{}
++		position.MailboxSeq, position.ReadSeq = 0, 0
+ 	}
+ 	if position.RegistrationSeq != pair.Seq || position.RegistrationStream != pair.Stream {
+ 		position.ReadSeq, position.Activated = 0, false

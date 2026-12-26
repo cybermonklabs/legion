@@ -1,0 +1,88 @@
+name: INFRA-9024 selected-tail service proof
+
+on:
+  push:
+    branches: [scratch/infra-9024-selected-tail-proof-20261225]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.sha }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  selected-tail-proof:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Bind the orchestration and tested source
+        id: binding
+        run: |
+          export PROOF_HOME="$RUNNER_TEMP/selected-tail-driver"
+          export PROOF_OUT="$RUNNER_TEMP/selected-tail-proof"
+          printf 'PROOF_HOME=%s\nPROOF_OUT=%s\n' "$PROOF_HOME" "$PROOF_OUT" >> "$GITHUB_ENV"
+          mkdir -p "$PROOF_HOME" "$PROOF_OUT"
+          cp -a .github/infra9024-selected-tail-proof/. "$PROOF_HOME/"
+          python3 "$PROOF_HOME/proof.py" bind >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: source
+        with:
+          ref: ${{ steps.binding.outputs.source-sha }}
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Verify the exact clean source
+        run: python3 "$PROOF_HOME/proof.py" source
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          bazel-diff: 'false'
+          host-go: 'true'
+          export-go-env: 'true'
+          require-remote-cache: 'false'
+          cache-r2-endpoint: ''
+          cache-r2-bucket: ''
+          cache-r2-access-key-id: ''
+          cache-r2-secret-access-key: ''
+
+      - name: Start isolated test Docker
+        id: docker
+        run: python3 "$PROOF_HOME/proof.py" docker-start
+
+      - name: Measure the selected public shards and original controls
+        timeout-minutes: 20
+        run: bash "$PROOF_HOME/run.sh"
+
+      - name: Restore source and stop isolated test Docker
+        if: always() && steps.source.outcome == 'success'
+        run: python3 "$PROOF_HOME/proof.py" cleanup
+
+      - name: Collect remaining reports
+        if: always() && steps.binding.outcome == 'success'
+        timeout-minutes: 4
+        run: python3 "$PROOF_HOME/proof.py" collect-pending
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: infra9024-selected-tail-proof-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/selected-tail-proof/
+          retention-days: 14
+          if-no-files-found: error

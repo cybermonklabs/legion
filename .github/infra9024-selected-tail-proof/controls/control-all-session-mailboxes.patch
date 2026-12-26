@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -157,7 +157,7 @@
+ 	}
+ 	filter := native.SessionMailboxPrefix + c.head.sid + ".*"
+ 	if held && position.MailboxStreamID == taken.identity && position.RegistrationSeq == c.class.Pair.Seq &&
+-		position.RegistrationStream == c.class.Pair.Stream && position.Activated {
++		position.RegistrationStream == c.class.Pair.Stream && position.Activated && false {
+ 		filter, err = native.SessionMailboxSubject(c.head.sid, c.head.cid)
+ 		if err != nil {
+ 			return 0, err

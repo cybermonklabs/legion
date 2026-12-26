@@ -1,0 +1,9 @@
+{
+  "source_sha": "2112cb9cffc0b666b90d8a9be4425d15eaeef7fa",
+  "control_packet": {
+    "name": "selected-tail-original-controls-20261225-v2.tar.gz",
+    "bytes": 86321,
+    "sha256": "3d666c40c660b95ee8778e7c9eb745b0b59c125bf3ee7004577c3e43036f2f30",
+    "manifest_sha256": "85b17f6eb1c2fad9c55027f398b0c311cf4db6544c5dd39816613065bbad7f49"
+  }
+}
