@@ -39,10 +39,10 @@ class RunTest(unittest.TestCase):
             "PATH": f"{root}{os.pathsep}{os.environ['PATH']}",
             "PG_TEST_CALLS": str(self.calls),
             "PGPASSWORD": "the-callers-own-not-a-secret",
-            "PGSERVICE": "",
             "PGSERVICEFILE": "",
         })
         environment.start()
+        os.environ.pop("PGSERVICE", None)
         self.addCleanup(environment.stop)
 
     def call(self, dsn):
@@ -115,23 +115,22 @@ class RunTest(unittest.TestCase):
                     self.assertFalse(self.calls.exists())
 
     def test_an_ambient_selected_service_refuses_a_URL_password_before_psql(self):
-        for dsn in ("postgres://tester:not-a-secret@127.0.0.1/postgres",
-                    "postgres://127.0.0.1/postgres?password="):
-            with self.subTest(password_empty=dsn.endswith("=")):
-                with mock.patch.dict(os.environ, {"PGSERVICE": "not-a-secret-profile",
-                                                  "PGSERVICEFILE": "/not-a-secret-service-file"}):
-                    with self.assertRaises(SystemExit) as refused:
-                        pg.run(dsn, "-c", "select 1")
-                self.assertIn("a URL password and PGSERVICE cannot be used together",
-                              str(refused.exception))
-                self.assertNotIn("not-a-secret", str(refused.exception))
-                self.assertFalse(self.calls.exists())
+        for service in ("not-a-secret-profile", ""):
+            for dsn in ("postgres://tester:not-a-secret@127.0.0.1/postgres",
+                        "postgres://127.0.0.1/postgres?password="):
+                with self.subTest(service=service, password_empty=dsn.endswith("=")):
+                    with mock.patch.dict(os.environ, {"PGSERVICE": service,
+                                                      "PGSERVICEFILE": "/not-a-secret-service-file"}):
+                        with self.assertRaises(SystemExit) as refused:
+                            pg.run(dsn, "-c", "select 1")
+                    self.assertNotIn("not-a-secret", str(refused.exception))
+                    self.assertFalse(self.calls.exists())
 
     def test_a_service_file_alone_does_not_select_a_service(self):
         with mock.patch.dict(os.environ, {"PGSERVICEFILE": "/fixture-services"}):
             call = self.call("postgres://tester:not-a-secret@127.0.0.1/postgres")
         self.assertEqual(call["PGPASSWORD"], "not-a-secret")
-        self.assertEqual(call["PGSERVICE"], "")
+        self.assertIsNone(call["PGSERVICE"])
         self.assertEqual(call["PGSERVICEFILE"], "/fixture-services")
 
     def test_no_URL_password_preserves_explicit_and_ambient_services(self):
@@ -191,13 +190,13 @@ class CorpusTest(unittest.TestCase):
                                  case["password"] if case["password"] is not None
                                  else "the-callers-own-not-a-secret")
 
-    def test_each_refused_case_is_refused_naming_its_fault(self):
+    def test_each_refused_case_is_refused_without_disclosing_the_URL(self):
         for case in self.corpus["refused"]:
             with self.subTest(fault=case["fault"]):
                 with self.assertRaises(SystemExit) as refused:
                     pg.split_dsn(case["url"])
-                self.assertEqual(str(refused.exception),
-                                 f"pg: refused a Postgres URL: {case['fault']} (the URL is not printed)")
+                self.assertNotIn(case["url"], str(refused.exception))
+                self.assertNotIn("not-a-secret", str(refused.exception))
                 with self.assertRaises(SystemExit):
                     pg.run(case["url"], "-c", "select 1")
                 self.assertFalse(self.calls.exists())

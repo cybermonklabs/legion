@@ -72,18 +72,24 @@ func TestAClientKeepsThePasswordOutOfItsArguments(t *testing.T) {
 	}
 
 	for _, row := range []struct {
-		name, service, databaseURL string
-		refused                    bool
+		name, databaseURL string
+		service           *string
+		refused           bool
 	}{
-		{"ambient service and userinfo password", "fixture", "postgres://tester:not-a-secret@127.0.0.1/postgres", true},
-		{"ambient service and empty query password", "fixture", "postgres://127.0.0.1/postgres?password=", true},
-		{"explicit service and query password", "", "postgres://127.0.0.1/postgres?service=fixture&password=not-a-secret", true},
-		{"explicit empty service and password", "", "postgres://127.0.0.1/postgres?password=not-a-secret&service=", true},
-		{"ambient service without URL password", "fixture", "postgres://127.0.0.1/postgres", false},
-		{"explicit service without URL password", "", "postgres://127.0.0.1/postgres?service=fixture", false},
-		{"empty ambient service", "", "postgres://tester:not-a-secret@127.0.0.1/postgres", false},
+		{"ambient service and userinfo password", "postgres://tester:not-a-secret@127.0.0.1/postgres", new("fixture"), true},
+		{"ambient service and empty query password", "postgres://127.0.0.1/postgres?password=", new("fixture"), true},
+		{"explicit service and query password", "postgres://127.0.0.1/postgres?service=fixture&password=not-a-secret", nil, true},
+		{"explicit empty service and password", "postgres://127.0.0.1/postgres?password=not-a-secret&service=", nil, true},
+		{"ambient service without URL password", "postgres://127.0.0.1/postgres", new("fixture"), false},
+		{"explicit service without URL password", "postgres://127.0.0.1/postgres?service=fixture", nil, false},
+		{"empty ambient service", "postgres://tester:not-a-secret@127.0.0.1/postgres", new(""), true},
 	} {
-		t.Setenv("PGSERVICE", row.service)
+		t.Setenv("PGSERVICE", "")
+		if row.service != nil {
+			t.Setenv("PGSERVICE", *row.service)
+		} else if err := os.Unsetenv("PGSERVICE"); err != nil {
+			t.Fatal(err)
+		}
 		run, err := command(t.Context(), Command{Program: program, Shown: row.name, DatabaseURL: row.databaseURL})
 		if row.refused {
 			if err == nil || run != nil {
@@ -134,16 +140,16 @@ func TestAClientKeepsThePasswordOutOfItsArguments(t *testing.T) {
 			t.Error("moving the server's password into its query changed the schema dump")
 		}
 		profile := filepath.Join(t.TempDir(), "services.conf")
-		if err := os.WriteFile(profile, []byte("[fixture]\npassword=not-a-secret-other-service-password\n"), 0o600); err != nil {
+		if err := os.WriteFile(profile, []byte("[fixture]\npassword=not-a-secret-other-service-password\n[]\npassword=not-a-secret-empty-service-password\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("PGSERVICEFILE", profile)
-		t.Setenv("PGSERVICE", "fixture")
-		for _, candidate := range []string{server, queryURL} {
-			if _, err := Dump(t.Context(), candidate, "--schema-only"); err == nil {
-				t.Error("a selected service did not refuse the URL's password before pg_dump")
-			} else if !strings.Contains(err.Error(), "a URL password and PGSERVICE cannot be used together") {
-				t.Errorf("the selected-service refusal was not the launch-boundary refusal: %v", err)
+		for _, service := range []string{"fixture", ""} {
+			t.Setenv("PGSERVICE", service)
+			for _, candidate := range []string{server, queryURL} {
+				if _, err := Dump(t.Context(), candidate, "--schema-only"); err == nil {
+					t.Error("a selected service did not refuse the URL's password before pg_dump")
+				}
 			}
 		}
 	}

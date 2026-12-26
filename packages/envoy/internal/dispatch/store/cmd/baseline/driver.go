@@ -145,7 +145,7 @@ func runDriver(ctx context.Context, driver, databaseURL string) error {
 	if given {
 		env := cmd.Environ()
 		for _, entry := range env {
-			if service, ok := strings.CutPrefix(entry, "PGSERVICE="); ok && service != "" {
+			if strings.HasPrefix(entry, "PGSERVICE=") {
 				return errors.New("the driver refused a URL password with PGSERVICE set (the URL is not printed)")
 			}
 		}

@@ -75,14 +75,23 @@ func TestTheDriverRefusesCredentialsItCannotCarryBeforeItStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	const bare = "postgres://tester@127.0.0.1:5999/postgres?sslmode=disable"
-	for _, row := range []struct{ name, databaseURL, service string }{
-		{"a query password beside a selected service", bare + "&password=driver-password-canary", "selected-profile"},
-		{"an empty query password beside a selected service", bare + "&password=", "selected-profile"},
-		{"a TLS password, which no environment variable carries", bare + "&sslpassword=driver-password-canary", ""},
-		{"a padded TLS password key", bare + "& sslpass%77ord =driver-password-canary", ""},
+	for _, row := range []struct {
+		name, databaseURL string
+		service           *string
+	}{
+		{"a query password beside a selected service", bare + "&password=driver-password-canary", new("selected-profile")},
+		{"an empty query password beside a selected service", bare + "&password=", new("selected-profile")},
+		{"a query password beside an empty selected service", bare + "&password=driver-password-canary", new("")},
+		{"a TLS password, which no environment variable carries", bare + "&sslpassword=driver-password-canary", nil},
+		{"a padded TLS password key", bare + "& sslpass%77ord =driver-password-canary", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Setenv("PGSERVICE", row.service)
+			t.Setenv("PGSERVICE", "")
+			if row.service != nil {
+				t.Setenv("PGSERVICE", *row.service)
+			} else if err := os.Unsetenv("PGSERVICE"); err != nil {
+				t.Fatal(err)
+			}
 			err := runDriver(t.Context(), driver, row.databaseURL)
 			if err == nil {
 				t.Fatal("the driver ran with credentials it cannot carry unchanged")

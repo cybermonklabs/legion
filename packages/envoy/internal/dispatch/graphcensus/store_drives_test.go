@@ -589,7 +589,7 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if given && os.Getenv("PGSERVICE") != "" {
+			if _, selected := os.LookupEnv("PGSERVICE"); given && selected {
 				t.Fatal("a URL password and PGSERVICE cannot be used together")
 			}
 			seed := exec.Command(binary, "--database-url", bare, "--scale", seedScale, "--no-migrate")

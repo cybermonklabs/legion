@@ -164,6 +164,31 @@
       "url": "postgres://tester@127.0.0.1:5999/postgres?password=not-a-secret&servicefile=fixture.conf",
       "password": "not-a-secret",
       "bare": "postgres://tester@127.0.0.1:5999/postgres?servicefile=fixture.conf"
+    },
+    {
+      "url": "postgres://tester:not-a-secret=with=separators@127.0.0.1:5999/postgres",
+      "password": "not-a-secret=with=separators",
+      "bare": "postgres://tester@127.0.0.1:5999/postgres"
+    },
+    {
+      "url": "postgres://tester: not-a-secret @127.0.0.1:5999/postgres",
+      "password": "not-a-secret",
+      "bare": "postgres://tester@127.0.0.1:5999/postgres"
+    },
+    {
+      "url": "postgres://tester@127.0.0.1:5999/postgres?password= not-a-secret ",
+      "password": "not-a-secret",
+      "bare": "postgres://tester@127.0.0.1:5999/postgres"
+    },
+    {
+      "url": "postgres://tester:not-a-secret%3Dencoded%20space@127.0.0.1:5999/postgres",
+      "password": "not-a-secret=encoded space",
+      "bare": "postgres://tester@127.0.0.1:5999/postgres"
+    },
+    {
+      "url": "postgres://tester@127.0.0.1:5999/postgres?password=not-a-secret%3Dencoded%20space",
+      "password": "not-a-secret=encoded space",
+      "bare": "postgres://tester@127.0.0.1:5999/postgres"
     }
   ],
   "refused": [
@@ -266,6 +291,38 @@
     {
       "url": "postgres://tester:   @127.0.0.1/postgres?service=fixture",
       "fault": "a URL password and a service cannot be used together"
+    },
+    {
+      "url": "postgres://tester@127.0.0.1:5999/postgres?password=not-a-secret=tail",
+      "fault": "its query string's password holds a raw =; encode it as %3D"
+    },
+    {
+      "url": "postgres://tester@127.0.0.1:5999/postgres?pass%77ord= not-a-secret=tail ",
+      "fault": "its query string's password holds a raw =; encode it as %3D"
+    },
+    {
+      "url": "postgres://tester:not-a-secret raw-space@127.0.0.1:5999/postgres",
+      "fault": "its password holds an interior raw space; encode it as %20"
+    },
+    {
+      "url": "postgres://tester@127.0.0.1:5999/postgres?password=not-a-secret raw-space",
+      "fault": "its query string's password holds an interior raw space; encode it as %20"
+    },
+    {
+      "url": "postgres://tester@127.0.0.1:5999/postgres?password= not-a-secret raw-space ",
+      "fault": "its query string's password holds an interior raw space; encode it as %20"
+    },
+    {
+      "url": "postgres://tester@127.0.0.1:5999/postgres?&password=not-a-secret",
+      "fault": "its query string holds an empty parameter"
+    },
+    {
+      "url": "postgres://tester@127.0.0.1:5999/postgres?application_name=fixture&&password=not-a-secret",
+      "fault": "its query string holds an empty parameter"
+    },
+    {
+      "url": "postgres://tester@127.0.0.1:5999/postgres?password=not-a-secret&&",
+      "fault": "its query string holds an empty parameter"
     }
   ]
 }

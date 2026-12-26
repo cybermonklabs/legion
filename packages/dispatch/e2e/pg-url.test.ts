@@ -50,12 +50,13 @@ test.each([
   "postgres://tester:not-a-secret@127.0.0.1/postgres",
   "postgres://tester@127.0.0.1/postgres?password=",
 ])("psql is not started for %s where PGSERVICE selects a service", async (url) => {
-  expect(await sqlAtWith({ PGSERVICE: "fixture" }, url)).toBeInstanceOf(DatabaseUrlRefused);
+  for (const service of ["fixture", ""]) {
+    expect(await sqlAtWith({ PGSERVICE: service }, url)).toBeInstanceOf(DatabaseUrlRefused);
+  }
 });
 
 test.each([
   ["a URL with no password", "postgres://tester:@127.0.0.1/postgres", { PGSERVICE: "fixture" }],
-  ["an empty PGSERVICE", "postgres://tester:not-a-secret@127.0.0.1/postgres", { PGSERVICE: "" }],
   [
     "a service file alone",
     "postgres://tester:not-a-secret@127.0.0.1/postgres",

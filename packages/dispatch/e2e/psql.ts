@@ -20,7 +20,7 @@ function psqlCommand(
     Object.entries(process.env).filter(([name]) => name !== "PGHOSTADDR")
   );
   if (split.password !== undefined) {
-    if (env.PGSERVICE) {
+    if (env.PGSERVICE !== undefined) {
       throw new DatabaseUrlRefused(
         "refused a Postgres URL: a URL password and PGSERVICE cannot be used together (the URL is not printed)"
       );

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -471,84 +472,141 @@ func TestAServedDatabaseHoldsBackTheNewestBaselineUntilItsOptionalIndexIsBuilt(t
 	if heldName == "" || heldOptional <= optional || slices.ContainsFunc(newest.Baseline.Covers, func(c pgmigrate.Covered) bool { return c.Version == heldOptional }) {
 		t.Fatalf("migration %d must be a later optional build outside baseline %s", heldOptional, newest.Name)
 	}
-	store := openEmptyTestStore(t)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate an empty database: %v", err)
+	for _, tc := range []struct {
+		name         string
+		cleanupError bool
+	}{
+		{name: "ordinary"},
+		{name: "cleanup error", cleanupError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := openEmptyTestStore(t)
+			if err := store.Migrate(ctx); err != nil {
+				t.Fatalf("migrate an empty database: %v", err)
+			}
+			if _, err := store.Pool.Exec(ctx, `delete from schema_migrations where version = any($1)`, []int64{int64(optional), heldOptional, int64(newest.Version)}); err != nil {
+				t.Fatalf("delete the rows of %d, %d and %d: %v", optional, heldOptional, newest.Version, err)
+			}
+			url := store.Pool.Config().ConnString()
+			readers := func(when string, wantPending []string) {
+				t.Helper()
+				read, err := store.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+				if err != nil {
+					t.Fatalf("%s: begin a read-only transaction: %v", when, err)
+				}
+				unapplied, err := UnappliedRequiredMigrations(ctx, read)
+				_ = read.Rollback(ctx)
+				if err != nil || len(unapplied) != 0 {
+					t.Errorf("%s: the store census's unapplied required migrations = %v, %v; want none", when, unapplied, err)
+				}
+				required, err := CheckRequiredVersions(ctx, url)
+				if err != nil {
+					t.Fatalf("%s: the dry run's check: %v", when, err)
+				}
+				if len(required.Pending) != 0 {
+					t.Errorf("%s: the dry run's pending files = %v, want none", when, required.Pending)
+				}
+				check, err := CheckVersions(ctx, url)
+				if err != nil {
+					t.Fatalf("%s: check the versions: %v", when, err)
+				}
+				if !slices.Equal(check.Pending, wantPending) {
+					t.Errorf("%s: /readyz's and envoy-dispatch versions' pending files = %v, want %v", when, check.Pending, wantPending)
+				}
+			}
+			if err := store.MigrateForServing(ctx); err != nil {
+				t.Fatalf("the serving run: %v", err)
+			}
+			if recorded := recordedSet(t, store); recorded[optional] || recorded[heldOptional] || recorded[newest.Version] {
+				t.Errorf("after the serving run schema_migrations records %d: %t, %d: %t, %d: %t; want none", optional, recorded[optional], heldOptional, recorded[heldOptional], newest.Version, recorded[newest.Version])
+			}
+			readers("after the serving run", []string{optionalName, heldName, newest.Name})
+			builds, releasedKeys := 0, 0
+			store.afterNonTransactionalStatement = func(ctx context.Context, conn *pgx.Conn) error {
+				builds++
+				if !tc.cleanupError || builds != 1 {
+					return nil
+				}
+				var recorded bool
+				if err := conn.QueryRow(ctx, "select exists (select 1 from schema_migrations where version = $1::bigint)", optional).Scan(&recorded); err != nil {
+					return err
+				}
+				if recorded {
+					return fmt.Errorf("covered migration %d is already recorded before its statement hook", optional)
+				}
+				var freed bool
+				if err := conn.QueryRow(ctx, keyUnlock, pgx.QueryExecModeExec, deferredIndexKey).Scan(&freed); err != nil {
+					return err
+				}
+				if !freed {
+					return fmt.Errorf("the covered build did not hold the deferred index key")
+				}
+				releasedKeys++
+				return nil
+			}
+			holder, err := connectForTest(t, ctx, store).Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := holder.Exec(ctx, `lock table server_processes in share update exclusive mode`); err != nil {
+				_ = holder.Rollback(ctx)
+				t.Fatal(err)
+			}
+			buildCtx, cancel := context.WithCancel(ctx)
+			done := make(chan struct{})
+			var buildErr error
+			go func() {
+				defer close(done)
+				buildErr = store.MigrateDeferredIndexes(buildCtx)
+			}()
+			defer func() {
+				cancel()
+				_ = holder.Rollback(ctx)
+				testwait.Receive(t, "the deferred build to stop", done)
+			}()
+			waitForQueuedLock(t, store, "server_processes", "ShareUpdateExclusiveLock")
+			if recorded := recordedSet(t, store); !recorded[optional] || recorded[heldOptional] || !recorded[newest.Version] {
+				t.Errorf("while the later build is held schema_migrations records %d: %t, %d: %t, %d: %t; want the covered build and baseline only", optional, recorded[optional], heldOptional, recorded[heldOptional], newest.Version, recorded[newest.Version])
+			}
+			for _, version := range []int{optional, newest.Version} {
+				if got := baselineRows(t, store, version); got != 1 {
+					t.Errorf("while the later build is held schema_migrations holds %d rows of version %d, want 1", got, version)
+				}
+			}
+			readers("while the later build is held", []string{heldName})
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatalf("release the later build: %v", err)
+			}
+			testwait.Receive(t, "the deferred build to finish", done)
+			wantReleasedKeys := 0
+			if tc.cleanupError {
+				wantReleasedKeys = 1
+				if buildErr == nil || !strings.Contains(buildErr.Error(), strconv.Itoa(optional)) ||
+					!strings.Contains(buildErr.Error(), strconv.FormatInt(deferredIndexKey, 10)) {
+					t.Fatalf("the deferred build = %v, want the covered migration's deferred-key cleanup error", buildErr)
+				}
+			} else if buildErr != nil {
+				t.Fatalf("the deferred build: %v", buildErr)
+			}
+			if builds != 2 || releasedKeys != wantReleasedKeys {
+				t.Errorf("the deferred run completed %d builds and released %d keys in its hook, want 2 builds and %d releases", builds, releasedKeys, wantReleasedKeys)
+			}
+			if recorded := recordedSet(t, store); !recorded[optional] || !recorded[heldOptional] || !recorded[newest.Version] {
+				t.Errorf("after the deferred build schema_migrations records %d: %t, %d: %t, %d: %t; want all", optional, recorded[optional], heldOptional, recorded[heldOptional], newest.Version, recorded[newest.Version])
+			}
+			readers("after the deferred build", nil)
+			if err := store.MigrateDeferredIndexes(ctx); err != nil {
+				t.Fatalf("repeat the deferred build: %v", err)
+			}
+			if builds != 2 || releasedKeys != wantReleasedKeys {
+				t.Errorf("the repeated run changed the hook totals to %d builds and %d key releases, want 2 builds and %d releases", builds, releasedKeys, wantReleasedKeys)
+			}
+			for _, version := range []int{optional, heldOptional, newest.Version} {
+				if got := baselineRows(t, store, version); got != 1 {
+					t.Errorf("after the repeated run schema_migrations holds %d rows of version %d, want 1", got, version)
+				}
+			}
+			readers("after the repeated deferred build", nil)
+		})
 	}
-	if _, err := store.Pool.Exec(ctx, `delete from schema_migrations where version = any($1)`, []int64{int64(optional), heldOptional, int64(newest.Version)}); err != nil {
-		t.Fatalf("delete the rows of %d, %d and %d: %v", optional, heldOptional, newest.Version, err)
-	}
-	url := store.Pool.Config().ConnString()
-	readers := func(when string, wantPending []string) {
-		t.Helper()
-		read, err := store.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-		if err != nil {
-			t.Fatalf("%s: begin a read-only transaction: %v", when, err)
-		}
-		unapplied, err := UnappliedRequiredMigrations(ctx, read)
-		_ = read.Rollback(ctx)
-		if err != nil || len(unapplied) != 0 {
-			t.Errorf("%s: the store census's unapplied required migrations = %v, %v; want none", when, unapplied, err)
-		}
-		required, err := CheckRequiredVersions(ctx, url)
-		if err != nil {
-			t.Fatalf("%s: the dry run's check: %v", when, err)
-		}
-		if len(required.Pending) != 0 {
-			t.Errorf("%s: the dry run's pending files = %v, want none", when, required.Pending)
-		}
-		check, err := CheckVersions(ctx, url)
-		if err != nil {
-			t.Fatalf("%s: check the versions: %v", when, err)
-		}
-		if !slices.Equal(check.Pending, wantPending) {
-			t.Errorf("%s: /readyz's and envoy-dispatch versions' pending files = %v, want %v", when, check.Pending, wantPending)
-		}
-	}
-	if err := store.MigrateForServing(ctx); err != nil {
-		t.Fatalf("the serving run: %v", err)
-	}
-	if recorded := recordedSet(t, store); recorded[optional] || recorded[heldOptional] || recorded[newest.Version] {
-		t.Errorf("after the serving run schema_migrations records %d: %t, %d: %t, %d: %t; want none", optional, recorded[optional], heldOptional, recorded[heldOptional], newest.Version, recorded[newest.Version])
-	}
-	readers("after the serving run", []string{optionalName, heldName, newest.Name})
-	holder, err := connectForTest(t, ctx, store).Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := holder.Exec(ctx, `lock table server_processes in share update exclusive mode`); err != nil {
-		_ = holder.Rollback(ctx)
-		t.Fatal(err)
-	}
-	buildCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	var buildErr error
-	go func() {
-		defer close(done)
-		buildErr = store.MigrateDeferredIndexes(buildCtx)
-	}()
-	defer func() {
-		cancel()
-		_ = holder.Rollback(ctx)
-		testwait.Receive(t, "the deferred build to stop", done)
-	}()
-	waitForQueuedLock(t, store, "server_processes", "ShareUpdateExclusiveLock")
-	if recorded := recordedSet(t, store); !recorded[optional] || recorded[heldOptional] || !recorded[newest.Version] {
-		t.Errorf("while the later build is held schema_migrations records %d: %t, %d: %t, %d: %t; want the covered build and baseline only", optional, recorded[optional], heldOptional, recorded[heldOptional], newest.Version, recorded[newest.Version])
-	}
-	if got := baselineRows(t, store, newest.Version); got != 1 {
-		t.Errorf("while the later build is held schema_migrations holds %d rows of the baseline, want 1", got)
-	}
-	readers("while the later build is held", []string{heldName})
-	if err := holder.Commit(ctx); err != nil {
-		t.Fatalf("release the later build: %v", err)
-	}
-	testwait.Receive(t, "the deferred build to finish", done)
-	if buildErr != nil {
-		t.Fatalf("the deferred build: %v", buildErr)
-	}
-	if recorded := recordedSet(t, store); !recorded[optional] || !recorded[heldOptional] || !recorded[newest.Version] {
-		t.Errorf("after the deferred build schema_migrations records %d: %t, %d: %t, %d: %t; want all", optional, recorded[optional], heldOptional, recorded[heldOptional], newest.Version, recorded[newest.Version])
-	}
-	readers("after the deferred build", nil)
 }

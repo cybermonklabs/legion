@@ -15,7 +15,7 @@ The measurement scripts harvest and measure the server through its read API, wit
 
 `pg.py` is the psql the others read the fixture with: a statement's rows as JSON, one object per line.
 It removes a URL password from the client's arguments and supplies it through the child's `PGPASSWORD`.
-It refuses an authority-changing removal, an unsupported TLS password, or a supplied URL password beside a decoded `service` query parameter or a nonempty child `PGSERVICE`.
+It refuses an authority-changing removal, malformed password syntax, an unsupported TLS password, or a supplied URL password beside a decoded `service` query parameter or any child `PGSERVICE`, even an empty one.
 A service-file path alone selects no profile; without a URL password, the caller's credential and service environment remain unchanged.
 
 `corpus.py` is the corpus files the others write and read back — `projects.json`, `issues.jsonl` and the rest — and the progress line they say on stderr.

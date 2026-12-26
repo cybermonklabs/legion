@@ -377,7 +377,7 @@ describe("pg_url_run", () => {
         ? `unset PGSERVICE\nPGSERVICE=receiving-profile bash -c '${command.replaceAll("'", "'\\''")}' -- "$@"`
         : command,
       [pgUrl, url, calls],
-      { PGSERVICE: "", PGSERVICEFILE: "", ...env }
+      { PGSERVICEFILE: "", ...env }
     );
     return {
       ...result,
@@ -388,14 +388,16 @@ describe("pg_url_run", () => {
 
   test("refuses a URL password with an ambient service before the client runs", () => {
     const secret = fixtureSecret("postgres");
-    for (const url of [`postgres://u:${secret}@127.0.0.1/d`, "postgres://127.0.0.1/d?password="]) {
-      const result = launch(url, { PGSERVICE: "not-a-secret-profile" });
-      expect(result.code).not.toBe(0);
-      expect(result.called).toBe(false);
-      for (const output of [result.stdout, result.stderr]) {
-        expect(output).not.toContain(secret);
-        expect(output).not.toContain("not-a-secret-profile");
-        expect(output).not.toContain("127.0.0.1");
+    for (const service of ["not-a-secret-profile", ""]) {
+      for (const url of [`postgres://u:${secret}@127.0.0.1/d`, "postgres://127.0.0.1/d?password="]) {
+        const result = launch(url, { PGSERVICE: service });
+        expect(result.code).not.toBe(0);
+        expect(result.called).toBe(false);
+        for (const output of [result.stdout, result.stderr]) {
+          expect(output).not.toContain(secret);
+          expect(output).not.toContain("not-a-secret-profile");
+          expect(output).not.toContain("127.0.0.1");
+        }
       }
     }
   });
@@ -745,7 +747,6 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
         PATH: `${bin}:${callerPath}`,
         SKILL_SCENARIOS_POSTGRES_URL: url,
         SKILL_SCENARIOS_NATS_URL: nats,
-        PGSERVICE: "",
         PGSERVICEFILE: "",
         ...env,
       }
@@ -963,7 +964,6 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
         PATH: `${bin}:${callerPath}`,
         SKILL_SCENARIOS_POSTGRES_URL: postgresUrl,
         SKILL_SCENARIOS_NATS_URL: natsUrl,
-        PGSERVICE: "",
         PGSERVICEFILE: "",
         ...env,
       }

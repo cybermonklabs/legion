@@ -285,9 +285,11 @@ func (s *Store) migrateDeferredIndexes(ctx context.Context, load func() ([]pgmig
 				return errors.Join(failures...)
 			}
 			slog.ErrorContext(ctx, "dispatch: deferred index migration failed", "migration", migration.Name, "error", err)
-			continue
 		}
 		if coveredIndexes[migration.Version] {
+			if err := ctx.Err(); err != nil {
+				return errors.Join(append(failures, err)...)
+			}
 			recordBaselines()
 		}
 	}

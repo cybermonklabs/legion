@@ -66,7 +66,7 @@ func command(ctx context.Context, c Command) (*exec.Cmd, error) {
 		if bare, password, given, err = pgdsn.WithoutPassword(c.DatabaseURL); err != nil {
 			return nil, fmt.Errorf("%s %s: %w", c.Program, c.Shown, err)
 		}
-		if given && os.Getenv("PGSERVICE") != "" {
+		if _, selected := os.LookupEnv("PGSERVICE"); given && selected {
 			return nil, fmt.Errorf("%s %s: refused a Postgres URL: a URL password and PGSERVICE cannot be used together (the URL is not printed)", c.Program, c.Shown)
 		}
 		args = append(slices.Clip(args), "--dbname="+bare)

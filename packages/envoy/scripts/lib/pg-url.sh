@@ -6,7 +6,7 @@ pg_url_run() {
   if pg_url_split_into "$1"; then
     shift
     if [ "$pg_url_split_given" = true ]; then
-      if [ -n "${PGSERVICE:-}" ] && [[ "$(declare -p PGSERVICE)" == "declare -"*x*" PGSERVICE="* ]]; then
+      if [[ "$(declare -p PGSERVICE 2>/dev/null)" == "declare -"*x*" PGSERVICE="* ]]; then
         pg_url_refuse "a URL password and PGSERVICE cannot be used together"
         pg_url_status=2
       else
@@ -37,6 +37,7 @@ pg_url_without_password() {
 pg_url_split_into() {
   local LC_ALL=C
   local url="$1" scheme rest credentials user="" location tail head query param key kept="" removed=false more=false kept_given=false service=false
+  local empty_param=false
   pg_url_split_password=""
   pg_url_split_given=false
   case "$url" in
@@ -64,6 +65,10 @@ pg_url_split_into() {
     location="${rest#*@}"
     user="$credentials@"
     if [[ "$credentials" == *:* && -n "${credentials#*:}" ]]; then
+      if [[ "${credentials#*:}" == *[!\ ]" "*[!\ ]* ]]; then
+        pg_url_refuse "its password holds an interior raw space; encode it as %20"
+        return 2
+      fi
       if ! pg_url_decode pg_url_split_password "${credentials#*:}"; then
         pg_url_refuse "its password holds a % that starts no %XX escape, or %00"
         return 2
@@ -112,6 +117,7 @@ pg_url_split_into() {
   while [ -n "$query" ] || [ "$more" = true ]; do
     param="${query%%&*}"
     if [[ "$query" == *\&* ]]; then query="${query#*&}"; more=true; else query=""; more=false; fi
+    if [ -z "$param" ] && [ "$more" = true ]; then empty_param=true; fi
     key=""
     if [[ "$param" == *=* ]] && pg_url_decode key "${param%%=*}" && [ "$key" = sslpassword ]; then
       pg_url_refuse "sslpassword cannot be passed separately from the URL"
@@ -119,6 +125,14 @@ pg_url_split_into() {
     fi
     if [[ "$param" == *=* ]] && [ "$key" = service ]; then service=true; fi
     if [[ "$param" == *=* ]] && [ "$key" = password ]; then
+      if [[ "${param#*=}" == *=* ]]; then
+        pg_url_refuse "its query string's password holds a raw =; encode it as %3D"
+        return 2
+      fi
+      if [[ "${param#*=}" == *[!\ ]" "*[!\ ]* ]]; then
+        pg_url_refuse "its query string's password holds an interior raw space; encode it as %20"
+        return 2
+      fi
       if ! pg_url_decode pg_url_split_password "${param#*=}"; then
         pg_url_refuse "its query string's password holds a % that starts no %XX escape, or %00"
         return 2
@@ -136,6 +150,10 @@ pg_url_split_into() {
     return 2
   fi
   if [ "$removed" = true ]; then
+    if [ "$empty_param" = true ]; then
+      pg_url_refuse "its query string holds an empty parameter"
+      return 2
+    fi
     tail=""
     if [ "$kept_given" = true ]; then tail="?$kept"; fi
   fi

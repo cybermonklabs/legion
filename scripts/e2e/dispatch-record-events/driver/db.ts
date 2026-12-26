@@ -7,7 +7,7 @@ export async function sql(statement: string): Promise<string> {
     withDatabase(options.databaseUrl, options.databaseName)
   );
   const env = password === undefined ? process.env : { ...process.env, PGPASSWORD: password };
-  if (password !== undefined && env.PGSERVICE) {
+  if (password !== undefined && env.PGSERVICE !== undefined) {
     throw new DatabaseUrlRefused(
       "refused a Postgres URL: a URL password and PGSERVICE cannot be used together (the URL is not printed)"
     );

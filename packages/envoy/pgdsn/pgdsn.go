@@ -307,9 +307,10 @@ func URLHasPassword(dsn string) bool {
 // WithoutPassword is dsn, a postgres:// or postgresql:// URL, without its password, and the
 // password libpq would read from it, percent-decoded; given is false where it holds none. It
 // refuses a URL whose password PGPASSWORD cannot carry with the connection unchanged: one that also
-// names a service, whose profile's password wins over PGPASSWORD, and one where the password holds
-// the only "/" before a later raw "@", which libpq would then read as the end of the user name. An
-// error prints nothing of the URL. scripts/lib/pg-url.sh, the repository's
+// names a service, whose profile's password wins over PGPASSWORD, one where the password holds
+// the only "/" before a later raw "@", which libpq would then read as the end of the user name, and
+// one libpq refuses for the password's own text or for an empty query parameter, which would connect
+// once the password is out. An error prints nothing of the URL. scripts/lib/pg-url.sh, the repository's
 // scripts/search-measure/pg.py and packages/dispatch/e2e/pg-url.ts hold the same rules, and
 // scripts/fixtures/pg-url.json is the corpus all four are tested on.
 func WithoutPassword(dsn string) (bare, password string, given bool, err error) {
@@ -331,6 +332,9 @@ func WithoutPassword(dsn string) (bare, password string, given bool, err error) 
 		}
 		user = userinfo + "@"
 		if encoded != "" {
+			if strings.Contains(strings.Trim(encoded, " "), " ") {
+				return urlRefused("its password holds an interior raw space; encode it as %20")
+			}
 			decoded, ok := libpqDecoded(encoded)
 			if !ok {
 				return urlRefused("its password holds a % that starts no %XX escape, or %00")
@@ -396,6 +400,12 @@ func WithoutPassword(dsn string) (bare, password string, given bool, err error) 
 				kept = append(kept, param)
 				continue
 			}
+			if strings.Contains(value, "=") {
+				return urlRefused("its query string's password holds a raw =; encode it as %3D")
+			}
+			if strings.Contains(strings.Trim(value, " "), " ") {
+				return urlRefused("its query string's password holds an interior raw space; encode it as %20")
+			}
 			decoded, ok := libpqDecoded(value)
 			if !ok {
 				return urlRefused("its query string's password holds a % that starts no %XX escape, or %00")
@@ -403,6 +413,9 @@ func WithoutPassword(dsn string) (bare, password string, given bool, err error) 
 			password, given, removed = decoded, true, true
 		}
 		if removed {
+			if strings.HasPrefix(query, "&") || strings.Contains(query, "&&") {
+				return urlRefused("its query string holds an empty parameter")
+			}
 			tail = ""
 			if len(kept) > 0 {
 				tail = "?" + strings.Join(kept, "&")

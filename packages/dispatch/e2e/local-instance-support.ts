@@ -334,7 +334,7 @@ export function handOverMessage(handOver: HandOver): string {
   ].join(" ");
   const receivingShellGuard = passwordLeftOut
     ? `sh -c ${shellQuote(
-        'if [ -n "${PGSERVICE-}" ]; then ' +
+        'if [ "${PGSERVICE+x}" = x ]; then ' +
           "printf '%s\\n' 'refused a Postgres URL: a URL password and PGSERVICE cannot be used together (the URL is not printed)' >&2; " +
           'exit 2; fi; exec "$@"'
       )} sh `

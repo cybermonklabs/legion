@@ -26,8 +26,9 @@ def split_dsn(dsn):
     before it is percent-decoded, as libpq 18 does and 17 does not. Every other byte of the DSN is
     kept as it is. It refuses,
     with a `SystemExit` that names the fault and prints nothing of the DSN, what libpq refuses in a
-    password (a % that starts no %XX escape, and %00), a host whose [ has no ] or whose ] is
-    followed by anything but :, /, ? or ,, a raw @ in the hosts (the text past a password's raw @,
+    password (a % that starts no %XX escape, %00, or an interior raw space), an extra raw = in a
+    query password, an empty query parameter beside a removed password, a host whose [ has no ]
+    or whose ] is followed by anything but :, /, ? or ,, a raw @ in the hosts (the text past a password's raw @,
     which libpq would print in its host error), an @ between the first / and the ? (a password's
     raw /, which leaves libpq no credentials, so it reads the user as the host and the password's
     head as the port, and prints that), a raw ? in the user name, or one before the @ with a = or &
@@ -56,6 +57,8 @@ def split_dsn(dsn):
         if "?" in name or ("?" in credentials and re.search(r"[=&]", credentials.partition("?")[2])):
             _refuse("a raw ? before @ makes the user information ambiguous; encode it as %3F")
         if colon and given:
+            if " " in given.strip(" "):
+                _refuse("its password holds an interior raw space; encode it as %20")
             password = _decode(given, "its password")
             user = name + "@"
 
@@ -96,6 +99,10 @@ def split_dsn(dsn):
         if name == "service":
             service = True
         if name == "password":
+            if "=" in value:
+                _refuse("its query string's password holds a raw =; encode it as %3D")
+            if " " in value.strip(" "):
+                _refuse("its query string's password holds an interior raw space; encode it as %20")
             password = _decode(value, "its query string's password")
             removed = True
         else:
@@ -103,6 +110,8 @@ def split_dsn(dsn):
     if password is not None and service:
         _refuse("a URL password and a service cannot be used together")
     if removed:
+        if tail.startswith("?&") or "&&" in tail:
+            _refuse("its query string holds an empty parameter")
         tail = "?" + "&".join(kept) if kept else ""
     bare = f"{user}{head}{tail}"
     if not user and "@" in bare.partition("/")[0]:
@@ -132,11 +141,11 @@ def run(dsn, *arguments, label="psql", limit=2000, tolerate=False):
     what that line calls this call and limit bounds the stderr it quotes (None quotes all of it):
     both are the caller's, because these lines are the harness's own failure messages. A DSN with
     no password reaches psql whole, and psql keeps the caller's own `PGPASSWORD`. A URL password
-    with a nonempty `PGSERVICE` is refused because the selected service can override `PGPASSWORD`.
+    with any exported `PGSERVICE` is refused because even an empty value selects a service.
     """
     url, password = split_dsn(dsn)
     env = None if password is None else {**os.environ, "PGPASSWORD": password}
-    if env is not None and env.get("PGSERVICE"):
+    if env is not None and "PGSERVICE" in env:
         _refuse("a URL password and PGSERVICE cannot be used together")
     result = subprocess.run(
         ["psql", url, "-v", "ON_ERROR_STOP=1", *arguments], capture_output=True, text=True, env=env

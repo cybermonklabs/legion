@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,10 +11,11 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 const cutVersion = 20261210000000
@@ -272,26 +271,70 @@ func TestTheCutPreservesQuotedRoleOwnershipChecks(t *testing.T) {
 	database := testDatabase(t, server)
 	role := database.Name + ` Pro "be`
 	quotedRole := pgx.Identifier{role}.Sanitize()
-	password := rand.Text()
-	conn, err := testdb.Connect(ctx, urlFlag, server)
+	execOn(t, server, "create role "+quotedRole+" superuser nologin")
+	t.Cleanup(func() { execOn(t, server, "drop role "+quotedRole) })
+	admin, err := testdb.Connect(ctx, urlFlag, database.URL())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = conn.Close(ctx) }()
-	if err := createCutRole(ctx, conn, role, password); err != nil {
+	defer func() { _ = admin.Close(ctx) }()
+	var login string
+	if err := admin.QueryRow(ctx, "select session_user").Scan(&login); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { execOn(t, server, "drop role "+quotedRole) })
 	parsed, err := testdb.ServerOf(urlFlag, server)
 	if err != nil {
 		t.Fatal(err)
 	}
-	query := parsed.Query()
-	query.Del("user")
-	query.Del("password")
-	parsed.RawQuery = query.Encode()
-	parsed.User = url.UserPassword(role, password)
-	asRole := parsed.String()
+	options := "-c role=" + strings.ReplaceAll(strings.ReplaceAll(role, `\`, `\\`), " ", `\ `)
+	if prior := pgdsn.Setting(server, "options"); prior != "" {
+		options = prior + " " + options
+	}
+	asRole := testdb.DatabaseURL(parsed, database.Name, "options="+strings.ReplaceAll(url.QueryEscape(options), "+", "%20"))
+	conn, err := testdb.Connect(ctx, urlFlag, asRole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	var currentUser, sessionUser string
+	var superuser, canLogin, noPassword bool
+	if err := conn.QueryRow(ctx, `select current_user, session_user, rolsuper, rolcanlogin, rolpassword is null
+		from pg_authid where rolname = current_user`).Scan(&currentUser, &sessionUser, &superuser, &canLogin, &noPassword); err != nil {
+		t.Fatal(err)
+	}
+	if currentUser != role || sessionUser != login {
+		t.Fatalf("fresh connection current_user = %q, session_user = %q; want %q, %q", currentUser, sessionUser, role, login)
+	}
+	if !superuser || canLogin || !noPassword {
+		t.Fatalf("quoted role superuser = %t, can log in = %t, has no password = %t; want true, false, true", superuser, canLogin, noPassword)
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := pgmigrate.Pin(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow(ctx, "select current_user, session_user").Scan(&currentUser, &sessionUser); err != nil {
+		t.Fatal(err)
+	}
+	if currentUser != role || sessionUser != login {
+		t.Fatalf("pinned migration current_user = %q, session_user = %q; want %q, %q", currentUser, sessionUser, role, login)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	identities, err := dbcompare.Client(ctx, dbcompare.Command{
+		Program: "psql", Shown: "read the quoted role's connection identities", DatabaseURL: asRole,
+		Args: []string{"--no-psqlrc", "--tuples-only", "--no-align", "--command=select current_user; select session_user"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := role + "\n" + login + "\n"; identities != want {
+		t.Fatalf("libpq connection identities = %q; want %q", identities, want)
+	}
 	set := refusalSet(t)
 	repo := newScratchRepo(t)
 	commit := repo.commit(set)
@@ -317,42 +360,6 @@ func TestTheCutPreservesQuotedRoleOwnershipChecks(t *testing.T) {
 				t.Fatalf("cut as the quoted role with another %s owner answered %v; want %q", row.name, err, row.want)
 			}
 		})
-	}
-}
-
-func createCutRole(ctx context.Context, conn interface {
-	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
-}, role, password string) error {
-	statement := "create role " + pgx.Identifier{role}.Sanitize() + " superuser login password '" + password + "'"
-	if _, err := conn.Exec(ctx, statement); err != nil {
-		return errors.New("create the cut's SUPERUSER role: server error details are not printed")
-	}
-	return nil
-}
-
-func TestCutRoleCreationFailureDoesNotPrintTheCredentialOrStatement(t *testing.T) {
-	t.Parallel()
-	const password = "cut-role-secret-canary"
-	err := createCutRole(context.Background(), refusingCutRoleConnection{}, `cut role "canary`, password)
-	if err == nil {
-		t.Fatal("role creation succeeded after the connection refused its statement")
-	}
-	for _, private := range []string{password, "create role", `cut role "canary`} {
-		if strings.Contains(err.Error(), private) {
-			t.Fatal("role creation diagnostics contain the credential or its statement")
-		}
-	}
-}
-
-type refusingCutRoleConnection struct{}
-
-func (refusingCutRoleConnection) Exec(_ context.Context, statement string, _ ...any) (pgconn.CommandTag, error) {
-	return pgconn.CommandTag{}, &pgconn.PgError{
-		Severity:      "ERROR",
-		Code:          "42501",
-		Message:       "server message: " + statement,
-		Detail:        "server detail: " + statement,
-		InternalQuery: statement,
 	}
 }
 

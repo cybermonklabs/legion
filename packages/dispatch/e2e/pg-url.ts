@@ -27,6 +27,9 @@ export function splitDatabaseUrl(url: string): { url: string; password: string |
       refuse("a raw ? before @ makes the user information ambiguous; encode it as %3F");
     }
     if (colon !== -1 && colon < credentials.length - 1) {
+      if (credentials.slice(colon + 1).replace(/^ +| +$/g, "").includes(" ")) {
+        refuse("its password holds an interior raw space; encode it as %20");
+      }
       password = decode(credentials.slice(colon + 1), "its password");
       user = `${credentials.slice(0, colon)}@`;
     }
@@ -44,7 +47,14 @@ export function splitDatabaseUrl(url: string): { url: string; password: string |
     if (key === "service") service = true;
     if (key === "sslpassword") refuse("sslpassword cannot be passed separately from the URL");
     if (key === "password") {
-      password = decode(param.slice(equals + 1), "its query string's password");
+      const value = param.slice(equals + 1);
+      if (value.includes("=")) {
+        refuse("its query string's password holds a raw =; encode it as %3D");
+      }
+      if (value.replace(/^ +| +$/g, "").includes(" ")) {
+        refuse("its query string's password holds an interior raw space; encode it as %20");
+      }
+      password = decode(value, "its query string's password");
       removed = true;
     } else {
       kept.push(param);
@@ -53,7 +63,12 @@ export function splitDatabaseUrl(url: string): { url: string; password: string |
   if (password !== undefined && service) {
     refuse("a URL password and a service cannot be used together");
   }
-  if (removed) tail = kept.length === 0 ? "" : `?${kept.join("&")}`;
+  if (removed) {
+    if (tail.startsWith("?&") || tail.includes("&&")) {
+      refuse("its query string holds an empty parameter");
+    }
+    tail = kept.length === 0 ? "" : `?${kept.join("&")}`;
+  }
   const bare = `${user}${head}${tail}`;
   if (user === "" && bare.split("/", 1)[0].includes("@")) {
     refuse("removing its password changes its authority");
