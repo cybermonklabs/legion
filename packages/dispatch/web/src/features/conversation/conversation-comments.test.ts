@@ -309,6 +309,48 @@ test("retained comments belong to their issue query rather than the next issue",
   }
 });
 
+test("a refused older read keeps its notice until the reader asks again, and that press draws the page", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const older = { ...written("older-thread", "2026-09-09T00:00:00Z"), body: "The older thread" };
+  const newest = { ...written("newest-thread", "2026-09-09T00:02:00Z"), body: "The newest thread" };
+  const firstPage = { ...commentThreadPage([newest]), before: "older", remaining: 1 };
+  let refuse = true;
+  const stub = stubLists();
+  const read = spyOn(api, "listCommentThreads").mockImplementation(async (_key, options) => {
+    if (options?.before === undefined) return firstPage;
+    if (refuse) throw new ApiError(400, { error: "The next page was refused" });
+    return commentThreadPage([older]);
+  });
+  const client = newQueryClient();
+  const view = render(
+    tab({ "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 } }, true, client)
+  );
+
+  try {
+    await screen.findByText(newest.body);
+    const press = async () =>
+      await user.click(screen.getByRole("button", { name: "Load older conversations" }));
+    await press();
+    await screen.findByText("Could not load 1 older comment thread.");
+    expect(screen.queryByText(older.body)).not.toBeInTheDocument();
+
+    refuse = false;
+    await press();
+    await screen.findByText(older.body);
+    expect({
+      notice: screen.queryByText("Could not load 1 older comment thread."),
+      older: screen.queryByRole("button", { name: "Load older conversations" }),
+      reads: read.mock.calls.filter(([, options]) => options?.before === "older").length,
+    }).toEqual({ notice: null, older: null, reads: 2 });
+  } finally {
+    view.unmount();
+    read.mockRestore();
+    stub.restore();
+    client.clear();
+  }
+});
+
 test("an open thread keeps its reply field across a page boundary and a failed next-page read", async () => {
   await warmMarkdownRenderer();
   const user = userEvent.setup();
