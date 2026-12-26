@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { drawnHeight } from "./block-question";
 
@@ -6,6 +7,8 @@ const EASE_MS = 160;
 const LONGEST_EASE_MS = 1_600;
 const EASE_MS_PER_PX = 4;
 const SHRINK_WAIT_MS = 150;
+const LONGEST_WAIT_MS = 1_000;
+const SAME_HEIGHT_PX = 1;
 
 function easeMs(from: number, to: number): number {
   return Math.min(LONGEST_EASE_MS, Math.max(EASE_MS, Math.abs(to - from) * EASE_MS_PER_PX));
@@ -45,20 +48,37 @@ export function useGrowingBox(
         return undefined;
       }
       if (floorSource !== null) {
-        const target = drawnHeight(floorSource, box.getBoundingClientRect().width);
+        const target = (): number => drawnHeight(floorSource, box.getBoundingClientRect().width);
+        const matched = (): boolean =>
+          Math.abs(box.getBoundingClientRect().height - target()) <= SAME_HEIGHT_PX;
+        const hand = (): void => {
+          flushSync(() => reached.current?.());
+        };
+        const land = (): void => {
+          box.style.transition = "none";
+          box.style.height = `${target()}px`;
+          box.getBoundingClientRect();
+          hand();
+        };
+        let frame = 0;
+        let capped = 0;
         if (reduced) {
-          box.style.height = `${target}px`;
-          reached.current?.();
-          return undefined;
+          frame = requestAnimationFrame(land);
+        } else {
+          easeTo(box, target(), reduced);
+          const watch = (): void => {
+            if (matched()) hand();
+            else frame = requestAnimationFrame(watch);
+          };
+          frame = requestAnimationFrame(watch);
+          capped = window.setTimeout(() => {
+            cancelAnimationFrame(frame);
+            land();
+          }, LONGEST_WAIT_MS);
         }
-        const from = box.getBoundingClientRect().height;
-        easeTo(box, target, reduced);
-        const arrive = (): void => reached.current?.();
-        box.addEventListener("transitionend", arrive);
-        const late = window.setTimeout(arrive, easeMs(from, target) + 40);
         return () => {
-          window.clearTimeout(late);
-          box.removeEventListener("transitionend", arrive);
+          cancelAnimationFrame(frame);
+          window.clearTimeout(capped);
         };
       }
       return undefined;

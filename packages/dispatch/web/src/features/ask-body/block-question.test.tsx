@@ -61,3 +61,35 @@ test("a link's address and a picture are not words the block must draw", () => {
     frame.remove();
   }
 });
+
+test("a change of one short number is not drawn until the block holds that number", async () => {
+  const before = "Should the hold last 10 days?";
+  const after = "Should the hold last 90 days?";
+  const { content, frame } = blockFrame(before);
+  try {
+    const { result } = renderHook(() => useBlockDraws(frame, after, before));
+    expect(result.current).toBe(false);
+    await act(async () => {
+      content.innerHTML = "<p>Should the hold last 90 days?</p>";
+    });
+    expect(result.current).toBe(true);
+  } finally {
+    frame.remove();
+  }
+});
+
+test("a change of one short word is not drawn while the old word is still there", async () => {
+  const before = "Run the audit now or let it wait?";
+  const after = "Run the audit now or let it run?";
+  const { content, frame } = blockFrame(before);
+  try {
+    const { result } = renderHook(() => useBlockDraws(frame, after, before));
+    expect(result.current).toBe(false);
+    await act(async () => {
+      content.innerHTML = "<p>Run the audit now or let it run?</p>";
+    });
+    expect(result.current).toBe(true);
+  } finally {
+    frame.remove();
+  }
+});
