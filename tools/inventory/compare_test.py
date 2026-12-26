@@ -99,6 +99,33 @@ class FilteredOutOfBothRunsTests(unittest.TestCase):
         self.assertEqual({f["run"] for f in missing}, {"run-a", "run-b"})
 
 
+class RuntimeNamedSubtestTests(unittest.TestCase):
+    """A subtest whose name the code computes is in the inventory only because the reference
+    uncached run reported it. Completeness is judged against that reference, so a run that
+    withholds it entirely has no result for it and cannot pass."""
+
+    def reference(self):
+        document = inventory()
+        document["targets"][0]["tests"].append(
+            {"name": "TestC/case_7f3a", "kind": "sub", "evidence": ["run"]})
+        return document
+
+    def test_a_run_that_withholds_it_entirely_does_not_pass(self):
+        withheld = full()
+        document = compare.compare(self.reference(), [withheld])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertEqual(compare.code(document["verdict"]), 2)
+        missing, = [f for f in document["findings"] if f["kind"] == "test-not-observed"]
+        self.assertTrue(missing["detail"].startswith("TestC/case_7f3a"))
+        self.assertEqual(missing["label"], "//p:api_test_shard_7")
+
+    def test_the_reference_run_that_reports_it_passes(self):
+        observed = full()
+        observed["targets"][0]["tests"].append({"name": "TestC/case_7f3a", "result": "pass"})
+        document = compare.compare(self.reference(), [observed])
+        self.assertEqual(document["verdict"], "pass")
+
+
 class UnexpectedTestTests(unittest.TestCase):
     def test_a_test_the_inventory_does_not_expect_fails(self):
         observed = full()

@@ -265,7 +265,9 @@ if [[ -n $rules && $rules != "$rules_file" ]]; then
   cp -- "$rules" "$rules_file"
 fi
 plan_status=0
-python3 tools/inventory/cli.py plan --rules "$rules_file" --out "$plan" "${labels[@]}" || plan_status=$?
+target_args=()
+for label in "${labels[@]}"; do target_args+=(--target "$label"); done
+python3 tools/inventory/cli.py plan --rules "$rules_file" --out "$plan" "${target_args[@]}" || plan_status=$?
 if [[ ! -f $plan ]]; then
   echo "collect.sh: cli.py plan exited $plan_status and wrote no plan, so the run gathered nothing" >&2
   exit 2

@@ -212,7 +212,12 @@ def inventory(flags, fault):
 
 
 def main():
-    command, (flags, _) = sys.argv[1], options(sys.argv[2:])
+    command, (flags, rest) = sys.argv[1], options(sys.argv[2:])
+    # The real cli.py is argparse: every value is a flag and a positional word is an error. The
+    # stub refuses one too, so a caller that passes labels positionally fails here as it would
+    # against the real command.
+    if rest:
+        raise SystemExit(f"stub cli.py: unrecognized arguments: {' '.join(rest)}")
     fault = __import__("os").environ["STUB_FAULT"]
     with open(__import__("os").environ["STUB_CLI_LOG"], "a") as log:
         log.write(" ".join(sys.argv[1:]) + "\n")
