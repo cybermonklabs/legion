@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
@@ -171,6 +171,7 @@ go_test(
         "duplicate_window_test.go",
         "header_block_test.go",
         "proxy_test.go",
+        "shutdown_ownership_live_test.go",
     ],
     data = [],  # keep
     embed = [":testnats"],
@@ -179,6 +180,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/clock/clocktest",
@@ -215,4 +217,11 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+go_tagged_test(
+    name = "testnats_natslive_test",
+    of = "testnats_test",
+    deadline = 60,
+    tag = "natslive",
 )
