@@ -722,12 +722,15 @@ INNER
 check "each manifest opens once whatever its spelling, each bad one is its reason, and an injected open is caught" \
   "$(is "$status:$out" "0:True|True|7|['array', 'broken', 'denied', 'gone', 'scriptlist']|True|['good']|['good/package.json']|True|True")"
 
-echo "case: a manifest of the change base that cannot be read is a reason, and the head still reports"
+echo "case: a base file this check cannot read, in bytes or in shape, is a reason, and the head still reports"
 status=0
 out=$(cd "$root" && PYTHONPATH="bazel/go:bazel:$script_dir/.." python3 - <<'INNER'
+import os
+import subprocess
 import sys
+import tempfile
 
-from casecap.bun_timeouts import manifest_commands, shaped_manifests, workspace_exports
+from casecap.bun_timeouts import git_files, manifest_commands, shaped_manifests, workspace_exports
 
 # A change base nobody can fix: one manifest of it is unreadable in each way, and the head's good
 # manifest must still give its command and its exports.
@@ -737,23 +740,48 @@ base = {'good/package.json': head['good/package.json'],
         'scriptlist/package.json': '{"name": "s", "scripts": ["bun test"]}',
         'array/package.json': '[1, 2, 3]',
         'broken/package.json': '{not json',
+        'numeric/package.json': '{"name": 7, "exports": {".": "./i.ts"}}',
+        'exportkey/package.json': '{"name": "e", "exports": {"7": 1}}',
         'notes.txt': 'not a manifest'}
 problems = []
 kept_head = shaped_manifests(head, problems, '')
 kept_base = shaped_manifests(base, problems, 'deadbeef:')
-# A manifest missing from the base is simply not in its map, and costs no reason.
 missing_costs_nothing = not any('gone/package.json' in problem for problem in problems)
-named = sorted(problem.split(':', 2)[1] + ':' + problem.split(':', 2)[2].split(':')[0]
-               for problem in problems)
+shaped = len(problems)
+named = all(problem.startswith('deadbeef:') for problem in problems)
+
+# Bytes of the base that are no UTF-8 text: read by the same path as the head's, a reason naming
+# that path, with the other files of the same read still given back.
+store = tempfile.mkdtemp()
+run = lambda *words: subprocess.run(words, cwd=store, check=True, capture_output=True)
+run('git', 'init', '-q', '-b', 'main')
+run('git', 'config', 'user.email', 'inventory@example.com')
+run('git', 'config', 'user.name', 'inventory')
+os.makedirs(os.path.join(store, 'bytes'), exist_ok=True)
+with open(os.path.join(store, 'bytes', 'package.json'), 'wb') as manifest:
+    manifest.write(b'{"name": "\xff\xfe"}')
+with open(os.path.join(store, 'good.json'), 'w') as good:
+    good.write('{}')
+run('git', 'add', '-A')
+run('git', 'commit', '-qm', 'base')
+here = os.getcwd()
+os.chdir(store)
+try:
+    byte_problems = []
+    read = git_files('HEAD', {'bytes/package.json', 'good.json'}, byte_problems)
+finally:
+    os.chdir(here)
+bytes_reason = (len(byte_problems) == 1 and byte_problems[0].startswith('HEAD:bytes/package.json:')
+                and 'no UTF-8 text' in byte_problems[0])
+others_stand = sorted(read) == ['good.json']
+
 commands = sorted(command[0][0] for command in manifest_commands({**kept_head, **kept_base}))
-print(sorted(kept_base), len(problems),
-      all(problem.startswith('deadbeef:') for problem in problems),
-      missing_costs_nothing,
+print(sorted(kept_base), shaped, named, missing_costs_nothing, bytes_reason, others_stand,
       commands, sorted(workspace_exports(kept_head)), sep='|')
 INNER
 ) || status=$?
-check "each unreadable base manifest is a reason naming it, and the head's command and exports stand" \
-  "$(is "$status:$out" "0:['good/package.json', 'notes.txt']|3|True|True|['good/package.json']|['good']")"
+check "each unreadable base file is a reason naming it, and the head's command and exports stand" \
+  "$(is "$status:$out" "0:['good/package.json', 'notes.txt']|5|True|True|True|True|['good/package.json']|['good']")"
 
 echo "case: two group files read end to end, framed as the inventory reads them, with a NUL in one file's bytes"
 printf 'GROUPS = [\n    "TestGoneCarried",\n]\nX = "a\000b" + unread\n' > "$root/$dir/test_groups.bzl"

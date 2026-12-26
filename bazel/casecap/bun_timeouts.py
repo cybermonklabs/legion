@@ -196,7 +196,11 @@ def tracked_files(base=None):
     return set(subprocess.check_output(["git", *args], text=True).rstrip("\0").split("\0")) - {""}
 
 
-def git_files(base, paths):
+def git_files(base, paths, problems=None):
+    """The text of each path of `paths` at `base`, read as the head's files are read: bytes whose
+    text this check cannot read are a reason naming that path, recorded in `problems` where a
+    caller gives one, and the file is left out rather than ending the run. The base is history
+    and no one can fix it."""
     paths = sorted(paths)
     if not paths:
         return {}
@@ -208,8 +212,15 @@ def git_files(base, paths):
         if kind != b"blob":
             raise ValueError(f"{base}:{path}: expected a blob")
         start, size = end + 1, int(size)
-        result[path] = output[start:start + size].decode()
+        raw = output[start:start + size]
         pos = start + size + 1
+        try:
+            result[path] = raw.decode()
+        except UnicodeDecodeError as error:
+            if problems is None:
+                raise ValueError(f"{base}:{path}: its bytes are no UTF-8 text ({error.reason})") from None
+            problems.append(f"{base}:{path}: its bytes are no UTF-8 text ({error.reason}), so this comparison reads "
+                            "none of it, and every other finding stands")
     return result
 
 
@@ -646,7 +657,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             relevant.update(_TABLE_HEAD_FILES)
         head = head_texts(relevant & head_files, preloaded, rejected)
         old = {path: text for path, text in head.items() if path in old_files and path not in changed}
-        old.update(git_files(base, (changed | (old_files - head_files)) & relevant & old_files))
+        old.update(git_files(base, (changed | (old_files - head_files)) & relevant & old_files, problems))
         # The base is read to compare, not to judge: a manifest of it this check cannot read is a
         # reason naming it, and every finding of the head still reports. No one can fix history.
         head = shaped_manifests(head, problems, "")
@@ -682,7 +693,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
         head.update(shaped_manifests(head_texts(additional & head_files, preloaded, rejected), problems, ""))
         old.update({path: head[path] for path in additional & head.keys() & old_files - changed})
         old.update(shaped_manifests(
-            git_files(base, (changed | (old_files - head_files)) & additional & old_files),
+            git_files(base, (changed | (old_files - head_files)) & additional & old_files, problems),
             problems, f"{base}:"))
         for read in (manifest_commands, config_values):
             current, previous = dict(read(head)), dict(read(old))
