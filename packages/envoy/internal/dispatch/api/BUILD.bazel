@@ -675,6 +675,21 @@ _API_PART_TAGS = ["resources:memory:2500"]
 
 # keep
 go_test_part(
+    name = "api_issue_list_visibility_probe_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(["TestGlobalIssueListAnswersEachMemberOnlyTheProjectsTheySee"]),
+    ],
+    deadline = 900,
+    services = ["postgres"],
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+go_test_part(
     name = "api_access_plan_test",
     size = "medium",
     timeout = "moderate",
