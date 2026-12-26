@@ -5,7 +5,9 @@ body: |-
   column by name: every column the production read login read before, but the token hashes, the
   GitHub and refresh tokens, the nonce of an unfinished GitHub link and the Web Push endpoints and
   device keys. The runner grants the role the named columns of `schema_migrations` after each run's
-  migrations, and only those it cannot read yet. A column or a table that a later migration adds is
+  migrations, and only those it cannot read yet. The cutover restores task-run starts and the six
+  pull-request commit-key and read-input columns when already present; a later grant migration
+  supplies them in fresh version order. A column or a table that a later migration adds is
   unreadable to the role until a migration grants it. An AWS deployment's bootstrap makes the role,
   since Dispatch's login there cannot, so an AWS stack applies this component version before it
   moves `image` to this release; a Dispatch that boots first fails with `permission denied to create

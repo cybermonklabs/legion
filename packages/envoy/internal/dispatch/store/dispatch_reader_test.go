@@ -214,6 +214,15 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 
 func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	t.Parallel()
+	headColumns := []string{
+		"commit_keys_head",
+		"commit_keys_base",
+		"commit_keys",
+		"commit_trailer_keys",
+		"commit_keys_version",
+		"read_inputs_digest",
+	}
+	headRead := "select " + strings.Join(headColumns, ", ") + " from public.pull_request_heads limit 1"
 	for _, history := range []struct {
 		name string
 		open func(*testing.T) *Store
@@ -226,11 +235,24 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				t.Fatal(err)
 			}
 			tx := readerTx(t, st)
-			if unread := unreadColumns(readColumnCensus(t, tx)); !slices.Equal(unread, []string{"artifact_version_forms.task_run_starts"}) {
-				t.Errorf("before the additive grant the census finds %v unread, want artifact_version_forms.task_run_starts alone", unread)
+			wantUnread := []string{
+				"artifact_version_forms.task_run_starts",
+				"pull_request_heads.commit_keys",
+				"pull_request_heads.commit_keys_base",
+				"pull_request_heads.commit_keys_head",
+				"pull_request_heads.commit_keys_version",
+				"pull_request_heads.commit_trailer_keys",
+				"pull_request_heads.read_inputs_digest",
 			}
-			if err := readAs(t, tx, readerProbeRole(t, tx), "select task_run_starts from public.artifact_version_forms limit 1"); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+			if unread := unreadColumns(readColumnCensus(t, tx)); !slices.Equal(unread, wantUnread) {
+				t.Errorf("before the additive grant the census finds %v unread, want %v", unread, wantUnread)
+			}
+			role := readerProbeRole(t, tx)
+			if err := readAs(t, tx, role, "select task_run_starts from public.artifact_version_forms limit 1"); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 				t.Errorf("before the additive grant, read task_run_starts as a member of dispatch_reader: %v, want permission denied", err)
+			}
+			if err := readAs(t, tx, role, headRead); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+				t.Errorf("before the additive grant, %s as a member of dispatch_reader: %v, want permission denied", headRead, err)
 			}
 			if err := tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
@@ -244,7 +266,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
 			migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
 				switch version {
-				case 20261224115352, 20261224144057, 20261225110123:
+				case 20261224115352, 20261224144057, 20261225110123, 20261225111033:
 					return true
 				default:
 					return false
@@ -254,8 +276,12 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				t.Fatal(err)
 			}
 			tx := readerTx(t, st)
-			if err := readAs(t, tx, readerProbeRole(t, tx), "select task_run_starts from public.artifact_version_forms limit 1"); err != nil {
+			role := readerProbeRole(t, tx)
+			if err := readAs(t, tx, role, "select task_run_starts from public.artifact_version_forms limit 1"); err != nil {
 				t.Errorf("after the late cutover, read task_run_starts as a member of dispatch_reader: %v", err)
+			}
+			if err := readAs(t, tx, role, headRead); err != nil {
+				t.Errorf("after the late cutover, %s as a member of dispatch_reader: %v", headRead, err)
 			}
 			if err := tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
@@ -280,6 +306,9 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			if err := readAs(t, tx, role, query); err != nil {
 				t.Errorf("%s as a member of dispatch_reader: %v", query, err)
 			}
+			if err := readAs(t, tx, role, headRead); err != nil {
+				t.Errorf("%s as a member of dispatch_reader: %v", headRead, err)
+			}
 			t.Run("missing safe-column grant", func(t *testing.T) {
 				child, err := tx.Begin(t.Context())
 				if err != nil {
@@ -295,6 +324,25 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				}
 				readerSQL(t, child, query)
 			})
+			for _, column := range headColumns {
+				t.Run("missing "+column+" grant", func(t *testing.T) {
+					child, err := tx.Begin(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = child.Rollback(context.WithoutCancel(t.Context())) }()
+					readerSQL(t, child, "revoke select ("+column+") on public.pull_request_heads from dispatch_reader")
+					wantUnread := []string{"pull_request_heads." + column}
+					if unread := unreadColumns(readColumnCensus(t, child)); !slices.Equal(unread, wantUnread) {
+						t.Errorf("control: with %s ungranted the census finds %v, want %v", column, unread, wantUnread)
+					}
+					query := "select " + column + " from public.pull_request_heads limit 1"
+					if err := readAs(t, child, role, query); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+						t.Errorf("control: %s as a member of dispatch_reader: %v, want permission denied", query, err)
+					}
+					readerSQL(t, child, query)
+				})
+			}
 			if _, exists := columns["agent_tokens.token_hash"]; !exists {
 				t.Fatal("census cannot see the credential used for the control")
 			}
@@ -319,13 +367,6 @@ select coalesce(string_agg(g, ', ' order by g), '') from (
    where x.grantee = 'dispatch_reader'::regrole
 ) wide`
 
-// TestTheReadRoleMigrationEndsTheFormerGrants: where a deployment gave dispatch_reader SELECT on
-// every table and the owner's default privileges on later tables and schemas, as the grant job did,
-// the migration takes each of them away and keeps the column grants, so a table made after it is
-// unreadable to the role. The read of the former grants before the migration is the control.
-//
-// A member of the role sees the same through readerLiveCheck, the check a reader of production
-// runs: table privileges before, none after, and column privileges both times.
 func TestTheReadRoleMigrationEndsTheFormerGrants(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -387,12 +428,6 @@ func TestTheReadRoleMigrationEndsTheFormerGrants(t *testing.T) {
 const readerLiveCheck = `select (select count(*) from information_schema.table_privileges where grantee = 'dispatch_reader')::text
 	|| '|' || (select count(*) > 0 from information_schema.column_privileges where grantee = 'dispatch_reader')::text`
 
-// TestTheReadRoleRunsTheOperatorsReads: on an empty database brought up by the boot's migrate, a
-// member of dispatch_reader runs the reads production's operators make with the read login, with
-// no USAGE of PUBLIC on schema public. A column and a table added after the migrations, and the Web
-// Push credentials, are refused to it.
-//
-// Control: each refused read runs as the test's own login.
 func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 	t.Parallel()
 	st := openEmptyTestStore(t)
@@ -449,11 +484,6 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 	}
 }
 
-// TestTheRunnerGrantsTheReadRoleTheVersionTable: the runner makes schema_migrations, not a
-// migration, so the runner grants dispatch_reader its named columns after a run's migrations, and
-// no table privilege.
-//
-// Apply the migration files individually so the fixture exposes any grant they make themselves.
 func TestTheRunnerGrantsTheReadRoleTheVersionTable(t *testing.T) {
 	t.Parallel()
 	st := openEmptyTestStore(t)
@@ -493,13 +523,6 @@ func TestTheRunnerGrantsTheReadRoleTheVersionTable(t *testing.T) {
 	}
 }
 
-// TestABootWithTheVersionTableGrantedWritesNoCatalogRow: a migrate that finds dispatch_reader
-// granted every named column of schema_migrations grants nothing again, so a boot with no
-// migration to apply writes no row of pg_attribute. The read is the xmin of the version table's
-// column rows.
-//
-// Control: with one column's grant taken away, the next migrate writes its row again and the role
-// reads it.
 func TestABootWithTheVersionTableGrantedWritesNoCatalogRow(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -531,13 +554,6 @@ func TestABootWithTheVersionTableGrantedWritesNoCatalogRow(t *testing.T) {
 	}
 }
 
-// TestEachRankHistoryEndsWithTheReadRolesColumns: a database whose rank-order migrations are
-// pending, as production holds it (first false) and as one that ran the column's first text
-// holds it (first true), moves through readerGrantVersion at the next boot's migrate, and
-// dispatch_reader then reads each column but the withheld, projects.rank_order on the latter
-// included.
-//
-// Control: with rank_order's grant taken away, the census names it.
 func TestEachRankHistoryEndsWithTheReadRolesColumns(t *testing.T) {
 	t.Parallel()
 	for _, first := range []bool{false, true} {

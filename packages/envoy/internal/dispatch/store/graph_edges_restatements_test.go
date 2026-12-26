@@ -57,7 +57,6 @@ func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 	ctx := context.Background()
 	upgraded := openMigratedTestStore(t, migrationBefore(t, 20261126050002))
 	migrateGraphBeforeReaderGrant(t, upgraded, storeClassRestatement, storeClassLastRestatement, probeRestatement, kindsRestatement)
-	// The fresh store's cutover creates the cluster-wide role for the older database's probe.
 	fresh := openTestStore(t)
 	const readKind = "select kind from component_depends limit 0"
 	reader := readerTx(t, upgraded)

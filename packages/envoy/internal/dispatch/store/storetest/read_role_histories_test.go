@@ -30,14 +30,6 @@ func readRoleUnread(t *testing.T, st *store.Store) []string {
 	return unread
 }
 
-// TestEachPendingHistoryEndsWithTheColdGrantsOfTheReadRole: each history in which a migration below
-// readRoleColumnsVersion is pending ends its next Migrate with dispatch_reader unable to read the
-// same columns as on a database Migrate brought up from empty, the withheld credentials alone. On
-// the history that ran the first text of 20261204090404, the role reads messages.send_request_key,
-// which that history keeps and a cold database has not.
-//
-// Control: before the history's Migrate, the census finds more unread columns than the cold
-// database's.
 func TestEachPendingHistoryEndsWithTheColdGrantsOfTheReadRole(t *testing.T) {
 	t.Parallel()
 	cold := OpenFrom(t, "this tree's runner with the read role's grants kept (storetest.TestEachPendingHistoryEndsWithTheColdGrantsOfTheReadRole)", func(databaseURL string) error {

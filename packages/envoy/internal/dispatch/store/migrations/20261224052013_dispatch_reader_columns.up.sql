@@ -838,6 +838,28 @@ begin
   end if;
 
   present := array(select attname::text from pg_catalog.pg_attribute
+                    where attrelid = to_regclass('pull_request_heads')
+                      and attnum > 0 and not attisdropped);
+  if 'commit_keys_head' = any (present) then
+    grant select (commit_keys_head) on pull_request_heads to dispatch_reader;
+  end if;
+  if 'commit_keys_base' = any (present) then
+    grant select (commit_keys_base) on pull_request_heads to dispatch_reader;
+  end if;
+  if 'commit_keys' = any (present) then
+    grant select (commit_keys) on pull_request_heads to dispatch_reader;
+  end if;
+  if 'commit_trailer_keys' = any (present) then
+    grant select (commit_trailer_keys) on pull_request_heads to dispatch_reader;
+  end if;
+  if 'commit_keys_version' = any (present) then
+    grant select (commit_keys_version) on pull_request_heads to dispatch_reader;
+  end if;
+  if 'read_inputs_digest' = any (present) then
+    grant select (read_inputs_digest) on pull_request_heads to dispatch_reader;
+  end if;
+
+  present := array(select attname::text from pg_catalog.pg_attribute
                     where attrelid = to_regclass('event_message_ids')
                       and attnum > 0 and not attisdropped);
   if 'event_id' = any (present) then
