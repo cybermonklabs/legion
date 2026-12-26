@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/prtext"
+	"github.com/sjawhar/envoy/prtext"
 )
 
 // PullRequestHead is one pull request's current head, as pull_request_heads stores it, and the

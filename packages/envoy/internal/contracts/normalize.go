@@ -16,7 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/checknames"
-	"github.com/sjawhar/envoy/internal/prtext"
+	"github.com/sjawhar/envoy/prtext"
 )
 
 // LegionDaemonSessionPrefix mirrors oauthwire for packages that cannot import Cipher.
