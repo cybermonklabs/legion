@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // UnitKind is the kind of work a unit does.
@@ -172,7 +173,8 @@ func knownKind(k UnitKind) bool {
 	}
 }
 
-// Valid reports what refuses a unit: no kind, a kind of no unit, or no name.
+// Valid reports what refuses a unit: no kind, a kind of no unit, no name, or a name part that is
+// not valid UTF-8, which the stored form of a record cannot carry back unchanged.
 func (u Unit) Valid() error {
 	if u.Kind == "" {
 		return errors.New("unit has no kind")
@@ -182,6 +184,11 @@ func (u Unit) Valid() error {
 	}
 	if len(u.Name) == 0 {
 		return errors.New("unit has no name")
+	}
+	for _, part := range u.Name {
+		if !utf8.ValidString(part) {
+			return fmt.Errorf("unit name part %q is not valid UTF-8", part)
+		}
 	}
 	return nil
 }

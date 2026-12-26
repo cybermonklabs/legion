@@ -563,7 +563,7 @@ func TestAStoreKeepsItsOwnCopyOfARecord(t *testing.T) {
 	})
 }
 
-func TestAStoreTellsApartNamesThatDifferOnlyInInvalidBytes(t *testing.T) {
+func TestAStoreRefusesAUnitNameItCannotStoreUnchanged(t *testing.T) {
 	t.Parallel()
 	eachStore(t, func(t *testing.T, store Store, _ *fakeClock) {
 		raw := Unit{Kind: UnitTest, Name: []string{"\xff"}}
@@ -573,13 +573,18 @@ func TestAStoreTellsApartNamesThatDifferOnlyInInvalidBytes(t *testing.T) {
 		}
 		reads := []Read{{Question: fileQ, Answer: Answer{Hash: "h"}}}
 		rec := NewRecord(raw, Result{Kind: ResultPass}, "run-1", "commit-1", "full-suite", reads, true)
-		mustAdd(t, store, rec)
+		if err := store.Add(t.Context(), rec); err == nil {
+			t.Fatalf("Add of a record of the unit named %q is nil", raw.Name[0])
+		}
+		if _, err := store.Records(t.Context(), raw); err == nil {
+			t.Fatalf("Records of the unit named %q is nil", raw.Name[0])
+		}
 		set, err := store.Records(t.Context(), replacement)
 		if err != nil {
 			t.Fatalf("Records of the other unit: %v", err)
 		}
-		if len(set.Records()) != 0 {
-			t.Fatalf("the record of %q answered a lookup of %q", raw.Name[0], replacement.Name[0])
+		if len(set.Records()) != 0 || len(set.Unreadable()) != 0 {
+			t.Fatalf("a lookup of %q found %d records and %d unreadable files", replacement.Name[0], len(set.Records()), len(set.Unreadable()))
 		}
 	})
 }

@@ -201,14 +201,20 @@ func TestRecordValidRefusesAnAbsentAnswerThatCarriesAHash(t *testing.T) {
 	}
 }
 
-func TestUnitStringTellsApartNamesThatDifferOnlyInInvalidBytes(t *testing.T) {
+func TestUnitNamesThatDifferOnlyInInvalidBytesAreRefusedAndRenderApart(t *testing.T) {
 	t.Parallel()
 	raw := Unit{Kind: UnitTest, Name: []string{"\xff"}}
 	replacement := Unit{Kind: UnitTest, Name: []string{"\ufffd"}}
 	if raw.String() == replacement.String() {
 		t.Fatalf("%q and %q both render as %q", raw.Name[0], replacement.Name[0], raw.String())
 	}
-	for _, unit := range []Unit{raw, replacement, {Kind: UnitTest, Name: []string{"a\xffb", "c|d", `e\f`}}} {
+	if err := raw.Valid(); err == nil {
+		t.Fatalf("Valid of the unit named %q is nil, and its stored form reads back as %q", raw.Name[0], replacement.Name[0])
+	}
+	if err := replacement.Valid(); err != nil {
+		t.Fatalf("Valid of the unit named %q: %v", replacement.Name[0], err)
+	}
+	for _, unit := range []Unit{replacement, {Kind: UnitTest, Name: []string{"a|b", `c\d`, "é"}}} {
 		got, err := ParseUnit(unit.String())
 		if err != nil {
 			t.Fatalf("ParseUnit(%q): %v", unit.String(), err)
