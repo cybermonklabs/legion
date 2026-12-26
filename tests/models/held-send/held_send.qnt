@@ -17,6 +17,8 @@ module held_send {
     offerMark: bool,    // the relay records an offer before it hands a held copy to the agent
     withdraw: bool,     // Envoy takes back a copy that was never offered, while the session is away
     offerWhole: bool,   // a copy is taken back only in the store that recorded all of its offers
+    offerChecked: bool, // the relay offers no copy from a restored store before Dispatch checked it
+    keepBack: bool,     // both stores remember which copies were taken back
     oldRefused: bool    // the database refuses an older build's writes to a send that can be held
   }
   /// How often each event of the environment may happen in one behaviour.
@@ -26,15 +28,15 @@ module held_send {
   pure val WINDOW = 3
   pure val DAY = 1
 
-  /// `on` and `at`: the mark of an unproven try.
-  type Row = { st: str, start: int, on: bool, at: int }
+  /// `on` and `at`: the mark of an unproven try. `back`: the copies that Envoy took back.
+  type Row = { st: str, start: int, on: bool, at: int, back: Set[int] }
   type Witness = { st: str, at: int }
   /// A stored copy: when, and which one.
   type Copy = { at: int, n: int }
   /// `vouched`: Dispatch has checked this store since it was made, so its witness is complete.
   /// `offer`: what became of the newest copy, "none", "offered" or "taken", and `home`: the store it
-  /// was first stored in.
-  type Nats = { id: int, copies: Set[Copy], fence: int, wit: Witness, vouched: bool, offer: str, home: int }
+  /// was first stored in. `num`: which copy that is.
+  type Nats = { id: int, copies: Set[Copy], fence: int, wit: Witness, vouched: bool, offer: str, home: int, back: Set[int], num: int }
   /// A publish on its way: the store and fence it names, and the build that sent it.
   type Sent = { id: int, fence: int, src: str }
   type Env = { up: bool, disp: bool, nats: bool, build: str, dbRestored: bool }
@@ -60,13 +62,14 @@ module held_send {
   /// "stored": the witness says so. "unknown": no read can settle it any more.
   pure def known(r: Row, n: Nats, e: Env, t: int): str =
     val whole = not(RULES.vouched) or n.vouched
-    if (RULES.witness and n.wit.st == "stored") "stored"
+    if (RULES.witness and n.wit.st == "stored" and (whole or (not(e.dbRestored) and not(r.back.contains(n.num))))) "stored"
     else if (RULES.witness and whole and n.wit.st == "withdrawn") "withdrawn"
     else if (RULES.witness and whole) {
       if (n.wit.st == "pending") (if (fresh(n.wit.at, t)) "pending" else "unknown") else "never"
     }
     else if (r.on) (if (whole and fresh(r.at, t)) "pending" else "unknown")
     else if (RULES.incarnation and e.dbRestored) "unknown"
+    else if (not(whole)) "unchecked"
     else "never"
 
   val knows = known(row, nats, env, now)
@@ -77,8 +80,8 @@ module held_send {
 
   action init = all {
     now' = 0,
-    row' = { st: "held", start: 0, on: false, at: 0 },
-    nats' = { id: 1, copies: Set(), fence: 0, wit: { st: "none", at: 0 }, vouched: true, offer: "none", home: 1 },
+    row' = { st: "held", start: 0, on: false, at: 0, back: Set() },
+    nats' = { id: 1, copies: Set(), fence: 0, wit: { st: "none", at: 0 }, vouched: true, offer: "none", home: 1, back: Set(), num: 0 },
     flight' = Set(),
     env' = { up: false, disp: true, nats: true, build: "new", dbRestored: false },
     dbCopy' = [],
@@ -140,6 +143,7 @@ module held_send {
         copies: if (stores) nats.copies.union(Set({ at: now, n: truth.stored + 1 })) else nats.copies,
         offer: if (stores) "none" else nats.offer,
         home: if (stores) nats.id else nats.home,
+        num: if (stores) truth.stored + 1 else nats.num,
         wit: if (settles and RULES.witness and env.build == "new") { st: "stored", at: now } else nats.wit,
       },
       truth' = if (stores) { ...truth, stored: truth.stored + 1 } else truth,
@@ -207,9 +211,10 @@ module held_send {
     runs, RULES.reconcile, RULES.witness,
     any {
       all {
-        env.dbRestored, nats.vouched, knows == "never",
+        env.dbRestored, nats.vouched, knows == "never" or knows == "stored",
         env' = { ...env, dbRestored: false },
-        row' = { ...row, on: false },
+        row' = { ...row, on: false, back: row.back.union(nats.back),
+          st: if (knows == "stored") "stored" else if (row.st == "stored") "held" else row.st },
         nats' = nats,
         truth' = { ...truth, lost: truth.lost.exclude(Set("db")) }, agent' = agent,
       },
@@ -217,7 +222,8 @@ module held_send {
         not(env.dbRestored), not(nats.vouched), not(row.on),
         env' = env,
         row' = row,
-        nats' = { ...nats, vouched: true, wit: { st: if (row.st == "stored") "stored" else "none", at: now } },
+        nats' = { ...nats, vouched: true, wit: { st: if (row.st == "stored") "stored" else "none", at: now },
+          back: nats.back.union(row.back), copies: nats.copies.filter(c => not(row.back.contains(c.n))) },
         truth' = { ...truth, lost: truth.lost.exclude(Set("nats")) }, agent' = agent,
       },
     },
@@ -234,7 +240,7 @@ module held_send {
   /// The relay offers a stored copy: it records the offer, hands the copy over, and records the
   /// acknowledgement. A crash can stop it after each step.
   action offer = all {
-    env.nats, env.up, nats.offer != "taken", live(nats.copies, now) != Set(),
+    env.nats, env.up, nats.offer != "taken", (RULES.offerChecked implies nats.vouched), live(nats.copies, now) != Set(),
     nondet c = live(nats.copies, now).oneOf()
     nondet reached = Set("offered", "shown", "taken").oneOf()
     all {
@@ -252,14 +258,15 @@ module held_send {
   /// The session is away and nobody was offered the copy: Envoy takes it back, and no relay offers it.
   action withdraw = all {
     canWithdraw(nats, env), live(nats.copies, now) != Set(),
-    nats' = { ...nats, copies: Set(), wit: { st: "withdrawn", at: now } },
+    nats' = { ...nats, copies: Set(), wit: { st: "withdrawn", at: now },
+      back: if (RULES.keepBack) nats.back.union(live(nats.copies, now).map(c => c.n)) else nats.back },
     now' = now, row' = row, flight' = flight, env' = env, keepStores, left' = left, truth' = truth, agent' = agent,
   }
 
   /// Dispatch reads that, and the send waits again.
   action waitAgain = all {
     runs, knows == "withdrawn",
-    row' = { ...row, st: "held", on: false },
+    row' = { ...row, st: "held", on: false, back: row.back.union(nats.back) },
     nats' = { ...nats, wit: { st: "none", at: now } },
     now' = now, flight' = flight, env' = env, keepStores, left' = left, truth' = truth, agent' = agent,
   }
@@ -347,7 +354,7 @@ module held_send {
     nats' = { ...natsCopy[0], id: nats.id + 1, vouched: false },
     left' = spend(left, "natsRestore"),
     truth' = { ...truth, lost: truth.lost.union(if (nats.wit.st == "pending" or row.on) Set("nats", "natsWhilePending") else Set("nats"))
-      .union(if (nats.offer != "taken" and row.st == "stored") Set("natsWhileUnread") else Set()) }, agent' = agent,
+      .union(if (nats.offer != "taken" and truth.stored > 0) Set("natsWhileUnread") else Set()) }, agent' = agent,
     now' = now, row' = row, flight' = flight, env' = env, keepStores,
   }
 
@@ -360,14 +367,14 @@ module held_send {
     val couldSettle = (runs or (RULES.resolver and env.nats and nats.wit.st == "pending"))
     val expires = live(nats.copies, now).exists(c => now + 1 - c.at >= WINDOW)
     val undecided = expires and nats.offer == "none"
-    val couldDecide = env.nats and (env.up or canWithdraw(nats, env))
+    val couldDecide = env.nats and ((env.up and (RULES.offerChecked implies nats.vouched)) or canWithdraw(nats, env))
     all {
       not(lastChance and couldSettle),
       not(undecided and couldDecide),
       truth' = { ...truth, lost: truth.lost
         .union(if (lastChance) Set(if (not(env.nats)) "natsDownForWindow" else "dispatchDownForWindow") else Set())
         .union(if (undecided and not(env.nats)) Set("natsDownAtExpiry") else Set())
-        .union(if (undecided and env.nats and nats.home != nats.id) Set("natsWhileUnread") else Set())
+        .union(if (undecided and env.nats and not(couldDecide) and nats.home != nats.id) Set("natsWhileUnread") else Set())
         .union(if (expires and nats.offer == "offered") Set("offeredUnheard") else Set()) },
     },
     agent' = agent,
@@ -394,7 +401,7 @@ module held_send {
   /// A message whose copy expired before anybody was shown it waits again, or one of these events
   /// explains it.
   pure val UNREAD = Set("natsDownAtExpiry", "natsWhileUnread", "offeredUnheard")
-  val noSilentLoss = (row.st == "stored" and nats.wit.st != "withdrawn" and live(nats.copies, now) == Set() and agent == Set() and flight == Set())
+  val noSilentLoss = (not(env.dbRestored) and nats.vouched and row.st == "stored" and nats.wit.st != "withdrawn" and live(nats.copies, now) == Set() and agent == Set() and flight == Set())
     implies truth.lost.exists(c => UNREAD.contains(c))
   /// Envoy calls a message taken only when the agent was shown it.
   val honestTaken = nats.offer == "taken" implies agent != Set()
