@@ -67,6 +67,7 @@ const gitHubQuotaListenAddrVariable = "LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR"
 type gitHubQuotaListener struct {
 	listener net.Listener
 	server   http.Server
+	served   chan struct{}
 }
 
 func listenGitHubQuota(address string) (*gitHubQuotaListener, error) {
@@ -89,9 +90,24 @@ func (q *gitHubQuotaListener) observe(counter *githubrate.Counter) {
 	q.server.Handler = quotametrics.Handler(counter.EnableQuotaObservation())
 }
 
+func (q *gitHubQuotaListener) serve(log *slog.Logger) {
+	address := q.listener.Addr().String()
+	log.Info("github quota metrics listening", "address", address)
+	q.served = make(chan struct{})
+	go func() {
+		defer close(q.served)
+		if err := q.server.Serve(q.listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Error("github quota metrics: the listener stopped serving", "address", address, "error", err)
+		}
+	}()
+}
+
 func (q *gitHubQuotaListener) close() {
 	_ = q.server.Close()
 	_ = q.listener.Close()
+	if q.served != nil {
+		<-q.served
+	}
 }
 
 type rateApps interface {

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -146,6 +147,39 @@ func (w *workflowRuntime) startRateEvents(ctx context.Context, stopBy func() tim
 	return func() {
 		cancel()
 		<-stopped
+	}
+}
+
+func (w *workflowRuntime) observeGitHub(ctx context.Context) {
+	if w.rates == nil && w.receipts == nil {
+		return
+	}
+	observing, cancel := context.WithCancel(ctx)
+	var running sync.WaitGroup
+	if w.rates != nil {
+		running.Go(func() { w.rates.run(observing) })
+	}
+	if w.receipts != nil {
+		running.Go(func() { w.receipts.Run(observing) })
+	}
+	w.stopRateReads = sync.OnceFunc(func() {
+		cancel()
+		running.Wait()
+	})
+}
+
+func (w *workflowRuntime) publishRateEvents(ctx context.Context, stopBy func() time.Time) {
+	w.stopRateEvents = sync.OnceFunc(w.startRateEvents(ctx, stopBy))
+}
+
+func (w *workflowRuntime) stopObservingGitHub() {
+	if w == nil {
+		return
+	}
+	for _, stop := range []func(){w.stopRateEvents, w.stopRateReads} {
+		if stop != nil {
+			stop()
+		}
 	}
 }
 

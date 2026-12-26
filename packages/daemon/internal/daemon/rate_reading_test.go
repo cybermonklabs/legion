@@ -76,6 +76,7 @@ type rateGitHub struct {
 	mu          sync.Mutex
 	listed      map[string][]rateInstallation
 	listStatus  int
+	listSpent   time.Time
 	byID        map[string]rateInstallation
 	tokens      map[string]string
 	calls       map[string]int
@@ -124,8 +125,12 @@ func rateStandInWithAnswer(t *testing.T, listed map[string][]rateInstallation, a
 			app := jwtIssuer(t, r)
 			github.mu.Lock()
 			installations, known := github.listed[app]
-			status := github.listStatus
+			status, spent := github.listStatus, github.listSpent
 			github.mu.Unlock()
+			if time.Now().Before(spent) {
+				spentLimit(w, spent.Unix())
+				return
+			}
 			if status != 0 {
 				w.WriteHeader(status)
 				fmt.Fprint(w, `{"message":"Server Error"}`)
@@ -212,6 +217,12 @@ func (g *rateGitHub) refuseLists(status int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.listStatus = status
+}
+
+func (g *rateGitHub) spendLists(until time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.listSpent = until
 }
 
 func (g *rateGitHub) whenRateLimitIsRead(f func()) {
