@@ -458,5 +458,57 @@ module deliveryPromise {
     .then(registerN).then(restore(0, 3)).then(registerN).then(tick)
     .expect(mailbox.sid == 2 and stream.length() == 4 and client("N").reg == 4 and
       src(4).topics == Set("A", "B") and allowed("publish") and not(allowed("restore")) and now == 1)
+
+  val keepsOnlyTwo: bool = keepAllowed(2) and not(keepAllowed(0)) and not(keepAllowed(1)) and not(keepAllowed(3))
+  val restoredBothFirstCopies: bool = mailbox.sid == 2 and mailbox.restoredThrough == 2 and
+    itemAt(1).kind == "copy" and itemAt(1).src == 1 and itemAt(2).kind == "copy" and itemAt(2).src == 2
+
+  run keptTwoPublicationUnspentRestoreThenPublishTest = initProfile("restoreStreamsAgainTickUnspentK2PublishUnspent")
+    .then(registerN).expect(restoreAllowed("streams") and keepsOnlyTwo)
+    .then(restore(2, 3)).expect(restoredBothFirstCopies)
+    .then(publish(msg("A"))).then(registerN).then(tick)
+    .expect(restoredBothFirstCopies and stream.length() == 5 and src(4).topic == "A" and not(src(4).lost) and
+      src(5).topics == Set("A", "B") and client("N").reg == 5 and
+      not(allowed("restore")) and not(allowed("publish")) and not(allowed("registerAgain")) and now == 1)
+
+  run keptTwoPublicationUnspentRestoreWithoutPublicationTest = initProfile("restoreStreamsAgainTickUnspentK2PublishUnspent")
+    .then(registerN).then(restore(2, 3)).then(registerN).then(tick)
+    .expect(restoredBothFirstCopies and stream.length() == 4 and client("N").reg == 4 and
+      src(4).topics == Set("A", "B") and allowed("publish") and not(allowed("restore")) and now == 1)
+
+  run keptTwoPublicationSpentRestoreKeepsPublicationTest = initProfile("restoreStreamsAgainTickUnspentK2PublishSpent")
+    .then(registerN).then(publish(msg("A"))).expect(restoreAllowed("streams") and keepsOnlyTwo)
+    .then(restore(2, 4)).then(registerN).then(tick)
+    .expect(restoredBothFirstCopies and stream.length() == 5 and src(4).topic == "A" and not(src(4).lost) and
+      src(5).topics == Set("A", "B") and client("N").reg == 5 and
+      not(allowed("restore")) and not(allowed("publish")) and not(allowed("registerAgain")) and now == 1)
+
+  run keptTwoPublicationSpentRestoreLosesPublicationTest = initProfile("restoreStreamsAgainTickUnspentK2PublishSpent")
+    .then(registerN).then(publish(msg("A"))).then(restore(2, 3))
+    .expect(restoredBothFirstCopies and stream.length() == 4 and src(4).topic == "A" and src(4).lost and
+      allowed("registerAgain") and allowed("tick") and not(allowed("restore")) and not(allowed("publish")))
+
+  run keptTwoPublicationBeforeRegistrationTest = initProfile("restoreStreamsAgainTickUnspentK2PublishSpent")
+    .then(publish(msg("A"))).then(registerN).then(restore(2, 4))
+    .expect(restoredBothFirstCopies and stream.length() == 4 and src(3).topic == "A" and not(src(3).lost) and
+      src(4).kind == "register" and client("N").reg == 4 and not(allowed("restore")))
+
+  run keptTwoPublicationUnspentRejectsPublishedRestoreTest = initProfile("restoreStreamsAgainTickUnspentK2PublishUnspent")
+    .then(registerN).then(publish(msg("A")))
+    .expect(not(restoreAllowed("streams")) and allowed("restore") and allowed("tick") and keepsOnlyTwo and
+      items.length() == 2 and lastContextRecord == 3)
+
+  run keptTwoPublicationSpentRejectsUnpublishedRestoreTest = initProfile("restoreStreamsAgainTickUnspentK2PublishSpent")
+    .then(registerN)
+    .expect(not(restoreAllowed("streams")) and allowed("restore") and allowed("tick") and keepsOnlyTwo and
+      items.length() == 2 and lastContextRecord == 3)
+
+  run keptTwoPublicationUnspentWithoutRestoreTest = initProfile("restoreStreamsAgainTickUnspentK2PublishUnspent")
+    .then(registerN).then(publish(msg("A"))).then(tick)
+    .expect(mailbox.sid == 1 and allowed("restore") and stream.length() == 4 and src(4).topic == "A" and now == 1)
+
+  run keptTwoPublicationSpentWithoutRestoreTest = initProfile("restoreStreamsAgainTickUnspentK2PublishSpent")
+    .then(registerN).then(publish(msg("A"))).then(tick)
+    .expect(mailbox.sid == 1 and allowed("restore") and stream.length() == 4 and src(4).topic == "A" and now == 1)
 }
 

@@ -227,10 +227,11 @@ body: |-
   Each delivery-promise proof row has a source entry that imports the unchanged
   protocol core, so Quint flattens no unrelated proof rows or scenario tests.
   Scenario tests and the nine Go replay trace modules have separate entries.
-  The tick-unspent returning-registration proof with no retained mailbox items
-  is replaced by two pieces, split by publication timing at the sole restore.
-  Both retain all eleven holds and their one-minute complete target limits;
-  together they cover every original history, including shared no-restore paths.
+  The tick-unspent returning-registration proofs with none or two retained
+  mailbox items are each replaced by two pieces, split by publication timing at
+  the sole restore. All four retain all eleven holds and their one-minute
+  complete target limits; each pair covers every history of the proof it
+  replaces, including shared no-restore paths.
   The model and client replay retain a context's usable own durable watermark
   when notification loss removes its earlier registration records.
   Catch-up live checks count exact writes on both connections of every serving
