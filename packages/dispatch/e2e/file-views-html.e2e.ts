@@ -278,7 +278,10 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       expect(attachment.headers()["content-disposition"]).toMatch(/^attachment;/);
       expect((await attachment.body()).equals(fixtureBytes)).toBe(true);
 
-      const responseHeaders = { ...attachment.headers(), "cache-control": "no-store" };
+      const responseHeaders: Record<string, string> = {
+        ...attachment.headers(),
+        "cache-control": "no-store",
+      };
       delete responseHeaders["content-encoding"];
       delete responseHeaders["content-length"];
       recorder.setVersion(versionAddress, fixtureBytes, responseHeaders);
