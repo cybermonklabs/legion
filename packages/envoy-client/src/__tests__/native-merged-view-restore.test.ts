@@ -693,7 +693,7 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       await until("N's live frames of the new stream", () => observedEach(seen, again.stored));
       await fence(harness, N4.user.sid, before.started.controls);
       expect(catchup.requestsOf("tail", N4.user).length - tails).toBe(1);
-      catchup.release("tail");
+      await until("the held tail answer released", () => catchup.release("tail") > 0);
       await forcedRestartHolds(N4, before, again, { identity, from, watch }, []);
     } finally {
       watch.stop();
@@ -719,7 +719,7 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       );
       await fence(harness, N4K.user.sid, before.started.controls);
       expect(catchup.requestsOf("tail", N4K.user).length - tails).toBe(1);
-      catchup.release("tail");
+      await until("the held tail answer released", () => catchup.release("tail") > 0);
       await forcedRestartHolds(N4K, before, again, { identity, from, watch }, [b1]);
     } finally {
       watch.stop();
@@ -817,7 +817,7 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       );
       await fence(harness, N6.user.sid, before.started.controls);
       expect(catchup.requestsOf("tail", N6.user).length - tails).toBe(1);
-      catchup.release("tail");
+      await until("the held tail answer released", () => catchup.release("tail") > 0);
       const clock = before.started.clock;
       await until("the wait the refusal names", () =>
         clock.pending().some((timer) => timer.ms === CATCHUP_UNAVAILABLE_RETRY_AFTER_MS)
@@ -831,7 +831,7 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       expect(host.events().slice(from)).toEqual([]);
       expect(readForms(N6).slice(reads)).toEqual([]);
       expect(await readPosition(harness, N6.user)).toEqual(position);
-      catchup.release("tail");
+      await until("the held tail answer released", () => catchup.release("tail") > 0);
       await forcedRestartHolds(N6, before, again, { identity, from, watch }, [b1]);
     } finally {
       watch.stop();
