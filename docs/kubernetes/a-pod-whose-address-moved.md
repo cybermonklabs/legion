@@ -51,7 +51,7 @@ If the session store changed, the role waits for its update round instead of sta
 The enrollment, the session store, a gh layout from before contract 152, and the exchange identity where a launch into the pod is refused until a round replaces it open an update round.
 A slot also opens a round if its current GitHub App reaches an owner that the slot did not mount under narrowed credentials or under another App.
 A new installation of the same App drains instead, as does an owner missing from a slot with no recorded built App outside the narrowed-credentials window.
-The overlays' mount and other changes to the exchange identity also drain: the pod keeps working until its [idle release](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod).
+The overlays' mount and other changes to the exchange identity also drain: the pod keeps working until it is next made ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 An update round replaces the pod after all requested roles answer, no turn runs and the latest reports name no running background work, or when the round reaches its bound.
 The controller's pod holds every one of those facets as a moved address, since no round covers it (`roundCovers`):
 it is replaced at its relaunch when its one launcher dials a stale stream, when it lacks the broker enrollment under `runtime.kubernetes.agent_secrets`, and when it lacks the mount of one of its own `role_config_files`.
@@ -59,6 +59,5 @@ A role whose environment alone moved, the broker's URL and the other addresses i
 The stale observation is never charged, since the process did nothing wrong; a relaunch the runtime refuses is charged as any launch failure is.
 A turn the stale process was in used the addresses it holds and ends with the relaunch, so the turn is lost:
 its task goes back to waiting and is sent again once the relaunched agent is ready, the recovery a death in a turn gets.
-A claim whose suspension was held for that turn's end is suspended instead, as it is when its process dies.
 
 The record costs one API write per generation started, the annotation's patch (844 bytes in the runtime's tests, with Dispatch and the broker unset), where a start in a running issue pod made none before.

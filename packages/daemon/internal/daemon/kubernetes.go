@@ -151,8 +151,6 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
-	opts.PauseStopCovers = p.launchRounds.stopCovers
-	opts.PauseStopKept = p.launchRounds.kept
 	opts.LaunchMarkRefused = p.launchMarks.refused
 	opts.Paused = p.pauseFlag.paused
 	if o.editSandboxOptions != nil {
@@ -356,7 +354,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 func sandboxContracts() sandbox.Contracts {
 	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
 		MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
-		ResumeInCWD: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles(),
+		ResumeInCWD: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles(), SHA256ReviewHeads: api.DaemonAPISHA256ReviewHeads(),
 		GitHubNarrowed: api.DaemonAPINarrowedGitHub(), GitHubInstallationWide: api.DaemonAPIInstallationWideGitHub()}
 }
 

@@ -49,9 +49,7 @@ func TestThePhaseEntryColumnsReplaceTheAssignmentColumnsWith20261111225552(t *te
 		t.Fatalf("raising a phases row's entry before the migration = %v, want the column to be unknown", err)
 	}
 	t.Logf("before the migration the entry write is refused: %v", err)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the phase entry: %v", err)
-	}
+	migrateThrough(t, store, phaseEntryVersion)
 
 	for _, gone := range []struct {
 		what  string

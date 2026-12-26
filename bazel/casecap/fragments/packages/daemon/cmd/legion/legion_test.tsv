@@ -118,7 +118,6 @@
 ["TestAnUnkeyedResendWhoseAnswerIsLostFailsItsCallAndHoldsNothing"]	300
 ["TestAppendGhCallLogKeepsConcurrentLinesThatFit"]	300
 ["TestCheckConfigPrintsTheListedModels"]	300
-["TestClaimLineNamesAReleasedClaimApartFromASuspendedAndAFailedOne"]	300
 ["TestClaimLineNamesTheCallAClaimIsIn"]	300
 ["TestClaimsClosePostsToTheClaimsCloseRoute"]	300
 ["TestClaimsCompactPostsToTheClaimsCompactRoute"]	300
@@ -127,8 +126,6 @@
 ["TestClaimsDeliverPostsTheTask"]	300
 ["TestClaimsFailsWhenNoDaemonAnswers"]	300
 ["TestClaimsFindsTheDaemonFromTheConfiguration"]	300
-["TestClaimsForgetSessionPostsToTheClaimRoute"]	300
-["TestClaimsForgetSessionRequiresTheRecordedSession"]	300
 ["TestClaimsListFiltersByIssue"]	300
 ["TestClaimsListJSONWritesWhatTheDaemonServed"]	300
 ["TestClaimsListPagesToTheEnd"]	300
@@ -147,10 +144,6 @@
 ["TestClaimsSpawnRefusesAPromptFileItCannotRead"]	300
 ["TestClaimsSpawnWithoutATaskSendsNone"]	300
 ["TestClaimsSpawnWithoutPromptFileUsesTheDaemonRolePrompt"]	300
-["TestClaimsSuspendJSONPrintsTheSuspendedClaimAsOneLine"]	300
-["TestClaimsSuspendResumeAndStopDriveTheClaim"]	300
-["TestClaimsSuspendStopsAtEveryOtherEnd"]	300
-["TestClaimsSuspendWaitsForASuspensionHeldForTheTurn"]	300
 ["TestClaudeBridgeEndsAClaudeCodeItIsBlockedWritingTo"]	300
 ["TestClaudeBridgeEndsWithItsFramesUnread"]	300
 ["TestClaudeBridgeEndsWithItsInputWhileBlockedWritingToClaudeCode"]	300
@@ -183,7 +176,6 @@
 ["TestConfigCheckWarnsOfAnOperatorVolumeOfASlotsForm"]	300
 ["TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero"]	300
 ["TestConfirmPodReleaseCommandDrivesTheDaemonOperation"]	300
-["TestConfirmPodReleaseCommandShowsHeaderWarningWithoutChangingSuccess"]	300
 ["TestDirectCurlReadsKeepTheirProcessOwnerAndSession"]	300
 ["TestDoneGivesTheAttemptBackWhileAForkedChildHoldsItsLockFile"]	300
 ["TestEitherCallerValidatorBypassesTheCacheWithoutTouchingIt"]	300
@@ -228,7 +220,6 @@
 ["TestGhRepoGitConfigRefusalNamesWhatHandsTheTokenOn"]	300
 ["TestGhRepoGitConfigRefusalSeesWhatALaterGitReads"]	300
 ["TestGhRepoGitConfigRefusalWithNoGitOrAnOldGit"]	300
-["TestGhRunWatchArgsReadsTheIntervalAsPflagDoes"]	300
 ["TestGhTellsAVisibilityRead404AsNotFound"]	300
 ["TestGhVisibilityReadLetsThroughOnlyTheExactReads"]	300
 ["TestGhsChildEnvironmentGivesGhNeitherOfLegionGhsOwnVariables"]	300
@@ -323,6 +314,7 @@
 ["TestLegionGhLookupFixtureReadsFormattedJSON"]	300
 ["TestLegionGhNamesAStrayArgumentOrOptionWithoutItsValue"]	300
 ["TestLegionGhPassesAHelpCallAndOpensNothing"]	300
+["TestLegionGhPassesARunWatchHelpCall"]	300
 ["TestLegionGhPrintsNoCredentialARemotesURLCarries"]	300
 ["TestLegionGhPrintsNoTokenOfAURLScopedGitConfigKey"]	300
 ["TestLegionGhPrivateNamesAlias"]	300
@@ -342,14 +334,13 @@
 ["TestLegionGhRefusesAReadWhoseGuardCannotRun"]	300
 ["TestLegionGhRefusesAReadWhoseGuardIsStopped"]	300
 ["TestLegionGhRefusesARealGhThatRunsLegionGhAgain"]	300
+["TestLegionGhRefusesAWatchAndNamesTheEnvoyEventThatEndsIt"]	300
 ["TestLegionGhRefusesDuplicateRESTHistoryKeys"]	300
 ["TestLegionGhRefusesTheGuardsVisibilityReadForAnUnheldOwnerWithoutACallerToken"]	300
 ["TestLegionGhRefusesUnscannedTypedRESTField"]	300
 ["TestLegionGhRefusesUnseenPrivateNamesInput"]	300
 ["TestLegionGhRequiresPrivateNamesRulesForProtectedWrites"]	300
 ["TestLegionGhResolvesGraphQLPrivateNameFindingsBeforeWriting"]	300
-["TestLegionGhRunWatchHelpGetsNoInterval"]	300
-["TestLegionGhRunWatchIntervalFloor"]	300
 ["TestLegionGhRunsAWriteWithNoRuleFile"]	300
 ["TestLegionGhRunsItsGuardUnderTheCallersDeadline"]	300
 ["TestLegionGhRunsOneGhProcessForARepeatedAPICall"]	300
@@ -384,12 +375,10 @@
 ["TestPlainStateLeavesAMemoryUnitSettledAtNoArmOutOfTheMemoryLine"]	300
 ["TestPlainStateNamesEachLiveRepositoryGitHubDidNotReadOrAnAppIsMissingFrom"]	300
 ["TestPlainStateNamesEachRepositoryWithoutTheWebhookApp"]	300
-["TestPlainStateNamesTheClaimsNothingWillWake"]	300
 ["TestPlainStateNamesTheConsumerNamingMode"]	300
 ["TestPlainStateNamesTheRootsWaitingOnAPerson"]	300
 ["TestPlainStateNamesTheWakesThePacingHolds"]	300
 ["TestPlainStateNamesWhatLegionIsBlockedOn"]	300
-["TestPlainStatePagesTheSuspendersToTheEnd"]	300
 ["TestPlainStatePrintsNoControlCharacterOfAGiveUp"]	300
 ["TestPlainStateShowsAWaitsTextAsTerminalText"]	300
 ["TestPlainStateSummarizesTheAgentsInAToolCall"]	300
@@ -428,7 +417,6 @@
 ["TestProjectReleaseDryRunExitsZeroWhenTheDaemonAnswers"]	300
 ["TestProjectReleaseDryRunTheWaitEndsSaysNothingStarted"]	300
 ["TestProjectReleaseExitsOneForALeftPod"]	300
-["TestProjectReleaseExitsOneWhenAPauseHoldsTheProject"]	300
 ["TestProjectReleaseExitsOneWhenTheDaemonRefuses"]	300
 ["TestProjectReleaseExitsOneWhenTheWaitEndsFirst"]	300
 ["TestProjectReleaseExitsZeroWithWorkLostAndNamesTheWorkspace"]	300
@@ -585,7 +573,6 @@
 ["TestTheStateLineCountsEachOpenCheckOfAnIssue"]	300
 ["TestTheStepsCommandsRunOneAfterAnother"]	300
 ["TestTheStepsReadsOfAListOfIDsStayUnderTheBound"]	300
-["TestTheWaitBoundsTheWholeSuspendCall"]	300
 ["TestTreeWaits"]	300
 ["TestTreeWaitsMembershipLimit"]	300
 ["TestTreeWaitsScope"]	300

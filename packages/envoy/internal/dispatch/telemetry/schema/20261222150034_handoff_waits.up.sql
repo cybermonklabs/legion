@@ -1,9 +1,10 @@
+-- replaces: 20261222150034_handoff_waits.up.sql sha256:1ed514108f62b0330fa01d1125e46e807461866e241e7968a05b946188d30c17
+
 -- A hand-off's waits inside its stage visit (INFRA-979 plan row 45): a worker's hand-off whose body
 -- names what it waits for (`waits_for`), which Dispatch now carries on handoff.recorded, is a wait
--- inside the visit it joins, not the visit's end, as agent-infra's issue-stages-fill.py reads it
--- (its attach_handoff and waits_of). The stage visits also take two more of the fill's rules: a
--- step run and its overlapping launch are one visit, and a Stage ended comment with no exit code
--- ends its launch. REFERENCE.md says what each column holds.
+-- inside the visit it joins, not the visit's end. A step run and its overlapping launch are one
+-- visit, and a Stage ended comment with no exit code ends its launch. REFERENCE.md says what
+-- each column holds.
 --
 -- Every statement can run again over what it made: ALTER ... IF NOT EXISTS, a MODIFY COLUMN to the
 -- type it already has, CREATE OR REPLACE VIEW. The views keep the grants 20261222030000_issue_timeline
@@ -30,9 +31,8 @@ ALTER TABLE events.issue_timeline_rows
         wait_at Array(DateTime64(3, 'UTC')), waits_for Array(Array(String))));
 
 -- Each stage visit of each issue, as 20261222030000_issue_timeline's view of this name gives it,
--- with three changes, each the rule of agent-infra's issue-stages-fill.py. First, a hand-off that
--- names what it waits for (events.issue_facts' waits_for) is a wait inside the visit it joins or
--- makes, never its end. So:
+-- with three changes. First, a hand-off that names what it waits for (events.issue_facts' waits_for)
+-- is a wait inside the visit it joins or makes, never its end. So:
 --   - a visit ends at the last of its own end and the hand-offs that joined it naming no wait, and
 --     stays open while neither has come; handoff_id, handoff_phase and handoff_at are the newest
 --     such hand-off's, and handoff_ids holds every hand-off that joined it;
