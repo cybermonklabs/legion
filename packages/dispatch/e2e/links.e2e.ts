@@ -878,6 +878,12 @@ test("k-link-click: in a folded comment on the Conversation tab and in the spec'
         "aria-expanded",
         "false"
       );
+      // Clear focus left by the previous press before exercising the next gesture.
+      await page.evaluate(() => {
+        const focused = document.activeElement;
+        if (focused instanceof HTMLElement) focused.blur();
+      });
+      await expect(page.locator("body"), `${step} starts with neutral focus`).toBeFocused();
       const at = page.url();
 
       if (how === "click" && name !== "the web link") {
@@ -918,7 +924,7 @@ test("k-link-click: in a folded comment on the Conversation tab and in the spec'
       if (
         page.url() !== at ||
         replyFocus !== "none" ||
-        (await folded.getAttribute("aria-expanded")) !== "false"
+        !(await folded.evaluateAll(([card]) => card?.getAttribute("aria-expanded") === "false"))
       ) {
         await open();
       }
