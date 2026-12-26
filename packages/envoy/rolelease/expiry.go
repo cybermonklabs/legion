@@ -236,6 +236,7 @@ func GapMarker(role, project string, notice PendingNotice, digest native.Publica
 		{Name: native.HeaderGapSeq, Value: strconv.FormatUint(notice.Sequence, 10)},
 		{Name: native.HeaderPublicationDigest, Value: digest.String()},
 		{Name: native.HeaderMailboxStreamID, Value: notice.EvidenceStreamID},
+		{Name: native.HeaderNatsTTL, Value: native.RoleCopyTTL},
 	}
 	if notice.Reason == NoticeLost {
 		kind = WriteLossMarker

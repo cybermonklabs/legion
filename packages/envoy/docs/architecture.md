@@ -1751,8 +1751,12 @@ of a copy from source `dispatch` is the head of a Dispatch comment's or message'
 author can edit or delete before the copy's hour ends, so that copy's dead letter quotes none of
 it: it names the post by its id and its `dispatch://` reference, read from the Dispatch event the
 copy's payload holds, or by the copy's event id alone where that event names no post
-(`internal/rolenotice`, which builds every dead letter). The stream
-holds one dead letter for each copy, however many walks send it. A dead letter the bus refuses
+(`internal/rolenotice`, which builds every dead letter).
+A successful dead-letter publish acknowledges storage, not delivery to the sender.
+Repeated walks use the same `Nats-Msg-Id` for that copy, so the stream suppresses duplicate publishes only within its duplicate window (`keptRoleDeadLetter`).
+An invalid sender or dead-letter envelope, or a permanent publish refusal, can end the copy without storing a dead letter.
+The listener logs the refusal at ERROR and counts it with `result="refused"` on `envoy_role_dead_letters_total`.
+A dead letter the bus refuses
 before it sends anything, because the deployed stream does not capture the sender's agent
 subject, as a read of its subjects made for the publish confirms (`bus.ErrSubjectNotDeployed`,
 from `bus.Client.PublishStoredAs`), is a publish that failed for a reason that can pass: the walk ends
@@ -1793,7 +1797,8 @@ letter has one of two identities. The listener's (`rolenotice.ListenerDeadLetter
 `keptRoleDeadLetter`) keeps the one it had: message id `envoy.dead-letter.<role>.<sequence>` of
 the whole role, an event id of the first 32 hexadecimal characters of that key's SHA-256
 (`rolenotice.KeyedEventID`), and the same key as its dedupe key, with the role rendered at its cap,
-so listeners of two versions store one letter for one copy. A role service's
+so the stream suppresses duplicate letters for that copy across listeners of two versions within its duplicate window.
+A role service's
 (`rolenotice.ServiceDeadLetter`) takes the complete id of its notice,
 `role-expired:<publication id>:<nonce>`, and writes it as both `event_id` and `dedupe_key`, whole
 within its cap, so a session's client applies the letter once by its event id and the notices of

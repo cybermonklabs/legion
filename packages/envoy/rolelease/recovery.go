@@ -568,6 +568,7 @@ func rebaseDescriptor(r RoleRecord, project string, basis RecoveryBasis, copies 
 			{Name: native.HeaderMarker, Value: native.MarkerGap},
 			{Name: native.HeaderGapKind, Value: native.GapKindLost},
 			{Name: native.HeaderMailboxStreamID, Value: basis.StreamID},
+			{Name: native.HeaderNatsTTL, Value: native.RoleCopyTTL},
 		}
 		p := NewPublish(WriteLossMarker, subject, id, headers, body)
 		return &p, nil, nil

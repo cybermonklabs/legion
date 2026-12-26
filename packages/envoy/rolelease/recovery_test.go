@@ -518,6 +518,7 @@ func rcLossGap(w *rcWorld, m s2Msg, marker *rolelease.MailboxCopy) error {
 	return errors.Join(
 		s2Expect(marker.Sequence > w.basis.Tail, "the lost marker of %s is at %d, not above the recovered tail %d", m.pub, marker.Sequence, w.basis.Tail),
 		s2Expect(s2Header(*marker, native.HeaderGapKind) == native.GapKindLost && s2Header(*marker, native.HeaderGapSeq) == "", "the lost marker of %s holds headers %v", m.pub, marker.Headers),
+		s2Expect(s2Header(*marker, native.HeaderNatsTTL) == native.RoleCopyTTL, "the stored recovery-loss marker carries %+v, want Nats-TTL never", marker.Headers),
 		s2Expect(digest == want, "the lost marker's GapDigest is %s, want %s over its own sequence %d", digest, want, marker.Sequence),
 	)
 }
@@ -1325,6 +1326,7 @@ func rcG7(impl rcImpl) error {
 		return errors.Join(append(problems,
 			s2Expect(settled, "the slot did not clear before the restore"),
 			s2Expect(marker != nil && s2Header(*marker, native.HeaderGapSeq) == fmt.Sprint(m.seq), "before serving no expiry marker of %s under its stable id names %d", m.pub, m.seq),
+			s2Expect(marker != nil && s2Header(*marker, native.HeaderNatsTTL) == native.RoleCopyTTL, "the repaired expiry marker is %+v, want Nats-TTL never", marker),
 			s2Expect(nonce.Nonce != "" && rcNoticeWith(w, m.pub, nonce.Nonce), "no notice of %s is stored under the repaired marker's nonce", m.pub),
 		)...)
 	})
@@ -1537,6 +1539,7 @@ func rcAboveTail(impl rcImpl, crash bool) error {
 		return errors.Join(append(problems, err,
 			s2Expect(old.Through > tail && marker.Sequence > tail, "the descriptor ends at %d and the marker is at %d, against the tail %d", old.Through, marker.Sequence, tail),
 			s2Expect(ranges == 1, "%d lost markers stand for the descriptor, want one", ranges),
+			s2Expect(s2Header(*marker, native.HeaderNatsTTL) == native.RoleCopyTTL, "the stored range-loss marker carries %+v, want Nats-TTL never", marker.Headers),
 			s2Expect(d != nil && d.From == from && d.Through == marker.Sequence && d.StreamID == rcNewStream && d.RangeID == want,
 				"the descriptor is %+v, want (%d, %d] under %s with range id %s", d, from, marker.Sequence, rcNewStream, want),
 			s2Expect(len(w.journal.Descriptors()) == descriptors+1, "%d descriptor writes landed in the recovery, want one", len(w.journal.Descriptors())-descriptors),

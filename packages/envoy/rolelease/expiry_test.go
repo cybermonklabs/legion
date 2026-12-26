@@ -1181,7 +1181,8 @@ func TestPendingNoticeSurvivesCrashBeforePublish(t *testing.T) {
 				}
 				marker := w.findMarker(ctx, recProject, rolelease.PendingNotice{Sequence: m.seq, Reason: rolelease.NoticeExpired})
 				return errors.Join(s2Expired(w, m, 0, rolelease.ReadUnread),
-					s2Expect(marker != nil && marker.MsgID == rolelease.MarkerMsgID(m.copy.Digest, rolelease.NoticeExpired), "the marker is %+v, want the id %s", marker, rolelease.MarkerMsgID(m.copy.Digest, rolelease.NoticeExpired)))
+					s2Expect(marker != nil && marker.MsgID == rolelease.MarkerMsgID(m.copy.Digest, rolelease.NoticeExpired), "the marker is %+v, want the id %s", marker, rolelease.MarkerMsgID(m.copy.Digest, rolelease.NoticeExpired)),
+					s2Expect(marker != nil && s2Header(*marker, native.HeaderNatsTTL) == native.RoleCopyTTL, "the stored expiry marker is %+v, want Nats-TTL never", marker))
 			})
 		}},
 		{"full-notifications-notice", func(impl s2Impl) error {
@@ -1605,10 +1606,11 @@ func s2LostNoticed(ctx context.Context, w *s2World, m s2Msg) error {
 		switch {
 		case c.MsgID == rolelease.MarkerMsgID(digest, rolelease.NoticeLost):
 			lost++
-			errs = append(errs, s2Expect(slices.Equal(s2HeaderNames(c.Headers), s2HeaderNames(s2LostMarkerHeaders)) &&
-				s2Header(c, native.HeaderGapKind) == native.GapKindLost && s2Header(c, native.HeaderPublicationDigest) == digest.String() &&
-				s2Header(c, native.HeaderMailboxStreamID) == s3MailboxStream,
-				"the lost marker of %s carries %+v, want kind lost, its digest, the stream identity and no covered sequence", m.pub, c.Headers))
+			errs = append(errs, s2Expect(s2Header(c, native.HeaderGapKind) == native.GapKindLost &&
+				s2Header(c, native.HeaderPublicationDigest) == digest.String() && s2Header(c, native.HeaderMailboxStreamID) == s3MailboxStream &&
+				s2Header(c, native.HeaderGapSeq) == "" && s2Header(c, native.HeaderNatsExpectedLastSubjectSequence) == "" &&
+				s2Header(c, native.HeaderNatsTTL) == native.RoleCopyTTL,
+				"the lost marker of %s carries %+v, want kind lost, its digest and stream identity, Nats-TTL never, no covered sequence or sequence condition", m.pub, c.Headers))
 		case strings.HasPrefix(c.MsgID, native.RoleCopyMsgIDPrefix) && c.PublicationID == m.pub:
 			data++
 		}
@@ -1622,22 +1624,6 @@ func s2LostNoticed(ctx context.Context, w *s2World, m s2Msg) error {
 		s2Notice(w, m, rolelease.ReadUnknown),
 		s2Expect(state.Pending == nil, "the loss left the slot %+v", state.Pending),
 	)...)
-}
-
-var s2LostMarkerHeaders = native.Headers{
-	{Name: native.HeaderNatsMsgID}, {Name: native.HeaderMarker}, {Name: native.HeaderGapKind},
-	{Name: native.HeaderPublicationDigest}, {Name: native.HeaderMailboxStreamID},
-}
-
-func s2HeaderNames(headers native.Headers) []string {
-	var names []string
-	for _, h := range headers {
-		if h.Name != native.HeaderNatsStream && h.Name != native.HeaderNatsSubject && h.Name != native.HeaderNatsSequence && h.Name != native.HeaderNatsTimeStamp {
-			names = append(names, h.Name)
-		}
-	}
-	slices.Sort(names)
-	return names
 }
 
 func s2Header(c rolelease.MailboxCopy, name string) string {

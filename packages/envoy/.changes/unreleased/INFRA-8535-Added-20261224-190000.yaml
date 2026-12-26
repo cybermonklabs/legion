@@ -14,6 +14,8 @@ body: |-
   Marker collection starts each pass with a conditional checkpoint write, validates the observed
   stream history and sequence bounds, and resets unusable frontiers without rewriting malformed
   checkpoints. Only acknowledged writes supply age samples.
+  Expiry and recovery gap markers carry `Nats-TTL: never`, so their evidence remains until safe
+  cleanup rather than inheriting a message-expiry policy.
   Model holding cases run one focus each, and independent legacy replay traces use isolated
   accounts in parallel without changing their model bounds or test deadlines.
 time: 2026-12-24T19:00:00Z
