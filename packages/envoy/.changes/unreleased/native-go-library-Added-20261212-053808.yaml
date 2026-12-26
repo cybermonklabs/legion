@@ -219,8 +219,6 @@ body: |-
   Each visibility traversal shares one local current-state activation value,
   retaining own-mailbox short-circuiting, the minimum visible sequence and the
   exact expired-source set.
-  The duplicate property checks each eligible unexpired earlier item against
-  later indices only, preserving the earlier-item expiry and marker exceptions.
   The direct registered restore row also checks eventual stable settlement
   under action-level weak fairness, with a post-restore settled witness and
   the unchanged activation fault attributed to that temporal obligation.
