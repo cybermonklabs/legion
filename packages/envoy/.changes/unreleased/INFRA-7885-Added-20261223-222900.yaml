@@ -17,6 +17,8 @@ body: |-
   windows after later suffix damage, or drop recovered in-phase arm faults. Earlier independently
   established exact-request proof horizons survive later capture margins without overriding current
   answers or exclusions.
+  Gap reporting and request exclusions share source-aware assembly while retaining each
+  consumer's eligible capture range and each gap's own verified KV interval evidence.
   Successful same-stream target witnesses keep wholly later KV gaps out of an earlier phase,
   even when only a later postphase record marker is pending, without hiding in-phase or
   straddling gaps. When the cold end is unknown, only positively in-phase evidence can exclude

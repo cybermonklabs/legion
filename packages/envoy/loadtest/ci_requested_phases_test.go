@@ -2555,7 +2555,406 @@ func TestCIRequestedAPresentBoundaryKeepsAStandingFailureAfterItsWritersRecover(
 					}
 				})
 			}
+			for _, row := range []struct {
+				name      string
+				damage    string
+				postphase bool
+			}{
+				{name: "staggered calls and KV truncation", damage: "staggered"},
+				{name: "reverse KV calls and record truncation", damage: "reverse"},
+				{name: "no source damage"},
+				{name: "staggered truncation with only a postphase gap", damage: "staggered", postphase: true},
+				{name: "no matching verify capture", damage: "no matching verify capture"},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					t.Parallel()
+					crStaggeredGap(t, phase.cold, row.damage, row.postphase)
+				})
+			}
 		})
+	}
+}
+
+func crStaggeredGap(t *testing.T, cold bool, damage string, postphase bool) {
+	t.Helper()
+	head, e := 1_000_150, crSmallEvidence("fixed")
+	h, kind := e.run.WarmEnd, crSealKindWarm
+	if cold {
+		head, h, kind = crColdArrivalBase+150, e.run.ObservationEnd, crSealKindCold
+	}
+	aAt := h.Add(-5 * time.Second)
+	e.kv = slices.DeleteFunc(e.kv, func(entry crKVEntry) bool { return entry.T.After(aAt) })
+	e.rev = 0
+	for _, entry := range e.kv {
+		e.rev = max(e.rev, entry.Rev)
+	}
+	request := e.request(head, h.Add(-crAnswerBound-40*time.Second))
+	e.request(head+1, h.Add(-crAnswerBound-20*time.Second))
+	if damage == "no matching verify capture" {
+		e.request(head+4, h.Add(-crAnswerBound-time.Second))
+	}
+	e.record(head+3, aAt)
+	dir := e.write(t)
+	file, err := os.Create(filepath.Join(dir, crFileKV))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv := newCrJSONL(file.Name(), file, file)
+	clock := &crTestClock{at: aAt}
+	kv.now = clock.now
+	t.Cleanup(func() { _ = kv.close() })
+	observer := crKVFed(t, e.rev, kv, nil, nil)
+	identity := observer.stream.CachedInfo().Created.UnixNano()
+	if identity <= 0 {
+		t.Fatalf("the actual KV target has no positive stream identity: %d", identity)
+	}
+	e.run.KVIdentity = identity
+	for i := range e.kv {
+		if record := e.kv[i].Rec; record != nil && record.VerifiedStream == crFixtureStream {
+			copied := *record
+			copied.VerifiedStream = identity
+			e.kv[i].Rec = &copied
+		}
+	}
+	fed, _ := e.sorted()
+	for _, entry := range fed {
+		observer.send(crObserved{seq: entry.Rev, stored: entry.T, line: entry})
+	}
+	crWritten(t, observer, e.rev)
+	if cold {
+		e.until = e.run.WarmCensus.Retain.Started
+		e.seal(t, dir)
+	}
+	e.appendRecord(func(record crRecordRow) {
+		crAppendRows(t, filepath.Join(dir, crFileRecord), []crRecordRow{record})
+	}, e.recordRows(), aAt, aAt)
+	saved := crRowsIn[crRecordRow](t, filepath.Join(dir, crFileRecord))
+	recordFile, err := os.Create(filepath.Join(dir, crFileRecord))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := newCrJSONL(recordFile.Name(), recordFile, recordFile)
+	rows.now = clock.now
+	t.Cleanup(func() { _ = rows.close() })
+	for _, record := range saved {
+		rows.writeAt(record.T, func(time.Time) any { return record })
+	}
+	sealer, err := newCrSealer(dir, map[string]*crJSONL{crFileRecord: rows, crFileKV: kv})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealer.now = clock.now
+	observe := func(at time.Time) []crBoundaryObserver {
+		return append([]crBoundaryObserver{observer.snapshot(at, time.Now().Add(time.Second), false)}, e.tick(dir, at)[1:]...)
+	}
+	a, err := crSealAt(sealer, crSealKindTick, aAt, observe(aAt), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := jetstream.New(observer.conn, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testnats.Context(t)
+	publish := func(revision uint64) {
+		t.Helper()
+		if got := crPublish(t, ctx, js, "kv.staggered"); got != revision {
+			t.Fatalf("stream revision %d, want %d", got, revision)
+		}
+	}
+	send := func(at time.Time, key string) {
+		t.Helper()
+		clock.set(at)
+		entry := crKVEntry{Rev: e.next(), T: at, Op: "put", Kind: crKeyOther, Key: key}
+		publish(entry.Rev)
+		observer.send(crObserved{seq: entry.Rev, stored: at, line: entry})
+		crWritten(t, observer, entry.Rev)
+	}
+	before, after := h.Add(-4*time.Second), h.Add(-2*time.Second)
+	if postphase {
+		before, after = h.Add(time.Second), h.Add(2*time.Second)
+	}
+	send(before, "before-staggered-gap")
+	missing := e.next()
+	publish(missing)
+	send(after, "after-staggered-gap")
+	call := crGitHubRequest{T: h.Add(-3 * time.Second), Done: h.Add(-2 * time.Second), Method: "GET",
+		Route: crRouteCheckRuns, Status: 200, SHA: crHeadSHA(head), Number: head, Page: 1, PerPage: 100}
+	crAppendLine(t, filepath.Join(dir, crFileCalls), string(crMarshal(t, call)))
+	const note = "staggered_notification_note"
+	rows.writeAt(h.Add(-time.Second), func(at time.Time) any {
+		return crRecordRow{T: at, Stream: e.run.NotificationObserver.Stream, Note: &crFaultRecord{At: at, Error: note}}
+	})
+	clock.set(h.Add(3 * time.Second))
+	bRecord := crRunAt(e.run, h)
+	rows.writeAt(h, func(time.Time) any { return crRecordRow{T: h, Record: &bRecord} })
+	b, err := crSealAt(sealer, kind, h, observe(h), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	boundaryJudgment := crJudged(t, dir)
+	bLast := e.rev
+	e.rewrite(head+2, 1, h.Add(3*time.Second))
+	e.answer(head, request, h.Add(4*time.Second))
+	for _, entry := range e.kv {
+		if entry.Rev > bLast {
+			clock.set(entry.T)
+			publish(entry.Rev)
+			observer.send(crObserved{seq: entry.Rev, stored: entry.T, line: entry})
+			crWritten(t, observer, entry.Rev)
+		}
+	}
+	clock.set(h.Add(20 * time.Second))
+	rows.writeAt(h.Add(20*time.Second), func(at time.Time) any {
+		return crRecordRow{T: at, Stream: e.run.NotificationObserver.Stream, Note: &crFaultRecord{At: at, Error: "postphase_notification_note"}}
+	})
+	send(h.Add(40*time.Second), "after-staggered-boundary")
+	cAt := h.Add(40 * time.Second)
+	cRecord := crRunAt(e.run, cAt)
+	rows.writeAt(cAt, func(time.Time) any { return crRecordRow{T: cAt, Record: &cRecord} })
+	c, err := crSealAt(sealer, crSealKindExit, cAt, observe(cAt), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Number >= b.Number || b.Number >= c.Number || b.Kind != kind || !b.At.Equal(h) ||
+		a.source(crFileCalls).Bytes >= b.source(crFileCalls).Bytes || b.source(crFileKV).Bytes >= c.source(crFileKV).Bytes ||
+		b.source(crFileRecord).Bytes >= c.source(crFileRecord).Bytes {
+		t.Fatalf("captures A=%+v B=%+v C=%+v do not hold the required staggered source lengths", a, b, c)
+	}
+	truncate := func(file string, prefix crSeal) {
+		t.Helper()
+		if err := os.Truncate(filepath.Join(dir, file), prefix.source(file).Bytes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	switch damage {
+	case "staggered":
+		truncate(crFileCalls, a)
+	case "reverse":
+		truncate(crFileKV, a)
+	case "no matching verify capture":
+		truncate(crFileCalls, a)
+		if err := os.Truncate(filepath.Join(dir, crLogFile("listener")), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	baseline := crJudged(t, dir)
+	switch damage {
+	case "staggered":
+		truncate(crFileKV, b)
+	case "reverse":
+		truncate(crFileCalls, b)
+		truncate(crFileRecord, b)
+	case "no matching verify capture":
+		truncate(crFileKV, b)
+	}
+	seals, problems := crReadSeals(dir)
+	if len(problems) != 0 {
+		t.Fatalf("source truncation changed the intact seals: %q", problems)
+	}
+	reader := newCrSealReader(dir, seals).phase(h)
+	aView, bView, cView := reader.at(&a, h), reader.at(&b, h), reader.at(&c, h)
+	if damage == "no matching verify capture" {
+		for _, censusKind := range []string{crKeyVerify, crEntryGiveUp} {
+			if reader.latest(reader.seals, crOfKind(censusKind)) != nil {
+				t.Fatalf("a capture still matches the %s census after its listener source was truncated", censusKind)
+			}
+		}
+		if reader.latest(reader.seals, crOfKind(crKeyRead)) != aView ||
+			reader.latest(reader.seals, crOfFiles(crFileKV, crFileRecord)) != bView ||
+			reader.latest(reader.seals, crOfFiles(crFileRecord)) != cView {
+			t.Fatal("no-matching-kind damage did not retain census A, gap source B and record source C")
+		}
+		j := crJudged(t, dir)
+		crRequireVerdict(t, baseline, "INVALID")
+		crRequireVerdict(t, j, "INVALID")
+		selected, baselinePhase := j.Warm, baseline.Warm
+		if cold {
+			selected, baselinePhase = j.Cold, baseline.Cold
+			if !bytes.Equal(crMarshal(t, j.Warm), crMarshal(t, baseline.Warm)) {
+				t.Error("no-matching-kind cold damage changed the independently frozen warm judgment")
+			}
+		}
+		overlapping := crEntryOf(t, selected, crKeyVerify, head+4)
+		baselineEntry := crEntryOf(t, baselinePhase, crKeyVerify, head+4)
+		gapExclusion := fmt.Sprintf("a KV observer gap of revisions %d to %d", missing, missing)
+		if !overlapping.Written.Equal(h.Add(-crAnswerBound-time.Second)) ||
+			len(overlapping.Excluded) == 0 || overlapping.Stands || overlapping.Final ||
+			overlapping.Contribution != "not judged: the arm is INVALID" ||
+			!crExcludedBy(overlapping, "source "+crLogFile("listener")) || crExcludedBy(overlapping, gapExclusion) {
+			t.Errorf("overlapping source-excluded entry %+v gained a recovered gap or changed its outcome", overlapping)
+		}
+		if !crExcludedBy(baselineEntry, gapExclusion) {
+			t.Fatalf("baseline overlapping entry %+v lacks the KV gap exclusion before KV truncation", baselineEntry)
+		}
+		expected := slices.DeleteFunc(slices.Clone(baselineEntry.Excluded), func(reason string) bool {
+			return strings.Contains(reason, gapExclusion)
+		})
+		kvFault := slices.IndexFunc(cView.sources, func(f crSourceFault) bool { return f.file == crFileKV && f.mismatch() })
+		if kvFault < 0 {
+			t.Fatal("end capture C did not record a KV source mismatch after truncation")
+		}
+		if len(expected) != 2 || !strings.Contains(expected[0], crFileCalls) || !strings.Contains(expected[1], crLogFile("listener")) {
+			t.Fatalf("unexpected baseline source exclusions %q for overlapping entry", expected)
+		}
+		wantExcluded := append([]string{cView.sources[kvFault].describe()}, expected...)
+		if !bytes.Equal(crMarshal(t, overlapping.Excluded), crMarshal(t, wantExcluded)) {
+			t.Errorf("overlapping entry exclusions %q, want exact capture-local exclusions %q", overlapping.Excluded, wantExcluded)
+		}
+		wantEntry := baselineEntry
+		wantEntry.Excluded = wantExcluded
+		if !bytes.Equal(crMarshal(t, overlapping), crMarshal(t, wantEntry)) {
+			t.Errorf("source-excluded end entry %+v, want unchanged outcome and exact local exclusions %+v", overlapping, wantEntry)
+		}
+		for _, entry := range selected.Entries {
+			if entry.Kind != crKeyVerify && entry.Kind != crEntryGiveUp {
+				continue
+			}
+			if crExcludedBy(entry, gapExclusion) {
+				t.Errorf("source-excluded end entry %+v gained recovered gap exclusion %q", entry, gapExclusion)
+			}
+		}
+		faults := reader.exclusions(reader.seals, h, e.run.Cold.SignalAt)
+		if !slices.ContainsFunc(faults, func(fault crPhaseFaults) bool {
+			return slices.Contains(fault.exclusions(overlapping.Kind, overlapping.Head, overlapping.Written), gapExclusion)
+		}) {
+			t.Fatal("the independently verified gap does not overlap the source-excluded request's ten-minute window")
+		}
+		gapReason := fmt.Sprintf("From:%d To:%d ", missing, missing)
+		armReasons := slices.DeleteFunc(slices.Clone(j.Reasons), func(reason string) bool {
+			return !strings.HasPrefix(reason, selected.Phase+" phase ")
+		})
+		for _, reasons := range [][]string{selected.Invalid, armReasons} {
+			gaps, notes := 0, 0
+			for _, reason := range reasons {
+				if strings.Contains(reason, gapReason) {
+					gaps++
+				}
+				if strings.Contains(reason, note) {
+					notes++
+				}
+				if strings.Contains(reason, "postphase_notification_note") {
+					t.Errorf("postphase observer note entered the reason list: %q", reasons)
+				}
+			}
+			if gaps != 1 || notes != 1 {
+				t.Errorf("observer gap/note counts %d/%d, want 1/1 despite no matching verify capture; reasons: %q", gaps, notes, reasons)
+			}
+		}
+		if !selected.End.Equal(h) {
+			t.Errorf("phase end %s, want actual boundary %s", selected.End, h)
+		}
+		short := crEntryOf(t, selected, crKeyVerify, head+1)
+		if short.Stands || short.Final || short.Contribution != "not judged: the arm is INVALID" {
+			t.Errorf("source-excluded short-margin entry %+v changed its finality or contribution", short)
+		}
+		if slices.ContainsFunc(selected.Entries, func(entry crCensusEntry) bool { return entry.Head == crFixtureKey(head+2) }) {
+			t.Error("the source-excluded end census admitted a post-boundary request")
+		}
+		return
+	}
+	wantCensus, wantKV, wantRecord := cView, cView, cView
+	switch damage {
+	case "staggered":
+		wantCensus, wantKV = aView, bView
+	case "reverse":
+		wantCensus, wantKV, wantRecord = aView, aView, bView
+	}
+	for _, censusKind := range crEveryKind {
+		if reader.latest(reader.seals, crOfKind(censusKind)) != wantCensus {
+			t.Fatalf("the %s census did not select its expected intact source prefix under %q damage", censusKind, damage)
+		}
+	}
+	if reader.latest(reader.seals, crOfFiles(crFileKV, crFileRecord)) != wantKV ||
+		reader.latest(reader.seals, crOfFiles(crFileRecord)) != wantRecord {
+		t.Fatalf("independent KV+record and record selections do not match %q damage", damage)
+	}
+	j := crJudged(t, dir)
+	crRequireVerdict(t, baseline, "FIXED_FAIL")
+	crRequireVerdict(t, j, "FIXED_FAIL")
+	selected, baselinePhase := j.Warm, baseline.Warm
+	if cold {
+		selected, baselinePhase = j.Cold, baseline.Cold
+		if !bytes.Equal(crMarshal(t, j.Warm), crMarshal(t, baseline.Warm)) {
+			t.Error("staggered cold damage changed the independently frozen warm judgment")
+		}
+	}
+	reasonJudgments := []*crJudgment{baseline, j}
+	if damage == "" {
+		reasonJudgments[0] = boundaryJudgment
+		baselinePhase = boundaryJudgment.Warm
+		if cold {
+			baselinePhase = boundaryJudgment.Cold
+		}
+	}
+	gapReason := fmt.Sprintf("From:%d To:%d ", missing, missing)
+	wantGap := !postphase && damage != "reverse"
+	for _, judgment := range reasonJudgments {
+		phase := judgment.Warm
+		if cold {
+			phase = judgment.Cold
+		}
+		armReasons := slices.DeleteFunc(slices.Clone(judgment.Reasons), func(reason string) bool {
+			return !strings.HasPrefix(reason, phase.Phase+" phase ")
+		})
+		hasGap := slices.ContainsFunc(phase.Invalid, func(reason string) bool { return strings.Contains(reason, gapReason) })
+		armHasGap := slices.ContainsFunc(armReasons, func(reason string) bool { return strings.Contains(reason, gapReason) })
+		if hasGap != wantGap || armHasGap != wantGap {
+			t.Errorf("phase/arm gap reason present %t/%t, want %t for revision %d; phase invalid: %q; arm reasons: %q",
+				hasGap, armHasGap, wantGap, missing, phase.Invalid, armReasons)
+		}
+		for _, reasons := range [][]string{phase.Invalid, armReasons} {
+			gaps, notes := 0, 0
+			for _, reason := range reasons {
+				if strings.Contains(reason, gapReason) {
+					gaps++
+				}
+				if strings.Contains(reason, note) {
+					notes++
+				}
+				if strings.Contains(reason, "postphase_notification_note") {
+					t.Errorf("postphase observer note entered the reason list: %q", reasons)
+				}
+			}
+			if wantGap && gaps != 1 || !wantGap && gaps != 0 || notes != 1 {
+				t.Errorf("observer gap/note counts %d/%d, want gap present %t and exactly one note in %q", gaps, notes, wantGap, reasons)
+			}
+		}
+	}
+	byKindAndKey := func(a, b crCensusEntry) int {
+		if order := strings.Compare(a.Kind, b.Kind); order != 0 {
+			return order
+		}
+		return strings.Compare(a.Key, b.Key)
+	}
+	entries, baselineEntries := slices.Clone(selected.Entries), slices.Clone(baselinePhase.Entries)
+	slices.SortFunc(entries, byKindAndKey)
+	slices.SortFunc(baselineEntries, byKindAndKey)
+	if !bytes.Equal(crMarshal(t, entries), crMarshal(t, baselineEntries)) {
+		t.Error("staggered truncation changed census classifications, exclusions, finality or contributions")
+	}
+	for _, entry := range selected.Entries {
+		if crExcludedBy(entry, fmt.Sprintf("a KV observer gap of revisions %d to %d", missing, missing)) {
+			t.Errorf("entry %+v; the selected gap must remain disjoint from every request window", entry)
+		}
+	}
+	if !selected.End.Equal(h) {
+		t.Errorf("phase end %s, want actual boundary %s", selected.End, h)
+	}
+	if entry := crEntryOf(t, selected, crKeyVerify, head); !entry.Stands || !entry.Final || len(entry.Excluded) != 0 ||
+		!entry.AnsweredAt.IsZero() || entry.Outcome != "unanswered" || entry.Contribution != "failure that stands, final" {
+		t.Errorf("standing entry %+v; staggered truncation changed its recovered outcome", entry)
+	}
+	short := crEntryOf(t, selected, crKeyVerify, head+1)
+	if damage == "" {
+		if !short.Stands || !short.Final || len(short.Excluded) != 0 || short.Contribution != "failure that stands, final" {
+			t.Errorf("short-margin entry %+v; the intact actual boundary proves its deadline before the later no-catch-up capture", short)
+		}
+	} else if short.Stands || short.Final || len(short.Excluded) != 0 || short.Contribution != "failure, not final: the evidence is INVALID" {
+		t.Errorf("short-margin entry %+v; the tick's 30-second margin does not prove its deadline", short)
+	}
+	if slices.ContainsFunc(selected.Entries, func(entry crCensusEntry) bool { return entry.Head == crFixtureKey(head+2) }) {
+		t.Error("the phase census admitted a request written after its boundary")
 	}
 }
 

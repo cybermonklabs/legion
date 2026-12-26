@@ -78,28 +78,29 @@ type crColdHeads struct {
 }
 
 type crEvidenceSet struct {
-	run          crRunRecord
-	at           time.Time
-	observers    []crBoundaryObserver
-	caughtUp     bool
-	boundary     *crEvidenceSet
-	warmEnd      time.Time
-	coldK        time.Time
-	resolvedK    bool
-	sources      []crSourceFault
-	kv           []crKVEntry
-	notes        []crNotification
-	history      []crHeadEvent
-	calls        []crGitHubRequest
-	arrivals     []crArrival
-	deliveries   []crWebhookLine
-	prepared     []crArrival
-	coldPrepared []crArrival
-	coldArrivals []crArrival
-	leases       []crLeaseSample
-	records      []crRecordRow
-	listener     []crLogLine
-	dispatch     []crLogLine
+	run              crRunRecord
+	at               time.Time
+	observers        []crBoundaryObserver
+	caughtUp         bool
+	boundary         *crEvidenceSet
+	observerEvidence crObserverEvidence
+	warmEnd          time.Time
+	coldK            time.Time
+	resolvedK        bool
+	sources          []crSourceFault
+	kv               []crKVEntry
+	notes            []crNotification
+	history          []crHeadEvent
+	calls            []crGitHubRequest
+	arrivals         []crArrival
+	deliveries       []crWebhookLine
+	prepared         []crArrival
+	coldPrepared     []crArrival
+	coldArrivals     []crArrival
+	leases           []crLeaseSample
+	records          []crRecordRow
+	listener         []crLogLine
+	dispatch         []crLogLine
 }
 
 func (ev *crEvidenceSet) until(t time.Time) time.Time {
@@ -133,9 +134,11 @@ func (ev *crEvidenceSet) observerProblems(at time.Time, phase, boundary string) 
 			}
 		}
 	}
-	for _, o := range ev.observers {
-		out = append(out, o.gapProblems(at)...)
+	observed := ev.observerEvidence
+	if !observed.assembled {
+		observed = crAssembleObservers(nil, nil, ev)
 	}
+	out = append(out, observed.problems(at)...)
 	return out
 }
 
@@ -1038,8 +1041,8 @@ func crJudgeWarm(ev *crEvidenceSet) (*crJudgment, []string) {
 			invalid = append(invalid, "no actual reconcile pass evidence")
 		}
 	}
-	kv, _ := crKVAt(ev.observers)
-	faults := crFaults(ev.kv, kv.Gaps, ev.kvTail(end), crMissedBounds(ev), ev.calls, end, ev.sources)
+	observed := crAssembleObservers(nil, nil, ev)
+	faults := crFaults(observed.kv, observed.gaps, ev.kvTail(end), crMissedBounds(ev), ev.calls, end, ev.sources)
 	invalid = append(invalid, faults.problems()...)
 	j.Entries = crEntries(j, c.episodes, ev.kv, time.Time{}, faults, window, ev.until(w))
 	return j, invalid
@@ -1145,8 +1148,8 @@ func crJudgeCold(ev *crEvidenceSet) (*crJudgment, []string) {
 			invalid = append(invalid, fmt.Sprintf("the appended half-hour had %d distinct new verify-request heads, below Verification v28's %d; warm and preparation heads do not count", j.ColdHeads.DistinctNewVerifyHeads, j.ColdHeads.Minimum))
 		}
 	}
-	kv, _ := crKVAt(ev.observers)
-	faults := crFaults(ev.kv, kv.Gaps, ev.kvTail(end), crMissedBounds(ev), ev.calls, end, ev.sources)
+	observed := crAssembleObservers(nil, nil, ev)
+	faults := crFaults(observed.kv, observed.gaps, ev.kvTail(end), crMissedBounds(ev), ev.calls, end, ev.sources)
 	invalid = append(invalid, faults.problems()...)
 	j.Entries = crEntries(j, c.episodes, ev.kv, w, faults, window, ev.until(end))
 	return j, invalid
@@ -1438,6 +1441,48 @@ func (r *crSealReader) latest(seals []crSeal, of func(crSourceFault) bool) *crEv
 	return nil
 }
 
+type crObserverEvidence struct {
+	kv         []crKVEntry
+	gaps       []crGap
+	gapSource  *crEvidenceSet
+	noteSource *crEvidenceSet
+	assembled  bool
+}
+
+func crAssembleObservers(r *crSealReader, eligible []crSeal, capture *crEvidenceSet) crObserverEvidence {
+	observed := crObserverEvidence{assembled: true}
+	if r != nil {
+		observed.gapSource = r.latest(eligible, crOfFiles(crFileKV, crFileRecord))
+		observed.noteSource = r.latest(eligible, crOfFiles(crFileRecord))
+	} else {
+		observed.gapSource, observed.noteSource = capture, capture
+	}
+	if source := observed.gapSource; source != nil {
+		kv, _ := crKVAt(source.observers)
+		observed.kv, observed.gaps = source.kv, kv.Gaps
+	}
+	return observed
+}
+
+func (observed crObserverEvidence) problems(at time.Time) []string {
+	var out []string
+	if source := observed.gapSource; source != nil {
+		for _, observer := range source.observers {
+			if source != observed.noteSource {
+				observer.Errors = nil
+			}
+			out = append(out, observer.gapProblems(at)...)
+		}
+	}
+	if source := observed.noteSource; source != nil && source != observed.gapSource {
+		for _, observer := range source.observers {
+			observer.Gaps = nil
+			out = append(out, observer.gapProblems(at)...)
+		}
+	}
+	return out
+}
+
 func (r *crSealReader) run(seals []crSeal) (crRunRecord, bool) {
 	if ev := r.latest(seals, crOfFiles(crFileRecord)); ev != nil {
 		return ev.run, true
@@ -1474,13 +1519,15 @@ func crJudgePhase(r *crSealReader, seals []crSeal, end time.Time, sealed *crSeal
 			boundary = captureAt(i)
 		}
 	}
-	judgeAt := func(ev *crEvidenceSet) (*crJudgment, []string) {
+	judgeAt := func(ev *crEvidenceSet, eligible []crSeal) (*crJudgment, []string) {
 		view := *ev
 		view.warmEnd, view.coldK, view.resolvedK = r.warmEnd, r.coldK, true
 		view.boundary = boundary
+		observed := crAssembleObservers(r, eligible, nil)
+		view.observerEvidence = observed
 		return judge(&view)
 	}
-	j, invalid := judgeAt(ev)
+	j, invalid := judgeAt(ev, held)
 	if last.Boundaries == nil {
 		invalid = append(invalid, "the selected seal has no explicit boundary-attempt witness: legacy absence is unknown and cannot qualify a pass or negative control")
 	}
@@ -1500,16 +1547,8 @@ func crJudgePhase(r *crSealReader, seals []crSeal, end time.Time, sealed *crSeal
 		}
 		earlier := judged[crKeyOf(&held[i])]
 		if earlier == nil {
-			verified := r.evidence(&held[i])
-			earlier, _ = judgeAt(verified)
+			earlier, _ = judgeAt(r.evidence(&held[i]), held[i:i+1])
 			judged[crKeyOf(&held[i])] = earlier
-			for _, observer := range verified.observers {
-				for _, problem := range observer.gapProblems(verified.at) {
-					if !slices.Contains(invalid, problem) {
-						invalid = append(invalid, problem)
-					}
-				}
-			}
 		}
 		k := time.Time{}
 		if j.Phase == "cold" {
@@ -1647,24 +1686,16 @@ func crTakeKind(dst, src *crJudgment, kind string) {
 
 func (r *crSealReader) exclusions(later []crSeal, end, k time.Time) []crPhaseFaults {
 	var out []crPhaseFaults
-	latest := func(of func(crSourceFault) bool) *crEvidenceSet {
-		for i := len(later) - 1; i >= 0; i-- {
-			if ev := r.evidence(&later[i]); ev.holds(of) {
-				view := *ev
-				view.coldK, view.resolvedK = k, true
-				return &view
-			}
-		}
-		return nil
+	observed := crAssembleObservers(r, later, nil)
+	if observed.gapSource != nil {
+		out = append(out, crFaults(observed.kv, observed.gaps, time.Time{}, nil, nil, end, nil))
 	}
-	if ev := latest(crOfFiles(crFileRecord, crFileKV)); ev != nil {
-		kv, _ := crKVAt(ev.observers)
-		out = append(out, crFaults(ev.kv, kv.Gaps, time.Time{}, nil, nil, end, nil))
+	if source := observed.noteSource; source != nil {
+		view := *source
+		view.coldK, view.resolvedK = k, true
+		out = append(out, crFaults(nil, nil, time.Time{}, crMissedBounds(&view), nil, end, nil))
 	}
-	if ev := latest(crOfFiles(crFileRecord)); ev != nil {
-		out = append(out, crFaults(nil, nil, time.Time{}, crMissedBounds(ev), nil, end, nil))
-	}
-	if ev := latest(crOfFiles(crFileCalls)); ev != nil {
+	if ev := r.latest(later, crOfFiles(crFileCalls)); ev != nil {
 		out = append(out, crFaults(nil, nil, time.Time{}, nil, ev.calls, end, nil))
 	}
 	return out
