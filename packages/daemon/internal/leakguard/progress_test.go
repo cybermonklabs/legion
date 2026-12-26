@@ -296,8 +296,7 @@ func TestAPackThatFinishesBetweenTwoSamplesIsProgress(t *testing.T) {
 			defer joined(read, writer.Process.Pid)()
 			testwait.Receive(t, "the pack's writer to end", exited)
 			if row.answer {
-				time.Sleep(1500 * time.Millisecond)
-				if read.Err() != nil {
+				if testwait.Holds(1500*time.Millisecond, testwait.Poll, func() bool { return read.Err() != nil }) {
 					t.Fatalf("the watch ended the read after the pack was whole, before the git that asked for it answered: %v", context.Cause(read))
 				}
 				watchOf(read).progressed()

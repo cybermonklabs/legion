@@ -191,6 +191,7 @@ func TestARuleFileTheGuardCannotReadRefusesTheWrite(t *testing.T) {
 }
 
 func TestARuleSetChecksRecordsWithNoGuard(t *testing.T) {
+	// Not parallel: t.Setenv makes the process's rules-file pointer unusable to check that a standalone RuleSet ignores it.
 	t.Setenv(RulesFileVar, filepath.Join(t.TempDir(), "absent.toml"))
 	rules := fixtureRules(t)
 	if err := rules.Check(bound(t), "the write", RefRecord("refs/heads/legion/INVENTED-1")); err != nil {
