@@ -272,8 +272,7 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhereNoRoundCanOpen(t *testing.T)
 	}{
 		{name: "no claim records a pod", status: http.StatusNotFound, code: "NO_POD", says: "no claim of " + podUpdateIssue + " records a process in a pod",
 			roles: []podUpdateRole{
-				{role: claim.RoleImplementer, state: supervise.StateSuspended, session: true, contract: api.DaemonAPIVersion(),
-					suspendedBy: supervise.SuspendedByOperator},
+				{role: claim.RoleImplementer, state: supervise.StateQueued, session: true, contract: api.DaemonAPIVersion()},
 			}},
 		{name: "no claim runs a worker in the pod", status: http.StatusNotFound, code: "NO_POD", says: "no claim of " + podUpdateIssue + " runs a worker in its pod " + podUpdatePod,
 			roles: []podUpdateRole{

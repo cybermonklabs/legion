@@ -270,7 +270,7 @@ func (d *launchers) podLaunchers(issue, podUID string) (reader *launcherSession,
 var _ runtime.PodWorkspaceReader = (*Runtime)(nil)
 var _ runtime.PodWorkspaceOfReader = (*Runtime)(nil)
 
-func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	name, pod, read := r.IssuePodOf(issue, "")
 	switch {
 	case !read:
@@ -278,20 +278,24 @@ func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads b
 	case pod == "":
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace: the runtime holds no pod of the issue", issue)
 	}
-	return r.PodWorkspaceWorkOf(ctx, issue, name, pod, allHeads, mergedHeads)
+	return r.PodWorkspaceWorkOf(ctx, issue, name, pod, false, mergedHeads)
 }
 
 func (r *Runtime) PodWorkspaceWorkOf(ctx context.Context, issue, name, podUID string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	work, err := r.launcherWorkspaceRead(ctx, issue, podUID, allHeads, mergedHeads)
+	work, err := r.readLauncherWorkspace(ctx, issue, podUID, allHeads, mergedHeads)
 	if err != nil {
 		return work, err
 	}
 	return r.leaveOutOriginHeld(ctx, issue, name, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
-		return r.launcherWorkspaceRead(ctx, issue, podUID, allHeads, heads)
+		return r.readLauncherWorkspace(ctx, issue, podUID, allHeads, heads)
 	}), nil
 }
 
-func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	return r.readLauncherWorkspace(ctx, issue, pod, false, mergedHeads)
+}
+
+func (r *Runtime) readLauncherWorkspace(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	session, silent := r.launchers.podLaunchers(issue, pod)
 	if session == nil {
 		return runtime.WorkspaceWork{PodUID: pod}, noLauncherRead(issue, pod, silent, nil, nil)
@@ -341,7 +345,7 @@ func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *
 		return none, fmt.Errorf("read %s's workspace through launcher %s: answered by a %s frame", issue, session.token, answer.FrameType())
 	}
 	if result.OK && allHeads && !result.AllHeads {
-		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher did not make the all-head read a disk a pause holds needs: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)", issue, session.token)
+		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher answered clean without counting side heads and did not make the all-head read asked in its place: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)", issue, session.token)
 	}
 	work, refused, err := runtime.WorkspaceWorkOf(result)
 	switch {

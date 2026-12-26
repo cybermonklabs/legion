@@ -17,7 +17,7 @@ func TestUpdateSandboxWayBackKeepsTheClaimAndDiscardsTheName(t *testing.T) {
 	want.UpdateRound = supervise.PodRound("9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22")
 	want.UpdateReasons = "image"
 	want.UpdateSandbox = "legion-209-task-sandbox"
-	if err := st.PutClaim(ctx, want); err != nil {
+	if _, err := st.PutClaim(ctx, want); err != nil {
 		t.Fatalf("write the claim before rollback: %v", err)
 	}
 	if got := onlyClaim(t, st).UpdateSandbox; got != want.UpdateSandbox {

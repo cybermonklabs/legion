@@ -23,7 +23,7 @@ const taskRoundRole = claim.RoleReviewer
 
 func registerTaskRoundMember(rig *podUpdateRig) {
 	rig.t.Helper()
-	rig.suspendByOperator(taskRoundRole)
+	rig.endSession(taskRoundRole)
 	token := rig.tokens[taskRoundRole]
 	conn := fake.NewConn()
 	rig.conns.Register(token, conn)
@@ -31,7 +31,7 @@ func registerTaskRoundMember(rig *podUpdateRig) {
 	loc := podUpdateLocator(token, podUpdateIssue, podUpdateKeyedPod)
 	loc.Sandbox.Name = keyedSandboxOf(rig.t)
 	rig.rt.ScriptResume(fake.SpawnResult{Locator: *loc})
-	rig.handle(taskRoundRole, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
+	rig.handle(taskRoundRole, supervise.RequestSpawn{Claim: token, Exempt: true})
 	rig.registerInto(taskRoundRole, podUpdateKeyedPod)
 	if c := rig.claimOf(taskRoundRole); c.Locator.Sandbox.Name != loc.Sandbox.Name || !slices.Contains(c.RegisteredPods.Pods, podUpdateKeyedPod) {
 		rig.t.Fatalf("the reviewer is not registered in the task Sandbox: %+v %+v", c.Locator, c.RegisteredPods)
@@ -52,7 +52,7 @@ func openTaskRound(t *testing.T) *podUpdateRig {
 func askTaskRound(rig *podUpdateRig) {
 	rig.t.Helper()
 	c := rig.claimOf(taskRoundRole)
-	rig.s.askRound(rig.ctx, podUpdateIssue, []supervise.Claim{c}, c.UpdateRound, podUpdateKeyedPod, rig.s.roundClockAt(rig.clock.Now(), podPause{}))
+	rig.s.askRound(rig.ctx, podUpdateIssue, []supervise.Claim{c}, c.UpdateRound, podUpdateKeyedPod, rig.s.roundClockAt(rig.clock.Now()))
 	rig.runLane()
 	rig.settleAll()
 	if asked := rig.claimOf(taskRoundRole); asked.UpdateTaskedAt == nil {
@@ -84,11 +84,11 @@ func (r *podUpdateRig) wantNoticeOfLostTaskDisk() {
 func TestAGoneTaskPodsNoticeReportsItsOwnDisk(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                  string
-		suspended, sharedKept bool
+		name                string
+		podless, sharedKept bool
 	}{
-		{"suspended_only_shared_kept", true, true},
-		{"suspended_neither_kept", true, false},
+		{"podless_only_shared_kept", true, true},
+		{"podless_neither_kept", true, false},
 		{"located_only_shared_kept", false, true},
 		{"located_neither_kept", false, false},
 	} {
@@ -96,11 +96,11 @@ func TestAGoneTaskPodsNoticeReportsItsOwnDisk(t *testing.T) {
 			t.Parallel()
 			rig := openTaskRound(t)
 			askTaskRound(rig)
-			if tc.suspended {
-				rig.suspendByOperator(taskRoundRole)
+			if tc.podless {
+				rig.endSession(taskRoundRole)
 			}
-			if c := rig.claimOf(taskRoundRole); !unansweredMember(c, supervise.PodRound(podUpdateKeyedPod)) || (podLocator(c) == nil) != tc.suspended {
-				t.Fatalf("the reviewer is %s at %+v, want an unanswered member (suspended: %t)", c.State, podLocator(c), tc.suspended)
+			if c := rig.claimOf(taskRoundRole); !unansweredMember(c, supervise.PodRound(podUpdateKeyedPod)) || (podLocator(c) == nil) != tc.podless {
+				t.Fatalf("the reviewer is %s at %+v, want an unanswered member (podless: %t)", c.State, podLocator(c), tc.podless)
 			}
 			rig.taskRoundDisks(tc.sharedKept, false)
 			rig.wantNoticeOfLostTaskDisk()
@@ -112,7 +112,7 @@ func TestAGoneTaskPodsNoticeReportsItsOwnDiskAfterRestart(t *testing.T) {
 	t.Parallel()
 	rig := openTaskRound(t)
 	askTaskRound(rig)
-	rig.suspendByOperator(taskRoundRole)
+	rig.endSession(taskRoundRole)
 	rig = rig.restart()
 	rig.taskRoundDisks(true, false)
 	rig.wantNoticeOfLostTaskDisk()
@@ -121,7 +121,7 @@ func TestAGoneTaskPodsNoticeReportsItsOwnDiskAfterRestart(t *testing.T) {
 func TestATaskPodsOpenRoundStaysSeparateFromTheSharedPod(t *testing.T) {
 	t.Parallel()
 	rig := openTaskRound(t)
-	rig.suspendByOperator(taskRoundRole)
+	rig.endSession(taskRoundRole)
 	rig = rig.restart()
 	rig.taskRoundDisks(true, false)
 	claims, err := snapshotClaims(rig.ctx, rig.st, podUpdateProject)
@@ -144,7 +144,7 @@ func TestATaskPodsOpenRoundStaysSeparateFromTheSharedPod(t *testing.T) {
 	check("after restart with no task Sandbox")
 	at := slices.IndexFunc(claims, func(c supervise.Claim) bool { return c.Token == rig.tokens[taskRoundRole] })
 	if at < 0 || claims[at].Locator != nil || claims[at].UpdateRound != round {
-		t.Fatalf("the store did not restore the suspended member of %s", round)
+		t.Fatalf("the store did not restore the podless member of %s", round)
 	}
 	claims[at].Locator = podUpdateLocator(claims[at].Token, podUpdateIssue, podUpdatePod)
 	check("after the reviewer gets a locator in the shared pod")
@@ -221,37 +221,6 @@ func TestReviewDeliveryUsesItsTaskRoundsSandbox(t *testing.T) {
 	}
 }
 
-type taskPauseRoles struct {
-	*fake.Runtime
-	name string
-}
-
-func (rt *taskPauseRoles) PodLacks(issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
-	return podUpdatePod, runtime.PodLack{Role: true}
-}
-
-func (rt *taskPauseRoles) PodLacksOf(issue, name string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
-	if name == rt.name {
-		return podUpdateKeyedPod, runtime.PodLack{}
-	}
-	return rt.PodLacks(issue, slot, role)
-}
-
-func TestATaskRoundKeepsThePauseHoldForARoleItsOwnPodHas(t *testing.T) {
-	t.Parallel()
-	name := keyedSandboxOf(t)
-	rt := &taskPauseRoles{Runtime: fake.NewRuntime(), name: name}
-	token := mustClaimToken(t, podUpdateIssue, taskRoundRole)
-	member := supervise.Claim{Token: token, Issue: podUpdateIssue, Role: taskRoundRole,
-		UpdateRound: supervise.PodRound(podUpdateKeyedPod), UpdateSandbox: name}
-	clock := roundClock{holds: podHolds{{RolesOnlySince: podUpdateStart, RolesOnly: []claim.Role{checkerRole}}}}
-	s := &supervision{runtime: rt}
-	clock = s.clockForPodScope(podUpdateIssue, podScope{keyed: name, claims: []supervise.Claim{member}}, clock)
-	if !clock.held() || clock.holds.unused() {
-		t.Fatalf("the task round treats its pause hold as unused because the shared pod lacks %s", checkerRole)
-	}
-}
-
 func TestAnOpenTaskRoundReadsItsContractAfterItsMemberGetsAnotherLocator(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(taskRoundRole))
@@ -300,7 +269,7 @@ func (r *keyedPodCacheRuntime) CheckIssueRepositoryCacheOf(_ context.Context, is
 func TestAPodlessTaskRoundWaitsForItsOwnReplacementCache(t *testing.T) {
 	t.Parallel()
 	name, round := keyedSandboxOf(t), supervise.PodRound(podUpdateKeyedPod)
-	member := podUpdateRole{role: taskRoundRole, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased,
+	member := podUpdateRole{role: taskRoundRole, state: supervise.StateQueued,
 		session: true, round: round, roundSandbox: name, reasons: roundBreakingDrift, signalled: true, contract: api.DaemonAPIVersion()}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), member)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
@@ -338,7 +307,7 @@ func TestATaskRoundLaunchChecksItsOwnCache(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			name, round := keyedSandboxOf(t), supervise.PodRound(podUpdateKeyedPod)
-			member := podUpdateRole{role: taskRoundRole, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased,
+			member := podUpdateRole{role: taskRoundRole, state: supervise.StateQueued,
 				session: true, round: round, roundSandbox: name, reasons: roundBreakingDrift, signalled: true, contract: api.DaemonAPIVersion()}
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), member)
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
@@ -417,8 +386,8 @@ func TestTheClaimRowKeepsItsSandboxFromRoundOpeningToEnd(t *testing.T) {
 				}
 			}
 			check("after opening", name)
-			rig.suspendByOperator(role)
-			check("after suspension", name)
+			rig.endSession(role)
+			check("after ending the session", name)
 			rig = rig.restart()
 			check("after restart", name)
 			if c := rig.claimOf(role); c.UpdateRound != round || c.UpdateSandbox != name || c.Locator != nil {

@@ -146,11 +146,7 @@ func TestPodReplacementRefusalsNameTheClaim(t *testing.T) {
 		current := rig.claimOf(claim.RoleTester)
 		release := rig.holdInDecision(claim.RoleTester)
 		defer release()
-		clock, err := rig.s.clockWithHoldsNow(rig.ctx, current.Issue, []supervise.Claim{current})
-		if err != nil {
-			t.Fatalf("read the round's clock: %v", err)
-		}
-		err = issuePodKept([]supervise.Claim{current}, podUpdateRound, clock)
+		err := rig.s.issuePodKept([]supervise.Claim{current}, podUpdateRound, roundClock{now: podUpdateStart})
 		want := string(current.Role) + " " + string(current.Token)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("refusal = %v, want claim %s", err, want)
@@ -206,7 +202,7 @@ func TestARecoveredReplacementReadsItsRecordedSandboxBeforeTellingTheArchitect(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rig.st.RecordPodReplacement(rig.ctx, podUpdateProject, held, false); err != nil {
+	if err := rig.st.RecordPodReplacement(rig.ctx, podUpdateProject, held); err != nil {
 		t.Fatal(err)
 	}
 	rig.s.runtime = &perPodReadsRuntime{Runtime: rig.rt, task: keyedSandboxOf(t), namedActs: true}

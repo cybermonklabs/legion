@@ -172,14 +172,14 @@ func (r *keyedPodsRuntime) IssuePodOf(issue, name string) (string, string, bool)
 	return r.Runtime.IssuePodOf(issue, name)
 }
 
-func (r *keyedPodsRuntime) PodWorkspaceWorkOf(ctx context.Context, issue, _, podUID string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *keyedPodsRuntime) PodWorkspaceWorkOf(ctx context.Context, issue, _, podUID string, _ bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	r.mu.Lock()
 	r.reads = append(r.reads, podUID)
 	r.mu.Unlock()
 	if podUID == podUpdateKeyedPod {
 		return runtime.WorkspaceWork{PodUID: podUID}, nil
 	}
-	return r.Runtime.PodWorkspaceWork(ctx, issue, allHeads, mergedHeads)
+	return r.Runtime.PodWorkspaceWork(ctx, issue, mergedHeads)
 }
 
 func (r *keyedPodsRuntime) ReplaceIssuePod(ctx context.Context, issue, name, podUID string, due func(context.Context) error) error {
@@ -204,7 +204,7 @@ func (r *keyedPodsRuntime) seen() (reads, replaced []string) {
 func TestAKeyedRoundWithNoMemberProcessIsReadAndReplacedAsItsOwnPod(t *testing.T) {
 	t.Parallel()
 	keyedRound := supervise.PodRound(podUpdateKeyedPod)
-	member := podUpdateRole{role: claim.RoleReviewer, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased, session: true,
+	member := podUpdateRole{role: claim.RoleReviewer, state: supervise.StateQueued, session: true,
 		round: keyedRound, roundSandbox: keyedSandboxOf(t), reasons: runtime.BreakingDrift + podUpdateDrift, signalled: true, contract: api.DaemonAPIVersion()}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), member)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
@@ -225,7 +225,7 @@ func TestAKeyedRoundWithNoMemberProcessIsReadAndReplacedAsItsOwnPod(t *testing.T
 func TestAKeyedRoundOverADisplacedPodEndsWithoutAWorkspaceRead(t *testing.T) {
 	t.Parallel()
 	round := supervise.PodRound(podUpdateKeyedPod)
-	member := podUpdateRole{role: claim.RoleReviewer, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased, session: true,
+	member := podUpdateRole{role: claim.RoleReviewer, state: supervise.StateQueued, session: true,
 		round: round, roundSandbox: keyedSandboxOf(t), reasons: runtime.BreakingDrift + podUpdateDrift, signalled: true, contract: api.DaemonAPIVersion()}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), member)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)

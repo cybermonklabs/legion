@@ -131,7 +131,7 @@ func TestAPriorReleasesReplacementSettlesAfterTheSharedSandboxIsDeleted(t *testi
 				replacement.Record = fmt.Appendf(nil, `{"claim":%q,"why":"the kept volume must be replaced","at":%q,"commits":[%q],"count":1}`,
 					token, time.Time{}.Format(time.RFC3339), passedOverCommit)
 			}
-			if err := rig.st.RecordPodReplacement(rig.ctx, podUpdateProject, replacement, false); err != nil {
+			if err := rig.st.RecordPodReplacement(rig.ctx, podUpdateProject, replacement); err != nil {
 				t.Fatalf("save the previous release's replacement: %v", err)
 			}
 			api.mu.Lock()
@@ -144,7 +144,7 @@ func TestAPriorReleasesReplacementSettlesAfterTheSharedSandboxIsDeleted(t *testi
 
 			rig = rig.restart()
 			rig.s.runtime = pods
-			claims, err := rig.s.sweepClaims(rig.ctx)
+			claims, _, err := rig.s.sweepClaims(rig.ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
