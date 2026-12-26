@@ -1,0 +1,171 @@
+diff --git a/src/go/parser/interface.go b/src/go/parser/interface.go
+index ec9cb46..aa4e761 100644
+--- a/src/go/parser/interface.go
++++ b/src/go/parser/interface.go
+@@ -82,6 +82,7 @@ const (
+ // representing the fragments of erroneous source code). Multiple errors
+ // are returned via a scanner.ErrorList which is sorted by source position.
+ func ParseFile(fset *token.FileSet, filename string, src any, mode Mode) (f *ast.File, err error) {
++	testkeysTraceParse(filename)
+ 	if fset == nil {
+ 		panic("parser.ParseFile: no token.FileSet provided (fset == nil)")
+ 	}
+diff --git b/src/go/parser/testkeystrace.go b/src/go/parser/testkeystrace.go
+new file mode 100644
+index 0000000..e35af1e
+--- /dev/null
++++ b/src/go/parser/testkeystrace.go
+@@ -0,0 +1,5 @@
++package parser
++
++import "internal/testkeystrace"
++
++func testkeysTraceParse(filename string) { testkeystrace.Parse(filename) }
+diff --git a/src/go/types/api.go b/src/go/types/api.go
+index 3dbc35e..bb384d2 100644
+--- a/src/go/types/api.go
++++ b/src/go/types/api.go
+@@ -482,6 +482,7 @@ func (init *Initializer) String() string {
+ // file set, and the package path the package is identified with.
+ // The clean path must not be empty or dot (".").
+ func (conf *Config) Check(path string, fset *token.FileSet, files []*ast.File, info *Info) (*Package, error) {
++	testkeysTraceCheck(path, conf != nil && conf.IgnoreFuncBodies)
+ 	pkg := NewPackage(path, "")
+ 	return pkg, NewChecker(conf, fset, pkg, info).Files(files)
+ }
+diff --git b/src/go/types/testkeystrace.go b/src/go/types/testkeystrace.go
+new file mode 100644
+index 0000000..3a0babf
+--- /dev/null
++++ b/src/go/types/testkeystrace.go
+@@ -0,0 +1,7 @@
++package types
++
++import "internal/testkeystrace"
++
++func testkeysTraceCheck(path string, ignoreFuncBodies bool) {
++	testkeystrace.Check(path, ignoreFuncBodies)
++}
+diff --git b/src/internal/testkeystrace/trace.go b/src/internal/testkeystrace/trace.go
+new file mode 100644
+index 0000000..42ecee5
+--- /dev/null
++++ b/src/internal/testkeystrace/trace.go
+@@ -0,0 +1,86 @@
++// Package testkeystrace appends one line to the file TESTKEYS_TRACE names for each call of a
++// function that tools/testkeys/check/trace/goroot-trace.patch instruments, and does nothing when
++// the variable is unset or empty. It opens and writes that file through package syscall, which is
++// not instrumented, so a record never causes another.
++package testkeystrace
++
++import (
++	"sync"
++	"syscall"
++)
++
++const (
++	unopened = iota
++	writing
++	silent
++)
++
++var (
++	mu    sync.Mutex
++	state int
++	fd    int
++)
++
++// Parse records a call of go/parser.ParseFile.
++func Parse(filename string) { record("parse\t" + filename) }
++
++// Check records a call of go/types.(*Config).Check.
++func Check(path string, ignoreFuncBodies bool) {
++	mode := "bodies"
++	if ignoreFuncBodies {
++		mode = "decls"
++	}
++	record("check\t" + path + "\t" + mode)
++}
++
++// Open records a file or directory that package os opened.
++func Open(name string) { record("open\t" + name) }
++
++func record(line string) {
++	mu.Lock()
++	defer mu.Unlock()
++	if state == unopened {
++		start()
++	}
++	if state != writing {
++		return
++	}
++	if err := write(fd, line+"\n"); err != nil {
++		stop("write", err)
++	}
++}
++
++func start() {
++	path, _ := syscall.Getenv("TESTKEYS_TRACE")
++	if path == "" {
++		state = silent
++		return
++	}
++	var err error
++	fd, err = syscall.Open(path, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_APPEND|syscall.O_CLOEXEC, 0o644)
++	if err != nil {
++		stop("open", err)
++		return
++	}
++	state = writing
++}
++
++func stop(op string, err error) {
++	state = silent
++	_ = write(2, "testkeys trace: "+op+" TESTKEYS_TRACE: "+err.Error()+"; the trace is incomplete\n")
++}
++
++func write(fd int, s string) error {
++	b := []byte(s)
++	for len(b) > 0 {
++		n, err := syscall.Write(fd, b)
++		if err == syscall.EINTR {
++			continue
++		}
++		if err != nil {
++			return err
++		}
++		b = b[n:]
++	}
++	return nil
++}
+diff --git a/src/os/file_unix.go b/src/os/file_unix.go
+index 6f9cab7..f97771b 100644
+--- a/src/os/file_unix.go
++++ b/src/os/file_unix.go
+@@ -277,6 +277,7 @@ func openFileNolog(name string, flag int, perm FileMode) (*File, error) {
+ 	}
+ 
+ 	f := newFile(r, name, kindOpenFile, unix.HasNonblockFlag(flag))
++	testkeysTraceOpen(name)
+ 	f.pfd.SysFile = s
+ 	return f, nil
+ }
+@@ -300,6 +301,7 @@ func openDirNolog(name string) (*File, error) {
+ 	}
+ 
+ 	f := newFile(r, name, kindNoPoll, false)
++	testkeysTraceOpen(name)
+ 	f.pfd.SysFile = s
+ 	return f, nil
+ }
+diff --git b/src/os/testkeystrace.go b/src/os/testkeystrace.go
+new file mode 100644
+index 0000000..9b14c02
+--- /dev/null
++++ b/src/os/testkeystrace.go
+@@ -0,0 +1,5 @@
++package os
++
++import "internal/testkeystrace"
++
++func testkeysTraceOpen(name string) { testkeystrace.Open(name) }

@@ -3,37 +3,69 @@
 set -euo pipefail
 shopt -s inherit_errexit
 
-if [ $# -gt 2 ]; then
-  echo "usage: ${BASH_SOURCE[0]##*/} [scratch-dir] [package]" >&2
+usage="usage: ${BASH_SOURCE[0]##*/} [--traced <binary>] [--plain <binary>] [--scratch <dir>]"
+refuse() {
+  echo "$usage" >&2
   exit 2
-fi
+}
+traced=''
+plain=''
+given_scratch=''
+while [ $# -gt 0 ]; do
+  case $1 in
+    --traced) [ $# -ge 2 ] && [ -n "$2" ] || refuse; traced=$2; shift 2 ;;
+    --plain) [ $# -ge 2 ] && [ -n "$2" ] || refuse; plain=$2; shift 2 ;;
+    --scratch) [ $# -ge 2 ] && [ -n "$2" ] || refuse; given_scratch=$2; shift 2 ;;
+    *) refuse ;;
+  esac
+done
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tools=$(cd "$script_dir/../../.." && pwd)
+fixture=$script_dir/testdata/fixture
 
 # shellcheck source=bazel/sh/test-lib.sh disable=SC1091 # followed under shellcheck -x
 source "$tools/../bazel/sh/test-lib.sh"
 
-if [ -n "${1:-}" ]; then
-  scratch=$(realpath -m "$1")
+if [ -n "$given_scratch" ]; then
+  scratch=$(realpath -m "$given_scratch")
+  mkdir -p "$scratch"
 else
   scratch=$(mktemp -d)
   trap 'rm -rf "$scratch"' EXIT
 fi
-package=${2:-./packages/envoy/internal/cistore}
 
-traced=$("$script_dir/build-traced-testkeys.sh" "$scratch")
-plain=$scratch/testkeys-plain
-(cd "$tools" && go build -o "$plain" ./testkeys)
+# Each binary that this run was not given is built here, which is how a developer runs the check
+# from a checkout; the Bazel test is given both, built from the declared Go SDKs.
+if [ -z "$traced" ]; then
+  traced=$("$script_dir/build-traced-testkeys.sh" "$scratch")
+fi
+if [ -z "$plain" ]; then
+  plain=$scratch/testkeys-plain
+  (cd "$tools" && go build -o "$plain" ./testkeys)
+fi
+traced=$(realpath "$traced")
+plain=$(realpath "$plain")
+
+# From here every go command the runs below start reads the fixture module alone, from caches of
+# this run: no workspace, no module proxy and no go env file of the machine.
+export GOWORK=off GOPROXY=off GOENV=off GOFLAGS='' GOTOOLCHAIN=local \
+  GOCACHE=$scratch/go/cache GOMODCACHE=$scratch/go/modcache GOPATH=$scratch/go/path
+mkdir -p "$GOCACHE" "$GOMODCACHE" "$GOPATH"
 
 out=$scratch/test-output
 rm -rf "$out"
-mkdir "$out"
+mkdir -p "$out"
 
+package=./app
+
+# keys <name> <binary> <store> <trace>: the keys of the fixture's package under test, written to
+# <name>.keys and <name>.log. The fixture module is the repository this run reads, so it needs no
+# checkout: a package is a directory of BUILD_WORKSPACE_DIRECTORY.
 keys() {
   local name=$1 binary=$2 store=$3 trace=$4
-  if ! (cd "$tools" && LEGION_PLATFORM=testkeys-trace-test TESTKEYS_TRACE=$trace \
-    "$binary" keys -store "$store" "$package") > "$out/$name.keys" 2> "$out/$name.log"; then
+  if ! (cd "$fixture" && LEGION_PLATFORM=testkeys-trace-test BUILD_WORKSPACE_DIRECTORY=$fixture \
+    TESTKEYS_TRACE=$trace "$binary" keys -store "$store" "$package") > "$out/$name.keys" 2> "$out/$name.log"; then
     echo "  FAIL: the run '$name' failed:" >&2
     cat "$out/$name.log" >&2
     exit 1
@@ -63,12 +95,13 @@ check "leaves the trace file absent" "$(holds test ! -e "$out/plain.tsv")"
 
 echo "case: the traced binary over an empty store"
 keys empty "$traced" "$out/store" "$out/empty.tsv"
+check "writes the trace file" "$(holds test -s "$out/empty.tsv")"
 check "prints the keys the unpatched binary prints" "$(holds cmp -s "$out/plain.keys" "$out/empty.keys")"
 check "records parses" "$(holds test "$(count '$1 == "parse" && NF == 2 && $2 != ""' "$out/empty.tsv")" -gt 0)"
 check "records the check of the package under test, with bodies" \
   "$(holds test "$(count "\$1 == \"check\" && \$2 ~ /\\/${package##*/}\$/ && \$3 == \"bodies\"" "$out/empty.tsv")" -gt 0)"
 check "records a check of declarations alone" \
-  "$(holds test "$(count '$1 == "check" && $3 == "decls"' "$out/empty.tsv")" -gt 0)"
+  "$(holds test "$(count '$1 == "check" && $2 == "testing" && $3 == "decls"' "$out/empty.tsv")" -gt 0)"
 check "records opens" "$(holds test "$(count '$1 == "open" && NF == 2 && $2 != ""' "$out/empty.tsv")" -gt 0)"
 check "writes only these lines" "$(is "$(count '
   !($1 == "parse" && NF == 2) && !($1 == "open" && NF == 2) &&
@@ -97,6 +130,8 @@ for trace in "$out/absent/trace.tsv" /dev/full; do
   rm -rf "$out/store-broken"
 done
 
+# The refusal comes before the script copies anything, so this case needs no patch command. A
+# case that lets the script reach its copy would, and the target would then declare the tool.
 echo "case: a scratch directory inside the Go toolchain"
 goroot=$(cd "$tools" && go env GOROOT)
 status=0
@@ -104,4 +139,4 @@ status=0
 check "is refused" "$(is "$status $(contains "$(< "$out/refused.log")" '^refusing to use ')" "1 true")"
 check "is not made" "$(holds test ! -e "$goroot/testkeys-trace")"
 
-summary "build-traced-testkeys.sh"
+summary "the traced testkeys binary and the script that builds it"
