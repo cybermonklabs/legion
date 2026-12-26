@@ -219,9 +219,7 @@
 ["TestAHeadThatIsNotAGitHubCommitIsNotComparedForClose"]	120
 ["TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns"]	120
 ["TestAHeldCloseReadStaysUnleasedAndAReadAskKeepsItsRow"]	120
-["TestAHeldRefreshNoticeWaitsForAnActiveRootWithoutAQueuedArchitectStart"]	120
 ["TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered"]	120
-["TestAHeldStalePluginRefreshKeepsOneNoticeForItsIssueAcrossRestart"]	120
 ["TestAHeldTaskIsNotToldItsPullRequestIsMissing"]	120
 ["TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent"]	120
 ["TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed"]	120
