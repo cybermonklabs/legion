@@ -65,6 +65,17 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
+      - name: List runner filesystems, block devices, and memory
+        run: |
+          echo '=== df -hT ==='
+          df -hT
+          echo '=== df -iT ==='
+          df -iT
+          echo '=== lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT ==='
+          lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT
+          echo '=== First three lines of /proc/meminfo ==='
+          cat /proc/meminfo | head -3
+
       - name: Find the comparison base
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
