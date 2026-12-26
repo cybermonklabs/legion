@@ -4,7 +4,7 @@
 set -euo pipefail
 
 usage() {
-  echo "dispatch-browser-built-inputs.sh: usage: --web-dist <runfile> --binaries <runfile> [--verified-github-binaries <runfile>] -- <command> [<argument>...]" >&2
+  echo "dispatch-browser-built-inputs.sh: usage: --web-dist <runfile> --binaries <runfile> [--chromium-netlink <runfile>] [--verified-github-binaries <runfile>] -- <command> [<argument>...]" >&2
   exit 2
 }
 
@@ -15,12 +15,13 @@ resolve() {
   printf '%s/%s' "$runfiles" "$1"
 }
 
-web_dist= binaries= verified=
+web_dist= binaries= netlink= verified=
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
   [ "$#" -ge 2 ] || usage
   case $1 in
     --web-dist) web_dist=$(resolve "$2") ;;
     --binaries) binaries=$(resolve "$2") ;;
+    --chromium-netlink) netlink=$(resolve "$2") ;;
     --verified-github-binaries) verified=$(resolve "$2") ;;
     *) usage ;;
   esac
@@ -39,6 +40,10 @@ export DISPATCH_E2E_SERVER_BIN=$binaries/dispatch
 export DISPATCH_E2E_ISSUER_BIN=$binaries/dev-oidc-issuer
 export DISPATCH_E2E_BROKER_BIN_DIR=$binaries
 export DISPATCH_E2E_PG_CONNECTIONS=$connections
+if [ -n "$netlink" ] && [ -z "${DISPATCH_E2E_CHROMIUM_NETLINK:-}" ]; then
+  export DISPATCH_E2E_CHROMIUM_NETLINK=$netlink
+  unset DISPATCH_E2E_CHROMIUM_NETLINK_OWNED
+fi
 if [ -n "$verified" ]; then
   export DISPATCH_E2E_LISTENER_BIN=$verified/listener
   export DISPATCH_E2E_IAP_SERVER_BIN=$verified/dispatch-iap-e2e

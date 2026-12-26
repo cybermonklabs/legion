@@ -2324,13 +2324,27 @@ stops them afterwards (e2e/global-teardown.ts). Both hooks are declared for ever
 including the two that start nothing - the stubbed layer alone, and a run against servers a
 person started - because that decision is the hook's own, which is where a reader now finds
 it. A deployed run starts a stack of the fakes alone, and the hook says why.
-Before any of that, in every run, it builds the library every Chromium preloads (`projects`
-below) with `cc`, in a directory it makes for the run under the machine's temporary directory,
-which this user alone reads and no other run names; the teardown removes it. A machine without
-`cc` fails the run there. A run whose caller names the library in `DISPATCH_E2E_CHROMIUM_NETLINK`
-builds and removes nothing, and stops there only if it cannot read that file:
-`e2e/visual-run.sh` builds the library on the host, since its pinned Playwright image has no
-`cc`, and mounts it into the container read-only.
+Before any of that, in every run, it prepares the library every Chromium preloads (`projects`
+below). Bazel builds `//packages/dispatch:chromium-netlink.so` from `e2e/chromium-netlink.c`
+with the repository's registered native C toolchain.
+Real browser targets pass its runfile through `e2e/tools/dispatch-browser-built-inputs.sh`
+with `--chromium-netlink`, which exports its absolute path as `DISPATCH_E2E_CHROMIUM_NETLINK`.
+Stub targets supply the same artifact through `BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK`;
+`e2e/chromium-network.ts` resolves it under `TEST_SRCDIR`, or `RUNFILES_DIR` when
+`TEST_SRCDIR` is empty, and exports the same library variable for workers.
+The runfile-only marker keeps the Bun runner from copying the generated library into its
+private workspace.
+A nonempty `DISPATCH_E2E_CHROMIUM_NETLINK` takes precedence over either Bazel input.
+Setup checks that an external library is readable, builds nothing, and fails rather than
+compiling a replacement when that file cannot be read; teardown removes no external library.
+Without either input, setup builds with `CC`, or `cc` when `CC` is empty, in a directory it
+makes for the run under the machine's temporary directory, which this user alone reads and no
+other run names; the teardown removes it.
+A machine without that compiler fails the run there.
+Workers inherit the selected path and its ownership, so only a locally built library is
+removed.
+For a non-Bazel visual run, `e2e/visual-run.sh` builds the library on the host, since its
+pinned Playwright image has no `cc`, and mounts it into the container read-only.
 
 `webServer`:
 The one server `e2e/playwright.config.ts` declares itself, and it serves files: the built SPA, for the
