@@ -237,8 +237,10 @@
 // A policy receiver's method may substitute its actual production-default
 // argument in that same rule. A directly passed identifier declared as
 // time.Duration is a scalar copy, not a mutation of the caller's value.
-// Address exposure and captured or conditional writes still invalidate
-// resolution; a last unconditional assignment still replaces an entry binding.
+// Taking its address, including a local pointer binding or a closure/loop path,
+// invalidates resolution even after a later unconditional assignment.
+// Captured or conditional writes still invalidate resolution; an unexposed
+// value's last unconditional assignment still replaces an entry binding.
 // Calls and fields of an unknown receiver, locally shadowed functions/constants,
 // unrelated caller statements and alternative receivers supply no provenance.
 // Policy-valued first results join every explicit and bare return path:

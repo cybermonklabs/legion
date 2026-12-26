@@ -355,16 +355,14 @@ func (s sourceExpr) local(id *ast.Ident) (sourceExpr, bool) {
 		stack = append(stack, branch)
 		if call, ok := n.(*ast.CallExpr); ok && call.End() < id.Pos() && !builtinAppend(call) {
 			for _, arg := range call.Args {
-				switch a := arg.(type) {
-				case *ast.Ident:
-					if a.Obj == id.Obj && !copyValue {
-						unknown = max(unknown, call.End())
-					}
-				case *ast.UnaryExpr:
-					if name, ok := a.X.(*ast.Ident); ok && name.Obj == id.Obj {
-						unknown = max(unknown, call.End())
-					}
+				if a, ok := ast.Unparen(arg).(*ast.Ident); ok && a.Obj == id.Obj && !copyValue {
+					unknown = max(unknown, call.End())
 				}
+			}
+		}
+		if address, ok := n.(*ast.UnaryExpr); ok && address.Op == token.AND {
+			if name, ok := ast.Unparen(address.X).(*ast.Ident); ok && name.Obj == id.Obj {
+				escaped = true
 			}
 		}
 		if inc, ok := n.(*ast.IncDecStmt); ok {
@@ -477,14 +475,15 @@ func sourceWrites(node ast.Node, id *ast.Ident, copyValue bool) bool {
 			if n.Tok == token.ASSIGN {
 				written = matches(n.Key) || matches(n.Value)
 			}
+		case *ast.UnaryExpr:
+			written = n.Op == token.AND && matches(n.X)
 		case *ast.CallExpr:
 			if n.Pos() <= id.Pos() && n.End() >= id.End() || builtinAppend(n) {
 				break
 			}
 			for _, arg := range n.Args {
-				if address, ok := arg.(*ast.UnaryExpr); ok {
-					arg = address.X
-				} else if _, direct := arg.(*ast.Ident); direct && copyValue {
+				arg = ast.Unparen(arg)
+				if _, direct := arg.(*ast.Ident); direct && copyValue {
 					continue
 				}
 				written = written || matches(arg)
