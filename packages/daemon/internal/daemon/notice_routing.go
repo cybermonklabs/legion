@@ -209,11 +209,11 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		if payload.CatchUp == nil || row.FirstPublish != nil {
 			return nil
 		}
-		state, reason, err := workflow.TreeCatchUp(ctx, tx, r.records, r.gatedSteps, issue)
+		catchUpTree, reason, err := workflow.TreeCatchUp(ctx, tx, r.records, r.gatedSteps, issue)
 		if err != nil {
 			return err
 		}
-		recomposed = &recomposedCatchUp{tree: state, reason: workflow.CatchUpReason(payload.CatchUp.Relaunch, reason),
+		recomposed = &recomposedCatchUp{tree: catchUpTree, reason: workflow.CatchUpReason(payload.CatchUp.Relaunch, reason),
 			decided: payload.CatchUp.Decided}
 		if kept := payload.CatchUp.Kept; kept != nil {
 			gates, err := workflow.ReadKeptGates(ctx, tx, r.records, tree.root.Key, *kept)
