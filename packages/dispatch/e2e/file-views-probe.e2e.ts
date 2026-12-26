@@ -1,0 +1,207 @@
+/** @stack real: synthetic file isolation with a deliberately permissive local control. */
+import { createSocket } from "node:dgram";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { baseUrl, createIssue, createProject, listIssueArtifacts, uploadIssueFile } from "./api";
+import { filePage, fixtureText } from "./file-kinds";
+import { stackValue } from "./harness-ports";
+import { databaseAddress } from "./pg-url";
+import { startRecordingServer } from "./recording-server";
+import { expect, test } from "./test";
+import { withAlice } from "./users";
+
+// Each engine has its own sandbox and socket behavior.
+// SLOW(>=2s): reloads the synthetic page for each blocked action and waits for socket outcomes.
+test("an HTML file cannot read Dispatch or act as the reader @firefox @webkit", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const dispatch = new URL(baseUrl);
+  const database = stackValue(process.env, "DATABASE_URL");
+  const databaseHost = database === undefined ? undefined : databaseAddress(database);
+  const store = stackValue(process.env, "DISPATCH_E2E_FILE_STORE_ENDPOINT");
+  const bucket = stackValue(process.env, "DISPATCH_E2E_FILE_STORE_BUCKET");
+  if (
+    process.env.PLAYWRIGHT_BASE_URL ||
+    !process.env.DISPATCH_E2E_STACKS ||
+    dispatch.hostname !== "127.0.0.1" ||
+    databaseHost === undefined ||
+    !("path" in databaseHost || databaseHost.host === "127.0.0.1") ||
+    store === undefined ||
+    new URL(store).hostname !== "127.0.0.1" ||
+    bucket === undefined ||
+    !/^dispatch-e2e-files(?:-worker-\d+)?$/.test(bucket)
+  ) {
+    throw new Error("the probe requires a loopback-only disposable Dispatch");
+  }
+  const recorder = await startRecordingServer();
+  const udp = createSocket("udp4");
+  let packets = 0;
+  udp.on("message", () => {
+    packets += 1;
+  });
+  await new Promise<void>((resolve, reject) => {
+    udp.once("error", reject);
+    udp.bind(0, "127.0.0.1", () => resolve());
+  });
+  try {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({
+      project: "CORE",
+      title: "Synthetic sandbox isolation",
+      spec: "Synthetic specification.",
+    });
+    await withAlice(browser, async (page) => {
+      await page
+        .context()
+        .addCookies([{ name: "probe-canary", value: "1", url: baseUrl, sameSite: "Strict" }]);
+      await page.addInitScript(() => {
+        if (window.self === window.top) localStorage.setItem("probe-canary", "synthetic");
+      });
+      await page.goto(`/issues/${issue.key}`);
+      const build = await page.evaluate(() => {
+        const scripts = [...document.head.querySelectorAll<HTMLScriptElement>("script[src]")];
+        return (
+          scripts
+            .map((script) => new URL(script.src).pathname)
+            .find((path) => /\/assets\/index-[^/]+\.js$/.test(path)) ?? ""
+        );
+      });
+      if (build === "") throw new Error("the Dispatch page did not identify its web build");
+      const config = {
+        build,
+        dispatch: dispatch.origin,
+        issue: issue.key,
+        recorder: recorder.origin,
+        room: issue.primary_artifact_id,
+        udpPort: udp.address().port,
+      };
+      const html = fixtureText("probe.html")
+        .replaceAll("__RECORDER__", recorder.origin)
+        .replace("/*__PROBE_CONFIG__*/ null", JSON.stringify(config));
+      const first = await uploadIssueFile(issue.key, {
+        name: "probe.html",
+        contentType: "text/html",
+        bytes: new TextEncoder().encode(html),
+      });
+      const second = await uploadIssueFile(issue.key, {
+        name: "probe.html",
+        contentType: "text/html",
+        bytes: new TextEncoder().encode(`${html}\n<!-- permissive control -->`),
+      });
+      expect(second.artifact.id).toBe(first.artifact.id);
+      const frameCookies: { path: string; carriedSession: boolean }[] = [];
+      const cookieChecks: Promise<void>[] = [];
+      page.on("request", (request) => {
+        if (!request.url().startsWith(dispatch.origin) || request.frame() === page.mainFrame())
+          return;
+        cookieChecks.push(
+          request.headerValue("cookie").then((cookie) => {
+            frameCookies.push({
+              path: new URL(request.url()).pathname,
+              carriedSession: cookie?.includes("dsession=") === true,
+            });
+          })
+        );
+      });
+      await page.goto(filePage(issue.key, first.artifact.slug));
+      await page.getByLabel("Version", { exact: true }).click();
+      await page.getByRole("option", { name: /^Version 1(?: — |$)/ }).click();
+      const iframe = page.locator('iframe[title="probe.html"]');
+      await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
+      const frame = page.frameLocator('iframe[title="probe.html"]');
+      await expect(frame.locator("#done")).toHaveText("checked");
+      await expect(frame.locator("#parent")).toHaveText("blocked");
+      await expect(frame.locator("#cookie")).toHaveText(/^(blocked|absent)$/);
+      await expect(frame.locator("#storage")).toHaveText(/^(blocked|absent)$/);
+      await expect(frame.locator("#indexeddb")).toHaveText("blocked");
+      for (const id of ["whoami", "write", "doc-socket", "live-socket"]) {
+        await expect(frame.locator(`#${id}`)).toHaveText(/^(blocked|refused|no answer)$/);
+      }
+      expect(
+        (await listIssueArtifacts(issue.key)).some((item) => item.name === "probe-wrote.txt")
+      ).toBe(false);
+      const reopen = async () => {
+        await page.reload();
+        await page.getByLabel("Version", { exact: true }).click();
+        await page.getByRole("option", { name: /^Version 1(?: — |$)/ }).click();
+        await expect(frame.locator("#done")).toHaveText("checked");
+      };
+      await frame.getByRole("button", { name: "Submit" }).click();
+      await sleep(2_000);
+      expect(recorder.requests().filter((request) => request.path === "/form")).toHaveLength(0);
+      await expect(frame.locator("#done")).toHaveText("checked");
+      await reopen();
+      const pagesBefore = page.context().pages().length;
+      await frame.getByRole("button", { name: "Open tab" }).click();
+      await expect(frame.locator("#popup")).toHaveText("blocked");
+      expect(page.context().pages()).toHaveLength(pagesBefore);
+      await reopen();
+      const downloads: string[] = [];
+      page.on("download", (download) => downloads.push(download.suggestedFilename()));
+      await frame.getByRole("button", { name: "Export" }).click();
+      await sleep(2_000);
+      expect(downloads).toEqual([]);
+      await reopen();
+      await frame.getByRole("button", { name: "Dispatch" }).click();
+      await expect(frame.locator("#done")).toHaveCount(0);
+      expect(
+        (await listIssueArtifacts(issue.key)).some((item) => item.name === "probe-wrote.txt")
+      ).toBe(false);
+      await reopen();
+      await frame.getByRole("button", { name: "Send" }).click();
+      await expect
+        .poll(() => recorder.paths())
+        .toEqual(expect.arrayContaining(["/seen", "/image"]));
+      await Promise.all(cookieChecks);
+      testInfo.annotations.push({
+        type: "synthetic-frame-cookie-observation",
+        description: JSON.stringify(frameCookies),
+      });
+      testInfo.annotations.push({
+        type: "synthetic-webrtc-udp-packets",
+        description: String(packets),
+      });
+
+      // Only this local second version has its response sandbox and iframe sandbox relaxed.
+      const pageAddress = `/api/v2/artifacts/${encodeURIComponent(first.artifact.id)}/versions/2/page`;
+      await page.route(`**${pageAddress}`, async (route) => {
+        const response = await route.fetch();
+        const headers = response.headers();
+        expect(headers["content-security-policy"]).toContain("sandbox allow-scripts");
+        delete headers["content-security-policy"];
+        await route.fulfill({ response, headers });
+      });
+      await page.getByLabel("Version", { exact: true }).click();
+      const selectedResponse = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === pageAddress && response.status() === 200
+      );
+      await page.getByRole("option", { name: /^Version 2(?: — |$)/ }).click();
+      await selectedResponse;
+      await expect(iframe).toHaveAttribute("src", pageAddress);
+      const permissiveReload = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === pageAddress && response.status() === 200
+      );
+      await iframe.evaluate((element: HTMLIFrameElement) => {
+        element.setAttribute(
+          "sandbox",
+          "allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
+        );
+        element.setAttribute("src", element.src);
+      });
+      await permissiveReload;
+      await expect(frame.locator("#done")).toHaveText("checked");
+      for (const id of ["parent", "cookie", "storage", "indexeddb", "whoami", "write"]) {
+        await expect(frame.locator(`#${id}`)).toHaveText("readable");
+      }
+      await expect
+        .poll(async () =>
+          (await listIssueArtifacts(issue.key)).some((item) => item.name === "probe-wrote.txt")
+        )
+        .toBe(true);
+    });
+  } finally {
+    await recorder.stop();
+    await new Promise<void>((resolve) => udp.close(() => resolve()));
+  }
+});

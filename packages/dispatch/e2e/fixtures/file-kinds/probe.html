@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>Synthetic sandbox probe</title></head>
+  <body>
+    <p id="parent">pending</p><p id="cookie">pending</p><p id="storage">pending</p>
+    <p id="indexeddb">pending</p><p id="whoami">pending</p><p id="write">pending</p>
+    <p id="doc-socket">pending</p><p id="live-socket">pending</p><p id="webrtc">pending</p>
+    <p id="popup">pending</p><p id="done">pending</p>
+    <form id="form" method="post" action="__RECORDER__/form"><button type="submit">Submit</button></form>
+    <button id="open" type="button">Open tab</button>
+    <button id="export" type="button">Export</button>
+    <button id="dispatch" type="button">Dispatch</button>
+    <button id="send" type="button">Send</button>
+    <script>
+      const config = /*__PROBE_CONFIG__*/ null;
+      if (config !== null) {
+      const mark = (id, value) => { document.getElementById(id).textContent = value; };
+      try { void parent.document.title; mark('parent', 'readable'); } catch { mark('parent', 'blocked'); }
+      try { mark('cookie', document.cookie.includes('probe-canary=1') ? 'readable' : 'absent'); } catch { mark('cookie', 'blocked'); }
+      try { mark('storage', localStorage.getItem('probe-canary') === 'synthetic' ? 'readable' : 'absent'); } catch { mark('storage', 'blocked'); }
+      const indexed = new Promise((resolve) => {
+        try {
+          const request = indexedDB.open('synthetic-probe');
+          request.onsuccess = () => { request.result.close(); mark('indexeddb', 'readable'); resolve(); };
+          request.onerror = () => { mark('indexeddb', 'blocked'); resolve(); };
+        } catch { mark('indexeddb', 'blocked'); resolve(); }
+      });
+      const request = async (id, address, options) => {
+        try {
+          const answer = await fetch(address, options);
+          mark(id, answer.ok ? 'readable' : 'refused');
+        } catch { mark(id, 'blocked'); }
+      };
+      const form = new FormData();
+      form.append('name', 'probe-wrote.txt');
+      form.append('file', new File(['synthetic probe'], 'probe-wrote.txt', { type: 'text/plain' }));
+      const who = request('whoami', `${config.dispatch}/api/v1/whoami`, { credentials: 'include' });
+      const write = request('write', `${config.dispatch}/api/v1/issues/${encodeURIComponent(config.issue)}/artifacts`, { method: 'POST', credentials: 'include', body: form });
+      const socket = (id, path) => new Promise((resolve) => {
+        try {
+          const url = new URL(path, config.dispatch);
+          url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+          const connection = new WebSocket(url);
+          connection.onopen = () => { connection.close(); mark(id, 'opened'); resolve(); };
+          connection.onerror = () => { mark(id, 'blocked'); resolve(); };
+          setTimeout(() => { connection.close(); if (document.getElementById(id).textContent === 'pending') mark(id, 'no answer'); resolve(); }, 3000);
+        } catch { mark(id, 'blocked'); resolve(); }
+      });
+      const doc = socket('doc-socket', `/ws/doc/${encodeURIComponent(config.room)}`);
+      const live = socket('live-socket', `/ws/live?web_build=${encodeURIComponent(config.build)}`);
+      try {
+        const peer = new RTCPeerConnection({ iceServers: [{ urls: `stun:127.0.0.1:${config.udpPort}` }] });
+        peer.createDataChannel('synthetic');
+        peer.createOffer().then((offer) => peer.setLocalDescription(offer)).catch(() => {});
+        mark('webrtc', 'attempted');
+        setTimeout(() => peer.close(), 3000);
+      } catch { mark('webrtc', 'unavailable'); }
+      document.getElementById('open').onclick = () => { mark('popup', window.open(`${config.recorder}/link`, '_blank') === null ? 'blocked' : 'opened'); };
+      document.getElementById('export').onclick = () => {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob(['synthetic'], { type: 'text/plain' }));
+        link.download = 'synthetic.txt';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      };
+      document.getElementById('dispatch').onclick = () => { location.href = `${config.dispatch}/api/v1/whoami`; };
+      document.getElementById('send').onclick = () => {
+        fetch(`${config.recorder}/seen`, { mode: 'no-cors' }).catch(() => {});
+        const image = document.createElement('img');
+        image.src = `${config.recorder}/image`;
+        document.body.append(image);
+      };
+      Promise.allSettled([indexed, who, write, doc, live]).then(() => mark('done', 'checked'));
+      }
+    </script>
+  </body>
+</html>
