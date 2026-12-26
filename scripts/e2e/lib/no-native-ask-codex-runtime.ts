@@ -296,7 +296,7 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
     const socket = join(directory, `${name}.s`);
     const hosted = argv[0] === dispatch && argv[1] === "codex";
     const terminalLog = join(evidence, `${name}${hosted ? "" : ".untapped"}.tty`);
-    const pipeStatus = join(directory, `${name}.pipe-status`);
+    const pipeStatus = join(evidence, `${name}.pipe-status`);
     const started = join(directory, `${name}.start`);
     const modelOffset = model.reads.length;
     const launcher =
@@ -514,8 +514,11 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
             async () => {
               if (!existsSync(pipeStatus)) return undefined;
               const result = readFileSync(pipeStatus, "utf8");
-              if (!result) return undefined;
-              requireCase(result === "0", `The ${name} pane transcript failed`);
+              if (!result.endsWith("\n")) return undefined;
+              requireCase(
+                result === "0\n",
+                `The ${name} pane transcript recorder exited with status ${JSON.stringify(result.trim())}`
+              );
               return true;
             },
             5_000
@@ -541,7 +544,7 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
         "-o",
         "-t",
         "codex",
-        `cat >> ${shellLine([terminalLog])}; printf '%s' "$?" > ${shellLine([pipeStatus])}`,
+        `cat >> ${shellLine([terminalLog])}; echo "$?" > ${shellLine([pipeStatus])}`,
       ]);
       writeFileSync(started, "");
       if (hosted) servedPane = pane;
