@@ -113,7 +113,8 @@ Bazel runs the same analyzers beside each non-race compile of a package in this 
 The package's result includes its declared files even if the build leaves them out.
 `//packages/envoy:code_rules_vet` fails on findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those sets against the source build constraints.
 The `headsreads` rule treats a registered composed SQL read as its own statement boundary, so a scalar stored-history query can reuse attribution SQL without becoming a second entry to that read.
-The registered owner must reach its own statement without delegating through another registered composition; direct and aliased bypasses remain errors.
+An owner of a statement that embeds another registered statement must reference it directly, with no indirect alternate path; alias or re-export registrations are refused for private and exported owners alike.
+Canonical statements may still use transitive wrappers, and independent direct or aliased statement bypasses remain errors.
 
 The sleep rule of the tests, `internal/lint/testsleep`, is no analyzer: it reads every test file of the repository, whatever Go module holds it, by its syntax.
 A Bazel package whose Go tests keep a real-clock sleep lists it in its own `go_sleeps.txt` beside its BUILD file, one line for each file and category, `<path> <count> <category> <reason>`, with the path relative to that directory.
