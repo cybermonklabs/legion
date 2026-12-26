@@ -1,25 +1,96 @@
 #!/usr/bin/env bash
-# Routes the Bazel labels that CI's ci job selected at a pushed head, and left without a result
-# when its "Build and test" step stopped, to a build-service run of job.sh:
-#
-#   route.sh HEAD RUN_ID [--dry-run]
-#
-# RUN_ID is the ci.yaml run at HEAD. From its bazel-bep artifact route.sh reads the step's selection
-# (the pattern event of its bazel build), its own flags (that invocation's explicitCmdLine) and the
-# labels whose test gave CI a status in its bazel test, where that started. With the test-only and
-# build-only flags of HEAD's ci.yaml it writes patterns-build.txt, patterns-test.txt (the selection
-# less those labels), flags-build.txt and flags-test.txt, uploads them with job.sh and SHA256SUMS as
-# one input, and submits the Job, or with --dry-run renders it and submits nothing. Beside them, in
-# the work directory it prints, ci-recorded.tsv holds CI's statuses, ci-cut.tsv the test events of
-# the labels the stop cut, and ci-build-failed.txt the targets CI failed to build.
 set -uo pipefail
 export LC_ALL=C
 
-usage='usage: route.sh HEAD RUN_ID [--dry-run]'
+usage='usage: route.sh HEAD RUN_ID [--dry-run] | --pack-analysis HISTORICAL_INPUT_DIR NEW_STAGE_DIRECTORY'
 refuse() {
 	printf 'route.sh: %s\n' "$1" >&2
 	exit "${2:-2}"
 }
+pack_analysis() {
+	(($# == 2)) || refuse 'usage: route.sh --pack-analysis HISTORICAL_INPUT_DIR NEW_STAGE_DIRECTORY' 64
+	local retained=$1 stage=$2 input=$2/input here tarball
+	local -a members
+	here=$(dirname "$(realpath "${BASH_SOURCE[0]}")") || exit 2
+	[[ $(sha256sum "$retained/SHA256SUMS" | cut -d' ' -f1) == 4fd538c9cbe1e7a088a141df1fd7bc3b2d6a46d18b80558789fe76f9adae18fe ]] ||
+		refuse "historical input manifest does not match the reviewed input"
+	(cd "$retained" && sha256sum --strict -c SHA256SUMS) || refuse "historical input bytes changed"
+	mkdir "$stage" && mkdir "$input" || refuse "staging requires a new directory"
+	cp "$here/job.sh" "$here/checkpoint.py" "$input/" &&
+		cp "$retained"/{patterns-build,patterns-test,flags-build,flags-test}.txt "$input/" || exit 2
+	printf '%s\n' '//packages/envoy/scripts:issue_create_producer' >"$input/patterns-analysis.txt" || exit 2
+	awk '/^docker_start\(\)/ {exit}
+		$0 == ": >\"$out/steps.tsv\"" {next}
+		{print}
+		$0 == "\tfacts+=(\"$*\")" {print "\tprintf '\''%s\\n'\'' \"$*\" >>\"$out/setup-facts.txt\""}' \
+		"$here/job.sh" >"$input/setup.sh" || exit 2
+	cat >>"$input/setup.sh" <<'SH'
+bazel build "${flags_build[@]}" --nobuild --verbose_failures \
+	--target_pattern_file="$in/patterns-analysis.txt" --build_event_json_file="$out/build.json"
+analysis_rc=$?
+printf '%s\n' "$analysis_rc" >"$out/analysis-command.exit"
+exit "$analysis_rc"
+SH
+	awk '/^step sums / {exit} {print}' "$here/job.sh" >"$input/analysis.sh" || exit 2
+	cat >>"$input/analysis.sh" <<'SH'
+export analysis_only=1 BAZELISK_HOME=$work/bazelisk PATH=$work/bin:$PATH
+[[ $head == cec62c7d00bba768f7f602e178f810bfc998d88e ]] || stop "diagnostic head must be cec62c7d00bba768f7f602e178f810bfc998d88e" 2
+fact "setup/analysis only: //packages/envoy/scripts:issue_create_producer; no target actions or tests; test Docker startup omitted"
+fact "setup and analysis share an 1800s inner bound, then at most 10s to kill; checkpoint puts are bounded separately at 900s plus 10s each"
+actual_head=$(git rev-parse HEAD) || actual_head=
+run_analysis() { timeout --kill-after=10s 1800s bash "$in/setup.sh" "$head" "$input_pin"; }
+step build run_analysis
+build_rc=$?
+export DIAGNOSTIC_STORE=${RT_STORE:-} RT_STORE=$in/store-bounded.sh
+checkpoint build "$build_rc"
+if [[ -f $out/setup-facts.txt ]]; then
+	while IFS= read -r setup_fact; do facts+=("$setup_fact"); done <"$out/setup-facts.txt"
+fi
+fact "setup/analysis supervisor raw exit $build_rc; exact Bazel exit is analysis-command.exit only if observed; timeout is not a Bazel verdict"
+step shutdown timeout --kill-after=10s 60s bazel shutdown
+if [[ -f $out/build.json && -n $(tail -c 1 "$out/build.json") ]]; then
+	fact "build.json ends in a partial event; the raw file is retained unchanged and only its final partial line is excluded from the summary"
+fi
+step build-summary timeout --kill-after=10s 120s bash "$in/build-summary.sh" "$out" "$work"
+summary_rc=$?
+if [[ $summary_rc == 0 && -s $work/build.read.json ]]; then
+	cp "$work/build.read.json" "$out/build-summary.json" || fact "could not retain the parsed build summary"
+else
+	rm -f "$work/build.read.json"
+	fact "no parsed build summary is available (summary exit $summary_rc); inspect the unchanged raw build.json and build-summary.log"
+fi
+job_rc=$build_rc
+summarize
+exit "$job_rc"
+SH
+	{
+		printf '%s\n' '#!/usr/bin/env bash' 'set -uo pipefail' 'out=$1 work=$2'
+		awk '/^events\(\) \{/ {inside=1} inside {print} inside && /^}$/ {exit}' "$here/job.sh"
+		awk '/^if \[\[ -f \$out\/build.json \]\]; then$/ {inside=1}
+			inside && /^if \[\[ -f \$out\/bep.json \]\]; then$/ {exit}
+			inside {sub(/ \|\| fact "build.json could not be read"$/, ""); print}' "$here/job.sh"
+	} >"$input/build-summary.sh" || exit 2
+	cat >"$input/store-bounded.sh" <<'SH'
+#!/usr/bin/env bash
+set -uo pipefail
+exec timeout --kill-after=10s 900s "${DIAGNOSTIC_STORE:?original RT_STORE is unavailable}" "$@"
+SH
+	members=(job.sh checkpoint.py patterns-build.txt patterns-test.txt flags-build.txt flags-test.txt
+		patterns-analysis.txt setup.sh analysis.sh build-summary.sh store-bounded.sh)
+	(cd "$input" && sha256sum "${members[@]}" >SHA256SUMS &&
+		chmod 0644 "${members[@]}" SHA256SUMS && chmod 0755 store-bounded.sh) || exit 2
+	tarball=$stage/route-input.tar.gz
+	tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C "$input" \
+		-cf - "${members[@]}" SHA256SUMS | gzip -n >"$tarball" || exit 2
+	printf 'source-only diagnostic pack; no upload or runner invocation:\n'
+	(cd "$input" && cat SHA256SUMS && sha256sum SHA256SUMS)
+	sha256sum "$tarball"
+}
+if [[ ${1:-} == --pack-analysis ]]; then
+	shift
+	pack_analysis "$@"
+	exit "$?"
+fi
 (($# == 2 || $# == 3)) || refuse "$usage" 64
 head=$1 run=$2 dry=()
 [[ $head =~ ^[0-9a-f]{40}$ && $run =~ ^[1-9][0-9]*$ ]] || refuse "$usage (HEAD: 40 lower-case hex; RUN_ID: a workflow run id)" 64
@@ -49,7 +120,6 @@ ci_yaml=$(git -C "$repo" show "$head:.github/workflows/ci.yaml") || refuse "cann
 step=$(awk '/^      - name: / { inside = ($0 == "      - name: Build and test") } inside { printf "%d\t%s\n", NR, $0 }' <<<"$ci_yaml")
 [[ -n $step ]] || refuse "ci.yaml at $head has no step named Build and test"
 
-# The step's two Bazel commands as this script reads them, each line without its indent.
 expected_build=(
 	'bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \'
 	'--build_event_json_file="$BEP_DIR/build.json" \'
@@ -61,8 +131,6 @@ expected_test=(
 	'--build_event_json_file="$BEP_DIR/bep.json" \'
 	'--execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?'
 )
-# check_command NAME EXPECTED ACTUAL: the step's one line that starts "bazel NAME " and the lines
-# after it must be EXPECTED's; ACTUAL gets them as ci.yaml holds them.
 check_command() {
 	local name=$1 start n line
 	local -n want=$2 got=$3
@@ -77,7 +145,6 @@ check_command() {
 		got+=("$line")
 	done
 }
-# ci_flags LINES: the flags of a command's lines, less the two that name files of CI's runner.
 ci_flags() {
 	local -n lines=$1
 	local -a words
@@ -102,8 +169,7 @@ printf 'work directory: %s\n' "$work"
 gh_outside run download "$run" -R cybermonklabs/legion -n bazel-bep -D "$work/bep" ||
 	refuse "cannot download the bazel-bep artifact of run $run"
 
-# One pass over an invocation's events. In proto3 JSON a default value is left out: a test status
-# that is absent is NO_STATUS, and a completed target without success failed.
+# In proto3 JSON a default value is left out: an absent test status is NO_STATUS.
 read_events='
 def target: .id | to_entries[0].value | objects | .label // null;
 reduce inputs as $e (
@@ -125,8 +191,7 @@ reduce inputs as $e (
 		or (($e.aborted.reason // "") | IN("ANALYSIS_FAILURE", "LOADING_FAILURE"))
 	  then .build_failed += [$e | target // empty] else . end
 )'
-# A stop can end Bazel inside an event: the file then ends without a newline, and that last line
-# is left out.
+# A stop can leave a partial final event without a newline.
 read_invocation() {
 	if [[ -n $(tail -c 1 "$1") ]]; then
 		printf 'route.sh: %s ends inside an event; its last, partial line is left out\n' "${1##*/}" >&2
@@ -164,8 +229,6 @@ if [[ -n $test_inv ]]; then
 		refuse "the bazel test invocation's target patterns are not the bazel build invocation's"
 fi
 
-# A test the stop cut gets NO_STATUS, INCOMPLETE or TOOL_HALTED_BEFORE_TESTING, or an aborted
-# event; any of these statuses is one its test gave, and CI's result for the label.
 given='["PASSED", "FLAKY", "FAILED", "TIMEOUT", "REMOTE_FAILURE", "FAILED_TO_BUILD"]'
 : >"$work/ci-recorded.tsv"
 : >"$work/ci-cut.tsv"
@@ -187,8 +250,7 @@ recorded=$(wc -l <"$work/ci-recorded.tsv")
 } >"$input/patterns-test.txt"
 cp "$work/selection.txt" "$input/patterns-build.txt"
 
-# explicitCmdLine is the step's command line without the rc files', so none of the setup's paths of
-# CI's runner is in it; a path of the runner that remains would have no meaning in the pod.
+# explicitCmdLine excludes rc options; paths of CI's runner have no meaning in the pod.
 jq -r '.explicit[]' "$build_inv" >"$work/explicit-build.txt"
 grep -v -e '^--target_pattern_file=' -e '^--build_event_json_file=' -e '^--execution_log_compact_file=' \
 	"$work/explicit-build.txt" >"$input/flags-build.txt"
@@ -208,9 +270,7 @@ if [[ -n $test_inv ]]; then
 		grep -v -e '^--target_pattern_file=' -e '^--build_event_json_file=' -e '^--execution_log_compact_file=' | sort) ||
 		refuse "the bazel test invocation's flags are not the bazel build invocation's with ci.yaml's test flags"
 fi
-# CI's runner has 4 CPUs, so Bazel runs at most 4 tests at once there; the build service's larger pod
-# runs one per CPU, and tests that start servers and browsers then starve each other past their
-# bounds. ROUTE_LOCAL_TEST_JOBS adds --local_test_jobs to the test command alone.
+# More concurrent server/browser tests can starve each other past their existing bounds.
 if [[ -n ${ROUTE_LOCAL_TEST_JOBS:-} ]]; then
 	[[ $ROUTE_LOCAL_TEST_JOBS =~ ^[1-9][0-9]*$ ]] || refuse "ROUTE_LOCAL_TEST_JOBS is '$ROUTE_LOCAL_TEST_JOBS', not a positive whole number" 64
 	printf -- '--local_test_jobs=%s\n' "$ROUTE_LOCAL_TEST_JOBS" >>"$input/flags-test.txt"
@@ -243,8 +303,8 @@ sed 's/^/  /' "$input/flags-build.txt"
 printf 'flags-test.txt:\n'
 sed 's/^/  /' "$input/flags-test.txt"
 
-cp "$here/job.sh" "$input/job.sh" || exit 2
-members=(job.sh patterns-build.txt patterns-test.txt flags-build.txt flags-test.txt)
+cp "$here/job.sh" "$here/checkpoint.py" "$input/" || exit 2
+members=(job.sh checkpoint.py patterns-build.txt patterns-test.txt flags-build.txt flags-test.txt)
 (cd "$input" && sha256sum "${members[@]}" >SHA256SUMS) || exit 2
 tarball=$work/route-input.tar.gz
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C "$input" -cf - "${members[@]}" SHA256SUMS |
@@ -265,8 +325,8 @@ stored_sha256=$(gcloud storage cat "$url#$generation" | sha256sum | cut -d' ' -f
 printf 'input: %s generation %s, %s bytes, sha256 %s\n' "$url" "$generation" "$stored_bytes" "$stored_sha256"
 
 log=$here/remote-ci-step-$head12${dry:+-dry-run}.log
-# shellcheck disable=SC2016 # RT_INPUTS is the pod's
-sh_command='tar -xzf "$RT_INPUTS/route" -C "$RT_INPUTS" && bash "$RT_INPUTS/job.sh" '$head
+# shellcheck disable=SC2016
+sh_command='tar -xzf "$RT_INPUTS/route" -C "$RT_INPUTS" && bash "$RT_INPUTS/job.sh" '$head' route='$object'#'$generation'@'$sha256
 bash "$runner" "${dry[@]}" \
 	--ref "$head" --input "route=$object#$generation@$sha256" \
 	--class build-nosandbox --one-shot --request-limits \

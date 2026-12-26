@@ -1,21 +1,10 @@
 #!/usr/bin/env bash
-# The build-service half of route.sh. legion-remote-test --sh runs it at the repository root of HEAD,
-# from the input that route.sh staged:
-#
-#   job.sh HEAD
-#
-# It sets Bazel up as the ci job of HEAD's ci.yaml does before its "Build and test" step, with
-# HEAD's own scripts: setup-bazel's Bazel, home rc, host go and sandbox rc (where the pod gives
-# unprivileged user namespaces), the change base staged, the isolated test Docker, and CI and
-# GITHUB_ACTIONS as GitHub's runner sets them. Then it runs the step's bazel build over the whole
-# selection and its bazel test over the labels CI left without a result, with the step's flags.
-# /work/out holds build.json, bep.json, each step's log, the failed tests' logs and summary.txt,
-# which names each fact of the environment beside the results.
-# Exit: the bazel build's where it failed, else the bazel test's, with 4 (no eligible test) as 0.
 set -uo pipefail
 export LC_ALL=C
 
-head=${1:?usage: job.sh HEAD}
+head=${1:?usage: job.sh HEAD INPUT_PIN}
+input_pin=${2:?usage: job.sh HEAD INPUT_PIN}
+actual_head=
 in=$(dirname "$(realpath "${BASH_SOURCE[0]}")") || exit 2
 out=/work/out
 work=/work/tmp/ci-step
@@ -39,7 +28,13 @@ step() {
 	tail -n 40 "$out/$step_name.log"
 	return "$rc"
 }
-# apply_env FILE: export each NAME=VALUE line, as GitHub's runner takes a step's GITHUB_ENV lines.
+checkpoint() {
+	local checkpoint_name=$1 raw_rc=$2 rc
+	python3 "$in/checkpoint.py" "$checkpoint_name" "$raw_rc" "$actual_head" "$head" "$input_pin" "$in" "$out"
+	rc=$?
+	printf '%s\t%d\t%s\n' "$checkpoint_name" "$rc" "$(date -u +%FT%TZ)" >>"$out/checkpoints.tsv"
+	fact "checkpoint $checkpoint_name: exit $rc; raw $checkpoint_name exit $raw_rc unchanged; details in checkpoints/$checkpoint_name"
+}
 apply_env() {
 	local line
 	while IFS= read -r line; do
@@ -54,9 +49,15 @@ events() {
 summarize() {
 	local status label
 	{
-		printf 'ci-step route of %s\n' "$head"
-		printf 'bazel build: exit %s; bazel test: exit %s (4, no eligible test, counts as 0); job exit: %s\n' \
-			"$build_rc" "$test_rc" "${job_rc:-none}"
+		if [[ ${analysis_only:-0} == 1 ]]; then
+			printf 'one-label setup/analysis diagnostic of %s\n' "$head"
+			printf 'bounded setup/analysis command: exit %s; Bazel analysis command: exit %s; no target action or test verdict; job exit: %s\n' \
+				"$build_rc" "$(cat "$out/analysis-command.exit" 2>/dev/null || echo 'not observed')" "${job_rc:-none}"
+		else
+			printf 'ci-step route of %s\n' "$head"
+			printf 'bazel build: exit %s; bazel test: exit %s (4, no eligible test, counts as 0); job exit: %s\n' \
+				"$build_rc" "$test_rc" "${job_rc:-none}"
+		fi
 		printf '\nenvironment:\n'
 		((${#facts[@]} == 0)) || printf '  - %s\n' "${facts[@]}"
 		printf '  - CPUs (nproc): %s; memory limit (cgroup memory.max): %s\n' \
@@ -72,10 +73,16 @@ summarize() {
 				(.aborted | to_entries[] | "  aborted \(.key): \(.value)"),
 				(.failed[] | "  failed: \(.)")' "$work/build.read.json"
 		else
-			printf '  no build event file\n'
+			if [[ ${analysis_only:-0} == 1 ]]; then
+				printf '  no parsed build summary; inspect unchanged build.json if present and build-summary.log\n'
+			else
+				printf '  no build event file\n'
+			fi
 		fi
 		printf '\ntests (bep.json):\n'
-		if [[ -s $work/bep.read.json ]]; then
+		if [[ ${analysis_only:-0} == 1 ]]; then
+			printf '  no test command was invoked by this diagnostic\n'
+		elif [[ -s $work/bep.read.json ]]; then
 			jq -r 'def n($s; f): [$s[] | select(f)] | length;
 				[.summaries | to_entries[] | .value] as $s
 				| "  \($s | length) labels with a summary: passed \(n($s; . == "PASSED")), failed \(n($s; IN("PASSED", "FLAKY", "NO_STATUS") | not)), flaky \(n($s; . == "FLAKY")), no-status \(n($s; . == "NO_STATUS"))",
@@ -104,17 +111,14 @@ step sums bash -c 'cd "$1" && sha256sum --strict -c SHA256SUMS' _ "$in" || stop 
 mapfile -t flags_build <"$in/flags-build.txt"
 mapfile -t flags_test <"$in/flags-test.txt"
 identity() {
-	local at commit
-	at=$(git rev-parse HEAD) || return 1
+	local commit
+	actual_head=$(git rev-parse HEAD) || return 1
 	commit=$(sed -n 's/^--build_metadata=COMMIT_SHA=//p' "$in/flags-build.txt")
-	printf 'checkout at %s; flags-build.txt names COMMIT_SHA %s\n' "$at" "$commit"
-	[[ $at == "$head" && $commit == "$head" ]]
+	printf 'checkout at %s; flags-build.txt names COMMIT_SHA %s\n' "$actual_head" "$commit"
+	[[ $actual_head == "$head" && $commit == "$head" ]]
 }
 step identity identity || stop "the checkout or the flags are not at $head" 2
 
-# The Bazel of the rows bazelisk and bazel of the head's .github/ci-tools.yaml, each held to its
-# digest, with Bazel in bazelisk's cache as .github/actions/setup-bazel lays it out, so bazelisk
-# downloads nothing.
 export BAZELISK_HOME=$work/bazelisk PATH=$work/bin:$PATH
 row() {
 	awk -v want="$1" '/^  - name: / { name = $3; next }
@@ -223,8 +227,10 @@ run_build() { bazel build "${flags_build[@]}" --target_pattern_file="$in/pattern
 run_test() { bazel test "${flags_test[@]}" --target_pattern_file="$in/patterns-test.txt" --build_event_json_file="$out/bep.json"; }
 step build run_build
 build_rc=$?
+checkpoint build "$build_rc"
 step test run_test
 test_rc=$?
+checkpoint test "$test_rc"
 [[ -z $docker_settings ]] || step test-docker-stop bash bazel/tools/test-docker.sh stop
 step shutdown bazel shutdown
 
@@ -254,7 +260,6 @@ if [[ -f $out/bep.json ]]; then
 			| [$i.label, ($i.run // 1), ($i.shard // 1), ($i.attempt // 1), .name, (.uri | ltrimstr("file://"))]]
 		  else . end
 	)' >"$work/bep.read.json" || fact "bep.json could not be read"
-	# The failed attempts' test.log and test.xml, laid out as CI's Collect step lays out failed-tests.
 	while IFS=$'\t' read -r label run shard attempt name path; do
 		rel=${label#@@}
 		rel=${rel#//}
