@@ -3,6 +3,7 @@ package testwait
 import (
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -108,5 +109,96 @@ func TestByOuterDeadlineTakesTheSoonerOfTheTwo(t *testing.T) {
 	}
 	if _, bounded := ByOuterDeadline(time.Time{}, false); bounded {
 		t.Fatal("ByOuterDeadline with no flag deadline and no outer deadline is bounded; want none")
+	}
+}
+
+func TestWatchdogEndIsLegionStacksAtWhichMovesNoBound(t *testing.T) {
+	stacksAt, outer := time.Unix(1766246400, 0), time.Unix(1766246460, 0)
+	for _, tc := range []struct {
+		name         string
+		stacksAt     string
+		deadlineEnd  string
+		wantEnd      time.Time
+		wantOuter    time.Time
+		wantVariable string
+	}{
+		{
+			name:         "stacks time takes precedence",
+			stacksAt:     strconv.FormatInt(stacksAt.Unix(), 10),
+			deadlineEnd:  strconv.FormatInt(outer.Unix(), 10),
+			wantEnd:      stacksAt,
+			wantOuter:    outer,
+			wantVariable: stacksAtVariable,
+		},
+		{
+			name:         "stacks time alone moves no bound",
+			stacksAt:     strconv.FormatInt(stacksAt.Unix(), 10),
+			wantEnd:      stacksAt,
+			wantVariable: stacksAtVariable,
+		},
+		{
+			name:         "outer deadline alone arms the watchdog",
+			deadlineEnd:  strconv.FormatInt(outer.Unix(), 10),
+			wantEnd:      outer,
+			wantOuter:    outer,
+			wantVariable: deadlineEndVariable,
+		},
+		{name: "neither variable arms a watchdog"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for variable, value := range map[string]string{
+				stacksAtVariable:    tc.stacksAt,
+				deadlineEndVariable: tc.deadlineEnd,
+			} {
+				t.Setenv(variable, value)
+				if value == "" {
+					if err := os.Unsetenv(variable); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if end, set := watchdogEnd(); set != !tc.wantEnd.IsZero() || !end.Equal(tc.wantEnd) {
+				t.Fatalf("watchdogEnd() = %s, %t; want %s", end, set, tc.wantEnd)
+			}
+			if end, set := OuterDeadline(); set != !tc.wantOuter.IsZero() || !end.Equal(tc.wantOuter) {
+				t.Fatalf("OuterDeadline() = %s, %t; want %s", end, set, tc.wantOuter)
+			}
+			if tc.wantEnd.IsZero() {
+				return
+			}
+			log, err := os.CreateTemp(t.TempDir(), "watchdog")
+			if err != nil {
+				t.Fatal(err)
+			}
+			func() {
+				original := os.Stderr
+				os.Stderr = log
+				defer func() { os.Stderr = original }()
+				printStacksPastTheBudget()
+			}()
+			if err := log.Close(); err != nil {
+				t.Fatal(err)
+			}
+			output, err := os.ReadFile(log.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			header := strings.SplitN(string(output), "\n", 2)[0]
+			if !strings.Contains(header, tc.wantVariable) {
+				t.Fatalf("watchdog header %q does not name %s", header, tc.wantVariable)
+			}
+			if tc.wantVariable == stacksAtVariable && strings.Contains(header, deadlineEndVariable) {
+				t.Fatalf("watchdog header %q names %s when it was not the arming variable", header, deadlineEndVariable)
+			}
+			if tc.wantVariable == stacksAtVariable && strings.Contains(header, "outside go test's alarm") {
+				t.Fatalf("watchdog-only header %q incorrectly excludes a running m.Run", header)
+			}
+			if tc.wantVariable == deadlineEndVariable && !strings.Contains(header, "outside go test's alarm") {
+				t.Fatalf("outer-deadline header %q lost the setup/teardown explanation", header)
+			}
+			if !strings.Contains(string(output), "\ngoroutine ") {
+				t.Fatalf("watchdog printed no goroutine stack: %s", output)
+			}
+		})
 	}
 }
