@@ -298,8 +298,10 @@ test("a thread omitted by a complete non-atomic refetch keeps its original Reply
   let firstRefetch = true;
   let laterRead = true;
   let finalRefetch = true;
+  let interceptedPage: Page | undefined;
   try {
     const page = await context.newPage();
+    interceptedPage = page;
     const traffic = watchTraffic(page);
     page.on("websocket", (socket) =>
       socket.on("framereceived", (event) => frames.push(String(event.payload)))
@@ -415,7 +417,11 @@ test("a thread omitted by a complete non-atomic refetch keeps its original Reply
     releaseLaterRead.resolve();
     releaseFinal.resolve();
     releaseOwed.resolve();
-    await context.close();
+    try {
+      await interceptedPage?.unrouteAll({ behavior: "wait" });
+    } finally {
+      await context.close();
+    }
   }
 });
 
