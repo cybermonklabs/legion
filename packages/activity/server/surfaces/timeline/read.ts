@@ -693,21 +693,21 @@ export class TimelineRead {
     );
   }
 
-  checkSession(issue: string, host: string, sessionId: string): void {
-    if (
-      this.all(
-        `SELECT 1 FROM (${this.members(
-          `${this.memberKey} = $issue AND host = $host AND session_id = $sessionId`
-        )}) WHERE ${inWindow}`,
-        { issue, host, sessionId }
-      ).length === 0
-    ) {
+  checkSession(issue: string, host: string, sessionId: string): string | null {
+    const [member] = this.all<{ role: string | null }>(
+      `SELECT role FROM (${this.members(
+        `${this.memberKey} = $issue AND host = $host AND session_id = $sessionId`
+      )}) WHERE ${inWindow} LIMIT 1`,
+      { issue, host, sessionId }
+    );
+    if (!member) {
       throw new HttpError(
         404,
         "session_not_in_scope",
         "The session is not in this row and window."
       );
     }
+    return member.role;
   }
 
   markers(

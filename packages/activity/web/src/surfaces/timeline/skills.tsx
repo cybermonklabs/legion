@@ -33,6 +33,7 @@ const reasons: Record<NonNullable<SkillRead["reason"]>, string> = {
   "async-completion-unproven":
     "The result shows the command started. Its completion is unverified.",
   "shell-output-unverified": "The transcript has no usable shell output for this read.",
+  "partial-read": "The tool returned selected lines. The full guide was not verified.",
   "tool-error": "The read tool reported an error.",
   "nonzero-exit": "The shell reader exited with an error.",
 };
@@ -151,13 +152,21 @@ export function SkillsPanel({
     <div className="space-y-4">
       <p className="ins-note">Evidence for this session tree and the selected time window.</p>
       {!treeObserved && (
-        <p className="ins-note">
-          Unknown subagents. The store did not return this session’s tree metadata.
-        </p>
+        <p className="ins-note">Subagent links are unavailable for this session.</p>
       )}
       {sessions.map(
-        ({ sessionId, parentSession, role, workerRole, depth, callsObserved, reads, offered }) => {
-          const unread = unmatchedSkillOffers(offered ?? [], reads);
+        ({
+          sessionId,
+          parentSession,
+          role,
+          workerRole,
+          depth,
+          callsObserved,
+          reads,
+          offered,
+          appended,
+        }) => {
+          const unread = unmatchedSkillOffers(offered ?? [], reads, !appended);
           const notObserved = unread[0]?.state === "not_observed";
           const selected = sessionId === session;
           const subagent = !selected || (depth === null ? parentSession !== null : depth > 0);
@@ -170,14 +179,21 @@ export function SkillsPanel({
             <section key={sessionId} className="space-y-1">
               <h3 className="font-semibold">
                 {sessionLabel}
-                {selected && subagent ? " (selected)" : ""} · {role ?? workerRole ?? "Role unknown"}
+                {selected && subagent ? " (selected)" : ""} ·{" "}
+                {(!subagent ? (workerRole ?? role) : (role ?? workerRole)) ?? "Role unknown"}
               </h3>
               <p className="ins-note break-all">{sessionId}</p>
-              {workerRole && role && workerRole !== role && (
+              {subagent && workerRole && role && workerRole !== role && (
                 <p className="ins-note">Worker role {workerRole}</p>
               )}
               {subagent && parentSession && (
                 <p className="ins-note break-all">Parent session {parentSession}</p>
+              )}
+              {appended && (
+                <p className="ins-note">
+                  This transcript grew after the selected generation. Confirmed reads are shown.
+                  Unmatched offers stay unknown until the newer records are included.
+                </p>
               )}
               {reads.length === 0 && (
                 <p>
@@ -222,7 +238,9 @@ export function SkillsPanel({
                   <summary>
                     {notObserved
                       ? "Not observed · offered with no recorded read"
-                      : "Unknown · offered with no successful read to compare"}{" "}
+                      : appended
+                        ? "Unknown · transcript grew after this generation"
+                        : "Unknown · offered with no successful read to compare"}{" "}
                     ({unread.length})
                   </summary>
                   <ul>
@@ -240,7 +258,12 @@ export function SkillsPanel({
                       {read.name}
                     </p>
                     <p className="ins-note break-all">
-                      <code>{read.file ?? `skill://${read.name}`}</code>
+                      <code>
+                        {read.file ??
+                          (read.method === "skill-uri"
+                            ? `skill://${read.name}`
+                            : "File path unverified")}
+                      </code>
                     </p>
                     {read.reason && <p>{reasons[read.reason]}</p>}
                     <time className="ins-note" dateTime={read.at}>

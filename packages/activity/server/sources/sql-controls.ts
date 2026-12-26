@@ -158,7 +158,7 @@ const tables: Record<string, string> = {
 // Restrict the SQL passed to the read-only store to local expressions over inline rows.
 const localFunctions = new Set(
   `and any argmax argmaxif argmaxornull arraydistinct arrayexists arrayfilter arrayfirst arrayjoin arraymap arraymax arraymin arraypushback arrayzip
-   as assumenotnull cast char coalesce concat count countif distinct empty extract from greatest
+   as assumenotnull cast char coalesce concat count countif distinct empty extract extractall from greatest
    fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in isnull join jsonextract jsonextractstring
    least length match max maxornull min minornull multiif not nullif on or over position qualify row_number select sha256 startswith substring substringutf8
    sum todatetime64 toint64 tojsonstring tonullable tostartofminute tostring touint8 touint64 touint64ornull tounixtimestamp64milli tuple
@@ -502,11 +502,40 @@ if (import.meta.main) {
     ["uncaptured", "cat skills/{a,b}/SKILL.md", 20, false, 5],
     ["clean", "cat skills/clean/SKILL.md", 20, false, 6],
     ["unknown-line", "cat skills/missing/SKILL.md", 20, false, null],
+    ["native-list", JSON.stringify({ path: "skill://a;skill://b;skill://c" }), 20, false, 8],
+    [
+      "native-reference",
+      JSON.stringify({ path: "skill://other/references/review/SKILL.md;skill://review" }),
+      20,
+      false,
+      9,
+    ],
+    [
+      "native-spaced-path",
+      JSON.stringify({ path: "repo with spaces/skills/a/SKILL.md;skills/b/SKILL.md" }),
+      20,
+      false,
+      10,
+    ],
+    [
+      "native-encoded-reference",
+      JSON.stringify({ path: "skill://other/%72eferences/review/SKILL.md;skill://review" }),
+      20,
+      false,
+      11,
+    ],
+    [
+      "native-encoded-and-main",
+      JSON.stringify({ path: "skill://other/references%2F./review/%53KILL.md;skill://review" }),
+      20,
+      false,
+      12,
+    ],
   ] as const;
   const callValues = `values(${quote(evidenceFields)},${evidenceCalls
     .map(
       ([id, command, end, background, line]) =>
-        `('${h}','${s}','${id}','fixture.jsonl','exec_command',${quote(command)},${time(10)},${time(end)},false,0,${background},${line ?? "NULL"},1,1)`
+        `('${h}','${s}','${id}','fixture.jsonl','${id.startsWith("native-") ? "read" : "exec_command"}',${quote(command)},${time(10)},${time(end)},false,0,${background},${line ?? "NULL"},1,1)`
     )
     .join(",")})`;
   const resultValues = `values('host String, session_id String, tool_call_id Nullable(String), raw_file String, raw_line Int64, ts Nullable(DateTime64(3)), kind String, text String, batch Int32',
@@ -518,7 +547,12 @@ if (import.meta.main) {
     ('${h}','${s}','uncaptured','other-file.jsonl',5,${time(20)},'tool_result','# Wrong file',1),
     ('${h}','${s}','uncaptured','fixture.jsonl',12,${time(20)},'tool_result','# Wrong line',1),
     ('${h}','${s}','clean','fixture.jsonl',6,${time(20)},'tool_result',${quote("# Skill\nExample: Error: ENOENT: no such file or directory")},1),
-    ('${h}','${s}','unknown-line','fixture.jsonl',7,${time(20)},'tool_result','Error: ENOENT: no such file or directory',1))`;
+    ('${h}','${s}','unknown-line','fixture.jsonl',7,${time(20)},'tool_result','Error: ENOENT: no such file or directory',1),
+    ('${h}','${s}','native-list','fixture.jsonl',8,${time(20)},'tool_result',${quote("Note: interpreted as 3 paths: skill://a, skill://b, skill://c\n\n[Skill file: /skills/a/SKILL.md]\n# First guide\n\n[Could not read skill://b: No such file or directory]")},1),
+    ('${h}','${s}','native-reference','fixture.jsonl',9,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: skill://other/references/review/SKILL.md, skill://review\n\n[Skill file: /skills/other/references/review/SKILL.md]\n[remaining result truncated]")},1),
+    ('${h}','${s}','native-spaced-path','fixture.jsonl',10,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: repo with spaces/skills/a/SKILL.md, skills/b/SKILL.md\n\n[spaces/skills/a/SKILL.md#ABCD]\nWrong file\n\n[skills/b/SKILL.md#BCDE]\nSecond")},1),
+    ('${h}','${s}','native-encoded-reference','fixture.jsonl',11,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: skill://other/%72eferences/review/SKILL.md, skill://review\n\n[Skill file: /skills/other/references/review/SKILL.md]\n[remaining result truncated]")},1),
+    ('${h}','${s}','native-encoded-and-main','fixture.jsonl',12,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: skill://other/references%2F./review/%53KILL.md, skill://review\n\n[Skill file: /skills/other/references/review/SKILL.md]\nReference\n\n[Skill file: /skills/review/SKILL.md]\nGuide")},1))`;
   const evidenceRows = readClickHouse(
     tq,
     fixtureQuery(
@@ -548,7 +582,21 @@ if (import.meta.main) {
   assert.equal(evidenceRows.length, 1);
   const evidenceStates = Object.fromEntries(
     evidenceRows[0].candidates.map(
-      ([id, _at, tool, command, ended, is_error, exit_code, isAsync, resultAt, resultKind]: [
+      ([
+        id,
+        _at,
+        tool,
+        command,
+        ended,
+        is_error,
+        exit_code,
+        isAsync,
+        resultAt,
+        resultKind,
+        loaded,
+        failed,
+        listHash,
+      ]: [
         string,
         string,
         string,
@@ -559,6 +607,9 @@ if (import.meta.main) {
         boolean | null,
         string | null,
         "output" | "file-error" | "launch" | null,
+        string[],
+        string[],
+        string,
       ]) => [
         id,
         parseSkillLoads({
@@ -570,6 +621,7 @@ if (import.meta.main) {
           isAsync,
           resultAt: resultAt === null ? null : Number(resultAt),
           resultKind,
+          ...(listHash ? { members: { listHash, loaded, failed } } : {}),
         }).map(({ state }) => state),
       ]
     )
@@ -582,6 +634,11 @@ if (import.meta.main) {
     uncaptured: ["unknown", "unknown"],
     clean: ["loaded"],
     "unknown-line": ["failed"],
+    "native-list": ["loaded", "failed", "unknown"],
+    "native-reference": ["unknown"],
+    "native-spaced-path": ["unknown", "loaded"],
+    "native-encoded-reference": ["unknown"],
+    "native-encoded-and-main": ["loaded"],
   });
   assert(!JSON.stringify(evidenceRows).includes("No such file or directory"));
   console.log(

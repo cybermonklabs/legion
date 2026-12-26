@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { StoreReader } from "../../sources/store";
+import { StoreResponseError } from "../../sources/store";
 import { readSessionSkills, skillCallsQuery, skillTreeQuery } from "./skills";
 
 const start = Date.parse("2025-01-01T00:00:00Z");
@@ -43,7 +44,7 @@ const store: StoreReader = async function* (sql, params, decode) {
     return;
   }
   expect(sql).toBe(skillCallsQuery);
-  expect(params.sessions).toEqual(["worker", "child", "historical-child"]);
+  expect(params.sessions).toEqual(["worker", "child"]);
   yield decode({
     sessionId: "child",
     callsObserved: "1",
@@ -161,5 +162,56 @@ test("keeps confirmed worker reads when a subagent changes after the cut", async
     callsObserved: null,
     reads: [],
     offered: null,
+  });
+});
+
+test("a transcript append preserves committed reads and marks the coverage partial", async () => {
+  const appended: StoreReader = async function* (sql, params, decode, signal) {
+    yield* store(sql, params, decode, signal);
+    if (sql === skillCallsQuery) {
+      yield decode({
+        sessionId: "worker",
+        changed: 0,
+        appended: 1,
+        callsObserved: 0,
+        candidates: [],
+        payload: null,
+      });
+    }
+  };
+  const { sessions } = await readSessionSkills(appended, target, new AbortController().signal);
+  expect(sessions[0]).toMatchObject({
+    callsObserved: 2,
+    appended: true,
+    reads: [{ state: "loaded" }],
+  });
+});
+
+test("a missing transcript tree retains the Timeline's selected role", async () => {
+  const noTree: StoreReader = async function* (sql, _params, decode) {
+    if (sql === skillCallsQuery) {
+      yield decode({
+        sessionId: "worker",
+        callsObserved: 1,
+        candidates: [],
+        changed: 0,
+        payload: null,
+      });
+    }
+  };
+  const selection = { ...target, selectedRole: "tester" };
+  const result = await readSessionSkills(noTree, selection, new AbortController().signal);
+  expect(result.sessions[0]).toMatchObject({ sessionId: "worker", workerRole: "tester" });
+});
+
+test("ClickHouse timeout leaves a specific recoverable error for the tab", async () => {
+  const timeout: StoreReader = () => {
+    throw new StoreResponseError(408, 159);
+  };
+  await expect(
+    readSessionSkills(timeout, target, new AbortController().signal)
+  ).rejects.toMatchObject({
+    status: 503,
+    code: "skills_timeout",
   });
 });

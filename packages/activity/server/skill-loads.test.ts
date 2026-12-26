@@ -1,7 +1,14 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { parseSkillLoads, parseSkillOffers, type SkillToolCall } from "./skill-loads";
 import fixtures from "./skill-loads.fixtures.json";
 import offerFixtures from "./skill-offers.fixtures.json";
+
+const listed = (...paths: string[]) =>
+  createHash("sha256")
+    .update(`${paths.length} paths: ${paths.join(", ")}`)
+    .digest("hex")
+    .toUpperCase();
 
 for (const { name, row, expected } of fixtures) {
   test(name, () => {
@@ -102,4 +109,99 @@ test("a file error contradicts success for an entire shell bundle", () => {
       resultKind: "file-error",
     }).map(({ state }) => state)
   ).toEqual(["unknown", "unknown"]);
+});
+
+test("attributes a mixed native read list to its own result headers and failure lines", () => {
+  const call = {
+    ...catCall,
+    tool: "read",
+    command: '{"path":"skill://a; skill://b; skill://c"}',
+    resultKind: "output" as const,
+    members: {
+      listHash: listed("skill://a", "skill://b", "skill://c"),
+      loaded: ["Skill file: /skills/a/SKILL.md"],
+      failed: ["skill://b"],
+    },
+  };
+  expect(parseSkillLoads(call).map(({ name, state }) => [name, state])).toEqual([
+    ["a", "loaded"],
+    ["b", "failed"],
+    ["c", "unknown"],
+  ]);
+});
+
+test("a successful outer flag with no captured members does not certify a read list", () => {
+  expect(
+    parseSkillLoads({ ...catCall, tool: "read", command: '{"path":"skill://a;skill://b"}' }).map(
+      ({ state }) => state
+    )
+  ).toEqual(["unknown", "unknown"]);
+});
+
+test("a successful line selection is recorded as a partial read", () => {
+  expect(
+    parseSkillLoads({ ...catCall, tool: "read", command: '{"path":"skill://guide:1-5"}' })[0]
+  ).toMatchObject({ name: "guide", state: "unknown", reason: "partial-read" });
+});
+
+test.each([", ", "\n", " "])("reads local path lists with delimiter %j", (delimiter) => {
+  const path = `skills/alpha/SKILL.md:1-2,5-6${delimiter}skills/beta/SKILL.md`;
+  const call = {
+    ...catCall,
+    tool: "read",
+    command: JSON.stringify({ path }),
+    members: {
+      listHash: listed("skills/alpha/SKILL.md:1-2,5-6", "skills/beta/SKILL.md"),
+      loaded: ["skills/alpha/SKILL.md", "skills/beta/SKILL.md"],
+      failed: [],
+    },
+  };
+  expect(parseSkillLoads(call).map(({ name, state, reason }) => [name, state, reason])).toEqual([
+    ["alpha", "unknown", "partial-read"],
+    ["beta", "loaded", null],
+  ]);
+});
+
+test("conflicting evidence for one guide stays unknown", () => {
+  const call = {
+    ...catCall,
+    tool: "read",
+    command: '{"path":"skill://a;skill://b"}',
+    members: {
+      listHash: listed("skill://a", "skill://b"),
+      loaded: ["Skill file: /skills/a/SKILL.md", "Skill file: /skills/b/SKILL.md"],
+      failed: ["skill://a"],
+    },
+  };
+  expect(parseSkillLoads(call).map(({ name, state }) => [name, state])).toEqual([
+    ["a", "unknown"],
+    ["b", "loaded"],
+  ]);
+});
+
+test("a member header cannot certify success when the outer result is missing", () => {
+  const call = {
+    ...catCall,
+    tool: "read",
+    command: '{"path":"skill://a;skill://b"}',
+    is_error: null,
+    members: {
+      listHash: listed("skill://a", "skill://b"),
+      loaded: ["Skill file: /skills/a/SKILL.md"],
+      failed: [],
+    },
+  };
+  expect(parseSkillLoads(call).map(({ state }) => state)).toEqual(["unknown", "unknown"]);
+});
+
+test("a local guide list without a receipt has unknown outcomes", () => {
+  const call = {
+    ...catCall,
+    tool: "read",
+    command: '{"path":"skills/a/SKILL.md; skills/b/SKILL.md"}',
+  };
+  expect(parseSkillLoads(call).map(({ name, state }) => [name, state])).toEqual([
+    ["a", "unknown"],
+    ["b", "unknown"],
+  ]);
 });

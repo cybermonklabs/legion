@@ -1,10 +1,16 @@
 import { z } from "zod";
 import { type SessionSkills, workflowSkillSessionSchema } from "../../../shared/skills";
+import { HttpError } from "../../http";
 import { iso } from "../../selection";
 import { parseSkillLoads, parseSkillOffers } from "../../skill-loads";
-import { TranscriptObservationError } from "../../sources";
 import { latestVisibleSessions } from "../../sources/queries";
-import type { StoreReader } from "../../sources/store";
+import {
+  isRecoveryReadFailure,
+  operatorCause,
+  type Params,
+  type StoreReader,
+  StoreResponseError,
+} from "../../sources/store";
 
 const observed = "fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')";
 const upper = "fromUnixTimestamp64Milli({to:Int64}, 'UTC')";
@@ -12,7 +18,8 @@ const lower = "fromUnixTimestamp64Milli({from:Int64}, 'UTC')";
 const onHost = "host = {host:String}";
 const sessionMetadata = latestVisibleSessions(
   ["parent_session", "role", "started_at", "ended_at"],
-  onHost,
+  `${onHost} AND (session_id = {session:String} OR session_id IN (SELECT session_id FROM links)
+    OR (started_at < ${upper} AND (ended_at IS NULL OR ended_at >= ${lower})))`,
   onHost
 );
 
@@ -27,7 +34,7 @@ export const skillTreeQuery = `WITH RECURSIVE links AS (
   SELECT s.session_id AS session_id, coalesce(nullIf(s.parent_session, ''), l.parent_session) AS parent_session,
     coalesce(nullIf(s.role, ''), l.role) AS role, l.worker_role AS worker_role,
     l.issue_depth AS issue_depth,
-    toUInt8(ifNull(coalesce(s.ended_at, s.started_at) >= ${lower}, false)) AS in_window
+    toUInt8(ifNull(s.ended_at >= ${lower}, true)) AS in_window
   FROM (${sessionMetadata}) AS s
   LEFT JOIN links AS l ON s.session_id = l.session_id
   WHERE s.started_at IS NULL OR s.started_at < ${upper}
@@ -71,19 +78,50 @@ ORDER BY sessionId, host LIMIT {limit:UInt32}`;
 
 export function readWorkflowSkillSessions(
   store: StoreReader,
-  selection: SkillSelection,
+  selection: Omit<SkillSelection, "selectedRole">,
   limit: number,
   signal: AbortSignal
 ) {
   return Array.fromAsync(
-    store(
+    readSkillRows(
+      store,
       workflowSkillSessionsQuery,
       { ...selection, limit },
       workflowSkillSessionSchema.parse,
       signal,
-      3
+      "workflow sessions"
     )
   );
+}
+
+async function* readSkillRows<T>(
+  store: StoreReader,
+  sql: string,
+  params: Params,
+  decode: (raw: unknown) => T,
+  signal: AbortSignal,
+  phase: string
+) {
+  try {
+    yield* store(sql, params, decode, signal, 3);
+  } catch (error) {
+    if (error instanceof StoreResponseError) {
+      console.error("Activity skills store read failed", phase, operatorCause(error));
+      if (error.clickHouseCode === 159)
+        throw new HttpError(
+          503,
+          "skills_timeout",
+          "The transcript store timed out reading skill evidence. Try again or narrow the time window."
+        );
+    }
+    if (isRecoveryReadFailure(error))
+      throw new HttpError(
+        503,
+        "skills_unavailable",
+        "The transcript store could not finish reading skill evidence. Try again or narrow the time window."
+      );
+    throw error;
+  }
 }
 
 const sessionScope = "host = {host:String} AND session_id IN {sessions:Array(String)}";
@@ -104,8 +142,9 @@ export const skillCallsQuery = `WITH
     SELECT session_id, batch FROM transcripts.calls WHERE ${callScope}
   ),
   call_counts AS (
-    SELECT session_id, count() AS callsObserved
-    FROM current_calls WHERE batch IN (SELECT batch FROM committed) GROUP BY session_id
+    SELECT session_id, countIf(batch IN (SELECT batch FROM committed)) AS callsObserved,
+      toUInt8(countIf(batch NOT IN (SELECT batch FROM committed)) > 0) AS appended
+    FROM current_calls GROUP BY session_id
   ),
   candidate_keys AS (
     SELECT session_id, host, call_id FROM transcripts.tool_calls
@@ -136,11 +175,18 @@ export const skillCallsQuery = `WITH
           OR match(m.text, '(?mi)^[[:space:]]*(/bin/|/usr/bin/)?cat: [^\\r\\n]+: (no such file or directory|permission denied|is a directory)'),
           'file-error',
         match(m.text, '(?i)^[[:space:]]*backgrounded as job '), 'launch',
-        match(m.text, '[^[:space:]]'), 'output', NULL))), m.batch) AS receipt
+        match(m.text, '[^[:space:]]'), 'output', NULL)),
+        if(startsWith(m.text, 'Note: interpreted as '),
+          extractAll(m.text, '(?m)^\\[((?:Skill file: )?(?:[^\\r\\n\\]]*/)?[A-Za-z0-9_.-]+/SKILL[.]md)(?:#[0-9A-Fa-f]+)?\\][[:blank:]]*$'), []),
+        if(startsWith(m.text, 'Note: interpreted as '),
+          extractAll(m.text, '(?m)^\\[Could not read ([A-Za-z0-9_./,:+~ -]+?): '), []),
+        if(startsWith(m.text, 'Note: interpreted as '),
+          hex(SHA256(extract(m.text, '(?s)^Note: interpreted as ([0-9]+ paths: .*?)(?:\\r?\\n\\r?\\n|$)'))), '')
+      ), m.batch) AS receipt
     FROM transcripts.messages AS m
     LEFT ANY JOIN file_resets USING (host, session_id, raw_file)
     WHERE m.host = {host:String} AND m.session_id IN {sessions:Array(String)}
-      AND m.kind = 'tool_result'
+      AND m.kind = 'tool_result' AND (m.ts IS NULL OR m.ts >= ${lower})
       AND (m.session_id, m.host, m.tool_call_id) IN (SELECT session_id, host, call_id FROM candidate_keys)
       AND m.batch IN (SELECT batch FROM committed) AND m.batch >= ifNull(reset_batch, 0)
     GROUP BY m.session_id, m.tool_call_id, m.raw_file, m.raw_line
@@ -153,7 +199,7 @@ export const skillCallsQuery = `WITH
     SELECT session_id,
       groupArray((call_id, toUnixTimestamp64Milli(assumeNotNull(at)), reader, arguments,
         toUnixTimestamp64Milli(outcome.1), outcome.2, outcome.3, outcome.4,
-        receipt.2.1, receipt.2.2)) AS candidates
+        receipt.2.1, receipt.2.2, receipt.2.3, receipt.2.4, receipt.2.5)) AS candidates
     FROM (
       SELECT c.session_id AS session_id, c.call_id AS call_id, c.at AS at,
         c.reader AS reader, c.arguments AS arguments, c.outcome AS outcome,
@@ -166,10 +212,10 @@ export const skillCallsQuery = `WITH
 SELECT if(empty(counts.session_id), reads.session_id, counts.session_id) AS sessionId,
   greatest(counts.callsObserved, length(reads.candidates)) AS callsObserved,
   reads.candidates AS candidates, toUInt8(0) AS changed,
-  CAST(NULL AS Nullable(String)) AS payload
+  CAST(NULL AS Nullable(String)) AS payload, counts.appended AS appended
 FROM call_counts AS counts FULL JOIN read_candidates AS reads ON counts.session_id = reads.session_id
 UNION ALL
-SELECT session_id, toUInt64(0), [], toUInt8(0), toNullable(payload)
+SELECT session_id, toUInt64(0), [], toUInt8(0), toNullable(payload), toUInt8(0)
 FROM transcripts.system_prompts AS p FINAL
 LEFT ANY JOIN file_resets USING (host, session_id, raw_file)
 WHERE p.host = {host:String} AND p.session_id IN {sessions:Array(String)} AND p.ts < ${upper}
@@ -177,14 +223,8 @@ WHERE p.host = {host:String} AND p.session_id IN {sessions:Array(String)} AND p.
   AND p.batch IN (SELECT batch FROM committed) AND p.batch >= ifNull(reset_batch, 0)
 GROUP BY session_id, payload
 UNION ALL
-SELECT '', toUInt64(0), [], toUInt8(1), NULL
-WHERE (SELECT count() FROM transcripts.load_starts
-       WHERE host = {host:String} AND batch NOT IN (SELECT batch FROM loads)) > 0
-UNION ALL
-SELECT session_id, toUInt64(0), [], toUInt8(1), NULL
+SELECT session_id, toUInt64(0), [], toUInt8(1), NULL, toUInt8(0)
 FROM (
-  SELECT session_id FROM current_calls WHERE batch NOT IN (SELECT batch FROM committed)
-  UNION DISTINCT
   SELECT session_id FROM transcripts.resets FINAL
     WHERE host = {host:String} AND session_id IN {sessions:Array(String)}
       AND ifNull(scope, '') != 'usage' AND batch NOT IN (SELECT batch FROM committed)
@@ -226,10 +266,14 @@ const callGroup = z.object({
       z.boolean().nullable(),
       int.nullable(),
       z.enum(["output", "file-error", "launch"]).nullable(),
+      z.array(z.string()).optional(),
+      z.array(z.string()).optional(),
+      z.string().optional(),
     ])
   ),
   changed: z.union([z.literal(0), z.literal(1)]),
   payload: text,
+  appended: z.union([z.literal(0), z.literal(1)]).optional(),
 });
 
 type SkillSelection = {
@@ -239,6 +283,7 @@ type SkillSelection = {
   from: number;
   to: number;
   observedAt: number;
+  selectedRole?: string | null;
 };
 
 type SkillSections = Pick<SessionSkills, "treeObserved" | "sessions">;
@@ -249,14 +294,19 @@ export async function readSessionSkills(
   selection: SkillSelection,
   signal: AbortSignal
 ): Promise<SkillSections> {
-  const tree = await Array.fromAsync(store(skillTreeQuery, selection, treeRow.parse, signal, 3));
+  const { selectedRole, ...cut } = selection;
+  const tree = await Array.fromAsync(
+    readSkillRows(store, skillTreeQuery, cut, treeRow.parse, signal, "session tree")
+  );
   const treeObserved = tree.length > 0;
+  const root = tree.find((row) => row.sessionId === selection.session);
+  if (root && selectedRole) root.workerRole = selectedRole;
   if (!treeObserved)
     tree.push({
       sessionId: selection.session,
       parentSession: null,
       role: null,
-      workerRole: null,
+      workerRole: selectedRole ?? null,
       depth: null,
       inWindow: 0,
     });
@@ -266,10 +316,22 @@ export async function readSessionSkills(
   >();
   const offered = new Map<string, Set<string>>();
   const changed = new Set<string>();
-  const params = { ...selection, sessions: tree.map(({ sessionId }) => sessionId) };
-  for await (const group of store(skillCallsQuery, params, callGroup.parse, signal, 3)) {
+  const appended = new Set<string>();
+  const sessions = tree.filter(
+    ({ sessionId, inWindow }) => sessionId === selection.session || inWindow
+  );
+  const params = { ...cut, sessions: sessions.map(({ sessionId }) => sessionId) };
+  for await (const group of readSkillRows(
+    store,
+    skillCallsQuery,
+    params,
+    callGroup.parse,
+    signal,
+    "calls and offers"
+  )) {
+    if (group.appended) appended.add(group.sessionId);
+    if (group.appended && group.callsObserved === 0 && group.candidates.length === 0) continue;
     if (group.changed) {
-      if (!group.sessionId) throw new TranscriptObservationError();
       changed.add(group.sessionId);
       continue;
     }
@@ -284,7 +346,21 @@ export async function readSessionSkills(
     const reads = group.candidates
       .sort(([id, at], [otherId, otherAt]) => at - otherAt || id.localeCompare(otherId))
       .flatMap(
-        ([id, at, tool, command, endedAt, is_error, exit_code, isAsync, resultAt, resultKind]) =>
+        ([
+          id,
+          at,
+          tool,
+          command,
+          endedAt,
+          is_error,
+          exit_code,
+          isAsync,
+          resultAt,
+          resultKind,
+          loaded,
+          failed,
+          listHash,
+        ]) =>
           parseSkillLoads({
             tool,
             command,
@@ -294,6 +370,7 @@ export async function readSessionSkills(
             isAsync,
             resultAt,
             resultKind,
+            ...(listHash && loaded && failed ? { members: { listHash, loaded, failed } } : {}),
           }).map((read, index) => ({
             ...read,
             id: `${id}:${index}`,
@@ -304,9 +381,8 @@ export async function readSessionSkills(
   }
   return {
     treeObserved,
-    sessions: tree.flatMap(({ inWindow, ...row }) => {
+    sessions: sessions.flatMap(({ inWindow: _inWindow, ...row }) => {
       const calls = groups.get(row.sessionId);
-      if (!inWindow && row.sessionId !== selection.session && calls === undefined) return [];
       if (changed.has(row.sessionId))
         return [{ ...row, callsObserved: null, reads: [], offered: null }];
       const names = offered.get(row.sessionId);
@@ -315,6 +391,7 @@ export async function readSessionSkills(
           ...row,
           ...(calls ?? { callsObserved: 0, reads: [] }),
           offered: names === undefined ? null : [...names].sort(),
+          ...(appended.has(row.sessionId) ? { appended: true } : {}),
         },
       ];
     }),

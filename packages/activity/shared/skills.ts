@@ -28,6 +28,7 @@ const skillReadSchema = z.discriminatedUnion("state", [
       "reader-not-supported",
       "async-completion-unproven",
       "shell-output-unverified",
+      "partial-read",
     ]),
   }),
 ]);
@@ -40,6 +41,7 @@ const sessionSkillReadsSchema = z.strictObject({
   workerRole: z.string().nullable(),
   depth: z.int().nonnegative().nullable(),
   callsObserved: z.int().nonnegative().nullable(),
+  appended: z.literal(true).optional(),
   reads: z.array(skillReadSchema),
 });
 
@@ -66,10 +68,14 @@ export type SessionSkills = z.infer<typeof sessionSkillsSchema>;
 
 export function unmatchedSkillOffers(
   offered: readonly string[],
-  reads: readonly Pick<SkillRead, "name" | "state">[]
+  reads: readonly Pick<SkillRead, "name" | "state">[],
+  transcriptComplete = true
 ): { name: string; state: "not_observed" | "unknown" }[] {
   const seen = new Set(reads.map(({ name }) => name));
-  const state = reads.some((read) => read.state === "loaded") ? "not_observed" : "unknown";
+  const state =
+    transcriptComplete && reads.some((read) => read.state === "loaded")
+      ? "not_observed"
+      : "unknown";
   return offered
     .filter((name) => !seen.has(name) && !seen.has(name.slice(name.lastIndexOf("/") + 1)))
     .map((name) => ({ name, state }));

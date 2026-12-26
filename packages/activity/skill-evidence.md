@@ -4,9 +4,9 @@ The Skills tab reads the selected session and its descendants on the same host.
 A read remains attached to the session that made it.
 The tree uses the `parent_session` field exposed by `transcripts.sessions_latest`.
 For the selected generation, it reads the latest retained committed revision of that field, with an issue link as a secondary source.
-The selected session stays visible, and descendants appear when their transcript dates or tool-call records reach the selected window.
-When a transcript changes after that generation, its skill evidence stays unknown and the other sessions keep their confirmed records.
-`events.issue_sessions` supplies the worker role when an issue link records one.
+The selected session stays visible. Descendants that overlap the selected window can appear below it.
+An append preserves confirmed reads at the selected generation and leaves unmatched offers unknown. A later reset or invalidation leaves the affected transcript unknown.
+The Timeline's selected session supplies its worker role when available, even if the transcript tree is missing.
 Issue depth zero identifies a worker's own session and greater depth identifies a subagent.
 The timeline describes these sessions in the selected time window.
 An absent role stays unknown.
@@ -27,9 +27,13 @@ An omitted completion field in a fixture takes the value shown in `server/skill-
 
 A native reader's path can be `skill://name`, `skill://pi-envoy/name`, `skill://agent-infra/name`, or a direct path ending in `/name/SKILL.md`.
 A name begins with a letter, digit, underscore or hyphen and can also contain a dot after its first character.
-A `read` line selector on `SKILL.md`, such as `:1-20`, is stripped from the reported file path.
+A line selection, such as `:1-20`, is stripped from the reported file path. A successful selection is marked Unknown with a partial-read reason because it does not establish a full guide read.
 The skill URI is available when the reader used a URI.
 The filesystem path is unknown in that case.
+
+`read` accepts semicolon lists and recorded comma or whitespace lists of local paths. The path-list notice must match the requested operands before a member can be Loaded or Failed. A comma between line ranges stays part of the selector.
+The detector uses the full local file header or an explicit error for the requested operand. A guide-relative reference header cannot certify a main guide, even when the reference is named `SKILL.md`.
+Missing or conflicting member evidence stays Unknown, even when the overall call succeeded.
 
 The shell grammar accepts a single invocation such as `cat -- a/{x,y}/SKILL.md a/README.md`.
 It also accepts a single `cd /absolute/path &&` prefix, as recorded by the shell command tool.

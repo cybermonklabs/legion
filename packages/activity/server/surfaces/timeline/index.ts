@@ -101,15 +101,16 @@ function skillsRoute(model: SurfaceDependencies["model"], store: SurfaceDependen
     async handle(context) {
       const target = sessionTarget(context);
       const isIssue = context.selection.scope.kind !== "experiments";
-      const { from, to, observedAt, receipt, mapped } = withSelection(
+      const { from, to, observedAt, receipt, mapped, selectedRole } = withSelection(
         model,
         context.selection,
         (selection) => {
           const read = new TimelineRead(model, selection);
           read.checkIssue(target.issue);
           let mapped = true;
+          let selectedRole: string | null = null;
           try {
-            read.checkSession(target.issue, target.host, target.session);
+            selectedRole = read.checkSession(target.issue, target.host, target.session);
           } catch (error) {
             if (!isIssue || !(error instanceof HttpError) || error.code !== "session_not_in_scope")
               throw error;
@@ -120,6 +121,7 @@ function skillsRoute(model: SurfaceDependencies["model"], store: SurfaceDependen
             to: selection.to,
             observedAt: selection.observedAt,
             mapped,
+            selectedRole,
             receipt: read.coverage(
               mapped
                 ? { issue: target.issue, host: target.host, sessionId: target.session }
@@ -144,18 +146,12 @@ function skillsRoute(model: SurfaceDependencies["model"], store: SurfaceDependen
           "session_not_in_scope",
           "The session is not in this row and window."
         );
-      const result = await readSessionSkills(store, cut, context.signal).catch((error: unknown) => {
-        if (error instanceof TranscriptObservationError)
-          throw new HttpError(409, "stale_generation", error.message);
-        throw error;
-      });
+      const result = await readSessionSkills(
+        store,
+        { ...cut, selectedRole: selectedRole ?? visit?.role ?? null },
+        context.signal
+      );
       if (model.current()?.id !== receipt.generation) throw staleGeneration();
-      if (visit) {
-        const selected = result.sessions.find((session) => session.sessionId === visit.sessionId);
-        if (selected) {
-          selected.workerRole ??= visit.role;
-        }
-      }
       return { receipt, ...result };
     },
   });
