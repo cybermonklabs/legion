@@ -38,6 +38,7 @@ import (
 // no other node of the tree.
 type IssueTreeRead struct {
 	Issue          string                  `json:"issue"`
+	View           string                  `json:"view,omitempty" enum:"plan"`
 	Converted      bool                    `json:"converted"`
 	Documents      *IssueTreeDocuments     `json:"documents"`
 	Nodes          []IssueTreeNode         `json:"nodes" nullable:"false"`
@@ -99,9 +100,9 @@ type IssueTreeDocumentNode struct {
 // an edge's words, except for a source whose own read supplies complete text. TextTree is present
 // only for `Dispatch-Trees: 1` and uses the source read's display mode and footnote definitions.
 //
-// Document is where a typed block stands, and an ask written in a block. Ask is an ask's wording
-// and answer, on a question alone: an approval request carries none, and a declined question no
-// answer. Converted and Documents are the issue's, on the issue's own node alone.
+// Document is where a typed block stands. The branch reads the node's own text;
+// the ask and decisions reads supply the option and decision details.
+// Converted and Documents are the issue's, on the issue's own node alone.
 type IssueTreeNode struct {
 	ChildCount     int                 `json:"child_count"`
 	ChildrenCursor *string             `json:"children_cursor,omitempty"`
@@ -110,7 +111,7 @@ type IssueTreeNode struct {
 	ID             string              `json:"id"`
 	BlockID        string              `json:"block_id,omitempty"`
 	Supertag       string              `json:"supertag"`
-	Role           string              `json:"role" enum:"tree,context"`
+	Role           string              `json:"role" enum:"tree,context,query"`
 	Parent         *IssueTreeParent    `json:"parent"`
 	RepliesToBlock *IssueTreeEnd       `json:"replies_to_block,omitempty"`
 	Rank           *string             `json:"rank"`
@@ -126,18 +127,13 @@ type IssueTreeNode struct {
 	Text           string              `json:"text"`
 	TextTree       DisplayTree         `json:"text_tree,omitempty"`
 	Document       *IssueTreeDocument  `json:"document,omitempty"`
-	Decision       *IssueTreeDecision  `json:"decision,omitempty"`
-	Ask            *IssueTreeAsk       `json:"ask,omitempty"`
+	Issue          string              `json:"issue,omitempty"`
+	PlanPosition   *int                `json:"plan_position,omitempty"`
+	PlanStart      *int                `json:"plan_start,omitempty"`
+	PlanDone       *int                `json:"plan_done,omitempty"`
+	PlanCycle      []string            `json:"plan_cycle,omitempty"`
 	Converted      *bool               `json:"converted,omitempty"`
 	Documents      *IssueTreeDocuments `json:"documents,omitempty"`
-}
-
-// IssueTreeDecision retains the Decisions reader's payload and the uncertainty recorded on the
-// decision node. A declined ask and an approval request carry no decision.
-type IssueTreeDecision struct {
-	Decision
-	Uncertainty       *string `json:"uncertainty"`
-	UncertaintyReason *string `json:"uncertainty_reason"`
 }
 
 // IssueTreeParent is the node a node of a tree read stands under, named so a page can draw it in
@@ -168,22 +164,5 @@ type IssueTreeDocument struct {
 	ArtifactID string `json:"artifact_id"`
 	Slug       string `json:"slug"`
 	Position   int    `json:"position"`
-}
-
-// IssueTreeAsk is an ask node's wording beside its question, which is the node's text, and its
-// answer, as GET /api/v1/issues/{key}/decisions answers them on the ask's entry: the options its
-// asker gave, its urgency and whether it takes more than one option; its answer state; and the
-// answer's words, the options it selected, who answered and when, each null where the ask holds
-// none, as on an open or a declined ask. Declined marks an ask the person declined to answer.
-type IssueTreeAsk struct {
-	Options     []model.AskOption `json:"options" nullable:"false"`
-	Urgency     string            `json:"urgency"`
-	Multiple    bool              `json:"multiple"`
-	AnswerState string            `json:"answer_state"`
-	Answer      *string           `json:"answer"`
-	AnswerTree  DisplayTree       `json:"answer_tree,omitempty"`
-	Selected    []string          `json:"selected"`
-	AnsweredBy  *string           `json:"answered_by"`
-	AnsweredAt  *time.Time        `json:"answered_at"`
-	Declined    bool              `json:"declined"`
+	Version    int    `json:"version,omitempty"`
 }

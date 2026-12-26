@@ -474,6 +474,22 @@ filegroup(
 )
 
 filegroup(
+    name = "docs_reference_inputs",
+    srcs = [
+        "src/dispatch-command.ts",
+        "src/dispatch-command-help.ts",
+        "src/dispatch-envoy-credential-command.ts",
+        "src/dispatch-file-text.ts",
+        "src/dispatch-login-command.ts",
+        "src/dispatch-proxy-command.ts",
+        "src/errors.ts",
+        "src/go-space.ts",
+        "src/shell-quote.ts",
+    ],
+    visibility = ["//docs/site:__pkg__"],
+)
+
+filegroup(
     name = "test_support",
     srcs = glob(
         ["test/**"],
@@ -518,7 +534,10 @@ bun_build(
         "bundle",
     ],
     out_dir = "bundle",
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 exports_files(
@@ -532,7 +551,7 @@ exports_files(
 # keep
 exports_files(
     ["test/nats-server.ts"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 filegroup(
@@ -541,7 +560,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 all_files(include_sleep_rule = False)

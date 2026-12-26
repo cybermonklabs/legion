@@ -1,0 +1,7 @@
+{
+  "natsUrls": [],
+  "issues": [
+    "natsUrls: no longer read; write it as envoy.natsUrls",
+    "envoy.natsUrls: Expected string array"
+  ]
+}

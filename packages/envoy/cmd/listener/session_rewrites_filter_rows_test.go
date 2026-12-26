@@ -132,7 +132,7 @@ func rewriteRowOutOfPasses(t *testing.T) {
 		}
 	})
 	exhausted := r.writer.logCount(fenceExhaustionLine, r.s.id)
-	err := r.writer.deps.consumers.storedFilterWrite(testwait.Context(t), r.writer.harness.registry, r.s.id, filterAfterUnsubscribe)
+	err := r.writer.deps.consumers.storedFilterWrite(testwait.Context(t), r.writer.harness.registry, r.writer.deps.sessions, r.s.id, filterAfterUnsubscribe)
 	r.writer.hooks.afterStoredRowRead.set(nil)
 	if !errors.Is(err, errFilterOlderRow) {
 		t.Errorf("the filter write ended %v, want the older-row end of a row that moved past its passes", err)
@@ -158,10 +158,11 @@ func rewriteRowLockNotFree(t *testing.T) {
 	refused := r.writer.logCount(lockNotFreeLine, r.s.id)
 	done := make(chan error, 1)
 	go func() {
-		done <- delivery.storedFilterWrite(ctx, r.writer.harness.registry, r.s.id, filterAfterUnsubscribe)
+		done <- delivery.storedFilterWrite(ctx, r.writer.harness.registry, r.writer.deps.sessions, r.s.id, filterAfterUnsubscribe)
 	}()
 	until := fake.Now().Add(sendRequestBound(sessionConsumerCallTimeout))
-	fake.AwaitArmedAt(t, "the filter write's wait for the session's lock", until)
+	fake.AwaitArmedAt(t, "the filter write's budget", until)
+	awaitLockUsers(t, &delivery.locks, r.s.id, 2)
 	fake.Set(until)
 	if err := testwait.Receive(t, "the filter write's wait for the session's lock to end", done); err == nil {
 		t.Errorf("the filter write of %s ended nil while the session's lock was held", r.s.id)
