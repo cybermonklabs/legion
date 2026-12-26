@@ -788,11 +788,19 @@ test.each([
     );
     const row = document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]');
     if (row === null) throw new Error("no row reply:c1");
-    const list = screen.getByTestId("inbox-list");
     const newMessage = screen.getByRole("button", { name: "New message" });
     if (scrollerOutOfSight) {
-      list.getBoundingClientRect = () =>
-        row.isConnected ? new DOMRect() : new DOMRect(0, window.innerHeight + 1, 200, 40);
+      const bounds = Element.prototype.getBoundingClientRect;
+      restores.push(
+        spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+          this: Element
+        ) {
+          if (!this.matches('section[data-testid="inbox-list"][aria-label="Inbox list"]')) {
+            return bounds.call(this);
+          }
+          return row.isConnected ? new DOMRect() : new DOMRect(0, window.innerHeight + 1, 200, 40);
+        })
+      );
     }
     act(() => row.focus());
     await user.keyboard("e");
@@ -802,12 +810,64 @@ test.each([
       ? document.querySelector('[data-inbox-row="reply:c9"]')
       : scrollerOutOfSight
         ? newMessage
-        : list;
+        : screen.getByRole("region", { name: "Inbox list" });
     expect(landing).toHaveFocus();
   } finally {
     stopFocusFixup();
     await act(async () => answer.resolve({ dismissed: 1 }));
     cleanup();
+    client.clear();
+  }
+});
+
+test.each([
+  {
+    leaves: false,
+    title: "a refused last-thread e-key dismiss keeps the focus off the body when its row returns",
+  },
+  {
+    leaves: true,
+    title:
+      "a refused last-thread e-key dismiss keeps the focus on New message after the reader leaves",
+  },
+])("$title", async ({ leaves }) => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const dismissed = answerInboxDismisses().mockReturnValue(answer.promise);
+  const client = seeded([replyRow("c1")]);
+  renderInbox(client);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:c1"]));
+    const row = document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]');
+    if (row === null) throw new Error("no row reply:c1");
+    act(() => row.focus());
+    await user.keyboard("e");
+    await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(rowIds()).toEqual([]));
+    const emptyList = screen.getByRole("region", { name: "Inbox list" });
+    expect(emptyList).toHaveFocus();
+    const newMessage = screen.getByRole("button", { name: "New message" });
+    if (leaves) {
+      await user.tab({ shift: true });
+      expect(newMessage).toHaveFocus();
+    }
+    expect(client.isMutating()).toBe(1);
+
+    await act(async () => answer.reject(new ApiError(404, { error: "not found" })));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not dismiss 1 thread: not found.");
+    await waitFor(() => expect(rowIds()).toEqual(["reply:c1"]));
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    await afterFrameAndTasks();
+    expect(screen.getByRole("button", { name: "Dismiss: Root" })).toBeInTheDocument();
+    expect(dismissed).toHaveBeenCalledTimes(1);
+    if (leaves) expect(newMessage).toHaveFocus();
+    else expect(screen.getByRole("region", { name: "Inbox list" })).toHaveFocus();
+  } finally {
+    await act(async () => answer.resolve({ dismissed: 1 }));
+    cleanup();
+    stopFocusFixup();
     client.clear();
   }
 });
