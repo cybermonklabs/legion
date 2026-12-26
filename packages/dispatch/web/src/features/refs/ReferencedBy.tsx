@@ -407,7 +407,9 @@ function PagedList({
       }
       stopWatching();
       if (!answer.isFetchNextPageError) {
-        return answer.data?.pages.reduce((slots, page) => slots + (page.items?.length ?? 0), 0) ?? 0;
+        return (
+          answer.data?.pages.reduce((slots, page) => slots + (page.items?.length ?? 0), 0) ?? 0
+        );
       }
       flushSync(() => setFailedAt(answer.data?.pages.length ?? 0));
       if (
