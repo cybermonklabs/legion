@@ -17,23 +17,6 @@ func TestObserverTracksBackendAcrossMigrationChanges(t *testing.T) {
 	const file = "20261207235959_unlock_bypass.up.sql"
 	const slow = "set local lock_timeout='500ms'; select pg_advisory_unlock_all(); savepoint s; lock table things in share mode; select pg_sleep(1); rollback to s; select pg_advisory_lock(8150001);"
 	judging := startAdded(t, file, slow, "")
-	t.Parallel()
-	result, _, _, _ := judging.finish(t)
-	if result.Report.HoldTimer.passed() || result.Report.WriteBound.passed() || len(result.Report.Failures) != 0 {
-		t.Fatalf("whole judge lost the released backend: hold=%t writer=%t failures=%v", result.Report.HoldTimer.passed(), result.Report.WriteBound.passed(), result.Report.Failures)
-	}
-	provenRetry(t, result, wantProof{relation: "things", kind: "r", holders: []string{holdRead, holdWrite}, phase: phaseSQL,
-		bound: 500 * time.Millisecond, logged: milliseconds(pgmigrate.LockTimeout)})
-	if !slices.ContainsFunc(result.Runs, func(run runResult) bool {
-		return run.Options.Kind == "unheld" && len(run.Probes) != 0 &&
-			slices.ContainsFunc(run.Transactions, func(tx observedTransaction) bool {
-				return slices.ContainsFunc(tx.Locks, func(lock observedLock) bool {
-					return lock.Relation == "things" && lock.Mode == "ShareLock" && lock.Granted && lock.Hold > time.Second/2
-				})
-			})
-	}) {
-		t.Fatalf("whole judge unheld run lost the long granted SHARE or its probes: %+v", result.Runs)
-	}
 	t.Run("ordinary", func(t *testing.T) {
 		c, target := runtimeTarget(t, "ordinary", set500+`select pg_advisory_unlock_all();
 savepoint before_hold;
@@ -62,6 +45,23 @@ select pg_advisory_lock(8150001);
 			}
 		}
 	})
+	t.Parallel()
+	result, _, _, _ := judging.finish(t)
+	if result.Report.HoldTimer.passed() || result.Report.WriteBound.passed() || len(result.Report.Failures) != 0 {
+		t.Fatalf("whole judge lost the released backend: hold=%t writer=%t failures=%v", result.Report.HoldTimer.passed(), result.Report.WriteBound.passed(), result.Report.Failures)
+	}
+	provenRetry(t, result, wantProof{relation: "things", kind: "r", holders: []string{holdRead, holdWrite}, phase: phaseSQL,
+		bound: 500 * time.Millisecond, logged: milliseconds(pgmigrate.LockTimeout)})
+	if !slices.ContainsFunc(result.Runs, func(run runResult) bool {
+		return run.Options.Kind == "unheld" && len(run.Probes) != 0 &&
+			slices.ContainsFunc(run.Transactions, func(tx observedTransaction) bool {
+				return slices.ContainsFunc(tx.Locks, func(lock observedLock) bool {
+					return lock.Relation == "things" && lock.Mode == "ShareLock" && lock.Granted && lock.Hold > time.Second/2
+				})
+			})
+	}) {
+		t.Fatalf("whole judge unheld run lost the long granted SHARE or its probes: %+v", result.Runs)
+	}
 }
 
 func TestExplicitTimeoutRefusalStartsNoRun(t *testing.T) {

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"slices"
 	"strings"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -126,8 +126,7 @@ func TestRetryContentionRequiresEveryAttemptAndExactHolder(t *testing.T) {
 }
 
 func TestEarlierMigrationCannotMaskWholeChangeObserver(t *testing.T) {
-	t.Parallel()
-	var out bytes.Buffer
+	var out logtest.Buffer
 	c := testChecker(t, &out)
 	query := c.server.url.Query()
 	query.Set("search_path", "public,masking,pg_catalog")
@@ -139,9 +138,29 @@ func TestEarlierMigrationCannotMaskWholeChangeObserver(t *testing.T) {
 			create view masking.pg_locks as select * from pg_catalog.pg_lock_status() where mode<>'ShareLock';`,
 		held, set500+`savepoint before_hold; lock table things in share mode; select pg_sleep(1); rollback to before_hold;`,
 	))
-	passed, err := c.judgeChange(judgingContext(t), ch)
+	ctx, cancel := context.WithCancel(judgingContext(t))
+	t.Cleanup(cancel)
+	done := make(chan struct{})
+	var passed bool
+	var err error
+	go func() {
+		passed, err = c.judgeChange(ctx, ch)
+		close(done)
+		out.Notify()
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		if t.Failed() {
+			t.Logf("judging ended: passed %t, error %v\n%s", passed, err, out.String())
+		}
+	})
+	awaitRetryProof(t, &out, "things", done)
+	t.Parallel()
+	<-done
+	output := out.String()
 	if err != nil || passed {
-		t.Fatalf("masked whole change passed=%t error=%v:\n%s", passed, err, out.String())
+		t.Fatalf("masked whole change passed=%t error=%v:\n%s", passed, err, output)
 	}
 	for _, want := range []string{
 		"verdict " + held + " one-table: pass",
@@ -150,11 +169,11 @@ func TestEarlierMigrationCannotMaskWholeChangeObserver(t *testing.T) {
 		"verdict " + held + " hold-timer: FAIL",
 		"verdict " + held + " write-bound: FAIL",
 	} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("whole change lacks %q:\n%s", want, out.String())
+		if !strings.Contains(output, want) {
+			t.Errorf("whole change lacks %q:\n%s", want, output)
 		}
 	}
-	t.Logf("whole-change report:\n%s", out.String())
+	t.Logf("whole-change report:\n%s", output)
 }
 
 func TestMixedInsertUpdateTriggerGetsWholeJudgement(t *testing.T) {
