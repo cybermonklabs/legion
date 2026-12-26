@@ -667,13 +667,16 @@ func takenFrame(data []byte, role, previous string, handover bool) (roleFrame, t
 		return roleFrame{}, takenNone
 	case frame.role != "" && (frame.role == role || handover):
 		return frame, takenRoleCopy
-	case frame.role == "" && handover && messageToSession(frame, previous) && !frame.brokerRequestReceipt():
+	case handover && messageToSession(frame, previous):
 		return frame, takenDirectCopy
 	}
 	return roleFrame{}, takenNone
 }
 
 func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time) (roleFrame, takenKind) {
+	if message.SessionOnly {
+		return roleFrame{}, takenNone
+	}
 	frame, kind := takenFrame(message.Data, record.Role, record.Previous, handover)
 	if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
 		return roleFrame{}, takenNone

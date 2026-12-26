@@ -61,6 +61,7 @@ type listenerAPIAuth struct {
 	token          string
 	verifier       *oidc.LazyVerifier
 	accounts       []string
+	wakeAccount    string
 	google         *googleIdentities
 	brokers        *brokerTokens
 	brokerRequired bool
@@ -212,6 +213,13 @@ func withVerifiedPrincipal(ctx context.Context, principal string) context.Contex
 func verifiedPrincipal(r *http.Request) string {
 	principal, _ := r.Context().Value(verifiedPrincipalKey{}).(string)
 	return principal
+}
+
+type brokerWakeCallerKey struct{}
+
+func brokerWakeCaller(r *http.Request) bool {
+	marked, _ := r.Context().Value(brokerWakeCallerKey{}).(bool)
+	return marked
 }
 
 type admissionWarnings struct {
@@ -461,7 +469,11 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			case auth.verifier != nil:
 				subject, err := auth.admitsServiceAccount(r, raw)
 				if err == nil {
-					admit(w, r.WithContext(withVerifiedPrincipal(r.Context(), subject)), credentialOIDC)
+					ctx := withVerifiedPrincipal(r.Context(), subject)
+					if auth.wakeAccount != "" && subject == auth.wakeAccount {
+						ctx = context.WithValue(ctx, brokerWakeCallerKey{}, true)
+					}
+					admit(w, r.WithContext(ctx), credentialOIDC)
 					return
 				}
 				refuseIdentityToken(w, r, auth.refusals, err)
