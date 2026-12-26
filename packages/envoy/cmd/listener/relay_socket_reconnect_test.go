@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -13,9 +14,12 @@ import (
 func TestAReceiptARelaySocketPublishesWhileNATSReconnectsFailsByName(t *testing.T) {
 	t.Parallel()
 	const closed = "listener: the relay socket could not reach NATS; it is closed"
-	rig := newRelaySocketRig(t, withSocketNATSProxy())
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withSocketNATSProxy(), withFlushWait(testwait.PastTheRun), withCloseGrace(testwait.PastTheRun), withOwnerReceiptWait(testwait.PastTheRun), withOwnerAckWait(testwait.PastTheRun))
 	const session = "ses_edge_receipt_reconnect"
 	rig.owner.subscribe(t, consumerRegistration(session, "epoch-1"))
+	if wait := rig.owner.sessionConsumer(t, session).Config.AckWait; wait != testwait.PastTheRun {
+		t.Fatalf("the delivery consumer's AckWait is %s, want %s", wait, testwait.PastTheRun)
+	}
 	client, _ := rig.open(t, session)
 	client.subscribeOwn(session)
 	rig.owner.storeEvent(t, contracts.LegacyAgentSubject(session))

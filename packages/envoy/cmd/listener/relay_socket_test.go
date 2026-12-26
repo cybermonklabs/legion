@@ -44,7 +44,7 @@ import (
 
 func TestARelaySocketForwardsAFrameAndPublishesItsReceipt(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t)
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withFlushWait(testwait.PastTheRun), withOwnerReceiptWait(testwait.PastTheRun))
 	const session = "ses_edge_forward"
 	rig.owner.subscribe(t, consumerRegistration(session, "epoch-1"))
 	client, _ := rig.open(t, session)
@@ -73,7 +73,7 @@ func TestARelaySocketForwardsAFrameAndPublishesItsReceipt(t *testing.T) {
 
 func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t)
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withFlushWait(testwait.PastTheRun), withOwnerReceiptWait(testwait.PastTheRun))
 	const alice, bob = "ses_socket_first_alice", "ses_socket_first_bob"
 	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
@@ -84,7 +84,7 @@ func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *t
 		socket, bearer := rig.open(t, sessionID)
 		socket.subscribeOwn(sessionID)
 		send := rig.owner.storeEnrolledSend(t, sessionID, epoch, message)
-		frame := socket.next(5 * time.Second)
+		frame := socket.next(testwait.UntilGiveUp(t))
 		var item contracts.Envelope
 		if frame.Op != "msg" || frame.Subject != bus.DeliverSubject(sessionID) ||
 			!slices.Equal(frame.Headers[relayHeaderFirstHandling], []string{epoch}) ||
@@ -105,7 +105,7 @@ func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *t
 	}
 	proof, otherProof := proofOf(frame, alice), proofOf(other, bob)
 	old.pub(frame.Reply, claim)
-	if got := old.next(5 * time.Second); got.Op != "err" || got.Code != relayErrPublishNotGranted {
+	if got := old.next(testwait.UntilGiveUp(t)); got.Op != "err" || got.Code != relayErrPublishNotGranted {
 		t.Fatal("the socket accepted a first claim on the forwarded transport reply")
 	}
 	before := rig.owner.sessionConsumer(t, alice)
@@ -121,7 +121,7 @@ func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *t
 		{otherProof, claim, "another session's exact first claim"},
 	} {
 		socket.pub(denied.subject, denied.word)
-		if got := socket.next(5 * time.Second); got.Op != "err" || got.Code != relayErrPublishNotGranted {
+		if got := socket.next(testwait.UntilGiveUp(t)); got.Op != "err" || got.Code != relayErrPublishNotGranted {
 			t.Fatalf("the socket did not deny %s", denied.what)
 		}
 	}
@@ -134,9 +134,7 @@ func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *t
 	default:
 	}
 	token := replyLastToken(proof)
-	lookup, cancel := context.WithTimeout(testwait.Context(t), time.Second)
-	defer cancel()
-	at, event, err := rig.owner.harness.client.DirectSendReceivedAt(lookup, alice, send.message, 1, key, token)
+	at, event, err := rig.owner.harness.client.DirectSendReceivedAt(testwait.Context(t), alice, send.message, 1, key, token)
 	if err != nil || at.IsZero() || event != send.item.EventID {
 		t.Fatalf("the owning relay did not record the first claim from the new socket: event %q, error %v", event, err)
 	}
@@ -149,9 +147,12 @@ func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *t
 
 func TestARelaySocketPublishesOnlyAReceiptsWord(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t)
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withFlushWait(testwait.PastTheRun), withOwnerReceiptWait(testwait.PastTheRun), withOwnerAckWait(testwait.PastTheRun))
 	const session = "ses_edge_receipt_body"
 	rig.owner.subscribe(t, consumerRegistration(session, "epoch-1"))
+	if wait := rig.owner.sessionConsumer(t, session).Config.AckWait; wait != testwait.PastTheRun {
+		t.Fatalf("the delivery consumer's AckWait is %s, want %s", wait, testwait.PastTheRun)
+	}
 	client, _ := rig.open(t, session)
 	client.subscribeOwn(session)
 	_, seq := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(session))
@@ -181,26 +182,30 @@ func TestARelaySocketPublishesOnlyAReceiptsWord(t *testing.T) {
 
 func TestARelaySocketCarriesRefusalMeasurementsToTheOwningRelay(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t)
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withFlushWait(testwait.PastTheRun), withOwnerReceiptWait(testwait.PastTheRun), withOwnerAckWait(testwait.PastTheRun))
 	const session = "ses_edge_refusal_measure"
 	rig.owner.subscribe(t, consumerRegistration(session, "epoch-1"))
+	if wait := rig.owner.sessionConsumer(t, session).Config.AckWait; wait != testwait.PastTheRun {
+		t.Fatalf("the delivery consumer's AckWait is %s, want %s", wait, testwait.PastTheRun)
+	}
 	client, _ := rig.open(t, session)
 	client.subscribeOwn(session)
 	_, seq := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(session))
-	frame := client.next(5 * time.Second)
+	frame := client.next(testwait.UntilGiveUp(t))
 	if frame.Op != "msg" {
 		t.Fatalf("the socket sent %s, want a msg", frame.raw)
 	}
 	watcher := testnats.Connect(t, rig.owner.url)
+	t.Cleanup(watcher.Close)
 	heard, err := watcher.SubscribeSync(frame.Reply)
 	if err != nil {
 		t.Fatalf("watch %s: %v", frame.Reply, err)
 	}
-	if err := watcher.Flush(); err != nil {
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watcher: %v", err)
 	}
 	client.pub(frame.Reply, "refused:idle")
-	if got := client.next(5 * time.Second); got.Op != "err" || got.Code != relayErrPublishNotGranted {
+	if got := client.next(testwait.UntilGiveUp(t)); got.Op != "err" || got.Code != relayErrPublishNotGranted {
 		t.Fatalf("a pub of a malformed refusal class was answered %s, want err %s", got.raw, relayErrPublishNotGranted)
 	}
 	if msg, err := heard.NextMsg(500 * time.Millisecond); err == nil {
@@ -210,7 +215,7 @@ func TestARelaySocketCarriesRefusalMeasurementsToTheOwningRelay(t *testing.T) {
 	client.pub(frame.Reply, bus.RelayReplyReceived)
 	client.pub(frame.Reply, "refused:busy")
 	client.pub(frame.Reply, bus.RelayReplyNak)
-	again := client.next(30 * time.Second)
+	again := client.next(testwait.UntilGiveUp(t))
 	if again.Op != "msg" || !slices.Equal(again.Headers[bus.RelayHeaderStreamSeq], []string{strconv.FormatUint(seq, 10)}) {
 		t.Fatalf("the socket sent %s after the nak, want the refused message at %d again", again.raw, seq)
 	}
@@ -232,7 +237,7 @@ func TestARelaySocketCarriesRefusalMeasurementsToTheOwningRelay(t *testing.T) {
 
 func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t, withFlushWait(testwait.PastTheRun))
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withFlushWait(testwait.PastTheRun))
 	const session, other = "ses_edge_refused", "ses_someone_else"
 	client, _ := rig.open(t, session)
 	client.subscribeOwn(session)
@@ -285,7 +290,7 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 
 func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t)
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withFlushWait(testwait.PastTheRun))
 	const session = "ses_edge_probed"
 	client, _ := rig.open(t, session)
 	held := rig.client.Connection().NumSubscriptions()
@@ -378,6 +383,7 @@ func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 	sockets.now = fake.Now
 	sockets.newExpiryTimer = fake.NewTimer
 	sockets.relaySocketCheckEvery = time.Hour
+	sockets.flushWait = testwait.PastTheRun
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &listenerDeps{client: client, relaySockets: sockets}, replica, logger)
 	b := httptest.NewServer(apiAuth(listenerAPIAuth{brokers: tokens, logger: logger, edgeProjects: []string{relaySocketProject}}, routes))
@@ -510,9 +516,8 @@ func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 // A passed not-held deadline is an answer that holds for no time, as the broker writes it; so is a
 // token within the broker's margin of its expiry, which closes as the expiry does; and an answer
 // that names no validity closes as a broker that could not be asked.
-//
-//nolint:paralleltest // it requires each socket to stay open through quiet windows of 500 ms and 1 s (stillOpen) while its answer has not changed or still stands.
 func TestAnOpenSocketClosesByTheBrokersAnswer(t *testing.T) {
+	t.Parallel()
 	type outcome struct {
 		code int
 		text string
@@ -520,14 +525,15 @@ func TestAnOpenSocketClosesByTheBrokersAnswer(t *testing.T) {
 	expired := outcome{relaySocketCloseExpired, relaySocketReasonExpired}
 	refused := outcome{relaySocketCloseRefused, relaySocketReasonRefused}
 	for _, row := range []struct {
-		name  string
-		life  time.Duration
-		later func(rig *relaySocketRig, session, token string)
-		want  *outcome
+		name       string
+		life       time.Duration
+		nearExpiry bool
+		later      func(rig *relaySocketRig, session, token string)
+		want       *outcome
 	}{
-		{name: "its token's exp passed", life: 2 * time.Second, want: &expired,
+		{name: "its token's exp passed", life: time.Hour, nearExpiry: true, want: &expired,
 			later: func(rig *relaySocketRig, session, token string) {
-				rig.clock.advance(3 * time.Second)
+				rig.clock.advance(time.Second)
 				rig.broker.Says(token, ciphertoken.Introspection{})
 			}},
 		{name: "its token was revoked", life: time.Hour, want: &refused,
@@ -586,19 +592,42 @@ func TestAnOpenSocketClosesByTheBrokersAnswer(t *testing.T) {
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			rig := newRelaySocketRig(t)
+			fake := clocktest.New(time.Unix(0, 0))
+			giveUp := testwait.Context(t)
+			rig := newRelaySocketRig(t, withStoppedVerifierClock(time.Now()), withSocketClock(fake), withCheckEvery(testwait.PastTheRun), withCloseGrace(testwait.PastTheRun),
+				withCheckContext(func() (context.Context, context.CancelFunc) { return context.WithCancel(giveUp) }))
 			const session = "ses_edge_checked"
 			token := "access-token-of-a-checked-socket"
-			rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), row.life, relaySocketProject))
+			answer := relaySocketAnswer(session, rig.caller.JKT(), row.life, relaySocketProject)
+			rig.broker.Says(token, answer)
 			client := rig.openWith(t, session, token)
-			client.stillOpen(5*relaySocketTestCheck, "before the answer changed")
+			fake.AwaitArmedAt(t, "the socket's first broker check", fake.Now().Add(testwait.PastTheRun))
+			checkOpen := func(checks int, step time.Duration, what string) {
+				t.Helper()
+				for range checks {
+					rig.clock.advance(step)
+					fake.Advance(testwait.PastTheRun)
+					fake.AwaitArmedAt(t, what+": the next check after a successful verdict and subscription check", fake.Now().Add(testwait.PastTheRun))
+					select {
+					case err := <-client.closed:
+						t.Fatalf("%s: the socket closed after a completed check (%v), want it open", what, err)
+					default:
+					}
+				}
+			}
+			checkOpen(5, oauthwire.MaxValidFor+time.Second, "before the answer changed")
+			if row.nearExpiry {
+				beforeExpiry := time.Unix(answer.ExpiresAt, 0).Add(-time.Second)
+				checkOpen(1, beforeExpiry.Sub(rig.clock.now()), "one second before its token expires")
+			}
 
 			row.later(rig, session, token)
-			rig.clock.advance(oauthwire.MaxValidFor + time.Second)
 			if row.want == nil {
-				client.stillOpen(10*relaySocketTestCheck, "an answer that stands")
+				checkOpen(10, oauthwire.MaxValidFor+time.Second, "an answer that stands")
 				return
 			}
+			rig.clock.advance(oauthwire.MaxValidFor + time.Second)
+			fake.Advance(testwait.PastTheRun)
 			code, text := client.closeCode(testwait.UntilGiveUp(t))
 			if code != row.want.code || text != row.want.text {
 				if testwait.PastGiveUp(client.giveUp) {
@@ -612,7 +641,7 @@ func TestAnOpenSocketClosesByTheBrokersAnswer(t *testing.T) {
 
 func TestARelaySocketUpgradeIsRefusedAsTheWireSays(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t)
+	rig := newRelaySocketRig(t, withCloseGrace(testwait.PastTheRun))
 	const session, other = "ses_edge_upgrade", "ses_not_the_tokens"
 	token := "access-token-of-the-upgrading-session"
 	rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject))
@@ -832,7 +861,7 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 //nolint:paralleltest // it requires the socket to drop within 12 s (relaySocketWriteWait + relaySocketCloseGrace + 1 s) of its write blocking, a write whose own deadline is 10 s.
 func TestARelaySocketWhoseWriteFailsIsDroppedAtOnce(t *testing.T) {
 	held := &heldWrites{deadlines: true}
-	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withHeldWrites(held))
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withHeldWrites(held), withFlushWait(testwait.PastTheRun))
 	const session = "ses_edge_write_fails"
 	token := "access-token-of-a-socket-whose-write-fails"
 	rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), 2*time.Hour, relaySocketProject))
@@ -872,7 +901,7 @@ func TestARelaySocketWhoseWriteFailsIsDroppedAtOnce(t *testing.T) {
 
 func TestARelaySocketWhoseSubscriptionFallsBehindClosesSlowConsumer(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withCloseGrace(time.Hour))
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withCloseGrace(time.Hour), withFlushWait(testwait.PastTheRun))
 	const session = "ses_edge_slow_consumer"
 	token := "access-token-of-a-slow-consumer"
 	rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject))
@@ -897,7 +926,7 @@ const relaySocketFrameWire = 700 << 10
 //nolint:paralleltest // it reads every goroutine's stack (runtime.Stack in awaitControlWriteWaiting) for a close waiting in WriteControl, which another test's socket would also match.
 func TestARelaySocketsCloseGoesBetweenTheFragmentsOfAFrame(t *testing.T) {
 	held := &heldWrites{}
-	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withPendingLimits(2, 1<<30), withCloseGrace(time.Hour), withWriteWait(time.Hour), withHeldWrites(held))
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withPendingLimits(2, 1<<30), withCloseGrace(time.Hour), withWriteWait(time.Hour), withHeldWrites(held), withFlushWait(testwait.PastTheRun))
 	const session = "ses_edge_held_writer"
 	token := "access-token-of-a-held-writer"
 	rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject))
@@ -927,7 +956,7 @@ func TestARelaySocketsCloseGoesBetweenTheFragmentsOfAFrame(t *testing.T) {
 //nolint:paralleltest // it reads every goroutine's stack (runtime.Stack in awaitControlWriteWaiting) for a ping waiting in WriteControl, which another test's socket would also match.
 func TestARelaySocketsPingGoesBetweenTheFragmentsOfAFrame(t *testing.T) {
 	held := &heldWrites{}
-	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withPendingLimits(1<<16, 1<<30), withWriteWait(time.Hour), withHeldWrites(held))
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withPendingLimits(1<<16, 1<<30), withWriteWait(time.Hour), withHeldWrites(held), withFlushWait(testwait.PastTheRun))
 	const session = "ses_edge_held_ping"
 	token := "access-token-of-a-held-pinged-writer"
 	rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject))
@@ -991,7 +1020,7 @@ func TestARelaySocketsPingGoesBetweenTheFragmentsOfAFrame(t *testing.T) {
 
 //nolint:paralleltest // it requires the socket to stay open through a 1 s quiet window (stillOpen(time.Second)) after nats.go dropped frames ahead of its queue.
 func TestARelaySocketStaysOpenWhenTheNATSClientDropsAFrameAheadOfItsQueue(t *testing.T) {
-	rig := newRelaySocketRig(t, withCheckEvery(time.Hour))
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withFlushWait(testwait.PastTheRun))
 	const session, sent = "ses_edge_nats_drops", 6
 	client, _ := rig.open(t, session)
 	client.subscribeOwn(session)
@@ -1026,7 +1055,7 @@ func TestARelaySocketStaysOpenWhenTheNATSClientDropsAFrameAheadOfItsQueue(t *tes
 func TestARelaySocketsReplicaHoldsNoMoreThanItsBudget(t *testing.T) {
 	t.Parallel()
 	const budget, frames = 8 << 20, 20
-	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withPendingLimits(1<<16, 1<<30), withReplicaBudget(budget))
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withPendingLimits(1<<16, 1<<30), withReplicaBudget(budget), withFlushWait(testwait.PastTheRun))
 	sessions := []string{"ses_edge_budget_a", "ses_edge_budget_b", "ses_edge_budget_c", "ses_edge_budget_d"}
 	conns := make([]*websocket.Conn, len(sessions))
 	sockets := make([]*relaySocket, len(sessions))
@@ -1118,7 +1147,7 @@ func TestARelaySocketPastTheListenersCapIsRefused503(t *testing.T) {
 
 func TestARelaySocketClosesOnABinaryFrame(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t)
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withFlushWait(testwait.PastTheRun), withCloseGrace(testwait.PastTheRun))
 	const session = "ses_edge_binary"
 	client, _ := rig.open(t, session)
 	client.subscribeOwn(session)
@@ -1130,11 +1159,16 @@ func TestARelaySocketClosesOnABinaryFrame(t *testing.T) {
 
 func TestARelaySocketClosesWhenItsSubscriptionIsLost(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t)
+	fake := clocktest.New(time.Unix(0, 0))
+	giveUp := testwait.Context(t)
+	rig := newRelaySocketRig(t, withStoppedVerifierClock(time.Now()), withSocketClock(fake), withCheckEvery(testwait.PastTheRun), withFlushWait(testwait.PastTheRun),
+		withCloseGrace(testwait.PastTheRun), withCheckContext(func() (context.Context, context.CancelFunc) { return context.WithCancel(giveUp) }))
 	const session = "ses_edge_lost_subscription"
 	client, _ := rig.open(t, session)
 	client.subscribeOwn(session)
+	fake.AwaitArmedAt(t, "the socket's first subscription check after its subscribe completed", fake.Now().Add(testwait.PastTheRun))
 	rig.client.Close()
+	fake.Advance(testwait.PastTheRun)
 	if code, text := client.closeCode(testwait.UntilGiveUp(t)); code != websocket.CloseTryAgainLater || text != relaySocketReasonNATSUnavailable {
 		if testwait.PastGiveUp(client.giveUp) {
 			t.Fatalf("the close %d %q of a socket whose subscription was lost: gave up at the test's give-up; the socket closed past it: %d %q", websocket.CloseTryAgainLater, relaySocketReasonNATSUnavailable, code, text)
@@ -1144,15 +1178,22 @@ func TestARelaySocketClosesWhenItsSubscriptionIsLost(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it requires the socket to close within 4 s (closeCode(4 * time.Second)) of opening with a token that expires in 2 s.
 func TestAnOpenSocketClosesAtItsTokensExpiry(t *testing.T) {
-	rig := newRelaySocketRig(t, withCheckEvery(time.Hour))
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	giveUp := testwait.Context(t)
+	rig := newRelaySocketRig(t, withStoppedVerifierClock(fake.Now()), withCheckEvery(time.Hour), withExpiryTimer(fake.NewTimer), withCloseGrace(testwait.PastTheRun),
+		withCheckContext(func() (context.Context, context.CancelFunc) { return context.WithCancel(giveUp) }))
 	const session = "ses_edge_expiring"
-	token := "access-token-that-expires-in-two-seconds"
-	rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), 2*time.Second, relaySocketProject))
+	token := "access-token-with-a-held-expiry-timer"
+	answer := relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject)
+	rig.broker.Says(token, answer)
 	client := rig.openWith(t, session, token)
-	if code, text := client.closeCode(4 * time.Second); code != relaySocketCloseExpired || text != relaySocketReasonExpired {
+	expiry := time.Unix(answer.ExpiresAt, 0)
+	fake.AwaitArmedAt(t, "the socket's token expiry", expiry)
+	rig.clock.advance(expiry.Sub(rig.clock.now()))
+	fake.Advance(expiry.Sub(fake.Now()))
+	if code, text := client.closeCode(testwait.UntilGiveUp(t)); code != relaySocketCloseExpired || text != relaySocketReasonExpired {
 		t.Fatalf("the socket closed %d %q at its token's expiry, want %d %q\n%s", code, text, relaySocketCloseExpired, relaySocketReasonExpired, rig.logs.String())
 	}
 }
@@ -1179,7 +1220,9 @@ func TestARelaySocketDropsItsConnectionWhenTheClientAnswersTheClose(t *testing.T
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := clocktest.New(time.Now())
-			rig := newRelaySocketRig(t, withExpiryTimer(fake.NewTimer), withCheckEvery(testwait.PastTheRun), withCloseGrace(testwait.PastTheRun))
+			giveUp := testwait.Context(t)
+			rig := newRelaySocketRig(t, withExpiryTimer(fake.NewTimer), withCheckEvery(testwait.PastTheRun), withCloseGrace(testwait.PastTheRun),
+				withCheckContext(func() (context.Context, context.CancelFunc) { return context.WithCancel(giveUp) }))
 			client, token := rig.open(t, "ses_edge_close_answered")
 			row.close(t, rig, fake, client, token)
 			if code, text := client.closeCode(testwait.UntilGiveUp(t)); code != row.code || text != row.text {
@@ -1187,8 +1230,8 @@ func TestARelaySocketDropsItsConnectionWhenTheClientAnswersTheClose(t *testing.T
 			}
 			closed := time.Now()
 			raw := client.conn.NetConn()
-			giveUp, _ := testwait.GiveUpAt(t)
-			if err := raw.SetReadDeadline(giveUp); err != nil {
+			deadline, _ := testwait.GiveUpAt(t)
+			if err := raw.SetReadDeadline(deadline); err != nil {
 				t.Fatalf("set the read deadline: %v", err)
 			}
 			_, err := raw.Read(make([]byte, 1))
@@ -1206,7 +1249,7 @@ func TestARelaySocketDropsItsConnectionWhenTheClientAnswersTheClose(t *testing.T
 
 func TestARelaySocketOfAPromptClientTakesABacklogPastItsPendingLimits(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t, withCheckEvery(time.Hour))
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withFlushWait(testwait.PastTheRun))
 	const session, backlog = "ses_edge_backlog", 300
 	rig.owner.subscribe(t, consumerRegistration(session, "epoch-1"))
 	stored := map[string]bool{}
@@ -1244,7 +1287,7 @@ func TestARelaySocketOfAPromptClientTakesABacklogPastItsPendingLimits(t *testing
 
 func TestARelaySocketClosesOnAFrameOverItsReadLimit(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t)
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour))
 	const session = "ses_edge_oversized"
 	client, _ := rig.open(t, session)
 	padding := strings.Repeat("a", relaySocketReadLimit-200)
@@ -1260,7 +1303,7 @@ func TestARelaySocketClosesOnAFrameOverItsReadLimit(t *testing.T) {
 
 func TestARelaySocketClosesOnAFrameItCannotRead(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t)
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withFlushWait(testwait.PastTheRun), withCloseGrace(testwait.PastTheRun))
 	const session = "ses_edge_bad_frames"
 	for _, row := range []struct {
 		name   string
@@ -1306,7 +1349,7 @@ func TestARelaySocketClosesOnAFrameItCannotRead(t *testing.T) {
 
 func TestARelaySocketRefusesASubscriptionPastItsLimit(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t)
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withFlushWait(testwait.PastTheRun))
 	const session = "ses_edge_many_subs"
 	client, _ := rig.open(t, session)
 	held := rig.client.Connection().NumSubscriptions()
@@ -1329,7 +1372,7 @@ func TestARelaySocketRefusesASubscriptionPastItsLimit(t *testing.T) {
 
 func TestARelaySocketHandlesASubWholeBeforeItReadsTheNextFrame(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t, withSocketNATSLatency(400*time.Millisecond))
+	rig := newRelaySocketRig(t, withSocketNATSLatency(400*time.Millisecond), withCheckEvery(time.Hour), withFlushWait(testwait.PastTheRun))
 	const session = "ses_edge_in_order"
 	client, _ := rig.open(t, session)
 	client.sub(1, bus.DeliverSubject(session))
@@ -1350,7 +1393,7 @@ func TestARelaySocketHandlesASubWholeBeforeItReadsTheNextFrame(t *testing.T) {
 
 func TestAPingAfterASubIsAnsweredAfterTheSubscribe(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t, withSocketNATSLatency(400*time.Millisecond))
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withSocketNATSLatency(400*time.Millisecond), withFlushWait(testwait.PastTheRun))
 	const session = "ses_edge_flush"
 	client, _ := rig.open(t, session)
 	client.sub(1, bus.DeliverSubject(session))
@@ -1373,7 +1416,7 @@ func TestAPingAfterASubIsAnsweredAfterTheSubscribe(t *testing.T) {
 
 func TestARelaySocketCarriesEveryValueOfAHeaderInOrder(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t)
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withFlushWait(testwait.PastTheRun))
 	const session = "ses_edge_headers"
 	client, _ := rig.open(t, session)
 	client.subscribed(7, bus.DeliverSubject(session))

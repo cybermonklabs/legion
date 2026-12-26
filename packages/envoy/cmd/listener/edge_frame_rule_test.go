@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -51,6 +52,8 @@ func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositor
 		t.Fatalf("the edge's grant: %v", err)
 	}
 	rig := newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant)
+	rig.relays.receiptWait = testwait.PastTheRun
+	rig.relays.delivery.consumers.SetAckWait(testwait.PastTheRun)
 	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
 	withPublishRoute(t, rig.deps)
 	stand := newRepositoryStandIn(t, []string{scopeProject}, edgeRepositoryFixture())
@@ -83,6 +86,8 @@ func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositor
 	}
 	tokens := listenerBrokerTokens(t, edge.broker)
 	sockets := newRelaySockets(rig.harness.client, tokens, logger)
+	sockets.flushWait = testwait.PastTheRun
+	sockets.relaySocketCheckEvery = time.Hour
 	sockets.repositories = socketReader
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &listenerDeps{client: rig.harness.client, relaySockets: sockets, repositories: socketReader}, "test-machine", logger)
@@ -183,6 +188,19 @@ func registerScopeSession(t *testing.T, rig *scopeRig, session string, topics ..
 	token := rig.personToken(session, scopeProject)
 	client := rig.openSocket(t, session, token)
 	requireStatus(t, rig.subscribe(t, token, session, topics...), http.StatusOK, "the registration of "+session)
+	wait := testwait.Until(t, "the consumer of "+session+" to exist after its registration", func() (time.Duration, bool) {
+		info, err := rig.consumers.Info(testwait.Context(t), session)
+		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+			return 0, false
+		}
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", session, err)
+		}
+		return info.Config.AckWait, true
+	})
+	if wait != testwait.PastTheRun {
+		t.Fatalf("the delivery consumer's AckWait is %s, want %s", wait, testwait.PastTheRun)
+	}
 	return client, token
 }
 
