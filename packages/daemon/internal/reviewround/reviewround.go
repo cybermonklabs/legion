@@ -44,5 +44,3 @@ func Split(task string) (body, sentence string, named bool) {
 	}
 	return task[:at], task[at:], true
 }
-
-const MovedHeadFix = "its architect assigns the head GitHub answers (assign_review), which retries the reviewer's claim"
