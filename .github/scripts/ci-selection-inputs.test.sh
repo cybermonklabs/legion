@@ -133,6 +133,7 @@ for workflow, job in [('ci.yaml', 'ci'), ('main-cache.yaml', 'main-cache')]:
             'PATH': str(bin_dir) + os.pathsep + os.environ['PATH'],
             'RUNNER_TEMP': str(run),
             'GITHUB_ENV': str(run / 'github-env'),
+            'GITHUB_WORKSPACE': str(root),
             'LEGION_BASE_SHA': base,
             'TESTED_SHA': head,
             'REGISTRY_MODE': mode,
