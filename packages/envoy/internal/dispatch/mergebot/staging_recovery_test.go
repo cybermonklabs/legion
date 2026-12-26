@@ -202,10 +202,9 @@ func TestMergeBotRecoveryAdmitsNoRunOutsideItsRef(t *testing.T) {
 		{"a merge queue branch", "gh-readonly-queue/main/pr-1-parent"},
 		{"another staging's own ref", "automation/merge-bot/" + uuid.Must(uuid.NewV7()).String() + "/1"},
 	} {
-		branch := row.branch
 		t.Run(row.name, func(t *testing.T) {
 			r := newStagingRig(t)
-			r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "success"}, Branch: branch}}
+			r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "success"}, Branch: row.branch}}
 			r.step(t)
 			s := r.first(t)
 			if len(s.Pushes) != 1 || s.Pushes[0].Run != 0 || !s.Pushes[0].CompletedAt.IsZero() || len(s.Cancels) != 0 || s.Verdict != "" {
