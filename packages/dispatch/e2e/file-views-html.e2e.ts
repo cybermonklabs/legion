@@ -18,6 +18,7 @@ import {
 } from "./api";
 import { filePage, fixtureText, uploadFixture, versionPath } from "./file-kinds";
 import { stackValue } from "./harness-ports";
+import { databaseAddress } from "./pg-url";
 import { sql } from "./psql";
 import { startRecordingServer } from "./recording-server";
 import { sqlLiteral } from "./seed";
@@ -786,11 +787,15 @@ test("the file-view acceptance script checks a frame, a tab and a document", asy
 test("an authorized reader opens a synthetic object-backed HTML file", async ({ page }) => {
   const endpoint = stackValue(process.env, "DISPATCH_E2E_FILE_STORE_ENDPOINT");
   const bucket = stackValue(process.env, "DISPATCH_E2E_FILE_STORE_BUCKET");
+  const database = stackValue(process.env, "DATABASE_URL");
+  const address = database === undefined ? undefined : databaseAddress(database);
   if (
     process.env.PLAYWRIGHT_BASE_URL ||
     new URL(baseUrl).hostname !== "127.0.0.1" ||
     endpoint === undefined ||
     new URL(endpoint).hostname !== "127.0.0.1" ||
+    address === undefined ||
+    !("path" in address || address.host === "127.0.0.1") ||
     bucket === undefined ||
     !/^dispatch-e2e-files(?:-worker-\d+)?$/.test(bucket)
   ) {
