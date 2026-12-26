@@ -215,6 +215,66 @@ func TestCoreLostGenerationWaitsForAFence(t *testing.T) {
 	wantEffects(t, "the control group's report", effects[4], []Effect{CompleteStop{Request: 41}})
 }
 
+func TestProcessReportChangesOnlyItsEligibleWait(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		waits []EvidenceWait
+		want  []EvidenceWait
+	}{
+		{
+			name: "stale wait before eligible duplicate",
+			waits: []EvidenceWait{
+				{Incarnation: incI, LastStarted: 10},
+				{Incarnation: incI, LastStarted: 5},
+			},
+			want: []EvidenceWait{{Incarnation: incI, LastStarted: 10}},
+		},
+		{
+			name: "lost wait after eligible duplicate",
+			waits: []EvidenceWait{
+				{Incarnation: incI, LastStarted: 5},
+				{Incarnation: incI, LastStarted: 4, Lost: true},
+			},
+			want: []EvidenceWait{{Incarnation: incI, LastStarted: 4, Lost: true}},
+		},
+		{
+			name: "only selected lost wait receives cutoff",
+			waits: []EvidenceWait{
+				{Incarnation: incI, LastStarted: 10, Covered: 1},
+				{Incarnation: incI, LastStarted: 5, Covered: 2, Lost: true},
+			},
+			want: []EvidenceWait{
+				{Incarnation: incI, LastStarted: 10, Covered: 1},
+				{Incarnation: incI, LastStarted: 5, Covered: 5, Lost: true},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := Init(StateVersion, EncodeState(State{
+				Seq: 30, Stops: []Stop{{Seq: 20, Asked: true}}, Asking: 20,
+				AwaitingEvidence: tc.waits,
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := EncodeState(s)
+			next, effects := Step(s, ProcessesEnded{Seq: 31, Incarnation: incI, Generation: 1, Cutoff: 5})
+			if !reflect.DeepEqual(next.AwaitingEvidence, tc.want) {
+				t.Fatalf("evidence waits %+v, want %+v", next.AwaitingEvidence, tc.want)
+			}
+			wantEffects(t, "an unresolved wait still blocks completion", effects, nil)
+			if !reflect.DeepEqual(EncodeState(s), before) {
+				t.Fatal("the process report mutated its input state")
+			}
+			next, effects = Step(next, CallsFenced{Seq: 32, Incarnation: incI})
+			if len(next.AwaitingEvidence) != 0 {
+				t.Fatalf("a fence left evidence waits %+v", next.AwaitingEvidence)
+			}
+			wantEffects(t, "the fence covers every wait of the incarnation", effects, []Effect{CompleteStop{Request: 20}})
+		})
+	}
+}
+
 // completing is a held session with input 12 waiting whose stop 13 emitted CompleteStop.
 func completing(t *testing.T) State {
 	t.Helper()
@@ -459,6 +519,21 @@ func TestBlockedStatesEmitNoWork(t *testing.T) {
 				state: State{Seq: 10, Phase: Running, Calling: true, Cancel: Cancelled},
 				event: Recovered{},
 			},
+			{
+				name:  "paused reply after cancellation",
+				state: State{Seq: 10, Turn: 1, Step: 1, Phase: Running, Calling: true, Cancel: Cancelled},
+				event: Reply{Seq: 11, Turn: 1, Step: 1},
+			},
+			{
+				name:  "final reply with waiting input after cancellation",
+				state: State{Seq: 10, Turn: 1, Step: 1, Phase: Running, Calling: true, Cancel: Cancelled, Code: CodeCancelled, Waiting: []int64{9}},
+				event: Reply{Seq: 11, Turn: 1, Step: 1, Final: true},
+			},
+			{
+				name:  "tool calls in reply after cancellation",
+				state: State{Seq: 10, Turn: 1, Step: 1, Phase: Running, Calling: true, Cancel: Cancelled, Code: CodeCancelled},
+				event: Reply{Seq: 11, Turn: 1, Step: 1, Calls: []ToolCall{{ID: "new", Placement: PlaceExecutor}}},
+			},
 		} {
 			mode := "stop"
 			if hold {
@@ -468,19 +543,153 @@ func TestBlockedStatesEmitNoWork(t *testing.T) {
 				if hold {
 					tc.state.Held = []string{"root"}
 				} else {
-					tc.state.Stops = []Stop{{Seq: 7}}
+					tc.state.Stops = []Stop{{Seq: 7, Asked: true}}
 				}
 				s, err := Init(StateVersion, EncodeState(tc.state))
 				if err != nil {
 					t.Fatal(err)
 				}
-				_, effects := Step(s, tc.event)
+				next, effects := Step(s, tc.event)
 				if hasEffect[RunTool](effects) || hasEffect[CallModel](effects) || hasEffect[Compact](effects) {
 					t.Fatalf("work emitted while blocked: %#v", effects)
+				}
+				if _, reply := tc.event.(Reply); reply {
+					wantEffects(t, "cancellation continues after the reply", effects, []Effect{EndTurn{Code: s.Code}})
+					if next.Phase != Ending || next.Calling || len(next.Calls) != len(s.Calls) {
+						t.Fatalf("cancelled reply left hidden work: %+v", next)
+					}
+					if !reflect.DeepEqual(next.Waiting, s.Waiting) {
+						t.Fatalf("cancelled reply moved waiting inputs: before %v, after %v", s.Waiting, next.Waiting)
+					}
 				}
 			})
 		}
 	}
+}
+
+func TestCancelledReplyWaitsForExistingCalls(t *testing.T) {
+	for _, hold := range []bool{false, true} {
+		s := State{
+			Seq: 10, Turn: 1, Step: 1, Phase: Running, Calling: true, Cancel: Cancelled, Code: CodeCancelled,
+			Started: []int64{1}, Waiting: []int64{9},
+			Calls: []Call{{ID: "running", Placement: PlaceExecutor, Turn: 1, Status: Started, Opened: 3}},
+		}
+		if hold {
+			s.Held = []string{"root"}
+		} else {
+			s.Stops = []Stop{{Seq: 7, Asked: true}}
+		}
+		after, effects := Step(s, Reply{Seq: 11, Turn: 1, Step: 1, Calls: []ToolCall{{ID: "new", Placement: PlaceExecutor}}})
+		wantEffects(t, "a cancelled reply while a call runs", effects, nil)
+		if after.Phase != Running || after.Calling || !reflect.DeepEqual(after.Calls, s.Calls) || !reflect.DeepEqual(after.Waiting, s.Waiting) {
+			t.Fatalf("cancelled reply changed the outstanding work: before %+v, after %+v", s, after)
+		}
+		_, effects = Step(after, ToolResult{Seq: 12, Call: "running", Status: ResultCancelled})
+		wantEffects(t, "the running call's result", effects, []Effect{EndTurn{Code: CodeCancelled, Inputs: []int64{1}}})
+	}
+}
+
+func TestWorkEffectsRespectStopInvariant(t *testing.T) {
+	events := []Event{
+		Opened{Parent: "parent"}, LeaseLost{}, Recovered{}, RetryStops{}, CompleteRefused{Request: 7},
+		Input{Seq: 11}, Input{Seq: 11, Wake: true}, TurnStarted{Seq: 11, Turn: 1},
+		Reply{Seq: 11, Turn: 1, Step: 1},
+		Reply{Seq: 11, Turn: 1, Step: 1, Final: true},
+		Reply{Seq: 11, Turn: 1, Step: 1, RequestSeq: 10, Final: true},
+		Reply{Seq: 11, Turn: 1, Step: 1, Calls: []ToolCall{{ID: "new", Placement: PlaceExecutor}}},
+		ToolPlanned{Seq: 11, Call: "c"},
+		ToolStarted{Seq: 11, Call: "c", Incarnation: incI},
+		CancelRequested{Seq: 11}, CancelApplied{Seq: 11, Turn: 1, Code: CodeCancelled},
+		TurnEnded{Seq: 11, Turn: 1, Code: CodeCancelled},
+		Checkpoint{Seq: 11, CoversTo: 8}, ContextFull{Method: "soft"}, CompactFailed{},
+		LimitReached{Turn: 1}, StopRequested{Seq: 11, Origins: []string{"root"}},
+		ChildrenStopping{Seq: 11, Request: 7}, ChildStopped{Seq: 11, Child: "child", Request: 7},
+		StopComplete{Seq: 11, Request: 7}, HoldSet{Seq: 11, Origins: []string{"root"}},
+		HoldReleased{Seq: 11, Origin: "root"},
+		ProcessesEnded{Seq: 11, Incarnation: incI, Cutoff: 10},
+		ProcessesLost{Seq: 11, Incarnation: incI}, CallsFenced{Seq: 11, Incarnation: incI},
+		EvidenceAsked{Seq: 11, Request: 7, Unresolved: []Incarnation{incI}},
+	}
+	for status := ResultOK; status <= ResultNotStarted; status++ {
+		events = append(events, ToolResult{Seq: 11, Call: "c", Status: status})
+	}
+	for fault := FaultCostLimit; fault <= FaultHistoryRefused; fault++ {
+		events = append(events, Reply{Seq: 11, Turn: 1, Step: 1, Fault: fault})
+	}
+	observed := map[string]int{}
+	checked := 0
+	for phase := Idle; phase <= Ending; phase++ {
+		for cancel := CancelNone; cancel <= Cancelled; cancel++ {
+			for flags := range 32 {
+				for call := -1; call <= int(Done); call++ {
+					s := State{Seq: 10, Turn: 1, Step: 1, Phase: phase, Cancel: cancel, Code: CodeCancelled, Shown: 10}
+					if flags&1 != 0 {
+						s.Stops = []Stop{{Seq: 7, Asked: true}}
+					}
+					if flags&2 != 0 {
+						s.Held = []string{"root"}
+					}
+					if flags&4 != 0 {
+						s.Calling = true
+					}
+					if flags&8 != 0 {
+						s.Compacting, s.Method, s.CoversTo = true, "soft", 8
+					}
+					if flags&16 != 0 {
+						s.Waiting = []int64{9}
+					}
+					if call >= 0 {
+						s.Calls = []Call{{ID: "c", Placement: PlaceExecutor, Turn: 1, Status: CallStatus(call), Opened: 3, Closed: 6}}
+					}
+					if (len(s.Stops) > 0 || len(s.Held) > 0) && s.Cancel == CancelNone && s.Phase != Idle && s.Phase != Ending {
+						continue
+					}
+					for _, event := range events {
+						after, effects := Step(s, event)
+						checked++
+						blockedAfter := len(after.Stops) > 0 || len(after.Held) > 0
+						for _, effect := range effects {
+							switch e := effect.(type) {
+							case RunTool:
+								observed["RunTool"]++
+								if blockedAfter {
+									t.Fatalf("RunTool while blocked: before %+v, event %#v, after %+v", s, event, after)
+								}
+							case CallModel:
+								observed["CallModel"]++
+								if blockedAfter {
+									t.Fatalf("CallModel while blocked: before %+v, event %#v, after %+v", s, event, after)
+								}
+							case Compact:
+								observed["Compact"]++
+								if blockedAfter {
+									t.Fatalf("Compact while blocked: before %+v, event %#v, after %+v", s, event, after)
+								}
+							case StartTurn:
+								observed["StartTurn"]++
+								if _, recovery := event.(Recovered); blockedAfter && (!recovery || e.Turn != s.Turn) {
+									t.Fatalf("new StartTurn while blocked: before %+v, event %#v, after %+v", s, event, after)
+								}
+							case PlanTool:
+								if _, reply := event.(Reply); reply && blockedAfter {
+									t.Fatalf("PlanTool from a blocked reply: before %+v, event %#v, after %+v", s, event, after)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, effect := range []string{"RunTool", "CallModel", "Compact", "StartTurn"} {
+		if observed[effect] == 0 {
+			t.Fatalf("no positive case exercised %s", effect)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no states checked")
+	}
+	t.Logf("checked %d state/event cases; positive work effects: %v", checked, observed)
 }
 
 // Recovered emits the stop work still owed: a completion not yet written, and a request for
