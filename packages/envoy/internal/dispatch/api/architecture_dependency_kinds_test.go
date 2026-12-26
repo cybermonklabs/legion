@@ -739,14 +739,7 @@ func TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore(t *testing.T) {
 			}{},
 		} {
 			t.Run("the fields always written of "+name, func(t *testing.T) {
-				raw, err := json.Marshal(zero)
-				if err != nil {
-					t.Fatalf("encode the zero value: %v", err)
-				}
-				var encoded map[string]any
-				if err := json.Unmarshal(raw, &encoded); err != nil {
-					t.Fatalf("decode the zero value %s: %v", raw, err)
-				}
+				encoded := jsonFields(t, "the zero value", encodedForTest(t, zero))
 				got := slices.Sorted(slices.Values(alwaysWrittenFields(zero)))
 				if want := slices.Sorted(maps.Keys(encoded)); !slices.Equal(got, want) {
 					t.Errorf("alwaysWrittenFields names %q, and the encoder writes %q for the zero value", got, want)
