@@ -140,14 +140,29 @@ def print_aims(classes, count):
     print(f"Gate runs: {count}")
 
 
-def print_leave_out(numbers):
-    """Print the leave-out list's sources and the held-out queries the verdict scores."""
+def print_leave_out(numbers, query_set, left_out):
+    """Print tuning IDs for version 3 onward and only counts and a hash for the blind half."""
     sources = numbers["sources"]
     held = f" that {', '.join(sources)} hold" if sources else ""
     print(f"Left out of scoring: {numbers['left_out']} queries{held}")
     scored = numbers["scored"]
     parts = ", ".join(f"{part} {count}" for part, count in scored["by_part"].items())
     print(f"Scored held-out queries: {scored['count']} ({parts}); sha256 {scored['sha256']}")
+    if query_set.version >= 3:
+        tuning = sorted(query.id for query in query_set.queries if not query.held_out)
+        left = ", ".join(qid for qid in tuning if qid in left_out)
+        kept = ", ".join(qid for qid in tuning if qid not in left_out)
+        print(f"Left-out tuning query IDs: {left or 'none'}")
+        print(f"Scored tuning query IDs: {kept or 'none'}")
+
+
+def redact_held_out_ids(message, held_ids):
+    """Keep held-out IDs out of gate errors that describe individual input rows."""
+    tokens = {token for qid in held_ids for token in (qid, repr(qid)[1:-1]) if token}
+    if not tokens:
+        return message
+    alternatives = "|".join(re.escape(token) for token in sorted(tokens, key=len, reverse=True))
+    return re.sub(rf"(?<![\w-])(?:{alternatives})(?![\w-])", "<held-out>", message)
 
 
 def start_check(issue, classes):

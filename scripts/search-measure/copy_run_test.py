@@ -1128,6 +1128,22 @@ class RefusalTest(CommandTest):
                                  refusal, client=client)
         self.assertFalse(self.uploads)
 
+    def test_v3_gate_preflight_hides_ids_from_invalid_set_diagnostics(self):
+        client = reference_set()
+        qid = next(f"H{i:03d}" for i in range(100) if quality_set_test.held_out(f"H{i:03d}"))
+        row = quality_set_test.sourced(quality_set_test.agent(qid, held_out=False))
+        valid_rows = (quality_set_test.sourced(quality_set_test.agent(f"A{i:03d}")) for i in range(299))
+        client.files["set-v3.jsonl.gz"] = ("set-v3-jsonl-gz", quality_set_test.data(
+            row, *valid_rows, meta=quality_set_test.header(3)))
+        request = spec(builds=[build("main", "main"), build("change")],
+                       gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE})
+        with patch("copy_run.start_check"):
+            self.assertEqual(self.invoke(request, client=client), 1)
+        self.assertNotIn(qid, self.error)
+        self.assertIn("set-v3.jsonl.gz: invalid frozen set", self.error)
+        self.assertFalse(self.runner.kube)
+        self.assertFalse(self.uploads)
+
     def test_an_unknown_row_and_DISPATCH_TEST_HOOKS_reach_the_build_unchanged(self):
         rows = AZURE | {"FUTURE_SETTING": " keep this $literal ", "DISPATCH_TEST_HOOKS": "1"}
         manifest = self.manifest(spec(builds=[build(rows=rows)], rates_issue="ACME-1"))

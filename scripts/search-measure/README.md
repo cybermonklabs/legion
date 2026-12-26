@@ -260,6 +260,7 @@ Tuning scoring requires exact coverage after known held-out lines are removed; i
 They print the offending query IDs to stderr, exit non-zero, and report no scores or verdict.
 A saved run's last request for each query must be HTTP 200 or 5xx.
 Otherwise, the reader refuses the run and reports each affected query ID with its last status or transport error class.
+From set version 3, gate validation replaces held-out IDs with `<held-out>`.
 A final HTTP 5xx with no successful request scores as an empty answer.
 Each measure line gives the failed-query count for its group.
 `score` and `gate` list failed tuning query IDs and give only the count for held-out queries.
@@ -273,14 +274,20 @@ It reads the verdict again without any query that failed on either side.
 The record keeps both readings, and the gate passes only if both pass in every compared mode.
 The class minimum is 20 scored held-out agent queries (the held-out queries of the class that no leave-out list removes), even if fewer have a paired nDCG@10.
 The report and record show both the class size and the number of scored pairs.
-With `--leave-out-set-version N` (repeatable) and `--leave-out-cases ISSUE/FILE@VERSION` (repeatable), the gate leaves out of its scoring each query whose id, or whose folded text, matches a query of that set version or a scored wording of that ruling-search cases file (every case that is not a control, its queries numbered `<case id>.1`, `.2`, ...).
+The gate leaves out a query whose id or folded text matches a query in a source set or a scored wording in a source cases file.
+From set version 3, the default sources are all earlier frozen versions on the set's issue and `INFRA-8556/ruling-search-cases.json@1`.
+The gate refuses a missing default source before grading or saving results.
+Supply either repeatable option, `--leave-out-set-version N` or `--leave-out-cases ISSUE/FILE@VERSION`, to use only the sources named by the options.
+Versions 1 and 2 use an empty list unless the caller names a source.
+The cases reader skips controls and numbers each scored case's wordings `<case id>.1`, `.2`, and so on.
 Folding is Unicode NFKC, then case folding, then removing every character of the Unicode categories P (punctuation) and S (symbols, such as a backtick, `$`, `+` or `|`), then making each run of white space one space, with none at either end.
 It computes the list when it runs; the set's rows carry no mark.
 A left-out query counts in no paired difference, class size, failed-query count or lost first hit.
 Before it judges, uploads or writes anything, the gate refuses `--leave-out-set-version` of the version it scores, and a list that leaves no held-out query to score.
 The gate prints, and the record keeps under `numbers.leave_out`, the sources, the number of queries left out, and the scored held-out queries: their number in each part and a sha256, both read before any nDCG or failed-query filter.
 The sha256 is of the scored held-out ids sorted by code point and joined by a line feed, with no line feed after the last, encoded as UTF-8.
-The held-out ids themselves are not printed.
+From set version 3, the gate prints the left-out and scored tuning ids before metric and failed-query filters.
+For held-out queries, it prints only the counts and checksum.
 
 From set version 3, each row carries `asked_at` (a real UTC time such as `2026-12-01T10:00:00Z`) and `source` (where the query was read from, not blank), and the header carries `judge_prompt_hash`, the 12 lowercase hex digits of `quality_judge.JudgePrompt.hash` that the judgments of its pool carry.
 

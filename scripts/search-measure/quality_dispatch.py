@@ -72,7 +72,7 @@ class SetArtifacts:
             return b"", None
         return self._download(slug), self.file_token(name)
 
-    def _newest_frozen(self, min_version):
+    def _newest_frozen(self, min_version, *, blind_gate=False):
         candidates = []
         for slug in self.versions:
             match = re.fullmatch(r"set-v([1-9][0-9]*)-jsonl-gz", slug)
@@ -81,29 +81,34 @@ class SetArtifacts:
         for version, slug in sorted(candidates, reverse=True):
             data = self._download(slug)
             if "frozen_at" in read_set_header(data):
-                return data, self._read(data, version)
+                return data, self._read(data, version, blind_gate=blind_gate)
         return None
 
-    def _read(self, data, version):
-        query_set = read_set(data, self.issue)
+    def _read(self, data, version, *, blind_gate=False):
+        try:
+            query_set = read_set(data, self.issue)
+        except SetRefused:
+            if not blind_gate or version < 3:
+                raise
+            raise SetRefused(f"{self.issue}/set-v{version}.jsonl.gz: invalid frozen set") from None
         if query_set.version != version:
             raise SetRefused(f"header version: expected {version} from the artifact slug, got {query_set.version}")
         return query_set
 
-    def read_input(self, version=None):
-        """Return the exact gzip bytes and their validated set."""
+    def read_input(self, version=None, *, blind_gate=False):
+        """Return the gzip bytes and validated set, with opaque row errors for a blind gate."""
         if version is not None:
             slug = f"set-v{version}-jsonl-gz"
             data = self.read_file(slug)
-            return data, self._read(data, version)
-        frozen = self._newest_frozen(min_version=1)
+            return data, self._read(data, version, blind_gate=blind_gate)
+        frozen = self._newest_frozen(min_version=1, blind_gate=blind_gate)
         if frozen is None:
             raise SetRefused(f"{self.issue}: no frozen set")
         return frozen
 
-    def read(self, version=None):
+    def read(self, version=None, *, blind_gate=False):
         """Read an explicit set version or the newest frozen set."""
-        return self.read_input(version)[1]
+        return self.read_input(version, blind_gate=blind_gate)[1]
 
     def read_context(self):
         """Read the newest frozen set with context, if the issue has one."""

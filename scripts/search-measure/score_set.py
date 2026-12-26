@@ -11,18 +11,19 @@ import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import pairwise
 from pathlib import Path
 
-from dispatch_read import DispatchRefused, ReadOnlyDispatch, SEARCH_USER_AGENT
+from dispatch_read import DispatchRefused, DispatchUnanswered, ReadOnlyDispatch, SEARCH_USER_AGENT
 from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, reference_tree, require_issue, write_artifact
 from quality_gate import RUN_LABEL as _RUN_LABEL
 from quality_gate import compare as compare_gate
 from quality_gate import (
     aimed_classes, build_record, case_wordings, check_step_name, gate_history, leave_out_queries, print_aims,
-    print_comparison, print_leave_out, save_record, start_check,
+    print_comparison, print_leave_out, redact_held_out_ids, save_record, start_check,
 )
 from quality_judge import (
     JudgingResult, JudgingSetup, KeptJudgments, add_judge_arguments, check_judging, grade_runs, is_set_judge,
@@ -130,12 +131,12 @@ def _offline(args, local_set):
     return True
 
 
-def _scoring_set(args, client):
+def _scoring_set(args, client, *, blind_gate=False):
     path = getattr(args, "set_file", None)
     local_set = read_set(path.read_bytes(), args.set_issue) if path else None
     artifacts = None if _offline(args, local_set) else SetArtifacts(args.set_issue, client=client)
     if local_set is None:
-        local_set = artifacts.read(getattr(args, "set_version", None))
+        local_set = artifacts.read(getattr(args, "set_version", None), blind_gate=blind_gate)
     return local_set, artifacts
 
 
@@ -505,6 +506,7 @@ def _upload_gate_runs(args, whole_paths, step_paths):
 
 
 _CASES_REFERENCE = re.compile(r"([A-Z][A-Z0-9]*-[0-9]+)/([^/@\s]+)@([1-9][0-9]*)")
+_DEFAULT_LEAVE_OUT_CASES = "INFRA-8556/ruling-search-cases.json@1"
 
 
 def _cases_references(values):
@@ -518,17 +520,38 @@ def _cases_references(values):
     return references
 
 
-def _leave_out(args, artifacts, client, references):
+@contextmanager
+def _source_read(label, *, blind_gate):
+    """Name a broken source without repeating its rows in blind gate diagnostics."""
+    try:
+        yield
+    except (SetRefused, DispatchRefused, DispatchUnanswered) as error:
+        if not blind_gate:
+            raise
+        if isinstance(error, SetRefused):
+            problem = "missing or invalid"
+        else:
+            problem = f"HTTP {error.status}" if error.status is not None else "no response"
+        raise SetRefused(f"{label} ({problem})") from None
+
+
+def _leave_out(versions, artifacts, client, references, *, defaults, blind_gate):
     """Read each (label, [(id, text), ...]) that a measurement scored, for leave_out_queries."""
     sources = []
-    for version in args.leave_out_set_version:
-        prior = artifacts.read(version)
+    for version in versions:
+        label = f"{artifacts.issue}/set-v{version}.jsonl.gz"
+        with _source_read(f"{label}: required frozen set", blind_gate=blind_gate):
+            prior = artifacts.read(version)
+        if defaults and not prior.meta.get("frozen_at"):
+            raise SetRefused(f"{label}: expected a frozen set")
         sources.append((f"set version {version}", [(query.id, query.text) for query in prior.queries]))
     for label, issue, name, version in references:
-        cases = SetArtifacts(issue, client=client)
-        if name not in cases.files:
-            raise SetRefused(f"{issue}: no {name} file")
-        sources.append((label, case_wordings(cases.read_file(cases.files[name], version), label)))
+        with _source_read(f"{label}: required cases file", blind_gate=blind_gate):
+            cases = SetArtifacts(issue, client=client)
+            if name not in cases.files:
+                raise SetRefused(f"{issue}: no {name} file")
+            data = cases.read_file(cases.files[name], version)
+        sources.append((label, case_wordings(data, label)))
     return sources
 
 
@@ -541,11 +564,20 @@ def _gate(args):
     references = _cases_references(args.leave_out_cases)
     whole_paths, step_paths = _gate_groups(args)
     client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
-    query_set, artifacts = _scoring_set(args, client)
-    if query_set.version in args.leave_out_set_version:
+    query_set, artifacts = _scoring_set(args, client, blind_gate=True)
+    blind_gate = query_set.version >= 3
+    if blind_gate:
+        args.blind_ids = [query.id for query in query_set.queries if query.held_out]
+    versions = args.leave_out_set_version
+    if query_set.version in versions:
         raise ScoreRefused(f"--leave-out-set-version {query_set.version}: that is the set version the gate scores, "
                            "so it would leave out every query")
-    left_out, leave_out_numbers = leave_out_queries(query_set, _leave_out(args, artifacts, client, references))
+    defaults = blind_gate and not (versions or references)
+    if defaults:
+        versions = range(1, query_set.version)
+        references = _cases_references([_DEFAULT_LEAVE_OUT_CASES])
+    sources = _leave_out(versions, artifacts, client, references, defaults=defaults, blind_gate=blind_gate)
+    left_out, leave_out_numbers = leave_out_queries(query_set, sources)
 
     meta = query_set.meta
     set_prompt = meta["judge_prompt"]
@@ -614,7 +646,7 @@ def _gate(args):
     print_aims(first, record["gate_runs"])
     if named != first:
         print(f"Aimed classes for this submission: {', '.join(named) or 'none'}")
-    print_leave_out(leave_out_numbers)
+    print_leave_out(leave_out_numbers, query_set, left_out)
     for label, comparisons_by_mode in [("Whole change", modes), *step_numbers.items()]:
         for mode, numbers in comparisons_by_mode.items():
             print(f"{label}: {mode}")
@@ -697,7 +729,11 @@ def main(argv=None):
     _outcome_arguments(production)
     production.add_argument("--pace", type=float, default=1.0)
 
-    gate = commands.add_parser("gate", help="score a build against main and record the no-loss verdict")
+    gate = commands.add_parser(
+        "gate", help="score a build against main and record the no-loss verdict",
+        description="From set version 3, the leave-out report prints query IDs for tuning queries only. "
+                    "It reports the held-out counts and a SHA-256 of the scored held-out IDs.",
+    )
     gate.add_argument("--issue", required=True)
     gate.add_argument("--commit", required=True)
     gate.add_argument("--aim", action="append", choices=CLASSES, default=[])
@@ -714,9 +750,11 @@ def main(argv=None):
     gate.add_argument("--cache", type=Path)
     gate.add_argument("--seed", type=int, default=7)
     gate.add_argument("--leave-out-set-version", type=int, action="append", default=[], metavar="VERSION",
-                      help="leave out of scoring each query of this set version, by id or folded text")
+                      help="leave out each query of this set version by id or folded text. From set version 3, "
+                           "with neither leave-out flag, every earlier frozen set is required")
     gate.add_argument("--leave-out-cases", action="append", default=[], metavar="ISSUE/FILE@VERSION",
-                      help="leave out of scoring each scored wording of this ruling-search cases file")
+                      help="leave out each scored wording of this cases file. From set version 3, with neither "
+                           f"leave-out flag, {_DEFAULT_LEAVE_OUT_CASES} is required")
     add_judge_arguments(gate)
 
     check = commands.add_parser("gate-check", help="read the kept classes and count without scoring")
@@ -741,7 +779,7 @@ def main(argv=None):
              "production": _production}[args.command](args)
     except (SetRefused, ScoreRefused, RunRefused, DispatchRefused, OSError, RuntimeError,
             json.JSONDecodeError) as error:
-        print(error, file=sys.stderr)
+        print(redact_held_out_ids(str(error), getattr(args, "blind_ids", ())), file=sys.stderr)
         return 1
     return 0
 

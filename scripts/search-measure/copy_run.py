@@ -35,7 +35,7 @@ from copy_run_job import (FILE_PART, SCRIPT_ENV_ROWS, SCRIPT_FILE_LIMIT, SCRIPT_
 from copy_token import DEFAULT_PERIOD
 from dispatch_read import DispatchRefused, ReadOnlyDispatch
 from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, require_issue, write_artifact
-from quality_gate import aimed_classes, check_step_name, start_check
+from quality_gate import aimed_classes, check_step_name, redact_held_out_ids, start_check
 from quality_score import TOP, ScoreRefused
 from quality_set import REFERENCE_SET_ISSUE, SetRefused, item_key
 
@@ -822,14 +822,16 @@ def select_set(spec, builds, main_commit, read_dispatch):
     artifacts = SetArtifacts(selection["issue"], client=read_dispatch())
     version = selection.get("version")
 
-    query_set = artifacts.read(None if comparisons else version)
+    query_set = artifacts.read(None if comparisons else version, blind_gate=bool(comparisons))
     if comparisons and version is not None and version != query_set.version:
         raise Refused(f"gate or dry run requires the newest frozen set (version {query_set.version})")
     try:
         quality_judge.check_judging(
             query_set, artifacts, models_under_test=quality_judge.parse_models_under_test(spec["models_under_test"]))
     except (ScoreRefused, SetRefused, quality_run.RunRefused, DispatchRefused) as exc:
-        raise Refused(str(exc)) from None
+        held_ids = (query.id for query in query_set.queries if query.held_out) if (
+            comparisons and query_set.version >= 3) else ()
+        raise Refused(redact_held_out_ids(str(exc), held_ids)) from None
     return query_set
 
 
