@@ -741,64 +741,110 @@ func TestALinkChangeDuringAKeptHeadWriteLeavesTheRowUnread(t *testing.T) {
 	}
 }
 
-func TestACloseDuringALinkChangeIsCreditedToWhatItsCommitsName(t *testing.T) {
+func TestACloseDuringALinkChangeIsCreditedToWhatDecidesItAfterTheChange(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	linked, named := seedGadgetsIssue(t, ctx, pool, 1), seedGadgetsIssue(t, ctx, pool, 2)
-	const number, url = 61, "https://github.com/acme/gadgets/pull/61"
-	fake := newFakeGitHub(t)
-	var commitReads atomic.Int32
-	fake.handle("GET /repos/acme/gadgets/pulls/61", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, headReadPullJSON(number, false))
-	})
-	fake.handle("GET /repos/acme/gadgets/pulls/61/commits", func(w http.ResponseWriter, _ *http.Request) {
-		commitReads.Add(1)
-		mustEncode(t, w, []any{headReadCommit(headReadX, "feat: the work\n\nDispatch: "+named)})
-	})
-	client := fake.newTestClient()
-	linkPullRequest(t, ctx, pool, linked, "acme/gadgets", number)
-	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/gadgets", number, time.Now()); err != nil {
-		t.Fatalf("read #%d: %v", number, err)
-	}
-	if got := headIssue(readHead(t, ctx, pool, "acme/gadgets", number)); got != linked+", read" || commitReads.Load() != 0 {
-		t.Fatalf("#%d with its link = %s after %d commit reads, want %s, read, and none", number, got, commitReads.Load(), linked)
-	}
-	if _, err := pool.Exec(ctx, `delete from issue_external_links where url = $1`, url); err != nil {
-		t.Fatalf("remove the link: %v", err)
-	}
+	const repo, number, url = "acme/gadgets", 61, "https://github.com/acme/gadgets/pull/61"
+	for _, row := range []struct {
+		name                              string
+		removedLate, relinked, handedBack bool
+	}{
+		{name: "the link was removed before the close"},
+		{name: "the link was removed before the close and another is added before its write", relinked: true, handedBack: true},
+		{name: "the link is removed between the close's attribution and its write", removedLate: true, handedBack: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			linked, named, relinked := seedGadgetsIssue(t, ctx, pool, 1), seedGadgetsIssue(t, ctx, pool, 2), seedGadgetsIssue(t, ctx, pool, 3)
+			want := named
+			if row.relinked {
+				want = relinked
+			}
+			fake := newFakeGitHub(t)
+			var commitReads atomic.Int32
+			fake.handle("GET /repos/acme/gadgets/pulls/61", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, headReadPullJSON(number, false))
+			})
+			fake.handle("GET /repos/acme/gadgets/pulls/61/commits", func(w http.ResponseWriter, _ *http.Request) {
+				commitReads.Add(1)
+				mustEncode(t, w, []any{headReadCommit(headReadX, "feat: the work\n\nDispatch: "+named)})
+			})
+			client := fake.newTestClient()
+			linkPullRequest(t, ctx, pool, linked, repo, number)
+			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, repo, number, time.Now()); err != nil {
+				t.Fatalf("read #%d: %v", number, err)
+			}
+			if got := headIssue(readHead(t, ctx, pool, repo, number)); got != linked+", read" || commitReads.Load() != 0 {
+				t.Fatalf("#%d with its link = %s after %d commit reads, want %s, read, and none", number, got, commitReads.Load(), linked)
+			}
+			remove := func() {
+				t.Helper()
+				if _, err := pool.Exec(ctx, `delete from issue_external_links where url = $1`, url); err != nil {
+					t.Fatalf("remove the link: %v", err)
+				}
+			}
+			holder, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(context.Background()) }()
+			hold := leaveHeadsUnread
+			if row.removedLate {
+				hold = `select from pull_request_heads h join unnest($1::text[], $2::bigint[]) as held(repo, number) using (repo, number) for no key update of h`
+			} else {
+				remove()
+			}
+			if tag, err := holder.Exec(ctx, hold, []string{repo}, []int64{number}); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("hold #%d's row: %v (%v)", number, err, tag)
+			}
 
-	mark, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = mark.Rollback(context.Background()) }()
-	if tag, err := mark.Exec(ctx, leaveHeadsUnread, []string{"acme/gadgets"}, []int64{number}); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("mark #%d unread for its link change: %v (%v)", number, err, tag)
-	}
-	pull := headReadPullJSON(number, false)
-	pull["state"], pull["updated_at"] = "closed", "2026-12-01T00:05:00Z"
-	payload := envelopePayload(t, map[string]any{
-		"action": "closed", "repository": map[string]any{"full_name": "acme/gadgets"}, "pull_request": pull,
-	})
-	eventPool, eventPID := windowChecksConnection(t, pool, nil)
-	intake := newIntake(tuningFor(t), nil, eventPool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, NewAttributor())
-	closed := make(chan error, 1)
-	go func() {
-		_, err := intake.recordPullRequestHead(ctx, payload, number)
-		closed <- err
-	}()
-	if answer, early := storetest.WaitForQueuedBehind(t, mark, eventPID, closed); early {
-		t.Fatalf("the close answered %v before the link change ended, want it to wait for the row", answer)
-	}
-	if err := mark.Commit(ctx); err != nil {
-		t.Fatalf("commit the link change: %v", err)
-	}
-	if err := testwait.Receive(t, "the close", closed); err != nil {
-		t.Fatalf("the close: %v", err)
-	}
-	if got := headIssue(readHead(t, ctx, pool, "acme/gadgets", number)); got != named+", read" || commitReads.Load() != 1 {
-		t.Fatalf("#%d closed during its link change = %s after %d commit reads, want %s, read, after one: no pass reads a closed row again",
-			number, got, commitReads.Load(), named)
+			pull := headReadPullJSON(number, false)
+			pull["state"], pull["updated_at"] = "closed", "2026-12-01T00:05:00Z"
+			payload := envelopePayload(t, map[string]any{
+				"action": "closed", "repository": map[string]any{"full_name": repo}, "pull_request": pull,
+			})
+			eventPool, eventPID := windowChecksConnection(t, pool, nil)
+			intake := newIntake(tuningFor(t), nil, eventPool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, NewAttributor())
+			closed := make(chan error, 1)
+			deliver := func() {
+				_, err := intake.recordPullRequestHead(ctx, payload, number)
+				closed <- err
+			}
+			go deliver()
+			if answer, early := storetest.WaitForQueuedBehind(t, holder, eventPID, closed); early {
+				t.Fatalf("the close answered %v before the row was released, want it to wait", answer)
+			}
+			if row.removedLate {
+				remove()
+			}
+			if row.relinked {
+				linkPullRequest(t, ctx, pool, relinked, repo, number)
+			}
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatalf("release #%d's row: %v", number, err)
+			}
+			err = testwait.Receive(t, "the close", closed)
+			if row.handedBack {
+				if !errors.Is(err, ErrHeadNotStored) {
+					t.Fatalf("the close whose issue changed before its write answered %v, want ErrHeadNotStored", err)
+				}
+				if got := readHead(t, ctx, pool, repo, number); got.State != "open" || creditedTo(got.IssueKey) != linked {
+					t.Fatalf("#%d after its close was handed back is %s on %s, want open on %s", number, got.State, creditedTo(got.IssueKey), linked)
+				}
+				deliver()
+				err = testwait.Receive(t, "the close's next delivery", closed)
+			}
+			if err != nil {
+				t.Fatalf("the close: %v", err)
+			}
+			if got := readHead(t, ctx, pool, repo, number); got.State != "closed" || headIssue(got) != want+", read" || commitReads.Load() != 1 {
+				t.Fatalf("#%d is %s on %s after %d commit reads, want closed on %s, read, after one: no pass reads a closed row again",
+					number, got.State, headIssue(got), commitReads.Load(), want)
+			}
+			if moves := attributionEvents(t, ctx, pool, want); len(moves) != 1 || creditedTo(moves[0].Payload.From) != linked {
+				t.Errorf("%s holds the attribution events %+v, want one move from %s", want, moves, linked)
+			}
+		})
 	}
 }
 

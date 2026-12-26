@@ -251,7 +251,7 @@ func markHeadNotStored(err error) error {
 // without it: such a row owes the merge window nothing (refusalStands), and its event is its
 // reader. An envelope whose commits can decide its issue, whose head and base hold no stored keys,
 // and whose inputs the row's complete read stands for (keptHeadRead) reads no commit list and keeps
-// that read, but where it closes the pull request without a merge (headCommitRead): under the
+// that read, unless it is an event of a closed, unmerged pull request (headCommitRead): under the
 // row's lock the write keeps the row's issue, source, completeness, read time and rule, and where
 // the row no longer stands for it, a link change having left it unread or another write having
 // moved it, the write is incomplete and unread instead (leaveUnkeptHeadUnread), also for an event
@@ -296,7 +296,8 @@ func markHeadNotStored(err error) error {
 //   - a branch push that says an open pull request may have closed or merged without its
 //     closed event reaching Dispatch (LeaveClosedHeadsUnread);
 //   - an event or refresh whose attribution a change of what it reads from Dispatch, a link most
-//     often, overtook before its write (UpsertPullRequestHead, leaveUnreadIfOvertaken);
+//     often, overtook before its write (UpsertPullRequestHead, leaveUnreadIfOvertaken), but not an
+//     event of a closed, unmerged pull request, which is not stored then;
 //   - an event that was to keep the row's read (keptHeadRead) and finds under the row's lock that
 //     the read stands for it no longer (leaveUnkeptHeadUnread).
 //
@@ -384,7 +385,9 @@ func markHeadNotStored(err error) error {
 // An event or a results read-through also supplies the attribution inputs it read. After taking
 // the row lock, the write checks those inputs against Dispatch again, with no GitHub call. A
 // changed answer cannot replace the row's issue: it leaves the row unread and owes only this
-// pull request a new link read, in the same commit. Thus an older write cannot overwrite a link
+// pull request a new link read, in the same commit. An event of a closed, unmerged pull request
+// is not stored then (ErrHeadNotStored): no pass reads a closed row again, so the event is handed
+// back and judged by the links as they then stand. Thus an older write cannot overwrite a link
 // refresh that completed while its attribution waited. A link that commits after this check
 // owes its own read; that read cannot publish its head row until this write releases the lock.
 // The issue-link API still takes no head-row lock in its transaction.
@@ -517,6 +520,9 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			return headWritten{}, markHeadNotStored(err)
 		}
 		overtaken = !sameText(again.issueKey, head.IssueKey) || again.source != head.AttributionSource
+		if overtaken && head.FromEvent && head.State == "closed" {
+			return headWritten{}, markHeadNotStored(fmt.Errorf("the issue of the closed %s#%d changed before its write", head.Repo, head.Number))
+		}
 		if overtaken {
 			head.AttributionComplete, head.IssueKey = false, left
 		} else {
@@ -2199,10 +2205,10 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 // headCommitRead is how attributeHead reads the commits of a head whose commits can decide its
 // issue: at, the head it files them under (commitHead.proves, CommitMessageReads.readAt), and, for
 // an intake's event, stored, the keys a write stored at that head and base (storedCommitKeys),
-// kept, whether the row's read stands for the event (keptHeadRead), nil for a close without a
-// merge: that check waits for no link change, and no pass reads a closed row again
-// (ListStalePullRequestHeads); and bound, the part of the message's deadline the read may use
-// (pullRequestWriter.boundCommitRead).
+// kept, whether the row's read stands for the event (keptHeadRead), nil for an envelope that does
+// not say the pull request's state and for an event of a closed, unmerged pull request: that check
+// waits for no link change, and no pass reads a closed row again (ListStalePullRequestHeads); and
+// bound, the part of the message's deadline the read may use (pullRequestWriter.boundCommitRead).
 type headCommitRead struct {
 	at     commitHead
 	stored func() (*commitKeys, error)

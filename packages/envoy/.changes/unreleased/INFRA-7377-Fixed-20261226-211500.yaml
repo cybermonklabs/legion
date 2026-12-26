@@ -1,11 +1,11 @@
 kind: Fixed
 body: |-
-  The delivery package builds again: it reads the issue keys, GitHub issue citations and
-  `Dispatch:` trailers of a pull request through the public package `attributiontext`, over the
-  listener's own parser, where the analyzers refused its import of an Envoy internal package and
-  a row lock whose answer it read. An event at the time of a pull request's stored head could
-  leave the row incomplete but marked as read, so no reconcile pass read its issue again; such a
-  row is now left unread. A write now keeps an earlier read only from the row it has locked.
+  A GitHub event at the same time as the last one Dispatch recorded for a pull request could leave
+  the pull request on an earlier issue; Dispatch now reads its issue again. A pull request that
+  closes without a merge while its link to an issue changes is now credited to the issue that
+  decides it after the change, where it could stay on the earlier one. The new public Go package
+  `attributiontext` reads the issue keys, GitHub issue citations and `Dispatch:` trailers of a pull
+  request.
 time: 2026-12-26T21:15:00Z
 custom:
   Issue: INFRA-7377
