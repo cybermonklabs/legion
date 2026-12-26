@@ -40,9 +40,27 @@ func (b *byNameAlone) Answer(q reuse.Question) reuse.Answer {
 	return answer
 }
 
+type answersOneAsRecorded struct {
+	reuse.Answers
+	read reuse.Read
+}
+
+func (a *answersOneAsRecorded) Answer(q reuse.Question) reuse.Answer {
+	switch {
+	case q == a.read.Question:
+		return a.read.Answer
+	case a.Answers == nil:
+		return reuse.Answer{Absent: true}
+	default:
+		return a.Answers.Answer(q)
+	}
+}
+
 func overRecords(change func([]reuse.Record) []reuse.Record) func(reuse.Request) reuse.Decision {
 	return func(req reuse.Request) reuse.Decision {
-		if records := req.Records.Records(); len(records) > 0 {
+		records := req.Records.Records()
+		unreadable := slices.ContainsFunc(records, func(rec reuse.Record) bool { return rec.Valid() != nil })
+		if len(records) > 0 && !unreadable {
 			req.Records = reuse.RecordSetFrom(change(records), req.Records.Unreadable())
 		}
 		return reuse.Decide(req)
@@ -50,9 +68,10 @@ func overRecords(change func([]reuse.Record) []reuse.Record) func(reuse.Request)
 }
 
 // TestTheComparisonRefusesAFaultyInstrument runs the comparison over the walk itself with one
-// fault planted in what decides a request or in what renders it, and holds it to refusing the
-// fault before it asks the proved rule anything, so a fault over which the proved rule and the
-// decision would agree is refused with the rest.
+// fault planted in what decides a request or in what renders it, the four changes to the decision
+// the approved check names among them, and holds it to refusing the fault before it asks the
+// proved rule anything, so a fault over which the proved rule and the decision would agree is
+// refused with the rest.
 func TestTheComparisonRefusesAFaultyInstrument(t *testing.T) {
 	t.Parallel()
 	for name, plant := range map[string]struct {
@@ -67,10 +86,34 @@ func TestTheComparisonRefusesAFaultyInstrument(t *testing.T) {
 		}, "verdict"},
 		"a decision that reads only the first record": {func(_ *Walker, using *instruments) {
 			using.decide = overRecords(func(records []reuse.Record) []reuse.Record { return records[:1] })
-		}, "must run with the reason"},
+		}, "judged 1 of 2 records"},
 		"a decision that reads only the last record": {func(_ *Walker, using *instruments) {
 			using.decide = overRecords(func(records []reuse.Record) []reuse.Record { return records[len(records)-1:] })
-		}, "must run with the reason"},
+		}, "the record at that place is"},
+		"a decision that ignores which unit a record belongs to": {func(_ *Walker, using *instruments) {
+			using.decide = func(req reuse.Request) reuse.Decision {
+				unit := req.Unit
+				if records := req.Records.Records(); len(records) > 0 {
+					req.Unit = records[0].Unit
+				}
+				decision := reuse.Decide(req)
+				decision.Unit = unit
+				return decision
+			}
+		}, "is not one that may be reused"},
+		"a decision that reuses a record with one different answer": {func(_ *Walker, using *instruments) {
+			using.decide = func(req reuse.Request) reuse.Decision {
+				if records := req.Records.Records(); len(records) > 0 {
+					moved := slices.DeleteFunc(slices.Clone(records[0].Reads), func(read reuse.Read) bool {
+						return sameAnswer(read.Answer, answerNow(req, read.Question))
+					})
+					if len(moved) == 1 {
+						req.Answers = &answersOneAsRecorded{Answers: req.Answers, read: moved[0]}
+					}
+				}
+				return reuse.Decide(req)
+			}
+		}, "is not one that may be reused"},
 		"a line whose absent answer is a hash a record can carry": {func(_ *Walker, using *instruments) {
 			line := using.line
 			using.line = func(req reuse.Request) string { return strings.ReplaceAll(line(req), "="+presentAnswer, "=") }
