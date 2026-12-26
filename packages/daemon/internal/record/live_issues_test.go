@@ -12,6 +12,7 @@ import (
 )
 
 func TestLiveIssuesReadsTheRecordsOfTheProjectThatAreNotFinished(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	issue := func(key, project string, at phase.Phase, status string) Issue {
@@ -55,6 +56,7 @@ func TestLiveIssuesReadsTheRecordsOfTheProjectThatAreNotFinished(t *testing.T) {
 }
 
 func TestDispatchIssuesOfReadsTheKeysAndWhatTheyWaitOn(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {

@@ -321,7 +321,7 @@ func (f *fakeGitStore) newestRuns(repository string) map[uint64]gitPRRunRow {
 func (f *fakeGitStore) prRuns(_ context.Context, repository string) ([]prRun, error) {
 	var runs []prRun
 	for _, run := range f.newestRuns(repository) {
-		runs = append(runs, prRun{PR: run.PR, RunMillis: millisOf(f.t, run.RunAt), HeadSHA: run.HeadSHA, State: run.State})
+		runs = append(runs, prRun{PR: run.PR, StateMillis: millisOf(f.t, cmp.Or(run.StateAt, run.RunAt)), HeadSHA: run.HeadSHA, State: run.State})
 	}
 	return runs, nil
 }

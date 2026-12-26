@@ -1,6 +1,3 @@
-// Package inputidentity encodes a JSON value as the bytes of a version-one input identity and
-// hashes them. The bytes are those of Python's
-// json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).
 package inputidentity
 
 import (
@@ -17,25 +14,10 @@ import (
 	"unicode/utf8"
 )
 
-// Canonical returns the canonical JSON bytes of value.
-//
-// value is a tree of the types encoding/json decodes into with UseNumber (nil, bool, string,
-// json.Number, float64, []any and map[string]any), and of int, int64, []string and
-// map[string]string; any other type is an error. A nil slice or map is null, as encoding/json
-// writes it. Object keys are sorted by code point, as Python sorts str.
-//
-// A json.Number keeps Python's two kinds of number: digits alone are an integer, written with
-// every digit; a fraction or an exponent makes a float, written as Python's repr writes it.
-// Decode with json.Decoder.UseNumber, so no integer passes through float64 and loses digits.
-//
-// A string escapes every byte outside printable ASCII. A byte that is not part of valid UTF-8
-// is written as the lone surrogate U+DC80..U+DCFF that Python's surrogateescape decodes it to,
-// so a file name that is not UTF-8 has the bytes Python gives it.
 func Canonical(value any) ([]byte, error) {
 	return appendValue(make([]byte, 0, 512), value)
 }
 
-// Identity returns "v1:sha256:" and the hexadecimal SHA-256 of Canonical(value).
 func Identity(value any) (string, error) {
 	data, err := Canonical(value)
 	if err != nil {

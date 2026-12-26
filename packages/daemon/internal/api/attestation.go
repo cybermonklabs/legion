@@ -33,10 +33,15 @@ func (p completionPosition) attestationPlace() record.TaskPlace {
 
 const AttestationCaller = "attestation"
 
-func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, req HandoffCompleteRequest, role claim.Role) (*intake.AttestationRead, bool) {
+func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, req HandoffCompleteRequest, role claim.Role, entry int64) (*intake.AttestationRead, bool) {
 	head := req.Commit
 	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
 		return nil, true
+	}
+	if run := p.run; run.Mark == record.RunEnded && run.Role == role && run.Entry.Entry == entry {
+		if at := run.Ref.Place(); at.Kind == record.PlaceStep && at.Task == p.task {
+			return nil, true
+		}
 	}
 	place := p.attestationPlace()
 	step, ok := record.StepAt(p.steps, place)

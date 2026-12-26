@@ -25,6 +25,7 @@ async function mint(keyFile: string, project: string, person: string) {
       projects: [project],
       scope: daemonTokenScope,
       session: `${legionDaemonSessionPrefix}${project}`,
+      valid_for: 8,
     })
   );
 }

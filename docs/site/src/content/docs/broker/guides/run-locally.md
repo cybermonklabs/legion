@@ -81,7 +81,7 @@ dev-broker: starting broker...
 {"time":"2026-11-22T18:14:08.846128621Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:37577"}
 {"time":"2026-11-22T18:14:08.846143554Z","severity":"INFO","message":"airlock proxy listening","addr":"127.0.0.1:40407"}
 {"time":"2026-11-22T18:14:08.846152116Z","severity":"INFO","message":"broker metrics listening","addr":"127.0.0.1:42175"}
-{"time":"2026-11-22T18:14:08.846257624Z","severity":"INFO","message":"model judge","state":"off","detail":"none of BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE, BROKER_JUDGE_DISPATCH_URL, BROKER_JUDGE_DISPATCH_TOKEN_FILE is set, so every human-tier request waits for the person who decides it today"}
+{"time":"2026-11-22T18:14:08.846257624Z","severity":"INFO","message":"model judge","state":"off","detail":"none of BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE is set, so every human-tier request waits for the person who decides it today"}
 {"time":"2026-11-22T18:14:08.848199915Z","severity":"INFO","message":"project access check","state":"off","detail":"BROKER_PROJECT_ACCESS_URL is unset, so a token or a session naming no project is minted and enrolled as before, a restricted member's machine login as its person and held to no one project, a person's trade or session naming one is refused, a secret tagged with a project is refused project-unchecked, and no enrollment or secret request asks what kind of member its person is"}
 {"time":"2026-11-22T18:14:08.848220488Z","severity":"INFO","message":"hold of refused people","state":"off","reason":"BROKER_PROJECT_ACCESS_URL is not set"}
 {"time":"2026-11-22T18:14:08.848227791Z","severity":"INFO","message":"token exchange","state":"on","kubernetes":true,"github":false,"accounts":1,"read_accounts":1,"workflows":0,"machines":0}
@@ -165,10 +165,10 @@ instead.
 
 The broker lists a second caller too, and a caller's name decides which of its named-caller routes
 that account reaches. `dispatch` reaches all of them: the approval, denial and listing routes
-Dispatch's server calls, the machine-login and grant revocations beside them, and the two OAuth
+Dispatch's server calls, the machine-login and grant revocations beside them, and the OAuth
 routes below. `listener`, whose token is `$DEV_BROKER_DIR/listener-token`, reaches
-`POST /v1/oauth/introspect` alone, since the Envoy listener reads a token back and relays nobody's
-decision. On any other of those routes it is refused by name. `curl -H @-` reads the header from
+`POST /v1/oauth/introspect` and `POST /v1/oauth/introspect/batch` alone, since the Envoy listener
+reads tokens and relays nobody's decision. On any other of those routes it is refused by name. `curl -H @-` reads the header from
 standard input, so the token is in no command line another process can read:
 
 ```console
@@ -515,12 +515,17 @@ trade again on, since a pod's trade can reach the broker before its registration
 {"error":"invalid_grant","error_description":"pod_session_not_registered: No registration says this pod may write under the session name 'other-session'. A pod writes under a session name its deployment registered for it.","answer_id":"ff2fd8523c22d74ed9dffcb333ea004a"}
 ```
 
-Either listed caller reads a minted token back (`POST /v1/oauth/introspect` with the token in the
-form, sent the same way). Here the `listener` token, which may do that and nothing else:
+Either listed caller reads a minted token back: `POST /v1/oauth/introspect` with the token in the
+form, sent the same way, or `POST /v1/oauth/introspect/batch` with a JSON body `{"tokens": [...]}`
+naming up to 50,000 tokens, each answered at its position as the scalar route answers it. Here the
+`listener` token, which may use those two routes and nothing else. The answer below is an
+illustrative example, not a captured one. An active answer carries `valid_for`: the whole seconds
+a reader may act on it, counted from its own send of the introspection, at most 8, and fewer when
+the token's `exp` or the person's `not_held_until` comes sooner:
 
 ```console
 $ printf 'token=%s' "<access token>" | curl -s -H @<(printf 'Authorization: Bearer %s' "$(cat "$DEV_BROKER_DIR/listener-token")") --data @- "$AGENT_SECRETS_URL/v1/oauth/introspect"
-{"active":true,"session":"example-worker-session","person":"ada@example.com","project_scope":"named","projects":["EXAMPLE"],"exp":1793320811,"client_id":"dispatch-token-exchange","jkt":"oufCNV-MCX2NLGXXB5yj7Pdnwumhbp1dGcxoxpSTyWk"}
+{"active":true,"session":"example-worker-session","person":"ada@example.com","project_scope":"named","projects":["EXAMPLE"],"exp":1793320811,"valid_for":8,"client_id":"dispatch-token-exchange","jkt":"oufCNV-MCX2NLGXXB5yj7Pdnwumhbp1dGcxoxpSTyWk"}
 ```
 
 `POST /v1/oauth/revoke` (RFC 7009) ends one before its expiry, and is the only thing that can: an

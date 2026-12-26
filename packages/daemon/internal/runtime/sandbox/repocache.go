@@ -239,6 +239,10 @@ func (r *Runtime) ensureRepositoryCache(ctx context.Context, repo ghrepo.Reposit
 		return nil, fmt.Errorf("ensure the repository cache of %s: take its pod's turn: %w", repo, err)
 	}
 	defer release()
+	return r.ensureRepositoryCacheInTurn(ctx, name, repo)
+}
+
+func (r *Runtime) ensureRepositoryCacheInTurn(ctx context.Context, name string, repo ghrepo.Repository) (*sandbox, error) {
 	s, err := r.ensureCacheSandbox(ctx, name, repo)
 	if err != nil {
 		return nil, fmt.Errorf("ensure the repository cache of %s: %w", repo, err)
@@ -276,18 +280,8 @@ func (r *Runtime) ensureCacheSandbox(ctx context.Context, name string, repo ghre
 		if err != nil {
 			return nil, fmt.Errorf("read sandbox %s: %w", name, err)
 		}
-		if project := u.GetLabels()[labelProject]; project != r.project {
-			return nil, fmt.Errorf("sandbox %s exists but is not project %s's (%s=%q)", name, r.project, labelProject, project)
-		}
-		held, err := cacheRepository(u.GetAnnotations())
-		if err != nil {
-			return nil, fmt.Errorf("sandbox %s, the name of %s's cache, is no repository's cache: %w", name, repo, err)
-		}
-		if !sameRepository(held, repo) {
-			return nil, fmt.Errorf("sandbox %s, the name of %s's cache, is the repository cache of %s", name, repo, held)
-		}
-		if reason := cacheSandboxShape(*u); reason != "" {
-			return nil, fmt.Errorf("sandbox %s%s", name, reason)
+		if err := r.validateCacheSandbox(u, repo); err != nil {
+			return nil, err
 		}
 		if u.GetDeletionTimestamp() == nil {
 			return decodeSandbox(u)
@@ -304,6 +298,24 @@ func (r *Runtime) ensureCacheSandbox(ctx context.Context, name string, repo ghre
 			return nil, err
 		}
 	}
+}
+
+func (r *Runtime) validateCacheSandbox(u *unstructured.Unstructured, repo ghrepo.Repository) error {
+	name := u.GetName()
+	if project := u.GetLabels()[labelProject]; project != r.project {
+		return fmt.Errorf("sandbox %s exists but is not project %s's (%s=%q)", name, r.project, labelProject, project)
+	}
+	held, err := cacheRepository(u.GetAnnotations())
+	if err != nil {
+		return fmt.Errorf("sandbox %s, the name of %s's cache, is no repository's cache: %w", name, repo, err)
+	}
+	if !sameRepository(held, repo) {
+		return fmt.Errorf("sandbox %s, the name of %s's cache, is the repository cache of %s", name, repo, held)
+	}
+	if reason := cacheSandboxShape(*u); reason != "" {
+		return fmt.Errorf("sandbox %s%s", name, reason)
+	}
+	return nil
 }
 
 func (r *Runtime) writeCacheSecret(ctx context.Context, s *sandbox, repo ghrepo.Repository) error {
@@ -364,16 +376,25 @@ func (r *Runtime) cacheURL(name string) string {
 	return fmt.Sprintf("http://%s.%s.svc:%d", name, r.namespace, repocache.Port)
 }
 
+func (r *Runtime) cachePodNeedsReconcile(s *sandbox, pod *corev1.Pod, owned bool, account string) bool {
+	if s.mode() == modeSuspended || templateResized(s, r.cacheConfig.Resources) ||
+		templateRebound(s, r.cacheConfig.Bucket, account) || templateMoved(s, r.scheduling) ||
+		r.templateReoriginated(s) {
+		return true
+	}
+	if !owned {
+		return false
+	}
+	_, imageDrifted := imageDrift(pod, r.image)
+	_, accountDrifted := accountDrift(pod, account)
+	return imageDrifted || accountDrifted || terminal(pod)
+}
+
 func (r *Runtime) reconcileCachePod(ctx context.Context, s *sandbox, repo ghrepo.Repository) error {
 	pod := r.storedPod(s.Name)
 	owned := ownedBy(pod, s.UID) && pod.DeletionTimestamp == nil
 	account := r.cachePodAccount()
-	_, imageDrifted := imageDrift(pod, r.image)
-	_, accountDrifted := accountDrift(pod, account)
-	drifted := imageDrifted || accountDrifted
-	retemplated := templateResized(s, r.cacheConfig.Resources) || templateRebound(s, r.cacheConfig.Bucket, account) || templateMoved(s, r.scheduling) ||
-		r.templateReoriginated(s)
-	if s.mode() != modeSuspended && !retemplated && (!owned || (!drifted && !terminal(pod))) {
+	if !r.cachePodNeedsReconcile(s, pod, owned, account) {
 		return nil
 	}
 	if s.mode() != modeSuspended && owned && !terminal(pod) {
@@ -469,23 +490,30 @@ func (r *Runtime) cacheServiceRefusal(name string, uid types.UID) (string, bool)
 	if err != nil || !ok {
 		return "", false
 	}
-	service := obj.(*corev1.Service)
+	return cacheServiceMismatch(obj.(*corev1.Service), uid), true
+}
+
+func cacheServiceMismatch(service *corev1.Service, uid types.UID) string {
+	name := service.Name
+	if service.DeletionTimestamp != nil {
+		return "is being deleted"
+	}
 	controller := metav1.GetControllerOf(service)
 	switch want := map[string]string{sandboxNameHashLabel: sandboxNameHash(name)}; {
 	case controller == nil:
-		return "has no controller", true
+		return "has no controller"
 	case controller.Kind != "Sandbox" || controller.UID != uid:
-		return fmt.Sprintf("is controlled by %s %s (%s), not the cache's Sandbox (%s)", controller.Kind, controller.Name, controller.UID, uid), true
+		return fmt.Sprintf("is controlled by %s %s (%s), not the cache's Sandbox (%s)", controller.Kind, controller.Name, controller.UID, uid)
 	case !maps.Equal(service.Spec.Selector, want):
-		return fmt.Sprintf("selects %v, not the cache's pod alone (%v)", service.Spec.Selector, want), true
+		return fmt.Sprintf("selects %v, not the cache's pod alone (%v)", service.Spec.Selector, want)
 	case service.Spec.ClusterIP != corev1.ClusterIPNone || service.Spec.ExternalName != "":
 		kind := service.Spec.Type
 		if kind == "" {
 			kind = corev1.ServiceTypeClusterIP
 		}
-		return fmt.Sprintf("is a %s Service (clusterIP %q, externalName %q), not the headless Service the controller makes", kind, service.Spec.ClusterIP, service.Spec.ExternalName), true
+		return fmt.Sprintf("is a %s Service (clusterIP %q, externalName %q), not the headless Service the controller makes", kind, service.Spec.ClusterIP, service.Spec.ExternalName)
 	}
-	return "", true
+	return ""
 }
 
 func (r *Runtime) awaitCacheService(ctx context.Context, repo ghrepo.Repository, cache *sandbox) error {
@@ -511,10 +539,15 @@ func (r *Runtime) awaitCacheService(ctx context.Context, repo ghrepo.Repository,
 var cacheFailures = []string{"CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull", "InvalidImageName", "CreateContainerConfigError", "CreateContainerError", "RunContainerError"}
 
 func (r *Runtime) RepositoryCache(repo ghrepo.Repository) (CacheStatus, bool) {
+	status, s, _ := r.readRepositoryCache(repo)
+	return status, s != nil
+}
+
+func (r *Runtime) readRepositoryCache(repo ghrepo.Repository) (CacheStatus, *sandbox, *corev1.Pod) {
 	name := CacheSandboxName(r.project, repo)
 	s, err := r.storedSandbox(name)
-	if err != nil || s == nil || s.Labels[labelCache] == "" {
-		return CacheStatus{}, false
+	if err != nil || s == nil || s.DeletionTimestamp != nil || s.Labels[labelCache] == "" {
+		return CacheStatus{}, nil, nil
 	}
 	held, err := cacheRepository(s.Annotations)
 	if err != nil || !sameRepository(held, repo) {
@@ -525,11 +558,16 @@ func (r *Runtime) RepositoryCache(repo ghrepo.Repository) (CacheStatus, bool) {
 		if first {
 			r.log.Warn("sandbox runtime: the name of a repository's cache is held by another", "sandbox", name, "repo", repo.String(), "held", s.Annotations[annotationCacheRepo])
 		}
-		return CacheStatus{}, false
+		return CacheStatus{}, nil, nil
 	}
 	status := CacheStatus{Repo: held, Sandbox: name}
-	pod := r.storedPod(name)
-	status.State, status.Reason = cachePodState(pod, ownedBy(pod, s.UID))
+	var pod *corev1.Pod
+	if s.mode() == modeSuspended {
+		status.State = cacheStarting
+	} else {
+		pod = r.storedPod(name)
+		status.State, status.Reason = cachePodState(pod, ownedBy(pod, s.UID))
+	}
 	if status.State == cacheReady {
 		status.Ready, status.Address = true, r.cacheURL(name)
 	}
@@ -542,8 +580,133 @@ func (r *Runtime) RepositoryCache(repo ghrepo.Repository) (CacheStatus, bool) {
 	if at, err := time.Parse(time.RFC3339, s.Annotations[annotationCacheUnusedAt]); err == nil {
 		status.RetainedUntil = at.Add(r.cacheConfig.Retain)
 	}
-	return status, true
+	return status, s, pod
 }
+
+func (r *Runtime) usesRepositoryCache(issue string, repo ghrepo.Repository) bool {
+	return !repo.IsZero() && !r.sandboxConfig.VirtualWorkspace(issue, repo.String())
+}
+
+func (r *Runtime) reusesCheckout(issue string, repo ghrepo.Repository) bool {
+	name, err := issueSandboxName(r.project, issue)
+	if err != nil {
+		return false
+	}
+	u, err := r.storedObject(name)
+	if err != nil || u == nil || u.GetDeletionTimestamp() != nil || !r.keepsIssueVolume(u, r.clock.Now()) {
+		return false
+	}
+	pod := r.storedPod(name)
+	if !ownedBy(pod, u.GetUID()) || pod.DeletionTimestamp != nil {
+		return false
+	}
+	if pod.Status.Phase != corev1.PodRunning {
+		init := initContainerStatus(pod, initContainer)
+		if init == nil || init.State.Terminated == nil || init.State.Terminated.ExitCode != 0 {
+			return false
+		}
+	}
+	from, named := fetchRepository(pod)
+	return named && from == repo
+}
+
+// IssueRepositoryCacheWait protects pod replacement without making a slow clone block the sweep.
+// A virtual workspace uses a different cache, so its replacement does not wait here.
+func (r *Runtime) IssueRepositoryCacheWait(issue string, repo ghrepo.Repository) error {
+	if !r.usesRepositoryCache(issue, repo) || r.reusesCheckout(issue, repo) {
+		return nil
+	}
+	status, s, pod := r.readRepositoryCache(repo)
+	var wait error
+	switch {
+	case s == nil:
+		wait = fmt.Errorf("the repository cache of %s is missing or could not be read", repo)
+	case !status.Ready:
+		wait = fmt.Errorf("the repository cache of %s is not ready (%s)", repo, status.State)
+	case r.cachePodNeedsReconcile(s, pod, true, r.cachePodAccount()):
+		wait = fmt.Errorf("the repository cache of %s needs a restart", repo)
+	}
+	return r.recordCacheWait(repo, wait)
+}
+
+// CheckIssueRepositoryCache is the last check under the issue pod's launch turn. An informer
+// can still see the old Ready cache pod when Kubernetes has begun to delete its Sandbox.
+func (r *Runtime) CheckIssueRepositoryCache(ctx context.Context, issue string, repo ghrepo.Repository) error {
+	if !r.usesRepositoryCache(issue, repo) {
+		return nil
+	}
+	ctx, cancel := call(ctx)
+	defer cancel()
+	return r.recordCacheWait(repo, r.readCurrentCache(ctx, repo, !r.reusesCheckout(issue, repo)))
+}
+
+func (r *Runtime) readCurrentCache(ctx context.Context, repo ghrepo.Repository, requireReady bool) error {
+	name := CacheSandboxName(r.project, repo)
+	u, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("read Sandbox %s for the repository cache of %s: %w", name, repo, err)
+	}
+	if u.GetDeletionTimestamp() != nil {
+		return fmt.Errorf("sandbox %s for the repository cache of %s is being deleted", name, repo)
+	}
+	if err := r.validateCacheSandbox(u, repo); err != nil {
+		return err
+	}
+	s, err := decodeSandbox(u)
+	if err != nil {
+		return fmt.Errorf("decode Sandbox %s for the repository cache of %s: %w", name, repo, err)
+	}
+	if s.mode() == modeSuspended {
+		return fmt.Errorf("the repository cache of %s is suspended", repo)
+	}
+	pod, err := r.apiPod(ctx, name)
+	if err != nil {
+		return err
+	}
+	owned := ownedBy(pod, s.UID) && pod.DeletionTimestamp == nil
+	if requireReady {
+		if state, reason := cachePodState(pod, owned); state != cacheReady {
+			if reason != "" {
+				return fmt.Errorf("the repository cache of %s is not ready (%s): %s", repo, state, reason)
+			}
+			return fmt.Errorf("the repository cache of %s is not ready (%s)", repo, state)
+		}
+	}
+	if r.cachePodNeedsReconcile(s, pod, owned, r.cachePodAccount()) {
+		return fmt.Errorf("the repository cache of %s needs a restart", repo)
+	}
+	services, err := r.kube.CoreV1().Services(r.namespace).List(ctx, metav1.ListOptions{FieldSelector: "metadata.name=" + name})
+	if err != nil {
+		return fmt.Errorf("read Service %s for the repository cache of %s: %w", name, repo, err)
+	}
+	for i := range services.Items {
+		service := &services.Items[i]
+		if service.Name != name {
+			continue
+		}
+		if why := cacheServiceMismatch(service, s.UID); why != "" {
+			return fmt.Errorf("Service %s for the repository cache of %s %s", name, repo, why)
+		}
+		return nil
+	}
+	return fmt.Errorf("Service %s for the repository cache of %s does not exist", name, repo)
+}
+
+func (r *Runtime) recordCacheWait(repo ghrepo.Repository, wait error) error {
+	if wait == nil {
+		return nil
+	}
+	key := strings.ToLower(repo.String())
+	r.mu.Lock()
+	if r.cacheRequests == nil {
+		r.cacheRequests = make(map[string]ghrepo.Repository)
+	}
+	r.cacheRequests[key] = repo
+	r.mu.Unlock()
+	return wait
+}
+
+var _ runtime.RepositoryCacheGate = (*Runtime)(nil)
 
 func cachePodState(pod *corev1.Pod, owned bool) (state, reason string) {
 	if !owned || pod.DeletionTimestamp != nil {
@@ -635,7 +798,7 @@ func (r *Runtime) cacheStreams(ctx context.Context, pod *corev1.Pod, repo ghrepo
 	address := "http://" + net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(repocache.Port))
 	health, err := cacheHealthOf(ctx, r.cacheHealthClient(), address, repo)
 	if err != nil {
-		r.log.Warn("sandbox runtime: the repository cache's streams could not be read before its replacement or its deletion", "pod", pod.Name, "repo", repo.String(), "error", err)
+		r.log.Warn("sandbox runtime: the repository cache's streams could not be read before its replacement", "pod", pod.Name, "repo", repo.String(), "error", err)
 		return 0
 	}
 	if health.Streams == nil {
@@ -710,16 +873,28 @@ type cacheSweepWork struct {
 	repo   ghrepo.Repository
 }
 
+func (r *Runtime) cacheSweepSet() []ghrepo.Repository {
+	live := r.cacheRepositories()
+	cached := slices.Clip(live)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, repo := range r.cacheRequests {
+		if !slices.ContainsFunc(live, func(member ghrepo.Repository) bool { return sameRepository(member, repo) }) {
+			cached = append(cached, repo)
+		}
+	}
+	return cached
+}
+
 func (r *Runtime) SweepRepositoryCaches(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	ctx = githubrate.WithCaller(ctx, runtime.OrphanSweepCaller)
-	pause, paused := r.projectPaused()
-	var cached []ghrepo.Repository
-	if !paused {
-		cached = r.cacheRepositories()
+	if r.cacheSweepPaused() {
+		return nil
 	}
+	ctx = githubrate.WithCaller(ctx, runtime.OrphanSweepCaller)
+	cached := r.cacheSweepSet()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -745,7 +920,7 @@ func (r *Runtime) SweepRepositoryCaches(ctx context.Context) error {
 	}
 	var last string
 	for range work {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || r.cacheSweepPaused() {
 			break
 		}
 		w := work[start]
@@ -754,14 +929,12 @@ func (r *Runtime) SweepRepositoryCaches(ctx context.Context) error {
 			start = 0
 		}
 		last = w.name
-		if w.stored != nil {
-			if err := r.sweepCache(ctx, w.stored, cached, pause, paused); err != nil && ctx.Err() == nil {
+		if err := r.sweepCacheWork(ctx, w, cached); err != nil && ctx.Err() == nil {
+			if w.stored != nil {
 				r.log.Warn("sandbox runtime: repository cache sweep failed; tried at the next sweep", "sandbox", w.name, "err", err)
+			} else {
+				r.log.Warn("sandbox runtime: repository cache sweep failed", "sandbox", w.name, "repo", w.repo.String(), "err", err)
 			}
-			continue
-		}
-		if err := r.EnsureRepositoryCache(ctx, w.repo); err != nil && ctx.Err() == nil {
-			r.log.Warn("sandbox runtime: repository cache sweep failed; tried at the next sweep", "sandbox", w.name, "repo", w.repo.String(), "err", err)
 		}
 	}
 	err := ctx.Err()
@@ -774,14 +947,37 @@ func (r *Runtime) SweepRepositoryCaches(ctx context.Context) error {
 	return err
 }
 
-func (r *Runtime) projectPaused() (int64, bool) {
-	if r.paused == nil {
-		return 0, false
-	}
-	return r.paused()
+func (r *Runtime) cacheSweepPaused() bool {
+	return r.paused != nil && r.paused()
 }
 
-func (r *Runtime) sweepCache(ctx context.Context, u *unstructured.Unstructured, cached []ghrepo.Repository, pause int64, paused bool) error {
+func (r *Runtime) sweepCacheWork(ctx context.Context, w cacheSweepWork, cached []ghrepo.Repository) error {
+	if w.stored == nil && w.repo.IsZero() {
+		return errors.New("ensure repository cache: no repository")
+	}
+	release, err := r.lockPod(ctx, w.name)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if r.cacheSweepPaused() {
+		return nil
+	}
+	if w.stored != nil {
+		return r.sweepStoredCacheInTurn(ctx, w.stored, cached)
+	}
+	_, err = r.ensureRepositoryCacheInTurn(ctx, w.name, w.repo)
+	if ctx.Err() == nil {
+		r.mu.Lock()
+		if len(r.cacheRequests) != 0 {
+			delete(r.cacheRequests, strings.ToLower(w.repo.String()))
+		}
+		r.mu.Unlock()
+	}
+	return err
+}
+
+func (r *Runtime) sweepStoredCacheInTurn(ctx context.Context, u *unstructured.Unstructured, cached []ghrepo.Repository) error {
 	repo, err := cacheRepository(u.GetAnnotations())
 	if err != nil {
 		return fmt.Errorf("%w; kept", err)
@@ -789,17 +985,9 @@ func (r *Runtime) sweepCache(ctx context.Context, u *unstructured.Unstructured, 
 	if reason := cacheSandboxShape(*u); reason != "" {
 		return fmt.Errorf("Sandbox %s%s; kept", u.GetName(), reason)
 	}
-	release, err := r.lockPod(ctx, u.GetName())
-	if err != nil {
-		return err
-	}
-	defer release()
 	s, err := decodeSandbox(u)
 	if err != nil {
 		return err
-	}
-	if paused {
-		return r.retirePausedCache(ctx, s, repo, pause)
 	}
 	held := slices.ContainsFunc(cached, func(m ghrepo.Repository) bool { return sameRepository(m, repo) })
 	if old, markedBefore := s.Annotations[annotationCacheOldUnusedAt]; markedBefore {
@@ -835,44 +1023,6 @@ func (r *Runtime) sweepCache(ctx context.Context, u *unstructured.Unstructured, 
 	}
 	return r.deleteFenced(ctx, s, "sandbox runtime: retired a repository cache no longer in the cache set",
 		"repo", repo.String(), "kept", kept.Truncate(time.Second).String())
-}
-
-func (r *Runtime) retirePausedCache(ctx context.Context, s *sandbox, repo ghrepo.Repository, pause int64) error {
-	if pod, setting := r.settingUpFrom(repo); setting {
-		r.log.Info("sandbox runtime: repository cache of a paused project is retired once no issue pod sets up from it",
-			"sandbox", s.Name, "repo", repo.String(), "pause", pause, "pod", pod)
-		return nil
-	}
-	if pod := r.storedPod(s.Name); ownedBy(pod, s.UID) && pod.DeletionTimestamp == nil && !terminal(pod) {
-		if streams := r.cacheStreams(ctx, pod, repo); streams > 0 {
-			r.log.Info("sandbox runtime: repository cache of a paused project is retired once it serves no stream",
-				"sandbox", s.Name, "repo", repo.String(), "pause", pause, "streams", streams)
-			return nil
-		}
-	}
-	return r.deleteFenced(ctx, s, "sandbox runtime: retired a repository cache while the project is paused",
-		"repo", repo.String(), "pause", pause)
-}
-
-func (r *Runtime) settingUpFrom(repo ghrepo.Repository) (string, bool) {
-	now := r.now()
-	var names []string
-	for _, obj := range r.pods.GetStore().List() {
-		pod := obj.(*corev1.Pod)
-		if fetched, named := fetchRepository(pod); !named || !sameRepository(fetched, repo) || !settingUp(pod) {
-			continue
-		}
-		u, err := r.storedObject(pod.Name)
-		keptVolume := err == nil && u != nil && storedOwnsKeptVolume(u)
-		if _, _, stuck := neverStarted(pod, now, r.startBoundFor(keptVolume)); stuck {
-			continue
-		}
-		names = append(names, pod.Name)
-	}
-	if len(names) == 0 {
-		return "", false
-	}
-	return slices.Min(names), true
 }
 
 func (r *Runtime) sweepOldMarkedCache(ctx context.Context, s *sandbox, repo ghrepo.Repository, held bool, old string) error {

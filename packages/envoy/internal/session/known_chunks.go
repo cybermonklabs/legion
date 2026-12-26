@@ -18,32 +18,38 @@ import (
 const knownRecord = "known-session record"
 
 type knownRow struct {
-	SessionID         string
-	Title             string
-	Capabilities      []string
-	Topics            []string
-	LastSeen          int64
-	Principal         string
-	PrincipalRecorded bool
-	extra             *knownRowExtra
+	SessionID    string
+	Title        string
+	Capabilities []string
+	Topics       []string
+	LastSeen     int64
+	principal    unique.Handle[knownRowPrincipal]
+	extra        *knownRowExtra
+}
+
+type knownRowPrincipal struct {
+	name     string
+	recorded bool
 }
 
 type knownRowExtra struct {
-	scope  *KnownScope
-	layout kvchunk.Layout
+	scope         *KnownScope
+	layout        kvchunk.Layout
+	keyThumbprint string
+	proofHash     string
 }
 
 func newKnownRow(record KnownSession, layout kvchunk.Layout) knownRow {
-	if record.Principal != "" {
-		record.Principal = unique.Make(record.Principal).Value()
-	}
 	row := knownRow{
 		SessionID: record.SessionID, Title: record.Title, Capabilities: record.Capabilities, Topics: record.Topics,
-		LastSeen: record.LastSeen, Principal: record.Principal, PrincipalRecorded: record.PrincipalRecorded,
+		LastSeen: record.LastSeen,
+	}
+	if record.Principal != "" || record.PrincipalRecorded {
+		row.principal = unique.Make(knownRowPrincipal{name: record.Principal, recorded: record.PrincipalRecorded})
 	}
 	switch {
-	case layout.Chunked():
-		extra := knownRowExtra{layout: layout}
+	case layout.Chunked() || record.KeyThumbprint != "" || record.ProofHash != "":
+		extra := knownRowExtra{layout: layout, keyThumbprint: record.KeyThumbprint, proofHash: record.ProofHash}
 		if record.Scope != nil {
 			extra.scope = sharedScopeExtra(record.Scope).scope
 		}
@@ -57,10 +63,15 @@ func newKnownRow(record KnownSession, layout kvchunk.Layout) knownRow {
 func (r knownRow) session() KnownSession {
 	record := KnownSession{
 		SessionID: r.SessionID, Title: r.Title, Capabilities: r.Capabilities, Topics: r.Topics,
-		LastSeen: r.LastSeen, Principal: r.Principal, PrincipalRecorded: r.PrincipalRecorded,
+		LastSeen: r.LastSeen,
+	}
+	if r.principal != (unique.Handle[knownRowPrincipal]{}) {
+		principal := r.principal.Value()
+		record.Principal, record.PrincipalRecorded = principal.name, principal.recorded
 	}
 	if r.extra != nil {
 		record.Scope = r.extra.scope
+		record.KeyThumbprint, record.ProofHash = r.extra.keyThumbprint, r.extra.proofHash
 	}
 	return record
 }

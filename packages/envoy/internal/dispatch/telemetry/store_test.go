@@ -1,6 +1,7 @@
 package telemetry_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -32,6 +34,16 @@ func migratedStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	store.Migrate(t)
+	store.GrantReaders(t)
+	return store
+}
+
+func migratedStoreNoReader(t *testing.T) *telemetrytest.Store {
+	t.Helper()
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	if _, err := telemetry.Migrate(t.Context(), store.Client(telemetrytest.Schema), func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }); err != nil {
+		t.Fatalf("apply the event store's migrations: %v", err)
+	}
 	store.GrantReaders(t)
 	return store
 }

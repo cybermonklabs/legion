@@ -164,3 +164,19 @@ func (s *server) worksStep(issue string, role claim.Role, task string, token cla
 		return now == token, err
 	}
 }
+
+func (s *server) claimStepStanding(issue string, role claim.Role, token claim.Token) func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		if s.pool == nil || s.records == nil {
+			return false, errors.New("record dependencies are unavailable")
+		}
+		return store.ReadOnly(ctx, s.pool, "read the step of claim "+string(token),
+			func(ctx context.Context, tx pgx.Tx) (bool, error) {
+				runs, err := s.records.OpenRuns(ctx, tx, []string{issue})
+				if err != nil {
+					return false, err
+				}
+				return record.ClaimWorksStep(runs, issue, s.project, role, token), nil
+			})
+	}
+}

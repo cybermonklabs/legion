@@ -101,6 +101,7 @@ function reminderRig() {
     saveEntry: () => {},
     claim: () => implementer,
     readOwed: async () => ({ owes: true, work: "the implementing phase of LEGION-208" }),
+    readTask: async () => ({ task: "" }),
     reportNews: async () => {
       throw new Error("this case declares no wait");
     },

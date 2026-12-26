@@ -277,16 +277,5 @@ func (c *Composer) prompt(role claim.Role, variant roleVariant) Parts {
 }
 
 func (c *Composer) ComposeStep(promptFile string) Parts {
-	return c.composeStep(promptFile)
-}
-
-func (c *Composer) ComposeStepWithPrompt(role claim.Role, promptFile string) Parts {
-	return c.composeStep(promptFile, c.assembled[rolePromptKey{role, configuredStep}])
-}
-
-func (c *Composer) composeStep(promptFile string, own ...string) Parts {
-	paths := make([]string, 0, 3+len(own))
-	paths = append(paths, c.Part(podPart), promptFile)
-	paths = append(paths, own...)
-	return Parts{RolePromptPaths: append(paths, c.Part(commonPart))}
+	return Parts{RolePromptPaths: []string{c.Part(podPart), promptFile, c.Part(commonPart)}}
 }

@@ -449,7 +449,7 @@ func blockKindAt(kind string) string {
 // is one at a block that is (visibility.go). Each edge carries what its excerpt was cut from
 // (Edge.Source): the string the node's loader scanned where the read cut the excerpt from it, and
 // a document block's text_sha256 where the excerpt is the block's stored one.
-func Edges(ctx context.Context, q store.Queryer, who model.Actor, query Query) ([]Edge, error) {
+func Edges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]Edge, error) {
 	resolved, err := resolveEdges(ctx, q, who, query)
 	if err != nil {
 		return nil, err
@@ -461,7 +461,7 @@ func Edges(ctx context.Context, q store.Queryer, who model.Actor, query Query) (
 	return edges, nil
 }
 
-func resolveEdges(ctx context.Context, q store.Queryer, who model.Actor, query Query) ([]resolvedEdge, error) {
+func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]resolvedEdge, error) {
 	rows, err := readEdgeRows(ctx, q, who, query)
 	if err != nil {
 		return nil, err
@@ -593,7 +593,7 @@ const EdgesTag = "/* refs.Edges */"
 // plan, every connection keeps the generic plan from its sixth execution on, and that plan walks
 // graph_tuples_as_of_in and the arms' own indexes keyed on the far end, as the custom plan did
 // (check c-read-cost).
-func readEdgeRows(ctx context.Context, q store.Queryer, who model.Actor, query Query) ([]edgeRow, error) {
+func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]edgeRow, error) {
 	if !slices.Contains(nodeKinds, query.Kind) {
 		// A kind no loader resolves is the address of no node this build knows, and the
 		// arms answer nothing for it, which is what the read answered while the kind was
@@ -718,24 +718,30 @@ func readEdgeRows(ctx context.Context, q store.Queryer, who model.Actor, query Q
 		sql.WriteString(" and source_seq <= $" + strconv.Itoa(len(args)))
 	}
 	sql.WriteString(" order by created_at desc, kind, other_kind, other_id, at_block")
-	rows, err := q.Query(ctx, sql.String(), args...)
-	if err != nil {
-		return nil, fmt.Errorf("read graph edges: %w", err)
-	}
-	defer rows.Close()
 	edges := []edgeRow{}
-	for rows.Next() {
-		var row edgeRow
-		if err := rows.Scan(&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock); err != nil {
-			return nil, fmt.Errorf("scan graph edge: %w", err)
+	batch := &pgx.Batch{}
+	restore := store.QueueStatementTimeout(batch, edgesStatementTimeout)
+	batch.Queue(sql.String(), args...).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var row edgeRow
+			if err := rows.Scan(&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock); err != nil {
+				return fmt.Errorf("scan graph edge: %w", err)
+			}
+			edges = append(edges, row)
 		}
-		edges = append(edges, row)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate graph edges: %w", err)
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read graph edges: %w", err)
+		}
+		return nil
+	})
+	restore()
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, err
 	}
 	return edges, nil
 }
+
+const edgesStatementTimeout = 120 * time.Second
 
 func foldsAnswers(query Query) bool {
 	return query.Kind == "comment" &&
@@ -1119,7 +1125,7 @@ func (n resolvedNode) name(origins text.Origins) string {
 	case n.BlockID != "":
 		return n.text
 	}
-	return itemExcerpt(n.text, origins)
+	return ItemExcerpt(n.text, origins)
 }
 
 // resolveNodes loads every distinct other end by kind, each loader answering only what who may

@@ -174,20 +174,4 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 		})
 		wantNotice(t, pool)
 	})
-	t.Run("stepMovedRefusal", func(t *testing.T) {
-		pool := migratedPool(t)
-		stepRootOf(t, pool, key, phase.Testing)
-		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleTester})
-		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			s, err := engine.standingScope(ctx, tx, issue)
-			if err != nil {
-				return err
-			}
-			refusal, err := engine.stepMovedRefusal(ctx, tx, s, claim.RoleTester, agent)
-			if err == nil && refusal != nil {
-				return fmt.Errorf("the restart was refused with %+v, want no refusal without a worker", refusal)
-			}
-			return err
-		})
-	})
 }

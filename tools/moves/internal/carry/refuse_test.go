@@ -26,7 +26,7 @@ func refused(t *testing.T, o outcome, kind, dir, head, status string) {
 }
 
 func TestCarryRefusesDirtyOrRebase(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	for _, tc := range []struct {
 		name, kind string
 		plant      func(t *testing.T, h rename)
@@ -62,6 +62,7 @@ func TestCarryRefusesDirtyOrRebase(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			h := newRename(t, branchWork())
 			tc.plant(t, h)
 			head := testrepo.Git(t, h.dir, "rev-parse", "HEAD")
@@ -78,6 +79,7 @@ func TestCarryRefusesDirtyOrRebase(t *testing.T) {
 		{"a git rebase stopped in a linked colocated jj workspace", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			testrepo.RequireJJ(t)
 			h := newRename(t, branchWork())
 			root := t.TempDir()
@@ -118,7 +120,7 @@ func TestCarryRefusesDirtyOrRebase(t *testing.T) {
 }
 
 func TestCarryRefusesMultipleMergeBases(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	dir := testrepo.Init(t, map[string]string{"f.txt": "f\n"})
 	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
 	x := testrepo.Commit(t, dir, map[string]string{"x.txt": "x\n"}, nil, "x")
@@ -143,7 +145,7 @@ func TestCarryRefusesMultipleMergeBases(t *testing.T) {
 }
 
 func TestCarryRefusesOccupiedDestination(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	h := newRename(t, map[string]string{newDir + "/asks.go": "package asks\n\n// ExistingDestination is the branch's own file.\nconst ExistingDestination = 1\n"})
 	head := testrepo.Git(t, h.dir, "rev-parse", "HEAD")
 	o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
@@ -166,7 +168,7 @@ func twoSided(t *testing.T) (rename, string) {
 }
 
 func TestCarryRefusesTwoSidedConflictStagesIndex(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	h, path := twoSided(t)
 	o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
 	if o.err != nil || o.code != 2 {
@@ -210,7 +212,7 @@ func largerTargetChange(t *testing.T) (rename, string) {
 
 func TestCarryRefusesTwoSidedConflictJJNoPushableMarkers(t *testing.T) {
 	testrepo.RequireJJ(t)
-	testrepo.Isolate(t)
+	t.Parallel()
 	for _, shape := range []struct {
 		name           string
 		history        func(t *testing.T) (rename, string)
@@ -344,7 +346,7 @@ func gitConflicted(t *testing.T, dir string) []string {
 
 func TestCarryJJConflictsWhereGitDoes(t *testing.T) {
 	testrepo.RequireJJ(t)
-	testrepo.Isolate(t)
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		history func(t *testing.T) rename

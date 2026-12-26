@@ -155,23 +155,34 @@ func TestAFailureOfAPassedInputStillReturnsIt(t *testing.T) {
 	}
 }
 
-func TestAFailureOfInputsOnMainIsRefused(t *testing.T) {
+func TestAFailureOfInputsOnMainStandsAndRecordsTheirDefects(t *testing.T) {
 	t.Parallel()
-	start := doneAttesting(PullRequestMerged, PullRequestMerged)
-	got, effects := Step(start, NewReport(200, cFails("a", "b")))
-	want := []Effect{refuse(1, 409, "FAILED_INPUTS_ON_MAIN",
-		"task c fails only implementation inputs [a b], and the own pull request of each is merged, so its work is already on main: "+
-			"the failure is main's, and no return can take that work back. Pass this step, and tell the architect what fails on main. "+
-			"Nothing was recorded.")}
-	if !reflect.DeepEqual(effects, want) {
-		t.Fatalf("the failure of inputs on main emitted %+v, want %+v", effects, want)
+	got, effects := Step(doneAttesting(PullRequestMerged, PullRequestMerged), NewReport(200, cFails("a", "b")))
+	kinds := []EffectKind{EffectRecordDefect, EffectRecordDefect, EffectNotice, EffectEndStep, EffectReadInputs}
+	if k := effectKinds(effects); !slices.Equal(k, kinds) {
+		t.Fatalf("the failure of inputs on main emitted %v, want %v: %+v", k, kinds, effects)
 	}
-	if !reflect.DeepEqual(got, refused(start, 1)) {
-		t.Fatalf("the refused failure changed the state to %+v, want it as it was", got)
+	want := []Defect{
+		{Task: "a", Role: Tester, Head: "c1", Why: "Step 1 (tester) of task c of LEG-7 failed task a, whose work is already on main, " +
+			"so no return can take it back. Its report (record rec-c): tests fail"},
+		{Task: "b", Role: Tester, Head: "c1", Why: "Step 1 (tester) of task c of LEG-7 failed task b, whose work is already on main, " +
+			"so no return can take it back. Its report (record rec-c): tests fail"}}
+	if defects := recordedDefects(effects); !reflect.DeepEqual(defects, want) {
+		t.Errorf("the failure recorded the defects %+v, want %+v", defects, want)
 	}
-	got, effects = Step(got, NewReport(300, cReport(nil)))
-	if c := taskIn(t, got, "c"); c.State != TaskPassed || slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectRefuse }) {
-		t.Fatalf("c's pass after the refusal left c %s with effects %+v, want it taken and c passed", c.State, effects)
+	if end := effects[3].Step; end.Task != "c" || end.Result != ResultFailed || end.ReturnedTo != 0 {
+		t.Errorf("c's run ended %+v, want it failed, returning nowhere", end)
+	}
+	if c := taskIn(t, got, "c"); c.State != TaskPassed || c.Pass != 0 || c.Wait != "" {
+		t.Errorf("task c is %s at pass %d, waiting for %q; want it passed at pass 0, waiting for nothing", c.State, c.Pass, c.Wait)
+	}
+	for _, id := range []string{"a", "b"} {
+		if input := taskIn(t, got, id); input.State != TaskDone || input.At != 1 || input.Pass != 0 {
+			t.Errorf("input %s is %s at place %d, pass %d; want it left done: its work is on main", id, input.State, input.At, input.Pass)
+		}
+		if ev, _ := evidenceOf(got.Evidence, id, "c", 1); ev.Verdict != VerdictFail || ev.ReadHead != "c1" {
+			t.Errorf("c's evidence of %s is %+v, want its fail read at c1", id, ev)
+		}
 	}
 }
 
@@ -249,6 +260,16 @@ func effectKinds(effects []Effect) []EffectKind {
 		kinds = append(kinds, f.Kind)
 	}
 	return kinds
+}
+
+func recordedDefects(effects []Effect) []Defect {
+	var defects []Defect
+	for _, f := range effects {
+		if f.Kind == EffectRecordDefect {
+			defects = append(defects, Defect{Task: f.Defect.Task, Role: f.Defect.Role, Head: f.Defect.Head, Why: f.Defect.Why})
+		}
+	}
+	return defects
 }
 
 func plannerThenTester() State {

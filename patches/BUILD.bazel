@@ -1,7 +1,6 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
 workspace_sources(name = "tree")

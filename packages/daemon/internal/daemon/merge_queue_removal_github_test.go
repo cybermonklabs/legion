@@ -83,12 +83,6 @@ func (g *dequeueGitHub) reads(number int) int {
 	return g.pulls[number].reads
 }
 
-func (g *dequeueGitHub) startRead(number int) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.pulls[number].reads >= 1
-}
-
 func (g *dequeueGitHub) holdRead(number int) (release func()) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

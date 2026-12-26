@@ -34,9 +34,16 @@ func (p *Pool) logger() *slog.Logger {
 	return p.pg.Logger()
 }
 
-func (p *Pool) UseProject(project string) { p.project.Store(&project) }
+func (p *Pool) UseProject(project string) {
+	if p.pg.GateProject() == "" {
+		p.project.Store(&project)
+	}
+}
 
 func (p *Pool) Project() string {
+	if project := p.pg.GateProject(); project != "" {
+		return project
+	}
 	if project := p.project.Load(); project != nil {
 		return *project
 	}

@@ -107,9 +107,9 @@ history.
 ## The Go legion's version arguments and the command that prints its envoy packages
 
 The Go `legion`. The binary embeds its prompts (`internal/prompts/roles`), so a docs:
-commit there still releases. The notices scripts and the target list are runtime inputs of the
-release archives and worker image, so any change to one needs a new tag rather than a CI-only
-rebuild. The envoy packages of `LEGION_VERSION_ARGS` are every package `go list -deps ./cmd/legion` reaches
+commit there still releases. A change to the `sdd` skill or the Legion role skill table also cuts a worker release, because deployment pins consume the worker digest from a `legion-v*` release.
+The notices scripts and the target list are runtime inputs of the release archives and worker image, so any change to one needs a new tag rather than a CI-only rebuild.
+The envoy packages of `LEGION_VERSION_ARGS` are every package `go list -deps ./cmd/legion` reaches
 through the module's `replace` on ../envoy, public and internal, so a change to any of them
 changes the binary and must release one, and the envoy module's own go.mod and go.sum decide
 which versions of their dependencies it links. The build runs in the workspace the root go.work
@@ -140,7 +140,7 @@ The worker image compiles `legion-carry` from those paths and those module files
 A tools-only fix must release a new legion version so `worker_image_release` names its image on a release and the pin route can deliver it.
 No check verifies that `LEGION_VERSION_ARGS` covers the carry's source files.
 When the carry build gains an input, add it to that list by hand.
-`.github/ci-notes/ci-job-worker-image.md`, "Why the worker image reads the tools module", records the exclusions, what is not an input, the checks of the image target and release push paths, and the carry's dependency and embed reading.
+`.github/ci-notes/ci-job-worker-image.md`, "Why the worker image reads the tools module", records the exclusions, what is not an input, the check of the release push paths, and the carry's dependency and embed reading.
 
 ## Why GOPROXY falls through to direct
 

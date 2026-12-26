@@ -134,6 +134,8 @@ type routeDecl struct {
 
 	WriteClass writeScope
 
+	WritesContent bool
+
 	ID *idRoute
 
 	// priority of 0 on an issue whose own priority is not 0 (refuseP0WithoutScope or decidePatchP0),
@@ -395,6 +397,9 @@ func (s *server) routes() []apiRoute {
 	for index, route := range routes {
 		routes[index].storesNothing = route.Kind == kindComputation ||
 			(!route.columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
+		if route.Sight == sightProjectSettings {
+			routes[index].Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER and changes nothing."
+		}
 		if !route.decoded() {
 			routes[index].Description += asOfDescription(route.Method+" "+route.Pattern, route.Read)
 		}

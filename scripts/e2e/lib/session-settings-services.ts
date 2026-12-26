@@ -17,6 +17,8 @@ export interface StoredMessage {
   readonly deliveries: readonly {
     readonly attempt: number;
     readonly state: string;
+    readonly created_at: string;
+    readonly accepted_at: string | null;
     readonly error: string | null;
     readonly accepted_as: string | null;
     readonly session_id: string;

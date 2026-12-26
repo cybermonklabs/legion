@@ -30,7 +30,6 @@ var (
 	bazelLabel    = regexp.MustCompile(`//(?:[\w./+~-]+(?::[\w.+~/-]+)?|:[\w.+~/-]+)`)
 )
 
-// ExecutedByCI identifies code and inputs that CI executes outside the test graph.
 func ExecutedByCI(root string) (Execution, error) {
 	const workflow = ".github/workflows/ci.yaml"
 	if _, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(workflow))); err != nil {

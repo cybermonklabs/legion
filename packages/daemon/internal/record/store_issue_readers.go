@@ -36,6 +36,16 @@ func (s *Postgres) Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error) {
 	return issues, nil
 }
 
+func (s *Postgres) ProjectIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
+	issues, err := queryIssues(ctx, tx, string(projectIssuesSQL), project)
+	if err != nil {
+		return nil, fmt.Errorf("list issues: %w", err)
+	}
+	return issues, nil
+}
 func (s *Postgres) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err

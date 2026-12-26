@@ -44,9 +44,17 @@ const (
 )
 
 type frameVerdict struct {
-	action   frameAction
-	reason   string
-	answered bool
+	action    frameAction
+	reason    string
+	answered  bool
+	projected *json.RawMessage
+}
+
+func (verdict frameVerdict) data(data []byte) []byte {
+	if verdict.projected != nil {
+		return *verdict.projected
+	}
+	return data
 }
 
 func framePasses() frameVerdict             { return frameVerdict{action: framePass} }
@@ -79,9 +87,18 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 		}
 		return framePasses()
 	}
-	if verdict, withheld := dispatchFrameWithheld(data, sessionID, projects, subject); withheld {
-		return verdict
+	dispatch, withheld := dispatchFrameWithheld(data, sessionID, projects, subject)
+	if withheld {
+		return dispatch
 	}
+	verdict := edgeSubjectVerdict(repositories, sessionID, projects, subject, topic, named, data)
+	if verdict.action == framePass {
+		verdict.projected = dispatch.projected
+	}
+	return verdict
+}
+
+func edgeSubjectVerdict(repositories *edgeRepositories, sessionID string, projects []string, subject, topic string, named bool, data []byte) frameVerdict {
 	if strings.HasPrefix(subject, contracts.GithubTopicPrefix) {
 		if named && !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
 			return frameDrops(withheldProjectNotHeld)
@@ -200,10 +217,15 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 	if event == nil {
 		return frameDrops(withheldDispatchProjectUnread), true
 	}
-	project, named := dispatchEventProject(event)
+	project, child, named, err := dispatchEventProjects(event)
+	if err != nil {
+		return frameKeyWithheld(err), true
+	}
 	switch {
-	case project != "" && slices.Contains(projects, project):
-		return frameDrops(withheldProjectNotHeld), false
+	case project != "" && slices.Contains(projects, project) && (child == "" || slices.Contains(projects, child)):
+		frame := dispatchProjectableFrame{event: event, delivery: delivery}
+		projected := frame.project(data, func(project string) bool { return slices.Contains(projects, project) }, nil)
+		return projected, projected.action != framePass
 	case project != "":
 		return frameDrops(withheldProjectNotHeld), true
 	case named || delivery == nil:
@@ -217,6 +239,66 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 		return frameDrops(withheldProjectNotHeld), false
 	}
 	return frameDrops(withheldDispatchProjectUnread), true
+}
+
+type dispatchProjectableFrame struct {
+	event    map[string]json.RawMessage
+	delivery json.RawMessage
+}
+
+func (frame dispatchProjectableFrame) project(data []byte, sees func(string) bool, seesUnknownReplySource func() bool) frameVerdict {
+	if frame.event == nil {
+		return framePasses()
+	}
+	projection := contracts.ProjectableDispatchEvent(jsonText(frame.event["type"]))
+	if !projection.Needed() {
+		return framePasses()
+	}
+	payload, err := exactJSONObject(frame.event["payload"])
+	if err != nil {
+		return frameKeyWithheld(err)
+	}
+	if payload == nil {
+		return framePasses()
+	}
+	originalBody := payload["body"]
+	projected, err := projection.Apply(payload, sees, seesUnknownReplySource)
+	if err != nil {
+		return frameDrops(withheldDispatchProjectUnread)
+	}
+	if projected == nil {
+		return framePasses()
+	}
+	frame.event["payload"] = projected
+	event, err := json.Marshal(frame.event)
+	if err == nil && frame.delivery != nil {
+		event, err = json.Marshal(map[string]json.RawMessage{"event": event, "delivery": frame.delivery})
+	}
+	if err != nil {
+		return frameDrops(withheldDispatchProjectUnread)
+	}
+	envelope, err := exactJSONObject(bytes.TrimPrefix(data, utf8BOM))
+	if err != nil {
+		return frameKeyWithheld(err)
+	}
+	if envelope == nil {
+		return frameDrops(withheldDispatchProjectUnread)
+	}
+	envelope["payload"], _ = json.Marshal(string(event))
+	if body := payload["body"]; !bytes.Equal(body, originalBody) {
+		owner := jsonText(frame.event["issue_key"])
+		if slug := jsonText(payload["artifact_slug"]); slug != "" {
+			owner = jsonText(frame.event["project"]) + "/" + slug
+		}
+		summary := contracts.DispatchPayloadSummary(owner, jsonText(frame.event["type"]), jsonText(body))
+		envelope["payload_summary"], _ = json.Marshal(summary)
+	}
+	encoded, err := json.Marshal(envelope)
+	if err != nil {
+		return frameDrops(withheldDispatchProjectUnread)
+	}
+	raw := json.RawMessage(encoded)
+	return frameVerdict{action: framePass, projected: &raw}
 }
 
 func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery json.RawMessage, err error) {
@@ -244,16 +326,29 @@ func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery
 	return event, delivery, nil
 }
 
-func dispatchEventProject(event map[string]json.RawMessage) (project string, named bool) {
-	project, issueKey := jsonText(event["project"]), jsonText(event["issue_key"])
-	if issueKey == "" {
-		return project, project != ""
+func dispatchEventProjects(event map[string]json.RawMessage) (owner, child string, named bool, err error) {
+	owner, issueKey := jsonText(event["project"]), jsonText(event["issue_key"])
+	if issueKey != "" {
+		issueProject, ok := contracts.IssueProject(issueKey)
+		if !ok || (owner != "" && owner != issueProject) {
+			return "", "", true, nil
+		}
+		owner = issueProject
 	}
-	issueProject, ok := contracts.IssueProject(issueKey)
-	if !ok || (project != "" && project != issueProject) {
-		return "", true
+	if contracts.IsDispatchChildEvent(jsonText(event["type"])) {
+		fields, err := exactJSONObject(event["payload"])
+		if err != nil {
+			return "", "", true, err
+		}
+		childProject, ok := contracts.IssueProject(jsonText(fields[contracts.DispatchChildKeyField]))
+		if !ok || issueKey == "" {
+			return "", "", true, nil
+		}
+		if childProject != owner {
+			child = childProject
+		}
 	}
-	return issueProject, true
+	return owner, child, owner != "", nil
 }
 
 var (

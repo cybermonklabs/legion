@@ -67,6 +67,7 @@ func criteriaNews(from *int, to int) NewsItem {
 }
 
 func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
+	t.Parallel()
 	specOnly := []DesignStep{DesignStepSpec}
 	child, sibling, third := "LEGION-101", "LEGION-102", "LEGION-103"
 	until := time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)
@@ -289,6 +290,7 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 }
 
 func TestOwedNewsOwesEachAgentWhatItHasNotTaken(t *testing.T) {
+	t.Parallel()
 	member := newsMember(newsRoot, phase.Step)
 	member.Running = []RunningStep{
 		{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: "checker", Phase: phase.Step, Agent: "p", RunsAsAgent: "p"},
@@ -342,6 +344,7 @@ func TestOwedNewsUsesTheRecordOfEachStepsStoredClaim(t *testing.T) {
 }
 
 func TestOwedNewsWeighsAMemberThatRunsNoStepOnEveryRecordOfItsAgents(t *testing.T) {
+	t.Parallel()
 	child := "LEGION-101"
 	took := func(issue string, agent claim.Agent, versions map[DesignStep]int) DesignTold {
 		told := holderTook(issue, versions)

@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/legion/tools/models/internal/buildjob"
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/report"
@@ -31,13 +30,10 @@ type search struct {
 }
 
 func (s *session) apalacheVersion(ctx context.Context) (string, error) {
-	if !s.java {
-		return "", nil
+	if err := interruptErr(ctx); err != nil {
+		return "", err
 	}
 	if s.apalache == "" {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
 		s.apalache = s.env["APALACHE_VERSION"]
 		if s.apalache == "" {
 			return "", fmt.Errorf("Apalache version is unset: run the Bazel formal-model target with the declared tools")
@@ -60,9 +56,13 @@ func (s *session) newSearch(ctx context.Context, m manifest.Model, stage string,
 		q.args = []string{s.env["QUINT"], "run", "--backend=rust", "--n-threads=1", "--max-samples=" + b.Samples.String(), "--max-steps=" + b.Steps.String()}
 		return q, nil
 	}
-	apalache, err := s.apalacheVersion(ctx)
-	if err != nil {
-		return nil, err
+	q.backend = fmt.Sprintf("TLC (quint %s)", s.env["QUINT_VERSION"])
+	if s.java {
+		apalache, err := s.apalacheVersion(ctx)
+		if err != nil {
+			return nil, err
+		}
+		q.backend = fmt.Sprintf("TLC (Apalache %s, quint %s)", apalache, s.env["QUINT_VERSION"])
 	}
 	if b.Workers == "" {
 		b.Workers = "1"
@@ -72,11 +72,6 @@ func (s *session) newSearch(ctx context.Context, m manifest.Model, stage string,
 		b.Heap = "1G"
 	}
 	q.bounds = b
-	if apalache == "" {
-		q.backend = fmt.Sprintf("TLC (quint %s)", s.env["QUINT_VERSION"])
-	} else {
-		q.backend = fmt.Sprintf("TLC (Apalache %s, quint %s)", apalache, s.env["QUINT_VERSION"])
-	}
 	q.limits = fmt.Sprintf("workers=%s heap=%s", b.Workers, b.Heap)
 	return q, nil
 }
@@ -184,7 +179,7 @@ func (q *search) javaRequired() verdict.Verdict {
 	if selection.HasFamilyAt(q.model, q.options.Depth) {
 		return familyJavaRequired()
 	}
-	return verdict.Verdict{Status: verdict.NotRun, Detail: buildjob.Instructions(q.model.ID, q.options.Depth)}
+	return verdict.Verdict{Status: verdict.NotRun, Detail: "TLC needs the Bazel Java tools; run the model's Bazel test (see tests/models/README.md)"}
 }
 
 func (q *search) one(ctx context.Context, tree string, p manifest.Property, kind string, f manifest.Fault, deferAbsence bool) report.Row {

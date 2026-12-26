@@ -12,7 +12,7 @@ import (
 )
 
 func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHeads []string, work runtime.WorkspaceWork, read func(heads []string) (runtime.WorkspaceWork, error)) runtime.WorkspaceWork {
-	if r.originTips == nil || len(work.Commits) == 0 {
+	if r.originTips == nil || (len(work.Commits) == 0 && !work.Changed) {
 		return work
 	}
 	repo, named := r.podRepository(issue, work.PodUID)
@@ -23,8 +23,10 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 	}
 	tips, err := r.readOrigin(ctx, repo)
 	if err != nil {
-		r.log.Warn("sandbox runtime: the workspace read's work stands unweighed against origin: the read of origin's branches and tags failed",
+		r.log.Warn("sandbox runtime: the read of origin failed; using only verified refs",
 			"issue", issue, "pod", work.PodUID, "repo", repo.String(), "commits", work.Commits, "commitCount", work.Count, "err", err)
+	}
+	if len(tips) == 0 {
 		return work
 	}
 	heads := slices.Clone(mergedHeads)
@@ -36,6 +38,10 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 				found = append(found, commit)
 			}
 		}
+		if work.Changed && tips[work.Head] && len(heads)+len(found) < shimwire.MaxWorkspaceWorkMergedHeads &&
+			!slices.Contains(heads, work.Head) && !slices.Contains(found, work.Head) {
+			found = append(found, work.Head)
+		}
 		if len(found) == 0 {
 			break
 		}
@@ -45,19 +51,21 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 			err = fmt.Errorf("the read again read pod %s, not pod %s: a pod that took its place holds another disk", again.PodUID, work.PodUID)
 		}
 		if err != nil {
-			r.log.Warn("sandbox runtime: the workspace read's work stands as the last read that succeeded: the read again, leaving out the work origin's branches or tags hold, failed",
+			r.log.Warn("sandbox runtime: the workspace read's work stands as the last read that succeeded: the read again, leaving out the work origin holds, failed",
 				"issue", issue, "pod", work.PodUID, "repo", repo.String(), "originHeld", found, "err", err)
 			break
 		}
 		held = append(held, found...)
 		work = again
 	}
-	held = slices.DeleteFunc(held, func(commit string) bool { return slices.Contains(work.Commits, commit) })
+	held = slices.DeleteFunc(held, func(commit string) bool {
+		return slices.Contains(work.Commits, commit) || (work.Changed && work.Head == commit)
+	})
 	if len(held) == 0 {
 		return work
 	}
 	work.OriginHeld = held
-	r.log.Info("sandbox runtime: the workspace read left out work that origin's branches or tags hold, which the pod's clone had not fetched",
+	r.log.Info("sandbox runtime: the workspace read left out work that origin holds",
 		"issue", issue, "pod", work.PodUID, "repo", repo.String(), "originHeld", held, "commits", work.Commits, "commitCount", work.Count)
 	return work
 }

@@ -170,8 +170,7 @@ func TestTheSettlerPassesNoCheckWhoseCIRepoIsNoRepository(t *testing.T) {
 	rig := newCheckStatesRig(t, verification)
 	writeSettlerBranchHead(t, rig, ciJobRepository, 2, settlerWholeBranch, "", formerB, formerSecond(0))
 	storedResult(t, rig, "c", "tester", "pass", formerB, "")
-	owner, repo, _ := strings.Cut(ciJobRepository, "/")
-	rig.ci.webhook(owner, repo, 2, formerB, checkStatesJob, 200, "completed", "success", "2026-12-01T09:00:00Z")
+	rig.ci.webhook(ciJobRepository, formerB, checkStatesJob, 200, "completed", "success", "2026-12-01T09:00:00Z")
 	settleOwed(t, rig)
 	for _, check := range []string{"c", "job"} {
 		if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, formerB, check); !held || row.state != "yes" {

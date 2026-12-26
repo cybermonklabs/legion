@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 
 	"github.com/jackc/pgx/v5"
 
@@ -132,6 +133,9 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 	if !carried {
 		return nil
 	}
+	if actors := copiedCarryActors(shown, approved); len(actors) != 0 {
+		ctx = context.WithValue(ctx, copiedCarryActorsKey{}, actors)
+	}
 	return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, fmt.Sprintf(carriedReasonPrefix, origin)+change, origin, origins, sink)
 }
 
@@ -190,6 +194,46 @@ func asksAgreeWithTheirNodes(ctx context.Context, tx pgx.Tx, artifactID string, 
 		}
 	}
 	return versionAsks{nodes: nodes, rows: read.rows, answers: answers, sources: read.sources}, true, nil
+}
+
+type copiedCarryActorsKey struct{}
+
+// CopiedCarryActors names the people whose decisions a carry is applying to a copy.
+// These are not document authors. The caller must not modify the slice.
+func CopiedCarryActors(ctx context.Context) []model.Actor {
+	actors, _ := ctx.Value(copiedCarryActorsKey{}).([]model.Actor)
+	return actors
+}
+
+func copiedCarryActors(shown versionAsks, approved *pmdoc.Node) []model.Actor {
+	if len(shown.sources) == 0 {
+		return nil
+	}
+	before, _ := askNodes(approved)
+	var actors []model.Actor
+	for id, source := range shown.sources {
+		current := shown.nodes[id]
+		if old := before[id]; old != nil && !copiedStateChanged(old, current) {
+			continue
+		}
+		ask := onItsNode(source.ask, shown.answers)
+		switch {
+		case ask.Answer != nil:
+			actors = append(actors, model.Actor{Kind: "user", ID: ask.Answer.User})
+		case ask.Resolution != nil:
+			actors = append(actors, ask.Resolution.Actor)
+		}
+	}
+	return actors
+}
+
+func copiedStateChanged(old, current *pmdoc.Node) bool {
+	for _, key := range pmdoc.ServerAttributesInMarkdown(current.Type) {
+		if !reflect.DeepEqual(old.Attrs.Block[key], current.Attrs.Block[key]) {
+			return true
+		}
+	}
+	return false
 }
 
 func approverAnswers(shown versionAsks, newest model.ArtifactReview) map[string]bool {

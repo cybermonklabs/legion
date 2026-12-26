@@ -77,6 +77,10 @@ func (m *Manager) exchange(ctx context.Context, appID, jwt, installation string,
 		refused := m.transient(response, body, failed)
 		if response.StatusCode == http.StatusUnprocessableEntity {
 			if githubrest.RateLimitSignals(response, body) {
+				if answered, ok := refused.(*AnswerError); ok {
+					answered.Answer.RateLimited = true
+					answered.Answer.RetryAfter, _ = answered.Answer.Limit.WaitAt(time.Now())
+				}
 				return Lease{}, &TransientError{Err: refused}
 			}
 			return Lease{}, fmt.Errorf("%w (%s): %w", ErrNarrowingRefused, askedFor(permissions), refused)

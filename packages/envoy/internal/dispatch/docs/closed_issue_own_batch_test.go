@@ -60,7 +60,7 @@ func TestABrowserUpdateTheClosedIssuesGateCutsFromItsOwnBatchIsRefusedToItsSende
 	if b.stored.Load() {
 		t.Fatal("B's call marked B stored: the gate admitted the keystroke the room took after the close margin was out")
 	}
-	refused := instance.issueCloseStarted.Load()
+	refused := instance.refusedAppendClose.Load() == appendCloseIssue
 	if err := adapter.StoreUpdateContext(ctx, artifactID, inTime); err != nil {
 		t.Fatalf("A's call = %v, want nil: B's call stored A", err)
 	}

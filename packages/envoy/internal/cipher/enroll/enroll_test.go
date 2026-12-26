@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -42,10 +43,27 @@ func serviceOn(t testing.TB, st *store.Store) *Service {
 	return svc
 }
 
+type issuerTestKey struct {
+	once sync.Once
+	key  *oidctest.Key
+}
+
+func (k *issuerTestKey) publish(t *testing.T, issuer *oidctest.Issuer, kid string) *oidctest.Key {
+	t.Helper()
+	k.once.Do(func() { k.key = oidctest.NewKey(t, kid) })
+	if k.key == nil {
+		t.Fatalf("the test issuer's key %q could not be generated", kid)
+	}
+	issuer.Publish(k.key)
+	return k.key
+}
+
+var podVerifierTestKey issuerTestKey
+
 func withPodVerifier(t *testing.T, svc *Service) (*oidctest.Issuer, *oidctest.Key) {
 	t.Helper()
 	issuer := oidctest.New(t)
-	key := issuer.PublishKey(t, "signing-key")
+	key := podVerifierTestKey.publish(t, issuer, "signing-key")
 	svc.Issuers = []oidc.NamedIssuer{{URL: issuer.URL()}}
 	pods, err := kubernetes.New(kubernetes.Config{Issuers: svc.Issuers, WaitArm: testwait.BoundArm(t)})
 	if err != nil {
@@ -568,15 +586,64 @@ func TestLookupRejectsNonUUIDWithoutError(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
 
-	thumbprint, live, err := svc.Lookup(ctx, "'; drop table enrollments; --")
+	row, live, err := svc.Lookup(ctx, "'; drop table enrollments; --")
 	if err != nil {
 		t.Fatalf("Lookup(non-UUID) returned an error, want nil: %v", err)
 	}
 	if live {
 		t.Fatalf("Lookup(non-UUID) live = true, want false")
 	}
-	if thumbprint != "" {
-		t.Fatalf("Lookup(non-UUID) thumbprint = %q, want empty", thumbprint)
+	if row.Thumbprint != "" {
+		t.Fatalf("Lookup(non-UUID) thumbprint = %q, want empty", row.Thumbprint)
+	}
+}
+
+// TestLookupNamesThePersonAnEnrollmentActsFor: Lookup's row names the person a person's session
+// acts for, live and after its revocation, and names nobody for a service's pod; an id no row has
+// is no enrollment, never a person.
+func TestLookupNamesThePersonAnEnrollmentActsFor(t *testing.T) {
+	svc := newService(t)
+	ctx := context.Background()
+	cred := mintCredential(t, svc, str(aliceLogin), nil, "devbox")
+	session, err := svc.Create(ctx, cred,
+		Enrollment{Kind: "session", RuntimeID: "box-alice", Thumbprint: "tp-box-alice"})
+	if err != nil {
+		t.Fatalf("Create(alice's session): %v", err)
+	}
+	issuer, key := withPodVerifier(t, svc)
+	daemon := mintCredential(t, svc, nil, str("legion-daemon"), "cluster")
+	pod, err := svc.Create(ctx, daemon, Enrollment{
+		Kind: "pod", RuntimeID: "pod-operator-1", Thumbprint: "tp-pod-operator",
+		PodToken: mintPodToken(t, issuer, key, "system:serviceaccount:legion:worker", "pod-operator-1"),
+	})
+	if err != nil {
+		t.Fatalf("Create(pod): %v", err)
+	}
+	want := func(enr Enrollment, operator string, live bool, when string) {
+		t.Helper()
+		row, gotLive, err := svc.Lookup(ctx, enr.ID.String())
+		got := ""
+		if row.Operator != nil {
+			got = *row.Operator
+		}
+		if err != nil || got != operator || gotLive != live {
+			t.Fatalf("Lookup(%s) %s = operator %q, live %v, %v; want %q, live %v", enr.RuntimeID, when, got, gotLive, err, operator, live)
+		}
+	}
+	want(session, aliceLogin, true, "live")
+	want(pod, "", true, "live")
+	if err := svc.Revoke(ctx, daemon, pod.ID.String(), "test"); err != nil {
+		t.Fatalf("Revoke(pod): %v", err)
+	}
+	want(pod, "", false, "once ended")
+	if err := svc.Revoke(ctx, cred, session.ID.String(), "test"); err != nil {
+		t.Fatalf("Revoke(session): %v", err)
+	}
+	want(session, aliceLogin, false, "once ended")
+
+	missing := uuid.NewString()
+	if row, live, err := svc.Lookup(ctx, missing); err != nil || live || row.Operator != nil {
+		t.Fatalf("Lookup(%s), an id no row has = operator %v, live %v, %v; want no row", missing, row.Operator, live, err)
 	}
 }
 

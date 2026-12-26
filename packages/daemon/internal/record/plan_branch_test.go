@@ -99,6 +99,7 @@ func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
 }
 
 func TestTheFirstTaskToStartTakesTheIssuesBranch(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
 		putTasks(t, tx, planIssue, 1, 1, "a", "b", "Task C")
@@ -127,6 +128,7 @@ func TestTheFirstTaskToStartTakesTheIssuesBranch(t *testing.T) {
 }
 
 func TestATaskThatRanAtTheReleaseReadsTheIssuesBranch(t *testing.T) {
+	t.Parallel()
 	task := PlanTask{Issue: "ACME-1", Task: "default"}
 	if got := task.BranchOf("ACME-1"); got != "legion/ACME-1" {
 		t.Fatalf("BranchOf = %q", got)
@@ -138,6 +140,7 @@ func TestATaskThatRanAtTheReleaseReadsTheIssuesBranch(t *testing.T) {
 }
 
 func TestATaskStartedBeforeThisReleaseKeepsTheIssuesBranch(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
 		v := PlanVersion{Issue: planIssue, Generation: 1, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
@@ -152,6 +155,7 @@ func TestATaskStartedBeforeThisReleaseKeepsTheIssuesBranch(t *testing.T) {
 }
 
 func TestATaskThatStartsAfterTheFirstWasRemovedTakesNotTheIssuesBranch(t *testing.T) {
+	t.Parallel()
 	type start struct{ task, branch, why string }
 	type later struct {
 		gives  []string
@@ -217,6 +221,7 @@ func TestATaskThatStartsAfterTheFirstWasRemovedTakesNotTheIssuesBranch(t *testin
 }
 
 func TestARemovedIdThatComesBackTakesANewName(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
 		putTasks(t, tx, planIssue, 1, 1, "a", "b")
@@ -233,6 +238,7 @@ func TestARemovedIdThatComesBackTakesANewName(t *testing.T) {
 }
 
 func TestACarriedTaskKeepsItsBranch(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -270,6 +276,7 @@ func TestACarriedTaskKeepsItsBranch(t *testing.T) {
 }
 
 func TestTwoTasksThatStartAtOnceNeverShareTheIssuesBranch(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) { putTasks(t, tx, planIssue, 1, 1, "a", "b") })
@@ -306,6 +313,7 @@ func TestTwoTasksThatStartAtOnceNeverShareTheIssuesBranch(t *testing.T) {
 }
 
 func TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -330,6 +338,7 @@ func TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch(t *testin
 }
 
 func TestANextChangesTaskTakesNoNameAnEarlierGenerationGave(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		nextChange uint64
@@ -363,6 +372,7 @@ func TestANextChangesTaskTakesNoNameAnEarlierGenerationGave(t *testing.T) {
 }
 
 func TestAReadmissionAfterANextChangeTakesNoNameTheGenerationsBeforeTheChangeGave(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) {

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/migrationid"
 )
@@ -23,6 +24,7 @@ type Migration struct {
 	Replaces         []Identity
 	AppliedAs        string
 	NonTransactional bool
+	StatementTimeout time.Duration
 	Baseline         *Baseline
 	Down             string
 	DownName         string
@@ -46,6 +48,10 @@ type Migration struct {
 //     a CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS or a DROP INDEX CONCURRENTLY IF EXISTS
 //     of one index with RESTRICT (concurrentIndex), or the marker stands, as a comment of its
 //     own, on any other line (misplacedMarker);
+//   - a -- pgmigrate:statement-timeout declaration before the first statement is not written
+//     alone on its line with one Go duration, its duration is not a positive whole number of
+//     milliseconds Postgres takes as a statement_timeout, or the file declares two
+//     (statementTimeoutDeclaration), or a baseline declares one, which ExecBaseline does not apply;
 //   - a rollback script has no forward migration of its name, or its forward migration is a
 //     baseline, which no rollback script takes back;
 //   - an entry is a .census.sql file: the pre-deploy migration census was removed;
@@ -170,8 +176,23 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 			continue
 		}
 		migration.NonTransactional = nonTransactionalHeader(migration.SQL)
+		var declaredLine int
+		if migration.StatementTimeout, declaredLine, err = statementTimeoutDeclaration(name, migration.SQL); err != nil {
+			problems = append(problems, err)
+			continue
+		}
+		if migration.Baseline != nil && migration.StatementTimeout > 0 {
+			problems = append(problems, fmt.Errorf(
+				"baseline %s line %d declares a statement timeout, which ExecBaseline does not apply: a baseline's statements run under MigrationStatementTimeout, so remove the declaration",
+				name, declaredLine))
+			continue
+		}
 		if migration.NonTransactional && parse {
-			if _, err := concurrentIndex(migration.SQL); err != nil {
+			statement, err := concurrentIndex(migration.SQL)
+			if err == nil {
+				err = statement.declarationRefusal(migration.StatementTimeout)
+			}
+			if err != nil {
 				problems = append(problems, fmt.Errorf("migration %s: %w", name, err))
 				continue
 			}

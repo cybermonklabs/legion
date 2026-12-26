@@ -7,6 +7,7 @@ a pod's projected Kubernetes service-account token, minted for the exchange's ow
 The exchange answers with an opaque Dispatch access token, bound to the key the request's DPoP proof names (`exchangeGrant`, `packages/envoy/internal/cipher/oauth/exchange.go`), or, for a trade that asks for `read` and sends a second proof in the `DPoP-Holder` header, to the key that proof names.
 The token lives `BROKER_ACCESS_TOKEN_SECONDS`, 900 seconds by default (`packages/envoy/internal/cipher/config/config.go`).
 A token whose trade asked for `read` lives no longer than its subject token, nor than the launcher credential it names.
+The broker writes and reads a token's claims through one typed declaration, `Claims` in `packages/envoy/internal/cipher/oauthwire/claims.go`: `projects` is a list there and is stored as its keys joined by one space (`JoinProjects`), the empty string for none, and a broker release that reads the stored claims reads a row an earlier or a later release stored.
 An issued token carries these claims and no others:
 
 - `session` — the session the token's writes are recorded as.
@@ -212,9 +213,10 @@ With any one of them set it logs `token exchange state=on`, naming which issuers
 A machine login's access token is exchanged in both cases, because its subject type is always registered (`ExchangeConfig.tokenTypes`, `packages/envoy/internal/cipher/oauth/exchange.go`).
 For the settings themselves, read the broker's generated configuration reference, which `docs/site/generators/broker-reference.sh` writes from the doc comments in `packages/envoy/internal/cipher/config/config.go`, and the walk-through in `docs/site/src/content/docs/broker/guides/run-locally.md`, its sections "Exchange a pod's token" and "Exchange a job's token".
 
-Of what Legion runs, the operator-launched controller can present such a token, and under `dispatch_token_broker: true` so can the daemon and each role it starts in a pod that carries the exchange identity ([The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
+Of what Legion runs, the operator-launched controller can present such a token, and under `dispatch_token_broker: true` so can the daemon, each role it starts in a pod that carries the exchange identity, and each Oh My Pi pane it starts under `runtime: tmux` ([The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
 Without that setting the daemon's boot refuses a configured `dispatch_url` (`readBoot`, `packages/daemon/internal/daemon/bootreads.go`), so no daemon, issue pod or controller it launches presents the shared bearer.
-A tmux pane presents the bearer `dispatch_token_file` names, because a pane has no identity to trade; a tmux daemon's own calls present the token it trades.
+A tmux Oh My Pi pane trades for a token of its own Oh My Pi session under the subject token type `urn:envoy:params:oauth:token-type:pane-session`, which the exchange admits only under the registration its daemon wrote for that session and the pane's key (`POST /v1/oauth/exchange/pane-sessions`); the token names the person and the project of the daemon machine's entry and never `legion-status`.
+A tmux Claude Code pane presents the bearer `dispatch_token_file` names, and a tmux daemon's own calls present the token it trades.
 An operator-launched controller presents the token its own file names, or, under `dispatch_token_broker: true`, a token it trades for at this exchange.
 Dispatch decides a broker token wherever `DISPATCH_AGENT_SECRETS_URL` names the broker (`brokerTokenVerifier`, `packages/envoy/cmd/dispatch/startup_auth.go`): it acts as the session and the person or the service the token names (`packages/envoy/internal/dispatch/api/broker_token.go`).
 A `named` token whose entry names one project writes every project's objects that a token naming no project may write.

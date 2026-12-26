@@ -70,7 +70,7 @@ func standing(issue record.Issue, atChecker bool) record.Issue {
 	return issue
 }
 
-func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
+func TestTheAdmissionReadsTheRunningPlanRole(t *testing.T) {
 	t.Parallel()
 	t.Run("a promotion starts the checker", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)

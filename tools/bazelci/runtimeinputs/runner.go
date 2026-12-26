@@ -1,11 +1,3 @@
-// Package runtimeinputs projects the inputs that a CI job's results depend on outside the
-// repository into the values whose identities (inputidentity.Identity) key those results: the
-// runner's tools, with the bytes of each program and of each library the loader resolves for it,
-// Git's helpers and templates, GCC's named helpers and support files, the files the runner's
-// python3 loads for PyYAML and libpq, and the PostgreSQL server programs installed off PATH with
-// the locale data their initdb lists; and the images and settings of the job's services. No
-// connection coordinate is an input: no container id, hostname, port, network or address reaches a
-// value.
 package runtimeinputs
 
 import (
@@ -80,7 +72,6 @@ var libraryPath = regexp.MustCompile(`(?:=>[\t-\r\x1c-\x1f\x85\pZ]+)?(/[^\t-\r\x
 
 var elfMagic = [4]byte{0x7f, 'E', 'L', 'F'}
 
-// Host is what the runner's value reads from the process that computes it.
 type Host struct {
 	Path             string
 	GitTemplateDir   string
@@ -88,9 +79,6 @@ type Host struct {
 	PostgreSQLPrefix string
 }
 
-// CurrentHost reads Host from this process: PATH, or /bin:/usr/bin when it is unset;
-// GIT_TEMPLATE_DIR, or /usr/share/git-core/templates when it is unset; the machine name from
-// uname; and /usr as the PostgreSQL prefix.
 func CurrentHost() (Host, error) {
 	path, ok := os.LookupEnv("PATH")
 	if !ok {
@@ -107,10 +95,6 @@ func CurrentHost() (Host, error) {
 	return Host{Path: path, GitTemplateDir: templates, Machine: name, PostgreSQLPrefix: "/usr"}, nil
 }
 
-// Runner returns the runner's value, whose identity is LEGION_RUNNER_TOOLS. A tool, a Git
-// directory, a GCC file or a python3 import that is not there is null, and so are the host's
-// PostgreSQL and locale data where the host names no prefix. A tool's bytes and its libraries come
-// from its real path, every symlink resolved; a library ldd cannot resolve is an error.
 func Runner(host Host) (map[string]any, error) {
 	r := newRunner(host)
 	var tools, helpers, templates, compiler, imports, postgresql, locales any

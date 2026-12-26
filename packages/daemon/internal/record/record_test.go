@@ -6,6 +6,7 @@ import (
 )
 
 func TestAZeroIdentityNamesOnlyAnUnboundCheck(t *testing.T) {
+	t.Parallel()
 	opened := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
 	unbound := ProductionCheck{Issue: "ACME-1", OpenedAt: opened}
 	bound := ProductionCheck{Issue: "ACME-1", OpenedAt: opened, Generation: 3}
@@ -30,6 +31,7 @@ func TestAZeroIdentityNamesOnlyAnUnboundCheck(t *testing.T) {
 }
 
 func TestACheckRunSaysNothingOnlyWhenGitHubSkippedIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		run  AttemptRun

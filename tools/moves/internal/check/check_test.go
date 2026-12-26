@@ -55,7 +55,7 @@ func newRepo(t *testing.T) repo {
 func newRepoOf(t *testing.T, files map[string]string) repo {
 	t.Helper()
 	dir := testrepo.Init(t, files)
-	r, err := gitx.Open(context.Background(), dir)
+	r, err := gitx.Open(testrepo.Context(context.Background()), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func loaded(t *testing.T, x repo, head string) manifest.Loaded {
 
 func commitOn(t *testing.T, x repo, tree string, parents ...string) string {
 	t.Helper()
-	c, err := x.r.CommitTree(context.Background(), nil, tree, parents, "commit\n")
+	c, err := x.r.CommitTree(testrepo.Context(context.Background()), nil, tree, parents, "commit\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,8 +99,8 @@ func edit(t *testing.T, x repo, tree string, files map[string]string) string {
 }
 
 func TestMoveRegeneratesItsWriteSet(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	x := newRepo(t)
 	good := testrepo.MoveCommit(t, x.r, x.main, asksMap())
 	if err := check.CheckRegenerates(ctx, x.r, good, x.main, loaded(t, x, good)); err != nil {
@@ -144,8 +144,8 @@ func TestMoveRegeneratesItsWriteSet(t *testing.T) {
 
 func TestMoveRegeneratesATypeScriptMove(t *testing.T) {
 	testrepo.RequireBun(t)
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	const (
 		importer = "web/src/main.ts"
 		outside  = "other/app.ts"
@@ -189,10 +189,11 @@ func TestMoveRegeneratesATypeScriptMove(t *testing.T) {
 }
 
 func TestCheckKeepsHistoryRefusalsDistinctFromRegenerationMismatch(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 
 	t.Run("no merge base", func(t *testing.T) {
+		t.Parallel()
 		x := newRepo(t)
 		move := testrepo.MoveCommit(t, x.r, x.main, asksMap())
 		unrelated := commitOn(t, x, x.main+"^{tree}")
@@ -205,6 +206,7 @@ func TestCheckKeepsHistoryRefusalsDistinctFromRegenerationMismatch(t *testing.T)
 	})
 
 	t.Run("shallow checkout without a visible merge base", func(t *testing.T) {
+		t.Parallel()
 		source := newRepo(t)
 		testrepo.Git(t, source.dir, "checkout", "-q", "-b", "move", source.main)
 		data, err := json.Marshal(asksMap())
@@ -254,6 +256,7 @@ func TestCheckKeepsHistoryRefusalsDistinctFromRegenerationMismatch(t *testing.T)
 	})
 
 	t.Run("multiple merge bases", func(t *testing.T) {
+		t.Parallel()
 		x := newRepo(t)
 		base := x.main
 		first := commitOn(t, x, edit(t, x, base+"^{tree}", map[string]string{"README.md": "first\n"}), base)
@@ -283,8 +286,8 @@ func TestCheckKeepsHistoryRefusalsDistinctFromRegenerationMismatch(t *testing.T)
 }
 
 func TestMoveRegeneratesAfterForwardMerge(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	x := newRepo(t)
 	move := testrepo.MoveCommit(t, x.r, x.main, asksMap())
 	mainNext := commitOn(t, x, edit(t, x, x.main+"^{tree}", map[string]string{
@@ -312,8 +315,8 @@ func TestMoveRegeneratesAfterForwardMerge(t *testing.T) {
 }
 
 func TestMergedMoveMapImmutability(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	x := newRepo(t)
 	merged := testrepo.MoveCommit(t, x.r, x.main, asksMap())
 	testrepo.Git(t, x.dir, "update-ref", "refs/heads/main", merged)
@@ -331,6 +334,7 @@ func TestMergedMoveMapImmutability(t *testing.T) {
 		{"an edit outside the registry", map[string]string{"README.md": "changed\n"}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			tree := edit(t, x, merged+"^{tree}", tc.files)
 			if tc.gone {
 				var err error
@@ -354,8 +358,8 @@ func TestMergedMoveMapImmutability(t *testing.T) {
 }
 
 func TestMoveMapTestRefusesAJoinerThatDoesNotGiveTheBaseBack(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	x := newRepoOf(t, map[string]string{"docs/guide.md": "Read each entry.\n\nentry alpha\n  value 1\n\nentry beta\n  value 2\n", "README.md": "readme\n"})
 	good := splittest.JoinedMap(moveID, "docs/guide.md", "docs/guide", "^entry ")
 	moved := splittest.MoveTree(t, x.r, x.main+"^{tree}", good)

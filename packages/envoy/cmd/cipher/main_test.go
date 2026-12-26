@@ -437,8 +437,8 @@ func newProofKey(t *testing.T) *proofKey {
 
 func (k *proofKey) verify(r *http.Request, publicURL string) error {
 	verifier := &proof.Verifier{Skew: time.Minute,
-		Lookup: func(_ context.Context, id string) (string, bool, error) {
-			return k.thumbprint, id == testEnrollmentID, nil
+		Lookup: func(_ context.Context, id string) (proof.Enrollment, bool, error) {
+			return proof.Enrollment{Thumbprint: k.thumbprint}, id == testEnrollmentID, nil
 		},
 		Replay: func(context.Context, string, time.Time) (bool, error) { return true, nil }}
 	_, err := verifier.Verify(r.Context(), r.Header.Get("Proof"), r.Method, publicURL+r.URL.Path, time.Now())
@@ -1263,7 +1263,7 @@ func TestEnrollWaitNeedsAFreshMarker(t *testing.T) {
 		name, keyDir, want string
 	}{
 		{"empty key dir", t.TempDir(), "no broker identity for this process"},
-		{"stale marker", stale, "no broker identity for this process"},
+		{"stale marker", stale, "AGENT_SECRETS_KEY_DIR holds no key.pem, and its launcher's enrollment did not finish (a stale enrollment.pending)"},
 		{"reported failure", failed, "postgres unreachable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1279,6 +1279,29 @@ func TestEnrollWaitNeedsAFreshMarker(t *testing.T) {
 				t.Fatalf("exit = %d, stderr = %q, want a failure naming %q", exit, stderr, tc.want)
 			}
 		})
+	}
+}
+
+func TestAnEnrollmentThatFailsDuringTheWaitRefusesWithNoLaterSource(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	broker, _ := fakeBroker(t)
+	defer broker.Close()
+	keyDir := t.TempDir()
+	marker := writePendingMarker(t, keyDir, 0)
+
+	c := startExecForm(t, binary, broker.URL, keyDir, "AGENT_SECRETS_ENROLL_WAIT=24h")
+	c.says(t, launcherWaitLine("AGENT_SECRETS_KEY_DIR", "24h0m0s"), 1, "before the launcher's enrollment failed")
+	if err := writeFileAtomic(filepath.Join(keyDir, enrollmentErrorFile), []byte("broker 503 DATABASE: postgres unreachable\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	exit, stderr := c.end(t), c.stderr.String()
+	want := "AGENT_SECRETS_KEY_DIR holds no key.pem, and its launcher's enrollment did not finish (enrollment.error)"
+	if exit == 0 || !strings.Contains(stderr, want) || strings.Contains(stderr, "no broker identity for this process") || strings.Contains(stderr, keyDir) || strings.Contains(stderr, "postgres unreachable") {
+		t.Fatalf("exit = %d, stderr = %q, want a failure naming %q, no later source, not the key dir's path and not the record's text, which a launcher may write the path into", exit, stderr, want)
 	}
 }
 

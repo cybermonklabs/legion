@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 var cutReadsCounts = asOfSyntheticCounts{
@@ -144,7 +145,7 @@ func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update public.issues set updated_at = $1`, cut.Time().Add(time.Minute)); err != nil {
 		t.Fatalf("set every issue's updated_at after the cut: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, "vacuum analyze public.issues"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze public.issues"); err != nil {
 		t.Fatalf("vacuum public.issues: %v", err)
 	}
 	t.Logf("the project searched, %s, holds %d issues and these windows: %s", project, issues, cutReadsWindowCounts(t, database, project))
@@ -544,7 +545,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		end $$`); err != nil {
 		t.Fatalf("turn autovacuum off for the corpus database's tables: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the corpus database: %v", err)
 	}
 }

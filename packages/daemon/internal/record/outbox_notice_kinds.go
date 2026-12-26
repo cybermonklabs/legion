@@ -9,8 +9,6 @@ import (
 
 type NoticeKind string
 
-const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
-
 const (
 	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
 	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
@@ -106,8 +104,6 @@ const AgentDecisionNotice NoticeKind = "agent-decision"
 func NoticePerClaim(kind NoticeKind) bool {
 	return kind == ProviderErrorsNotice || kind == TreeStalledNotice
 }
-
-const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
 
 const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
 

@@ -184,6 +184,7 @@ func TestARefollowKeepsTheTopicStoredBeforeItsReadWhereTheFenceReadsNoFurther(t 
 func TestARelayRestartKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead(t *testing.T) {
 	t.Parallel()
 	a := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	a.relays.clock = clocktest.New(time.Unix(0, 0))
 	b := newSessionConsumerRig(t)
 	const sessionID = "ses_restart_fence"
 	const kept = "notifications.dispatch.issue.RESTARTFENCEKEPT.>"

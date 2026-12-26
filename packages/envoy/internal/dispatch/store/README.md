@@ -158,7 +158,8 @@ It compares only which indexes each table has, since a database a release migrat
 The next cut covers every file through its own cut, the earlier baseline's among them; an empty database runs only the newest baseline at most its target and records the older ones.
 The next cut is due by 2026-12-31: at `f1717f69` the cold migration took 3.21 s for the baseline and 212 files ([run 50584978437](https://github.com/cybermonklabs/legion/actions/runs/50584978437)), main adds 16.21 files a day (the migration directory's 454 up files at 2026-12-06T05:15:40Z to its 681 at 2026-12-20T05:15:40Z, counted at main's heads at those times in GitHub's activity log for refs/heads/main, 14 days before that run and at it), and each added file costs 46.3 ms (the larger of 22 ms, the spec's highest measured growth, and the slope of 8 readings of `coldmigration_test` on main from 2026-12-19 to 2026-12-20, spanning 679 to 681 files), so the time reaches the 12 s target after (12 − 3.21) × 1000 / (16.21 × 46.3) days.
 
-See [Lock waits and retries](../../pgmigrate/doc.go) for the shared runner mechanism: transactional per-statement bounds, a migration's `SET LOCAL statement_timeout` override, and a non-transactional session's `statement_timeout`, which `PinSession` and a concurrent drop leave as they find it, and which a concurrent build sets to 0 with `transaction_timeout` and gives back on return.
+See [Lock waits and retries](../../pgmigrate/doc.go) for the shared runner mechanism: transactional per-statement bounds, a migration's `SET LOCAL statement_timeout` override and its declared bound (`-- pgmigrate:statement-timeout`), and a non-transactional session's `statement_timeout`.
+`PinSession` leaves that setting as it finds it; a concurrent drop sets it to its declared bound, or ten minutes (`pgmigrate.IndexBuildStatementTimeout`) where it declares none, and a concurrent build sets it to 0 with `transaction_timeout` and refuses a declared bound; both give the earlier values back on return.
 That section also owns the shared retry budget and selective lock-watch semantics, including why the budget is not a whole-boot deadline.
 The vacuum after a baseline sets `statement_timeout`, and `transaction_timeout` on a server that has it, to 0 on a session that the key's release resets (`vacuumRewritten` in `store.go`).
 The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
@@ -563,10 +564,27 @@ For a test, `DISPATCH_TEST_SEARCH_INDEX_BACKGROUND=1` has a step-off boot and `e
 Open's template of `storetest` and the store package's own head template are built with the indexes, so every database a Go test clones from them holds them, and `dispatch-seed` builds them on its empty database before it seeds, unless `--no-migrate` leaves the schema and its indexes to its caller.
 The local database script refuses a server with `pg_textsearch.compress_segments` on.
 
+**BM25 word counts.**
+`search_items_bm25_terms` holds the BM25 word counts of each search item whose text exceeds `search_items_bm25_min_bytes()` (4096 bytes): each lexeme of the text once with its count, added over the chunks pg_textsearch 1.5.1 cuts the text into (`search_items_bm25_terms_of`), the text's length as pg_textsearch's fieldnorm quantizes it, and the fingerprint they were computed under, keyed as `search_items` is and deleted with its row (on delete cascade).
+The keyword read scores a candidate from them where their stamp is the current fingerprint, and from its text otherwise (`api.searchBM25TermsScore`).
+The counts live in a table of their own because pg_textsearch keeps an old row version in its bm25 indexes' document count, total length and term frequencies: writing them into `search_items` would rewrite every long row, and move the scores and the ranks of the read.
+A check (`search_items_bm25_terms_elements`) refuses a NULL lexeme or count, and a row whose counts are not as many as its lexemes.
+Two AFTER triggers on `search_items` write the table: an insert of a long text writes its counts, and an update that changes the text replaces them, or deletes them where the new text is at or below the threshold.
+An upsert that leaves the row as it was fires neither, so a text is counted once when it is written and once each time it changes, and never by an unchanged write.
+Any other writer of `search_items`, an older binary's worker included, fires them the same way.
+The fill (`FillBM25CountsWhen`) writes the counts of each long text that has none or whose stamp is not the current fingerprint, every long text when its record says `force`, and deletes those of each text at or below the threshold.
+It walks `search_items` in key order from the cursor in `search_items_bm25_terms_fill`, under the worker's lock, and commits each batch with the cursor; a batch writes at most the size the last one's time allows, the first item of each kind alone, rests as long as it took, and waits while answers reads are slow.
+Each batch first holds the items it writes `FOR SHARE` in a statement of its own, then counts their texts in a new snapshot of its READ COMMITTED transaction, so a writer that holds no search items lock and changes a text meanwhile either committed first, and its text is the one the fill counts, or waits for the fill's commit, and its trigger then replaces the fill's counts.
+Counting in the statement that takes the lock would keep the old text's counts: PostgreSQL re-checks a row it waited on at its newest version but keeps what a function of the row already computed (`TestBM25CountsFillCountsTheTextAWriterCommittedWhileItWaited`).
+A fill already finished costs one read of its record, takes no lease and writes no line.
+The fingerprint covers the configuration's and the parser's names, the ordered dictionary mappings with their options and templates, PostgreSQL's major version, pg_textsearch's version, and the database's `LC_CTYPE` and collation version.
+At each boot, before it reads whether the fill is done, the server reopens a finished fill from the first key when the smallest or the largest stored stamp differs from the current fingerprint (`ReopenStaleBM25CountsFill`, two reads of the stamp index's ends), so the fill repairs counts a fingerprint change left stale; until it does, the read scores those items from their text.
+A fill still running when the fingerprint changes is not reopened: the rows before its cursor keep the old stamp until the first boot after it finishes, which reopens it, and are scored from their text until then.
+
 **The bm25 indexes' configuration.**
 The index builder resolves `search_items_bm25_config()` into a schema-qualified literal for each build of a bm25 index, and only the builder does; the reloption must continue to name the index's metapage configuration.
-After changing the parser, configuration or dictionaries, rebuild the BM25 indexes.
-Migration 20261217064910 dropped `search_items_bm25_counts`, the word counts of each long text, and the fill that wrote them: the read that was to score from them never shipped, so every write of a long item paid to tokenize its text for a table nobody read.
+After changing the parser, configuration or dictionaries, rebuild the BM25 indexes; the next boot reopens the count fill for the changed fingerprint.
+Migration 20261217064910 dropped `search_items_bm25_counts`, the per-chunk vectors of cybermonklabs/legion#9412, which no read took; migration 20261218160046 counts each long text again in the form the read takes.
 
 ## Retired indexes
 

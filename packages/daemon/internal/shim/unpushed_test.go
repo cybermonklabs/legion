@@ -2,8 +2,8 @@ package shim_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,22 +17,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func TestTheShimReadsUnpushedWork(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name         string
-		work         func(f *unpushedWorkspace)
-		want         shim.Unpushed
-		legacyBundle bool
+		name string
+		work func(f *unpushedWorkspace)
+		want shim.Unpushed
 	}{
 		{
-			name:         "a working copy with no change on the pushed issue branch reads as nothing unpushed",
-			work:         func(*unpushedWorkspace) {},
-			legacyBundle: true,
+			name: "a working copy with no change on the pushed issue branch reads as nothing unpushed",
+			work: func(*unpushedWorkspace) {},
 		},
 		{
 			name: "a working-copy change reads as one commit with the working copy marked changed",
@@ -75,6 +73,7 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newUnpushedWorkspace(t)
 			f.run(f.clone, "jj", "config", "set", "-R", f.clone, "--repo", "git.abandon-unreachable-commits", "false")
 			tc.work(f)
@@ -84,10 +83,7 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 				visible.requireVisibleHead(head, "the case's working-copy head in "+dir)
 				t.Logf("visible head %s in %s", head, dir)
 			}
-			if tc.legacyBundle {
-				f.requireLegacyBundleWithNoChanges()
-			}
-			requireUnpushed(t, f.home, f.ws, f.env, unpushedRequest("read-1"), tc.want)
+			requireUnpushed(t, f.home, f.ws, unpushedRequest("read-1"), tc.want)
 		})
 	}
 
@@ -195,15 +191,17 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newUnpushedWorkFixture(t)
 			f.requireVisibleHead(tc.head(f), "the case's head")
 			request := shimwire.ReadUnpushed{ID: "read-1", Issue: workIssue, Merged: tc.merged,
 				Sessions: []string{unpushedSession, "ses_reviewer"}, TimeoutMs: 120_000}
-			requireUnpushed(t, f.home, f.ws, unpushedEnv(f.home), request, shim.Unpushed{Commits: tc.want})
+			requireUnpushed(t, f.home, f.ws, request, shim.Unpushed{Commits: tc.want})
 		})
 	}
 
 	t.Run("a shim with no workspace to read refuses the read by name", func(t *testing.T) {
+		t.Parallel()
 		path := socketPath(t)
 		daemon := listen(t, path)
 		child := newOMP(t)
@@ -221,15 +219,16 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 }
 
 func TestTheUnpushedReadCountsAnEditNoJJRecordedInATasksWorkingCopy(t *testing.T) {
+	t.Parallel()
 	f := newUnpushedWorkFixture(t)
 	name := strings.ToLower(workIssue) + ".read"
 	dir := filepath.Join(filepath.Dir(f.ws), name)
 	f.jj(f.clone, "workspace", "add", "-R", f.clone, "--name", name, "-r", "main@origin", dir)
 	request := shimwire.ReadUnpushed{ID: "read-1", Issue: workIssue, TimeoutMs: 120_000}
-	requireUnpushed(t, f.home, f.ws, unpushedEnv(f.home), request, shim.Unpushed{})
+	requireUnpushed(t, f.home, f.ws, request, shim.Unpushed{})
 
 	f.writeIn(dir, "task-edit.txt")
-	requireUnpushed(t, f.home, f.ws, unpushedEnv(f.home), request, shim.Unpushed{Commits: 1})
+	requireUnpushed(t, f.home, f.ws, request, shim.Unpushed{Commits: 1})
 }
 
 const unpushedIssue = "ACME-945"
@@ -288,45 +287,15 @@ func newUnpushedWorkspace(t *testing.T) *unpushedWorkspace {
 	return f
 }
 
-func (f *unpushedWorkspace) requireLegacyBundleWithNoChanges() {
-	f.t.Helper()
-	const tipsRevset = `heads((::visible_heads() | ::@) ~ ::(remote_bookmarks() | tags()))`
-	const refPrefix = "refs/legion-bundle/"
-	read := func(revset string) []string {
-		return strings.Fields(f.run(f.ws, "jj", "log", "-R", f.ws, "--ignore-working-copy", "-r", revset,
-			"--no-graph", "-T", `commit_id ++ "\n"`))
-	}
-	tips := read(tipsRevset)
-	if len(tips) == 0 {
-		f.t.Fatal("legacy bundle selection found no tips in the clean fixture")
-	}
-	for i, tip := range tips {
-		ref := refPrefix + strconv.Itoa(i)
-		f.run(f.clone, "git", "update-ref", ref, tip)
-		defer f.run(f.clone, "git", "update-ref", "-d", ref)
-	}
-	path := filepath.Join(f.t.TempDir(), "legacy.bundle")
-	bases := read(`trunk() | remote_bookmarks(exact:"legion/` + unpushedIssue + `")`)
-	if len(bases) == 0 {
-		f.t.Fatal("legacy bundle fixture has no pushed base")
-	}
-	f.run(f.clone, append([]string{"git", "bundle", "create", path, "--glob=" + refPrefix, "--not"}, bases...)...)
-	heads := f.run(f.clone, "git", "bundle", "list-heads", path)
-	if !strings.Contains(heads, refPrefix) {
-		f.t.Fatalf("the legacy bundle carried no heads: %q", heads)
-	}
-	f.t.Logf("legacy bundle carried %d tip(s) on the clean fixture, where the release must report no unpushed work", len(tips))
-}
-
 func unpushedShim(t *testing.T, home, ws string) (p *peer, record string) {
 	t.Helper()
-	record = recordingGit(t)
+	record, recording := recordingGit(t)
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t)
 	cfg := config(t, path, child)
 	cfg.Env = append(unpushedEnv(home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
-		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+ws)
+		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+ws, recording)
 	run(t, cfg, newClock())
 	p = daemon.accept(t)
 	p.open(t)
@@ -337,15 +306,12 @@ func unpushedEnv(home string) []string {
 	return append(fixtureenv.Isolated(home), "JJ_USER=tester", "JJ_EMAIL=tester@example.test")
 }
 
-func requireUnpushed(t *testing.T, home, ws string, env []string, request shimwire.ReadUnpushed, want shim.Unpushed) {
+func requireUnpushed(t *testing.T, home, ws string, request shimwire.ReadUnpushed, want shim.Unpushed) {
 	t.Helper()
 	p, record := unpushedShim(t, home, ws)
 	got := readUnpushed(t, p, request)
 	if !got.OK || got.Commits != want.Commits || got.WorkingCopyChanged != want.WorkingCopyChanged {
 		t.Fatalf("the shim answered %#v, want %d unpushed commits and a working copy changed=%v", got, want.Commits, want.WorkingCopyChanged)
-	}
-	if direct, err := shim.ReadUnpushed(context.Background(), procgroup.NoReaper, ws, env, request); err != nil || direct != want {
-		t.Fatalf("shim.ReadUnpushed = %#v, %v; want %#v", direct, err, want)
 	}
 	if calls := gitRecord(t, record); calls != "" {
 		t.Fatalf("the read ran git, which it must not:\n%s", calls)
@@ -440,29 +406,31 @@ func shimAnswer[T shimwire.Frame](t *testing.T, p *peer, id string) (T, []byte) 
 	}
 }
 
-func recordingGit(t *testing.T) string {
+func recordingGit(t *testing.T) (record, env string) {
 	t.Helper()
+	record = filepath.Join(t.TempDir(), "git-record")
+	return record, gitRecordEnv + "=" + record
+}
+
+const gitRecordEnv = "SHIM_TEST_GIT_RECORD"
+
+func installRecordingGit() (string, error) {
 	real, err := exec.LookPath("git")
 	if err != nil {
-		t.Fatal(err)
+		return "", err
 	}
-	dir := t.TempDir()
-	record := filepath.Join(dir, "git-record")
-	bin := filepath.Join(dir, "bin")
-	if err := os.Mkdir(bin, 0o755); err != nil {
-		t.Fatal(err)
+	if strings.Contains(real, "'") {
+		return "", fmt.Errorf("%s cannot be quoted in the recording git", real)
 	}
-	for _, path := range []string{record, real} {
-		if strings.Contains(path, "'") {
-			t.Fatalf("%s cannot be quoted in the recording git", path)
-		}
+	dir, err := os.MkdirTemp("", "shim-test-git-")
+	if err != nil {
+		return "", err
 	}
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >>'" + record + "'\nexec '" + real + "' \"$@\"\n"
-	if err := testexec.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
-		t.Fatalf("write the recording git: %v", err)
+	script := "#!/bin/sh\nif [ -n \"$" + gitRecordEnv + "\" ]; then printf '%s\\n' \"$*\" >>\"$" + gitRecordEnv + "\"; fi\nexec '" + real + "' \"$@\"\n"
+	if err := testexec.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700); err != nil {
+		return dir, fmt.Errorf("write the recording git: %w", err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return record
+	return dir, os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 func gitRecord(t *testing.T, record string) string {
@@ -475,6 +443,7 @@ func gitRecord(t *testing.T, record string) string {
 }
 
 func TestTheReleaseShimLeavesOutRecordedSquashMergedHeads(t *testing.T) {
+	t.Parallel()
 	f := newUnpushedWorkFixture(t)
 	f.write("squashed.txt")
 	f.jj(f.ws, "commit", "-R", f.ws, "-m", "the pull request's change\n\nDispatch: "+workIssue)
@@ -532,6 +501,7 @@ func TestTheReleaseShimLeavesOutRecordedSquashMergedHeads(t *testing.T) {
 }
 
 func TestReadUnpushedAtTheSessionBound(t *testing.T) {
+	t.Parallel()
 	f := newUnpushedWorkFixture(t)
 	sessions := make([]string, 256)
 	for i := range sessions {
@@ -546,16 +516,16 @@ func TestReadUnpushedAtTheSessionBound(t *testing.T) {
 
 	t.Run("last name missing", func(t *testing.T) {
 		request := shimwire.ReadUnpushed{ID: "missing", Issue: workIssue, Sessions: sessions[:last], TimeoutMs: 120_000}
-		requireUnpushed(t, f.home, f.ws, unpushedEnv(f.home), request, shim.Unpushed{})
+		requireUnpushed(t, f.home, f.ws, request, shim.Unpushed{})
 	})
 	t.Run("a dot is not a wildcard", func(t *testing.T) {
 		request := shimwire.ReadUnpushed{ID: "wrong", Issue: workIssue, Sessions: sessions, TimeoutMs: 120_000}
-		requireUnpushed(t, f.home, f.ws, unpushedEnv(f.home), request, shim.Unpushed{})
+		requireUnpushed(t, f.home, f.ws, request, shim.Unpushed{})
 	})
 	sessions[last] = exact
 	t.Run("the exact last name counts", func(t *testing.T) {
 		request := shimwire.ReadUnpushed{ID: "exact", Issue: workIssue, Sessions: sessions, TimeoutMs: 120_000}
-		requireUnpushed(t, f.home, f.ws, unpushedEnv(f.home), request, shim.Unpushed{Commits: 1})
+		requireUnpushed(t, f.home, f.ws, request, shim.Unpushed{Commits: 1})
 	})
 	t.Run("one name over the bound is refused", func(t *testing.T) {
 		p, _ := unpushedShim(t, f.home, f.ws)

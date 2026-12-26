@@ -155,13 +155,14 @@ type plan struct {
 	workingCopy             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	treeClosable            func(ctx context.Context, c supervise.Claim) (bool, error)
 	phaseRole               func(ctx context.Context, issue string) (claim.Role, error)
+	waitsOnChildren         func(ctx context.Context, c supervise.Claim) (bool, error)
 	cacheRepositories       func() []ghrepo.Repository
 	memoryGuardKills        *memoryGuardKills
 	volumeReports           *volumeTrimReports
 	launchRounds            *launchRounds
 	launchMarks             *launchMarks
 	pauseFlag               *pauseFlag
-	taskConfirmed           func(c supervise.Claim)
+	taskConfirmed           func(context.Context, supervise.Claim)
 	launchStarted           func(c supervise.Claim) bool
 	workerEvent             func(context.Context, workerevent.Event) error
 	workerPrompt            func(context.Context, workerevent.Event, supervise.Delivery, string) error

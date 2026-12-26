@@ -171,7 +171,6 @@ var RequiredChecks = func() []Check {
 		"uses ./.github/actions/install-changie",
 		"uses ./.github/actions/install-crane",
 		"uses ./.github/actions/install-elan",
-		"uses ./.github/actions/install-model-tools",
 		"Pull the test container images",
 		"Set up Bazel",
 	} {
@@ -211,7 +210,6 @@ var RequiredChecks = func() []Check {
 		"uses ./.github/actions/install-docker-plugin #docker-plugin",
 		"Hand the live tests the docker provider plugin",
 		"Generate en_US.UTF-8 where the runner lacks it",
-		"uses docker/setup-buildx-action",
 	} {
 		checks = append(checks, setup("test-x86_64", step))
 	}

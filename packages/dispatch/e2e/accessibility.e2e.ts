@@ -1,13 +1,4 @@
-/** The accessibility layer: every page of `e2e/review-routes.ts`'s scanned set, in light and in
- *  dark, read by axe at WCAG 2.0 and 2.1 level A and AA. The rows are untagged, so only the
- *  `chromium` project runs them and the pass reaches every pull request
- *  (e2e/playwright.config.ts).
- *
- *  A row fails on any serious or critical violation `e2e/accessibility-exclusions.ts` does not
- *  cover, and each (route, scheme) prints one `A11Y …` line to stdout, so the shard legs' own job
- *  logs carry the counts and the run's report carries the whole axe result as an attachment.
- *
- *  @stack real three of its scanned routes wait on the live document's connected status, which the
+/** @stack real three of its scanned routes wait on the live document's connected status, which the
  *  Yjs socket alone gives */
 import AxeBuilder from "@axe-core/playwright";
 

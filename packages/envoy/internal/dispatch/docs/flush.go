@@ -185,6 +185,9 @@ func (s *Service) flushThrough(ctx context.Context, tx pgx.Tx, flush *RoomFlush,
 	}
 	first, stored, err := s.persistence.AppendRoomUpdatesTx(ctx, tx, flush.room, flush, updates)
 	if err != nil {
+		if errors.Is(err, errSocketProjectAccess) {
+			s.closeRefusedAppend(flush.room, taking[0].instance, appendCloseAccess, err)
+		}
 		return err
 	}
 	if stored < len(updates) {
@@ -227,6 +230,8 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 			Credit:         stored[index].credit,
 			Observed:       class.observed,
 			landed:         class.landed,
+			admission:      class.admission,
+			instance:       class.instance,
 		}
 	}
 	return updates, taking

@@ -34,6 +34,7 @@ var compactOp = agentAction{
 	name:                 "a compaction",
 	invalidRole:          "the controller does not compact its own session",
 	controllerPassesHold: true,
+	checksStepStanding:   true,
 	cutsTheTurn:          "Oh My Pi refuses a compaction's handoff in that turn",
 	reaches:              "A compaction reaches an agent that is ready or idle",
 	liveStates:           "ready or idle",

@@ -145,7 +145,7 @@ func (g *Guard) sharedCheck(what string) (sharedRun, error) {
 	if checker == "" {
 		return sharedRun{path: check}, nil
 	}
-	held, err := readHeldCheck(check)
+	held, err := readHeldCheck(check, value(base, TagVariable))
 	switch {
 	case err != nil:
 		return sharedRun{}, &SetupFailure{What: what, Why: whyOtherCheck,
@@ -209,12 +209,12 @@ func (h heldCheck) privateCopy(base, fallback string) (string, error) {
 		}
 		return nil
 	}
-	for _, name := range ManifestFiles {
+	for name, body := range h.files {
 		mode := os.FileMode(0o400)
 		if name == checkName {
 			mode = 0o500
 		}
-		if err := write(name, mode, h.files[name]); err != nil {
+		if err := write(name, mode, body); err != nil {
 			return "", err
 		}
 	}

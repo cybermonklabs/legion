@@ -1347,6 +1347,8 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 	}
 }
 
+// LEGION-216 has a nonzero invalidation stamp, not a GitHub answer. The view must not
+// expose that stamp as stateReadAt.
 func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 	read := projectedAt.Add(-20 * time.Minute)
 	updated := projectedAt.Add(-3 * time.Hour)
@@ -1377,11 +1379,14 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 	concluded.ReviewsRequested, concluded.HeadChecks, concluded.EvidenceReadAt = new(0), record.HeadChecksConcluded, concluded.StateReadAt
 	premigration := behind("LEGION-214", 48)
 	premigration.StateReadAt = time.Time{}
+	invalidated := behind("LEGION-216", 50)
+	invalidated.MergeState = record.MergeStateUnread
+	invalidated.MergeReadFence, invalidated.StateReadAt = read, time.Time{}
 	store := projectionStore{
 		issues: []record.Issue{
 			issue("LEGION-208", phase.Reviewing), issue("LEGION-209", phase.Reviewing), issue("LEGION-210", phase.Testing),
 			issue("LEGION-211", phase.Reviewing), issue("LEGION-212", phase.Reviewing), issue("LEGION-213", phase.Reviewing),
-			issue("LEGION-214", phase.Reviewing), issue("LEGION-215", phase.Reviewing),
+			issue("LEGION-214", phase.Reviewing), issue("LEGION-215", phase.Reviewing), issue("LEGION-216", phase.Reviewing),
 		},
 		phases: map[string][]record.PhaseRow{
 			"LEGION-208": reviewer("LEGION-208", approved()),
@@ -1392,6 +1397,7 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 			"LEGION-213": reviewer("LEGION-213", approved()),
 			"LEGION-214": reviewer("LEGION-214", approved()),
 			"LEGION-215": reviewer("LEGION-215", approved()),
+			"LEGION-216": reviewer("LEGION-216", approved()),
 		},
 		pullRequests: map[string]*record.PullRequest{
 			"LEGION-208": {Issue: "LEGION-208", Repo: "acme/widgets", Number: 42, HeadSHA: "h2",
@@ -1404,6 +1410,7 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 			"LEGION-213": merged,
 			"LEGION-214": premigration,
 			"LEGION-215": concluded,
+			"LEGION-216": invalidated,
 		},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{}, Now: projectedAt})
@@ -1425,6 +1432,9 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 	if wait := got.Issues["LEGION-214"].MergeWait; !reflect.DeepEqual(wait, unstamped) {
 		t.Fatalf("LEGION-214's mergeWait = %+v, want %+v: a row written before the migration holds the state GitHub gave with no moment of the read, and the view carries that state without a stateReadAt",
 			wait, unstamped)
+	}
+	if wait := got.Issues["LEGION-216"].MergeWait; wait == nil || wait.MergeState != "" || wait.StateReadAt != nil {
+		t.Fatalf("LEGION-216's mergeWait = %+v, want a wait with no merge state or read time after invalidation", wait)
 	}
 	for _, tc := range []struct{ key, why string }{
 		{"LEGION-210", "the issue is not reviewing"},
@@ -1559,7 +1569,7 @@ func TestTheServedIssueNamesTheStartThatWaitsForItsPod(t *testing.T) {
 	}
 }
 
-func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
+func TestTheServedStateNamesTheRunningPlanRole(t *testing.T) {
 	const project, checker = "LEGION", claim.Role("checker")
 	issue := func(key string, p phase.Phase, running claim.Role) record.Issue {
 		at := p

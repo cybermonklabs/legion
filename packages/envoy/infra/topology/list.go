@@ -11,10 +11,8 @@ import (
 )
 
 type listing struct {
-	Version      string        `json:"version"`
-	InputsDigest string        `json:"inputsDigest"`
-	FileStore    int64         `json:"fileStore"`
-	Stores       []listedStore `json:"stores"`
+	FileStore int64         `json:"fileStore"`
+	Stores    []listedStore `json:"stores"`
 }
 
 type listedStore struct {
@@ -53,10 +51,8 @@ func list(args []string, stdout, stderr io.Writer) int {
 	}
 	rows := topology.Declared()
 	out := listing{
-		Version:      topology.Version,
-		InputsDigest: topology.InputsDigest(),
-		FileStore:    reconcile.FileStore(rows),
-		Stores:       make([]listedStore, 0, len(rows)),
+		FileStore: reconcile.FileStore(rows),
+		Stores:    make([]listedStore, 0, len(rows)),
 	}
 	for _, row := range rows {
 		config := row.Config()

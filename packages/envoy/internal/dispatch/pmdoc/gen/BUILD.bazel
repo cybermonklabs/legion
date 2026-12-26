@@ -175,5 +175,5 @@ pmdoc_base_module_files(
     base = "@pmdoc_base_modules//:base",
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+# This package's all_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

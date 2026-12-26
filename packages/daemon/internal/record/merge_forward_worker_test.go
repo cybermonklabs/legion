@@ -9,6 +9,7 @@ import (
 )
 
 func TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 23, 22, 0, 0, 0, time.UTC)
 	message := func(role claim.Role, step MergeForwardStep, at phase.Phase) MergeForwardMessage {
 		m := MergeForwardMessage{Role: role, Step: step, Head: "c0de", Base: "main", Phase: at, PullRequest: 42, Why: ConflictCheckNotGreen}
@@ -68,6 +69,7 @@ func TestAHoldGoesToTheWorkerOfThePullRequestsTask(t *testing.T) {
 }
 
 func TestAWithdrawalGoesToTheImplementerAlone(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)
 	withdrawn := MergeForwardWithdrawn
 	for _, tc := range []struct {

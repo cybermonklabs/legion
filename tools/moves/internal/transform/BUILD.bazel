@@ -44,9 +44,10 @@ go_test(
         "typescript_internal_test.go",
         "typescript_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + ["//tools/moves/internal/splittest:programs"],  # keep
     deadline = 300,  # keep
     embed = [":transform"],
+    env = {"SPLITTEST_PROGRAMS": "$(rlocationpaths //tools/moves/internal/splittest:programs)"},  # keep
     tags = [
         "no-sandbox",
         "requires-network",

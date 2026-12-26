@@ -64,11 +64,6 @@ func (j *jjCheckout) changed(ctx context.Context, rev string) ([]string, error) 
 	return nulPaths(listed), nil
 }
 
-// Refuse refuses, in a colocated workspace, a git operation in progress, checked before any jj
-// command that loads the workspace (jj's own snapshot can clear git's rebase state); then a
-// working-copy commit with a conflict, one that is a merge already, one that holds changes of its
-// own (jj keeps no uncommitted state: every change is in @, so a working copy nobody touched is an
-// empty @), and a branch head with a conflict.
 func (j *jjCheckout) Refuse(ctx context.Context) error {
 	if j.colocated {
 		if err := (&gitCheckout{root: j.root, repo: j.repo}).inProgress(ctx); err != nil {
@@ -237,8 +232,6 @@ func message(m Merge) string {
 	return fmt.Sprintf("Merge %s into the branch\n\nCarried by legion-carry: %s is %s.\n", m.Target, m.Target, m.Upstream)
 }
 
-// WriteTree restores tree into the empty working-copy commit @, from a helper commit of it on
-// the branch head.
 func (j *jjCheckout) WriteTree(ctx context.Context, tree string) error {
 	head, err := j.Head(ctx)
 	if err != nil {
@@ -265,8 +258,6 @@ func (j *jjCheckout) WriteTree(ctx context.Context, tree string) error {
 	return nil
 }
 
-// WriteClean makes m's merge with git commit-tree, parents [m.Head, m.Upstream], and puts the
-// workspace on it: a new empty @ on the merge, or with noCommit the merge itself as @.
 func (j *jjCheckout) WriteClean(ctx context.Context, m Merge, noCommit bool) error {
 	if err := j.sameHead(ctx, m.Head); err != nil {
 		return err
@@ -300,14 +291,6 @@ func filesetPath(p string) string {
 	return `root-file:"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(p) + `"`
 }
 
-// WriteConflict makes jj hold exactly the paths merge-tree left conflicted, and lets jj's merge
-// decide no path's content. jj merges helper commits holding conflictTrees: b the base, h the
-// branch (parent b) and u the target (parent b). Where that merge comes out clean on a conflicted
-// path, a second round rebuilds the base with that path at a sentinel, so jj records the conflict.
-// The carry's merge, parents [H, U], is m.Tree with each conflicted path at the branch's
-// version, so no commit holding marker text exists at any point; @ moves onto it, each conflicted
-// path is restored from jj's merge, which carries the conflict into @, and @'s conflicted paths
-// must then be exactly merge-tree's.
 func (j *jjCheckout) WriteConflict(ctx context.Context, m Merge) error {
 	if err := j.sameHead(ctx, m.Head); err != nil {
 		return err

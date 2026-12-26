@@ -45,10 +45,10 @@ func effectKindsOf(effects []Effect) []EffectKind {
 
 func TestOwnHeadReadTable(t *testing.T) {
 	t.Parallel()
-	gateMerged := State{Attests: true,
+	gateOpen := State{Attests: true,
 		Tasks: []Task{
 			{ID: "m", At: 1, State: TaskRunning, Wait: WaitAttestation, PassedHead: "h", JoinedHead: "h",
-				PullState: PullRequestMerged, PullHead: "h", PullMergedIntoIssueBase: true, Line: ownHeadMergeLine()},
+				PullState: PullRequestOpen, PullHead: "h", Line: ownHeadMergeLine()},
 			{ID: "o", Line: ownHeadReadStep, At: 1, State: TaskDone},
 		},
 		Rows: []Row{{Task: "m", Place: 1, Role: Implementer, Completed: 1}},
@@ -106,7 +106,7 @@ func TestOwnHeadReadTable(t *testing.T) {
 			want: Task{State: TaskDone, At: 1, JoinedInputs: ownHeadHolding}, inputs: true, kinds: []EffectKind{}},
 		{name: "open_head_unread_is_read", start: ownHeadReadPlan(ownHeadCarried, PullRequestOpen), task: 1,
 			want: Task{State: TaskPassed, At: 1}, kinds: []EffectKind{EffectReadInputs}, read: &ownHeadCRead},
-		{name: "merge_gate_waits_for_read", start: gateMerged, task: 0,
+		{name: "merge_gate_waits_for_read", start: gateOpen, task: 0,
 			want: Task{State: TaskRunning, At: 1, Wait: WaitAttestation}, kinds: []EffectKind{EffectReadInputs},
 			read: &ReadInputs{Task: "m", Attempt: 0, Position: 1, Entry: 1}},
 		{name: "read_lacking_input_returns", start: ownHeadReadPlan(ownHeadLacking, PullRequestOpen), task: 1,

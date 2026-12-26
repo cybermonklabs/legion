@@ -45,7 +45,7 @@ func newWorkflowHarnessWith(t *testing.T, cfg workflow.Config, with func(*Option
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: []intake.Handler{engine, facts}, Completions: h.completions, Dispatch: h.handoffs, Deployment: cfg.Deployment,
-		Acceptance: engine, AcceptanceRetryWait: time.Millisecond,
+		Acceptance: engine, ClaimTasks: engine, AcceptanceRetryWait: time.Millisecond,
 		Tokens: handoffTokens{}, GitHubAPI: github.url, Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}
 	if with != nil {

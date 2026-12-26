@@ -34,6 +34,7 @@ func assignmentsAs(assignments []Assignment) []string {
 }
 
 func TestAnExperimentAssignmentIsWrittenOnceAndReadBack(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -122,6 +123,7 @@ func TestAnExperimentAssignmentIsWrittenOnceAndReadBack(t *testing.T) {
 }
 
 func TestTheHandOverCarriesTheAssignmentsOfAnOpenedTree(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -231,6 +233,7 @@ func TestTheHandOverCarriesTheAssignmentsOfAnOpenedTree(t *testing.T) {
 }
 
 func TestTheAssignmentsOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -274,6 +277,7 @@ func TestTheAssignmentsOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 }
 
 func TestARowKeepsThePlanItWasDrawnWith(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

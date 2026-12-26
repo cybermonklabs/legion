@@ -736,8 +736,12 @@ func (r *admissionStateRig) servedBlock(t *testing.T) any {
 	if _, served := admission["slots"]; !served {
 		t.Fatalf("the state's admission %s carries no slots, so leaving them out proves nothing", state["admission"])
 	}
+	if _, served := admission["flow"]; !served {
+		t.Fatalf("the state's admission %s carries no flow, so leaving it out proves nothing", state["admission"])
+	}
 	delete(admission, "p0Bound")
 	delete(admission, "slots")
+	delete(admission, "flow")
 	block, err := json.Marshal(admission)
 	if err != nil {
 		t.Fatalf("encode the state's admission: %v", err)

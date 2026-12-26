@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestEnrollSessionKeyEnrollsAndRevokesAnExternalKey(t *testing.T) {
@@ -62,7 +63,11 @@ func rawCall(t *testing.T, sock, line string) Response {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
+		if err := conn.SetDeadline(giveUp); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := conn.Write([]byte(line + "\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -102,13 +107,17 @@ func TestSignRequestSignsTheTargetItIsAsked(t *testing.T) {
 		t.Fatalf("register: %+v", reg)
 	}
 	for _, locations := range [][]string{{"https://github.com/acme-org/proofs", "https://github.com/acme-org/widgets"}, {"https://github.com/acme-org"}, nil} {
-		resp := r.call(t, Request{Op: "sign-request", Secrets: []string{"GITHUB_READ"}, Reason: "x", Locations: locations})
+		label := &record.SessionLabel{ID: "session-a", Title: "Review the changes"}
+		resp := r.call(t, Request{Op: "sign-request", Secrets: []string{"GITHUB_READ"}, Reason: "x", Locations: locations, SessionLabel: label})
 		if !resp.OK {
 			t.Fatalf("sign-request locations %q: %+v", locations, resp)
 		}
 		ro, err := record.VerifyRequestObject(resp.RequestObject, r.srv.Broker.URL.Raw(), time.Minute, time.Now())
 		if err != nil || len(ro.Details) != 1 || ro.Details[0].Identifier != "GITHUB_READ" || !slices.Equal(ro.Details[0].Locations, locations) {
 			t.Fatalf("sign-request locations %q signed %+v (%v); want one detail for GITHUB_READ with those locations", locations, ro.Details, err)
+		}
+		if got := ro.SessionLabel.TitleFor(label.ID); got != label.Title {
+			t.Fatalf("signed title for %s = %q, want %q", label.ID, got, label.Title)
 		}
 	}
 }

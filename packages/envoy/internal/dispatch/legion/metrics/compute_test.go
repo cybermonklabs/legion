@@ -908,8 +908,9 @@ func TestAnAdmittedIssueHoldingASlotIsDesignAndOneHoldingNoneIsQueue(t *testing.
 	}
 }
 
-// TestAnObservedStepIsOnItsRolesBar: an issue the sampler observed at `step`, where a role the
-// deployment defines works a step of its task, puts those hours on that role's bar, the role the
+// TestAnObservedStepIsOnItsRolesBar: an issue the sampler observed at `step`, where a role its plan
+// or its repository's .legion/roles defines works a step of its task, puts those hours on that
+// role's bar, the role the
 // daemon reports as the issue's `stepRole` (legion.FieldStepRole), and on no other: the checker's
 // two hours here are the checker's, the implementer keeps its implementing and its retro, and the
 // bars still add up to the work time. Before it, `step` was on no bar, and those hours on none.
@@ -936,7 +937,8 @@ func TestAnObservedStepIsOnItsRolesBar(t *testing.T) {
 
 // TestAnObservedStepIsASendBackOnlyWhenItsRunReturned: a move from `step` to implementing is a
 // send-back only when the step failed and returned its task (StepRun.Returned). A step of a role
-// the deployment defines that stands before the implementer moves to implementing when it
+// the plan or the repository's .legion/roles defines that stands before the implementer moves to
+// implementing when it
 // passes, a forward move, and the observed phases cannot tell the two apart: only the run can.
 // Before it, the observed half of sentBackOnce read the designer's pass as a send-back, while its
 // fallback half answered false for the same history.

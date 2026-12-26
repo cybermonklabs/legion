@@ -64,6 +64,7 @@ func renameLeft(t *testing.T, ctx context.Context, tx pgx.Tx, project, from stri
 }
 
 func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	const from, to = "sjawhar/legion", "cybermonklabs/legion"
@@ -108,7 +109,7 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 		left := renameLeft(t, ctx, tx, "LEGION", from)
 		if want := map[RenameTable]int{RenameTableIssues: 1, RenameTablePullRequests: 1, RenameTableClearedPullRequests: 1, RenameTableProductionChecks: 1,
 			RenameTableRepoNotes: 2, RenameTableMergeSnapshot: 2, RenameTablePullRequestLinks: 0, RenameTableOutbox: 0, RenameTableReviewAssignments: 0,
-			RenameTableCloseComments: 0}; !reflect.DeepEqual(left, want) {
+			RenameTableCloseComments: 0, RenameTableFlowRuns: 0, RenameTableFlowObservations: 0, RenameTableFlowLegacyRepos: 0}; !reflect.DeepEqual(left, want) {
 			t.Fatalf("rows on %s before the write = %v, want %v", from, left, want)
 		}
 	})
@@ -147,7 +148,7 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 		}
 		none := map[RenameTable]int{RenameTableIssues: 0, RenameTablePullRequests: 0, RenameTableClearedPullRequests: 0, RenameTableProductionChecks: 0,
 			RenameTableRepoNotes: 0, RenameTableMergeSnapshot: 0, RenameTablePullRequestLinks: 0, RenameTableOutbox: 0, RenameTableReviewAssignments: 0,
-			RenameTableCloseComments: 0}
+			RenameTableCloseComments: 0, RenameTableFlowRuns: 0, RenameTableFlowObservations: 0, RenameTableFlowLegacyRepos: 0}
 		if left := renameLeft(t, ctx, tx, "LEGION", from); !reflect.DeepEqual(left, none) {
 			t.Fatalf("rows on %s after the write = %v, want none", from, left)
 		}
@@ -160,6 +161,7 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 }
 
 func TestARenameMovesTheRepositoryOfEachCheckRowOfAnIssue(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := migratedStore(t)
 	const from, to = "acme/old", "acme/new"
@@ -191,6 +193,7 @@ func TestARenameMovesTheRepositoryOfEachCheckRowOfAnIssue(t *testing.T) {
 }
 
 func TestRenameIssueRepositoryDeletesAPullRequestTheNewNameWouldHoldTwice(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	const from, to = "sjawhar/legion", "cybermonklabs/legion"
@@ -224,6 +227,7 @@ func TestRenameIssueRepositoryDeletesAPullRequestTheNewNameWouldHoldTwice(t *tes
 }
 
 func TestARepositoryRenameDropsOnlyTheCollidingBranchsRow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -305,6 +309,7 @@ func TestARepositoryRenameDropsOnlyTheCollidingBranchsRow(t *testing.T) {
 }
 
 func TestARenameKeepsTheDeletedIssuesMerge(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -411,6 +416,7 @@ func TestARenameKeepsTheDeletedIssuesMerge(t *testing.T) {
 }
 
 func TestRenameIssueRepositoryMergesAClearedPullRequestIntoTheRowTheNewNameHolds(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	const from, to = "sjawhar/legion", "cybermonklabs/legion"
@@ -497,6 +503,7 @@ func TestRenameIssueRepositoryMergesAClearedPullRequestIntoTheRowTheNewNameHolds
 }
 
 func TestRenameIssueRepositoryMergesOnlyTheCollidingPullRequestAndFollowsTheLinksAndPayloads(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	const from, to = "sjawhar/legion", "cybermonklabs/legion"

@@ -16,6 +16,7 @@ import (
 )
 
 func TestAWriteThatMovesAnIssueToOrFromP0QueuesItsGatewayClassRow(t *testing.T) {
+	t.Parallel()
 	const testStateRun = "5e0c8a7d-2b4f-4d61-9c3e-8f1a6b2d7e94"
 	withPriority := func(base Issue, own Priority, resolved Resolved) Issue {
 		base.Priority = own
@@ -370,6 +371,7 @@ func TestGatewayClassEnqueuesKeepDifferentSandboxUIDsApart(t *testing.T) {
 }
 
 func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

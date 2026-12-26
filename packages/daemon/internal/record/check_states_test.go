@@ -29,6 +29,7 @@ func headStatesOf(t *testing.T, st *store.Store, issue, head string) HeadStates 
 }
 
 func TestHeadStatesReadsEachCheckAsItWasPut(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	var records Store = NewStore()
@@ -53,6 +54,7 @@ func TestHeadStatesReadsEachCheckAsItWasPut(t *testing.T) {
 }
 
 func TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	var records Store = NewStore()

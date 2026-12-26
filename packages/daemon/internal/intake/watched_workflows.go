@@ -189,7 +189,7 @@ func watchedRunNote(ctx context.Context, spec ConsumerSpec, run WatchedRun) (str
 	defer cancel()
 	replaced, err := spec.WatchedRunReplaced(read, run)
 	if err != nil {
-		return unread + cutRunes(err.Error(), replacedErrorRunes), true
+		return "could not determine whether a newer run replaced it: " + cutRunes(err.Error(), replacedErrorRunes), true
 	}
 	if replaced {
 		spec.Logger.Info("intake: a cancelled run of a watched workflow was replaced by a newer run, whose own completion decides; it alerts nothing",

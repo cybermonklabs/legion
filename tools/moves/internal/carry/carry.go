@@ -1,7 +1,3 @@
-// Package carry takes an open pull request's branch across the structural moves its target made:
-// it applies every move map in B..U to the branch's merge base B and head H, merges U with T(H)
-// over T(B) with git merge-tree, and writes that tree, or its conflict, into the branch
-// owner's checkout.
 package carry
 
 import (
@@ -36,27 +32,17 @@ var afterMerge = []func(ctx context.Context, r *gitx.Repo, moves []manifest.Load
 	settle,
 }
 
-// Options is one carry: the checkout (Dir, default the working directory), the target U (default
-// main as the remote has it), an explicit merge base for a branch whose parent squash-merged
-// (Base, default the one merge base of H and U), and whether to leave a clean merge uncommitted.
 type Options struct {
 	Dir, Target, Base string
 	NoCommit          bool
 }
 
-// Result is what a carry that returned no error did: its exit code (0 clean, 2 conflicts left for
-// the author), the maps it applied in order, and the paths it left conflicted.
 type Result struct {
 	Exit       int
 	Moves      []string
 	Conflicted []string
 }
 
-// Run carries the branch checked out in o.Dir onto o.Target. It prints its report to stdout and
-// returns any refusal or failure for the caller to print with refuse.Print, which gives its exit
-// code. With no map in B..U it makes the same merge over B, an ordinary merge. T(B), T(H) and a
-// refusal's application of a map to the move's parent share one bridge to TypeScript, which stops
-// before anything is written.
 func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err error) {
 	ctx, stopBridge := tsbridge.With(ctx)
 	defer func() {

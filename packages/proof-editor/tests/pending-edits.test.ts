@@ -3,19 +3,22 @@ import { IDBObjectStore } from "fake-indexeddb";
 import * as Y from "yjs";
 
 import {
+  applyKeptRows,
   discardPendingEdits,
-  keepInMemory,
   listKeptDocuments,
-  memoryPendingEdits,
-  newFormKey,
   openPendingEdits,
+  readKeptRows,
+} from "../src/pending-edits";
+import { keepInMemory, memoryPendingEdits } from "../src/pending-memory";
+import {
+  newFormKey,
   type PendingEdits,
   type PendingKey,
   type RowWriter,
-  readKeptRows,
-} from "../src/pending-edits";
+} from "../src/pending-rows";
 import { withFakeIndexedDB } from "./fake-indexeddb";
-import { deleteAsV36, putOldFormRow, storedRowsOf, v36Reach } from "./pending-raw";
+import { holdWrite } from "./held-write";
+import { deleteAsV36, putNewFormRow, putOldFormRow, storedRowsOf, v36Reach } from "./pending-raw";
 
 withFakeIndexedDB();
 
@@ -457,6 +460,220 @@ test("discarding deletes exactly the keys it is given, in either form", async ()
   ]);
 });
 
+test("applying kept rows saves them again, in order, as one new client's rows at the current count for the reader, and deletes them", async () => {
+  const artifact = artifactId();
+  const before = await open(artifact, 111, 0, alice);
+  const typed = edits(111, ["a", "b"]);
+  for (const update of typed) {
+    await before.record(update).written;
+  }
+  const oldUpdate = edit(112, "o");
+  await putOldFormRow({ artifactId: artifact, at: 5, clientId: 112, seq: 1, update: oldUpdate });
+  const atCurrentCount = await open(artifact, 9, 1, alice);
+  expect(await atCurrentCount.restoreRows()).toEqual([]);
+  const sourceTimes = (await storedRowsOf(artifact)).map((row) => row.at);
+
+  await applyKeptRows(
+    [newFormKey(artifact, 111, 1), newFormKey(artifact, 111, 2), [artifact, 112, 1]],
+    { deleteCount: 1, login: "alice" }
+  );
+
+  const stored = await storedRowsOf(artifact);
+  expect(new Set(stored.map((row) => row.clientId)).size).toBe(1);
+  expect(stored.map((row) => [row.clientId === 111, row.seq, row.deletes, row.login])).toEqual([
+    [false, 1, 1, "alice"],
+    [false, 2, 1, "alice"],
+    [false, 3, 1, "alice"],
+  ]);
+  expect(stored.map((row) => [row.document, row.at])).toEqual([
+    [alice.document, sourceTimes[0]],
+    [alice.document, sourceTimes[1]],
+    [undefined, 5],
+  ]);
+  const reader = await open(artifact, 10, 1, alice);
+  expect((await reader.restoreRows()).map((row) => row.update)).toEqual([...typed, oldUpdate]);
+});
+
+test("applying kept rows keeps each row's kind, a recovery row's among them", async () => {
+  const artifact = artifactId();
+  const before = await open(artifact, 113, 0, alice);
+  const [typed, recovery] = edits(113, ["a", "b"]);
+  if (typed === undefined || recovery === undefined)
+    throw new Error("two inserts emit two updates");
+  await before.record(typed).written;
+  await before.replace({ add: [{ kind: "recovery", update: recovery }], park: [] });
+
+  await applyKeptRows([newFormKey(artifact, 113, 1), newFormKey(artifact, 113, 2)], {
+    deleteCount: 1,
+    login: "alice",
+  });
+
+  const reader = await open(artifact, 10, 1, alice);
+  expect((await reader.restoreRows()).map((row) => [row.kind, [...row.update]])).toEqual([
+    [undefined, [...typed]],
+    ["recovery", [...recovery]],
+  ]);
+});
+
+test("applying kept rows deletes no row where the store refuses one of the new rows", async () => {
+  const artifact = artifactId();
+  const writer = await open(artifact, 121, 0, alice);
+  await writer.record(edit(121, "a")).written;
+  const taken = await open(artifact, 4242, 1, alice);
+  await taken.record(edit(4242, "t")).written;
+  const own = Object.getOwnPropertyDescriptor(crypto, "getRandomValues");
+  Object.defineProperty(crypto, "getRandomValues", {
+    configurable: true,
+    value: <T>(array: T): T => {
+      (array as unknown as Uint32Array).fill(4242);
+      return array;
+    },
+    writable: true,
+  });
+
+  try {
+    await expect(
+      applyKeptRows([newFormKey(artifact, 121, 1)], { deleteCount: 1, login: "alice" })
+    ).rejects.toMatchObject({ name: "ConstraintError" });
+  } finally {
+    if (own === undefined) Reflect.deleteProperty(crypto, "getRandomValues");
+    else Object.defineProperty(crypto, "getRandomValues", own);
+  }
+
+  expect((await storedRowsOf(artifact)).map((row) => [row.clientId, row.seq, row.deletes])).toEqual(
+    [
+      [121, 1, 0],
+      [4242, 1, 1],
+    ]
+  );
+});
+
+test("applying a refused edit this tab keeps in memory and IndexedDB holds leaves one new row and no memory copy", async () => {
+  const artifact = artifactId();
+  const writer = await open(artifact, 131, 0, alice);
+  const update = edit(131, "kept twice");
+  await writer.record(update).written;
+  const key = newFormKey(artifact, 131, 1);
+  await keepInMemory(artifact, [{ key, update }], 0, alice);
+
+  await applyKeptRows([key], { deleteCount: 1, login: "alice" });
+
+  const read = await readKeptRows(artifact, "alice");
+  expect(
+    read.map((row) => [row.clientId === 131, row.parked, row.deletes, [...row.update]])
+  ).toEqual([[false, false, 1, [...update]]]);
+  const reader = await open(artifact, 10, 1, alice);
+  expect((await reader.restoreRows()).map((row) => [...row.update])).toEqual([[...update]]);
+});
+
+test("applying a refused edit this tab keeps only in memory stores its copy in IndexedDB and drops the memory copy", async () => {
+  const artifact = artifactId();
+  const update = edit(132, "never stored");
+  const key = newFormKey(artifact, 132, 1);
+  await keepInMemory(artifact, [{ key, update }], 0, alice);
+
+  await applyKeptRows([key], { deleteCount: 1, login: "alice" });
+
+  const stored = await storedRowsOf(artifact);
+  expect(
+    stored.map((row) => [row.clientId === 132, row.deletes, [...(row.update as Uint8Array)]])
+  ).toEqual([[false, 1, [...update]]]);
+  expect((await readKeptRows(artifact, "alice")).map((row) => row.parked)).toEqual([false]);
+  const reader = await open(artifact, 10, 1, alice);
+  expect((await reader.restoreRows()).map((row) => [...row.update])).toEqual([[...update]]);
+});
+
+async function refusalCopyWhoseRowAnotherTabParked(): Promise<{
+  artifact: string;
+  oldKey: PendingKey;
+  update: Uint8Array;
+}> {
+  const artifact = artifactId();
+  const update = edit(201, "kept in the old form");
+  await putOldFormRow({ artifactId: artifact, at: 1, clientId: 201, seq: 1, update });
+  const oldKey: PendingKey = [artifact, 201, 1];
+  await keepInMemory(artifact, [{ key: oldKey, update }], 0, alice);
+  const otherTab = await open(artifact, 9, 0, alice);
+  await otherTab.park([oldKey]);
+  otherTab.close();
+  return { artifact, oldKey, update };
+}
+
+test("applying a refused edit whose stored row another tab parked since leaves it listed once", async () => {
+  const { artifact, oldKey, update } = await refusalCopyWhoseRowAnotherTabParked();
+  expect((await readKeptRows(artifact, "alice")).length, "listed once before the Apply").toBe(1);
+
+  await applyKeptRows([oldKey], { deleteCount: 1, login: "alice" });
+
+  const read = await readKeptRows(artifact, "alice");
+  expect(read.map((row) => [row.parked, row.deletes, [...row.update]])).toEqual([
+    [false, 1, [...update]],
+  ]);
+});
+
+test("discarding a refused edit whose stored row another tab parked since leaves nothing", async () => {
+  const { artifact, oldKey } = await refusalCopyWhoseRowAnotherTabParked();
+  await discardPendingEdits([oldKey]);
+  expect(await readKeptRows(artifact, "alice")).toEqual([]);
+});
+
+test("a record whose key another tab took is written above it, never dropped", async () => {
+  const artifact = artifactId();
+  const writer = await open(artifact, 211, 0, alice);
+  await writer.record(edit(211, "a")).written;
+  await putNewFormRow({
+    artifactId: artifact,
+    at: 2,
+    clientId: 211,
+    seq: 2,
+    update: edit(211, "b"),
+  });
+  await putNewFormRow({
+    artifactId: artifact,
+    at: 3,
+    clientId: 211,
+    seq: 3,
+    update: edit(211, "c"),
+  });
+  const typed = edit(211, "typed here");
+
+  const seq = await writer.record(typed).written;
+
+  expect(seq, "the row holds the number above the keys the other tab took").toBe(4);
+  const stored = await storedRowsOf(artifact);
+  expect(stored.map((each) => [each.seq, [...(each.update as Uint8Array)]])).toEqual([
+    [1, [...edit(211, "a")]],
+    [2, [...edit(211, "b")]],
+    [3, [...edit(211, "c")]],
+    [4, [...typed]],
+  ]);
+});
+
+test("a retried write cannot put a later edit's row below the row of an earlier one", async () => {
+  const artifact = artifactId();
+  const writer = await open(artifact, 311, 0, alice);
+  await putNewFormRow({
+    artifactId: artifact,
+    at: 1,
+    clientId: 311,
+    seq: 1,
+    update: edit(311, "another tab"),
+  });
+  const first = edit(311, "typed first");
+  const second = edit(311, "typed second");
+
+  const firstWrite = writer.record(first).written;
+  const secondWrite = writer.record(second).written;
+  const [firstSeq, secondSeq] = await Promise.all([firstWrite, secondWrite]);
+
+  expect(secondSeq, "the second edit's row is above the first's").toBeGreaterThan(firstSeq);
+  const stored = await storedRowsOf(artifact);
+  expect(
+    stored.map((each) => [...(each.update as Uint8Array)]),
+    "the rows of this client are in the order they were typed"
+  ).toEqual([[...edit(311, "another tab")], [...first], [...second]]);
+});
+
 test("a store reads the document's rows for its first tally and for none after its own records and clears", async () => {
   const artifact = artifactId();
   const store = await open(artifact, 101);
@@ -480,6 +697,36 @@ test("a store reads the document's rows for its first tally and for none after i
     expect(getAll.mock.calls.length).toBe(firstReads);
   } finally {
     getAll.mockRestore();
+  }
+});
+
+test("the tally counts a row once its write commits, and a refused write leaves the count as it was", async () => {
+  const artifact = artifactId();
+  const store = await open(artifact, 102);
+  const [first, refused] = edits(102, ["a", "b"]);
+  if (first === undefined || refused === undefined) throw new Error("two edits");
+  const held = holdWrite((row) => row.update === refused);
+  const getAll = spyOn(IDBObjectStore.prototype, "getAll");
+  try {
+    await store.record(first).written;
+    expect(await store.tally()).toMatchObject({ count: 1, kept: 0 });
+    const reads = getAll.mock.calls.length;
+
+    const written = store.record(refused).written.then(
+      () => "stored",
+      () => "refused"
+    );
+    await held.running;
+    expect(await store.tally(), "while the write is in flight").toMatchObject({ count: 1 });
+    held.refuse();
+
+    expect(await written).toBe("refused");
+    expect(await store.tally(), "after the refusal").toMatchObject({ count: 1, kept: 0 });
+    expect(getAll.mock.calls.length, "the refusal read no row").toBe(reads);
+    expect(await storedRowsOf(artifact)).toHaveLength(1);
+  } finally {
+    getAll.mockRestore();
+    held.restore();
   }
 });
 
@@ -538,8 +785,15 @@ test("a store does not count a row whose write failed", async () => {
   const twin = await open(artifact, 131);
   await store.tally();
   await twin.record(edit(131, "first")).written;
-  const refused = store.record(edit(131, "second"));
-  await expect(refused.written).rejects.toBeDefined();
+  const add = spyOn(IDBObjectStore.prototype, "add").mockImplementation(() => {
+    throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+  });
+  try {
+    const refused = store.record(edit(131, "second"));
+    await expect(refused.written).rejects.toBeDefined();
+  } finally {
+    add.mockRestore();
+  }
   expect((await store.tally()).count).toBe(1);
 });
 
@@ -592,7 +846,7 @@ test("a clearThrough after one whose delete failed drops every row it deletes fr
   expect((await store.tally()).count).toBe(1);
 });
 
-test("a record asked for while a tally reads is counted in its answer", async () => {
+test("a record asked for while a tally reads is counted once its write commits, and once only", async () => {
   const artifact = artifactId();
   const store = await open(artifact, 151);
   const [first, second] = edits(151, ["a", "b"]);
@@ -600,10 +854,11 @@ test("a record asked for while a tally reads is counted in its answer", async ()
   store.refresh();
   const reading = store.tally();
   const recorded = store.record(second ?? new Uint8Array());
-  const answered = await reading;
+  expect((await reading).count, "the row is not counted before its write commits").toBe(1);
   await recorded.written;
-  expect(answered).toEqual(await (await open(artifact, 152)).tally());
-  expect(answered.count).toBe(2);
+  const counted = await store.tally();
+  expect(counted).toEqual(await (await open(artifact, 152)).tally());
+  expect(counted.count).toBe(2);
 });
 
 test("a clear asked for while a tally reads is made in its answer", async () => {

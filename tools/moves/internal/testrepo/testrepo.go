@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,23 +18,41 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
-func Isolate(t testing.TB) {
-	t.Helper()
-	config := filepath.Join(t.TempDir(), "jj.toml")
-	if err := os.WriteFile(config, []byte("[user]\nname = \"moves test\"\nemail = \"moves@example.invalid\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	for name, value := range map[string]string{
-		"GIT_CONFIG_NOSYSTEM": "1",
-		"GIT_CONFIG_GLOBAL":   os.DevNull,
-		"GIT_AUTHOR_NAME":     "moves test",
-		"GIT_AUTHOR_EMAIL":    "moves@example.invalid",
-		"GIT_COMMITTER_NAME":  "moves test",
-		"GIT_COMMITTER_EMAIL": "moves@example.invalid",
-		"JJ_CONFIG":           config,
-	} {
-		t.Setenv(name, value)
-	}
+var gitIdentity = []string{
+	"GIT_AUTHOR_NAME=moves test",
+	"GIT_AUTHOR_EMAIL=moves@example.invalid",
+	"GIT_COMMITTER_NAME=moves test",
+	"GIT_COMMITTER_EMAIL=moves@example.invalid",
+}
+
+var checkoutEnv = append(gitIdentity,
+	"GIT_CONFIG_NOSYSTEM=1",
+	"GIT_CONFIG_GLOBAL="+os.DevNull,
+	"JJ_CONFIG=",
+	"JJ_USER=moves test",
+	"JJ_EMAIL=moves@example.invalid",
+)
+
+func Context(ctx context.Context) context.Context {
+	return gitx.WithCommandEnv(ctx, checkoutEnv...)
+}
+
+func WithGitIdentity(ctx context.Context) context.Context {
+	return gitx.WithCommandEnv(ctx, gitIdentity...)
+}
+
+// Env replaces Git and Jujutsu variables in a fixture child's environment.
+func Env(base []string) []string {
+	return append(slices.DeleteFunc(base, func(entry string) bool {
+		return strings.HasPrefix(entry, "GIT_") || strings.HasPrefix(entry, "JJ_")
+	}), checkoutEnv...)
+}
+
+func Command(dir, program string, args ...string) *exec.Cmd {
+	cmd := exec.Command(program, args...)
+	cmd.Dir = dir
+	cmd.Env = Env(cmd.Environ())
+	return cmd
 }
 
 func RequireJJ(t testing.TB) {
@@ -60,7 +79,7 @@ func require(t testing.TB, program, fail, skip string) {
 func Bridge(t *testing.T) context.Context {
 	t.Helper()
 	RequireBun(t)
-	ctx, stop := tsbridge.With(context.Background())
+	ctx, stop := tsbridge.With(Context(context.Background()))
 	t.Cleanup(func() {
 		if err := stop(); err != nil {
 			t.Error(err)
@@ -88,13 +107,15 @@ func JJ(t testing.TB, dir string, args ...string) string {
 }
 
 func Try(dir, program string, args ...string) (string, error) {
-	cmd := exec.Command(program, args...)
-	cmd.Dir = dir
+	return TryCommand(Command(dir, program, args...))
+}
+
+func TryCommand(cmd *exec.Cmd) (string, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return strings.TrimRight(stdout.String(), "\n"), errors.New(program + " " + strings.Join(args, " ") + ": " + err.Error() + ": " + strings.TrimSpace(stderr.String()))
+		return strings.TrimRight(stdout.String(), "\n"), errors.New(strings.Join(cmd.Args, " ") + ": " + err.Error() + ": " + strings.TrimSpace(stderr.String()))
 	}
 	return strings.TrimRight(stdout.String(), "\n"), nil
 }
@@ -158,7 +179,7 @@ func Paths(t testing.TB, dir, rev string) []string {
 
 func MoveCommit(t testing.TB, r *gitx.Repo, parent string, m manifest.Manifest) string {
 	t.Helper()
-	ctx := context.Background()
+	ctx := Context(context.Background())
 	tree := MoveTree(t, r, parent+"^{tree}", m)
 	commit, err := r.CommitTree(ctx, nil, tree, []string{parent}, "move "+m.ID+"\n")
 	if err != nil {
@@ -169,7 +190,7 @@ func MoveCommit(t testing.TB, r *gitx.Repo, parent string, m manifest.Manifest) 
 
 func MoveTree(t testing.TB, r *gitx.Repo, tree string, m manifest.Manifest) string {
 	t.Helper()
-	ctx := context.Background()
+	ctx := Context(context.Background())
 	moved, err := transform.Apply(ctx, r, tree, m)
 	if err != nil {
 		t.Fatal(err)

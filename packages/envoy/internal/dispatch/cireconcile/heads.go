@@ -43,9 +43,10 @@ type Writer interface {
 }
 
 type (
-	headRecord   = cistore.HeadRecord
-	bucketMarks  = cistore.Marks
-	headCarriage = cistore.Carriage
+	headRecord        = cistore.HeadRecord
+	bucketMarks       = cistore.Marks
+	headCarriage      = cistore.Carriage
+	retirementOutcome = cistore.Retirement
 )
 
 func retirementEndsEpisode(outcome cistore.Retirement) bool {
@@ -297,8 +298,10 @@ func githubCheckRunObservation(run *github.CheckRun, owner, repo, number string)
 		Owner: owner, Repo: repo, Number: number, SHA: run.GetHeadSHA(), AppID: restGitHubID(run.App.GetID()),
 		Status: run.GetStatus(), Conclusion: run.GetConclusion(), CheckName: run.GetName(),
 		CheckRunID: uint64(run.GetID()), URL: run.GetHTMLURL(),
-		ObservedAt: restGitHubTime(cmp.Or(run.CompletedAt, run.StartedAt)),
-		StartedAt:  restGitHubTime(run.StartedAt),
+		ObservedAt:  restGitHubTime(cmp.Or(run.CompletedAt, run.StartedAt)),
+		SuiteID:     restGitHubID(run.GetCheckSuite().GetID()),
+		StartedAt:   restGitHubTime(run.StartedAt),
+		CompletedAt: restGitHubTime(run.CompletedAt),
 	}, true)
 }
 

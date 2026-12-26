@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -499,6 +501,35 @@ func TestARefusedLeakCheckStartsNothing(t *testing.T) {
 				if countOf(frames, sent) != 0 {
 					t.Fatalf("the launcher was sent %v, want no %s after the refusal", frameTypes(frames), sent)
 				}
+			}
+		})
+	}
+}
+
+// A read of the check whose token mint GitHub refused, or met GitHub's own trouble on, fails the
+// launch as that mint's answer (appauth.LaunchFailure), which the supervisor holds or waits out
+// rather than charges, and not as a refusal of the check: the error carries no leak-check cause.
+func TestALeakCheckReadWhoseMintFailsFailsAsTheMintsAnswer(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		mint           error
+		refused, waits bool
+	}{
+		"GitHub refused the mint": {mint: fmt.Errorf("%w: no installation on example-org", appauth.ErrNotInstalled), refused: true},
+		"GitHub's trouble":        {mint: &appauth.TransientError{Err: errors.New("GitHub App token exchange failed (502)")}, waits: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source := &fakeLeakCheck{err: fmt.Errorf("the daemon could not mint its read-only token for example-org/deployment: %w", tc.mint)}
+			g := newRig(t, nil, withLeakCheckHello(testLeakCheckTag, false), withOptions(func(o *Options) { o.LeakCheck = source }))
+			spec := workerSpec(t)
+			g.launcher(spec.Claim)
+			_, err := g.r.Spawn(g.ctx, spec)
+			if errors.As(err, new(*runtime.CredentialRefused)) != tc.refused || errors.As(err, new(*runtime.CredentialWaits)) != tc.waits {
+				t.Fatalf("the launch failed with %v, want refused %v and waits %v", err, tc.refused, tc.waits)
+			}
+			if cause := runtime.LeakCheckCause(err); cause != "" {
+				t.Fatalf("the launch failed with %v carrying the leak-check cause %q, want none: the check was refused nothing", err, cause)
 			}
 		})
 	}

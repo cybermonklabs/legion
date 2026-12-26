@@ -63,6 +63,9 @@ func TestServedAddressTakesBrowserWritesAndSignIn(t *testing.T) {
 	}
 }
 
+// it, since no page is served there. A read there, and a write an agent's Authorization header
+// makes, with or without a cookie beside it, are answered as at the canonical Host: the API reads
+// such a write's Authorization header and not the cookie.
 func TestAFormerHostIsNotServed(t *testing.T) {
 	t.Parallel()
 	rig := newServedRig(t)

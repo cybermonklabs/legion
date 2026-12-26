@@ -16,8 +16,8 @@ test("the drawer's own bar filters the drawer alone, and the Inbox page keeps it
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.goto("/?type=comment,message");
-    await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
+    await page.goto("/?type=reply");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(7);
 
     await openAgents(page);
     await page.keyboard.press("i");
@@ -29,18 +29,16 @@ test("the drawer's own bar filters the drawer alone, and the Inbox page keeps it
     await openFilterPanel(page, drawer);
     await page.getByRole("button", { name: "Filter by type" }).click();
     const options = page.getByRole("listbox", { name: "Type options" });
-    await options.getByRole("option", { name: /^Agent message, / }).click();
-    await expect(drawerRows).toHaveCount(4);
+    await options.getByRole("option", { name: /^Approval, / }).click();
+    await expect(drawerRows).toHaveCount(2);
     await expect(page).toHaveURL(/\/agents$/);
 
     await page.keyboard.press("Escape");
     await drawer.getByRole("button", { name: "Close" }).click();
     await expect(drawer).toHaveCount(0);
-    await page.goto("/?type=comment,message");
-    await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
-    await expect(
-      page.getByRole("button", { name: "Remove Type: Agent message filter" })
-    ).toHaveCount(0);
+    await page.goto("/?type=reply");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(7);
+    await expect(page.getByRole("button", { name: "Remove Type: Approval filter" })).toHaveCount(0);
   } finally {
     await alice.close();
   }

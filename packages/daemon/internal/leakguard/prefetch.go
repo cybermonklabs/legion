@@ -248,8 +248,7 @@ func (g *Guard) diffBlobs(ctx context.Context, c child, wanted map[string]bool, 
 }
 
 func (g *Guard) lackedObjects(ctx context.Context, dir string, ids []string) ([]string, error) {
-	out, err := g.gitFed(ctx, child{dir: dir, env: fetchesNothing, stdin: strings.NewReader(strings.Join(ids, "\n") + "\n")}, nil,
-		"cat-file", "--batch-check=%(objectname)")
+	out, err := g.batchCheck(ctx, dir, fetchesNothing, "%(objectname)", ids)
 	if err != nil {
 		return nil, err
 	}

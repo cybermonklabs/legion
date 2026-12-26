@@ -1,9 +1,8 @@
 import { expect } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import {
-  DISPATCH_AS_OF_HEADER,
   type Envelope,
   EnvelopeSchema,
   LISTENER_CALL_ATTEMPTS,
@@ -29,23 +28,10 @@ import {
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { endsWhole, writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, timeLeft, until as waitUntil } from "@legion/test-fixtures/wait";
 import { connect, createInbox, headers, type NatsConnection, StringCodec } from "nats";
 import { z } from "zod";
-import {
-  heldCommandExtension,
-  ISSUE,
-  type JournalEntry,
-  MINUTE,
-  mainRecordsExtension,
-  type PersonMessage,
-  personMessage,
-  type RouteResponse,
-  readJournal,
-  type Served,
-  silentCommandExtension,
-  untypedHostExtension,
-} from "./answers-list-stages";
 import { readCardLines } from "./card-entries";
 
 export function createCardDeliveryFixture() {
@@ -73,6 +59,18 @@ interface HeldAnswer<T> {
 
 export function text(reply: string): Block {
   return { type: "text", text: reply };
+}
+
+export const HELD_COMMAND = "/held";
+export const SILENT_COMMAND = "/silent";
+
+export interface PersonMessage {
+  readonly id: string;
+  readonly body: string;
+}
+
+export function personMessage(kind: string, label: string): PersonMessage {
+  return { id: randomUUID(), body: `${kind}-${label}-${randomUUID().slice(0, 8)}` };
 }
 
 function forwardedRoleEnvelope(summary: string, label: string): string {
@@ -133,7 +131,6 @@ function dispatchMessageEnvelope(
 export interface Turn {
   readonly request: Request;
   readonly index: number;
-  readonly served: Served | undefined;
   reply(blocks: readonly Block[], inputTokens?: number): void;
 }
 
@@ -143,7 +140,7 @@ const RpcStateSchema = z.object({
   queuedMessages: z.object({ steering: z.array(z.string()) }),
 });
 
-type Plugin = "envoy" | "untyped" | "none";
+type Plugin = "envoy" | "untyped";
 
 const PLUGIN_ENTRY =
   process.env.LEGION_TEST_PI_ENVOY_ENTRY ?? path.join(import.meta.dir, "../extensions/envoy.ts");
@@ -163,6 +160,63 @@ export function heldFiles(root: string): {
     hold: path.join(root, "held-hold"),
   };
 }
+
+function silentCommandExtension(ranFile: string): string {
+  return `import { appendFileSync } from "node:fs";
+
+export default function silentCommand(pi) {
+  pi.registerCommand(${JSON.stringify(SILENT_COMMAND.slice(1))}, {
+    description: "Run, and print nothing",
+    handler: async () => {
+      appendFileSync(${JSON.stringify(ranFile)}, "ran\\n");
+    },
+  });
+}
+`;
+}
+
+function heldCommandExtension(startedFile: string, ranFile: string, holdFile: string): string {
+  return `import { appendFileSync, existsSync } from "node:fs";
+
+export default function heldCommand(pi) {
+  pi.registerCommand(${JSON.stringify(HELD_COMMAND.slice(1))}, {
+    description: "Run until released, and print nothing",
+    handler: async () => {
+      appendFileSync(${JSON.stringify(startedFile)}, "started\\n");
+      while (existsSync(${JSON.stringify(holdFile)})) {
+        const { promise, resolve } = Promise.withResolvers();
+        setTimeout(resolve, 50);
+        await promise;
+      }
+      appendFileSync(${JSON.stringify(ranFile)}, "ran\\n");
+    },
+  });
+}
+`;
+}
+
+function untypedHostExtension(entry: string, file: string): string {
+  const relative = path.relative(path.dirname(file), entry);
+  const specifier = relative.startsWith("../") ? relative : `./${relative}`;
+  return `import plugin from ${JSON.stringify(specifier)};
+
+export default function untypedHost(pi) {
+  const host = new Proxy(pi, {
+    get(target, key) {
+      if (key === "sendUserInput") return undefined;
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+    has(target, key) {
+      return key !== "sendUserInput" && Reflect.has(target, key);
+    },
+  });
+  return plugin(host);
+}
+`;
+}
+
+export type JournalEntry = Readonly<Record<string, unknown>>;
 
 export interface CardSession {
   readonly root: string;
@@ -191,7 +245,6 @@ export interface CardSession {
     }
   ): Promise<void>;
   btw(label: string, message: PersonMessage): Promise<void>;
-  answers(response: RouteResponse, asOf?: string): void;
   reply(messageID: string, what: string): Promise<Record<string, unknown>>;
   replied(messageID: string): boolean;
   lateBtw(label: string): Promise<string>;
@@ -200,7 +253,7 @@ export interface CardSession {
   settled(): Promise<void>;
   cardEntries(): Promise<string[]>;
   journal(): Promise<JournalEntry[]>;
-  restart(plugin?: Plugin): Promise<void>;
+  restart(): Promise<void>;
   until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>): Promise<T>;
   releaseStartup(): void;
   startupEnded(): string | undefined;
@@ -229,7 +282,6 @@ async function startSession(
     readonly holdStartup?: boolean;
     readonly holdSetup?: boolean;
     readonly plugin?: Plugin;
-    readonly mainRecords?: boolean;
     readonly silentCommand?: boolean;
     readonly heldCommand?: boolean;
     readonly answerNonToolCalls?: boolean;
@@ -243,7 +295,6 @@ async function startSession(
     holdStartup = false,
     holdSetup = false,
     plugin = "envoy",
-    mainRecords = false,
     silentCommand = false,
     heldCommand = false,
   } = options;
@@ -263,8 +314,6 @@ async function startSession(
   let setupHold = holdSetup ? Promise.withResolvers<void>() : undefined;
   const releaseSetup = setupHold?.resolve ?? (() => undefined);
   const turns: Turn[] = [];
-  let answering: { readonly response: RouteResponse; readonly asOf?: string } | undefined;
-  let lastServed: Served | undefined;
   const sends = new Map<string, { readonly body: string; readonly mode: "aside" | "steer" }>();
   const agentSends: Envelope[] = [];
   const registrationsByTopic = new Map<string, Set<string>>();
@@ -285,7 +334,6 @@ async function startSession(
       turns.push({
         request: { path: url.pathname, body },
         index,
-        served: lastServed,
         reply: (blocks, inputTokens) =>
           answer.resolve(messageStream(blocks, `msg_${index}`, inputTokens)),
       });
@@ -301,23 +349,6 @@ async function startSession(
         await held;
       }
       return new Response("unavailable", { status: 503 });
-    }
-    const answers = /^\/api\/v1\/agents\/([^/]+)\/answers$/.exec(url.pathname);
-    if (answers !== null) {
-      const current = answering;
-      if (current === undefined) {
-        return Response.json({
-          session_id: decodeURIComponent(answers[1] ?? ""),
-          since: new Date(Date.now() - 72 * 60 * MINUTE).toISOString(),
-          total: 0,
-          items: [],
-        });
-      }
-      lastServed = { ...current, at: Date.now() };
-      return Response.json(
-        current.response,
-        current.asOf === undefined ? {} : { headers: { [DISPATCH_AS_OF_HEADER]: current.asOf } }
-      );
     }
     const accept = url.pathname.match(/^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/);
     if (accept !== null) {
@@ -400,18 +431,13 @@ async function startSession(
   });
   await writeStandinProfile(home, base, config);
 
-  const extensionsFor = async (which: Plugin): Promise<string[]> => {
+  const extensionsFor = async (): Promise<string[]> => {
     const loaded: string[] = [];
-    if (which === "envoy") loaded.push(PLUGIN_ENTRY);
-    if (which === "untyped") {
+    if (plugin === "envoy") loaded.push(PLUGIN_ENTRY);
+    if (plugin === "untyped") {
       const facade = path.join(root, "untyped-host.ts");
       await writeFile(facade, untypedHostExtension(PLUGIN_ENTRY, facade));
       loaded.push(facade);
-    }
-    if (mainRecords) {
-      const records = path.join(root, "main-records.ts");
-      await writeFile(records, mainRecordsExtension());
-      loaded.push(records);
     }
     if (silentCommand) {
       const command = path.join(root, "silent-command.ts");
@@ -479,8 +505,8 @@ export default function (pi) {
   const closed: { error?: unknown } = {};
   let live: Rpc | undefined;
   let running = false;
-  const start = async (which: Plugin, args: readonly string[]): Promise<void> => {
-    const extensions = await extensionsFor(which);
+  const start = async (args: readonly string[]): Promise<void> => {
+    const extensions = await extensionsFor();
     const life = spawnRpc(
       binary,
       {
@@ -524,23 +550,16 @@ export default function (pi) {
         ? [request.body.session_id]
         : []
     );
-  let sid: string | undefined;
   const registered = (seen: number): Promise<string> =>
     until("the session's registration with the listener", () => registrations()[seen], closed);
-  await start(plugin, []);
-  if (plugin !== "none") sid = await registered(0);
-  const currentSid = (): string => {
-    if (sid === undefined) {
-      throw new Error("no plugin has registered the session with the listener yet");
-    }
-    return sid;
-  };
+  await start([]);
+  let sid = await registered(0);
 
   const connection: NatsConnection = await connect({ servers: nats });
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
   const codec = StringCodec();
-  const stored = (): string => `notifications.agent.${currentSid()}`;
+  const stored = (): string => `notifications.agent.${sid}`;
 
   let streamSeq = 0;
   const relayFrame = async (
@@ -555,7 +574,7 @@ export default function (pi) {
       await sendRelayFrame({
         connection,
         newHeaders: headers,
-        sessionID: currentSid(),
+        sessionID: sid,
         subject,
         payload: codec.encode(envelope),
         seq: streamSeq,
@@ -575,7 +594,7 @@ export default function (pi) {
   const session: CardSession = {
     root,
     get sid() {
-      return currentSid();
+      return sid;
     },
     turns,
     frames,
@@ -616,7 +635,7 @@ export default function (pi) {
     },
     agentSends,
     async agentFrame(envelope) {
-      const recipient = currentSid();
+      const recipient = sid;
       if (!registrationsByTopic.get(recipient)?.has(envelope.topic)) {
         throw new Error(`consumer ${recipient} is not registered for ${envelope.topic}`);
       }
@@ -637,7 +656,7 @@ export default function (pi) {
       sends.set(message.id, { body: message.body, mode });
       await relayFrame(
         `the session to take Send ${label}`,
-        dispatchMessageEnvelope(currentSid(), message.id, message.body, label, mode),
+        dispatchMessageEnvelope(sid, message.id, message.body, label, mode),
         storedAt
       );
       await until(
@@ -651,10 +670,10 @@ export default function (pi) {
       return message.body;
     },
     async issueMessage(label, message, issueOptions = {}) {
-      const { storedAt, issueKey = ISSUE.key, target } = issueOptions;
+      const { storedAt, issueKey = "CARD-1", target } = issueOptions;
       await relayFrame(
         `the session to take the message ${label} on ${issueKey}`,
-        dispatchMessageEnvelope(currentSid(), message.id, message.body, label, "steer", {
+        dispatchMessageEnvelope(sid, message.id, message.body, label, "steer", {
           issueKey,
           ...(target === undefined ? {} : { target }),
         }),
@@ -664,11 +683,8 @@ export default function (pi) {
     async btw(label, message) {
       await relayFrame(
         `the session to take BTW ${label}`,
-        dispatchMessageEnvelope(currentSid(), message.id, message.body, label, "btw")
+        dispatchMessageEnvelope(sid, message.id, message.body, label, "btw")
       );
-    },
-    answers(response, asOf) {
-      answering = asOf === undefined ? { response } : { response, asOf };
     },
     async reply(messageID, what) {
       return until(
@@ -708,8 +724,8 @@ export default function (pi) {
         for await (const word of answers) words.push(codec.decode(word.data));
       })();
       connection.publish(
-        deliverSubject(currentSid()),
-        codec.encode(dispatchMessageEnvelope(currentSid(), randomUUID(), body, label, "btw")),
+        deliverSubject(sid),
+        codec.encode(dispatchMessageEnvelope(sid, randomUUID(), body, label, "btw")),
         { headers: frame, reply: inbox }
       );
       await until(
@@ -757,15 +773,24 @@ export default function (pi) {
       const writer = running ? "alive" : "gone";
       const file = (await session.state()).sessionFile;
       if (file === undefined) throw new Error("get_state named no session file");
-      return readJournal(file, writer);
+      const { read } = await waitUntil(
+        `the session file ${file} to end on a finished line`,
+        async () => {
+          const contents = await readFile(file, "utf8");
+          return writer === "gone" || endsWhole(contents) ? { read: contents } : undefined;
+        }
+      );
+      return writtenLines(read, writer)
+        .filter((line) => line.trim() !== "")
+        .map((line) => JSON.parse(line) as JournalEntry);
     },
-    async restart(which = "envoy") {
+    async restart() {
       const ending = live;
       live = undefined;
       await ending?.end();
       const seen = registrations().length;
-      await start(which, ["--resume", await resumeId(sessions)]);
-      if (which !== "none") sid = await registered(seen);
+      await start(["--resume", await resumeId(sessions)]);
+      sid = await registered(seen);
     },
     until: (what, probe) => until(what, probe, closed),
     releaseStartup,

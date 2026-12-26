@@ -34,7 +34,7 @@ func TestApplyMakesTheListenerStateBucketAsItsListenerOpensIt(t *testing.T) {
 	if len(row) != 1 {
 		t.Fatalf("topology.Declared() holds %d rows named %s, want 1", len(row), stream)
 	}
-	if _, err := reconcile.Apply(ctx, conn, row, reconcile.FixedNames); err != nil {
+	if _, err := reconcile.Apply(ctx, conn, row); err != nil {
 		t.Fatalf("apply the topology's row of %s: %v", stream, err)
 	}
 	cluster.AwaitStream(t, stream, "$KV."+bus.ListenerStateBucket+".topology-settled")

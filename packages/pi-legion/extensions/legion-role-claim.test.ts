@@ -8,6 +8,7 @@ import {
   HEARTBEAT_RETRY_MIN_MS,
 } from "@legion/envoy-client/envoy-settings";
 import type { ZodNumberProperty, ZodStringProperty } from "@legion/pi-shared/pi-types";
+import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { captureEnvironment, type EnvironmentRestore } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -270,6 +271,8 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
 
   expect(registrations).toHaveLength(0);
   expect(intervals).toHaveLength(3);
+  expect(retries.map((retry) => retry.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+  const bootTimers = retries.length;
 
   const agentStart = handlers.get("agent_start")?.[0];
   if (agentStart === undefined) throw new Error("Legion's agent_start handler was not registered");
@@ -286,7 +289,8 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
     topics: [legacyAgentSubject(sessionID)],
   });
   expect(await heartbeatOutage.promise).toContain("retrying once in");
-  expect(retries).toHaveLength(1);
-  expect(retries[0]?.delayMs).toBeGreaterThanOrEqual(HEARTBEAT_RETRY_MIN_MS);
-  expect(retries[0]?.delayMs).toBeLessThanOrEqual(HEARTBEAT_RETRY_MAX_MS);
+  const heartbeatRetries = retries.slice(bootTimers);
+  expect(heartbeatRetries).toHaveLength(1);
+  expect(heartbeatRetries[0]?.delayMs).toBeGreaterThanOrEqual(HEARTBEAT_RETRY_MIN_MS);
+  expect(heartbeatRetries[0]?.delayMs).toBeLessThanOrEqual(HEARTBEAT_RETRY_MAX_MS);
 });

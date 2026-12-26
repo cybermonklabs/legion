@@ -1011,14 +1011,16 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	operator := connectHub(t, urls, r.keys.operatorSeed)
 	js, err := operator.JetStream(natsgo.MaxWait(2 * time.Second))
 	require.NoError(t, err)
+	checks, err := operator.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
 	within(t, "the R3 stream is created", func() error {
 		_, err := js.AddStream(&natsgo.StreamConfig{Name: r3, Subjects: []string{"live.r3"}, Replicas: 3, Storage: natsgo.FileStorage})
 		return err
 	})
 	poll, err := operator.JetStream(natsgo.MaxWait(500 * time.Millisecond))
 	require.NoError(t, err)
-	streamLeader := func() (string, error) {
-		info, err := poll.StreamInfo(r3)
+	streamLeaderOn := func(on natsgo.JetStreamContext) (string, error) {
+		info, err := on.StreamInfo(r3)
 		if err != nil {
 			return "", err
 		}
@@ -1062,7 +1064,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			stream, err := streamLeader()
+			stream, err := streamLeaderOn(poll)
 			if err != nil {
 				return err
 			}
@@ -1091,7 +1093,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	}
 	forceCoLocated("the JetStream meta leader leads " + r3 + " before the publisher starts")
 
-	r3Info, err := js.StreamInfo(r3)
+	r3Info, err := checks.StreamInfo(r3)
 	require.NoError(t, err)
 	require.NotNil(t, r3Info.Cluster, "%s reports its cluster", r3)
 	require.NotEmpty(t, r3Info.Cluster.RaftGroup, "%s names its Raft group", r3)
@@ -1185,7 +1187,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		t.Fatalf("message %d was not outstanding before this binary's waits gave up; %d acknowledged", pauseAt+1, acked.Load())
 	}
 	meta := forceCoLocated("the JetStream meta leader still leads " + r3 + " at the kill")
-	leader, err := streamLeader()
+	leader, err := streamLeaderOn(checks)
 	require.NoError(t, err)
 	require.Equal(t, meta, leader, "the server about to be killed leads both %s and the JetStream meta group", r3)
 	killed := byName[leader]
@@ -1219,7 +1221,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	}
 	var newLeader string
 	within(t, "a new stream leader after the SIGKILL", func() error {
-		l, err := streamLeader()
+		l, err := streamLeaderOn(poll)
 		if err != nil {
 			return err
 		}
@@ -1254,12 +1256,12 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		newMeta.name, metaElected.Round(time.Millisecond))
 	require.NoError(t, testwait.Receive(t, "the publisher to finish its run", published))
 	require.EqualValues(t, messages, acked.Load(), "the publisher acknowledged every message")
-	info, err := js.StreamInfo(r3)
+	info, err := checks.StreamInfo(r3)
 	require.NoError(t, err)
 	require.EqualValues(t, messages, info.State.Msgs)
 	ids := map[string]int{}
 	for seq := info.State.FirstSeq; seq <= info.State.LastSeq; seq++ {
-		msg, err := js.GetMsg(r3, seq)
+		msg, err := checks.GetMsg(r3, seq)
 		require.NoError(t, err)
 		ids[msg.Header.Get(natsgo.MsgIdHdr)]++
 	}
@@ -1298,7 +1300,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	t.Logf("(c) the exporters' series of %s: %s", r3, strings.Join(seriesNames(series), ", "))
 	t.Logf("(c) %s at rest: %d %s series, equal: %v", r3, len(atRest), lastSeqMetric, atRest)
 
-	leader, err = streamLeader()
+	leader, err = streamLeaderOn(checks)
 	require.NoError(t, err)
 	var down *hubServer
 	for _, s := range servers {
@@ -1321,7 +1323,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		return err
 	})
 	for i := range 5 {
-		_, err := js.Publish("live.r1", []byte(strconv.Itoa(i)))
+		_, err := checks.Publish("live.r1", []byte(strconv.Itoa(i)))
 		require.NoError(t, err)
 	}
 	single := awaitLastSeqs(t, exporterPorts, r1, 1, 5)

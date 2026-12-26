@@ -1360,11 +1360,17 @@ func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, statement, args...); err != nil {
+	batch := &pgx.Batch{}
+	restore := store.QueueStatementTimeout(batch, windowsStatementTimeout)
+	batch.Queue(statement, args...)
+	restore()
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return fmt.Errorf("write the windows of %s %s: %w", kind, ownerKey, err)
 	}
 	return nil
 }
+
+const windowsStatementTimeout = 150 * time.Second
 
 // queueWindows is writeWindows' one statement queued on a write phase's batch, for a writer that
 // decides the windows before it writes anything and sends its writes as one batch: the delete of

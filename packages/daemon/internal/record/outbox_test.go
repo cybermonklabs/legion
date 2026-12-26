@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -104,6 +107,7 @@ func TestAgentMessageKeepsNumberedClaimAndDefaultsLegacyRows(t *testing.T) {
 }
 
 func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	payloads := []OutboxPayload{
 		OrdinaryStatusWrite("testing", "in_progress", ""),
@@ -325,6 +329,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 }
 
 func TestTheBranchRowOfANextChangeCarriesFrom(t *testing.T) {
+	t.Parallel()
 	merge := Merge{Number: 41, Head: strings.Repeat("a", 40), SHA: strings.Repeat("b", 40), Base: "release/v7", Repo: "acme/widgets"}
 	for _, tc := range []struct {
 		name  string
@@ -353,6 +358,7 @@ func TestTheBranchRowOfANextChangeCarriesFrom(t *testing.T) {
 }
 
 func TestExpediteOutboxReportsWhetherItMovedARow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -381,6 +387,7 @@ func TestExpediteOutboxReportsWhetherItMovedARow(t *testing.T) {
 }
 
 func TestEveryStatusRowKindHasAConstructorThatSetsIt(t *testing.T) {
+	t.Parallel()
 	built := map[StatusRowKind]StatusWrite{
 		OrdinaryStatusRow:       OrdinaryStatusWrite("testing", "in_progress", ""),
 		PersonHandoverStatusRow: PersonHandoverStatusWrite("todo", "triage"),
@@ -408,6 +415,7 @@ func TestEveryStatusRowKindHasAConstructorThatSetsIt(t *testing.T) {
 }
 
 func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 10, 14, 17, 0, 0, 0, time.UTC)
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -470,6 +478,7 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 }
 
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
+	t.Parallel()
 	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord}
 	every := append(records, OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
 		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
@@ -477,7 +486,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindConflictConfirm, OutboxKindMergeForward,
-		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindStackedCarryRead,
+		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
 		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindWorkerEvent)
@@ -527,6 +536,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 }
 
 func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
+	t.Parallel()
 	decided := map[OutboxKind]string{
 		OutboxKindSupervise:                "op start",
 		OutboxKindNotice:                   "every row",
@@ -573,7 +583,6 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindCloseWaitPublish:         "",
 		OutboxKindMergeRead:                "",
 		OutboxKindForwardMergeRead:         "",
-		OutboxKindStackedCarryRead:         "",
 		OutboxKindRetroBound:               "",
 		OutboxKindStateChange:              "",
 		OutboxKindStateAdmission:           "",
@@ -614,6 +623,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 }
 
 func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name    string
@@ -812,7 +822,7 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a hook prompt to an architect", payload: HookPrompt{Hook: "back-to-implementing", Role: claim.RoleArchitect, From: phase.Reviewing, To: phase.Implementing, Count: 1, Prompt: "Read the thread."}, reason: "never to an architect"},
 		{name: "a hook prompt to no role", payload: HookPrompt{Hook: "back-to-implementing", From: phase.Reviewing, To: phase.Implementing, Count: 1, Prompt: "Read the thread."}, reason: "never to an architect"},
 		{name: "a hook prompt to the controller", payload: HookPrompt{Hook: "back-to-implementing", Role: claim.RoleController, From: phase.Reviewing, To: phase.Implementing, Count: 1, Prompt: "Read the thread."}, reason: "never to an architect"},
-		{name: "a hook prompt of a phase to itself", payload: HookPrompt{Hook: "back-to-implementing", Role: claim.RoleReviewer, From: phase.Reviewing, To: phase.Reviewing, Count: 1, Prompt: "Read the thread."}, reason: `a hook prompt names the move back that fired it; "reviewing" to "reviewing" is no move back`},
+		{name: "a hook prompt of a phase that never returns to itself", payload: HookPrompt{Hook: "back-to-implementing", Role: claim.RoleMerger, From: phase.Merging, To: phase.Merging, Count: 1, Prompt: "Read the thread."}, reason: `a hook prompt names the move back that fired it; "merging" to "merging" is no move back`},
 		{name: "a hook prompt on a phase outside the forward line", payload: HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Held, To: phase.Implementing, Count: 1, Prompt: "Read the thread."}, reason: "is no move back"},
 		{name: "a hook prompt that counted nothing", payload: HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing, Prompt: "Read the thread."}, reason: "its count is one or more"},
 		{name: "a hook prompt counting backward", payload: HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing, Count: -1, Prompt: "Read the thread."}, reason: "its count is one or more"},
@@ -948,6 +958,7 @@ func stateChange(project, run string, changes ...StateFieldChange) StateChange {
 }
 
 func TestAWakeStartDecodesWithItsDetailAndWithout(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, payload string
 		want          SuperviseRequest
@@ -973,6 +984,7 @@ func TestAWakeStartDecodesWithItsDetailAndWithout(t *testing.T) {
 }
 
 func TestAPauseStopKeyedByItsProjectNamesItsClaimsIssue(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
 	stop := SuperviseRequest{Op: "pause_stop", Tree: "OTHER-5", Role: claim.RoleArchitect, Generation: 1, Pause: 7, Issue: "OTHER-5"}
 	ctx := context.Background()
@@ -1025,6 +1037,7 @@ func TestAPauseStopKeyedByItsProjectNamesItsClaimsIssue(t *testing.T) {
 }
 
 func TestAMessageArtifactIsRefusedUnlessDispatchWouldFileItUnderItsName(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
 	post := func(name, content string) MessagePost {
 		return MessagePost{Body: "dispatch://LEGION-208/artifact/" + name, Artifact: &MessageArtifact{Name: name, Content: content}}
@@ -1072,6 +1085,7 @@ func TestAMessageArtifactIsRefusedUnlessDispatchWouldFileItUnderItsName(t *testi
 }
 
 func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		row    OutboxRow
@@ -1086,6 +1100,8 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 		{name: "a stored status row of a kind nobody gave a rule", row: OutboxRow{ID: 52, Kind: OutboxKindDispatchStatus, Payload: json.RawMessage(`{"kind":"escalation","status":"testing","observedStatus":"in_progress"}`)}, reason: `unknown kind "escalation"`},
 		{name: "a stored status row still carrying an old mark", row: OutboxRow{ID: 53, Kind: OutboxKindDispatchStatus, Payload: json.RawMessage(`{"kind":"person-handover","status":"todo","observedStatus":"triage","personHandover":true}`)}, reason: "unknown field"},
 		{name: "unknown notice", row: OutboxRow{ID: 36, Kind: OutboxKindNotice, Payload: json.RawMessage(`{"kind":"unknown"}`)}, reason: "unknown notice kind"},
+		{name: "a retired merged-into-base notice", row: OutboxRow{ID: 75, Kind: OutboxKindNotice, Payload: json.RawMessage(`{"kind":"pr-merged-into-base","role":"architect","reason":"pull request #42 merged into legion/LEGION-208"}`)}, reason: "unknown notice kind"},
+		{name: "a retired stacked carry read", row: OutboxRow{ID: 76, Kind: "stacked_carry_read", Payload: json.RawMessage(`{"repo":"acme/widgets","branch":"legion/LEGION-2","base":"legion/LEGION-1.b","after":"2026-12-01T10:00:00Z","commit":"c0de","number":45,"head":"h45"}`)}, reason: "unknown kind"},
 		{name: "unknown supervise operation", row: OutboxRow{ID: 37, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"unknown","tree":"LEGION-208","role":"architect"}`)}, reason: "unknown supervise operation"},
 		{name: "start without tree", row: OutboxRow{ID: 38, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"start","role":"architect"}`)}, reason: "start requires tree"},
 		{name: "start without role", row: OutboxRow{ID: 39, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208"}`)}, reason: "start requires role"},
@@ -1101,7 +1117,7 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 		{name: "a first message's mark on a phase start", row: OutboxRow{ID: 74, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"reviewer","generation":3,"phase":"reviewing","task":"Review.","wakeKind":"role_message","wakeDetail":"legion-legion-legion-208-reviewer","firstMessage":true}`)}, reason: "marked as a first message's start"},
 		{name: "a role message with no body", row: OutboxRow{ID: 48, Kind: OutboxKindRoleMessage, Payload: json.RawMessage(`{"role":"legion.sjawhar-legion.LEGION-208.architect"}`)}, reason: "role message requires body"},
 		{name: "a hook prompt to an architect", row: OutboxRow{ID: 55, Kind: OutboxKindHookPrompt, Payload: json.RawMessage(`{"hook":"back-to-implementing","role":"architect","from":"reviewing","to":"implementing","count":1,"counts":{"reviewing-implementing":1},"prompt":"Read the thread."}`)}, reason: "never to an architect"},
-		{name: "a hook prompt of a phase to itself", row: OutboxRow{ID: 56, Kind: OutboxKindHookPrompt, Payload: json.RawMessage(`{"hook":"back-to-implementing","role":"reviewer","from":"reviewing","to":"reviewing","count":1,"counts":{},"prompt":"Read the thread."}`)}, reason: `a hook prompt names the move back that fired it; "reviewing" to "reviewing" is no move back`},
+		{name: "a hook prompt of a phase that never returns to itself", row: OutboxRow{ID: 56, Kind: OutboxKindHookPrompt, Payload: json.RawMessage(`{"hook":"back-to-implementing","role":"merger","from":"merging","to":"merging","count":1,"counts":{},"prompt":"Read the thread."}`)}, reason: `a hook prompt names the move back that fired it; "merging" to "merging" is no move back`},
 		{name: "a hook prompt with an unknown field", row: OutboxRow{ID: 57, Kind: OutboxKindHookPrompt, Payload: json.RawMessage(`{"hook":"back-to-implementing","role":"implementer","from":"reviewing","to":"implementing","count":1,"counts":{"reviewing-implementing":1},"prompt":"Read the thread.","cap":2}`)}, reason: "unknown field"},
 		{name: "an update ask with no round", row: OutboxRow{ID: 58, Kind: OutboxKindUpdateAsk, Payload: json.RawMessage(`{"role":"tester","pod":"9d3f0c7a","text":"Push your work."}`)}, reason: "names the round it asks for"},
 		{name: "an update ask with an unknown field", row: OutboxRow{ID: 59, Kind: OutboxKindUpdateAsk, Payload: json.RawMessage(`{"role":"tester","round":"pod:9d3f0c7a","pod":"9d3f0c7a","text":"Push your work.","reasons":"image a, now b"}`)}, reason: "unknown field"},
@@ -1157,6 +1173,7 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 }
 
 func TestAQueuedDesignGatesPublishLeavesTheDecisionsStepOut(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		payload string
@@ -1208,6 +1225,7 @@ const droppedMergeForwardRefusal = "a phase-ended message that names a dropped m
 const droppedMergeForwardRoleRefusal = "a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the issue's plan defines"
 
 func TestAPhaseEndedRowDecodesWithAndWithoutADroppedMergeForward(t *testing.T) {
+	t.Parallel()
 	const reason = "the admission pass stopped the tester's testing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"
 	ended := PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: reason}
 	dropped := ended
@@ -1233,6 +1251,7 @@ func TestAPhaseEndedRowDecodesWithAndWithoutADroppedMergeForward(t *testing.T) {
 }
 
 func TestAnAgentMessageRowDecodesWithAndWithoutADecision(t *testing.T) {
+	t.Parallel()
 	const text = "user:person@example.com sent you, in the answer to your ask:\nSelected: B"
 	plain := AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: text}
 	decided := plain
@@ -1265,6 +1284,7 @@ func TestAnAgentMessageRowDecodesWithAndWithoutADecision(t *testing.T) {
 const newsOnlyRefusal = "a supervise start for news alone carries no task and no entry"
 
 func TestAHookPromptStatesTheFactsAndLeavesTheHooksWordsAlone(t *testing.T) {
+	t.Parallel()
 	const prompt = "This is the third time the work came back. Say what the round missed;\n<count> is no placeholder the daemon fills."
 	fired := HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing,
 		Count: 3, Counts: map[string]int{"reviewing-implementing": 3, "testing-implementing": 1, "retro-implementing": 2},
@@ -1296,8 +1316,8 @@ func TestAHookPromptStatesTheFactsAndLeavesTheHooksWordsAlone(t *testing.T) {
 	}
 }
 
-// ever, so the field and the validation rule that reads it are kept for one release: the row
 func TestAStartTheReleaseBeforeWroteWithTheRelaunchMarkStillDecodes(t *testing.T) {
+	t.Parallel()
 	row := OutboxRow{ID: 42, Kind: OutboxKindSupervise, Issue: "LEGION-208",
 		Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"phase":"implementing","relaunch":true}`)}
 	got, err := DecodeOutboxPayload(row)
@@ -1312,6 +1332,7 @@ func TestAStartTheReleaseBeforeWroteWithTheRelaunchMarkStillDecodes(t *testing.T
 }
 
 func TestAnOwedStartTheReleaseBeforeWroteWithItsAssignmentStillDecodes(t *testing.T) {
+	t.Parallel()
 	const task = "Test the change. Issue: LEGION-208. Phase: testing."
 	row := OutboxRow{ID: 43, Kind: OutboxKindSupervise, Issue: "LEGION-208",
 		Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"phase":"testing",` +
@@ -1336,6 +1357,7 @@ func TestAnOwedStartTheReleaseBeforeWroteWithItsAssignmentStillDecodes(t *testin
 }
 
 func TestATickNoticeCarriesItsOpenCapabilitiesThroughTheRow(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name    string
@@ -1366,6 +1388,7 @@ func TestATickNoticeCarriesItsOpenCapabilitiesThroughTheRow(t *testing.T) {
 }
 
 func TestAParkedDecisionKeepsItsDecisionThroughTheRow(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
 	for _, payload := range []OutboxPayload{
 		ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionDesignChangesRequested, Root: "LEGION-1", Ref: "dispatch://LEGION-1/spec",
@@ -1385,6 +1408,7 @@ func TestAParkedDecisionKeepsItsDecisionThroughTheRow(t *testing.T) {
 }
 
 func TestAReviewsMarkAndDocumentTravelOnTheNoticesOfAReview(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
 	review := EventMark{Seq: 8, At: now.Add(-time.Hour)}
 	spec, reason, document := "dispatch://LEGION-1/spec", "name the rollback path", "artifact-1"
@@ -1419,6 +1443,7 @@ func TestAReviewsMarkAndDocumentTravelOnTheNoticesOfAReview(t *testing.T) {
 }
 
 func TestSpecDecisionNamesTheThreeKindsAPersonsSpecDecisionWrites(t *testing.T) {
+	t.Parallel()
 	for kind, want := range map[NoticeKind]DecisionKind{
 		"design-approved":          DecisionDesignApproved,
 		"design-changes-requested": DecisionDesignChangesRequested,
@@ -1428,7 +1453,6 @@ func TestSpecDecisionNamesTheThreeKindsAPersonsSpecDecisionWrites(t *testing.T) 
 		ParkedDecisionNotice:       "",
 		"basis-ended":              "",
 		"basis-changes-requested":  "",
-		"resting-root":             "",
 	} {
 		got, ok := SpecDecision(kind)
 		if got != want || ok != (want != "") {
@@ -1442,7 +1466,41 @@ func TestSpecDecisionNamesTheThreeKindsAPersonsSpecDecisionWrites(t *testing.T) 
 	}
 }
 
+func TestOutboxRejectsRetiredHoldNotices(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	for _, tc := range []struct {
+		notice Notice
+		live   bool
+	}{
+		{Notice{Kind: "resting-root", Role: claim.RoleArchitect, Version: 3, Ref: "dispatch://LEGION-208/spec", Reason: "another root rests on this approval"}, false},
+		{Notice{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: "the retro was held"}, false},
+		{Notice{Kind: "basis-ended", Role: claim.RoleArchitect, Version: 3, Ref: "dispatch://LEGION-100/spec", Reason: "the ancestor's approval request ended"}, true},
+	} {
+		t.Run(string(tc.notice.Kind), func(t *testing.T) {
+			raw, err := json.Marshal(tc.notice)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, readErr := DecodeOutboxPayload(OutboxRow{Issue: issue, Kind: OutboxKindNotice, Payload: raw})
+			_, writeErr := NewOutboxRow(issue, tc.notice, time.Now())
+			if tc.live {
+				if readErr != nil || writeErr != nil || !reflect.DeepEqual(decoded, tc.notice) {
+					t.Fatalf("live notice decoded as %#v; read error %v, write error %v", decoded, readErr, writeErr)
+				}
+				return
+			}
+			for _, err := range []error{readErr, writeErr} {
+				if err == nil || !strings.Contains(err.Error(), "unknown notice kind") {
+					t.Errorf("retired notice error = %v, want unknown notice kind", err)
+				}
+			}
+		})
+	}
+}
+
 func TestGatedStepsPublishAtBoot(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 6, 4, 0, 0, 0, time.UTC)
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -1524,7 +1582,85 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 	}
 }
 
+// A post mentions a party wherever its body writes that party's address, so the runner writes
+// each party address with a backslash before its colon: a bare agent's, a role's and a person's.
+// An address is read as Dispatch reads one: a link's address ends at the link's own `)`, an address
+// written right after that `)` is one Dispatch reads once the link's address is escaped, and a
+// `dispatch://` inside another URL is that URL's. A reference to an agent's document names no
+// party, and stays a link as written, as does every other Dispatch address.
+func TestAPostWritesEachPartyAddressSoItMentionsNobody(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ body, want string }{
+		{"Asked dispatch://agent/ses_reviewer.", `Asked dispatch\://agent/ses_reviewer.`},
+		{"(dispatch://agent/ses_reviewer)", `(dispatch\://agent/ses_reviewer)`},
+		{"Asked dispatch://role/legion-legion-legion-1-reviewer", `Asked dispatch\://role/legion-legion-legion-1-reviewer`},
+		{"Asked dispatch://person/alice@example.com", `Asked dispatch\://person/alice@example.com`},
+		{"By dispatch://agent/legion-daemon:LEGION.", `By dispatch\://agent/legion-daemon:LEGION.`},
+		{"See dispatch://agent/ses_reviewer/artifact/notes-md.", "See dispatch://agent/ses_reviewer/artifact/notes-md."},
+		{"(see dispatch://agent/ses_reviewer/artifact/notes-md)", "(see dispatch://agent/ses_reviewer/artifact/notes-md)"},
+		{"See dispatch://LEGION-2/comment/c-1 and dispatch://LEGION-2/spec.", "See dispatch://LEGION-2/comment/c-1 and dispatch://LEGION-2/spec."},
+		{"dispatch://agent/ses_a/artifact/a-md, then dispatch://agent/ses_b", `dispatch://agent/ses_a/artifact/a-md, then dispatch\://agent/ses_b`},
+		{"Ask [the reviewer](dispatch://agent/ses_a)/artifact/x now.", `Ask [the reviewer](dispatch\://agent/ses_a)/artifact/x now.`},
+		{"Sent back at [the reviewer](dispatch://agent/ses_reviewer)dispatch://agent/legion-daemon:LEGION's request.",
+			`Sent back at [the reviewer](dispatch\://agent/ses_reviewer)dispatch\://agent/legion-daemon:LEGION's request.`},
+		{"Sent back at [the reviewer](dispatch://agent/ses_reviewer)dispatch://role/legion-legion-legion-1-tester's request.",
+			`Sent back at [the reviewer](dispatch\://agent/ses_reviewer)dispatch\://role/legion-legion-legion-1-tester's request.`},
+		{"Read [notes](dispatch://agent/ses_a/artifact/notes-md).", "Read [notes](dispatch://agent/ses_a/artifact/notes-md)."},
+		{"Open https://example.test/next?to=dispatch://agent/ses_a now.", "Open https://example.test/next?to=dispatch://agent/ses_a now."},
+		{"`dispatch://agent/ses_a and <b title=\"dispatch://role/r\">", "`dispatch\\://agent/ses_a and <b title=\"dispatch\\://role/r\">"},
+	} {
+		marker := messageSeparator + MessageMarker(7)
+		if got := (MessagePost{Body: tc.body}).Posted(7); got != tc.want+marker {
+			t.Errorf("Posted(%q) = %q, want %q", tc.body, got, tc.want+marker)
+		}
+	}
+}
+
+// Dispatch's own table of what its reader finds in a body (dispatch-text-references.json in the
+// testdata of packages/envoy/internal/dispatch/text, which that reader and the composer's are both
+// held to) names every reference of each body, one in code among them. Posted escapes exactly the
+// references to a session, a role or a person that a row names, wherever the body writes them, and
+// changes nothing else: an address Dispatch reads no party in, a reference to an agent's document
+// and every other reference stay as written.
+func TestAPostEscapesThePartiesThatDispatchsTableReads(t *testing.T) {
+	t.Parallel()
+	table, err := os.ReadFile(filepath.Join("..", "..", "..", "envoy", "internal", "dispatch", "text", "testdata", "dispatch-text-references.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		Body string   `json:"body"`
+		Refs []string `json:"refs"`
+	}
+	if err := json.Unmarshal(table, &rows); err != nil {
+		t.Fatal(err)
+	}
+	partyRef := regexp.MustCompile(`^dispatch://(?:role/|person/|agent/[^/]+$)`)
+	marker := messageSeparator + MessageMarker(7)
+	for i, row := range rows {
+		posted := strings.TrimSuffix(MessagePost{Body: row.Body}.Posted(7), marker)
+		var parties []string
+		for _, ref := range row.Refs {
+			if partyRef.MatchString(ref) {
+				parties = append(parties, ref)
+			}
+		}
+		escaped := strings.Count(posted, `dispatch\://`) - strings.Count(row.Body, `dispatch\://`)
+		unescaped := strings.ReplaceAll(posted, `dispatch\://`, "dispatch://") == strings.ReplaceAll(row.Body, `dispatch\://`, "dispatch://")
+		if escaped != len(parties) || !unescaped {
+			t.Errorf("row %d: %q is posted as %q, %d escapes; want the %d parties %q escaped and nothing else changed", i, row.Body, posted, escaped, len(parties), parties)
+			continue
+		}
+		for _, party := range parties {
+			if !strings.Contains(posted, `dispatch\://`+strings.TrimPrefix(party, "dispatch://")) {
+				t.Errorf("row %d: %q is posted as %q, which writes %s unescaped", i, row.Body, posted, party)
+			}
+		}
+	}
+}
+
 func TestNoRowsPostMeasuresAboveLongestPost(t *testing.T) {
+	t.Parallel()
 	marker := len(LongestPost(""))
 	const fence = "see log\n\n```\n"
 	for _, tc := range []struct{ name, body, longer string }{
@@ -1555,6 +1691,7 @@ func TestNoRowsPostMeasuresAboveLongestPost(t *testing.T) {
 }
 
 func TestAnAgentQuestionsTextIsCutAtItsLimitWithANote(t *testing.T) {
+	t.Parallel()
 	const ref = "dispatch://LEGION-208/message/m-1"
 	whole := strings.Repeat("é", AgentQuestionTextLimit)
 	if got := AgentQuestionText(whole, ref); got != whole {
@@ -1569,6 +1706,7 @@ func TestAnAgentQuestionsTextIsCutAtItsLimitWithANote(t *testing.T) {
 }
 
 func TestAnAgentDecisionsTextIsCutAtTheSameLimitWithANote(t *testing.T) {
+	t.Parallel()
 	const ref = "dispatch://LEGION-208/ask/a-1"
 	whole := strings.Repeat("é", AgentQuestionTextLimit)
 	if got := AgentDecisionText(whole, ref); got != whole {
@@ -1581,6 +1719,7 @@ func TestAnAgentDecisionsTextIsCutAtTheSameLimitWithANote(t *testing.T) {
 }
 
 func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
+	t.Parallel()
 	answered := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
 	paced := answered.Add(time.Minute)
 	every := []Notice{
@@ -1596,13 +1735,8 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			PromptFailures: FailureBudget{Limit: 3}, PromptRetires: FailureBudget{Limit: 2}}},
 		{Kind: "worker-stalled", Role: claim.RoleImplementer,
 			Reason: "the daemon ended the implementer's turn and started a replacement in its place: its agent last stepped at 2026-11-08T08:00:00Z, past the bound this deployment gives the role, and its session was brought back on the replacement the daemon started"},
-		{Kind: "worker-silent", Role: claim.RoleTester, Phase: phase.Testing,
-			Reason: "LEGION-208's tester is a phase worker nothing will prompt: its process is up and between turns, it holds no task of testing, and its agent last stepped at 2026-11-08T08:00:00Z, 1h0m0s ago, past the bound this deployment gives a phase worker (worker_silence_minutes), so the daemon wrote the start row that sends the phase's task again, on phase entry 2 its run names and its claim was already given. A suspension the operator or the controller holds over the agent refuses that start when the outbox runs it."},
-		{Kind: "worker-background-stalled", Role: claim.RoleTester, Phase: phase.Testing,
-			Reason: "LEGION-208's tester is waiting on background work of its own that has stood too long: its session reports async-job running and last said so at 2026-11-08T08:00:00Z, 1h0m0s ago, past the bound this deployment sets (worker_background_hours). Nothing was sent to it and nothing will be: the daemon cannot tell a background job that hung from a long one, so this is yours to read."},
 		{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: string(HoldEscalated)},
 		{Kind: "pr-merged", Role: claim.RoleArchitect, Reason: "pull request #42 merged at c0de"},
-		{Kind: PRMergedIntoBaseNotice, Role: claim.RoleArchitect, Reason: "pull request #42 merged into legion/LEGION-208"},
 		{Kind: BaseMergedNotice, Role: claim.RoleArchitect,
 			Reason: "pull request #12 of LEGION-300 merged at c0de, and pull request #34 of LEGION-410 is still based on its branch legion/LEGION-300"},
 		{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, Reason: "pull request #42 was closed without a merge"},
@@ -1621,8 +1755,6 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: "a person requested changes on version 3 of LEGION-100's spec, so the spec step of LEGION-208 no longer waits on it"},
 		{Kind: "basis-changes-requested", Role: claim.RoleArchitect, Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-100/spec",
 			Reason: "name the rollback path"},
-		{Kind: "resting-root", Role: claim.RoleArchitect, Version: 3, Ref: "dispatch://LEGION-100/spec",
-			Reason: "the spec step of LEGION-208 rests on version 3 of LEGION-100's spec"},
 		{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "LEGION-209 is done"},
 		{Kind: "child-status", Role: claim.RoleArchitect, Reason: "LEGION-209 is todo; it runs again under LEGION-208"},
 		{Kind: "children-first", Role: claim.RoleArchitect, Reason: "LEGION-208 starts no phase of its own while LEGION-209 is open under it"},
@@ -1657,9 +1789,6 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: "task a of LEGION-208 was stopped by its owner, the architect legion-legion-legion-208-architect"},
 		{Kind: "plan-not-taken", Role: claim.RoleArchitect,
 			Reason: "The first step of LEGION-209 took no plan of an earlier owner: version 1 of document 6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80, given by legion-legion-legion-208-architect. It runs the default steps. To run a plan it did not take, give it again with register_plan as your own."},
-		{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro,
-			Reason: "LEGION-208 passed its last step, and Legion holds it before its retro while these issues beneath it are still in the workflow: LEGION-209. A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it; Legion starts the retro when the last one leaves. " +
-				StatusNotTakenYet + " " + EndChildRule},
 		{Kind: "pr-closed-others-open", Role: claim.RoleArchitect,
 			Reason: "acme/widgets#41 of LEGION-208 was closed without a merge. These pull requests of LEGION-208 are still open: acme/gadgets#7."},
 		{Kind: "pr-holds-close", Role: claim.RoleArchitect,
@@ -1755,6 +1884,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 }
 
 func TestACarriedCatchUpIsPublishedWithCarriedTrue(t *testing.T) {
+	t.Parallel()
 	notice := Notice{Kind: "catch-up", Role: claim.RoleArchitect,
 		CatchUp: &CatchUp{Generation: 3, Launch: 1, HandedOver: true, Carried: true,
 			Gates:  []CatchUpGate{{Step: DesignStepSpec, Gated: true, Artifact: "artifact-208", Version: 3, Approved: 3, Open: true}},
@@ -1781,6 +1911,7 @@ func TestACarriedCatchUpIsPublishedWithCarriedTrue(t *testing.T) {
 }
 
 func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLands(t *testing.T) {
+	t.Parallel()
 	const head, landed, older = "c0de", "d00d", "beef"
 	asked := func(of string, in phase.Phase) *PullRequest {
 		return &PullRequest{State: PullRequestOpen, Number: 42, HeadSHA: head,
@@ -1890,6 +2021,7 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 }
 
 func TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep(t *testing.T) {
+	t.Parallel()
 	const head, landed, older = "c0de", "d00d", "beef"
 	asked := func(of string, in phase.Phase) *PullRequest {
 		return &PullRequest{State: PullRequestOpen, Number: 42, HeadSHA: head,
@@ -1924,6 +2056,7 @@ func TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep(t *testing.T) {
 }
 
 func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.T) {
+	t.Parallel()
 	const reason = "the admission pass stopped the %s's %s phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo), LEGION-210 (backlog)"
 	tested, implemented := fmt.Sprintf(reason, "tester", "testing"), fmt.Sprintf(reason, "implementer", "implementing")
 	dropped := &DroppedMergeForward{Head: "c0de", Base: "main", Role: claim.RoleImplementer}
@@ -1976,6 +2109,7 @@ func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.
 }
 
 func TestAStepRecordPayloadHoldsItsAnswersToTheirRules(t *testing.T) {
+	t.Parallel()
 	ended := time.Date(2026, 11, 24, 6, 0, 0, 0, time.UTC)
 	end := func(setModel *string, answers *[]ModelCalls) StepRecord {
 		model := "anthropic/claude-opus-5"
@@ -2065,6 +2199,7 @@ func TestAStepRecordPayloadHoldsItsAnswersToTheirRules(t *testing.T) {
 }
 
 func TestClaimOfReadsNamedClaimOrRolesOwnToken(t *testing.T) {
+	t.Parallel()
 	const (
 		issue = "LEGION-208"
 		keyed = claim.Token("legion-legion-legion-208-implementer-2")

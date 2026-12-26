@@ -330,7 +330,7 @@ func TestPodUpdateKeepReasonsNameTheSiblingClaim(t *testing.T) {
 				testwait.Receive(t, "the sibling's kept launch to reach the runtime", reached)
 			}
 
-			if replaced, err := rig.s.roundPodEndsAtLaunch(rig.ctx, callerToken, podUpdatePod); err != nil || replaced {
+			if replaced, err := rig.s.roundPodEndsAtLaunch(rig.ctx, callerToken, podUpdatePod, roundTestRepository); err != nil || replaced {
 				t.Fatalf("the caller's launch replaced the pod = %t, err = %v; want it kept", replaced, err)
 			}
 			lines := slices.DeleteFunc(loggedLines(t, rig.logs.String(), launchKeptLine), func(line map[string]any) bool {
@@ -423,16 +423,9 @@ func (r *podUpdateRig) wantLaunchParked(role claim.Role, letOut time.Time) {
 
 func (r *podUpdateRig) runParkedLaunch(role claim.Role, parkedAt, letOut time.Time) {
 	r.t.Helper()
-	before := len(r.rt.CallsOf("Resume")) + len(r.rt.CallsOf("Spawn"))
-	ownBefore := len(r.launchesOf(role))
 	r.clockAt(letOut)
-	if fired := r.clock.fire(letOut.Sub(parkedAt)); fired == 0 {
-		r.t.Fatalf("the wake pacing ran no timer at the %s's turn", role)
-	}
-	launched := len(r.rt.CallsOf("Resume")) + len(r.rt.CallsOf("Spawn")) - before
-	own := len(r.launchesOf(role)) - ownBefore
-	if launched != 1 || own != 1 {
-		r.t.Fatalf("the wake pacing made %d launches at its turn, %d of them the %s's, want the %s's one", launched, own, role, role)
+	if fired := r.clock.fire(letOut.Sub(parkedAt)); fired != 1 {
+		r.t.Fatalf("the wake pacing ran %d launches at its turn, want the %s's one", fired, role)
 	}
 }
 

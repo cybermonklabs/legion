@@ -12,9 +12,6 @@ import (
 
 var targetName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+~-]*$`)
 
-// SplitLabel splits an absolute label //<package>:<name> of the main repository into its package
-// ("" for the root) and its name. ok is false for any other text, a relative, external or
-// implicit-name label among them.
 func SplitLabel(label string) (pkg, name string, ok bool) {
 	rest, absolute := strings.CutPrefix(label, "//")
 	pkg, name, explicit := strings.Cut(rest, ":")

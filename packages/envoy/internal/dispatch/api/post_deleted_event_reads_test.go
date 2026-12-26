@@ -99,7 +99,7 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 	}
 	for index, row := range rows {
 		t.Run(row.kind, func(t *testing.T) {
-			issue := createProjectIssue(t, handler, "TEST", "The events of "+row.kind, "The quick brown fox")
+			issue := createProjectIssue(t, handler, "TEST", row.kind, "The quick brown fox")
 			phrase := "zarquonkind" + string(rune('a'+index))
 			id, by, withdraw := row.write(t, issue, phrase)
 			written := 0

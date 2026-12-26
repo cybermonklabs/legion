@@ -11,6 +11,7 @@ import (
 
 func TestAnIssuesPullRequestsKeepEveryCreditedPullRequest(t *testing.T) {
 	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
 	f := newTimelineFixture(t)
 	d := func(hm string) string { return "2026-12-14T" + hm + ":00Z" }
 	credit := func(when, repo string, number int) {
@@ -24,6 +25,7 @@ func TestAnIssuesPullRequestsKeepEveryCreditedPullRequest(t *testing.T) {
 	credit(d("10:08"), "Acme/Secret", 3)
 	f.pullRequest(7, "closed", d("10:30"), d("10:30"), nil, true)
 	f.send(store)
+	refreshTimeline(t, store)
 
 	const pulls = "SELECT repo, number, formatDateTime(opened_at, '%H:%i'), reviewed_at, approved_at, queued_at, formatDateTime(merged_at, '%H:%i'), " +
 		"closed_at, code_owner_wait_s, queue_wait_s, awaiting_approval_since, in_queue_since, queue_removals, queue_stays " +

@@ -4,9 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
-	"slices"
 
 	"github.com/sjawhar/envoy/pgdsn"
 
@@ -36,25 +34,17 @@ type bootReads struct {
 	planGuidance           []byte
 	variantInstructions    []variantInstructions
 	hookPrompts            map[string]string
-	rolePrompts            []rolePrompt
 	tmux                   tmuxReads
 	sandbox                sandboxReads
 	warnings               []string
 }
 
-const sharedBearerRefusal = "dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the panes' bearer) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes"
+const sharedBearerRefusal = "dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane presents, where each Oh My Pi pane trades a session of its own) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes"
 
 type variantInstructions struct {
 	experiment string
 	variant    config.Variant
 	contents   []byte
-}
-
-type rolePrompt struct {
-	name   claim.Role
-	source string
-	words  []byte
-	read   func() ([]byte, error)
 }
 
 func readBoot(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, log *slog.Logger) (bootReads, error) {
@@ -130,17 +120,6 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 			r.hookPrompts = map[string]string{}
 		}
 		r.hookPrompts[hook.Name] = words
-	}
-	for _, role := range slices.Sorted(maps.Keys(cfg.RolePromptFiles)) {
-		file := cfg.RolePromptFiles[role]
-		words, err := file.Read(role)
-		if err != nil {
-			return bootReads{}, err
-		}
-		r.rolePrompts = append(r.rolePrompts, rolePrompt{
-			name: role, source: file.PathShown(role), words: words,
-			read: func() ([]byte, error) { return file.Read(role) },
-		})
 	}
 	for _, experiment := range cfg.ExperimentsDeclared() {
 		for _, variant := range experiment.Variants {
@@ -264,7 +243,7 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 	for _, key := range cfg.ProviderKeys {
 		providerKeys = append(providerKeys, key.Env)
 	}
-	if err := tmux.CheckOperatorNames(environ, account, paneEnv, providerKeys, cfg.DispatchURL != ""); err != nil {
+	if err := tmux.CheckOperatorNames(environ, account, paneEnv, providerKeys, cfg.DispatchURL != "", cfg.DispatchTokenBroker); err != nil {
 		return tmuxReads{}, err
 	}
 	if r.launches, err = resolveLaunchers(cfg, lookup, getenv, hostOMP); err != nil {

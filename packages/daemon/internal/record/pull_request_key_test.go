@@ -28,6 +28,7 @@ func repoNumbers(prs []PullRequest) []string {
 }
 
 func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -203,6 +204,7 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 }
 
 func TestARunNamesItsBranchsOwnPullRequest(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -300,6 +302,7 @@ func TestARunNamesItsBranchsOwnPullRequest(t *testing.T) {
 }
 
 func TestAnOutboxRowOfTheReleaseBeforeReadsInTheIssuesRepository(t *testing.T) {
+	t.Parallel()
 	const issueRepo, otherRepo = "acme/widgets", "acme/gadgets"
 	firstRead := time.Date(2026, 11, 27, 1, 0, 0, 0, time.UTC)
 	for _, row := range []struct {

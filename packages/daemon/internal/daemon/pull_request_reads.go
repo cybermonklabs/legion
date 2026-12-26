@@ -13,10 +13,12 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -47,13 +49,105 @@ func (w *workflowRuntime) followHead(ctx context.Context, github githubrest.Clie
 			return pr, fmt.Errorf("apply the push to %s: %w", push.fact.After, err)
 		}
 	}
+	return w.applyReadHead(ctx, pr, head, pull.Body, pull.UpdatedAt)
+}
+
+func (w *workflowRuntime) applyReadHead(ctx context.Context, pr record.PullRequest, head, body string, updatedAt time.Time) (record.PullRequest, error) {
 	eventID := fmt.Sprintf("head-read:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, pr.Repo, pr.Number, time.Now().UnixNano())
-	fact := intake.PullRequestSynchronized{Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, HeadSHA: head, Body: pull.Body, UpdatedAt: pull.UpdatedAt,
-		ReadHeadSHA: current.HeadSHA, ReadHeadUpdatedAt: current.HeadUpdatedAt}
+	fact := intake.PullRequestSynchronized{Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, HeadSHA: head, Body: body, UpdatedAt: updatedAt,
+		ReadHeadSHA: pr.HeadSHA, ReadHeadUpdatedAt: pr.HeadUpdatedAt}
 	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, w.handlers...); err != nil {
 		return pr, fmt.Errorf("apply the synchronize to %s: %w", head, err)
 	}
 	return w.openRecord(ctx, pr)
+}
+
+const headRecheckDelay = 30 * time.Second
+
+type headRecheck struct {
+	clock time.Time
+	due   time.Time
+	timer legionclock.Timer
+}
+
+func (w *workflowRuntime) queueHeadRecheck(read pullRead, clock time.Time) {
+	if w.mergeStates == nil || read.number == 0 {
+		return
+	}
+	w.mergeStateMu.Lock()
+	if old := w.headRechecks[read]; old != nil {
+		if !clock.After(old.clock) {
+			w.mergeStateMu.Unlock()
+			return
+		}
+		if old.timer != nil {
+			old.timer.Stop()
+		}
+	}
+	if w.headRechecks == nil {
+		w.headRechecks = make(map[pullRead]*headRecheck)
+	}
+	w.headRechecks[read] = &headRecheck{clock: clock, due: w.ladderClock().Now().Add(headRecheckDelay)}
+	w.mergeStateMu.Unlock()
+	w.mergeStates.add(read)
+}
+
+func (w *workflowRuntime) armHeadRecheckLocked(ctx context.Context, read pullRead) {
+	pending := w.headRechecks[read]
+	if pending == nil || pending.timer != nil {
+		return
+	}
+	clock := w.ladderClock()
+	pending.timer = clock.AfterFunc(pending.due.Sub(clock.Now()), func() {
+		w.mergeStateMu.Lock()
+		current := w.headRechecks[read] == pending
+		w.mergeStateMu.Unlock()
+		if current && ctx.Err() == nil {
+			err := w.recheckHead(pg.Worker(ctx, pg.ClassOutbox), read, pending.clock)
+			if err != nil && ctx.Err() == nil {
+				w.log.Warn("recheck an ambiguous pull request head", "repo", read.repo, "pullRequest", read.number, "error", err)
+			}
+		}
+		w.mergeStateMu.Lock()
+		if w.headRechecks[read] == pending {
+			delete(w.headRechecks, read)
+		}
+		w.mergeStateMu.Unlock()
+	})
+}
+
+func (w *workflowRuntime) stopHeadRechecks() {
+	w.mergeStateMu.Lock()
+	defer w.mergeStateMu.Unlock()
+	for _, pending := range w.headRechecks {
+		if pending.timer != nil {
+			pending.timer.Stop()
+		}
+	}
+	clear(w.headRechecks)
+}
+
+func (w *workflowRuntime) recheckHead(ctx context.Context, read pullRead, clock time.Time) error {
+	pr, err := w.pullRequestRow(ctx, read)
+	if err != nil || pr == nil || pr.State != record.PullRequestOpen || !pr.HeadUpdatedAt.Equal(clock) {
+		return err
+	}
+	ctx = githubrate.WithCaller(ctx, callerMergeStateReads)
+	bounded, cancel := context.WithTimeout(ctx, issueRead)
+	_, pull, err := w.readPullRequestWithETags(bounded, *pr, nil)
+	cancel()
+	if err != nil {
+		if ctx.Err() == nil {
+			w.queueMergeState(read)
+		}
+		return err
+	}
+	head := storetext.Text(pull.Head.SHA)
+	if pull.State != "open" || head == "" || head == pr.HeadSHA || classify.LateLifecycle(pull.UpdatedAt, pr.HeadUpdatedAt) {
+		return nil
+	}
+	_, err = w.applyReadHead(ctx, *pr, head, pull.Body, pull.UpdatedAt)
+	return err
 }
 
 func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest) (record.PullRequest, error) {

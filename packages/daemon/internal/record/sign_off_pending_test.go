@@ -12,6 +12,7 @@ import (
 )
 
 func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	acceptance := TaskPlace{Kind: "step", Position: 5}
@@ -139,6 +140,7 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 }
 
 func TestASignOffKeepsTheMomentOfItsFirstFactAtItsGeneration(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	acceptance := TaskPlace{Kind: "step", Position: 5}

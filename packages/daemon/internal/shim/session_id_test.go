@@ -16,6 +16,7 @@ var uuidV4 = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-
 const virtualWorkspace = "/vws/workspaces/acme/widgets/legion-208"
 
 func TestShimSetsSessionID(t *testing.T) {
+	t.Parallel()
 	const id = "0193f2a4-5b6c-7d8e-9fa0-b1c2d3e4f5a6"
 	for _, tc := range []struct {
 		name      string
@@ -36,6 +37,7 @@ func TestShimSetsSessionID(t *testing.T) {
 			nil, []string{"LEGION_WORKSPACE=/legion/workspaces/acme/widgets/legion-208", "LEGION_SESSION_ID=stale"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := socketPath(t)
 			daemon := listen(t, path)
 			child := newOMP(t, tc.env...)

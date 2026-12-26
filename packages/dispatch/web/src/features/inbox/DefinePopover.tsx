@@ -34,7 +34,7 @@ import {
 } from "../refs/routes";
 import type { DefinitionPlace } from "./ask-rewrite";
 import { citationLabel } from "./citation-label";
-import { type RunningDefine, runningDefine } from "./define-write";
+import { type RunningDefine, runningDefine, useRunningDefineDraft } from "./define-write";
 
 const definePresses = new WeakMap<RunningDefine, ModelAidPress>();
 
@@ -201,11 +201,13 @@ export function DefinePopover({
   const [pressedAt, setPressedAt] = useState(() => Date.now());
   const [answered, setAnswered] = useState<Answered | undefined>(undefined);
   const [press, setPress] = useState<ModelAidPress | undefined>(undefined);
+  const [pending, setPending] = useState<{ run: RunningDefine; press: DOMRect }>();
   useEffect(() => {
     const { place: where, words: defined } = latest.current;
     const running = runningDefine(client, where, defined);
     let shown = true;
     setPressedAt(running.pressedAt);
+    setPending({ run: running, press: rect });
     setPress(pressOf(running));
     running.definition.then(
       (definition) => {
@@ -224,6 +226,8 @@ export function DefinePopover({
     };
   }, [client, rect]);
   const answer = answered?.press === rect ? answered : undefined;
+  const draft = useRunningDefineDraft(pending?.press === rect ? pending.run : undefined);
+  const shownDraft = draft?.filter(({ meaning }) => meaning.trim() !== "");
   const first = answer?.definition;
   const later = useQuery({
     enabled: first !== undefined && agentAnswerDue(first, pressedAt),
@@ -308,7 +312,9 @@ export function DefinePopover({
     press,
     definition === undefined
       ? failure === undefined
-        ? "running"
+        ? shownDraft?.length
+          ? "draft"
+          : "running"
         : "failure"
       : meaning === undefined
         ? "failure"
@@ -333,6 +339,14 @@ export function DefinePopover({
           <p className={prose}>
             Dispatch could not define these words. Press {retryKey} to try again.
           </p>
+        ) : shownDraft?.length ? (
+          <div aria-label={defining} className="space-y-1.5 py-0.5" role="status">
+            {shownDraft.map(({ meaning: text, words: selection }, index) => (
+              <p className={prose} data-definition-meaning="" key={`${index}:${selection}`}>
+                {text}
+              </p>
+            ))}
+          </div>
         ) : (
           <div aria-label={defining} className="space-y-1.5 py-0.5" role="status">
             <p className={prose}>{defining}</p>
@@ -348,7 +362,9 @@ export function DefinePopover({
         <p className={prose}>Dispatch could not define these words.</p>
       ) : (
         <>
-          <p className={prose}>{meaning.meaning}</p>
+          <p className={prose} data-definition-meaning="">
+            {meaning.meaning}
+          </p>
           {(meaning.links ?? []).map((href) => (
             <DefinitionLink href={href} key={href} onFollow={onClose} />
           ))}

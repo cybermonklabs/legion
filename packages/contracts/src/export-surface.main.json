@@ -808,7 +808,6 @@
     "LegionOperatorClaimsResponse": "schema:tolerant",
     "LegionPhase": "type",
     "LegionPhaseBackwardRequest": "schema:strict",
-    "LegionPhaseRetryRequest": "schema:strict",
     "LegionReadyForUpdateRequest": "schema:strict",
     "LegionReadyForUpdateRequestBody": "type",
     "LegionReadyRequest": "schema:strict",

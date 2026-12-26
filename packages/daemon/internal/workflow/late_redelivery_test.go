@@ -188,29 +188,29 @@ func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
 	}
 }
 
-func TestALateReviewOlderThanTheNewestChangesNothing(t *testing.T) {
+// GitHub's submission time, then review ID, decides which review stands. Arrival order must not
+// undo an approval when an older request for changes is replayed.
+func TestAReviewDeliveredAfterALaterOneKeepsTheLaterState(t *testing.T) {
 	t.Parallel()
 	submitted := lateApplied
-	webhook := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: submitted, State: "approved",
-		CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
-	read := webhook
-	read.HeadSHA = ""
 	for _, tc := range []struct {
-		name   string
-		newest intake.PullRequestReview
+		name    string
+		olderID int64
+		olderAt time.Time
 	}{
-		{"after the newest review's webhook", webhook},
-		{"after the daemon's read of the newest review", read},
+		{"earlier timestamp wins over a larger ID", 13, submitted.Add(-time.Hour)},
+		{"lower ID breaks a timestamp tie", 11, submitted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, headOne, "green")
 			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			apply("newest-review", tc.newest)
+			apply("newest-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: submitted, State: "approved",
+				CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 			if got := pullRequestAt(t, pool); got.decision != "approved" {
 				t.Fatalf("after the newest review the round's decision is %q, want approved", got.decision)
 			}
-			lateChangesNothing(t, pool, apply, "late-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, SubmittedAt: submitted.Add(-time.Hour),
+			lateChangesNothing(t, pool, apply, "late-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: tc.olderID, SubmittedAt: tc.olderAt,
 				State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)})
 		})
 	}

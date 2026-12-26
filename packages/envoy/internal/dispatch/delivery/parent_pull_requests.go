@@ -67,7 +67,7 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 	}
 	var counts parentReadCounts
 	fanErr := boundedFanOut(ctx, reconcilePartialConcurrency, due, func(ctx context.Context, row PullRequestHead) error {
-		read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, nil, row.Repo, row.Number, now, false)
+		read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, nil, row.Repo, row.Number, now, headReadMode{})
 		if err != nil {
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				return limited
@@ -315,7 +315,7 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 		return fmt.Errorf("move %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
 	}
 	for _, key := range []string{row.repo, row.urlRepo} {
-		if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, key, row.number); err != nil {
+		if err := lockHeadLinkReadOf(ctx, tx, key, row.number); err != nil {
 			return false, failed(err)
 		}
 	}

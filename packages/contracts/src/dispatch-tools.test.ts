@@ -755,6 +755,25 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ issue: "DSP-1", history: false }).success).toBe(true);
   });
 
+  test("dispatch_api sends only POST /api/v2/session-moves under /api/v2", () => {
+    const schema = schemaFor("dispatch_api");
+    const path = "/api/v2/session-moves";
+    expect(schema.safeParse({ path, method: "POST", body: "{}" }).success).toBe(true);
+    for (const method of [undefined, "PATCH", "PUT", "DELETE"]) {
+      expect(schema.safeParse({ path, method }).success).toBe(false);
+    }
+    for (const other of [
+      `${path}/`,
+      `${path}?actor=other`,
+      "/api/v2/session-moves/consume",
+      "/api/v2/asks",
+      "/api/v2/%73ession-moves",
+      "/api/v2/other/../session-moves",
+    ]) {
+      expect(schema.safeParse({ path: other, method: "POST" }).success).toBe(false);
+    }
+  });
+
   test("dispatch_api takes a route under /api/v1, a write method with a body, and refuses the rest by name", () => {
     const schema = schemaFor("dispatch_api");
     const refusals = (args: Record<string, unknown>) =>

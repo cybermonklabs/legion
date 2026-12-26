@@ -20,6 +20,8 @@ import (
 
 const migrateUsage = "Usage: envoy-dispatch migrate [--help] | migrate wait [--timeout <duration>]"
 
+const migrateTestRetryBudgetSetting = "DISPATCH_TEST_MIGRATE_RETRY_BUDGET"
+
 func migrateCommand(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 	wait := len(args) > 0 && args[0] == "wait"
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
@@ -59,25 +61,21 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 	return 0
 }
 
-// migrateRelease runs release work without starting any part of the serving process.
 func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdout io.Writer) error {
 	database, err := store.Open(ctx, boot.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
 	defer database.Pool.Close()
+	if boot.MigrateTestRetryBudget != 0 {
+		database.SetLockingRetryBudgetForTest(boot.MigrateTestRetryBudget)
+	}
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate database: %w", explainMigrateError(err))
 	}
-	// A text_trees a rollback left plain under recorded partitioning migrations fails the step, so
-	// the rollout stops before any pod of this build starts; the error names the recovery.
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		return err
 	}
-	// This build's display-tree partition is made before its pods serve, since a step-on process runs
-	// no ensure at boot. A failure only logs: a step-off boot tries again, and in a step-on
-	// process the first store at the version makes a missing partition, whenever that store comes,
-	// and the display tree fill, once the process is ready, repairs a pending one.
 	if err := ensureTextTreePartitionAtBoot(ctx, database.Pool, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
 		slog.Error(textTreePartitionBootFailedLine, "error", err, "version", pmdoc.DisplayTreeVersionNow())
 	}
@@ -94,16 +92,11 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		ProjectOwnerFallback: boot.ProjectOwnerFallback,
 		DashboardTimeout:     dashboardPublishTimeout, FailOnPruneError: true,
 	}
-	// A key that no project has refuses the run before any pass, as it refuses a server's start.
 	rule, err := api.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
 	if err != nil {
 		return fmt.Errorf("%s: %w", readiness.PassParentStatusRepair, err)
 	}
 	if rule.On() {
-		// Each reopen of the repair restores asks as a person's reopen does, so it writes with
-		// what that path reads of the serving process's API dependencies: the document service,
-		// the broker, the server's origins, by which a restored ask's references are read, and
-		// The Spec's form, by which a restored approval request is judged.
 		broker := events.NewBroker()
 		documents, origins := newDocumentService(boot, serverURL, docs.Deps{
 			Store: database, Events: broker, BuildCommit: buildCommit,
@@ -136,12 +129,6 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 			return fmt.Errorf("%s: %w", pass.Name, err)
 		}
 	}
-	// The search indexes, which a step-on process builds none of before it is ready, are built
-	// here where search_items is small, so its processes answer a search of the present from their
-	// first request, and past searchIndexSyncLimit are left to the serving processes, which build
-	// them in the background once they are ready. They are built after the release passes, so
-	// neither `migrate wait` nor /readyz, which read the record the passes write, waits for them,
-	// and their outcome never fails the step (buildSearchIndexesWhereSmall).
 	buildSearchIndexesWhereSmall(ctx, database, boot.SearchIndexBackground, searchIndexLines{
 		built: searchIndexesMigrateBuiltLine, background: searchIndexesMigrateBackgroundLine,
 		readFailed: searchIndexesMigrateReadFailedLine,
@@ -197,7 +184,6 @@ func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, 
 			}
 			missing = report.Missing
 		} else if ctx.Err() == nil {
-			// A read cancelled by the wait's deadline is not a new readiness report.
 			missing = databaseMissing
 		}
 		if retry == nil {

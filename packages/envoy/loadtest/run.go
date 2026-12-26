@@ -708,6 +708,7 @@ func execute(cfg runConfig, sf seedFile) error {
 	st.startHeartbeat(ctx, reg)
 	lp := st.startLoopSessions(ctx, ns)
 
+	ed := st.startEditors(ctx)
 	st.openWindow(time.Now())
 	meta.Start, meta.WindowStart, meta.WindowEnd = st.start, st.winStart, st.winEnd
 	writeJSONFile(filepath.Join(cfg.out, "meta.json"), meta, metaMode, lg)
@@ -726,7 +727,9 @@ func execute(cfg runConfig, sf seedFile) error {
 		}
 		generators = append(generators, done)
 	}
-	ed := st.startEditors(ctx)
+	if ed != nil {
+		ed.startTyping(ctx, st)
+	}
 	pr := st.startProbes(ctx, ns.pulls)
 	var unitsDone <-chan struct{}
 	if lp != nil {

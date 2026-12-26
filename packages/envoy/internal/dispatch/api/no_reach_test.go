@@ -449,8 +449,10 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/covered-repositories":                         "a verified service-account token, or the broker token of an account entry that names no person and no project, which the probe's person is not",
 	"GET /api/v2/projects/{key}/exclusion-roster":              "a configured read-only broker service, which the probe's person is not",
 
-	"GET /api/v1/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
-	"GET /api/v2/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
+	"GET /api/v1/definitions/{id}":        "a definition of alice's, which only a Define on a model group writes",
+	"GET /api/v2/definitions/{id}":        "a definition of alice's, which only a Define on a model group writes",
+	"GET /api/v1/definitions/{id}/stream": "a definition of alice's, which only a Define on a model group writes",
+	"GET /api/v2/definitions/{id}/stream": "a definition of alice's, which only a Define on a model group writes",
 
 	"GET /api/v1/me/github-account": "a verified browser principal, which a header identity never names",
 	"GET /api/v2/me/github-account": "a verified browser principal, which a header identity never names",
@@ -497,6 +499,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v1/artifacts/{id}/changes":       url.Values{"from": {"1"}, "to": {"2"}}.Encode(),
 		"GET /api/v1/agents/known":                 url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v1/agents/states":                url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
+		"GET /api/v1/agents/pods":                  url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v1/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
 
 		"GET /api/v2/search-results":        url.Values{"q": {"project"}}.Encode(),
@@ -508,6 +511,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/nodes":                 url.Values{"person": {"alice"}}.Encode(),
 		"GET /api/v2/known-sessions":        url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/agents/states":         url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
+		"GET /api/v2/agents/pods":           url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/deploys":               url.Values{"repo": {owned.deployRepo}}.Encode(),
 		"GET /api/v2/ci-verification":       stampQuery,
 		"GET /api/v2/search-records":        searchedWindow,
@@ -522,6 +526,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 			"to":   {"2222222222222222222222222222222222222222"},
 		}.Encode(),
 		"GET /api/v2/merge-window/decisions": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
+		"GET /api/v2/merge-window/labels":    url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
 		"GET /api/v2/design-gate-changes":    url.Values{"day": {"2026-12-07"}}.Encode(),
 
 		"GET /api/v1/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),

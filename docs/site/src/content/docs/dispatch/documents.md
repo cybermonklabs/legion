@@ -112,6 +112,12 @@ ARTIFACT_PROJECT_DOCUMENT` for a project's document; `409 ISSUE_CLOSED` for a cl
 document. This Dispatch does not restore documents: a restore is refused with
 `409 RESTORE_NOT_AVAILABLE`.
 
+A delete that waits more than 5 seconds behind another write is stopped before it is saved and
+answered `503 TRANSACTION_TIMEOUT`: nothing was deleted, and you can send it again. A delete whose
+5 seconds end while Dispatch saves it is answered `503 TRANSACTION_OUTCOME_UNKNOWN`: it may have
+gone through, and a look at the document shows whether it did. Sending it again is safe either
+way: a second delete changes nothing.
+
 A document an earlier Dispatch marked deleted stays deleted. Its page reads **Deleted by** who
 deleted it **at** the time, and says that this Dispatch does not restore documents yet. Dispatch
 refuses a read or a write of such a document, and an upload under its name, with
@@ -125,16 +131,28 @@ Only a person removes a document: an agent's `dispatch artifact-delete` is refus
 
 Your browser keeps each edit you type in a document until Dispatch has stored it, so a reload or
 a lost connection loses nothing. Some kept edits can no longer be sent: the document was removed
-or deleted, or the edit was typed against a version of the document that was rebuilt since. Your
-browser keeps those too, until you discard them.
+or deleted, the edit was typed before the document's last delete, or it was typed against a
+version of the document that was rebuilt since. Your browser keeps those too, until you discard
+or apply them.
 
 While your browser keeps such edits, the Inbox shows **Unsent edits that could not be sent**. It
 lists each document they belong to; a document that was removed reads **A removed document** when
-the edits do not name it. Each entry shows when the edits were saved and **Discard**. An entry
-whose edits typed text shows that text as **Position unknown**, with **Copy text**; an entry that
-holds only deletions or formatting changes says so, and has no text to copy. **Discard** removes
-that entry alone, and is the only way an entry goes. Signing in or out removes none. A document
-whose page you have open shows the same line beside its connection.
+the edits do not name it. Each entry shows when the edits were saved, says whether they insert
+text, delete text or change formatting, and offers **Discard**. Where the document is still there
+and the entry's edits still fit it, your browser compares the document as it is with the document
+after the entry, so the entry says exactly what it changes: a split or a join of a paragraph
+changes neither text nor formatting, a change of a block's type or of how blocks group, such as
+two list items merged into one, changes formatting, and the editor's own marks, block ids and
+default attributes count as none of these. Where the document already holds every edit of an
+entry, the entry says so. Otherwise (the document is gone, the edits no longer fit it, or the
+comparison would be too large) your browser reads the saved edits alone, and the entry says so
+and that the exact effect shows only against the live document. An entry whose edits insert text
+shows that text as **Position unknown**, with **Copy text**. Where the entry's edits fit the
+document and add to it, the entry also offers **Apply to this document**: your browser saves the
+edits again as edits of the document as it is now, and sends them. **Discard** removes
+that entry alone. **Discard** and **Apply to this document** are the only ways an entry goes;
+signing in or out removes none. A document whose page you have open shows the same line beside its
+connection.
 
 Edits saved while you were signed in show only to you, also when Dispatch does not let you read
 their document. Edits saved by an older version of Dispatch name no person, so they show to whoever

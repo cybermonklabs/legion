@@ -65,7 +65,7 @@ func baseFiles() map[string]string {
 
 func newRename(t *testing.T, branch map[string]string) rename {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testrepo.Context(t.Context())
 	dir := testrepo.Init(t, baseFiles())
 	r, err := gitx.Open(ctx, dir)
 	if err != nil {
@@ -108,8 +108,13 @@ type outcome struct {
 
 func runCarry(t *testing.T, o carry.Options) outcome {
 	t.Helper()
+	return runCarryContext(t, testrepo.Context(t.Context()), o)
+}
+
+func runCarryContext(t *testing.T, ctx context.Context, o carry.Options) outcome {
+	t.Helper()
 	var stdout, printed bytes.Buffer
-	result, err := carry.Run(context.Background(), o, &stdout)
+	result, err := carry.Run(ctx, o, &stdout)
 	code := refuse.Print(&printed, err)
 	if err == nil {
 		code = result.Exit
@@ -123,7 +128,7 @@ func (o outcome) String() string {
 
 func openRepo(t *testing.T, dir string) *gitx.Repo {
 	t.Helper()
-	r, err := gitx.Open(context.Background(), dir)
+	r, err := gitx.Open(testrepo.Context(t.Context()), dir)
 	if err != nil {
 		t.Fatal(err)
 	}

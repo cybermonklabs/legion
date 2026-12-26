@@ -73,13 +73,6 @@ type DirectReview struct {
 	Decision *ReviewDecision `json:"decision,omitempty"`
 }
 
-type StackedCheckWait struct {
-	Issue  string
-	Branch string
-	After  time.Time
-	Base   string
-}
-
 type ConflictRead struct {
 	Head string    `json:"head"`
 	Base string    `json:"base"`

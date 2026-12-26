@@ -195,6 +195,16 @@ func TestDaemonDelegationRefusals(t *testing.T) {
 		refuse(t, ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken), f.Daemon.Key,
 			"DELEGATION_ACTOR_NOT_A_DAEMON", "unverified", "daemon")
 	})
+	t.Run("malformed_actor_claim", func(t *testing.T) {
+		delegationExec(t, f.Broker, `update oauth_access_tokens set request = jsonb_set(request, '{session,extra,service}', '7')
+			where request #>> '{session,extra,session}' = $1`, ciphertest.DelegationDaemonSession)
+		t.Cleanup(func() {
+			delegationExec(t, f.Broker, `update oauth_access_tokens set request = jsonb_set(request, '{session,extra,service}', '""')
+				where request #>> '{session,extra,session}' = $1`, ciphertest.DelegationDaemonSession)
+		})
+		refuse(t, ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken), f.Daemon.Key,
+			"DELEGATION_ACTOR_NOT_A_DAEMON", "unverified", "daemon")
+	})
 	t.Run("read_only_daemon_actor", func(t *testing.T) {
 		key := newSigningKey(t)
 		form := ciphertest.PodExchangeForm(f.Broker.MintSubjectToken(t, ciphertest.DelegationDaemonAccount, "acme-read-daemon"), "")

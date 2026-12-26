@@ -6,6 +6,7 @@ import (
 )
 
 func TestTreeGateReadsARegisteredCriteriaRowUnderSpecAlone(t *testing.T) {
+	t.Parallel()
 	specAt := time.Date(2026, 11, 13, 17, 0, 0, 0, time.UTC)
 	criteriaAt := specAt.Add(time.Minute)
 	spec := DesignGate{Issue: "LEGION-208", Step: DesignStepSpec, ArtifactID: "artifact-spec", LatestVersion: 4,

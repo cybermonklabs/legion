@@ -139,9 +139,11 @@ func (p *prefetchPush) clone(t *testing.T, filter bool, remote, prelude string) 
 
 func (p *prefetchPush) lacked(t *testing.T, repo string, ids ...string) int {
 	t.Helper()
-	argv := append([]string{"sh", "-c", `printf '%s\n' "$@" | git cat-file --batch-check`, "_"}, ids...)
-	answer := p.fixture.With("GIT_NO_LAZY_FETCH=1").Raw(repo, argv...)
-	return strings.Count(answer, " missing\n")
+	lacked, err := New(Options{Env: p.fixture.Env}).lackedObjects(t.Context(), repo, ids)
+	if err != nil {
+		t.Fatalf("the listing of the objects %s lacks: %v", repo, err)
+	}
+	return len(lacked)
 }
 
 type prefetchRun struct {
@@ -355,11 +357,19 @@ exit 0
 		fixture.Run(repo, "git", "checkout", "--quiet", "-b", "work")
 		write(repo, "work.md", "a clean line of the branch\n")
 		w := commit(repo, "W")
+		bin := t.TempDir()
+		// Reproduce a destination where the advertised ID cannot be fetched into
+		// scratch, but the shared check can still fetch the branch by name.
+		writeProgram(t, bin, "git", `for arg; do
+  case "$arg" in remote.held.promisor=true) exit 128 ;; esac
+done
+exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
+`)
 		guard := New(Options{
 			Check:      leakguardtest.Write(t, t.TempDir(), check),
 			Visibility: answers(Public, nil),
 			RoleState:  t.TempDir(),
-			Env:        withRules(t, fixtureenv.Isolated(t.TempDir())),
+			Env:        withRules(t, append(fixtureenv.Isolated(t.TempDir()), pathWith(bin))),
 			Stderr:     &bytes.Buffer{},
 		})
 		return guard.Push(bound(t), PushRequest{Dir: repo, Remote: "origin", URL: destination,

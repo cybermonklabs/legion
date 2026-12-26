@@ -43,7 +43,7 @@ func asksMap() manifest.Manifest {
 func repo(t *testing.T, files map[string]string) (*gitx.Repo, string, string) {
 	t.Helper()
 	dir := testrepo.Init(t, files)
-	r, err := gitx.Open(context.Background(), dir)
+	r, err := gitx.Open(testrepo.Context(context.Background()), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,8 +62,8 @@ func gofmtClean(t *testing.T, name, content string) {
 }
 
 func TestRenameTransform(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	files := map[string]string{
 		"go.mod":                                 "module example.com/m\n\ngo 1.27\n",
 		"internal/dispatch/asks/asks.go":         "package asks\n\nfunc Followers() int { return 1 }\n",
@@ -77,6 +77,7 @@ func TestRenameTransform(t *testing.T) {
 	}
 
 	t.Run("moves, rewrites imports and text at path boundaries", func(t *testing.T) {
+		t.Parallel()
 		r, dir, tree := repo(t, files)
 		got, err := transform.Apply(ctx, r, tree, asksMap())
 		if err != nil {
@@ -120,6 +121,7 @@ func TestRenameTransform(t *testing.T) {
 	})
 
 	t.Run("a moved package's new name reaches its clause and its importers", func(t *testing.T) {
+		t.Parallel()
 		r, dir, tree := repo(t, map[string]string{
 			"go.mod":              "module example.com/m\n\ngo 1.27\n",
 			"pkg/foo/foo.go":      "package foo\n\nconst X = 1\n",
@@ -144,6 +146,7 @@ func TestRenameTransform(t *testing.T) {
 	})
 
 	t.Run("an occupied destination is refused", func(t *testing.T) {
+		t.Parallel()
 		occupied := map[string]string{"internal/dispatch/modules/asks/asks.go": "package asks\n\n// Another file at the destination.\n"}
 		for p, c := range files {
 			occupied[p] = c
@@ -158,6 +161,7 @@ func TestRenameTransform(t *testing.T) {
 	})
 
 	t.Run("an occupied Unicode destination is quoted in every path diagnostic", func(t *testing.T) {
+		t.Parallel()
 		const source = "from/name with café.txt"
 		const destination = "to/name with café.txt"
 		r, _, tree := repo(t, map[string]string{source: "moved\n", destination: "occupied\n"})
@@ -177,6 +181,7 @@ func TestRenameTransform(t *testing.T) {
 	})
 
 	t.Run("a destination that already holds the moved file's bytes is the move done", func(t *testing.T) {
+		t.Parallel()
 		done := map[string]string{"internal/dispatch/modules/asks/asks.go": files["internal/dispatch/asks/asks.go"]}
 		for p, c := range files {
 			done[p] = c
@@ -192,6 +197,7 @@ func TestRenameTransform(t *testing.T) {
 	})
 
 	t.Run("a kind no file has registered is refused", func(t *testing.T) {
+		t.Parallel()
 		r, _, tree := repo(t, files)
 		m := asksMap()
 		m.ID, m.Kind = "20261201120000-later", manifest.Kind("not_registered")
@@ -204,14 +210,14 @@ func TestRenameTransform(t *testing.T) {
 }
 
 func TestRenameTransformLeavesASiblingFilesNameAlone(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	r, dir, tree := repo(t, map[string]string{
 		"go.mod":                         "module example.com/m\n\ngo 1.27\n",
 		"internal/dispatch/asks/asks.go": "package asks\n",
 		"internal/dispatch/asks.go":      "package dispatch\n",
 		"docs/notes.md":                  "See internal/dispatch/asks.go and internal/dispatch/asks/asks.go.\n",
 	})
-	got, err := transform.Apply(context.Background(), r, tree, asksMap())
+	got, err := transform.Apply(testrepo.Context(context.Background()), r, tree, asksMap())
 	if err != nil {
 		t.Fatal(err)
 	}

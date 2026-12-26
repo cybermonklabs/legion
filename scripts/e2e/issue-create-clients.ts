@@ -13,15 +13,15 @@ import {
 import type { BrokerTokenClient } from "../../packages/cipher-client/src/token-client";
 
 const configSchema = z.object({
-  root: z.string(),
   private: z.string(),
   proxy: z.string(),
   broker: z.string(),
   person: z.string(),
   cookie: z.string(),
   apiToken: z.string(),
-  cliRoot: z.string(),
+  cli: z.string(),
   oldCLI: z.string(),
+  playwrightFrom: z.string(),
   chromium: z.string(),
   browserTmp: z.string(),
   evidence: z.string(),
@@ -395,9 +395,7 @@ async function runCLI(
   approve?: (code: string) => Promise<void>,
   released = false
 ) {
-  const command = released
-    ? [input.oldCLI, ...args]
-    : [process.execPath, join(input.cliRoot, "packages/envoy-client/bin/dispatch.ts"), ...args];
+  const command = released ? [input.oldCLI, ...args] : [process.execPath, input.cli, ...args];
   const child = Bun.spawn(command, {
     cwd: input.private,
     env: environment,
@@ -585,7 +583,7 @@ async function screenshot(name: string, target: Locator): Promise<void> {
   });
 }
 async function signIn() {
-  const require = createRequire(new URL("../../packages/dispatch/package.json", import.meta.url));
+  const require = createRequire(input.playwrightFrom);
   const { chromium }: { chromium: BrowserType } = require("@playwright/test");
   browser = await chromium.launch({
     executablePath: input.chromium,

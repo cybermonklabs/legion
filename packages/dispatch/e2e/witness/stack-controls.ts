@@ -14,7 +14,12 @@ import { expectationOf, holdsWord } from "./judge";
 import { openRoomProbe, type RoomProbe } from "./room-probe";
 import { writerLogins } from "./run-plan";
 import { readStored, sameStored, storedForRecord } from "./shadow";
-import { holdDocumentLock, type StoreGate } from "./store-gate";
+import {
+  holdDocumentLock,
+  receivedWhileHeld,
+  roomAppendsWaiting,
+  type StoreGate,
+} from "./store-gate";
 import {
   awaitAdmission,
   type DocumentPage,
@@ -156,6 +161,7 @@ export async function runStackControl(
       if (page === undefined) throw new Error(`no page stands for ${writer}`);
       await placeCaret(page.page, "after", after);
       await page.page.keyboard.type(word);
+      if (gate !== undefined) continue;
       const ownProbe = probes.find((probe) => probe.process === page.process);
       if (ownProbe === undefined) throw new Error(`no observer stands on ${page.process}`);
       await expect
@@ -166,15 +172,34 @@ export async function runStackControl(
         .toEqual([]);
     }
     if (gate !== undefined) {
+      const typed = control.typed.map((entry) => entry.word);
+      const rooms = new Set(control.typed.map(({ writer }) => pages.get(writer)?.process)).size;
+      const received = await receivedWhileHeld(
+        artifactId,
+        rooms,
+        {
+          message: "a room append of each process a page typed on waits on the held lock",
+          timeout: within(),
+        },
+        () =>
+          probes.flatMap((probe) =>
+            typed
+              .filter((word) => missingWords(probe.tree(), [word]).length === 0)
+              .map((word) => `${word} on ${probe.process}`)
+          )
+      );
       const locked = await readStored(artifactId);
       const storedAtSeed = sameStored(seed, locked);
       observations.underLock = {
         apiAnswered,
+        appendsWaiting: await roomAppendsWaiting(artifactId),
+        received,
         rooms: probes.map((probe) => ({ process: probe.process, tree: probe.tree() })),
         stored: storedForRecord(locked),
         storedAtSeed,
       };
       locked.doc.destroy();
+      expect(received, "words an observer received while the lock held their store").toEqual([]);
       expect(apiAnswered, "the API write must not answer while the document lock is held").toBe(
         false
       );

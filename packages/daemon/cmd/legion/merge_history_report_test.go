@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -243,13 +245,23 @@ func TestMergeHistoryReportCountsEachIssueOnce(t *testing.T) {
 	}
 }
 
-func TestMergeHistoryReportLooksUpConfigWithoutARolePromptFile(t *testing.T) {
+func TestMergeHistoryReportStoreRefusesWrites(t *testing.T) {
 	t.Parallel()
-	path := legionConfig(t, "ACME", 13370)
-	appendTo(t, path, "role_prompt_files: {planner: missing.md}\n")
-	read := runCensus(t, "--config", path)
-	if got := read.lines["unknown"]; read.code != 1 || !reflect.DeepEqual(got, []string{"connect"}) {
-		t.Fatalf("exit %d, unknown %v; want the connection failure, not a config refusal:\n%s", read.code, got, read.stdout)
+	ctx := t.Context()
+	st, err := openMergeHistoryStore(ctx, testpg.Clone(t, "legion_merge_history"), "ACME")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	entered := false
+	err = store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		entered = true
+		_, err := tx.Exec(ctx, "create temporary table merge_history_write_probe (id integer)")
+		return err
+	})
+	if entered || !errors.Is(err, pg.ErrNoEpoch) {
+		t.Fatalf("merge-history report write = %v, body ran = %t; want pg.ErrNoEpoch before the body", err, entered)
 	}
 }
 

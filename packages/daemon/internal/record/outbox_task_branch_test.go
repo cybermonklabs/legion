@@ -13,6 +13,7 @@ import (
 )
 
 func TestATaskBranchRowNamesItsTask(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 17, 20, 0, 0, 0, time.UTC)
 	row, err := NewOutboxRow("LEGION-208", TaskBranch{Generation: 2, Task: "b"}, now)
 	must(t, err)
@@ -45,6 +46,7 @@ func TestATaskBranchRowNamesItsTask(t *testing.T) {
 }
 
 func TestAStartWaitsForNoTaskBranchRowOfItsIssue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

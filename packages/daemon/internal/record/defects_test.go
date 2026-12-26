@@ -15,6 +15,7 @@ import (
 )
 
 func TestADefectRoundTrips(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -106,6 +107,7 @@ func TestADefectRoundTrips(t *testing.T) {
 }
 
 func TestClearWaitShownRemovesOnlyTheShownWithdrawals(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -153,6 +155,7 @@ func TestClearWaitShownRemovesOnlyTheShownWithdrawals(t *testing.T) {
 }
 
 func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -243,6 +246,7 @@ func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
 }
 
 func TestAPersonsDoneEndsARequestOfAPersonOnlyAsItsAsker(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -319,6 +323,7 @@ func TestAPersonsDoneEndsARequestOfAPersonOnlyAsItsAsker(t *testing.T) {
 }
 
 func TestTheNewestCheckReadStands(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

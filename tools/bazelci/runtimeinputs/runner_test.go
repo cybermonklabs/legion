@@ -167,9 +167,6 @@ var censusPrograms = []string{
 	"yes", "yq", "zsh",
 }
 
-// runner_tools.txt holds one program name to a line, each line ended by a newline. runner.go
-// splits it on any white space and setup-bazel's warm-up reads it a line at a time, dropping a last
-// line with no newline; only this format gives both the same names.
 func TestRunnerToolsListHoldsOneNameALine(t *testing.T) {
 	if err := oneNameALine(runnerToolsList); err != nil {
 		t.Errorf("runner_tools.txt: %v", err)
@@ -247,8 +244,6 @@ func TestRunnerKeysEachHostProgramTheTestsRun(t *testing.T) {
 	}
 }
 
-// The runner resolves each ELF program's libraries with the ldd first on PATH, so that ldd's own
-// bytes are in the value too.
 func TestRunnerKeysTheLddItRuns(t *testing.T) {
 	_, host := fixtureRunner(t)
 	value, err := Runner(host)
@@ -261,9 +256,6 @@ func TestRunnerKeysTheLddItRuns(t *testing.T) {
 	}
 }
 
-// A copy of a program first on PATH, as the cache control plants one: its unchanged bytes give the
-// runner the same identity, so a rerun reuses its results; one changed byte at the same path gives
-// another.
 func TestRunnerIdentityFollowsAProgramsBytesAtOnePath(t *testing.T) {
 	root, host := fixtureRunner(t)
 	host.Path = root + "/bin0:" + host.Path
@@ -292,9 +284,6 @@ func TestASecondJJFirstOnPathChangesTheRunnerIdentity(t *testing.T) {
 	}
 }
 
-// A test that skips where a program is missing passes either way, so the runner without the
-// program and the runner with it must give different identities: else a skip taken on the one is
-// served on the other.
 func TestAnAbsentProgramAndAPresentOneGiveDifferentIdentities(t *testing.T) {
 	root, host := fixtureRunner(t)
 	absent, err := Runner(host)
@@ -311,9 +300,6 @@ func TestAnAbsentProgramAndAPresentOneGiveDifferentIdentities(t *testing.T) {
 	}
 }
 
-// A host initdb runs `locale -a` and creates a collation for each locale it lists, which glibc
-// reads from <prefix>/lib/locale: the locale-archive and each locale's own directory. Those files
-// are keyed, so a runner whose locales differ, and a test's sort order with them, reuses no result.
 func TestRunnerKeysTheLocaleDataInitdbLists(t *testing.T) {
 	root, host := fixtureRunner(t)
 	prefix := root + "/usr"
@@ -357,12 +343,6 @@ func TestRunnerKeysTheLocaleDataInitdbLists(t *testing.T) {
 	}
 }
 
-// Debian's and Ubuntu's PostgreSQL is off PATH: each major's programs under
-// <prefix>/lib/postgresql/<major>/bin, its modules under .../lib and its extensions' files under
-// <prefix>/share/postgresql/<major>/extension. The API's restore takes the newest major's, and
-// /usr/bin/psql is a wrapper that runs the newest's psql.
-// Every major's files are keyed, so whichever a test takes, and whether it finds one, is in the
-// identity.
 func TestRunnerKeysEachHostPostgreSQLMajor(t *testing.T) {
 	root, host := fixtureRunner(t)
 	prefix := root + "/usr"
@@ -521,9 +501,6 @@ func TestPython3ImportsThatAreNotThereAndPython3sThatFail(t *testing.T) {
 	}
 }
 
-// The script names a module's bytecode beside its source: python3 runs a module's cached bytecode
-// whenever the bytecode's header matches the source's size and time, so changed bytecode beside
-// the same source runs other code.
 func TestPython3ImportsScriptNamesEachModulesSourceAndBytecode(t *testing.T) {
 	python := lookPath("python3", os.Getenv("PATH"))
 	if python == "" {
@@ -567,8 +544,6 @@ func TestPython3ImportsScriptNamesEachModulesSourceAndBytecode(t *testing.T) {
 	}
 }
 
-// The runner's script on this machine's own python3, checked against what that python3 says when
-// asked each question alone.
 func TestPython3ImportsOnThisHost(t *testing.T) {
 	path := os.Getenv("PATH")
 	python := lookPath("python3", path)

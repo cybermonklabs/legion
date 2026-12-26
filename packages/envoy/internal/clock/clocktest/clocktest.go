@@ -374,6 +374,9 @@ func (c *Fake) WithDeadline(ctx context.Context, at time.Time) (context.Context,
 	return c.withDeadline(ctx, func(time.Time) time.Time { return at.Add(-c.stepped) }, context.DeadlineExceeded)
 }
 
+func (c *Fake) WithDeadlineCause(ctx context.Context, at time.Time, cause error) (context.Context, context.CancelFunc) {
+	return c.withDeadline(ctx, func(time.Time) time.Time { return at.Add(-c.stepped) }, cmp.Or(cause, context.DeadlineExceeded))
+}
 func (c *Fake) arm(t *timer, due func(now time.Time) time.Time) {
 	c.mu.Lock()
 	fire := c.placeLocked(t, due(c.nowLocked()))
@@ -474,23 +477,54 @@ func (t *timer) drainLocked() {
 
 func (c *Fake) withDeadline(parent context.Context, due func(now time.Time) time.Time, cause error) (context.Context, context.CancelFunc) {
 	inner, cancelInner := context.WithCancelCause(parent)
-	ctx := &deadlineContext{Context: inner, cancelInner: cancelInner, done: make(chan struct{})}
-	ctx.timer = &timer{fake: c, f: func() { ctx.end(context.DeadlineExceeded, cause) }}
+	var above *deadlineContext
+	if parent.Done() != nil {
+		above = aboveOf(parent, c)
+	}
+	ctx := &deadlineContext{Context: inner, cancelInner: cancelInner, above: above, done: make(chan struct{})}
+	ctx.timer = &timer{fake: c, f: func() {
+		ctx.settle()
+		ctx.end(context.DeadlineExceeded, cause)
+	}}
 	cancel := func() { ctx.end(context.Canceled, context.Canceled) }
-	if err := inner.Err(); err != nil {
-		ctx.end(err, context.Cause(inner))
+	if ctx.settle(); ctx.ended() {
 		return ctx, cancel
 	}
-	c.arm(ctx.timer, due)
+	shared := above != nil && parent.Done() == above.Done()
+	c.mu.Lock()
+	ctx.due = due(c.nowLocked())
+	fire := func() {}
+	if shared && !ctx.above.due.After(ctx.due) {
+		ctx.due = ctx.above.due
+	} else {
+		fire = c.placeLocked(ctx.timer, ctx.due)
+	}
+	c.mu.Unlock()
+	fire()
 	context.AfterFunc(inner, func() { ctx.end(inner.Err(), context.Cause(inner)) })
 	return ctx, cancel
+}
+
+type fakeDeadlineKey struct{}
+
+func aboveOf(parent context.Context, c *Fake) *deadlineContext {
+	for v := parent.Value(fakeDeadlineKey{}); v != nil; {
+		above := v.(*deadlineContext)
+		if above.timer.fake == c {
+			return above
+		}
+		v = above.Context.Value(fakeDeadlineKey{})
+	}
+	return nil
 }
 
 type deadlineContext struct {
 	context.Context
 	cancelInner context.CancelCauseFunc
 	timer       *timer
+	above       *deadlineContext
 	done        chan struct{}
+	due         time.Time
 
 	mu     sync.Mutex
 	ending bool
@@ -498,21 +532,52 @@ type deadlineContext struct {
 }
 
 func (ctx *deadlineContext) Done() <-chan struct{} {
-	ctx.endWithParent()
+	ctx.settle()
 	return ctx.done
 }
 
 func (ctx *deadlineContext) Err() error {
-	ctx.endWithParent()
+	ctx.settle()
 	ctx.mu.Lock()
 	defer ctx.mu.Unlock()
 	return ctx.err
 }
 
-func (ctx *deadlineContext) endWithParent() {
+func (ctx *deadlineContext) Value(key any) any {
+	if key == (fakeDeadlineKey{}) {
+		return ctx
+	}
+	return ctx.Context.Value(key)
+}
+
+func (ctx *deadlineContext) settle() {
 	if err := ctx.Context.Err(); err != nil {
 		ctx.end(err, context.Cause(ctx.Context))
+		return
 	}
+	if ctx.above == nil {
+		return
+	}
+	ctx.above.settle()
+	if err, ended := ctx.above.result(); ended {
+		ctx.end(err, context.Cause(ctx.above))
+	}
+}
+
+func (ctx *deadlineContext) ended() bool {
+	ctx.mu.Lock()
+	defer ctx.mu.Unlock()
+	return ctx.ending
+}
+
+func (ctx *deadlineContext) result() (error, bool) {
+	if !ctx.ended() {
+		return nil, false
+	}
+	<-ctx.done
+	ctx.mu.Lock()
+	defer ctx.mu.Unlock()
+	return ctx.err, true
 }
 
 func (ctx *deadlineContext) end(err, cause error) {

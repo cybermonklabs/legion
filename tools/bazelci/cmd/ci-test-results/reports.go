@@ -202,6 +202,8 @@ func verifyEventsMapping(files *sourceFiles, r reportInput) error {
 	return nil
 }
 
+var test2jsonCommand = []string{"go", "tool", "test2json"}
+
 func convertLog(ctx context.Context, log, dst, pkg string, duration time.Duration) error {
 	in, err := os.Open(log)
 	if err != nil {
@@ -211,7 +213,7 @@ func convertLog(ctx context.Context, log, dst, pkg string, duration time.Duratio
 	if err != nil {
 		return errors.Join(err, in.Close())
 	}
-	cmd := exec.CommandContext(ctx, "go", "tool", "test2json", "-t", "-p", pkg)
+	cmd := exec.CommandContext(ctx, test2jsonCommand[0], slices.Concat(test2jsonCommand[1:], []string{"-t", "-p", pkg})...)
 	cmd.Env = childEnv("GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, os.Stderr
 	err = cmd.Run()

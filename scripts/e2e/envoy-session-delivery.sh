@@ -207,9 +207,8 @@
 # the time, the method, the path, the request's header names, its model, thinking, output_config,
 # effort, stream and max_tokens, how many tools and messages it carries, and the answer's status.
 # It writes no header value and no message text, so the log holds no key and no conversation. The
-# serve banner names the file. ANTHROPIC_BASE_URL is required with it: the proxy forwards there. A
-# Codex session calls SESSION_DELIVERY_CODEX_BASE_URL itself, not through the proxy, so the log
-# holds none of its requests.
+# serve banner names the file. ANTHROPIC_BASE_URL is required with it: the proxy forwards there.
+# Codex calls its own endpoint, through a separate unlogged proxy when using the projected token.
 #
 # --sessions LIST names the sessions the run starts: pi, cc and codex, each at most once, separated
 # by commas, pi,cc by default. The publishing run judges Oh My Pi and Claude Code together, so a
@@ -221,10 +220,10 @@
 # needs neither npm nor tmux, and installs, builds and starts nothing of Codex's.
 #
 # codex is a real Codex CLI session on listener shared, the counterpart of the Claude Code one.
-# Before anything is built or started, the run refuses a missing one of the three inputs it needs
-# (SESSION_DELIVERY_MODEL_KEY_FILE, SESSION_DELIVERY_CODEX_BASE_URL, SESSION_DELIVERY_CODEX_MODEL),
-# a base URL lib/model-endpoint.sh's model_base_url_refusal refuses, a .codex-pin whose first
-# field is not 0.171.0, the release packages/dispatch/e2e/acceptance/outside-agent-codex-install.sh
+# Before anything is built or started, the run requires SESSION_DELIVERY_CODEX_BASE_URL and
+# SESSION_DELIVERY_CODEX_MODEL, and refuses a base URL lib/model-endpoint.sh's model_base_url_refusal
+# refuses, a .codex-pin whose first field is not 0.171.0, the release
+# packages/dispatch/e2e/acceptance/outside-agent-codex-install.sh
 # pins with its two integrities, and a missing npm or tmux. Before any session starts that file's
 # codex_install_pinned, which installs the Codex leg's Codex too, installs the release with `npm
 # install --prefix <evidence>/codex --no-save --no-audit --no-fund --ignore-scripts
@@ -241,9 +240,9 @@
 # that tree, and installed from a marketplace of the run's own into the session's own Codex home,
 # sessions/codex/codex-home, beside its own HOME, whose envoy.json names listener shared, a proxy
 # of its own and, under --serve, this run's Dispatch, as Claude Code's does. Codex runs in a tmux
-# server of its own, on a socket in a short private directory under /tmp, with the model key in
-# its environment alone, as its provider's key. Its first prompt makes its plugin's SessionStart
-# hook record the session id Codex minted and its rollout transcript, which lies under that Codex
+# server of its own, on a socket in a short private directory under /tmp, with the session-side
+# model key as its provider's key. Its first prompt makes its plugin's SessionStart hook record
+# the session id Codex minted and its rollout transcript, which lies under that Codex
 # home. The teardown keeps its terminal in sessions/codex/pane.txt, quits it with two ^Cs, kills
 # its tmux server after 15 s, and kills the Codex process and the tmux server by the pids they
 # had, if either is still up. The evidence keeps logs/codex-npm-install.log,
@@ -287,17 +286,16 @@
 #   LEGION_TEST_PG_DSN            required: a loopback Postgres with pgvector, as
 #                                 postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable; the run
 #                                 creates a database of its own there and drops it on exit
-#   SESSION_DELIVERY_MODEL_KEY_FILE  the model key's file (default /var/run/model-gateway-key/key,
-#                                 where every role pod mounts the model gateway's key; named
-#                                 explicitly with --sessions naming codex); the run reads it once,
-#                                 into no variable it exports, and never prints it. The Oh My Pi
-#                                 and Claude Code sessions --sessions names get it as their
-#                                 ANTHROPIC_API_KEY; with codex, the preflight sends it to the
-#                                 Codex base URL from a private header file, and the Codex session
-#                                 gets it as its model provider's key
-#   ANTHROPIC_BASE_URL            when set, passed to Oh My Pi and Claude Code only, beside the key
-#                                 (a model gateway, such as an issue pod's, whose key it is);
-#                                 required with --log-model-requests, which proxies it
+#   SESSION_DELIVERY_MODEL_KEY_FILE  defaults to /var/run/operator/token, the role pod's projected
+#                                 model gateway token. Only the local model proxies read this
+#                                 file, once per upstream request. Sessions get a per-run local
+#                                 key instead. For a different file, the script reads the static
+#                                 credential once and supplies it directly to the selected sessions
+#                                 and, with codex, to its model preflight in a private header file.
+#                                 The native attachments fixture reads neither file.
+#   ANTHROPIC_BASE_URL            model endpoint for Oh My Pi and Claude Code. Required with the
+#                                 projected token or --log-model-requests when those sessions run;
+#                                 otherwise optional.
 #   SESSION_DELIVERY_CODEX_BASE_URL  with --sessions naming codex, required: the OpenAI
 #                                 Responses-compatible base URL the Codex session's provider calls,
 #                                 its /v1 included
@@ -362,10 +360,9 @@
 # LEGION_*, CLAUDE_*, PGHOSTADDR, PGSERVICE or PGSERVICEFILE variable of the caller reaches
 # anything the run starts but ENVOY_CONSUMER_NAMES, which the run reads and hands to its
 # listeners. Every service and session gets PATH and what the script sets.
-# The sessions alone get ANTHROPIC_API_KEY (read from SESSION_DELIVERY_MODEL_KEY_FILE) and
-# ANTHROPIC_BASE_URL when set; a Codex session gets that key as LIVE_DELIVERY_MODEL_KEY, the
-# variable its provider's env_key names, and no ANTHROPIC_BASE_URL. Only bunx gets
-# BUN_INSTALL_CACHE_DIR when set.
+# Only the selected model clients get a session-side key (ANTHROPIC_API_KEY or, for Codex,
+# LIVE_DELIVERY_MODEL_KEY). The projected token travels only from the run's model proxies to their
+# configured upstreams. Only bunx gets BUN_INSTALL_CACHE_DIR when set.
 # Everything started is stopped on exit by the pid it was started as; the database is dropped; the
 # evidence directory is kept. Manual only, never CI: it needs a model provider.
 #
@@ -384,8 +381,9 @@ for variable in $(compgen -e); do
       [[ "$variable" = LEGION_TEST_PG_DSN || "$variable" = LEGION_TEST_CLAUDE ]] || unset "$variable" ;;
   esac
 done
-model_key_file=${SESSION_DELIVERY_MODEL_KEY_FILE:-/var/run/model-gateway-key/key}
-unset ANTHROPIC_API_KEY
+readonly projected_model_key_file=/var/run/operator/token
+model_key_file=${SESSION_DELIVERY_MODEL_KEY_FILE:-$projected_model_key_file}
+unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN anthropic_key codex_key
 
 readonly me=envoy-session-delivery
 refuse() {
@@ -524,8 +522,6 @@ codex_pin=""
 tmux_bin=""
 if selected codex; then
   missing=""
-  [[ -n "${SESSION_DELIVERY_MODEL_KEY_FILE:-}" ]] ||
-    missing+="; SESSION_DELIVERY_MODEL_KEY_FILE, the file of the key Codex's model provider presents"
   [[ -n "${SESSION_DELIVERY_CODEX_BASE_URL:-}" ]] ||
     missing+="; SESSION_DELIVERY_CODEX_BASE_URL, the OpenAI Responses-compatible base URL Codex calls, its /v1 included"
   [[ -n "${SESSION_DELIVERY_CODEX_MODEL:-}" ]] ||
@@ -545,7 +541,7 @@ if selected codex; then
   done
   tmux_bin=$(command -v tmux)
 fi
-readonly codex_base_url codex_model codex_pin
+readonly codex_model codex_pin
 
 tree_sha256() {
   local sum
@@ -594,13 +590,25 @@ readonly prebuilt_natsd_sha256 prebuilt_fixturebuckets_sha256 prebuilt_dispatch_
 
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   refuse "LEGION_TEST_PG_DSN is required: a loopback Postgres with pgvector (postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable). The run starts no database; docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md starts one without root."
+projected_model=""
 if [[ -n "$native_attachments" ]]; then
   anthropic_key=synthetic-loopback-only-no-credential
 else
-  [ -r "$model_key_file" ] ||
-    refuse "the model key file $model_key_file is not readable: the sessions the run starts call their model with it (SESSION_DELIVERY_MODEL_KEY_FILE names another)"
-  anthropic_key=$(<"$model_key_file")
-  [ -n "$anthropic_key" ] || refuse "the model key file $model_key_file is empty"
+  [[ -f "$model_key_file" && -r "$model_key_file" && -s "$model_key_file" ]] ||
+    refuse "the model credential file $model_key_file is missing, unreadable or empty (SESSION_DELIVERY_MODEL_KEY_FILE names another)"
+  if [[ "$model_key_file" == "$projected_model_key_file" ]]; then
+    projected_model=1
+    if selected pi || selected cc; then
+      [[ -n "${ANTHROPIC_BASE_URL:-}" ]] ||
+        refuse "ANTHROPIC_BASE_URL must name the model gateway for Oh My Pi and Claude Code when using $projected_model_key_file"
+      why=$(model_base_url_refusal "${ANTHROPIC_BASE_URL%/}")
+      [[ -z "$why" ]] || refuse "ANTHROPIC_BASE_URL $why"
+    fi
+  else
+    anthropic_key=$(<"$model_key_file")
+    [[ -n "$anthropic_key" ]] || refuse "the model credential file $model_key_file is empty"
+    codex_key=$anthropic_key
+  fi
 fi
 tools=(bun jq curl socat setsid psql git tar mkfifo python3)
 [[ -n "$prebuilt_natsd" && -n "$prebuilt_fixturebuckets" && -n "$prebuilt_dispatch" &&
@@ -739,7 +747,7 @@ cleanup() {
   stop_label native-model
   stop_codex
   for label in proxy-pi proxy-cc proxy-codex dispatch proxy-dispatch listener-shared listener-dispatch \
-    dev-oidc-issuer natsd model-proxy keep-proxy-pi keep-proxy-cc keep-proxy-codex keep-proxy-dispatch keep-dispatch \
+    dev-oidc-issuer natsd model-proxy codex-model-proxy keep-proxy-pi keep-proxy-cc keep-proxy-codex keep-proxy-dispatch keep-dispatch \
     keep-listener-shared keep-listener-dispatch; do
     stop_label "$label"
   done
@@ -814,6 +822,24 @@ await() {
     sleep 0.5
   done
   "$@" >/dev/null 2>&1 || fail "timed out after ${limit}s waiting for $label: $(tail -n 5 "$log" | tr '\n' ' ')"
+}
+
+start_model_proxy() {
+  local label=$1 upstream=$2 header=$3 output=$4 key_var=$5 log=${6:-} port="" local_key
+  local -a auth_env=()
+  if [[ -n "$projected_model" ]]; then
+    local_key=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+    [[ -n "$local_key" ]] || fail "could not generate a local model proxy key"
+    printf -v "$key_var" '%s' "$local_key"
+    auth_env=(MODEL_PROXY_TOKEN_FILE="$model_key_file" MODEL_PROXY_LOCAL_KEY="$local_key" MODEL_PROXY_AUTH_HEADER="$header")
+  fi
+  (isolated_exec "" HOME="$work/bun-home" TMPDIR="$work" MODEL_PROXY_UPSTREAM="$upstream" \
+    MODEL_PROXY_LOG="$log" MODEL_PROXY_CONVERSATION="$conversation_fixtures" "${auth_env[@]}" -- \
+    bun "$repo_root/scripts/e2e/lib/session-model-proxy.ts") >"$work/logs/$label.log" 2>&1 &
+  pid[$label]=$!
+  await "$label" "$work/logs/$label.log" 30 reported_port "$work/logs/$label.log" \
+    'model request proxy listening on 127.0.0.1:' port
+  printf -v "$output" 'http://127.0.0.1:%s' "$port"
 }
 
 await_port_file() {
@@ -959,9 +985,21 @@ else
   claude_plugin="$plugins_tree/packages/claude-envoy"
 fi
 [ -r "$claude_plugin/dist/envoy-channel.js" ] || fail "$claude_plugin has no dist/envoy-channel.js"
+model_proxy_url=""
+model_proxy_log="$work/logs/model-requests.jsonl"
+if [[ -n "$log_model_requests" ]]; then
+  : >"$model_proxy_log"
+  start_model_proxy model-proxy "$ANTHROPIC_BASE_URL" x-api-key model_proxy_url anthropic_key "$model_proxy_log"
+  note "model request proxy (pid ${pid[model-proxy]}) at ${model_proxy_url}; every request logged to ${model_proxy_log}"
+elif [[ -n "$projected_model" ]] && { selected pi || selected cc; }; then
+  start_model_proxy model-proxy "$ANTHROPIC_BASE_URL" x-api-key model_proxy_url anthropic_key
+fi
 if selected codex; then
   codex_install_pinned "$work/codex" "$work/logs" fail "$PATH" "$work/npm-home"
-  (umask 077 && printf 'Authorization: Bearer %s\n' "$anthropic_key" >"$codex_private_dir/authorization")
+  if [[ -n "$projected_model" ]]; then
+    start_model_proxy codex-model-proxy "$codex_base_url" authorization codex_base_url codex_key
+  fi
+  (umask 077 && printf 'Authorization: Bearer %s\n' "$codex_key" >"$codex_private_dir/authorization")
   responses_turn_preflight "$codex_base_url" "$codex_private_dir/authorization" "$codex_model" "$work/codex-preflight"
   codex_build_market "$plugins_tree" "$claude_plugin/dist"
   note "Codex: $codex_reported ($codex_bin), npm's integrities as pinned; codex-envoy $codex_plugin_version from ${plugins_label}, packed into the marketplace $codex_market_name at $work/codex-market"
@@ -1221,118 +1259,6 @@ start_dispatch() {
 start_proxy proxy-dispatch
 start_dispatch
 
-readonly model_proxy_js='
-import http from "node:http";
-import https from "node:https";
-import { appendFileSync } from "node:fs";
-const upstream = new URL(process.env.MODEL_PROXY_UPSTREAM);
-const log = process.env.MODEL_PROXY_LOG;
-const client = upstream.protocol === "https:" ? https : http;
-const prefix = upstream.pathname.replace(/\/+$/, "");
-const write = (line) => appendFileSync(log, JSON.stringify(line) + "\n");
-let cut = false;
-http
-  .createServer((request, response) => {
-    const chunks = [];
-    request.on("data", (chunk) => chunks.push(chunk));
-    request.on("end", () => {
-      const body = Buffer.concat(chunks);
-      let call = {};
-      let interrupt = false;
-      try {
-        const sent = JSON.parse(body.toString("utf8"));
-        call = {
-          model: sent.model,
-          thinking: sent.thinking,
-          output_config: sent.output_config,
-          effort: sent.effort,
-          stream: sent.stream,
-          max_tokens: sent.max_tokens,
-          tools: Array.isArray(sent.tools) ? sent.tools.length : undefined,
-          messages: Array.isArray(sent.messages) ? sent.messages.length : undefined,
-        };
-        interrupt = process.env.MODEL_PROXY_CONVERSATION === "1" && !cut && sent.stream === true &&
-          sent.messages?.some((message) =>
-            message.role === "user" && JSON.stringify(message.content)?.includes("CONVERSATION-PI-TRANSPORT-INTERRUPT")
-          );
-      } catch {
-        call = { body: "not JSON" };
-      }
-      const at = new Date().toISOString();
-      const names = Object.keys(request.headers).sort();
-      const seen = { at, method: request.method, path: request.url, header_names: names, call };
-      const forwarded = client.request(
-        {
-          protocol: upstream.protocol,
-          host: upstream.hostname,
-          port: upstream.port,
-          path: prefix + request.url,
-          method: request.method,
-          headers: { ...request.headers, host: upstream.host, ...(interrupt && { "accept-encoding": "identity" }) },
-        },
-        (answer) => {
-          write({ ...seen, status: answer.statusCode });
-          response.writeHead(answer.statusCode, answer.headers);
-          if (interrupt && answer.headers["content-type"]?.includes("text/event-stream")) {
-            let pending = "";
-            answer.setEncoding("utf8");
-            answer.on("data", (chunk) => {
-              pending += chunk;
-              for (let separator; (separator = /\r?\n\r?\n/.exec(pending)) !== null;) {
-                const end = separator.index + separator[0].length;
-                const event = pending.slice(0, end);
-                pending = pending.slice(end);
-                response.write(event);
-                const data = event.split(/\r?\n/).filter((line) => line.startsWith("data:"))
-                  .map((line) => line.slice(5).replace(/^ /, "")).join("\n");
-                let delta;
-                try {
-                  const frame = JSON.parse(data);
-                  if (frame?.type === "content_block_delta") delta = frame.delta;
-                } catch {}
-                if (!cut && delta?.type === "text_delta" && delta.text?.length > 0) {
-                  cut = true;
-                  answer.pause();
-                  write({ ...seen, fixture: "interrupted after text delta" });
-                  setTimeout(() => { response.destroy(); answer.destroy(); }, 250);
-                  return;
-                }
-              }
-            });
-            answer.on("end", () => response.end(pending));
-            answer.on("error", () => response.destroy());
-            return;
-          }
-          answer.pipe(response);
-        }
-      );
-      forwarded.on("error", (error) => {
-        write({ ...seen, error: String(error) });
-        response.writeHead(502, { "content-type": "text/plain" });
-        response.end(String(error));
-      });
-      forwarded.end(body);
-    });
-  })
-  .listen(0, "127.0.0.1", function () {
-    console.log("model request proxy listening on 127.0.0.1:" + this.address().port);
-  });
-'
-model_proxy_url=""
-model_proxy_log="$work/logs/model-requests.jsonl"
-if [[ -n "$log_model_requests" ]]; then
-  : >"$model_proxy_log"
-  model_proxy_port=""
-  (isolated_exec "" HOME="$work/bun-home" TMPDIR="$work" MODEL_PROXY_UPSTREAM="${ANTHROPIC_BASE_URL}" \
-    MODEL_PROXY_LOG="$model_proxy_log" MODEL_PROXY_CONVERSATION="$conversation_fixtures" -- \
-    bun -e "$model_proxy_js") >>"$work/logs/model-proxy.log" 2>&1 &
-  pid[model-proxy]=$!
-  await model-proxy "$work/logs/model-proxy.log" 30 reported_port "$work/logs/model-proxy.log" \
-    'model request proxy listening on 127.0.0.1:' model_proxy_port
-  model_proxy_url="http://127.0.0.1:${model_proxy_port}"
-  note "model request proxy (pid ${pid[model-proxy]}) at ${model_proxy_url}; every request logged to ${model_proxy_log}"
-fi
-
 readonly dispatch_person=live-delivery
 dispatch_user() {
   curl -sS --max-time 20 -X "$1" -H 'Content-Type: application/json' -H "X-Dispatch-User: ${dispatch_person}" \
@@ -1557,7 +1483,7 @@ start_codex() {
   codex_socket=$codex_private_dir/codex
   codex_pane_file=${home[codex]}/pane.txt
   (isolated_exec "" HOME="${home[codex]}/home" CODEX_HOME="$codex_home" TMPDIR="${home[codex]}/tmp" \
-    TERM=xterm-256color LANG=C.UTF-8 ENVOY_HEARTBEAT_MS="$heartbeat_ms" LIVE_DELIVERY_MODEL_KEY="$anthropic_key" -- \
+    TERM=xterm-256color LANG=C.UTF-8 ENVOY_HEARTBEAT_MS="$heartbeat_ms" LIVE_DELIVERY_MODEL_KEY="$codex_key" -- \
     "$tmux_bin" -S "$codex_socket" -f /dev/null new-session -d -s codex -x 200 -y 50 -c "${home[codex]}/cwd" \
     "$codex_bin" --dangerously-bypass-hook-trust) >>"$work/logs/codex-tmux.log" 2>&1 </dev/null ||
     fail "tmux did not start Codex; see $work/logs/codex-tmux.log"
@@ -1863,12 +1789,12 @@ if [[ -n "$serve" ]]; then
     choose_cc_inbox
     write_manifest
   fi
-  if [[ -n "$model_proxy_url" ]]; then
+  if [[ -n "$log_model_requests" ]]; then
     printf 'model requests       %s, one JSON line per request (header names, model and thinking\n' "$model_proxy_log"
     printf '                     configuration, no header value and no message text); %s\n' "$followers"
     printf '                     %s the gateway through %s\n' "$follower_verb" "$model_proxy_url"
     if selected codex; then
-      printf '                     (the Codex session calls %s itself, unlogged)\n' "$codex_base_url"
+      printf '                     (the Codex session uses %s, unlogged)\n' "$codex_base_url"
     fi
   fi
   if selected cc; then printf 'restart Claude Code  kill -USR1 %s\n' "$$"; fi

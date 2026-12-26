@@ -135,6 +135,7 @@ import {
   setEditorInsertHost,
 } from "./file-insertion";
 import { firstTextTimingPlugin } from "./first-text-timing";
+import { saveInputBeforeTeardown } from "./flush-input";
 import { foldAnchor } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
@@ -441,6 +442,11 @@ export interface ProofEditorConstruction {
   bind(): Promise<ProofEditorHandle>;
   setAccess(access: ProofEditorAccess): void;
   destroy(): Promise<void>;
+  /** Has the editor take the input its page holds that it has not read yet, an open
+   *  composition's text among it, and answers once `saved` says that input is a saved row
+   *  (`./flush-input.ts`). A host calls it before it tears the editor down: the teardown would
+   *  lose that input. */
+  saveInputBeforeTeardown(saved: () => Promise<void>): Promise<void>;
   readonly view: EditorView;
 }
 
@@ -905,6 +911,7 @@ async function theConstruction(
   return {
     bind,
     destroy: () => handle.destroy(),
+    saveInputBeforeTeardown: (saved) => saveInputBeforeTeardown(view, saved),
     setAccess: (access) => handle.setAccess(access),
     view,
   };

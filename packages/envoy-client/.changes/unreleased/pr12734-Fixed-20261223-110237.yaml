@@ -1,0 +1,5 @@
+kind: Fixed
+body: When an after-merge check has no comparison, the Dispatch command says it has no known default-branch merge.
+time: 2026-12-23T11:02:37.613223184Z
+custom:
+    Issue: pr12734

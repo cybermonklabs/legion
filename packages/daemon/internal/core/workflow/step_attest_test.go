@@ -857,21 +857,6 @@ func TestAMergedForwardRefusalUsesTheStepsReviewType(t *testing.T) {
 	}
 }
 
-func TestARefusalTellsAPlannerHeldAtItsStartToWaitForTheOpenMerge(t *testing.T) {
-	t.Parallel()
-	task := Task{ID: "a", Line: []LineStep{{Phase: Planning, Role: Planner, Type: TypePlanning}}, At: 1, State: TaskRunning}
-	s := State{Issue: issueKey, Tasks: []Task{task}, PullRequest: PullRequest{State: PullRequestOpen, Number: 42, Head: "h2", Task: "a",
-		MergeForward: MergeForward{Head: "h2", Base: "main", Phase: Reviewing, Earlier: []LandedMergeForward{{Head: "h1", Landed: "h2"}}}}}
-	words, fenced := mergedForwardRefusal(s, task, Report{Role: Planner, Commit: "h1"}, Planning, true)
-	const want = "the planner's completion of phase planning of LEG-7 is at head h1, and a merge of main forward replaced that head with head h2. " +
-		"Pull request #42 stands at head h2 now, and the merge of main forward onto head h2 is asked and has not landed. " +
-		"Wait for the daemon's message that this merge landed, " +
-		"then complete again with this phase's plan report, its `head` set to that head; this completion changed nothing"
-	if !fenced || words != want {
-		t.Errorf("the planner's completion at h1 = %q, fenced %t; want it told to wait for the open merge of main onto h2:\n%q", words, fenced, want)
-	}
-}
-
 func TestFailureSharesOnlyTheJoinedHeadUnderRework(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1003,7 +988,7 @@ func TestOneFailureSharesOneInputAndReturnsAnother(t *testing.T) {
 func TestFailureSharesHeldRework(t *testing.T) {
 	t.Parallel()
 	s := attesting()
-	s.Tasks[0].State, s.Tasks[0].Pass = TaskHeld, 1
+	s.Tasks[0].State, s.Tasks[0].Pass = TaskRunning, 1
 	s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = "c1", bothInputs
 	r := cReport(func(r *Report) {
 		cFail(r)

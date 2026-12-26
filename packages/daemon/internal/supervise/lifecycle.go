@@ -253,14 +253,17 @@ func (c Claim) RunsNothing() bool { return slices.Contains(runsNothing, c.State)
 
 func (c Claim) Gone() bool { return IsGone(c.State) }
 
-func (m *Machine) Retree(ctx context.Context, tree string) error {
+func (m *Machine) PrepareStart(ctx context.Context, tree string, checkRetirement func(context.Context) error) error {
 	m.mu.Lock()
 	defer m.unlock()
-	m.section = "Retree"
+	m.section = "PrepareStart"
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
-	if m.claim.Tree == tree {
+	if err := m.repairAndCheckRetirement(ctx, checkRetirement); err != nil {
+		return err
+	}
+	if tree == "" || m.claim.Tree == tree {
 		return nil
 	}
 	if !m.claim.RunsNothing() {

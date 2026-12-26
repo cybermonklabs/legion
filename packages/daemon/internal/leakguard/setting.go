@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -30,10 +32,19 @@ const BytecodeCheckerVar = "LEGION_LEAK_CHECKER_BYTECODE_SHA256"
 
 func configured(env []string) bool { return value(env, CheckerVar) != "" }
 
-var ManifestFiles = []string{checkName, checkProgram, "README.md", "must-pass-lines.txt"}
+const gitleaksConfig = "gitleaks.toml"
 
-func Manifest(read func(name string) ([]byte, error)) (string, error) {
-	return manifestFromSHA256(func(name string) ([sha256.Size]byte, error) {
+func ManifestFiles(tag string) []string {
+	files := []string{checkName, checkProgram, "README.md", "must-pass-lines.txt", gitleaksConfig}
+	version, named := strings.CutPrefix(tag, "leak-check-v")
+	if n, err := strconv.ParseUint(version, 10, 64); named && err == nil && n >= 69 {
+		return files
+	}
+	return files[:4]
+}
+
+func Manifest(tag string, read func(name string) ([]byte, error)) (string, error) {
+	return manifestFromSHA256(ManifestFiles(tag), func(name string) ([sha256.Size]byte, error) {
 		body, err := read(name)
 		if err != nil {
 			return [sha256.Size]byte{}, err
@@ -42,9 +53,9 @@ func Manifest(read func(name string) ([]byte, error)) (string, error) {
 	})
 }
 
-func manifestFromSHA256(read func(name string) ([sha256.Size]byte, error)) (string, error) {
+func manifestFromSHA256(files []string, read func(name string) ([sha256.Size]byte, error)) (string, error) {
 	var lines strings.Builder
-	for _, name := range ManifestFiles {
+	for _, name := range files {
 		sum, err := read(name)
 		if err != nil {
 			return "", fmt.Errorf("%s: %w", name, err)
@@ -179,16 +190,22 @@ func readHeldBytecode(dir, spec string, program []byte) (*heldBytecode, error) {
 	return &heldBytecode{cacheTag: tag, pyc: pyc, sums: sums}, nil
 }
 
-func readHeldCheck(check string) (heldCheck, error) {
+func readHeldCheck(check, tag string) (heldCheck, error) {
 	dir, err := runningCheckDir(check)
 	if err != nil {
 		return heldCheck{}, err
 	}
-	held := heldCheck{files: make(map[string][]byte, len(ManifestFiles)), dir: dir}
-	held.digest, err = Manifest(func(name string) ([]byte, error) {
+	files := ManifestFiles(tag)
+	if tag == "" {
+		if _, err := os.Lstat(filepath.Join(dir, gitleaksConfig)); !errors.Is(err, os.ErrNotExist) {
+			files = append(files, gitleaksConfig)
+		}
+	}
+	held := heldCheck{files: make(map[string][]byte, len(files)), dir: dir}
+	held.digest, err = manifestFromSHA256(files, func(name string) ([sha256.Size]byte, error) {
 		body, err := readManifestFile(dir, name)
 		held.files[name] = body
-		return body, err
+		return sha256.Sum256(body), err
 	})
 	if err != nil {
 		return heldCheck{}, err

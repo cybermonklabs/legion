@@ -21,8 +21,7 @@ import (
 
 var githubRateCase = filepath.Join("testdata", "one-record", "github-rate")
 
-func TestAGithubRateMessageTakenTwiceIsOneRowAndOneOnTheRetiredSubjectIsNone(t *testing.T) {
-	store := migratedStore(t)
+func githubRateDuplicateAndRetiredSubject(t *testing.T, store *telemetrytest.Store) {
 	loaded, err := telemetrytest.LoadCase(githubRateCase)
 	if err != nil {
 		t.Fatal(err)

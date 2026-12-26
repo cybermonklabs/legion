@@ -276,7 +276,8 @@ func TestSessionCallerIsTheVerifyRule(t *testing.T) {
 			read, readErr := ciphertoken.SessionCaller(row.answer)
 			require.Equal(t, row.admitted, verifyErr == nil, "Verify answered %v", verifyErr)
 			require.Equal(t, row.admitted, readErr == nil, "SessionCaller answered %v", readErr)
-			require.Equal(t, verified, read)
+			require.Empty(t, read.KeyThumbprint)
+			require.Equal(t, verifiedCaller(read, caller.jkt), verified)
 			for _, sentinel := range []error{ciphertoken.ErrNotActive, ciphertoken.ErrKeyMismatch, ciphertoken.ErrNotASession} {
 				require.Equal(t, errors.Is(verifyErr, sentinel), errors.Is(readErr, sentinel), "%v and %v", verifyErr, readErr)
 			}

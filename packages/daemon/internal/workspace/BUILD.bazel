@@ -137,7 +137,6 @@ go_test(
     embed = [":workspace"],
     shards = 4,  # keep
     tags = ["x86_64"],
-    # The workspace's reads need Git's --no-lazy-fetch, which older host Git refuses.
     tools = [
         "git",
         "jj",
@@ -171,7 +170,6 @@ go_test(
     ],
 )
 
-# The note src/git-lock.test.ts of //packages/pi-shared holds git-lock.ts's copy to.
 # keep
 filegroup(
     name = "reads_pi_shared",

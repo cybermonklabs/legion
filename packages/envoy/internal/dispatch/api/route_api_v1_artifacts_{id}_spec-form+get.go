@@ -20,8 +20,10 @@ var _ = declareRoute(routeDecl{
 		"issue. outside means the document has no issue or has no named root. not_spec means the document is " +
 		"under a root but plays neither role. The plays field is spec, verification or the empty string. The " +
 		"root field names the nearest configured root or is null if there is none, or if the caller may not " +
-		"read its issue. The judgment is the same for every caller, and what a caller is told is held to " +
-		"what it may read: terms and unread entries of an issue it may not read are left out, and a finding " +
+		"read its issue. For a limited member the person rule checks only their own name, the project's " +
+		"owner, and people who have written or acted there. Email addresses are checked without a " +
+		"person lookup. What a caller is told is also held to what they may read: terms and unread entries " +
+		"of an issue they may not read are left out, and a finding " +
 		"that names the document of such an issue no longer names that document or its issue, and says that " +
 		"a document the caller may not read is the cause. The refuses_approval field " +
 		"is true only if the document is in scope and has a finding. Dispatch checks the document even if no " +

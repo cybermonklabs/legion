@@ -852,3 +852,57 @@ test("a classifier that fails leaves the refused turn reported with no code, and
     "legion: the host could not class a refused turn; it is reported with no code",
   ]);
 });
+
+function carriedSource(): {
+  readonly card: (id: string) => void;
+  readonly take: () => string | undefined;
+  readonly takes: () => number;
+} {
+  let held: string | undefined;
+  let takes = 0;
+  return {
+    card: (id) => {
+      held = id;
+    },
+    take: () => {
+      takes += 1;
+      const taken = held;
+      held = undefined;
+      return taken;
+    },
+    takes: () => takes,
+  };
+}
+
+test("a refused unprompted turn that carried a card reports carried, after the steps Oh My Pi went on from", async () => {
+  const source = carriedSource();
+  const { report, runStarted, posted } = rig({ carried: source.take });
+
+  runStarted(SESSION);
+  source.card("outbox:42");
+  await report(SESSION, step);
+  runStarted(SESSION);
+  await report(SESSION, step);
+  runStarted(SESSION);
+  await report(SESSION, refusedWith(429));
+
+  expect(posted).toHaveLength(1);
+  expect(posted[0]).toMatchObject({ outcome: "refused", unprompted: true, carried: "outbox:42" });
+  expect(source.takes()).toBe(1);
+});
+
+test("a prompted turn reports no carried delivery, and the next settled turn reports none", async () => {
+  const source = carriedSource();
+  const { report, inputArrived, runStarted, posted } = rig({ carried: source.take });
+
+  inputArrived(SESSION, { text: "Continue the task.", source: "rpc" });
+  runStarted(SESSION);
+  source.card("outbox:42");
+  await report(SESSION, refusedWith(503));
+  runStarted(SESSION);
+  await report(SESSION, refusedWith(503));
+
+  expect(posted).toHaveLength(2);
+  for (const body of posted) expect(body).not.toHaveProperty("carried");
+  expect(posted[1]).toMatchObject({ unprompted: true });
+});

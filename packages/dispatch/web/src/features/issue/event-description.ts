@@ -82,6 +82,8 @@ const CHECK_CI_CASE_WORDS: Readonly<
   github_unreadable: "GitHub did not answer",
   read_failed: "a read of CI did not answer",
   not_started: "the read of CI had not started",
+  ambiguous:
+    "the CI runs of its name are of two or more workflow files, or stand in one suite where no recorded attempt tells them apart",
 };
 
 export function checkStateSentence(payload: CheckStateChangedEventPayload): string {
@@ -123,8 +125,9 @@ export function pullRequestCloseLine(
   ];
 }
 
-export function noRoleRecorder(actorKind: string, issue: string): string {
-  return `${actorKind === "user" ? "a person" : "a session"} with no role of ${issue}`;
+export function noRoleRecorder(actorKind: string, issue: string | undefined): string {
+  const recorder = actorKind === "user" ? "a person" : "a session";
+  return `${recorder} with no role${issue ? ` of ${issue}` : ""}`;
 }
 
 function deliveryReceipt(
@@ -354,7 +357,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       const { issue, role } = event.payload;
       const outcome = `Check ${event.payload.check_block_id} ${event.payload.verdict === "pass" ? "passed" : "failed"} at ${event.payload.commit_sha}`;
       if (role !== "") {
-        return `${outcome}, recorded by ${role}${issue === event.payload.check_issue ? "" : ` on ${issue}`}`;
+        return `${outcome}, recorded by ${role}${issue && issue !== event.payload.check_issue ? ` on ${issue}` : ""}`;
       }
       return `${outcome}, recorded by ${noRoleRecorder(event.actor.kind, issue)}`;
     }

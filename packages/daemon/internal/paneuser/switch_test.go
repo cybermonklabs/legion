@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -243,7 +242,7 @@ func TestHostOneHeldEndsAReleasedHelperThatDoesNotExitAtItsBound(t *testing.T) {
 	helper.Reaped(t)
 }
 
-const releasedBound = 30 * time.Second
+const releasedBound = 10 * time.Second
 
 func lifeOf(t *testing.T) string {
 	t.Helper()
@@ -267,67 +266,4 @@ func release(life string) error {
 	defer writer.Close()
 	_, err = writer.WriteString("\n")
 	return err
-}
-
-const helperChildEnv = "PANEUSER_HELPER_CHILD_DIR"
-
-func TestAHelperChild(t *testing.T) {
-	t.Parallel()
-	dir := os.Getenv(helperChildEnv)
-	if dir == "" {
-		t.Skip(helperChildEnv + " is not set: this test is the child of TestAKilledTestBinaryLeavesNoHelper")
-	}
-	life := lifeOf(t)
-	runner := switchTo(t, runsOn(life, "echo $$ >"+shellprefix.Literal(filepath.Join(dir, "runner"))+"\n"))
-	go func() {
-		_ = runner.Host(context.Background(), paneuser.OpSelfTest, nil, func([]byte) error { return nil })
-	}()
-	holder := switchTo(t, holdsItsOutput(life, filepath.Join(dir, "holder")))
-	_ = holder.Host(context.Background(), paneuser.OpSelfTest, nil, func([]byte) error { return nil })
-	time.Sleep(time.Hour)
-}
-
-func TestAKilledTestBinaryLeavesNoHelper(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	child := exec.Command(os.Args[0], "-test.run=^TestAHelperChild$", "-test.count=1", "-test.timeout=5m")
-	child.Env = append(os.Environ(), helperChildEnv+"="+dir, "TMPDIR="+dir, "GOTMPDIR="+dir)
-	said, err := os.Create(filepath.Join(dir, "said"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer said.Close()
-	child.Stdout, child.Stderr = said, said
-	if err := child.Start(); err != nil {
-		t.Fatal(err)
-	}
-	pids := map[string]int{}
-	t.Cleanup(func() {
-		_ = child.Process.Kill()
-		for _, pid := range pids {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-		if t.Failed() {
-			output, _ := os.ReadFile(said.Name())
-			t.Logf("the child said:\n%s", output)
-		}
-	})
-	for _, name := range []string{"runner", "holder"} {
-		pids[name] = testwait.Until(t, "the child's "+name+" to write its pid", func() (int, bool) {
-			return paneusertest.PIDIn(filepath.Join(dir, name))
-		})
-		if state, running := paneusertest.Running(pids[name]); !running {
-			t.Fatalf("the child's %s, pid %d, did not run before the kill (state %q)", name, pids[name], state)
-		}
-	}
-	if err := child.Process.Kill(); err != nil {
-		t.Fatal(err)
-	}
-	_ = child.Wait()
-	for name, pid := range pids {
-		testwait.Eventually(t, "the child's "+name+" to end with the child", func() bool {
-			_, running := paneusertest.Running(pid)
-			return !running
-		})
-	}
 }

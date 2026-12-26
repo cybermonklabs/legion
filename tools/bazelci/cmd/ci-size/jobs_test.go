@@ -65,10 +65,6 @@ const legs11 = "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]"
 const legs12 = "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]"
 const include11 = `[{"leg":1},{"leg":2},{"leg":3},{"leg":4},{"leg":5},{"leg":6},{"leg":7},{"leg":8},{"leg":9},{"leg":10},{"leg":11}]`
 
-// TestMatrixPositions crosses each position of a calling job's matrix (an axis, include, exclude,
-// and a value nested in an axis's, include's or exclude's entry) with a literal, an expression
-// that resolves on the event, and one that does not (vars). Each row's count is GitHub's, or
-// UNRESOLVED; none is smaller.
 func TestMatrixPositions(t *testing.T) {
 	rows := []struct {
 		name   string

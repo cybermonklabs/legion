@@ -7,6 +7,7 @@ import (
 )
 
 func TestStartsNowAndHoldersOfAreTheReplaysSeam(t *testing.T) {
+	t.Parallel()
 	var (
 		startsNow func(Issue) bool                  = Issue.StartsNow
 		holdersOf func([]Issue, []Slot) SlotHolders = HoldersOf

@@ -40,7 +40,7 @@ func readProviderKeyNames(dir string) ([]string, error) {
 	return names, nil
 }
 
-func everyPaneCarries(environ []string, account paneuser.Account, dispatchConfigured bool) map[string]bool {
+func everyPaneCarries(environ []string, account paneuser.Account, dispatchConfigured, broker bool) map[string]bool {
 	carries := map[string]bool{}
 	for name := range PaneUserEnvironment(environ, account) {
 		carries[name] = true
@@ -52,11 +52,19 @@ func everyPaneCarries(environ []string, account paneuser.Account, dispatchConfig
 		delete(carries, "DISPATCH_URL")
 		delete(carries, "DISPATCH_TOKEN_FILE")
 	}
+	if broker {
+		for _, name := range paneBrokerNames {
+			carries[name] = true
+		}
+	}
 	return carries
 }
 
-func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[string]string, providerKeys []string, dispatchConfigured bool) error {
-	carries := everyPaneCarries(environ, account, dispatchConfigured)
+// run as, the zero Account being no pane user. broker is dispatch_token_broker.
+// runtime sets on a tree or controller pane itself, under dispatch_token_broker the broker
+// variables it sets on each Oh My Pi pane, and under a pane user the three of that
+func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[string]string, providerKeys []string, dispatchConfigured, broker bool) error {
+	carries := everyPaneCarries(environ, account, dispatchConfigured, broker)
 	carried := func(name string) bool { return carries[name] || sudoSets(name, account) }
 	for _, name := range providerKeys {
 		switch why := runtime.PaneVariableRefusal(name, ""); {
@@ -76,9 +84,9 @@ func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[
 		switch {
 		case !runtime.IsEnvName(name):
 			return fmt.Errorf("tmux runtime: pane variable %q is not an environment variable name", name)
-		case why != "" && theRuntimeSets(name, account):
+		case why != "" && theRuntimeSets(name, account, broker):
 			return fmt.Errorf("tmux runtime: pane variable %s: %s", name, why)
-		case theRuntimeSets(name, account):
+		case theRuntimeSets(name, account, broker):
 			return fmt.Errorf("tmux runtime: pane variable %s is one the runtime sets on every pane itself", name)
 		case launcherOwned[name]:
 			return fmt.Errorf("tmux runtime: pane variable %s is one only a pod's launcher sets, which no pane is told", name)
@@ -98,8 +106,8 @@ func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[
 	return nil
 }
 
-func theRuntimeSets(name string, account paneuser.Account) bool {
-	if runtimeOwned[name] || controllerOwned[name] || sudoSets(name, account) {
+func theRuntimeSets(name string, account paneuser.Account, broker bool) bool {
+	if runtimeOwned[name] || controllerOwned[name] || sudoSets(name, account) || (broker && slices.Contains(paneBrokerNames, name)) {
 		return true
 	}
 	return account != (paneuser.Account{}) && slices.Contains(paneUserAccountNames, name)

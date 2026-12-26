@@ -1,12 +1,5 @@
 //go:build multiprocess
 
-// The authentication-time series on real envoy-dispatch processes built from this tree. One process
-// signs people in with the dev sign-in and checks broker tokens at a real broker, the broker's own
-// handlers on
-// Postgres (ciphertest.NewRig), which skips without BROKER_TEST_DATABASE_URL; the other names its
-// people by header identity. Each row reads the process's GET /metrics before and after what it
-// sends, so the requests a row's setup sends are counted apart from the one it times.
-
 package main
 
 import (
@@ -36,21 +29,15 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// authSeriesMetric is the series read from /metrics, by the name /metrics serves it under.
 const authSeriesMetric = "envoy_dispatch_auth_duration_seconds"
 
-// authSeriesBounds are the bucket bounds the histogram must carry, as /metrics writes them.
 var authSeriesBounds = []string{"0.0025", "0.005", "0.01", "0.025"}
 
-// authSeriesRead is one read of a process's GET /metrics: the series' count under each credential
-// label, and the series' lines as the process wrote them, for the test's log.
 type authSeriesRead struct {
 	counts map[string]int64
 	lines  []string
 }
 
-// readAuthSeries reads process's GET /metrics, under the Host the dev sign-in server answers
-// (revokeSend), which a header server answers too.
 func readAuthSeries(t *testing.T, process *dispatchProcess) authSeriesRead {
 	t.Helper()
 	answer, err := revokeSend(process, http.MethodGet, "/metrics", "", nil)
@@ -78,8 +65,6 @@ func readAuthSeries(t *testing.T, process *dispatchProcess) authSeriesRead {
 	return read
 }
 
-// requireAuthSeriesMoved runs act and fails unless the series on process moved by want under
-// each credential label, and by nothing under any other: what names the act.
 func requireAuthSeriesMoved(t *testing.T, process *dispatchProcess, what string, want map[string]int64, act func()) {
 	t.Helper()
 	before := readAuthSeries(t, process)
@@ -96,7 +81,6 @@ func requireAuthSeriesMoved(t *testing.T, process *dispatchProcess, what string,
 	}
 }
 
-// requireAuthSeriesStatus is a request on process that must be answered status, for an act.
 func requireAuthSeriesStatus(t *testing.T, process *dispatchProcess, method, path string, header http.Header, status int) {
 	t.Helper()
 	answer, err := revokeSend(process, method, path, "", header)
@@ -108,8 +92,6 @@ func requireAuthSeriesStatus(t *testing.T, process *dispatchProcess, method, pat
 	}
 }
 
-// requireAuthSeriesBuckets fails unless each label the series holds on process carries a bucket of
-// each bound in authSeriesBounds, and logs the series' lines it read.
 func requireAuthSeriesBuckets(t *testing.T, process *dispatchProcess, name string) {
 	t.Helper()
 	read := readAuthSeries(t, process)
@@ -127,8 +109,6 @@ func requireAuthSeriesBuckets(t *testing.T, process *dispatchProcess, name strin
 	}
 }
 
-// authSeriesGitHub starts a fake GitHub API answering installation lookup, token mint and a pull
-// request read, so the dev sign-in server's GitHub proxy answers 200 to a signed-in caller.
 func authSeriesGitHub(t *testing.T) *httptest.Server {
 	t.Helper()
 	const token = "ghs_auth_series_77"
@@ -153,20 +133,6 @@ func authSeriesGitHub(t *testing.T) *httptest.Server {
 	return githubtest.Serve(t, githubtest.Spec{Handle: mux.ServeHTTP})
 }
 
-// Two envoy-dispatch processes, each on a database of its own. On the dev sign-in server, whose
-// broker is the rig and whose GitHub proxy talks to authSeriesGitHub: a request with a sign-in
-// cookie, a personal token, a broker-issued token, the shared token, and none, each GET
-// /api/v1/whoami, each counts 1 under its label and nothing under any other; GET /auth/whoami and
-// a GitHub proxy read with the sign-in cookie each count 1 under cookie; a live socket and a
-// document socket opened with the cookie each count 1 under cookie as they upgrade; and the
-// probes, the dev sign-in and GET /api/v1, which resolve no caller and run no access gate, count
-// nothing. On the header server a request with header identity and one with none each count 1.
-// Every label either process holds then carries the buckets 0.0025, 0.005, 0.01 and 0.025, and the
-// test logs the series' lines each process served.
-//
-// Its negative control is DISPATCH_AUTH_SERIES_TEST_BINARY in the test's environment, naming an
-// envoy-dispatch built from the base: both processes run that build, whose GET /metrics holds no
-// such series, and every row that expects a count fails.
 func TestEachCredentialKindIsTimedOnceInTheServersMetrics(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)

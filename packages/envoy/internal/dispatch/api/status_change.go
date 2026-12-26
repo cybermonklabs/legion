@@ -3,10 +3,8 @@ package api
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -143,7 +141,7 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		err = plan.conflict
 	}
 	if err == nil && change.dryRun {
-		WriteJSON(w, http.StatusOK, plan.dryRunAnswer())
+		s.writeStatusChangeAnswer(w, r, plan.dryRunAnswer())
 		return
 	}
 	var ran []statusChangeEntry
@@ -480,7 +478,7 @@ func (run *statusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran [
 		s.writeStatusChangeRefusal(w, r, err, changed)
 		return
 	}
-	WriteJSON(w, http.StatusOK, statusChangeAnswer{Issue: issue, Changed: changed})
+	s.writeStatusChangeAnswer(w, r, statusChangeAnswer{Issue: issue, Changed: changed})
 }
 
 func (run *statusChangeRun) namedIssue() (model.Issue, error) {
@@ -519,8 +517,12 @@ type statusChangeMove struct {
 }
 
 func (move statusChangeMove) line(named string) string {
+	key := issueBelowForComment(legionProjectOf(named), move.Key)
 	if move.Option == optionUnlinkChildren {
-		return fmt.Sprintf("- %s removed from %s (`%s`)", move.Key, named, move.Option)
+		return fmt.Sprintf("- %s removed from %s (`%s`)", key, named, move.Option)
+	}
+	if key != move.Key {
+		return fmt.Sprintf("- %s moved (`%s`)", key, move.Option)
 	}
 	return fmt.Sprintf("- %s moved from `%s` to `%s` (`%s`)", move.Key, move.From, move.To, move.Option)
 }
@@ -529,9 +531,9 @@ func movesLeftOutLine(count int) string {
 	return fmt.Sprintf("- and %d more, each with a comment of its own", count)
 }
 
-func (run *statusChangeRun) because(options ...string) string {
+func (run *statusChangeRun) because(named string, options ...string) string {
 	return fmt.Sprintf("because %s's status change of %s passed `%s`. %s",
-		run.callerName, run.key, strings.Join(options, "` and `"), statusChangeRuleSentence)
+		run.callerName, named, strings.Join(options, "` and `"), statusChangeRuleSentence)
 }
 
 func (run *statusChangeRun) namedComment() string {
@@ -567,7 +569,7 @@ func (run *statusChangeRun) namedComment() string {
 	if left > 0 {
 		lines.WriteString("\n" + movesLeftOutLine(left))
 	}
-	return "Dispatch changed the issues below, " + run.because(options...) + "\n" + lines.String()
+	return "Dispatch changed the issues below, " + run.because(run.key, options...) + "\n" + lines.String()
 }
 
 func (run *statusChangeRun) finish(issue model.Issue) error {
@@ -629,8 +631,9 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 		return call
 	}
 	call.comment = &issueComment{author: parentStatusRuleActor}
-	named, status := run.key, run.change.status
-	because := run.because(step.option)
+	named := issueBelowForComment(legionProjectOf(step.key), run.key)
+	status := run.change.status
+	because := run.because(named, step.option)
 	call.step.moved = func(before model.Issue) statusChangeMove {
 		move := statusChangeMove{Key: step.key, Option: step.option}
 		if !step.reparent {
@@ -682,39 +685,4 @@ func claimedSessionName(id string) string {
 		return "a session"
 	}
 	return "`" + quoted + "`"
-}
-
-// It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other
-func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []statusChangeEntry) {
-	if changed == nil {
-		changed = []statusChangeEntry{}
-	}
-	var conflict *parentStatusConflict
-	if errors.As(err, &conflict) {
-		code, status := refusalPair(r, apicode.ParentStatusConflict)
-		body := conflict.body(code)
-		WriteJSON(w, status, statusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed})
-		return
-	}
-	refused := &errorAnswer{outer: w, header: http.Header{}, status: http.StatusOK}
-	s.writeAuthenticationError(refused, r, err)
-	var body errorBody
-	if decodeErr := json.Unmarshal(refused.body.Bytes(), &body); decodeErr != nil {
-		s.writeStatusChangeRefusal(w, r, fmt.Errorf("read the refusal of a status change: %w", decodeErr), changed)
-		return
-	}
-	maps.Copy(w.Header(), refused.header)
-	WriteJSON(w, refused.status, statusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
-}
-
-// refuseStatusChangeKey is the route's keyedRoute.refuse: a refusal the request-key layer decides
-func (s *server) refuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
-	var point statusChangeRecovery
-	if recovery != nil {
-		if decodeErr := json.Unmarshal(recovery, &point); decodeErr != nil {
-			s.writeStatusChangeRefusal(w, r, fmt.Errorf("read the recovery point of a status change: %w", decodeErr), nil)
-			return
-		}
-	}
-	s.writeStatusChangeRefusal(w, r, err, point.Changed)
 }

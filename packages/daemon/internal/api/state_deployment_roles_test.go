@@ -174,7 +174,7 @@ func TestAnOlderCallerSeesATaskPendingAtStepAsAtImplementing(t *testing.T) {
 	}
 }
 
-func TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment(t *testing.T) {
+func TestAnOlderCallerIsServedNoWorkerOfARoleOfThePlan(t *testing.T) {
 	t.Parallel()
 	state := populatedState(t)
 	if _, held := state.Issues["LEGION-241"].Workers["checker"]; !held {

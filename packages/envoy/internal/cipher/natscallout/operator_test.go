@@ -30,18 +30,16 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func startReplica(t *testing.T, cluster *testnats.Cluster, keys testnats.CalloutKeys, services []config.NATSService, deps Deps, decide DecideFunc) *Service {
+func startReplica(t *testing.T, urls []string, withoutInterest func(string) []string, keys testnats.CalloutKeys, deps Deps, decide DecideFunc) {
 	t.Helper()
-	urls := cluster.URLs()
 	settings := serviceSettings(t, urls[0], keys)
 	settings.URLs = urls
-	settings.Services = services
-	service := startServiceWith(t, settings, deps, decide)
+	settings.Services = holdServices
+	startServiceWith(t, settings, deps, decide)
 	testwait.Until(t, "every running member to hold interest in "+authSubject, func() ([]string, bool) {
-		without := cluster.WithoutInterest(authSubject)
+		without := withoutInterest(authSubject)
 		return without, len(without) == 0
 	})
-	return service
 }
 
 func readUnsignedToken(_ context.Context, raw string) (identity.Caller, error) {
@@ -163,22 +161,35 @@ func requireOperatorDecision(t *testing.T, d decided, phase natsgrant.OperatorPh
 
 var operatorName = "operator/" + operatorAccount
 
+type operatorAdmission struct {
+	urls      []string
+	url       string
+	decisions *decisionLog
+	registry  *metrics.Registry
+	listens   atomic.Int64
+}
+
 type operatorRig struct {
+	*operatorAdmission
 	cluster   *testnats.Cluster
-	keys      testnats.CalloutKeys
 	adminSeed string
 	signer    holdSigner
 	hold      *holdStub
 	gen       uint64
-	decisions *decisionLog
-	registry  *metrics.Registry
-	service   *Service
-	listens   atomic.Int64
 }
 
 func newOperatorRig(t *testing.T, read func(context.Context) (natshold.Reading, bool, error), sessions ...*session) *operatorRig {
 	t.Helper()
-	return newOperatorRigSigned(t, read, newHoldSigner(t), sessions...)
+	keys := testnats.NewCalloutKeys(t)
+	adminSeed, adminKey := testnats.User(t)
+	cluster := startCalloutCluster(t, keys, adminKey)
+	signer := newHoldSigner(t)
+	hold := &holdStub{}
+	if read == nil {
+		read = hold.read
+	}
+	admission := startOperatorAdmission(t, cluster.URLs(), cluster.WithoutInterest, keys, read, signer, sessions...)
+	return &operatorRig{operatorAdmission: admission, cluster: cluster, adminSeed: adminSeed, signer: signer, hold: hold}
 }
 
 func (r *operatorRig) setPhase(t *testing.T, phase natsgrant.OperatorPhase) {
@@ -187,9 +198,9 @@ func (r *operatorRig) setPhase(t *testing.T, phase natsgrant.OperatorPhase) {
 	r.hold.set(rowOf(r.signer.reading(t, r.gen, phase, "hold-1")))
 }
 
-func (r *operatorRig) listen() error {
-	member := r.cluster.Servers[int(r.listens.Add(1))%len(r.cluster.Servers)]
-	nc, err := nats.Connect(member.URL(), nats.UserInfo(natscred.ServiceUser, unsignedServiceToken(listenerAccount, time.Hour)),
+func (r *operatorAdmission) listen() error {
+	member := r.urls[int(r.listens.Add(1))%len(r.urls)]
+	nc, err := nats.Connect(member, nats.UserInfo(natscred.ServiceUser, unsignedServiceToken(listenerAccount, time.Hour)),
 		nats.NoReconnect(), nats.Timeout(5*time.Second))
 	if err == nil {
 		nc.Close()
@@ -202,10 +213,10 @@ func (r *operatorRig) admin(t *testing.T) (*nats.Conn, nats.JetStreamContext) {
 	nc, err := testnats.ConnectSeed(t, r.cluster.URL(), r.adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
-	js, err := nc.JetStream(nats.MaxWait(30 * time.Second))
+	js, err := nc.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "JetStream to answer the admin", func() bool {
-		_, err := js.AccountInfo()
+		_, err := js.AccountInfo(nats.MaxWait(pollAsk))
 		return err == nil
 	})
 	return nc, js
@@ -305,9 +316,9 @@ type operatorConn struct {
 	disconnected, reconnected chan struct{}
 }
 
-func (r *operatorRig) connectOperator(t *testing.T, reader natscred.TokenReader) *operatorConn {
+func (r *operatorAdmission) connectOperator(t *testing.T, reader natscred.TokenReader) *operatorConn {
 	t.Helper()
-	return connectService(t, r.cluster.URL(), reader, natsgrant.OperatorInbox)
+	return connectService(t, r.url, reader, natsgrant.OperatorInbox)
 }
 
 func connectService(t *testing.T, url string, reader natscred.TokenReader, inbox string) *operatorConn {
@@ -371,6 +382,11 @@ type apiAnswer struct {
 }
 
 const answerWait = 30 * time.Second
+
+// pollAsk bounds one ask of a poll sent through the admin's context, whose other requests wait to
+// the test's deadline: a member that cannot answer yet answers nothing, so the ask ends here and
+// the poll asks again.
+const pollAsk = 5 * time.Second
 
 func requestAnswer(t *testing.T, nc *nats.Conn, subject string, body any) (apiAnswer, error) {
 	t.Helper()
@@ -588,18 +604,12 @@ func startCalloutCluster(t *testing.T, keys testnats.CalloutKeys, adminKey strin
 	return cluster
 }
 
-func newOperatorRigSigned(t *testing.T, read func(context.Context) (natshold.Reading, bool, error), signer holdSigner, sessions ...*session) *operatorRig {
+func startOperatorAdmission(t *testing.T, urls []string, withoutInterest func(string) []string, keys testnats.CalloutKeys, read func(context.Context) (natshold.Reading, bool, error), signer holdSigner, sessions ...*session) *operatorAdmission {
 	t.Helper()
-	keys := testnats.NewCalloutKeys(t)
-	adminSeed, adminKey := testnats.User(t)
-	r := &operatorRig{keys: keys, adminSeed: adminSeed, signer: signer, hold: &holdStub{}, decisions: newDecisionLog(), registry: metrics.New()}
-	r.cluster = startCalloutCluster(t, keys, adminKey)
-	if read == nil {
-		read = r.hold.read
-	}
+	r := &operatorAdmission{urls: urls, url: strings.Join(urls, ","), decisions: newDecisionLog(), registry: metrics.New()}
 	metrics := NewMetrics(r.registry)
 	deps := Deps{Introspect: introspector(sessions...), ServiceToken: readUnsignedToken, Metrics: metrics,
 		Hold: NewHoldView(read, signer.HoldKeys, nil, metrics)}
-	r.service = startReplica(t, r.cluster, keys, holdServices, deps, r.decisions.wrap(Decide))
+	startReplica(t, urls, withoutInterest, keys, deps, r.decisions.wrap(Decide))
 	return r
 }

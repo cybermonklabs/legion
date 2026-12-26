@@ -57,6 +57,9 @@
     "ref": {
       "type": "string"
     },
+    "repo": {
+      "type": "string"
+    },
     "results": {
       "items": {
         "$ref": "#/components/schemas/CheckResult"

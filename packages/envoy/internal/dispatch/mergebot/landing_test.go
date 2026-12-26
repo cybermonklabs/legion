@@ -376,6 +376,11 @@ func newLandingRig(t *testing.T, layers ...int) (*stagingRig, *landingGitHub) {
 		r.b.Stacks = mergebot.Stacks{stagingRepo: true}
 		r.recordGroup(t)
 	}
+	return passedLanding(t, r, stacks...)
+}
+
+func passedLanding(t *testing.T, r *stagingRig, stacks ...[]int) (*stagingRig, *landingGitHub) {
+	t.Helper()
 	g := wireLandingGitHub(r, stacks...)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
 	lease := r.b.WindowLease

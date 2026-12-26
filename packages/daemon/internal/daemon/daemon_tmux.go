@@ -243,6 +243,7 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		NatsURLs:                cfg.NatsURLs,
 		DispatchURL:             cfg.DispatchURL,
 		DispatchTokenFile:       dispatchTokenFile,
+		DispatchTokenBroker:     cfg.DispatchTokenBroker,
 		Launchers:               launchers,
 		StopGrace:               cfg.WorkerStopTimeout,
 		ProbeInterval:           cfg.ProbeInterval,

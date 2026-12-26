@@ -23,6 +23,7 @@ func delegationShapeAnswer(jkt string) map[string]any {
 		"exp":           time.Now().Add(10 * time.Minute).Unix(),
 		"client_id":     ciphertoken.ExchangeClientID,
 		"jkt":           jkt,
+		"valid_for":     8,
 	}
 }
 
@@ -129,7 +130,7 @@ func TestDelegationTokenShape(t *testing.T) {
 				token := "delegation-shape-" + profile.name
 				rig.broker.SaysRaw(token, delegationShapeJSON(t, answerFor(profile.name)))
 				got, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
-				requireDelegationShapeCaller(t, got, profile.want, err)
+				requireDelegationShapeCaller(t, got, verifiedCaller(profile.want, caller.jkt), err)
 				got, _, err = rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
 				requireDelegationShapeCaller(t, got, profile.want, err)
 			})
@@ -140,7 +141,7 @@ func TestDelegationTokenShape(t *testing.T) {
 			const token = "delegation-shape-no-oauth-scope"
 			rig.broker.SaysRaw(token, delegationShapeJSON(t, answer))
 			got, err := decides(t, rig, caller, token)
-			requireDelegationShapeCaller(t, got, person, err)
+			requireDelegationShapeCaller(t, got, verifiedCaller(person, caller.jkt), err)
 		})
 
 		rows := []struct {
@@ -251,14 +252,16 @@ func TestDelegationTokenShape(t *testing.T) {
 			}{
 				{name: "named_person", answer: named, want: ciphertoken.Caller{Session: "ses_a1b2c3", Person: "ada@example.com", Projects: []string{"ACME"}, ProjectScope: "named"}},
 				{name: "named_service", answer: jobToken(caller.jkt, time.Hour, "named", "ACME"), want: ciphertoken.Caller{Session: "ses_job", Service: jobService, Projects: []string{"ACME"}, ProjectScope: "named"}},
-				{name: "person_machine_trade", answer: machinePerson, want: ciphertoken.Caller{Session: "ses_a1b2c3", Person: "ada@example.com", ProjectScope: "person", Approve: true}},
+				{name: "person_machine_trade", answer: machinePerson, want: ciphertoken.Caller{Session: "ses_a1b2c3", Person: "ada@example.com", ProjectScope: "person", Approve: true,
+					BoxMachine: "example-machine@example.iam.gserviceaccount.com"}},
 			} {
 				t.Run(row.name, func(t *testing.T) {
 					token := "delegation-ordinary-control-" + row.name
 					rig.broker.Says(token, row.answer)
 					got, err := decides(t, rig, caller, token)
-					if err != nil || !reflect.DeepEqual(got, row.want) {
-						t.Errorf("ordinary caller = %+v, %v; want %+v, nil", got, err, row.want)
+					want := verifiedCaller(row.want, caller.jkt)
+					if err != nil || !reflect.DeepEqual(got, want) {
+						t.Errorf("ordinary caller = %+v, %v; want %+v, nil", got, err, want)
 					}
 				})
 			}
@@ -290,6 +293,7 @@ func TestDelegationTokenShape(t *testing.T) {
 			const token = "delegation-cache-expiry"
 			answer := delegationShapeAnswer(caller.jkt)
 			answer["exp"] = rig.clock.now().Add(2 * time.Second).Unix()
+			answer["valid_for"] = 1
 			rig.broker.SaysRaw(token, delegationShapeJSON(t, answer))
 			if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
 				t.Fatalf("the unexpired control was refused: %v", err)
