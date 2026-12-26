@@ -155,10 +155,16 @@ func TestAPassThatSaysNothingShowsNoIssueFigureAtAll(t *testing.T) {
 // A claim is computed from the payload it describes, never alongside it: a claim that reads
 // finished over a Done card with no numbers tells a reader the figure is answered when the page
 // shows nothing, which is the empty answer this page exists to replace.
+// It constructs the empty-Done case rather than discovering it. An earlier form skipped when the
+// answer carried a Done payload, so a change to what Done carries would have made this test
+// report success without checking anything: a skip is a green line in the log.
 func TestNoClaimSaysFinishedOverAnEmptyDonePayload(t *testing.T) {
 	answer := readWith(t, &Reader{}, current())
+	// With no merge source the Done card cannot be answered, so dropDone takes it away. Where a
+	// later change leaves a payload here, this test fails rather than quietly stopping testing.
 	if answer.Done != nil {
-		t.Skip("the Done card carries numbers; this test is about the claim over an empty one")
+		t.Fatalf("done = %+v: this test could not build the state it describes, an answer whose Done card carries no numbers",
+			answer.Done)
 	}
 	for name, claim := range map[string]Coverage{
 		"finished": answer.Claims.Finished, "merged": answer.Claims.Merged,

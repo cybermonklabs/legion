@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -233,5 +234,63 @@ func TestAFailedAttemptNeverMarksAnotherProcessesPass(t *testing.T) {
 	}
 	if !marked.Behind || marked.Reason == "" {
 		t.Errorf("a failure of the published pass left %+v, want it behind with its reason", marked)
+	}
+}
+
+// headsOf answers the pull request heads a test gives it, by issue, as delivery's read does.
+type headsOf map[string][]delivery.AttributedHead
+
+func (h headsOf) HeadsAttributedTo(_ context.Context, _ store.Queryer, issue string,
+	_ delivery.HeadAnswers, _ *delivery.ProposedHeadBasis, _ *[2]string) ([]delivery.AttributedHead, error) {
+	return h[issue], nil
+}
+
+// TestOneOpenPullLinkedToTwoIssuesIsCountedOnce is finding 8, executed through Open.Open rather
+// than through a copy of its loop. The owner's read answers the pulls attributed to an issue and
+// those linked to it from elsewhere, so a pull linked to two selected issues comes back for
+// both: a seen set held per issue counted it twice and let the second issue overwrite the
+// association its reason keeps.
+func TestOneOpenPullLinkedToTwoIssuesIsCountedOnce(t *testing.T) {
+	seed := openSeeded(t)
+	ctx := context.Background()
+	project := seed.project(t, "DUP")
+	first := seed.issue(t, project, "DUP-1", "open")
+	second := seed.issue(t, project, "DUP-2", "open")
+	if _, err := seed.tables.fill(ctx, time.Now().UTC()); err != nil {
+		t.Fatalf("fill: %v", err)
+	}
+	shared := delivery.AttributedHead{Repo: "acme/widgets", Number: 7, Open: true}
+	// The same pull request as the other issue's row spells its repository.
+	alsoShared := delivery.AttributedHead{Repo: "ACME/Widgets", Number: 7, Open: true}
+	own := delivery.AttributedHead{Repo: "acme/widgets", Number: 9, Open: true}
+	merged := delivery.AttributedHead{Repo: "acme/widgets", Number: 11}
+	reader := &Open{
+		Pool:   seed.database.Pool,
+		Tables: seed.tables,
+		Source: headsOf{first: {shared, own, merged}, second: {alsoShared}},
+	}
+	to := time.Now().UTC().Add(time.Hour)
+	open, err := reader.Open(ctx, Selection{Project: project, To: to, Checkpoint: to.Add(-24 * time.Hour),
+		Reads: Access{All: true}})
+	if err != nil {
+		t.Fatalf("read the open pull requests: %v", err)
+	}
+	if open.Total != 2 {
+		t.Errorf("total = %d, want the two distinct open pull requests: #7 is linked to both issues", open.Total)
+	}
+	rows := 0
+	for _, group := range open.Groups {
+		rows += len(group.Rows)
+	}
+	if rows != open.Total {
+		t.Errorf("the groups hold %d rows over a total of %d: each open pull lands in exactly one", rows, open.Total)
+	}
+	// The pull request that is not open is not counted, so the total is not two by accident.
+	for _, group := range open.Groups {
+		for _, row := range group.Rows {
+			if row.Number == 11 {
+				t.Error("a pull request that is not open was counted")
+			}
+		}
 	}
 }

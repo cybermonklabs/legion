@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -75,6 +76,12 @@ func (o *Open) Open(ctx context.Context, selection Selection) (NotMerged, error)
 	total := 0
 	// Every open pull request of the selection, so delivery answers them in one read rather than
 	// one read per issue.
+	// One pull request is counted once over the whole selection, not once per issue it is
+	// linked to. The owner's read answers the pulls attributed to an issue and the ones linked
+	// to it from elsewhere, so a pull linked to two selected issues comes back twice; a seen set
+	// held per issue would count it twice and let the last issue overwrite its association.
+	// The key is the canonical repository and number, because a repository's name differs only
+	// in case between two rows of the same pull request.
 	var refs []delivery.PullRequestRef
 	byIssue := map[delivery.PullRequestRef]string{}
 	for _, key := range keys {
@@ -82,17 +89,16 @@ func (o *Open) Open(ctx context.Context, selection Selection) (NotMerged, error)
 		if err != nil {
 			return NotMerged{}, fmt.Errorf("read the pull request heads of %s: %w", key, err)
 		}
-		seen := map[string]bool{}
 		for _, head := range heads {
 			if !head.Open {
 				continue
 			}
-			at := fmt.Sprintf("%s#%d", head.Repo, head.Number)
-			if seen[at] {
+			ref := delivery.PullRequestRef{Repo: strings.ToLower(head.Repo), Number: head.Number}
+			if _, counted := byIssue[ref]; counted {
+				// Already counted under the first issue of the selection that names it, which is
+				// the association its reason keeps: the issue that waits on it.
 				continue
 			}
-			seen[at] = true
-			ref := delivery.PullRequestRef{Repo: head.Repo, Number: head.Number}
 			refs = append(refs, ref)
 			byIssue[ref] = key
 			total++
