@@ -26,6 +26,33 @@ describe("requestKey", () => {
     );
   });
 
+  test("a value's case is part of the key", () => {
+    expect(requestKey("GET", `${origin}/api/v1/issues?state=open`)).not.toBe(
+      requestKey("GET", `${origin}/api/v1/issues?state=OPEN`)
+    );
+  });
+
+  test("two encodings of one name compare equal but keep their sent order and text", () => {
+    const plain = requestKey("GET", `${origin}/api/v1/issues?state=open&state=answered`);
+    const encoded = requestKey("GET", `${origin}/api/v1/issues?state=open&%73tate=answered`);
+    const reversed = requestKey("GET", `${origin}/api/v1/issues?%73tate=answered&state=open`);
+    expect(encoded).not.toBe(plain);
+    expect(encoded).not.toBe(reversed);
+    expect(requestKey("GET", `${origin}/api/v1/issues?b=2&a=1`)).toBe(
+      requestKey("GET", `${origin}/api/v1/issues?a=1&b=2`)
+    );
+  });
+
+  test("a case-only change in a listed value still fails the row", () => {
+    const listed = knownMisses({
+      project: "stub",
+      request: "GET /api/v1/issues?state=open",
+      row: "the list draws",
+    });
+    const upper = { method: "GET", url: `${origin}/api/v1/issues?state=OPEN` };
+    expect(unknownMisses([upper], listed, "stub", "the list draws")).toEqual([upper]);
+  });
+
   test("a write's body enters the key as its SHA-256, so the key holds no body text", () => {
     const one = requestKey("POST", `${origin}/api/v1/hits`, '{"hit":1}');
     const two = requestKey("POST", `${origin}/api/v1/hits`, '{"hit":2}');

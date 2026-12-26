@@ -110,7 +110,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           const request = route.request();
           if (!recordable(request.method(), request.url())) return route.continue();
           unanswered.push({
-            body: request.postData(),
+            body: request.postDataBuffer(),
             method: request.method(),
             url: request.url(),
           });
