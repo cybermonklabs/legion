@@ -92,9 +92,9 @@ func selectedRange(ctx context.Context, tx pgx.Tx, actor model.Actor, project st
 	if err != nil {
 		return pmdoc.Range{}, refuse(InputInvalid, "the source answer cannot be read as Markdown: %v", err)
 	}
-	span, err := pmdoc.NewQuoteFinder(document).FindPlain(selection.Quote, &selection.Occurrence)
+	span, err := pmdoc.NewQuoteFinder(document).FindPlain(selection.Quote, selection.Occurrence)
 	if err != nil {
-		return pmdoc.Range{}, refuse(InputInvalid, "the source answer does not contain occurrence %d of the selected words", selection.Occurrence)
+		return pmdoc.Range{}, refuse(InputInvalid, "the source answer does not contain occurrence %d of the selected words", *selection.Occurrence)
 	}
 	return span, nil
 }

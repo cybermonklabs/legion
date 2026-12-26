@@ -49,7 +49,7 @@ type Operation struct {
 
 type Selection struct {
 	Quote      string    `json:"quote" required:"true"`
-	Occurrence int       `json:"occurrence" required:"true"`
+	Occurrence *int      `json:"occurrence" required:"true" nullable:"false"`
 	AnswerAt   time.Time `json:"answer_at" required:"true"`
 	Choice     *int      `json:"choice,omitempty"`
 }
@@ -119,10 +119,17 @@ func Apply(ctx context.Context, tx pgx.Tx, actor model.Actor, issue string, ops 
 	if err := lockPlan(ctx, tx, actor, preparedOps); err != nil {
 		return Written{}, err
 	}
+	viewer, err = access.Resolve(ctx, tx, actor)
+	if err != nil {
+		return Written{}, err
+	}
+	if !viewer.All && !slices.Contains(viewer.Sees, project) {
+		return Written{}, refuse(NotFound, "no issue %q", issue)
+	}
 	result := Written{Nodes: make([]WrittenNode, 0, len(ops))}
 	changed := make(map[graphstore.NodeKey]bool)
 	for _, operation := range preparedOps {
-		state, mutated, err := write(ctx, tx, actor, viewer, issue, project, operation)
+		state, mutated, err := write(ctx, tx, actor, issue, project, operation)
 		if err != nil {
 			return Written{}, err
 		}
@@ -196,7 +203,7 @@ func prepare(ops []Operation) ([]prepared, error) {
 		}
 		if picked := p.Selection; picked != nil {
 			if p.Op != "create" || p.parent.Kind != graphstore.KindAsk || strings.TrimSpace(picked.Quote) == "" ||
-				len(picked.Quote) > 4096 || picked.Occurrence < 0 || picked.AnswerAt.IsZero() ||
+				len(picked.Quote) > 4096 || picked.Occurrence == nil || *picked.Occurrence < 0 || picked.AnswerAt.IsZero() ||
 				(picked.Choice != nil && *picked.Choice < 0) {
 				return nil, refuse(InputInvalid, "a selection must name nonempty words and a nonnegative occurrence under the source answer")
 			}
@@ -232,13 +239,13 @@ func lockPlan(ctx context.Context, tx pgx.Tx, actor model.Actor, ops []prepared)
 	})
 }
 
-func write(ctx context.Context, tx pgx.Tx, actor model.Actor, viewer model.Viewer, issue, project string, op prepared) (string, bool, error) {
+func write(ctx context.Context, tx pgx.Tx, actor model.Actor, issue, project string, op prepared) (string, bool, error) {
 	targets := slices.Clone(op.serves)
 	if op.parent.ID != "" {
 		targets = append(targets, op.parent)
 	}
 	if len(targets) != 0 {
-		if err := graphstore.CheckConversationTargetVisibility(ctx, tx, viewer, project, op.node.Kind, targets); err != nil {
+		if err := graphstore.CheckConversationTargetVisibility(ctx, tx, actor, op.node.Kind, targets); err != nil {
 			return "", false, err
 		}
 	}
@@ -316,7 +323,7 @@ func create(ctx context.Context, tx pgx.Tx, actor model.Actor, at time.Time, iss
 			return "", err
 		}
 		tuples = append(tuples, tuple("source_quote", graphstore.KindValue, picked.Quote, true),
-			tuple("source_occurrence", graphstore.KindValue, fmt.Sprint(picked.Occurrence), true),
+			tuple("source_occurrence", graphstore.KindValue, fmt.Sprint(*picked.Occurrence), true),
 			tuple("source_answer_at", graphstore.KindValue, picked.AnswerAt.Format(time.RFC3339Nano), true),
 			tuple("source_from", graphstore.KindValue, fmt.Sprint(span.From), true),
 			tuple("source_to", graphstore.KindValue, fmt.Sprint(span.To), true))

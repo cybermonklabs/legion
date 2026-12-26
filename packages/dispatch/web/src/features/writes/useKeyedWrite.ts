@@ -55,6 +55,7 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
   readonly file?: (variables: TVariables) => File | undefined;
   readonly endsWithSession?: boolean;
   readonly issue?: string;
+  readonly login?: (variables: TVariables) => string | undefined;
   readonly holds?: (variables: TVariables) => ReadHold;
   readonly refreshesUnanswered?: (variables: TVariables) => boolean;
   readonly onSuccess?: (
@@ -298,6 +299,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   keyed,
   kind,
   label,
+  login,
   made,
   method,
   onError,
@@ -348,6 +350,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         keyed,
         kind: (kind ?? plainWrite) as WriteKind<D, K>,
         label: label(variables),
+        login: login?.(variables),
         made: typeof made === "function" ? made(variables) : made,
         presentation: "indicator",
         press: madeUnder.get(press)?.press,

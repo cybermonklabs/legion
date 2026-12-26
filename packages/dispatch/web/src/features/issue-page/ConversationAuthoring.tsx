@@ -1,8 +1,10 @@
-import { hashKey, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { hashKey, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
+  type Dispatch,
   type FormEvent,
   type ReactNode,
+  type SetStateAction,
   useCallback,
   useContext,
   useEffect,
@@ -17,14 +19,15 @@ import {
   ApiError,
   type ConversationNodesPage,
   isNotOfferedYet,
-  type WriteBounds,
+  type WriteRequest,
   writeRequest,
 } from "../../api/client";
 import type { Body } from "../../api/paths";
+import { whoAmIQuery } from "../../api/queries";
 import { buildIssuePath } from "../refs/page-routes";
 import { retriesUnderItsKey } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { isLive, signedInLogin, useWrites } from "../writes/write-store";
+import { isLive, useWrites } from "../writes/write-store";
 
 type AuthoredNode = ConversationNodesPage["nodes"][number];
 type Operation = Body<"/api/v2/issues/{key}/node-operations", "post">["ops"][number];
@@ -37,7 +40,7 @@ type SelectedAnswer = {
   answerAt: string;
   choice?: number;
 };
-type Draft = { selected: SelectedAnswer; kind: NodeKind };
+type Draft = { selected: SelectedAnswer; kind: NodeKind; login: string };
 
 const sourceAttribute = "data-conversation-answer-source";
 const button =
@@ -46,6 +49,7 @@ const input = "min-w-0 w-full rounded border border-current/20 bg-transparent p-
 const emptyNodes: readonly AuthoredNode[] = [];
 
 interface AuthoredReads {
+  login: string | undefined;
   nodes: readonly AuthoredNode[];
   maySettle: boolean;
   mayWrite: boolean;
@@ -61,24 +65,28 @@ function useAuthoredNodes(
   kind?: NodeKind,
   ancestors = false
 ): AuthoredReads {
+  const identity = useQuery(whoAmIQuery());
+  const login = identity.data?.login;
   const query = useInfiniteQuery({
-    queryKey: ["conversation-nodes", issue, kind, ancestors],
+    queryKey: ["conversation-nodes", issue, kind, ancestors, login],
     queryFn: ({ pageParam, signal }) =>
       api.listConversationNodes(
         issue,
         { after: pageParam, ...(kind === undefined ? {} : { kind }), ancestors },
-        signal
+        signal,
+        login
       ),
     initialPageParam: "",
     getNextPageParam: (page) => page.next || undefined,
-    enabled,
+    enabled: enabled && identity.isSuccess,
     retry: false,
   });
   const page = query.data?.pages[0];
   return {
+    login,
     nodes: query.data?.pages.flatMap((held) => held.nodes) ?? emptyNodes,
     maySettle: page?.may_settle === true,
-    mayWrite: page?.may_write === true,
+    mayWrite: login !== undefined && page?.may_write === true,
     error: query.isError && !isNotOfferedYet(query.error) ? query.error : null,
     more: query.hasNextPage ? () => void query.fetchNextPage({ cancelRefetch: false }) : undefined,
     fetchingMore: query.isFetching,
@@ -137,7 +145,7 @@ type Authoring = AuthoredReads & {
   issue: string;
   selected: SelectedAnswer | null;
   draft: Draft | null;
-  setDraft: (draft: Draft | null) => void;
+  setDraft: Dispatch<SetStateAction<Draft | null>>;
   mountAnswer: (id: string) => () => void;
 };
 
@@ -155,7 +163,10 @@ export function ConversationAuthoring({
   visible?: boolean;
 }): ReactNode {
   const reads = useAuthoredNodes(issue, visible);
-  const [selected, setSelected] = useState<SelectedAnswer | null>(null);
+  const [picked, setPicked] = useState<{
+    login: string | undefined;
+    answer: SelectedAnswer | null;
+  }>();
   const [draft, setDraft] = useState<Draft | null>(null);
   const body = useRef<HTMLDivElement>(null);
   const mayWrite = reads.mayWrite && !closed;
@@ -177,24 +188,25 @@ export function ConversationAuthoring({
     const read = () => {
       const next =
         body.current === null ? null : withinAnswer(body.current, document.getSelection());
-      setSelected((held) =>
-        held?.quote === next?.quote &&
-        held?.source === next?.source &&
-        held?.occurrence === next?.occurrence &&
-        held?.answerAt === next?.answerAt &&
-        held?.choice === next?.choice
+      setPicked((held) =>
+        held?.login === reads.login &&
+        held?.answer?.quote === next?.quote &&
+        held?.answer?.source === next?.source &&
+        held?.answer?.occurrence === next?.occurrence &&
+        held?.answer?.answerAt === next?.answerAt &&
+        held?.answer?.choice === next?.choice
           ? held
-          : next
+          : { login: reads.login, answer: next }
       );
     };
     document.addEventListener("selectionchange", read);
     return () => document.removeEventListener("selectionchange", read);
-  }, [visible, mayWrite]);
+  }, [visible, mayWrite, reads.login]);
   const held: Authoring = {
     ...reads,
     issue,
-    selected,
-    draft,
+    selected: picked?.login === reads.login ? (picked?.answer ?? null) : null,
+    draft: draft?.login === reads.login ? draft : null,
     setDraft,
     mountAnswer,
     mayWrite,
@@ -254,7 +266,8 @@ export function ConversationAnswerWords({
     (node) => node.parent?.kind === "ask" && node.parent.id === id && !node.parent.removed
   );
   const begin = (kind: NodeKind) => {
-    if (selected !== null) held.setDraft({ kind, selected });
+    if (selected !== null && held.login !== undefined)
+      held.setDraft({ kind, selected, login: held.login });
   };
   return (
     <>
@@ -311,55 +324,32 @@ export function ConversationChoiceWords({
   );
 }
 
-function useAuthoringWrite(issue: string) {
-  const query = useQueryClient();
-  const previous = useRef<{ signature: string; key: string } | undefined>(undefined);
-  return useMutation({
-    mutationFn: ({
-      signature,
-      send,
-    }: {
-      signature: string;
-      send: (bounds: WriteBounds) => Promise<unknown>;
-    }) => {
-      if (previous.current?.signature !== signature)
-        previous.current = { signature, key: crypto.randomUUID() };
-      return send({ key: previous.current.key });
-    },
-    onSuccess: async () => {
-      previous.current = undefined;
-      await query.invalidateQueries({ queryKey: ["conversation-nodes", issue] });
-    },
-    onError: async (error) => {
-      if (error instanceof ApiError && error.code === "NODE_CHANGED") {
-        previous.current = undefined;
-        await query.invalidateQueries({ queryKey: ["conversation-nodes", issue] });
-      }
-    },
-  });
-}
+type AuthoringSend = { request: WriteRequest; login: string; label: string };
 
-function useAuthoringCreate(issue: string, saved: () => void) {
+function useAuthoringWrite(issue: string, target: string, saved: () => void) {
   const query = useQueryClient();
   const writes = useWrites();
-  const target = `conversation-create:${issue}`;
   const recovered = useRef<number | undefined>(undefined);
   const [recovering, setRecovering] = useState(false);
   const [recoveryError, setRecoveryError] = useState<Error | null>(null);
-  const request = (operation: Operation) =>
-    writeRequest("post", "/api/v2/issues/{key}/node-operations", { key: issue }, { ops: [operation] });
   const finish = useCallback(async () => {
     await query.invalidateQueries({ queryKey: ["conversation-nodes", issue] });
     saved();
   }, [issue, query, saved]);
   const write = useKeyedWrite({
     issue,
-    label: (operation: Operation) => `Create ${operation.kind ?? "conversation node"}`,
+    label: (send: AuthoringSend) => send.label,
+    login: (send) => send.login,
     onError: (error) =>
       error instanceof ApiError && error.code === "NODE_CHANGED"
         ? query.invalidateQueries({ queryKey: ["conversation-nodes", issue] })
         : undefined,
-    request,
+    request: (send) => send.request,
+    subject: () => target,
+    drawnFor: target,
+    onKeptSuccess: () => {
+      void query.invalidateQueries({ queryKey: ["conversation-nodes", issue] });
+    },
     target: () => target,
     onSuccess: (answer) => (answer === null ? undefined : finish()),
   });
@@ -376,23 +366,22 @@ function useAuthoringCreate(issue: string, saved: () => void) {
     [finish, writes]
   );
 
-  const submit = (operation: Operation) => {
+  const submit = (send: AuthoringSend) => {
     if (recovered.current !== undefined || write.isPending) return;
     setRecoveryError(null);
-    const body = hashKey([request(operation).body]);
-    const login = signedInLogin(query);
-    const held =
-      login === undefined
-        ? undefined
-        : writes.picked({ target }).find(
-            (entry) =>
-              entry.login === login &&
-              (isLive(entry) ||
-                (entry.status === "refused" && retriesUnderItsKey(entry.refusal))) &&
-              hashKey([writes.requestOf(entry.id)?.body]) === body
-          );
+    const signature = (request: WriteRequest | undefined) =>
+      hashKey([request?.method, request?.path, request?.body]);
+    const body = signature(send.request);
+    const held = writes
+      .picked({ target })
+      .find(
+        (entry) =>
+          entry.login === send.login &&
+          (isLive(entry) || (entry.status === "refused" && retriesUnderItsKey(entry.refusal))) &&
+          signature(writes.requestOf(entry.id)) === body
+      );
     if (held === undefined) {
-      write.mutate(operation);
+      write.mutate(send);
       return;
     }
     recovered.current = held.id;
@@ -404,8 +393,11 @@ function useAuthoringCreate(issue: string, saved: () => void) {
 
 function AuthoringForm({ draft, held }: { draft: Draft; held: Authoring }): ReactNode {
   const { setDraft } = held;
-  const saved = useCallback(() => setDraft(null), [setDraft]);
-  const write = useAuthoringCreate(held.issue, saved);
+  const saved = useCallback(
+    () => setDraft((current) => (current === draft ? null : current)),
+    [draft, setDraft]
+  );
+  const write = useAuthoringWrite(held.issue, `conversation-create:${held.issue}`, saved);
   const words = useRef<HTMLTextAreaElement>(null);
   useEffect(() => words.current?.focus(), []);
   const [text, setText] = useState(draft.selected.quote);
@@ -434,7 +426,18 @@ function AuthoringForm({ draft, held }: { draft: Draft; held: Authoring }): Reac
       },
       ...(check ? { serves, fields: { negative_control: control } } : {}),
     };
-    write.submit(operation);
+    write.submit({
+      login: draft.login,
+      label: `Create ${draft.kind}`,
+      request: writeRequest(
+        "post",
+        "/api/v2/issues/{key}/node-operations",
+        { key: held.issue },
+        {
+          ops: [operation],
+        }
+      ),
+    });
   };
   return (
     <form className="my-2 grid gap-2 border-l pl-3" onSubmit={submit}>
@@ -526,7 +529,12 @@ function ConversationRows({
   return rows.length === 0 ? null : (
     <ul className="mt-2 space-y-1 border-l pl-3" aria-label="Authored nodes">
       {[...rows].sort(orderOf).map((node) => (
-        <ConversationRow held={held} key={node.id} node={node} showSource={showSource} />
+        <ConversationRow
+          held={held}
+          key={`${held.login ?? ""}:${node.id}`}
+          node={node}
+          showSource={showSource}
+        />
       ))}
     </ul>
   );
@@ -551,17 +559,10 @@ function ConversationRow({
   useEffect(() => {
     if (editing) words.current?.focus();
   }, [editing]);
-  const write = useAuthoringWrite(held.issue);
-  const run = (
-    name: string,
-    send: (bounds: WriteBounds) => Promise<unknown>,
-    saved?: () => void
-  ) => {
-    if (!write.isPending)
-      write.mutate(
-        { signature: name, send },
-        saved === undefined ? undefined : { onSuccess: saved }
-      );
+  const saved = useCallback(() => setEdited(null), []);
+  const write = useAuthoringWrite(held.issue, `conversation-row:${held.issue}:${node.id}`, saved);
+  const run = (label: string, request: WriteRequest) => {
+    if (held.login !== undefined) write.submit({ login: held.login, label, request });
   };
   const reference = node.ref;
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -576,9 +577,15 @@ function ConversationRow({
       ops.push({ op: "set", fields: { negative_control: edited.control }, ...target });
     }
     run(
-      JSON.stringify(ops),
-      (bounds) => api.writeConversationNodes(held.issue, { ops }, bounds),
-      () => setEdited(null)
+      `Edit ${node.kind}`,
+      writeRequest(
+        "post",
+        "/api/v2/issues/{key}/node-operations",
+        {
+          key: held.issue,
+        },
+        { ops }
+      )
     );
   };
   return (
@@ -655,14 +662,23 @@ function ConversationRow({
               onClick={() => {
                 const revision = node.revision;
                 if (!revision) return;
-                if (node.state === "proposed")
-                  run(`accept:${revision}`, (bounds) =>
-                    api.settleConversationNode(held.issue, reference, revision, bounds)
+                const params = { key: held.issue, id: reference };
+                if (node.state === "proposed") {
+                  run(
+                    `Accept ${node.kind}`,
+                    writeRequest("post", "/api/v1/issues/{key}/nodes/{id}/settle", params, {
+                      revision,
+                    })
                   );
-                else
-                  run(`reopen:${revision}`, (bounds) =>
-                    api.reopenConversationNode(held.issue, reference, revision, bounds)
+                } else {
+                  run(
+                    `Reopen ${node.kind}`,
+                    writeRequest("post", "/api/v1/issues/{key}/nodes/{id}/state", params, {
+                      state: "proposed",
+                      revision,
+                    })
                   );
+                }
               }}
               type="button"
             >
@@ -693,8 +709,16 @@ function ConversationRow({
                   node: reference,
                   ...(node.revision === undefined ? {} : { revision: node.revision }),
                 };
-                run(JSON.stringify(op), (bounds) =>
-                  api.writeConversationNodes(held.issue, { ops: [op] }, bounds)
+                run(
+                  `Reject ${node.kind}`,
+                  writeRequest(
+                    "post",
+                    "/api/v2/issues/{key}/node-operations",
+                    {
+                      key: held.issue,
+                    },
+                    { ops: [op] }
+                  )
                 );
               }}
               type="button"
