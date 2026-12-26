@@ -391,6 +391,7 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/release-publish.test.sh",
     data = [
+        ".github/actions/worker-notice-sources/action.yml",
         ".github/private-names.toml",
         ".github/scripts/check-private-names.sh",
         ".github/scripts/release-create.sh",

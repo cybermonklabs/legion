@@ -416,6 +416,55 @@ test_intake_judge_source()
 print("PASS: the intake judge and its tools come from the workflow revision; both builds use only selected source")
 
 
+def test_worker_notice_source():
+    release = yaml.safe_load((workflows / "release.yaml").read_text())
+    worker = release["jobs"]["worker_image"]
+    test_worker = release["jobs"]["worker_image_test"]
+    steps = worker["steps"]
+    assert test_worker["steps"] == steps
+    checkouts = {s["with"]["ref"]: s["with"] for s in steps if s.get("uses", "").startswith("actions/checkout@")}
+    assert checkouts.keys() == {"${{ github.workflow_sha }}", "${{ env.RELEASE_SHA }}"}, checkouts
+    trusted, source = checkouts["${{ github.workflow_sha }}"], checkouts["${{ env.RELEASE_SHA }}"]
+    assert "path" not in trusted and source["path"] == ".release-source"
+    assert all(job["defaults"]["run"]["working-directory"] == source["path"] for job in (worker, test_worker))
+    assert all(s["persist-credentials"] is False for s in (trusted, source))
+    assert worker["permissions"] == test_worker["permissions"] == {"contents": "read"}
+    [notices] = [s for s in steps if s.get("uses") == "./.github/actions/worker-notice-sources"]
+    [build] = [s for s in steps if s.get("uses", "").startswith("docker/build-push-action@")]
+    assert "if" not in notices and steps.index(notices) < steps.index(build)
+    assert notices["with"]["source-directory"] == build["with"]["context"] == source["path"]
+    assert build["with"]["file"] == ".release-source/packages/daemon/docker/worker.Dockerfile"
+    assert build["with"]["build-contexts"] == "${{ steps.worker_notices.outputs.build-contexts }}"
+
+    action = yaml.safe_load((workflows.parent / "actions/worker-notice-sources/action.yml").read_text())
+    [probe] = [s for s in action["runs"]["steps"] if s.get("id") == "recipe"]
+    [stage] = [s for s in action["runs"]["steps"] if s.get("id") == "stage"]
+    assert stage["if"] == "steps.recipe.outputs.mode == 'staged'" and not stage.get("continue-on-error")
+    assert stage["working-directory"] == "${{ inputs.source-directory }}"
+    assert action["outputs"]["build-contexts"]["value"] == "${{ steps.stage.outputs.build-contexts }}"
+    fixture = work / "worker-source"
+    dockerfile = fixture / "packages/daemon/docker/worker.Dockerfile"
+    dockerfile.parent.mkdir(parents=True)
+    notices_copy = "COPY --from=notices /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES\n"
+    for name, recipe, want in (
+        ("inline", "FROM scratch AS notices\nRUN assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES\n", "inline"),
+        ("staged", "FROM scratch AS notices\nCOPY --from=worker-notice-sources / /in/\n", "staged"),
+        ("missing-notices", "", None),
+    ):
+        dockerfile.write_text(recipe + (notices_copy if want else "FROM scratch\n"))
+        output = work / f"worker-recipe-{name}"
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", probe["run"]], cwd=fixture,
+                                env=dict(os.environ, GITHUB_OUTPUT=str(output)), capture_output=True, text=True)
+        if want:
+            assert result.returncode == 0 and output.read_text() == f"mode={want}\n", result
+        else:
+            assert result.returncode != 0 and not output.exists(), result
+
+
+test_worker_notice_source()
+print("PASS: the selected worker recipe keeps its notice route, with a separate trusted preparation action")
+
+
 def publish_steps(name):
     return yaml.safe_load((workflows / name).read_text())["jobs"]["publish"]["steps"]
 

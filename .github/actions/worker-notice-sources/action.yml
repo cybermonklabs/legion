@@ -1,31 +1,68 @@
 name: Stage worker notice sources
-description: Restore the Bazel repository cache and stage the worker's checksum-pinned notices.
+description: Prepare the notices required by the selected worker recipe.
+inputs:
+  source-directory:
+    description: Checkout containing the selected worker recipe and notice pins.
+    required: true
+outputs:
+  build-contexts:
+    description: Named BuildKit notice context when the selected recipe consumes one.
+    value: ${{ steps.stage.outputs.build-contexts }}
 runs:
   using: composite
   steps:
+    - name: Read the selected worker recipe's notice inputs
+      id: recipe
+      shell: bash
+      working-directory: ${{ inputs.source-directory }}
+      run: |
+        set -euo pipefail
+        recipe=packages/daemon/docker/worker.Dockerfile
+        if ! grep -Fxq 'COPY --from=notices /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES' "$recipe"; then
+          echo "::error::The selected worker recipe does not install its third-party notices."
+          exit 1
+        fi
+        if grep -Fq 'worker-notice-sources' "$recipe"; then
+          echo 'mode=staged' >> "$GITHUB_OUTPUT"
+        elif grep -Fq 'assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES' "$recipe"; then
+          echo 'mode=inline' >> "$GITHUB_OUTPUT"
+          echo "The selected worker recipe collects its own notice sources."
+        else
+          echo "::error::The selected worker recipe declares neither staged nor inline notices."
+          exit 1
+        fi
     - uses: ./.github/actions/setup-bazel
+      if: steps.recipe.outputs.mode == 'staged'
       with:
         restore-repository-cache: 'false'
     - name: Restore the worker notice repository cache
+      if: steps.recipe.outputs.mode == 'staged'
       id: notice-cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/worker-notice-repository-cache
         key: >-
           worker-notice-repository-${{ runner.os }}-${{ runner.arch }}-${{
-          hashFiles('bazel/images/worker_notice_sources.bzl', '.omp-pin', 'packages/daemon/docker/worker.Dockerfile',
-          'packages/daemon/docker/codegraph/package.json', 'packages/daemon/docker/codegraph/bun.lock') }}
+          hashFiles(format('{0}/bazel/images/worker_notice_sources.bzl', inputs.source-directory),
+          format('{0}/.omp-pin', inputs.source-directory), format('{0}/packages/daemon/docker/worker.Dockerfile', inputs.source-directory),
+          format('{0}/packages/daemon/docker/codegraph/package.json', inputs.source-directory),
+          format('{0}/packages/daemon/docker/codegraph/bun.lock', inputs.source-directory)) }}
         restore-keys: worker-notice-repository-${{ runner.os }}-${{ runner.arch }}-
     - name: Build the worker notice source context
+      id: stage
+      if: steps.recipe.outputs.mode == 'staged'
       shell: bash
+      working-directory: ${{ inputs.source-directory }}
       run: |
+        set -euo pipefail
         prefix="$RUNNER_TEMP/worker-notice-bazel-"
         bazel build --symlink_prefix="$prefix" --repository_cache="$RUNNER_TEMP/worker-notice-repository-cache" \
           //bazel/images:worker_notice_sources
         mkdir "$RUNNER_TEMP/worker-notice-sources"
         tar -xf "${prefix}bin/bazel/images/worker-notice-sources.tar" -C "$RUNNER_TEMP/worker-notice-sources"
+        printf 'build-contexts=worker-notice-sources=%s\n' "$RUNNER_TEMP/worker-notice-sources" >> "$GITHUB_OUTPUT"
     - name: Save the worker notice repository cache on main
-      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.notice-cache.outputs.cache-hit != 'true'
+      if: steps.recipe.outputs.mode == 'staged' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.notice-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/worker-notice-repository-cache
