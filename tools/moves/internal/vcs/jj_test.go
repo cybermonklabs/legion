@@ -2,11 +2,13 @@ package vcs_test
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
@@ -15,9 +17,58 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
+var jjHistoryTemplates [2]struct {
+	sync.Once
+	dir  string
+	seed history
+}
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	for i := range jjHistoryTemplates {
+		if dir := jjHistoryTemplates[i].dir; dir != "" {
+			if err := os.RemoveAll(dir); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				code = 1
+			}
+		}
+	}
+	os.Exit(code)
+}
+
 func jjHistory(t *testing.T, colocate bool) history {
 	t.Helper()
+	template := &jjHistoryTemplates[0]
+	if colocate {
+		template = &jjHistoryTemplates[1]
+	}
+	template.Do(func() {
+		// A case's TempDir can disappear while another case still needs the template.
+		dir, err := os.MkdirTemp("", "moves-jj-history-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		template.dir = dir
+		template.seed = buildJJHistory(t, dir, colocate)
+	})
+	if template.seed.dir == "" {
+		t.Fatal("another case could not initialize the Jujutsu history")
+	}
 	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(template.dir)); err != nil {
+		t.Fatal(err)
+	}
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := template.seed
+	h.dir = root
+	return h
+}
+
+func buildJJHistory(t *testing.T, dir string, colocate bool) history {
+	t.Helper()
 	mode := "--no-colocate"
 	if colocate {
 		mode = "--colocate"
@@ -37,11 +88,7 @@ func jjHistory(t *testing.T, colocate bool) history {
 	testrepo.JJ(t, dir, "describe", "-m", "branch")
 	head := id()
 	testrepo.JJ(t, dir, "new")
-	root, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return history{dir: root, base: base, head: head, upstream: upstream}
+	return history{dir: dir, base: base, head: head, upstream: upstream}
 }
 
 func dirRenameHistory(t *testing.T, colocate, content bool) history {
