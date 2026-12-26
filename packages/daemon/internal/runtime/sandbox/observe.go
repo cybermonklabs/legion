@@ -310,8 +310,8 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		return obs
 	}
 	if ended := status.State.Terminated; ended != nil {
-		gone := observe(runtime.Gone, "pod %s (uid %s) container %s terminated (%s, exit code %d); last lines of %s:\n%s",
-			name, pod.UID, container, ended.Reason, ended.ExitCode, role, r.roleLog(ctx, name, container, role, builtRoles(pod.Spec)))
+		gone := observe(runtime.Gone, "pod %s (uid %s) container %s terminated (%s, exit code %d)%s",
+			name, pod.UID, container, ended.Reason, ended.ExitCode, r.roleEndLog(ctx, pod, container, role))
 		gone.markOutOfMemory(pod, outOfMemory(container, ended))
 		return gone
 	}
@@ -328,13 +328,13 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		ended.Cause.Kind = runtime.DeathMissingCheckout
 		return ended
 	case state.LastExit != nil && state.LastExit.Generation == loc.Sandbox.Generation && state.LastExit.Code == shimwire.LauncherExitWorkspaceUnopenable:
-		ended := observe(runtime.Gone, "pod %s (uid %s) role %s could not open its working copy for generation %d; last lines of %s:\n%s",
-			name, pod.UID, role, loc.Sandbox.Generation, role, r.roleLog(ctx, name, container, role, builtRoles(pod.Spec)))
+		ended := observe(runtime.Gone, "pod %s (uid %s) role %s could not open its working copy for generation %d%s",
+			name, pod.UID, role, loc.Sandbox.Generation, r.roleEndLog(ctx, pod, container, role))
 		ended.Cause.Kind = runtime.DeathWorkspaceUnopenable
 		return ended
 	case state.LastExit != nil && state.LastExit.Generation == loc.Sandbox.Generation && state.LastExit.Code == shimwire.LauncherExitSetupFailed:
-		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d failed setting up its namespaces before its shim started; last lines of %s:\n%s",
-			name, pod.UID, role, state.LastExit.Generation, role, r.roleLog(ctx, name, container, role, builtRoles(pod.Spec)))
+		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d failed setting up its namespaces before its shim started%s",
+			name, pod.UID, role, state.LastExit.Generation, r.roleEndLog(ctx, pod, container, role))
 	case state.LastExit != nil && state.LastExit.Generation == loc.Sandbox.Generation:
 		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d exited (code %d, signal %s)",
 			name, pod.UID, role, state.LastExit.Generation, state.LastExit.Code, state.LastExit.Signal)
@@ -415,7 +415,7 @@ func (r *Runtime) ended(ctx context.Context, v view, container string, role clai
 		}
 		fmt.Fprintf(&detail, "; last lines of %s:\n%s", container, r.logTail(ctx, pod.Name, container))
 	} else {
-		fmt.Fprintf(&detail, "; last lines of %s:\n%s", role, r.roleLog(ctx, pod.Name, container, role, builtRoles(pod.Spec)))
+		detail.WriteString(r.roleEndLog(ctx, pod, container, role))
 	}
 	return detail.String(), outOfMemory(container, state)
 }
@@ -596,6 +596,13 @@ func logBoundNote(read int) string {
 }
 
 const containerLinesHeader = "the container's own last lines, no role's:"
+
+func (r *Runtime) roleEndLog(ctx context.Context, pod *corev1.Pod, container string, role claim.Role) string {
+	if r.roundReplacementRecorded(string(pod.UID)) {
+		return ""
+	}
+	return fmt.Sprintf("; last lines of %s:\n%s", role, r.roleLog(ctx, pod.Name, container, role, builtRoles(pod.Spec)))
+}
 
 func (r *Runtime) roleLog(ctx context.Context, pod, container string, role claim.Role, built []claim.Role) string {
 	if container != runtime.IssuePodContainer {

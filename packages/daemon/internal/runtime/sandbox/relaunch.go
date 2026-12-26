@@ -1962,6 +1962,8 @@ const (
 	roundReplacement  replacementKind = true
 )
 
+const roundReplacementAct = "an update round replaced the pod"
+
 func (r *Runtime) suspendDisplacing(ctx context.Context, s *sandbox, pod *corev1.Pod, kind replacementKind) (*sandbox, error) {
 	return r.suspendOver(ctx, s, pod, displacement{uid: pod.UID, kind: kind})
 }
@@ -1988,7 +1990,7 @@ type displacement struct {
 func (d displacement) meanToEnd(_ context.Context, r *Runtime, _ *sandbox) {
 	act := "a launch replaced the pod"
 	if d.kind == roundReplacement {
-		act = "an update round replaced the pod"
+		act = roundReplacementAct
 	}
 	r.meanToEndPod(string(d.uid), act)
 }

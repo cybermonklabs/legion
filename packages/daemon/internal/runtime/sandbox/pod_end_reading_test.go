@@ -272,6 +272,66 @@ func TestAnEvictedPodsEndIsObservedFromItsConditionOrItsReason(t *testing.T) {
 	}
 }
 
+func TestACompletedPodReadsRoleLogsOnlyWithoutItsOwnEndEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		intended      string
+		act           string
+		beforeHandler bool
+		reading       runtime.PodEndReading
+		logReads      int
+	}{
+		{name: "the daemon replaced this pod", intended: recorded, act: roundReplacementAct, reading: runtime.PodEndOurs},
+		{name: "the pod store updates before its round end handler", intended: recorded, act: roundReplacementAct, beforeHandler: true},
+		{name: "the pod store updates before another pod's round end handler", intended: "uid-another-pod", act: roundReplacementAct, beforeHandler: true, logReads: 1},
+		{name: "the daemon replaced a different pod", intended: "uid-another-pod", act: roundReplacementAct, logReads: 1},
+		{name: "the daemon ended this pod for another reason", intended: recorded, act: "a launch replaced the pod", reading: runtime.PodEndOurs, logReads: 1},
+		{name: "the pod ended without a recorded daemon action", logReads: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := runningIssuePod(t)
+			loc := rolesLocator(workerToken, recorded)
+			if tc.intended != "" {
+				g.r.meanToEndPod(tc.intended, tc.act)
+			}
+			pod := g.pod(loc.Sandbox.Name)
+			terminal := func(p *corev1.Pod) {
+				p.Status.Phase = corev1.PodSucceeded
+				p.Status.ContainerStatuses = []corev1.ContainerStatus{terminated(workerContainer, 0, "Completed")}
+			}
+			if tc.beforeHandler {
+				// The informer exposes its updated store before it invokes the event handler.
+				terminal(pod)
+				if err := g.r.pods.GetStore().Update(pod); err != nil {
+					t.Fatal(err)
+				}
+				if _, classified := g.r.endReadingOf(recorded); classified {
+					t.Fatal("the pod end was already classified before the observer ran")
+				}
+			} else {
+				g.update(pod, terminal)
+				g.awaitEndReadingRecord(recorded)
+			}
+			g.clearActions()
+			obs := g.observed(loc)
+			if obs.Kind != runtime.Gone || obs.EndReading != tc.reading {
+				t.Fatalf("pod end = %s %q, want Gone %q: %s", obs.Kind, obs.EndReading, tc.reading, obs.Detail)
+			}
+			var logs int
+			for _, action := range g.kube.Actions() {
+				if action.Matches("get", "pods") && action.GetSubresource() == "log" {
+					logs++
+				}
+			}
+			if logs != tc.logReads {
+				t.Errorf("pod log reads = %d, want %d: %s", logs, tc.logReads, obs.Detail)
+			}
+		})
+	}
+}
+
 func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 	t.Parallel()
 	t.Run("a suspending patch of the sandbox", func(t *testing.T) {

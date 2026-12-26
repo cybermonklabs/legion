@@ -337,3 +337,16 @@ func (r *Runtime) endReadingOf(uid string) (endReading, bool) {
 	}
 	return end, true
 }
+
+// The informer can publish a terminal pod in its store before the event
+// handler transfers the pending replacement into the end reading.
+func (r *Runtime) roundReplacementRecorded(uid string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	if end, read := r.endReadings[uid]; read && !end.expired(now) {
+		return end.reading == runtime.PodEndOurs && end.words == roundReplacementAct
+	}
+	intended, planned := r.intendedEnds[uid]
+	return planned && intended.act == roundReplacementAct && !intended.expired(now)
+}
