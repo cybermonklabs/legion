@@ -147,7 +147,7 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 	checkedRepairTip := false
 	repairDepth := 16
 	for {
-		err := store.verifyReviewSnapshots(ctx, base, head)
+		err := store.verifyReviewSnapshots(ctx, base, head, n == 0 && repaired == nil)
 		var incomplete *reviewIncompleteObjects
 		if !errors.As(err, &incomplete) || ctx.Err() != nil {
 			return err
@@ -190,11 +190,14 @@ func (e *reviewIncompleteObjects) Error() string {
 
 func (e *reviewIncompleteObjects) Unwrap() error { return e.cause }
 
-func (store *reviewObjectStore) verifyReviewSnapshots(ctx context.Context, base, head string) error {
+func (store *reviewObjectStore) verifyReviewSnapshots(ctx context.Context, base, head string, tryPathHint bool) error {
 	started := time.Now()
-	mergeBase, err := store.mergeBase(ctx, base, head)
+	mergeBase, mergeBases, err := store.prepareReviewMergeBase(ctx, base, head, tryPathHint)
 	fmt.Fprintf(os.Stderr, "review preparation: merge-base took %s\n", time.Since(started))
 	if err != nil {
+		return err
+	}
+	if err := store.verifyReviewRange(ctx, head, mergeBases); err != nil {
 		return err
 	}
 	ids := [3]string{base, mergeBase, head}
@@ -220,6 +223,114 @@ func (store *reviewObjectStore) verifyReviewSnapshots(ctx context.Context, base,
 		return nil
 	}
 	return &reviewIncompleteObjects{missing, errIncompleteReviewSnapshot}
+}
+
+func (store *reviewObjectStore) prepareReviewMergeBase(ctx context.Context, base, head string, tryPathHint bool) (string, []string, error) {
+	if err := store.readReviewTips(ctx, base, head); err != nil {
+		return "", nil, err
+	}
+	baseParents, headParents := store.commits[base].parents, store.commits[head].parents
+	adjacent := base == head || slices.Contains(headParents, base) || slices.Contains(baseParents, head)
+	if tryPathHint && !adjacent {
+		path, err := store.listReviewRange(ctx, head, []string{base}, "--ancestry-path")
+		if err == nil && store.readPackedReviewCommits(ctx, store.unreadReviewCommits(path.commits)) == nil {
+			if _, found := store.firstReached(head, base, func(id string) bool { return id == base }); found {
+				return base, []string{base}, nil
+			}
+		}
+	}
+	best, err := store.bestCommonAncestors(ctx, base, head)
+	if err != nil {
+		return "", nil, err
+	}
+	selected, err := store.selectReviewMergeBase(base, head, best)
+	return selected, best, err
+}
+
+type reviewCommitRange struct {
+	commits, missing []string
+	listed           map[string]bool
+}
+
+func (store *reviewObjectStore) listReviewRange(ctx context.Context, head string, mergeBases []string, options ...string) (reviewCommitRange, error) {
+	limit := int64(store.limits.readObjects) * int64(len(head)+2)
+	args := slices.Concat([]string{"rev-list", "--boundary", "--missing=print"}, options, []string{head})
+	for _, base := range mergeBases {
+		args = append(args, "^"+base)
+	}
+	args = append(args, "--")
+	result, err := store.gitOKBounded(ctx, store.objects, "", limit, args...)
+	if errors.Is(err, errCommandStdoutTooLarge) {
+		return reviewCommitRange{}, reviewTooLarge("the review commit listing bytes", limit, "bytes")
+	}
+	if err != nil {
+		return reviewCommitRange{}, fmt.Errorf("list the review commit range: %w", err)
+	}
+	span := reviewCommitRange{listed: make(map[string]bool)}
+	for line := range strings.Lines(string(result.stdoutBytes)) {
+		line = strings.TrimSuffix(line, "\n")
+		id := strings.TrimLeft(line, "-?")
+		if !store.format.valid(id) || len(line) > len(id)+1 {
+			return reviewCommitRange{}, fmt.Errorf("unexpected review commit listing entry %q", line)
+		}
+		switch line[0] {
+		case '?':
+			span.missing = append(span.missing, id)
+		case '-':
+			span.listed[id] = false
+		default:
+			span.listed[id] = true
+			span.commits = append(span.commits, id)
+		}
+	}
+	return span, nil
+}
+
+func (store *reviewObjectStore) unreadReviewCommits(ids []string) []string {
+	var unread []string
+	for _, id := range ids {
+		if _, verified := store.commits[id]; !verified {
+			unread = append(unread, id)
+		}
+	}
+	return unread
+}
+
+func (store *reviewObjectStore) verifyReviewRange(ctx context.Context, head string, mergeBases []string) error {
+	parents := store.commits[head].parents
+	if slices.Contains(mergeBases, head) || len(parents) == 1 && slices.Contains(mergeBases, parents[0]) {
+		return nil
+	}
+	span, err := store.listReviewRange(ctx, head, mergeBases)
+	if err != nil {
+		return err
+	}
+	if !span.listed[head] {
+		return fmt.Errorf("the review commit range did not list its head %s", head)
+	}
+	missing := slices.DeleteFunc(span.missing, func(id string) bool { return !span.listed[id] })
+	if len(missing) != 0 {
+		return &reviewIncompleteObjects{missing, errIncompleteReviewWalk}
+	}
+	if err := store.readPackedReviewCommits(ctx, store.unreadReviewCommits(span.commits)); err != nil {
+		var absent *reviewObjectError
+		if errors.Is(err, errReviewObjectMissing) && errors.As(err, &absent) {
+			return &reviewIncompleteObjects{[]string{absent.oid}, errIncompleteReviewWalk}
+		}
+		return err
+	}
+	for _, id := range span.commits {
+		for _, parent := range store.commits[id].parents {
+			if _, found := span.listed[parent]; !found {
+				span.listed[parent] = false
+				missing = append(missing, parent)
+			}
+		}
+	}
+	if len(missing) != 0 {
+		return &reviewIncompleteObjects{missing, errIncompleteReviewWalk}
+	}
+	return nil
 }
 
 func (store *reviewObjectStore) checkReviewSnapshots(ctx context.Context, tips []string, timeout time.Duration) (Result, error) {

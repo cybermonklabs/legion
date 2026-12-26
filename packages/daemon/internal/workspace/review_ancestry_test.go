@@ -664,6 +664,113 @@ func reviewFixtureCommitTree(f *reviewFixture, tree, message string, parents ...
 	return f.fixture.Run(f.ws.Clone, args...)
 }
 
+func TestReviewPreparationVerifiesMergedCommitsInTheReviewRange(t *testing.T) {
+	t.Parallel()
+	for _, format := range []reviewFormat{reviewSHA1, reviewSHA256} {
+		t.Run(format.name, func(t *testing.T) {
+			checkReviewPreparationVerifiesMergedCommits(t, format)
+		})
+	}
+}
+
+func checkReviewPreparationVerifiesMergedCommits(t *testing.T, format reviewFormat) {
+	t.Helper()
+	f := newFormatReviewFixture(t, format.name)
+	root := f.at(1).commit("root", map[string]string{"notes.txt": "root\n"})
+	tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", root+"^{tree}")
+	hole := reviewFixtureCommitTree(f.at(2), tree, "older side commit", root)
+	side := hole
+	for date := 3; date < 12; date++ {
+		side = reviewFixtureCommitTree(f.at(date), tree, "side commit", side)
+	}
+	base := reviewFixtureCommitTree(f.at(20), tree, "recorded base", root)
+	train := reviewFixtureCommitTree(f.at(21), tree, "train commit", base)
+	head := reviewFixtureCommitTree(f.at(22), tree, "review merge", side, train)
+	f.checkout(head)
+	if got := f.fixture.Run(f.ws.Clone, f.git, "merge-base", "--all", base, head); got != base {
+		t.Fatalf("Git merge base = %s, want the recorded base %s", got, base)
+	}
+	originDir := filepath.Join(f.root, "origin.git")
+	f.fixture.Run(f.ws.Clone, f.git, "branch", "review", head)
+	f.fixture.Run(f.root, f.git, "clone", "--bare", "--no-local", f.ws.Clone, originDir)
+	other := reviewFixtureCommitTree(f.at(2), tree, "different side commit", root)
+	otherBytes, err := os.ReadFile(f.loose(other))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := reviewReaderRunner(procgroup.NoReaper, f.git)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.overwrite(hole, otherBytes)
+	if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, head, ReviewOrigin{}); err == nil {
+		t.Error("prepare review accepted different bytes for a commit in the range")
+	}
+	if err := os.Remove(f.loose(hole)); err != nil {
+		t.Fatal(err)
+	}
+	control, err := openReviewObjectStore(t.Context(), run, f.ws.Dir, format)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(control.close)
+	if _, err := control.mergeBase(t.Context(), base, side); !errors.Is(err, errIncompleteReviewWalk) {
+		t.Errorf("merge base without the train path returned %v, want incomplete ancestry", err)
+	}
+	if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, head, ReviewOrigin{}); err == nil || !strings.Contains(err.Error(), hole) {
+		t.Errorf("prepare review with a missing side commit returned %v, want a refusal naming %s", err, hole)
+	}
+	origin := ReviewOrigin{URL: originDir, credential: func() (remote, error) { return remote{}, nil }}
+	if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, head, origin); err != nil {
+		t.Fatalf("prepare review by fetching the missing side commit: %v", err)
+	}
+	f.fixture.Run(f.ws.Clone, f.git, "cat-file", "-e", hole)
+	for _, pair := range [][2]string{{base, head}, {head, base}} {
+		diff, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, pair[0], pair[1], "")
+		if err != nil || diff.From != base {
+			t.Errorf("review diff for %s and %s uses base %q, error %v, want %s", pair[0], pair[1], diff.From, err, base)
+		}
+	}
+}
+
+func TestReviewPreparationExcludesHistoryFromEveryMergeBase(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	root := f.at(1).commit("root", map[string]string{"notes.txt": "root\n"})
+	tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", root+"^{tree}")
+	left := reviewFixtureCommitTree(f.at(2), tree, "left", root)
+	right := reviewFixtureCommitTree(f.at(3), tree, "right", root)
+	base := reviewFixtureCommitTree(f.at(4), tree, "base merge", left, right)
+	head := reviewFixtureCommitTree(f.at(5), tree, "review merge", right, left)
+	f.checkout(head)
+	bases := strings.Fields(f.fixture.Run(f.ws.Clone, f.git, "merge-base", "--all", base, head))
+	if len(bases) != 2 {
+		t.Fatalf("Git found %d merge bases, want 2: %v", len(bases), bases)
+	}
+	run, err := reviewReaderRunner(procgroup.NoReaper, f.git)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trace := &reviewPackReads{Runner: run, dir: t.TempDir()}
+	if err := PrepareReviewObjects(t.Context(), trace, f.ws.Dir, base, head, ReviewOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	var exclusions []string
+	for _, args := range trace.argv {
+		if !slices.Contains(args, "--boundary") || slices.Contains(args, "--ancestry-path") {
+			continue
+		}
+		for _, arg := range args {
+			if id, excluded := strings.CutPrefix(arg, "^"); excluded {
+				exclusions = append(exclusions, id)
+			}
+		}
+	}
+	if !slices.Equal(slices.Sorted(slices.Values(exclusions)), slices.Sorted(slices.Values(bases))) {
+		t.Errorf("review range excludes %v, want Git's merge bases %v", exclusions, bases)
+	}
+}
+
 func TestReviewPreparationDoesNotNeedAMissingParentBelowTheMergeBase(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)
