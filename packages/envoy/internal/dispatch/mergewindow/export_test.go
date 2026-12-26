@@ -3,6 +3,7 @@ package mergewindow
 import (
 	"context"
 	"slices"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -96,4 +97,14 @@ func QuestionsOf(s Snapshot, number int) []conflicts.Question {
 		}
 	}
 	return out
+}
+
+// SetPhaseDiagnosticForTest attaches the temporary diagnostic to one strict test's evaluator.
+func SetPhaseDiagnosticForTest(t testing.TB, e *Evaluator, diagnostic func(context.Context, string, time.Time) (context.Context, func())) {
+	switch t.Name() {
+	case "TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds", "TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall":
+		e.diagnostic = diagnostic
+	default:
+		t.Fatalf("merge-window phase diagnostic refused test %q", t.Name())
+	}
 }

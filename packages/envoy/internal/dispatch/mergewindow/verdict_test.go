@@ -27,10 +27,11 @@ import (
 )
 
 type verdictRig struct {
-	h       *mergewindowtest.Harness
-	store   *mergebotstore.Store
-	results *issueResults
-	base    string
+	h          *mergewindowtest.Harness
+	store      *mergebotstore.Store
+	results    *issueResults
+	base       string
+	diagnostic *windowDiagnostic
 
 	mu          sync.Mutex
 	evaluations []mergewindow.Evaluation
@@ -80,8 +81,17 @@ func (r *issueResults) unreadable(issue string) {
 func newVerdictRig(t *testing.T) *verdictRig {
 	t.Helper()
 	requireDatabaseInCI(t)
-	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	r := &verdictRig{h: h, store: mergebotstore.New(h.Store.Pool), results: &issueResults{failing: map[string]bool{}, rejected: map[string]bool{}}, base: h.Origin.SHA("main")}
+	database := storetest.Open(t)
+	var diagnostic *windowDiagnostic
+	if t.Name() == "TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds" {
+		diagnostic = newWindowDiagnostic(t)
+		database = diagnostic.trace(t, database)
+	}
+	h := mergewindowtest.NewHarness(t, database)
+	r := &verdictRig{h: h, store: mergebotstore.New(h.Store.Pool), results: &issueResults{failing: map[string]bool{}, rejected: map[string]bool{}}, base: h.Origin.SHA("main"), diagnostic: diagnostic}
+	if diagnostic != nil {
+		diagnostic.attach(t, h.Evaluator)
+	}
 	bot := &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mergebot.ModeStage}, Stagings: r.store, Results: r.results.at}
 	h.Evaluator.Bot = mergebot.View{Bot: bot, Store: r.store}
 	h.Evaluator.ClaimRepos = []string{mergewindowtest.Repo}

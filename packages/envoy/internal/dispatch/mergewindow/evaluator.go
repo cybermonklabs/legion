@@ -86,6 +86,7 @@ type Evaluator struct {
 	noLabelWriter    sync.Once
 	lendingTold      map[string]bool
 	ownEvents        *events.Broker
+	diagnostic       func(context.Context, string, time.Time) (context.Context, func())
 }
 
 func (e *Evaluator) needsInputJudgement(repo, input string) bool {
@@ -111,6 +112,15 @@ func (e *Evaluator) log() *slog.Logger {
 	return e.Log
 }
 
+func (e *Evaluator) diagnosticPhase(ctx context.Context, name string) (context.Context, func()) {
+	if e.diagnostic == nil {
+		return ctx, diagnosticNoop
+	}
+	return e.diagnostic(ctx, name, time.Time{})
+}
+
+func diagnosticNoop() {}
+
 func Run(ctx context.Context, e *Evaluator, leases duty.Leases, wakes ...<-chan struct{}) {
 	wake := make(chan struct{}, 1)
 	for _, w := range wakes {
@@ -122,6 +132,10 @@ func Run(ctx context.Context, e *Evaluator, leases duty.Leases, wakes ...<-chan 
 				case _, ok := <-w:
 					if !ok {
 						return
+					}
+					if e.diagnostic != nil {
+						_, end := e.diagnosticPhase(ctx, "notification")
+						end()
 					}
 					select {
 					case wake <- struct{}{}:
@@ -148,11 +162,22 @@ func (e *Evaluator) Pass(ctx context.Context) time.Time {
 }
 
 func (e *Evaluator) WindowPass(ctx context.Context, leases duty.Leases, pass func(context.Context)) bool {
+	ctx, end := e.diagnosticPhase(ctx, "window_pass")
+	defer end()
 	if !e.leaseMu.TryLock() {
 		return false
 	}
 	defer e.leaseMu.Unlock()
-	return duty.Exclusive(ctx, e.log(), leases, "merge-window", time.Time{}, 0, pass)
+	if e.diagnostic == nil {
+		return duty.Exclusive(ctx, e.log(), leases, "merge-window", time.Time{}, 0, pass)
+	}
+	leaseCtx, leaseEnd := e.diagnosticPhase(ctx, "lease_entry")
+	defer func() { leaseEnd() }()
+	return duty.Exclusive(leaseCtx, e.log(), leases, "merge-window", time.Time{}, 0, func(ctx context.Context) {
+		leaseEnd()
+		leaseEnd = diagnosticNoop
+		pass(ctx)
+	})
 }
 
 func (e *Evaluator) LeasedPass(ctx context.Context, leases duty.Leases, pass func(context.Context) error) (bool, error) {
@@ -174,12 +199,18 @@ func (e *Evaluator) LeasedPass(ctx context.Context, leases duty.Leases, pass fun
 
 func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	ctx = githubrate.WithCaller(ctx, GitHubCaller)
+	ctx, end := e.diagnosticPhase(ctx, "pass")
+	defer end()
+	journalCtx, journalEnd := e.diagnosticPhase(ctx, "dispatch_journal")
 	next := e.clock().Now().Add(PassInterval)
-	if _, err := lease.Exec(ctx, `select merge_window_journal_claimed_dispatch_changes($1::text[])`, e.ClaimRepos); err != nil {
+	if _, err := lease.Exec(journalCtx, `select merge_window_journal_claimed_dispatch_changes($1::text[])`, e.ClaimRepos); err != nil {
 		e.log().Error("dispatch: merge window: journal Dispatch's recorded changes", "error", err)
 	}
+	journalEnd()
+	labelsCtx, labelsEnd := e.diagnosticPhase(ctx, "label_maintenance")
 	labels := e.newLabelBudget()
-	e.removeOwnLabels(ctx, lease, &labels)
+	e.removeOwnLabels(labelsCtx, lease, &labels)
+	labelsEnd()
 	reads := publicationReadBudget{remaining: publicationReadsPerPass}
 	members := make([]*member, 0, len(e.Repos))
 	for k, repo := range e.Repos {
@@ -192,13 +223,18 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 		m.token = e.cachedRepoToken(repo, &e.checkTokens)
 		e.classify(lease, m)
 		if m.fill {
-			if err := e.fillDecided(m.ctx, lease, repo, m.undecided, e.clock().Now()); err != nil {
+			fillCtx, fillEnd := e.diagnosticPhase(m.ctx, "fill_decisions")
+			if err := e.fillDecided(fillCtx, lease, repo, m.undecided, e.clock().Now()); err != nil {
 				m.log.Error("dispatch: merge window: fill the decision journal from the recorded decisions", "error", err)
 			}
+			fillEnd()
 		}
 		members = append(members, m)
 	}
+	_, installationsEnd := e.diagnosticPhase(ctx, "installations_check_tokens")
 	groups := e.installations(lease, members)
+	installationsEnd()
+	_, publicationEnd := e.diagnosticPhase(ctx, "judge_and_publication")
 	for _, m := range members {
 		next = sooner(next, m.wake)
 	}
@@ -225,6 +261,7 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	for _, p := range publications {
 		next = sooner(next, e.end(p))
 	}
+	publicationEnd()
 	return next
 }
 
@@ -262,13 +299,17 @@ func admissionLog(admissions []Admission) []string {
 }
 
 func (e *Evaluator) snapshot(ctx context.Context, repo string, now time.Time) (Snapshot, error) {
-	s, err := e.Load(ctx, repo, now)
+	loadCtx, loadEnd := e.diagnosticPhase(ctx, "snapshot_rank_load")
+	s, err := e.Load(loadCtx, repo, now)
+	loadEnd()
 	if err != nil {
 		return Snapshot{}, err
 	}
 	s = e.QueueCaps.Apply(s)
 	if e.Bot != nil {
-		facts, err := e.Bot.Facts(ctx, s)
+		factsCtx, factsEnd := e.diagnosticPhase(ctx, "bot_facts_issue_revisions")
+		facts, err := e.Bot.Facts(factsCtx, s)
+		factsEnd()
 		if err != nil {
 			e.log().Error("dispatch: merge window: read the merge bot's facts", "repository", repo, "error", err)
 			facts = &BotFacts{Unread: "the merge bot's groups, exclusions and issue results of " + repo}
@@ -368,7 +409,12 @@ func (e *Evaluator) installations(lease *pgxpool.Conn, members []*member) []inst
 		case e.clock().Now().Before(failed.until) && m.mintGiveWaySince.IsZero():
 			m.mintErr, m.state.mintRetryAt = failed.err, failed.until
 		default:
+			tokenCtx, tokenEnd := e.diagnosticPhase(m.ctx, "check_token")
+			original := m.ctx
+			m.ctx = tokenCtx
 			e.mintCheckToken(lease, m, failed.tries)
+			m.ctx = original
+			tokenEnd()
 		}
 		if m.mintErr == nil {
 			e.mu.Lock()
@@ -434,13 +480,17 @@ func (p *publication) stop(due time.Time) {
 }
 
 func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
-	ctx, log := m.ctx, m.log
+	ctx, classified := e.diagnosticPhase(m.ctx, "classify")
+	defer classified()
+	log := m.log
+	journalCtx, journalEnd := e.diagnosticPhase(ctx, "undecided_journal")
 	m.class, m.now = classUnread, e.clock().Now()
-	undecided, err := e.undecided(ctx, lease, m.repo)
+	undecided, err := e.undecided(journalCtx, lease, m.repo)
 	if err != nil {
 		log.Error("dispatch: merge window: read the decision journal's undecided rows", "error", err)
 	}
 	m.undecided = undecided
+	journalEnd()
 	s, err := e.snapshot(ctx, m.repo, m.now)
 	if err != nil {
 		log.Error("dispatch: merge window: read the window", "error", err)
@@ -459,7 +509,9 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	for _, p := range s.PullRequests {
 		heads = append(heads, p.Head)
 	}
-	state, err := e.readPass(ctx, lease, m.repo, heads, m.now)
+	passCtx, passEnd := e.diagnosticPhase(ctx, "pass_state_read")
+	state, err := e.readPass(passCtx, lease, m.repo, heads, m.now)
+	passEnd()
 	if err != nil {
 		log.Error("dispatch: merge window: read the completed input", "error", err)
 		m.wake = sooner(m.wake, m.now.Add(time.Minute))
@@ -467,7 +519,10 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	}
 	s = GiveWayUnreadSince(s, state.watched, m.now)
 	m.unread, m.wake = s.Unread, giveWayAt(s, state.watched)
-	if s.Published, err = e.published(ctx, lease, m.repo, s); err != nil {
+	publishedCtx, publishedEnd := e.diagnosticPhase(ctx, "published_heads_read")
+	s.Published, err = e.published(publishedCtx, lease, m.repo, s)
+	publishedEnd()
+	if err != nil {
 		log.Error("dispatch: merge window: read the runs published at heads whose queue move waits", "error", err)
 		m.wake = sooner(m.wake, m.now.Add(time.Minute))
 		return
@@ -476,7 +531,9 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	if build == "" {
 		build = connectionBuild()
 	}
+	_, fingerprintEnd := e.diagnosticPhase(ctx, "input_fingerprint")
 	m.snapshot, m.fingerprint = s, fingerprintOf(build, s)
+	fingerprintEnd()
 	if s.GiveWay && m.token == "" {
 		since := state.watched.Truncate(time.Microsecond)
 		if s.readAt != nil {
@@ -522,10 +579,15 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 }
 
 func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget, labels *labelBudget) (*publication, time.Time) {
-	ctx, log, now, s := m.ctx, m.log, m.now, m.snapshot
-	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
+	ctx, judged := e.diagnosticPhase(m.ctx, "judge")
+	defer judged()
+	log, now, s := m.log, m.now, m.snapshot
+	pendingCtx, pendingEnd := e.diagnosticPhase(ctx, "pending_input_write")
+	_, pendingErr := lease.Exec(pendingCtx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
 		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
-		failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`, m.repo, m.fingerprint, now); err != nil {
+		failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`, m.repo, m.fingerprint, now)
+	pendingEnd()
+	if err := pendingErr; err != nil {
 		log.Error("dispatch: merge window: invalidate the completed input", "error", err)
 		m.logIfCalled()
 		return nil, now.Add(time.Minute)
@@ -540,45 +602,63 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	started := e.clock().Now()
 	askBy := started.Add(askTimeout)
+	workerEnd := diagnosticNoop
+	if e.diagnostic != nil {
+		ctx, workerEnd = e.diagnostic(ctx, "judge_worker", askBy)
+	}
 	workerCtx, cancel := e.clock().WithDeadlineCause(ctx, askBy, errPassDeadline)
 	defer cancel()
 	fetch := ""
+	fetchCtx, fetchEnd := e.diagnosticPhase(workerCtx, "fetch_token")
 	if e.Worker != nil && len(s.PullRequests) > 0 && s.BaseSHA != "" {
 		var err error
-		fetch, err = e.repoToken(workerCtx, m.owner, m.name, m.repo, &e.fetchTokens, e.GitHub.RepositoryContentsToken)
+		fetch, err = e.repoToken(fetchCtx, m.owner, m.name, m.repo, &e.fetchTokens, e.GitHub.RepositoryContentsToken)
 		if err != nil {
 			log.Warn("dispatch: merge window: mint the worker's contents-read token", "error", err)
 		}
 	}
+	fetchEnd()
+	windowCtx, windowEnd := e.diagnosticPhase(workerCtx, "window_approval_carry_bot_takes")
 	w := newWindow(s)
-	carry, carryRead := e.readApprovalCarry(workerCtx, m.repo, fetch, w)
+	carry, carryRead := e.readApprovalCarry(windowCtx, m.repo, fetch, w)
 	if len(carry) != 0 {
 		s.approvalCarry = carry
 		w = newWindow(s)
 	}
-	if takes := e.botTakes(workerCtx, s, w); takes != nil {
+	if takes := e.botTakes(windowCtx, s, w); takes != nil {
 		bot := *s.Bot
 		bot.Takes = takes
 		s.Bot = &bot
 		w = newWindow(s)
 	}
-	answers, asked := e.ask(workerCtx, m.repo, fetch, askBy, w, &m.cost)
+	windowEnd()
+	askCtx, askEnd := e.diagnosticPhase(workerCtx, "conflict_questions")
+	answers, asked := e.ask(askCtx, m.repo, fetch, askBy, w, &m.cost)
+	askEnd()
 	cancel()
+	workerEnd()
+	_, evaluateEnd := e.diagnosticPhase(ctx, "evaluate")
 	evaluation := w.evaluate(answers)
 	decisionAt := e.clock().Now()
-	peerWake, peerErr := boundPeerReads(ctx, lease, s, evaluation, decisionAt)
+	evaluateEnd()
+	if e.diagnostic != nil {
+		_, end := e.diagnostic(ctx, "decision_at", decisionAt)
+		end()
+	}
+	decisionCtx, decisionEnd := e.diagnosticPhase(ctx, "decision_recording")
+	peerWake, peerErr := boundPeerReads(decisionCtx, lease, s, evaluation, decisionAt)
 	if peerErr != nil {
 		log.Error("dispatch: merge window: read peer read deadlines", "error", peerErr)
 	}
 	if e.OnEvaluation != nil && e.WantsJudgement != nil && e.WantsJudgement(m.repo) {
 		evaluation.InputFingerprint = m.fingerprint
-		if err := lease.QueryRow(ctx, `select nextval('merge_window_judgements'), clock_timestamp()`).Scan(&evaluation.Judgement, &evaluation.PassAt); err != nil {
+		if err := lease.QueryRow(decisionCtx, `select nextval('merge_window_judgements'), clock_timestamp()`).Scan(&evaluation.Judgement, &evaluation.PassAt); err != nil {
 			evaluation.Judgement, evaluation.PassAt = 0, time.Time{}
 			log.Warn("dispatch: merge window: bot judgement unavailable; window publication continues", "error", err)
 		}
 	}
 	decisions := decisionsOf(s, evaluation)
-	if err := e.decide(ctx, lease, m.repo, m.fingerprint, decisions, m.undecided, decisionAt, evaluation.Judgement); err != nil {
+	if err := e.decide(decisionCtx, lease, m.repo, m.fingerprint, decisions, m.undecided, decisionAt, evaluation.Judgement); err != nil {
 		log.Error("dispatch: merge window: record the pass's decisions", "error", err)
 		if !peerWake.IsZero() {
 			peerWake, peerErr = time.Time{}, err
@@ -591,7 +671,10 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	} else if !peerWake.IsZero() {
 		keepPeerReadPublications(s, evaluation, decisionAt)
 	}
-	e.setLabels(ctx, lease, m.repo, s, decisions, labels)
+	decisionEnd()
+	labelCtx, labelEnd := e.diagnosticPhase(ctx, "decision_labels")
+	e.setLabels(labelCtx, lease, m.repo, s, decisions, labels)
+	labelEnd()
 	m.labelsSet = true
 	if e.OnEvaluation != nil {
 		e.OnEvaluation(ctx, m.repo, s, evaluation)
@@ -775,7 +858,9 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		sent = append(sent, batch...)
 		wg.Go(func() {
 			defer func() { <-slots }()
-			response, err := e.Worker.Conflicts(ctx, conflicts.Request{Repo: repo, FetchToken: token, Base: s.BaseSHA, Questions: batch, Deadline: by})
+			requestCtx, requestEnd := e.diagnosticPhase(ctx, "worker_request")
+			response, err := e.Worker.Conflicts(requestCtx, conflicts.Request{Repo: repo, FetchToken: token, Base: s.BaseSHA, Questions: batch, Deadline: by})
+			requestEnd()
 			cut := errors.Is(err, context.DeadlineExceeded) && passDeadline()
 			mu.Lock()
 			defer mu.Unlock()

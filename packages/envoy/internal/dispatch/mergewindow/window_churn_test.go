@@ -178,7 +178,10 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		open     = 1026
 	)
 	gaps := []time.Duration{9, 10, 12, 9, 14, 25, 10, 11, 12, 9}
-	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	diagnostic := newWindowDiagnostic(t)
+	_, setupEnd := diagnostic.phase(t.Context(), "corpus_setup", time.Time{})
+	h := mergewindowtest.NewHarness(t, diagnostic.trace(t, storetest.Open(t)))
+	diagnostic.attach(t, h.Evaluator)
 	o := h.Origin
 	work := h.Work()
 	churn := func(edits map[int]string) string {
@@ -352,6 +355,9 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		installed++
 	}
 	awaitInstalled(move(bases[0]), 1)
+	setupEnd()
+	_, timedEnd := diagnostic.phase(t.Context(), "timed_events", time.Time{})
+	defer timedEnd()
 
 	var unjudged [][]int
 	heldAdmitting := 0

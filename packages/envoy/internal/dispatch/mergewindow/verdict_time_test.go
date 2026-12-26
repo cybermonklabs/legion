@@ -100,6 +100,7 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 		perQuestion = 50 * time.Millisecond
 	)
 	r := newVerdictRig(t)
+	_, setupEnd := r.diagnostic.phase(t.Context(), "corpus_setup", time.Time{})
 	worker, client := newPacedWorker(t)
 	r.h.Evaluator.Worker, r.h.Evaluator.Clock, r.h.Evaluator.OnEvaluation = client, nil, nil
 	r.h.Exec(`insert into projects (key, name, default_assignee) values ('ACME', 'ACME', 'alice') on conflict do nothing`)
@@ -121,17 +122,23 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 	}
 	r.h.Reconcile()
 	t.Logf("opened, settled and read %d pull requests in %s", open, time.Since(began))
+	setupEnd()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	hub := &pglisten.Hub{Owner: "verdict-time-test", Dial: r.h.Store.Pool.Listener}
 	wake := hub.Wake(mergewindow.MergeWindowChannel)
 	connected := make(chan struct{})
+	hub.OnConnected(func() {
+		_, end := r.diagnostic.phase(t.Context(), "listener_connected", time.Time{})
+		end()
+	})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
 	hubDone, runDone := make(chan struct{}), make(chan struct{})
 	go func() { defer close(hubDone); hub.Run(ctx) }()
 	testcleanup.Add(t, func() { cancel(); <-runDone; <-hubDone })
 	testwait.Receive(t, "the window's listener to connect", connected)
 	began = time.Now()
+	_, warmEnd := r.diagnostic.phase(t.Context(), "initial_decisions", time.Time{})
 	go func() { defer close(runDone); mergewindow.Run(ctx, r.h.Evaluator, r.h.Store.Pool, wake) }()
 	testwait.Until(t, "the window's first decision of every open pull request", func() (int, bool) {
 		var decided int
@@ -141,12 +148,16 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 		return decided, decided == open
 	})
 	t.Logf("the first decision of %d pull requests took %s", open, time.Since(began))
+	warmEnd()
+	_, timedEnd := r.diagnostic.phase(t.Context(), "timed_events", time.Time{})
+	defer timedEnd()
 	worker.paced(perQuestion)
 
 	since := journalLastID(t, r)
 	pushed := fmt.Sprintf("%040x", 1_000_000+350)
 	worker.head(pushed, 350)
 	pushedAt := time.Now().UTC()
+	_, pushEnd := r.diagnostic.phase(t.Context(), "push_event", time.Time{})
 	r.h.Push(350, pushed)
 	if err := delivery.RecordWindowEvents(t.Context(), r.h.Store.Pool, nil, []string{mergewindowtest.Repo}, map[string]string{
 		"kind": "pr", "action": "synchronize", "repo": mergewindowtest.Repo, "number": "350", "head_sha": pushed,
@@ -154,6 +165,7 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 	}, nil, ""); err != nil {
 		t.Fatalf("journal the push of #350: %v", err)
 	}
+	pushEnd()
 	requireDecidedWithin(t, r, "the push of #350", since, bound)
 	if head, verdict, holders := decisionOf(t, r, 350); head != pushed || verdict != "held" || holders != "50,100,150,200,250,300" {
 		t.Fatalf("after the push, #350's decision is %s at %s held by %s; want it held at %s by #50 to #300", verdict, head, holders, pushed)
@@ -163,8 +175,10 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 		t.Fatalf("before #1's results failed, #51's decision is %s by %s; want held by #1", verdict, holders)
 	}
 	since = journalLastID(t, r)
+	_, issueEnd := r.diagnostic.phase(t.Context(), "issue_result_event", time.Time{})
 	r.results.fail("ACME-1")
 	appendIssueEvent(t, r, "ACME-1", "result.recorded")
+	issueEnd()
 	requireDecidedWithin(t, r, "the failed result of #1's issue", since, bound)
 	if _, verdict, holders := decisionOf(t, r, 51); verdict != "free" {
 		t.Fatalf("after #1's results failed, #51's decision is %s by %s; want free", verdict, holders)
