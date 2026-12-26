@@ -117,6 +117,7 @@ go_library(
         "stored_head.go",
         "storedorder.go",
         "task_progress.go",
+        "task_run_starts_check.go",
         "testhooks.go",
         "testhooks_hold_verdicts.go",
         "testhooks_rooms.go",

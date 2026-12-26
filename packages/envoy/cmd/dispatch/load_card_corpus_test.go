@@ -287,15 +287,21 @@ func TestLoadedPlanLeavesUnreadableMarkerlessVersionForStartup(t *testing.T) {
 			env := stepEnvironment(t, db)
 			delete(env, "DISPATCH_MIGRATE_STEP")
 			p := stepProcess(t, db, env)
-			waitReadyz(t, p)
-			var reported []string
-			for _, line := range strings.Split(p.Output.String(), "\n") {
-				if strings.Contains(line, "ERROR") && strings.Contains(line, "artifact="+document) {
-					reported = append(reported, line)
+			testwait.Until(t, "Dispatch to reject the unreadable imported version before listening", func() (string, bool) {
+				output := p.Output.String()
+				if strings.Contains(output, p.listeningLine()) {
+					t.Fatalf("Dispatch served despite unreadable version 2 of %s", document)
 				}
-			}
-			if len(reported) != 1 || !strings.Contains(reported[0], "version=2") {
-				t.Errorf("startup should report unreadable version 2 once, got %q", reported)
+				select {
+				case <-p.Exited:
+					return output, true
+				default:
+					return output, false
+				}
+			})
+			releaseProcessExit(t, p.Process, 1)
+			if output := p.Output.String(); !strings.Contains(output, document) || !strings.Contains(output, "version 2") {
+				t.Fatalf("startup did not identify the unreadable imported version:\n%s", output)
 			}
 		})
 	}

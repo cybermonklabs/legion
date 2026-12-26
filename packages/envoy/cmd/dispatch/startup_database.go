@@ -142,7 +142,6 @@ func (startup *startupState) openDatabase() {
 			{documentSearchReleasePass, "dispatch: fill document_search for the documents stored before this release"},
 			{sessionTitlesReleasePass, "dispatch: fill session_titles for the events stored before this release"},
 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
-			{taskRunStartsReleasePass, "dispatch: fill task run starts for stored document versions"},
 			{issueSessionsReleasePass, "dispatch: fill issue_sessions for the events stored before this release"},
 			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
 		} {
@@ -159,6 +158,10 @@ func (startup *startupState) openDatabase() {
 		}
 		if err := releasePasses[dashboardReleasePass].run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: publish dashboard assets", "error", err)
+			os.Exit(1)
+		}
+		if err := validateTaskRunStartsAtBoot(ctx, releaseEnv); err != nil {
+			slog.Error("dispatch: fill and compare task run starts", "error", err)
 			os.Exit(1)
 		}
 	}

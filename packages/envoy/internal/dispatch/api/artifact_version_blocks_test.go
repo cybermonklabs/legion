@@ -362,6 +362,29 @@ func TestAPlanVersionWriteRecordsTaskRunStarts(t *testing.T) {
 		"op": "replace", "find": "Review the previous publisher's draft.", "with": "Review the final draft.",
 	})
 	check(6, `{"review": 4}`)
+
+	checkReader := func(stage string) {
+		t.Helper()
+		want := plan.RefKey + "#review@4"
+		for _, path := range []string{
+			"/api/v1/artifacts/" + plan.ID + "/versions/6?blocks=true&task-identities=true",
+			"/api/v2/artifacts/" + plan.ID + "/versions/6?include=blocks&task-identities=true",
+		} {
+			answer := readVersionBlocks(t, handler, path)
+			if answer.Blocks == nil || len(*answer.Blocks) != 1 {
+				t.Fatalf("%s: %s did not return the one plan task", stage, path)
+			}
+			if got := (*answer.Blocks)[0].BlockID; got != want {
+				t.Errorf("%s: %s returned task identity %q, want %q", stage, path, got, want)
+			}
+		}
+	}
+	checkReader("unmapped text predecessor")
+	if filled, err := store.FillTaskRunStarts(testwait.Context(t), database.Pool); err != nil || filled != 1 {
+		t.Fatalf("backfill wrote %d versions, want one: %v", filled, err)
+	}
+	check(6, `{"review": 4}`)
+	checkReader("mapped predecessor")
 }
 
 func TestSelectedPlanBlockIDsUseStoredHistory(t *testing.T) {
@@ -372,10 +395,16 @@ func TestSelectedPlanBlockIDsUseStoredHistory(t *testing.T) {
 		":::plan_task{#retyped steps=\"tester\"}\nTest this change.\n:::\n"
 	plan := createIssueDocument(t, handler, issue.Key, "plan.md", tasks)
 	retyped := strings.Replace(tasks, `plan_task{#retyped steps="tester"}`, "requirement{#retyped}", 1)
-	seedExec(t, database, "unindexed plan history with a gap", `
+	seedExec(t, database, "unindexed plan history with a gap and file", `
 		insert into artifact_versions (artifact_id, number, markdown)
-		values ($1, 2, $2), ($1, 3, $3), ($1, 4, $4), ($1, 6, $4)
+		values ($1, 2, $2), ($1, 3, $3), ($1, 4, $4), ($1, 6, $4), ($1, 8, $4)
 	`, plan.ID, strings.Replace(tasks, "Review this change.", "Review the new diff.", 1), retyped, tasks)
+	seedExec(t, database, "stored file between the plan versions", `
+		insert into artifact_versions (artifact_id, number, content, mime, size)
+		values ($1, 7, 'file'::bytea, 'application/pdf', 4)`, plan.ID)
+	if filled, err := store.FillTaskRunStarts(testwait.Context(t), database.Pool); err != nil || filled != 5 {
+		t.Fatalf("backfill wrote %d of the five earlier document versions: %v", filled, err)
+	}
 
 	for _, test := range []struct {
 		path, steady, retyped string
@@ -384,6 +413,7 @@ func TestSelectedPlanBlockIDsUseStoredHistory(t *testing.T) {
 		{"/api/v1/artifacts/%s/versions/3?blocks=true&task-identities=true", "@1", ""},
 		{"/api/v1/artifacts/%s/versions/4?blocks=true&task-identities=true", "@1", "@4"},
 		{"/api/v2/artifacts/%s/versions/6?include=blocks&task-identities=true", "@6", "@6"},
+		{"/api/v2/artifacts/%s/versions/8?include=blocks&task-identities=true", "@8", "@8"},
 		{"/api/v1/artifacts/%s/versions/4?blocks=true", "", ""},
 	} {
 		target := fmt.Sprintf(test.path, plan.ID)

@@ -38,6 +38,22 @@ type releasePassEnv struct {
 	FailOnPruneError     bool
 }
 
+func validateTaskRunStartsAtBoot(ctx context.Context, env releasePassEnv) error {
+	pass := releasePasses[taskRunStartsReleasePass]
+	pool := env.Database.Pool
+	completed, err := readiness.HasPassReceipt(ctx, pool, pass.Name, env.Build)
+	if err != nil {
+		return err
+	}
+	if completed {
+		pending, err := store.HasPendingTaskRunStarts(ctx, pool)
+		if err != nil || !pending {
+			return err
+		}
+	}
+	return pass.run(ctx, env)
+}
+
 const (
 	documentSearchReleasePass = iota
 	sessionTitlesReleasePass
@@ -87,12 +103,16 @@ var releasePasses = [...]releasePass{
 	taskRunStartsReleasePass: {
 		Name: readiness.PassTaskRunStartsFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			filled, err := store.FillReadableTaskRunStarts(poolguard.WithTransactionTracking(ctx), env.Database.Pool)
+			ctx = poolguard.WithTransactionTracking(ctx)
+			filled, err := store.FillTaskRunStarts(ctx, env.Database.Pool)
 			if err != nil {
 				return err
 			}
 			if filled > 0 {
 				slog.Info("dispatch: filled task run starts for stored document versions", "rows", filled)
+			}
+			if err := docs.VerifyTaskRunStartsSample(ctx, env.Database.Pool); err != nil {
+				return err
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassTaskRunStartsFill, env.Build)
 		},

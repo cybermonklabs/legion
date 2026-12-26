@@ -539,60 +539,6 @@ func seedUnreadableTaskVersions(t *testing.T, db *store.Store) (string, string) 
 	return doc, otherDoc
 }
 
-func TestAStepOffServerFillsPastUnreadableTaskVersions(t *testing.T) {
-	t.Parallel()
-	db := storetest.Open(t)
-	doc, otherDoc := seedUnreadableTaskVersions(t, db)
-	const taskless = "00000000-0000-0000-0000-000000000003"
-	const malformed = ":::unknown\nHistorical content.\n:::\n"
-	const example = "```markdown\n:::plan_task{#example steps=\"tester\"}\nAn example.\n:::\n```\n"
-	migrateSQL(t, db, `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 3`, doc, malformed)
-	migrateSQL(t, db, `
-		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ($1, 'REL-1', 'REL', 'taskless', 'Taskless', 'doc', false, '{"kind":"session","id":"old"}')`, taskless)
-	migrateSQL(t, db, `
-		insert into artifact_versions (artifact_id, number, markdown)
-		values ($1, 1, $2), ($1, 2, $3)`, taskless, malformed, example)
-
-	env := stepEnvironment(t, db)
-	delete(env, "DISPATCH_MIGRATE_STEP")
-	p := stepProcess(t, db, env)
-	waitReadyz(t, p)
-
-	got := migrateRead[string](t, db, `
-		select jsonb_object_agg(v.number, f.task_run_starts is not null)::text
-		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
-		where v.artifact_id = $1`, doc)
-	const want = `{"1": true, "2": true, "3": false, "4": true, "5": false, "6": true}`
-	if got != want {
-		t.Errorf("stored starts by version = %s, want %s", got, want)
-	}
-	if !migrateRead[bool](t, db, `
-		select f.task_run_starts ->> 'review' = '1'
-		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
-		where v.artifact_id = $1 and v.number = 1`, otherDoc) {
-		t.Error("Dispatch did not fill the other document")
-	}
-	if got := migrateRead[string](t, db, `
-		select jsonb_agg(f.task_run_starts order by v.number)::text
-		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
-		where v.artifact_id = $1`, taskless); got != `[{}, {}]` {
-		t.Errorf("taskless history starts = %s, want two empty maps", got)
-	}
-	var reported []string
-	for _, line := range strings.Split(p.Output.String(), "\n") {
-		if strings.Contains(line, "ERROR") && strings.Contains(line, doc) {
-			reported = append(reported, line)
-		}
-		if strings.Contains(line, "ERROR") && strings.Contains(line, taskless) {
-			t.Errorf("unrelated taskless history was reported: %s", line)
-		}
-	}
-	if len(reported) != 1 || !strings.Contains(reported[0], "version=3") {
-		t.Errorf("want one ERROR naming the document and first unreadable version 3, got %q", reported)
-	}
-}
-
 func TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
