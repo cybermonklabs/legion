@@ -1123,10 +1123,10 @@ func runTheOutbox(t *testing.T, database *store.Store, what, settled string) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		outbox.New(outbox.Deps{
+		outbox.New(withRecipientAccess(outbox.Deps{
 			Store: database, Publisher: censusStream{}, Broker: events.NewBroker(),
 			Listen: database.Pool.Listener, RoleClaims: holders, Sessions: holders,
-		}).Run(ctx)
+		})).Run(ctx)
 	}()
 	defer func() {
 		cancel()

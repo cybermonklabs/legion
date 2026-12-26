@@ -13,7 +13,7 @@ func init() {
 func liveUndeliveredKeyCases(t *testing.T, database *Store) []rowSecurityKeyCase {
 	t.Helper()
 	return []rowSecurityKeyCase{{
-		Name: "undelivered-note-source",
+		Name:   "undelivered-note-source",
 		Tables: []string{"outbox_role_undelivered_notes"},
 		Seed: func(t *testing.T, database *Store) {
 			seedLiveNote(t, database)

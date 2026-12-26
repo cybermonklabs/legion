@@ -16,7 +16,7 @@ func socketReaderContext(ctx context.Context, reader model.Actor) context.Contex
 		return ctx
 	}
 	viewer := *reader.Viewer
-	ctx = withHeldViewer(ctx, viewer)
+	ctx = withReadViewer(ctx, &lazyViewer{caller: reader, viewer: viewer})
 	return store.WithViewer(ctx, store.Viewer{
 		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
 	})

@@ -40,7 +40,7 @@ import (
 // back-offs are written only while the hold is its own (recordBatch).
 func holding(t *testing.T, deps Deps) *Outbox {
 	t.Helper()
-	o := New(deps)
+	o := New(withRecipientAccess(deps))
 	holdRow(t, deps.Store, o.instance)
 	return o
 }
@@ -1270,7 +1270,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 	edits = appendEvents(t, database, broker, edits...)
 
 	tracer := &statementTracer{}
-	deps := Deps{Store: tracedStore(t, database, tracer), Publisher: &recordingPublisher{}}
+	deps := withRecipientAccess(Deps{Store: tracedStore(t, database, tracer), Publisher: &recordingPublisher{}})
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
 	}

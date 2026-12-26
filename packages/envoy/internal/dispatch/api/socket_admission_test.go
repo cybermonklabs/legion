@@ -165,7 +165,7 @@ func TestALimitedMemberOpensOnlyTheSocketsContentTheyMayRead(t *testing.T) {
 			t.Fatalf("create issue: status=%d body=%s", response.Code, response.Body.String())
 		}
 		issue := decodeBody[struct {
-			Key string `json:"key"`
+			Key  string `json:"key"`
 			Room string `json:"primary_artifact_id"`
 		}](t, response)
 		return issue.Key, issue.Room

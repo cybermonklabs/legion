@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -25,6 +26,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
+
+func withRecipientAccess(deps outbox.Deps) outbox.Deps {
+	deps.RecipientAccessRequired = access.RecipientAccessRequired
+	deps.RecipientMayReadStored = access.RecipientMayReadStored
+	return deps
+}
 
 func listenerCredentialToken(t *testing.T, rig *privateRig, sessionID, person string, projects ...string) string {
 	t.Helper()
@@ -38,7 +45,7 @@ func listenerCredentialToken(t *testing.T, rig *privateRig, sessionID, person st
 func canonicalListenerAccess(t *testing.T, rig *privateRig, database *dispatchstore.Store, notices ...*pglisten.Hub) {
 	t.Helper()
 	service := setupPublishTestClientOn(t, rig.url)
-	stop, err := dispatchapi.ServeListenerSessionAccess(t.Context(), service, database, outbox.RecipientMayReadEnvelope, notices...)
+	stop, err := dispatchapi.ServeListenerSessionAccess(t.Context(), service, database, withRecipientAccess(outbox.Deps{}).RecipientMayReadEnvelope, notices...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +277,7 @@ func TestRevokingTheSameCredentialsGrantBeforeFinalRelayWithholdsWithoutConsumin
 	var checks atomic.Int32
 	service := setupPublishTestClientOn(t, rig.url)
 	stop, err := dispatchapi.ServeListenerSessionAccess(t.Context(), service, database, func(ctx context.Context, q dispatchstore.Queryer, actor model.Actor, item contracts.Envelope) (bool, error) {
-		allowed, err := outbox.RecipientMayReadEnvelope(ctx, q, actor, item)
+		allowed, err := withRecipientAccess(outbox.Deps{}).RecipientMayReadEnvelope(ctx, q, actor, item)
 		if checks.Add(1) == 1 && allowed && err == nil {
 			if _, revokeErr := database.Pool.Exec(ctx, `delete from project_access where project_key = 'PRIV' and principal = 'outside@example.com'`); revokeErr != nil {
 				return false, revokeErr

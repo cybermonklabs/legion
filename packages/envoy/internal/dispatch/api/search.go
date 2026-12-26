@@ -344,13 +344,13 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
       from public.artifacts a where r.kind = 'document' and a.id = r.artifact_id
     union all
     select c.project_key, c.owner, c.parties, c.target_project_keys, c.target_owner_required, c.target_parties
-      from public.comments c where r.kind = 'comment' and c.id = ` + store.CanonicalUUID("r.id") + `
+      from public.comments c where r.kind = 'comment' and c.id = `+store.CanonicalUUID("r.id")+`
     union all
     select k.project_key, k.owner, k.parties, '{}'::text[], false, '{}'::text[]
-      from public.asks k where r.kind = 'ask' and k.id = ` + store.CanonicalUUID("r.id") + `
+      from public.asks k where r.kind = 'ask' and k.id = `+store.CanonicalUUID("r.id")+`
     union all
     select m.project_key, m.owner, m.parties, m.target_project_keys, m.target_owner_required, m.target_parties
-      from public.messages m where r.kind = 'message' and m.id = ` + store.CanonicalUUID("r.id") + `
+      from public.messages m where r.kind = 'message' and m.id = `+store.CanonicalUUID("r.id")+`
   ) protection on true
 %[2]s  -- The window of the text the headline is cut from: the %[9]d characters from 1500 before the
   -- query's first term, or the text's head. It is selected beside the headline as well, so the

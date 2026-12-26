@@ -141,10 +141,10 @@ func (rig *relayRig) deps(t *testing.T) Deps {
 	t.Helper()
 	rig.requireRelay(t)
 	holders := standInRoles{Windows: roles.Windows{Now: roleRigNow}, listener: rig.listener}
-	return Deps{
+	return withRecipientAccess(Deps{
 		Store: rig.database, Publisher: rig.published, Broker: rig.broker, Listen: rig.database.Pool.Listener,
 		RoleClaims: holders, Sessions: holders, Intents: rig.relay,
-	}
+	})
 }
 
 // runRelay runs the rig's outbox until the test ends, its timers on timers where it is set (the

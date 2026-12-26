@@ -32,14 +32,14 @@ var (
 var notAuthorRefusal = apicode.Refusal{Condition: apicode.NotTheAuthor, Code: apicode.NotAuthor}
 
 var (
-	commentInvalidRefusal     = apicode.Refusal{Condition: apicode.CommentInvalid, Code: apicode.InvalidComment}
-	bodyDecisionBlockRefusal  = apicode.Refusal{Condition: apicode.BodyHoldsDecisionBlock, Code: apicode.DecisionBlockInBody}
-	messageInvalidRefusal     = apicode.Refusal{Condition: apicode.MessageInvalid, Code: apicode.InvalidMessage}
-	messageInputRefusal       = apicode.Refusal{Condition: apicode.MessageInputRefused, Code: apicode.MessageInput}
-	mentionInvalidRefusal     = apicode.Refusal{Condition: apicode.MentionInvalid, Code: apicode.MentionInput}
-	deleteRacedSendRefusal    = apicode.Refusal{Condition: apicode.DeleteRacedSend, Code: apicode.DeleteContended}
-	replyNotRecipientRefusal  = apicode.Refusal{Condition: apicode.ReplyNotTheRecipient, Code: apicode.ReplyForbidden}
-	correctionOfDirectRefusal = apicode.Refusal{Condition: apicode.CorrectionOfDirectMessage, Code: apicode.NotAnIssueMessage}
+	commentInvalidRefusal        = apicode.Refusal{Condition: apicode.CommentInvalid, Code: apicode.InvalidComment}
+	bodyDecisionBlockRefusal     = apicode.Refusal{Condition: apicode.BodyHoldsDecisionBlock, Code: apicode.DecisionBlockInBody}
+	messageInvalidRefusal        = apicode.Refusal{Condition: apicode.MessageInvalid, Code: apicode.InvalidMessage}
+	messageInputRefusal          = apicode.Refusal{Condition: apicode.MessageInputRefused, Code: apicode.MessageInput}
+	mentionInvalidRefusal        = apicode.Refusal{Condition: apicode.MentionInvalid, Code: apicode.MentionInput}
+	deleteRacedSendRefusal       = apicode.Refusal{Condition: apicode.DeleteRacedSend, Code: apicode.DeleteContended}
+	replyNotRecipientRefusal     = apicode.Refusal{Condition: apicode.ReplyNotTheRecipient, Code: apicode.ReplyForbidden}
+	correctionOfDirectRefusal    = apicode.Refusal{Condition: apicode.CorrectionOfDirectMessage, Code: apicode.NotAnIssueMessage}
 	sessionOutsideProjectRefusal = apicode.Refusal{Condition: apicode.SessionCannotSeeItem, Code: apicode.SessionOutsideProject}
 )
 

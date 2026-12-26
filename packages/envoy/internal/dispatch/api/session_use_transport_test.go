@@ -50,7 +50,7 @@ func TestSessionTransportCountsProverAndRequestWriterUse(t *testing.T) {
 			scopes = []string{model.ScopePerson}
 		}
 		response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
-			"name": fmt.Sprintf("%s-%s-person-%t", key.person, key.project, key.personScope),
+			"name":     fmt.Sprintf("%s-%s-person-%t", key.person, key.project, key.personScope),
 			"projects": []string{key.project}, "scopes": scopes,
 		}, key.person)
 		if response.Code != http.StatusCreated {
@@ -129,7 +129,7 @@ func TestSessionTransportCountsProverAndRequestWriterUse(t *testing.T) {
 			})
 			for _, scenario := range []struct {
 				name, firstProject, nextProject, nextPerson string
-				limitedStillReads                       bool
+				limitedStillReads                           bool
 			}{
 				{name: "second person", firstProject: "OPEN", nextProject: "OPEN", nextPerson: "carol@example.com"},
 				{name: "personless credential", firstProject: "OPEN", nextProject: "OPEN"},

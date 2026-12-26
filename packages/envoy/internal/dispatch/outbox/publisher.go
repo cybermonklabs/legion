@@ -102,6 +102,9 @@ type Deps struct {
 	Sessions   roles.SessionLookup
 	// RecipientCredential reads the current authenticated receiving registration, never session history.
 	RecipientCredential func(context.Context, string) (model.Actor, error)
+	// RecipientAccessRequired and RecipientMayReadStored use the canonical receiving-credential policy.
+	RecipientAccessRequired func(context.Context, store.Queryer) (bool, error)
+	RecipientMayReadStored  func(context.Context, store.Queryer, model.Actor, string, string) (bool, error)
 	// KeptLanes is where the handover behind a keep reads the role's kept lane and its drain
 	// cursor, to tell whether the copy just kept is the one that lane's drain would hand over
 	// next (handOverKept), and where the expiry pass reads the listeners' expiry notices, the

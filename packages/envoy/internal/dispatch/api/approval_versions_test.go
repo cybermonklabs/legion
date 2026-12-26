@@ -918,11 +918,11 @@ func eventDeliveries(t *testing.T, database *store.Store, eventType, id string) 
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		outbox.New(outbox.Deps{
+		outbox.New(withRecipientAccess(outbox.Deps{
 			Store: database, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
 			Listen:     database.Pool.Listener,
 			RoleClaims: unclaimedRoles{}, Sessions: unclaimedRoles{},
-		}).Run(ctx)
+		})).Run(ctx)
 	}()
 	defer func() {
 		cancel()

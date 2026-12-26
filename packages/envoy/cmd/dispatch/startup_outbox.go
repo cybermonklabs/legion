@@ -69,7 +69,11 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 }
 
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
-	deps := outbox.Deps{Store: database}
+	deps := outbox.Deps{
+		Store:                   database,
+		RecipientAccessRequired: access.RecipientAccessRequired,
+		RecipientMayReadStored:  access.RecipientMayReadStored,
+	}
 	deps.RecipientCredential = func(ctx context.Context, sessionID string) (model.Actor, error) {
 		unknown := model.Actor{Kind: "session", ID: sessionID}
 		if startup.appCtx == nil || startup.appCtx.APIDeps().Envoy == nil {

@@ -404,12 +404,12 @@ func (r *identityRig) publish(t *testing.T, issue string) {
 	holder := provedSessionHoldsTheRole{}
 	go func() {
 		defer close(stopped)
-		outbox.New(outbox.Deps{
+		outbox.New(withRecipientAccess(outbox.Deps{
 			Store: r.database, Publisher: acceptingPublisher{}, Broker: r.deps.Events,
 			Listen:     r.database.Pool.Listener,
 			Intents:    relayOf(r.deps),
 			RoleClaims: holder, Sessions: holder,
-		}).Run(ctx)
+		})).Run(ctx)
 	}()
 	defer func() {
 		cancel()

@@ -222,17 +222,17 @@ type routeRow struct {
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
-	SessionPath string
-	IDs         *idRoute
-	Read        readEntry
-	CallerIntrospection bool
-	DelegationRead      bool
+	SessionPath             string
+	IDs                     *idRoute
+	Read                    readEntry
+	CallerIntrospection     bool
+	DelegationRead          bool
 
 	CLI        []cliBinding
 	NoCommand  string
 	DataChecks []dataCheck
 
-	BodyLimit routeBodyLimit
+	BodyLimit            routeBodyLimit
 	RefusesClosedOwner   bool
 	NoRequestKey         bool
 	NoSession            bool
@@ -259,10 +259,10 @@ func (row routeRow) bodyLimit() routeBodyLimit {
 
 type apiRoute struct {
 	routeRow
-	Version   apiVersion
-	Successor successor
-	ResultsScope bool
-	ApproveOnly bool
+	Version             apiVersion
+	Successor           successor
+	ResultsScope        bool
+	ApproveOnly         bool
 	ApproveStates       []string
 	ApproveApprovalAsks bool
 	Delegation          delegationWrite

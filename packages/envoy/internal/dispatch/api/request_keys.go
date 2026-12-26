@@ -62,8 +62,8 @@ type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKe
 type keyedRoute struct {
 	replay  keyedReplay
 	resumes bool
-	refuse func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
-	reread keyedReread
+	refuse  func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
+	reread  keyedReread
 }
 
 func (s *server) keyedReplays() map[string]keyedRoute {

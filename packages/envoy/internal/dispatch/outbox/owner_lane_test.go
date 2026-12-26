@@ -238,7 +238,7 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 		contracts.DispatchIssueSubject("TT", "T-1", "message.created"): fmt.Errorf("bus: %w", bus.ErrUnavailable),
 		contracts.LegacyAgentSubject("writer"):                         fmt.Errorf("bus: %w", bus.ErrPublishDenied),
 	}}
-	deps := Deps{Store: database, Publisher: publisher}
+	deps := withRecipientAccess(Deps{Store: database, Publisher: publisher})
 	holder := holding(t, deps).instance
 	before := eventUpdates(t, database)
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holder); err != nil {

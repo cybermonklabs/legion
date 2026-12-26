@@ -67,7 +67,7 @@ func TestDefinitionTransportUsesCurrentReceivingCredential(t *testing.T) {
 				return
 			}
 			actor := access.RecipientActor(askWriter, "bob", []string{"RWD"}, true, "")
-			allowed, err := outbox.RecipientMayReadEnvelope(r.Context(), database.Pool, actor, contracts.Envelope{
+			allowed, err := withRecipientAccess(outbox.Deps{}).RecipientMayReadEnvelope(r.Context(), database.Pool, actor, contracts.Envelope{
 				Source: "dispatch", SourceEventID: send.IdempotencyKey, Payload: *send.Payload,
 			})
 			if err != nil || !allowed {
@@ -89,7 +89,7 @@ func TestDefinitionTransportUsesCurrentReceivingCredential(t *testing.T) {
 	}})
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
-		store: database, envoyURL: listener.URL, envoyTimeout: 2 * time.Second, relay: true,
+		store:         database, envoyURL: listener.URL, envoyTimeout: 2 * time.Second, relay: true,
 	})
 	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand}
 	rig.issue = createInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key

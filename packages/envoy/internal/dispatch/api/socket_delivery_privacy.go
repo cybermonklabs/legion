@@ -132,4 +132,3 @@ func (socket *liveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDe
 	delete(socket.deliveryDiscard, frame.sub)
 	return socket.writeFrame(ctx, frame.wire)
 }
-

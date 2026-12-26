@@ -221,7 +221,7 @@ func TestAllPublicTransportDeliveryBehaviorUnchanged(t *testing.T) {
 		event := appendEvent(t, rig.database, rig.broker, model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: author,
 			Payload: model.MessageEventPayload{
-				Message: model.Message{ID: message, IssueKey: new("T-1"), Body: "Public role reply", InReplyTo: &root},
+				Message:   model.Message{ID: message, IssueKey: new("T-1"), Body: "Public role reply", InReplyTo: &root},
 				ReplyBody: "Public role request",
 			},
 		})

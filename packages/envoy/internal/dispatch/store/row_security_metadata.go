@@ -90,7 +90,7 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 	}
 	if !entry.Keyed() {
 		metadata.Placement = RowSecurityPlacement{
-			RowProject:        "null::text",
+			RowProject:         "null::text",
 			WriterDecides:      "false",
 			WriterProject:      "null::text",
 			WriterProjectKnown: "true",
@@ -114,7 +114,7 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 func (l RowSecurityList) placementOfRow(name string) RowSecurityPlacement {
 	table := l[name]
 	placement := RowSecurityPlacement{
-		RowProject:        "t."+table.KeyColumn(),
+		RowProject:         "t." + table.KeyColumn(),
 		WriterDecides:      "false",
 		WriterProject:      "null::text",
 		WriterProjectKnown: "true",
@@ -134,10 +134,10 @@ func (l RowSecurityList) placementOfRow(name string) RowSecurityPlacement {
 func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMetadata {
 	readPolicy := searchRecordPredicate("", RowSecurityViewer{
 		Projects: "(select public.dispatch_viewer_projects())",
-		Open: "(select public.dispatch_viewer_open())",
-		Parties: "(select public.dispatch_viewer_parties())",
-		Person: "(select public.dispatch_viewer_person())",
-		Session: "(select public.dispatch_viewer_session())",
+		Open:     "(select public.dispatch_viewer_open())",
+		Parties:  "(select public.dispatch_viewer_parties())",
+		Person:   "(select public.dispatch_viewer_person())",
+		Session:  "(select public.dispatch_viewer_session())",
 	})
 	complete := `filter_project_keys is not null and array_position(filter_project_keys, null) is null` +
 		` and not ('' = any(filter_project_keys)) and filter_projects_truncated is not null` +
@@ -157,7 +157,7 @@ func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMeta
 				` then 'person:' || public.user_threads_login(t.caller_id) else 'deployment' end as key_maker_key,` +
 				` case when t.caller_kind = 'session' then (select s.project_key from public.agent_sessions s where s.id = t.caller_id) end as key_maker_project_key`,
 			Placement: RowSecurityPlacement{
-				RowProject:        "null::text",
+				RowProject:         "null::text",
 				WriterDecides:      "false",
 				WriterProject:      "null::text",
 				WriterProjectKnown: "true",
@@ -179,7 +179,7 @@ func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMeta
 			` r.maker_key as key_maker_key, r.maker_project_key as key_maker_project_key` +
 			` from public.search_records r where r.id = t.search_id`,
 		Placement: RowSecurityPlacement{
-			RowProject:        "null::text",
+			RowProject:         "null::text",
 			WriterDecides:      "false",
 			WriterProject:      "null::text",
 			WriterProjectKnown: "true",

@@ -24,7 +24,7 @@ var legionBoardColumnsText = func() string {
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys},
-		Method: http.MethodGet, Pattern: "/projects/{key}/legion/board", Auth: authAny,
+		Method:     http.MethodGet, Pattern: "/projects/{key}/legion/board", Auth: authAny,
 		Sight: sightPath,
 		Read:  readNoHistory,
 		Description: "The Legion board of the project its path names, from what Dispatch recorded of that project's daemon, with the flow numbers of the telemetry store's views. " +

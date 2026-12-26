@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -245,6 +246,252 @@ func TestTheStopRouteAnswersEachOutcomeTheSessionGives(t *testing.T) {
 		if got := stream.Interrupts(interruptTestSession)[before:]; !slices.Equal(got, []string{turn, turn, turn, turn}) {
 			t.Fatalf("%s published %v, want each submitted turn ID once", prefix, got)
 		}
+	}
+}
+
+func expectHiddenInterrupt(t *testing.T, response *httptest.ResponseRecorder, reason string) {
+	t.Helper()
+	if strings.Contains(response.Body.String(), reason) {
+		t.Fatalf("stop disclosed the protected producer reason: %d %s", response.Code, response.Body)
+	}
+	expectStopRefusal(t, response, apicode.AgentNoAnswer, "no session is listening")
+	expectStopCause(t, response, "no responder")
+	if answer := decodeBody[map[string]any](t, response); answer["reason"] != nil || answer["outcome"] != nil || answer["withdrawn"] != nil {
+		t.Fatalf("hidden stop disclosed a producer answer: %s", response.Body)
+	}
+}
+
+func TestTheStopRouteKeepsHiddenSessionReasonsPrivate(t *testing.T) {
+	t.Parallel()
+	const reason = "protected stop diagnostic from VAULT"
+	const missingSession = "00000000-0000-4000-8000-000000000823"
+	for _, relay := range []bool{true, false} {
+		name := "responding"
+		if !relay {
+			name = "unconfigured"
+		}
+		t.Run(name, func(t *testing.T) {
+			stream := agentstream.NewMemory()
+			stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"`+reason+`"}`))
+			stream.SetInterrupt(otherInterruptTestSession, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"public stop diagnostic"}`))
+			stream.SetInterrupt(reviewerSessionID, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"own public stop diagnostic"}`))
+			options := testServerOptions{}
+			if relay {
+				options.agentStream = stream
+			}
+			rig := newBrokerTokenRigOn(t, options)
+			createPlainIssue(t, rig.handler, "OPEN")
+			createPlainIssue(t, rig.handler, "VAULT")
+			for _, use := range []store.SessionUse{
+				{Session: interruptTestSession, Person: "alice", Project: "OPEN", Projects: []string{"OPEN"}, Broker: true},
+				{Session: interruptTestSession, Person: "alice", Project: "VAULT", Projects: []string{"VAULT"}, Broker: true},
+				{Session: otherInterruptTestSession, Person: "alice", Project: "OPEN", Projects: []string{"OPEN"}, Broker: true},
+				{Session: reviewerSessionID, Person: "bob@example.com", Project: "OPEN", Projects: []string{"OPEN"}, Broker: true},
+			} {
+				if settled, err := store.RecordSessionUse(t.Context(), rig.database.Pool, use); err != nil || !settled {
+					t.Fatalf("record canonical session use: settled=%t error=%v", settled, err)
+				}
+			}
+			wantSessionUse(t, rig.database, interruptTestSession, "OPEN", "broker", "alice", "OPEN", "VAULT")
+			caller := newBrokerCaller(t)
+			rig.broker.Says("person", personScopedTokenAnswer(caller.jkt))
+			personal := personalTokenHolding(t, rig.database, model.ScopePerson)
+			requests := []struct {
+				name string
+				make func(string, any) *http.Request
+			}{
+				{"browser", func(path string, body any) *http.Request {
+					return newDispatchRequest(t, http.MethodPost, path, body, "bob@example.com")
+				}},
+				{"personal", func(path string, body any) *http.Request {
+					request := brokerRequest(t, http.MethodPost, path, body, "Bearer "+personal, "")
+					request.Header.Set("Content-Type", "application/json")
+					return request
+				}},
+				{"broker_person", func(path string, body any) *http.Request {
+					request := caller.presenting(t, http.MethodPost, path, "person", body)
+					request.Header.Set("Content-Type", "application/json")
+					return request
+				}},
+			}
+			for _, version := range []string{"v1", "v2"} {
+				if relay {
+					path := "/api/" + version + interruptTestPath
+					for _, request := range requests {
+						expectInterrupt(t, rig.serve(request.make(path, agentInterruptInput{TurnID: "all-public"})), "all-public", agentstream.CannotStop, nil, reason)
+					}
+				}
+			}
+			makeMessageProjectPrivate(t, rig.deps)
+			seedMember(t, rig.database, rig.deps, "bob@example.com", "full", "")
+			for _, version := range []string{"v1", "v2"} {
+				t.Run(version, func(t *testing.T) {
+					for _, request := range requests {
+						t.Run(request.name, func(t *testing.T) {
+							for _, input := range []struct {
+								name string
+								body any
+							}{
+								{"valid", agentInterruptInput{TurnID: "turn"}},
+								{"missing_turn", map[string]any{}},
+								{"empty_turn", agentInterruptInput{}},
+								{"oversized_turn", agentInterruptInput{TurnID: strings.Repeat("x", contracts.AgentStreamTurnIDChars+1)}},
+							} {
+								t.Run(input.name, func(t *testing.T) {
+									path := "/api/" + version + "/agents/"
+									before := len(stream.Interrupts(interruptTestSession))
+									hidden := rig.serve(request.make(path+interruptTestSession+"/interrupts", input.body))
+									missing := rig.serve(request.make(path+missingSession+"/interrupts", input.body))
+									expectHiddenInterrupt(t, hidden, reason)
+									expectHiddenInterrupt(t, missing, reason)
+									if differences := answerDifferences(hidden, missing, strings.NewReplacer(missingSession, interruptTestSession)); len(differences) != 0 {
+										t.Fatalf("hidden and missing stops differ: %s", strings.Join(differences, "; "))
+									}
+									if got := len(stream.Interrupts(interruptTestSession)); got != before {
+										t.Fatalf("hidden stop reached the producer: %d requests before, %d after", before, got)
+									}
+								})
+							}
+							for _, body := range []any{nil, map[string]any{"turn_id": 7}} {
+								path := "/api/" + version + "/agents/"
+								hidden := rig.serve(request.make(path+interruptTestSession+"/interrupts", body))
+								missing := rig.serve(request.make(path+missingSession+"/interrupts", body))
+								expectStopRefusal(t, hidden, apicode.InvalidJSON, "invalid JSON body")
+								if differences := answerDifferences(hidden, missing, strings.NewReplacer(missingSession, interruptTestSession)); len(differences) != 0 {
+									t.Fatalf("malformed hidden and missing stops differ: %s", strings.Join(differences, "; "))
+								}
+							}
+							permitted := "/api/" + version + "/agents/" + otherInterruptTestSession + "/interrupts"
+							if relay {
+								expectInterrupt(t, rig.serve(request.make(permitted, agentInterruptInput{TurnID: "permitted"})), "permitted", agentstream.CannotStop, nil, "public stop diagnostic")
+							} else {
+								expectStopRefusal(t, rig.serve(request.make(permitted, agentInterruptInput{TurnID: "permitted"})), apicode.StreamUnavailable, "no agent stream relay")
+							}
+							expectStopRefusal(t, rig.serve(request.make(permitted, agentInterruptInput{})), apicode.InterruptInput, "turn_id")
+						})
+					}
+					if relay {
+						authorized := dispatchRequest(t, rig.handler, http.MethodPost, "/api/"+version+interruptTestPath, agentInterruptInput{TurnID: "authorized"}, "alice")
+						expectInterrupt(t, authorized, "authorized", agentstream.CannotStop, nil, reason)
+					}
+				})
+			}
+			seedMember(t, rig.database, rig.deps, "bob@example.com", "restricted", "OPEN")
+			for _, version := range []string{"v1", "v2"} {
+				t.Run("restricted/"+version, func(t *testing.T) {
+					path := "/api/" + version + "/agents/"
+					own := dispatchRequest(t, rig.handler, http.MethodPost, path+reviewerSessionID+"/interrupts", agentInterruptInput{TurnID: "own"}, "bob@example.com")
+					if relay {
+						expectInterrupt(t, own, "own", agentstream.CannotStop, nil, "own public stop diagnostic")
+					} else {
+						expectStopRefusal(t, own, apicode.StreamUnavailable, "no agent stream relay")
+					}
+					other := dispatchRequest(t, rig.handler, http.MethodPost, path+otherInterruptTestSession+"/interrupts", agentInterruptInput{TurnID: "other"}, "bob@example.com")
+					expectHiddenInterrupt(t, other, "public stop diagnostic")
+				})
+			}
+		})
+	}
+}
+
+func TestTheStopRouteRechecksAccessAfterTheProducerAnswers(t *testing.T) {
+	t.Parallel()
+	const reason = "protected answer prepared before access changed"
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			stream := agentstream.NewMemory()
+			var prepare func()
+			source := interruptSource{Source: stream, answer: func(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
+				frame, err := stream.Interrupt(send, reply, session, turn)
+				if err == nil && prepare != nil {
+					prepare()
+				}
+				return frame, err
+			}}
+			handler, database, deps := newTestServer(t, testServerOptions{agentStream: source, envoyURL: withdrawalListenerURL(t)})
+			createPlainIssue(t, handler, "VAULT")
+			if settled, err := store.RecordSessionUse(t.Context(), database.Pool, store.SessionUse{
+				Session: interruptTestSession, Person: "alice", Project: "VAULT", Projects: []string{"VAULT"}, Broker: true,
+			}); err != nil || !settled {
+				t.Fatalf("record canonical session use: settled=%t error=%v", settled, err)
+			}
+			makeMessageProjectPrivate(t, deps)
+			for _, outcome := range []string{"cannot_stop", "nothing_to_stop", "unreadable", "stopped"} {
+				t.Run(outcome, func(t *testing.T) {
+					for _, revoke := range []bool{false, true} {
+						name := "grant_kept"
+						if revoke {
+							name = "revoked"
+						}
+						t.Run(name, func(t *testing.T) {
+							seedMember(t, database, deps, "carol@example.com", "full", "VAULT")
+							var message model.Message
+							switch outcome {
+							case "cannot_stop":
+								stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"`+reason+`"}`))
+							case "nothing_to_stop":
+								stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+							case "unreadable":
+								stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"cannot_stop"}`))
+							case "stopped":
+								message = sendWithdrawalMessage(t, handler, "", interruptTestSession)
+								setStopped(t, stream, interruptTestSession, message.ID)
+							}
+							entered, release := make(chan struct{}), make(chan struct{})
+							resume := sync.OnceFunc(func() { close(release) })
+							defer resume()
+							prepare = func() {
+								close(entered)
+								<-release
+							}
+							request := newDispatchRequest(t, http.MethodPost, "/api/"+version+interruptTestPath, agentInterruptInput{TurnID: "turn"}, "carol@example.com")
+							answered := make(chan *httptest.ResponseRecorder, 1)
+							go func() {
+								response := httptest.NewRecorder()
+								handler.ServeHTTP(response, request)
+								answered <- response
+							}()
+							select {
+							case <-entered:
+							case response := <-answered:
+								t.Fatalf("stop answered before producer preparation: %d %s", response.Code, response.Body)
+							case <-t.Context().Done():
+								t.Fatal("stop never reached the producer")
+							}
+							if revoke {
+								accessWrite(t, database, "revoke access before the stop answer", func(tx pgx.Tx) error {
+									_, _, err := access.RemovePrincipal(t.Context(), tx, deps.Events, "VAULT", access.PrincipalPerson, "carol@example.com", model.BrowserActor("alice"))
+									return err
+								})
+							}
+							resume()
+							response := testwait.Receive(t, "the stop answer after producer preparation", answered)
+							prepare = nil
+							if revoke {
+								expectHiddenInterrupt(t, response, reason)
+							} else {
+								switch outcome {
+								case "cannot_stop":
+									expectInterrupt(t, response, "turn", agentstream.CannotStop, nil, reason)
+								case "nothing_to_stop":
+									expectInterrupt(t, response, "turn", agentstream.NothingToStop, nil, "")
+								case "unreadable":
+									expectStopRefusal(t, response, apicode.AgentNoAnswer, "invalid stop answer")
+									expectStopCause(t, response, "unreadable answer")
+								case "stopped":
+									expectInterrupt(t, response, "turn", agentstream.Stopped, []string{message.ID}, "")
+								}
+							}
+							if outcome == "stopped" {
+								if deliveries := readWithdrawnMessage(t, handler, message.ID).Deliveries; len(deliveries) != 1 || deliveries[0].WithdrawnAt == nil {
+									t.Fatalf("accepted stop lost its committed withdrawal: %+v", deliveries)
+								}
+							}
+						})
+					}
+				})
+			}
+		})
 	}
 }
 

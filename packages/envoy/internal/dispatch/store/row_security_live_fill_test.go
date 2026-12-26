@@ -35,7 +35,7 @@ func TestLiveFillRepairsVerifiedMessagesAndTheirCopiedEvents(t *testing.T) {
 		t.Fatalf("filled identity role=%s ids=%v (%v)", role, ids, err)
 	}
 	for _, query := range []string{
-		`select target_project_keys, reader_person from messages where id = '`+message+`'`,
+		`select target_project_keys, reader_person from messages where id = '` + message + `'`,
 		`select target_project_keys, reader_person from events where type = 'message.created'`,
 	} {
 		var projects []string

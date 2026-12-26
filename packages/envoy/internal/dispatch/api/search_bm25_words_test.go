@@ -23,7 +23,6 @@ func conditionWordsDefinition(tb testing.TB, ctx context.Context, database *stor
 	return source, settings
 }
 
-
 func conditionWordsPlan(tb testing.TB, ctx context.Context, database *store.Store, most int, own, generic bool) json.RawMessage {
 	tb.Helper()
 	_, settings := conditionWordsDefinition(tb, ctx, database)

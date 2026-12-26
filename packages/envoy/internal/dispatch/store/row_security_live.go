@@ -10,10 +10,10 @@ import (
 )
 
 type liveRowSecurityChange struct {
-	before RowSecurityTable
-	addedTargets []RowSecurityParent
+	before           RowSecurityTable
+	addedTargets     []RowSecurityParent
 	addedCopyChanges []string
-	reader bool
+	reader           bool
 }
 
 var liveRowSecurityChanges map[string]liveRowSecurityChange

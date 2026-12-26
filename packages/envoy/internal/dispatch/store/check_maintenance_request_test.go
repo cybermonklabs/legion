@@ -67,13 +67,13 @@ func TestContentRequestsKeepTheirServerCheckMaintenance(t *testing.T) {
 			seed: `insert into document_blocks (artifact_id, block_id, type, text_sha256, excerpt, changed_version, changed_at, position)
 			values ('30000000-0000-4000-8000-000000000001', 'c1', 'check', repeat('1', 64), 'The command succeeds.', 1, now(), 1)`,
 			write: `delete from document_blocks where artifact_id = '30000000-0000-4000-8000-000000000001' and block_id = 'c1'`,
-			want: "KEYCASE-1",
+			want:  "KEYCASE-1",
 		},
 		{
 			name: "verification approval",
 			write: `insert into artifact_reviews (artifact_id, version, state, kind, actor, carries_version, event_seq)
 			values ('30000000-0000-4000-8000-000000000001', 1, 'approved', 'person', '{"kind":"user","id":"carol"}', null, 1)`,
-			want: "KEYCASE-1",
+			want:  "KEYCASE-1",
 			stamp: `select (basis_owed is not null)::text from check_state_serials where issue_key = 'KEYCASE-1'`,
 		},
 		{
@@ -81,14 +81,14 @@ func TestContentRequestsKeepTheirServerCheckMaintenance(t *testing.T) {
 			seed: `insert into issue_external_links (issue_key, url, kind)
 			values ('KEYCASE-1', 'https://github.com/example/one/pull/71', 'url')`,
 			write: `update projects set default_repo = 'example/two' where key = 'SEEDA'`,
-			want: "KEYCASE-1",
+			want:  "KEYCASE-1",
 		},
 		{
 			name: "project approval requirement includes a hidden publication",
 			seed: `insert into check_state_sets (issue_key, repo, head_sha, check_artifact_id, checks, event_seq)
 			values ('KEYCASE-1', 'example/one', repeat('a', 40), '30000000-0000-4000-8000-000000000002', '{c1}', 1)`,
 			write: `update projects set gated_steps = '{spec}' where key = 'SEEDA'`,
-			want: "KEYCASE-1",
+			want:  "KEYCASE-1",
 			stamp: `select (basis_owed is not null)::text from check_state_serials where issue_key = 'KEYCASE-1'`,
 		},
 	} {

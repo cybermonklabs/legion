@@ -347,8 +347,8 @@ func TestTheMessageShadowKeepsVerifiedUndeliveredSourcesAndUnknownIdentities(t *
 	outbox := model.Actor{Kind: "system", ID: "dispatch-outbox"}
 	messages := []struct {
 		name, id, role string
-		author        model.Actor
-		atInsert      bool
+		author         model.Actor
+		atInsert       bool
 	}{
 		{"sources stored at insert", "00000000-0000-4000-8000-0000000000d1", "reviewer", outbox, true},
 		{"sources attached by repair", "00000000-0000-4000-8000-0000000000d2", "implementer", outbox, false},

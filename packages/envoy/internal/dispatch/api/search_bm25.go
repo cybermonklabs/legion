@@ -59,7 +59,6 @@ func searchBM25ReadParams(window searchWindow) searchBM25Params {
 	return p
 }
 
-
 func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(p.viewer+1) }
 
 func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet, path searchBM25Path, depths searchBM25Depths) (read string, names bool) {
@@ -156,7 +155,6 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 }
 
 const searchBM25ReadOrder = "order by list, first, second, written_at desc, kind, id"
-
 
 func searchBM25ReadsTitles(missing store.SearchIndexSet) bool {
 	return !missing.Has(searchBM25NameIndex) && !missing.Has(searchBM25KindNameIndex("issue")) && !missing.Has(searchBM25KindNameIndex("document"))
@@ -314,7 +312,6 @@ func searchBM25TextScore(index string) string {
 	return searchBM25TextScoreOf(`(select t.text from candidate_text t where t.item = c.item)`, index)
 }
 
-
 func searchBM25TextScoreOf(text, index string) string {
 	return `bm25_text_bm25query_score(` + text + `, to_bm25query($1, ` + store.QuoteLiteral(index) + `))`
 }
@@ -413,7 +410,6 @@ func searchBM25FewTitlesScanFor(projects searchProjectScope, p searchBM25Params,
    from ` + source + ` s where ` + few + `)`
 }
 
-
 func searchBM25TitleTestsFor(projects searchProjectScope, kinds searchKinds, p searchBM25Params, nameQuery string) (few, ranked string) {
 	everyWord := `numnode(plainto_tsquery('english', ` + nameQuery + `))`
 	limit := strconv.Itoa(2*searchBM25BooleanOperands - 1)
@@ -429,7 +425,6 @@ func searchBM25TitleTestsFor(projects searchProjectScope, kinds searchKinds, p s
 }
 
 const searchBM25BooleanOperands = 64
-
 
 func searchBM25NewestSQLFor(projects searchProjectScope, p searchBM25Params, kinds searchKinds) string {
 	const conditionsAlone = `numnode(plainto_tsquery('english', $1)) = 0 and $3 <> ''`
@@ -601,7 +596,6 @@ func searchBM25MatchesOn(p searchBM25Params, vector string) string {
 	return `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and ` + vector + ` @@ ` + searchBM25AnyWord(words) + `
           or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '' and ` + vector + ` @@ ` + must + `::tsquery)`
 }
-
 
 func searchBM25CountSQL(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
 	matches := `select 1 from ` + searchCandidateSource("count", "$1", searchParam(p.must), projects, kinds, p, "", searchTotalCap+1, "null::tid[]", "null::text[]") + ` s`

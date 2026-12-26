@@ -1094,7 +1094,7 @@ var (
 	PrivateSwitchOff = Condition{"switch to private not available"}
 	// RestrictedMemberOff is a person made a restricted member, refused in every release before
 	// E6b's.
-	RestrictedMemberOff = Condition{"restricted member not available"}
+	RestrictedMemberOff  = Condition{"restricted member not available"}
 	SessionCannotSeeItem = Condition{"receiving session cannot see the item's projects"}
 )
 

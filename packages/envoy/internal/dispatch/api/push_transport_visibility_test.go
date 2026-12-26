@@ -172,8 +172,8 @@ func requirePushTransportPayload(t *testing.T, request webpushtest.Request, ask,
 		AppBadge     *int `json:"app_badge"`
 		Notification struct {
 			Title, Body, Navigate, Tag string
-			Mutable                   bool
-			Data                      struct {
+			Mutable                    bool
+			Data                       struct {
 				AskID    string `json:"ask_id"`
 				Waiting  []string
 				Complete bool

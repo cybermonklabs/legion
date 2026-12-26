@@ -4,24 +4,24 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // RecipientMayReadEnvelope authorizes a trusted Dispatch envelope against its authoritative stored row.
-func RecipientMayReadEnvelope(ctx context.Context, q store.Queryer, actor model.Actor, item contracts.Envelope) (bool, error) {
+func (deps Deps) RecipientMayReadEnvelope(ctx context.Context, q store.Queryer, actor model.Actor, item contracts.Envelope) (bool, error) {
 	if item.Source != "dispatch" {
 		return true, nil
 	}
-	required, err := access.RecipientAccessRequired(ctx, q)
+	required, err := deps.recipientAccessRequired(ctx, q)
 	if err != nil || !required {
 		return !required && err == nil, err
 	}
@@ -29,7 +29,14 @@ func RecipientMayReadEnvelope(ctx context.Context, q store.Queryer, actor model.
 	if err != nil {
 		return false, err
 	}
-	return access.RecipientMayReadStored(ctx, q, actor, table, id)
+	return deps.RecipientMayReadStored(ctx, q, actor, table, id)
+}
+
+func (deps Deps) recipientAccessRequired(ctx context.Context, q store.Queryer) (bool, error) {
+	if deps.RecipientAccessRequired == nil || deps.RecipientMayReadStored == nil {
+		return false, errors.New("recipient authorization requires both access policy functions")
+	}
+	return deps.RecipientAccessRequired(ctx, q)
 }
 
 func envelopeRecipientRow(item contracts.Envelope) (string, string, error) {
@@ -71,7 +78,7 @@ func recipientMayReceive(ctx context.Context, deps Deps, item contracts.Envelope
 	var required bool
 	err := deps.lanes.statement(func() error {
 		var err error
-		required, err = access.RecipientAccessRequired(ctx, deps.Store.Pool)
+		required, err = deps.recipientAccessRequired(ctx, deps.Store.Pool)
 		return err
 	})
 	if err != nil || !required {
@@ -87,7 +94,7 @@ func recipientMayReceive(ctx context.Context, deps Deps, item contracts.Envelope
 	var allowed bool
 	err = deps.lanes.statement(func() error {
 		var err error
-		allowed, err = RecipientMayReadEnvelope(ctx, deps.Store.Pool, actor, item)
+		allowed, err = deps.RecipientMayReadEnvelope(ctx, deps.Store.Pool, actor, item)
 		return err
 	})
 	return allowed, err
@@ -125,4 +132,3 @@ func recipientDestination(ctx context.Context, deps Deps, item contracts.Envelop
 	}
 	return true, nil
 }
-

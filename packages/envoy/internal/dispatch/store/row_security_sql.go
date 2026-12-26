@@ -21,10 +21,10 @@ type RowSecurityColumn struct {
 // RowSecurityViewer names SQL expressions yielding projects, full membership, and person parties.
 type RowSecurityViewer struct {
 	Projects string
-	Open string
-	Parties string
-	Person string
-	Session string
+	Open     string
+	Parties  string
+	Person   string
+	Session  string
 	// Anonymous excludes caller-owned search history without requiring owner-run helper privileges.
 	Anonymous bool
 }
@@ -118,10 +118,10 @@ func searchRecordPredicate(alias string, viewer RowSecurityViewer) string {
 		session = "null::text"
 	}
 	filter, truncated, maker, makerProject := column("filter_project_keys"), column("filter_projects_truncated"), column("maker_key"), column("maker_project_key")
-	return "case when "+filter+" is null or "+truncated+" is null or "+maker+" is null then ("+viewer.Open+") else "+
-		filter+" <@ ("+viewer.Projects+")::text[] and (cardinality("+filter+") > 0 or ("+viewer.Open+")) and (not "+truncated+" or (select public.dispatch_projects_cover_all(("+viewer.Projects+")::text[]))) and "+
-		"(case when ("+viewer.Open+") then "+maker+" not like 'session:%' or "+makerProject+" is null or "+makerProject+" = any(("+viewer.Projects+")::text[]) else "+
-		maker+" = 'person:' || ("+person+") or "+maker+" = 'session:' || ("+session+") end) end"
+	return "case when " + filter + " is null or " + truncated + " is null or " + maker + " is null then (" + viewer.Open + ") else " +
+		filter + " <@ (" + viewer.Projects + ")::text[] and (cardinality(" + filter + ") > 0 or (" + viewer.Open + ")) and (not " + truncated + " or (select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[]))) and " +
+		"(case when (" + viewer.Open + ") then " + maker + " not like 'session:%' or " + makerProject + " is null or " + makerProject + " = any((" + viewer.Projects + ")::text[]) else " +
+		maker + " = 'person:' || (" + person + ") or " + maker + " = 'session:' || (" + session + ") end) end"
 }
 
 // RowSecuritySearchPoliciesSQL renders fixed policies for the specialized search record tables.
@@ -208,7 +208,7 @@ func RowSecurityWriterSource(classes RowSecurityList, name string) (writerDecide
 	if len(parents) != 0 {
 		writerDecides = strings.Join(parents, " and ")
 	}
-	return writerDecides, "(select writer.project_key from "+classes.writerKeys(name)+" writer)", nil
+	return writerDecides, "(select writer.project_key from " + classes.writerKeys(name) + " writer)", nil
 }
 
 // RowSecuritySQL renders fixed migration SQL for stamping, live propagation and request policies.
@@ -254,8 +254,8 @@ func RowSecuritySQL(classes RowSecurityList, tables []string) (string, error) {
 		}
 		predicate, err := RowSecurityPredicate(classes, name, "", RowSecurityViewer{
 			Projects: "(select public.dispatch_viewer_projects())",
-			Open: "(select public.dispatch_viewer_open())",
-			Parties: "(select public.dispatch_viewer_parties())",
+			Open:     "(select public.dispatch_viewer_open())",
+			Parties:  "(select public.dispatch_viewer_parties())",
 		})
 		if err != nil {
 			return "", err
@@ -266,8 +266,8 @@ func RowSecuritySQL(classes RowSecurityList, tables []string) (string, error) {
 		if name == "search_items" {
 			source, err := RowSecuritySourcePredicate(classes, name, "s", RowSecurityViewer{
 				Projects: "(select public.dispatch_viewer_projects())",
-				Open: "(select public.dispatch_viewer_open())",
-				Parties: "(select public.dispatch_viewer_parties())",
+				Open:     "(select public.dispatch_viewer_open())",
+				Parties:  "(select public.dispatch_viewer_parties())",
 			})
 			if err != nil {
 				return "", err

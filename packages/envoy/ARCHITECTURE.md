@@ -67,10 +67,16 @@ The three share one module, which pins their dependency versions, and one image;
 - An agent session belongs to the project of the first credential held to one that used it, and `agent_sessions` keeps that project for good.
   A limited member's personal token can place an unplaced session only while that person alone has used it.
   Dispatch records each use before the request that it comes with writes anything, and a use it cannot record refuses the request, so no write of a session comes before the record of who made it.
+  Listener registration and role-claim paths report a new receiving credential through the same canonical writer before storing it as the receiver.
+  Changes to the recorded person or held-project facts announce `events.SessionAccessChannel` in that transaction.
+  Stream readers must see every recorded held project, and a limited reader must also be the session's sole recorded person.
+  Registration reports neither fence direct-NATS producers nor reconstruct unreported uses.
 
 - Every request's SQL runs through the request pool as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside a transaction that sets the caller's viewer (`internal/dispatch/store/viewer.go`), and the server's own background work, migrations and viewer resolution run through `Deps.System` as the tables' owner.
   A request that must read or write past row security uses `store.AsOwner`, `store.AsOwnerIn` or `store.QueueAsOwner` under an `OwnerRule` that its route declares (`OwnerRules`), and any undeclared rule is refused at run time.
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
+  Independent repeatable-read transport snapshots must resolve authoritative grants within that snapshot, restore `dispatch_app` and replace all five transaction-local viewer settings before protected reads.
+  No write-only listed-project hold may widen those reads.
 
 - A table derived from other rows is kept from a change source that already carries each change - an owed table its writers' triggers fill in their own transactions, a NOTIFY, a cursor - by a loop that source wakes, which also runs a pass at boot and after each LISTEN of the process's listener hub, since Postgres replays no notification sent while nothing listened.
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
@@ -95,6 +101,10 @@ The three share one module, which pins their dependency versions, and one image;
   A role's kept copy stays private until a current eligible holder can take it.
   Listeners share a five-second, database-dated public-status read across deliveries; only fresh positive evidence skips item authorization.
   Access and connection notices invalidate that evidence without extending its lifetime, and status, use reports and item checks have separate bounded service capacity.
+
+- Undelivered-role notes and their summary messages retain every source's projects, required parties and author-only readers, so a visible destination issue cannot disclose protected counts or references.
+  Retries attach only verified source identities and retain protection already copied.
+  An unresolved summary remains an unfilled row; bounded late-marker repair acts per message and does not prevent unrelated ordinary messages or events from being read.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.

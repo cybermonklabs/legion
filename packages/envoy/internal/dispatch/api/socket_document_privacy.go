@@ -11,10 +11,10 @@ import (
 )
 
 type documentSocketPrivacy struct {
-	mu      sync.Mutex
-	epoch   <-chan struct{}
-	allowed bool
-	read    bool
+	mu        sync.Mutex
+	epoch     <-chan struct{}
+	allowed   bool
+	read      bool
 	allPublic bool
 }
 

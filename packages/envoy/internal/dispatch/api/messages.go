@@ -33,19 +33,19 @@ import (
 const maxMessageReplyPreview16 = 160
 
 type createMessageInput struct {
-	Body           string       `json:"body" required:"true"`
-	InReplyTo      *string      `json:"in_reply_to"`
-	InReplyToBlock *string      `json:"in_reply_to_block"`
-	Quote          *string      `json:"quote"`
-	Occurrence     *int         `json:"occurrence"`
-	Target         *string      `json:"target"`
-	Delivery       *string      `json:"delivery"`
-	Urgency        *string      `json:"urgency"`
-	Actor          *model.Actor `json:"actor"`
-	sendRequestKey *string
-	liveView       bool
-	mentionPeople  *[]string
-	recordWith     func(b *store.WriteBatch, messageID string)
+	Body                string       `json:"body" required:"true"`
+	InReplyTo           *string      `json:"in_reply_to"`
+	InReplyToBlock      *string      `json:"in_reply_to_block"`
+	Quote               *string      `json:"quote"`
+	Occurrence          *int         `json:"occurrence"`
+	Target              *string      `json:"target"`
+	Delivery            *string      `json:"delivery"`
+	Urgency             *string      `json:"urgency"`
+	Actor               *model.Actor `json:"actor"`
+	sendRequestKey      *string
+	liveView            bool
+	mentionPeople       *[]string
+	recordWith          func(b *store.WriteBatch, messageID string)
 	undeliveredRole     string
 	undeliveredEventIDs []int64
 }

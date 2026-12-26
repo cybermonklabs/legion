@@ -28,7 +28,7 @@ func TestGraphRelationshipsRequireBothEndpointProjects(t *testing.T) {
 	`)
 	for _, row := range []struct {
 		name, projects string
-		want int
+		want           int
 	}{
 		{"both", `GLFT,GRGT`, 1},
 		{"source only", `GLFT`, 0},

@@ -513,4 +513,3 @@ func TestPushServerRecordsRemainHiddenFromTheRequestRole(t *testing.T) {
 		}
 	}
 }
-

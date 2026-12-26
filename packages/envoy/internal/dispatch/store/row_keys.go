@@ -185,7 +185,7 @@ func (l RowSecurityList) keysOfRowWithCopies(name string, copying, retainCopies 
 	for _, parent := range table.Parents {
 		if !copying && retainCopies && parent.Copy {
 			owner, parties := "null::text", "null::text[]"
-			filled := "t."+key+" is not null"
+			filled := "t." + key + " is not null"
 			if holdsOwner {
 				owner, parties = "t.owner", "t."+table.PartiesColumn()
 				filled += " or t.owner is not null"
@@ -207,12 +207,12 @@ func (l RowSecurityList) keysOfRowWithCopies(name string, copying, retainCopies 
 		if above.Unkeyed {
 			continue
 		}
-		project := "p."+above.KeyColumn()
+		project := "p." + above.KeyColumn()
 		if parent.Second {
 			if above.EachTarget {
-				project = "(p."+above.TargetColumn()+")[1]"
+				project = "(p." + above.TargetColumn() + ")[1]"
 			} else {
-				project = "nullif(p."+above.TargetColumn()+", '')"
+				project = "nullif(p." + above.TargetColumn() + ", '')"
 			}
 		}
 		owner, parties := "null::text", "null::text[]"
@@ -234,7 +234,7 @@ func (l RowSecurityList) keysOfRowWithCopies(name string, copying, retainCopies 
 	if len(homes) == 0 {
 		home("t."+key, "null::text", "null::text[]", "", "false", "'parent'")
 	}
-	selected := "home.project as key_"+key
+	selected := "home.project as key_" + key
 	if holdsOwner {
 		parties := "home.parties"
 		var inherited []string
@@ -247,30 +247,30 @@ func (l RowSecurityList) keysOfRowWithCopies(name string, copying, retainCopies 
 			}
 		}
 		if len(inherited) != 0 {
-			parties = "array(select distinct person from (select unnest(home.parties) as person union all "+strings.Join(inherited, " union all ")+") thread where person like 'person:%' order by person)"
+			parties = "array(select distinct person from (select unnest(home.parties) as person union all " + strings.Join(inherited, " union all ") + ") thread where person like 'person:%' order by person)"
 		}
-		selected += ", case when home.project is null then home.owner end as key_owner, case when home.project is null then "+parties+" end as key_"+table.PartiesColumn()
+		selected += ", case when home.project is null then home.owner end as key_owner, case when home.project is null then " + parties + " end as key_" + table.PartiesColumn()
 	}
 	if table.HasTargets() {
 		target, err := l.targetOfRow(name, copying)
 		if err != nil {
 			return "", err
 		}
-		selected += ", "+target+" as key_"+table.TargetColumn()
+		selected += ", " + target + " as key_" + table.TargetColumn()
 		required, parties, err := l.ownerGuard(name, copying)
 		if err != nil {
 			return "", err
 		}
-		selected += ", "+required+" as key_target_owner_required, "+parties+" as key_target_parties"
+		selected += ", " + required + " as key_target_owner_required, " + parties + " as key_target_parties"
 	}
 	if table.Reader {
-		selected += ", "+l.readerOfRow(name, copying)+" as key_reader_person"
+		selected += ", " + l.readerOfRow(name, copying) + " as key_reader_person"
 	}
 	if table.Writer {
 		selected += ", home.writer_decides as key_writer_decides, home.writer_origin as key_writer_origin"
 	}
-	return "select "+selected+` from (values (0)) one left join lateral (
-		select * from (`+strings.Join(homes, " union all ")+`) homes
+	return "select " + selected + ` from (values (0)) one left join lateral (
+		select * from (` + strings.Join(homes, " union all ") + `) homes
 		order by homes.place, homes.project limit 1) home on true`, nil
 }
 
@@ -292,7 +292,7 @@ func (l RowSecurityList) writerKeys(name string) string {
 	if name == "session_titles" {
 		function = "dispatch_title_writer_keys"
 	}
-	return "public."+function+"(("+actor+")::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), ("+owner+")::text, ("+recipient+")::text)"
+	return "public." + function + "((" + actor + ")::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), (" + owner + ")::text, (" + recipient + ")::text)"
 }
 
 func (l RowSecurityList) targetRows(name string, copied bool) (string, error) {
@@ -309,17 +309,17 @@ func (l RowSecurityList) targetRows(name string, copied bool) (string, error) {
 		if above.Unkeyed {
 			continue
 		}
-		column := "p."+above.KeyColumn()
+		column := "p." + above.KeyColumn()
 		if parent.Column != "" {
-			column = "p."+parent.Column
+			column = "p." + parent.Column
 		}
 		if parent.Second {
 			if !above.HasTargets() {
 				continue
 			}
-			column = "p."+above.TargetColumn()
+			column = "p." + above.TargetColumn()
 			if above.EachTarget {
-				column = "unnest("+column+")"
+				column = "unnest(" + column + ")"
 			}
 		}
 		targets = append(targets, "select "+column+" as project from public."+parent.Table+" p where "+parent.On)
@@ -342,15 +342,15 @@ func (l RowSecurityList) targetOfRow(name string, copying bool) (string, error) 
 		if err != nil {
 			return "", err
 		}
-		copied += " union all select project from ("+sources+") source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null"
+		copied += " union all select project from (" + sources + ") source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null"
 	}
-	targets := "("+live+" union all "+copied+") targets where targets.project is not null and targets.project <> ''"
-	pending := "not ("+l.liveTargetsReady(name)+") or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not ("+l.copiedSourcesReady(name)+"))"
+	targets := "(" + live + " union all " + copied + ") targets where targets.project is not null and targets.project <> ''"
+	pending := "not (" + l.liveTargetsReady(name) + ") or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (" + l.copiedSourcesReady(name) + "))"
 	if known := liveRowSecuritySourcesKnown(name, table, "t"); known != "" {
 		pending = "not " + known + " or (" + pending + ")"
 	}
 	if table.EachTarget {
-		return "case when "+pending+" then null::text[] else array(select distinct targets.project from "+targets+" order by targets.project) end", nil
+		return "case when " + pending + " then null::text[] else array(select distinct targets.project from " + targets + " order by targets.project) end", nil
 	}
-	return "case when "+pending+" then null::text else coalesce((select targets.project from "+targets+" order by targets.project limit 1), '') end", nil
+	return "case when " + pending + " then null::text else coalesce((select targets.project from " + targets + " order by targets.project limit 1), '') end", nil
 }

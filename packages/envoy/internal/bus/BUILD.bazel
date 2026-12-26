@@ -28,6 +28,7 @@ go_library(
         "direct_send_receipt.go",
         "dispatch_ci_durable.go",
         "dispatch_session_access.go",
+        "dispatch_session_access_status.go",
         "filter_subject.go",
         "github_rate_publish.go",
         "hub_build.go",

@@ -224,12 +224,12 @@ func (f *answersFixture) publishOutboxItself(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		outbox.New(outbox.Deps{
+		outbox.New(withRecipientAccess(outbox.Deps{
 			Store: f.database, Publisher: acceptingPublisher{}, Broker: f.deps.Events,
 			Listen:     f.database.Pool.Listener,
 			RoleClaims: unclaimedRoles{}, Sessions: unclaimedRoles{},
 			Intents: f.served.background().RelayIntent,
-		}).Run(ctx)
+		})).Run(ctx)
 	}()
 	defer func() {
 		cancel()

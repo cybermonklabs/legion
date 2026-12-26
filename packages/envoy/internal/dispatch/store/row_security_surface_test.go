@@ -260,8 +260,8 @@ func requireRowSecurityExpectedKeys(t *testing.T, database *Store, tables []stri
 		}
 		differs := "row(" + strings.Join(stored, ", ") + ") is distinct from (select row(" + strings.Join(expected, ", ") + ") from (" + metadata.ExpectedKeys + ") k)"
 		counts[index].table = table
-		batch.Queue("select count(*) filter (where "+differs+"), count(*) filter (where ("+metadata.Complete+") is not true) from "+
-			pgx.Identifier{"public", table}.Sanitize()+" t").QueryRow(func(row pgx.Row) error {
+		batch.Queue("select count(*) filter (where " + differs + "), count(*) filter (where (" + metadata.Complete + ") is not true) from " +
+			pgx.Identifier{"public", table}.Sanitize() + " t").QueryRow(func(row pgx.Row) error {
 			if err := row.Scan(&counts[index].differs, &counts[index].incomplete); err != nil {
 				return fmt.Errorf("check the keys of %s: %w", table, err)
 			}

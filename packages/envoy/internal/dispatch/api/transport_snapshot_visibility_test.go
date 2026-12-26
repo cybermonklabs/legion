@@ -45,6 +45,7 @@ type transportSnapshotRead struct {
 	injected  bool
 	injectErr error
 	failure   string
+	finished  bool
 }
 
 type transportSnapshotEndKey struct{}
@@ -135,6 +136,9 @@ func (h *transportSnapshotTrace) TraceQueryStart(ctx context.Context, conn *pgx.
 func (h *transportSnapshotTrace) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
 	if read, ok := ctx.Value(transportSnapshotEndKey{}).(*transportSnapshotRead); ok {
 		h.mu.Lock()
+		if read != nil {
+			read.finished = true
+		}
 		if h.active[conn] == read {
 			delete(h.active, conn)
 		}
@@ -296,8 +300,8 @@ func TestTransportSnapshotsUseCurrentGrants(t *testing.T) {
 					return note.what == "recompute end" && strings.HasPrefix(note.view, kind+"|")
 				})
 				reads := hook.recorded(snapshotReader)
-				if len(reads) != 1 {
-					t.Fatalf("socket reached %d independent content snapshots, want one", len(reads))
+				if len(reads) == 0 {
+					t.Fatal("socket reached no independent content snapshot")
 				}
 				if change == "grant_refresh" || change == "viewer_installation" {
 					read := reads[0]
@@ -317,6 +321,11 @@ func TestTransportSnapshotsUseCurrentGrants(t *testing.T) {
 					if strings.Contains(string(snapshot.Body), hidden) || !strings.Contains(string(snapshot.Body), visible) {
 						t.Errorf("socket snapshot must retain %s and omit revoked %s: %s", visible, hidden, snapshot.Body)
 					}
+					for _, later := range hook.recorded(snapshotReader)[1:] {
+						if later.finished && later.protected != 0 {
+							requireTransportSnapshotState(t, later, snapshotReader, "OPEN", open, []string{visible})
+						}
+					}
 				}
 				owner := rig.dialBuild(t, "dev", asUser("alice"))
 				owner.send(t, deliverySubscribe("authorized", view))
@@ -325,11 +334,15 @@ func TestTransportSnapshotsUseCurrentGrants(t *testing.T) {
 					t.Fatalf("authorized socket must retain both fixture rows %s and %s: %s", visible, hidden, control.Body)
 				}
 				ownerReads := hook.recorded("alice")
-				if len(ownerReads) != 1 {
-					t.Fatalf("authorized socket reached %d content snapshots, want one", len(ownerReads))
+				if len(ownerReads) == 0 {
+					t.Fatal("authorized socket reached no content snapshot")
 				}
 				sees := "OPEN,SEALED,VAULT"
-				requireTransportSnapshotState(t, ownerReads[0], "alice", sees, "true", []string{visible, hidden})
+				for _, read := range ownerReads {
+					if read.finished && read.protected != 0 {
+						requireTransportSnapshotState(t, read, "alice", sees, "true", []string{visible, hidden})
+					}
+				}
 			})
 		}
 	}

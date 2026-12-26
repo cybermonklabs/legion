@@ -256,7 +256,7 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 		}
 	}
 	if spec.reader != nil && spec.reader.Viewer != nil {
-		ctx = socketReaderContext(ctx, *spec.reader)
+		ctx = h.server.requestContext(socketReaderContext(ctx, *spec.reader))
 	}
 	now := h.clock.Now()
 	started = time.Now()
