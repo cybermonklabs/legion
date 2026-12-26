@@ -43,7 +43,6 @@ func (kv *afterGetKeyValue) Update(key string, value []byte, revision uint64) (u
 	return kv.KeyValue.Update(key, value, revision)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAFailedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanwhile(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []string{

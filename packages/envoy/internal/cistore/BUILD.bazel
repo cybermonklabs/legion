@@ -107,6 +107,7 @@ go_test(
         "write_close_test.go",
         "write_loss_recovery_test.go",
         "writer_test.go",
+        "wrong_last_sequence_zero_test.go",
     ],
     data = [
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep

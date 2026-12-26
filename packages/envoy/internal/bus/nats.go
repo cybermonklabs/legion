@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type ConnectOption interface{ apply(*connectOpts) }
@@ -106,6 +107,7 @@ type connectOpts struct {
 	reconnectWait               time.Duration
 	requestWait                 time.Duration
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
+	unreadableSubjects          *metrics.Counter
 }
 
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
@@ -455,6 +457,7 @@ type Client struct {
 	requestWait             time.Duration
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
 	finishedTakeovers       finishedTakeovers
+	subjectGuard            JetStreamAPI
 
 	recovering int32
 	stopCh     chan struct{}
@@ -641,6 +644,8 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		stopCh:                      make(chan struct{}),
 		logger:                      opts.logger,
 	}
+	c.subjectGuard = JetStreamAPI{Requests: c.APIRequester(), Unreadable: opts.unreadableSubjects}
+	c.subjectGuard.RegisterUnreadableSeries(Stream, handoverRecordWriter)
 	if opts.publishRefusalsUnlogged {
 		c.connectionSettings = allOf(c.connectionSettings, unloggedPublishRefusals(c.onAsyncError))
 	}
@@ -2280,6 +2285,9 @@ var ErrCursorMoved = errors.New("the cursor moved under this write")
 func (c *Client) PublishCursorAt(ctx context.Context, subject string, data []byte, expected uint64) (uint64, error) {
 	ack, err := c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(expected))
 	if err != nil {
+		if expected == 0 {
+			err = ExpectedEmptyRefusal(Stream, subject, err)
+		}
 		return 0, cursorMoved(err)
 	}
 	return ack.Sequence, nil

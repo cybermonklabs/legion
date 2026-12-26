@@ -746,6 +746,7 @@ go_test(
         "narrowing_pending_test.go",
         "nats_user_test_helpers_test.go",
         "new_durable_replay_test.go",
+        "no_negative_ttl_test.go",
         "not_sent_answer_test.go",
         "notice_window_test.go",
         "observation_barriers_test.go",
@@ -1043,6 +1044,7 @@ go_test(
         "webhook_auth_test.go",
         "webhook_frozen_bus_test.go",
         "write_routes_frozen_bus_test.go",
+        "wrong_last_sequence_zero_test.go",
     ],
     args = [
         "-test.skip",
@@ -1133,6 +1135,7 @@ go_test(
         "//packages/envoy/internal/topology",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/roleholder",
