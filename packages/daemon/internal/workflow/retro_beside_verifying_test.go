@@ -56,7 +56,7 @@ func leftItsMerge(t *testing.T, r *retroRig, key string, gen uint64, cause recor
 		t.Fatalf("the agent of %s's retro of run %d is %q, want %q, whose launch and report these are: another agent's would be passed over or refused for that alone",
 			key, gen, ended.agent, agent)
 	}
-	seedRunClaim(t, r.pool, key, claim.RoleImplementer, gen, "working", "", "ses-implementer-"+key)
+	seedRunClaim(t, r.pool, key, claim.RoleImplementer, gen, "working", "ses-implementer-"+key)
 	const launch = 2
 	if _, err := r.pool.Exec(t.Context(), `update claims set generation = $2 where token = $1`, agent, launch); err != nil {
 		t.Fatalf("raise the generation of %s's claim to the launch's: %v", agent, err)

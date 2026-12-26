@@ -14,9 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -71,12 +69,12 @@ func seedRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, ta
 	})
 }
 
-func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
+func TestAQueuedAgentOnItsSecondRoleIsStartedAndWatched(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: entryIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: entryIssue, Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}
 	keyed := wakeTokenOf(t, entryIssue, claim.RoleImplementer)
-	seed := func(t *testing.T, state, suspendedBy string) *pgxpool.Pool {
+	seed := func(t *testing.T, state string) *pgxpool.Pool {
 		t.Helper()
 		pool := migratedPool(t)
 		seedIssue(t, pool, issue)
@@ -88,9 +86,9 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 			seededRaisedAt.Add(-time.Hour), false)
 		seedEntry(t, pool, entryIssue, claim.RoleTester, record.RunEntry{Entry: seededEntry, Task: seededEntryTask}, seededRaisedAt)
 		if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by, step_at)
-			values ($1, 'legion', $2, $2, 'tester', 1, 'ses', '/sessions/ses.jsonl', $3, 0, 0, 0, 0, $4, $5)`,
-			string(keyed), entryIssue, state, suspendedBy, seededRaisedAt); err != nil {
+			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, step_at)
+			values ($1, 'legion', $2, $2, 'tester', 1, 'ses', '/sessions/ses.jsonl', $3, 0, 0, 0, 0, $4)`,
+			string(keyed), entryIssue, state, seededRaisedAt); err != nil {
 			t.Fatalf("seed the claim on the tester's step: %v", err)
 		}
 		seedGivenEntry(t, pool, keyed, seededEntry-1)
@@ -106,16 +104,16 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 		}
 	}
 
-	t.Run("the boot resumes it", func(t *testing.T) {
-		pool := seed(t, "suspended", "daemon")
+	t.Run("the boot starts it", func(t *testing.T) {
+		pool := seed(t, "queued")
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			owners, err := engine.suspendedPhaseOwners(ctx, tx)
+			owners, err := engine.queuedPhaseOwners(ctx, tx)
 			if err != nil {
 				return err
 			}
-			if len(owners.suspended) != 1 || owners.suspended[0].token != keyed {
-				t.Errorf("the suspended phase owners = %+v, want the tester's step's agent %s", owners.suspended, keyed)
+			if len(owners.queued) != 1 || owners.queued[0].token != keyed {
+				t.Errorf("the queued phase owners = %+v, want the tester's step's agent %s", owners.queued, keyed)
 			}
 			return nil
 		})
@@ -123,13 +121,10 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 			t.Fatalf("apply the boot: %v", err)
 		}
 		sentTheEntry(t, pool, "the boot")
-		if start := superviseRowsOf(t, pool, entryIssue, "start")[0]; start.Claim != keyed {
-			t.Fatalf("the boot's start names the claim %q, want %s, the tester's step's agent", start.Claim, keyed)
-		}
 	})
 
-	t.Run("the boot resumes it level with its entry", func(t *testing.T) {
-		pool := seed(t, "suspended", "daemon")
+	t.Run("the boot starts it level with its entry", func(t *testing.T) {
+		pool := seed(t, "queued")
 		seedGivenEntry(t, pool, keyed, seededEntry)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
@@ -142,7 +137,7 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 	})
 
 	t.Run("its ready is sent the entry it stands behind", func(t *testing.T) {
-		pool := seed(t, "ready", "")
+		pool := seed(t, "ready")
 		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
 			intake.ClaimReady{Issue: entryIssue, Role: claim.RoleTester, Claim: keyed, Launch: 2},
 			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
@@ -152,7 +147,7 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 	})
 
 	t.Run("the ready of the tester's own claim is sent nothing", func(t *testing.T) {
-		pool := seed(t, "ready", "")
+		pool := seed(t, "ready")
 		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester-own:2:ready",
 			intake.ClaimReady{Issue: entryIssue, Role: claim.RoleTester, Launch: 2},
 			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
@@ -162,60 +157,6 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 			t.Fatalf("the ready of the tester's own claim queued %+v, want nothing: %s works the step", starts, keyed)
 		}
 	})
-}
-
-func TestTheStoredIdleViewGivesEachClaimOfARoleItsOwnServingRun(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	old, worker := wakeToken(t, claim.RoleReviewer), wakeToken(t, claim.RoleTester)
-	rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
-		seedStepRun(t, pool, "LEGION-208", wakeIssueGeneration, []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 3, worker)
-	})
-	for _, c := range []struct {
-		token   claim.Token
-		serving int64
-	}{{old, wakeIssueGeneration - 1}, {worker, wakeIssueGeneration}} {
-		if _, err := rig.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ($1, $2, 'LEGION-208', 'LEGION-208', 'reviewer', 1, '', '', 'idle', $3, 0, 0, 0, 0)`,
-			string(c.token), wakeProjectToken(t), c.serving); err != nil {
-			t.Fatalf("seed the claim %s: %v", c.token, err)
-		}
-	}
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: worker, StepTask: "a", StepPlace: 3})
-	seedEntry(t, rig.pool, "LEGION-208", claim.RoleReviewer, record.RunEntry{Entry: 1}, seededRaisedAt)
-	st, err := testpg.OpenStore(ctx, rig.pool.Config().ConnString())
-	if err != nil {
-		t.Fatalf("open the store over the test pool: %v", err)
-	}
-	t.Cleanup(st.Close)
-	st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
-		return record.FillIdleClaims(ctx, record.NewStore(), tx, issue, generation, standing, claims)
-	})
-	var view pods.IdleView
-	if _, err := st.ReleaseIdleIssue(ctx, wakeProjectToken(t), "LEGION-208", func(read pods.IdleView) (store.IdleReleaseMark, error) {
-		view = read
-		return store.IdleReleaseMark{}, nil
-	}, nil); err != nil {
-		t.Fatalf("read the idle view: %v", err)
-	}
-	read := 0
-	for _, c := range view.Claims {
-		if c.Token != old && c.Token != worker {
-			continue
-		}
-		read++
-		want := c.Token == worker
-		if serves := c.ServingGeneration == wakeIssueGeneration; serves != want {
-			t.Errorf("the claim %s serves run %d, want the issue's run %t", c.Token, c.ServingGeneration, want)
-		}
-		if holds := idlePhaseOpen(view, IdleOpenSteps(view), c); holds != want {
-			t.Errorf("the claim %s holds the pod on its phase reminder %t, want %t", c.Token, holds, want)
-		}
-	}
-	if read != 2 {
-		t.Fatalf("the idle view holds %d of the two claims of the reviewer's role: %+v", read, view.Claims)
-	}
 }
 
 type everyClaimRow struct {
@@ -266,10 +207,10 @@ func TestEveryClaimSparesTheRoleWhoseStepsWorkerIsExcepted(t *testing.T) {
 				releaseBeforeEntry(t, pool, root.Key, claim.RoleTester, 1, seededRaisedAt)
 			}
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return engine.everyClaim(ctx, tx, root, "suspend", "a test", tc.except...)
+				return engine.everyClaim(ctx, tx, root, "end_session", false, "a test", tc.except...)
 			})
 			var got []everyClaimRow
-			for _, request := range superviseRowsOf(t, pool, root.Key, "suspend") {
+			for _, request := range superviseRowsOf(t, pool, root.Key, "end_session") {
 				got = append(got, everyClaimRow{role: request.Role, claim: request.Claim})
 			}
 			if !slices.Equal(got, tc.want) {

@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func failedClaimOf(t *testing.T, key string, role claim.Role, agent claim.Agent) intake.ClaimFailed {
@@ -257,5 +259,44 @@ func TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt(t *testin
 		assertHeld(t, tasks, "c", stepPlace(1), "")
 		assertTask(t, tasks, "d", record.TaskStopped, record.TaskPlace{})
 		held(t, pool, root.Key, "after the owner's stop of d", later)
+	})
+}
+
+func heldReview(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
+	t.Helper()
+	seedTasks(t, pool, key, generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		return recordtest.SeedHeldTask(t.Context(), tx, storedTaskID(t, tx, records, key, generation, "b"), "")
+	})
+	standAsRows(t, pool, key)
+}
+
+func TestAHeldTasksStepTakesNoWork(t *testing.T) {
+	t.Parallel()
+	t.Run("the ready of its worker is given no task", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Implementing)
+		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+		heldReview(t, pool, root.Key, root.Generation)
+		seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
+		if issue := issueOf(t, pool, engine, root.Key); !slices.ContainsFunc(issue.Running, func(step record.RunningStep) bool {
+			return step.Task == "b" && step.Role == claim.RoleReviewer && step.Held
+		}) {
+			t.Fatalf("premise: the running steps of %s = %+v, want b's reviewer's step among them, held", root.Key, issue.Running)
+		}
+
+		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:reviewer:2:ready",
+			intake.ClaimReady{Issue: root.Key, Role: claim.RoleReviewer, Launch: 2}, engine, admissionStub{}); err != nil {
+			t.Fatalf("apply the reviewer's ready: %v", err)
+		}
+
+		if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 0 {
+			t.Fatalf("the ready of the reviewer queued the starts %+v, want none: b's step is held", starts)
+		}
 	})
 }

@@ -10,19 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func whyStates(state *api.State, own []record.Issue, running map[string]struct{}, stranded []supervise.Claim,
+func whyStates(state *api.State, own []record.Issue, running map[string]struct{},
 	rows map[string]blockers.Row, facts record.LineFacts,
 ) {
-	stoppedAt := make(map[string]supervise.Claim, len(stranded))
-	for _, stopped := range stranded {
-		if named, known := stoppedAt[stopped.Issue]; known && named.Role != claim.RoleArchitect {
-			continue
-		}
-		stoppedAt[stopped.Issue] = stopped
-	}
 	inLine := make(map[string]struct{}, len(state.Admission.Waiting))
 	for _, key := range state.Admission.Waiting {
 		inLine[key] = struct{}{}
@@ -52,13 +44,10 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 		if !projected || !record.InWorkflow(issue) {
 			continue
 		}
-		stopped, stoppedClaim := stoppedAt[issue.Key]
 		_, waiting := inLine[issue.Key]
 		_, held := blocked[issue.Key]
 		var why *api.WhyView
 		switch {
-		case stoppedClaim:
-			why = &api.WhyView{State: api.WhyClaimStopped, Reason: claimStoppedReason(issue, stopped)}
 		case waiting:
 			reason := view.WaitingLine.Reason
 			if held {
@@ -113,23 +102,13 @@ func treeStopped(reason record.HeldReason) bool {
 	return reason == record.HeldTreeParked || reason == record.HeldTreeClosed
 }
 
-func claimStoppedReason(issue record.Issue, stopped supervise.Claim) string {
-	if stopped.Role == claim.RoleArchitect {
-		return fmt.Sprintf("Its phase is %s and its tree's architect claim is stranded at %s, so nothing will wake it.",
-			issue.Phase, stopped.State)
-	}
-	return fmt.Sprintf("Its phase is %s and its %s is stranded at %s, so nothing will wake it.",
-		issue.Phase, api.ClaimNameInIssue(stopped.Role, stopped.Token), stopped.State)
-}
-
 func nextChangeStartWaitReason(issue record.Issue) string {
 	start := issue.NextChangeStart
 	if !record.OnNextChange(issue) || !start.Merged() ||
 		(start.Base == "" && issue.DefaultBranch == "") || start.Head != "" {
 		return ""
 	}
-	return fmt.Sprintf("Its next change's start at %s waits for the final head of #%d, the merge the change's branch starts from: "+
-		"a head that the record names, or that a read of GitHub gives. The record names none.",
+	return fmt.Sprintf("The saved start for %s is missing the final head of pull request #%d.",
 		claim.IssueBranch(issue.Key), start.Number)
 }
 

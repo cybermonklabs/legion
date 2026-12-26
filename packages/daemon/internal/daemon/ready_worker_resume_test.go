@@ -233,16 +233,6 @@ func (r *readyWorkerRig) observe(kind runtime.ObservationKind, displaced bool) {
 }
 
 var comeBacks = map[string]func(*readyWorkerRig){
-	"an operator's suspend and resume": func(r *readyWorkerRig) {
-		r.t.Helper()
-		ctx := context.Background()
-		operatorSuspend(r.t, r.sup, r.token)
-		if err := r.machine.Handle(ctx, supervise.RequestResume{Claim: r.token, By: supervise.SuspendedByOperator}); err != nil {
-			r.t.Fatalf("the operator's resume: %v", err)
-		}
-		testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
-		r.boot()
-	},
 	"a relaunch after a death": func(r *readyWorkerRig) {
 		r.t.Helper()
 		r.observe(runtime.Gone, false)
@@ -439,7 +429,7 @@ func bootAfterCompletedTask(t *testing.T, missing, legacy bool) (*readyWorkerRig
 	rig := newReadyWorkerRig(t)
 	rig.workTheTask()
 	ctx := context.Background()
-	if err := rig.machine.Handle(ctx, supervise.RequestSuspend{Claim: rig.token, By: supervise.SuspendedByDaemon, NeverHold: true}); err != nil {
+	if err := rig.machine.Handle(ctx, supervise.RequestEnd{Claim: rig.token}); err != nil {
 		t.Fatalf("suspend the tester: %v", err)
 	}
 	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
@@ -459,7 +449,7 @@ func bootAfterCompletedTask(t *testing.T, missing, legacy bool) (*readyWorkerRig
 		}
 	}
 	saved, found, err := rig.st.ReadClaim(ctx, rig.token)
-	if err != nil || !found || saved.State != supervise.StateSuspended {
+	if err != nil || !found || saved.State != supervise.StateQueued {
 		t.Fatalf("stored claim = %+v, found %v, err %v; want the suspended tester", saved, found, err)
 	}
 	rig.sup.stop()

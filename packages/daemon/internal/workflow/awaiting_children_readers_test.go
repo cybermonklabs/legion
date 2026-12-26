@@ -52,3 +52,33 @@ func TestAWaitingParentThatLeavesTheWorkflowTakesItsHeldStartWithIt(t *testing.T
 		}
 	})
 }
+
+func TestDispatchCheckFailureLeavesAWaitingParentsHeldStartAlone(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	waiting := cwSeedWaiting(t, pool, cwParent, phase.Testing)
+	seedMirrorChild(t, pool, cwChild, "todo", cwParent)
+	pr := recordedPR(t, pool, cwParent)
+	fact := intake.DispatchCheckState{
+		Key: cwParent, Repo: pr.Repo, Head: pr.HeadSHA, PullRequests: []int{pr.Number},
+		Checks: []string{"build"}, Check: "build", State: "no", Reason: "fail", CICase: "failure",
+		Results: []string{"ci-run:11"}, FailedCIRunIDs: []int64{11},
+		Mark: record.EventMark{Seq: waiting.LastDispatchSeq + 1, At: cwAt},
+	}
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	mustTake(t, "Dispatch's check failure", applyFacts(t, pool, engine)("waiting-check-failure", fact))
+	held, _ := heldStates(t, pool, cwParent, pr.HeadSHA, "")
+	if state := held.States["build"]; state.Seq != fact.Mark.Seq || state.State != "no" || state.Reason != "fail" {
+		t.Fatalf("the failed check was not stored: %+v", state)
+	}
+	got := storedIssue(t, pool, cwParent)
+	if got.Phase != phase.AwaitingChildren || !sameChildrenWait(got.ChildrenWait, waiting.ChildrenWait) {
+		t.Fatalf("the check failure moved the waiting parent to %s with held start %+v", got.Phase, got.ChildrenWait)
+	}
+	if starts := superviseRowsOf(t, pool, cwParent, "start"); len(starts) != 0 {
+		t.Fatalf("the failed check queued starts %+v for the waiting parent", starts)
+	}
+	if messages := roleMessagesOf(t, pool, cwParent); len(messages) != 0 {
+		t.Fatalf("the failed check queued role messages %+v for the waiting parent", messages)
+	}
+}

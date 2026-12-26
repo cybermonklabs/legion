@@ -384,6 +384,10 @@ export type DispatchEvent =
       readonly payload: PlanRecordedPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "workflow.report.accepted";
+      readonly payload: { readonly run: string; readonly receipt: string };
+    })
+  | (DispatchEventBase & {
       readonly type: "workflow.task.changed";
       readonly payload: { readonly task: string };
     })
@@ -474,6 +478,15 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "result.retracted";
       readonly payload: CheckResultRetractedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "result.superseded";
+      readonly payload: {
+        readonly result_id: string;
+        readonly supersedes: string;
+        readonly check_block_id: string;
+        readonly commit_sha: string;
+      };
     })
   | (DispatchEventBase & {
       readonly type: "check.state_changed";

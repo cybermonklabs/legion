@@ -249,6 +249,11 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 	if err := json.Unmarshal(stage.Tasks, &all); err != nil {
 		return dispatch.TaskWorkflowImport{}, fmt.Errorf("decode staged tasks of %s: %w", issue, err)
 	}
+	normalized, err := source.LegacyTaskSource.WithEndedReports(issue)
+	if err != nil {
+		return dispatch.TaskWorkflowImport{}, err
+	}
+	source.LegacyTaskSource = normalized
 	generation := int64(0)
 	for _, task := range all {
 		generation = max(generation, task.Generation)
@@ -393,6 +398,15 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 	}
 	for i, row := range converted {
 		input.Attempts[i].Inputs = source.inputs(i, row, converted, input.Attempts)
+		if row.run.Kind == "merge" && row.run.State == "open" && input.Attempts[i].Current {
+			for p := range input.Plan.Tasks {
+				task := &input.Plan.Tasks[p]
+				if task.ID == row.task.ID {
+					task.Repository, task.PullRequest = row.run.PRRepo, row.run.PRNumber
+					break
+				}
+			}
+		}
 	}
 	if len(input.Plan.Tasks) == 0 {
 		input.Plan = nil

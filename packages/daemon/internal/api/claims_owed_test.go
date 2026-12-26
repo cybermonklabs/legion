@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -551,18 +552,49 @@ func TestClaimOwedNamesTheArchitectThatOwnsTheClaim(t *testing.T) {
 	if !ok {
 		t.Fatalf("no machine for %s", childArchitect.token)
 	}
-	if err := machine.Handle(h.ctx, supervise.RequestStop{Claim: childArchitect.token, By: supervise.SuspendedByOperator}); err != nil {
+	if err := machine.Handle(h.ctx, supervise.RequestStop{Claim: childArchitect.token, By: supervise.AskedByOperator}); err != nil {
 		t.Fatalf("stop %s: %v", childArchitect.token, err)
 	}
-	if state := h.stored(childArchitect.token).State; state != supervise.StateRetired {
-		t.Fatalf("the stopped child architect is %s, want retired: the case's own premise", state)
+	if stopped := h.stored(childArchitect.token); stopped.State != supervise.StateQueued || stopped.Session == "" {
+		t.Fatalf("the stopped child architect is %s on session %q, want it queued with its session kept: the case's own premise",
+			stopped.State, stopped.Session)
 	}
 	later := planner.owed(t)
 	if got, want := withoutWorkID(t, later), (OwedResponse{Owes: true, Work: planning, Architect: rootArchitect.token}); got != want {
-		t.Fatalf("the child's planner, its architect retired, is told %+v, want %+v", got, want)
+		t.Fatalf("the child's planner, its architect stopped and so queued with no start of it queued, is told %+v, want %+v", got, want)
 	}
 	if later.WorkID != first.WorkID {
-		t.Fatalf("the child's planner, its architect retired, is told the workId %q, want its planning's first %q: its work did not change", later.WorkID, first.WorkID)
+		t.Fatalf("the child's planner, its architect stopped, is told the workId %q, want its planning's first %q: its work did not change", later.WorkID, first.WorkID)
+	}
+	start, err := record.NewOutboxRow("LEGION-209", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect,
+		Generation: treeGeneration, Task: "plan the child"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var startRow int64
+	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		startRow, err = record.NewStore().EnqueueID(ctx, tx, start)
+		return err
+	}); err != nil {
+		t.Fatalf("queue a start of the stopped child architect: %v", err)
+	}
+	if got, want := withoutWorkID(t, planner.owed(t)), (OwedResponse{Owes: true, Work: planning, Architect: childArchitect.token}); got != want {
+		t.Fatalf("the child's planner, its stopped architect's start queued, is told %+v, want %+v", got, want)
+	}
+	if _, err := h.store.Pool().Exec(h.ctx, `delete from outbox where id = $1`, startRow); err != nil {
+		t.Fatalf("finish the queued start of the child architect: %v", err)
+	}
+
+	refused := fake.SpawnResult{Err: errors.New("the runtime refused the launch")}
+	h.runtime.ScriptResume(refused, refused, refused)
+	if err := machine.Handle(h.ctx, supervise.RequestSpawn{Claim: childArchitect.token}); err == nil {
+		t.Fatal("the starts the runtime refused answered no error")
+	}
+	if state := h.stored(childArchitect.token).State; state != supervise.StateFailed {
+		t.Fatalf("the child architect whose every start was refused is %s, want failed: the case's own premise", state)
+	}
+	if got, want := withoutWorkID(t, planner.owed(t)), (OwedResponse{Owes: true, Work: planning, Architect: rootArchitect.token}); got != want {
+		t.Fatalf("the child's planner, its architect failed, is told %+v, want %+v", got, want)
 	}
 	if got := rootArchitect.owed(t); got != (OwedResponse{}) {
 		t.Fatalf("the root's architect is told %+v, want nothing at all", got)

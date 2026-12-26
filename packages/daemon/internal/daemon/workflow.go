@@ -82,6 +82,7 @@ type workflowRuntime struct {
 	setRankProjects                                         func(context.Context, []string) error
 	outbox                                                  *outbox
 	outboxWake                                              atomic.Pointer[outbox]
+	overSupervisor                                          atomic.Pointer[supervisor]
 	gatewayClassLane                                        atomic.Pointer[outbox]
 	stopGatewayClassLane                                    func()
 	stopLaunchMarks                                         func()
@@ -105,11 +106,9 @@ type workflowRuntime struct {
 	controllerTicks                                         <-chan time.Time
 	workerTicks                                             <-chan time.Time
 	owedWorkerEvents                                        func(context.Context)
-	idlePeriod                                              time.Duration
 	idleStore                                               *store.Store
 	idleRuntime                                             issuePods
 	idleTick                                                time.Duration
-	idleRepositoryDrifted                                   func(ctx context.Context, issue string) bool
 	releaseMark                                             *projectRelease
 	releaseStopped                                          *releaseStoppedClaims
 	now                                                     func() time.Time
@@ -170,7 +169,6 @@ type workflowRuntime struct {
 	endLife                                                 context.CancelFunc
 	leftFacts                                               unappliedFacts
 	readied                                                 *wakeSet[claim.Token]
-	mergeStateRetry                                         time.Duration
 	etags                                                   *githubrest.ETags
 	appCalls                                                *appCallBounds
 	readBounds                                              *repositoryReadBounds
@@ -271,8 +269,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	}
 	w.catchUps = &catchUpPacing{ctx: ctx, pool: st.Pool(), pacer: pacer, now: clock, wake: w.wakeOutbox, log: log}
 	w.recordStore = record.NewStore()
-	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps,
-		gateSteps: cfg.Gates.Steps(), publishGates: true}
+	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, overMoved: w.overMoved,
+		log: log, catchUps: w.catchUps, gateSteps: cfg.Gates.Steps(), publishGates: true}
 	w.pool = st.Pool()
 	w.startFailures = newStartFailureQueue(func(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
 		if identity.Project != w.dispatchProject {
@@ -300,6 +298,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		engineCfg.HoldCatchUp = w.catchUps.hold
 	}
 	engineCfg.MessageMarked = w.messageMarked
+	engineCfg.BootRelaunches = w.bootRelaunches
 	engineCfg.PublishRoleHolders = w.enqueueRoleHolders
 	engineCfg.Clock = clock
 	engineCfg.ExperimentSource = source
@@ -307,13 +306,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	engineCfg.IssueLocks = w.issueLocks
 	var handlers []intake.Handler
 	w.engine, w.admission, handlers = composeWorkflow(w.records, cfg, engineCfg, w.workflowCore, clock, log)
-	releaseToken, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		return nil, err
-	}
-	w.admission.UseReleasedWakes(func(ctx context.Context, tx pgx.Tx, claims []supervise.Claim) ([]workflow.ReleasedWake, error) {
-		return strandedReleaseWakes(ctx, st, tx, releaseToken, claims, clock().UTC())
-	})
 	w.lingerWake = newLingerWake()
 	w.admission.UseLingerWake(w.lingerWake.arm)
 	w.owedPasses = newOwedPassTimer()

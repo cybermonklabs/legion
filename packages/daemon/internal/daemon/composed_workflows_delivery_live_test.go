@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -63,13 +64,13 @@ func (f *composedOutside) readClose(label, issue string) composedCloseState {
 	return current
 }
 
-func (f *composedOutside) closeRequest(label string, team composedTeam, state composedCloseState, requestID string, want int) composedCloseRecord {
+func (f *composedOutside) closeRequest(label string, team composedTeam, state composedCloseState, requestID string, want ...int) composedCloseRecord {
 	f.t.Helper()
 	client := f.clients[team.rig]
 	session := dispatch.DaemonSession(team.rig.cfg.Project)
 	answer := f.callWith(client, label, http.MethodPost, "/api/v2/issues/"+state.Issue+"/close", map[string]any{
 		"request_id": requestID, "expected_revision": *state.Revision,
-	}, want)
+	}, want...)
 	var receipt composedCloseRecord
 	if err := json.Unmarshal(answer, &receipt); err != nil || receipt.Issue != state.Issue || receipt.RequestID != requestID ||
 		receipt.ExpectedRevision == nil || *receipt.ExpectedRevision != *state.Revision || receipt.Revision == nil ||
@@ -102,25 +103,94 @@ func (f *composedOutside) refuseOpenChild(team composedTeam, child string) {
 
 func (f *composedOutside) verifyClose(team composedTeam) string {
 	f.t.Helper()
-	state := f.readClose("pre-verified-close", team.issue)
-	if state.State != "open" || len(state.Blockers) != 0 {
-		f.t.Fatalf("verified-close fixture is not ready at the writer: %+v", state)
+	var state composedCloseState
+	var receipt composedCloseRecord
+	var requestID string
+	for try := range 8 {
+		state = f.readClose("pre-verified-close", team.issue)
+		if state.State == "closed" {
+			actor := scratchActor{Kind: "session", ID: dispatch.DaemonSession(team.rig.cfg.Project)}
+			if state.Disposition == nil || *state.Disposition != "verified" || state.Request == nil ||
+				(state.Request.Outcome != "closed" && state.Request.Outcome != "already_closed") || state.Request.Issue != team.issue || state.Request.Actor != actor ||
+				state.Request.ExpectedRevision == nil || state.Request.Revision == nil || state.Request.RequestID == "" {
+				f.t.Fatalf("the concurrent close did not keep the original verified receipt: %+v", state)
+			}
+			receipt = *state.Request
+			requestID = receipt.RequestID
+			state.Revision = receipt.ExpectedRevision
+			break
+		}
+		if len(state.Blockers) != 0 {
+			f.t.Fatalf("verified-close fixture is not ready at the writer: %+v", state)
+		}
+		requestID = uuid.NewString()
+		receipt = f.closeRequest("verified-close-"+strconv.Itoa(try+1), team, state, requestID, http.StatusOK, http.StatusConflict)
+		if (receipt.Outcome == "closed" || receipt.Outcome == "already_closed") && receipt.Code == nil {
+			break
+		}
+		if receipt.Code == nil || *receipt.Code != "CLOSE_REVISION_STALE" || receipt.Outcome != "refused" ||
+			*receipt.Revision <= *state.Revision {
+			f.t.Fatalf("Dispatch refused close for a reason other than a newer revision: %+v", receipt)
+		}
 	}
-	requestID := uuid.NewString()
-	receipt := f.closeRequest("verified-close", team, state, requestID, http.StatusOK)
-	if receipt.Outcome != "closed" || receipt.Code != nil {
-		f.t.Fatalf("Dispatch did not verify the original close: %+v", receipt)
+	if (receipt.Outcome != "closed" && receipt.Outcome != "already_closed") || receipt.Code != nil {
+		f.t.Fatalf("Dispatch did not verify the original close after repeated revision changes: %+v", receipt)
 	}
 	after := f.readClose("verified-close-current", team.issue)
-	if after.State != "closed" || after.Disposition == nil || *after.Disposition != "verified" || after.Request == nil || after.Request.RequestID != requestID || after.Request.Actor != receipt.Actor {
+	if after.State != "closed" || after.Disposition == nil || *after.Disposition != "verified" || after.Request == nil || after.Request.Actor != receipt.Actor ||
+		after.Request.RequestID != requestID && (after.Request.Outcome != "already_closed" ||
+			after.Request.Revision == nil || *after.Request.Revision != *receipt.Revision) {
 		f.t.Fatalf("Dispatch did not retain the canonical verified close: %+v", after)
 	}
 	replay := f.closeRequest("verified-close-replay", team, state, requestID, http.StatusOK)
 	if replay.Outcome != receipt.Outcome || !replay.AnsweredAt.Equal(receipt.AnsweredAt) || *replay.Revision != *receipt.Revision {
 		f.t.Fatalf("replaying the original close changed its recorded answer: first %+v, replay %+v", receipt, replay)
 	}
+	if receipt.Outcome == "already_closed" {
+		return f.verifiedCloseEvent(team.issue, "", receipt.Actor)
+	}
+	return f.verifiedCloseEvent(team.issue, requestID, receipt.Actor)
+}
+
+func (f *composedOutside) verifyRootClose(team composedTeam) string {
+	f.t.Helper()
+	root, ok := team.rig.architects[team.issue]
+	if !ok || root.session == "" || root.secret == "" {
+		f.t.Fatalf("UNKNOWN: no registered architect for root %s", team.issue)
+	}
+	before := len(f.proxy.landedSince(0))
+	status, body := team.rig.d.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
+		"grantId": sessionGrants(f.t, team.rig.d, root.session, root.secret, team.issue)(),
+		"issue":   team.issue,
+		"reason":  "The original document and its verification are complete.",
+	}, false)
+	if status != http.StatusOK {
+		f.t.Fatalf("the original architect could not close %s: HTTP %d %s", team.issue, status, body)
+	}
+	var closed composedCloseState
+	testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, "the root's verified close through the running daemon", func() bool {
+		closed = f.readClose("root-verified-close", team.issue)
+		return closed.State == "closed"
+	})
+	actor := scratchActor{Kind: "session", ID: dispatch.DaemonSession(team.rig.cfg.Project)}
+	if closed.Disposition == nil || *closed.Disposition != "verified" || closed.Request == nil ||
+		closed.Request.Issue != team.issue || closed.Request.Outcome != "closed" || closed.Request.Actor != actor {
+		f.t.Fatalf("the running daemon did not record a verified close for its original root: %+v", closed)
+	}
+	requests := f.proxy.landedSince(before)
+	if !slices.ContainsFunc(requests, func(request proxyRecord) bool {
+		return request.Method == http.MethodPost && request.Route == "/api/v2/issues/"+team.issue+"/close" &&
+			request.Status == http.StatusOK
+	}) {
+		f.t.Fatalf("no actual verified-close POST reached Dispatch for %s: %+v", team.issue, requests)
+	}
+	return f.verifiedCloseEvent(team.issue, closed.Request.RequestID, actor)
+}
+
+func (f *composedOutside) verifiedCloseEvent(issue, requestID string, actor scratchActor) string {
+	f.t.Helper()
 	var seen []scratchEvent
-	for _, event := range scratchEventsOf(f.t, f.board.base, team.issue) {
+	for _, event := range scratchEventsOf(f.t, f.board.base, issue) {
 		if event.Type != "issue.closed" {
 			continue
 		}
@@ -134,12 +204,13 @@ func (f *composedOutside) verifyClose(team composedTeam) string {
 		if err := json.Unmarshal(event.Payload, &envelope); err != nil {
 			f.t.Fatal(err)
 		}
-		if envelope.Close.Disposition == "verified" && envelope.Close.RequestID == requestID && envelope.Close.Actor == receipt.Actor {
+		if envelope.Close.Disposition == "verified" && envelope.Close.Actor == actor &&
+			envelope.Close.RequestID != "" && (requestID == "" || envelope.Close.RequestID == requestID) {
 			seen = append(seen, event)
 		}
 	}
 	if len(seen) != 1 || seen[0].ID <= 0 {
-		f.t.Fatalf("UNKNOWN: expected exactly one verified issue.closed event for %s/%s, got %d", team.issue, requestID, len(seen))
+		f.t.Fatalf("UNKNOWN: expected exactly one verified issue.closed event for %s/%s, got %d", issue, requestID, len(seen))
 	}
 	composedCapture(f.t, f.name+"-verified-close-event.json", seen[0])
 	return strconv.FormatInt(seen[0].ID, 10)

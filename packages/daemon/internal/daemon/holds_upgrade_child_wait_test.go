@@ -288,13 +288,8 @@ func awaitingChildrenBesideHeldTask(t *testing.T, beside bool) {
 		t.Fatalf("load the predecessor's wait on the children beside a held task: %v", err)
 	}
 	if beside {
-		failed := supervise.Claim{Token: token, Project: "legion", Issue: key, Tree: key, TreeEpoch: 1,
-			Role: claim.RoleTester, Generation: 1, ServingGeneration: generation, GivenEntry: entry, ServedEntry: entry,
-			State: supervise.StateFailed, Failure: "the launch budget ran out", FailureCause: supervise.CauseLaunchRefused,
-			FailedAt: now, Budgets: supervise.Budgets{LaunchFailures: 3}}
-		if err := st.PutClaim(ctx, failed); err != nil {
-			t.Fatalf("record the failed testing claim: %v", err)
-		}
+		putFailedClaimAsMain(t, pool, failedClaimAsMain{token: token, key: key, role: claim.RoleTester, generation: int64(generation),
+			given: int64(entry)}, now)
 	}
 	read := func() (issuePhase, state, waitStart, waitOwner string) {
 		t.Helper()

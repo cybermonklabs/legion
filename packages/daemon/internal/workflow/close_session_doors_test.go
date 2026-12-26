@@ -24,9 +24,9 @@ func TestASessionsDispatchMoveTakesAMergedChildOutOfTheWorkflow(t *testing.T) {
 			status, session, kind, op string
 			notice                    record.NoticeKind
 		}{
-			{"backlog", "session-architect", "issue.updated", "suspend", "child-status"},
-			{"icebox", "session-architect", "issue.updated", "suspend", "child-status"},
-			{"triage", "session-architect", "issue.updated", "suspend", "child-status"},
+			{"backlog", "session-architect", "issue.updated", "end_session", "child-status"},
+			{"icebox", "session-architect", "issue.updated", "end_session", "child-status"},
+			{"triage", "session-architect", "issue.updated", "end_session", "child-status"},
 			{"done", "session-stranger", "issue.closed", "issue_close", "child-closed"},
 		} {
 			t.Run(at.name+", "+move.status, func(t *testing.T) {

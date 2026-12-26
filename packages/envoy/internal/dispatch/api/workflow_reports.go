@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -500,6 +501,9 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
+	}
+	if refused := blockBoundError(itemblocks.Check("summary", input.Summary)); refused != nil {
+		return nil, refused
 	}
 	var taskReport *taskReportWrite
 	var role string

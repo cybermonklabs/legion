@@ -229,7 +229,7 @@ func TestEveryBackwardEdgeAppliesThroughIntake(t *testing.T) {
 				if got, pass := issuePhase(t, pool), implementerPass(t, pool); got != to || pass != 1 {
 					t.Fatalf("phase = %q, pass %d; want %q and one pass", got, pass, to)
 				}
-				if suspended := superviseRequests(t, pool, "suspend"); len(suspended) != 0 {
+				if suspended := superviseRequests(t, pool, "end_session"); len(suspended) != 0 {
 					t.Fatalf("the move back from %s to %s suspended %v, want the requesting %s left running", from, to, suspended, role)
 				}
 				started := superviseRequests(t, pool, "start")

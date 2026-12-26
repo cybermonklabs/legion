@@ -19,7 +19,7 @@ import (
 type Runtime interface {
 	Spawn(ctx context.Context, spec SpawnSpec) (Locator, error)
 	Resume(ctx context.Context, prev *Locator, spec SpawnSpec) (Locator, error)
-	Suspend(ctx context.Context, loc Locator) error
+	Stop(ctx context.Context, loc Locator) error
 	Release(ctx context.Context, k Known) error
 	Probe(ctx context.Context, loc Locator) (Observation, error)
 	Observe(ctx context.Context) (<-chan Observation, error)
@@ -113,8 +113,6 @@ type TakenPod struct {
 func (t TakenPod) Tells() bool { return t.Err != nil || t.Work.HoldsWork() }
 
 type LaunchTakes func(ctx context.Context, taken TakenPod) error
-
-var ErrPauseStopCovers = errors.New("a stop of a project's pause covers the pod the act would take, and the act was not decided over the clean read of every head of its disk")
 
 type LaunchTook func(ctx context.Context, taken TakenPod)
 
@@ -287,11 +285,6 @@ type IssueSuspender interface {
 		settle ...func(context.Context, ActRead) error) error
 }
 
-type IssueReleaser interface {
-	ReleaseIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
-		writing func(context.Context) error) (released bool, err error)
-}
-
 type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
 }
@@ -401,7 +394,7 @@ type WorkspaceWorkReader interface {
 }
 
 type PodWorkspaceReader interface {
-	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
+	PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (WorkspaceWork, error)
 }
 
 var ErrShimCannotReadWorkspace = errors.New("the role's shim cannot read the workspace")
@@ -490,32 +483,6 @@ type VolumeReported func(ctx context.Context, issue, podUID string, report shimw
 
 type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string, repo ghrepo.Repository) (bool, error)
 
-type PauseStopCovers func(ctx context.Context, token claim.Token, issue, podUID string) (PauseStopAnswer, error)
-
-type PauseStopAnswer struct {
-	Outcome PauseStopOutcome
-	Why     string
-}
-
-type PauseStopOutcome int
-
-const (
-	PauseStopNone PauseStopOutcome = iota
-	PauseStopReadEveryHead
-	PauseStopKeepNow
-)
-
-type PauseStopKept func(ctx context.Context, kept KeptPod)
-
-type KeptPod struct {
-	Claim  claim.Token
-	Issue  string
-	PodUID string
-	At     time.Time
-	Work   WorkspaceWork
-	Err    error
-}
-
 func RegistrationDeadline(boot time.Duration, intervals int, grace time.Duration) time.Duration {
 	return boot*time.Duration(intervals) + grace
 }
@@ -545,11 +512,32 @@ type TaskScopeTracker interface {
 	TrackTaskScope(context.Context, Locator, uint64) error
 }
 
+type TaskScopeEndReader interface {
+	TaskScopeEnd(context.Context, Locator, uint64) (bool, error)
+}
+
 type TaskScopeStopper interface {
 	StopTaskScope(context.Context, Locator, uint64) error
 }
 
+var ErrTaskPodHeld = errors.New("the task's selected team pod or role slot is unavailable")
+
+var ErrTaskPreparation = errors.New("the task process was held before starting")
+
+type TaskPodPlacement interface {
+	TaskPodPlacement(context.Context, string, claim.Agent, claim.Role) (string, PodLack, error)
+}
+
+type TaskGitHubRole struct {
+	App     string
+	Profile string
+}
+
 type SpawnSpec struct {
+	TaskRepositoryCredential *TaskGitHubRole
+	TaskPodUID               string
+	PrepareTaskPodStart      func(context.Context, Locator) error `json:"-"`
+
 	TaskScope         bool
 	Claim             claim.Token
 	Project           string

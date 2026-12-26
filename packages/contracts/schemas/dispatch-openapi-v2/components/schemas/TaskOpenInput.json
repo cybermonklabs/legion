@@ -4,16 +4,16 @@
       "items": {
         "$ref": "#/components/schemas/LaunchEnd"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "type": "array"
     },
     "release_id": {
       "type": "string"
     },
     "team_run": {
       "type": "string"
+    },
+    "verified_team_stop": {
+      "type": "boolean"
     }
   },
   "required": [

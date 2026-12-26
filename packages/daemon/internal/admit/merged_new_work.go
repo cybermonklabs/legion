@@ -8,8 +8,44 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, request workflow.Request) error {
+	carry, err := a.engine.ChangeCarry(ctx, tx, stored)
+	if err != nil {
+		return err
+	}
+	oldGeneration := stored.Generation
+	stored.Project, stored.Title, stored.HandedOver = a.project, o.Title, true
+	stored.Rank, stored.Priority, stored.Resolved = o.Rank, o.Priority, o.Resolved
+	stored.Status, stored.DispatchStatus = "todo", "todo"
+	stored.LingerUntil = nil
+	stored.LastDispatchSeq = o.Seq
+	stored.Ancestry = nil
+	if err := a.engine.WriteIssue(ctx, tx, stored); err != nil {
+		return fmt.Errorf("record the request on %s: %w", stored.Key, err)
+	}
+	if err := a.store.OweMembers(ctx, tx, stored.Key); err != nil {
+		return fmt.Errorf("record the request on %s: %w", stored.Key, err)
+	}
+	if err := a.endTreeGeneration(ctx, tx, stored.Tree, oldGeneration); err != nil {
+		return err
+	}
+	started, err := a.engine.StartRequestedChange(ctx, tx, stored.Key, request, workflow.ChangePlace{Tree: stored.Key, Carry: carry})
+	if err != nil {
+		return fmt.Errorf("start the next change of %s: %w", stored.Key, err)
+	}
+	if started != nil {
+		pg.OnCommit(ctx, func() {
+			a.log.Info("admission: a request on a merged issue starts its next change", "issue", started.Key, "tree", started.Tree,
+				"generation", started.Generation, "from_tree", stored.Tree)
+		})
+	}
+	return nil
+}
 
 func (a *Admission) leaveTree(ctx context.Context, tx pgx.Tx, stored *record.Issue, carryGate bool) (map[record.DesignStep]record.DesignGate, error) {
 	if err := a.engine.StopLeftTree(ctx, tx, *stored); err != nil {

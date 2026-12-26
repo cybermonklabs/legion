@@ -109,6 +109,15 @@ export const PlanTaskFixesDefectSchema = z.object({ fixes_defect: z.uuid().optio
  */
 export const PlanTaskCancellationSchema = z.object({ task: key, reason: z.string().min(1) });
 
+export const PlanTaskTransferSchema = z.object({ task: key, binding: key });
+
+export const PlanTaskArchiveSchema = z.object({
+  task: key,
+  repository: key,
+  tag: key,
+  commit: key,
+});
+
 export const PlanCancellationsSchema = z.object({
   cancellations: z.array(PlanTaskCancellationSchema).optional(),
 });

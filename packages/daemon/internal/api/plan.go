@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -26,6 +28,20 @@ type PlanRegisterRequest struct {
 	ArtifactID    string                          `json:"artifactId"`
 	Version       int                             `json:"version"`
 	Cancellations []dispatch.PlanTaskCancellation `json:"cancellations,omitempty"`
+
+	Transfers planDispositionList[dispatch.PlanTaskTransfer] `json:"transfers,omitempty"`
+	Archives  planDispositionList[dispatch.PlanTaskArchive]  `json:"archives,omitempty"`
+}
+
+type planDispositionList[T any] []T
+
+func (list *planDispositionList[T]) UnmarshalJSON(encoded []byte) error {
+	if string(encoded) == "null" {
+		return errors.New("plan disposition must be an array")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode((*[]T)(list))
 }
 
 type PlanRegisterResponse struct {
@@ -151,7 +167,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if given.TaskForm() {
-		s.registerTaskPlan(w, r, req.Issue, generation, grant, given, outside, req.Cancellations)
+		s.registerTaskPlan(w, r, req, generation, grant, given, outside)
 		return
 	}
 	if !localOwner {
@@ -160,6 +176,10 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Cancellations) != 0 {
 		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: "Task cancellations require a task-form plan."}}))
+		return
+	}
+	if req.Transfers != nil || req.Archives != nil {
+		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: "Task transfers and archives require a task-form plan."}}))
 		return
 	}
 	s.readImportedPlan(w, r, req.Issue, generation, grant, given, blocks)

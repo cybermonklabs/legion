@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type mergingIssue struct {
@@ -135,22 +134,6 @@ func mergingFinished(t *testing.T, m mergingIssue) bool {
 		return err
 	})
 	return finished
-}
-
-func cutoverStopped(t *testing.T, m mergingIssue) bool {
-	t.Helper()
-	var stopped bool
-	m.on(t, func(ctx context.Context, tx pgx.Tx, root, child record.Issue) error {
-		s, err := m.engine.scopeOf(ctx, tx, child, "b")
-		if err != nil {
-			return err
-		}
-		owner := suspendedOwner{scope: s, root: root, role: claim.RoleMerger, token: wakeTokenOf(t, "LEGION-209", claim.RoleMerger),
-			run: record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased, Tree: root.Key}}}
-		stopped, err = m.engine.cutoverStoppedMerger(ctx, tx, owner)
-		return err
-	})
-	return stopped
 }
 
 func handedOver(t *testing.T, m mergingIssue) []string {

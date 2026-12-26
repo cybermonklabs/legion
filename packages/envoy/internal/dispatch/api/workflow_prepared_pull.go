@@ -245,7 +245,7 @@ func (s *server) preparedPullBasis(ctx context.Context, writer issueWriter, issu
 			return nil
 		}
 		basis.repository = refs.RepoKey(*repository)
-		basis.heads, err = s.deps.Attributor.HeadsAttributedTo(ctx, tx, issue, delivery.HeadAnswers{}, nil)
+		basis.heads, err = s.deps.Attributor.HeadsAttributedTo(ctx, tx, issue, delivery.HeadAnswers{}, nil, nil)
 		if err != nil || evidence == nil {
 			return err
 		}

@@ -197,8 +197,8 @@ func TestAClaimServingARetroKeepsItAcrossARestartAndARelaunchOfItsSession(t *tes
 	}
 
 	before := h.generation()
-	h.must(RequestSuspend{Claim: testToken, Reason: "the idle pod was released", By: SuspendedByReleased})
-	h.must(RequestRuleResume{Claim: testToken, Reason: "a wake for the retro's finding"})
+	h.must(RequestEnd{Claim: testToken, Reason: "the issue left the workflow"})
+	h.must(RequestSpawn{Claim: testToken})
 	h.wantCalls("Resume", 1)
 	h.relaunched()
 	if h.generation() == before {
@@ -299,7 +299,7 @@ func TestATaskOfARetroAfterACloseIsSentOnlyWhileThatRetroIsOpen(t *testing.T) {
 					return answer.open, nil
 				}
 				c := queuedClaim()
-				if err := h.store.PutClaim(h.ctx, c); err != nil {
+				if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 					t.Fatal(err)
 				}
 				h.start(c)
@@ -519,7 +519,7 @@ func TestAnAgentThatRefusesEveryPromptIsNotStopped(t *testing.T) {
 	}
 
 	h.wantPrompts(7)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantCalls("Resume", 0)
 	h.wantBudgets(Budgets{})
 	h.wantState(StateReady)
@@ -539,7 +539,7 @@ func TestABusyAgentsRefusalOfTheSendIsChargedNothingAndItsTurnsEndSendsTheTask(t
 			t.Fatalf("send %d went under %s, want the task's %s", sent, prompt.DeliveryID, task)
 		}
 		h.wantBudgets(Budgets{})
-		h.wantCalls("Suspend", 0)
+		h.wantCalls("Stop", 0)
 		if p := h.pending(); p.ID != task || !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
 			t.Fatalf("after busy refusal %d the task is %+v, want it waiting unread", sent, p)
 		}
@@ -565,7 +565,7 @@ func TestABusyAgentsRefusalOfTheSendIsChargedNothingAndItsTurnsEndSendsTheTask(t
 		t.Fatalf("after the task's turn: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
 	}
 	h.wantBudgets(Budgets{})
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantState(StateIdle)
 }
 
@@ -657,7 +657,7 @@ func TestABusyRefusalAfterTheNoticesTurnConfirmedTheSendIsChargedNothing(t *test
 		t.Fatalf("after the task's turn: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
 	}
 	h.wantBudgets(Budgets{})
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 }
 
 func TestAnAliveSweepSendsAWaitingDelivery(t *testing.T) {
@@ -1038,7 +1038,7 @@ func TestALateForeignTurnResendsTheTaskUnlessTheIssueLeftThePhase(t *testing.T) 
 			holds := true
 			h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return holds, nil }
 			c := queuedClaim()
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)
@@ -1392,7 +1392,7 @@ func TestASilentAcknowledgedPromptStillRetiresTheClaim(t *testing.T) {
 
 	h.advance(testRPC)
 
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != retiring {
+	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != retiring {
 		t.Errorf("suspended %+v, want the pane that took the prompts", suspend.Locator)
 	}
 	h.wantCalls("Resume", 1)
@@ -1659,10 +1659,10 @@ func TestASuspensionWhileTheSendIsInFlightKeepsTheTaskOwed(t *testing.T) {
 		}
 	}
 
-	if err := h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}); err != nil {
+	if err := h.m.Handle(h.ctx, RequestEnd{Claim: testToken}); err != nil {
 		t.Fatalf("suspend: %v", err)
 	}
-	h.wantState(StateSuspended)
+	h.wantState(StateQueued)
 	if p := h.claim().Pending; p == nil || p.ID != id || !p.ConfirmedAt.IsZero() {
 		t.Fatalf("after the suspension the claim holds %+v, want %s owed and unconfirmed", p, id)
 	}
@@ -1690,12 +1690,12 @@ func TestASuspensionsTakeBackOfAConfirmationIsOneWriteWithTheClaim(t *testing.T)
 	}
 	h.store.fail("PutDelivery", errBoom)
 
-	_ = h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator})
+	_ = h.m.Handle(h.ctx, RequestEnd{Claim: testToken})
 
 	wantNoSuspendedConfirmed := func(after string) {
 		t.Helper()
 		stored := h.store.load(h.token)
-		if stored.State == StateSuspended && stored.Pending != nil && !stored.Pending.ConfirmedAt.IsZero() {
+		if stored.State == StateQueued && stored.Pending != nil && !stored.Pending.ConfirmedAt.IsZero() {
 			t.Fatalf("after %s the store holds the claim suspended beside %+v, a delivery still confirmed: the take-back was not written with the claim", after, stored.Pending)
 		}
 	}
@@ -1735,7 +1735,7 @@ func TestAPromptsResultEndsTheDoubtItsSendInFlightLeft(t *testing.T) {
 		t.Fatalf("after the prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
 	}
 
-	if err := h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}); err != nil {
+	if err := h.m.Handle(h.ctx, RequestEnd{Claim: testToken}); err != nil {
 		t.Fatalf("suspend: %v", err)
 	}
 	gated.release <- struct{}{}
@@ -1900,7 +1900,7 @@ func sendGatedReady(t *testing.T) (*harness, *sendGate, func(Event)) {
 	h := newBareHarness(t)
 	gate := &sendGate{entered: make(chan struct{}, 1), release: make(chan struct{}, 1)}
 	h.deps.Worker = gate.worker
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -2673,8 +2673,8 @@ func TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume(t *testing.T) {
 	h.must(RequestDeliver{Claim: testToken, Task: "look at the tree"})
 	h.wantPrompts(0)
 
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-	h.wantState(StateSuspended)
+	h.must(RequestEnd{Claim: testToken})
+	h.wantState(StateQueued)
 
 	if pending := h.pending(); pending.Task != "look at the tree" {
 		t.Fatalf("pending across the suspension = %+v, want the operator's task kept", pending)
@@ -2683,7 +2683,7 @@ func TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume(t *testing.T) {
 		t.Fatalf("stored delivery across the suspension = %+v (%v), want the operator's task kept", stored, ok)
 	}
 
-	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestSpawn{Claim: testToken, Exempt: true})
 	h.reach(StateReady)
 
 	if sent := h.wantPrompts(1)[0]; sent.Message != "look at the tree" {
@@ -2759,7 +2759,7 @@ func TestARootArchitectsTaskIsHeldUntilItsRootHasAnArchitectToHearIt(t *testing.
 		return hears, nil
 	}
 	c := rootClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -2792,7 +2792,7 @@ func TestAnOperatorsTaskIsPromptedWhileTheRootHasNoArchitectToHearOne(t *testing
 	h.token = rootToken
 	h.deps.RootHears = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
 	c := rootClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)

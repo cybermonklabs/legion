@@ -391,7 +391,9 @@ type LauncherStopResult struct {
 	Error      string `json:"error,omitempty"`
 }
 
-type HelloAck struct{}
+type HelloAck struct {
+	RecordTaskScopeEnd bool `json:"recordTaskScopeEnd,omitempty"`
+}
 
 type NegotiateProtocol struct {
 	ID              string `json:"id"`
@@ -606,7 +608,10 @@ func (f Hello) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeHello, plain(f))
 }
 
-func (HelloAck) MarshalJSON() ([]byte, error) { return marshalFrame(TypeHelloAck, struct{}{}) }
+func (f HelloAck) MarshalJSON() ([]byte, error) {
+	type plain HelloAck
+	return marshalFrame(TypeHelloAck, plain(f))
+}
 
 func (f NegotiateProtocol) MarshalJSON() ([]byte, error) {
 	type plain NegotiateProtocol
@@ -1235,7 +1240,7 @@ func Decode(line []byte) (Frame, error) {
 	case TypeHello:
 		return decodeInto[Hello](trimmed)
 	case TypeHelloAck:
-		return HelloAck{}, nil
+		return decodeInto[HelloAck](trimmed)
 	case TypeNegotiateProtocol:
 		return decodeInto[NegotiateProtocol](trimmed)
 	case TypePrompt:

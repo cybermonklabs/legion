@@ -156,7 +156,9 @@ func TestTaskReviewCannotConfirmAtHeadOlderThanItsReportedContribution(t *testin
 func TestTaskReleasedDuringFailureRoundRetakeIncludesExactFindings(t *testing.T) {
 	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("fail"), reviewOfJoin("owed"))
 	join := f.take(t, "join", f.team)
-	f.reportJoin(t, join, taskWorkflowHead, taskWorkflowHead)
+	worker := f.worker(t, "session-joiner")
+	joinBinding := f.confirmAt(t, join, worker, taskWorkflowHead)
+	f.reportFor(t, join, joinBinding, worker, report.Facts{Summary: "Joined work", Verdict: "pass", Commit: taskWorkflowHead})
 	fail, owed := f.take(t, "fail", f.team), f.take(t, "owed", f.team)
 	reviewer := f.worker(t, "session-reviewer")
 	owedBinding := f.confirmAt(t, owed, reviewer, taskWorkflowHead)
@@ -172,7 +174,9 @@ func TestTaskReleasedDuringFailureRoundRetakeIncludesExactFindings(t *testing.T)
 		t.Fatalf("finishing a round opened a new attempt during release: %+v", between)
 	}
 	wantStatus(t, "open after the closed task's launch ends", f.call(t, http.MethodPost, "/tasks/join/release/open", f.daemon, map[string]any{
-		"team_run": f.team, "release_id": close.ReleaseID, "ended": close.Launches,
+		"team_run": f.team, "release_id": close.ReleaseID, "ended": []workflowstore.LaunchEnd{
+			{Attempt: join, Number: 1, BindingID: joinBinding},
+		},
 	}), http.StatusOK)
 	newTeam := uuid.NewString()
 	next := f.take(t, "join", newTeam)
@@ -195,14 +199,15 @@ func TestReleasedCheckerCanRetakeTheFrozenRoundWithoutReopeningItsInput(t *testi
 	fail, owed := f.take(t, "fail", f.team), f.take(t, "owed", f.team)
 	tester := f.worker(t, "session-first-check")
 	reviewer := f.worker(t, "session-owed-reviewer")
-	f.confirmAt(t, owed, reviewer, taskWorkflowHead)
+	owedBinding := f.confirmAt(t, owed, reviewer, taskWorkflowHead)
 	first := f.reportReview(t, fail, f.confirmAt(t, fail, tester, taskWorkflowHead), tester, "fail")
 
 	closed := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "close the frozen reviewer",
 		f.call(t, http.MethodPost, "/tasks/owed/release/close", f.daemon,
 			map[string]string{"team_run": f.team, "attempt": owed}), http.StatusOK))
 	wantStatus(t, "release the frozen reviewer after its launch ends", f.call(t, http.MethodPost, "/tasks/owed/release/open", f.daemon,
-		map[string]any{"team_run": f.team, "release_id": closed.ReleaseID, "ended": closed.Launches}), http.StatusOK)
+		map[string]any{"team_run": f.team, "release_id": closed.ReleaseID,
+			"ended": []workflowstore.LaunchEnd{{Attempt: owed, Number: 1, BindingID: owedBinding}}}), http.StatusOK)
 	between := f.workflow(t)
 	if current := taskSlotIn(t, between, "join").Attempt; current != join || len(between.FailureRounds) != 1 {
 		t.Fatalf("release reopened %s as %s or cleared its frozen round: %+v", join, current, between.FailureRounds)

@@ -4,14 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -48,9 +47,9 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 	if err != nil {
 		return fmt.Errorf("the conflict notice for %s: read whether its %s reviews a recorded head: %w", row.Issue, role, err)
 	}
-	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, phase: issue.Phase, token: token, role: role,
+	return r.deliverHeld(ctx, row, heldMessage{token: token, role: role,
 		what: "the conflict notice for " + row.Issue, message: record.ConflictNotice(pr), attributes: attributes,
-		claimEnded: "outbox conflict notice finished undelivered: the role's claim has failed or retired",
+		claimEnded: "outbox conflict notice finished undelivered: the role's claim has failed or is over",
 		delivered:  "outbox conflict notice delivered", reviews: reviews,
 		end: func(ctx context.Context, delivered bool, told uint64) error {
 			return store.TransactScoped(ctx, r.pool, "finish a conflict notice", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
@@ -65,7 +64,7 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 				if err != nil {
 					return err
 				}
-				if !supervise.FailedOrRetired(held.State) {
+				if held.State != supervise.StateFailed {
 					current = held.Generation
 				}
 				return workflow.ConflictNoticeEnded(ctx, r.records, tx, row.Issue, notice, token, delivered, told, current, r.now().UTC())
@@ -87,8 +86,6 @@ func (r *outbox) recipientRole(ctx context.Context, token claim.Token) (claim.Ro
 }
 
 type heldMessage struct {
-	issue      record.Issue
-	phase      phase.Phase
 	token      claim.Token
 	role       claim.Role
 	what       string
@@ -105,7 +102,11 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	if err != nil {
 		return err
 	}
-	if supervise.FailedOrRetired(held.State) {
+	gone, err := r.claimNotComing(ctx, held)
+	if err != nil {
+		return err
+	}
+	if gone != "" {
 		if m.end != nil {
 			if err := m.end(ctx, false, 0); err != nil {
 				return err
@@ -115,32 +116,21 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		r.releaseReviewHold(row.Issue, m.token, row.ID)
 		return nil
 	}
-	var reviewWait error
 	if r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
-		reviewWait = r.supervisor.deps.DeliveryWaits(held.Claim, m.reviews, outboxHoldSource(row.ID))
-		if reviewWait != nil && !held.Released() {
+		if reviewWait := r.supervisor.deps.DeliveryWaits(held.Claim, m.reviews, outboxHoldSource(row.ID)); reviewWait != nil {
 			return reviewWait
 		}
 	}
-	if held.Released() {
-		if m.role == claim.RoleMerger {
-			if err := r.mergerWaitsForTheDesignGate(ctx, m.issue, m.role); err != nil {
-				return err
-			}
-		} else if closed, err := r.designGateClosed(ctx, m.issue); err != nil {
-			return err
-		} else if closed {
-			return wait.Errorf("%s waits for the design gate of %s to open before it wakes the released %s", m.what, m.issue.Tree, m.role)
-		}
-	}
-	if err := r.wakeForDelivery(ctx, m.token, m.what, row.HeldByPause); err != nil {
-		if reviewWait != nil && errors.Is(err, runtime.ErrAwaitingPodRound) {
-			return reviewWait
-		}
+	coming, err := r.deliveryLaunchOf(ctx, m.token)
+	if err != nil {
 		return err
 	}
-	if reviewWait != nil {
-		return reviewWait
+	if coming.parked {
+		return r.parkedWait(coming.turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
+			m.what, m.role, coming.turn.UTC().Format(time.RFC3339)))
+	}
+	if coming.bootStart {
+		return bootStartWait(m.what, coming.view, coming.bootUntil)
 	}
 	launch, err := r.heldClaim(ctx, nil, m.token)
 	if err != nil {
@@ -150,7 +140,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return wait.Errorf("%s waits for its %s's claim's first launch to register its session: no launch of that claim holds the role yet",
 			m.what, m.role)
 	}
-	if supervise.Unregistered(launch.State) {
+	if supervise.Unregistered(launch.State) && (launch.State != supervise.StateQueued || !launch.Launched()) {
 		return wait.Errorf("%s waits for its %s's launch %d, which is %s, to register its session: a publish now would reach an earlier launch's session or none",
 			m.what, m.role, launch.Generation, launch.State)
 	}

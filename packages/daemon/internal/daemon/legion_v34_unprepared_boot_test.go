@@ -1190,11 +1190,9 @@ func TestTheJoinedPullFakeRecordsEveryRequestACaseDoesNotExpect(t *testing.T) {
 	}
 }
 
-// joinedWayBack runs the ways back of the two migrations whose rows this fixture holds, on the store
-// the boot just upgraded, and then migrates it forward again. It is the rollback of these two
-// migrations, not a return to legion-v34.1.0: the store also carries 20261224034600, 20261224053600
-// and 20261224055525, whose ways back it does not run, and none of the three touches the tables it
-// reads.
+// joinedWayBack rolls back only the two branch-removal migrations. The live
+// schema has retired write_mark, which a full rollback recreates with new
+// values. Compare the original and restored rows by column name without it.
 func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key string, queuedBeforeBoot map[string]string) {
 	t.Helper()
 	pool := st.Pool()
@@ -1230,7 +1228,7 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 		}
 	}
 	for id, whole := range queuedBeforeBoot {
-		if got := textRows(t, pool, `select o::text from outbox o where id = $1::bigint`, id); !slices.Equal(got, []string{whole}) {
+		if got := textRows(t, pool, `select (to_jsonb(o) - 'write_mark')::text from outbox o where id = $1::bigint`, id); !slices.Equal(got, []string{whole}) {
 			t.Fatalf("the way back restored the queued row %s as %q, want the row the fixture queued, %q", id, got, whole)
 		}
 	}
@@ -1484,7 +1482,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	recordOutboxWrites(t, pool)
 	queuedBeforeBoot := map[string]string{}
 	if c.rollback {
-		for _, row := range textRows(t, pool, `select concat_ws(' ', o.id::text, o::text) from outbox o where issue = $1 order by id`, key) {
+		for _, row := range textRows(t, pool, `select concat_ws(' ', o.id::text, (to_jsonb(o) - 'write_mark')::text) from outbox o where issue = $1 order by id`, key) {
 			id, whole, _ := strings.Cut(row, " ")
 			queuedBeforeBoot[id] = whole
 		}

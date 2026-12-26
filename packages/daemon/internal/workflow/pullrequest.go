@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -123,6 +124,7 @@ type MergeAt struct {
 	PullRequest *record.PullRequest
 	Task        string
 	Merger      claim.Token
+	RunID       string
 	Left        string
 }
 
@@ -194,6 +196,7 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 	if ran && run.Mark == record.RunOpen && run.Ref.Generation() == issue.Generation && run.Role == claim.RoleMerger &&
 		(assignedLink || run.PullRequest.Names(repo, number)) {
 		at.Task, at.Merger = runTask, run.Claim
+		at.RunID = cmp.Or(run.Kept.ID, StepID(key, run.Ref.Generation(), run.Ref.Place(), run.Ref.Starts()))
 	}
 	return at, nil
 }

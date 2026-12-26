@@ -3,20 +3,18 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -51,6 +49,86 @@ var sizeRefused = []struct{ size, editRule string }{
 	{"1h30m", sizeHeldRule}, {"90m", sizeHeldRule}, {"2d", sizeHeldRule}, {"0", sizeRule},
 	{"-1", sizeHeldRule}, {"-5", sizeHeldRule}, {"+5", sizeHeldRule}, {"10001", sizeRule},
 	{"1.5", sizeHeldRule}, {"30s", sizeHeldRule},
+}
+
+func TestPlanTaskSizeLive(t *testing.T) {
+	t.Parallel()
+	proof := newLiveProof(t, "scripts/e2e/plan-task-size.sh")
+	root := liveCheckout(t)
+	v16 := requiredSizeInput(t, sizeV16Env)
+	reader := requiredSizeInput(t, "LEGION_E2E_SIZE_READER_BINARY")
+	writer := requiredSizeInput(t, "LEGION_E2E_SIZE_WRITER_BINARY")
+	cli := ""
+	if os.Getenv(sizeDispatchCLIEnv) != "" {
+		cli = requiredSizeInput(t, sizeDispatchCLIEnv)
+	}
+	options := scratchDispatchOptions{root: root, binary: v16}
+	if log := os.Getenv(liveDaemonLogEnv); log != "" {
+		options.log = evidenceFile(t, filepath.Join(filepath.Dir(log), "dispatch.log"))
+	}
+	d := startScratchDispatchOn(t, options)
+	key := createScratchDispatchIssue(t, d.base)
+	doc := &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: liveProof{t: t}, dispatch: d, walkIssue: walkIssue{key: key}}}
+	conn, err := pgx.Connect(t.Context(), d.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	proof.step("c-size-document", func() {
+		stored, anchored := v16StoresSizes(doc, conn, key)
+		proof.note("version-16 build %s stored %d plans holding a size in its unit form, and %s, a copy of %s", v16, len(stored), anchored.name, stored[0].name)
+		if !d.stop() {
+			t.Fatal("stop the version-16 build")
+		}
+		d.binary = reader
+		d.start()
+		schema := readSizeSchema(doc)
+		size := schema.attribute(t, "plan_task", "size")
+		proof.note("ordinary build %s, over the version-16 build's store, serves block schema version %d: plan_task.size %+v", reader, schema.Version, size)
+		if size.Kind != "minutes" || size.Default != nil {
+			t.Fatalf("the ordinary build's plan_task.size = %+v, want an optional minutes attribute with no default", size)
+		}
+		ordinaryWritesNewSize(doc, conn)
+		if size.Since != sizeSince || size.CreatableSince != sizeCreatableSince || schema.Version < size.Since || schema.Version >= size.CreatableSince {
+			t.Fatalf("the ordinary build at version %d: plan_task.size %+v, want since %d, at or below the version, and creatable_since %d, above it",
+				schema.Version, size, sizeSince, sizeCreatableSince)
+		}
+		ordinaryReadsStoredSizes(doc, conn, key, stored)
+		ordinaryKeepsStoredSizes(doc, conn, key, stored)
+		ordinaryKeepsAnchoredSize(doc, conn, key, anchored)
+
+		if !d.stop() {
+			t.Fatal("stop the ordinary build before starting the candidate")
+		}
+		d.binary = writer
+		d.start()
+		requireSizeSchema(doc, size.CreatableSince)
+		proof.note("candidate writer %s serves block schema version %d, which creates size", writer, size.CreatableSince)
+		plan, sizes := candidateWritesSize(doc, conn, key, cli)
+
+		if !d.stop() {
+			t.Fatal("stop the candidate writer")
+		}
+		d.binary = reader
+		d.start()
+		requireSizeSchema(doc, schema.Version)
+		for index, held := range sizes {
+			what := fmt.Sprintf("the ordinary build's read of the candidate's version %d", index+1)
+			read := sizeUnitForm(held)
+			version := requireVersionSizes(doc, what, plan, index+1, sizeTask{"a", read, sizeBody})
+			if version.Markdown != sizePlan(read) {
+				t.Fatalf("%s: markdown = %q, want %q", what, version.Markdown, sizePlan(read))
+			}
+		}
+		proof.note("the ordinary build at version %d reads the %d versions the candidate stored, sizes %q, each written in the stored form", schema.Version, len(sizes), sizes)
+
+		if !d.stop() {
+			t.Fatal("stop the ordinary build")
+		}
+		d.binary = writer
+		d.start()
+		requireSizeSchema(doc, size.CreatableSince)
+	})
 }
 
 type sizeStoredDocument struct {
@@ -404,59 +482,4 @@ func requiredSizeInput(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	return absolute
-}
-
-func requireSizeRegistration(r *ownerStepsRig, version, status int, body string) []api.RunningStep {
-	r.t.Helper()
-	r.note("register_plan of version %d: HTTP %d %s", version, status, body)
-	if status != http.StatusOK {
-		r.t.Fatalf("register_plan of the plan's version %d = %d %s, want 200", version, status, body)
-	}
-	var got api.PlanRegisterResponse
-	if err := json.Unmarshal([]byte(body), &got); err != nil {
-		r.t.Fatal(err)
-	}
-	if got.Plan.Version != version || len(got.Plan.Tasks) != 1 || got.Plan.Tasks[0].ID != "a" || !slices.Equal(got.Plan.Tasks[0].Steps, strings.Fields(sizeSteps)) {
-		r.t.Fatalf("register_plan of version %d took %s, want that version with task a and its steps", version, body)
-	}
-	return got.Plan.Tasks[0].Running
-}
-
-type sizeRunObservation struct {
-	Task    string
-	Steps   string
-	Phases  string
-	Entry   int64
-	Worker  claim.Token
-	Session string
-	State   string
-	Locator string
-	Spawn   int
-	Resume  int
-	Starts  []string
-}
-
-func observeSizeRun(r *ownerStepsRig, worker *stepClaimant) sizeRunObservation {
-	r.t.Helper()
-	got := sizeRunObservation{Task: r.taskRow("a"), Spawn: r.launchCount(worker.token, "Spawn"), Resume: r.launchCount(worker.token, "Resume"), Starts: r.stepStarts()}
-	if err := r.st.Pool().QueryRow(r.t.Context(), `select coalesce(jsonb_agg(to_jsonb(s) order by position), '[]'::jsonb)::text
-		from plan_steps s where issue = $1 and task = 'a'`, r.key).Scan(&got.Steps); err != nil {
-		r.t.Fatal(err)
-	}
-	if err := r.st.Pool().QueryRow(r.t.Context(), `select to_jsonb(p)::text from phases p where issue = $1 and role = 'implementer'`, r.key).Scan(&got.Phases); err != nil {
-		r.t.Fatal(err)
-	}
-	run := roleEntryRun(r.t, r.st.Pool(), r.key, claim.RoleImplementer)
-	if run.Ref.Task().String() != "a" {
-		r.t.Fatalf("the implementer's entry belongs to task %q, want a", run.Ref.Task().String())
-	}
-	got.Entry, got.Worker = run.Entry.Entry, run.Claim
-	if err := r.st.Pool().QueryRow(r.t.Context(), `select session, state, coalesce(locator::text, '') from claims where token = $1`, string(worker.token)).Scan(&got.Session, &got.State, &got.Locator); err != nil {
-		r.t.Fatal(err)
-	}
-	view := r.d.claim(worker.token)
-	if view.Session != got.Session || view.State != got.State {
-		r.t.Fatalf("the operator API and the store differ on the implementer: API %+v, store %+v", view, got)
-	}
-	return got
 }

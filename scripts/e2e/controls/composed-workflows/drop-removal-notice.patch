@@ -1,10 +1,10 @@
 --- a/packages/envoy/internal/dispatch/api/plan_dependencies.go
 +++ b/packages/envoy/internal/dispatch/api/plan_dependencies.go
-@@ -238,6 +238,6 @@
+@@ -344,6 +344,6 @@
  ) ([]*model.Event, error) {
  	actor := model.Actor{Kind: "system", ID: "task-dependencies"}
  	var events []*model.Event
--	for issue, needs := range waiting {
-+	for issue, needs := range removedTaskWaits(nil) {
- 		role := legionRoleTokenOf(issue, "architect")
- 		for _, need := range needs {
+-	for issue, waiter := range waiting {
++	for issue, waiter := range removedTaskWaits(nil) {
+ 		recipient, err := readPlanRemovalNoticeRecipient(ctx, tx, issue)
+ 		if err != nil {

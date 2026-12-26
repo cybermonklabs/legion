@@ -19,6 +19,10 @@ create table task_workflow_imports (
 );
 
 create index task_workflow_imports_owed on task_workflow_imports (project, issue) where imported_at is null;
+create trigger task_workflow_imports_tree_fence after insert or update or delete on task_workflow_imports
+  for each row execute function legion_tree_fence('issue', 'issue');
+create trigger task_workflow_imports_truncate_fence before truncate on task_workflow_imports
+  for each statement execute function legion_tree_fence();
 
 create table task_workflow_import_reports (
   issue text not null references task_workflow_imports(issue) on delete cascade,
@@ -32,6 +36,10 @@ create table task_workflow_import_reports (
 
 create index task_workflow_import_reports_owed
   on task_workflow_import_reports (issue) where receipt is null;
+create trigger task_workflow_import_reports_tree_fence after insert or update or delete on task_workflow_import_reports
+  for each row execute function legion_tree_fence('issue', 'issue');
+create trigger task_workflow_import_reports_truncate_fence before truncate on task_workflow_import_reports
+  for each statement execute function legion_tree_fence();
 
 with active as (
   select i.*

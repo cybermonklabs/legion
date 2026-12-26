@@ -70,8 +70,8 @@ func TestTheGitHubReadRowsAndTablesLeaveTheStore(t *testing.T) {
 		t.Errorf("the four tables and the forward read after the migration = %q, want none of them", got)
 	}
 	indexAfter := rowsAsText(t, store, githubReadRowsIndex)
-	if len(indexAfter) != 1 || strings.Contains(indexAfter[0], "task_attestation_read") {
-		t.Errorf("the due index after the migration = %q, want one that names no task_attestation_read", indexAfter)
+	if len(indexAfter) != 1 || strings.Contains(indexAfter[0], "task_attestation_read") || strings.Contains(indexAfter[0], "issue_release") {
+		t.Errorf("the due index after the migration = %q, want neither retired task_attestation_read nor issue_release", indexAfter)
 	}
 }
 

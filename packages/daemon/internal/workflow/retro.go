@@ -700,7 +700,7 @@ func (e *Engine) stopTreeAfterRetro(ctx context.Context, tx pgx.Tx, root record.
 		if owed {
 			e.logOnCommit(ctx, "workflow: the tree's last open retro after a close ended while a retro's wake of its root architect waits; the architect is left to that wake",
 				"tree", root.Key, "issue", ended.Issue)
-		} else if err := e.suspend(ctx, tx, root, claim.RoleArchitect, fmt.Sprintf("no retro after a close of the tree of %s is open", root.Key)); err != nil {
+		} else if err := e.endSessions(ctx, tx, root, claim.RoleArchitect, fmt.Sprintf("no retro after a close of the tree of %s is open", root.Key)); err != nil {
 			return err
 		}
 		if root.Key != ended.Issue {
@@ -708,7 +708,7 @@ func (e *Engine) stopTreeAfterRetro(ctx context.Context, tx pgx.Tx, root record.
 				return err
 			}
 		}
-		if err := e.suspendArchitectAfterRetros(ctx, tx, root, *ended.EndedAt); err != nil {
+		if err := e.endArchitectAfterRetrosLater(ctx, tx, root, *ended.EndedAt); err != nil {
 			return err
 		}
 	}
@@ -726,7 +726,7 @@ func (e *Engine) suspendRootPod(ctx context.Context, tx pgx.Tx, root record.Issu
 	return e.enqueue(ctx, tx, root.Key, record.IssueSuspend{Tree: root.Tree, Generation: root.Generation, TreeGeneration: root.TreeRun()})
 }
 
-func (e *Engine) suspendArchitectAfterRetros(ctx context.Context, tx pgx.Tx, root record.Issue, ended time.Time) error {
+func (e *Engine) endArchitectAfterRetrosLater(ctx context.Context, tx pgx.Tx, root record.Issue, ended time.Time) error {
 	if !record.Lingering(root, e.now()) {
 		return nil
 	}
@@ -736,7 +736,7 @@ func (e *Engine) suspendArchitectAfterRetros(ctx context.Context, tx pgx.Tx, roo
 	return e.enqueueAt(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation, RetrosEnded: &ended}, due)
 }
 
-func (e *Engine) suspendAfterRetros(ctx context.Context, tx pgx.Tx, root record.Issue, ended time.Time) (intake.Result, error) {
+func (e *Engine) endArchitectAfterRetros(ctx context.Context, tx pgx.Tx, root record.Issue, ended time.Time) (intake.Result, error) {
 	open, err := e.store.OpenRetrosOfTree(ctx, tx, root.Tree)
 	if err != nil || len(open) > 0 {
 		return intake.Result{}, err
@@ -759,18 +759,18 @@ func (e *Engine) suspendAfterRetros(ctx context.Context, tx pgx.Tx, root record.
 	switch {
 	case retroWakeQueued(run):
 		return intake.Result{}, wait.Errorf("the stop of the root architect of tree %s waits for the start of a retro's wake of it, still queued", root.Key)
-	case run.Claim == nil || supervise.IsGone(run.Claim.State):
+	case run.Claim == nil || supervise.RunsNothingState(run.Claim.State):
 		return intake.Result{}, nil
 	case retroWakeHeld(run):
 		return intake.Result{}, wait.Errorf("the stop of the root architect of tree %s waits for the task of a retro's wake its claim holds", root.Key)
 	}
-	if err := e.suspend(ctx, tx, root, claim.RoleArchitect, fmt.Sprintf("the hour after the last retro after a close of the tree of %s ended has passed", root.Key)); err != nil {
+	if err := e.endSessions(ctx, tx, root, claim.RoleArchitect, fmt.Sprintf("the hour after the last retro after a close of the tree of %s ended has passed", root.Key)); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.suspendRootPod(ctx, tx, root); err != nil {
 		return intake.Result{}, err
 	}
-	e.logOnCommit(ctx, "workflow: the hour after the last retro after a close of a lingering tree ended has passed; its root architect is suspended",
+	e.logOnCommit(ctx, "workflow: the hour after the last retro after a close of a lingering tree ended has passed; its root architect's session is ended",
 		"tree", root.Key, "generation", root.Generation, "state", run.Claim.State)
 	return intake.Result{}, nil
 }
@@ -864,7 +864,7 @@ func (e *Engine) architectBack(ctx context.Context, tx pgx.Tx, root record.Issue
 	if err != nil {
 		return false, err
 	}
-	return run.Claim != nil && run.Claim.State != supervise.StateRetired, nil
+	return run.Claim != nil && !run.Claim.RunsNothing(), nil
 }
 
 func (e *Engine) architectRun(ctx context.Context, tx pgx.Tx, root record.Issue) (record.RoleRun, error) {
@@ -876,8 +876,8 @@ func (e *Engine) architectRun(ctx context.Context, tx pgx.Tx, root record.Issue)
 }
 
 func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim) error {
-	suspended := held.State == supervise.StateSuspended && held.SuspendedBy.ByRule()
-	if held.Role != claim.RoleArchitect || !suspended && !held.ProjectReleased() && held.State != supervise.StateRetired {
+	if held.Role != claim.RoleArchitect ||
+		held.State != supervise.StateQueued {
 		return nil
 	}
 	token := held.Token
@@ -898,7 +898,7 @@ func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim)
 	if retroWakeQueued(run) {
 		return nil
 	}
-	wake := wakeRow(*root, claim.RoleArchitect, pods.WakeRoleMessage, string(token), 0, retroArchitectWakeTask(string(token)))
+	wake := wakeRow(*root, claim.RoleArchitect, pods.WakeRoleMessage, string(token), retroArchitectWakeTask(string(token)))
 	wake.RetroWake = true
 	e.logOnCommit(ctx, "wake: a message to the root architect of a closed tree wakes it while the tree takes a retro's wake",
 		"tree", root.Key, "architect", token, "state", held.State)

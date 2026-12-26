@@ -6,11 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync/atomic"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -19,24 +20,24 @@ type composedLaunchFailure struct {
 }
 
 type composedFailureRuntime struct {
-	*fake.Runtime
+	*composedWorkerRuntime
 	failure *composedLaunchFailure
 }
 
 func (r composedFailureRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	if spec.Role == claim.RoleReviewer {
+	if task, ok := taskLaunchFrom(ctx); ok && spec.Role == claim.RoleReviewer && task.Definition.ID == "failed-launch" {
 		r.failure.failures.Add(1)
 		return runtime.Locator{}, errors.New("composed handover fixture refused the reviewer process launch")
 	}
-	return r.Runtime.Spawn(ctx, spec)
+	return r.composedWorkerRuntime.Spawn(ctx, spec)
 }
 
 func (r composedFailureRuntime) Resume(ctx context.Context, previous *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	if spec.Role == claim.RoleReviewer {
+	if task, ok := taskLaunchFrom(ctx); ok && spec.Role == claim.RoleReviewer && task.Definition.ID == "failed-launch" {
 		r.failure.failures.Add(1)
 		return runtime.Locator{}, errors.New("composed handover fixture refused the reviewer process launch")
 	}
-	return r.Runtime.Resume(ctx, previous, spec)
+	return r.composedWorkerRuntime.Resume(ctx, previous, spec)
 }
 
 type composedFailedLaunch struct {
@@ -46,12 +47,42 @@ type composedFailedLaunch struct {
 
 func (f *composedOutside) failedLaunchBeforeHandover(source string) composedFailedLaunch {
 	f.t.Helper()
-	return testwait.Until(f.t, "an original reviewer launch to fail and Dispatch to retain it", func() (composedFailedLaunch, bool) {
+	local := openOutboxStore(f.t, f.home.pool)
+	return testwait.Until(f.t, "the original reviewer launch and its recorded supervisor failure", func() (composedFailedLaunch, bool) {
 		if f.launchFailure.failures.Load() == 0 {
 			return composedFailedLaunch{}, false
 		}
-		launch := f.failedLaunch(f.workflow("failed-launch-before-handover", source), "failed-launch")
-		return launch, launch.Attempt != "" && launch.Number > 0
+		view := f.workflow("failed-launch-before-handover", source)
+		launch := f.failedLaunch(view, "failed-launch")
+		if launch.Attempt == "" || launch.Number == 0 {
+			return composedFailedLaunch{}, false
+		}
+		slot := view.slot(f.t, "failed-launch")
+		saved, found, err := local.LatestTaskLaunch(f.t.Context(), source, slot.Key, launch.Attempt)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		if !found || saved.Launch != launch.Number {
+			return composedFailedLaunch{}, false
+		}
+		project, ok := saved.Claim.Project()
+		if !ok {
+			f.t.Fatalf("confirmed reviewer claim %s has no project", saved.Claim)
+		}
+		failed, recorded, err := local.ClaimOfProject(f.t.Context(), project, saved.Claim)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		if !recorded || failed.Issue != source || failed.Role != claim.RoleReviewer || failed.State != supervise.StateFailed ||
+			failed.FailureCause != supervise.CauseLaunchRefused ||
+			!strings.Contains(failed.Failure, "composed handover fixture refused the reviewer process launch") {
+			return composedFailedLaunch{}, false
+		}
+		composedCapture(f.t, f.name+"-reviewer-launch-failure.json", map[string]any{
+			"issue": source, "task": slot.Key, "launch": launch, "claim": saved.Claim, "generation": failed.Generation,
+			"cause": failed.FailureCause,
+		})
+		return launch, true
 	})
 }
 
@@ -62,8 +93,7 @@ func (f *composedOutside) failedLaunch(view composedOutsideWorkflow, task string
 			ID       string `json:"id"`
 			Task     string `json:"task"`
 			Launches []struct {
-				Number  uint64 `json:"number"`
-				Retired bool   `json:"retired"`
+				Number uint64 `json:"number"`
 			} `json:"launches"`
 		}
 		if err := json.Unmarshal(candidate, &run); err != nil {
@@ -73,7 +103,7 @@ func (f *composedOutside) failedLaunch(view composedOutsideWorkflow, task string
 			continue
 		}
 		for _, launch := range run.Launches {
-			if launch.Retired && launch.Number > 0 {
+			if launch.Number > 0 {
 				return composedFailedLaunch{Attempt: run.ID, Number: launch.Number}
 			}
 		}

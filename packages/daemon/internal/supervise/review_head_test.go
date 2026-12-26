@@ -21,7 +21,7 @@ func newReviewerHarness(t *testing.T, head string) *harness {
 	c := queuedClaim()
 	c.Token, c.Role = "legion-LEGION-209-reviewer", claim.RoleReviewer
 	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -98,7 +98,7 @@ func planCriticHarness(t *testing.T, deployment plan.Deployment, read func(conte
 		t.Fatal(err)
 	}
 	c.Token, c.Role, h.token = token, "critic", token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -143,17 +143,21 @@ func TestAPlanRolesNewTypeDecidesItsNextEntrysPhaseTask(t *testing.T) {
 	}
 }
 
-func TestARestartTakesTheAgentsOwnTurnForAPlanRolesTaskOnlyWhereItReviewsNothing(t *testing.T) {
+func TestARestartTakesTheAgentsOwnTurnForAPlanRolesTaskOnlyWhereAPromptCarriedIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		typ   plan.Type
-		err   error
-		taken bool
+		name         string
+		typ          plan.Type
+		err          error
+		acknowledged bool
+		start        bool
+		taken        bool
 	}{
 		{name: "the plan's critic of type review", typ: plan.TypeReview},
-		{name: "the plan's critic of type testing", typ: plan.TypeTesting, taken: true},
+		{name: "the plan's critic of type testing", typ: plan.TypeTesting},
 		{name: "the plan unread", typ: plan.TypeTesting, err: errors.New("the store did not answer")},
+		{name: "the plan's critic of type testing, whose task a prompt carried to an acknowledgement", typ: plan.TypeTesting, acknowledged: true, taken: true},
+		{name: "an acknowledged task of a next change, whose prompt carried its start line", typ: plan.TypeTesting, acknowledged: true, start: true, taken: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newBareHarness(t)
@@ -175,7 +179,13 @@ func TestARestartTakesTheAgentsOwnTurnForAPlanRolesTaskOnlyWhereItReviewsNothing
 			restored.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:77",
 				Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
 			restored.Pending = &Delivery{ID: "outbox:48", Task: "check the change", Phase: phase.Step, Generation: 1, Entry: 1, QueuedAt: epoch}
-			if err := h.store.PutClaim(h.ctx, restored); err != nil {
+			if tc.acknowledged {
+				restored.Pending.DeliveredAt = epoch
+			}
+			if tc.start {
+				restored.Pending.StartAt = nextChangeAt
+			}
+			if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
 				t.Fatal(err)
 			}
 			if err := h.store.PutDelivery(h.ctx, token, *restored.Pending); err != nil {

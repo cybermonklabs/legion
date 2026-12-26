@@ -71,7 +71,7 @@ func seedMergeShape(t *testing.T, shape mergeShape) (*pgxpool.Pool, *Engine, rec
 		if task.place.Kind != record.PlaceMerge {
 			continue
 		}
-		mergers[task.id] = seedReleasedAgent(t, pool, root.Key, claim.RoleMerger, claim.NumberedAgentName(claim.RoleMerger, claim.FirstAgentNumber+i))
+		mergers[task.id] = seedSuspendedAgent(t, pool, root.Key, claim.RoleMerger, claim.NumberedAgentName(claim.RoleMerger, claim.FirstAgentNumber+i))
 		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: task.id, Kind: record.PlaceMerge}, mergers[task.id],
 			record.RunEntry{Entry: 1, Task: "Merge the pull request."}, stepClock, true)
 	}

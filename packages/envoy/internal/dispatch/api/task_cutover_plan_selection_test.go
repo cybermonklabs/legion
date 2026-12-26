@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -39,5 +40,45 @@ func TestTaskCutoverKeepsAnOwnerPlanSelectedBeforeAStaleDefaultWrite(t *testing.
 	after := rig.snapshot(t)
 	if after.Revision != revision || len(after.Tasks) != 1 || after.Tasks[0].ID != "audit" {
 		t.Fatalf("delayed default changed the current work or revision: %+v", after)
+	}
+}
+
+func TestStaleDefaultPlanReplayProjectsTheCurrentOwnerPlan(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	foreign := defaultDependencyIssue(t, rig.routeTour)
+	if legionProjectOf(foreign.issue.Key) == legionProjectOf(rig.issue.Key) {
+		t.Fatal("fixture did not create a foreign dependency")
+	}
+	need := "dispatch://" + foreign.issue.Key
+	project := legionProjectOf(foreign.issue.Key)
+	document := createIssueDocument(t, rig.handler, rig.issue.Key, "plan.md", ":::plan_task{#audit}\nCheck the report.\n:::\n")
+	ownerID := uuid.NewString()
+	selected := wantStatus(t, "select the owner plan with the readable original dependency",
+		rig.call(t, http.MethodPut, "/plans/"+ownerID, rig.daemon, map[string]any{
+			"source": "owner", "generation": 1, "artifact_id": document.ID, "version": 1,
+			"tasks": []map[string]any{graphTask("audit", need)},
+		}), http.StatusOK)
+	if got := decodeBody[model.PlanRecord](t, selected); got.ID != ownerID || !strings.Contains(selected.Body.String(), need) {
+		t.Fatalf("the selection did not record the original dependency: %s", selected.Body.String())
+	}
+	defaultID := uuid.NewString()
+	replay := func(t *testing.T) string {
+		t.Helper()
+		response := wantStatus(t, "apply the delayed default after selection", rig.call(t, http.MethodPut, "/plans/"+defaultID, rig.daemon,
+			map[string]any{"source": "default", "generation": 1, "tasks": []map[string]any{{"id": "planning", "role": "planner"}}}), http.StatusOK)
+		plan := decodeBody[model.PlanRecord](t, response)
+		if plan.ID != ownerID || plan.Source != "owner" || len(plan.Tasks) != 1 || plan.Tasks[0].ID != "audit" {
+			t.Fatalf("delayed default did not return the retained owner plan: %+v", plan)
+		}
+		return response.Body.String()
+	}
+	if body := replay(t); !strings.Contains(body, need) {
+		t.Fatalf("visible dependency was absent from the first replay: %s", body)
+	}
+	makeSightProjectPrivate(t, rig.routeTour, project)
+	wantStatus(t, "the original daemon can no longer read the foreign issue",
+		foreign.call(t, http.MethodGet, "", rig.daemon, nil), http.StatusNotFound)
+	if body := replay(t); strings.Contains(body, foreign.issue.Key) {
+		t.Fatalf("delayed default disclosed the now-private dependency: %s", body)
 	}
 }

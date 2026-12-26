@@ -49,6 +49,7 @@ type comparisonReader struct {
 	holdAnswers       map[[3]string]delivery.HoldAnswer
 	readThroughs      map[[3]string]struct{}
 	commits           map[[3]string]comparedBranchCommit
+	exactCommits      map[[3]string]delivery.BranchAnswer
 	branchFetches     map[[3]string]*delivery.BranchComparison
 	headCI            map[string]map[ciHeadKey]*model.CheckCI
 	fills             *mergeTimeFills
@@ -88,6 +89,7 @@ type comparison struct {
 	live         bool
 	program      string
 	deploy       *displaymodel.CheckDeploy
+	exactRefs    map[[3]string]bool
 	deployHolds  model.ResultCommitStands
 	deployReason string
 }
@@ -150,6 +152,7 @@ func newComparisonReader(ctx context.Context, s *server, at string, repos map[st
 		holdAnswers:    map[[3]string]delivery.HoldAnswer{},
 		readThroughs:   map[[3]string]struct{}{},
 		commits:        map[[3]string]comparedBranchCommit{},
+		exactCommits:   map[[3]string]delivery.BranchAnswer{},
 		fills:          &mergeTimeFills{},
 		askedPulls:     map[[2]string]bool{},
 		spellings:      map[string]string{},
@@ -171,6 +174,7 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	compared.ci = c.headCI[check.BlockID]
 	check.ComparedWith = compared.served()
 	check.ComparedNothing = compared.reason
+	compared.exactRefs = c.supersessionBranchCommits(ctx, *check, compared.live)
 	c.prefetchDefaultBranch(ctx, *check, compared)
 	if err := c.words.annotate(ctx, c.server.deps.Store.Pool, check); err != nil {
 		return err
@@ -205,7 +209,8 @@ func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 	planned := map[[3]string]bool{}
 	for _, result := range check.Results {
 		key := [3]string{repo, basis.Branch, result.CommitSHA}
-		if result.CommitRepo != nil || compared.derivedAt(result) != nil || planned[key] {
+		if result.CommitRepo != nil || compared.derivedAt(result) != nil || planned[key] ||
+			compared.exactRefs[[3]string{strings.ToLower(repo), basis.Branch, result.CommitSHA}] {
 			continue
 		}
 		if _, answered := c.commits[key]; answered {
@@ -785,6 +790,7 @@ func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, b
 func (c *comparisonReader) onNamedBranch(
 	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
 ) model.ResultCommitStands {
+	exactRefs := compared.exactRefs
 	repo, answered := c.repositoryOf(ctx, check.IssueKey)
 	if !answered || repo == nil {
 		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}
@@ -814,7 +820,12 @@ func (c *comparisonReader) onNamedBranch(
 	}
 	defaultBranch, read := c.defaultBranchIn(ctx, walked)
 	basis := compared.bases[0]
-	answer := c.onBranch(ctx, walked, basis.Branch, result.CommitSHA)
+	var answer delivery.BranchAnswer
+	if exactRefs[[3]string{strings.ToLower(walked), basis.Branch, result.CommitSHA}] {
+		answer = c.onExactBranch(ctx, walked, basis.Branch, result.CommitSHA)
+	} else {
+		answer = c.onBranch(ctx, walked, basis.Branch, result.CommitSHA)
+	}
 	if check.When == checkWhenAfterMerge && read == delivery.RepositoryUnseen &&
 		answer == delivery.BranchUnknown && merge.state != mergeUnknown {
 		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonRepositoryUnreadable, Repo: named}
@@ -1138,4 +1149,39 @@ func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha strin
 	delete(c.branchFetches, memo)
 	c.commits[memo] = comparedBranchCommit{answer: answer, stored: stored}
 	return answer
+}
+
+func (c *comparisonReader) onExactBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
+	key := [3]string{repo, branch, sha}
+	if answer, ok := c.exactCommits[key]; ok {
+		return answer
+	}
+	contains, err := c.server.exactResultCommitOnBranch(ctx, repo, branch, sha)
+	answer := delivery.BranchUnknown
+	if err == nil {
+		answer = delivery.BranchDoesNotCarry
+		if contains {
+			answer = delivery.BranchCarries
+		}
+	}
+	c.exactCommits[key] = answer
+	return answer
+}
+
+func (c *comparisonReader) supersessionBranchCommits(ctx context.Context, check displaymodel.CheckBlock, live bool) map[[3]string]bool {
+	if live || check.When != checkWhenAfterMerge && check.When != checkWhenDefaultBranch {
+		return nil
+	}
+	var commits map[[3]string]bool
+	for _, result := range check.Results {
+		if result.Supersession == nil || result.Retracted != nil {
+			continue
+		}
+		if commits == nil {
+			commits = make(map[[3]string]bool)
+		}
+		repo := cmp.Or(c.rowRepository(ctx, check.IssueKey, result.CommitRepo), check.Repo)
+		commits[[3]string{strings.ToLower(repo), result.Supersession.LaterContext.Branch, result.CommitSHA}] = true
+	}
+	return commits
 }

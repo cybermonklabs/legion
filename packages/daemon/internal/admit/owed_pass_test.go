@@ -96,7 +96,7 @@ func seedRewritten(t *testing.T, pool *pgxpool.Pool) {
 
 func oweOnePass(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 	t.Helper()
-	applyUnsettled(t, pool, "envoy", "the-wake-before", intake.ListenerWake{Kind: intake.ListenerWakeReady}, rewriteIssue{rewritten}, a)
+	applyUnsettled(t, pool, "envoy", "the-wake-before", theWake, rewriteIssue{rewritten}, a)
 }
 
 type settleOwer struct{ a *Admission }
@@ -112,7 +112,7 @@ func (s settleOwer) SettleFact(ctx context.Context, _ pgx.Tx) error {
 	return nil
 }
 
-var theWake = intake.ListenerWake{Kind: intake.ListenerWakeReady}
+var theWake = intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-owed-pass"}
 
 var errRolledBack = errors.New("rolled back on purpose")
 

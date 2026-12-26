@@ -1,7 +1,7 @@
 --- a/packages/envoy/internal/dispatch/api/task_take_authority.go
 +++ b/packages/envoy/internal/dispatch/api/task_take_authority.go
-@@ -113,6 +113,6 @@
- 		return authority, errReportDaemon
+@@ -164,6 +164,6 @@
+ 		return authority, err
  	}
  	repository := taskSourceRepository(workflow, task)
 -	if input.Capability == nil || input.Capability.Role != task.Role || repository == "" || !strings.EqualFold(repository, input.Capability.Repository) {

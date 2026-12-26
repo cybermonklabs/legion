@@ -1,5 +1,3 @@
-["TestABackstopReadTwiceFiresOnce"]	300
-["TestABackstopWakesNoWorkerOfAnIssueThatWaitsForItsSlot"]	300
 ["TestABackwardMoveAndASignOffOfAWaitingParentAreRefused"]	300
 ["TestABackwardMoveNamesItsPlaceWithReturnTo"]	300
 ["TestABackwardMoveNamesWhoAskedAndGivesTheirWords"]	300
@@ -14,7 +12,6 @@
 ["TestABackwardMovesTaskNamesThePullRequestAndTheReason"]	300
 ["TestABootPassesOverAParentThatWaitsOnItsChildren"]	300
 ["TestABootStopsATaskWhosePlanRolesModelTheDeploymentNoLongerLists"]	300
-["TestACancelledWakeTaskKeepsThePausesWordsOfASettlementOrABackstop"]	300
 ["TestACarriedCopyOfAParkedRootsGateTakesTheApprovalWhileTheOwnerIsQueued"]	300
 ["TestACarriedPlanKeepsNoWaitForAnAgent"]	300
 ["TestACarriedWaitIsHeldOnItsOwnersScope"]	300
@@ -74,7 +71,6 @@
 ["TestADecisionOnlyCarryFromOpenToOpenSendsNothing"]	300
 ["TestADecisionOnlyVersionOwedTheOpeningSaysNothingChanged"]	300
 ["TestADecisionsGateRowIsIgnored"]	300
-["TestADeclaredWaitHoldsAnAlreadyArmedBackstopUntilTheWaitEnds"]	300
 ["TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork"]	300
 ["TestADeliveryQueuedBeforeAVersionHoldsTheTextItsStepWasComposedWith"]	300
 ["TestADoneChildSetDoneAgainKeepsItsChecks"]	300
@@ -103,10 +99,7 @@
 ["TestAFirstReportAfterItsRunsEventIsTakenOnTheEndedStep"]	300
 ["TestAFirstStartsGivenWorkKeepsItsResolvedPullRequestThroughChildren"]	300
 ["TestAFirstStepHeldOnChildrenKeepsThePullRequestItResolved"]	300
-["TestAFollowedTopicMessageForAnotherDaemonsSessionWakesNothing"]	300
-["TestAFollowedTopicMessageWakesTheReleasedSession"]	300
 ["TestAFollowedTopicReportForAnUnclaimedSessionLeavesNoProcessedEvent"]	300
-["TestAFollowedTopicWakeNamesTheTopic"]	300
 ["TestAFourthSweepOfOneTrimmerAndEpisodeTellsNobodyHoweverLongItWaits"]	300
 ["TestAFreedAgentGoesToTheHeldStartItsEngineDecidedFirst"]	300
 ["TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren"]	300
@@ -176,7 +169,6 @@
 ["TestALingeringRootEndsEachMembersStep"]	300
 ["TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold"]	300
 ["TestALinkMovedToAnotherIssueHoldsItsCloseUntilItsRead"]	300
-["TestAListenerReadyReportIsRecordedAndWakesNothing"]	300
 ["TestAListingAtTheEventsSequenceStillLetsItsRetroEndTheWait"]	300
 ["TestALookOverAnUnusableReadAsksForAFreshReadAndNamesItsCause"]	300
 ["TestALookTellsAnUnusableReadOfItsChecksFromOneThatNamesNoCheck"]	300
@@ -211,7 +203,6 @@
 ["TestAParentReturningFromItsChildrenIsToldItsAcceptance"]	300
 ["TestAPassOfARootsCheckClosesItsTesterAndSuspendsTheIssue"]	300
 ["TestAPassOrFailOfAChildsCheckClosesItAndDeletesItsSandbox"]	300
-["TestAPausedWakeTaskIsTheTaskOfAWakeOfARoleThePauseStopped"]	300
 ["TestAPendingBasisAnswersARootAwaitingAPersonWithNoNotice"]	300
 ["TestAPendingBasisOfAStepTheDeploymentDoesNotGateTakesNoEvent"]	300
 ["TestAPendingBasisOnARootOutOfTheWorkflowEndsWithNobodyToldWhenItsRequestCloses"]	300
@@ -238,7 +229,6 @@
 ["TestAPersonsReviewOfTheSpecAnswersAQuestionWait"]	300
 ["TestAPhaseChangeIsOneJournalLine"]	300
 ["TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndItsVerdict"]	300
-["TestAPhaseReminderIsArmedOnlyForTheClaimTheStepNames"]	300
 ["TestAPhaseWorkersWorkerDiedNamesTheSentenceOnceWithAPodEnd"]	300
 ["TestAPhaseWorkersWorkerDiedNamesTheSentenceOnceWithNoPodEnd"]	300
 ["TestAPhaseWorkersWorkerDiedNamesWhatEndedIt"]	300
@@ -306,8 +296,6 @@
 ["TestARelaunchSentenceDeliveryHoldsNoRootsWaitOnAPerson"]	300
 ["TestARelaunchSentenceOpensTheRootArchitectsCatchUp"]	300
 ["TestARelaunchedArchitectsCatchUpNamesTheDecisionsKeptForIt"]	300
-["TestAReleaseSuspendsEachLiveClaimByItsToken"]	300
-["TestAReleasedWakeTaskIsTheInverseOfAPausedWakeTask"]	300
 ["TestARemedysWorkingCopyIsOneLiteralShellArgument"]	300
 ["TestAReopenedRootsCheckStartsNoLookWhileItRunsAgain"]	300
 ["TestAReparentReadNamesR1sPathOnlyWhereItIsOpen"]	300
@@ -330,7 +318,6 @@
 ["TestAResumeStartKeepsTheWaitButAnOwedNewEntryEndsItAtEnqueue"]	300
 ["TestAResumedStepNamesItsTasksPullRequest"]	300
 ["TestARetainedEventIsAppliedWithTheRecordsRepositoryAndNeverRecordsAnUnreadOne"]	300
-["TestARetellRendersTheWakeAgainFromItsKindAndDetail"]	300
 ["TestARetroOfTheAncestorEndsAWaitOnlyWhileTheCopyShowsIt"]	300
 ["TestARetroRunningAtTheDeployRatesTheRecordItsEndMakes"]	300
 ["TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest"]	300
@@ -345,7 +332,6 @@
 ["TestAReviewersStartNamesTheRoundOfItsOwnTask"]	300
 ["TestARewordedChangesDetailDoesNotChangeWhetherTheResumeNamesTheReview"]	300
 ["TestARiseRaisedSweepIsToldAtOnce"]	300
-["TestARoleMessageReportedTwiceWakesThePodOnce"]	300
 ["TestARoleThatWorksNoPhaseKeepsTheReasonItsPathBuilds"]	300
 ["TestARootArchitectIsToldItsTreeAtEachLaunchsReady"]	300
 ["TestARootArchitectsEntryTakesNoBaselineForTheRootsHolder"]	300
@@ -384,7 +370,6 @@
 ["TestASilentPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskWhoseLastStepPassedTheBound"]	300
 ["TestAStaleCountRecoversAfterItsCountTransactionRollsBack"]	300
 ["TestAStaleLateCountIsDroppedWithALine"]	300
-["TestAStandingRunWaitSkipsOnlyTheIdleReminderHold"]	300
 ["TestAStartHandedBeforeTheCoresOwedStartWaitsBehindItAndStartsOnce"]	300
 ["TestAStartIsOneRowThatCarriesItsTask"]	300
 ["TestAStartOfALateCountDropsAndReportsAnEarlierStaleCount"]	300
@@ -420,12 +405,10 @@
 ["TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart"]	300
 ["TestASubArchitectsFailedClaimTellsTheArchitectAboveIt"]	300
 ["TestASubArchitectsReadyIsToldItsOwnSubtree"]	300
-["TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched"]	300
 ["TestASweepThatLeavesTheVolumeFullTellsTheArchitectOnce"]	300
 ["TestASwitchedOffNoticeNamesNoSweepAndNoEpisode"]	300
 ["TestASwitchedOffTrimmerIsToldWhateverTheCountsStandAt"]	300
 ["TestATakenCloseDropsTheSetBackItsRouteQueued"]	300
-["TestATakenOverWakeTaskIsTheTaskOfAWakeOfACancelledRelease"]	300
 ["TestATaskInAnyOrderGoesBackToAStepBeforeIt"]	300
 ["TestATaskMovesToItsRowsPlaceAndCountsItsReturn"]	300
 ["TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt"]	300
@@ -466,17 +449,10 @@
 ["TestAWaitingAttesterWhoseOwnPullRequestMergedIsJoinedAgainWhenItsInputPassesAgain"]	300
 ["TestAWaitingParentThatLeavesTheWorkflowTakesItsHeldStartWithIt"]	300
 ["TestAWakeAtOrPastTheBoundNamesNoRowAndTheBoundStartsTheLastLook"]	300
-["TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow"]	300
-["TestAWakeOfARoleThePauseStoppedLastIsToldThePauseStoppedIt"]	300
-["TestAWakeOfARootsArchitectWhoseStartIsQueuedAtTheTreesRunTakesNothing"]	300
 ["TestAWakeRowWithNoLookToStartStartsNoneAndIsNotQueuedAgain"]	300
-["TestAWakeStartRaisesNoArchitectEntryAndLeavesTheArchitectOwedItsWork"]	300
-["TestAWakeTakenBeforeTheTeardownLeavesTheRoleInOneTrueState"]	300
-["TestAWakeTakenWhileThePausedProjectHoldsItRecordsThePauseAndNoRelease"]	300
 ["TestAWakeUnderAMinuteOutStartsTheNextLookAMinuteAfterTheReport"]	300
 ["TestAWalkWithNoPlanRowsMovesByTodaysTable"]	300
 ["TestAWalkWithNoRowsIsTodaysLine"]	300
-["TestAWokenRoleReadsATrueWakeText"]	300
 ["TestAWorkBackHookPromptsOnlyTheRolesOfItsTasksLine"]	300
 ["TestAWorkBackHookReachesTheNumberedImplementerBeforeItsNextRunStarts"]	300
 ["TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises"]	300
@@ -502,8 +478,6 @@
 ["TestAnAdoptedTodoMemberKeepsItsOwnPriority"]	300
 ["TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere"]	300
 ["TestAnAgentFreedByAMoveToANextStepGoesToItsWaiter"]	300
-["TestAnAgentMessageForAnotherDaemonsSessionWakesNothing"]	300
-["TestAnAgentMessageWakesTheReleasedSession"]	300
 ["TestAnApprovalEventOpensNoPendingStepOnAnAncestorThatLeftR1"]	300
 ["TestAnApprovalOfALiveOrClosedRootsSpecIsAppliedToItsGateAsToday"]	300
 ["TestAnApprovalOnALaterRequestOfOneVersionAnswersTheEarlierRequest"]	300
@@ -512,7 +486,6 @@
 ["TestAnArchitectClosesItsAdmittedRootBeforeItsFirstPhase"]	300
 ["TestAnArchitectClosesItsHeldRootWhoseWorkNeverRan"]	300
 ["TestAnArchitectClosesItsRootThatWaitsOnAPerson"]	300
-["TestAnArchitectGetsNoBackstop"]	300
 ["TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice"]	300
 ["TestAnAskOfUnknownKindIsMirroredWithNoKind"]	300
 ["TestAnAttestationWaitKeepsTheHeadOfItsLastOwnStepPass"]	300
@@ -599,7 +572,6 @@
 ["TestDecisionsDocumentLeavesDesignGateOpen"]	300
 ["TestDeclaredWaitSendGuardDistinguishesTakenWorkFromNewWork"]	300
 ["TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle"]	300
-["TestDeclaredWaitTimeWakesTheReleasedClaimButAReplacedTimeSendsNothing"]	300
 ["TestDefaultGroupKeepsAnOwnersPlanThatHasWork"]	300
 ["TestDefaultingWorkflowRolesKeepsConfiguredPlanValidation"]	300
 ["TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit"]	300
@@ -647,7 +619,6 @@
 ["TestGatedStepsHoldEveryPhaseUntilEveryStepIsApproved"]	300
 ["TestGatedStepsNameEachStepsOwnDocumentOnItsDecision"]	300
 ["TestHashGateFollowsDispatchApprovalVerdict"]	300
-["TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder"]	300
 ["TestIgnoredCompletionsAreRefused"]	300
 ["TestJoinedReviewUsesItsOwnRunAfterAnEarlierReviewStep"]	300
 ["TestLateCountCoversALiveLaunchAwaitingItsFinal"]	300
@@ -688,7 +659,6 @@
 ["TestOnlyAPersonsActAfterTheWaitBeganAnswersIt"]	300
 ["TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt"]	300
 ["TestOnlyAPersonsApprovalOrItsCarryOpensAGate"]	300
-["TestOnlyAReleaseWakeCarriesTheWorkspaceNotice"]	300
 ["TestOnlyARootsAsksAreMirrored"]	300
 ["TestOnlyAStartedStepOfThisRunCanReportALeftPhase"]	300
 ["TestOnlyATreeSessionsQuestionDeclaresAHandBack"]	300
@@ -715,7 +685,6 @@
 ["TestSignOffIsRefusedOutsideAccepting"]	300
 ["TestSignOffIsRefusedWhileAnIssueBeneathIsInTheWorkflow"]	300
 ["TestSignOffOnAChildIsAcceptedWhileItsRootRuns"]	300
-["TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay"]	300
 ["TestStallProducerOwnerSignsOffBeforePullRequest"]	300
 ["TestStallProducerTestingReportBeforePullRequest"]	300
 ["TestStartedDependentsReceiveEachHeadOnceAcrossReplayAndRestart"]	300
@@ -724,12 +693,6 @@
 ["TestStepSpansAwaitsALiveLaunchWhoseFinalIsOnTheWay"]	300
 ["TestStopActsFencesAnIssueCloseLikeASuspend"]	300
 ["TestStopTaskHoldsTheIssueAndStopsTheStep"]	300
-["TestStrandedLeavesOutTheWorkersTheRuleResumes"]	300
-["TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack"]	300
-["TestStrandedNamesTheClaimsNothingWillWake"]	300
-["TestStrandedNamesTheStepsWorkerAndNotAnotherClaimOfItsRole"]	300
-["TestStrandedReadsEachTasksStepsAgent"]	300
-["TestStrandedReadsRoleRunsInBatches"]	300
 ["TestTaskOperationsBeforeTheFirstRun"]	300
 ["TestTasksOfTwoRolesEachStartWhenTheirNeedsAreDone"]	300
 ["TestTheAcceptanceJudgementsMeetTheRequestFences"]	300
@@ -761,7 +724,6 @@
 ["TestTheBootStartsARootArchitectTheProjectReleaseStoppedAtTheTreesRun"]	300
 ["TestTheBootStartsAnArchitectTheProjectReleaseStoppedAtAdmittedWithNoTask"]	300
 ["TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce"]	300
-["TestTheBootStartsNoClaimSuspendedBeforeItsSourceWasRecorded"]	300
 ["TestTheBootsOwnerOfAPlanOfOneTaskIsItsStoredRunClaim"]	300
 ["TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork"]	300
 ["TestTheBootsResumeRaisesNoEntry"]	300
@@ -790,6 +752,7 @@
 ["TestTheDefaultStepsGiveNoAgentANameAKeyHeld"]	300
 ["TestTheDesignApprovedNoticeTellsARebuiltArchitectItOwnsTheWork"]	300
 ["TestTheDesignApprovedResumeTellsARebuiltArchitectItOwnsTheWork"]	300
+["TestTheDiskHoldOfAPodNoRoleRuns"]	300
 ["TestTheEchoOfAPhaseStatusUnderACloseKeepsTheCommittedDone"]	300
 ["TestTheEndNamesTheModelThatAnswered"]	300
 ["TestTheEngineReadsNoPullRequestARunNamesInTheRepositoryItsIssueLeft"]	300
@@ -817,11 +780,6 @@
 ["TestTheHandOnGoesOnPastAnIssueWithNoRecord"]	300
 ["TestTheHandoffWriterOfEachPhaseIsTheRoleTheWorkflowStartsOnIt"]	300
 ["TestTheHookPromptNamesTheTask"]	300
-["TestTheIdlePassKeepsAVerifyingPodAndRespectsFencesAfterClose"]	300
-["TestTheIdleReleaseReadsEachTasksStepsAgent"]	300
-["TestTheIdleReleaseTakesNoClaimOfARunningStep"]	300
-["TestTheIdleRuleNamesTheOneConditionThatHeldEachPod"]	300
-["TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords"]	300
 ["TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt"]	300
 ["TestTheIssueStandsAtTheFirstPhaseOfItsRunningTasks"]	300
 ["TestTheIssuesMessagesOfATasksCountsNameTheTask"]	300
@@ -831,7 +789,6 @@
 ["TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero"]	300
 ["TestTheLoadedRunningAgentsStandInByteOrder"]	300
 ["TestTheLoaderGivesNoHeldStartOfEpisodeZero"]	300
-["TestTheMoveCancelsThePodsOpenBackstops"]	300
 ["TestTheMoveIntoAStepWhosePlanRolesModelIsUnlistedStopsTheTask"]	300
 ["TestTheMoveKeepsTheHeldStart"]	300
 ["TestTheMoveWritesInProgressOverAnotherStatus"]	300
@@ -885,12 +842,10 @@
 ["TestTheReturnFromChildrenStartsNoTaskThatHoldsNoStart"]	300
 ["TestTheReturnFromChildrenWritesTheStatusOfWhereItsTasksStandOnce"]	300
 ["TestTheReviewedHeadMigrationGivesEachStoredReviewerTaskTheRoundsSentences"]	300
-["TestTheRoleMessageWakeTaskSaysWhatWasKept"]	300
 ["TestTheRolesOwnClaimTheRowNamesCompletesItsStep"]	300
 ["TestTheRootArchitectEntryIsRaisedWithItsTaskAndTheMomentItWasRaised"]	300
 ["TestTheRootSummaryNamesItsTreeThenItsPairsAndItsMembers"]	300
 ["TestTheRootsOwnDocumentMovesAnOpenBasisStepAsAnApprovedStep"]	300
-["TestTheRuleForAnIssueWithNoLiveClaim"]	300
 ["TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun"]	300
 ["TestTheSecondStepOfStepWritesItsOwnAgentsRecord"]	300
 ["TestTheSignOffAndCloseJudgementsReadTheirFactsRefusalsReadOnly"]	300
@@ -902,7 +857,6 @@
 ["TestTheStepRunMigrationDrivesEachRunningStepOn"]	300
 ["TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole"]	300
 ["TestTheStepsOfAnyOrderMoveOn"]	300
-["TestTheStoredIdleViewGivesEachClaimOfARoleItsOwnServingRun"]	300
 ["TestTheSummaryGivesTheArchitectTheDutyOfAMergedMember"]	300
 ["TestTheSummaryNamesAnAcceptingMemberTheArchitectAnswersItself"]	300
 ["TestTheSummaryOfVersionsOpenOnABasisHasAHeaderOfItsOwnNamingTheTree"]	300
@@ -919,8 +873,6 @@
 ["TestTheUpgradedStartOfANumberedStepReadsItsOwnClaim"]	300
 ["TestTheVerdictAsksTheAncestorsLeaveWhereNothingElseDecides"]	300
 ["TestTheVersionInForceGivenAgainIsTakenWhateverNamesItsRowsHold"]	300
-["TestTheWakeTaskOfARoleItsOwnExitStoppedSaysTheExit"]	300
-["TestTheWakeTaskOfASessionAPauseStoppedSaysThePauseStoppedIt"]	300
 ["TestTheWalkOfAGivenVersionHoldsAcrossABoot"]	300
 ["TestTheWalkTakesTheTaskItsReadNames"]	300
 ["TestTheWorkAnEntryNamesIsSentOnce"]	300
@@ -942,5 +894,4 @@
 ["TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf"]	300
 ["TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises"]	300
 ["TestUnregisteredStepHoldsTheWorkAndRaisesNoWait"]	300
-["TestWakeTaskNamesItsWake"]	300
 ["TestWorkingCopyNamesTheDirectoryOfItsName"]	300

@@ -160,12 +160,12 @@
       "cap": 7,
       "p0": 1,
       "working": {
-        "count": 3,
+        "count": 6,
         "oldest": "2126-09-22T08:36:09Z"
       },
       "stopped": {
-        "count": 4,
-        "oldest": "2126-09-19T10:20:00Z"
+        "count": 2,
+        "oldest": "2126-09-22T08:55:00Z"
       },
       "person": {
         "count": 0
@@ -174,8 +174,7 @@
         "count": 0
       },
       "idle": {
-        "count": 1,
-        "oldest": "2126-09-22T08:01:30Z"
+        "count": 0
       },
       "waitOnlyForSlot": {
         "count": 0
@@ -187,7 +186,7 @@
         "count": 6,
         "first": "LEGION-211"
       },
-      "line": "slots: 8 of 7 in use (1 P0): 3 working (oldest 2126-09-22T08:36Z), 4 stopped (oldest 2126-09-19T10:20Z), 0 person, 0 issue, 1 idle (oldest 2126-09-22T08:01Z). Started work without a slot: 0 wait only for a slot, 0 in all. 6 holders rank below LEGION-211, which waits for a slot."
+      "line": "slots: 8 of 7 in use (1 P0): 6 working (oldest 2126-09-22T08:36Z), 2 stopped (oldest 2126-09-22T08:55Z), 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 0 in all. 6 holders rank below LEGION-211, which waits for a slot."
     }
   },
   "issues": {
@@ -208,7 +207,8 @@
         "implementer": {
           "claim": {
             "session": "ses_implementer_207",
-            "state": "working",
+            "state": "running",
+            "inTurn": true,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-207-implementer",
@@ -238,7 +238,8 @@
           "role": "implementer",
           "claim": {
             "session": "ses_implementer_207",
-            "state": "working",
+            "state": "running",
+            "inTurn": true,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-207-implementer",
@@ -328,7 +329,8 @@
       "defaultBranch": "main",
       "architect": {
         "session": "ses_architect_208",
-        "state": "ready",
+        "state": "running",
+        "inTurn": false,
         "locator": {
           "runtime": "sandbox",
           "claim": "legion-legion-legion-208-architect",
@@ -369,7 +371,8 @@
         "implementer": {
           "claim": {
             "session": "ses_implementer_208",
-            "state": "working",
+            "state": "running",
+            "inTurn": true,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-208-implementer",
@@ -426,19 +429,8 @@
         "planner": {
           "claim": {
             "session": "ses_planner_208",
-            "state": "suspended",
-            "locator": {
-              "runtime": "sandbox",
-              "claim": "legion-legion-legion-208-planner",
-              "incarnation": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11/2",
-              "sandbox": {
-                "namespace": "legion",
-                "name": "legion-legion-legion-208",
-                "podUid": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
-                "container": "roles",
-                "generation": 2
-              }
-            },
+            "state": "queued",
+            "inTurn": false,
             "pluginContract": 46,
             "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
             "updateHead": "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
@@ -461,7 +453,8 @@
           "role": "architect",
           "claim": {
             "session": "ses_architect_208",
-            "state": "ready",
+            "state": "running",
+            "inTurn": false,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-208-architect",
@@ -502,7 +495,8 @@
           "role": "implementer",
           "claim": {
             "session": "ses_implementer_208",
-            "state": "working",
+            "state": "running",
+            "inTurn": true,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-208-implementer",
@@ -555,19 +549,8 @@
           "role": "planner",
           "claim": {
             "session": "ses_planner_208",
-            "state": "suspended",
-            "locator": {
-              "runtime": "sandbox",
-              "claim": "legion-legion-legion-208-planner",
-              "incarnation": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11/2",
-              "sandbox": {
-                "namespace": "legion",
-                "name": "legion-legion-legion-208",
-                "podUid": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
-                "container": "roles",
-                "generation": 2
-              }
-            },
+            "state": "queued",
+            "inTurn": false,
             "pluginContract": 46,
             "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
             "updateHead": "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
@@ -704,7 +687,8 @@
         "implementer": {
           "claim": {
             "session": "ses_implementer_210",
-            "state": "failed",
+            "state": "failed to start",
+            "inTurn": false,
             "pluginContract": 0,
             "updateState": "none",
             "failure": {
@@ -729,7 +713,8 @@
           "role": "implementer",
           "claim": {
             "session": "ses_implementer_210",
-            "state": "failed",
+            "state": "failed to start",
+            "inTurn": false,
             "pluginContract": 0,
             "updateState": "none",
             "failure": {
@@ -765,11 +750,8 @@
       "slot": {
         "index": 1,
         "admittedAt": "2126-09-21T19:05:26Z",
-        "state": "stopped"
-      },
-      "why": {
-        "state": "claim_stopped",
-        "reason": "Its phase is held and its implementer is stranded at failed, so nothing will wake it."
+        "state": "stopped",
+        "since": "2126-09-22T08:55:00Z"
       },
       "treeMovedAt": "2126-09-22T06:18:00Z",
       "quietHours": 3.0027777777777778,
@@ -816,7 +798,8 @@
         "implementer": {
           "claim": {
             "session": "ses_implementer_211",
-            "state": "suspended",
+            "state": "queued",
+            "inTurn": false,
             "pluginContract": 0,
             "updateState": "none",
             "pendingTask": {
@@ -834,7 +817,8 @@
           "role": "implementer",
           "claim": {
             "session": "ses_implementer_211",
-            "state": "suspended",
+            "state": "queued",
+            "inTurn": false,
             "pluginContract": 0,
             "updateState": "none",
             "pendingTask": {
@@ -918,7 +902,8 @@
         "tester": {
           "claim": {
             "session": "ses_tester_212",
-            "state": "retired",
+            "state": "queued",
+            "inTurn": false,
             "pluginContract": 0,
             "updateState": "none"
           },
@@ -930,7 +915,8 @@
           "role": "tester",
           "claim": {
             "session": "ses_tester_212",
-            "state": "retired",
+            "state": "queued",
+            "inTurn": false,
             "pluginContract": 0,
             "updateState": "none"
           }
@@ -954,8 +940,7 @@
       "slot": {
         "index": 2,
         "admittedAt": "2126-09-22T08:01:30Z",
-        "state": "idle",
-        "since": "2126-09-22T08:01:30Z"
+        "state": "working"
       },
       "waitingLine": {
         "place": 1,
@@ -1105,7 +1090,8 @@
       "defaultBranch": "main",
       "architect": {
         "session": "ses_architect_218",
-        "state": "suspended",
+        "state": "queued",
+        "inTurn": false,
         "pluginContract": 0,
         "updateState": "none"
       },
@@ -1114,7 +1100,8 @@
         "implementer": {
           "claim": {
             "session": "ses_implementer_218",
-            "state": "idle",
+            "state": "running",
+            "inTurn": false,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-218-implementer",
@@ -1136,7 +1123,8 @@
         "reviewer": {
           "claim": {
             "session": "ses_reviewer_218",
-            "state": "idle",
+            "state": "running",
+            "inTurn": false,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-218-reviewer",
@@ -1160,7 +1148,8 @@
           "role": "architect",
           "claim": {
             "session": "ses_architect_218",
-            "state": "suspended",
+            "state": "queued",
+            "inTurn": false,
             "pluginContract": 0,
             "updateState": "none"
           }
@@ -1169,7 +1158,8 @@
           "role": "implementer",
           "claim": {
             "session": "ses_implementer_218",
-            "state": "idle",
+            "state": "running",
+            "inTurn": false,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-218-implementer",
@@ -1190,7 +1180,8 @@
           "role": "reviewer",
           "claim": {
             "session": "ses_reviewer_218",
-            "state": "idle",
+            "state": "running",
+            "inTurn": false,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-218-reviewer",
@@ -1225,12 +1216,7 @@
       "slot": {
         "index": 3,
         "admittedAt": "2126-09-22T08:14:52Z",
-        "state": "stopped",
-        "since": "2126-09-22T08:40:00Z"
-      },
-      "why": {
-        "state": "claim_stopped",
-        "reason": "Its phase is reviewing and its tree's architect claim is stranded at suspended, so nothing will wake it."
+        "state": "working"
       },
       "phaseEntry": 1,
       "givenEntry": 1,
@@ -1268,7 +1254,8 @@
       "defaultBranch": "release/v7.1",
       "architect": {
         "session": "ses_architect_219",
-        "state": "retired",
+        "state": "queued",
+        "inTurn": false,
         "pluginContract": 0,
         "updateState": "none"
       },
@@ -1277,7 +1264,8 @@
         "implementer": {
           "claim": {
             "session": "ses_implementer_219",
-            "state": "idle",
+            "state": "starting",
+            "inTurn": false,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-219-implementer",
@@ -1291,7 +1279,10 @@
               }
             },
             "pluginContract": 46,
-            "updateState": "none"
+            "updateState": "none",
+            "registrationDeadline": "2126-09-22T09:21:02Z",
+            "launchFailures": 1,
+            "launchFailureLimit": 4
           },
           "handoffCommit": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
           "pass": 2,
@@ -1302,7 +1293,8 @@
         "reviewer": {
           "claim": {
             "session": "ses_reviewer_219",
-            "state": "idle",
+            "state": "running",
+            "inTurn": false,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-219-reviewer",
@@ -1326,7 +1318,8 @@
           "role": "architect",
           "claim": {
             "session": "ses_architect_219",
-            "state": "retired",
+            "state": "queued",
+            "inTurn": false,
             "pluginContract": 0,
             "updateState": "none"
           }
@@ -1335,7 +1328,8 @@
           "role": "implementer",
           "claim": {
             "session": "ses_implementer_219",
-            "state": "idle",
+            "state": "starting",
+            "inTurn": false,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-219-implementer",
@@ -1349,14 +1343,18 @@
               }
             },
             "pluginContract": 46,
-            "updateState": "none"
+            "updateState": "none",
+            "registrationDeadline": "2126-09-22T09:21:02Z",
+            "launchFailures": 1,
+            "launchFailureLimit": 4
           }
         },
         "legion-legion-legion-219-reviewer": {
           "role": "reviewer",
           "claim": {
             "session": "ses_reviewer_219",
-            "state": "idle",
+            "state": "running",
+            "inTurn": false,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-219-reviewer",
@@ -1391,12 +1389,8 @@
       "slot": {
         "index": 4,
         "admittedAt": "2126-09-19T10:27:44Z",
-        "state": "stopped",
-        "since": "2126-09-19T10:20:00Z"
-      },
-      "why": {
-        "state": "claim_stopped",
-        "reason": "Its phase is reviewing and its tree's architect claim is stranded at retired, so nothing will wake it."
+        "state": "working",
+        "since": "2126-09-22T09:12:00Z"
       },
       "phaseEntry": 2,
       "givenEntry": 2,
@@ -1439,7 +1433,8 @@
       "defaultBranch": "main",
       "architect": {
         "session": "ses_architect_220",
-        "state": "failed",
+        "state": "failed to start",
+        "inTurn": false,
         "pluginContract": 0,
         "updateState": "none",
         "failure": {
@@ -1459,7 +1454,8 @@
         "implementer": {
           "claim": {
             "session": "ses_implementer_220",
-            "state": "working",
+            "state": "running",
+            "inTurn": true,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-220-implementer",
@@ -1483,7 +1479,8 @@
           "role": "architect",
           "claim": {
             "session": "ses_architect_220",
-            "state": "failed",
+            "state": "failed to start",
+            "inTurn": false,
             "pluginContract": 0,
             "updateState": "none",
             "failure": {
@@ -1503,7 +1500,8 @@
           "role": "implementer",
           "claim": {
             "session": "ses_implementer_220",
-            "state": "working",
+            "state": "running",
+            "inTurn": true,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-220-implementer",
@@ -1658,7 +1656,8 @@
         "checker": {
           "claim": {
             "session": "ses_checker_241",
-            "state": "failed",
+            "state": "failed to start",
+            "inTurn": false,
             "pluginContract": 0,
             "updateState": "none",
             "failure": {
@@ -1681,7 +1680,8 @@
           "role": "checker",
           "claim": {
             "session": "ses_checker_241",
-            "state": "failed",
+            "state": "failed to start",
+            "inTurn": false,
             "pluginContract": 0,
             "updateState": "none",
             "failure": {
@@ -1717,10 +1717,6 @@
         "admittedAt": "2126-09-22T07:41:20Z",
         "state": "stopped"
       },
-      "why": {
-        "state": "claim_stopped",
-        "reason": "Its phase is held and its checker is stranded at failed, so nothing will wake it."
-      },
       "treeMovedAt": "2126-09-22T08:12:47Z",
       "quietHours": 1.0897222222222223,
       "tasks": [
@@ -1744,28 +1740,6 @@
   },
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
-  "strandedClaims": [
-    {
-      "issue": "LEGION-210",
-      "role": "implementer",
-      "state": "failed"
-    },
-    {
-      "issue": "LEGION-218",
-      "role": "architect",
-      "state": "suspended"
-    },
-    {
-      "issue": "LEGION-219",
-      "role": "architect",
-      "state": "retired"
-    },
-    {
-      "issue": "LEGION-241",
-      "role": "checker",
-      "state": "failed"
-    }
-  ],
   "wakesWaiting": [
     {
       "claim": "legion-legion-legion-207-implementer",
@@ -2143,10 +2117,6 @@
             "ephemeral_storage": "2Gi",
             "ephemeral_storage_request": "1Gi"
           }
-        },
-        "idle_release": {
-          "idle_minutes": 10,
-          "backstop_minutes": 60
         },
         "memory_guard": {
           "issue_pods": {

@@ -22,12 +22,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -288,7 +286,6 @@ type leftRig struct {
 	st        *store.Store
 	engine    *workflow.Engine
 	admission *admit.Admission
-	work      *workflowRuntime
 	sup       *supervisor
 	rt        *fake.Runtime
 	specs     *leftSpecs
@@ -306,30 +303,14 @@ type leftRig struct {
 
 func newLeftRig(t *testing.T) *leftRig {
 	t.Helper()
-	return newLeftRigWithIdleRelease(t, 0)
-}
-
-func newLeftRigWithIdleRelease(t *testing.T, idlePeriod time.Duration) *leftRig {
-	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	clock := &leftClock{}
-	st := outboxTreeStore(t, pool, leftRoot)
-	cfg := workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock.Now}
-	if idlePeriod > 0 {
-		var err error
-		cfg.Pods, err = st.PodRecordsOf(cfg.Project)
-		if err != nil {
-			t.Fatalf("open pod records: %v", err)
-		}
-	}
-	engine := workflow.New(records, cfg, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock.Now}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 4, "LEGION", quietLogger())
 	handlers := []intake.Handler{engine, admission}
-	if idlePeriod > 0 {
-		handlers = append(handlers, workflow.WaitReconciler{Engine: engine})
-	}
+	st := outboxTreeStore(t, pool, leftRoot)
 	st.PublishRoleHolders(nil)
 	st.ReleaseLeftSessionClaims(func(string) {})
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -337,14 +318,14 @@ func newLeftRigWithIdleRelease(t *testing.T, idlePeriod time.Duration) *leftRig 
 	sup.store = st
 	sup.deps.Store = keptClaimStore{Store: st}
 	sup.deps.Specs = specs
-	w := &workflowRuntime{pool: pool, records: records, engine: engine, handlers: handlers, log: quietLogger()}
+	w := &workflowRuntime{pool: pool, records: records, handlers: handlers, log: quietLogger()}
 	sup.deps.StepStands = w.stepStands
 	sup.deps.RootHears = w.rootHears
 	sup.deps.RootTask = w.rootTask
 	sup.OnDurableState(w.claimDurableState)
 	logs := &syncBuffer{}
 	client := newLeftDispatch(t)
-	r := &leftRig{t: t, ctx: ctx, pool: pool, records: records, st: st, engine: engine, work: w, admission: admission, sup: sup, rt: rt,
+	r := &leftRig{t: t, ctx: ctx, pool: pool, records: records, st: st, engine: engine, admission: admission, sup: sup, rt: rt,
 		specs: specs, clock: clock, dispatch: client, logs: logs, seq: 10,
 		ran: map[string]int64{}, suspended: map[int64]bool{}, conns: map[claim.Token]*leftConn{}}
 	client.running = r.runningRelease
@@ -355,7 +336,7 @@ func newLeftRigWithIdleRelease(t *testing.T, idlePeriod time.Duration) *leftRig 
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: workspaceDir, Bookmark: "legion/" + leftRoot}, nil
 		}}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
-	options := api.Options{
+	r.api = api.NewServer("127.0.0.1", 8437, api.Options{
 		Supervisor: sup, BootTokens: api.NewBootTokens(st), Project: "legion", DispatchProject: "LEGION",
 		OperatorToken: leftOperatorToken, Controller: st, Trees: st, Releaser: rt, Pool: pool, Record: records,
 		Handlers: handlers, Log: quietLogger(),
@@ -364,21 +345,7 @@ func newLeftRigWithIdleRelease(t *testing.T, idlePeriod time.Duration) *leftRig 
 			deployment: func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} },
 			reports:    func() map[claim.Token]capabilities.Report { return nil }},
 		StateTransactions: pool,
-	}
-	if idlePeriod > 0 {
-		rt := &releaseRuntime{Runtime: rt, image: runtime.PodImageConfigured}
-		sup.deps.Runtime = rt
-		sup.deps.WaitHolds, sup.deps.WaitTaskCurrent = w.waitHolds, w.waitTaskCurrent
-		w.projectID, w.dispatchProject, w.now = "legion", cfg.Project, clock.Now
-		w.idleStore, w.idleRuntime, w.idlePeriod, w.outbox = st, rt, idlePeriod, r.runner
-		st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
-			return record.FillIdleClaims(ctx, records, tx, issue, generation, standing, claims)
-		})
-		r.runner.backstop, r.runner.idleReleases = time.Hour, true
-		options.Now = clock.Now
-		options.Grants, options.Completions = credential.New(clock.Now), completionRunner(pool, engine)
-	}
-	r.api = api.NewServer("127.0.0.1", 8437, options).Handler
+	}).Handler
 	return r
 }
 
@@ -592,7 +559,7 @@ func (r *leftRig) runStarts(issue string, role claim.Role) {
 func (r *leftRig) runSuspends(issue string) {
 	r.t.Helper()
 	for _, row := range r.outboxRows(`select id, kind, issue, payload from outbox
-		where issue = $1 and kind = 'supervise' and payload->>'op' = 'suspend' order by id`, issue) {
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'end_session' order by id`, issue) {
 		if r.suspended[row.ID] {
 			continue
 		}
@@ -1312,12 +1279,95 @@ func TestAClaimReleaseLeavesTheClaimOfTheSessionThatWorksTheIssueNow(t *testing.
 	})
 }
 
+type leftPath struct {
+	name  string
+	leave func(r *leftRig) (claim.Token, string)
+}
+
+var leftPaths = []leftPath{
+	{"startFresh, for a session no store holds any more (SessionLossGone)", func(r *leftRig) (claim.Token, string) {
+		token := r.implementing("ses-gone")
+		r.dispatch.takes(leftRoot, "ses-gone")
+		r.must(token, supervise.RequestEnd{Claim: token})
+		r.rt.ScriptResume(fake.SpawnResult{Err: fmt.Errorf("resume ses-gone: %w", runtime.ErrSessionFileMissing)})
+		r.must(token, supervise.RequestSpawn{Claim: token, Exempt: true})
+		return token, "ses-gone"
+	}},
+	{"startFresh, for a session the pod's launcher could not look up by its id (SessionLossNotResumedByID)", func(r *leftRig) (claim.Token, string) {
+		token := r.token(leftRoot, claim.RoleImplementer)
+		r.implementingRecord()
+		r.seedClaim(supervise.Claim{Token: token, Project: "legion", Tree: leftRoot, Issue: leftRoot, Role: claim.RoleImplementer,
+			State: supervise.StateQueued, Session: "ses-by-id", AgentResumeGeneration: 1})
+		r.dispatch.takes(leftRoot, "ses-by-id")
+		r.rt.RefuseLookupByID = true
+		r.must(token, supervise.RequestSpawn{Claim: token})
+		return token, "ses-by-id"
+	}},
+	{"startFresh, for a Claude Code session recorded with no transcript file (SessionLossClaudeNoFile)", func(r *leftRig) (claim.Token, string) {
+		token := r.token(leftRoot, claim.RoleImplementer)
+		r.implementingRecord()
+		r.specs.mu.Lock()
+		r.specs.claude[token] = true
+		r.specs.mu.Unlock()
+		r.seedClaim(supervise.Claim{Token: token, Project: "legion", Tree: leftRoot, Issue: leftRoot, Role: claim.RoleImplementer,
+			State: supervise.StateQueued, Session: "ses-claude"})
+		r.dispatch.takes(leftRoot, "ses-claude")
+		r.must(token, supervise.RequestSpawn{Claim: token})
+		return token, "ses-claude"
+	}},
+	{"startFresh, for a Claude Code session whose last launch ran another role profile (SessionLossProfileChanged)", func(r *leftRig) (claim.Token, string) {
+		token := r.token(leftRoot, claim.RoleImplementer)
+		r.implementingRecord()
+		r.specs.mu.Lock()
+		r.specs.claude[token], r.specs.rebuilt[token] = true, true
+		r.specs.mu.Unlock()
+		r.seedClaim(supervise.Claim{Token: token, Project: "legion", Tree: leftRoot, Issue: leftRoot, Role: claim.RoleImplementer,
+			State: supervise.StateQueued, Session: "ses-profile", SessionFile: leftSessionFile("ses-profile")})
+		r.dispatch.takes(leftRoot, "ses-profile")
+		r.must(token, supervise.RequestSpawn{Claim: token})
+		return token, "ses-profile"
+	}},
+	{"retry's fresh session, from RequestRetry{FreshSession} of a RestartPhase fact", func(r *leftRig) (claim.Token, string) {
+		token := r.implementing("ses-restarted")
+		r.dispatch.takes(leftRoot, "ses-restarted")
+		r.operator(token, "stop", nil, http.StatusOK)
+		r.apply("restart-fresh", intake.RestartPhase{Issue: leftRoot, Role: claim.RoleImplementer, FreshSession: true})
+		r.runStarts(leftRoot, claim.RoleImplementer)
+		return token, "ses-restarted"
+	}},
+	{"retry's fresh session, from RequestAskedRetry{FreshSession}", func(r *leftRig) (claim.Token, string) {
+		token := r.implementing("ses-asked")
+		r.dispatch.takes(leftRoot, "ses-asked")
+		r.operator(token, "stop", nil, http.StatusOK)
+		r.must(token, supervise.RequestAskedRetry{Claim: token, FreshSession: true, By: supervise.AskedByOperator})
+		return token, "ses-asked"
+	}},
+	{"the table's forgetSession, from the operator's legion claims retry --fresh-session", func(r *leftRig) (claim.Token, string) {
+		token := r.implementing("ses-retried")
+		r.dispatch.takes(leftRoot, "ses-retried")
+		r.operator(token, "stop", nil, http.StatusOK)
+		r.operator(token, "retry", api.RetryRequest{FreshSession: true}, http.StatusOK, http.StatusAccepted)
+		return token, "ses-retried"
+	}},
+	{"the table's forgetSession, from the controller's fresh_session", func(r *leftRig) (claim.Token, string) {
+		token := r.implementing("ses-controller-fresh")
+		r.dispatch.takes(leftRoot, "ses-controller-fresh")
+		r.controllerFreshSession(leftRoot, claim.RoleImplementer)
+		return token, "ses-controller-fresh"
+	}},
+}
+
 func (r *leftRig) implementingRecord() {
 	r.t.Helper()
 	r.put(record.Issue{Key: leftRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: leftRoot, Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true,
 		LastDispatchSeq: 5})
 	holdSlot(r.t, r.pool, leftRoot)
+}
+
+type leftControllerPath struct {
+	name string
+	take func(r *leftRig) string
 }
 
 func (r *leftRig) controller(c supervise.Claim, maxAge time.Duration) claim.Token {
@@ -1343,4 +1393,113 @@ func (r *leftRig) controllerDies(token claim.Token) {
 	r.t.Helper()
 	c := r.machine(token).Claim()
 	r.must(token, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *c.Locator, Kind: runtime.Gone, At: time.Now()}})
+}
+
+var leftControllerPaths = []leftControllerPath{
+	{"replaceEndedSession, the controller's second launch in a row ended before it finished a turn", func(r *leftRig) string {
+		const old = "ses-controller-ended"
+		token := r.controller(supervise.Claim{State: supervise.StateIdle, Session: old, LastTurnStart: time.Now().Add(-2 * time.Hour),
+			LastTurnEnd: time.Now().Add(-time.Hour), SessionRun: supervise.SessionRun{TurnFinished: true, Ends: 1,
+				Endings: []string{"its process died after the controller was ready: exit 1"}}}, 0)
+		r.controllerDies(token)
+		r.wantLeftBehind(token, old)
+		return old
+	}},
+	{"replaceAgedSession, the controller's session older than its age at a relaunch", func(r *leftRig) string {
+		old := sessionAged(time.Now(), 73*time.Hour)
+		token := r.controller(supervise.Claim{State: supervise.StateIdle, Session: old, LastTurnStart: time.Now().Add(-2 * time.Hour),
+			LastTurnEnd: time.Now().Add(-time.Hour), SessionRun: supervise.SessionRun{TurnFinished: true}}, 72*time.Hour)
+		r.controllerDies(token)
+		r.wantLeftBehind(token, old)
+		return old
+	}},
+	{"the controller keeper's RequestRetry{FreshSession: true}, the resume of its session held for another claim", func(r *leftRig) string {
+		const taken = "ses-controller-taken"
+		holdSessionName(r.t, r.pool, "legion", taken, string(mustClaimToken(r.t, "LEGION-943", claim.RoleImplementer)))
+		token := r.controller(supervise.Claim{State: supervise.StateFailed, Session: taken}, 0)
+		k := newControllerKeeper(r.ctx, r.sup, "legion", time.Minute, 0, quietLogger())
+		clock := time.Now()
+		k.now = func() time.Time { return clock }
+		for range 2 {
+			if err := k.keep(); err != nil {
+				r.t.Fatalf("the keeper's look: %v", err)
+			}
+			clock = clock.Add(time.Hour)
+		}
+		r.settle()
+		r.wantLeftBehind(token, taken)
+		return taken
+	}},
+}
+
+func TestASessionTheDaemonLeavesBehindHasItsClaimReleased(t *testing.T) {
+	t.Parallel()
+	for _, path := range leftPaths {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			r := newLeftRig(t)
+			token, left := path.leave(r)
+			r.wantLeftBehind(token, left)
+			if got := r.issue(leftRoot); record.Stopped(got) {
+				t.Fatalf("the path took %s out of the workflow (%+v), want it running", leftRoot, got)
+			}
+			if got := r.dispatch.holder(leftRoot); got != "session:"+left {
+				t.Fatalf("Dispatch shows %s claimed by %q after the path, want %s's claim", leftRoot, got, left)
+			}
+			if r.queuedFor(left) == nil {
+				t.Fatalf("the path queued no claim release naming %s; queued %+v", left, r.queuedReleases())
+			}
+			r.dispatch.ends(left)
+			r.releases()
+			r.wantReleasedBy(leftRoot, "session:"+left, left)
+			if left := r.claimLeft(leftRoot); left != nil {
+				t.Fatalf("the record of %s names claimLeft %v after the release took the claim, want none", leftRoot, left)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name  string
+		holds func(r *leftRig, token claim.Token) string
+	}{
+		{"a person's claim stays", func(r *leftRig, _ claim.Token) string {
+			r.dispatch.forces(leftRoot, "alice")
+			return "user:alice"
+		}},
+		{"the new session's claim stays", func(r *leftRig, token claim.Token) string {
+			r.bringUp(token, "ses-new-agent")
+			r.dispatch.takes(leftRoot, "ses-new-agent")
+			return "session:ses-new-agent"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newLeftRig(t)
+			token := r.implementing("ses-held-before")
+			r.dispatch.takes(leftRoot, "ses-held-before")
+			r.controllerFreshSession(leftRoot, claim.RoleImplementer)
+			r.wantLeftBehind(token, "ses-held-before")
+			r.dispatch.ends("ses-held-before")
+			holder := tc.holds(r, token)
+			r.dispatch.forbid()
+			r.releases()
+			if got := r.dispatch.holder(leftRoot); got != holder {
+				t.Fatalf("Dispatch shows %s claimed by %q after the left session's release ran, want %s's claim kept", leftRoot, got, holder)
+			}
+			if r.queuedFor("ses-held-before") != nil {
+				t.Fatalf("the release of ses-held-before is still queued after its run, want it ended")
+			}
+		})
+	}
+
+	for _, path := range leftControllerPaths {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			r := newLeftRig(t)
+			left := path.take(r)
+			if queued := r.queuedReleases(); len(queued) != 0 {
+				t.Fatalf("the controller's claim left %s behind and queued the claim releases %+v, want none: its claim has no issue", left, queued)
+			}
+		})
+	}
 }

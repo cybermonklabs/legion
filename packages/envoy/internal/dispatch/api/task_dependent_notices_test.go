@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -9,7 +11,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -240,4 +245,81 @@ func assertTaskNoticeDeliveries(t *testing.T, got []taskNoticeDelivery, want map
 			}
 		}
 	}
+}
+
+func TestTaskNoticeMessagesTakeTheStoreLockOrder(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newStoreWriterRig(t)
+	for _, tc := range []struct {
+		name  string
+		issue *string
+	}{
+		{name: "issue notices", issue: &rig.issue},
+		{name: "direct notices"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cause := graphstore.LatestEvent
+			steps := objectNodeSteps("the notice", "messages", "insert into messages (")
+			if tc.issue != nil {
+				steps = append([]storeStep{ownerLockStep(store.IssueOwner(*tc.issue))}, steps...)
+			} else if err := rig.database.Pool.QueryRow(ctx, `
+				select id from events where issue_key = $1 order by id desc limit 1`, rig.issue).Scan(&cause); err != nil {
+				t.Fatalf("read a committed cause for the direct notices: %v", err)
+			}
+			writer := storeWriter{
+				name:  tc.name,
+				steps: steps,
+				ready: func(t *testing.T, _ context.Context) storeWriterRun {
+					notices := []taskNoticeMessage{
+						{session: "s1", body: "First task notice."},
+						{session: "s2", body: "Second task notice."},
+					}
+					return storeWriterRun{write: func() error {
+						appended, err := writeTaskNoticeBatch(ctx, rig.callStore, rig.direct.deps.Events, tc.issue, cause, notices)
+						if err != nil {
+							return err
+						}
+						if len(appended) != len(notices) || appended[0].ID >= appended[1].ID {
+							return fmt.Errorf("appended events = %+v, want two events in write order", appended)
+						}
+						for i, notice := range notices {
+							event := appended[i]
+							payload, ok := event.Payload.(model.MessageEventPayload)
+							if !ok || payload.Target == nil || *payload.Target != "session:"+notice.session || payload.Body != notice.body {
+								return fmt.Errorf("event %d has payload %+v, want the notice to %s", event.ID, event.Payload, notice.session)
+							}
+							wantCause := cause
+							if wantCause == graphstore.LatestEvent {
+								wantCause = event.ID
+							}
+							var nodeCause int64
+							err := rig.database.Pool.QueryRow(ctx, `
+								select source_event from graph_nodes where kind = 'message' and id = $1`,
+								payload.ID).Scan(&nodeCause)
+							if err != nil || nodeCause != wantCause {
+								return fmt.Errorf("notice %s has node cause %d (%v), want %d", payload.ID, nodeCause, err, wantCause)
+							}
+						}
+						return nil
+					}}
+				},
+			}
+			requireTheWrittenOrderAdmits(t, writer)
+			requireEachStepIsWaitedAtInTurn(t, ctx, rig, writer)
+		})
+	}
+}
+
+func writeTaskNoticeBatch(ctx context.Context, database *store.Store, broker *events.Broker, issue *string, cause int64, notices []taskNoticeMessage) ([]model.Event, error) {
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	appended, err := appendTaskNoticeMessages(ctx, tx, broker, issue, cause, notices)
+	if err != nil {
+		return nil, err
+	}
+	return appended, tx.Commit(ctx)
 }

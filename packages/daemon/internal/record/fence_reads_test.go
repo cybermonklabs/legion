@@ -38,6 +38,19 @@ var listedFencedReads = []string{
 }
 
 func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) map[string]readCall {
+	const taskID = "a"
+	const rowID = "f152995c-de90-4632-9abd-93ce64e33c20"
+	worker := claim.Token("legion-test-test-1-implementer")
+	locator := runtime.Locator{
+		Runtime: runtime.RuntimeSandbox, Claim: worker, Incarnation: runtime.SandboxIncarnation("scope-test-pod", 1),
+		Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "scope-test", PodUID: "scope-test-pod",
+			Container: runtime.IssuePodContainer, Generation: 1},
+	}
+	launch := store.SavedTaskLaunch{
+		TaskLaunch:      claim.TaskLaunch{Issue: "A-1", Task: taskID, Attempt: rowID, Launch: 1},
+		TaskLaunchProof: claim.TaskLaunchProof{TeamRun: rowID, BindingID: rowID},
+		Claim:           worker, ProcessGeneration: 1, ProcessLocator: &locator,
+	}
 	return map[string]readCall{
 		"record Postgres.InitFlowBoot": func(ctx context.Context, tx pgx.Tx) error {
 			return records.InitFlowBoot(ctx, tx, testpg.Project, time.Now())
@@ -104,10 +117,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, _, err := pods.ClaimBySession(ctx, tx, "session-1")
 			return err
 		},
-		"store PodRecords.ClaimInReleaseBySession": func(ctx context.Context, tx pgx.Tx) error {
-			_, _, _, err := pods.ClaimInReleaseBySession(ctx, tx, "session-1")
-			return err
-		},
 		"store Store.ClaimByBootTokenHash": func(ctx context.Context, tx pgx.Tx) error {
 			_, _, err := st.ClaimByBootTokenHash(ctx, []byte("boot-token-hash"))
 			return err
@@ -124,27 +133,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := st.HoldSessions(ctx, "TEST", "legion-test-test-1-implementer", []supervise.Hold{{Kind: supervise.HoldSessionID, Name: "session-1"}})
 			return err
 		},
-		"store Store.RecordPodRelease": func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := st.RecordPodRelease(ctx, store.PodRelease{Project: "TEST", Issue: "TEST-1", Release: 1})
-			return err
-		},
-		"store Store.ReserveOutsideTaskTake": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := st.ReserveOutsideTaskTake(ctx, "TEST-1", "1838b1a0-a04d-41ac-be15-e63e83b4ddc2", "TEST-2", "work", 1, "{}")
-			return err
-		},
-		"store Store.RecordTaskTake": func(ctx context.Context, tx pgx.Tx) error {
-			return st.RecordTaskTake(ctx, store.SavedTaskTake{}, "ca8109f9-e2cb-4c0f-8afc-7f97c69f6db4")
-		},
-		"store Store.RecordObservedTaskExit": func(ctx context.Context, tx pgx.Tx) error {
-			const worker claim.Token = "legion-test-test-1-implementer"
-			locator := runtime.Locator{Claim: worker, Incarnation: "process-1"}
-			saved := store.SavedTaskLaunch{
-				TaskLaunch:      claim.TaskLaunch{Issue: "TEST-1", Task: "work", Attempt: "ca8109f9-e2cb-4c0f-8afc-7f97c69f6db4", Launch: 1},
-				TaskLaunchProof: claim.TaskLaunchProof{TeamRun: "1838b1a0-a04d-41ac-be15-e63e83b4ddc2", BindingID: "661fa840-f80a-4aae-bafe-8a01ed242544"},
-				Claim:           worker, ProcessGeneration: 1, ProcessLocator: &locator,
-			}
-			return st.RecordObservedTaskExit(ctx, saved, runtime.Observation{Locator: locator, Kind: runtime.Gone, At: time.Now()})
-		},
 		"store Store.Pause": func(ctx context.Context, tx pgx.Tx) error {
 			_, _, err := st.Pause(ctx, store.PauseRequest{Project: "TEST", By: store.PauseActor{Kind: store.PauseByOperator},
 				Reason: "the read fence's test", At: time.Now(),
@@ -155,6 +143,34 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := st.ScanConversations(ctx, []store.AgentConversation{{Session: "session-1", Project: "TEST", Issue: "TEST-1",
 				Role: "implementer", Token: "legion-test-test-1-implementer", Harness: runtime.BackendOmp, StartedAt: time.Now(), RecordedAt: time.Now()}})
 			return err
+		},
+		"store Store.BindTaskProcessAt": func(ctx context.Context, _ pgx.Tx) error {
+			return st.BindTaskProcessAt(ctx, launch, locator)
+		},
+		"store Store.MarkTaskRecoveryNotice": func(ctx context.Context, _ pgx.Tx) error {
+			replacement := launch
+			replacement.Launch++
+			return st.MarkTaskRecoveryNotice(ctx, replacement, "relaunch:scope-test")
+		},
+		"store Store.RecordObservedTaskExit": func(ctx context.Context, _ pgx.Tx) error {
+			return st.RecordObservedTaskExit(ctx, launch, runtime.Observation{Kind: runtime.Gone, Locator: locator, At: time.Now()})
+		},
+		"store Store.RecordTaskTake": func(ctx context.Context, _ pgx.Tx) error {
+			return st.RecordTaskTake(ctx, store.SavedTaskTake{
+				Issue: "A-1", Task: taskID, TeamRun: rowID, RequestID: rowID, ReadinessRevision: 1,
+			}, rowID)
+		},
+		"store Store.RememberOutsideTaskGrants": func(ctx context.Context, _ pgx.Tx) error {
+			return st.RememberOutsideTaskGrants(ctx, []store.OutsideTaskGrant{
+				{Issue: "B-1", Task: taskID, Attempt: rowID, TeamRun: rowID, Team: "A-1"},
+			})
+		},
+		"store Store.ReserveOutsideTaskTake": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.ReserveOutsideTaskTake(ctx, "A-1", rowID, "B-1", taskID, 1, "test approval")
+			return err
+		},
+		"record Postgres.RetractCheckResultDefect": func(ctx context.Context, tx pgx.Tx) error {
+			return records.RetractCheckResultDefect(ctx, tx, "A-1", "test-check", rowID, "test-head", time.Now())
 		},
 		"record ReadLineFacts": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := ReadLineFacts(ctx, tx, records, "TEST", nil, nil)
@@ -196,10 +212,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		},
 		"record Postgres.StartsWaitingForPodSince": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.StartsWaitingForPodSince(ctx, tx, "TEST")
-			return err
-		},
-		"store PauseLetOutsTx": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := store.PauseLetOutsTx(ctx, tx, "TEST", 1, "implementer", time.Now())
 			return err
 		},
 		"store OpenPauseStopsTx": func(ctx context.Context, tx pgx.Tx) error {
@@ -293,24 +305,16 @@ var silentRefusals = []string{
 	"record Postgres.TakeSignOff",
 	"record Postgres.TaskRan",
 	"record Postgres.WithdrawDefect",
-	"store PodRecords.ArmPodBackstop",
 	"store PodRecords.RecordVolumeNotice",
 	"store PodRecords.VolumeNoticeCounts",
 	"store Store.AdvanceControllerPublication",
-	"store Store.CancelIssueRelease",
-	"store Store.CommitIssueRelease",
 	"store Store.ConfirmPodRelease",
-	"store Store.DeclineIssueRelease",
 	"store Store.DeclineLeftPodClose",
 	"store Store.DeclinePodReplacement",
-	"store Store.EndLivePausePodHold",
 	"store Store.EndPauseStop",
 	"store Store.EndPodHoldStreaks",
 	"store Store.HoldPodReplacement",
 	"store Store.FinishProjectRelease",
-	"store Store.IssueRelease",
-	"store Store.IssueReleaseCheck",
-	"store Store.IssueReleaseStop",
 	"store Store.IssueSuspension",
 	"store Store.MintControllerThen",
 	"store Store.PauseRefusesProjectRelease",
@@ -318,9 +322,7 @@ var silentRefusals = []string{
 	"store Store.RecordProjectRelease",
 	"store Store.ReleaseIdleIssue",
 	"store Store.ReleaseIdleIssueTx",
-	"store Store.ReleaseSuspendedClaim",
 	"store Store.Resume",
-	"store Store.SettleUnrecordedRelease",
 	"store Store.StartKeptPod",
 	"store Store.StartProjectRelease",
 	"store Store.TakeProject",
@@ -372,7 +374,6 @@ var silentEmpty = []string{
 	"record Postgres.TellArchitectsStalled",
 	"record Postgres.TreeLifecycles",
 	"store PodRecords.ClaimByToken",
-	"store PodRecords.ClaimInReleaseByToken",
 	"store Store.GrantClaim",
 	"store Store.IssuesClaims",
 	"store Store.IssuesClaimsTx",

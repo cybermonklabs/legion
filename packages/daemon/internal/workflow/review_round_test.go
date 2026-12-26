@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -42,21 +41,7 @@ func bootResumesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 		if err != nil {
 			return err
 		}
-		_, err = engine.startSuspendedOwner(ctx, tx, owner, entry)
+		_, err = engine.startQueuedOwner(ctx, tx, owner, entry)
 		return err
 	})
-}
-
-const aKindStillToCome = pods.WakeDelivery
-
-var wakeKinds = []string{pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeBackstop, aKindStillToCome}
-
-func releasesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
-	t.Helper()
-	engine.cfg.Pods = wakePods(t, pool)
-	tag, err := pool.Exec(context.Background(), `update claims set project = $2, state = 'suspended', suspended_by = 'released',
-		serving_generation = $3 where token = $1`, string(reviewClaim), wakeProjectToken(t), int64(issueRecord(t, pool, "LEGION-208").Generation))
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("release the reviewer's claim: %d rows, %v", tag.RowsAffected(), err)
-	}
 }

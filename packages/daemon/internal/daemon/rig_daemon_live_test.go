@@ -267,7 +267,7 @@ func (l *rigDaemonLive) writeStatus(path string) {
 	status := rigDaemonStatus{At: time.Now().UTC().Format(time.RFC3339Nano), PaneAlive: l.paneAlive(), Turn: "idle", Activity: json.RawMessage("null")}
 	calls := l.calls.all()
 	status.Completed = l.handoffCompleted(calls)
-	if l.d.claim(l.moment).State == string(supervise.StateWorking) {
+	if claimHeldIn(l.d.claim(l.moment), supervise.StateWorking, nil) {
 		status.Turn, l.inTurnAt = "running", time.Now()
 	} else {
 		since := l.readyAt

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -37,7 +38,16 @@ func (child wakeChild) accepting(t *testing.T, pool *pgxpool.Pool) {
 	child.seed(t, pool, phase.Accepting, PhaseStatus(phase.Accepting))
 }
 
-func (child wakeChild) releasedArchitect(t *testing.T, pool *pgxpool.Pool) {
+func (child wakeChild) suspendedArchitect(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	seedReleasedClaimOf(t, pool, child.key, claim.RoleArchitect, "session-architect-"+child.key, 0)
+	seedWakeClaimOf(t, pool, child.key, claim.RoleArchitect, "session-architect-"+child.key, 0)
+}
+
+func architectLive(t *testing.T, pool *pgxpool.Pool, issue string) {
+	t.Helper()
+	tag, err := pool.Exec(context.Background(), `update claims set state = 'idle' where token = $1`,
+		string(wakeTokenOf(t, issue, claim.RoleArchitect)))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("make the architect of %s live: %d claims changed, %v", issue, tag.RowsAffected(), err)
+	}
 }

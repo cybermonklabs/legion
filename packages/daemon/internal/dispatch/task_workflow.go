@@ -40,6 +40,18 @@ type PlanTaskCancellation struct {
 	Reason string `json:"reason"`
 }
 
+type PlanTaskTransfer struct {
+	Task    string `json:"task"`
+	Binding string `json:"binding"`
+}
+
+type PlanTaskArchive struct {
+	Task       string `json:"task"`
+	Repository string `json:"repository"`
+	Tag        string `json:"tag"`
+	Commit     string `json:"commit"`
+}
+
 type TaskPlanWrite struct {
 	Generation          uint64  `json:"generation"`
 	Source              string  `json:"source"`
@@ -51,6 +63,8 @@ type TaskPlanWrite struct {
 	*PlanDocument
 	Tasks         []WorkflowTask         `json:"tasks"`
 	Cancellations []PlanTaskCancellation `json:"cancellations,omitempty"`
+	Transfers     []PlanTaskTransfer     `json:"transfers,omitempty"`
+	Archives      []PlanTaskArchive      `json:"archives,omitempty"`
 }
 
 func (c *HTTPClient) PutTaskPlan(ctx context.Context, issue, id string, plan TaskPlanWrite) (WorkflowPlan, error) {
@@ -449,6 +463,8 @@ type TaskTake struct {
 	RequestID         string                    `json:"request_id"`
 	ReadinessRevision int64                     `json:"readiness_revision"`
 	TeamIssue         string                    `json:"team_issue,omitempty"`
+	ArchitectSession  string                    `json:"architect_session,omitempty"`
+	HeldAttempt       string                    `json:"held_attempt,omitempty"`
 	Capability        *TaskCapability           `json:"capability,omitempty"`
 	DependencyInputs  []WorkflowDependencyInput `json:"dependency_inputs,omitempty"`
 }
@@ -484,8 +500,9 @@ type TaskRelease struct {
 }
 
 type TaskLaunchEnd struct {
-	Attempt string `json:"attempt"`
-	Number  uint64 `json:"number"`
+	Attempt   string `json:"attempt"`
+	Number    uint64 `json:"number"`
+	BindingID string `json:"binding_id,omitempty"`
 }
 
 type OutsideTaskGrant struct {
@@ -532,7 +549,8 @@ func (c *HTTPClient) WorkflowSnapshot(ctx context.Context, issue string) (Workfl
 func (c *HTTPClient) TakeTask(ctx context.Context, issue, task string, take TaskTake) (TaskGrant, error) {
 	var grant TaskGrant
 	err := c.request(ctx, http.MethodPost, workflowIssuePath(issue)+"/tasks/"+url.PathEscape(task)+"/take", take, &grant)
-	if err == nil && (grant.Task != task || grant.TeamRun != take.TeamRun || grant.Attempt == "") {
+	if err == nil && (grant.Task != task || grant.TeamRun != take.TeamRun || grant.Attempt == "" ||
+		take.HeldAttempt != "" && grant.Attempt != take.HeldAttempt) {
 		err = fmt.Errorf("Dispatch returned another grant for %s task %s", issue, task)
 	}
 	return grant, err

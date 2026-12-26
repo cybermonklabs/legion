@@ -17,7 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, issue string, generation uint64, grant credential.Grant, given plan.Plan, current *dispatch.WorkflowSnapshot, cancellations []dispatch.PlanTaskCancellation) {
+func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req PlanRegisterRequest, generation uint64, grant credential.Grant, given plan.Plan, current *dispatch.WorkflowSnapshot) {
+	issue := req.Issue
 	client, ok := s.dispatch.(dispatch.TaskPlanClient)
 	if !ok {
 		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_UNAVAILABLE", "Dispatch cannot register the task plan")
@@ -64,7 +65,9 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, issue 
 		PlanAttempt: attempt, ArchitectSession: session,
 		Generation: generation, Source: "owner", Group: group, Tasks: tasks,
 		ProductionCheckRole: s.productionCheckRole,
-		Cancellations:       cancellations,
+		Cancellations:       req.Cancellations,
+		Transfers:           req.Transfers,
+		Archives:            req.Archives,
 		PlanDocument:        &dispatch.PlanDocument{ArtifactID: given.ArtifactID, Version: given.Version},
 	})
 	if !ok {

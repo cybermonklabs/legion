@@ -182,15 +182,24 @@ func TestTaskReleaseClosesBeforeStopAndStaysClosedAfterDurableEnd(t *testing.T) 
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)
 	}
-	closed, err := client.CloseTaskRelease(ctx, snapshot.Issue, slot.Key, dispatch.TaskReleaseClose{TeamRun: take.TeamRun, Attempt: slot.Attempt})
-	if err != nil || closed.ClosedAt == nil || closed.ReleaseID == "" {
-		t.Fatalf("close the selected task before observing its process: %+v, %v", closed, err)
+	initial, found, err := st.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, slot.Attempt)
+	if err != nil || !found || initial.ProcessGeneration == 0 || initial.ProcessLocator == nil {
+		t.Fatalf("initial exact launch = %+v, found %t, %v", initial, found, err)
 	}
-	slot.ClosedAt, slot.ReleaseID = closed.ClosedAt, closed.ReleaseID
+	r.rt.HoldStop(func(loc runtime.Locator) {
+		if client.closed == nil || loc.Claim != initial.Claim || loc.Incarnation != initial.ProcessLocator.Incarnation {
+			t.Errorf("stop = %s at %q, closed %t, want %s at %q after closing custody",
+				loc.Claim, loc.Incarnation, client.closed != nil, initial.Claim, initial.ProcessLocator.Incarnation)
+		}
+	})
 	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Uncertain})
 	if err := w.releaseSelectedTask(ctx, snapshot, slot); err == nil || client.opened || client.closed == nil {
 		t.Fatalf("release while the process end is unknown = %v, closed %v, opened %v", err, client.closed != nil, client.opened)
 	}
+	if stopped := r.rt.CallsOf("Stop"); len(stopped) != 1 {
+		t.Fatalf("release made %d stop requests, want one before the uncertain probe", len(stopped))
+	}
+	slot.ClosedAt, slot.ReleaseID = client.closed, custodyTestRelease
 	if ended, err := w.closedTaskGrantEnded(ctx, snapshot, slot); err != nil || ended {
 		t.Fatalf("an uncertain process end let the issue resume: ended %t, %v", ended, err)
 	}
@@ -200,7 +209,8 @@ func TestTaskReleaseClosesBeforeStopAndStaysClosedAfterDurableEnd(t *testing.T) 
 		t.Fatalf("observe the stopped process after restart: %v", err)
 	}
 	launch, found, err := st.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, slot.Attempt)
-	if err != nil || !found || launch.ProcessGeneration == 0 || launch.EndedAt == nil {
+	if err != nil || !found || launch.TaskLaunch != initial.TaskLaunch || launch.BindingID != initial.BindingID ||
+		launch.ProcessGeneration != initial.ProcessGeneration || launch.EndedAt == nil {
 		t.Fatalf("the closed task's exact launch did not record its observed process end: %+v, found %t, %v", launch, found, err)
 	}
 	if ended, err := w.closedTaskGrantEnded(ctx, snapshot, slot); err != nil || !ended {
@@ -226,7 +236,7 @@ func (c *taskReleaseTestClient) CloseTaskRelease(_ context.Context, issue, task 
 		return dispatch.TaskRelease{}, errors.New("wrong custody requested for release")
 	}
 	if c.closed == nil {
-		if stopped := c.runtime.CallsOf("Suspend"); len(stopped) != 0 {
+		if stopped := c.runtime.CallsOf("Stop"); len(stopped) != 0 {
 			return dispatch.TaskRelease{}, errors.New("the daemon stopped the process before asking Dispatch to close custody")
 		}
 		closed := time.Now()
@@ -238,13 +248,15 @@ func (c *taskReleaseTestClient) CloseTaskRelease(_ context.Context, issue, task 
 
 func (c *taskReleaseTestClient) OpenTaskRelease(ctx context.Context, issue, task string, input dispatch.TaskReleaseOpen) (dispatch.TaskRelease, error) {
 	if issue != custodyTestIssue || task != "build" || input.TeamRun != c.team ||
-		input.ReleaseID != custodyTestRelease || len(input.Ended) != 1 ||
-		input.Ended[0] != (dispatch.TaskLaunchEnd{Attempt: custodyTestAttempt, Number: 1}) {
+		input.ReleaseID != custodyTestRelease || len(input.Ended) != 1 {
 		return dispatch.TaskRelease{}, errors.New("the release has no exact proof for the confirmed launch")
 	}
 	launch, found, err := c.store.LatestTaskLaunch(ctx, issue, task, custodyTestAttempt)
 	if err != nil || !found || launch.EndedAt == nil {
 		return dispatch.TaskRelease{}, errors.New("the daemon opened custody before the process end was durable")
+	}
+	if input.Ended[0] != (dispatch.TaskLaunchEnd{Attempt: custodyTestAttempt, Number: 1, BindingID: launch.BindingID}) {
+		return dispatch.TaskRelease{}, errors.New("the release did not attest the recorded launch binding")
 	}
 	c.opened = true
 	return dispatch.TaskRelease{Task: task, ReleaseID: custodyTestRelease}, nil

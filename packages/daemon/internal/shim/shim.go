@@ -153,9 +153,11 @@ type shim struct {
 
 	order sync.Mutex
 
-	children   *subreaper.Guard
-	freezeOnce sync.Once
-	freezeErr  error
+	children        *subreaper.Guard
+	freezeOnce      sync.Once
+	freezeErr       error
+	recordScopeEnds atomic.Bool
+	scopeExit       atomic.Pointer[scopeExit]
 
 	loop     context.Context
 	stop     context.CancelFunc
@@ -189,6 +191,11 @@ type shim struct {
 	failed redial.Log
 
 	once sync.Once
+	code int
+	err  error
+}
+
+type scopeExit struct {
 	code int
 	err  error
 }
@@ -247,7 +254,11 @@ func (s *shim) connect() (acked bool, err error) {
 		if err != nil {
 			return false, fmt.Errorf("stream closed before hello_ack: %w", err)
 		}
-		if frame, err := shimwire.Decode(line); err == nil && frame.FrameType() == shimwire.TypeHelloAck {
+		frame, err := shimwire.Decode(line)
+		if ack, ok := frame.(shimwire.HelloAck); err == nil && ok {
+			if ack.RecordTaskScopeEnd {
+				s.recordScopeEnds.Store(true)
+			}
 			break
 		}
 		s.log.Printf("[worker-shim] ignoring a frame received before hello_ack: %s", redact.Runes(string(line), 80))
@@ -266,6 +277,7 @@ func (s *shim) connect() (acked bool, err error) {
 	}
 	s.out.attach(conn, w)
 	defer s.out.detach(conn)
+	s.sendTaskScopeEnd()
 	for {
 		line, err := r.ReadLine()
 		if err != nil {
@@ -276,6 +288,12 @@ func (s *shim) connect() (acked bool, err error) {
 }
 
 func (s *shim) fromDaemon(line []byte) {
+	if status := s.scopeExit.Load(); status != nil {
+		if string(line) == shimwire.TaskScopeRecordedJSON {
+			s.finish(status.code, status.err)
+		}
+		return
+	}
 	frame, err := shimwire.Decode(line)
 	if err != nil {
 		switch typ := frameType(line); typ {
@@ -692,25 +710,33 @@ func (s *shim) reap(cmd *exec.Cmd, stdout *os.File, pumped <-chan struct{}) {
 	}
 	s.toDaemon(final)
 	s.order.Unlock()
+	status := scopeExit{code: exitStatus(cmd.ProcessState)}
 	if err := errors.Join(s.evidenceErr, freezeErr); err != nil {
-		s.finish(1, err)
-		return
+		status = scopeExit{code: 1, err: err}
 	}
 	if s.cfg.TaskScope {
 		s.stopWarm()
 		s.endCommands()
 		s.drainCommands()
 		s.drainWarmUp()
-		ending, cancel := context.WithTimeout(context.Background(), s.stopGrace)
-		err := s.children.EndScope(ending)
-		cancel()
-		if err != nil {
+		if err := s.children.EndScope(s.loop); err != nil {
 			s.finish(1, fmt.Errorf("end the task process scope: %w", err))
+			return
+		}
+		if s.recordScopeEnds.Load() {
+			s.scopeExit.Store(&status)
+			s.sendTaskScopeEnd()
 			return
 		}
 		s.toDaemon(shimwire.Raw{Type: shimwire.TaskScopeEndedFrame, JSON: []byte(shimwire.TaskScopeEndedJSON)})
 	}
-	s.finish(exitStatus(cmd.ProcessState), nil)
+	s.finish(status.code, status.err)
+}
+
+func (s *shim) sendTaskScopeEnd() {
+	if s.scopeExit.Load() != nil {
+		s.toDaemon(shimwire.Raw{Type: shimwire.TaskScopeEndedFrame, JSON: []byte(shimwire.TaskScopeEndedJSON)})
+	}
 }
 
 func exitStatus(state *os.ProcessState) int {

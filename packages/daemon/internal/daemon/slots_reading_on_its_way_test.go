@@ -13,10 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -58,7 +56,7 @@ func (r *onItsWayRig) shapedClaim(role claim.Role, state supervise.ClaimState, s
 	token := r.token("LEGION", onItsWayHolder, role)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: onItsWayHolder, Issue: onItsWayHolder,
 		Role: role, Generation: 1, ServingGeneration: 1, State: state, Session: "ses_" + string(role)}
-	if state != supervise.StateQueued && state != supervise.StateLaunchUncertain && !supervise.IsGone(state) {
+	if state != supervise.StateQueued && state != supervise.StateLaunching && !supervise.IsGone(state) {
 		c.Locator = controllerClaimPodLocator(token, "legion-legion-legion-208", "6e1f0b3a-2c94-4d7e-9a58-1b3c5d7e9f20", runtime.IssuePodContainer)
 	}
 	if shape != nil {
@@ -106,28 +104,6 @@ func (r *onItsWayRig) start(role claim.Role, shape func(*record.SuperviseRequest
 		r.t.Fatalf("read when start row %d was queued: %v", id, err)
 	}
 	return id, queued.UTC()
-}
-
-func (r *onItsWayRig) released(role claim.Role) {
-	r.t.Helper()
-	_, _, err := r.st.RecordPodRelease(r.ctx, store.PodRelease{Project: "legion", Issue: onItsWayHolder, Generation: 1,
-		Roles: []string{string(role)}, At: r.before(time.Hour)})
-	r.must("the release of "+onItsWayHolder+"'s pod", err)
-}
-
-func (r *onItsWayRig) woken(role claim.Role, at time.Time) int64 {
-	r.t.Helper()
-	taken, err := r.st.TakePodWake(r.ctx, "legion", onItsWayHolder, r.token("LEGION", onItsWayHolder, role), role, pods.WakeRoleMessage, at, 0)
-	r.must("the wake of "+onItsWayHolder+"'s "+string(role), err)
-	if !taken {
-		r.t.Fatalf("seed the wake of %s's %s: the store took none", onItsWayHolder, role)
-	}
-	var id int64
-	if err := r.st.Pool().QueryRow(r.ctx, `select id from pod_resumes where issue = $1 and role = $2 and first_turn_at is null
-		and closed_at is null`, onItsWayHolder, string(role)).Scan(&id); err != nil {
-		r.t.Fatalf("read the resume of %s's %s: %v", onItsWayHolder, role, err)
-	}
-	return id
 }
 
 func (r *onItsWayRig) slot() (*api.SlotView, *record.SlotsReading) {

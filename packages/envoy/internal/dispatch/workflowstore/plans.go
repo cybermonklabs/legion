@@ -213,7 +213,7 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 	if write.Tasks == nil {
 		return "", nil, refusal(ErrPlanInput, "tasks is required")
 	}
-	if len(write.Tasks) == 0 {
+	if len(write.Tasks) == 0 && !write.CancelAll {
 		return "", nil, refusal(ErrPlanInput, "tasks is empty: a plan has at least one task")
 	}
 	if taskPlan(write.Tasks) {

@@ -93,7 +93,6 @@
 ["TestAHeldQueuedRootIsAdoptedOnlyOnceTheHoldReleases"]	300
 ["TestAHeldRootIsNotDecidedBeforeTheConsumerCatchesUp"]	300
 ["TestAHeldRootKeepsItsPlaceWhileTheRootsBehindItTakeTheFreeSlots"]	300
-["TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished"]	300
 ["TestAHeldStartOfAKeyedAgentWhosePhaseLeftNamesThatClaim"]	300
 ["TestAHeldStartThatNamesNoClaimStartsItsRolesOwnClaimBesideAKeyedWorker"]	300
 ["TestAHeldStartWhosePhaseOrGenerationTheIssueLeftStillStartsTheClaimTheProjectReleaseStopped"]	300
@@ -215,7 +214,6 @@
 ["TestAResumedRootIsNotSentBackByAClaimEventOrAMemberLeave"]	300
 ["TestAResumedRootThatRegistersANewClosedVersionKeepsItsRow"]	300
 ["TestARetainedRootEventIsNeverAdmittedWithoutItsRepository"]	300
-["TestARetiredWorkersSlotIsNotRepaired"]	300
 ["TestARetractionThatOpensAnotherAskKeepsTheRootWaiting"]	300
 ["TestARetriedRowTellsTheArchitectEachKeptDecisionOnce"]	300
 ["TestAReturnFromAcceptingToReviewingWaitsForASlot"]	300
@@ -366,7 +364,6 @@
 ["TestCapturedDispatchTodoEventAdmitsAndProjectsActiveSlot"]	300
 ["TestControllerTickNamesABackgroundStalledWorkerByTheStartOfItsStretch"]	300
 ["TestControllerTickNamesTheSilentIssues"]	300
-["TestEachClaimsProviderErrorsNoticeStandsWhileAnothersWaits"]	300
 ["TestEachPathThatOpensAGenerationSaysItsPlan"]	300
 ["TestEachRepairStartsTheStepOfItsOwnClaimAndRow"]	300
 ["TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject"]	300
@@ -459,8 +456,6 @@
 ["TestRootsArrivingWithinOneRestAreAdmittedInLineOrder"]	300
 ["TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay"]	300
 ["TestSlotPerPhase"]	300
-["TestStrandedLeavesOutAFailedRootArchitectWhoseStartOfTheTreesRunIsQueuedAfterItsRootsNextChange"]	300
-["TestStrandedNamesAFailedRootArchitectWhoseStartOfTheTreesRunAStopOfTheRootsGenerationUndoes"]	300
 ["TestTakingTheLabelOffAWaitingRootDequeuesItButStopsNoRunningTree"]	300
 ["TestTheAdmissionPassLeavesTheseParentsWhereTheyStand"]	300
 ["TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds"]	300
@@ -529,7 +524,6 @@
 ["TestTheResumeTaskWithTheGateOpenGivesNoHandBackAdvice"]	300
 ["TestTheResumeUnderGateOffSaysNoPersonApproved"]	300
 ["TestTheResumesPassPromotesAndQueuesNoTickNotice"]	300
-["TestTheRetryOfAStoppedWorkerKeepsTheStartItWrote"]	300
 ["TestTheReturnStartsTheHeldPhaseOrTesting"]	300
 ["TestTheReviewedCommitsWayBackDropsItAndTheRollForwardAddsItAgainEmpty"]	300
 ["TestTheRootAndTheChildRecordTheirOwnPriorityFromTheirFirstEvent"]	300
@@ -559,7 +553,6 @@
 ["TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunchesTheClaim"]	300
 ["TestTheWaitingLineRanksOnlyLabeledRootsInDispatchOrder"]	300
 ["TestTickNoticeCarriesTheSlotsLine"]	300
-["TestTwoClaimsOfOneRoleEachGetTheirProviderErrorsNotice"]	300
 ["TestTwoFactsOpenedFromOneCtxEachOweTheirOwn"]	300
 ["TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent"]	300
 ["TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises"]	300

@@ -23,16 +23,18 @@ const (
 )
 
 type ArchitectStart struct {
-	Root          record.Issue
-	Carried       bool
-	GateCarried   bool
-	PhaseFinished bool
-	Runs          []record.Run
-	Gate          record.TreeGate
-	Served        uint64
-	ServedEntry   int64
-	MembersRun    bool
-	Decided       string
+	Root            record.Issue
+	Carried         bool
+	GateCarried     bool
+	PhaseFinished   bool
+	Runs            []record.Run
+	Gate            record.TreeGate
+	Served          uint64
+	ServedEntry     int64
+	MembersRun      bool
+	Decided         string
+	CarriedRequests []record.Defect
+	RetainedChecks  []record.Defect
 }
 
 func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, renames ghrepo.Renames, steps []record.DesignStep,
@@ -49,6 +51,23 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 	}
 	if start.Served, start.ServedEntry, err = store.ArchitectServed(ctx, tx, project, root.Tree); err != nil {
 		return ArchitectStart{}, err
+	}
+	if record.OnNextChange(root) && root.Readmitted() != nil && root.ClosedOnChecksAt != nil {
+		open, err := store.OpenDefects(ctx, tx, root.Key)
+		if err != nil {
+			return ArchitectStart{}, err
+		}
+		for _, defect := range open {
+			if defect.CarriedBy != root.Generation {
+				continue
+			}
+			if defect.Kind == record.DefectKindRequest {
+				start.CarriedRequests = append(start.CarriedRequests, defect)
+			}
+			if retainedClosedCheck(root, defect) {
+				start.RetainedChecks = append(start.RetainedChecks, defect)
+			}
+		}
 	}
 	if root.Phase == phase.Admitted {
 		if start.MembersRun, err = store.TreeMembersRun(ctx, tx, root.Tree); err != nil {
@@ -76,7 +95,8 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 
 func ArchitectStartTask(start ArchitectStart) string {
 	carried := start.Carried && start.Root.Phase != phase.Admitted
-	if start.Root.Phase != phase.Admitted && !carried {
+	reopened := len(start.CarriedRequests) != 0 || len(start.RetainedChecks) != 0
+	if !reopened && start.Root.Phase != phase.Admitted && !carried {
 		return start.Decided
 	}
 	var task strings.Builder
@@ -85,6 +105,16 @@ func ArchitectStartTask(start ArchitectStart) string {
 		task.WriteString("\n\n")
 	}
 	switch {
+	case reopened:
+		fmt.Fprintf(&task, "%s is open again. Record the next change on this issue and leave completed tasks as they stand.", start.Root.Key)
+		if len(start.CarriedRequests) != 0 {
+			task.WriteString(" Read the requested scope on the issue, including any reason the requester recorded for reopening it. The change carries these requests:")
+			task.WriteString(bulleted(reasonLines(start.CarriedRequests)))
+		}
+		if len(start.RetainedChecks) != 0 {
+			task.WriteString("\nDispatch kept these failed checks after the previous close:")
+			task.WriteString(bulleted(reasonLines(start.RetainedChecks)))
+		}
 	case carried:
 		writeCarriedPhase(&task, start)
 	case start.Gate.ToldOpen():

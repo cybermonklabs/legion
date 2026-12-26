@@ -48,11 +48,11 @@ func suspendReachesSecondClaim(t *testing.T) {
 		Title: "Workflow", Tree: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 	second := seedTwoImplementerClaims(t, pool, engine, issue)
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return engine.suspend(ctx, tx, issue, claim.RoleImplementer, "the issue's pod stops")
+		return engine.endSessions(ctx, tx, issue, claim.RoleImplementer, "the issue's pod stops")
 	}); err != nil {
 		t.Fatalf("suspend the implementer of %s: %v", issue.Key, err)
 	}
-	if !rowNamesClaim(t, pool, issue.Key, "suspend", second) {
+	if !rowNamesClaim(t, pool, issue.Key, "end_session", second) {
 		t.Fatalf("no suspend row of %s names the second claim %s: Engine.suspend must reach every claim of the role", issue.Key, second)
 	}
 }
@@ -310,7 +310,7 @@ func seedTwoImplementerClaims(t *testing.T, pool *pgxpool.Pool, engine *Engine, 
 	for _, token := range []claim.Token{own, second} {
 		if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ($1, 'legion', $2, $3, 'implementer', $4, '', '', 'suspended', 0, 0, 0, 0)`,
+			values ($1, 'legion', $2, $3, 'implementer', $4, '', '', 'queued', 0, 0, 0, 0)`,
 			string(token), issue.Tree, issue.Key, int64(issue.Generation)); err != nil {
 			t.Fatalf("seed the claim %s: %v", token, err)
 		}
@@ -336,7 +336,7 @@ func stopLeftTreeReachesSecondClaim(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("stop the left tree of %s: %v", left.Key, err)
 	}
-	if !rowNamesClaim(t, pool, left.Key, "suspend", second) {
+	if !rowNamesClaim(t, pool, left.Key, "end_session", second) {
 		t.Fatalf("no suspend row of %s names the second claim %s: StopLeftTree must reach every claim of the role", left.Key, second)
 	}
 }
@@ -362,7 +362,7 @@ func leaveReachesSecondClaim(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("the leave of %s: %v", child.Key, err)
 	}
-	if !rowNamesClaim(t, pool, child.Key, "suspend", second) {
+	if !rowNamesClaim(t, pool, child.Key, "end_session", second) {
 		t.Fatalf("no suspend row of %s names the second claim %s: leave must reach every claim of the role", child.Key, second)
 	}
 }
@@ -384,7 +384,7 @@ func lingeringTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issu
 		Title: "member", Tree: "LEGION-208", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
 	second := seedTwoImplementerClaims(t, pool, engine, member)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.beginLinger(ctx, tx, root, "done", retroClosePlan{}, "a test")
+		return engine.beginLinger(ctx, tx, root, "done", retroClosePlan{}, "a test", true)
 	}); err != nil {
 		t.Fatalf("begin the linger of %s: %v", root.Key, err)
 	}
@@ -394,7 +394,7 @@ func lingeringTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issu
 func beginLingerReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	pool, _, _, member, second := lingeringTreeOfTwoClaims(t)
-	if !rowNamesClaim(t, pool, member.Key, "suspend", second) {
+	if !rowNamesClaim(t, pool, member.Key, "end_session", second) {
 		t.Fatalf("no suspend row of %s names the second claim %s: beginLinger must reach every claim of the role", member.Key, second)
 	}
 }
@@ -433,7 +433,6 @@ func suspendedOwnerReachesSecondClaim(t *testing.T) {
 		seed func(t *testing.T, pool *pgxpool.Pool) (*Engine, string, intake.Fact)
 	}{
 		{"the boot's resume by rule", claim.RoleImplementer, seedBootsSuspendedStep},
-		{"the cutover's repair of a released merger", claim.RoleMerger, seedCutoversReleasedMerge},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -458,7 +457,7 @@ func suspendedOwnerReachesSecondClaim(t *testing.T) {
 				}
 			}
 			if len(named) != 1 || named[0].Role != tc.role || !named[0].RuleResume {
-				t.Fatalf("%s queued the starts %+v naming the second claim %s, want one rule resume of the %s: suspendedPhaseOwners must reach the stored suspended claim that works the step",
+				t.Fatalf("%s queued the starts %+v naming the second claim %s, want one rule resume of the %s: queuedPhaseOwners must reach the stored suspended claim that works the step",
 					tc.name, named, second, tc.role)
 			}
 			if len(ownStarts) != 0 {
@@ -484,34 +483,6 @@ func seedBootsSuspendedStep(t *testing.T, pool *pgxpool.Pool) (*Engine, string, 
 	return testEngine(config.DesignGateRootIssues, nil), "boot:LEGION:1", intake.DaemonBooted{Boot: 1}
 }
 
-func seedCutoversReleasedMerge(t *testing.T, pool *pgxpool.Pool) (*Engine, string, intake.Fact) {
-	t.Helper()
-	root := stepRoot(t, pool, phase.Merging)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-	seedAt(t, pool, root, phase.Merging)
-	agent := claim.NumberedAgentName(claim.RoleMerger, claim.FirstAgentNumber)
-	second := seedReleasedAgent(t, pool, root.Key, claim.RoleMerger, agent)
-	seedReleasedAgent(t, pool, root.Key, claim.RoleMerger, "merger")
-	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceMerge}, second,
-		record.RunEntry{Entry: 1, Task: "Merge the pull request."}, time.Now().UTC().Truncate(time.Microsecond), true)
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleMerger, Claim: second, StepTask: "a", HandoffCommit: "head"})
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	engine.cfg.Pods = wakePods(t, pool)
-	return engine, "cutover-merger-repair:LEGION", intake.CutoverMergerRepair{}
-}
-
-func seedReleasedAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, agent claim.Agent) claim.Token {
-	t.Helper()
-	token := agentClaim(t, key, agent)
-	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, 'legion', $2, $2, $3, 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'released')`,
-		string(token), key, string(role)); err != nil {
-		t.Fatalf("seed the released claim of %s on %s: %v", agent, key, err)
-	}
-	return token
-}
-
 func claimTargetsFallbackReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -528,7 +499,7 @@ func claimTargetsFallbackReachesSecondClaim(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $3, 'implementer', $4, '', '', 'suspended', 0, 0, 0, 0)`,
+		values ($1, 'legion', $2, $3, 'implementer', $4, '', '', 'queued', 0, 0, 0, 0)`,
 		string(own), issue.Tree, issue.Key, int64(issue.Generation)); err != nil {
 		t.Fatalf("seed the own claim %s: %v", own, err)
 	}
@@ -538,15 +509,40 @@ func claimTargetsFallbackReachesSecondClaim(t *testing.T) {
 		t.Fatalf("premise: the second claim %s is stored %d times (%v), want none", second, stored, err)
 	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return engine.suspend(ctx, tx, issue, claim.RoleImplementer, "the issue's pod stops")
+		return engine.endSessions(ctx, tx, issue, claim.RoleImplementer, "the issue's pod stops")
 	}); err != nil {
 		t.Fatalf("suspend the implementer of %s: %v", issue.Key, err)
 	}
-	if !rowNamesClaim(t, pool, issue.Key, "suspend", second) {
+	if !rowNamesClaim(t, pool, issue.Key, "end_session", second) {
 		t.Fatalf("no suspend row of %s names the second claim %s, the step's worker no claim of which is stored: claimTargets must reach it by its step",
 			issue.Key, second)
 	}
-	if !rowNamesClaim(t, pool, issue.Key, "suspend", own) {
+	if !rowNamesClaim(t, pool, issue.Key, "end_session", own) {
 		t.Fatalf("no suspend row of %s reaches the role's own stored claim %s beside the second claim %s", issue.Key, own, second)
+	}
+}
+
+func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		reach func(t *testing.T)
+	}{
+		{"endSessions names the second claim of a role in an end_session row", suspendReachesSecondClaim},
+		{"the retire_task of the admission pass names the second claim that works the step", retireTaskReachesSecondClaim},
+		{"queuedReadmission keeps the re-admission of the second claim's held start", queuedReadmissionReachesSecondClaim},
+		{"step_stop names the second claim that works the stopped step", stepStopReachesSecondClaim},
+		{"lookStart names the second claim that works the check's step in its start row", lookStartReachesSecondClaim},
+		{"retireLook names the second claim that works the check's step in its retire_look row", lookRetirementReachesSecondClaim},
+		{"closeCheck names the second claim that works the check's step in its issue_close row", checkCloseReachesSecondClaim},
+		{"stopIssueAfterRetro spares the second claim that works an open check's step", retroEndSparesSecondClaim},
+		{"StopLeftTree names the second claim of a role left in the old tree in its end_session row", stopLeftTreeReachesSecondClaim},
+		{"leave names the second claim of a role of a leaving issue in its end_session row", leaveReachesSecondClaim},
+		{"beginLinger names the second claim of a role of a lingering tree's member in its end_session row", beginLingerReachesSecondClaim},
+		{"closeTreeRows names the second claim of a role of a lingering tree's member in its tree_close row", lingerCloseReachesSecondClaim},
+		{"queuedPhaseOwners starts the second claim that works an ended owner's step", suspendedOwnerReachesSecondClaim},
+		{"claimTargets names the second claim that works a role's step before any claim of it is stored", claimTargetsFallbackReachesSecondClaim},
+	} {
+		t.Run(tc.name, func(t *testing.T) { tc.reach(t) })
 	}
 }

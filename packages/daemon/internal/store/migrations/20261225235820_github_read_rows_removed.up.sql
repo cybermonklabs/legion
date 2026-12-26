@@ -36,7 +36,7 @@
 -- begin;
 -- drop index outbox_project_kind_due;
 -- create index outbox_project_kind_due on outbox (project, kind, next_at)
---   where kind in ('supervise', 'issue_suspend', 'issue_bundle', 'issue_release',
+--   where kind in ('supervise', 'issue_suspend', 'issue_bundle',
 --     'linger_close', 'workspace_remove', 'gate_seed', 'pending_basis_seed', 'reparent_seed',
 --     'task_attestation_read', 'check_wake', 'check_look', 'check_bound', 'retro_bound',
 --     'wait_due', 'core_point');
@@ -47,7 +47,7 @@
 --   own_pull_request integer not null check (own_pull_request >= 0),
 --   repo text not null check (btrim(repo) <> ''),
 --   number integer not null check (number > 0),
---   head text not null check (head ~ '^[0-9a-f]{40}$'),
+--   head text not null,
 --   assigned_by text not null check (btrim(assigned_by) <> ''),
 --   assigned_at timestamptz not null);
 -- create table if not exists submitted_reviews (
@@ -55,7 +55,7 @@
 --   issue text not null references issues (key) on delete cascade,
 --   repo text not null check (btrim(repo) <> ''),
 --   number integer not null check (number > 0),
---   head text not null check (head ~ '^[0-9a-f]{40}$'),
+--   head text not null,
 --   event text not null check (event in ('approve', 'request_changes', 'comment')),
 --   claim text not null check (btrim(claim) <> ''),
 --   session text not null,
@@ -65,6 +65,10 @@
 --   recorded_at timestamptz not null,
 --   before_reviews bigint[],
 --   attempted_at timestamptz);
+-- alter table review_assignments drop constraint if exists review_assignments_head_check,
+--   add constraint review_assignments_head_check check (head ~ '^([0-9a-f]{40}|[0-9a-f]{64})$') not valid;
+-- alter table submitted_reviews drop constraint if exists submitted_reviews_head_check,
+--   add constraint submitted_reviews_head_check check (head ~ '^([0-9a-f]{40}|[0-9a-f]{64})$') not valid;
 -- create unique index if not exists submitted_reviews_review on submitted_reviews (lower(repo), review_id) where review_id is not null;
 -- create index if not exists submitted_reviews_issue on submitted_reviews (issue);
 -- create table if not exists blocker_merge_reads (
@@ -97,7 +101,7 @@ delete from outbox where kind in ('merge_queue_read', 'merge_queue_removal', 'co
 
 drop index outbox_project_kind_due;
 create index outbox_project_kind_due on outbox (project, kind, next_at)
-  where kind in ('supervise', 'issue_suspend', 'issue_bundle', 'issue_release',
+  where kind in ('supervise', 'issue_suspend', 'issue_bundle',
     'linger_close', 'workspace_remove', 'gate_seed', 'pending_basis_seed', 'reparent_seed',
     'check_wake', 'check_look', 'check_bound', 'retro_bound', 'wait_due', 'core_point');
 

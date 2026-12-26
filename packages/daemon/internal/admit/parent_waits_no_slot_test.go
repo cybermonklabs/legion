@@ -1,17 +1,21 @@
 package admit
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -62,6 +66,37 @@ func pnAdmission(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 	admission.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }, Pods: pods}, nil, workflowtest.Core)
 	return admission
+}
+
+func pnSession(t *testing.T, pool *pgxpool.Pool, token claim.Token) string {
+	t.Helper()
+	var session string
+	if err := pool.QueryRow(context.Background(), `select session from claims where token = $1`, string(token)).Scan(&session); err != nil {
+		t.Fatalf("read the session of %s: %v", token, err)
+	}
+	return session
+}
+
+func pnState(t *testing.T, pool *pgxpool.Pool, admission *Admission) api.State {
+	t.Helper()
+	var state api.State
+	inTx(t, pool, func(tx pgx.Tx) {
+		var err error
+		if state, err = projection.Project(context.Background(), projection.Inputs{Tx: tx, Store: record.NewStore(), Project: testProject,
+			Steps: admission.engine.GatedSteps(), Now: fixedNow}); err != nil {
+			t.Fatalf("project the state: %v", err)
+		}
+	})
+	return state
+}
+
+func pnBlocked(state api.State, key string) ([]string, bool) {
+	for _, row := range state.Admission.Blocked {
+		if row.Issue == key {
+			return row.BlockedBy, true
+		}
+	}
+	return nil, false
 }
 
 func pnWorkerStart(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) record.SuperviseRequest {

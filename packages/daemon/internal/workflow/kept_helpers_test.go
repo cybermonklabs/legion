@@ -528,14 +528,14 @@ func seedMergingChildOn(t *testing.T, pool *pgxpool.Pool, root record.Issue, see
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", Failing: []string{}})
 }
 
-func seedRunClaim(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, generation uint64, state, suspendedBy, session string) {
+func seedRunClaim(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, generation uint64, state, session string) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', 'LEGION-208', $2, $3, 1, $4, '', $5, $6, $7, 0, 0, 0, 0)
-		on conflict (token) do update set state = excluded.state, suspended_by = excluded.suspended_by, session = excluded.session,
+		serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', 'LEGION-208', $2, $3, 1, $4, '', $5, $6, 0, 0, 0, 0)
+		on conflict (token) do update set state = excluded.state, session = excluded.session,
 		serving_generation = excluded.serving_generation`,
-		treeRoleToken(t, issue, role), issue, string(role), session, state, suspendedBy, int64(generation)); err != nil {
+		treeRoleToken(t, issue, role), issue, string(role), session, state, int64(generation)); err != nil {
 		t.Fatalf("seed the %s claim of %s: %v", role, issue, err)
 	}
 }
@@ -556,7 +556,7 @@ func settledGreen(names ...string) record.PullRequest {
 func stopsOf(requests []record.SuperviseRequest, role claim.Role) []record.SuperviseRequest {
 	var got []record.SuperviseRequest
 	for _, request := range requests {
-		if request.Role == role && (request.Op == "issue_close" || request.Op == "suspend" || request.Op == "tree_close") {
+		if request.Role == role && (request.Op == "issue_close" || request.Op == "end_session" || request.Op == "tree_close") {
 			got = append(got, request)
 		}
 	}

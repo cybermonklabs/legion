@@ -240,7 +240,12 @@ func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []workflowstore.Depen
 	return errorf(apicode.DependencyCycle, "%s would wait on itself through blocked_by and parent links", goal.Issue)
 }
 
-type removedTaskWaits map[string][]workflowstore.TaskNeed
+type removedTaskWaiter struct {
+	needs       []workflowstore.TaskNeed
+	noticeIssue string
+}
+
+type removedTaskWaits map[string]removedTaskWaiter
 
 func planRemovalWaiters(ctx context.Context, tx pgx.Tx, previous *workflowstore.Plan, candidate []workflowstore.PlanTask) (removedTaskWaits, error) {
 	if !previous.TaskForm() {
@@ -261,9 +266,11 @@ func planRemovalWaiters(ctx context.Context, tx pgx.Tx, previous *workflowstore.
 	}
 	waiting := make(removedTaskWaits)
 	remember := func(issue string, need workflowstore.TaskNeed) {
+		waiter := waiting[issue]
 		if need.Issue == previous.Issue && slices.Contains(removed, need.TaskKey) &&
-			!slices.ContainsFunc(waiting[issue], func(held workflowstore.TaskNeed) bool { return held.TaskKey == need.TaskKey }) {
-			waiting[issue] = append(waiting[issue], need)
+			!slices.ContainsFunc(waiter.needs, func(held workflowstore.TaskNeed) bool { return held.TaskKey == need.TaskKey }) {
+			waiter.needs = append(waiter.needs, need)
+			waiting[issue] = waiter
 		}
 	}
 	for _, task := range candidate {
@@ -288,7 +295,46 @@ func planRemovalWaiters(ctx context.Context, tx pgx.Tx, previous *workflowstore.
 			}
 		}
 	}
+	for issue, waiter := range waiting {
+		recipient, err := readPlanRemovalNoticeRecipient(ctx, tx, issue)
+		if err != nil {
+			return nil, err
+		}
+		waiter.noticeIssue = recipient.noticeIssue
+		waiting[issue] = waiter
+	}
 	return waiting, nil
+}
+
+type planRemovalNoticeRecipient struct {
+	noticeIssue    string
+	architectIssue string
+	waiterVisible  bool
+}
+
+func readPlanRemovalNoticeRecipient(ctx context.Context, tx pgx.Tx, issue string) (planRemovalNoticeRecipient, error) {
+	recipient := planRemovalNoticeRecipient{noticeIssue: issue, architectIssue: issue}
+	holder, err := readTaskPlanHolder(ctx, tx, issue)
+	if err != nil || !holder.Current || holder.TeamIssue == "" || holder.TeamIssue == issue {
+		return recipient, err
+	}
+	recipient.architectIssue = holder.TeamIssue
+	project, private, err := issueProject(ctx, tx, issue)
+	if err != nil {
+		return recipient, err
+	}
+	teamProject, teamPrivate, err := issueProject(ctx, tx, holder.TeamIssue)
+	if err != nil {
+		return recipient, err
+	}
+	if project == "" || teamProject == "" {
+		return recipient, errReportStale
+	}
+	if project != teamProject && (private || teamPrivate) {
+		recipient.noticeIssue = holder.TeamIssue
+		recipient.waiterVisible = !private
+	}
+	return recipient, nil
 }
 
 func (s *server) queueRemovedPlanTaskNotices(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
@@ -296,9 +342,35 @@ func (s *server) queueRemovedPlanTaskNotices(ctx context.Context, tx pgx.Tx, led
 ) ([]*model.Event, error) {
 	actor := model.Actor{Kind: "system", ID: "task-dependencies"}
 	var events []*model.Event
-	for issue, needs := range waiting {
-		role := legionRoleTokenOf(issue, "architect")
-		for _, need := range needs {
+	for issue, waiter := range waiting {
+		recipient, err := readPlanRemovalNoticeRecipient(ctx, tx, issue)
+		if err != nil {
+			return nil, err
+		}
+		if recipient.noticeIssue != waiter.noticeIssue {
+			return nil, errReportStale
+		}
+		dependencyProject, dependencyPrivate, err := issueProject(ctx, tx, selected.Issue)
+		if err != nil {
+			return nil, err
+		}
+		role := legionRoleTokenOf(recipient.architectIssue, "architect")
+		subject := "This issue"
+		dependencyVisible := dependencyProject != "" && !dependencyPrivate
+		if dependencyPrivate {
+			noticeProject, _, err := issueProject(ctx, tx, recipient.noticeIssue)
+			if err != nil {
+				return nil, err
+			}
+			dependencyVisible = dependencyProject == noticeProject
+		}
+		if recipient.noticeIssue != issue {
+			subject = "Work held by this team"
+			if recipient.waiterVisible {
+				subject = "dispatch://" + issue
+			}
+		}
+		for _, need := range waiter.needs {
 			if selected.TaskByKey(need.TaskKey) != nil {
 				continue
 			}
@@ -309,8 +381,12 @@ func (s *server) queueRemovedPlanTaskNotices(ctx context.Context, tx pgx.Tx, led
 			}) {
 				continue
 			}
-			body := fmt.Sprintf("dispatch://role/%s The selected plan removed %s. This issue still waits for that task's result.", role, need.Reference)
-			created, err := s.queuePlanTaskNotice(ctx, tx, ledger, issue, actor, body, mentionForTarget("role:"+role, "steer"))
+			dependency := "a task it depends on"
+			if dependencyVisible {
+				dependency = need.Reference
+			}
+			body := fmt.Sprintf("dispatch://role/%s The selected plan removed %s. %s still waits for that task's result.", role, dependency, subject)
+			created, err := s.queuePlanTaskNotice(ctx, tx, ledger, recipient.noticeIssue, actor, body, mentionForTarget("role:"+role, "steer"))
 			if err != nil {
 				return nil, err
 			}

@@ -8,13 +8,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var workflowAsksSQL = `
 	select a.id::text, a.kind, a.state, a.author, a.question, a.options, a.multiple, a.answer, a.resolution,
-	       a.approval, coalesce(a.asked_of, i.assignee, p.default_assignee),
+	       a.approval, ` + inboxsql.AskedOfPersonExpression + `,
 	       case when latest.id = a.handed_back_reply_id then 'human' else coalesce(latest.turn, 'human') end,
 	       coalesce(revision.seq, 0), origin.id, origin.seq, origin.created_at, origin.actor,
 	       ` + asks.NodeAnswerColumn("a") + `,
