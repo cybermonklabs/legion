@@ -66,7 +66,26 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 	w.admission.UseTaskAdmission(client.WorkflowSnapshot, w.wakeIssueReconcile)
 	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
 	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
-	w.admission.UseTaskGrantFence(client.CheckIssueAdmission)
+	w.admission.UseTaskGrantFence(func(ctx context.Context, r record.SlotReservation) (int64, error) {
+		check := func() (int64, error) {
+			return client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, r.MoveToActive)
+		}
+		if !r.MoveToActive || r.LocalRevision > r.Revision {
+			return check()
+		}
+		var revision int64
+		err := intake.WriteOwnStatus(ctx, w.pool, w.records, intake.OwnWrite{
+			Asker: record.OwnWriteAsker{Issue: r.Issue, ReadingSeq: r.Revision, Status: "in_progress",
+				Operation: "legion:admission:" + r.ID},
+			RetakesSameWrite: true,
+			Send: func(_ record.OwnWriteAsker, recorded bool) (bool, error) {
+				var err error
+				revision, err = check()
+				return recorded && revision == 0 && err == nil, err
+			},
+		})
+		return revision, err
+	})
 	return nil
 }
 

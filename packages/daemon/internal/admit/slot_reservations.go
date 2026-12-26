@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -20,25 +19,63 @@ func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []reco
 	if a.taskGrantCurrent == nil || len(reservations) == 0 {
 		return ctx, nil
 	}
-	checked := make(map[string]bool, len(reservations))
+	checked := make(map[string]int64, len(reservations))
+	advanced := make(map[string]int64)
+	var changed []string
 	for _, reservation := range reservations {
 		if reservation.Project != a.project {
 			continue
 		}
-		current, err := a.taskGrantCurrent(ctx, reservation.Issue, reservation.Revision)
+		revision, err := a.taskGrantCurrent(ctx, reservation)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx, ctx.Err()
 			}
 			a.log.Warn("could not check the Dispatch revision of a reserved slot", "issue", reservation.Issue, "error", err)
-			if !dispatch.Unlanded(err) {
-				continue
-			}
-			current = false
+			continue
 		}
-		checked[reservation.ID] = current
+		checked[reservation.ID] = revision
+		if reservation.MoveToActive && revision > 0 {
+			advanced[reservation.Issue] = revision
+			changed = append(changed, reservation.Issue)
+		}
+	}
+	if len(changed) != 0 {
+		ctx = a.ReadTaskAdmission(ctx, changed)
+		readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
+		for key, revision := range advanced {
+			read := readings[key]
+			if read.err == nil && read.revision == revision && read.status == "in_progress" && read.canResumeInSlot {
+				read.facts.Eligible = true
+				read.parent = read.boundParent
+				readings[key] = read
+			}
+		}
 	}
 	return context.WithValue(ctx, taskGrantChecksKey{}, checked), nil
+}
+
+func (a *operation) projectCheckedPromotions(ctx context.Context, issues []record.Issue, pending slotReservations) ([]record.Issue, map[string]record.Issue) {
+	checked, _ := ctx.Value(taskGrantChecksKey{}).(map[string]int64)
+	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
+	var moved map[string]record.Issue
+	projected := issues
+	for i, issue := range issues {
+		reservation, held := pending[issue.Key]
+		revision, read := checked[reservation.ID], readings[issue.Key]
+		if !held || !reservation.MoveToActive || revision <= 0 || issue.LastDispatchSeq > revision ||
+			issue.Status != "in_progress" || read.err != nil || read.revision != revision ||
+			read.status != "in_progress" || !read.canResumeInSlot {
+			continue
+		}
+		if moved == nil {
+			moved = make(map[string]record.Issue)
+			projected = slices.Clone(issues)
+		}
+		moved[issue.Key] = issue
+		projected[i].Status = "todo"
+	}
+	return projected, moved
 }
 
 type slotReservations map[string]record.SlotReservation
@@ -76,7 +113,8 @@ func (a *operation) settleSlotReservations(ctx context.Context, tx pgx.Tx) (slot
 	if err != nil {
 		return nil, nil, err
 	}
-	checked, _ := ctx.Value(taskGrantChecksKey{}).(map[string]bool)
+	checked, _ := ctx.Value(taskGrantChecksKey{}).(map[string]int64)
+	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
 	refused := make(map[string]bool)
 	for key, r := range before {
 		if r.Project != a.project {
@@ -86,7 +124,9 @@ func (a *operation) settleSlotReservations(ctx context.Context, tx pgx.Tx) (slot
 			refused[key] = true
 			continue
 		}
-		if current, known := checked[r.ID]; known && !current {
+		revision, known := checked[r.ID]
+		observed := readings[key]
+		if known && (revision == 0 || r.LocalRevision > revision || observed.err == nil && observed.revision > revision) {
 			if err := a.store.ReleaseAdmissionReservation(ctx, tx, r); err != nil {
 				return nil, nil, err
 			}

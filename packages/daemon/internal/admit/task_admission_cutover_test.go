@@ -123,6 +123,77 @@ func TestTaskAdmissionWakesReturningMemberWithoutPositionalStart(t *testing.T) {
 	t.Run("only current runnable work in the same tree can return to a slot", testReturnedSlotAuthority)
 }
 
+func TestAdmissionConsumesTheKeyedStatusAlreadyRecordedByTheMirror(t *testing.T) {
+	const key = "LEGION-905"
+	pool := migratedPool(t)
+	seedWaiting(t, pool, key, "A")
+	seedNoRankRoute(t, pool)
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, `update issues set last_dispatch_seq = 3 where key = $1`, key); err != nil {
+		t.Fatal(err)
+	}
+	admission := quiet(t, 1)
+	view := dispatch.WorkflowSnapshot{Issue: key, Project: testProject, Revision: 3, Status: "todo",
+		Open: true, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true}}
+	admission.UseTaskAdmission(func(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+		return view, nil
+	}, func(string) {})
+	admission.UseTaskGrantFence(func(_ context.Context, r record.SlotReservation) (int64, error) {
+		if !r.MoveToActive || r.Revision != 3 || r.LocalRevision != 4 {
+			t.Fatalf("the mirrored own write changed the saved request: %+v", r)
+		}
+		return 4, nil
+	})
+	pass := func(ctx context.Context) {
+		t.Helper()
+		if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reservations := func() []record.SlotReservation {
+		t.Helper()
+		rows, err := store.ReadOnly(ctx, pool, "read pending admission slots", record.NewStore().SlotReservations)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	pass(admission.ReadTaskAdmission(ctx, []string{key}))
+	before := reservations()
+	if len(before) != 1 {
+		t.Fatalf("pending admission before the checked status = %+v", before)
+	}
+	if _, err := pool.Exec(ctx, `update issues set last_dispatch_seq = 4, status = 'in_progress' where key = $1`, key); err != nil {
+		t.Fatal(err)
+	}
+	view.Status, view.Revision = "in_progress", 4
+	view.Admission = dispatch.WorkflowAdmission{BlockedBy: []string{"LEGION-910"}}
+	read := admission.ReadTaskAdmission(ctx, []string{key})
+	pass(read)
+	pending := reservations()
+	if len(pending) != 1 || pending[0].ID != before[0].ID || holdsSlot(t, pool, key) {
+		t.Fatalf("a mirrored status without its checked receipt changed the reservation or granted its slot: %+v", pending)
+	}
+	checked, err := admission.ReadTaskGrantChecks(read, pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass(checked)
+	pass(checked)
+	assertSlots(t, pool, []record.Slot{before[0].Slot})
+	if rows := reservations(); len(rows) != 0 {
+		t.Fatalf("the same reservation stayed owed after conversion: %+v", rows)
+	}
+	var writes int
+	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2`,
+		key, record.OutboxKindDispatchStatus).Scan(&writes); err != nil || writes != 0 {
+		t.Fatalf("the keyed admission queued %d ordinary status writes: %v", writes, err)
+	}
+}
+
 func TestPendingAdmissionWaitsForTheRankedIssueAndReleasesARefusedCheckout(t *testing.T) {
 	const first, next = "LEGION-900", "LEGION-901"
 	for _, race := range []string{"locked ranked issue", "operator checkout"} {
@@ -132,11 +203,22 @@ func TestPendingAdmissionWaitsForTheRankedIssueAndReleasesARefusedCheckout(t *te
 			seedWaiting(t, pool, next, "B")
 			seedNoRankRoute(t, pool)
 			admission := quiet(t, 1)
+			advanced := make(map[string]bool)
 			admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
-				return dispatch.WorkflowSnapshot{Issue: key, Project: testProject, Revision: 1,
-					Open: true, Labeled: true, Status: "todo", Admission: dispatch.WorkflowAdmission{Eligible: true}}, nil
+				view := dispatch.WorkflowSnapshot{Issue: key, Project: testProject, Revision: 1,
+					Open: true, Labeled: true, Status: "todo", Admission: dispatch.WorkflowAdmission{Eligible: true}}
+				if advanced[key] {
+					view.Revision, view.Status = 2, "in_progress"
+				}
+				return view, nil
 			}, func(string) {})
-			admission.UseTaskGrantFence(func(context.Context, string, int64) (bool, error) { return true, nil })
+			admission.UseTaskGrantFence(func(_ context.Context, reservation record.SlotReservation) (int64, error) {
+				if !reservation.MoveToActive {
+					t.Fatal("the todo reservation did not ask for the checked status")
+				}
+				advanced[reservation.Issue] = true
+				return 2, nil
+			})
 			read := admission.ReadTaskAdmission(t.Context(), []string{first, next})
 			pass := func(ctx context.Context) {
 				t.Helper()
@@ -316,15 +398,18 @@ func testReturnedSlotAuthority(t *testing.T) {
 			admission.UseTaskWaitOwnership(func(_ context.Context, view dispatch.WorkflowSnapshot) (bool, error) {
 				return slices.ContainsFunc(view.TaskWaits(), func(wait report.TaskWait) bool { return wait.EndedAt == nil }), nil
 			})
-			admission.UseTaskGrantFence(func(_ context.Context, key string, revision int64) (bool, error) {
-				if key != member || !pastAdmissionRead {
-					t.Fatalf("the grant fence checked %s before reaching the member’s captured read", key)
+			admission.UseTaskGrantFence(func(_ context.Context, reservation record.SlotReservation) (int64, error) {
+				if reservation.Issue != member || !pastAdmissionRead || reservation.MoveToActive {
+					t.Fatalf("the grant fence checked %+v before reaching the active member’s captured read", reservation)
 				}
 				expected := tc.revision
 				if tc.dispatchChanged {
 					expected++
 				}
-				return revision == expected && !tc.dispatchParked, nil
+				if reservation.Revision != expected || tc.dispatchParked {
+					return 0, nil
+				}
+				return reservation.Revision, nil
 			})
 			ctx := admission.ReadTaskAdmission(t.Context(), []string{root, member})
 			pastAdmissionRead = true

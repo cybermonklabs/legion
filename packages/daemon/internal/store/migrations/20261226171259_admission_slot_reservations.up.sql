@@ -20,6 +20,7 @@ create table admission_slot_reservations (
     tree text not null,
     generation bigint not null,
     dispatch_revision bigint not null,
+    move_to_active boolean not null default false,
     slot_index integer not null unique check (slot_index >= 0),
     reserved_at timestamptz not null
 );

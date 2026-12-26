@@ -368,29 +368,40 @@ func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key str
 	return answered, nil
 }
 
-// CheckIssueAdmission asks Dispatch to verify the issue and its dependencies without changing a field.
-func (c *HTTPClient) CheckIssueAdmission(ctx context.Context, key string, revision int64) (bool, error) {
+// CheckIssueAdmission checks or advances an issue once under the saved reservation key.
+func (c *HTTPClient) CheckIssueAdmission(ctx context.Context, key string, revision int64, reservation string, moveToActive bool) (int64, error) {
+	status := ""
+	if moveToActive {
+		status = "in_progress"
+	}
 	var response struct {
 		issueResponse
 		AdmissionChecked bool `json:"admission_checked"`
 	}
-	err := c.request(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(key), struct {
-		ExpectedSequence int64 `json:"expected_sequence"`
-		CheckAdmission   bool  `json:"check_admission"`
-		Actor            actor `json:"actor"`
-	}{revision, true, c.actor(key)}, &response)
-	var refusal *Error
-	if Missing(err) || errors.As(err, &refusal) && refusal.Code == "ISSUE_CHANGED" {
-		return false, nil
+	err := c.requestKeyed(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(key), "legion:admission:"+reservation, struct {
+		ExpectedSequence int64  `json:"expected_sequence"`
+		CheckAdmission   bool   `json:"check_admission"`
+		Status           string `json:"status,omitempty"`
+		Actor            actor  `json:"actor"`
+	}{revision, true, status, c.actor(key)}, &response)
+	if VerdictOf(err) == Refused {
+		return 0, nil
 	}
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	if !response.AdmissionChecked {
-		return false, fmt.Errorf("Dispatch did not confirm admission for %s", key)
+		return 0, fmt.Errorf("Dispatch did not confirm admission for %s", key)
 	}
 	issue := response.issue()
-	return issue.Key == key && issue.LastSeq == revision && issue.HandedOver, nil
+	standing := issue.LastSeq == revision
+	if moveToActive {
+		standing = issue.LastSeq > revision && issue.Status == status
+	}
+	if issue.Key != key || !issue.HandedOver || !standing {
+		return 0, fmt.Errorf("Dispatch admission for %s answered %s at revision %d with status %q", key, issue.Key, issue.LastSeq, issue.Status)
+	}
+	return issue.LastSeq, nil
 }
 
 func (c *HTTPClient) ReleaseClaim(ctx context.Context, key string) error {

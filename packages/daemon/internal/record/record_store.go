@@ -614,7 +614,7 @@ type Store interface {
 	PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error
 	ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error
 	SlotReservations(ctx context.Context, tx pgx.Tx) ([]SlotReservation, error)
-	ReserveAdmissionSlot(ctx context.Context, tx pgx.Tx, issue Issue, slot Slot, revision int64) (SlotReservation, error)
+	ReserveAdmissionSlot(ctx context.Context, tx pgx.Tx, issue Issue, slot Slot, revision int64, moveToActive bool) (SlotReservation, error)
 	ReleaseAdmissionReservation(ctx context.Context, tx pgx.Tx, reservation SlotReservation) error
 	ReleaseStaleAdmissionReservations(ctx context.Context, tx pgx.Tx, project string) error
 
