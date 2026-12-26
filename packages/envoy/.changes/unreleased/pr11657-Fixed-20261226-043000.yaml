@@ -8,6 +8,9 @@ body: |-
   without permitting direct, aliased or helper bypasses of another read's owner. Its source graph
   preserves separate initializers, inherited constants and repeated statement-field references.
   The stored pull-request commit-pair query and its single-statement execution are unchanged.
+  The mark-all statement-bound proof reads the completion of the lock statement its batch sends,
+  and the main-compatibility read checks each field an answer always writes, including the ones
+  an embedded shape contributes. Neither changes a timeout, a statement or an answer.
 time: 2026-12-26T04:30:00Z
 custom:
   Issue: pr11657
