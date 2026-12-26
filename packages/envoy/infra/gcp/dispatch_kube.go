@@ -597,85 +597,92 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appPeers[i] = podPeer(app)
 	}
 
-	if args.MergeWindowImage != "" {
-		mergeWindowName := dispatchMergeWindowName(s)
-		if _, err := deployment(mergeWindowName, 1, dispatchDefaultMaxSurge, false, 0, dispatchPodAnnotations(0, nil), dispatchMergeWindowPod(args.MergeWindowImage), false); err != nil {
-			return dispatchAccountUIDs{}, err
-		}
-		if _, err := service(mergeWindowName, dispatchMergeWindowPort); err != nil {
-			return dispatchAccountUIDs{}, err
-		}
-		if err := policy(mergeWindowName, networkingv1.NetworkPolicyIngressRuleArray{ingressFrom(dispatchMergeWindowPort, appPeers)}); err != nil {
-			return dispatchAccountUIDs{}, err
-		}
-	}
-
-	if _, err := corev1.NewServiceAccount(ctx, s.hostname+"-"+dispatchMergeBotRunnerAccount, &corev1.ServiceAccountArgs{
-		Metadata:                     googleAccountMeta(metadata(dispatchMergeBotRunnerAccount), args.MergeBotRunnerGoogleServiceAccount),
-		AutomountServiceAccountToken: pulumi.Bool(false),
-	}, child...); err != nil {
-		return dispatchAccountUIDs{}, err
-	}
-
-	var frontDoorResources []pulumi.Resource
-	if s.frontDoor {
-		var checksums map[string]*corev1.Secret
-		if args.TailnetIdentity == nil {
-			authKeyName := s.hostname + tailnetAuthKeySuffix
-			authKeySecret, err := corev1.NewSecret(ctx, authKeyName, &corev1.SecretArgs{Metadata: metadata(authKeyName), StringData: pulumi.StringMap{"TS_AUTHKEY": refuseDispatchSeedInSecret(args.TailnetAuthKey, dispatch, "tailnetAuthKey")}}, child...)
-			if err != nil {
-				return dispatchAccountUIDs{}, err
-			}
-			checksums = map[string]*corev1.Secret{authKeyName: authKeySecret}
-		}
-		tailscaleService, err := newDispatchTailscaleService(ctx, comp, s, database.waitFor)
-		if err != nil {
-			return dispatchAccountUIDs{}, err
-		}
-		frontDoorPod, frontDoorOpts, err := newDispatchFrontDoor(ctx, s, tailscaleService, database.waitFor, args.TailnetIdentity, metadata, child)
-		if err != nil {
-			return dispatchAccountUIDs{}, err
-		}
-		tailnet, err := deployment(tailnetName, s.frontDoorReplicas, dispatchDefaultMaxSurge, false, s.disruption.frontDoorPDBMinAvailable,
-			dispatchPodAnnotations(s.disruption.frontDoorPDBMinAvailable, checksums), frontDoorPod, false, frontDoorOpts...)
-		if err != nil {
-			return dispatchAccountUIDs{}, err
-		}
-		frontDoorIngress := networkingv1.NetworkPolicyIngressRuleArray{}
-		if !s.natsInCluster {
-			socks5Service, err := service(tailnetName, dispatchSOCKS5Port)
-			if err != nil {
-				return dispatchAccountUIDs{}, err
-			}
-			frontDoorResources = []pulumi.Resource{tailnet, socks5Service}
-			frontDoorIngress = append(frontDoorIngress, ingressFrom(dispatchSOCKS5Port, append(appPeers, podPeer(listenerName))))
-		}
-		if err := policy(tailnetName, frontDoorIngress); err != nil {
-			return dispatchAccountUIDs{}, err
-		}
-	}
-	frontDoor := pulumi.DependsOn(frontDoorResources)
-	listenerGrants := pulumi.DependsOn(nats.listenerGrants)
-
 	natsMount := natsCredentialMount(nats.volume)
-	listenerContainer := corev1.ContainerArgs{
-		Name: pulumi.String("envoy-listener"), Image: pulumi.String(s.images.envoy), Resources: resources("500m", "512Mi"), Env: listenerEnv, VolumeMounts: corev1.VolumeMountArray{natsMount},
-		Lifecycle: sleepPreStop(5), StartupProbe: answersProbe(core.DefaultListenerPort, 5, 60), LivenessProbe: answersProbe(core.DefaultListenerPort, 10, 3), ReadinessProbe: readyProbe(core.DefaultListenerPort, 5, 6, 2),
+	registerCompanions := func(after ...pulumi.ResourceOption) error {
+		if args.MergeWindowImage != "" {
+			mergeWindowName := dispatchMergeWindowName(s)
+			if _, err := deployment(mergeWindowName, 1, dispatchDefaultMaxSurge, false, 0, dispatchPodAnnotations(0, nil), dispatchMergeWindowPod(args.MergeWindowImage), false, after...); err != nil {
+				return err
+			}
+			if _, err := service(mergeWindowName, dispatchMergeWindowPort); err != nil {
+				return err
+			}
+			if err := policy(mergeWindowName, networkingv1.NetworkPolicyIngressRuleArray{ingressFrom(dispatchMergeWindowPort, appPeers)}); err != nil {
+				return err
+			}
+		}
+
+		if _, err := corev1.NewServiceAccount(ctx, s.hostname+"-"+dispatchMergeBotRunnerAccount, &corev1.ServiceAccountArgs{
+			Metadata:                     googleAccountMeta(metadata(dispatchMergeBotRunnerAccount), args.MergeBotRunnerGoogleServiceAccount),
+			AutomountServiceAccountToken: pulumi.Bool(false),
+		}, child...); err != nil {
+			return err
+		}
+
+		var frontDoorResources []pulumi.Resource
+		if s.frontDoor {
+			var checksums map[string]*corev1.Secret
+			if args.TailnetIdentity == nil {
+				authKeyName := s.hostname + tailnetAuthKeySuffix
+				authKeySecret, err := corev1.NewSecret(ctx, authKeyName, &corev1.SecretArgs{Metadata: metadata(authKeyName), StringData: pulumi.StringMap{"TS_AUTHKEY": refuseDispatchSeedInSecret(args.TailnetAuthKey, dispatch, "tailnetAuthKey")}}, child...)
+				if err != nil {
+					return err
+				}
+				checksums = map[string]*corev1.Secret{authKeyName: authKeySecret}
+			}
+			tailscaleService, err := newDispatchTailscaleService(ctx, comp, s, database.waitFor)
+			if err != nil {
+				return err
+			}
+			frontDoorPod, frontDoorOpts, err := newDispatchFrontDoor(ctx, s, tailscaleService, database.waitFor, args.TailnetIdentity, metadata, child)
+			if err != nil {
+				return err
+			}
+			tailnet, err := deployment(tailnetName, s.frontDoorReplicas, dispatchDefaultMaxSurge, false, s.disruption.frontDoorPDBMinAvailable,
+				dispatchPodAnnotations(s.disruption.frontDoorPDBMinAvailable, checksums), frontDoorPod, false, append(frontDoorOpts, after...)...)
+			if err != nil {
+				return err
+			}
+			frontDoorIngress := networkingv1.NetworkPolicyIngressRuleArray{}
+			if !s.natsInCluster {
+				socks5Service, err := service(tailnetName, dispatchSOCKS5Port)
+				if err != nil {
+					return err
+				}
+				frontDoorResources = []pulumi.Resource{tailnet, socks5Service}
+				frontDoorIngress = append(frontDoorIngress, ingressFrom(dispatchSOCKS5Port, append(appPeers, podPeer(listenerName))))
+			}
+			if err := policy(tailnetName, frontDoorIngress); err != nil {
+				return err
+			}
+		}
+		frontDoor := pulumi.DependsOn(frontDoorResources)
+		listenerGrants := pulumi.DependsOn(nats.listenerGrants)
+
+		listenerContainer := corev1.ContainerArgs{
+			Name: pulumi.String("envoy-listener"), Image: pulumi.String(s.images.envoy), Resources: resources("500m", "512Mi"), Env: listenerEnv, VolumeMounts: corev1.VolumeMountArray{natsMount},
+			Lifecycle: sleepPreStop(5), StartupProbe: answersProbe(core.DefaultListenerPort, 5, 60), LivenessProbe: answersProbe(core.DefaultListenerPort, 10, 3), ReadinessProbe: readyProbe(core.DefaultListenerPort, 5, 6, 2),
+		}
+		listenerPod := corev1.PodSpecArgs{
+			ServiceAccountName: pulumi.String(listenerName), TerminationGracePeriodSeconds: pulumi.Int(40), EnableServiceLinks: pulumi.Bool(false),
+			Containers: corev1.ContainerArray{listenerContainer},
+			Volumes:    corev1.VolumeArray{nats.volume},
+		}
+		if nats.seeded {
+			listenerPod.InitContainers = corev1.ContainerArray{seedStatContainer(listenerContainer, natsMount)}
+		}
+		listenerAnnotations := dispatchPodAnnotations(s.disruption.listenerPDBMinAvailable, map[string]*corev1.Secret{listenerName: listenerSecret})
+		if _, err := deployment(listenerName, s.listenerReplicas, dispatchDefaultMaxSurge, false, s.disruption.listenerPDBMinAvailable, listenerAnnotations, listenerPod, true, append([]pulumi.ResourceOption{frontDoor, listenerGrants}, after...)...); err != nil {
+			return err
+		}
+		_, err := service(listenerName, core.DefaultListenerPort)
+		return err
 	}
-	listenerPod := corev1.PodSpecArgs{
-		ServiceAccountName: pulumi.String(listenerName), TerminationGracePeriodSeconds: pulumi.Int(40), EnableServiceLinks: pulumi.Bool(false),
-		Containers: corev1.ContainerArray{listenerContainer},
-		Volumes:    corev1.VolumeArray{nats.volume},
-	}
-	if nats.seeded {
-		listenerPod.InitContainers = corev1.ContainerArray{seedStatContainer(listenerContainer, natsMount)}
-	}
-	listenerAnnotations := dispatchPodAnnotations(s.disruption.listenerPDBMinAvailable, map[string]*corev1.Secret{listenerName: listenerSecret})
-	if _, err := deployment(listenerName, s.listenerReplicas, dispatchDefaultMaxSurge, false, s.disruption.listenerPDBMinAvailable, listenerAnnotations, listenerPod, true, frontDoor, listenerGrants); err != nil {
-		return dispatchAccountUIDs{}, err
-	}
-	if _, err := service(listenerName, core.DefaultListenerPort); err != nil {
-		return dispatchAccountUIDs{}, err
+	companionsWaitForJob := len(s.roles) > 0 && s.migrateStep
+	if !companionsWaitForJob {
+		if err := registerCompanions(); err != nil {
+			return dispatchAccountUIDs{}, err
+		}
 	}
 
 	appEnv := corev1.EnvVarArray{valueEnv("HOME", "/home/envoy"), secretEnv("DATABASE_URL", dispatchSecretName, "DATABASE_URL")}
@@ -949,7 +956,13 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
-		appOpts = append(appOpts, pulumi.DependsOn([]pulumi.Resource{job}))
+		jobDone := pulumi.DependsOn([]pulumi.Resource{job})
+		appOpts = append(appOpts, jobDone)
+		if companionsWaitForJob {
+			if err := registerCompanions(jobDone); err != nil {
+				return dispatchAccountUIDs{}, err
+			}
+		}
 	}
 
 	appPreStop := sleepPreStop(s.preStopSeconds)

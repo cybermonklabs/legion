@@ -113,12 +113,13 @@ timeout) gates `envoy-dispatch`'s start, and its liveness probe (`/liveness`, ev
 restarts a hung proxy rather than leaving the pod unready for ever. The kubelet probes from the
 pod's own node, which the app's NetworkPolicy does not fence, and no other pod reaches port 9801.
 
-With `migrateStep` on, the app Deployment, or with `roles` every entry's Deployment, waits for the Job to complete.
+With `migrateStep` on, the app Deployment waits for the Job to complete.
+With `roles` too, every Deployment of the component waits for it: each entry's, the merge-window worker's, the front door's and the listener's.
 The Job shares the app's environment, image, secret checksums, volumes and service account; with `roles`, those of the entry that runs `api`.
 It has no app probes or pre-stop hook, and the native proxy sidecar shuts down after `migrate` exits.
 Any change to the shared part of the pod template replaces the Job; an unchanged apply does not run it again.
 The Job's deadline is `migrateDeadlineSeconds`, 30 minutes by default, and its backoff limit is two.
-If it fails, Pulumi updates no app Deployment and replaces the failed Job on the next apply.
+If it fails, Pulumi updates no app Deployment, or with `roles` no Deployment of the component, and replaces the failed Job on the next apply.
 
 The front door's `tailscale` container's liveness probe runs
 `tailscale --socket=<socket> version --daemon`, which asks tailscaled's LocalAPI for its status,
@@ -156,6 +157,7 @@ A consumer's apply job must budget for those waits: its deadline must exceed the
 `migrateStep` the migrate Job's wait too, plus the job's Preview, its other work and the reserves
 it keeps after the apply.
 With `roles`, the Deployment of the entry that runs `api` waits for each other entry's Deployment, so its rollout wait starts only once theirs end: the deadline must cover the other entries' wait and then the `api` entry's, two of these waits in turn, after the migrate Job's with `migrateStep`.
+With `roles` and `migrateStep`, the front door's rollout starts after the Job too, and the listener's after the front door's where NATS is outside the cluster: that chain runs beside the entries', so the deadline must cover the longer of the two.
 Nothing bounds the rest of an apply, so a job with a finite deadline can still stop Pulumi in the middle of another operation and leave the stack's lock held.
 
 With `migrateStep` off, the app readiness probe is `curl -fsS` of `/healthz` every 10 seconds,
