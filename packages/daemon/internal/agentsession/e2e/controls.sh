@@ -14,6 +14,7 @@ declare -A runs=(
 	[driver-ignores-record]='^TestExecutorReconcile$/^(run|split)$/^a_running_tool_is_attached$'
 	[driver-keeps-history]='^TestDriverMemoryTurns(Run|Split)$'
 	[driver-loads-whole-history]='^TestDriverMemoryCheckpointHistory(Run|Split)$'
+	[driver-cost-grows-with-history]='^TestStepOverheadDeep(Run|Split)$'
 	[driver-reads-whole-log]='^(TestDriverMemoryA10|TestStepOverheadDeep(Run|Split))$'
 	[executor-cost-grows-with-history]='^TestStepOverheadDeep(Run|Split)$'
 	[executor-ignores-lost-records]='^TestAnExecutorThatIsGoneEndsItsCalls$/^records_removed_while_running$'
@@ -33,34 +34,119 @@ declare -A runs=(
 	[treat-all-images-as-wide]='^TestAcceptedInputsStaySendable$/^(run|split)$/^Anthropic_small_images_past_twenty$'
 	[unbound-summary-transcript]='^TestAcceptedInputsStaySendable$/^(run|split)$/^summary_bounds_the_covered_transcript$'
 )
-declare -A messages=(
-	[accept-ineffective-shake]='want soft, after a shake that left the request too large'
-	[accept-unshrinking-shake]='less than its minimum'
-	[accept-oversized-prompt]='want prompt_too_large|refused prompt committed|Code:context_overflow'
-	[authenticate-first-caller]="the peer must not read the owner's session"
-	[driver-ignores-gone-executors]='the call never ended'
-	[driver-ignores-record]="want the tool's own result"
-	[driver-keeps-history]='an idle session must cost it nothing'
-	[driver-loads-whole-history]="a held turn's memory must not grow with the history behind its checkpoint|200MiB: resume must read only from the newest checkpoint|resume read an event from before the newest checkpoint"
-	[driver-reads-whole-log]='must not grow with the history|a step must read no more as the history grows'
-	[executor-cost-grows-with-history]="a step's executor cost must not grow with the history"
-	[executor-ignores-lost-records]='the executor kept running without its records'
-	[fail-when-no-compaction-fits]='prompt 2 ended context_overflow|found 1 checkpoints, want the opening and a compacted window'
-	[ignore-anthropic-many-image-limit]='image 21 ended|Code:provider_error|an image exceeds 3000 pixels in a many-image request'
-	[ignore-fallback-image-tokens]='provider rejected an oversized request on image-window'
-	[ignore-provider-image-budgets]='third request had 101 images|large image 4 ended provider_error|provider request byte limit exceeded'
-	[ignore-route-image-limits]='model received 2 images, want 0|model received 2 images, want 1|Code:provider_error'
-	[ignore-summary-output-tokens]='provider rejected an oversized request on small-window'
-	[ignore-summary-size]='provider rejected an oversized request on small-window'
-	[ignore-tool-tokens]='provider rejected an oversized request on tool-narrow|provider rejected an oversized request on tool-compaction'
-	[log-permits-every-actor]="the peer must not read the owner's session"
-	[loader-reads-and-discards-older]='resume read an event from before the newest checkpoint'
-	[measure-tail-by-index]='the metering-gap request went to "small", want big'
-	[shallow-step-prefix]='step window resumed at the wrong depth'
-	[stop-at-ineffective-shake]='prompt 2 ended context_overflow|no soft checkpoint kept the session sendable'
-	[treat-all-images-as-wide]='the 21st small-image request carried 20 images'
-	[unbound-summary-transcript]='prompt 2 ended context_overflow|no model wrote the summary: context_overflow'
-)
+witness() {
+	local test=$1
+	shift
+	for message; do
+		printf '%s\t%s\n' "$test" "$message"
+	done
+}
+
+both_layouts() {
+	local test=$1 layout
+	shift
+	for layout in run split; do
+		witness "${test//%/$layout}" "$@"
+	done
+}
+
+sendable() {
+	local test=$1
+	shift
+	both_layouts "TestAcceptedInputsStaySendable/%/$test" "$@"
+}
+
+sendable_with_rig_evidence() {
+	local layout
+	for layout in run split; do
+		local rig="TestAcceptedInputsStaySendable/$layout"
+		printf '%s\t%s\t%s\t%s\n' "$rig/$1" "$2" "$3" "$rig"
+	done
+}
+
+witnesses() {
+	local layout test size
+	case "$1" in
+		accept-ineffective-shake)
+			witness TestAShakeThatLeavesTheRequestTooLargeFallsThrough 'want soft, after a shake that left the request too large' ;;
+		accept-unshrinking-shake)
+			witness TestAnAutomaticCompactionShrinksTheRequestOrWritesNothing 'less than its minimum' ;;
+		accept-oversized-prompt)
+			sendable unshrinkable_text 'want prompt_too_large' 'refused prompt committed' 'Code:context_overflow' ;;
+		authenticate-first-caller|log-permits-every-actor)
+			both_layouts TestActorsAcceptance/% "the peer must not read the owner's session" ;;
+		driver-ignores-gone-executors)
+			for test in restarted_without_records replaced_by_a_new_id; do
+				witness "TestAnExecutorThatIsGoneEndsItsCalls/$test" 'the call never ended'
+			done ;;
+		driver-ignores-record)
+			both_layouts TestExecutorReconcile/%/a_running_tool_is_attached "want the tool's own result" ;;
+		driver-keeps-history)
+			for layout in Run Split; do
+				witness "TestDriverMemoryTurns$layout" 'an idle session must cost it nothing'
+			done ;;
+		driver-loads-whole-history)
+			for layout in Run Split; do
+				test="TestDriverMemoryCheckpointHistory$layout"
+				witness "$test/memory/200MiB" "a held turn's memory must not grow with the history behind its checkpoint"
+				witness "$test/resume_bytes/200MiB" '200MiB: resume must read only from the newest checkpoint' \
+					'resume read an event from before the newest checkpoint'
+			done ;;
+		driver-cost-grows-with-history|driver-reads-whole-log|executor-cost-grows-with-history)
+			case "$1" in
+				driver-cost-grows-with-history) local diagnostic='a step must cost no more as the history grows' ;;
+				driver-reads-whole-log)
+					both_layouts TestDriverMemoryA10/% 'the bytes a resume reads must not grow with the history'
+					local diagnostic='a step must read no more as the history grows' ;;
+				executor-cost-grows-with-history) local diagnostic="a step's executor cost must not grow with the history" ;;
+			esac
+			for layout in Run Split; do
+				witness "TestStepOverheadDeep$layout" "$diagnostic"
+			done ;;
+		executor-ignores-lost-records)
+			witness TestAnExecutorThatIsGoneEndsItsCalls/records_removed_while_running 'the executor kept running without its records' ;;
+		fail-when-no-compaction-fits)
+			sendable no_compaction_fits_the_first_route 'prompt 2 ended context_overflow' 'found 1 checkpoints, want the opening and a compacted window' ;;
+		ignore-anthropic-many-image-limit)
+			sendable Anthropic_many-image_history 'image 21 ended' 'Code:provider_error'
+			sendable_with_rig_evidence Anthropic_many-image_history 'image 21 ended' 'an image exceeds 3000 pixels in a many-image request' ;;
+		ignore-fallback-image-tokens)
+			sendable fallback_uses_its_own_image_token_cost 'provider rejected an oversized request on image-window' ;;
+		ignore-provider-image-budgets)
+			sendable provider_image_count_across_turns 'third request had 101 images'
+			for layout in run split; do
+				printf '%s\t%s\t%s\n' "TestAcceptedInputsStaySendable/$layout/provider_request_bytes_across_turns" \
+					'large image 4 ended provider_error' 'provider request byte limit exceeded'
+			done ;;
+		ignore-route-image-limits)
+			sendable plain 'model received 2 images, want 0' 'Code:provider_error'
+			sendable limited 'model received 2 images, want 1' 'Code:provider_error' ;;
+		ignore-summary-output-tokens)
+			sendable summary_leaves_room_for_output 'provider rejected an oversized request on small-window' ;;
+		ignore-summary-size)
+			sendable summary_fits_the_larger_fallback 'provider rejected an oversized request on small-window' ;;
+		ignore-tool-tokens)
+			sendable tools_count_toward_the_model_window 'provider rejected an oversized request on tool-narrow'
+			sendable tools_count_toward_compaction 'provider rejected an oversized request on tool-compaction' ;;
+		loader-reads-and-discards-older)
+			for layout in Run Split; do
+				for size in 20 50 200; do
+					witness "TestDriverMemoryCheckpointHistory$layout/resume_bytes/${size}MiB" 'resume read an event from before the newest checkpoint'
+				done
+			done ;;
+		measure-tail-by-index)
+			witness TestMeteredSizeCountsInputCommittedDuringTheCall 'the metering-gap request went to "small", want big' ;;
+		shallow-step-prefix)
+			witness TestStepOverheadLong999Run 'step window resumed at the wrong depth' ;;
+		stop-at-ineffective-shake)
+			sendable shake_leaves_the_request_too_large 'prompt 2 ended context_overflow' 'no soft checkpoint kept the session sendable' ;;
+		treat-all-images-as-wide)
+			sendable Anthropic_small_images_past_twenty 'the 21st small-image request carried 20 images' ;;
+		unbound-summary-transcript)
+			sendable_with_rig_evidence summary_bounds_the_covered_transcript 'prompt 2 ended context_overflow' 'no model wrote the summary: context_overflow' ;;
+		*) return 1 ;;
+	esac
+}
 
 controls=("$@")
 if [ "${#controls[@]}" -eq 0 ]; then
@@ -73,7 +159,7 @@ failed=0
 for control in "${controls[@]}"; do
 	patch=$here/controls/$control.patch
 	run=${runs[$control]:?"control $control names no tests to run"}
-	IFS='|' read -ra wanted <<<"${messages[$control]}"
+	wanted=$(witnesses "$control")
 	work=$(mktemp -d "${TMPDIR:-/tmp}/harness-control.XXXXXX")
 	replace=()
 	while IFS= read -r file; do
@@ -111,47 +197,15 @@ for control in "${controls[@]}"; do
 	case "$control" in
 		driver-loads-whole-history|loader-reads-and-discards-older|shallow-step-prefix) test_args=(-overlay "$work/overlay.json" .) ;;
 	esac
-	if [ "$control" = driver-loads-whole-history ]; then
-		status=0
-		(cd "$test_dir" && LEGION_HARNESS_E2E_HARNESS=$harness \
-			LEGION_HARNESS_E2E_TOOLWRAP=$toolwrap \
-			go test -json -count=1 -timeout 120m -run "$run" "${test_args[@]}") >"$work/test.log" 2>&1 || status=$?
-		if [ "$status" -ne 1 ] || ! jq -es --arg memory "${wanted[0]}" --arg bytes "${wanted[1]}" --arg floor "${wanted[2]}" '
-			def failed($case): any(.[]; .Test == $case and .Action == "fail");
-			def output($case): [.[] | select(.Test == $case and .Action == "output") | .Output] | join("");
-			. as $events | all(["Run", "Split"][]; ("TestDriverMemoryCheckpointHistory" + .) as $test |
-				$events | ($test + "/memory/200MiB") as $held | ($test + "/resume_bytes/200MiB") as $resume |
-				failed($held) and (output($held) | contains($memory)) and
-				failed($resume) and (output($resume) | contains($bytes) and contains($floor)))
-		' "$work/test.log"; then
-			echo "control $control: FAILED: did not catch 200 MiB held-turn and read growth in both modes ($work/test.log)"
-			failed=1
-			continue
-		fi
-		echo "control $control: caught 200 MiB held-turn and read growth in run and split ($work/test.log)"
-		jq -r --arg memory "${wanted[0]}" --arg bytes "${wanted[1]}" --arg floor "${wanted[2]}" \
-			'select(.Action == "output" and (.Test // "" | endswith("/200MiB")) and
-				(.Output | contains($memory) or contains($bytes) or contains($floor))) | .Test + ": " + .Output' "$work/test.log"
-		continue
-	fi
-	if (cd "$test_dir" && LEGION_HARNESS_E2E_HARNESS=$harness \
-		LEGION_HARNESS_E2E_TOOLWRAP=$toolwrap go test -count=1 -timeout 120m -run "$run" "${test_args[@]}") >"$work/test.log" 2>&1; then
-		echo "control $control: FAILED: $run passed against the mutant ($work/test.log)"
+	if LEGION_HARNESS_E2E_HARNESS=$harness LEGION_HARNESS_E2E_TOOLWRAP=$toolwrap \
+		bash "$root/bazel/control_run.sh" "$control" '' "$wanted" \
+			go -C "$test_dir" test -v -count=1 -timeout 120m -run "$run" "${test_args[@]}" -args \
+			>"$work/test.log" 2>&1; then
+		echo "control $control: $run failed against the mutant, as it must ($work/test.log)"
+	else
+		echo "control $control: FAILED: $run did not prove the planted fault ($work/test.log)"
 		failed=1
-		continue
 	fi
-	missing=()
-	for message in "${wanted[@]}"; do
-		grep -qF -- "$message" "$work/test.log" || missing+=("$message")
-	done
-	if [ "${#missing[@]}" -gt 0 ]; then
-		echo "control $control: FAILED: $run failed against the mutant, but without: ${missing[*]} ($work/test.log)"
-		failed=1
-		continue
-	fi
-	echo "control $control: $run failed against the mutant, as it must ($work/test.log):"
-	for message in "${wanted[@]}"; do
-		grep -F -- "$message" "$work/test.log"
-	done
+	grep -F -- "control $control:" "$work/test.log"
 done
 exit "$failed"
