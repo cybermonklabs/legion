@@ -679,12 +679,15 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	}
 	if answer.workflowsUnread {
 		c.failed++
+		if head.stamped {
+			r.leaveUnread(ctx, head)
+		}
 		if clearRefused {
 			r.headRetryNextPass(head)
 		} else {
 			r.headWorkflowFailed(head, r.clock())
 		}
-		r.leftUnstamped(ctx, writer, head, false)
+		r.leftUnstamped(ctx, writer, head, true)
 		return nil
 	}
 	last, carried, ok := r.carriesHead(writer, pull.owner, pull.repo, number, head, c)

@@ -652,3 +652,54 @@ func testRequestedWorkflowListingFailure(t *testing.T, via bool) {
 		}
 	}
 }
+
+func TestAFailedWorkflowListingAdvancesTheRecordsExpiry(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.besideAListenerThatMarksRecords()
+	advance := h.clockAt(h.ciClock.Now())
+	pull := head(68)
+	h.listHeads(pull)
+	h.post("check_run", webhookFor("check_run", actionsRun(pull, 1, "ci-ok"), pull.number), "expiry-wf-1")
+	h.pass()
+	if row := h.ciRow(gitHubRepository, pull.number); row.read != pull.sha || !row.expiresWithin(55*time.Minute, 65*time.Minute) {
+		t.Fatalf("precondition: head is %+v, want it stamped with a finite expiry", row)
+	}
+	h.expireRecord(gitHubRepository, pull.number, pull.sha)
+	h.askWholeRead(pull)
+	h.github.setCheckRuns(gitHubRepository, pull.sha, actionsRun(pull, 2, "ci-ok"))
+	h.github.answerStatus(workflowRunsPath, http.StatusForbidden)
+
+	h.pass()
+
+	if row := h.ciRow(gitHubRepository, pull.number); row.read != "" || !row.expiresWithin(55*time.Minute, 65*time.Minute) {
+		t.Fatalf("after successful partial writes, head is %+v, want it unread with the recreated record's expiry", row)
+	}
+	if asked := h.wholeReadAsked(pull); asked != pull.sha {
+		t.Fatalf("the failed workflow listing cleared the whole-read request: %q", asked)
+	}
+
+	probes := h.probeWrites()
+	before := h.github.count()
+	advance(Interval)
+	h.pass()
+
+	if looked := probes.looked()[probeKey(gitHubRepository, pull.number, pull.sha)]; looked != 0 {
+		t.Fatalf("checkExpired probed the waiting head %d times, want none", looked)
+	}
+	if asked := h.github.sincePath(before, runsOf(pull)); len(asked) != 0 {
+		t.Fatalf("the pass read the head %d times inside its workflow wait", len(asked))
+	}
+
+	h.github.answerStatus(workflowRunsPath, 0)
+	h.github.setWorkflowRuns(gitHubRepository, pull.sha, ciRun())
+	advance(10 * time.Minute)
+	h.pass()
+
+	if asked := h.wholeReadAsked(pull); asked != "" {
+		t.Fatalf("the successful retry left the whole-read request pending: %q", asked)
+	}
+	if record := h.recordOf(pull, pull.number); record == nil || !record.SuiteFacts["900"].Known() {
+		t.Fatalf("the successful retry did not record workflow facts: %+v", record)
+	}
+}

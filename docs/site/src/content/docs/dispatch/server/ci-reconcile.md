@@ -181,7 +181,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Such a head is counted in `heads_waiting` and named by no line of its own, and the pass line reads `listener_marks=false`.
   The pass goes back beside a listener that marks records at the first pass after a webhook writes a mark, and each head its marked record carries is stamped again with no GitHub read.
   A pass whose bucket holds no mark written in the last hour goes back to the release before: after a rollback of the listener below #6376, an hour after that listener's last webhook write, and after an hour in which no webhook wrote a mark, at the round's cost.
-  The pass remembers a head it read beside the release before for 6 hours after its read (`UnrecordedRetryMax`), longer than a round takes, so the round's order outlives a round of more than an hour.
+  The pass remembers a head it read beside the release before for at least 6 hours after its read (`UnrecordedRetryMax`), longer than a round takes, so the round's order outlives a round of more than an hour.
+  A failed workflow listing also keeps that history through its retry deadline and the following hour (`verifyForget`).
 
 - **A head whose record expired.**
   The CI bucket keeps a record for its `MaxAge` after the record's latest put, and a state the check states settler computed from a record that has gone no longer stands ([Background loops](/legion/dispatch/server/background-loops/)).

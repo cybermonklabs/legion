@@ -4,7 +4,9 @@ body: |-
   check-run, suite and status observations already read. Both listener modes retry after
   10 minutes, doubling the wait up to 6 hours, without giving up a head for a workflow-only
   permission refusal or page limit. Guarded stopped-head recovery and its refused-clear retry
-  take precedence. Verify requests keep their existing completion rules.
+  take precedence. The older-listener round keeps its six-hour history floor and retains capped
+  workflow waits through their retry deadline and forgetting grace. Verify requests keep their
+  existing completion rules.
 time: 2026-12-26T11:45:00Z
 custom:
     Issue: INFRA-7388

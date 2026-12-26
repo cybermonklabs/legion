@@ -85,8 +85,14 @@ func (r *Reconciler) waitingHeads(now time.Time, marks bool) pendingHeads {
 			continue
 		}
 		due := wait.dueAt(marks)
-		if ((marks || wait.workflowFailures > 0) && now.Sub(due) > verifyForget) ||
-			(!marks && wait.workflowFailures == 0 && now.Sub(wait.readAt) > UnrecordedRetryMax) {
+		forgetAt := due.Add(verifyForget)
+		if !marks {
+			floor := wait.readAt.Add(UnrecordedRetryMax)
+			if wait.workflowFailures == 0 || floor.After(forgetAt) {
+				forgetAt = floor
+			}
+		}
+		if now.After(forgetAt) {
 			delete(r.headWaits, key)
 			continue
 		}
