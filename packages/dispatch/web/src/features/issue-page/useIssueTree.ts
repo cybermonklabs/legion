@@ -7,7 +7,6 @@ import {
   artifactBlocksQuery,
   issueAsksQuery,
   issueCommentsKey,
-  issueCoverageQuery,
   issueResultsQuery,
   referenceTargetsQuery,
   whoAmIQuery,

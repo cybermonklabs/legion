@@ -32,7 +32,6 @@ export function IssueOutlinePage(): ReactNode {
   const route = parseIssuePath(pathname, search);
   return (
     <FollowingReaderActsProvider>
-      <IssueCoverageOwner>
       <div data-issue-page="">
         {route === undefined ? (
           <NotFoundPage />
@@ -42,7 +41,6 @@ export function IssueOutlinePage(): ReactNode {
           <IssueOutline key={route.key} route={route} />
         )}
       </div>
-      </IssueCoverageOwner>
     </FollowingReaderActsProvider>
   );
 }
@@ -96,7 +94,10 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   // (`FOOT_LAYERS` in `hooks/useFootInset.ts` says why).
   const props: SlotProps = { issue: issue.data, route };
   return (
-    <ProvidersSlot {...props}>
+    // The owner mounts with the slots that read: its readers declare as they mount, so a page whose
+    // issue arrives late still sends its first coverage read in the shape those readers need.
+    <IssueCoverageOwner>
+      <ProvidersSlot {...props}>
       <HeaderSlot {...props} />
       <ViewRowSlot {...props} />
       <div className="flex min-w-0 items-start">
@@ -111,6 +112,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
         </div>
       </div>
       <DetailsSlot {...props} />
-    </ProvidersSlot>
+      </ProvidersSlot>
+    </IssueCoverageOwner>
   );
 }
