@@ -26,7 +26,8 @@ func TestTaskFailedReviewWhileProducerIsClosedSurvivesRelease(t *testing.T) {
 			f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("first-review"), reviewOfJoin("owed-review"), consumer)
 			producer := f.take(t, "join", f.team)
 			joiner := f.worker(t, "session-joiner")
-			accepted := f.reportFor(t, producer, f.confirmAt(t, producer, joiner, taskWorkflowHead), joiner,
+			producerBinding := f.confirmAt(t, producer, joiner, taskWorkflowHead)
+			accepted := f.reportFor(t, producer, producerBinding, joiner,
 				report.Facts{Summary: "Joined work", Verdict: "pass", Commit: taskWorkflowHead})
 			first, owed := f.take(t, "first-review", f.team), f.take(t, "owed-review", f.team)
 			firstWorker, owedWorker := f.worker(t, "session-first-reviewer"), f.worker(t, "session-owed-reviewer")
@@ -79,10 +80,15 @@ func TestTaskFailedReviewWhileProducerIsClosedSurvivesRelease(t *testing.T) {
 					f.call(t, http.MethodPost, "/tasks/join/release/open", f.daemon, map[string]any{
 						"team_run": f.team, "release_id": closed.ReleaseID, "ended": []workflowstore.LaunchEnd{{Attempt: producer, Number: 2}},
 					}), http.StatusConflict)
-				wantStatus(t, "release after proving the exact stopped launch ended",
-					f.call(t, http.MethodPost, "/tasks/join/release/open", f.daemon, map[string]any{
-						"team_run": f.team, "release_id": closed.ReleaseID, "ended": closed.Launches,
+				open := map[string]any{"team_run": f.team, "release_id": closed.ReleaseID, "ended": closed.Launches}
+				wantStatus(t, "the close response alone does not prove its process ended",
+					f.call(t, http.MethodPost, "/tasks/join/release/open", f.daemon, open), http.StatusConflict)
+				wantStatus(t, "record the exact stopped producer's process end",
+					f.call(t, http.MethodPut, "/runs/"+producer+"/launches/1/execution", f.daemon, report.LaunchExecution{
+						TeamRun: f.team, BindingID: producerBinding, EndedAt: closed.ClosedAt,
 					}), http.StatusOK)
+				wantStatus(t, "release after proving the exact stopped launch ended",
+					f.call(t, http.MethodPost, "/tasks/join/release/open", f.daemon, open), http.StatusOK)
 				opened := taskSlotIn(t, f.workflow(t), "join")
 				if opened.Attempt != "" || opened.ClosedAt != nil {
 					t.Fatalf("release restarted work without a take: %+v", opened)

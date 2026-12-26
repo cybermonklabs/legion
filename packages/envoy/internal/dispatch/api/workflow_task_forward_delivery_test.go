@@ -36,7 +36,7 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 			writeHead(t, f.database, repo, pull, reported, "open", f.issue.Key)
 			verifyFixturePullRepository(t, f.database, repo, pull)
 
-			finish := func(task, session, body string) string {
+			finish := func(task, session, body string) (string, string) {
 				t.Helper()
 				attempt := f.take(t, task, f.team)
 				worker := f.worker(t, session)
@@ -46,9 +46,9 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 					"repository": repo, "pull_request": pull, "revision": reported, "readiness_revision": f.launchRevision(t, attempt),
 				}), http.StatusOK)
 				f.reportFor(t, attempt, binding, worker, report.Facts{Summary: "Completed " + task, Verdict: "pass", Commit: reported, Body: body})
-				return attempt
+				return attempt, binding
 			}
-			producer := finish("join", "session-joiner", "")
+			producer, producerBinding := finish("join", "session-joiner", "")
 			finish("review", "session-reviewer", "{}")
 			if tc.releaseProducer {
 				path := "/tasks/join/release/"
@@ -57,10 +57,15 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 				if !slices.Equal(closed.Launches, []workflowstore.LaunchEnd{{Attempt: producer, Number: 1}}) {
 					t.Fatalf("release named the wrong process: %+v", closed)
 				}
-				wantStatus(t, "release after the exact reporting process ends",
-					f.call(t, http.MethodPost, path+"open", f.daemon, map[string]any{
-						"team_run": f.team, "release_id": closed.ReleaseID, "ended": closed.Launches,
+				open := map[string]any{"team_run": f.team, "release_id": closed.ReleaseID, "ended": closed.Launches}
+				wantStatus(t, "the close response does not prove the reporting process ended",
+					f.call(t, http.MethodPost, path+"open", f.daemon, open), http.StatusConflict)
+				wantStatus(t, "record the exact reporting process end",
+					f.call(t, http.MethodPut, "/runs/"+producer+"/launches/1/execution", f.daemon, report.LaunchExecution{
+						TeamRun: f.team, BindingID: producerBinding, EndedAt: closed.ClosedAt,
 					}), http.StatusOK)
+				wantStatus(t, "release after the exact reporting process ends",
+					f.call(t, http.MethodPost, path+"open", f.daemon, open), http.StatusOK)
 				if slot := taskSlotIn(t, f.workflow(t), "join"); slot.Attempt != "" || slot.ClosedAt != nil {
 					t.Fatalf("the fixture did not release the completed work: %+v", slot)
 				}
