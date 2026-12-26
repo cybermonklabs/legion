@@ -1,10 +1,10 @@
-26178204adc18320b8d1c8e1bde253c62e5d7004	-	-	changes Go packages: packages/envoy/internal/dispatch/mergebot/runner
-8f11feaa4034970a3d6b178fcf8e872f231057be	body-only	-	bodies changed: packages/envoy/internal/store/delete_newest_read_test.go:TestTheNewestEntryFromTheLeaderIsTheHistorysLastUnderConcurrentWrites
-ae7ec68df55e55c2387db3a692cf0e6ec121be72	-	-	changes Go packages: packages/envoy/loadtest/cmd/ci-webhook-replay
-3a09be883007a86e08168976fc3346a0cc47688c	-	type-change	types changed: causeDeadlineObservation causeDeadlineObservationKey causeRouteClock
-ee3a36a49dc21c9d30f204a5fecd877aa723c2fc	body-only	-	bodies changed: packages/envoy/internal/cipher/proxy/log_masking_test.go:noLineABoundServicesBytesReachHoldsAValueOrPlaceholder
-067d676ce5fd27fc367f30eb175e0ba529a104ab	-	-	changes Go packages: packages/envoy/internal/dispatch/delivery
-2b7bf40ebe318a2cd9685a2e16c75826655ed0f7	-	type-change	types changed: DispatchEventStoreArgs
-9608e8464c948dec90fe5b82179f9338b4f707c8	-	type-change	types changed: claimViewControl
-a08215545b5f9a3159bf31896a2d3ab7ea79d151	-	-	changes Go packages: packages/envoy/internal/dispatch/telemetry
-08eeb41b7719e4ba2334849bc30c4f8ae094edf3	-	type-change	types changed: Reader intakeTuning readerOpts recordWaitOn startupState
+f2129c8d5a47abdca7008ca3f919157ad9c0ad33	-	-	changes Go packages: packages/envoy/internal/dispatch/store
+91fc06795e922adecf7af82c96afa1c066fe5e2a	body-only	-	bodies changed: packages/envoy/internal/dispatch/push/deliveries.go:(*Sender).confirm packages/envoy/internal/dispatch/push/sender_test.go:TestSlowMembershipCheckDoesNotHoldAnotherRecipientsFirstPush
+d49c115a83bee47935e7a98219964b4701a358b6	-	type-change	types changed: Case
+45736edbaa3e53bfe1e5e3fa526a73a0d5b505a7	-	-	changes Go packages: packages/envoy/cmd/dispatch
+8b32ef72e3269078bc1406bae8e975e030ae17ad	-	type-change	types changed: templateLadder
+bec651f1eb13a4499c4145856bbf4f27db678ef9	-	type-change	types changed: CIRecorder Case Publisher endedBody hubDialer invalidFileError note recordedTransport refusingRecorder testDatabase
+39ea9d3668e9c8d0b9e4feb621363d3bd65f56dc	-	type-change	types changed: counts issueReferenceCounts issueReferencesQuery item referenceDisclosureRow
+5642750f9ce7a0e3aa77277f7024b2687357fdd9	-	-	changes Go packages: packages/envoy/internal/dispatch/api
+babc6c8de7678430012393a9f571f031cda0a054	-	-	changes Go packages: packages/envoy/cmd/dispatch-migrate packages/envoy/internal/dispatch/store
+654d336ea9a8a1ca060884d9961a40ad6aa17d5e	-	-	changes Go packages: packages/envoy/internal/dispatch/api

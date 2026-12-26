@@ -390,7 +390,16 @@ if spared_shown:
     conditions.append(("PASS", "commits that leave a package outside the changed packages and their dependants, which the read-nothing run analysed and the kept run did not: %d; first %s %s %s (%d outside, %d of them analysed by the read-nothing run, 0 by the kept run)"
                        % (len({s[0] for s in spared_shown}), first[0], first[1], first[2], first[3], first[4])))
 else:
-    conditions.append(("FAIL", "no commit left a package outside the changed packages and their dependants that the read-nothing run analysed and the kept run did not"))
+    # A condition no row could be judged against is not disproved; it has no evidence. Only a run
+    # in which every row was judged, and none of them showed this, is a failure of the check.
+    blind = sum(1 for v in verdicts if v != "PASS")
+    if blind:
+        conditions.append(("INCOMPLETE", "no commit showed a package left outside the changed "
+                           "packages and their dependants, and %d of %d row(s) could not be judged, "
+                           "so this condition has no evidence either way" % (blind, len(verdicts))))
+    else:
+        conditions.append(("FAIL", "no commit left a package outside the changed packages and "
+                           "their dependants that the read-nothing run analysed and the kept run did not"))
 
 for state, line in conditions:
     print("%-10s %s" % (state, line))

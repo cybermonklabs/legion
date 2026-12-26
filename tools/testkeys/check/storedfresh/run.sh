@@ -83,6 +83,7 @@ if [ ! -f "$W/meta/.fetched" ]; then
 		say "WARNING: the fetch of the commits failed; git will fetch each file on demand"
 	: >"$W/meta/.fetched"
 fi
+previous=""
 for c in "${COMMITS[@]}"; do
 	if [ ! -d "$W/trees/$c/.git" ] && [ ! -f "$W/trees/$c/.git" ]; then
 		git -C "$root" worktree add --detach -q "$W/trees/$c" "$c" ||
@@ -91,13 +92,22 @@ for c in "${COMMITS[@]}"; do
 	got=$(git -C "$W/trees/$c" rev-parse HEAD)
 	[ "${got#"$c"}" != "$got" ] || { say "FATAL: the worktree of $c holds $got"; exit 70; }
 	if [ ! -s "$W/meta/$c.changed-files" ]; then
-		git -C "$root" diff --name-only "$c~1" "$c" >"$W/meta/$c.changed-files" ||
-			{ say "FATAL: cannot read the diff of $c"; exit 70; }
+		# What the kept store has to catch up on at this commit is everything that changed since
+		# the commit it last saw, which is the one before this in the window. Those two need not be
+		# adjacent in main: the window names ten commits that change Go packages, and commits that
+		# change none may lie between them. A diff against this commit's own parent would miss what
+		# those changed, and a file of theirs that a key covers would then look like work the kept
+		# arm did outside the packages the check expects.
+		from=${previous:-$c~1}
+		echo "$from" >"$W/meta/$c.changed-from"
+		git -C "$root" diff --name-only "$from" "$c" >"$W/meta/$c.changed-files" ||
+			{ say "FATAL: cannot read the diff of $from..$c"; exit 70; }
 		# The check names the packages whose files `git diff` shows changed: the directories of
 		# the Go files of the diff, as paths from the repository's root.
 		grep '\.go$' "$W/meta/$c.changed-files" | sed 's#/[^/]*$##' | sort -u >"$W/meta/$c.changed-dirs"
 	fi
-	say "$c $(git -C "$root" log -1 --format='%h %s' "$c"); $(wc -l <"$W/meta/$c.changed-files") file(s) changed, $(wc -l <"$W/meta/$c.changed-dirs") Go directory(ies)"
+	say "$c $(git -C "$root" log -1 --format='%h %s' "$c"); since $(cut -c1-12 <"$W/meta/$c.changed-from"): $(wc -l <"$W/meta/$c.changed-files") file(s) changed, $(wc -l <"$W/meta/$c.changed-dirs") Go directory(ies)"
+	previous=$c
 done
 
 # ---------------------------------------------------------------- one program, every commit
