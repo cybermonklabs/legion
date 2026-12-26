@@ -286,9 +286,8 @@ class ObserveTests(unittest.TestCase):
                           result("//p:t", uri="file:///elsewhere/other/test.xml"),
                           summary("//p:t"))
             document = self.observe(path, testlogs)
-        row, = document["targets"][0]["tests"]
-        self.assertIsNone(row["attempt"])
-        self.assertTrue(any("attempt is unnamed" in line for line in document["unknown"]))
+        self.assertEqual(document["targets"][0]["tests"], [])
+        self.assertTrue(any("no result of this run" in line for line in document["unknown"]))
 
     def test_a_retry_reads_the_report_of_each_attempt(self):
         """Bazel leaves the last attempt as test.xml and the earlier ones under test_attempts,

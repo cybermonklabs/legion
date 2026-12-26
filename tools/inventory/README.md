@@ -90,7 +90,7 @@ tools/inventory/collect.sh --out <directory> [--test-arg <arg>]... [--run-id <na
 
 It writes the rule graph, the plan, the build event file and the whole output of the run, the reports, the lists each test binary declares (by its own `-test.list`, and again as the shard the wrapper runs), the lists the run itself left in its undeclared outputs, the static census of the sources, the Bun rows, the inventory and the observations, with `unknown.txt` naming every item it could not read and `labels.tsv` mapping each mangled file name back to its label.
 
-A `-test.run` or `-test.skip` test argument does not narrow the target's own filter: rules_go passes the last one to the binary, so the run executes another set of tests than the public target does, and `unknown.txt` says so. Such a run is no reference.
+A `-test.run` or `-test.skip` test argument does not narrow the target's own filter: Go's flag parsing takes the last value of a flag, so the run executes another set of tests than the public target does, and `unknown.txt` says so. Such a run is no reference.
 
 It keeps both routes to a target's declared tests, the binary's own listing and the lists the run left, because the two disagreeing is a finding the inventory must see.
 

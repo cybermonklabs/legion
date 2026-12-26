@@ -348,8 +348,13 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
             claimed = _claimed_by(attempts, relative)
             identity = _identity(claimed[0]) if len(claimed) == 1 else None
             if identity is None and attempts:
+                # A report that no test action of this run claims is another run's, left in a
+                # test-logs tree this one reuses. Its rows are no result of this run, and taking
+                # them would set one run's results against another's.
                 unknown.append(f"{label}: {len(claimed)} test actions of the build event file "
-                               f"claim the report {relative}, so its attempt is unnamed")
+                               f"claim the report {relative}, so what it holds is no result of "
+                               "this run")
+                continue
             read.extend(claimed)
             try:
                 for name, result in read_report(report_path, directories.get(label)):
