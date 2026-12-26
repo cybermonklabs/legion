@@ -44,15 +44,18 @@ Missing observations and other failures of an omission run report `UNKNOWN` (exi
 
 ## Backlog writer freeze
 
-`backlog-freeze --source CHECKOUT [--no-freeze]` uses the single-node model and App inputs, with `SINGLE_NODE_REPOSITORY=OWNER/REPO` naming the test repository.
+`backlog-freeze --source CHECKOUT [--no-freeze] [--self-move]` uses the single-node model and App inputs, with `SINGLE_NODE_REPOSITORY=OWNER/REPO` naming the test repository.
 The candidate must contain the run-epoch stop.
 The test needs an empty native queue on `main`, a required `gate` check, and a singleton merge wait of at least two minutes.
 It checks that no other pull request to `main` is open before it enqueues its disposable fixture.
 Teardown removes only that fixture's queue entry and branch.
-It records the person CLI move, the Dispatch commit time, both writers and claim reads, the saved-work store, and the native queue entry.
+It prints the command that moves the issue to backlog, waits for that move, and starts its 30-second clock at the move's committed time; the move counts only while Dispatch records it as a person's write, so `--self-move` makes the move itself and passes only under a credential Dispatch records that way.
+It records the move command and its commit time, both writers and claim reads, the saved-work store, and the native queue entry with the instant it was read and how much of the queue's group wait was still left then.
+It samples the live queue every few seconds between the move and the reading, and each sample must hold its entry alone.
+If the entry is gone at the reading, it reads the pull request's history: a removal by a role App is the stop taking the entry out and fails; a removal by anyone else, or a history it cannot read, is exit 3 naming the actor or what was missing.
 `--no-freeze` builds the same source with only the pane writer drain removed.
-Its expected exit is 1 with late detached writes and all other checks holding.
-Exit 3 means the fixture could not establish the observation, for example another entry joined the queue or the fixture merged.
+Its expected exit is 1 with late detached writes between the two queue reads that both found the fixture entry waiting, and all other checks holding; in that arm every other failure is exit 3, so exit 1 always names the late writes.
+Exit 3 means the fixture could not establish the observation, for example another entry joined the queue or left it again, the fixture merged, or a person's move did not arrive.
 
 ## Daemon fault controls
 

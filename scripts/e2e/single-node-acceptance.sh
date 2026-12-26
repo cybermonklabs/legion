@@ -17,14 +17,15 @@ usage() {
     '  two-merges:      --expect refused (register_plan refuses the plan) or two-merges' \
     '  counter-control: the counter'\''s own controls; takes no --expect' \
     '  architect-a2: one A2 issue, one protected merge and a verified close' \
-    '  backlog-freeze: two real issue writers and a native merge queue; --no-freeze builds the negative control' \
+    '  backlog-freeze: two real issue writers and a native merge queue; a person makes its backlog move; --no-freeze builds the negative control, --self-move makes the move itself and can only report UNKNOWN' \
     '  engine-events:  prove the daemon broker read and the NATS engine grant; takes no --expect'
 }
-scenario='' source_root='' kit='' expect='' freeze_control=0 freeze_expected_red=0
+scenario='' source_root='' kit='' expect='' freeze_control=0 freeze_expected_red=0 freeze_self_move=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --help) usage; exit 0 ;;
     --no-freeze) freeze_control=1; shift ;;
+    --self-move) freeze_self_move=1; shift ;;
     --scenario | --source | --kit | --expect)
       [ "$#" -ge 2 ] || { usage >&2; exit 2; }
       case "$1" in
@@ -41,7 +42,8 @@ case "$scenario:$expect" in
   two-merges:refused | two-merges:two-merges | counter-control: | architect-a2: | engine-events: | backlog-freeze:) ;;
   *) usage >&2; exit 2 ;;
 esac
-if [[ $freeze_control == 1 && ( $scenario != backlog-freeze || -n $kit ) ]]; then usage >&2; exit 2; fi
+if [[ ($freeze_control == 1 || $freeze_self_move == 1) && $scenario != backlog-freeze ]]; then usage >&2; exit 2; fi
+if [[ $freeze_control == 1 && -n $kit ]]; then usage >&2; exit 2; fi
 [ -d "$source_root/packages/daemon" ] || { echo "--source must name a Legion checkout" >&2; exit 2; }
 source_root=$(cd "$source_root" && pwd -P)
 

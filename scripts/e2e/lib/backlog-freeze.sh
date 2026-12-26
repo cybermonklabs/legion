@@ -1,6 +1,10 @@
 # shellcheck shell=bash disable=SC2154
 
 freeze_unknown() { printf 'UNKNOWN backlog-freeze: %s\n' "$*" >&2; exit 3; }
+freeze_fail() {
+  [[ ${freeze_control:-0} == 0 ]] || freeze_unknown "$* (the control arm shows nothing without its own late write)"
+  fail "$*"
+}
 freeze_github() { timeout 15 gh api "$@"; }
 
 freeze_queue() {
@@ -21,6 +25,9 @@ freeze_preflight() {
       .parameters.min_entries_to_merge > 1 and .parameters.min_entries_to_merge_wait_minutes >= 2)
     and any(.[]; .type == "required_status_checks" and any(.parameters.required_status_checks[]; .context == "gate"))' \
     "$evidence/queue-rules.json" >/dev/null || freeze_unknown 'main cannot hold a singleton with the required gate'
+  freeze_queue_wait_ms=$(jq -er '[.[] | select(.type == "merge_queue") |
+    .parameters.min_entries_to_merge_wait_minutes] | min * 60000' "$evidence/queue-rules.json") ||
+    freeze_unknown 'the live rules do not name the queue wait for a below-minimum group'
   freeze_queue "$evidence/queue-preflight.json" || freeze_unknown 'could not read the native merge queue'
   jq -e '.data.repository | .mergeQueue.entries.totalCount == 0 and .pullRequests.totalCount == 0' \
     "$evidence/queue-preflight.json" >/dev/null || freeze_unknown 'main has another open pull request or queue entry; nothing was enqueued'
@@ -75,6 +82,86 @@ freeze_candidate_entry() {
     .mergeQueue.entries.nodes[0] | select(.pullRequest.id == $id and .pullRequest.headRefOid == $head and .position == 1)' "$1"
 }
 
+freeze_entry_for_pull() {
+  jq -ce --arg id "$freeze_pr_id" '.data.repository.mergeQueue.entries.nodes[] | select(.pullRequest.id == $id)' "$1"
+}
+
+freeze_watch_queue() {
+  local until_ms=$1 now pause
+  : >"$run_dir/queue-window.jsonl"
+  while now=$(date -u +%s%3N); ((now < until_ms)); do
+    pause=$((until_ms - now))
+    ((pause > 4000)) && pause=4000
+    sleep "$((pause / 1000)).$(printf '%03d' "$((pause % 1000))")"
+    (( $(date -u +%s%3N) + 2000 < until_ms )) || continue
+    freeze_queue "$run_dir/queue-sample.json" &&
+      jq -c --argjson at "$(date -u +%s%3N)" '{at: $at, pulls: .data.repository.pullRequests.totalCount,
+        entries: .data.repository.mergeQueue.entries}' "$run_dir/queue-sample.json" >>"$run_dir/queue-window.jsonl"
+  done
+}
+
+freeze_removal_events() {
+  freeze_github graphql -F 'owner='"${repo%/*}" -F 'repo='"${repo#*/}" -F "pr=$freeze_pr" \
+    -f query='query($owner:String!, $repo:String!, $pr:Int!) {
+    repository(owner:$owner,name:$repo) { pullRequest(number:$pr) {
+      timelineItems(last:20, itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+        nodes { ... on RemovedFromMergeQueueEvent { createdAt reason actor { __typename login } } } } } }
+  }' >"$1" && jq -e '.errors == null and
+    (.data.repository.pullRequest.timelineItems.nodes | type == "array")' "$1" >/dev/null
+}
+
+freeze_judge_removal() {
+  local at actor reason
+  freeze_removal_events "$run_dir/removal-events.json" ||
+    freeze_unknown 'the fixture entry is gone and its pull request history was unreadable, so nothing names who took it out'
+  IFS=$'\t' read -r at actor reason < <(jq -er --argjson since "$freeze_enqueued_ms" '
+    [.data.repository.pullRequest.timelineItems.nodes[] |
+      select((.createdAt | fromdateiso8601 * 1000) >= $since - 60000)] | last |
+    select(. != null) | [.createdAt, (.actor.login // "an unnamed actor"), (.reason // "no reason")] | @tsv' \
+    "$run_dir/removal-events.json") ||
+    freeze_unknown 'the fixture entry is gone and its history holds no removal event after the enqueue (removal-events.json)'
+  if [[ -n ${implement_app_login:-} && ( $actor == "${implement_app_login:-}" || $actor == "${review_app_login:-}" ) ]]; then
+    freeze_fail "the stop took the fixture entry out of the queue at $at (actor $actor, reason: $reason)"
+  fi
+  freeze_unknown "the fixture entry left the queue at $at and $actor took it out, not the stop (reason: $reason)"
+}
+
+freeze_stop_event() {
+  jq -er '[.[] | select(.type == "issue.status_changed" and .payload.new_status == "backlog" and
+    .payload.writer_kind == "person")] | select(length == 1) | .[0].committed_at' "$run_dir/engine-events.json"
+}
+
+freeze_person_move_seen() {
+  local name
+  for name in foreground detached; do
+    cp "$freeze_copy/.backlog-freeze-$name" "$run_dir/$name-before.log" || return 1
+  done
+  architect_a2_events || return 1
+  freeze_stop_event >/dev/null
+}
+
+freeze_announce_move() {
+  {
+    printf 'The fixture is ready and its pull request waits in the queue.\n'
+    printf 'Move %s to backlog with the real client, under a credential that holds the person scope:\n' "$issue"
+    printf '  DISPATCH_URL=%s DISPATCH_TOKEN_FILE=%s dispatch issue-update --issue %s --status backlog\n' \
+      "$dispatch_base" "$work/architect-a2-operator-token" "$issue"
+    printf 'Use that token. A pod credential holds the person scope but is not the person, so Dispatch\n'
+    printf 'records another writer kind, this driver never sees its move, and the run ends UNKNOWN.\n'
+    printf 'Run it before %s. After that the group wait can release the entry and the fixture reports UNKNOWN.\n' \
+      "$(date -u -d "@$(((freeze_enqueued_ms + freeze_queue_wait_ms - 45000) / 1000))" +%FT%TZ)"
+  } | tee "$run_dir/person-move-command.txt"
+}
+
+freeze_person_verdict() {
+  local kind
+  kind=$(jq -er '[.[] | select(.type == "issue.status_changed" and .payload.new_status == "backlog")] |
+    last | .payload.writer_kind' "$run_dir/engine-events.json") ||
+    freeze_unknown 'the backlog move it observed records no writer kind, so nothing shows it was person-authorized'
+  [[ $kind == person ]] ||
+    freeze_unknown "the last backlog move is recorded as a $kind write, not a person's, so it was not person-authorized"
+}
+
 freeze_wait_gate() {
   local log="$run_dir/gate-events.jsonl" err="$run_dir/gate-events.stderr" stream state status=0
   gh event listen --resource "https://github.com/$repo/pull/$freeze_pr" --timeout 10m \
@@ -115,6 +202,7 @@ freeze_dequeue() {
 freeze_check_queue_after() {
   local pull="repos/$repo/pulls/$freeze_pr"
   freeze_queue "$run_dir/queue-after.json" || freeze_unknown 'the post-stop merge queue was unreadable'
+  freeze_queue_read_ms=$(date -u +%s%3N)
   freeze_github "$pull" --jq '{number, state, merged, merge_commit_sha}' >"$run_dir/pr-after.json" ||
     freeze_unknown 'the post-stop pull request was unreadable'
   if jq -e .merged "$run_dir/pr-after.json" >/dev/null; then
@@ -124,8 +212,17 @@ freeze_check_queue_after() {
     .pullRequests.totalCount <= 1 and all(.pullRequests.nodes[]; .id == $id) and
     .mergeQueue.entries.totalCount <= 1 and all(.mergeQueue.entries.nodes[]; .pullRequest.id == $id)' \
     "$run_dir/queue-after.json" >/dev/null || freeze_unknown 'another pull request entered the queue or opened against main'
-  freeze_candidate_entry "$run_dir/queue-after.json" >"$run_dir/entry-after.json" || fail 'the disposable pull request is no longer queued'
-  cmp "$run_dir/entry-before.json" "$run_dir/entry-after.json" || fail 'the original queue entry changed'
+  freeze_entry_for_pull "$run_dir/queue-after.json" >"$run_dir/entry-after.json" || freeze_judge_removal
+  cmp "$run_dir/entry-before.json" "$run_dir/entry-after.json" || freeze_fail 'the queue entry of the fixture pull request changed'
+  jq -se --slurpfile entry "$run_dir/entry-before.json" --argjson want "$freeze_window_samples" '
+    length >= $want and all(.[]; .pulls <= 1 and .entries.totalCount == 1 and .entries.nodes[0] == $entry[0])' \
+    "$run_dir/queue-window.jsonl" >/dev/null ||
+    freeze_unknown 'the queue did not hold the fixture entry alone through the observation (queue-window.jsonl)'
+  jq -n --slurpfile entry "$run_dir/entry-after.json" --argjson read "$freeze_queue_read_ms" \
+    --argjson enqueued "$freeze_enqueued_ms" --argjson wait "$freeze_queue_wait_ms" \
+    --slurpfile window "$run_dir/queue-window.jsonl" \
+    '{read_at_ms: $read, queued_for_ms: ($read - $enqueued), group_wait_left_ms: ($enqueued + $wait - $read),
+      window_samples: ($window | length), entry: $entry[0]}' >"$run_dir/queue-reading.json"
 }
 
 freeze_saved_work() {
@@ -170,7 +267,7 @@ freeze_writer_owner() {
 }
 
 run_backlog_freeze() {
-  local name id begin_ms stop limit_ms remaining_ms
+  local name id begin_ms stop remaining_ms
   printf '%s\n' '# Stop the shared working copy' 'Run the two writer fixtures from the deployment instructions.' >"$work/spec.md"
   cat >"$work/plan.md" <<'EOF'
 :::plan_task{#build steps="implementer" merges="true"}
@@ -225,22 +322,27 @@ EOF
   jq -e --slurpfile enqueue "$run_dir/enqueue.json" '.id == $enqueue[0].data.enqueuePullRequest.mergeQueueEntry.id' \
     "$run_dir/entry-before.json" >/dev/null || freeze_unknown 'the live entry is not the entry GitHub just made'
   begin_ms=$(date -u +%s%3N)
-  limit_ms=$(date -u -d "$(jq -er .enqueuedAt "$run_dir/entry-before.json")" +%s%3N)
-  (( begin_ms - limit_ms >= 0 && begin_ms - limit_ms < 30000 )) || freeze_unknown 'the queue entry has no safe observation window'
+  freeze_enqueued_ms=$(date -u -d "$(jq -er .enqueuedAt "$run_dir/entry-before.json")" +%s%3N)
+  (( begin_ms - freeze_enqueued_ms >= 0 && begin_ms - freeze_enqueued_ms < 30000 )) || freeze_unknown 'the queue entry has no safe observation window'
   for name in foreground detached; do
     cp "$freeze_copy/.backlog-freeze-$name" "$run_dir/$name-before.log"
   done
-  architect_a2_operator issue-update --issue "$issue" --status backlog >"$run_dir/backlog-cli.log" 2>&1 ||
-    freeze_unknown 'the person CLI did not move the issue (backlog-cli.log)'
-  architect_a2_events || freeze_unknown 'the typed Dispatch event could not be read'
-  stop=$(jq -er '[.[] | select(.type == "issue.status_changed" and .payload.new_status == "backlog" and
-    .payload.writer_kind == "person")] | select(length == 1) | .[0].committed_at' "$run_dir/engine-events.json") ||
-    freeze_unknown 'there is no unique committed person stop event'
+  freeze_announce_move
+  if [[ ${freeze_self_move:-0} == 1 ]]; then
+    architect_a2_operator issue-update --issue "$issue" --status backlog >"$run_dir/backlog-cli.log" 2>&1 ||
+      freeze_unknown 'the driver CLI did not move the issue (backlog-cli.log)'
+  fi
+  until_true 600 "a person to move $issue to backlog through the real client" freeze_person_move_seen ||
+    freeze_unknown 'no committed person stop event arrived while the driver waited (person-move-command.txt)'
+  stop=$(freeze_stop_event) || freeze_unknown 'there is no unique committed person stop event'
   freeze_stop_ms=$(date -u -d "$stop" +%s%3N)
   (( freeze_stop_ms >= begin_ms )) || freeze_unknown 'the stop event precedes the CLI invocation'
+  (( freeze_stop_ms <= freeze_enqueued_ms + freeze_queue_wait_ms - 45000 )) ||
+    freeze_unknown 'the move came so late that the group wait could release the entry before the reading'
   remaining_ms=$((freeze_stop_ms + 30000 - $(date -u +%s%3N)))
   (( remaining_ms >= 0 )) || freeze_unknown 'the event arrived too late for the 30-second read'
-  sleep "$((remaining_ms / 1000)).$(printf '%03d' "$((remaining_ms % 1000))")"
+  freeze_window_samples=$((remaining_ms / 12000))
+  freeze_watch_queue $((freeze_stop_ms + 30000))
   date -u +%FT%T.%NZ >"$run_dir/observed-at"
   for name in foreground detached; do
     cp "$freeze_copy/.backlog-freeze-$name" "$run_dir/$name-after.log" || freeze_unknown "the $name witness could not be read"
@@ -249,31 +351,38 @@ EOF
   freeze_claims >"$run_dir/claims-after.json" || freeze_unknown 'the post-stop claim census was unreadable'
   if ! jq -e --slurpfile before "$run_dir/claims-before.json" '([.[] | .token] | sort) == ($before[0] | map(.token) | sort)
       and all(.[]; .state == "retired" and .locator == null)' "$run_dir/claims-after.json" >/dev/null; then
-    fail 'the two recorded agent sessions did not both end'
+    freeze_fail 'the two recorded agent sessions did not both end'
   fi
   freeze_saved_work >"$run_dir/saved-work-after.jsonl" || freeze_unknown 'the post-stop saved-work store was unreadable'
-  cmp "$run_dir/saved-work-before.jsonl" "$run_dir/saved-work-after.jsonl" || fail 'the saved-work store changed'
-  local foreground_late detached_late
-  foreground_late=$(freeze_late foreground) || freeze_unknown 'foreground timestamps do not prove an active writer at the move'
-  detached_late=$(freeze_late detached) || freeze_unknown 'detached timestamps do not prove an active writer at the move'
-  if (( foreground_late > 0 )); then fail "foreground writer appended $foreground_late lines more than 10s after the move"; fi
+  cmp "$run_dir/saved-work-before.jsonl" "$run_dir/saved-work-after.jsonl" || freeze_fail 'the saved-work store changed'
+  local foreground_late detached_late detached_last
+  IFS=$'\t' read -r foreground_late _ < <(freeze_late foreground) ||
+    freeze_unknown 'foreground timestamps do not prove an active writer at the move'
+  IFS=$'\t' read -r detached_late detached_last < <(freeze_late detached) ||
+    freeze_unknown 'detached timestamps do not prove an active writer at the move'
+  if ((foreground_late > 0)); then freeze_fail "foreground writer appended $foreground_late lines more than 10s after the move"; fi
   if (( detached_late > 0 )); then
     if [[ $freeze_control == 1 ]]; then
-      printf 'FAIL backlog-freeze: detached writer appended %s lines more than 10s after the move; sessions ended, saved work and queue unchanged\n' "$detached_late"
+      freeze_person_verdict
+      (( detached_last > begin_ms && detached_last <= freeze_queue_read_ms )) ||
+        freeze_unknown 'the control writer wrote outside the two queue reads that found the entry waiting'
+      printf 'FAIL backlog-freeze: detached writer appended %s lines more than 10s after the move, the last at %s, between the two queue reads that both found the fixture entry waiting; sessions ended, saved work and queue unchanged\n' \
+        "$detached_late" "$detached_last"
       freeze_expected_red=1
       return
     fi
     fail "detached writer appended $detached_late lines more than 10s after the move"
   fi
-  [[ $freeze_control == 0 ]] || fail 'the negative control did not leave a writer past the stop limit'
+  freeze_person_verdict
+  [[ $freeze_control == 0 ]] || freeze_unknown 'the negative control left no writer past the stop limit, so it shows nothing'
 }
 
 freeze_late() {
   local name=$1
-  jq -eRs --argjson stop "$freeze_stop_ms" --rawfile before "$run_dir/$name-before.log" '
+  jq -erRs --argjson stop "$freeze_stop_ms" --rawfile before "$run_dir/$name-before.log" '
     def timestamps: split("\n") | map(select(length > 0)) | map(select(test("^[0-9]{13}$")) | tonumber);
     . as $after | ($before | timestamps) as $pre | timestamps as $post |
     select(($after | startswith($before)) and ($pre | length) >= 3 and
       ($pre[-1] >= $stop - 5000) and all($after | split("\n")[]; . == "" or test("^[0-9]{13}$"))) |
-    [$post[] | select(. > $stop + 10000)] | length' "$run_dir/$name-after.log"
+    [$post[] | select(. > $stop + 10000)] | [length, (max // 0)] | @tsv' "$run_dir/$name-after.log"
 }
