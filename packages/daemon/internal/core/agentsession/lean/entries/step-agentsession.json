@@ -132,6 +132,46 @@
       "name": "Codec.list_get_put",
       "module": "Cores.AgentSessionCodec",
       "test": "TestLean_list_get_put"
+    },
+    {
+      "name": "AgentSession.stopInv",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_stopInv"
+    },
+    {
+      "name": "AgentSession.stopAfterWork",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_stopAfterWork"
+    },
+    {
+      "name": "AgentSession.refusedStopRetries",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_refusedStopRetries"
+    },
+    {
+      "name": "AgentSession.noStaleEvidence",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_noStaleEvidence"
+    },
+    {
+      "name": "AgentSession.noWorkWhileStopping",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_noWorkWhileStopping"
+    },
+    {
+      "name": "AgentSession.noCompactWhileStopping",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_noCompactWhileStopping"
+    },
+    {
+      "name": "AgentSession.inputStartsIdleSession",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_inputStartsIdleSession"
+    },
+    {
+      "name": "AgentSession.continuesAfterStop",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_continuesAfterStop"
     }
   ],
   "faults": [
@@ -322,6 +362,12 @@
       "kind": "go",
       "test": "TestNotStartedResultClosesItsCall",
       "refutes": "TestNotStartedResultClosesItsCall"
+    },
+    {
+      "id": "go-axiom-output-dropped",
+      "kind": "go",
+      "test": "TestAxiomOutputRequiresEachTheorem",
+      "refutes": "TestAxiomOutputRequiresEachTheorem"
     },
     {
       "id": "go-accept-ignores-expiry",

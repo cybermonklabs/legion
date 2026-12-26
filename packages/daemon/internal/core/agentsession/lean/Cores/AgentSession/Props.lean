@@ -12,7 +12,7 @@ namespace AgentSession
 
 /-- `e` is a log fact that call `id` started or finished. -/
 def Event.reports : Event → String → Bool
-  | .toolStarted _ c, id => c == id
+  | .toolStarted _ c _, id => c == id
   | .toolResult _ c _, id => c == id
   | _, _ => false
 
@@ -24,15 +24,21 @@ def Event.isRecovered : Event → Bool
   | .recovered .. => true
   | _ => false
 
-/-- The inputs the session still holds: those that started the turn (`started`), those a reply's
-request held (`taken`), those a later model call took whose reply is not in (`joined`), and those
-waiting for a call. -/
-def pending (s : State) : List Int64 :=
-  s.started ++ (s.taken ++ (s.joined ++ s.waiting))
+def StopInvariant (s : State) : Prop :=
+  s.stops ≠ [] ∨ s.held ≠ [] →
+    s.cancel ≠ .none ∨ s.phase = .idle ∨ s.phase = .ending
 
-/-- The input an event adds to the session: a committed wake input of an open session. -/
+def StopInv (st : State → Event → State × List Effect) : Prop :=
+  StopInvariant (default : State) ∧
+    ∀ s e, StopInvariant s → StopInvariant (st s e).1
+
+/-- The inputs held by the turn, the waiting list and pending stop settlements. -/
+def pending (s : State) : List Int64 :=
+  s.started ++ (s.taken ++ (s.joined ++ (s.waiting ++ s.stops.flatMap (·.settled))))
+
+/-- The input an event adds to the session: a committed wake input. -/
 def admits (s : State) : Event → List Int64
-  | .input q wake => if wake && decide (s.seq < q) && s.session == .active && !s.lost then [q] else []
+  | .input q wake => if wake && decide (s.seq < q) && !s.lost then [q] else []
   | _ => []
 
 /-- The inputs a log record lists as a turn's: a `turn_ended` of the current turn lists those its
@@ -43,17 +49,18 @@ def listsAt (s : State) : Event → List Int64
     if !s.lost && decide (s.seq < q) && s.phase != .idle && t == s.turn then
       endListed (if s.phase == .ending then s else settleInputs s code)
     else []
+  | .stopComplete q request =>
+    if !s.lost && decide (s.seq < q) then
+      s.stops.flatMap fun r => if r.seq == request then r.settled else []
+    else []
   | _ => []
 
-/-- `noLostInput`: a committed wake input is listed by exactly one `turn_ended` or still held.
-(1) After any event but `Recovered`, the inputs the session holds, and the one the event admits,
-are the inputs its `turn_ended` lists and the ones it still holds: no input is dropped, listed
-twice or invented. (2) Every `EndTurn` lists what its code's rule lists: the inputs that started
-the turn and those a reply's request held, and those a later model call took unless the turn ends
-on its cost limit or the session is closing, when they wait again. -/
+/-- Input accounting compares occurrences, not the order of accounting buckets. For example,
+splitting waiting inputs `[1, 6, 2]` at request `5` gives settled `[1, 2]` and waiting `[6]`;
+neither bucket order preserves the original interleaving. `List.Perm` retains multiplicity. -/
 def NoLostInput (st : State → Event → State × List Effect) : Prop :=
   (∀ s e, e.isRecovered = false →
-    pending s ++ admits s e = listsAt s e ++ pending (st s e).1) ∧
+    (pending s ++ admits s e).Perm (listsAt s e ++ pending (st s e).1)) ∧
   (∀ s e code ins by_, .endTurn code ins by_ ∈ (st s e).2 → ins = endListed (st s e).1)
 
 /-- A status that shows the call started: started, marked may-have-run, or done. -/

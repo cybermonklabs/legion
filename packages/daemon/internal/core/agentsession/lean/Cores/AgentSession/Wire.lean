@@ -37,12 +37,6 @@ instance : Wire CancelState := enumWire
     else if i = 2 then some .cancelled else none)
   (by intro a; cases a <;> decide)
 
-instance : Wire SessionState := enumWire
-  (fun | .active => 0 | .closing => 1 | .ending => 2 | .publishing => 3 | .closed => 4)
-  (fun i => if i = 0 then some .active else if i = 1 then some .closing
-    else if i = 2 then some .ending else if i = 3 then some .publishing
-    else if i = 4 then some .closed else none)
-  (by intro a; cases a <;> decide)
 
 instance : Wire CallStatus := enumWire
   (fun | .planning => 0 | .planned => 1 | .started => 2 | .marking => 3 | .done => 4)
@@ -56,6 +50,11 @@ instance : Wire Placement := enumWire
   (fun i => if i = 0 then some .executor else if i = 1 then some .driver else none)
   (by intro a; cases a <;> decide)
 
+instance : Wire EvidenceScope := enumWire
+  (fun | .generation => 0 | .sessionCgroup => 1)
+  (fun i => if i = 0 then some .generation else if i = 1 then some .sessionCgroup else none)
+  (by intro a; cases a <;> decide)
+
 instance : Wire ResultStatus := enumWire
   (fun s => match s with
     | .ok => 0 | .error => 1 | .cancelled => 2 | .timeout => 3 | .mayHaveRun => 4 | .notStarted => 5)
@@ -66,13 +65,13 @@ instance : Wire ResultStatus := enumWire
 
 instance : Wire TurnCode := enumWire
   (fun | .done => 0 | .cancelled => 1 | .costLimit => 3 | .contextOverflow => 4
-       | .modelRefused => 5 | .providerError => 6 | .refusedLoop => 7 | .closed => 8 | .outputLimit => 9
+       | .modelRefused => 5 | .providerError => 6 | .refusedLoop => 7 | .outputLimit => 9
        | .stepLimit => 10 | .historyRefused => 11)
   (fun i => if i = 0 then some .done else if i = 1 then some .cancelled
     else if i = 3 then some .costLimit
     else if i = 4 then some .contextOverflow else if i = 5 then some .modelRefused
     else if i = 6 then some .providerError else if i = 7 then some .refusedLoop
-    else if i = 8 then some .closed else if i = 9 then some .outputLimit
+    else if i = 9 then some .outputLimit
     else if i = 10 then some .stepLimit else if i = 11 then some .historyRefused else none)
   (by intro a; cases a <;> decide)
 
@@ -109,6 +108,57 @@ instance : Wire ToolCall where
     pure (⟨id, placement⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+instance : Wire Stop where
+  put x rest := Wire.put x.seq <| Wire.put x.asked <| Wire.put x.completing <| Wire.put x.settled rest
+  get bs := do
+    let (seq, bs) ← Wire.get (α := Int64) bs
+    let (asked, bs) ← Wire.get bs
+    let (completing, bs) ← Wire.get bs
+    let (settled, bs) ← Wire.get bs
+    pure (⟨seq, asked, completing, settled⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Wire ChildAsk where
+  put x rest := Wire.put x.child <| Wire.put x.request rest
+  get bs := do
+    let (child, bs) ← Wire.get (α := String) bs
+    let (request, bs) ← Wire.get bs
+    pure (⟨child, request⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Wire Incarnation where
+  put x rest := Wire.put x.executor <| Wire.put x.id rest
+  get bs := do
+    let (executor, bs) ← Wire.get (α := String) bs
+    let (id, bs) ← Wire.get bs
+    pure (⟨executor, id⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Wire EvidenceWait where
+  put x rest := Wire.put x.incarnation <| Wire.put x.lastStarted <| Wire.put x.covered <|
+    Wire.put x.lost rest
+  get bs := do
+    let (incarnation, bs) ← Wire.get (α := Incarnation) bs
+    let (lastStarted, bs) ← Wire.get bs
+    let (covered, bs) ← Wire.get bs
+    let (lost, bs) ← Wire.get bs
+    pure (⟨incarnation, lastStarted, covered, lost⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Stop where
+  mark p x := ⟨Mark.mark (p + 1) x.seq, Mark.mark (p + 2) x.asked,
+    Mark.mark (p + 3) x.completing, Mark.mark (p + 4) x.settled⟩
+
+instance : Mark ChildAsk where
+  mark p x := ⟨Mark.mark (p + 1) x.child, Mark.mark (p + 2) x.request⟩
+
+instance : Mark Incarnation where
+  mark p x := ⟨Mark.mark (p + 1) x.executor, Mark.mark (p + 2) x.id⟩
+
+instance : Mark EvidenceWait where
+  mark p x := ⟨Mark.mark (p + 1) x.incarnation, Mark.mark (p + 2) x.lastStarted,
+    Mark.mark (p + 3) x.covered, Mark.mark (p + 4) x.lost⟩
+
 instance : Wire State where
   put x rest := Wire.put x.seq <| Wire.put x.parent <| Wire.put x.turn <| Wire.put x.phase <|
     Wire.put x.code <| Wire.put x.endedBy <| Wire.put x.step <| Wire.put x.calling <|
@@ -116,8 +166,9 @@ instance : Wire State where
     Wire.put x.started <| Wire.put x.taken <| Wire.put x.joined <| Wire.put x.waiting <|
     Wire.put x.calls <|
     Wire.put x.floor <|
-    Wire.put x.compacting <| Wire.put x.method <| Wire.put x.coversTo <| Wire.put x.session <|
-    Wire.put x.endCode <| Wire.put x.lost <| Wire.put x.shown rest
+    Wire.put x.compacting <| Wire.put x.method <| Wire.put x.coversTo <|
+    Wire.put x.stops <| Wire.put x.awaiting <| Wire.put x.held <| Wire.put x.awaitingEvidence <|
+    Wire.put x.asking <| Wire.put x.evidenceRound <| Wire.put x.lost <| Wire.put x.shown rest
   get bs := do
     let (seq, bs) ← Wire.get (α := Int64) bs
     let (parent, bs) ← Wire.get bs
@@ -137,12 +188,17 @@ instance : Wire State where
     let (compacting, bs) ← Wire.get bs
     let (method, bs) ← Wire.get bs
     let (coversTo, bs) ← Wire.get bs
-    let (session, bs) ← Wire.get bs
-    let (endCode, bs) ← Wire.get bs
+    let (stops, bs) ← Wire.get bs
+    let (awaiting, bs) ← Wire.get bs
+    let (held, bs) ← Wire.get bs
+    let (awaitingEvidence, bs) ← Wire.get bs
+    let (asking, bs) ← Wire.get bs
+    let (evidenceRound, bs) ← Wire.get bs
     let (lost, bs) ← Wire.get bs
     let (shown, bs) ← Wire.get bs
     pure (⟨seq, parent, turn, phase, code, endedBy, step, calling, cancel, started, taken, joined,
-      waiting, calls, floor, compacting, method, coversTo, session, endCode, lost, shown⟩, bs)
+      waiting, calls, floor, compacting, method, coversTo, stops, awaiting, held, awaitingEvidence,
+      asking, evidenceRound, lost, shown⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 /-- A constructor's number, written as an `Int64` in front of its fields. -/
@@ -355,9 +411,9 @@ instance : Wire Ack where
 
 instance : Mark Phase := ⟨fun _ a => a⟩
 instance : Mark CancelState := ⟨fun _ a => a⟩
-instance : Mark SessionState := ⟨fun _ a => a⟩
 instance : Mark CallStatus := ⟨fun _ a => a⟩
 instance : Mark Placement := ⟨fun _ a => a⟩
+instance : Mark EvidenceScope := ⟨fun _ a => a⟩
 instance : Mark ResultStatus := ⟨fun _ a => a⟩
 instance : Mark TurnCode := ⟨fun _ a => a⟩
 instance : Mark Fault := ⟨fun _ a => a⟩
@@ -377,8 +433,9 @@ instance : Mark State where
     Mark.mark (p + 10) x.started, Mark.mark (p + 11) x.taken, Mark.mark (p + 12) x.joined,
     Mark.mark (p + 13) x.waiting, Mark.mark (p + 14) x.calls,
     Mark.mark (p + 15) x.floor, Mark.mark (p + 16) x.compacting, Mark.mark (p + 17) x.method,
-    Mark.mark (p + 18) x.coversTo, Mark.mark (p + 19) x.session, Mark.mark (p + 20) x.endCode,
-    Mark.mark (p + 21) x.lost, Mark.mark (p + 22) x.shown⟩
+    Mark.mark (p + 18) x.coversTo, Mark.mark (p + 19) x.stops, Mark.mark (p + 20) x.awaiting,
+    Mark.mark (p + 21) x.held, Mark.mark (p + 22) x.awaitingEvidence, Mark.mark (p + 23) x.asking,
+    Mark.mark (p + 24) x.evidenceRound, Mark.mark (p + 25) x.lost, Mark.mark (p + 26) x.shown⟩
 
 /-- A constructor's fields are marked as a record's: its first field at `p + 1`. -/
 instance : Mark Event where

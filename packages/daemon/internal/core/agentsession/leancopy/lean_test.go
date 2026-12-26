@@ -3,6 +3,11 @@
 package leancopy_test
 
 import (
+	"context"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leanlink"
@@ -11,7 +16,10 @@ import (
 var proofs = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs",
 	"AgentSession.noSecondRun", "AgentSession.noEffectAfterLeaseLost", "AgentSession.checkpointKeepsPairs",
 	"AgentSession.cancelKillsRunning", "AgentSession.ackAfterCommit", "AgentSession.noStaleWrite",
-	"AgentSession.endsTurnAfterAllResults", "AgentSession.limitKillsRunning", "AgentSession.noLostInput")
+	"AgentSession.endsTurnAfterAllResults", "AgentSession.limitKillsRunning", "AgentSession.noLostInput",
+	"AgentSession.stopInv", "AgentSession.stopAfterWork", "AgentSession.refusedStopRetries",
+	"AgentSession.noStaleEvidence", "AgentSession.noWorkWhileStopping", "AgentSession.noCompactWhileStopping",
+	"AgentSession.inputStartsIdleSession", "AgentSession.continuesAfterStop")
 
 func TestLean_noSecondRun(t *testing.T) { proofs.Check(t, "AgentSession.noSecondRun") }
 func TestLean_noEffectAfterLeaseLost(t *testing.T) {
@@ -28,6 +36,64 @@ func TestLean_endsTurnAfterAllResults(t *testing.T) {
 }
 func TestLean_limitKillsRunning(t *testing.T) { proofs.Check(t, "AgentSession.limitKillsRunning") }
 func TestLean_noLostInput(t *testing.T)       { proofs.Check(t, "AgentSession.noLostInput") }
+
+func TestLean_stopInv(t *testing.T)                { proofs.Check(t, "AgentSession.stopInv") }
+func TestLean_stopAfterWork(t *testing.T)          { proofs.Check(t, "AgentSession.stopAfterWork") }
+func TestLean_refusedStopRetries(t *testing.T)     { proofs.Check(t, "AgentSession.refusedStopRetries") }
+func TestLean_noStaleEvidence(t *testing.T)        { proofs.Check(t, "AgentSession.noStaleEvidence") }
+func TestLean_noWorkWhileStopping(t *testing.T)    { proofs.Check(t, "AgentSession.noWorkWhileStopping") }
+func TestLean_noCompactWhileStopping(t *testing.T) { proofs.Check(t, "AgentSession.noCompactWhileStopping") }
+func TestLean_inputStartsIdleSession(t *testing.T) { proofs.Check(t, "AgentSession.inputStartsIdleSession") }
+func TestLean_continuesAfterStop(t *testing.T)      { proofs.Check(t, "AgentSession.continuesAfterStop") }
+
+func TestAxiomOutputRequiresEachTheorem(t *testing.T) {
+	const first = "AgentSession.stopInv"
+	const second = "AgentSession.stopAfterWork"
+	for _, tc := range []struct {
+		name    string
+		output  string
+		missing bool
+	}{
+		{"both listed", "'AgentSession.stopInv' does not depend on any axioms\n'AgentSession.stopAfterWork' does not depend on any axioms\n", false},
+		{"axiom-output-dropped", "'AgentSession.stopInv' does not depend on any axioms\n'AgentSession.stopInv' does not depend on any axioms\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bin")
+			if err := os.MkdirAll(bin, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// The executable supplies the print output, including the duplicated listing in the control.
+			if err := os.WriteFile(filepath.Join(bin, "lean"), []byte("#!/bin/sh\nprintf '%b' "+strconv.Quote(tc.output)+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "Fixture.lean"), []byte("-- fixture\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			lib := filepath.Join(dir, ".lake", "build", "lib", "lean")
+			if err := os.MkdirAll(lib, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(lib, "Fixture.olean"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin)
+			t.Setenv("LEGION_LEAN_BUILT", dir)
+			th := leanlink.NewTheorems(dir, "Fixture", first, second)
+			if err := th.Verify(context.Background(), first); err != nil {
+				t.Fatalf("first theorem: %v", err)
+			}
+			err := th.Verify(context.Background(), second)
+			if tc.missing {
+				if err == nil || !strings.Contains(err.Error(), second) {
+					t.Fatalf("missing theorem: got %v, want a refusal naming %s", err, second)
+				}
+			} else if err != nil {
+				t.Fatalf("second theorem: %v", err)
+			}
+		})
+	}
+}
 
 var wire = leanlink.NewTheorems("../lean", "Cores.AgentSession.Wire",
 	"AgentSession.state_get_put", "AgentSession.event_get_put", "AgentSession.effect_get_put")

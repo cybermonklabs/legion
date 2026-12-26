@@ -27,6 +27,75 @@ def hasOpen (calls : List Call) (id : String) : Bool :=
 def anyOpen (calls : List Call) : Bool :=
   calls.any fun c => c.status != .done
 
+def blocked (s : State) : Bool :=
+  !s.stops.isEmpty || !s.held.isEmpty
+
+def newest (s : State) : Int64 :=
+  s.stops.foldl (fun n r => if n < r.seq then r.seq else n) 0
+
+def quiet (s : State) : Bool :=
+  s.phase == .idle && !anyOpen s.calls && !s.compacting && s.awaiting.isEmpty &&
+    s.stops.all (·.asked)
+
+def holdUnion (held origins : List String) : List String :=
+  origins.foldl (fun acc origin => if acc.contains origin then acc else acc ++ [origin]) held
+
+def markAsked (stops : List Stop) (request : Int64) : List Stop :=
+  stops.map fun r => if r.seq == request then { r with asked := true } else r
+
+def addChildren (awaiting children : List ChildAsk) : List ChildAsk :=
+  children.foldl (fun acc child => if acc.any (fun a => decide (a = child)) then acc
+    else acc ++ [child]) awaiting
+
+def removeChild (awaiting : List ChildAsk) (child : String) (request : Int64) : List ChildAsk :=
+  awaiting.filter fun a => !(a.child == child && a.request == request)
+
+def evidenceStarted (waits : List EvidenceWait) (incarnation : Incarnation)
+    (q : Int64) : List EvidenceWait :=
+  if waits.any (fun w => decide (w.incarnation = incarnation)) then
+    waits.map fun w => if w.incarnation = incarnation then { w with lastStarted := q } else w
+  else waits ++ [⟨incarnation, q, 0, false⟩]
+
+def evidenceEnded (waits : List EvidenceWait) (incarnation : Incarnation)
+    (cutoff : Int64) (scope : EvidenceScope) : List EvidenceWait :=
+  waits.filterMap fun w =>
+    if w.incarnation = incarnation && w.lastStarted ≤ cutoff then
+      if !w.lost || scope = .sessionCgroup then none else some { w with covered := cutoff }
+    else some w
+
+def evidenceLost (waits : List EvidenceWait) (incarnation : Incarnation) : List EvidenceWait :=
+  if waits.any (fun w => decide (w.incarnation = incarnation)) then
+    waits.map fun w => if w.incarnation = incarnation then { w with lost := true } else w
+  else waits ++ [⟨incarnation, 0, 0, true⟩]
+
+def evidenceFenced (waits : List EvidenceWait) (incarnation : Incarnation) : List EvidenceWait :=
+  waits.filter fun w => decide (w.incarnation ≠ incarnation)
+
+def settleStop (r : Stop) (waiting : List Int64) : Stop × List Int64 :=
+  if r.completing then (r, waiting)
+  else
+    ({ r with completing := true, settled := waiting.filter (fun q => decide (q < r.seq)) },
+      waiting.filter fun q => decide (r.seq ≤ q))
+
+def settleStops : List Stop → List Int64 → List Stop × List Int64 × List Effect
+  | [], waiting => ([], waiting, [])
+  | r :: rs, waiting =>
+    let (r', remaining) := settleStop r waiting
+    let (rs', waiting', effects) := settleStops rs remaining
+    (r' :: rs', waiting',
+      (if r.completing then [] else [.completeStop r'.seq r'.settled]) ++ effects)
+
+def tryComplete (s : State) : State × List Effect :=
+  if s.stops.isEmpty || !quiet s then (s, [])
+  else if !s.awaitingEvidence.isEmpty then
+    if s.evidenceRound < newest s && s.asking < newest s then
+      ({ s with asking := newest s },
+        [.endProcesses (newest s) (s.awaitingEvidence.map (·.incarnation))])
+    else (s, [])
+  else
+    let (stops, waiting, effects) := settleStops s.stops s.waiting
+    ({ s with stops := stops, waiting := waiting }, effects)
+
 /-- The state knows the call and holds no sign that it started or finished. -/
 def mayRun (calls : List Call) (id : String) : Bool :=
   (calls.all fun c => c.id != id || c.status == .planning || c.status == .planned) && known calls id
@@ -49,9 +118,9 @@ def callModel (s : State) : State × List Effect :=
   ({ s with step := s.step + 1, calling := true, joined := s.joined ++ s.waiting, waiting := [] },
     [.callModel s.turn (s.step + 1)])
 
-/-- Unanswered inputs wait again when a turn reaches a budget or the session closes. -/
-def endWaits (s : State) (code : TurnCode) : Bool :=
-  code == .costLimit || code == .stepLimit || s.session == .closing
+/-- Unanswered inputs wait again when a turn reaches a budget or step limit. -/
+def endWaits (_s : State) (code : TurnCode) : Bool :=
+  code == .costLimit || code == .stepLimit
 
 /-- The state a turn's end leaves: `taken` holds every listed input but the starting ones, and
 `joined` only those that wait again, so nothing recomputes the split later. -/
@@ -71,8 +140,8 @@ def endTurn (s : State) (code : TurnCode) (endedBy : String := "") : State × Li
     [.endTurn code (endListed (settleInputs s code)) endedBy])
 
 def input (s : State) (q : Int64) (wake : Bool) : State × List Effect :=
-  if !wake || s.session != .active then (s, [])
-  else if s.phase != .idle then ({ s with waiting := s.waiting ++ [q] }, [])
+  if !wake then (s, [])
+  else if s.phase != .idle || blocked s then ({ s with waiting := s.waiting ++ [q] }, [])
   else startTurn s (s.waiting ++ [q])
 
 def turnStarted (s : State) (t : Int64) : State × List Effect :=
@@ -129,13 +198,17 @@ def toolPlanned (s : State) (id : String) (endsTurn : Bool) : State × List Effe
 def tombstone (s : State) (id : String) (q : Int64) : Call :=
   ⟨id, .executor, s.turn, .done, q, q, false⟩
 
-def toolStarted (s : State) (id : String) (q : Int64) : State :=
-  if known s.calls id then
-    { s with calls := s.calls.map fun c =>
-        if c.id == id && (c.status == .planning || c.status == .planned) then
-          { c with status := .started }
-        else c }
-  else { s with calls := s.calls ++ [tombstone s id q] }
+def toolStarted (s : State) (id : String) (q : Int64) (incarnation : Incarnation) : State :=
+  let next :=
+    if known s.calls id then
+      { s with calls := s.calls.map fun c =>
+          if c.id == id && (c.status == .planning || c.status == .planned) then
+            { c with status := .started }
+          else c }
+    else { s with calls := s.calls ++ [tombstone s id q] }
+  if incarnation.id != "" && !(s.calls.any fun c => c.id == id && c.placement == .driver) then
+    { next with awaitingEvidence := evidenceStarted s.awaitingEvidence incarnation q, evidenceRound := 0 }
+  else next
 
 /-- The first call of the turn whose result is in and ends the turn. -/
 def endsBy (calls : List Call) (turn : Int64) : Option String :=
@@ -194,17 +267,55 @@ def cancelApplied (s : State) (q t : Int64) (code : TurnCode) : State × List Ef
         cancel := .cancelled, code := code, calling := false, calls := closeUnstarted s.calls q }
   else (s, [])
 
-def endSessionClosed (s : State) : State × List Effect :=
-  -- The session takes no more turns, so a pending input starts none; the log keeps it.
-  ({ s with session := .ending, endCode := .closed }, [.endSession .closed])
+def stopRequested (s : State) (q : Int64) (origins : List String) : State × List Effect :=
+  let (cancelled, effects) :=
+    stopTurn { s with
+      stops := s.stops ++ [⟨q, false, false, []⟩], held := holdUnion s.held origins } .cancelled
+  let (next, complete) := tryComplete cancelled
+  (next, effects ++ complete)
 
-/-- A close cancels an open turn as a cancel does and ends the session when the turn ends, at once
-when no turn is open. -/
-def closeRequested (s : State) : State × List Effect :=
-  if s.session != .active then (s, [])
-  else if s.phase == .idle then endSessionClosed s
-  else if s.phase == .ending then ({ s with session := .closing }, [])
-  else cancelRequested { s with session := .closing }
+def childrenStopping (s : State) (request : Int64) (children : List ChildAsk) : State × List Effect :=
+  tryComplete { s with
+    stops := markAsked s.stops request, awaiting := addChildren s.awaiting children }
+
+def childStopped (s : State) (child : String) (request : Int64) : State × List Effect :=
+  tryComplete { s with awaiting := removeChild s.awaiting child request }
+
+def holdSet (s : State) (origins : List String) : State × List Effect :=
+  stopTurn { s with held := holdUnion s.held origins } .cancelled
+
+def resumeWaiting (s : State) : State × List Effect :=
+  if !blocked s && s.phase == .idle && !s.waiting.isEmpty then startTurn s s.waiting
+  else (s, [])
+
+def holdReleased (s : State) (origin : String) : State × List Effect :=
+  resumeWaiting { s with held := s.held.filter (· != origin) }
+
+def stopComplete (s : State) (request : Int64) : State × List Effect :=
+  resumeWaiting { s with stops := s.stops.filter (fun r => r.seq != request) }
+
+def processesEnded (s : State) (incarnation : Incarnation) (cutoff : Int64)
+    (scope : EvidenceScope) : State × List Effect :=
+  tryComplete { s with awaitingEvidence := evidenceEnded s.awaitingEvidence incarnation cutoff scope }
+
+def processesLost (s : State) (incarnation : Incarnation) : State × List Effect :=
+  ( { s with awaitingEvidence := evidenceLost s.awaitingEvidence incarnation }, [])
+
+def callsFenced (s : State) (incarnation : Incarnation) : State × List Effect :=
+  tryComplete { s with awaitingEvidence := evidenceFenced s.awaitingEvidence incarnation }
+
+def evidenceAsked (s : State) (request : Int64) : State :=
+  if request == newest s then { s with evidenceRound := request } else s
+
+def completeRefused (s : State) (request : Int64) : State × List Effect :=
+  match s.stops.find? (fun r => r.seq == request && r.completing) with
+  | none => (s, [])
+  | some r =>
+    ({ s with
+        waiting := r.settled ++ s.waiting
+        stops := s.stops.map fun x =>
+          if x.seq == request && x.completing then { x with completing := false, settled := [] }
+          else x }, [])
 
 /-- A limit asks to stop the starting or running turn that reached it: it emits the stop's
 records (`applyCancel` with `cost_limit`, and `killTool` for each call that may have a process) and
@@ -226,13 +337,8 @@ def endedState (s : State) (q : Int64) (code : TurnCode) : State :=
 holder's decision, which a replay reads without the driver events that led to it. -/
 def turnEnded (s : State) (q t : Int64) (code : TurnCode) : State × List Effect :=
   if s.phase != .idle && t == s.turn then
-    if s.session == .closing then endSessionClosed (endedState s q code)
-    else if s.parent != "" && s.session == .active then
-      ({ endedState s q code with session := .ending, endCode := code },
-        [.endSession code])
-    else if (endedState s q code).waiting != [] then
-      startTurn (endedState s q code) (endedState s q code).waiting
-    else (endedState s q code, [])
+    if blocked (endedState s q code) then tryComplete (endedState s q code)
+    else resumeWaiting (endedState s q code)
   else (s, [])
 
 def checkpoint (s : State) (coversTo : Int64) : State :=
@@ -242,14 +348,6 @@ def checkpoint (s : State) (coversTo : Int64) : State :=
     calls := s.calls.filter fun c =>
       c.status != .done || (if s.floor < coversTo then coversTo else s.floor) < c.closed }
 
-def sessionEnded (s : State) : State × List Effect :=
-  if s.session == .ending then
-    if s.parent == "" then ({ s with session := .closed }, [])
-    else ({ s with session := .publishing }, [.publishChildEnd s.parent])
-  else (s, [])
-
-def childEndPublished (s : State) : State :=
-  if s.session == .publishing then { s with session := .closed } else s
 
 /-- A checkpoint covering up to `b` would cover the call's reply and not its result. -/
 def splits (c : Call) (b : Int64) : Bool :=
@@ -290,6 +388,7 @@ boundary is above the newest checkpoint; nothing while a compaction runs, whose 
 request. -/
 def contextFull (s : State) (method : String) : State × List Effect :=
   if s.compacting then (s, [])
+  else if blocked s then (s, [.compactSkipped "stopping"])
   else if s.floor < boundary s && boundary s ≤ s.seq && boundary s ≤ s.shown &&
       validBoundary s.calls (boundary s) then
     ({ s with compacting := true, method := method, coversTo := boundary s },
@@ -301,8 +400,10 @@ running turn is stopped as a cancel does, with `history_refused` when the compac
 of a window a provider refused, else with `context_overflow`; with none open the next input tries
 again. -/
 def compactFailed (s : State) (historyRefused : Bool) : State × List Effect :=
-  stopTurn { s with compacting := false, method := "", coversTo := 0 }
+  let (stopped, effects) := stopTurn { s with compacting := false, method := "", coversTo := 0 }
     (if historyRefused then .historyRefused else .contextOverflow)
+  let (next, complete) := tryComplete stopped
+  (next, effects ++ complete)
 
 def recoverCall (s : State) (found : List String) (c : Call) : Call × List Effect :=
   match c.status with
@@ -331,22 +432,25 @@ def keepCompact (s : State) : Bool :=
     validBoundary s.calls s.coversTo
 
 def recovered (s : State) (live exited : List String) : State × List Effect :=
-  ({ s with
-      calls := (recoverCalls s (live ++ exited) s.calls).1,
-      compacting := keepCompact s,
-      method := if keepCompact s then s.method else "",
-      coversTo := if keepCompact s then s.coversTo else 0 },
+  let calls := (recoverCalls s (live ++ exited) s.calls).1
+  let keep := keepCompact s && !blocked s
+  let base := { s with
+    calls := calls, compacting := keep, asking := 0,
+    method := if keep then s.method else "", coversTo := if keep then s.coversTo else 0 }
+  let repeats :=
+    if quiet base && base.awaitingEvidence.isEmpty then
+      (base.stops.filter (·.completing)).map fun r => Effect.completeStop r.seq r.settled
+    else []
+  let (next, complete) := tryComplete base
+  (next,
     (if s.phase == .starting then [.startTurn s.turn s.started] else []) ++
-    (if s.cancel == .cancelling then
-      [.applyCancel s.turn (killList (recoverCalls s (live ++ exited) s.calls).1) s.code] else []) ++
+    (if s.cancel == .cancelling then [.applyCancel s.turn (killList calls) s.code] else []) ++
     (recoverCalls s (live ++ exited) s.calls).2 ++
     (if s.phase == .running && s.calling then [.callModel s.turn s.step]
       else if s.phase == .ending then [.endTurn s.code (endListed s) s.endedBy] else []) ++
-    (if keepCompact s then [.compact s.method s.coversTo] else []) ++
-    (match s.session with
-      | .ending => [.endSession s.endCode]
-      | .publishing => [.publishChildEnd s.parent]
-      | _ => []))
+    (if keep then [.compact s.method s.coversTo]
+      else if s.compacting && blocked s then [.compactSkipped "stopping"] else []) ++
+    repeats ++ complete)
 
 def step (s : State) (e : Event) : State × List Effect :=
   if s.lost then (s, [])
@@ -356,20 +460,30 @@ def step (s : State) (e : Event) : State × List Effect :=
     | .turnStarted q t => seqOfFresh s q (turnStarted · t)
     | .reply q t k r calls final fault => seqOfFresh s q (reply · q t k r calls final fault)
     | .toolPlanned q id ends => seqOfFresh s q (toolPlanned · id ends)
-    | .toolStarted q id => (toolStarted (advance s q) id q, [])
+    | .toolStarted q id incarnation => (toolStarted (advance s q) id q incarnation, [])
     | .toolResult q id r => toolResult (advance s q) id q r
     | .cancelRequested q => seqOfFresh s q cancelRequested
-    | .closeRequested q => seqOfFresh s q closeRequested
     | .limitReached t => limitReached s t
     | .cancelApplied q t c => seqOfFresh s q (cancelApplied · q t c)
     | .turnEnded q t code => seqOfFresh s q (turnEnded · q t code)
-    | .checkpoint q c => seqOfFresh s q fun s => (checkpoint s c, [])
-    | .sessionEnded q _ => seqOfFresh s q sessionEnded
-    | .childEndPublished q => seqOfFresh s q fun s => (childEndPublished s, [])
+    | .checkpoint q c => seqOfFresh s q fun s => tryComplete (checkpoint s c)
     | .leaseLost => ({ s with lost := true }, [])
     | .recovered live exited _ => recovered s live exited
     | .contextFull m => contextFull s m
     | .compactFailed r => compactFailed s r
+    | .stopRequested q origins => seqOfFresh s q (stopRequested · q origins)
+    | .childrenStopping q request children => seqOfFresh s q (childrenStopping · request children)
+    | .childStopped q child request => seqOfFresh s q (childStopped · child request)
+    | .stopComplete q request => seqOfFresh s q (stopComplete · request)
+    | .holdSet q origins => seqOfFresh s q (holdSet · origins)
+    | .holdReleased q origin => seqOfFresh s q (holdReleased · origin)
+    | .processesEnded q incarnation _ cutoff scope =>
+      seqOfFresh s q (processesEnded · incarnation cutoff scope)
+    | .processesLost q incarnation => seqOfFresh s q (processesLost · incarnation)
+    | .callsFenced q incarnation => seqOfFresh s q (callsFenced · incarnation)
+    | .evidenceAsked q request _ => seqOfFresh s q fun s => (evidenceAsked s request, [])
+    | .completeRefused request => completeRefused s request
+    | .retryStops => tryComplete s
 
 /-- Runs `es` from `s` with `step`, answering the last state and every effect in order. -/
 def runWith (step : State → Event → State × List Effect) : State → List Event → State × List Effect
