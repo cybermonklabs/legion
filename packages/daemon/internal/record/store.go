@@ -783,6 +783,22 @@ func (s *Postgres) ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) 
 	return trees, nil
 }
 
+// ReleaseKeptClaimsLeftBehind frees the claims that the outbox rows of the tree an issue leaves
+// hold on the decisions kept on it, so the tree it moves into can name them. It passes over a row
+// that has already told what it names: that decision is told, and naming it again would send it
+// twice.
+func (s *Postgres) ReleaseKeptClaimsLeftBehind(ctx context.Context, tx pgx.Tx, issue string) error {
+	if _, err := tx.Exec(ctx, `update parked_decisions kept set claimed_by = null
+		from outbox claimer
+		where kept.issue = $1 and claimer.id = kept.claimed_by
+		and not exists (select 1 from processed_events where source = $2
+			and event_id = $3 || coalesce((claimer.payload->>'resend_of')::bigint, claimer.id))`,
+		issue, KeptToldSource, outboxKeyPrefix); err != nil {
+		return fmt.Errorf("release the claims %s leaves on the decisions kept on it: %w", issue, err)
+	}
+	return nil
+}
+
 func (s *Postgres) ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string,
 	marks []DecisionMark) ([]string, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {

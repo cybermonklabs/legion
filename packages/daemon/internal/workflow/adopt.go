@@ -233,6 +233,9 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 	}
 	next := member.Generation + 1
 	if member.Tree != root.Tree {
+		if err := e.store.ReleaseKeptClaimsLeftBehind(ctx, tx, member.Key); err != nil {
+			return err
+		}
 		if err := e.StopLeftTree(ctx, tx, member); err != nil {
 			return err
 		}
