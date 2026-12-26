@@ -6,7 +6,8 @@ body: >-
   bounded to 32 identities. Older replies update their own accounting without clearing a newer
   send's mark or original turn wait. The worker stream forwards a known older send's first
   refusal even after a newer prompt or a turn end, and suppresses its repeats. Existing retry
-  behavior and the two documented database-write exceptions are unchanged.
+  behavior and the two documented database-write exceptions are unchanged. Single-role launchers
+  refresh GitHub credentials in their configured directory rather than a relative role directory.
 time: 2026-12-26T13:07:27Z
 custom:
   Issue: INFRA-3916
