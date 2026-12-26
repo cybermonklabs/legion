@@ -5,6 +5,7 @@ dashboard.html	text/html	c-frame-dashboard
 dashboard-interactions.html	text/html	c-frame-dashboard
 dashboard-v2.html	text/html	c-frame-dashboard
 external.html	text/html	c-frame-dashboard
+object-store-page.html	text/html	c-page-headers
 archive.bin	application/octet-stream	c-other
 not-a-picture.png	application/octet-stream	c-other
 log.txt	text/plain	c-text

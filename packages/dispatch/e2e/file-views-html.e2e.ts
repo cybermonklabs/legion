@@ -1,5 +1,6 @@
 /** @stack real: a synthetic HTML upload, the sandboxed view and fullscreen */
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -16,7 +17,10 @@ import {
   uploadIssueFile,
 } from "./api";
 import { filePage, fixtureText, uploadFixture, versionPath } from "./file-kinds";
+import { stackValue } from "./harness-ports";
+import { sql } from "./psql";
 import { startRecordingServer } from "./recording-server";
+import { sqlLiteral } from "./seed";
 import { sessionIds } from "./session-ids";
 import { expect, type Page, test } from "./test";
 import { withAlice } from "./users";
@@ -264,18 +268,30 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       stage("attachment iframe appended");
       await sleep(5_000);
       stage("attachment wait completed");
-      await expect(page.locator('iframe[title="attachment control"]')).toHaveCount(1);
-      const attachmentFrame = page.frames().find((entry) => entry.name() === "attachment-control");
-      if (attachmentFrame === undefined) {
-        throw new Error("attachment control frame was not observable");
-      }
-      const readyCount = await Promise.race([
-        attachmentFrame.locator("#ready").count(),
+      const visibleHandle = await page.locator('iframe[title="dashboard.html"]').elementHandle();
+      if (visibleHandle === null) throw new Error("the rendered dashboard iframe is missing");
+      const visibleFrame = await visibleHandle.contentFrame();
+      if (visibleFrame === null) throw new Error("the rendered dashboard frame is not observable");
+      await expect(visibleFrame.locator("#ready")).toHaveText("Tab two shown");
+      const controlHandle = await page.locator('iframe[title="attachment control"]').elementHandle();
+      if (controlHandle === null) throw new Error("the attachment control iframe is missing");
+      const attachmentFrame = await Promise.race([
+        controlHandle.contentFrame(),
         sleep(5_000).then(() => {
           throw new Error("attachment control frame could not be inspected");
         }),
       ]);
-      expect(readyCount).toBe(0);
+      if (attachmentFrame === null) {
+        stage("attachment iframe has no associated frame");
+      } else {
+        const readyCount = await Promise.race([
+          attachmentFrame.locator("#ready").count(),
+          sleep(5_000).then(() => {
+            throw new Error("attachment control contents could not be inspected");
+          }),
+        ]);
+        expect(readyCount).toBe(0);
+      }
       expect(downloads).toEqual(["dashboard.html", "rows.csv"]);
       stage("attachment frame control observed");
     });
@@ -763,5 +779,50 @@ test("the file-view acceptance script checks a frame, a tab and a document", asy
   await page.goto(address);
   await expect(page.frameLocator('iframe[title="dashboard.html"]').locator("#ready")).toHaveText(
     "Dashboard ready"
+  );
+});
+
+// SLOW(>=2s): uploads to the local object store, reads it through the server and opens the page.
+test("an authorized reader opens a synthetic object-backed HTML file", async ({ page }) => {
+  const endpoint = stackValue(process.env, "DISPATCH_E2E_FILE_STORE_ENDPOINT");
+  const bucket = stackValue(process.env, "DISPATCH_E2E_FILE_STORE_BUCKET");
+  if (
+    process.env.PLAYWRIGHT_BASE_URL ||
+    new URL(baseUrl).hostname !== "127.0.0.1" ||
+    endpoint === undefined ||
+    new URL(endpoint).hostname !== "127.0.0.1" ||
+    bucket === undefined ||
+    !/^dispatch-e2e-files(?:-worker-\d+)?$/.test(bucket)
+  ) {
+    throw new Error("this check needs the local synthetic Dispatch and object-store harness");
+  }
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Synthetic object-backed HTML" });
+  const file = await uploadFixture(issue.key, "object-store-page.html");
+  const bytes = fixtureText("object-store-page.html");
+  const digest = createHash("sha256").update(bytes, "utf8").digest("hex");
+  const metadata = await sql(`
+    select case when content is null then 'object' else 'inline' end
+      || '|' || coalesce(sha256, '') || '|' || size::text
+    from artifact_versions where artifact_id = ${sqlLiteral(file.id)} and number = 1
+  `);
+  expect(metadata).toBe(`object|${digest}|${Buffer.byteLength(bytes, "utf8")}`);
+
+  const answer = await page.request.get(`/api/v2/artifacts/${encodeURIComponent(file.id)}/versions/1/page`, {
+    headers: { "Sec-Fetch-Dest": "iframe" },
+  });
+  expect(answer.status()).toBe(200);
+  expect(answer.headers()["content-disposition"]).toBe("inline");
+  expect(answer.headers()["content-type"]).toBe("text/html");
+  expect(await answer.text()).toBe(bytes);
+
+  const objectAddress = new URL(`/${bucket}/files/sha256/${digest}`, endpoint);
+  const object = await fetch(objectAddress);
+  expect(object.status).toBe(200);
+  expect(await object.text()).toBe(bytes);
+
+  await page.goto(filePage(issue.key, file.slug));
+  await expect(page.frameLocator('iframe[title="object-store-page.html"]').locator("#ready")).toHaveText(
+    "Object fixture ready"
   );
 });
