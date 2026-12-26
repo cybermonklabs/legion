@@ -10,6 +10,11 @@ import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
+  type DocumentWrite,
+  projectDocumentsKey,
+  refreshProjectDocuments,
+} from "./project-documents";
+import {
   agentMessagesQuery,
   architectureSourcesQuery,
   inboxQuery,
@@ -1110,6 +1115,38 @@ function changesSteps(event: DispatchEvent): boolean {
   }
 }
 
+// The version a document event announces, by the shape its own producer uses: a new document
+// arrives as artifact.created carrying the whole artifact with its first version
+// (ArtifactCreatedEventPayload), a later write as artifact.version carrying the version alone
+// (ArtifactVersionEventPayload). Every other document event -- rename, removal, restore, retire,
+// a move between owners -- names no version, and a write with no version is never deduplicated.
+function announcedVersion(payload: unknown): number | undefined {
+  if (payload === null || typeof payload !== "object") return undefined;
+  if ("version" in payload) {
+    const named = (payload as { version: unknown }).version;
+    if (named !== null && typeof named === "object" && "number" in named) {
+      const value = (named as { number: unknown }).number;
+      if (typeof value === "number") return value;
+    }
+  }
+  if ("artifact" in payload) {
+    const artifact = (payload as { artifact: unknown }).artifact;
+    if (artifact !== null && typeof artifact === "object" && "versions" in artifact) {
+      const versions = (artifact as { versions: unknown }).versions;
+      const first = Array.isArray(versions) ? versions[0] : undefined;
+      if (first !== null && typeof first === "object" && "number" in first) {
+        const value = (first as { number: unknown }).number;
+        if (typeof value === "number") return value;
+      }
+    }
+  }
+  return undefined;
+}
+
+export function documentWriteOf(event: DispatchEvent, artifact: string): DocumentWrite {
+  return { artifact, version: announcedVersion(event.payload) };
+}
+
 function documentTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
   if (event.artifact_id === null || event.artifact_id === undefined) {
     throw new Error("document event is missing its artifact id");
@@ -1121,6 +1158,15 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   const targets: RefreshTarget[] = [
     { queryKey: ["artifact", id] },
     { queryKey: ["project", event.project, "artifacts"] },
+    {
+      queryKey: projectDocumentsKey(event.project),
+      when: (_data, _query, client) => {
+        if (client !== undefined) {
+          void refreshProjectDocuments(client, event.project ?? "", documentWriteOf(event, id));
+        }
+        return false;
+      },
+    },
     {
       queryKey: ["artifact-ref"],
       when: (data) => data === undefined || (data as Artifact).id === id,
@@ -1348,6 +1394,21 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     { queryKey: ["events", key] },
     { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
   ];
+  // A document that moves between owners leaves one list and joins another. This event names
+  // the issue it now belongs to, so without this the project's own document list keeps showing
+  // a row that has left it. The move names no version, so it is never deduplicated: it reads.
+  if (project !== undefined && event.artifact_id !== null && event.artifact_id !== undefined) {
+    const moved = event.artifact_id;
+    targets.push({
+      queryKey: projectDocumentsKey(project),
+      when: (_data, _query, client) => {
+        if (client !== undefined) {
+          void refreshProjectDocuments(client, project, documentWriteOf(event, moved));
+        }
+        return false;
+      },
+    });
+  }
   const approvalGateMoved = movesApprovalGate(event);
   if (movesInboxThreads(event, viewer)) {
     targets.push({ queryKey: myRepliesKey });

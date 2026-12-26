@@ -548,3 +548,76 @@ test("the review's case: a superseded request settles nothing for the visit that
     "loading"
   );
 });
+
+// The reviewer's case, at the reducer that owns cursor progress: a page the reader pressed for
+// is cancelled by a refresh and never arrives, and the page count does not change. The cursor
+// must become askable again, or Load more is inert for good.
+test("a cancelled page that never arrived leaves its cursor askable", () => {
+  let state = pagingStart("page-2", "CORE");
+  const press = pagingStep(state, { type: "show-more" });
+  state = press.state;
+  expect(press.request, "the press did not ask for the page").toBe("page-2");
+  expect(state.asked, "the asked cursor was not recorded").toContain("page-2");
+  // The refresh cancels it: no page landed, so load() reports it skipped.
+  const released = pagingStep(state, {
+    cursor: "page-2",
+    id: press.id as number,
+    of: "CORE",
+    outcome: "skipped",
+    type: "settled",
+  });
+  expect(
+    released.state.asked,
+    "the cancelled cursor stayed marked as asked, so Load more can never ask again"
+  ).not.toContain("page-2");
+  expect(
+    released.state.pressed,
+    "the reader's own press was forgotten when their page was cancelled"
+  ).toBe("page-2");
+  expect(released.state.inFlight, "the cancelled request is still held in flight").toBeUndefined();
+});
+
+// A completion that arrives late must not release the request that replaced it: the reader
+// pressed again, and that newer request owns the cursor now.
+test("a late settlement releases no newer request for the same cursor", () => {
+  let state = pagingStart("page-2", "CORE");
+  const first = pagingStep(state, { type: "show-more" });
+  state = first.state;
+  const firstId = first.id as number;
+  // The first request is cancelled and the reader presses again, so a second request is issued.
+  state = pagingStep(state, {
+    cursor: "page-2",
+    id: firstId,
+    of: "CORE",
+    outcome: "skipped",
+    type: "settled",
+  }).state;
+  // The reader's press survived the cancellation, so the window re-issues as soon as it looks
+  // again: that is the second request, and it now owns the cursor.
+  const second = pagingStep(state, {
+    cursor: "page-2",
+    drawn: true,
+    of: "CORE",
+    query: "idle",
+    type: "observed",
+  });
+  state = second.state;
+  expect(second.request, "the cancelled page was never asked for again").toBe("page-2");
+  expect(second.id, "the re-issue reused the cancelled request's identity").not.toBe(firstId);
+  expect(state.inFlightId, "the second request is not the one in flight").toBe(second.id);
+  // Now the FIRST request's completion finally arrives. It belongs to nobody.
+  const stale = pagingStep(state, {
+    cursor: "page-2",
+    id: firstId,
+    of: "CORE",
+    outcome: "landed",
+    type: "settled",
+  });
+  expect(
+    stale.state.inFlightId,
+    "a delayed completion released the newer request for the same cursor"
+  ).toBe(second.id);
+  expect(stale.state.inFlight, "the newer request was cleared by a stale completion").toBe(
+    "page-2"
+  );
+});

@@ -21,6 +21,7 @@ import {
   type WriteBounds,
   type WriteMethod,
 } from "../../api/client";
+import { type DocumentWrite, refreshProjectDocuments } from "../../api/project-documents";
 import type { Artifact, Version } from "../../api/types";
 import {
   ARM_ON_PRESS,
@@ -67,17 +68,10 @@ function uploadName(file: File, name: string | undefined): string {
   return name ?? (file.name || "artifact");
 }
 
-/**
- *
- */
 export type UploadBase =
   | { readonly token: string | undefined; readonly deleteCount: number | undefined }
   | { readonly unreadable: unknown };
 
-/**
- *
- *
- */
 export async function captureUploadBase(
   owner: ArtifactOwner,
   file: File,
@@ -172,7 +166,8 @@ export function ReplacingUploadNote(): ReactNode {
 
 export function refreshOwnerArtifacts(
   queryClient: QueryClient,
-  owner: ArtifactOwner
+  owner: ArtifactOwner,
+  write?: DocumentWrite
 ): Promise<void> {
   if ("issue" in owner) {
     return Promise.all([
@@ -181,7 +176,16 @@ export function refreshOwnerArtifacts(
     ]).then(() => undefined);
   }
   if ("project" in owner) {
-    return queryClient.invalidateQueries({ queryKey: ["project", owner.project, "artifacts"] });
+    return Promise.all([
+      refreshProjectDocuments(queryClient, owner.project, write),
+      queryClient.invalidateQueries({
+        predicate: ({ queryKey }) =>
+          queryKey[0] === "project" &&
+          queryKey[1] === owner.project &&
+          queryKey[2] === "artifacts" &&
+          queryKey[3] !== "own",
+      }),
+    ]).then(() => undefined);
   }
   return queryClient.invalidateQueries({ queryKey: ["agent-artifacts", owner.session] });
 }
@@ -263,8 +267,14 @@ export function useDraftUploadWithCounter<Draft = void>({
     file: ({ file }) => file,
     inline: true,
     label: ({ file }) => `Upload of ${file.name || "a file"}`,
-    onSuccess: (_landed, { owner }) => {
-      void refreshOwnerArtifacts(queryClient, owner);
+    onSuccess: (landed, { owner }) => {
+      void refreshOwnerArtifacts(
+        queryClient,
+        owner,
+        landed === null
+          ? undefined
+          : { artifact: landed.artifact.id, version: landed.version.number }
+      );
     },
     onSettled: (landed, _error, { draft, file, owner }) => {
       settle(landed ? uploadedFileText(owner, file, landed) : undefined, draft);
@@ -445,7 +455,13 @@ export function useArtifactUpload(
     onSettled: () => pressGuard.release(),
     onMutate: pressOfWrite,
     onSuccess: async (result, _input, press) => {
-      void refreshOwnerArtifacts(queryClient, owner);
+      void refreshOwnerArtifacts(
+        queryClient,
+        owner,
+        result === null
+          ? undefined
+          : { artifact: result.artifact.id, version: result.version.number }
+      );
       if (onReplaced !== undefined) {
         await onReplaced(press);
       } else if (result !== null) {
