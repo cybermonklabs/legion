@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  Expose Going constants through a schema-free package entry and classify Stop
+  no-answer causes without loading unrelated API schemas into the browser bundle.
+time: 2026-12-26T12:53:00Z
