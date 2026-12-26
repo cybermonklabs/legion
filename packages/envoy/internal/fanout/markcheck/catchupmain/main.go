@@ -15,11 +15,13 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/serviceboot"
+	"github.com/sjawhar/envoy/listenfd"
 )
 
 func main() {
@@ -33,6 +35,32 @@ func main() {
 // testSettings applies the settings only a build with the tag natslive reads (copy_ttl_natslive.go),
 // to config before catchup.New; nil in a build without the tag.
 var testSettings func(environ []string, config *catchup.Config) error
+
+const healthListenFDEnv = "ENVOY_CATCHUP_TEST_HEALTH_FD"
+
+func openHealthListener(environ []string, port uint16) (net.Listener, error) {
+	raw, ok := "", false
+	for _, entry := range environ {
+		if value, found := strings.CutPrefix(entry, healthListenFDEnv+"="); found {
+			raw, ok = value, true
+		}
+	}
+	if !ok {
+		return nil, errors.New(healthListenFDEnv + " is required")
+	}
+	socket, err := listenfd.Inspect(healthListenFDEnv, raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := socket.CheckAgainst(listenfd.Setting{}, listenfd.Setting{
+		Name:  catchup.HealthPortSetting,
+		Value: strconv.Itoa(int(port)),
+		Set:   true,
+	}); err != nil {
+		return nil, err
+	}
+	return listenfd.Adopt(socket)
+}
 
 // run is cmd/catchup's program on args and environ, logging to stderr, with its exit codes: 2 when
 // its arguments or settings are refused, 1 when its health port cannot be opened, the service
@@ -75,7 +103,7 @@ func run(parent context.Context, args, environ []string, stderr io.Writer) int {
 		logger.Error("catch-up settings refused", "error", err)
 		return 2
 	}
-	listener, err := net.Listen("tcp", net.JoinHostPort("", strconv.Itoa(int(values.HealthPort))))
+	listener, err := openHealthListener(environ, values.HealthPort)
 	if err != nil {
 		logger.Error("catch-up health listen failed", "setting", catchup.HealthPortSetting, "error", err)
 		return 1

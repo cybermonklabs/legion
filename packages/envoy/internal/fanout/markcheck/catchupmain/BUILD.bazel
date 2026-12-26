@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+# gazelle:build_tags natslive
 
 go_library(
     name = "catchupmain_lib",
@@ -12,6 +14,7 @@ go_library(
         "//packages/envoy/internal/catchup",
         "//packages/envoy/internal/catchup/catchuptest",
         "//packages/envoy/internal/serviceboot",
+        "//packages/envoy/listenfd",
     ],
 )
 
@@ -19,4 +22,13 @@ go_binary(
     name = "catchupmain",
     embed = [":catchupmain_lib"],
     visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "catchupmain_test",
+    size = "small",
+    srcs = ["main_test.go"],
+    deadline = 60,  # keep
+    embed = [":catchupmain_lib"],
+    tagged = "natslive",  # keep
 )

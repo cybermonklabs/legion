@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"net"
 	"net/http"
 	"os/exec"
 	"strconv"
@@ -66,6 +65,8 @@ type Catchup struct {
 // only a catch-up built with the natslive tag reads.
 const catchupCopyTTLSetting = "ENVOY_CATCHUP_TEST_COPY_TTL"
 
+const catchupHealthFDSetting = "ENVOY_CATCHUP_TEST_HEALTH_FD"
+
 // catchupReadBound is the rig's catch-up read bound D. A copy's retention rule holds while a
 // session's reads come closer together than CopyTTL - D, so D stays well below the scaled TTL; and
 // catch-up stops sending frames a fixed reserve of about 5 seconds before D ends, so D stays well
@@ -92,12 +93,7 @@ func (r *Rig) StartCatchup(t *testing.T, args ...string) *Catchup {
 	for _, s := range r.Servers {
 		urls = append(urls, s.URL())
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("find a free port for catch-up's health: %v", err)
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	_ = listener.Close()
+	held := cmdtest.HoldPort(t)
 	r.putFanoutReadiness(t)
 	cmd := exec.Command(binary, args...)
 	cmd.Env = []string{
@@ -105,19 +101,22 @@ func (r *Rig) StartCatchup(t *testing.T, args ...string) *Catchup {
 		catchup.IdentitySetting + "=" + testnats.CatchupIdentity,
 		catchup.NATSTokenFileSetting + "=" + r.CatchupTokenFile(t),
 		catchup.ContextCapSetting + "=" + strconv.Itoa(catchupContextCap),
-		catchup.HealthPortSetting + "=" + strconv.Itoa(port),
+		catchup.HealthPortSetting + "=" + strconv.Itoa(held.Port),
 		catchup.DispatchHealthURLSetting + "=" + catchuptest.DispatchStepOn(t).URL,
 		catchupCopyTTLSetting + "=" + r.Settings.CopyTTL.String(),
 		catchup.ReadBoundSetting + "=" + catchupReadBound.String(),
 	}
-	c := &Catchup{Process: cmdtest.Start(t, "catch-up", cmd), port: port}
+	held.Pass(cmd, catchupHealthFDSetting)
+	c := &Catchup{Process: cmdtest.Start(t, "catch-up", cmd), port: held.Port}
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 5 * time.Second}
+	defer client.CloseIdleConnections()
 	testwait.Until(t, "catch-up's /readyz to answer 200", func() (string, bool) {
 		select {
 		case <-c.Exited:
 			t.Fatalf("catch-up ended before it was ready, logging:\n%s", c.Output.String())
 		default:
 		}
-		resp, err := http.Get("http://127.0.0.1:" + strconv.Itoa(port) + "/readyz")
+		resp, err := client.Get("http://127.0.0.1:" + strconv.Itoa(held.Port) + "/readyz")
 		if err != nil {
 			return err.Error(), false
 		}

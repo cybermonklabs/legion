@@ -608,13 +608,6 @@ go_srcs(
 )
 
 # keep
-go_srcs(
-    name = "forced_order_controlwalk_go_srcs",
-    testonly = True,
-    deps = ["//packages/envoy/internal/catchup:catchup_test"],
-)
-
-# keep
 harness_test(
     name = "callout_check_stack_test",
     size = "small",
