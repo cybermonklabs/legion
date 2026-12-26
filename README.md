@@ -175,7 +175,7 @@ go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/mai
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
 
-For changed Go files behind build tags, add `--go-build-tags twobuild` to the quality report command.
+For changed Go files behind build tags, add each of their tags to the quality report command, such as `--go-build-tags twobuild,natslive`.
 The comma-separated tags form one supplemental pass; the default pass and its findings remain.
 The report selects supplemental packages from changed files on either side that the tags include and the default build excludes, then uses that selection on both sides without rerunning unrelated modules with those tags.
 Each side's `Coverage` entries in `report.json` record the tags, selected and loaded packages, covered changed files and whether inventory and lint completed.

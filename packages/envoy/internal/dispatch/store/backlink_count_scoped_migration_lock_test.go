@@ -92,7 +92,7 @@ func requireBacklinkScopedPartsLocks(t *testing.T) {
 			}
 			recordBacklinkScopedDDL(t, db)
 			conn, holder := openWriteTx(t, ctx, db, held.name)
-			defer holder.Rollback(context.Background())
+			defer func() { _ = holder.Rollback(context.Background()) }()
 			tables := []string{"issue_backlink_counts"}
 			statements := held.statements
 			if held.waiting == "" {
