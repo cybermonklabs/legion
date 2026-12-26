@@ -16,6 +16,14 @@ on:
         description: Whitespace-separated exact main-repository Bazel test labels
         required: true
         type: string
+      evidence:
+        description: Target exit evidence or result-bound Go case evidence
+        required: true
+        default: target-exit
+        type: choice
+        options:
+          - target-exit
+          - go-cases
 
 permissions:
   contents: read
@@ -57,11 +65,12 @@ jobs:
           WORKFLOW_SHA: ${{ github.sha }}
           REQUESTED_LABELS: ${{ inputs.labels }}
           REQUEST_ID: ${{ inputs.request_id }}
+          EVIDENCE: ${{ inputs.evidence }}
         run: |
           python3 .github/scripts/test-target.py prepare \
             --workflow-checkout "$GITHUB_WORKSPACE" --workflow-sha "$WORKFLOW_SHA" \
-            --tested-sha "$TESTED_SHA" --labels="$REQUESTED_LABELS" \
-            --request-id "$REQUEST_ID" --output "$BEP_DIR"
+            --tested-sha="$TESTED_SHA" --labels="$REQUESTED_LABELS" \
+            --request-id="$REQUEST_ID" --evidence="$EVIDENCE" --output "$BEP_DIR"
 
       - name: Check out tested source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,6 +103,8 @@ jobs:
             exit 1
           fi
           printf '%s\n' "$settings" >> "$GITHUB_ENV"
+          net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
+          echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"
 
       - name: Test exact labels
         timeout-minutes: 20
@@ -118,5 +129,6 @@ jobs:
         with:
           name: test-target-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/bazel-bep/
+          include-hidden-files: true
           retention-days: 14
           if-no-files-found: error

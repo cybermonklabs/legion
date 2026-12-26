@@ -1093,10 +1093,20 @@ The setup restores the existing Bazel repository cache but requests no cache cre
 Download the `test-target-<run-id>-<attempt>` artifact from the run.
 It retains the request key, exact labels, both full actual commit SHAs, the Bazel argument array, full console log, JSON Build Event Protocol (BEP), exit code and each attempt's XML and log.
 The evidence collector runs after failures and step timeouts, and artifact upload runs even when collection fails.
-For a valid request, `proof.json` lists the commits, labels, case counts and refusal reasons.
+For a valid request, `proof.json` lists the commits, labels, evidence level, report provenance, reported case counts and refusal reasons.
 If request validation fails, `inputs.json` retains the raw request and the validation step reports the refusal.
-A passing command alone is not proof: every requested label needs a passing summary, every declared run and shard needs its result, every attempt needs its XML and log, and each XML needs cases with no missing declared count, skips, disabled cases, errors or failures.
+Every requested label needs a passing summary, every declared run and shard needs its result, and every attempt needs its XML and log.
 Missing, incompatible, aborted, incomplete, remote or unrequested results fail the run.
+Available files from an incomplete attempt are retained separately as unverified diagnostics; their presence proves no attempt or case ran.
+The default `evidence=target-exit` proves target exit only.
+A Bazel-generated wrapper report counts no native cases and leaves nested case completeness unknown, including when it wraps a nested suite that skipped.
+Single-shell targets remain supported.
+For Go case-level proof, add `-f evidence=go-cases` to the dispatch.
+That level requires each attempt's BEP-bound Go test events and native XML to agree, with no missing, skipped, failed or unfinished case and no reused result.
+The tested rule must be a direct `go_test`, or a shell or service test with one direct data dependency on a `ci-inner` Go test producer.
+A configured provider query selects that producer's internal `GoArchive.direct` entry by exact target label and name, and uses its effective importpath.
+The artifact retains that query and each executed attempt's converted Go events.
+Choosing `go-cases` does not establish provenance by itself.
 Required named-case inventories remain the tested targets' responsibility; this command does not invent an expected inventory for an arbitrary target.
 
 ## What a pane's Dispatch credential is

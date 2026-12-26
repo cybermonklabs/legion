@@ -171,7 +171,9 @@ tool_harness_test(
         ".github/scripts/ci-tools.sh",
         ".github/scripts/test-target.py",
         ".github/scripts/test_target_test.py",
+        "//bazel/go:test2json",
     ],
+    env = {"TEST_TARGET_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
     tags = ["block-network"],
     tools = [
         "git",

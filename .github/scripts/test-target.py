@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 import argparse
+import hashlib
 import json
+import math
+import os
 import re
 import shutil
 import subprocess
@@ -12,6 +15,7 @@ from urllib.parse import unquote, urlsplit
 
 SHA = re.compile(r"[0-9a-f]{40}")
 LABEL = re.compile(r"//[A-Za-z0-9_./-]*:[A-Za-z0-9_./+-]+")
+GENERATED_LOG_MARKER = "Generated test.log (if the file is not UTF-8, then this may be unreadable):"
 
 
 def write_json(path, value):
@@ -43,8 +47,10 @@ def prepare(args):
     args.output.mkdir(parents=True, exist_ok=True)
     write_json(args.output / "inputs.json", {
         "workflow_sha": args.workflow_sha, "tested_sha": args.tested_sha,
-        "labels": args.labels, "request_id": args.request_id,
+        "labels": args.labels, "request_id": args.request_id, "evidence": args.evidence,
     })
+    if args.evidence not in {"target-exit", "go-cases"}:
+        raise ValueError("evidence must be target-exit or go-cases")
     for name, sha in (("workflow_sha", args.workflow_sha), ("tested_sha", args.tested_sha)):
         if not SHA.fullmatch(sha):
             raise ValueError(f"{name} must be a full 40-character lowercase commit SHA")
@@ -57,7 +63,7 @@ def prepare(args):
     labels = exact_labels(args.labels)
     write_json(args.output / "request.json", {
         "workflow_sha": actual, "tested_sha": args.tested_sha,
-        "labels": labels, "request_id": args.request_id,
+        "labels": labels, "request_id": args.request_id, "evidence": args.evidence,
     })
     (args.output / "labels.txt").write_text("".join(label + "\n" for label in labels))
 
@@ -85,7 +91,6 @@ def check(args):
 def run(args):
     request = request_at(args.output)
     check_checkout(args.tested_checkout, args.output, request)
-    # A suite or alias can hide additional targets behind an apparently exact label.
     for label in request["labels"]:
         query = subprocess.run(
             ["bazel", "query", "--config=ci", "--lockfile_mode=error", "--output=label_kind", label],
@@ -100,6 +105,39 @@ def run(args):
         kind = query.stdout.split()
         if len(kind) != 3 or not kind[0].endswith("_test") or kind[1:] != ["rule", label]:
             raise ValueError(f"{label} is not a single Bazel test rule; suites and aliases are not accepted")
+    if request["evidence"] == "go-cases":
+        selected = "set(" + " ".join(request["labels"]) + ")"
+        query = subprocess.run(
+            ["bazel", "query", "--config=ci", "--lockfile_mode=error", "--output=streamed_jsonproto",
+             "--noproto:rule_inputs_and_outputs", "--noproto:locations", "--proto:output_rule_attrs=data,tags,importpath",
+             f"{selected} + labels(data, {selected})"],
+            cwd=args.tested_checkout, text=True, capture_output=True,
+        )
+        (args.output / "go-producers-query.jsonl").write_text(query.stdout)
+        with (args.output / "bazel.log").open("a") as log:
+            log.write(query.stderr)
+        if query.returncode:
+            raise ValueError(f"Go producer query failed: {query.stderr}")
+        natives = sorted({producer["native"] for producer in go_graph(args.output, request["labels"]).values()})
+        expression = (
+            'json.encode({"label":str(target.label),"archives":['
+            '{"label":str(a.data.label),"name":a.data.name,"importpath":a.data.importpath}'
+            ' for k,v in providers(target).items() if k.endswith("//go/private:providers.bzl%GoArchive")'
+            ' for a in v.direct'
+            ' if a.data.label == target.label and a.data.name == target.label.name]})'
+        )
+        provider_command = [
+            "bazel", "cquery", "--config=ci", "--lockfile_mode=error", "--output=starlark",
+            f"--starlark:expr={expression}", "set(" + " ".join(natives) + ")",
+        ]
+        write_json(args.output / "go-producers-cquery-command.json", provider_command)
+        provider = subprocess.run(provider_command, cwd=args.tested_checkout, text=True, capture_output=True)
+        (args.output / "go-producers-cquery.jsonl").write_text(provider.stdout)
+        with (args.output / "bazel.log").open("a") as log:
+            log.write(provider.stderr)
+        if provider.returncode:
+            raise ValueError(f"Go producer provider query failed: {provider.stderr}")
+        write_json(args.output / "go-producers.json", go_producers(args.output, request["labels"]))
     logs = subprocess.check_output(
         ["bazel", "info", "--config=ci", "bazel-testlogs"], cwd=args.tested_checkout, text=True,
     )
@@ -110,7 +148,6 @@ def run(args):
         f"--build_metadata=WORKFLOW_COMMIT_SHA={request['workflow_sha']}",
         "--build_metadata=REPO_URL=https://github.com/cybermonklabs/legion",
         f"--build_event_json_file={args.output / 'bep.json'}",
-        # Collection must read actual local reports, not bytestream URIs or lazy remote outputs.
         "--build_event_json_file_path_conversion=false",
         "--remote_download_outputs=all",
         *request["labels"],
@@ -130,7 +167,21 @@ def run(args):
         raise ValueError(f"bazel test exited {status}; evidence remains in {args.output}")
 
 
-def case_count(path):
+def generated_wrapper(root):
+    suites = list(root)
+    if root.tag != "testsuites" or len(suites) != 1 or suites[0].tag != "testsuite":
+        return False
+    suite = suites[0]
+    cases = [child for child in suite if child.tag == "testcase"]
+    outputs = [child for child in suite if child.tag == "system-out"]
+    return (
+        len(list(suite)) == 2 and len(cases) == 1 and len(outputs) == 1
+        and cases[0].get("name") == suite.get("name")
+        and (outputs[0].text or "").lstrip().startswith(GENERATED_LOG_MARKER)
+    )
+
+
+def read_report(path):
     root = ET.parse(path).getroot()
     if root.tag not in {"testsuites", "testsuite"}:
         raise ValueError("test.xml has no JUnit test suite")
@@ -151,18 +202,229 @@ def case_count(path):
                 raise ValueError("test.xml contains an unnamed case")
             if node.get("status", "run") not in {"run", "passed"} or node.get("result", "completed") not in {"completed", "passed"}:
                 raise ValueError("test.xml contains a case that did not run")
-    return len(cases)
+    return len(cases), ("bazel_generated_wrapper" if generated_wrapper(root) else "test_xml")
+
+
+def canonical(label):
+    for prefix in ("@@//", "@//"):
+        if label.startswith(prefix):
+            return label[len(prefix) - 2:]
+    return label
+
+
+def go_graph(output, labels):
+    rules = {}
+    for line in (output / "go-producers-query.jsonl").read_text().splitlines():
+        row = json.loads(line)
+        if row.get("type") == "RULE":
+            rule = row["rule"]
+            rules[canonical(rule["name"])] = rule
+    producers = {}
+    for label in labels:
+        rule = rules.get(label, {})
+        kind = rule.get("ruleClass")
+        attributes = {item["name"]: item for item in rule.get("attribute", [])}
+        if kind == "go_test":
+            native = label
+        else:
+            inners = []
+            for dependency in attributes.get("data", {}).get("stringListValue", []):
+                dependency = canonical(dependency)
+                inner = rules.get(dependency, {})
+                tags = next((item.get("stringListValue", []) for item in inner.get("attribute", []) if item["name"] == "tags"), [])
+                if inner.get("ruleClass") in {"go_test", "go_test_binary"} and "ci-inner" in tags:
+                    inners.append(dependency)
+            if kind not in {"sh_test", "service_test", "timed_service_test"} or len(inners) != 1:
+                raise ValueError(f"{label}: no unambiguous existing Go producer in the target graph")
+            native = inners[0]
+        producers[label] = {"kind": kind, "native": native}
+    return producers
+
+
+def go_producers(output, labels):
+    producers = go_graph(output, labels)
+    effective = {}
+    for line in (output / "go-producers-cquery.jsonl").read_text().splitlines():
+        row = json.loads(line)
+        label = canonical(row["label"])
+        if label in effective:
+            raise ValueError(f"{label}: repeated configured Go producer")
+        archives = row.get("archives", [])
+        if (
+            len(archives) != 1 or canonical(archives[0].get("label", "")) != label
+            or archives[0].get("name") != label.split(":")[1] or not archives[0].get("importpath")
+        ):
+            raise ValueError(f"{label}: missing or ambiguous effective Go producer importpath")
+        effective[label] = archives[0]["importpath"]
+    for producer in producers.values():
+        native = producer["native"]
+        if native not in effective:
+            raise ValueError(f"{native}: missing configured Go producer")
+        producer["importpath"] = effective[native]
+    return producers
+
+
+def bind_go_cases(checkout, label, destination, identity, result, producer, configured, completed, started):
+    configuration = identity.get("configuration", {}).get("id")
+    if (
+        not started or not configuration or configured.get(label) != producer["kind"] + " rule"
+        or (label, configuration) not in completed
+        or identity not in completed[(label, configuration)]
+    ):
+        raise ValueError("missing configured/completed Go result binding")
+    if result.get("cachedLocally") or result.get("executionInfo", {}).get("cachedRemotely"):
+        raise ValueError("Go result was reused, not executed")
+    root = ET.parse(destination / "test.xml").getroot()
+    if generated_wrapper(root):
+        raise ValueError("Bazel-generated wrapper is not native Go case evidence")
+    names = [case.get("name") for case in root.iter("testcase")]
+    if len(set(names)) != len(names):
+        raise ValueError("native XML repeats Go case identities")
+    package = producer["importpath"]
+    suites = root.findall("testsuite") if root.tag == "testsuites" else []
+    tops = []
+    for suite in suites:
+        name = suite.get("name", "")
+        top = name[len(package) + 1:] if name.startswith(package + ".") else ""
+        if not top or "/" in top:
+            raise ValueError("native Go XML package does not match the bound producer")
+        cases = [case.get("name", "") for case in suite.iter("testcase")]
+        if top not in cases or any(case != top and not case.startswith(top + "/") for case in cases):
+            raise ValueError(f"native Go XML suite {name} holds a case of another top-level test")
+        if any(case.get("classname") != package.rsplit("/", 1)[-1] for case in suite.iter("testcase")):
+            raise ValueError("native Go XML classname does not match the bound producer")
+        tops.append(top)
+    if not suites or len(set(tops)) != len(tops):
+        raise ValueError("native Go XML has no per-test suite of the bound producer")
+    duration = result.get("testAttemptDurationMillis")
+    duration = float(duration) / 1000 if duration is not None else float(result.get("testAttemptDuration", "").removesuffix("s"))
+    if not math.isfinite(duration) or duration <= 0:
+        raise ValueError("Go conversion needs a positive BEP attempt duration")
+    events_path = destination / "go-events.jsonl"
+    with (destination / "test.log").open("rb") as source, events_path.open("wb") as target:
+        conversion = subprocess.run(
+            ["go", "tool", "test2json", "-t", "-p", package], stdin=source, stdout=target,
+            stderr=subprocess.PIPE, cwd=checkout,
+            env=dict(os.environ, GOTOOLCHAIN="local", GOPROXY="off", GOSUMDB="off"),
+        )
+    if conversion.returncode:
+        raise ValueError(f"Go test2json conversion failed: {conversion.stderr.decode(errors='replace')}")
+    events = [json.loads(line) for line in events_path.read_text().splitlines()]
+    for event in events:
+        event.pop("Time", None)
+        if not event.get("Test") and event.get("Action") in {"pass", "fail", "skip"}:
+            event["Elapsed"] = duration
+    events_path.write_text("".join(json.dumps(event) + "\n" for event in events))
+    running = set()
+    passed = set()
+    terminal = None
+    for event in events:
+        action = event.get("Action")
+        test = event.get("Test")
+        if event.get("Package") != package or not action or "(cached)" in event.get("Output", ""):
+            raise ValueError("Go events contain another package, cached data or no action")
+        if terminal is not None:
+            raise ValueError("Go events follow the package result")
+        if action == "run" and test:
+            if test in running or test in passed:
+                raise ValueError(f"Go case ran more than once: {test}")
+            running.add(test)
+        if action in {"pass", "fail", "skip"}:
+            if not test:
+                if action != "pass":
+                    raise ValueError(f"non-passing Go package: {action}")
+                terminal = action
+            else:
+                if action != "pass":
+                    raise ValueError(f"non-passing Go case {test}: {action}")
+                elapsed = event.get("Elapsed")
+                if type(elapsed) not in {int, float} or not math.isfinite(elapsed) or elapsed < 0:
+                    raise ValueError(f"Go case lacks its own nonnegative Elapsed: {test}")
+                if test not in running:
+                    raise ValueError(f"Go case result has no run: {test}")
+                running.remove(test)
+                passed.add(test)
+    if running:
+        raise ValueError("unfinished Go cases: " + ", ".join(sorted(running)))
+    if not passed or terminal != "pass":
+        raise ValueError("no completed Go cases or package result")
+    if set(names) != passed:
+        raise ValueError("native XML cases do not match passing Go events")
+    return len(passed), events_path
+
+
+def retain_unverified_reports(output, logs, labels, copied, errors):
+    retained = []
+    if logs is None:
+        return retained
+    for label in labels:
+        package, target = label[2:].split(":")
+        relative_root = Path(package) / target
+        root = logs / relative_root
+        if any((logs / parent).is_symlink() for parent in (relative_root, *relative_root.parents)):
+            continue
+        try:
+            if not root.resolve().is_relative_to(logs) or not root.is_dir():
+                continue
+            for directory, directories, files in os.walk(root, followlinks=False, onerror=lambda error: errors.append(f"{label}: cannot retain diagnostics: {error}")):
+                directory = Path(directory)
+                directories[:] = sorted(
+                    name for name in directories
+                    if not (directory / name).is_symlink()
+                    and (
+                        name == "test_attempts"
+                        or re.fullmatch(r"(?:shard_[1-9][0-9]*_of_[1-9][0-9]*(?:_run_[1-9][0-9]*_of_[1-9][0-9]*)?|run_[1-9][0-9]*_of_[1-9][0-9]*)", name)
+                    )
+                )
+                for name in sorted(files):
+                    source = directory / name
+                    if not (
+                        name in {"test.log", "test.xml"}
+                        or directory.name == "test_attempts" and re.fullmatch(r"attempt_[1-9][0-9]*\.(?:log|xml)", name)
+                    ) or source.is_symlink():
+                        continue
+                    try:
+                        resolved = source.resolve()
+                        if resolved in copied or not resolved.is_relative_to(root) or not resolved.is_file():
+                            continue
+                        relative = source.relative_to(logs)
+                        destination = output / "unverified-reports" / relative
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(source, destination)
+                        retained.append({
+                            "label": label, "source": relative.as_posix(),
+                            "report": destination.relative_to(output).as_posix(), "evidence": "UNVERIFIED",
+                        })
+                    except (OSError, ValueError) as error:
+                        errors.append(f"{label}: cannot retain {source}: {error}")
+        except (OSError, ValueError) as error:
+            errors.append(f"{label}: cannot retain diagnostics: {error}")
+    return retained
 
 
 def collect(args):
     request = request_at(args.output)
     errors = []
     counts = {}
+    evidence = {}
     summaries = {}
     results = {}
     metadata = {}
+    copied = set()
     finished = False
     last_message = False
+    started = False
+    configured = {}
+    completed = {}
+    announced = set()
+    producers = {}
+    if request["evidence"] == "go-cases":
+        try:
+            producers = go_producers(args.output, request["labels"])
+            if producers != json.loads((args.output / "go-producers.json").read_text()):
+                raise ValueError("Go producer mapping differs from the retained query")
+        except (OSError, ValueError) as error:
+            errors.append(f"missing Go producer binding: {error}")
     try:
         check_checkout(args.tested_checkout, args.output, request)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
@@ -189,6 +451,18 @@ def collect(args):
                     break
                 identity = event.get("id", {})
                 last_message = event.get("lastMessage", False)
+                if "started" in event:
+                    started = event["started"].get("command") == "test"
+                if "targetConfigured" in identity:
+                    configured[identity["targetConfigured"]["label"]] = event.get("configured", {}).get("targetKind")
+                if "targetCompleted" in identity and event.get("completed", {}).get("success"):
+                    target_id = identity["targetCompleted"]
+                    completed[(target_id["label"], target_id.get("configuration", {}).get("id"))] = [
+                        child["testResult"] for child in event.get("children", []) if "testResult" in child
+                    ]
+                for child in event.get("children", []):
+                    if "testResult" in child:
+                        announced.add(json.dumps(child["testResult"], sort_keys=True))
                 if "aborted" in event:
                     errors.append(f"Bazel aborted an event: {json.dumps(identity)}")
                 if "patternSkipped" in identity:
@@ -210,6 +484,10 @@ def collect(args):
         errors.append(f"missing BEP: {error}")
     if not finished or not last_message:
         errors.append("BEP has no successful, complete buildFinished stream")
+    if request["evidence"] == "go-cases":
+        actual = {json.dumps(identity, sort_keys=True) for attempts in results.values() for identity, _ in attempts}
+        if announced - actual:
+            errors.append("BEP is missing announced Go test results")
     for key, expected in (("COMMIT_SHA", request["tested_sha"]), ("WORKFLOW_COMMIT_SHA", request["workflow_sha"])):
         if metadata.get(key) != expected:
             errors.append(f"BEP {key} does not match the request")
@@ -238,14 +516,16 @@ def collect(args):
             run_number, shard, attempt = numbers
             destination = args.output / "test-reports" / package / target / f"run-{run_number}-shard-{shard}-attempt-{attempt}"
             outputs = {}
+            reports = {}
             for item in result.get("testActionOutput", []):
                 if item.get("name") in {"test.log", "test.xml"}:
                     if item["name"] in outputs:
                         errors.append(f"{label}: duplicate {item['name']}")
-                    outputs[item["name"]] = item.get("uri", "")
+                    outputs[item["name"]] = item
             for name in ("test.log", "test.xml"):
                 try:
-                    uri = urlsplit(outputs.get(name, ""))
+                    item = outputs.get(name, {})
+                    uri = urlsplit(item.get("uri", ""))
                     source = Path(unquote(uri.path)).resolve()
                     expected_root = (logs / package / target).resolve() if logs else None
                     if (
@@ -257,8 +537,39 @@ def collect(args):
                     destination.mkdir(parents=True, exist_ok=True)
                     report = destination / name
                     shutil.copyfile(source, report)
+                    copied.add(source)
+                    if request["evidence"] == "go-cases":
+                        if item.get("digest") and hashlib.sha256(report.read_bytes()).hexdigest() != item["digest"]:
+                            raise ValueError(f"{name} differs from BEP output digest")
+                        if "length" in item and int(item["length"]) != report.stat().st_size:
+                            raise ValueError(f"{name} differs from BEP output length")
                     if name == "test.xml":
-                        counts[label] = counts.get(label, 0) + case_count(report)
+                        cases, provenance = read_report(report)
+                        reported = provenance == "test_xml"
+                        if reported and request["evidence"] == "target-exit":
+                            counts[label] = counts.get(label, 0) + cases
+                        evidence.setdefault(label, []).append({
+                            "run": run_number, "shard": shard, "attempt": attempt, "provenance": provenance,
+                            "cases": cases if reported else None,
+                            "nested_case_completeness": "reported" if reported else "unknown",
+                        })
+                    reports[name] = report
+                except (OSError, ValueError, ET.ParseError) as error:
+                    errors.append(f"{label} run/shard/attempt {numbers}: {error}")
+            if request["evidence"] == "go-cases":
+                try:
+                    if set(reports) != {"test.log", "test.xml"} or label not in producers:
+                        raise ValueError("missing Go producer or result-bound reports")
+                    cases, events_path = bind_go_cases(
+                        args.tested_checkout, label, destination, identity, result, producers[label],
+                        configured, completed, started,
+                    )
+                    counts[label] = counts.get(label, 0) + cases
+                    evidence[label][-1].update({
+                        "provenance": "go_test2json_and_xml", "nested_case_completeness": "verified",
+                        "native": producers[label]["native"], "events": events_path.relative_to(args.output).as_posix(),
+                        "configuration": identity["configuration"]["id"],
+                    })
                 except (OSError, ValueError, ET.ParseError) as error:
                     errors.append(f"{label} run/shard/attempt {numbers}: {error}")
         try:
@@ -268,14 +579,20 @@ def collect(args):
                 errors.append(f"{label}: missing run or shard results")
         except (TypeError, ValueError):
             errors.append(f"{label}: invalid run or shard count")
+    unverified = retain_unverified_reports(args.output, logs, request["labels"], copied, errors) if errors else []
     write_json(args.output / "proof.json", {
         "workflow_sha": request["workflow_sha"], "tested_sha": request["tested_sha"],
         "request_id": request["request_id"], "labels": request["labels"],
-        "cases": counts, "errors": errors,
+        "evidence": request["evidence"],
+        "cases": counts, "report_evidence": evidence, "unverified_reports": unverified, "errors": errors,
     })
     if errors:
         raise ValueError("\n".join(errors))
-    print(f"Verified complete, passing case evidence for {len(request['labels'])} exact test labels.")
+    wrappers = [label for label in request["labels"] if any(item["provenance"] == "bazel_generated_wrapper" for item in evidence.get(label, []))]
+    level = "native Go case" if request["evidence"] == "go-cases" else "target exit"
+    print(f"Verified passing {level} evidence for {len(request['labels'])} exact test labels.")
+    if wrappers:
+        print("No nested case evidence (Bazel-generated wrapper reports only): " + ", ".join(wrappers))
 
 
 def main():
@@ -287,6 +604,7 @@ def main():
     prepare_parser.add_argument("--tested-sha", required=True)
     prepare_parser.add_argument("--labels", required=True)
     prepare_parser.add_argument("--request-id", default="")
+    prepare_parser.add_argument("--evidence", default="target-exit")
     for name in ("check", "run", "collect"):
         command = commands.add_parser(name)
         command.add_argument("--tested-checkout", type=Path, required=True)
