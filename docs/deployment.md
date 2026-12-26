@@ -508,6 +508,7 @@ The release workflow builds the worker, Listener, merge window, intake receiver 
 It builds the loadtest image only if the selected commit contains `packages/envoy/docker/loadtest.Dockerfile`.
 It builds the PostgreSQL fixture only if the selected commit contains `bazel/images/postgres/BUILD.bazel`.
 After the build succeeds, the "Publish the Envoy Listener release" workflow on `main` pushes only `test-<full commit SHA>` tags.
+If the selected commit requires the PostgreSQL fixture, the publisher checks its archive before pushing any tag.
 The PostgreSQL fixture uses `ghcr.io/cybermonklabs/legion/postgres-fixture`, separate from the NATS hub's `ci` package.
 Find the `Publish test images · build <run-id>` run for the build and use the image digest in its summary.
 Production releases run only on a push to `main`.

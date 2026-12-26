@@ -237,8 +237,12 @@ def test_image_tags():
     listener = yaml.safe_load((workflows / "release-envoy-listener.yaml").read_text())
     steps = listener["jobs"]["publish_test_images"]["steps"]
     [source] = [s["run"] for s in steps if s.get("id") == "source"]
+    [postgres_recipe] = [s["run"] for s in steps if s.get("id") == "postgres"]
     [publish] = [s["run"] for s in steps if s.get("name") == "Publish only commit-tagged test images"]
-    repo, sha, digest = "example/project", "7" * 40, "sha256:" + "8" * 64
+    repo = "example/project"
+    sha = "1f3c11ddba500baf7e6fb54fa53c941ff1936b91"
+    old = "a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7"
+    digest = "sha256:" + "8" * 64
     postgres_digest = "sha256:" + "6" * 64
     index_digest = "sha256:" + hashlib.sha256(b"fixture index").hexdigest()
     root = work / "test-images"
@@ -266,9 +270,49 @@ def test_image_tags():
             info.size = len(index)
             with tarfile.open(path, "w") as image_archive:
                 image_archive.addfile(info, io.BytesIO(index))
+    bazel, images, old_images, postgres_tree, blob = [digit * 40 for digit in "12345"]
+    old_bazel = "6" * 40
+    git_trees = {
+        sha: [("bazel", "tree", bazel)],
+        old: [("bazel", "tree", old_bazel)],
+        bazel: [("images", "tree", images)],
+        old_bazel: [("images", "tree", old_images)],
+        images: [("postgres", "tree", postgres_tree)],
+        old_images: [("nats-hub", "tree", "0" * 40)],
+        postgres_tree: [("BUILD.bazel", "blob", blob)],
+    }
+    curl = work / "bin" / "curl"
+    curl.write_text(f"""#!/usr/bin/env python3
+import json
+import os
+import sys
+
+trees = {git_trees!r}
+base = os.environ["GITHUB_API_URL"] + "/repos/" + os.environ["GITHUB_REPOSITORY"] + "/git/trees/"
+url = sys.argv[-1]
+assert url.startswith(base), url
+sha = url.removeprefix(base)
+if sha not in trees:
+    sys.exit(22)
+print(json.dumps({{"sha": sha, "truncated": os.environ.get("TRUNCATED_TREE") == sha,
+                  "tree": [{{"path": path, "type": kind, "sha": digest}} for path, kind, digest in trees[sha]]}}))
+""")
+    curl.chmod(0o755)
     for command in ("docker", "skopeo"):
         binary = work / "bin" / command
         binary.write_text("""#!/bin/bash
+if [ "${0##*/}" = skopeo ]; then
+  if [ "$1" = inspect ]; then
+    [ "$2" = --raw ] && [ "$3" = "oci:$RUNNER_TEMP/postgres-fixture-checked:fixture" ] || exit 90
+    printf '%s\\n' '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"platform":{"os":"linux","architecture":"amd64"}},{"platform":{"os":"linux","architecture":"arm64"}}]}'
+    exit 0
+  fi
+  if [[ ${*: -1} = oci:* ]]; then
+    [ "$5" = --digestfile ] && [ "$7" = "oci-archive:$RUNNER_TEMP/oci/postgres-fixture-oci/postgres-fixture.oci.tar" ] || exit 91
+    printf '%s\\n' "$POSTGRES_DIGEST" > "$6"
+    exit "${LOCAL_FIXTURE_COPY_RC:-0}"
+  fi
+fi
 printf '%s %s\\n' "${0##*/}" "$*" >> "$CALLS"
 if [ "${0##*/}" = docker ]; then
   case "$*" in
@@ -286,7 +330,7 @@ fi
                DIGEST=digest, INDEX_DIGEST=index_digest, WORKER_DIGEST=digest, RUNNER_TEMP=str(root),
                POSTGRES_DIGEST=postgres_digest,
                GITHUB_STEP_SUMMARY=str(summary), GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY=repo,
-               BUILD_URL="https://example.com/build/123")
+               GITHUB_API_URL="https://api.example.com", BUILD_URL="https://example.com/build/123")
 
     def run(script, **overrides):
         return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=root,
@@ -300,10 +344,24 @@ fi
     selected = output.read_text().strip().removeprefix("commit=")
     assert selected == sha, selected
 
-    def assert_published(images):
+    def recipe_required(commit, **overrides):
+        output.unlink(missing_ok=True)
+        result = run(postgres_recipe, RELEASE_SHA=commit, **overrides)
+        if result.returncode != 0:
+            assert not output.exists(), result
+            return None
+        return output.read_text().strip().removeprefix("required=")
+
+    required = recipe_required(selected)
+    old_required = recipe_required(old)
+    assert (required, old_required) == ("true", "false")
+    assert recipe_required("9" * 40) is None
+    assert recipe_required(selected, TRUNCATED_TREE=images) is None
+
+    def assert_published(images, commit=selected, postgres_required=required):
         calls.unlink(missing_ok=True)
         summary.unlink(missing_ok=True)
-        result = run(publish, RELEASE_SHA=selected)
+        result = run(publish, RELEASE_SHA=commit, POSTGRES_REQUIRED=postgres_required)
         assert result.returncode == 0, result.stderr
         log = calls.read_text().splitlines()
         copies = [line for line in log if line.startswith("skopeo ")]
@@ -312,14 +370,16 @@ fi
         for name in images:
             entries = archives[name]
             image = f"ghcr.io/{repo}{'-' if name == 'worker' else '/'}{name}"
-            tag = f"{image}:test-{sha}"
+            tag = f"{image}:test-{commit}"
             archived = postgres_digest if name == "postgres-fixture" else digest
             stored = index_digest if len(entries) > 1 else archived
             if len(entries) > 1:
                 tags.add(tag)
             for archive, _ in entries:
                 dest = f"{image}@{digest}" if len(entries) > 1 else tag
-                assert any(line.endswith(f"oci-archive:{root}/oci/{archive} docker://{dest}") for line in copies), copies
+                source_ref = (f"oci:{root}/postgres-fixture-checked:fixture" if name == "postgres-fixture"
+                              else f"oci-archive:{root}/oci/{archive}")
+                assert any(line.endswith(f"{source_ref} docker://{dest}") for line in copies), copies
             assert f"`{tag}` → `{image}@{stored}`" in summary.read_text()
         writes = [line.split() for line in log if line.startswith("docker buildx imagetools create --tag ")]
         assert len(writes) == len(tags) and {words[5] for words in writes} == tags, writes
@@ -329,20 +389,30 @@ fi
     for missing in (amd64, arm64):
         held = work / missing.name
         missing.rename(held)
-        partial = run(publish, RELEASE_SHA=selected)
+        partial = run(publish, RELEASE_SHA=selected, POSTGRES_REQUIRED=required)
         assert partial.returncode != 0 and missing.name in partial.stderr, partial.stderr
         held.rename(missing)
     for artifact in (amd64, arm64):
         shutil.rmtree(artifact)
     assert_published(archives.keys() - {"loadtest"})
     postgres = root / "oci" / archives["postgres-fixture"][0][0]
+
+    def assert_no_writes(**overrides):
+        calls.unlink(missing_ok=True)
+        rejected = run(publish, RELEASE_SHA=selected, POSTGRES_REQUIRED=required, **overrides)
+        assert rejected.returncode != 0 and not calls.exists(), rejected
+        return rejected
+
+    assert_no_writes(LOCAL_FIXTURE_COPY_RC="45")
+    postgres.write_bytes(b"not a tar archive")
+    assert_no_writes()
     postgres.unlink()
-    incomplete = run(publish, RELEASE_SHA=selected)
-    assert incomplete.returncode != 0 and postgres.name in incomplete.stderr, incomplete.stderr
+    assert postgres.name in assert_no_writes().stderr
     postgres.parent.rmdir()
-    assert_published(archives.keys() - {"loadtest", "postgres-fixture"})
-    wrong = run(publish, RELEASE_SHA=selected, WORKER_DIGEST="sha256:" + "9" * 64)
-    assert wrong.returncode != 0 and f"test-{sha} holds digest" in wrong.stderr, wrong
+    assert postgres.name in assert_no_writes().stderr
+    assert_published(archives.keys() - {"loadtest", "postgres-fixture"}, old, old_required)
+    wrong = run(publish, RELEASE_SHA=old, POSTGRES_REQUIRED=old_required, WORKER_DIGEST="sha256:" + "9" * 64)
+    assert wrong.returncode != 0 and f"test-{old} holds digest" in wrong.stderr, wrong
 
 
 test_image_tags()

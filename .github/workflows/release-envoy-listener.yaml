@@ -236,6 +236,39 @@ jobs:
           fi
           printf 'commit=%s\n' "${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
           printf "[Image build](%s) selected \`%s\`.\n\n" "$BUILD_URL" "${BASH_REMATCH[1]}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Determine whether the selected commit has the PostgreSQL recipe
+        id: postgres
+        shell: bash
+        env:
+          RELEASE_SHA: ${{ steps.source.outputs.commit }}
+        run: |
+          # Read only Git object metadata from this public repository, without a token.
+          tree=$RELEASE_SHA
+          for component in bazel images postgres BUILD.bazel; do
+            metadata=$(curl --fail --silent --show-error --max-time 20 \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/git/trees/$tree")
+            entry=$(jq -er --arg sha "$tree" --arg name "$component" '
+              select(.sha == $sha and .truncated == false and (.tree | type == "array"))
+              | [.tree[] | select(.path == $name)]
+              | if length == 0 then "missing"
+                elif length == 1 and (.[0].sha | test("^[0-9a-f]{40}$"))
+                then .[0] | [.type, .sha] | @tsv
+                else error("Invalid Git tree entry")
+                end
+            ' <<< "$metadata")
+            if [[ $entry == missing ]]; then
+              echo 'required=false' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            read -r kind tree <<< "$entry"
+            case "$component:$kind" in
+              BUILD.bazel:blob) ;;
+              BUILD.bazel:*) exit 1 ;;
+              *:tree) ;;
+              *) exit 1 ;;
+            esac
+          done
+          echo 'required=true' >> "$GITHUB_OUTPUT"
       # Consume only archives from the identified build run; do not check out its source.
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -252,6 +285,7 @@ jobs:
         shell: bash
         env:
           RELEASE_SHA: ${{ steps.source.outputs.commit }}
+          POSTGRES_REQUIRED: ${{ steps.postgres.outputs.required }}
         run: |
           digest_of() {
             tar -xOf "$RUNNER_TEMP/oci/$1" "$2" |
@@ -292,6 +326,25 @@ jobs:
             record "$image" "$tag" "sha256:${sum%% *}"
           }
 
+          # Validate the entire required fixture locally before writing any registry tag.
+          postgres_archive=postgres-fixture-oci/postgres-fixture.oci.tar
+          postgres_source="oci:$RUNNER_TEMP/postgres-fixture-checked:fixture"
+          case "$POSTGRES_REQUIRED" in
+            true)
+              postgres_digest=$(digest_of "$postgres_archive" ./index.json)
+              skopeo copy --all --preserve-digests --dest-oci-accept-uncompressed-layers \
+                --digestfile "$RUNNER_TEMP/postgres-fixture.digest" \
+                "oci-archive:$RUNNER_TEMP/oci/$postgres_archive" "$postgres_source"
+              test "$(< "$RUNNER_TEMP/postgres-fixture.digest")" = "$postgres_digest"
+              skopeo inspect --raw "$postgres_source" | jq -e '
+                .schemaVersion == 2 and .mediaType == "application/vnd.oci.image.index.v1+json"
+                and ([.manifests[].platform | [.os, .architecture]] | sort == [["linux","amd64"],["linux","arm64"]])
+              ' > /dev/null
+              ;;
+            false) ;;
+            *) echo "::error::PostgreSQL recipe applicability was not determined."; exit 1 ;;
+          esac
+
           tag="test-$RELEASE_SHA"
           registry="ghcr.io/$GITHUB_REPOSITORY"
           publish_archive "$registry-worker" "$tag" worker-oci/worker.oci.tar index.json
@@ -304,6 +357,7 @@ jobs:
           publish_index "$registry/envoy-intake-receiver" "$tag" intake-receiver-image-oci envoy-intake-receiver
           publish_archive "$registry/ci" "$tag" nats-hub-oci/nats-hub.oci.tar ./index.json
           # NATS already uses ci:test-<commit>, so the fixture needs its own package.
-          if [[ -e "$RUNNER_TEMP/oci/postgres-fixture-oci" ]]; then
-            publish_archive "$registry/postgres-fixture" "$tag" postgres-fixture-oci/postgres-fixture.oci.tar ./index.json
+          if [[ $POSTGRES_REQUIRED == true ]]; then
+            skopeo copy --all --preserve-digests "$postgres_source" "docker://$registry/postgres-fixture:$tag"
+            record "$registry/postgres-fixture" "$tag" "$postgres_digest"
           fi
