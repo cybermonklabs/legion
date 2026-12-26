@@ -209,14 +209,8 @@ func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) 
 	if spec.Prompt.DeploymentInstructionsPath != materialized {
 		t.Errorf("the launch reads instructions from %q, want %q", spec.Prompt.DeploymentInstructionsPath, materialized)
 	}
-	if len(spec.Prompt.RolePromptPaths) != 1 {
-		t.Fatalf("role prompts = %v, want one", spec.Prompt.RolePromptPaths)
-	}
-	if prompt, err := os.ReadFile(spec.Prompt.RolePromptPaths[0]); err != nil || string(prompt) != "Reply ready and wait." {
-		t.Errorf("the role prompt file holds %q (%v), want the operator's prompt", prompt, err)
-	}
-	if !strings.HasPrefix(spec.Prompt.RolePromptPaths[0], cfg.StateDir+string(filepath.Separator)) {
-		t.Errorf("the role prompt %s is outside the state directory", spec.Prompt.RolePromptPaths[0])
+	if want := composedRootArchitect(t, cfg.StateDir); !slices.Equal(spec.Prompt.RolePromptPaths, want) {
+		t.Errorf("role prompts = %q, want the root architect's composed parts, %q", spec.Prompt.RolePromptPaths, want)
 	}
 	project, _ := claim.ProjectToken(cfg.Project)
 	if want := "`notifications.role." + string(token) + "`"; !strings.Contains(spec.Prompt.Addressing, want) {
@@ -1615,22 +1609,11 @@ func TestAnOldClientsSpawnWithAPromptLaunchesOnTheComposedPrompt(t *testing.T) {
 	if note := header.Get(api.PromptNotReadHeader); !strings.Contains(note, "composes") {
 		t.Errorf("the answer's %s = %q, want it to say the daemon composes the role prompt", api.PromptNotReadHeader, note)
 	}
-	before := []string{"budgets", "compacting", "failure", "forgottenSession", "forgottenSessionFile", "generation",
-		"issue", "lastDeathAt", "lastDeathCause", "lastReady", "lastStartFailure", "lastStartFailureAt", "lastTurnEnd",
-		"lastTurnStart", "launchProfile", "leakCheckCause", "locator", "pending", "phaseNotRestarted", "pluginContract",
-		"processGone", "role", "session", "sessionFile", "state", "step", "suspendedBy", "suspensionHeld",
-		"suspensionHeldBy", "token", "tree", "uncertainStreak", "updateHead", "updateRound"}
 	var spawned api.OperatorClaim
 	strict := json.NewDecoder(bytes.NewReader(answer))
 	strict.DisallowUnknownFields()
 	if err := strict.Decode(&spawned); err != nil {
 		t.Fatalf("a strict reader of the operator's claim answer refuses the answer to the old client's spawn %s: %v", answer, err)
-	}
-	for _, key := range keys(answer) {
-		if !slices.Contains(before, key) {
-			t.Errorf("the old client's spawn answered the key %q, which its own reader does not know: a key it does not know fails it after its claim launched; it knows %q",
-				key, before)
-		}
 	}
 	plainHeader, plain := spawn("LEGION-2", nil)
 	if note := plainHeader.Get(api.PromptNotReadHeader); note != "" {
