@@ -45,7 +45,7 @@ export function registerSurfaces(surfaces: readonly SurfaceModule[], store: Stor
       if (!found) throw new Error(`No Activity surface process is named ${name}.`);
       return found;
     },
-    openWriter(path: string) {
+    openWriter(path: string, revision?: string) {
       const model = openModel(path, migrations);
       return {
         ...model,
@@ -55,7 +55,7 @@ export function registerSurfaces(surfaces: readonly SurfaceModule[], store: Stor
           signal: AbortSignal,
           onOperation?: (operation: string) => void
         ) {
-          return model.refresh(sources, range, signal, refreshSteps, { onOperation });
+          return model.refresh(sources, range, signal, refreshSteps, { onOperation, revision });
         },
         fillHistory(budgetEndsAt: number, signal: AbortSignal) {
           return fillSurfaceHistory(model, path, refreshSteps, budgetEndsAt, signal);
