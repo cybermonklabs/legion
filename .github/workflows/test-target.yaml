@@ -1,0 +1,136 @@
+name: Test exact targets
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: Dispatch relay request identifier
+        required: false
+        type: string
+      tested_sha:
+        description: Full 40-character lowercase commit SHA to test
+        required: true
+        type: string
+      labels:
+        description: Whitespace-separated exact main-repository Bazel test labels
+        required: true
+        type: string
+      evidence:
+        description: Target exit evidence or result-bound Go case evidence
+        required: true
+        default: target-exit
+        type: choice
+        options:
+          - target-exit
+          - go-cases
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+  cancel-in-progress: false
+
+jobs:
+  test-target:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 45
+    env:
+      TESTED_SHA: ${{ inputs.tested_sha }}
+    steps:
+      - name: Free disk space
+        run: |
+          printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          df -h /
+          sudo rm -rf -- \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Check out workflow runner
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: workflow-runner
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Preserve workflow checkout outside tested workspace
+        run: mv "$GITHUB_WORKSPACE/workflow-runner" "$RUNNER_TEMP/test-target-runner"
+
+      - name: Validate exact request
+        env:
+          WORKFLOW_SHA: ${{ github.sha }}
+          REQUESTED_LABELS: ${{ inputs.labels }}
+          REQUEST_ID: ${{ inputs.request_id }}
+          EVIDENCE: ${{ inputs.evidence }}
+        run: |
+          python3 "$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py" prepare \
+            --workflow-checkout "$RUNNER_TEMP/test-target-runner" --workflow-sha "$WORKFLOW_SHA" \
+            --tested-sha="$TESTED_SHA" --labels="$REQUESTED_LABELS" \
+            --request-id="$REQUEST_ID" --evidence="$EVIDENCE" --output "$BEP_DIR"
+
+      - name: Check out tested source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tested_sha }}
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Verify tested commit
+        run: |
+          python3 "$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py" check \
+            --tested-checkout "$GITHUB_WORKSPACE" --output "$BEP_DIR"
+
+      - name: Set up tested tools and configuration
+        uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+
+      - name: Start isolated test Docker
+        id: test-docker
+        run: |
+          set -euo pipefail
+          settings=$(bash bazel/tools/test-docker.sh start)
+          if [[ -z "$settings" ]]; then
+            echo '::error::The GitHub runner did not start the isolated test Docker.' >&2
+            exit 1
+          fi
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+          net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
+          echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"
+
+      - name: Test exact labels
+        timeout-minutes: 20
+        run: |
+          python3 "$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py" run \
+            --tested-checkout "$GITHUB_WORKSPACE" --output "$BEP_DIR"
+
+      - name: Stop isolated test Docker
+        if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+        run: bash bazel/tools/test-docker.sh stop
+
+      - name: Collect and verify test evidence
+        if: always()
+        timeout-minutes: 4
+        run: |
+          python3 "$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py" collect \
+            --tested-checkout "$GITHUB_WORKSPACE" --output "$BEP_DIR"
+
+      - name: Upload commit-bound evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: test-target-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bazel-bep/
+          include-hidden-files: true
+          retention-days: 14
+          if-no-files-found: error
