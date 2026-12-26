@@ -25,17 +25,8 @@ func readmitRoot(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 		if _, err := recordtest.SeedAt(ctx, tx, engine.store, issue, phase.Admitted); err != nil {
 			return err
 		}
-		return engine.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation-1, stepClock)
+		return engine.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation-1)
 	})
-}
-
-func gateRows(t *testing.T, pool *pgxpool.Pool, key string) int {
-	t.Helper()
-	var rows int
-	if err := pool.QueryRow(t.Context(), "select count(*) from design_gates where issue = $1", key).Scan(&rows); err != nil {
-		t.Fatalf("read the gates of %s: %v", key, err)
-	}
-	return rows
 }
 
 func TestARootArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
@@ -51,11 +42,6 @@ func TestARootArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 			writes := statusWrites(t, pool, key)
 			return len(writes) == 1 && writes[0].Kind == record.CloseStatusRow
 		}},
-		{"register_gate", func(by claim.Token, read record.Issue) intake.Fact {
-			return intake.GateRegistered{Issue: read.Key, ArtifactID: "spec-208", Version: 1, DispatchVersion: 1, By: by, Generation: read.Generation}
-		}, func(t *testing.T, pool *pgxpool.Pool, _ *Engine, key string) bool {
-			return gateRows(t, pool, key) == 1
-		}},
 	} {
 		for _, readmitted := range []bool{false, true} {
 			name := request.name + ": control: the request of the run its route read"
@@ -70,7 +56,7 @@ func TestARootArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 				if readmitted {
 					readmitRoot(t, pool, engine, read.Key)
 				}
-				before, gates := standingOf(t, pool, engine, read.Key, false), gateRows(t, pool, read.Key)
+				before := standingOf(t, pool, engine, read.Key, false)
 				result := applyFacts(t, pool, engine)("request", fact)
 				if !readmitted {
 					if result.Refusal != nil || !request.acted(t, pool, engine, read.Key) {
@@ -82,8 +68,8 @@ func TestARootArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 				if !reflect.DeepEqual(result.Refusal, want) || !result.Unspent {
 					t.Fatalf("the %s = %+v (unspent %v), want the refusal %+v, unspent", request.name, result.Refusal, result.Unspent, want)
 				}
-				if now := standingOf(t, pool, engine, read.Key, false); !reflect.DeepEqual(now, before) || gateRows(t, pool, read.Key) != gates {
-					t.Fatalf("the refused %s changed %s:\n before %+v (gates %d)\n after  %+v (gates %d)", request.name, read.Key, before, gates, now, gateRows(t, pool, read.Key))
+				if now := standingOf(t, pool, engine, read.Key, false); !reflect.DeepEqual(now, before) {
+					t.Fatalf("the refused %s changed %s:\n before %+v\n after  %+v", request.name, read.Key, before, now)
 				}
 			})
 		}

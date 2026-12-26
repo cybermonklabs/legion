@@ -83,20 +83,6 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 			t.Fatalf("declared = %d at %s, want it cleared", cleared.DeclaredSeq, cleared.DeclaredAt)
 		}
 
-		must(t, records.Declare(ctx, tx, "LEGION-1", EventMark{Seq: 20, At: at}))
-		must(t, records.TakeInThrough(ctx, tx, "LEGION-1", 18))
-		kept20, err := records.Issue(ctx, tx, "LEGION-1")
-		must(t, err)
-		if kept20.DeclaredSeq != 20 || !kept20.DeclaredAt.Equal(at) || kept20.HandoutSeq != 18 {
-			t.Fatalf("after a notice of a review at 18: declared %d at %s, handout %d; want 20 kept, handout 18",
-				kept20.DeclaredSeq, kept20.DeclaredAt, kept20.HandoutSeq)
-		}
-		must(t, records.TakeInThrough(ctx, tx, "LEGION-1", 20))
-		if taken, err := records.Issue(ctx, tx, "LEGION-1"); err != nil || taken.DeclaredSeq != 0 || !taken.DeclaredAt.IsZero() || taken.HandoutSeq != 20 {
-			t.Fatalf("after a notice of a review at 20: %+v, %v; want nothing declared and handout 20", taken, err)
-		}
-		must(t, records.ClearDeclared(ctx, tx, "LEGION-1"))
-
 		admitted := *cleared
 		admitted.Awaiting = nil
 		seedAt(t, tx, admitted, phase.Admitted)
@@ -104,46 +90,6 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 		must(t, err)
 		if gone.Awaiting != nil || gone.AwaitingPerson() {
 			t.Fatalf("awaiting = %+v, want it gone with the phase", gone.Awaiting)
-		}
-	})
-}
-
-func TestAnAnswersReviewedVersionIsReadOnlyBesideTheAnswerItWasWrittenWith(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := migratedStore(t)
-	records := NewStore()
-	at := time.Date(2026, 11, 13, 9, 0, 0, 123456789, time.UTC)
-	inTx(t, st, func(tx pgx.Tx) {
-		putRoot(t, ctx, records, tx, "LEGION-1")
-		stored, err := records.Issue(ctx, tx, "LEGION-1")
-		must(t, err)
-		waiting := *stored
-		reviewed := AnsweredDocument{Version: 3, Artifact: "artifact-1", Step: DesignStepCriteria}
-		waiting.Awaiting = &Awaiting{Ask: "ask-q", AnsweredAt: &at, AnsweredBy: AnsweredByChanges, AnsweredDetail: `version 3: "say more"`,
-			AnsweredDocument: &reviewed, Since: EventMark{Seq: 11, At: at}}
-		waiting = seedAt(t, tx, waiting, phase.AwaitingPerson)
-		read, err := records.Issue(ctx, tx, "LEGION-1")
-		must(t, err)
-		if read.Awaiting == nil || read.Awaiting.AnsweredDocument == nil || *read.Awaiting.AnsweredDocument != reviewed {
-			t.Fatalf("awaiting = %+v, want the reviewed version 3 of artifact-1 on the criteria step read back", read.Awaiting)
-		}
-
-		_, err = tx.Exec(ctx, `update issues set awaiting_answered_at = $2, awaiting_answered_detail = 'version 5: "again"' where key = $1`,
-			"LEGION-1", at.Add(time.Hour))
-		must(t, err)
-		read, err = records.Issue(ctx, tx, "LEGION-1")
-		must(t, err)
-		if read.Awaiting == nil || read.Awaiting.AnsweredDocument != nil {
-			t.Fatalf("awaiting after an earlier release's answer = %+v, want no document: the stored one is the answer before it", read.Awaiting)
-		}
-
-		waiting.Awaiting = &Awaiting{Ask: "ask-q", AnsweredAt: &at, AnsweredBy: AnsweredByAsk, AnsweredDetail: "ask-q", Since: EventMark{Seq: 11, At: at}}
-		must(t, records.PutStanding(ctx, tx, waiting, PhaseCopy{Phase: phase.AwaitingPerson}))
-		read, err = records.Issue(ctx, tx, "LEGION-1")
-		must(t, err)
-		if read.Awaiting == nil || read.Awaiting.AnsweredDocument != nil {
-			t.Fatalf("awaiting answered by an ask = %+v, want no document", read.Awaiting)
 		}
 	})
 }

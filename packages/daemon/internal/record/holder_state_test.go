@@ -74,9 +74,6 @@ func TestHolderState(t *testing.T) {
 		{name: "phase held", facts: heldHolderFacts(holderMinutesBefore(40)), state: HolderStopped, since: holderMinutesBefore(40)},
 		{name: "a root in awaiting_person on an ask, no turn",
 			facts: awaitingHolderFacts(Awaiting{Ask: "ask-1"}, holderMinutesBefore(120)), state: HolderPerson, since: holderMinutesBefore(120)},
-		{name: "a root in awaiting_person on its design gate, no turn",
-			facts: awaitingHolderFacts(Awaiting{GateVersion: 2, Artifact: "spec-ACME-1"}, holderMinutesBefore(90)), state: HolderPerson,
-			since: holderMinutesBefore(90)},
 		func() row {
 			facts := holderFactsAt(phase.Implementing)
 			facts.WaitsOnIssue, facts.WaitSince = true, holderMinutesBefore(25)

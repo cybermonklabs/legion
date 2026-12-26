@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -121,7 +120,7 @@ func TestALingerHandsOverTheParentStillWaitingForItsChildren(t *testing.T) {
 	seedMirrorChild(t, pool, openChild, "todo", parent)
 
 	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "timer", "linger:LEGION-208:4",
-		intake.LingerExpired{Issue: root, Generation: 4}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		intake.LingerExpired{Issue: root, Generation: 4}, testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the linger's expiry: %v", err)
 	}
 
@@ -381,7 +380,7 @@ func TestALateLabelledTodoAgainstACancelledHandoverKeepsTheNewerRecord(t *testin
 		}
 		return records.CancelTreeHandovers(t.Context(), tx, root, 1)
 	})
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 
 	applyMirrored(t, pool, engine, "renamed", intake.DispatchIssue{Key: child, ResolvedRepo: "sjawhar/legion", Seq: 4, Type: "issue.updated",
 		Status: "in_progress", Title: "the child, renamed", Parent: root, Rank: "B", HandedOver: true})

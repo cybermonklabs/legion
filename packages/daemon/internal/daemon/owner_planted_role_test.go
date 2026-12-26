@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -23,8 +22,7 @@ func TestEveryOwnersComposedPromptHoldsThePlantedRoleOfItsRepository(t *testing.
 	const name, kind, model, foreign = "zqplantedrole", "zqplantedtype", "zqplantedmodel", "zqforeignrole"
 	repo := ghrepo.MustParse("acme/widgets")
 	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer,
-		models:      []string{model},
-		designSteps: config.DesignGateRootIssues.Steps(),
+		models: []string{model},
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: "main"}, nil
 		},

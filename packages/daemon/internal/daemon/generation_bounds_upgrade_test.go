@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -57,8 +56,7 @@ func TestTheGenerationBoundsUpgradeLetsTheSettleEndAStaleRun(t *testing.T) {
 		t.Fatalf("the backfilled run after the boot = %q (%v), want %q: the upgrade moves it to generation 1 and leaves it open", moved, err, "1 open")
 	}
 
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	result, err := intake.ApplyFact(ctx, pool, "api", "move-back", intake.BackwardMove{Issue: key, Requester: claim.RoleImplementer,
 		To: phase.Implementing, Reason: "the retro found a missing case"}, engine)
 	if err != nil {

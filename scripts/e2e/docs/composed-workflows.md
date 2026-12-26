@@ -137,6 +137,7 @@ Biome excludes this directory.
 Keep logs, dumps and installed source archives out of the repository.
 The `4803fa09` capture overlays one `_test.go` harness and accepts `ordinary-child` and `held-parent` only.
 Capture overlays never change a producer's production or generated source.
+Every harness the script builds in an older release tree comes from commit `00e95d38` (`harness_source`), not from this checkout: those releases ran with the design gate, and the checkout's copies build only in the checkout.
 The reader case adds only `packages/daemon/internal/dispatch/composed_previous_reader_test.go` to the previous archive, after building its Dispatch.
 The `.go.in` source compiles only there: that release's `PlanDocument` client predates the checkout's `dispatchtest.Contract` constructor.
 The removal controls apply one patch to a disposable copy of the committed head.
@@ -190,9 +191,9 @@ bash scripts/e2e/composed-workflows.sh --capture-early --evidence-dir "$OUT/earl
 
 The early route transfers one job-owned pair of databases from the pre-plan writer `0031d91331fc7f175b75e08c1b4aee00248d3620` to the planner writer and then to `7a5969af083f634b7d189a758c6760cabd0dbead`.
 It uses the original project throughout and copies the stopped databases for the earlier controller's paused arm.
-Each root an early writer records with its design gate open stands on a spec approved in that release's Dispatch, so the candidate's default design gate, which reads the spec's approval in Dispatch before a merger starts, finds it standing.
+Each root an early writer records stands on a spec approved in that release's Dispatch.
 The issue's owner writes the spec when Dispatch files the issue, and the person approves version 1 through Dispatch's review route.
-The pre-plan writer's overlay does this before it records each root at admitted with its gate open on that spec.
+The pre-plan writer's overlay does this before it records each root at admitted.
 The planner and `7a5969af` writers' own rigs already do it.
 The candidate proof runs this early cohort separately from the holds and agent-wait fixtures.
 The standalone receipt is `v87-early-capture.json`; the five earlier writer operations and the paused copy each have a separate driver log.

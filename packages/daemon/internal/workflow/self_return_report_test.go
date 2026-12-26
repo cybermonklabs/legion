@@ -37,7 +37,7 @@ func TestAFailedStepWithNoImplementationBeforeItRunsAgainWithItsReport(t *testin
 			if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = $2", root.Key, tc.at); err != nil {
 				t.Fatalf("store the type of checker: %v", err)
 			}
-			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 			if tc.at == 2 {
 				stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 			}
@@ -77,7 +77,7 @@ func TestAFailReturningToAnEarlierStepOfItsRoleKeepsItsReportsPlace(t *testing.T
 	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a'", root.Key); err != nil {
 		t.Fatalf("store the type of checker: %v", err)
 	}
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(1))
 	checker := wakeTokenOf(t, root.Key, "checker")
 	pass := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: "checker", Claim: checker, Summary: "checks pass",

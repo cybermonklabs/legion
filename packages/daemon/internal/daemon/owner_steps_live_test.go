@@ -434,7 +434,7 @@ func (l *ownerStepsLive) planRegistered(plan string, steps []string) {
 	t := l.t
 	t.Helper()
 	if got := string(l.d.state().Issues[l.key].Phase); got != string(phase.Admitted) {
-		t.Fatalf("%s stands in %s when its owner gives its plan, want admitted, before its gate opens", l.key, got)
+		t.Fatalf("%s stands in %s when its owner gives its plan, want admitted", l.key, got)
 	}
 	status, body := l.registerPlan(plan, 1)
 	var taken api.PlanRegisterResponse
@@ -442,8 +442,8 @@ func (l *ownerStepsLive) planRegistered(plan string, steps []string) {
 		t.Fatalf("register_plan of %s version 1 = %d %s, want 200", plan, status, body)
 	}
 	decodeInto(t, "the answer of register_plan", body, &taken)
-	if taken.Plan.Version != 1 || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" || !slices.Equal(taken.Plan.Tasks[0].Steps, steps) {
-		t.Fatalf("register_plan answered %s, want version 1 with one task a naming %v", body, steps)
+	if taken.Plan.Version != 1 || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" || taken.Plan.Tasks[0].Role != steps[0] {
+		t.Fatalf("register_plan answered %s, want version 1 with one task a and its role %s", body, steps[0])
 	}
 	l.note("POST /legion/v1/plans/register with the architect's grant, version 1: 200 %s", strings.TrimSpace(body))
 }
@@ -452,7 +452,7 @@ func (l *ownerStepsLive) ownersPlanWalked(steps []string) error {
 	l.t.Helper()
 	first := l.firstStep()
 	if want := stepPhase(l.t, steps[0]); first != want {
-		return fmt.Errorf("%s's gate opened and its first step is %s, want %s, the first step of its owner's plan (planner launched %v)",
+		return fmt.Errorf("%s's first step is %s, want %s, the first step of its owner's plan (planner launched %v)",
 			l.key, first, want, l.launchesOfRole(claim.RolePlanner))
 	}
 	l.walkSteps(steps)
@@ -606,7 +606,7 @@ func (l *ownerStepsLive) noPlanRows() {
 	t.Helper()
 	l.givePlan(ownerStepsPlan...)
 	l.deletePlanRows()
-	l.note("gave %s the plan %v and deleted its rows from plan_steps, plan_tasks and issue_plans before its gate opened", l.key, ownerStepsPlan)
+	l.note("gave %s the plan %v and deleted its rows from plan_steps, plan_tasks and issue_plans before its first step", l.key, ownerStepsPlan)
 	err := l.ownersPlanWalked(ownerStepsPlan)
 	if err == nil || !strings.Contains(err.Error(), "first step is planning") {
 		t.Fatalf("control: the check of the walk of %s, whose plan rows were deleted, says %v, want it to name planning as its first step", l.key, err)

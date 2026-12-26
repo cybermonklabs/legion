@@ -29,8 +29,6 @@ func TestARootReadsNoAncestorInTheTreeItsDispatchParentBelongsTo(t *testing.T) {
 		} {
 			seedAt(t, tx, issue, issue.Phase)
 		}
-		approved := 1
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))
 		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the tree of %s: %v", root, err)
 		}
@@ -41,7 +39,7 @@ func TestARootReadsNoAncestorInTheTreeItsDispatchParentBelongsTo(t *testing.T) {
 		if err != nil {
 			t.Fatalf("list the live issues: %v", err)
 		}
-		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues, nil)
+		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues)
 		if err != nil {
 			t.Fatalf("read the line's facts: %v", err)
 		}
@@ -54,7 +52,7 @@ func TestARootReadsNoAncestorInTheTreeItsDispatchParentBelongsTo(t *testing.T) {
 		}
 		line, _ := Waiting(issues, nil, facts)
 		if !inLine(line, root) {
-			t.Fatalf("%s is out of the waiting line despite its open design gate and independent tree", root)
+			t.Fatalf("%s is out of the waiting line despite its independent tree", root)
 		}
 	})
 }

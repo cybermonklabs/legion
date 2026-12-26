@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -36,7 +35,7 @@ func TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks(t *testing.T) {
 				other, record.RunEntry{Entry: seededEntry - 1}, stepClock, false)
 			seedRunAt(t, pool, issue.Key, issue.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
 				keyed, record.RunEntry{Entry: seededEntry}, stepClock, true)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 
 			result := applyFacts(t, pool, engine)("restart", intake.RestartPhase{Issue: entryIssue, Role: claim.RoleTester, Claim: tc.token})
 			starts := superviseRowsOf(t, pool, entryIssue, "start")

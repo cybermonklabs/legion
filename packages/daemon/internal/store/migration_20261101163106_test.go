@@ -18,9 +18,7 @@ func TestParkedDecisionsArriveWith20261101163106AndGoWithTheirIssue(t *testing.T
 	if exists {
 		t.Fatal("parked_decisions exists at 0067, want it added by 20261101163106")
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateThrough(t, store, gateRemovedVersion-1)
 	var key []string
 	if err := store.Pool().QueryRow(ctx, `select array_agg(a.attname::text order by k.ord)
 		from pg_index i

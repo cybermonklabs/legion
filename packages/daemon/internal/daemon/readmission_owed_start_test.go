@@ -2,15 +2,18 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func TestAReadmissionWhileTheReviewersOwedStartIsUndeliveredStartsTheReviewerAgain(t *testing.T) {
 	t.Parallel()
-	r := newNewsPathRigOn(t, newsModelStepsBefore, 4, pathMember{key: pathRoot, at: phase.Implementing},
+	r := newNewsPathRigOn(t, newsModelStepsBefore, pathMember{key: pathRoot, at: phase.Implementing},
 		pathMember{key: pathChild, parent: pathRoot, at: phase.Testing})
 	r.complete(pathChild)
 	if child := readIssue(t, r.pool, pathChild); child.Phase != phase.Reviewing {
@@ -33,14 +36,9 @@ func TestAReadmissionWhileTheReviewersOwedStartIsUndeliveredStartsTheReviewerAga
 			promoted = append(promoted, row)
 		}
 	}
-	var records int
-	if err := r.pool.QueryRow(r.ctx, `select count(*) from design_news_told where issue = $1 and audience = 'holder' and agent = 'reviewer'`,
-		pathChild).Scan(&records); err != nil {
-		t.Fatalf("read the record of %s's reviewer: %v", pathChild, err)
-	}
-	if len(promoted) != 1 || records != 1 {
-		t.Fatalf("after the re-admission of %s, %s's reviewer has %d starts naming it (want 1) and %d records of what it took (want 1); its starts: %+v",
-			pathRoot, pathChild, len(promoted), records, reviewerStartRows(t, r))
+	if len(promoted) != 1 {
+		t.Fatalf("after the re-admission of %s, %s's reviewer has %d starts naming it, want 1; its starts: %+v",
+			pathRoot, pathChild, len(promoted), reviewerStartRows(t, r))
 	}
 }
 
@@ -82,4 +80,18 @@ func reviewerStartRows(t *testing.T, r *newsPathRig) []reviewerStartRow {
 		t.Fatalf("read the reviewer starts of %s: %v", pathChild, err)
 	}
 	return starts
+}
+
+var newsModelStepsBefore = []stepplan.Step{{Role: "planner"}, {Role: "implementer"}, {Role: "tester"}, {Role: "reviewer"},
+	{Role: "acceptance", Key: "owner"}}
+
+func (r *newsPathRig) statusEvent(key, status string) {
+	r.t.Helper()
+	issue := readIssue(r.t, r.pool, key)
+	fact := intake.DispatchIssue{Key: key, ResolvedRepo: issue.Repo, Seq: issue.LastDispatchSeq + 1, Type: "issue.updated",
+		Status: status, Title: issue.Title, Rank: issue.Rank, HandedOver: true}
+	if issue.Parent != nil {
+		fact.Parent = *issue.Parent
+	}
+	applyFact(r.t, r.pool, "dispatch", fmt.Sprintf("status-%s-%s-%d", key, status, fact.Seq), fact, r.engine, r.admission)
 }

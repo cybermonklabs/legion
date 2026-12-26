@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
@@ -74,13 +73,13 @@ func pnAdmission(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 	}
 	admission := quiet(t, cap)
 	admission.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }, Pods: pods}, nil, workflowtest.Core)
+		Clock: func() time.Time { return fixedNow }, Pods: pods}, nil, workflowtest.Core)
 	return admission
 }
 
 func pnLingering() *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }},
+		Linger: time.Hour, Clock: func() time.Time { return fixedNow }},
 		slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 }
 
@@ -107,7 +106,7 @@ func pnState(t *testing.T, pool *pgxpool.Pool, admission *Admission) api.State {
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
 		if state, err = projection.Project(context.Background(), projection.Inputs{Tx: tx, Store: record.NewStore(), Project: testProject,
-			Steps: admission.engine.GatedSteps(), Now: fixedNow}); err != nil {
+			Now: fixedNow}); err != nil {
 			t.Fatalf("project the state: %v", err)
 		}
 	})
@@ -927,33 +926,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 	})
 
-	t.Run("a parent in a tree whose design gate is closed at a newer version comes back without an approval", func(t *testing.T) {
-		t.Parallel()
-		approved := 2
-		gate := record.DesignGate{Issue: spParent, ArtifactID: "5b0c2d7e-1f43-4a8e-9c6d-2e7f1a3b8d40", LatestVersion: 3,
-			ApprovedVersion: &approved, EverOpened: true}
-		pool, admission, _ := pnMovedParent(t, phase.Implementing, func(t *testing.T, pool *pgxpool.Pool) { seedGate(t, pool, gate) },
-			"api", implemented, phase.Testing, "the implementer completed implementing")
-
-		back := pnChildDone(t, pool, admission)
-		spPass(t, pool, admission)
-
-		if back.Phase != phase.Testing || back.ChildrenWait != nil {
-			t.Fatalf("the parent = phase %s, held start %+v; want testing", back.Phase, back.ChildrenWait)
-		}
-		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != claim.RoleTester || !starts[0].claimable ||
-			!holdsSlot(t, pool, spParent) {
-			t.Fatalf("starts of %s = %+v, slots %v; want the tester's released by a slot, the closed gate holding nothing", spParent, starts, pnSlotted(t, pool))
-		}
-		inTx(t, pool, func(tx pgx.Tx) {
-			gates, err := record.NewStore().GatesOf(context.Background(), tx, spParent)
-			got := record.SpecGate(gates)
-			if err != nil || got == nil || got.LatestVersion != 3 || got.ApprovedVersion == nil || *got.ApprovedVersion != 2 {
-				t.Fatalf("the design gate after the return = %+v, %v; want version 3 still unapproved, approved at 2", got, err)
-			}
-		})
-	})
-
 	t.Run("a parent a pass brings back owes the pass that gives its returned start a free slot", func(t *testing.T) {
 		t.Parallel()
 		pool, admission, _ := pnMovedParent(t, phase.Implementing, nil, "api", implemented, phase.Testing, "the implementer completed implementing")
@@ -1215,7 +1187,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			root       = "LEGION-208"
 			child      = "LEGION-209"
 			grandchild = "LEGION-210"
-			artifact   = "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
 			task       = "Continue LEGION-209. Issue: LEGION-209. Phase: implementing."
 			reason     = "a review asked for changes, while these Dispatch children of LEGION-209 were open: LEGION-210 (backlog)"
 		)
@@ -1233,7 +1204,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				seedPut(ctx, tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 					Project: testProject, Title: child, Parent: &parent, Phase: phase.AwaitingChildren, Generation: 1, Status: "in_progress", Rank: "B",
 					LastDispatchSeq: 1, ChildrenWait: &held, ChildrenWaitedAt: &waited}),
-				records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 2, ApprovedVersion: new(2)}),
 				records.PutPullRequest(ctx, tx, record.PullRequest{Issue: child, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209",
 					HeadSHA: "head-42", Generation: 1, State: record.PullRequestOpen}),
 				records.PutPhase(ctx, tx, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: pwRoleToken(t, child, claim.RoleImplementer)}),
@@ -1290,10 +1260,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			pr, err := records.PullRequestOnBranch(ctx, tx, child, claim.IssueBranch(child))
 			if err != nil || pr == nil || pr.HeadSHA != "head-42" || pr.Generation != 1 {
 				t.Fatalf("carried pull request = %+v, %v; want head-42 with its settlement's generation 1 kept", pr, err)
-			}
-			gates, err := records.GatesOf(ctx, tx, child)
-			if gate := record.SpecGate(gates); err != nil || gate == nil || gate.ArtifactID != artifact {
-				t.Fatalf("carried gate = %+v, %v; want the old root's", gates, err)
 			}
 		})
 		if run := entryRun(t, pool, child, claim.RoleImplementer); run.Entry.Entry != 2 || run.Entry.Task != task {

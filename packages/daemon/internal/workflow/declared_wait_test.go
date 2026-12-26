@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -205,7 +204,7 @@ func (s *observedWaitingRuns) WaitingRuns(ctx context.Context, tx pgx.Tx, projec
 func TestWaitSettlementUsesConstantSQLForStandingRuns(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	reconciler := WaitReconciler{Engine: testEngine(config.DesignGateRootIssues, nil)}
+	reconciler := WaitReconciler{Engine: testEngine(nil)}
 	observed := &observedWaitingRuns{Store: reconciler.Engine.store}
 	reconciler.Engine.store = observed
 	var refs []record.StepRef
@@ -349,7 +348,7 @@ func TestDeclaredWaitSendGuardDistinguishesTakenWorkFromNewWork(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			run := seedWaitTester(t, pool)
 			run = declareWaitOn(t, pool, engine, run, "ses", "send-wait", waitTesterClock())
 			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -380,7 +379,7 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			run := seedWaitTester(t, pool)
 			run = declareWaitOn(t, pool, engine, run, "ses", "lifecycle-wait", waitTesterClock())
 			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -543,7 +542,7 @@ func seedNoPhaseRetroWait(t *testing.T, pool *pgxpool.Pool, issue, tree, session
 func TestWaitSettlementEndsSeveralRunsForTheirOwnCauses(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	records := engine.store
 	at := waitTesterClock()
 
@@ -691,7 +690,7 @@ func TestWaitSettlementReturnsDecodeErrorsOnlyForNeededPhases(t *testing.T) {
 		t.Run(map[bool]string{true: "run ended", false: "phase needed"}[ended], func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			const id = "phase-read-wait"
 			run := declareWaitOn(t, pool, engine, seedWaitTester(t, pool), "ses", id, waitTesterClock())
 			var standing record.Run
@@ -750,7 +749,7 @@ func TestAResumeStartKeepsTheWaitButAnOwedNewEntryEndsItAtEnqueue(t *testing.T) 
 		t.Run(map[bool]string{true: "resume", false: "new entry"}[resume], func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			run := seedWaitTester(t, pool)
 			run = declareWaitOn(t, pool, engine, run, "ses", "enqueue-wait", waitTesterClock())
 			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {

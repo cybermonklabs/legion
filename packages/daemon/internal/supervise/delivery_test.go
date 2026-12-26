@@ -719,7 +719,6 @@ type shimmedConn struct {
 	dedupe   shimwire.Dedupe
 	mu       sync.Mutex
 	sends    []string
-	local    bool
 	replayed []shimwire.Frame
 	owed     []shimwire.Frame
 }
@@ -727,15 +726,11 @@ type shimmedConn struct {
 func (s *shimmedConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
 	s.mu.Lock()
 	s.sends = append(s.sends, send.ID)
-	local := s.local
 	s.mu.Unlock()
 	forward, replies := s.dedupe.DaemonFrame(shimwire.Prompt{ID: send.ID, DeliveryID: send.Delivery, Message: message})
 	if forward {
 		err := s.Conn.Prompt(ctx, send, message)
 		response := shimwire.Response{ID: send.ID, Command: shimwire.TypePrompt, Success: err == nil}
-		if err == nil && local {
-			response.Data = []byte(`{"agentInvoked":false}`)
-		}
 		owed := s.dedupe.AgentFrame(response)
 		s.mu.Lock()
 		s.owed = append(s.owed, owed...)
@@ -749,18 +744,6 @@ func (s *shimmedConn) Prompt(ctx context.Context, send runtime.Send, message str
 	s.replayed = append(s.replayed, replies[1:]...)
 	s.mu.Unlock()
 	return nil
-}
-
-func (s *shimmedConn) sendID(n int) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.sends[n-1]
-}
-
-func (s *shimmedConn) setLocal(local bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.local = local
 }
 
 func (s *shimmedConn) results() []shimwire.PromptResult {

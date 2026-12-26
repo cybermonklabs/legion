@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -148,7 +147,7 @@ func stepStopReachesSecondClaim(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	second := walkSecondAgent(t, root.Key, claim.RoleTester)
 	run := entryOf(t, pool, root.Key, claim.RoleTester)
@@ -505,7 +504,7 @@ func seedBootsSuspendedStep(t *testing.T, pool *pgxpool.Pool) (*Engine, string, 
 	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}, second,
 		record.RunEntry{Entry: 1, Task: "work of a"}, stepClock, true)
 	seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
-	return testEngine(config.DesignGateRootIssues, nil), "boot:LEGION:1", intake.DaemonBooted{Boot: 1}
+	return testEngine(nil), "boot:LEGION:1", intake.DaemonBooted{Boot: 1}
 }
 
 func claimTargetsFallbackReachesSecondClaim(t *testing.T) {

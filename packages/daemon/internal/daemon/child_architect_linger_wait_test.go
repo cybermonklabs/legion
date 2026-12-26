@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -120,53 +118,29 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 	})
 }
 
-func TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotRun(t *testing.T) {
+func TestAStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeLingers(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		root       func(*record.Issue)
-		readmitted bool
-		says       string
-	}{
-		{"a lingering tree", func(root *record.Issue) {
-			until := time.Now().Add(time.Hour)
-			root.Phase, root.Status, root.LingerUntil = phase.Done, "backlog", &until
-		}, false, "outbox start of a member of a lingering tree; finished without acting"},
-		{"a re-admitted root waiting in the line", func(root *record.Issue) {
-			root.Phase, root.Status = phase.Admitted, "todo"
-		}, true, "outbox news-only start reaches no claim; finished without acting"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := newChildArchitectRig(t)
-			var logged testlog.Buffer
-			rig.runner.log, rig.runner.gatedSteps = slog.New(slog.NewTextHandler(&logged, nil)), config.DesignGateRootIssues.Steps()
-			root := readIssue(t, rig.pool, doorRoot)
-			tc.root(root)
-			rig.put(*root, rig.member(doorChild, doorRoot, phase.Accepting, "needs_review", "V"))
-			if tc.readmitted {
-				if _, err := rig.pool.Exec(rig.ctx, `delete from design_gates where issue = $1`, doorRoot); err != nil {
-					t.Fatalf("clear the design gate of the re-admitted %s: %v", doorRoot, err)
-				}
-				if !record.QueuedRoot(*root, treelifecycle.Lifecycle{}, record.TreeGate{Steps: rig.runner.gatedSteps}) {
-					t.Fatalf("the re-admitted root %+v with no gate does not wait in the line, want it waiting (record.QueuedRoot)", root)
-				}
-			}
-			row, err := record.NewOutboxRow(doorChild, record.SuperviseRequest{Op: "start", Tree: doorRoot, Role: claim.RoleArchitect,
-				Generation: 1, News: true}, time.Now())
-			if err != nil {
-				t.Fatalf("build the news-only start of %s's architect: %v", doorChild, err)
-			}
+	rig := newChildArchitectRig(t)
+	var logged testlog.Buffer
+	rig.runner.log = slog.New(slog.NewTextHandler(&logged, nil))
+	root := readIssue(t, rig.pool, doorRoot)
+	until := time.Now().Add(time.Hour)
+	root.Phase, root.Status, root.LingerUntil = phase.Done, "backlog", &until
+	rig.put(*root, rig.member(doorChild, doorRoot, phase.Accepting, "needs_review", "V"))
+	row, err := record.NewOutboxRow(doorChild, record.SuperviseRequest{Op: "start", Tree: doorRoot, Role: claim.RoleArchitect,
+		Generation: 1, Task: "Answer the person's question."}, time.Now())
+	if err != nil {
+		t.Fatalf("build the start of %s's architect: %v", doorChild, err)
+	}
 
-			if err := rig.runner.execute(rig.ctx, row); err != nil {
-				t.Fatalf("the news-only start of %s's architect, with no claim, under %s = %v, want it finished without acting", doorChild, tc.name, err)
-			}
-			if _, found := rig.sup.Machine(mustClaimToken(t, doorChild, claim.RoleArchitect)); found {
-				t.Fatalf("the news-only start of %s's architect created its claim, want none created", doorChild)
-			}
-			if !strings.Contains(logged.String(), tc.says) {
-				t.Fatalf("the outbox logged %q, want %q", logged.String(), tc.says)
-			}
-		})
+	if err := rig.runner.execute(rig.ctx, row); err != nil {
+		t.Fatalf("the start of %s's architect, with no claim, in a lingering tree = %v, want it finished without acting", doorChild, err)
+	}
+	if _, found := rig.sup.Machine(mustClaimToken(t, doorChild, claim.RoleArchitect)); found {
+		t.Fatalf("the start of %s's architect in a lingering tree created its claim, want none created", doorChild)
+	}
+	if says := "outbox start of a member of a lingering tree; finished without acting"; !strings.Contains(logged.String(), says) {
+		t.Fatalf("the outbox logged %q, want %q", logged.String(), says)
 	}
 }
 

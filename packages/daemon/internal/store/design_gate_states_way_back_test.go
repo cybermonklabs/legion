@@ -54,24 +54,20 @@ func TestTheDesignGateStatesWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T)
 	ctx := context.Background()
 	st := migratedStore(t)
 	at := time.Date(2026, 12, 17, 6, 0, 0, 0, time.UTC)
-	insert := func(project string, changes ...record.StateFieldChange) record.OutboxRow {
+	insert := func(project, changes string) record.OutboxRow {
 		t.Helper()
-		payload := record.StateChange{Project: project, Run: "6a1f0d3e-2b4c-4e8f-9a7d-5c3b1e0f2a94", Issue: project + "-301", Changes: changes}
-		row, err := record.NewOutboxRow(project, payload, at)
-		if err != nil {
-			t.Fatalf("build the state change of %s: %v", project, err)
-		}
+		row := record.OutboxRow{Kind: record.OutboxKindStateChange, Issue: project, NextAt: at,
+			Payload: []byte(`{"project":"` + project + `","run":"6a1f0d3e-2b4c-4e8f-9a7d-5c3b1e0f2a94","issue":"` + project +
+				`-301","changes":` + changes + `}`)}
 		if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
 			values ($1, $2, $3, 0, $4, '', '') returning id`, string(row.Kind), row.Issue, row.Payload, row.NextAt).Scan(&row.ID); err != nil {
 			t.Fatalf("insert the state change of %s: %v", project, err)
 		}
 		return row
 	}
-	opened := record.StateFieldChange{Field: record.StateFieldDesignGate, Step: string(record.DesignStepSpec),
-		Old: json.RawMessage(`"closed"`), New: json.RawMessage(`"open"`)}
+	const opened = `[{"field":"designGate","step":"spec","old":"closed","new":"open"}]`
 	gate := insert(rollingBackProjectKey, opened)
-	phase := insert(rollingBackProjectKey, record.StateFieldChange{Field: record.StateFieldPhase,
-		Old: json.RawMessage(`"planning"`), New: json.RawMessage(`"implementing"`)})
+	phase := insert(rollingBackProjectKey, `[{"field":"phase","old":"planning","new":"implementing"}]`)
 	other := insert("OTHER", opened)
 
 	read := func(row record.OutboxRow) ([]byte, bool) {

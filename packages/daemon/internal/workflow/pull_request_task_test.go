@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -45,7 +44,7 @@ func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 		}
 		return nil
 	})
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	open := func(id string, number int, branch string, at time.Time, reopened bool) {
 		t.Helper()
 		if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", id, intake.PullRequestOpened{Repo: "acme/widgets", Number: number, Branch: branch,

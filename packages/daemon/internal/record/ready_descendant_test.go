@@ -32,8 +32,6 @@ func TestAReadyDescendantStartsThroughADoneParentWhileItsAncestorMerges(t *testi
 		} {
 			seedAt(t, tx, issue, issue.Phase)
 		}
-		approved := 1
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))
 		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the tree of %s: %v", root, err)
 		}
@@ -44,7 +42,7 @@ func TestAReadyDescendantStartsThroughADoneParentWhileItsAncestorMerges(t *testi
 		if err != nil {
 			t.Fatalf("list the live issues: %v", err)
 		}
-		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues, nil)
+		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues)
 		if err != nil {
 			t.Fatalf("read the line's facts: %v", err)
 		}

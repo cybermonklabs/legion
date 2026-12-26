@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -72,7 +71,7 @@ func resetCritic(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	seedStandingEntry(t, pool, "LEGION-208", "critic",
 		record.RunEntry{Entry: resetEntry, Task: "Continue child. Issue: LEGION-208. Phase: step."}, stepClock)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return returnEngine().ClearTreeGeneration(t.Context(), tx, "LEGION-207", 1, stepClock)
+		return returnEngine().ClearTreeGeneration(t.Context(), tx, "LEGION-207", 1)
 	})
 	if head := stepReviewedHead(t, pool, "LEGION-208", "critic", true); head != "" {
 		t.Fatalf("the critic's row holds the commit %q right after the clear of its tree's generation, want none", head)
@@ -180,7 +179,7 @@ func TestAResumedReviewStepIsToldTheCommitItsAgentReviewed(t *testing.T) {
 					}})
 				return err
 			})
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			bootBefore(t, pool, engine)
 
 			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:ready", intake.ClaimReady{Issue: key, Role: "critic", Launch: 2},

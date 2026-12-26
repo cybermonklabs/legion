@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -88,7 +87,7 @@ func TestASecondPullRequestFromTheBranchReplacesNone(t *testing.T) {
 		t.Helper()
 		pool := migratedPool(t)
 		replayRoot(t, pool, at)
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 		engine.cfg.ProductionCheckRole = ""
 		apply := applyFacts(t, pool, engine)
 		mustSpend(t, "the open of #3654", apply("opened-3654", replayOpened(3654, "main", 0)))
@@ -187,7 +186,7 @@ func TestTheImplementersCompletionReadsTheOpenPullRequestOfItsBranch(t *testing.
 		head   = "head-4582"
 	)
 	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	seedAt(t, pool, record.Issue{Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key,
 		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
 	seedTreeLifecycle(t, pool, key)

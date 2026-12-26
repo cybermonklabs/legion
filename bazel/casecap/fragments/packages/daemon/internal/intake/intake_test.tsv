@@ -253,8 +253,6 @@
 ["TestFreshNamesRefuseASentinelWithNoStreamIdentity"]	300
 ["TestFreshNamesRefuseAServerThatSkipsAFilterAsFixedNamesDo"]	300
 ["TestFreshNamesRefuseUntilTheCutoverIsDone"]	300
-["TestHashGateDecodesDigestEvents"]	300
-["TestHashGateReadApprovalRecordsOneReading"]	300
 ["TestIssueEventIgnoresFieldsTheDaemonDoesNotConsume"]	300
 ["TestIssueOfAnswersEachFactThatNamesOneIssue"]	300
 ["TestLabelSetterIsTheActorOfTheEventThatAddedTheLabel"]	300
@@ -267,7 +265,6 @@
 ["TestOpenConsumersRefusesAServerThatSkipsAFilter"]	300
 ["TestOpenConsumersRefusesASpecWithNoReaderOfDispatchEvents"]	300
 ["TestOpenConsumersRefusesAZeroRepository"]	300
-["TestPrepareArtifactReadiesAReviewEventBeforeItIsApplied"]	300
 ["TestRankCuesAreReadBackBeforeTheyApply"]	300
 ["TestRankProjectFiltersKeepAnIssueOnlyDurablesPosition"]	300
 ["TestRankRevisionIsReadFromAnIssueEvent"]	300
@@ -276,8 +273,6 @@
 ["TestStaleEntryRefusalsNameAZeroEntryAsNoRun"]	300
 ["TestStatusChangeOfReadsTheEventsDispatchWrites"]	300
 ["TestStatusChangeOfRefusesAnEventItCannotDecode"]	300
-["TestStatusChangedAfterIsTheFirstLaterIssueEventOfAnotherStatus"]	300
-["TestStatusChangedAfterRefusesAnEventItCannotDecode"]	300
 ["TestStreamSourcesAreCheckedByType"]	300
 ["TestTheAnswerLoopsOwnReplyIsNoFact"]	300
 ["TestTheBootNarrowsTheDispatchConsumerToTheIssueEvents"]	300
@@ -308,8 +303,6 @@
 ["TestTheProgressSignalStopsWhenItsHandlerEnds"]	300
 ["TestTheProgressSignalsHandlerIsCutAtItsLimit"]	300
 ["TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks"]	300
-["TestTheReviewEventsKindAndCarryDecodeFromDispatchsPayload"]	300
-["TestTheRuleOfWhoApprovedReadsDispatchsRecordNotTheReason"]	300
 ["TestTheSecondCopyOfAnAppliedIssueEventTakesNoFactGateOrBarrier"]	300
 ["TestTheStreamSubjectNamesTheRepository"]	300
 ["TestTheSweepGivesUpWithinFiveMinutesOfTheConsumerMovingPast"]	300

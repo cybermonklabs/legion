@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -67,8 +66,7 @@ func routeBuild(t *testing.T, key string, stands phase.Phase, defined []string, 
 			Issue: key, Generation: 1, PlanVersion: 1, Role: role, Type: plan.TypeTesting, Prompt: "# Check",
 		})
 	}
-	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()})
+	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories})
 	f := &routeFlow{t: t, h: h, key: key, claims: map[string]liveClaim{}, roles: map[string]string{}}
 	ctx := t.Context()
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {

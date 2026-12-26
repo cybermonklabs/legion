@@ -119,10 +119,9 @@ func TestTheToolRestatesTheDaemonsPlanGuidance(t *testing.T) {
 
 // Each architect's addressing carries the daemon's models fragment for a deployment that lists
 // none, exactly once and immediately after the daemon's sentence of the roles a step of its plan
-// may name (daemon.DeploymentRolesFragment), which follows daemon.AddressingFragment. The root
-// architect's design-gate fragment follows it, as workerSpawnSpec orders them. Later addressing
-// fragments are independent of the models fragment. A reviewer's addressing carries no models
-// fragment.
+// may name (daemon.DeploymentRolesFragment), which follows daemon.AddressingFragment. Later
+// addressing fragments are independent of the models fragment. A reviewer's addressing carries no
+// models fragment.
 // If this test fails because it is brittle, delete it.
 func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 	repository, err := ghrepo.Parse("the test's repository", "example/widgets")
@@ -131,7 +130,6 @@ func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 	}
 	const defaultBranch = "trunk"
 	models := daemon.ModelsFragment(nil)
-	gate := daemon.DesignGateFragment(config.Gates{}.Steps())
 	roles := daemon.DeploymentRolesFragment(nil)
 	for _, launch := range []struct {
 		role claim.Role
@@ -145,7 +143,7 @@ func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, addressing, err := rolePromptInputs(t.TempDir(), rigProject, c, repository, defaultBranch, config.Gates{})
+		_, addressing, err := rolePromptInputs(t.TempDir(), rigProject, c, repository, defaultBranch)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -165,9 +163,6 @@ func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 		prefix := fragment + " " + roles + " " + models
 		if !strings.HasPrefix(addressing, prefix) {
 			t.Errorf("the addressing of the %s on %s is\n%q\nwant the daemon's models fragment immediately after its addressing and the step roles:\n%q", launch.role, c.Issue, addressing, prefix)
-		}
-		if launch.root && strings.Index(addressing, gate) < len(prefix) {
-			t.Errorf("the root architect's addressing lacks the daemon's design-gate fragment after its models fragment:\n%q", addressing)
 		}
 	}
 }
@@ -198,7 +193,7 @@ func TestTheToolJoinsAPromptAsTheDaemonDoes(t *testing.T) {
 				t.Fatal(err)
 			}
 			stateDir := t.TempDir()
-			paths, addressing, err := rolePromptInputs(stateDir, rigProject, c, repository, defaultBranch, config.Gates{})
+			paths, addressing, err := rolePromptInputs(stateDir, rigProject, c, repository, defaultBranch)
 			if err != nil {
 				t.Fatal(err)
 			}

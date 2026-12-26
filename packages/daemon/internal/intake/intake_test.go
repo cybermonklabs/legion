@@ -406,22 +406,19 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			name:    "Dispatch artifact version",
 			subject: "notifications.dispatch.issue.CAPTURE-4.artifact.version",
 			file:    "dispatch/artifact-version.json",
-			want: DispatchArtifact{Key: "CAPTURE-4", ArtifactID: "0544d460-0931-4374-b20b-790408519edd", Kind: DispatchArtifactVersion, Version: 2,
-				Mark: mark(2, "2026-09-23T00:46:19.000081Z"), Actor: dispatch.Actor{Kind: "user", ID: "smoke"}},
+			want:    DispatchArtifact{Key: "CAPTURE-4", ArtifactID: "0544d460-0931-4374-b20b-790408519edd", Kind: DispatchArtifactVersion, Version: 2},
 		},
 		{
 			name:    "Dispatch artifact approved",
 			subject: "notifications.dispatch.issue.CAPTURE-4.artifact.approved",
 			file:    "dispatch/artifact-approved.json",
-			want: DispatchArtifact{Key: "CAPTURE-4", ArtifactID: "0544d460-0931-4374-b20b-790408519edd", Kind: DispatchArtifactApproved, Version: 2,
-				Actor: dispatch.Actor{Kind: "user", ID: "smoke"}, Mark: mark(5, "2026-09-23T00:46:26.997872Z")},
+			want:    DispatchArtifact{Key: "CAPTURE-4", ArtifactID: "0544d460-0931-4374-b20b-790408519edd", Kind: DispatchArtifactApproved, Version: 2},
 		},
 		{
 			name:    "Dispatch artifact changes requested",
 			subject: "notifications.dispatch.issue.CAPTURE-3.artifact.changes_requested",
 			file:    "dispatch/artifact-changes-requested.json",
-			want: DispatchArtifact{Key: "CAPTURE-3", ArtifactID: "e7860036-ca1a-4ec6-8bd0-51d5f1b6fbd8", Kind: DispatchArtifactChangesRequested, Version: 2, Reason: "Captured reviewer reason",
-				Actor: dispatch.Actor{Kind: "user", ID: "smoke"}, Mark: mark(7, "2026-09-23T00:45:50.37209Z")},
+			want:    DispatchArtifact{Key: "CAPTURE-3", ArtifactID: "e7860036-ca1a-4ec6-8bd0-51d5f1b6fbd8", Kind: DispatchArtifactChangesRequested, Version: 2},
 		},
 		{
 			name:    "Dispatch ask opened (hand-built)",
@@ -2232,45 +2229,6 @@ func TestADecidingReviewCarriesItsAuthorsWriteAccessBeforeItIsApplied(t *testing
 	other := PullRequestChecks{Repo: "acme/widgets", Number: 42}
 	if got, err := resolveReviewPermission(context.Background(), answering(true, nil), other); err != nil || !reflect.DeepEqual(got, Fact(other)) {
 		t.Fatalf("a fact that is not a review = %#v, %v; want it unchanged", got, err)
-	}
-}
-
-func TestPrepareArtifactReadiesAReviewEventBeforeItIsApplied(t *testing.T) {
-	t.Parallel()
-	approval := DispatchArtifact{Key: "LEGION-755", ArtifactID: "art-1", Kind: DispatchArtifactApproved, Version: 3, Actor: dispatch.Actor{Kind: "user", ID: "sami"}}
-	view := dispatch.Issue{Key: "LEGION-755", Status: "backlog", HandedOver: true, PrimaryArtifactID: "art-1"}
-	var asked []DispatchArtifact
-	answering := func(issue *dispatch.Issue, err error) ConsumerSpec {
-		return ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the artifact preparation's spec"),
-			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the artifact preparation's spec"), PrepareArtifact: func(_ context.Context, artifact DispatchArtifact) (DispatchArtifact, error) {
-				asked = append(asked, artifact)
-				artifact.Issue = issue
-				return artifact, err
-			}}
-	}
-	t.Run("a daemon with no preparer applies the review as decoded", func(t *testing.T) {
-		got, err := prepareArtifact(context.Background(), ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the artifact preparation's spec"),
-			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the artifact preparation's spec")}, approval)
-		if err != nil || !reflect.DeepEqual(got, Fact(approval)) {
-			t.Fatalf("with no preparer = %#v, %v; want the review unchanged", got, err)
-		}
-	})
-	t.Run("a failed preparation naks the delivery", func(t *testing.T) {
-		if _, err := prepareArtifact(context.Background(), answering(nil, errors.New("Dispatch answered 502")), approval); err == nil || !strings.Contains(err.Error(), "Dispatch answered 502") {
-			t.Fatalf("a failed preparation = %v; want the preparer's error, so the delivery is retried", err)
-		}
-	})
-	asked = nil
-	for _, other := range []Fact{
-		DispatchIssue{Key: "LEGION-755", Seq: 1, Type: "issue.updated", Status: "triage", HandedOver: true},
-		PullRequestReview{Repo: "acme/widgets", Number: 42, State: "approved", Author: "a-writer"},
-	} {
-		if got, err := prepareArtifact(context.Background(), answering(&view, nil), other); err != nil || !reflect.DeepEqual(got, other) {
-			t.Fatalf("a fact that is not a review = %#v, %v; want it unchanged", got, err)
-		}
-	}
-	if len(asked) != 0 {
-		t.Fatalf("the preparer was asked %#v for facts that are not reviews, want nothing", asked)
 	}
 }
 

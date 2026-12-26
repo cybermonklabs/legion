@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -39,7 +38,7 @@ func TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody(t *testing.T) {
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
 
-	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil),
+	applyRefusingNothing(t, pool, testEngine(nil),
 		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 
 	assertPhase(t, pool, phase.Accepting)
@@ -77,7 +76,7 @@ func TestSignOffIsRefusedOutsideAccepting(t *testing.T) {
 		t.Run(string(at), func(t *testing.T) {
 			pool := migratedPool(t)
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: at, Generation: 1, Status: PhaseStatus(at), Rank: "U"}, at)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "signoff", rootsSignOff(t, pool, engine, "LEGION-208"), engine, admissionStub{})
 			if err != nil || result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "SIGNOFF_OUTSIDE_ACCEPTING" {
 				t.Fatalf("sign-off in %s = %+v, %v; want 409 SIGNOFF_OUTSIDE_ACCEPTING", at, result.Refusal, err)
@@ -95,7 +94,7 @@ func TestSignOffInAcceptingStartsRetro(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAccepting(t, pool)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208"))
 	assertPhase(t, pool, phase.Retro)
 	var status string
@@ -122,7 +121,7 @@ func TestTheArchitectsCompletionInAcceptingIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAccepting(t, pool)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "architect-complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleArchitect, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleArchitect), Summary: "accepted", Commit: "head"},
 		completion(pool, engine, "architect-complete"), engine, admissionStub{})
 	if err != nil || result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "ACCEPTANCE_IS_SIGN_OFF" {
@@ -149,7 +148,7 @@ func TestTheArchitectsBackwardMoveFromAcceptingStartsThePhaseAndCountsAPass(t *t
 		t.Run(string(tc.to), func(t *testing.T) {
 			pool := migratedPool(t)
 			seedAccepting(t, pool)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			applyRefusingNothing(t, pool, engine, rootsMoveBack(t, pool, engine, "LEGION-208", tc.to, "the evidence does not cover the migration"))
 			assertPhase(t, pool, tc.to)
 			var status string
@@ -203,7 +202,7 @@ func TestAPlannersBackwardMoveFromAcceptingIsRefused(t *testing.T) {
 	pool := migratedPool(t)
 	seedAccepting(t, pool)
 	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "planner-backward",
-		intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RolePlanner, To: phase.Planning, Reason: "replan"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+		intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RolePlanner, To: phase.Planning, Reason: "replan"}, testEngine(nil), admissionStub{})
 	if err != nil || refusalCode(result) != "BACKWARD_REFUSED" {
 		t.Fatalf("the planner's move = %+v, %v; want BACKWARD_REFUSED", result.Refusal, err)
 	}
@@ -221,7 +220,7 @@ func TestArchitectUnchangedByABackwardMoveFromAdmitted(t *testing.T) {
 			pool := migratedPool(t)
 			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			move := intake.BackwardMove{Issue: "LEGION-208", Requester: requester, To: phase.Planning, Reason: "replan"}
 			if requester == claim.RoleArchitect {
 				move = rootsMoveBack(t, pool, engine, "LEGION-208", phase.Planning, "replan")
@@ -251,7 +250,7 @@ func TestABackwardMoveOntoAcceptingWritesNeedsReview(t *testing.T) {
 			role := recordtest.LineRole(from)
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: from, Generation: 1, Status: "retro", Rank: "U"}, from)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: claim.Token(string(role) + "-claim")})
-			applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil),
+			applyRefusingNothing(t, pool, testEngine(nil),
 				intake.BackwardMove{Issue: "LEGION-208", Requester: role, To: phase.Accepting, Reason: "the architect should look again"})
 			assertPhase(t, pool, phase.Accepting)
 			var status string
@@ -322,7 +321,7 @@ func TestSignOffIsAcceptedWhenNothingBeneathIsInTheWorkflow(t *testing.T) {
 			pool := migratedPool(t)
 			seedAccepting(t, pool)
 			tc.seed(t, pool)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208"))
 			assertPhase(t, pool, phase.Retro)
 		})
@@ -337,7 +336,7 @@ func TestSignOffOnAChildIsAcceptedWhileItsRootRuns(t *testing.T) {
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "review-1", Summary: "reviewed",
 		Decision: &record.ReviewDecision{State: "approved", Head: "head"}})
 
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-209"))
 
 	if got := issueAt(t, pool, "LEGION-209"); got != phase.Retro {

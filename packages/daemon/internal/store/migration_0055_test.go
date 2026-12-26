@@ -20,9 +20,7 @@ func TestTheGatesReviewMarksArriveWith0055(t *testing.T) {
 		values ('LEGION-208', '7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26', 4, 4)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateThrough(t, store, gateRemovedVersion-1)
 	var approvedSeq, toldSeq *int64
 	var approvedAt, toldAt *string
 	var toldVersion *int

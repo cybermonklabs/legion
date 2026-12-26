@@ -62,9 +62,7 @@ func TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047(t 
 		t.Fatalf("reading the unread histories before the migration = %v, want the table to be unknown", err)
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the design news: %v", err)
-	}
+	migrateThrough(t, store, gateRemovedVersion-1)
 
 	rows, err := store.Pool().Query(ctx, `select issue, audience, versions, opening_owed, told_at is not null
 		from design_news_told order by issue, audience`)

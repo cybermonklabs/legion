@@ -10,7 +10,7 @@ The secrets broker is the real one, `packages/envoy`'s `cmd/cipherd` built from 
 It verifies every token against the cluster's own issuer.
 Its `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names the controller's pod for that account.
 Dispatch is a scratch server that reads every broker token back at that broker, with `DISPATCH_ISSUE_CREATE_SCOPE=on`.
-The project, `ICPROBE`, has proven sessions off and the design gate on the spec.
+The project, `ICPROBE`, has proven sessions off and its gated steps in Dispatch set to `spec`.
 
 The credential path is the real one at each step.
 The daemon logs in with its own ServiceAccount token and enrols each pod's key.

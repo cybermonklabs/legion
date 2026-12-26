@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"testing"
 
@@ -88,29 +87,6 @@ func putRunClaim(t *testing.T, st *Store, key string) {
 	}
 }
 
-func countedNews(t *testing.T, st *Store, read, field string, news ...map[string]any) int {
-	t.Helper()
-	carried, err := json.Marshal(map[string]any{field: news})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var counted int
-	if err := st.Pool().QueryRow(context.Background(), `select count(*) from `+read+`($1::jsonb)`, carried).Scan(&counted); err != nil {
-		t.Fatalf("read %s of %s: %v", read, carried, err)
-	}
-	return counted
-}
-
-func runItem(issue string, audience record.DesignAudience, generation, treeGeneration uint64) map[string]any {
-	return map[string]any{"issue": issue, "audience": string(audience), "step": string(record.DesignStepSpec), "from": 1, "to": 2,
-		"generation": generation, "tree_generation": treeGeneration}
-}
-
-func runOpening(issue string, audience record.DesignAudience, generation, treeGeneration uint64) map[string]any {
-	return map[string]any{"issue": issue, "audience": string(audience), "seq": 1, "closed": false,
-		"generation": generation, "tree_generation": treeGeneration}
-}
-
 func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -132,9 +108,6 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 		if err != nil || !act {
 			t.Errorf("%s: the suspension of %s = %t, %v; want it to act", when, runLeftDone, act, err)
 		}
-		if counted := countedNews(t, st, "design_news_credits", "items", runItem(runMember, record.AudienceHolder, 1, 1)); counted != 1 {
-			t.Errorf("%s: %d credits of %s's holder count, want its one", when, counted, runMember)
-		}
 	}
 	fences("before the root's next change")
 	if t.Failed() {
@@ -147,30 +120,4 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 		t.Errorf("the tree generation of %s after its next change to generation 2 = %d, want 1", runRoot, got)
 	}
 	fences("after the root's next change")
-}
-
-func TestAnArchitectsNewsOfItsRootStandsWhileTheRootsGenerationRises(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	root := runIssue(runRoot, phase.Implementing, "in_progress")
-	putRunIssue(t, st, root)
-	counts := func(audience record.DesignAudience) (items, openings int) {
-		t.Helper()
-		return countedNews(t, st, "design_news_credits", "items", runItem(runRoot, audience, 1, 1)),
-			countedNews(t, st, "design_news_openings", "openings", runOpening(runRoot, audience, 1, 1))
-	}
-	for _, audience := range []record.DesignAudience{record.AudienceArchitect, record.AudienceHolder} {
-		if items, openings := counts(audience); items != 1 || openings != 1 {
-			t.Fatalf("before the root's next change, the %s's item counts %d and its opening %d, want 1 each", audience, items, openings)
-		}
-	}
-
-	root.Generation = 2
-	putRunIssue(t, st, root)
-	if items, openings := counts(record.AudienceArchitect); items != 1 || openings != 1 {
-		t.Errorf("after the root's next change, the architect's item of the tree's run counts %d and its opening %d, want 1 each", items, openings)
-	}
-	if items, openings := counts(record.AudienceHolder); items != 0 || openings != 0 {
-		t.Errorf("after the root's next change, the holder's item of the root's old run counts %d and its opening %d, want none", items, openings)
-	}
 }

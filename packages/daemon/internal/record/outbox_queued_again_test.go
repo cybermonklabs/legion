@@ -3,7 +3,6 @@ package record
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -23,9 +22,8 @@ func TestARowQueuedAgainWhileARunHoldsItIsFreedByThatRunsEndAndNoOther(t *testin
 		issue string
 		queue func(tx pgx.Tx, issue string, change int)
 	}{
-		{"design gates", "LEGION-301", func(tx pgx.Tx, issue string, change int) {
-			must(t, records.EnqueueDesignGates(ctx, tx, DesignGatesPublish{Issue: issue,
-				Gates: []DesignGateDocument{{Step: DesignStepSpec, ArtifactID: fmt.Sprintf("artifact-spec-%d", change)}}}, now))
+		{"project controller", "LEGION", func(tx pgx.Tx, issue string, _ int) {
+			must(t, records.EnqueueProjectController(ctx, tx, issue, now))
 		}},
 		{"role holders", "LEGION-302", func(tx pgx.Tx, issue string, _ int) {
 			queued, err := store.EnqueueRoleHolders(ctx, tx, "LEGION", issue, now)

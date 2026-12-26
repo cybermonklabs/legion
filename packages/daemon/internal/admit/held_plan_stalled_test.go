@@ -19,7 +19,6 @@ func TestAHoldOfAPlanIsNoWaitByDesign(t *testing.T) {
 	admission.UseStalledTreeNotice(bound)
 	registerController(t, pool)
 	records := claimStore(t, pool)
-	approved := 1
 	treeOf := func(root, rank string, hold *record.Hold) {
 		t.Helper()
 		issue := quietRootRecord(root, rank, phase.Admitted)
@@ -31,8 +30,6 @@ func TestAHoldOfAPlanIsNoWaitByDesign(t *testing.T) {
 		if record.KeepsSlot(issue) {
 			takeSlot(t, pool, root)
 		}
-		seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-" + root, LatestVersion: 1,
-			ApprovedVersion: &approved, EverOpened: true})
 		seedMirror(t, pool, root, issue.Status)
 		seedClaim(t, records, root, root, claim.RoleArchitect, supervise.StateIdle)
 	}
@@ -45,8 +42,6 @@ func TestAHoldOfAPlanIsNoWaitByDesign(t *testing.T) {
 
 	const control, controlChild = "LEGION-600", "LEGION-601"
 	seedQuietRoot(t, pool, control, "A", phase.AwaitingPerson)
-	seedGate(t, pool, record.DesignGate{Issue: control, ArtifactID: "artifact-" + control, LatestVersion: 1,
-		ApprovedVersion: &approved, EverOpened: true})
 	seedMirror(t, pool, control, "in_progress")
 	seedClaim(t, records, control, control, claim.RoleArchitect, supervise.StateIdle)
 	blockedChild(control, controlChild, "A1", "LEGION-609")

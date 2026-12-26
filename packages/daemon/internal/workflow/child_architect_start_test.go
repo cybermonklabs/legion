@@ -3,11 +3,11 @@ package workflow
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -40,10 +40,10 @@ func TestAChildsFirstPhaseStartQueuesItsArchitectBeforeItsPlanner(t *testing.T) 
 	t.Parallel()
 	t.Run("a child", func(t *testing.T) {
 		pool := migratedPool(t)
-		seedHeldTree(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3)})
+		seedHeldTree(t, pool)
 		seedAdmittedChild(t, pool, "LEGION-209")
 
-		admissionPass(t, pool, testEngine(config.DesignGateRootIssues, nil))
+		admissionPass(t, pool, testEngine(nil))
 		if got := phaseOf(t, pool, "LEGION-209"); got != phase.Planning {
 			t.Fatalf("the child = %s after the line reached it, want planning", got)
 		}
@@ -68,12 +68,15 @@ func TestAChildsFirstPhaseStartQueuesItsArchitectBeforeItsPlanner(t *testing.T) 
 
 	t.Run("a root", func(t *testing.T) {
 		pool := migratedPool(t)
-		seedGatedTree(t, pool)
-		seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(4)})
+		seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U",
+			HandedOver: true, LastDispatchSeq: 1})
+		seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
+		seedArchitectClaim(t, pool, "LEGION-208")
 
-		admissionPass(t, pool, testEngine(config.DesignGateRootIssues, nil))
-		if got := phaseOf(t, pool, gatedRoot); got != phase.Planning {
-			t.Fatalf("the root = %s once its gate is open, want planning", got)
+		admissionPass(t, pool, testEngine(nil))
+		if got := phaseOf(t, pool, "LEGION-208"); got != phase.Planning {
+			t.Fatalf("the root = %s after the line reached it, want planning", got)
 		}
 		queued := queuedRows(t, pool)
 		if got := startsOf(queued, claim.RoleArchitect); len(got) != 0 {

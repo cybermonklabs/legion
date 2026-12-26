@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -61,7 +60,7 @@ func TestTheResumeStartsEachQueuedPhaseOwnerOnItsPhasesWork(t *testing.T) {
 			}
 			seedGivenEntry(t, pool, token, tc.given)
 
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "pause", "project-resumed:LEGION:1", intake.ProjectResumed{Pause: pauseID}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the resume: %v", err)
 			}

@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -21,7 +20,7 @@ import (
 func newBoundWaitRig(t *testing.T, bound time.Duration) *waitRig {
 	t.Helper()
 	rig := &waitRig{t: t, pool: migratedPool(t), now: waitMergedAt.Add(time.Minute)}
-	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
+	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour,
 		ProductionCheckBound: bound, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return rig.now }}, nil, testCore)
 	rig.apply = applyFacts(t, rig.pool, rig.engine)
 	return rig
@@ -351,9 +350,6 @@ func TestALookThatEndsWithNoReportShowsItsNextLook(t *testing.T) {
 
 func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 	t.Parallel()
-	approval := &record.CheckApproval{Version: 1,
-		Approved: []dispatch.DocumentBlock{{ID: "c-after", Type: "check", Text: "the page loads"}},
-		Current:  []dispatch.DocumentBlock{{ID: "c-after", Type: "check", Text: "the page loads fast"}}}
 	for _, tc := range []struct {
 		name  string
 		role  claim.Role
@@ -361,11 +357,6 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 		says  string
 	}{
 		{"unread", "", func(t *testing.T, rig *waitRig) {}, "Its checks are unread since"},
-		{"unapproved", "", func(t *testing.T, rig *waitRig) {
-			answer := answerOf(waitRoot, nil, passing("c-after", waitRootMerge))
-			answer.Approval = approval
-			rig.read(waitRoot, answer)
-		}, "changed without a person's approval: c-after"},
 		{"beneath", "", func(t *testing.T, rig *waitRig) {
 			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "in_progress"}}, passing("c-after", waitRootMerge)))
 		}, waitChild + " beneath it is in the workflow"},

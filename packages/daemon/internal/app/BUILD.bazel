@@ -20,7 +20,6 @@ go_library(
         "//packages/daemon/internal/control",
         "//packages/daemon/internal/daemon",
         "//packages/daemon/internal/plan",
-        "//packages/daemon/internal/record",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/registry",
         "//packages/daemon/internal/runtime",

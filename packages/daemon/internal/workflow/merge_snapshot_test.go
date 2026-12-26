@@ -47,7 +47,6 @@ func (r *waitRig) seedRetroOnRow(row record.PullRequest, snapshot record.Merge) 
 	r.t.Helper()
 	r.seedOnRow(waitRoot, phase.Retro, "retro", row, snapshot)
 	seedPhase(r.t, r.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: "root-merger", HandoffCommit: headOne})
-	seedGate(r.t, r.pool, record.DesignGate{Issue: waitRoot, ArtifactID: "artifact-208", LatestVersion: 4, ApprovedVersion: new(4)})
 	seedPhase(r.t, r.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: wakeTokenOf(r.t, waitRoot, claim.RoleImplementer)})
 }
 

@@ -8,7 +8,6 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 	namesOne := map[string]Fact{
 		"DispatchIssue":             DispatchIssue{Key: issue},
 		"DispatchArtifact":          DispatchArtifact{Key: issue},
-		"GateAboveDispatch":         GateAboveDispatch{Read: DispatchArtifact{Key: issue}},
 		"DispatchAskOpened":         DispatchAskOpened{Key: issue},
 		"DispatchAskRestored":       DispatchAskRestored{Key: issue},
 		"DispatchAskClosed":         DispatchAskClosed{Key: issue},
@@ -32,7 +31,6 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"BackwardMove":              BackwardMove{Issue: issue},
 		"RestartPhase":              RestartPhase{Issue: issue},
 		"SignOff":                   SignOff{Issue: issue},
-		"GateRegistered":            GateRegistered{Issue: issue},
 		"CloseRoot":                 CloseRoot{Issue: issue},
 		"ClaimFailed":               ClaimFailed{Issue: issue},
 		"SessionLost":               SessionLost{Issue: issue},
@@ -43,7 +41,6 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"ClaimLaunched":             ClaimLaunched{Issue: issue},
 		"ClaimReady":                ClaimReady{Issue: issue},
 		"TaskConfirmed":             TaskConfirmed{Issue: issue},
-		"GateRequestFound":          GateRequestFound{Issue: issue},
 		"CatchUpApplied":            CatchUpApplied{Issue: issue},
 		"LingerExpired":             LingerExpired{Issue: issue},
 		"CheckReport":               CheckReport{Issue: issue},

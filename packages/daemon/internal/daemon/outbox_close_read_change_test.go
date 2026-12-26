@@ -52,20 +52,15 @@ func TestACloseReadQueuedBeforeAProductionChangeCountsForIt(t *testing.T) {
 		t.Fatalf("store the merge and the production defect: %v", err)
 	}
 	const artifactID = "verification-208"
-	blocks := []dispatch.DocumentBlock{{ID: "c-after", Type: "check", Attributes: map[string]string{"when": "after_merge"},
-		Text: "The service answers after the merge."}}
 	board := &closeReadBoard{
 		outboxDispatch: &outboxDispatch{
-			issue:    dispatch.Issue{Key: issue.Key, Status: issue.Status},
-			approval: dispatch.Approval{IssueKey: issue.Key, State: "approved", LatestVersion: 1},
+			issue: dispatch.Issue{Key: issue.Key, Status: issue.Status},
 		},
 		results: dispatch.IssueResults{Issue: issue.Key, VerificationArtifactID: artifactID, Checks: []dispatch.CheckBlock{{
 			BlockID: "c-after", ArtifactID: artifactID, When: dispatch.CheckAfterMerge,
 			ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: merge.SHA}},
 			PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsYes},
 		}}},
-		approved: 1,
-		blocks:   map[int][]dispatch.DocumentBlock{1: blocks},
 	}
 	runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board,
 		handlers: []intake.Handler{engine}, now: func() time.Time { return readAt }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return readAt }}
@@ -190,12 +185,8 @@ func TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued(t *testing.T) {
 			}
 			board := &closeReadBoard{
 				outboxDispatch: &outboxDispatch{
-					issue:    dispatch.Issue{Key: issue.Key, Status: issue.Status},
-					approval: dispatch.Approval{IssueKey: issue.Key, State: "approved", LatestVersion: 1},
+					issue: dispatch.Issue{Key: issue.Key, Status: issue.Status},
 				},
-				approved: 1,
-				blocks: map[int][]dispatch.DocumentBlock{1: {{ID: "c-after", Type: "check", Attributes: map[string]string{"when": "after_merge"},
-					Text: "The service answers after the merge."}}},
 			}
 			comparison := "/repos/" + merge.Repo + "/compare/" + merge.SHA + "..." + anotherMerge
 			github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {

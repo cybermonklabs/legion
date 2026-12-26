@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -45,7 +44,7 @@ func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing
 		Status: "retro", Rank: "V"}, phase.Merging)
 	seedRuleSuspendedOwner(t, pool, project, unslotted, claim.RoleImplementer)
 	seedRuleSuspendedOwner(t, pool, project, merging, claim.RoleMerger)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	now := engine.now()
 	seedTreeLifecycle(t, pool, merging)
 
@@ -106,7 +105,7 @@ func TestTheBootsResumeStartsNoArchitectAtAdmittedOrAccepting(t *testing.T) {
 		seedTreeLifecycle(t, pool, seeded.key)
 		seedRuleSuspendedOwner(t, pool, project, seeded.key, seeded.role)
 	}
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	now := engine.now()
 
 	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
@@ -159,7 +158,7 @@ func TestTheBootResumesEachTasksSuspendedClaimOfOneRole(t *testing.T) {
 				}
 			}
 			seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			var got []resumed
 			for _, owner := range bootOwners(t, pool, engine) {
 				if owner.role != claim.RoleImplementer || owner.scope.issue.Phase != phase.Implementing {

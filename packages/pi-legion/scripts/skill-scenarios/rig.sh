@@ -2570,10 +2570,6 @@ world_request() {
     | {project, repository: $repository, defaultBranch: "main", workspace: $workspace,
        issues: [$keys[] | $by[.] | {key, title, parent, tree: $root.key, status,
          phase: (if .part == "planned" then null elif $kind == "root" then "admitted" else "implementing" end)}],
-       gates: (if $kind == "root"
-         then [{step: "spec", gated: true, artifact: $root.spec.artifact, version: $root.spec.approvedVersion,
-                approved: $root.spec.approvedVersion, open: true}]
-         else [] end),
        subject: .owner, plan: null, earlier: [], pullRequest: null, moment: "owner", role: "architect"}' "$1"
 }
 

@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -535,8 +534,7 @@ func TestArchitectUnchangedByItsCompletionAtAdmitted(t *testing.T) {
 
 func newEntryHarness(t *testing.T) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
-	return newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()})
+	return newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories})
 }
 
 func applyEntryFact(t *testing.T, h *harness, engine *workflow.Engine, id string, fact intake.Fact) {

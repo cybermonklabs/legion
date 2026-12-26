@@ -41,7 +41,7 @@ func TestARowOfNoStepBecomesTheRowOfTheRolesStep(t *testing.T) {
 	seedRunAt(t, pool, root.Key, root.Generation-1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 2},
 		wakeTokenOf(t, root.Key, claim.RoleImplementer), record.RunEntry{Entry: 4}, stepClock, false)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	rows := rolesRows(t, pool, root.Key, claim.RoleImplementer)
 	if row, ok := rows[rowStep{"a", 1}]; len(rows) != 1 || !ok || row.Pass != 2 {
 		t.Fatalf("the implementer's rows = %+v, want one, at step 1 of task a, keeping its counts", rows)
@@ -57,7 +57,7 @@ func TestAWriteBeforeARolesFirstStepLandsOnThatStepsRow(t *testing.T) {
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := engine.store.Issue(ctx, tx, root.Key)
 		if err != nil {
@@ -87,7 +87,7 @@ func TestTheRetroKeepsARowOfItsOwnBesideTheImplementersStep(t *testing.T) {
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	walksTodaysLine(t, pool, root.Key, root.Generation)
 	completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
 	completes(t, pool, engine, claim.RoleReviewer, "review", 1)
@@ -130,7 +130,7 @@ func TestTheRetroBesideTheMergeKeepsNoRowBesideTheImplementersStep(t *testing.T)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
 	completes(t, pool, engine, claim.RoleReviewer, "review", 1)
 	reported := rolesRows(t, pool, root.Key, claim.RoleImplementer)
@@ -288,7 +288,7 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 		}
 
 		entered(t, pool, engine, root.Key, claim.RoleImplementer, stepPlace(1), "the gate's opening", func() {
-			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 		})
 		walksTodaysLine(t, pool, root.Key, root.Generation)
 		entered(t, pool, engine, root.Key, claim.RoleTester, stepPlace(2), "the implementer's completion", func() {
@@ -351,7 +351,7 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 		}
 
 		entered(t, pool, engine, root.Key, claim.RoleImplementer, stepPlace(1), "the gate's opening", func() {
-			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 		})
 		entered(t, pool, engine, root.Key, claim.RoleTester, stepPlace(2), "the implementer's completion", func() {
 			completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
@@ -432,7 +432,7 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 			if tc.opened {
-				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+				move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 			}
 			rowsBefore := rolesRows(t, pool, root.Key, claim.RoleTester)
 			var before record.PhaseRow
@@ -491,7 +491,7 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 		engine := textEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 		rowsBefore := rolesRows(t, pool, root.Key, claim.RoleReviewer)
 		var refused error
 		if raised := raisedRuns(t, pool, root.Key, claim.RoleReviewer, func() {

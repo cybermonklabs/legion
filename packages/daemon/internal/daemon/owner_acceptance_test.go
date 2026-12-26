@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -63,7 +62,7 @@ func ownerEngine(t *testing.T, st *store.Store, records record.Store, at time.Ti
 	if err != nil {
 		t.Fatalf("read the pod tables: %v", err)
 	}
-	return workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+	return workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		Pods: tables, Clock: func() time.Time { return at }}, quietLogger(), workflowtest.Core)
 }
 
@@ -388,7 +387,7 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 		t.Fatalf("seed the owner's last step: %v", err)
 	}
 	now := time.Now().UTC()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)
 	apply := func(id string, fact intake.Fact) intake.Result {
 		t.Helper()

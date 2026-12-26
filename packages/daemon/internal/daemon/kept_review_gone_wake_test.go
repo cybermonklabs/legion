@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -80,7 +79,7 @@ func TestAGoneKeptReviewsGiveUpWakesTheNoticeLaneOnceItCommits(t *testing.T) {
 		wakes = append(wakes, wake{issue: issue, kind: kind, giveUps: giveUps, notices: notices})
 		mu.Unlock()
 	}}
-	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories}, log, workflowtest.Core)
 
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		given, ok, err := engine.GiveUpGoneReview(ctx, tx, id, "read review 901's body on acme/widgets#86: GitHub answered 404")

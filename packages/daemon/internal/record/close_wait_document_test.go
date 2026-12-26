@@ -16,8 +16,9 @@ func TestCloseWaitDocumentKeepsEachCheckIdInOneCodeSpan(t *testing.T) {
 		Checks: []WaitCheck{
 			{ID: "c-after", When: "after_merge", Answer: "no_result", Since: since},
 			{ID: "a`b c", When: "after_merge", Answer: "no_result", Since: since},
-		},
-		Unapproved: &WaitUnapproved{Checks: []string{"x``y", "`edge"}, Since: since}})
+			{ID: "x``y", When: "after_merge", Answer: "no_result", Since: since},
+			{ID: "`edge", When: "after_merge", Answer: "no_result", Since: since},
+		}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +26,7 @@ func TestCloseWaitDocumentKeepsEachCheckIdInOneCodeSpan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render close-wait.md: %v", err)
 	}
-	for _, want := range []string{"- `c-after` (`after_merge`)", "- ``a`b c`` (`after_merge`)", "- ```x``y```\n", "- `` `edge ``\n"} {
+	for _, want := range []string{"- `c-after` (`after_merge`)", "- ``a`b c`` (`after_merge`)", "- ```x``y``` (`after_merge`)", "- `` `edge `` (`after_merge`)"} {
 		if !strings.Contains(document, want) {
 			t.Errorf("close-wait.md holds no %q:\n%s", want, document)
 		}

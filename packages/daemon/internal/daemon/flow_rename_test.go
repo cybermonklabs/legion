@@ -43,7 +43,7 @@ func TestFlowDeliveryFollowsRepositoryRenameWithoutRedelivery(t *testing.T) {
 		if err != nil || issue == nil {
 			return fmt.Errorf("read renamed issue: %v", err)
 		}
-		if err := r.engine.ClearGeneration(ctx, tx, *issue, r.now); err != nil {
+		if err := r.engine.ClearGeneration(ctx, tx, *issue); err != nil {
 			return err
 		}
 		issue.Generation++

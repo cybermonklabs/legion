@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -71,18 +70,18 @@ func seedArchitectClaimIn(t *testing.T, pool *pgxpool.Pool, tree, issue string, 
 
 func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 	t.Parallel()
-	const told = "gen=2 launch=%d gates= issues=LEGION-2,LEGION-3 reason=the issues under LEGION-2, which you own, at generation 2 as the daemon records them now; start or resume your issue as your role says"
+	const told = "gen=2 launch=%d issues=LEGION-2,LEGION-3 reason=the issues under LEGION-2, which you own, at generation 2 as the daemon records them now; start or resume your issue as your role says"
 	t.Run("a live child", func(t *testing.T) {
 		ctx := context.Background()
 		pool := migratedPool(t)
 		seedSubArchitectTree(t, pool, nil, nil)
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return record.NewStore().AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-1", Ref: "dispatch://LEGION-1/spec",
-				Decision: record.DecisionDesignApproved, Actor: "user:alice", At: time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)})
+			return record.NewStore().AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-1", Ref: "dispatch://LEGION-1/ask/ask-1",
+				Decision: record.DecisionAskAnswered, Actor: "user:alice", At: time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)})
 		}); err != nil {
 			t.Fatalf("keep a decision: %v", err)
 		}
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 
 		claimReady(t, pool, engine, "LEGION-2", claim.RoleArchitect, 1)
 		if got, want := catchUps(t, pool), []string{fmt.Sprintf(told, 1)}; fmt.Sprint(got) != fmt.Sprint(want) {
@@ -92,9 +91,9 @@ func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 			t.Fatalf("the catch-up is queued on %v; want on LEGION-2, the child", got)
 		}
 		got := lastCatchUp(t, pool)
-		if got.Gates == nil || len(got.Gates) != 0 || got.Decided != "" || got.Kept != nil || got.HandedOver || got.Carried {
-			t.Fatalf("the sub-architect's catch-up states gates %#v, decided %q, kept %#v, handed over %t, carried %t; want an empty gate list and nothing else",
-				got.Gates, got.Decided, got.Kept, got.HandedOver, got.Carried)
+		if got.Decided != "" || got.Kept != nil || got.HandedOver {
+			t.Fatalf("the sub-architect's catch-up states decided %q, kept %#v, handed over %t; want none of them",
+				got.Decided, got.Kept, got.HandedOver)
 		}
 		for _, listed := range got.Issues {
 			if listed.Key == "LEGION-3" && (listed.Parent != "LEGION-2" || listed.Phase != phase.Admitted || listed.Status != "todo") {
@@ -128,7 +127,7 @@ func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedSubArchitectTree(t, pool, tc.root, tc.child)
-			claimReady(t, pool, testEngine(config.DesignGateRootIssues, nil), "LEGION-2", claim.RoleArchitect, 1)
+			claimReady(t, pool, testEngine(nil), "LEGION-2", claim.RoleArchitect, 1)
 			if got := catchUps(t, pool); len(got) != 0 {
 				t.Fatalf("catch-ups %v; want none", got)
 			}
@@ -138,7 +137,7 @@ func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 	t.Run("an issue the daemon has not recorded", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedSubArchitectTree(t, pool, nil, nil)
-		claimReady(t, pool, testEngine(config.DesignGateRootIssues, nil), "LEGION-9", claim.RoleArchitect, 1)
+		claimReady(t, pool, testEngine(nil), "LEGION-9", claim.RoleArchitect, 1)
 		if got := catchUps(t, pool); len(got) != 0 {
 			t.Fatalf("catch-ups %v; want none", got)
 		}
@@ -179,14 +178,14 @@ func TestARootsCatchUpNamesOnlyTheAcceptancesItsArchitectOwns(t *testing.T) {
 				seedOutboxRow(t, pool, "LEGION-2", record.SuperviseRequest{Op: "start", Tree: "LEGION-1", Role: claim.RoleArchitect,
 					Generation: 2, Task: "accept the child"})
 			}
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 1)
-			want := fmt.Sprintf("gen=1 launch=1 gates=spec(gated=true,unregistered=true) issues=LEGION-1,LEGION-2,LEGION-3,LEGION-4 reason=%s", tc.rootReason)
+			want := fmt.Sprintf("gen=1 launch=1 issues=LEGION-1,LEGION-2,LEGION-3,LEGION-4 reason=%s", tc.rootReason)
 			if got := catchUps(t, pool); len(got) != 1 || got[0] != want {
 				t.Fatalf("the root's catch-up %v; want [%s]", got, want)
 			}
 			claimReady(t, pool, engine, "LEGION-2", claim.RoleArchitect, 1)
-			want = "gen=2 launch=1 gates= issues=LEGION-2,LEGION-3 reason=" + tc.childReason
+			want = "gen=2 launch=1 issues=LEGION-2,LEGION-3 reason=" + tc.childReason
 			if got := catchUps(t, pool); len(got) != 2 || got[1] != want {
 				t.Fatalf("the catch-ups %v; want the child's second, [%s]", got, want)
 			}

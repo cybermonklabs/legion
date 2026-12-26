@@ -77,7 +77,7 @@ current-context: legion-daemon
 	return config
 }
 
-var shippedExampleCheckOK = "Config OK: project=WIDGETS design-gate-steps=spec\n" +
+var shippedExampleCheckOK = "Config OK: project=WIDGETS\n" +
 	productionCheckTesterLine("WIDGETS") + defaultStepsTodayLine("WIDGETS") + modelsNoneLine +
 	defaultCacheLine +
 	"plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"

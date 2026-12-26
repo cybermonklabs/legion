@@ -84,17 +84,14 @@ func TestARootAskCarriesAPersonsDecline(t *testing.T) {
 	})
 }
 
-func TestAnAnswerOfTheGatesDocumentIsNoPersonsAct(t *testing.T) {
+func TestAnAnswerOfARootAskIsAPersonsAct(t *testing.T) {
 	t.Parallel()
 	request := RootAsk{Kind: AskApproval, Artifact: "artifact-1", PersonSeq: 4, PersonAnswerSeq: 9}
-	if !request.GateRequestOf("artifact-1") || request.PersonActSeq("artifact-1") != 4 {
-		t.Fatalf("the gate's request = %t, act %d; want its answer left out, its other act at 4", request.GateRequestOf("artifact-1"), request.PersonActSeq("artifact-1"))
-	}
-	if request.GateRequestOf("artifact-2") || request.PersonActSeq("artifact-2") != 9 || request.PersonActSeq("") != 9 {
-		t.Fatalf("another document's request acts at %d (no gate: %d), want its answer at 9", request.PersonActSeq("artifact-2"), request.PersonActSeq(""))
+	if got := request.PersonActSeq(); got != 9 {
+		t.Fatalf("a document's request acts at %d, want its answer at 9", got)
 	}
 	question := RootAsk{Kind: AskQuestion, PersonAnswerSeq: 9}
-	if question.GateRequestOf("") || question.PersonActSeq("") != 9 {
-		t.Fatalf("a question's answer acts at %d, want 9", question.PersonActSeq(""))
+	if got := question.PersonActSeq(); got != 9 {
+		t.Fatalf("a question's answer acts at %d, want 9", got)
 	}
 }

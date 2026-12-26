@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -316,8 +315,7 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	}
 
 	w := &workflowRuntime{pool: pool, records: records, dispatchProject: upgradeProject, bootID: "test-boot", log: log}
-	engine := workflow.New(records, workflow.Config{Project: upgradeProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, log, w.workflowCore)
+	engine := workflow.New(records, workflow.Config{Project: upgradeProject, Repositories: testRepositories}, log, w.workflowCore)
 	admission := admit.New(records, engine, len(shapes), upgradeProject, log)
 	w.engine, w.admission, w.handlers = engine, admission, []intake.Handler{engine, admission}
 	if owed, err := w.owesEntryWork(ctx); err != nil || owed {

@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -187,7 +186,6 @@ func TestPodReleaseRecordsAnswerOnlyAStateReader(t *testing.T) {
 	registered := h.registered(boot, "ses_planner")
 	controller := h.registeredController(h.mintedSecret(), "ses_controller")
 	h.serveWith(Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, StateToken: testStateToken, Controller: h.store,
 		Log:  slog.New(slog.NewTextHandler(h.serverLog, nil)),

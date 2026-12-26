@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -71,8 +70,7 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps()}, nil, workflowtest.Core)
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories}, nil, workflowtest.Core)
 			moving := &movingWorkflow{engine: engine}
 			h := freshSessionHarness(t, moving)
 			keyed, err := claim.NewToken(testProject, "LEGION-209", claim.RoleImplementer)
@@ -201,8 +199,7 @@ func TestAControllersFreshSessionReachesTheClaimItNames(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps()}, nil, workflowtest.Core)
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories}, nil, workflowtest.Core)
 			h := freshSessionHarness(t, engine)
 			keyed, err := claim.NewToken(testProject, "LEGION-209", claim.RoleImplementer)
 			if err != nil {

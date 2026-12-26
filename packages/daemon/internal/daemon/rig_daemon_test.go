@@ -347,7 +347,6 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
-	approved := 1
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		issue := r.fixtureIssue(r.key, r.title, rank, seq, "in_progress", phase.Admitted)
 		for i, ancestor := range r.world.ancestors {
@@ -357,13 +356,6 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 			}
 			if err := recordtest.WriteIssue(ctx, tx, r.records, row); err != nil {
 				return err
-			}
-			if ancestor.PrimaryArtifactID != "" {
-				if err := r.records.PutGate(ctx, tx, record.DesignGate{
-					Issue: ancestor.Key, ArtifactID: ancestor.PrimaryArtifactID, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
-				}); err != nil {
-					return err
-				}
 			}
 		}
 		if n := len(r.world.ancestors); n > 0 {
@@ -381,11 +373,6 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 		}
 		if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_beside_merge)
 			values ($1, $2, $3, $4, false)`, issue.Key, int64(issue.Generation), issue.Tree, time.Now()); err != nil {
-			return err
-		}
-		if err := r.records.PutGate(ctx, tx, record.DesignGate{
-			Issue: r.key, ArtifactID: spec, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
-		}); err != nil {
 			return err
 		}
 		if base := r.world.basePull; base != nil {

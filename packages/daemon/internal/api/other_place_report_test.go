@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -41,7 +40,7 @@ func TestAnotherPlacesCompletionIsRefusedUnspent(t *testing.T) {
 			roles["other"] = plan.RoleDef{Name: "other", Type: plan.TypeTesting}
 			roles["next"] = plan.RoleDef{Name: "next", Type: plan.TypeTesting}
 			h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps(), Deployment: plan.Deployment{Roles: roles}})
+				Deployment: plan.Deployment{Roles: roles}})
 			ctx := t.Context()
 			at := 1
 			if tc.current {

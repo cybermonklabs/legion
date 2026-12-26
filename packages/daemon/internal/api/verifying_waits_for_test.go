@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -58,7 +57,6 @@ func TestATaskHeldForTheVerifyingNamesTheTaskItStandsOverAfterAVersionMovesTheSi
 	ctx := t.Context()
 	st := testpg.CloneStore(t, "legion_api_test")
 	records := record.NewStore()
-	steps := config.DesignGateRootIssues.Steps()
 	architect, err := claim.NewToken("legion", verifyingRoot, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +102,7 @@ func TestATaskHeldForTheVerifyingNamesTheTaskItStandsOverAfterAVersionMovesTheSi
 		t.Fatalf("seed the child verifying over m: %v", err)
 	}
 
-	engine := workflow.New(records, workflow.Config{Project: waitProject, Repositories: waitRepositories{}, Steps: steps,
+	engine := workflow.New(records, workflow.Config{Project: waitProject, Repositories: waitRepositories{},
 		Clock: func() time.Time { return verifyingNow }}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	given := plan.Plan{ArtifactID: verifyingDoc, Version: 2}
 	for _, task := range append(v1, verifyingTask{id: "x", role: "implementer", needs: []string{"m"}}) {
@@ -130,7 +128,7 @@ func TestATaskHeldForTheVerifyingNamesTheTaskItStandsOverAfterAVersionMovesTheSi
 		if stored, err = records.Plan(ctx, tx, verifyingChild, 1); err != nil {
 			return err
 		}
-		state, err = projection.Project(ctx, projection.Inputs{Tx: tx, Store: records, Project: waitProject, Steps: steps, Now: verifyingNow})
+		state, err = projection.Project(ctx, projection.Inputs{Tx: tx, Store: records, Project: waitProject, Now: verifyingNow})
 		return err
 	}); err != nil {
 		t.Fatalf("read the child after version 2: %v", err)

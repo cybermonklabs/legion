@@ -19,7 +19,6 @@ func TestWaitingLinePartAndKeyOnEveryEntry(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
 	opened, owedAt, answeredAt := base.Add(-3*time.Hour), base.Add(-2*time.Hour), base.Add(-time.Hour)
-	approved := 1
 	answered := linePartIssue("LEGION-40", "LEGION-40", "in_progress", phase.AwaitingPerson, "D")
 	answered.Awaiting = &Awaiting{Ask: "ask-1", Since: EventMark{Seq: 9},
 		AnsweredAt: &answeredAt, AnsweredBy: AnsweredByReply}
@@ -32,15 +31,12 @@ func TestWaitingLinePartAndKeyOnEveryEntry(t *testing.T) {
 	}
 	facts := LineFacts{
 		Lifecycles: map[string]treelifecycle.Lifecycle{"LEGION-10": {Tree: "LEGION-10", Authority: treelifecycle.AuthorityWorkflow}},
-		Gates: map[string]TreeGate{"LEGION-10": {Rows: map[DesignStep]DesignGate{DesignStepSpec: {
-			Issue: "LEGION-10", Step: DesignStepSpec, LatestVersion: 1, ApprovedVersion: &approved,
-			ApprovedMark: EventMark{Seq: 7, At: opened}, EverOpened: true}}}},
-		Owed: map[string]OwedStart{"LEGION-12": {Issue: "LEGION-12", ID: 42, CreatedAt: owedAt}},
+		Owed:       map[string]OwedStart{"LEGION-12": {Issue: "LEGION-12", ID: 42, CreatedAt: owedAt}},
 	}
 	slots := []Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: opened}, {Issue: "LEGION-40", Index: 1, AdmittedAt: answeredAt}}
 
 	want := []LineEntry{
-		{Issue: issues[0], Kind: LineFirstPhase, Part: PartReturned, Since: opened, Holds: true},
+		{Issue: issues[0], Kind: LineFirstPhase, Part: PartReturned, Holds: true},
 		{Issue: issues[2], Kind: LineReturning, Part: PartReturned, Since: owedAt},
 		{Issue: answered, Kind: LineAnswered, Part: PartReturned, Since: answeredAt, Holds: true},
 		{Issue: issues[1], Kind: LineFirstPhase, Part: PartStarting},

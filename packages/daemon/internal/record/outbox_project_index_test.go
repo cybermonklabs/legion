@@ -18,7 +18,7 @@ func TestABareProjectRowStaysInItsProjectsScope(t *testing.T) {
 	s := NewStore()
 	now := time.Now().UTC()
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, s.EnqueueGatedSteps(ctx, tx, GatedStepsPublish{Project: "LEGION", Steps: []DesignStep{DesignStepSpec}}, now))
+		must(t, s.EnqueueProjectController(ctx, tx, "LEGION", now))
 		row, err := NewOutboxRow("LEGION", StateChange{Project: "LEGION", Run: stateRun, Issue: "LEGION-1", Changes: []StateFieldChange{
 			{Field: StateFieldPhase, Old: []byte(`null`), New: []byte(`"planning"`)},
 		}}, now)

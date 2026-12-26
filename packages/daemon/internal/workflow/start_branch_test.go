@@ -116,7 +116,7 @@ func TestAStartOfAStepThePlanDoesNotRunIsRefused(t *testing.T) {
 func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 	t.Parallel()
 	const key, branch, dir = "LEGION-209", "legion/LEGION-209.b", "/work/legion-209.b"
-	for _, kind := range []string{"first start", "transition", "move back", "retry", "fresh retry", "hand-on", "resume", "relaunch", "claim ready", "news only", "task joined"} {
+	for _, kind := range []string{"first start", "transition", "move back", "retry", "fresh retry", "hand-on", "resume", "relaunch", "claim ready", "task joined"} {
 		t.Run(kind, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
@@ -221,13 +221,6 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					case "resume":
 						_, err := engine.startQueuedOwner(ctx, tx, queuedOwner{scope: s, role: role, root: issue}, record.Run{})
 						return err
-					case "news only":
-						start := record.SuperviseRequest{Op: "start", Tree: key, Role: role, Phase: phase.Reviewing, Generation: 1, News: true}
-						row, err := StartRow(ctx, tx, records, key, start, stepClock)
-						if err != nil {
-							return err
-						}
-						return records.Enqueue(ctx, tx, row)
 					}
 					return nil
 				})
@@ -239,7 +232,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 				if got.Branch != branch {
 					t.Errorf("branch = %q, want %q", got.Branch, branch)
 				}
-				if !got.News && (!strings.Contains(got.Task, "branch "+branch+",") || !strings.Contains(got.Task, dir)) {
+				if !strings.Contains(got.Task, "branch "+branch+",") || !strings.Contains(got.Task, dir) {
 					t.Errorf("task = %q, want working copy %s in %s", got.Task, branch, dir)
 				}
 				return

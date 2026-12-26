@@ -22,14 +22,14 @@ type workingCopyAnswer struct {
 
 var directoryClause = regexp.MustCompile(`, directory [^ \n]+\.`)
 
-func (r *workingCopyAnswer) answer(_ context.Context, _ Claim, d Delivery) (string, []byte, error) {
+func (r *workingCopyAnswer) answer(_ context.Context, _ Claim, d Delivery) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.asked = append(r.asked, d.ID)
 	if r.err != nil {
-		return "", nil, r.err
+		return "", r.err
 	}
-	return directoryClause.ReplaceAllLiteralString(d.Task, ", directory "+r.dir+"."), d.News, nil
+	return directoryClause.ReplaceAllLiteralString(d.Task, ", directory "+r.dir+"."), nil
 }
 
 func (r *workingCopyAnswer) moves(dir string, err error) {
@@ -104,9 +104,9 @@ func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *tes
 	})
 
 	t.Run("an answer that fails sends nothing and drops nothing", func(t *testing.T) {
-		answer := &workingCopyAnswer{err: errors.New("the news the task held does not decode")}
+		answer := &workingCopyAnswer{err: errors.New("the receiving pod's workspace could not be read")}
 		h := ready(t, answer)
-		if err := h.handle(task); err == nil || !strings.Contains(err.Error(), "the news the task held does not decode") {
+		if err := h.handle(task); err == nil || !strings.Contains(err.Error(), "the receiving pod's workspace could not be read") {
 			t.Fatalf("the send whose answer failed answered %v, want the answer's error", err)
 		}
 		h.wantPrompts(0)

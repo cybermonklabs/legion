@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -32,7 +31,6 @@ func TestArchitectSweepReachReadsTheRecordAlone(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		issue      record.Issue
-		gateOpen   bool
 		handedOver uint64
 		entry      record.PhaseEntry
 		claimed    bool
@@ -41,12 +39,8 @@ func TestArchitectSweepReachReadsTheRecordAlone(t *testing.T) {
 		why        string
 	}{
 		{
-			name: "a root at admitted whose gate has never opened", issue: root("LEGION-801", phase.Admitted, 1), reaches: true,
+			name: "a root at admitted", issue: root("LEGION-801", phase.Admitted, 1), reaches: true,
 			why: "its architect is writing the design, which is the whole of the tree's work",
-		},
-		{
-			name: "a root at admitted whose gate has opened", issue: root("LEGION-802", phase.Admitted, 1), gateOpen: true, reaches: true,
-			why: "record.AtWork answers false here, and the architect is still the only role at work on the root itself: this is the measured defect",
 		},
 		{
 			name: "a child at admitted", issue: func() record.Issue {
@@ -105,11 +99,6 @@ func TestArchitectSweepReachReadsTheRecordAlone(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			seedAt(t, pool, tc.issue, tc.issue.Phase)
-			if tc.gateOpen {
-				version := 1
-				seedGate(t, pool, record.DesignGate{Issue: tc.issue.Key, ArtifactID: "artifact-" + tc.issue.Key,
-					LatestVersion: 1, ApprovedVersion: &version, EverOpened: true})
-			}
 			if tc.handedOver != 0 {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					return store.PutHandedOverRoot(t.Context(), tx, record.HandedOverRoot{Issue: tc.issue.Key, Generation: tc.handedOver})
@@ -279,7 +268,7 @@ func TestArchitectSweepSendRederivesTheTaskAtTheEntryTheRowNames(t *testing.T) {
 			row := record.PhaseRow{Issue: entryIssue, Role: claim.RoleArchitect, Claim: wakeToken(t, claim.RoleArchitect),
 				Entry: seededEntry, EntryTask: tc.stored, EntryAwaiting: tc.awaiting, EntryRaisedAt: seededRaisedAt}
 			seedPhase(t, pool, row)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				return engine.SendArchitectStart(t.Context(), tx, root, row)
@@ -299,7 +288,7 @@ func TestArchitectSweepSendRederivesTheTaskAtTheEntryTheRowNames(t *testing.T) {
 				if sent := renderedResume(t, pool, entryIssue, *start.Awaiting); !strings.Contains(sent, "ask-q") {
 					t.Fatalf("the start the sweep sends, rendered as its send renders it, = %q; it does not name the ask the person answered", sent)
 				}
-			} else if want := ArchitectStartTask(ArchitectStart{Root: root, Gate: record.TreeGate{Steps: engine.GatedSteps()}}); start.Task != want ||
+			} else if want := ArchitectStartTask(ArchitectStart{Root: root}); start.Task != want ||
 				start.Awaiting != nil {
 				t.Fatalf("the start the sweep sends for a row whose task is %q and that keeps no wait = task %q answering %+v; want %q and no wait",
 					tc.stored, start.Task, start.Awaiting, want)

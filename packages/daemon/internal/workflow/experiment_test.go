@@ -67,7 +67,7 @@ func answersOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 
 func experimentEngine(t *testing.T, declared []config.Experiment, source func(uint64) (uint64, error)) *Engine {
 	t.Helper()
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	engine.cfg.Experiments = declared
 	engine.cfg.ExperimentSource = source
 	return engine
@@ -76,7 +76,7 @@ func experimentEngine(t *testing.T, declared []config.Experiment, source func(ui
 func TestAnIssueExperimentIsDrawnForEachIssueOfATree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedHeldTree(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3)})
+	seedHeldTree(t, pool)
 	engine := experimentEngine(t, append([]config.Experiment{planLength}, treeMemory...), scriptedSource(t, 0, 1, 0))
 	drawnAt := engine.now()
 
@@ -103,7 +103,7 @@ func TestAnIssueExperimentIsDrawnForEachIssueOfATree(t *testing.T) {
 func TestAnIssueAlreadyRecordedIsNotDrawnForAnExperimentDeclaredAfterIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedHeldTree(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3)})
+	seedHeldTree(t, pool)
 	declaring := experimentEngine(t, nil, refusingSource(t))
 
 	applyChild(t, pool, declaring, "LEGION-209", "child")

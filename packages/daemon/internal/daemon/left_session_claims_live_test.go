@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -71,7 +70,6 @@ func newLeftSessionClaimsLive(t *testing.T) *leftSessionClaimsLive {
 		board.log = evidenceFile(t, filepath.Join(logs, "dispatch.log"))
 	}
 	rig := newPersonHandoverRigOn(t, board, 3)
-	rig.cfg.Gates.Design = config.DesignGateOff.Steps()
 	if daemonLog != "" {
 		rig.daemonLog = evidenceFile(t, daemonLog)
 	}
@@ -255,15 +253,9 @@ func (r *leftSessionClaimsLive) rootInPlanning(root scratchIssue, session string
 	settled(t, r.d, "admit "+root.Key+" into a slot", func(s api.State) bool { return slices.Contains(s.Admission.Active, root.Key) })
 	architect := r.architectToken(root.Key)
 	testwait.Eventually(t, "the daemon to launch the architect of "+root.Key, func() bool { return r.launches(string(architect)) > 0 })
-	secret := r.bringUp(lastLaunch(t, r.rt, architect), session)
+	r.bringUp(lastLaunch(t, r.rt, architect), session)
 	awaitDispatchStatus(t, r.baseURL, root.Key, "in_progress")
-	grant := sessionGrants(t, r.d, session, secret, root.Key)
-	if status, answer := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: grant(), Issue: root.Key, ArtifactID: root.PrimaryArtifactID, Version: 1,
-	}, false); status != http.StatusOK {
-		t.Fatalf("the architect's design-gate registration on %s = %d; body %s", root.Key, status, answer)
-	}
-	settled(t, r.d, "start the planning of "+root.Key+" once its architect registered its design", func(s api.State) bool {
+	settled(t, r.d, "start the planning of "+root.Key, func(s api.State) bool {
 		return s.Issues[root.Key].Phase == phase.Planning
 	})
 	r.note("%s is in planning with a slot; its architect's claim %s is registered as session %s", root.Key, architect, session)
@@ -548,4 +540,27 @@ func claimLeftEntry() (api.NumberedEntry, bool) {
 		}
 	}
 	return api.NumberedEntry{}, false
+}
+
+func (r *personHandoverRig) launches(token string) int {
+	count := 0
+	for _, call := range r.rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && string(call.Spec.Claim) == token {
+			count++
+		}
+	}
+	return count
+}
+
+func (r *personHandoverRig) dispatchRowsDone(key string) {
+	t := r.t
+	t.Helper()
+	testwait.Eventually(t, "the outbox to finish its Dispatch rows of "+key, func() bool {
+		var rows int
+		if err := r.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = any($2)`, key,
+			[]string{string(record.OutboxKindDispatchStatus), string(record.OutboxKindDispatchMessage)}).Scan(&rows); err != nil {
+			t.Fatalf("count the Dispatch rows of %s: %v", key, err)
+		}
+		return rows == 0
+	})
 }

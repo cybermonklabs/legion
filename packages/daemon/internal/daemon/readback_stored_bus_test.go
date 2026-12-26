@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -26,27 +25,15 @@ import (
 func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
-	approved, sequenced, diverged, copied, changes := r.key(1), r.key(3), r.key(4), r.key(5), r.key(8)
+	sequenced, diverged, copied := r.key(3), r.key(4), r.key(5)
 	asked, personsAnswer, sessionsAnswer := r.key(2), r.key(6), r.key(7)
-	gated := []string{approved, sequenced, diverged, copied}
-	for _, key := range gated {
-		r.gatedRoot(key, "spec-"+key, 1)
+	for _, key := range []string{sequenced, diverged, copied} {
+		r.seedRoot(r.rootAt(key, phase.Admitted))
 	}
-	r.gatedRoot(changes, "spec-"+changes, 4)
-	gated = append(gated, changes)
 	for _, key := range []string{asked, personsAnswer, sessionsAnswer} {
 		r.waitingOnAsk(key, "ask-"+key)
 	}
-	architect, err := claim.NewToken(r.project, changes, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.notices.holds(string(architect), "ses_architect")
 	r.boot()
-	r.waitSeeded(record.OutboxKindGateSeed, gated...)
-	for _, key := range gated {
-		r.board.holdDocument("spec-" + key)
-	}
 
 	readOnce := func(t *testing.T, event busEvent) {
 		t.Helper()
@@ -54,16 +41,6 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 			t.Fatalf("the fake's reads of event %d = %v, want one, under %s: the daemon applies a Dispatch event only as its read shows it", event.ID, reads, event.Key)
 		}
 	}
-
-	t.Run("an artifact.approved naming a person opens the gate", func(t *testing.T) {
-		event := r.approval(approved, "spec-"+approved, 1, 2, busPerson)
-		r.store(event)
-		r.applied(event)
-		if gate := r.gate(approved); !record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s = %s, want it open on the person's approval Dispatch stores", approved, gateShown(gate))
-		}
-		readOnce(t, event)
-	})
 
 	t.Run("an ask.answered naming a person answers the root's wait", func(t *testing.T) {
 		event := r.askAnswered(asked, "ask-"+asked, 2, busPerson)
@@ -108,7 +85,7 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 
 	t.Run("a copied payload under a stored id applies the stored event of that id", func(t *testing.T) {
 		b := r.issueUpdated(copied, "in_progress", 2)
-		a := r.approval(copied, "spec-"+copied, 1, 3, busPerson)
+		a := r.issueUpdated(copied, "in_progress", 3)
 		r.store(b)
 		r.store(a)
 		subject := dispatchSubject(copied, a.Type)
@@ -116,21 +93,19 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 		envelope["event_id"] = fmt.Sprintf("dispatch-%d", b.ID)
 		envelope["trace_id"] = envelope["event_id"]
 		r.handled(r.publishEnvelope(subject, envelope))
-		if gate := r.gate(copied); record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s = %s, want it closed: the envelope names B, an issue.updated, whatever its payload copies", copied, gateShown(gate))
-		}
 		if r.processed(a.ID) {
 			t.Fatalf("processed_events holds dispatch-%d, A's, want it free for A's own envelope", a.ID)
 		}
 		if root := r.recorded(copied); root.LastDispatchSeq != 2 || !r.processed(b.ID) {
-			t.Fatalf("%s's recorded sequence = %d, dispatch-%d recorded %t; want B's 2, recorded under its id", copied, root.LastDispatchSeq, b.ID, r.processed(b.ID))
+			t.Fatalf("%s's recorded sequence = %d, dispatch-%d recorded %t; want B's 2, recorded under its id, whatever the payload copies",
+				copied, root.LastDispatchSeq, b.ID, r.processed(b.ID))
 		}
 		if reads := r.board.idReadsOf(b.ID); len(reads) != 1 || reads[0].Issue != copied {
 			t.Fatalf("the fake's reads of event %d = %v, want one, under %s", b.ID, reads, copied)
 		}
 		r.applied(a)
-		if gate := r.gate(copied); !record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s after A's own envelope = %s, want it open", copied, gateShown(gate))
+		if root := r.recorded(copied); root.LastDispatchSeq != 3 {
+			t.Fatalf("%s's recorded sequence after A's own envelope = %d, want A's 3", copied, root.LastDispatchSeq)
 		}
 	})
 
@@ -161,41 +136,6 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 				sessionsAnswer, ask.PersonAnswerSeq, itemLeftLine, closed)
 		}
 		readOnce(t, event)
-	})
-
-	t.Run("a changes request delivered as a person's and stored as a session's", func(t *testing.T) {
-		opened := r.approval(changes, "spec-"+changes, 4, 2, busPerson)
-		r.store(opened)
-		r.applied(opened)
-		if gate := r.gate(changes); !record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s = %s, want it open on the person's approval of version 4 before the changes request", changes, gateShown(gate))
-		}
-		stored := r.event(changes, "artifact.changes_requested", 3, busSession, reviewPayload("spec-"+changes, 4, busSession)).with(map[string]any{"reason": "stored"})
-		r.store(stored)
-		delivered := stored.with(map[string]any{"reason": "delivered", "actor": busPerson})
-		delivered.Actor = busPerson
-		r.handled(r.publish(delivered))
-		if gate := r.gate(changes); record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s = %s, want it closed by the changes request on its approved version", changes, gateShown(gate))
-		}
-		if lines := r.lines("workflow: design gate closed", map[string]any{"issue": changes}); len(lines) != 1 {
-			t.Fatalf("design gate closed lines of %s = %v, want one", changes, lines)
-		}
-		var told map[string]any
-		testwait.Eventually(t, "the root architect's design-changes-requested notice", func() bool {
-			for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(architect)) {
-				var payload map[string]any
-				if err := json.Unmarshal([]byte(published.Payload), &payload); err == nil && payload["kind"] == "design-changes-requested" {
-					told = payload
-					return true
-				}
-			}
-			return false
-		})
-		if told["reason"] != "stored" || told["actor"] != actorName(busSession) {
-			t.Fatalf("the notice told = reason %q actor %q, want the stored reason %q and maker %q", told["reason"], told["actor"], "stored", actorName(busSession))
-		}
-		readOnce(t, stored)
 	})
 }
 

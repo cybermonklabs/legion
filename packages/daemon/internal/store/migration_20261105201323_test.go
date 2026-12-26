@@ -26,9 +26,7 @@ func TestTheStoredDesignGateBecomesTheSpecStepsRowWith20261105201323(t *testing.
 	exec(`insert into design_gates (issue, artifact_id, latest_version, approved_version)
 		values ('LEGION-208', '7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26', 4, 3)`)
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the design gate's step: %v", err)
-	}
+	migrateThrough(t, store, gateRemovedVersion-1)
 
 	var step, artifact string
 	var latest int

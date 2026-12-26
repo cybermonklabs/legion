@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-func openGate(root string, opened time.Time) TreeGate {
-	approved := 1
-	return TreeGate{Rows: map[DesignStep]DesignGate{DesignStepSpec: {Issue: root, Step: DesignStepSpec, LatestVersion: 1,
-		ApprovedVersion: &approved, ApprovedMark: EventMark{Seq: 7, At: opened}, EverOpened: true}}}
-}
-
 func TestRankLineUsesDispatchBandsAcrossParts(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 11, 24, 6, 0, 0, 0, time.UTC)
@@ -31,7 +25,6 @@ func TestRankLineUsesDispatchBandsAcrossParts(t *testing.T) {
 			"LEGION-10": {Tree: "LEGION-10", Authority: treelifecycle.AuthorityWorkflow},
 			"LEGION-20": {Tree: "LEGION-20", Authority: treelifecycle.AuthorityWorkflow},
 		},
-		Gates:      map[string]TreeGate{"LEGION-10": openGate("LEGION-10", opened), "LEGION-20": openGate("LEGION-20", opened)},
 		Owed:       map[string]OwedStart{"LEGION-20": {Issue: "LEGION-20", ID: 42, CreatedAt: owedAt}},
 		ChildWaits: map[string]ChildWait{"LEGION-10": {Parent: "LEGION-10", Open: []OpenChild{{Key: "LEGION-11", Status: "todo", Released: true}}}},
 	}
@@ -86,7 +79,6 @@ func TestRankLineUsesDispatchOrderWithinAStartingBand(t *testing.T) {
 	}
 	facts := LineFacts{
 		Lifecycles: map[string]treelifecycle.Lifecycle{"LEGION-40": {Tree: "LEGION-40", Authority: treelifecycle.AuthorityWorkflow}},
-		Gates:      map[string]TreeGate{"LEGION-40": openGate("LEGION-40", opened)},
 		ChildWaits: map[string]ChildWait{"LEGION-40": {Parent: "LEGION-40", Open: []OpenChild{{Key: "LEGION-41", Status: "todo", Released: true}}}},
 	}
 	slots := []Slot{{Issue: "LEGION-40", Index: 0, AdmittedAt: opened}}

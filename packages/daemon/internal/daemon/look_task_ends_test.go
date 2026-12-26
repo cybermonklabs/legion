@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -81,7 +80,6 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 	r.engine = workflow.New(r.records, workflow.Config{
 		Project:              "LEGION",
 		Repositories:         testRepositories,
-		Steps:                config.DesignGateRootIssues.Steps(),
 		Linger:               time.Hour,
 		ProductionCheckRole:  claim.RoleTester,
 		ProductionCheckBound: 48 * time.Hour,
@@ -365,7 +363,6 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		grants := credential.New(nil)
 		const opToken = "operator-token-for-look-ends"
 		srv := api.NewServer("127.0.0.1", 0, api.Options{
-			Steps:         config.DesignGateRootIssues.Steps(),
 			Supervisor:    r.sup,
 			BootTokens:    tokens,
 			Project:       "legion",

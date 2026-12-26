@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -62,7 +61,7 @@ func TestARestoredDecisionKeepsADismissedCopysFence(t *testing.T) {
 			apply, _, base, pool := dismissalFixture(t, false, false)
 			own := *storedPullRequest(t, pool, base.Repo, 42)
 			seedLinkedPullRequests(t, pool, own, 43, 44)
-			raw := applyFactsRaw(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			raw := applyFactsRaw(t, pool, testEngine(nil))
 			x := writerReview(base, 42, 100, headTwo, 2*time.Minute)
 			w := writerReview(base, 44, 200, headOne, 3*time.Minute)
 			y := writerReview(base, 43, 300, headOne, 4*time.Minute)
@@ -96,7 +95,7 @@ func TestAReopenAtTheKeptReviewsHeadAppliesIt(t *testing.T) {
 			apply, _, base, pool := dismissalFixture(t, false, false)
 			own := *storedPullRequest(t, pool, base.Repo, 42)
 			seedLinkedPullRequests(t, pool, own, 43)
-			raw := applyFactsRaw(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			raw := applyFactsRaw(t, pool, testEngine(nil))
 			x := writerReview(base, 42, 200, headTwo, 2*time.Minute)
 			y := writerReview(base, 43, 300, headOne, 3*time.Minute)
 			for _, step := range strings.Fields(order) {
@@ -139,7 +138,7 @@ func TestKeptReviewsApplyToEachReopenedPullRequestOfAPushedBranch(t *testing.T) 
 			second := *storedPullRequest(t, pool, base.Repo, 44)
 			second.Branch, second.Base = first.Branch, "release"
 			seedPR(t, pool, second)
-			raw := applyFactsRaw(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			raw := applyFactsRaw(t, pool, testEngine(nil))
 			x := writerReview(base, 43, 100, headTwo, 2*time.Minute)
 			z := writerReview(base, 44, 200, headTwo, 3*time.Minute)
 			y := writerReview(base, 42, 300, headOne, 4*time.Minute)

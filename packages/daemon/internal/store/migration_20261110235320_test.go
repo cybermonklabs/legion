@@ -9,7 +9,8 @@ import (
 func TestTheOutboxHoldsOneDesignGatesPublishOfAnIssueWith20261110235320(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := migratedStore(t)
+	store := emptyStore(t)
+	migrateThrough(t, store, gateRemovedVersion-1)
 	queue := func(kind, issue string) error {
 		_, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ($1, $2, '{}', 0, now(), '')`, kind, issue)

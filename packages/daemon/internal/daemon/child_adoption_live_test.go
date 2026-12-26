@@ -125,19 +125,7 @@ func (r *childAdoptionLive) seedTrees() {
 				return err
 			}
 		}
-		if err := r.admit(ctx, tx, trees...); err != nil {
-			return err
-		}
-		if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: r.tree, ArtifactID: childAdoptionGate, LatestVersion: 1, ApprovedVersion: &approved}); err != nil {
-			return err
-		}
-		if err := r.records.BaselineAgentTold(ctx, tx, r.tree, record.ToldAgent{}, r.tree, time.Now()); err != nil {
-			return err
-		}
-		if err := r.records.BaselineTold(ctx, tx, r.tree, r.tree, time.Now()); err != nil {
-			return err
-		}
-		return nil
+		return r.admit(ctx, tx, trees...)
 	})
 	r.board.approve(childAdoptionGate, approved, 1)
 	for _, key := range trees {

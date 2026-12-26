@@ -1013,7 +1013,7 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := workflow.New(records, workflow.Config{Project: project, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: project}, quietLogger(), workflowtest.Core)
 	result, err := intake.ApplyFact(ctx, st.Pool(), "api", "retry:"+issue,
 		intake.RestartPhase{Issue: issue, Role: claim.RoleImplementer, Claim: worker}, engine)
 	if err != nil || result.Refusal != nil {
@@ -2395,16 +2395,6 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 	if serveFixtureRank(t, w, r, project, nil) {
 		return true
 	}
-	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") &&
-		strings.HasSuffix(r.URL.Path, "/gated-steps") {
-		w.WriteHeader(http.StatusNoContent)
-		return true
-	}
-	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/issues/") &&
-		strings.HasSuffix(r.URL.Path, "/design-gates") {
-		w.WriteHeader(http.StatusNoContent)
-		return true
-	}
 	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/issues/") &&
 		strings.HasSuffix(r.URL.Path, "/role-holder-session-set") {
 		w.WriteHeader(http.StatusNoContent)
@@ -2414,7 +2404,11 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		return false
 	}
 	var body any
+	key := issueOfDispatchPath(r.URL.Path)
 	switch {
+	case key != "" && r.URL.Path == "/api/v2/issues/"+key+"/workflow":
+		body = map[string]any{"issue": key, "project": project, "revision": 1, "open": true,
+			"approval": map[string]any{"required": false, "approved": true, "cited": []any{}, "revision": 1}}
 	case strings.HasPrefix(r.URL.Path, "/api/v1/github/app-installation/"):
 		body = map[string]bool{"installed": true}
 	case strings.HasPrefix(r.URL.Path, "/api/v1/artifacts/") &&
@@ -2424,7 +2418,7 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		body = []any{}
 	case r.URL.Path == "/api/v1/projects":
 		body = []map[string]string{{"key": project}}
-	case r.URL.Path == "/api/v2/projects/" + project + "/outside-task-grants":
+	case r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
 		body = map[string]any{"grants": []any{}}
 	default:
 		return false

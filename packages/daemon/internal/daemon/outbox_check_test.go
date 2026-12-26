@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -95,7 +94,7 @@ func TestTheBoundRowOfTheFirstOfTwoChecksStartsItsLastLook(t *testing.T) {
 	first := openCheck(root, "first")
 	first.Generation, first.LookOpen, first.BoundAt = root.Generation, false, time.Now().Add(-time.Minute)
 	second := twoOpenChecks(t, pool, records, root, first)
-	engine := workflow.New(records, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion"}, quietLogger(), workflowtest.Core)
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	row := mustOutboxRow(t, root.Key, record.CheckBound{OpenedAt: first.OpenedAt}, time.Now())
 	row.ID = 62
@@ -146,7 +145,7 @@ func TestTheLookBoundRowOfEachOfTwoChecksEndsThatChecksLook(t *testing.T) {
 	first := openCheck(root, "first")
 	first.Generation = root.Generation
 	second := twoOpenChecks(t, pool, records, root, first)
-	engine := workflow.New(records, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion"}, quietLogger(), workflowtest.Core)
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	for i, check := range []record.ProductionCheck{first, second} {
 		row := mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: check.OpenedAt}, time.Now())
@@ -680,7 +679,7 @@ func TestACurrentTaskMergeCheckStartsWhileItsIssueRuns(t *testing.T) {
 		resumes[0].Spec.ResumeSessionFile != "/sessions/implementer.jsonl" || len(rt.CallsOf("Spawn")) != 0 {
 		t.Fatalf("left's check did not resume its recorded implementer: last start %d, pending %+v, runtime %v", got.LastStartRow, got.Pending, rt.Methods())
 	}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core)
 	report := intake.CheckReport{Issue: root.Key, Claim: token, Look: check.Looks, OpenedAt: check.OpenedAt,
 		Verdict: "fail", Summary: "The left change failed in production."}
 	if result, err := intake.ApplyFact(t.Context(), pool, "api", "left-check-failed", report, engine); err != nil || result.Refusal != nil {
@@ -1019,7 +1018,7 @@ func TestACheckLookRowOfALaterCheckEndsThatChecksLook(t *testing.T) {
 	ctx := context.Background()
 	root := checkRoot()
 	putOutboxIssue(t, pool, records, root)
-	engine := workflow.New(records, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps(), Linger: 24 * time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Linger: 24 * time.Hour}, quietLogger(), workflowtest.Core)
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 	first := openCheck(root, "a1b2c3d4")

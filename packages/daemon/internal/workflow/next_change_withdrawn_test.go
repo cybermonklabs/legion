@@ -328,7 +328,7 @@ func parkedChangeStands(t *testing.T, rig *waitRig, defect int64) {
 	if publishes := rig.rows(waitRoot, "close_wait_publish"); publishes != 1 {
 		t.Fatalf("the close_wait_publish rows of %s after the withdrawal = %d, want one: close-wait.md says the withdrawal", waitRoot, publishes)
 	}
-	rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: waitDocument, Kind: intake.DispatchArtifactVersion, Version: 2, Mark: record.EventMark{Seq: 10}})
+	rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: waitDocument, Kind: intake.DispatchArtifactVersion, Version: 2})
 	parked("after a new version of its Verification document")
 	readsQueued(t, rig, 0)
 	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
@@ -390,34 +390,26 @@ func TestAVerificationChangeReadsTheChecksOfAnOpenChange(t *testing.T) {
 	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 	rig.started(waitRoot, changeGeneration, 1)
 	changeInImplementing(t, rig)
-	for i, kind := range []intake.DispatchArtifactKind{intake.DispatchArtifactVersion, intake.DispatchArtifactApproved} {
-		rig.ranOut(waitRoot, "close_read")
-		rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: waitDocument, Kind: kind, Version: 2, Actor: askPerson, Mark: record.EventMark{Seq: int64(10 + i)}})
-		if reads := issueOutboxOf(t, rig.pool, waitRoot, "close_read"); len(reads) != 1 || reads[0].nextAt.After(rig.now) {
-			t.Fatalf("the close_read rows after the Verification document's %s = %+v, want one due now, at %s", kind, reads, rig.now)
-		}
+	rig.ranOut(waitRoot, "close_read")
+	rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: waitDocument, Kind: intake.DispatchArtifactVersion, Version: 2})
+	if reads := issueOutboxOf(t, rig.pool, waitRoot, "close_read"); len(reads) != 1 || reads[0].nextAt.After(rig.now) {
+		t.Fatalf("the close_read rows after the Verification document's new version = %+v, want one due now, at %s", reads, rig.now)
+	}
+	rig.ranOut(waitRoot, "close_read")
+	rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: waitDocument, Kind: intake.DispatchArtifactApproved, Version: 2})
+	if reads := issueOutboxOf(t, rig.pool, waitRoot, "close_read"); len(reads) != 0 {
+		t.Fatalf("the close_read rows after a person's approval of the Verification document = %+v, want none: an approval asks no read", reads)
 	}
 }
 
-func removalOfCarriedChecks(t *testing.T, approved int) (rig *waitRig, queued record.SuperviseRequest, kept dispatch.CheckBlock,
-	draft record.CheckApproval, v78 []dispatch.DocumentBlock) {
+func removalOfCarriedChecks(t *testing.T) (rig *waitRig, queued record.SuperviseRequest, kept dispatch.CheckBlock) {
 	t.Helper()
 	rig = newWaitRig(t, claim.RoleTester)
 	mergedRoot(t, rig)
-	block := func(id string) dispatch.DocumentBlock {
-		return dispatch.DocumentBlock{ID: id, Type: record.CheckBlockType, Text: "The check " + id + " holds."}
-	}
-	v77 := []dispatch.DocumentBlock{block("c-gone-1"), block("c-gone-2"), block("c-gone-3"), block("c-kept")}
-	v78 = []dispatch.DocumentBlock{block("c-kept")}
-	before := record.CheckApproval{Version: approved, Current: v77}
-	if approved > 0 {
-		before.Approved = v77
-	}
 	kept = beforeMergeAnswered("c-kept", headOne, dispatch.PassStandsYes, "")
 	first := answerOf(waitRoot, nil, beforeMergeAnswered("c-gone-1", headOne, dispatch.PassStandsNo, dispatch.PassStandsReasonFail),
 		beforeMergeAnswered("c-gone-2", headOne, dispatch.PassStandsNo, dispatch.PassStandsReasonFail),
 		beforeMergeAnswered("c-gone-3", headOne, dispatch.PassStandsNo, dispatch.PassStandsReasonNoResult), kept)
-	first.Approval = &before
 	rig.read(waitRoot, first)
 	rig.started(waitRoot, changeGeneration, 1)
 	queued = changeInImplementing(t, rig)
@@ -426,75 +418,40 @@ func removalOfCarriedChecks(t *testing.T, approved int) (rig *waitRig, queued re
 		t.Fatalf("the reasons of %s before the version = %+v, want the fails of c-gone-1 and c-gone-2 carried by change %d", waitRoot, rows, changeGeneration)
 	}
 	rig.ranOut(waitRoot, "close_read")
-	rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: waitDocument, Kind: intake.DispatchArtifactVersion, Version: 78, Mark: record.EventMark{Seq: 20}})
+	rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: waitDocument, Kind: intake.DispatchArtifactVersion, Version: 78})
 	if reads := issueOutboxOf(t, rig.pool, waitRoot, "close_read"); len(reads) != 1 || reads[0].nextAt.After(rig.now) {
 		t.Fatalf("the close_read rows after the version that removes the carried checks = %+v, want one due now, at %s", reads, rig.now)
 	}
-	draft = before
-	draft.Current = v78
-	return rig, queued, kept, draft, v78
+	return rig, queued, kept
 }
 
-var removalBaselines = []struct {
-	name     string
-	approved int
-}{{"a_person_approved_the_checks", 77}, {"no_person_approved_a_version", 0}}
-
-func TestAnUnapprovedVersionThatRemovesTheCarriedChecksLeavesTheChangeRunning(t *testing.T) {
+func TestAVersionThatRemovesTheCarriedChecksEndsTheChange(t *testing.T) {
 	t.Parallel()
-	for _, baseline := range removalBaselines {
-		t.Run(baseline.name, func(t *testing.T) {
-			t.Parallel()
-			rig, queued, kept, approval, _ := removalOfCarriedChecks(t, baseline.approved)
-			draft := answerOf(waitRoot, nil, kept)
-			draft.Approval = &approval
-			rig.runQueuedRead(waitRoot, draft)
-			if got := rig.issue(waitRoot); got.Phase != phase.Implementing || got.NextChange != changeGeneration {
-				t.Fatalf("%s after the read of the version no person approved stands in %s with change %d, want implementing with change %d open",
-					waitRoot, got.Phase, got.NextChange, changeGeneration)
-			}
-			if ended := rig.stored(waitRoot).Ended; ended != nil {
-				t.Fatalf("the stored wait's end after the read of the version no person approved = %+v, want none", ended)
-			}
-			if !queuedStepStands(t, rig, queued) {
-				t.Fatalf("the implementer's queued task after the read of the version no person approved is gone, want it standing")
-			}
-		})
+	rig, queued, kept := removalOfCarriedChecks(t)
+	removed := answerOf(waitRoot, nil, kept)
+	rig.runQueuedRead(waitRoot, removed)
+	if got := rig.issue(waitRoot); got.Phase != phase.Verifying || got.Generation != changeGeneration || got.NextChange != 0 {
+		t.Fatalf("%s after the read of the version that removes the carried checks stands in %s at generation %d with change %d open, want verifying at generation %d with no change open",
+			waitRoot, got.Phase, got.Generation, got.NextChange, changeGeneration)
 	}
-}
-
-func TestAnApprovedVersionThatRemovesTheCarriedChecksEndsTheChange(t *testing.T) {
-	t.Parallel()
-	for _, baseline := range removalBaselines {
-		t.Run(baseline.name, func(t *testing.T) {
-			t.Parallel()
-			rig, queued, kept, _, v78 := removalOfCarriedChecks(t, baseline.approved)
-			rig.ranOut(waitRoot, "close_read")
-			rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: waitDocument, Kind: intake.DispatchArtifactApproved, Version: 78,
-				Actor: askPerson, Mark: record.EventMark{Seq: 21}})
-			if reads := issueOutboxOf(t, rig.pool, waitRoot, "close_read"); len(reads) != 1 || reads[0].nextAt.After(rig.now) {
-				t.Fatalf("the close_read rows after a person approved the version that removes the carried checks = %+v, want one due now, at %s", reads, rig.now)
-			}
-			approved := answerOf(waitRoot, nil, kept)
-			approved.Approval = &record.CheckApproval{Version: 78, Approved: v78, Current: v78}
-			rig.runQueuedRead(waitRoot, approved)
-			if got := rig.issue(waitRoot); got.Phase != phase.Verifying || got.Generation != changeGeneration || got.NextChange != 0 {
-				t.Fatalf("%s after the read of the approved version stands in %s at generation %d with change %d open, want verifying at generation %d with no change open",
-					waitRoot, got.Phase, got.Generation, got.NextChange, changeGeneration)
-			}
-			if ended := rig.stored(waitRoot).Ended; ended == nil || ended.Generation != changeGeneration || ended.PullRequest != 0 {
-				t.Fatalf("the stored wait's end = %+v, want change %d ended with no pull request", ended, changeGeneration)
-			}
-			if queuedStepStands(t, rig, queued) {
-				t.Fatalf("the implementer's queued task of the ended change still stands, want it gone")
-			}
-			rig.seedCheck(waitRoot, changeGeneration, waitRootMerge, record.CheckRecorded)
-			rig.now = rig.now.Add(time.Second)
-			rig.runQueuedRead(waitRoot, approved)
-			if got := rig.issue(waitRoot); got.Phase != phase.Done {
-				t.Fatalf("approved removal and production pass left %s in %s with wait %s", waitRoot, got.Phase, got.CloseWait)
-			}
-			closedOnChecks(t, rig, waitRoot)
-		})
+	if ended := rig.stored(waitRoot).Ended; ended == nil || ended.Generation != changeGeneration || ended.PullRequest != 0 {
+		t.Fatalf("the stored wait's end = %+v, want change %d ended with no pull request", ended, changeGeneration)
+	}
+	if queuedStepStands(t, rig, queued) {
+		t.Fatalf("the implementer's queued task of the ended change still stands, want it gone")
+	}
+	rig.seedCheck(waitRoot, changeGeneration, waitRootMerge, record.CheckRecorded)
+	rig.now = rig.now.Add(time.Second)
+	rig.runQueuedRead(waitRoot, removed)
+	if got := rig.issue(waitRoot); got.Phase != phase.Verifying {
+		t.Fatalf("the removal and the production pass left %s in %s with wait %s, want verifying: the defects of the removed checks still hold the close",
+			waitRoot, got.Phase, got.CloseWait)
+	}
+	var held []string
+	for _, defect := range rig.stored(waitRoot).Defects {
+		held = append(held, defect.Check)
+	}
+	if !slices.Equal(held, []string{"c-gone-1", "c-gone-2"}) {
+		t.Fatalf("the defects that hold the close of %s = %v, want those of c-gone-1 and c-gone-2: a check's defect closes only when that check passes", waitRoot, held)
 	}
 }

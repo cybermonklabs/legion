@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -22,11 +21,7 @@ import (
 var stepClock = time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
 
 func stepEngine(agent func(claim.Token) StepAgent) *Engine {
-	return gatedStepEngine(config.DesignGateOff, agent)
-}
-
-func gatedStepEngine(policy config.DesignGate, agent func(claim.Token) StepAgent) *Engine {
-	engine := testEngine(policy, nil)
+	engine := testEngine(nil)
 	engine.cfg.Clock = func() time.Time { return stepClock }
 	if agent != nil {
 		engine.cfg.StepAgent = func(_ context.Context, _ pgx.Tx, token claim.Token) StepAgent { return agent(token) }
@@ -577,7 +572,7 @@ func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 				pool := migratedPool(t)
 				seedReview(t, pool, "green")
 				startedUncounted(t, pool, "LEGION-208", placeOf("step", 4))
-				engine := testEngine(config.DesignGateRootIssues, nil)
+				engine := testEngine(nil)
 				var starts int64
 				if counted {
 					factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {

@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -82,7 +81,7 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 			seedTestingIssue(t, pool, "LEGION-209")
 
 			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "session-lost:legion-legion-209-tester:3", row.fact,
-				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				testEngine(nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the forgotten session: %v", err)
 			}
 
@@ -118,7 +117,7 @@ func TestASessionStoreFaultIsToldOnTheIssueAndToTheController(t *testing.T) {
 
 	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "session-store-fault:legion-legion-209-tester:1", intake.SessionStoreFault{
 		Issue: "LEGION-209", Role: claim.RoleTester, Detail: "dial tcp 10.0.0.3:5432: connection refused",
-	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	}, testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the store fault: %v", err)
 	}
 

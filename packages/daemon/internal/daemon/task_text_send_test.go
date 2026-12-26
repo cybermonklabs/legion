@@ -118,7 +118,7 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 		t.Errorf("the plan task of the implementer's pending task = %q, want b, the plan task its start named", got.Pending.PlanTask)
 	}
 	sender := &workflowRuntime{pool: pool, records: records}
-	sent, _, err := sender.taskText(ctx, got, *got.Pending)
+	sent, err := sender.taskText(ctx, got, *got.Pending)
 	if err != nil {
 		t.Fatalf("the send-time read of the implementer's pending task: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 	}); err != nil {
 		t.Fatal(err)
 	}
-	resent, _, err := sender.taskText(ctx, got, *got.Pending)
+	resent, err := sender.taskText(ctx, got, *got.Pending)
 	if err != nil || !strings.Contains(resent, "Check the rework for malformed input.") || strings.Contains(resent, "Old return report.") {
 		t.Fatalf("task text for the current return = %q (%v), want only the new report", resent, err)
 	}
@@ -186,17 +186,17 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 				worker.WorkingRepository = &repo
 				d := *got.Pending
 				d.Task = tc.kept
-				task, _, err := sender.taskText(ctx, worker, d)
+				task, err := sender.taskText(ctx, worker, d)
 				if err != nil {
 					t.Fatal(err)
 				}
 				d.Task = task
-				task, _, err = sender.workingCopy(ctx, worker, d)
+				task, err = sender.workingCopy(ctx, worker, d)
 				if err != nil || task != tc.want {
 					t.Fatalf("task sent to %s = %q (%v), want %q", tc.repo, task, err, tc.want)
 				}
 				d.Task = task
-				again, _, err := sender.taskText(ctx, worker, d)
+				again, err := sender.taskText(ctx, worker, d)
 				if err != nil || again != task {
 					t.Fatalf("shared report was not kept exactly once: task = %q (%v), want %q", again, err, task)
 				}
@@ -209,7 +209,7 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 	}); err != nil {
 		t.Fatal(err)
 	}
-	afterMoveBack, _, err := sender.taskText(ctx, got, *got.Pending)
+	afterMoveBack, err := sender.taskText(ctx, got, *got.Pending)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +388,7 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 			}
 			sender := &workflowRuntime{pool: pool, records: records}
 			d := *worker.Pending
-			got, _, err := sender.taskText(ctx, worker, d)
+			got, err := sender.taskText(ctx, worker, d)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -417,7 +417,7 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 					if control.name == "next_change" && tc.at != phase.Implementing {
 						want = got
 					}
-					sent, _, err := sender.taskText(ctx, worker, saved)
+					sent, err := sender.taskText(ctx, worker, saved)
 					if err != nil || sent != want {
 						t.Fatalf("sent brief = %q (%v), want %q", sent, err, want)
 					}
@@ -436,7 +436,7 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 				t.Errorf("later offer must check out the assigned branch without creating it: %q", offer)
 			}
 			d.Task = got
-			again, _, err := sender.taskText(ctx, worker, d)
+			again, err := sender.taskText(ctx, worker, d)
 			if err != nil || again != got {
 				t.Fatalf("resent brief = %q (%v), want the same bytes: %q", again, err, got)
 			}
@@ -452,7 +452,7 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 					for _, saved := range []string{held, got} {
 						merged := d
 						merged.Task = saved
-						sent, _, err := sender.taskText(ctx, worker, merged)
+						sent, err := sender.taskText(ctx, worker, merged)
 						if err != nil || sent != held {
 							t.Fatalf("brief on a branch already merged = %q (%v), want no branch command: %q", sent, err, held)
 						}
@@ -548,7 +548,7 @@ func TestTaskTextSkipsReportReadsOutsideTheReworkStep(t *testing.T) {
 			}
 			counted := &taskTextReads{Store: records}
 			sender := &workflowRuntime{pool: pool, records: counted}
-			_, _, err := sender.taskText(ctx, supervise.Claim{Issue: issue.Key, Token: token, Role: role},
+			_, err := sender.taskText(ctx, supervise.Claim{Issue: issue.Key, Token: token, Role: role},
 				supervise.Delivery{Task: tc.body, PlanTask: taskID, Generation: issue.Generation, Entry: entry})
 			if err != nil {
 				t.Fatal(err)

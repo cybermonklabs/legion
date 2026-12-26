@@ -654,7 +654,7 @@ var demoProjectLines = projectLines("DEMO")
 
 const modelsNoneLine = "models: none\n"
 
-var demoCheckConfigOK = "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines + modelsNoneLine
+var demoCheckConfigOK = "Config OK: project=DEMO\n" + demoProjectLines + modelsNoneLine
 
 const tmuxCheckKeys = `project: DEMO
 port: 13370
@@ -736,7 +736,7 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	want := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines +
+	want := "Config OK: project=DEMO\n" + demoProjectLines +
 		"projects.OTHER.production_check: off — a merge that closes one of its issues opens no production check\n" + defaultStepsTodayLine("OTHER") +
 		modelsNoneLine + tmuxCapabilityGaps
 	if code != 0 || out.String() != want || errb.Len() != 0 {
@@ -753,7 +753,7 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	const runs = " — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it\n"
-	want := "Config OK: project=DEMO design-gate-steps=spec\n" +
+	want := "Config OK: project=DEMO\n" +
 		productionCheckTesterLine("DEMO") + "projects.DEMO.default_steps: [planner, implementer, tester, reviewer, acceptance:owner]" + runs +
 		productionCheckTesterLine("OTHER") + "projects.OTHER.default_steps: [implementer, reviewer, tester]" + runs +
 		modelsNoneLine + tmuxCapabilityGaps
@@ -784,7 +784,7 @@ func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	head := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines
+	head := "Config OK: project=DEMO\n" + demoProjectLines
 	entries := `projects.DEMO.watched_workflows: ["acme/widgets/x.yaml@schedule,push", "acme/widgets/y.yml@schedule"] — `
 	tail := projectLines("OTHER") + modelsNoneLine + tmuxCapabilityGaps
 	got := out.String()
@@ -920,7 +920,7 @@ func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 		var out, errb bytes.Buffer
 		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-		head, tail := "Config OK: project=DEMO design-gate-steps=spec\n", demoProjectLines+modelsNoneLine+tmuxCapabilityGaps
+		head, tail := "Config OK: project=DEMO\n", demoProjectLines+modelsNoneLine+tmuxCapabilityGaps
 		warning, opens := strings.CutPrefix(out.String(), head)
 		warning, closes := strings.CutSuffix(warning, tail)
 		if code != 0 || !opens || !closes || strings.Count(warning, "\n") != 1 || !strings.HasSuffix(warning, "\n") ||
@@ -1092,7 +1092,7 @@ func TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes(t *testing.T) {
 				t.Fatalf("the check printed a seed: stdout %q stderr %q", out.String(), errb.String())
 			}
 			if tc.refusal == nil {
-				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-nkey-user=" + daemonUser + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps; code != 0 || out.String() != want || errb.Len() != 0 {
+				if want := "Config OK: project=DEMO nats-nkey-user=" + paneUser + " nats-daemon-nkey-user=" + daemonUser + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps; code != 0 || out.String() != want || errb.Len() != 0 {
 					t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 				}
 			} else if want := "legion config check: " + tc.refusal(path); code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
@@ -1152,7 +1152,7 @@ func TestConfigCheckNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
 				}
 			}
 			if tc.refusal == "" {
-				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-service-account=" + account + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps; code != 0 || out.String() != want || errb.Len() != 0 {
+				if want := "Config OK: project=DEMO nats-nkey-user=" + paneUser + " nats-daemon-service-account=" + account + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps; code != 0 || out.String() != want || errb.Len() != 0 {
 					t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 				}
 			} else if want := "legion config check: " + tc.refusal; code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
@@ -1461,7 +1461,7 @@ func TestConfigCheckWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", legiontest.KubernetesCheckConfig(t, pod("state-implementer-2"))}, &out, &errb)
 	warning := "runtime.kubernetes.pod.volumes[0].name state-implementer-2 uses the state-<slot> form reserved for the controller and earlier issue pods; in the earlier issue-pod layout it collides with the slot of implementer-2: rename the volume\n"
-	if want := "Config OK: project=DEMO design-gate-steps=spec\n" + warning + demoProjectLines + modelsNoneLine + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
+	if want := "Config OK: project=DEMO\n" + warning + demoProjectLines + modelsNoneLine + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("a volume of an agent's slot: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 	out.Reset()
@@ -1916,8 +1916,8 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"pendingStatusWrites":[]`
-	gate := `"LEGION-210":{"key":"LEGION-210","generation":1,"phase":"awaiting_person","status":"in_progress",` +
-		`"waitingOn":{"kind":"gate","gateVersion":3,"artifactId":"spec-210","since":"2026-10-25T10:00:00Z"}}`
+	unasked := `"LEGION-210":{"key":"LEGION-210","generation":1,"phase":"awaiting_person","status":"in_progress",` +
+		`"waitingOn":{"kind":"ask","ask":"ask-6","since":"2026-10-25T10:00:00Z"}}`
 	asked := `"LEGION-211":{"key":"LEGION-211","generation":1,"phase":"awaiting_person","status":"in_progress",` +
 		`"waitingLine":{"place":1,"length":1},` +
 		`"waitingOn":{"kind":"ask","ask":"ask-7","since":"2026-10-25T11:00:00Z","answeredAt":"2026-10-25T12:00:00Z","answeredBy":"reply"}}`
@@ -1926,14 +1926,14 @@ func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
 	}{
 		{
 			name:   "two waiting, one answered",
-			issues: `{` + asked + `,` + gate + `}`,
-			want: "roots waiting on a person: 2, 1 answered and standing in the admission line — LEGION-210 waits on spec version 3 of spec-210, unanswered; " +
+			issues: `{` + asked + `,` + unasked + `}`,
+			want: "roots waiting on a person: 2, 1 answered and standing in the admission line — LEGION-210 waits on ask ask-6, unanswered; " +
 				"LEGION-211 waits on ask ask-7, answered at 2026-10-25T12:00:00Z (reply)\n",
 		},
 		{
 			name:   "one unanswered",
-			issues: `{` + gate + `}`,
-			want:   "roots waiting on a person: 1, 0 answered and standing in the admission line — LEGION-210 waits on spec version 3 of spec-210, unanswered\n",
+			issues: `{` + unasked + `}`,
+			want:   "roots waiting on a person: 1, 0 answered and standing in the admission line — LEGION-210 waits on ask ask-6, unanswered\n",
 		},
 		{name: "none", issues: `{}`, want: "roots waiting on a person: none\n"},
 	} {
@@ -1963,11 +1963,11 @@ func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
 	const (
-		gateWait   = "LEGION-210 waits on spec version 3 of spec-210, unanswered"
-		askWait    = "LEGION-211 waits on ask ask-7, answered at 2026-10-25T12:00:00Z (reply)"
-		unanswered = "roots waiting on a person: 2, 0 answered and standing in the admission line — "
+		unaskedWait = "LEGION-210 waits on ask ask-6, unanswered"
+		askWait     = "LEGION-211 waits on ask ask-7, answered at 2026-10-25T12:00:00Z (reply)"
+		unanswered  = "roots waiting on a person: 2, 0 answered and standing in the admission line — "
 	)
-	waiting := api.Issue{WaitingOn: &api.WaitingOnView{Kind: "gate", GateVersion: 3, ArtifactID: "spec-210"}}
+	waiting := api.Issue{WaitingOn: &api.WaitingOnView{Kind: "ask", Ask: "ask-6"}}
 	resumed := api.Issue{WaitingOn: &api.WaitingOnView{Kind: "ask", Ask: "ask-7", AnsweredAt: &answered, AnsweredBy: "reply"}}
 	standing := resumed
 	standing.WaitingLine = &api.WaitingLineView{Place: 2, Length: 3}
@@ -1979,12 +1979,12 @@ func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 		{
 			name:   "an answered root standing in the line",
 			issues: map[string]api.Issue{"LEGION-210": waiting, "LEGION-211": standing},
-			want:   "roots waiting on a person: 2, 1 answered and standing in the admission line — " + gateWait + "; " + askWait,
+			want:   "roots waiting on a person: 2, 1 answered and standing in the admission line — " + unaskedWait + "; " + askWait,
 		},
 		{
 			name:   "an answered root the line does not name",
 			issues: map[string]api.Issue{"LEGION-210": waiting, "LEGION-211": resumed},
-			want:   unanswered + gateWait + "; " + askWait,
+			want:   unanswered + unaskedWait + "; " + askWait,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2792,13 +2792,13 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 			name:   "two words, counted in the ladder's order",
 			active: `["LEGION-208"]`,
 			trees:  `["LEGION-208"]`,
-			held: `[{"issue":"LEGION-209","reason":"design_gate","heldBy":["LEGION-208"]},` +
+			held: `[{"issue":"LEGION-209","reason":"dispatch_blocker","heldBy":["LEGION-208"]},` +
 				`{"issue":"LEGION-210","reason":"tree_parked","heldBy":["LEGION-212"]},` +
-				`{"issue":"LEGION-213","reason":"design_gate","heldBy":["LEGION-208"]}]`,
+				`{"issue":"LEGION-213","reason":"dispatch_blocker","heldBy":["LEGION-208"]}]`,
 			issues: records(slotted("LEGION-208", "LEGION-208", "admitted", "in_progress"), issue("LEGION-209", "LEGION-208", "admitted", "todo"),
 				issue("LEGION-210", "LEGION-212", "admitted", "todo"), issue("LEGION-212", "LEGION-212", "admitted", "backlog"),
 				issue("LEGION-213", "LEGION-208", "admitted", "todo")),
-			want: "admission.held: 3 issues — tree_parked 1, design_gate 2\n",
+			want: "admission.held: 3 issues — tree_parked 1, dispatch_blocker 2\n",
 		},
 		{
 			name:   "one issue no word is true of",

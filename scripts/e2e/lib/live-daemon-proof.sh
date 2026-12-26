@@ -41,17 +41,6 @@ runfile() {
   esac
 }
 
-key_leaks() {
-  local -
-  set +x
-  local key needle
-  key=$(<"$1") || return 1
-  [ -n "$key" ] || return 1
-  needle=${key:0:8}
-  [[ ! "$key" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] || needle=${key%%.*}
-  { grep -rFoa -f <(printf '%s\n' "$needle") "$2" || true; } | wc -l
-}
-
 nats_version=v2.15.4
 nats_envoy=$root/packages/envoy
 

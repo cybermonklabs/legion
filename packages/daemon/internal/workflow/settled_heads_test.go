@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -46,7 +45,7 @@ func twoHeadsSettledAndARunOpen(t *testing.T) (*pgxpool.Pool, func(string, intak
 	pool := migratedPool(t)
 	seedLateIssue(t, pool, phase.Testing, "testing", &record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/LEGION-208", HeadSHA: "head", HeadUpdatedAt: lateApplied, Failing: []string{}})
-	apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	apply := githubFacts(t, pool, testEngine(nil))
 	apply("head-settled", headSettled("head", 5, 2))
 	apply("pushed-head-2", sentPush("head", "head-2", dev))
 	apply("moved-to-head-2", namedSync("head", "head-2", dev, lateApplied.Add(time.Minute)))

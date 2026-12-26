@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -41,7 +40,7 @@ func TestAReviewApprovalSurvivesOnlyACleanMergeOfItsBase(t *testing.T) {
 			const issue, repo, number = "LEGION-208", "sjawhar/legion", 42
 			pool := migratedPool(t)
 			seedMergeStateRound(t, pool, record.MergeStateUnknown)
-			engine := testEngine(config.DesignGateOff, nil)
+			engine := testEngine(nil)
 			apply := applyFacts(t, pool, engine)
 			mustSpend(t, "approve original head", apply("approve", intake.PullRequestReview{
 				Repo: repo, Number: number, HeadSHA: headOne, State: "approved", CommitID: headOne,
@@ -156,7 +155,7 @@ func TestARealConflictIsTheMergersWorkWithoutAMergeForwardAsk(t *testing.T) {
 	const issue, repo, number = "LEGION-208", "sjawhar/legion", 42
 	pool := migratedPool(t)
 	seedMergeStateRound(t, pool, record.MergeStateUnknown)
-	engine := testEngine(config.DesignGateOff, nil)
+	engine := testEngine(nil)
 	apply := applyFacts(t, pool, engine)
 	conflict := intake.PullRequestMergeability{Repo: repo, Number: number, HeadSHA: headOne, Base: "main",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: time.Now()}

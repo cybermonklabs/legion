@@ -24,21 +24,7 @@ func treeMember(key, tree, parent, status string, stands phase.Phase) record.Iss
 	return issue
 }
 
-func openGate(root string, approvedAt time.Time) map[record.DesignStep]record.DesignGate {
-	approved := 1
-	return map[record.DesignStep]record.DesignGate{record.DesignStepSpec: {Issue: root, Step: record.DesignStepSpec,
-		ArtifactID: "artifact-" + root, LatestVersion: 1, ApprovedVersion: &approved,
-		ApprovedMark: record.EventMark{Seq: 7, At: approvedAt}, EverOpened: true}}
-}
-
-func shutGate(root string) map[record.DesignStep]record.DesignGate {
-	approved := 1
-	return map[record.DesignStep]record.DesignGate{record.DesignStepSpec: {Issue: root, Step: record.DesignStepSpec,
-		ArtifactID: "artifact-" + root, LatestVersion: 2, ApprovedVersion: &approved, EverOpened: true}}
-}
-
 func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
-	opened := projectedAt.Add(-time.Hour)
 	answeredAt := projectedAt.Add(-30 * time.Minute)
 	releasedAt := projectedAt.Add(-45 * time.Minute)
 
@@ -54,8 +40,6 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	askingRoot := treeRoot("LEGION-150", "in_progress", phase.AwaitingPerson)
 	askingRoot.Awaiting = &record.Awaiting{Ask: "ask-q", Since: record.EventMark{Seq: 5}}
 	askingMember := treeMember("LEGION-151", "LEGION-150", "LEGION-150", "todo", phase.Admitted)
-	gatedRoot := treeRoot("LEGION-160", "todo", phase.Admitted)
-	gatedMember := treeMember("LEGION-161", "LEGION-160", "LEGION-160", "todo", phase.Admitted)
 	openRoot := treeRoot("LEGION-170", "todo", phase.Admitted)
 	openRoot.ReleasedForWaitAt = &releasedAt
 	blockedChild := treeMember("LEGION-171", "LEGION-170", "LEGION-170", "todo", phase.Admitted)
@@ -81,24 +65,15 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 
 	store := projectionStore{
 		issues: []record.Issue{closedRoot, closedMember, parkedRoot, parkedMember, unlabelled, queuedRoot, underQueued,
-			askingRoot, askingMember, gatedRoot, gatedMember, openRoot, blockedChild, merging, beneathMerging, unplaced,
+			askingRoot, askingMember, openRoot, blockedChild, merging, beneathMerging, unplaced,
 			slotHolder, verifyingMember, linkedRoot, parentOfOpen, answeredRoot, stoppedTask, waitingRoot, waitingParent,
 			readingRoot, readingMember},
 		slots: []record.Slot{
 			{Issue: "LEGION-150", Index: 0, AdmittedAt: projectedAt},
-			{Issue: "LEGION-160", Index: 1, AdmittedAt: projectedAt},
 			{Issue: "LEGION-175", Index: 3, AdmittedAt: projectedAt},
 			{Issue: "LEGION-190", Index: 5, AdmittedAt: projectedAt},
 		},
-		lifecycles: []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-190", "LEGION-197"},
-		gates: map[string]map[record.DesignStep]record.DesignGate{
-			"LEGION-150": openGate("LEGION-150", opened),
-			"LEGION-160": shutGate("LEGION-160"),
-			"LEGION-170": openGate("LEGION-170", opened),
-			"LEGION-180": openGate("LEGION-180", opened),
-			"LEGION-185": openGate("LEGION-185", opened),
-			"LEGION-197": openGate("LEGION-197", opened),
-		},
+		lifecycles: []string{"LEGION-150", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-190", "LEGION-197"},
 		mirror: []record.DispatchIssueRow{
 			{Key: "LEGION-130", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-903"}},
 			{Key: "LEGION-171", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-900"}, Parent: "LEGION-170"},
@@ -122,7 +97,6 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		{Issue: "LEGION-120", Reason: record.HeldLabelOff},
 		{Issue: "LEGION-140", Reason: record.HeldAncestry, HeldBy: []string{"LEGION-130"}},
 		{Issue: "LEGION-151", Reason: record.HeldRootAwaitingPerson, HeldBy: []string{"LEGION-150"}},
-		{Issue: "LEGION-161", Reason: record.HeldDesignGate, HeldBy: []string{"LEGION-160"}},
 		{Issue: "LEGION-171", Reason: record.HeldDispatchBlocker, HeldBy: []string{"LEGION-900"}},
 		{Issue: "LEGION-172", Reason: record.HeldAtWork},
 		{Issue: "LEGION-174", Reason: record.HeldUnclassified},
@@ -141,7 +115,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		}
 	}
 
-	wantActive := []string{"LEGION-150", "LEGION-160", "LEGION-175", "LEGION-190"}
+	wantActive := []string{"LEGION-150", "LEGION-175", "LEGION-190"}
 	if !reflect.DeepEqual(got.Admission.Active, wantActive) {
 		t.Fatalf("admission.active = %#v, want %#v: every issue holding a slot row, the roots a hold keeps out of the line among them, and neither root that gave its slot back for a wait",
 			got.Admission.Active, wantActive)
@@ -223,7 +197,6 @@ func heldRow(t *testing.T, state api.State, key string) api.HeldIssue {
 }
 
 func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
-	opened := projectedAt.Add(-time.Hour)
 	lingering, expired := projectedAt.Add(time.Hour), projectedAt.Add(-time.Hour)
 	openRoot := treeRoot("LEGION-1", "todo", phase.Admitted)
 	slotted := []record.Slot{{Issue: "LEGION-1", Index: 0, AdmittedAt: projectedAt}}
@@ -262,11 +235,10 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldTreeClosed, HeldBy: []string{"LEGION-1"}},
 		},
 		{
-			name: "a closed tree under a shut gate",
+			name: "a closed tree",
 			store: projectionStore{
 				issues: []record.Issue{treeRoot("LEGION-1", "done", phase.Done),
 					treeMember("LEGION-2", "LEGION-1", "LEGION-1", "todo", phase.Admitted)},
-				gates: map[string]map[record.DesignStep]record.DesignGate{"LEGION-1": shutGate("LEGION-1")},
 			},
 			issue: "LEGION-2",
 			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldTreeClosed, HeldBy: []string{"LEGION-1"}},
@@ -296,14 +268,13 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 			want:  api.HeldIssue{Issue: "LEGION-1", Reason: record.HeldLabelOff},
 		},
 		{
-			name: "a root that waits on a person whose gate is also shut",
+			name: "a root that waits on a person",
 			store: projectionStore{
 				issues: []record.Issue{func() record.Issue {
 					root := treeRoot("LEGION-1", "in_progress", phase.AwaitingPerson)
 					root.Awaiting = &record.Awaiting{Ask: "ask-q", Since: record.EventMark{Seq: 5}}
 					return root
 				}(), treeMember("LEGION-2", "LEGION-1", "LEGION-1", "todo", phase.Admitted)},
-				gates: map[string]map[record.DesignStep]record.DesignGate{"LEGION-1": shutGate("LEGION-1")},
 			},
 			issue: "LEGION-2",
 			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldRootAwaitingPerson, HeldBy: []string{"LEGION-1"}},
@@ -316,7 +287,6 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 					treeMember("LEGION-3", "LEGION-1", "LEGION-2", "todo", phase.Admitted)},
 				slots:      slotted,
 				lifecycles: []string{"LEGION-1"},
-				gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-1": openGate("LEGION-1", opened)},
 				mirror: []record.DispatchIssueRow{
 					{Key: "LEGION-3", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-900"}},
 					{Key: "LEGION-900", Project: "LEGION", Status: "todo"},
@@ -332,7 +302,6 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 					treeMember("LEGION-2", "LEGION-1", "LEGION-1", "todo", phase.Admitted)},
 				slots:      slotted,
 				lifecycles: []string{"LEGION-1"},
-				gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-1": openGate("LEGION-1", opened)},
 				mirror: []record.DispatchIssueRow{
 					{Key: "LEGION-2", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-900"}},
 					{Key: "LEGION-3", Project: "LEGION", Status: "backlog", Parent: "LEGION-2"},
@@ -361,22 +330,9 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 					treeMember("LEGION-2", "LEGION-1", "LEGION-1", "in_progress", phase.Implementing)},
 				slots:      slotted,
 				lifecycles: []string{"LEGION-1"},
-				gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-1": openGate("LEGION-1", opened)},
 			},
 			issue: "LEGION-2",
 			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldUnclassified},
-		},
-		{
-			name: "a member under a shut gate and nothing else",
-			store: projectionStore{
-				issues: []record.Issue{treeRoot("LEGION-1", "todo", phase.Admitted),
-					treeMember("LEGION-2", "LEGION-1", "LEGION-1", "todo", phase.Admitted)},
-				slots:      slotted,
-				lifecycles: []string{"LEGION-1"},
-				gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-1": shutGate("LEGION-1")},
-			},
-			issue: "LEGION-2",
-			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldDesignGate, HeldBy: []string{"LEGION-1"}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -56,7 +56,6 @@ func TestAHandedOverRootCarryingAWorkerPhaseWaitsForAFreeRow(t *testing.T) {
 	admission := quiet(t, 1)
 
 	seedSlotted(t, pool, "LEGION-100", "A")
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: new(1)})
 	working := issue(t, pool, "LEGION-100")
 	working.Phase, working.Status, working.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
 	putIssue(t, pool, working)
@@ -100,7 +99,7 @@ func TestAHandedOverRootCarryingAFinishedPhaseTakesNoRow(t *testing.T) {
 
 	seedSlotted(t, pool, "LEGION-100", "A")
 	carriedRoot(t, pool, "LEGION-200", phase.Done, "B")
-	assertWaiting(t, pool, []string{"LEGION-200"})
+	assertWaiting(t, pool, []string{"LEGION-100", "LEGION-200"})
 
 	tick(t, pool, admission, "tick")
 

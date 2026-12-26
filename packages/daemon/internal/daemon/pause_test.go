@@ -27,7 +27,7 @@ func TestTheSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectAtItsRea
 	const session = "ses-other-root-architect"
 
 	theirs := r.enqueue(issue, record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "OTHERPROJECT's own catch-up of its root",
-		CatchUp: &record.CatchUp{Generation: 1, Launch: 1, Gates: []record.CatchUpGate{}, Issues: []record.CatchUpIssue{}}})
+		CatchUp: &record.CatchUp{Generation: 1, Launch: 1, Issues: []record.CatchUpIssue{}}})
 	rowsOf := func() map[int64]string {
 		t.Helper()
 		rows, err := r.pool.Query(r.ctx, `select id, kind || '/' || coalesce(payload->>'kind', payload->>'op', '') from outbox where issue = $1`, issue)
@@ -111,7 +111,7 @@ func TestAFactOfTheSpawnOfAnotherProjectsIssueTouchesNoRowOfThatProject(t *testi
 			testwait.Eventually(t, "the spawn to launch", func() bool { return len(r.rt.launchesOf(token)) == 1 })
 
 			theirs := r.enqueue(issue, record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "OTHERPROJECT's own catch-up of its root",
-				CatchUp: &record.CatchUp{Generation: 1, Launch: 1, Gates: []record.CatchUpGate{}, Issues: []record.CatchUpIssue{}}})
+				CatchUp: &record.CatchUp{Generation: 1, Launch: 1, Issues: []record.CatchUpIssue{}}})
 			before, held := r.outboxRows(issue), r.recordOf(issue)
 			mark := r.mark()
 			event := "fact-of-" + string(token)

@@ -65,8 +65,7 @@ func tickNoticeOf(t *testing.T, pool *pgxpool.Pool, project string) (record.Cont
 
 func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 	t.Parallel()
-	const parked, parkedMember = "LEGION-PARKED", "LEGION-PARKED-MEMBER"
-	const gated, gatedChild = "LEGION-GATED", "LEGION-GATED-CHILD"
+	const parked, parkedMember = "LEGION-PARKED", "LEGION-99999045"
 	const triaged, triagedMember = "LEGION-TRIAGED", "LEGION-TRIAGED-MEMBER"
 	const blockedRoot, blocker = "LEGION-BLOCKED", "LEGION-BLOCKER"
 	const otherProject, otherRoot = "OPS", "OPS-1"
@@ -89,13 +88,9 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 		Status: "backlog", Rank: "A", HandedOver: true})
 	seedLifecycle(t, pool, parked)
 	putIssue(t, pool, member(parkedMember, parked, phase.Admitted, "todo"))
-	seedSlotted(t, pool, gated, "B")
-	putIssue(t, pool, member(gatedChild, gated, phase.Admitted, "todo"))
-	approved := 1
 	putIssue(t, pool, record.Issue{Key: triaged, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: triaged, Tree: triaged, Phase: phase.Done, Generation: 1,
 		Status: "triage", Rank: "E", HandedOver: true})
-	seedGate(t, pool, record.DesignGate{Issue: triaged, ArtifactID: "artifact-triaged", LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true})
 	putIssue(t, pool, member(triagedMember, triaged, phase.Admitted, "todo"))
 	seedWaiting(t, pool, blockedRoot, "D")
 	seedMirror(t, pool, blockedRoot, "todo", blocker)
@@ -110,7 +105,6 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 		OpenCapabilities: []string{"secrets"},
 		Blocked:          []record.BlockedIssue{{Issue: blockedRoot, BlockedBy: []string{blocker}}},
 		Held: []record.HeldIssue{
-			{Issue: gatedChild, Reason: record.HeldDesignGate, HeldBy: []string{gated}},
 			{Issue: parkedMember, Reason: record.HeldTreeParked, HeldBy: []string{parked}},
 			{Issue: triagedMember, Reason: record.HeldUnclassified},
 		},
@@ -122,8 +116,7 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 	var held map[string]record.HeldReason
 	inTx(t, pool, func(tx pgx.Tx) {
 		state, err := projection.Project(context.Background(), projection.Inputs{
-			Tx: tx, Store: record.NewStore(), Project: testProject,
-			Steps: admission.engine.GatedSteps(), Now: fixedNow,
+			Tx: tx, Store: record.NewStore(), Project: testProject, Now: fixedNow,
 		})
 		if err != nil {
 			t.Fatalf("project the state: %v", err)
@@ -139,7 +132,7 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 		}
 	}
 
-	other := newAdmissionForProject(t, otherProject, 1, nil, log)
+	other := newAdmissionForProject(t, otherProject, 1, log)
 	registerControllerFor(t, pool, otherProject)
 	seedSlottedForProject(t, pool, otherProject, otherRoot, "A")
 

@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -32,7 +31,7 @@ func pwAdmission(t *testing.T, cap int) *Admission {
 	t.Helper()
 	admission := quiet(t, cap)
 	admission.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow },
+		Clock: func() time.Time { return fixedNow },
 		Hooks: []workflow.Hook{{Name: "back", On: workflow.HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer},
 			Prompt: "Read the failing check first."}}}, nil, workflowtest.Core)
 	return admission
@@ -780,13 +779,6 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			seedMirrorChild(t, pool, spChild, "in_progress", spParent)
 			seedMirrorChild(t, pool, "LEGION-302", "backlog", spChild)
 		}},
-		{name: "a tree whose design gate is closed at a version above the approved one holds the start", status: "backlog",
-			seed: func(t *testing.T, pool *pgxpool.Pool) {
-				approved := 2
-				seedGate(t, pool, record.DesignGate{Issue: spParent, ArtifactID: "5b0c2d7e-1f43-4a8e-9c6d-2e7f1a3b8d40", LatestVersion: 3,
-					ApprovedVersion: &approved, EverOpened: true})
-				seedMirrorChild(t, pool, spChild, "backlog", spParent)
-			}},
 	} {
 		t.Run(kind.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -828,8 +820,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		pwApplied(t, pool, admission, "dispatch", "released", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets", Seq: 1,
 			Type: "issue.updated", Status: "todo", Title: spChild, Parent: spParent, Rank: spChild, HandedOver: true})
 
-		if child := issue(t, pool, spChild); child.Tree != spParent || child.Phase != phase.Admitted {
-			t.Fatalf("the released child = tree %s, phase %s; want it recorded in %s's tree at admitted", child.Tree, child.Phase, spParent)
+		if child := issue(t, pool, spChild); child.Tree != spParent || child.Phase != phase.Planning {
+			t.Fatalf("the released child = tree %s, phase %s; want it recorded in %s's tree, planning: a released child of a running tree starts its first phase in the pass that takes it in", child.Tree, child.Phase, spParent)
 		}
 		const cause = "the admission pass stopped the implementer's implementing phase"
 		wait := pwHeld(t, pool, spParent, phase.Implementing, cause, spChild+" (todo)")

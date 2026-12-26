@@ -138,7 +138,11 @@ var experimentTitles = [...]string{
 	"Profiles show avatar thumbnails",
 }
 
-const ownersPlan = ":::plan_task{#a steps=\"implementer reviewer\"}\nBuild the widget.\n:::\n"
+const ownersPlanRole = "implementer"
+
+const ownersPlan = ":::plan_task{#a role=\"" + ownersPlanRole + "\"}\nBuild the widget.\n:::\n"
+
+var ownersPlanTasks = []api.PlanTaskRequest{{ID: "a", Role: ownersPlanRole}}
 
 type drawnIssue struct {
 	key           string
@@ -179,7 +183,6 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 	for i, issue := range created {
 		document := r.uploadDocument(issue.Key, "plan.md", ownersPlan)
 		issues[i].answers = []planAnswer{r.givePlan(issue.Key, document, grants[i]), r.givePlan(issue.Key, document, grants[i])}
-		r.registerGate(issue.Key, issue.PrimaryArtifactID, grants[i])
 		r.approve(issue.PrimaryArtifactID)
 	}
 	for _, issue := range created {
@@ -225,7 +228,7 @@ func (r *personHandoverRig) givePlan(key, document string, grant func() string) 
 	var answer planAnswer
 	testwait.Eventually(r.t, "Dispatch to show version 1 of "+document+" to register_plan on "+key, func() bool {
 		status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
-			GrantID: grant(), Issue: key, ArtifactID: document, Version: 1,
+			GrantID: grant(), Issue: key, ArtifactID: document, Version: 1, Tasks: ownersPlanTasks,
 		}, false)
 		answer = planAnswer{status: status}
 		if status != http.StatusOK {

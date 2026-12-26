@@ -50,8 +50,6 @@ func TestCarrierOwnerAloneReceivesImplementation(t *testing.T) {
 	if proposal := rig.givePlan(issue.Key, id, grant); proposal.status != http.StatusConflict {
 		t.Fatalf("owner-alone did not refuse the authored replacement: %d", proposal.status)
 	}
-	rig.registerGate(issue.Key, issue.PrimaryArtifactID, grant)
-	rig.approve(issue.PrimaryArtifactID)
 	var selected dispatch.WorkflowSnapshot
 	var delivered api.ClaimTaskResponse
 	testwait.Eventually(t, "owner-alone selected and actual work delivered to the architect", func() bool {

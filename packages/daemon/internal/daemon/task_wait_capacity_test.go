@@ -24,7 +24,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -52,7 +51,6 @@ func runTaskWaitCapacity(t *testing.T, retained bool) {
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: github})
 	cfg := workflowConfigOn(t, natsURL, func(*testing.T, string) string { return board.base })
 	cfg.AdmissionCap = 1
-	cfg.Gates.Design = config.DesignGateOff.Steps()
 	listener := newNoticeListener()
 	type sentWait struct {
 		request listenerwire.SendRequest

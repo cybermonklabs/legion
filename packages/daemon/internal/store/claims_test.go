@@ -535,7 +535,7 @@ func TestARePutDeliveryKeepsThePhaseItWasQueuedFor(t *testing.T) {
 	}
 }
 
-func TestADeliveryKeepsWhatItKnewOfTheShimsRecordOfItsID(t *testing.T) {
+func TestMarkDeliveryRanIsFencedOnTheDeliveryID(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
@@ -543,33 +543,35 @@ func TestADeliveryKeepsWhatItKnewOfTheShimsRecordOfItsID(t *testing.T) {
 	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
-	d := supervise.Delivery{ID: "outbox:43", Task: "Review it.", Phase: phase.Reviewing, QueuedAt: at(1), Prompted: true}
-	for _, record := range []supervise.ShimRecord{
-		{Generation: 3, News: []byte(`{"task":"Review it."}`), Known: true},
-		{Generation: 3},
-		{},
-	} {
-		d.ShimRecord = record
-		if err := store.PutDelivery(ctx, c.Token, d); err != nil {
-			t.Fatalf("put the delivery recording %+v: %v", record, err)
-		}
-		if read := onlyClaim(t, store).Pending; read == nil || read.ID != d.ID || !reflect.DeepEqual(read.ShimRecord, record) {
-			t.Fatalf("delivery read back = %+v, want %s recording %+v", read, d.ID, record)
-		}
+	err := store.MarkDeliveryRan(ctx, c.Token, "outbox:7")
+	if !errors.Is(err, supervise.ErrNoSuchDelivery) || errors.Is(err, supervise.ErrOtherDelivery) {
+		t.Fatalf("the mark over a row with no delivery = %v, want supervise.ErrNoSuchDelivery alone", err)
+	}
+	if read := onlyClaim(t, store).Pending; read != nil {
+		t.Fatalf("the mark over a row with no delivery left it holding %+v, want none: the retired task is not written back", read)
 	}
 
-	d.ShimRecord = supervise.ShimRecord{Generation: 3, News: []byte(`{"task":"Review it."}`), Known: true}
-	if err := store.PutDelivery(ctx, c.Token, d); err != nil {
-		t.Fatalf("put the delivery: %v", err)
+	other := supervise.Delivery{ID: "outbox:8", Task: "Review it.", Phase: phase.Reviewing, QueuedAt: at(1), Prompted: true, ConfirmedAt: at(2)}
+	if err := store.PutDelivery(ctx, c.Token, other); err != nil {
+		t.Fatalf("put the other delivery: %v", err)
 	}
-	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update pending_task_deliveries set delivery_id = 'outbox:44' where claim_token = $1`, string(c.Token))
-		return err
-	}); err != nil {
-		t.Fatalf("write another delivery over the row as an older daemon does: %v", err)
+	err = store.MarkDeliveryRan(ctx, c.Token, "outbox:7")
+	if !errors.Is(err, supervise.ErrOtherDelivery) || errors.Is(err, supervise.ErrNoSuchDelivery) {
+		t.Fatalf("the mark over a row holding another delivery = %v, want supervise.ErrOtherDelivery alone", err)
 	}
-	if read := onlyClaim(t, store).Pending; read == nil || read.ID != "outbox:44" || !reflect.DeepEqual(read.ShimRecord, supervise.ShimRecord{}) {
-		t.Fatalf("delivery read back = %+v, want outbox:44 recording no shim record", read)
+	for _, id := range []string{"outbox:7", other.ID} {
+		if !strings.Contains(err.Error(), id) {
+			t.Errorf("the refusal does not name %s: %v", id, err)
+		}
+	}
+	if read := onlyClaim(t, store).Pending; read == nil || read.ID != other.ID || read.Ran || !read.ConfirmedAt.Equal(other.ConfirmedAt) {
+		t.Fatalf("the mark over a row holding another delivery left it holding %+v, want %s as it was confirmed and unmarked", read, other.ID)
+	}
+	if err := store.MarkDeliveryRan(ctx, c.Token, other.ID); err != nil {
+		t.Fatalf("mark the delivery the row holds: %v", err)
+	}
+	if read := onlyClaim(t, store).Pending; read == nil || read.ID != other.ID || !read.Ran {
+		t.Fatalf("the mark of the delivery the row holds left it holding %+v, want %s marked ran", read, other.ID)
 	}
 }
 

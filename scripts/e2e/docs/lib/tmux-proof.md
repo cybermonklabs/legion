@@ -18,7 +18,7 @@ Sourcing it defines functions, sets the rig's variables empty, sources the libra
 It checks and starts nothing until the proof calls `proof_prerequisites` and `proof_rig`.
 The file's header lists the settings the proof makes before it sources it.
 Each proof keeps its own instructions (`write_instructions`), which `proof_rig` calls, and its own checks.
-The daemon's `legion.yaml` (`write_legion_config`: the design gate off, an admission cap of 6) and the pane's agent the endpoint watcher reads (`agent_descendant`) are this file's, since every agent of these proofs is an Oh My Pi pane.
+The daemon's `legion.yaml` (`write_legion_config`: an admission cap of 6) and the pane's agent the endpoint watcher reads (`agent_descendant`) are this file's, since every agent of these proofs is an Oh My Pi pane.
 
 Each item below names a function, then what it does.
 

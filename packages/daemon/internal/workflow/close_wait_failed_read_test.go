@@ -15,11 +15,7 @@ import (
 )
 
 func readTermsAnswer() record.CheckReadAnswer {
-	answer := answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "backlog"}}, noResult("c-after", waitRootMerge))
-	answer.Approval = &record.CheckApproval{Version: 1,
-		Approved: []dispatch.DocumentBlock{{ID: "c-after", Type: "check", Text: "The response holds the result."}},
-		Current:  []dispatch.DocumentBlock{{ID: "c-after", Type: "check", Text: "The response holds the newest result."}}}
-	return answer
+	return answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "backlog"}}, noResult("c-after", waitRootMerge))
 }
 
 func (r *waitRig) failRead() intake.CloseChecksRead {
@@ -33,10 +29,9 @@ func (r *waitRig) failRead() intake.CloseChecksRead {
 
 func keptReadTerms(t *testing.T, got, want record.StoredWait) {
 	t.Helper()
-	if got.Unread != nil || !reflect.DeepEqual(got.Checks, want.Checks) ||
-		!reflect.DeepEqual(got.OpenChildren, want.OpenChildren) || !reflect.DeepEqual(got.Unapproved, want.Unapproved) {
-		t.Fatalf("the shown read terms = checks %+v, children %+v, unapproved %+v, unread %+v; want checks %+v, children %+v, unapproved %+v and no Unread",
-			got.Checks, got.OpenChildren, got.Unapproved, got.Unread, want.Checks, want.OpenChildren, want.Unapproved)
+	if got.Unread != nil || !reflect.DeepEqual(got.Checks, want.Checks) || !reflect.DeepEqual(got.OpenChildren, want.OpenChildren) {
+		t.Fatalf("the shown read terms = checks %+v, children %+v, unread %+v; want checks %+v, children %+v and no Unread",
+			got.Checks, got.OpenChildren, got.Unread, want.Checks, want.OpenChildren)
 	}
 }
 
@@ -49,8 +44,8 @@ func TestOneFailedCloseReadWritesNoVersion(t *testing.T) {
 	rig.read(waitRoot, answer)
 	before := rig.issue(waitRoot).CloseWait
 	counted := rig.stored(waitRoot)
-	if len(counted.Checks) != 1 || len(counted.OpenChildren) != 1 || counted.Unapproved == nil {
-		t.Fatalf("the counted wait = %+v, want a check, an open child and an unapproved set", counted)
+	if len(counted.Checks) != 1 || len(counted.OpenChildren) != 1 {
+		t.Fatalf("the counted wait = %+v, want a check and an open child", counted)
 	}
 	rig.ranOut(waitRoot, "close_wait_publish")
 
@@ -76,8 +71,8 @@ func TestAnOlderFailedCloseReadKeepsTheStoredWait(t *testing.T) {
 	answer := readTermsAnswer()
 	rig.read(waitRoot, answer)
 	counted := rig.stored(waitRoot)
-	if len(counted.Checks) != 1 || len(counted.OpenChildren) != 1 || counted.Unapproved == nil {
-		t.Fatalf("the counted wait = %+v, want a check, an open child and an unapproved set", counted)
+	if len(counted.Checks) != 1 || len(counted.OpenChildren) != 1 {
+		t.Fatalf("the counted wait = %+v, want a check and an open child", counted)
 	}
 	before := rig.issue(waitRoot).CloseWait
 	rig.ranOut(waitRoot, "close_wait_publish")
@@ -109,7 +104,7 @@ func TestAFailedReadAfterAnUnreadOnlyCountedReadWritesNoVersion(t *testing.T) {
 	answer := answerOf(waitRoot, nil, noResult("c-not-yet-placed", headOne))
 	rig.read(waitRoot, answer)
 	counted := rig.stored(waitRoot)
-	if counted.Unread == nil || len(counted.Checks) != 0 || len(counted.OpenChildren) != 0 || counted.Unapproved != nil {
+	if counted.Unread == nil || len(counted.Checks) != 0 || len(counted.OpenChildren) != 0 {
 		t.Fatalf("the counted wait = %+v, want its Unread alone among the read terms", counted)
 	}
 	before := rig.issue(waitRoot).CloseWait
@@ -246,7 +241,7 @@ func TestASecondFailedCloseReadShowsUnreadAndRecoveryKeepsSince(t *testing.T) {
 		t.Fatalf("close_wait_publish rows after the second failure = %d, want one", got)
 	}
 	if stored.Unread == nil || stored.Unread.Cause != readFailedCause(second.Failure) ||
-		len(stored.Checks) != 0 || len(stored.OpenChildren) != 0 || stored.Unapproved != nil {
+		len(stored.Checks) != 0 || len(stored.OpenChildren) != 0 {
 		t.Fatalf("the wait after the second failure = %+v, want Unread with its cause and no shown read terms", stored)
 	}
 	issue := rig.issue(waitRoot)

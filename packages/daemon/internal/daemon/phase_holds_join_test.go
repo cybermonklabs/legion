@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -110,7 +109,6 @@ func TestPhaseHoldsDropsATaskOfAJoinsStepThatReported(t *testing.T) {
 		{"bring back only", record.SuperviseRequest{Op: "start", Role: claim.RoleTester, Phase: phase.Testing, Generation: 2, PlanTask: planwords.DefaultTask}, true},
 		{"reported work", record.SuperviseRequest{Op: "start", Role: claim.RoleTester, Phase: phase.Testing, Generation: 2, PlanTask: planwords.DefaultTask, Task: "Test the change."}, false},
 		{"numbered work", record.SuperviseRequest{Op: "start", Role: claim.RoleTester, Phase: phase.Testing, Generation: 2, PlanTask: planwords.DefaultTask, Entry: 1}, false},
-		{"news", record.SuperviseRequest{Op: "start", Role: claim.RoleTester, Phase: phase.Testing, Generation: 2, PlanTask: planwords.DefaultTask, News: true}, false},
 		{"another generation", record.SuperviseRequest{Op: "start", Role: claim.RoleTester, Phase: phase.Testing, Generation: 1, PlanTask: planwords.DefaultTask}, false},
 	} {
 		t.Run("outbox/"+tc.name, func(t *testing.T) {
@@ -130,7 +128,7 @@ func TestPhaseHoldsDropsATaskOfAJoinsStepThatReported(t *testing.T) {
 	sup.deps.StepStands = holds
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
 		supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		gatedSteps: config.DesignGateOff.Steps(), now: time.Now,
+		now: time.Now,
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + key}, nil
 		}}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}

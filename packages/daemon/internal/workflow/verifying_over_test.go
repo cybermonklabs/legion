@@ -39,7 +39,6 @@ func TestEachRouteIntoVerifyingNamesOneTask(t *testing.T) {
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Implementing, "in_progress")
 		rig.seedChild(waitChild, phase.Merging, "retro")
-		approvedGate(t, rig, waitChild)
 		rig.mergeChild()
 		merging, ok := planOf(t, rig, waitChild, waitGeneration).MergingTask()
 		got := verifyingOverOf(t, rig, waitChild, waitGeneration)

@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -28,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -201,7 +199,6 @@ type lookIDFixture struct {
 	r           *lookIDLive
 	where       string
 	root        string
-	rootGate    record.DesignGate
 	issues      map[string]*lookIDIssue
 	logged      *recordingLog
 	tune        func(*overrides)
@@ -243,33 +240,11 @@ func (r *lookIDLive) fixtureOf(where string, rootChecked bool, tune func(*overri
 	f.cfg.ProductionCheckBound = 336 * time.Hour
 	f.cfg.Linger = 72 * time.Hour
 	f.serveGitHub(&liveGitHub{sha: lookIDHead, also: map[string]any{}})
-	f.rootGate = openSpecGate(f.root, 1)
-	board := httptest.NewServer(lookIDDispatch{liveDispatch: f.board, gate: f.rootGate})
+	board := httptest.NewServer(f.board)
 	r.t.Cleanup(board.Close)
 	f.cfg.DispatchURL = board.URL
 	r.t.Cleanup(f.leaveStreamEmpty)
 	return f
-}
-
-type lookIDDispatch struct {
-	*liveDispatch
-	gate record.DesignGate
-}
-
-func (b lookIDDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if req.Method == http.MethodGet && req.URL.Path == "/api/v1/artifacts/"+b.gate.ArtifactID {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"approval":{"state":"approved","version":%d,"latest_version":%d}}`,
-			*b.gate.ApprovedVersion, b.gate.LatestVersion)
-		return
-	}
-	if req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/api/v1/artifacts/") && strings.HasSuffix(req.URL.Path, "/reviews") {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"code":"`+dispatch.ArtifactNotFound+`","error":"artifact not found"}`)
-		return
-	}
-	b.liveDispatch.ServeHTTP(w, req)
 }
 
 func (f *lookIDFixture) serve(key string, number int, head string) {
@@ -314,10 +289,7 @@ func (f *lookIDFixture) seedRoot() {
 		Title: "the tree the checked child merges in", Phase: phase.Accepting, Generation: 1, Status: "in_progress",
 		DispatchStatus: "in_progress", Rank: "M", LastDispatchSeq: 1, HandedOver: true,
 	})
-	f.write("the root's design gate and its slot", func(tx pgx.Tx) error {
-		if err := f.records.PutGate(context.Background(), tx, f.rootGate); err != nil {
-			return err
-		}
+	f.write("the root's slot", func(tx pgx.Tx) error {
 		return f.admit(context.Background(), tx, f.root)
 	})
 }

@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -167,7 +166,7 @@ func (r *parkOrderRig) boot() {
 		r.t.Fatalf("restore the claims: %v", err)
 	}
 	r.sup = sup
-	r.engine = workflow.New(r.records, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleImplementer},
+	r.engine = workflow.New(r.records, workflow.Config{Project: "legion", ProductionCheckRole: claim.RoleImplementer},
 		quietLogger(), workflowtest.Core)
 	r.runner = &outbox{pool: r.pool, records: r.records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: r.st, tokens: outboxTokens{},
 		stateDir: r.t.TempDir(), handlers: []intake.Handler{r.engine}, log: quietLogger(), now: time.Now,

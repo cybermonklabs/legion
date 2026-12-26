@@ -232,19 +232,12 @@ test.skipIf(skip)(
 
 // If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
-  "addresses the launched roles and gives the design gate only to the root architect",
+  "addresses the launched roles",
   () => {
     const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
-    expect(root).toMatch(
-      /\n\nLegion addressing: your role topic is [^\n]* Design gate steps: [^\n]+\.$/
-    );
-
     const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
-    const childAddressing = child.slice(child.lastIndexOf("\n\nLegion addressing: "));
-    expect(childAddressing).not.toContain("Design gate steps: ");
-
     const reviewer = composeRolePrompt(DAEMON_MODULE, "reviewer", false);
-    for (const prompt of [child, reviewer]) {
+    for (const prompt of [root, child, reviewer]) {
       expect(prompt).toMatch(/\n\nLegion addressing: your role topic is [^\n]*\.$/);
     }
     const repository = `Your issue's repository is ${RIG_WORLD.repository} (default branch ${RIG_WORLD.defaultBranch}); `;

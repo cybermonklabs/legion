@@ -19,7 +19,6 @@ func TestImportedWorkerStartWaitsForTheCurrentTaskRead(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	r.member(reconcileRoot, "", phase.Testing)
-	r.told(reconcileRoot, record.AudienceHolder, 5)
 	steps := r.runningPlan(
 		runningTask{id: "a", steps: "implementer tester", at: 2},
 		runningTask{id: "b", steps: "implementer tester", at: 2},

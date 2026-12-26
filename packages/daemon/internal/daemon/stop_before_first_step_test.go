@@ -54,7 +54,6 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 			ctx := t.Context()
 			pool, cfg, o, rt := startedAgainDaemon(t)
 			cfg.AdmissionCap = 1
-			cfg.Gates = config.Gates{Design: config.DesignGateRootIssues.Steps()}
 			project, err := claim.ProjectToken(cfg.Project)
 			if err != nil {
 				t.Fatal(err)
@@ -99,17 +98,12 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 			}
 			standAtMerge := func(generation uint64) {
 				t.Helper()
-				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					return records.PutGate(ctx, tx, openSpecGate(key, int(generation)))
-				}); err != nil {
-					t.Fatalf("open the spec gate of %s at generation %d: %v", key, generation, err)
-				}
 				if err := store.Transact(pg.InClass(engine.OpenFact(ctx), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 					if err := testpg.TakeExclusive(ctx, tx); err != nil {
 						return err
 					}
 					issue, err := records.Issue(ctx, tx, key)
-					if err != nil {
+					if err != nil || issue.Phase != phase.Admitted {
 						return err
 					}
 					if err := engine.StartFirstPhase(ctx, tx, *issue, nil); err != nil {
@@ -143,18 +137,18 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 			}
 			for generation := uint64(1); generation < tc.generation; generation++ {
 				if generation > 1 {
-					approved := int(generation - 1)
-					if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-						return records.PutGate(ctx, tx, record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "artifact-" + key,
-							LatestVersion: int(generation), ApprovedVersion: &approved})
-					}); err != nil {
-						t.Fatalf("put the design of %s's change %d awaiting approval: %v", key, generation, err)
-					}
+					rival := fmt.Sprintf("%s-%d", cfg.Project, generation+1)
+					seedWorkflowTree(t, cfg.PostgresDSN, project, startedAgainIssue(cfg, rival, rival, phase.Admitted))
 					readmit(generation)
 					given.Generation = generation
 					applyFact(t, pool, "api", fmt.Sprintf("change-plan:%s:%d", key, generation), given, engine)
+					if held := slotHolders(t, pool); !reflect.DeepEqual(held, []string{rival}) {
+						t.Fatalf("the intermediate run's slot holders = %v, want only %s while %s waits before its first step", held, rival, key)
+					}
+					finish(t, pool, records, rival)
+					applyFact(t, pool, "controller", fmt.Sprintf("free-slot:%s:%d", key, generation), intake.ControllerTick{}, engine, admission)
 					if held := slotHolders(t, pool); !reflect.DeepEqual(held, []string{key}) {
-						t.Fatalf("the intermediate run's slot holders = %v, want only %s before its first step", held, key)
+						t.Fatalf("the intermediate run's slot holders = %v, want only %s", held, key)
 					}
 				}
 				if tc.neverMerged {

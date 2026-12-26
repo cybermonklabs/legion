@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -21,9 +20,9 @@ type taskTextAnswer struct {
 	asked []Delivery
 }
 
-func (a *taskTextAnswer) answer(_ context.Context, _ Claim, d Delivery) (string, []byte, error) {
+func (a *taskTextAnswer) answer(_ context.Context, _ Claim, d Delivery) (string, error) {
 	a.asked = append(a.asked, d)
-	return a.task, d.News, nil
+	return a.task, nil
 }
 
 func taskTextHarness(t *testing.T, answer *taskTextAnswer) *harness {
@@ -288,50 +287,5 @@ func TestTheDeliveryOfARelaunchsRecordIsNeverPutToTaskText(t *testing.T) {
 	}
 	if prompts := h.prompts(); len(prompts) == 0 || prompts[len(prompts)-1].DeliveryID != p.ID || len(answer.asked) != 0 {
 		t.Fatalf("the claim was sent %+v and TaskText was asked about %+v, want the relaunch's delivery sent last and no ask", prompts, answer.asked)
-	}
-}
-
-func TestAHeldTaskWithNewsTakesALaterTextOnlyWithItsRender(t *testing.T) {
-	t.Parallel()
-	const later = `{"task":"the start's own text with a later task text"}`
-	for _, tc := range []struct {
-		name  string
-		fails bool
-	}{{"the render answers", false}, {"the render fails", true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newBareHarness(t)
-			h.deps.TaskText = func(_ context.Context, _ Claim, d Delivery) (string, []byte, error) {
-				return d.Task, []byte(later), nil
-			}
-			h.deps.DesignNews = func(_ context.Context, _ Claim, d Delivery) (string, []byte, error) {
-				if tc.fails {
-					return "", nil, errBoom
-				}
-				return "rendered from " + string(d.News), d.News, nil
-			}
-			c := queuedClaim()
-			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
-				t.Fatal(err)
-			}
-			h.start(c)
-			h.reach(StateReady)
-
-			err := h.handle(newsStart("outbox:41", 41))
-			stored, ok := h.store.delivery(testToken)
-			if tc.fails {
-				if !ok || stored.Task != queuedTask || !bytes.Equal(stored.News, []byte(queuedNews)) {
-					t.Fatalf("a failed render (the send answered %v) left the stored delivery %+v (held %t), want the task as the start queued it, with the news its text names",
-						err, stored, ok)
-				}
-				return
-			}
-			want := "rendered from " + later
-			if err != nil || !ok || stored.ID != "outbox:41" || stored.Task != want || !bytes.Equal(stored.News, []byte(later)) {
-				t.Fatalf("the send answered %v and stored %+v (held %t), want outbox:41 holding the render of the later news and that news", err, stored, ok)
-			}
-			if sent := h.wantPrompts(1)[0]; sent.DeliveryID != "outbox:41" || sent.Message != want {
-				t.Fatalf("prompt = %+v, want outbox:41 carrying %q", sent, want)
-			}
-		})
 	}
 }

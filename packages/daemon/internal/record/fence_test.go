@@ -228,9 +228,6 @@ insert into claim_capabilities (claim_token, generation, incarnation, locator, m
 	('claim-a', 1, 'i', '{}', now(), now(), '{}'), ('claim-b', 1, 'i', '{}', now(), now(), '{}');
 insert into issue_holds (issue, held_at) values ('A-1', now()), ('B-1', now());
 insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at) values ('claim-a', 'd-1', 't', now());
-insert into design_news_told (issue, audience, agent) values ('A-1', 'holder', 'agent-a');
-insert into design_news_inherited (issue, audience, agent, claim_token, confirmed_at, carried)
-	values ('A-1', 'holder', 'agent-a', 'claim-a', now(), '{}');
 insert into pull_request_settled_heads (kind, position, head, fence, repo, number)
 	values ('pull_request', 0, 'h', '{}', 'acme/widgets', 1);
 insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('supervise', 'C-1', '{}', 0, now(), '');
@@ -308,7 +305,6 @@ func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 	a, b, none := treelock.ForTrees("A"), treelock.ForTrees("B"), treelock.None()
 	writes := []cascadeWrite{
 		{name: "a claim of A, under A", scope: a, write: `delete from claims where token = 'claim-a'`, refuser: "pending_task_deliveries", passes: true},
-		{name: "an issue of A, its design news two levels down, under A", scope: a, write: `delete from issues where key = 'A-1'`, refuser: "design_news_inherited", passes: true},
 		{name: "a pull request of A, under A", scope: a, write: `delete from pull_requests where number = 1`, refuser: "pull_request_settled_heads", passes: true},
 		{name: "a claim of A, under B", scope: b, write: `delete from claims where token = 'claim-a'`, refuser: "claims"},
 		{name: "an issue of A, under B", scope: b, write: `delete from issues where key = 'A-1'`, refuser: "issues"},

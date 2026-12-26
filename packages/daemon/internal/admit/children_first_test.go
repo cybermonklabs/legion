@@ -40,14 +40,7 @@ func cfTree(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 	t.Helper()
 	seedSlotted(t, pool, cfRoot, "A")
 	seedMirror(t, pool, cfRoot, "in_progress")
-	seedGate(t, pool, record.DesignGate{Issue: cfRoot, ArtifactID: "artifact-1", LatestVersion: 1})
 	return quiet(t, cap)
-}
-
-func openGate(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {
-	t.Helper()
-	applyFact(t, pool, admission, id, intake.DispatchArtifact{Key: cfRoot, ArtifactID: "artifact-1",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
 }
 
 func releaseChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, key, parent string, seq int64) {
@@ -64,7 +57,7 @@ func moveChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, key, 
 
 func childrenFirstNotices(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
 	t.Helper()
-	return gateNotices(t, pool, key, workflow.ChildrenFirstNoticeKind)
+	return noticesOf(t, pool, key, workflow.ChildrenFirstNoticeKind)
 }
 
 func blockedNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) []record.BlockedIssue {
@@ -82,18 +75,18 @@ func blockedNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) []record
 	return blocked
 }
 
-func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
+func TestARootWaitsForTheChildrenItFiledBeforeItsFirstPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 3)
 	seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
 	seedMirrorChild(t, pool, cfSecond, "backlog", cfRoot)
 
-	openGate(t, pool, admission, "gate-approved")
+	tick(t, pool, admission, "first-pass")
 
 	root := issue(t, pool, cfRoot)
 	if root.Phase != phase.Admitted {
-		t.Fatalf("the root at its gate's opening = %s, want it still at admitted while its children are open", root.Phase)
+		t.Fatalf("the root after its first pass = %s, want it still at admitted while its children are open", root.Phase)
 	}
 	assertSlots(t, pool, nil)
 	told := childrenFirstNotices(t, pool, cfRoot)
@@ -167,9 +160,6 @@ func TestOpenChildOnlyReleasesAParentSlotUnderPositionalAdmission(t *testing.T) 
 			pool := migratedPool(t)
 			admission := quiet(t, 2)
 			seedSlotted(t, pool, cfRoot, "A")
-			approved := 1
-			seedGate(t, pool, record.DesignGate{Issue: cfRoot, ArtifactID: "parent-spec", LatestVersion: 1,
-				ApprovedVersion: &approved, EverOpened: true})
 			seedMirrorChild(t, pool, cfFirst, "in_progress", cfRoot)
 			seedFixtureRank(t, pool, admission)
 
@@ -224,7 +214,7 @@ func TestAParentBelowTheRootWaitsForItsOwnChild(t *testing.T) {
 	seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
 	seedMirrorChild(t, pool, grandchild, "backlog", cfFirst)
 
-	openGate(t, pool, admission, "gate-approved")
+	tick(t, pool, admission, "first-pass")
 	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 5)
 
 	if got := issue(t, pool, cfFirst); got.Phase != phase.Admitted {
@@ -257,7 +247,7 @@ func TestAListedChildHoldsItsParentAndAParkedOneDoesNot(t *testing.T) {
 		Project: testProject, Title: parked, Tree: cfRoot, Parent: &parent, Phase: phase.Admitted, Generation: 1,
 		Status: "backlog", DispatchStatus: "backlog", Rank: "E", LastDispatchSeq: 1})
 
-	openGate(t, pool, admission, "gate-approved")
+	tick(t, pool, admission, "first-pass")
 
 	told := childrenFirstNotices(t, pool, cfRoot)
 	if len(told) != 1 {
@@ -283,7 +273,7 @@ func TestAChildBlockedByItsOwnParentIsNamedAsACycle(t *testing.T) {
 	admission := cfTree(t, pool, 3)
 	seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot, cfRoot)
 
-	openGate(t, pool, admission, "gate-approved")
+	tick(t, pool, admission, "first-pass")
 
 	told := childrenFirstNotices(t, pool, cfRoot)
 	if len(told) != 1 {
@@ -308,7 +298,7 @@ func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 	admission := cfTree(t, pool, 3)
 	seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
 
-	openGate(t, pool, admission, "gate-approved")
+	tick(t, pool, admission, "first-pass")
 	for i, id := range []string{"tick-1", "tick-2", "tick-3"} {
 		tick(t, pool, admission, id)
 		if told := childrenFirstNotices(t, pool, cfRoot); len(told) != 1 {
@@ -359,7 +349,6 @@ func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 		cfFirst, int64(handedOver), cfRoot); err != nil {
 		t.Fatalf("hand the sub-parent over as a root of its own: %v", err)
 	}
-	seedGate(t, pool, record.DesignGate{Issue: cfFirst, ArtifactID: "artifact-2", LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true})
 	tick(t, pool, admission, "tick-6")
 	if told := childrenFirstNotices(t, pool, cfFirst); len(told) != 3 {
 		t.Fatalf("the children-first notices of the handed-over sub-parent = %+v, want a third: the run of its own tree is one no architect has been told of", told)

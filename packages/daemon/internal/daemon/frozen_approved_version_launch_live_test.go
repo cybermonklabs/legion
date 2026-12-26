@@ -24,7 +24,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
@@ -60,7 +59,7 @@ func TestFrozenApprovedVersionLostBoundConfirmationCannotDeliverChangedScopeLive
 	}
 	const oldInstructions = "Return the two existing entries."
 	markdown := func(pin int, instructions string) string {
-		return fmt.Sprintf(":::plan_task{#work role=\"implementer\" serves=\"dispatch://%s/spec#b-limit@v%d\"}\n%s\n:::\n",
+		return fmt.Sprintf(":::plan_task{#work role=\"implementer\" merges=\"false\" serves=\"dispatch://%s/spec#b-limit@v%d\"}\n%s\n:::\n",
 			issue.Key, pin, instructions)
 	}
 	plan := r.uploadDocument(issue.Key, "plan.md", markdown(2, oldInstructions))
@@ -132,7 +131,6 @@ func TestFrozenApprovedVersionLostBoundConfirmationCannotDeliverChangedScopeLive
 	defer release()
 	f.proxy.forward(relay.URL)
 
-	r.cfg.Gates.Design = []record.DesignStep{record.DesignStepCriteria}
 	dispatchCallAs(t, r.baseURL, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/gated-steps",
 		map[string]any{"steps": []string{"criteria"}}, nil, asSession)
 	verification := r.uploadDocument(issue.Key, "verification.md",
@@ -291,7 +289,7 @@ func frozenSpecLaunchLive(t *testing.T, requestV3 bool) {
 	}
 	citation := "dispatch://" + issue.Key + "/spec#b-limit@v3"
 	plan := r.uploadDocument(issue.Key, "plan.md", fmt.Sprintf(
-		":::plan_task{#work role=\"implementer\" serves=%q}\nImplement %s.\n:::\n", citation, citation))
+		":::plan_task{#work role=\"implementer\" merges=\"false\" serves=%q}\nImplement %s.\n:::\n", citation, citation))
 	planID := f.ownerPlan("select-authored-citation-before-boot", issue.Key, plan, 1, composedOutsideTask("work"))
 	if selected := f.workflow("selected-before-boot", issue.Key); selected.Plan == nil ||
 		selected.Plan.ID != planID || selected.Plan.Version != 1 || len(selected.Attempts) != 0 {
@@ -300,7 +298,6 @@ func frozenSpecLaunchLive(t *testing.T, requestV3 bool) {
 
 	// The issue-level scheduler reads the approved Verification requirement.
 	// The task take independently reads U's published Spec hold.
-	r.cfg.Gates.Design = []record.DesignStep{record.DesignStepCriteria}
 	dispatchCallAs(t, r.baseURL, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/gated-steps",
 		map[string]any{"steps": []string{"criteria"}}, nil, asSession)
 	verification := r.uploadDocument(issue.Key, "verification.md",
@@ -317,7 +314,11 @@ func frozenSpecLaunchLive(t *testing.T, requestV3 bool) {
 	requireSpecHold := func() {
 		t.Helper()
 		var listed struct {
-			DesignGates []dispatch.DesignGateDocument `json:"design_gates"`
+			DesignGates []struct {
+				Step       string `json:"step"`
+				ArtifactID string `json:"artifact_id"`
+				Holds      *bool  `json:"holds"`
+			} `json:"design_gates"`
 		}
 		dispatchCallAs(t, r.baseURL, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, &listed, asPerson)
 		if len(listed.DesignGates) != 1 || listed.DesignGates[0].Step != "spec" ||
@@ -337,7 +338,7 @@ func frozenSpecLaunchLive(t *testing.T, requestV3 bool) {
 	answer := f.call("readiness-with-spec-v3-unapproved", http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, http.StatusOK)
 	var current dispatch.WorkflowSnapshot
 	if err := json.Unmarshal(answer, &current); err != nil || current.Plan == nil || current.Plan.ID != planID ||
-		!current.Approval.Required || !current.Approval.Approved || len(current.Approval.Cited) != 1 ||
+		current.Approval == nil || !current.Approval.Required || !current.Approval.Approved || len(current.Approval.Cited) != 1 ||
 		current.Approval.Cited[0].ArtifactID != verification || current.Approval.Cited[0].Version != 1 {
 		t.Fatalf("expected the selected owner plan and approved project Verification input: %s (%v)", answer, err)
 	}

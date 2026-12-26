@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -122,7 +121,6 @@ func TestTheHeldTaskOfARootAHandOverCarriedInKeepsItsPhaseWhenADecisionLeaves(t 
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	const key = "LEGION-312"
-	steps := config.DesignGateRootIssues.Steps()
 	putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: heldTaskProject, Tree: key, Title: "Carried", Phase: phase.Implementing,
 		Generation: 2, Status: "in_progress", Rank: "A", LastDispatchSeq: 1})
@@ -148,9 +146,8 @@ func TestTheHeldTaskOfARootAHandOverCarriedInKeepsItsPhaseWhenADecisionLeaves(t 
 		key, kept.Ref, string(kept.Decision), kept.Actor, kept.At, string(token), replaced.Ref, at.Add(time.Hour)); err != nil {
 		t.Fatalf("keep the decisions of %s, the first held by the architect's task: %v", key, err)
 	}
-	decided, _ := workflow.KeptDecisionsTask(workflow.KeptGates{}, steps, key, named)
-	derived := workflow.ArchitectStartTask(workflow.ArchitectStart{Root: *root, Carried: true, Gate: record.TreeGate{Steps: steps},
-		Decided: decided})
+	decided := workflow.KeptDecisionsTask(key, named)
+	derived := workflow.ArchitectStartTask(workflow.ArchitectStart{Root: *root, Carried: true, Decided: decided})
 	if !strings.Contains(derived, workflow.ArchitectCarriedPhaseLabel) {
 		t.Fatalf("the derived task = %q, want the carried shape: the case's premise", derived)
 	}
@@ -161,20 +158,19 @@ func TestTheHeldTaskOfARootAHandOverCarriedInKeepsItsPhaseWhenADecisionLeaves(t 
 		t.Fatalf("encode what the held task names: %v", err)
 	}
 
-	w := &workflowRuntime{pool: pool, records: records, gatedSteps: steps}
+	w := &workflowRuntime{pool: pool, records: records}
 	narrow := func(entry int64) string {
 		t.Helper()
-		task, _, _, err := w.rootTask(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key, Role: claim.RoleArchitect},
+		task, _, err := w.rootTask(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key, Role: claim.RoleArchitect},
 			supervise.Delivery{ID: "outbox:7", Task: held, Kept: encoded, Entry: entry})
 		if err != nil {
 			t.Fatalf("narrow the held task of %s at entry %d: %v", key, entry, err)
 		}
 		return task
 	}
-	stays, _ := workflow.KeptDecisionsTask(workflow.KeptGates{}, steps, key, record.KeptDecisions{Decisions: []record.DecisionMark{kept}})
+	stays := workflow.KeptDecisionsTask(key, record.KeptDecisions{Decisions: []record.DecisionMark{kept}})
 	task := narrow(1)
-	want := workflow.ArchitectStartTask(workflow.ArchitectStart{Root: *root, Carried: true, Gate: record.TreeGate{Steps: steps},
-		Decided: stays})
+	want := workflow.ArchitectStartTask(workflow.ArchitectStart{Root: *root, Carried: true, Decided: stays})
 	if task != want {
 		t.Fatalf("the narrowed task of the carried root = %q, want %q: the take-the-phase-up instruction, naming the one decision the task still holds", task, want)
 	}
@@ -183,59 +179,6 @@ func TestTheHeldTaskOfARootAHandOverCarriedInKeepsItsPhaseWhenADecisionLeaves(t 
 	}
 	if task := narrow(0); task != stays {
 		t.Fatalf("the narrowed task of a held task of no entry = %q, want the decisions' own text %q", task, stays)
-	}
-}
-
-func TestTheHeldTaskOfAnEarlierReleaseNamesNoApprovalOfTheDecisionsStepWhenItIsNarrowed(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	const key = "LEGION-313"
-	steps := config.DesignGateRootIssues.Steps()
-	putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: heldTaskProject, Tree: key, Title: "Kept of an earlier release",
-		Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "A", LastDispatchSeq: 1})
-
-	token := mustClaimToken(t, key, claim.RoleArchitect)
-	at := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
-	kept := record.DecisionMark{Issue: key, Ref: "dispatch://" + key + "/ask/ask-0001", Decision: record.DecisionAskAnswered,
-		Actor: "user:alice", At: at}
-	replaced := record.DecisionMark{Issue: key, Ref: "dispatch://" + key + "/ask/ask-0002", Decision: record.DecisionAskAnswered,
-		Actor: "user:alice", At: at.Add(time.Minute)}
-	const earlierStep = record.DesignStep("decisions")
-	if earlierStep.Valid() {
-		t.Fatalf("the step %q is one this release records: the case's premise", earlierStep)
-	}
-	named := record.KeptDecisions{Decisions: []record.DecisionMark{kept, replaced},
-		KeptApproval: record.KeptApproval{Step: earlierStep, Approved: 3, Latest: 5}}
-	if _, err := pool.Exec(ctx, `insert into parked_decisions (issue, ref, decision, actor, at, held_by_claim, held_by_delivery)
-		values ($1, $2, $3, $4, $5, $6, 'outbox:9'), ($1, $7, $3, $4, $8, null, null)`,
-		key, kept.Ref, string(kept.Decision), kept.Actor, kept.At, string(token), replaced.Ref, at.Add(time.Hour)); err != nil {
-		t.Fatalf("keep the decisions of %s, the first held by the architect's task: %v", key, err)
-	}
-	encoded, err := json.Marshal(named)
-	if err != nil {
-		t.Fatalf("encode what the held task names: %v", err)
-	}
-
-	w := &workflowRuntime{pool: pool, records: records, gatedSteps: steps}
-	task, rewritten, _, err := w.rootTask(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key, Role: claim.RoleArchitect},
-		supervise.Delivery{ID: "outbox:9", Task: "The task an earlier release wrote.", Kept: encoded})
-	if err != nil {
-		t.Fatalf("narrow the held task of %s: %v", key, err)
-	}
-	want, _ := workflow.KeptDecisionsTask(workflow.KeptGates{}, steps, key, record.KeptDecisions{Decisions: []record.DecisionMark{kept}})
-	if task != want {
-		t.Fatalf("the narrowed task = %q, want %q: the one decision the task still holds, and no approval of the step %q",
-			task, want, earlierStep)
-	}
-	var holds record.KeptDecisions
-	if err := json.Unmarshal(rewritten, &holds); err != nil {
-		t.Fatalf("decode what the narrowed delivery holds: %v (%s)", err, rewritten)
-	}
-	if holds.KeptApproval != (record.KeptApproval{}) || len(holds.Decisions) != 1 || holds.Decisions[0].Ref != kept.Ref {
-		t.Fatalf("the narrowed delivery holds %+v, want the one decision %s and no approval", holds, kept.Ref)
 	}
 }
 
@@ -264,7 +207,7 @@ func newHeldTaskRig(t *testing.T, options ...heldTaskOption) *heldTaskRig {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: heldTaskProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: heldTaskProject, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	trees := outboxTreeStore(t, pool, heldTaskRoot)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = keptClaimStore{Store: trees}
@@ -354,7 +297,7 @@ func (r *heldTaskRig) decide(issue string) string {
 		}
 		outcome, err = record.RelayParkedDecision(r.ctx, tx, r.records, issue, *stored, true,
 			record.ParkedDecision{Ref: ref, Decision: record.DecisionAskAnswered,
-				Actor: "user:alice", At: r.at}, record.Notice{}, nil)
+				Actor: "user:alice", At: r.at}, record.Notice{})
 		return err
 	}); err != nil {
 		r.t.Fatalf("keep the decision %s: %v", ref, err)

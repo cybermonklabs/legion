@@ -32,7 +32,7 @@ func TestTheMembersOfARootWhoseRequestWaitsForItsMergeReadNameThatRead(t *testin
 				t.Fatalf("%s after its request = phase %s, status %s, merge read waits %t, lingers %t; want it at done with the status todo, "+
 					"its request waiting for its merge read under its linger: the fixture's premise", rmRoot, root.Phase, root.Status, root.MergeReadWaits, root.Lingers())
 			}
-			if line := waitingLine(t, pool, testProject, nil); slices.Contains(line, rmRoot) {
+			if line := waitingLine(t, pool, testProject); slices.Contains(line, rmRoot) {
 				t.Fatalf("the waiting line while %s's request waits for its merge read = %v, want it in no line", rmRoot, line)
 			}
 			held := heldRowsOf(t, pool, admission)
@@ -45,14 +45,14 @@ func TestTheMembersOfARootWhoseRequestWaitsForItsMergeReadNameThatRead(t *testin
 
 			applyFact(t, pool, admission, "root-merge-read", intake.MergeRead{Issue: rmRoot, Generation: root.Generation,
 				Merge: record.Merge{Number: 31, Head: "head-31", SHA: "merge-31", Base: "main", Repo: "acme/widgets", MergedAt: fixedNow.Add(-time.Hour)}})
-			if got := issue(t, pool, rmRoot); got.Phase != phase.Admitted || got.MergeReadWaits || !slices.Contains(waitingLine(t, pool, testProject, nil), rmRoot) {
+			if got := issue(t, pool, rmRoot); got.Phase != phase.Admitted || got.MergeReadWaits || !slices.Contains(waitingLine(t, pool, testProject), rmRoot) {
 				t.Fatalf("%s after the read's answer = phase %s, merge read waits %t, in line %v; want its next change at admitted waiting in the line",
-					rmRoot, got.Phase, got.MergeReadWaits, waitingLine(t, pool, testProject, nil))
+					rmRoot, got.Phase, got.MergeReadWaits, waitingLine(t, pool, testProject))
 			}
 			held = heldRowsOf(t, pool, admission)
 			for _, key := range heldMembers {
-				if got := held[key]; got.Reason != record.HeldDesignGate || !slices.Equal(got.HeldBy, []string{rmRoot}) {
-					t.Errorf("once the read's answer placed %s, the held row of %s = %+v, want design_gate held by %s, the gate that holds it now; held = %+v",
+				if got := held[key]; got.Reason != record.HeldTreeClosed || !slices.Equal(got.HeldBy, []string{rmRoot}) {
+					t.Errorf("once the read's answer placed %s, the held row of %s = %+v, want tree_closed held by %s, the queued root that holds it now; held = %+v",
 						rmRoot, key, got, rmRoot, held)
 				}
 			}

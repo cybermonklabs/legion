@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -49,7 +48,7 @@ func resumeAnsweredRoot(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 		t.Fatalf("%s holds no wait to resume from", root.Key)
 	}
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return testEngine(config.DesignGateRootIssues, nil).ResumeAwaitedRoot(ctx, tx, root, *root.Awaiting)
+		return testEngine(nil).ResumeAwaitedRoot(ctx, tx, root, *root.Awaiting)
 	}); err != nil {
 		t.Fatalf("resume the answered root %s: %v", root.Key, err)
 	}
@@ -84,7 +83,7 @@ func renderedResume(t *testing.T, pool *pgxpool.Pool, key string, waiting record
 	var task string
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		task, err = ResumeAwaitedRootTask(context.Background(), tx, record.NewStore(), key, waiting, config.DesignGateRootIssues.Steps())
+		task, err = ResumeAwaitedRootTask(context.Background(), tx, record.NewStore(), key, waiting)
 		return err
 	})
 	return task

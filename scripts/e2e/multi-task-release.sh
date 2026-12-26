@@ -108,7 +108,7 @@ Its one repository is \`$repo\`, whose default branch is \`main\`.
 Work as your role says, with these facts of this deployment:
 
 - A person wrote each issue's spec and approved it as it stands.
-  An architect registers the gate on the issue's primary document unchanged, and writes no spec of its own.
+  An architect writes no spec of its own.
 
 - Each issue's spec gives its plan as \`plan_task\` blocks in a fenced block.
   A root's architect registers its own issue's plan.

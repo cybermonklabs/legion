@@ -56,7 +56,6 @@ func verifyingState() State {
 					Defects: []CloseWaitDefectView{{ID: "3", Kind: "defect", Role: "merger", Text: "the retry never stops",
 						Head: "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d90", Check: "c-after", Since: at}},
 					NextChanges: 1,
-					Unapproved:  &CloseWaitUnapprovedView{Checks: []string{"c-old"}, Since: at},
 					Unread:      &CloseWaitUnreadView{Cause: "no read of the checks since the merge", Since: merged},
 				},
 			},

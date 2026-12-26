@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -60,7 +59,7 @@ func TestMemoryGuardAKillIsToldToTheReportingRoleAlone(t *testing.T) {
 
 	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "launcher", "memory-guard-kill:guard-7f3a:3", intake.MemoryGuardKill{
 		Issue: "LEGION-209", Token: token, PodUID: "pod-209", Report: report,
-	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	}, testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the kill: %v", err)
 	}
 
@@ -81,7 +80,7 @@ func TestAKernelKillTellsItsRoleTheKernelStoppedItsProcess(t *testing.T) {
 
 	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "launcher", "memory-guard-kill:guard-7f3a:3", intake.MemoryGuardKill{
 		Issue: "LEGION-209", Token: token, PodUID: "pod-209", Report: report,
-	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	}, testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the kill: %v", err)
 	}
 
@@ -102,7 +101,7 @@ func TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped(t *testin
 
 	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "launcher", "memory-guard-kill:guard-7f3a:3", intake.MemoryGuardKill{
 		Issue: "LEGION-209", Token: token, PodUID: "pod-209", Report: report,
-	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	}, testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the kill: %v", err)
 	}
 
@@ -117,7 +116,7 @@ func TestAGuardAgentKillTellsItsRoleTheGuardStoppedItsAgent(t *testing.T) {
 	pool := migratedPool(t)
 	seedTestingIssue(t, pool, "LEGION-209")
 	token := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleTester))
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	agentKill := func(sequence uint64, pid int, size, reading uint64) shimwire.LauncherMemoryKill {
 		return shimwire.LauncherMemoryKill{Guard: "guard-9a1b", Sequence: sequence, PID: pid, Executable: "omp",
 			SizeBytes: size, ReadingBytes: reading, CounterBytes: 7 << 30, LimitBytes: 8 << 30,
@@ -166,7 +165,7 @@ func TestMemoryGuardAKillOfAnIssueTheDaemonDoesNotRecordIsLoggedAndDropped(t *te
 	t.Parallel()
 	pool := migratedPool(t)
 	var logs bytes.Buffer
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
+	engine := testEngine(slog.New(slog.NewTextHandler(&logs, nil)))
 
 	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "launcher", "memory-guard-kill:guard-7f3a:3", intake.MemoryGuardKill{
 		Issue: "LEGION-404", Token: claim.Token(treeRoleToken(t, "LEGION-404", claim.RoleTester)), PodUID: "pod-404", Report: memoryGuardKillReport(),
@@ -195,7 +194,7 @@ func applyControllerKill(t *testing.T, pool *pgxpool.Pool, engine *Engine, token
 func TestMemoryGuardAControllerKillIsOneControllerNoticeUnderTheProjectKey(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	token := claim.ControllerToken("legion")
 	first := memoryGuardKillReport()
 
@@ -232,7 +231,7 @@ func TestMemoryGuardAControllerKillOfATokenThatIsNotTheControllersIsLoggedAndDro
 	t.Parallel()
 	pool := migratedPool(t)
 	var logs bytes.Buffer
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
+	engine := testEngine(slog.New(slog.NewTextHandler(&logs, nil)))
 	report := memoryGuardKillReport()
 	for i, token := range []claim.Token{claim.ControllerToken("other"), claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleTester))} {
 		report.Sequence = uint64(i + 1)
@@ -255,7 +254,7 @@ func TestAKernelKillInTheControllersPodTellsTheControllerTheKernelStoppedIt(t *t
 	t.Parallel()
 	pool := migratedPool(t)
 	var logs bytes.Buffer
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
+	engine := testEngine(slog.New(slog.NewTextHandler(&logs, nil)))
 	token := claim.ControllerToken("legion")
 	const kernelLead = "The pod's kernel stopped one of your processes because the pod ran out of memory: "
 	const runAgain = "Do not run the same program again unchanged: bound its output (a page, a limit, a stream), " +

@@ -16,7 +16,7 @@ func TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson(t *testing.T
 	t.Parallel()
 	lastTurnEnd := fixedNow.Add(-2 * time.Hour)
 	turnStarts := map[string]time.Time{"ACME-2": fixedNow.Add(-40 * time.Minute), "ACME-3": fixedNow.Add(-25 * time.Minute)}
-	askSince, gateSince := fixedNow.Add(-6*time.Hour), fixedNow.Add(-2*time.Hour)
+	askSince, laterAskSince := fixedNow.Add(-6*time.Hour), fixedNow.Add(-2*time.Hour)
 	rule := record.MainRule
 	t.Run(rule.Name, func(t *testing.T) {
 		pool := migratedPool(t)
@@ -32,7 +32,6 @@ func TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson(t *testing.T
 		}
 
 		acmeRoot(t, pool, "ACME-1", phase.Implementing, "in_progress", "a", nil, nil)
-		approvedGate(t, pool, "ACME-1")
 		takeSlotAt(t, pool, "ACME-1", fixedNow.Add(-329*time.Hour))
 		putClaim("ACME-1", supervise.StateIdle, lastTurnEnd.Add(-7*time.Second), lastTurnEnd)
 		parent := "ACME-1"
@@ -50,10 +49,9 @@ func TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson(t *testing.T
 		})
 		takeSlotAt(t, pool, "ACME-5", askSince.Add(-time.Hour))
 		acmeRoot(t, pool, "ACME-6", phase.AwaitingPerson, "in_progress", "c", nil, func(root *record.Issue) {
-			root.Awaiting = &record.Awaiting{GateVersion: 1, Artifact: "spec-ACME-6", Since: record.EventMark{Seq: 5, At: gateSince}}
+			root.Awaiting = &record.Awaiting{Ask: "ask-ACME-6", Since: record.EventMark{Seq: 5, At: laterAskSince}}
 		})
-		seedGate(t, pool, record.DesignGate{Issue: "ACME-6", ArtifactID: "spec-ACME-6", LatestVersion: 1})
-		takeSlotAt(t, pool, "ACME-6", gateSince.Add(-time.Hour))
+		takeSlotAt(t, pool, "ACME-6", laterAskSince.Add(-time.Hour))
 
 		tickThrough(t, pool, ruledAdmission(t, 5, rule, silent()), "tick")
 

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -32,13 +31,12 @@ import (
 
 const releaseRoot = "LEGION-208"
 
-func releaseHarness(t *testing.T, open bool) (*harness, *statusRecorder) {
+func releaseHarness(t *testing.T) (*harness, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)
 	records := record.NewStore()
 	statuses := &statusRecorder{}
 	h.serveWith(Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken,
 		Controller:    h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
@@ -46,17 +44,9 @@ func releaseHarness(t *testing.T, open bool) (*harness, *statusRecorder) {
 	})
 	h.recordIssue(record.Issue{Key: releaseRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: releaseRoot,
 		Project: testDispatchProject, Title: releaseRoot, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true})
-	gate := record.DesignGate{Issue: releaseRoot, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1}
-	if open {
-		approved := 1
-		gate.ApprovedVersion = &approved
-	}
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: releaseRoot, Index: 0,
-			AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)}); err != nil {
-			return err
-		}
-		return records.PutGate(context.Background(), tx, gate)
+		return records.PutSlot(context.Background(), tx, record.Slot{Issue: releaseRoot, Index: 0,
+			AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
 	}); err != nil {
 		t.Fatalf("seed the live tree: %v", err)
 	}
@@ -70,7 +60,7 @@ func releaseHarness(t *testing.T, open bool) (*harness, *statusRecorder) {
 func releaseHandlers() []intake.Handler {
 	records := record.NewStore()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories}, log, workflowtest.Core)
 	return []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admit.New(records, engine, 8, testDispatchProject, log)}
 }
 
@@ -149,7 +139,7 @@ func releaseWave(t *testing.T, h *harness, architect liveClaim, issues ...string
 
 func TestWaveReleaseListsBlockersAndTheFreeChildStartsAfterItsRankRead(t *testing.T) {
 	t.Parallel()
-	h, statuses := releaseHarness(t, true)
+	h, statuses := releaseHarness(t)
 	held, free, waiting := "LEGION-209", "LEGION-210", "LEGION-211"
 	statuses.issues[held] = todoChild(held, "LEGION-300")
 	statuses.issues[free] = todoChild(free)
@@ -178,7 +168,7 @@ func TestWaveReleaseListsBlockersAndTheFreeChildStartsAfterItsRankRead(t *testin
 
 func TestWaveReleaseHoldsAChildOnABlockerTheDaemonHasNeverObserved(t *testing.T) {
 	t.Parallel()
-	h, statuses := releaseHarness(t, true)
+	h, statuses := releaseHarness(t)
 	child := "LEGION-209"
 	statuses.issues[child] = todoChild(child, "LEGION-400")
 	architect := newLiveClaim(t, h, releaseRoot, claim.RoleArchitect)
@@ -197,33 +187,9 @@ func TestWaveReleaseHoldsAChildOnABlockerTheDaemonHasNeverObserved(t *testing.T)
 	}
 }
 
-func TestWaveReleaseUnderAClosedDesignGateHoldsNoChild(t *testing.T) {
-	t.Parallel()
-	h, statuses := releaseHarness(t, false)
-	first, second := "LEGION-209", "LEGION-210"
-	statuses.issues[first] = todoChild(first)
-	statuses.issues[second] = todoChild(second)
-	architect := newLiveClaim(t, h, releaseRoot, claim.RoleArchitect)
-
-	response, body := releaseWave(t, h, architect, first, second)
-
-	want := WaveReleaseResponse{Released: []string{first, second}, Started: []string{}, Held: []HeldChild{}}
-	if !reflect.DeepEqual(response, want) {
-		t.Fatalf("release answered %#v, want %#v", response, want)
-	}
-	if !strings.Contains(body, `"started":[]`) || !strings.Contains(body, `"held":[]`) {
-		t.Fatalf("release body = %s, want empty started and held arrays rather than null", body)
-	}
-	for _, key := range []string{first, second} {
-		if recorded := recordedChild(t, h, key); recorded == nil || recorded.Phase != phase.Admitted {
-			t.Fatalf("the record of %s = %#v, want it admitted behind the closed gate", key, recorded)
-		}
-	}
-}
-
 func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
 	t.Parallel()
-	h, statuses := releaseHarness(t, true)
+	h, statuses := releaseHarness(t)
 	blocked, free := "LEGION-209", "LEGION-210"
 	statuses.issues[blocked] = backlogChild(blocked, "LEGION-300")
 	statuses.issues[free] = backlogChild(free)
@@ -286,7 +252,7 @@ func TestWaveReleaseReentersAParkedChildFromItsOwnWrite(t *testing.T) {
 		{name: "waiting on nothing", phase: phase.Planning, status: "in_progress", held: []HeldChild{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, statuses := releaseHarness(t, true)
+			h, statuses := releaseHarness(t)
 			child, parent := "LEGION-210", releaseRoot
 			h.recordIssue(record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: releaseRoot, Parent: &parent,
 				Project: testDispatchProject, Title: child, Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", LastDispatchSeq: 7})
@@ -344,7 +310,7 @@ func TestStartedByReleaseIsAFirstPhaseTheReleaseBegan(t *testing.T) {
 
 func TestWaveReleaseRecordsAChildWhoseDispatchDetailReadFails(t *testing.T) {
 	t.Parallel()
-	h, statuses := releaseHarness(t, true)
+	h, statuses := releaseHarness(t)
 	alreadyTodo, unreleased := "LEGION-209", "LEGION-210"
 	statuses.issues[alreadyTodo] = todoChild(alreadyTodo)
 	triage := todoChild(unreleased)
@@ -375,7 +341,7 @@ func TestWaveReleaseRecordsAChildWhoseDispatchDetailReadFails(t *testing.T) {
 
 func TestWaveReleaseNamesAFailedReadTheListingDoesNotCover(t *testing.T) {
 	t.Parallel()
-	h, statuses := releaseHarness(t, true)
+	h, statuses := releaseHarness(t)
 	child := "LEGION-209"
 	statuses.issues[child] = todoChild(child)
 	statuses.readFails = map[string]error{child: errors.New("detail read timed out")}
@@ -396,11 +362,10 @@ func TestWaveReleaseNamesAFailedReadTheListingDoesNotCover(t *testing.T) {
 
 func TestWaveReleaseStandsWhenTheRecordDoesNotTakeALandedWrite(t *testing.T) {
 	t.Parallel()
-	h, statuses := releaseHarness(t, true)
+	h, statuses := releaseHarness(t)
 	child := "LEGION-209"
 	statuses.issues[child] = backlogChild(child)
 	h.serveWith(Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
 		Handlers: releaseHandlers(), Dispatch: statuses,
@@ -426,7 +391,7 @@ func TestWaveReleaseStandsWhenTheRecordDoesNotTakeALandedWrite(t *testing.T) {
 
 func TestWaveReleaseWritesAndRecordsTheWaveBeforeAStuckTodoChildAnswers(t *testing.T) {
 	t.Parallel()
-	h, statuses := releaseHarness(t, true)
+	h, statuses := releaseHarness(t)
 	stuck, unrecordedParent, free := "LEGION-209", "LEGION-299", "LEGION-210"
 	parent := releaseRoot
 	statuses.issues[unrecordedParent] = dispatch.Issue{Key: unrecordedParent, ResolvedRepo: "acme/widgets", Title: unrecordedParent, Status: "triage", Parent: &parent, LastSeq: 3}
@@ -452,7 +417,7 @@ func TestWaveReleaseWritesAndRecordsTheWaveBeforeAStuckTodoChildAnswers(t *testi
 
 func TestWaveReleaseWritesNoChildUnderATodoChildItCannotRecord(t *testing.T) {
 	t.Parallel()
-	h, statuses := releaseHarness(t, true)
+	h, statuses := releaseHarness(t)
 	stuck, unrecordedParent, under := "LEGION-209", "LEGION-299", "LEGION-210"
 	parent := releaseRoot
 	statuses.issues[unrecordedParent] = dispatch.Issue{Key: unrecordedParent, ResolvedRepo: "acme/widgets", Title: unrecordedParent, Status: "triage", Parent: &parent, LastSeq: 3}
@@ -475,7 +440,7 @@ func TestWaveReleaseWritesNoChildUnderATodoChildItCannotRecord(t *testing.T) {
 
 func TestWaveReleaseRecordsWrittenDescendantsOfATodoChildOfTheWave(t *testing.T) {
 	t.Parallel()
-	h, statuses := releaseHarness(t, true)
+	h, statuses := releaseHarness(t)
 	top, middle, bottom := "LEGION-209", "LEGION-210", "LEGION-211"
 	statuses.issues[top] = todoChild(top)
 	middleChild := backlogChild(middle)
@@ -508,7 +473,7 @@ func labelledChild(key, parent, status string) dispatch.Issue {
 
 func TestWaveReleaseRecordsALabelledChildUnderAnUnrecordedTodoChildInItsTree(t *testing.T) {
 	t.Parallel()
-	h, statuses := releaseHarness(t, true)
+	h, statuses := releaseHarness(t)
 	parent, labelled := "LEGION-209", "LEGION-210"
 	statuses.issues[parent] = todoChild(parent)
 	statuses.issues[labelled] = labelledChild(labelled, parent, "backlog")
@@ -530,7 +495,7 @@ func TestWaveReleaseRecordsALabelledChildUnderAnUnrecordedTodoChildInItsTree(t *
 
 func TestWaveReleaseRecordsATodoChildUnderAWrittenChildOfTheWaveInItsTree(t *testing.T) {
 	t.Parallel()
-	h, statuses := releaseHarness(t, true)
+	h, statuses := releaseHarness(t)
 	top, middle, bottom := "LEGION-209", "LEGION-210", "LEGION-211"
 	statuses.issues[top] = todoChild(top)
 	written := backlogChild(middle)
@@ -581,7 +546,7 @@ func assertWaveStartsChildrenFirst(t *testing.T, h *harness, leafToTop ...string
 
 func TestWaveReleaseNamingAChildTwiceKeepsItAheadOfItsChild(t *testing.T) {
 	t.Parallel()
-	h, statuses := releaseHarness(t, true)
+	h, statuses := releaseHarness(t)
 	top, middle, bottom := "LEGION-209", "LEGION-210", "LEGION-211"
 	statuses.issues[top] = todoChild(top)
 	written := backlogChild(middle)
@@ -607,7 +572,7 @@ func TestWaveReleaseNamingAChildTwiceKeepsItAheadOfItsChild(t *testing.T) {
 
 func TestWaveReleaseDoesNotRecordAChildFromAWriteALaterEventOvertook(t *testing.T) {
 	t.Parallel()
-	h, statuses := releaseHarness(t, true)
+	h, statuses := releaseHarness(t)
 	child := "LEGION-209"
 	statuses.issues[child] = backlogChild(child)
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -630,7 +595,7 @@ func TestWaveReleaseDoesNotRecordAChildFromAWriteALaterEventOvertook(t *testing.
 
 func TestWaveReleaseRetryRecordsATodoChildOnceItsParentIsRecorded(t *testing.T) {
 	t.Parallel()
-	h, statuses := releaseHarness(t, true)
+	h, statuses := releaseHarness(t)
 	child, parentKey, root := "LEGION-210", "LEGION-209", releaseRoot
 	statuses.issues[parentKey] = dispatch.Issue{Key: parentKey, ResolvedRepo: "acme/widgets", Title: parentKey, Status: "triage", Parent: &root, LastSeq: 2}
 	todo := todoChild(child)

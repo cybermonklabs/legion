@@ -136,7 +136,7 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 					{Issue: "ACME-8", Kind: record.LineQueuedRoot.String(), Place: 4, Reason: record.PassedHeldKey},
 				}}},
 		},
-		{name: "a pass that passes over a root the operator holds and roots whose cleanup is reserved", cap: 1,
+		{name: "a pass that passes over a root the operator holds and roots whose cleanup is reserved", cap: 2,
 			seed: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				acmeQueuedRoot(t, pool, "ACME-12", "a")
 				acmeQueuedRoot(t, pool, "ACME-13", "b")
@@ -165,7 +165,7 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 					}
 				})
 			},
-			want: []passRecord{{Slots: 1, Cap: 1,
+			want: []passRecord{{Slots: 1, Cap: 2,
 				Given: []record.SlotGiven{{Issue: "ACME-14", Kind: record.LineQueuedRoot.String()}},
 				Passed: []record.SlotPassed{
 					{Issue: "ACME-12", Kind: record.LineQueuedRoot.String(), Place: 1, Reason: record.SlotPassedReason("operator_tree")},
@@ -251,7 +251,7 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 		})
 		want := passRecord{Slots: 1, Cap: 1, Given: []record.SlotGiven{{Issue: key(0), Kind: record.LineQueuedRoot.String()}}}
 		for i := 1; i < candidates; i++ {
-			want.Passed = append(want.Passed, record.SlotPassed{Issue: key(i), Kind: record.LineQueuedRoot.String(), Place: i + 1,
+			want.Passed = append(want.Passed, record.SlotPassed{Issue: key(i), Kind: record.LineQueuedRoot.String(), Place: i,
 				Reason: record.PassedCap})
 		}
 

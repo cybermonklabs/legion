@@ -12,12 +12,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -100,7 +98,7 @@ func servingDispatch(t *testing.T, body []byte) *dispatch.HTTPClient {
 
 func shapeAdmission(t *testing.T, cap int) *Admission {
 	t.Helper()
-	return newAdmissionForProject(t, shapeProject, cap, config.DesignGate("").Steps(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return newAdmissionForProject(t, shapeProject, cap, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
 func shapeRoot(t *testing.T, pool *pgxpool.Pool, root string, priority record.Priority) {
@@ -109,8 +107,6 @@ func shapeRoot(t *testing.T, pool *pgxpool.Pool, root string, priority record.Pr
 		Title: root, Tree: root, Phase: phase.Accepting, Generation: 1, Status: "needs_review", DispatchStatus: "needs_review", Rank: "B",
 		HandedOver: true, Priority: priority})
 	seedLifecycleForProject(t, pool, shapeProject, root)
-	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-" + root, LatestVersion: 1, ApprovedVersion: new(1),
-		ApprovedMark: record.EventMark{Seq: 4, At: fixedNow.Add(-time.Hour)}})
 }
 
 func shapeMember(t *testing.T, pool *pgxpool.Pool, root, key, status string, seq int64, own record.Priority, resolved record.Resolved) {

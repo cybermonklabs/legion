@@ -23,7 +23,6 @@ func closedChild(t *testing.T, rig *waitRig, merged bool) {
 	t.Helper()
 	rig.seedRoot(phase.Implementing, "in_progress")
 	rig.seedChild(waitChild, phase.Done, "done")
-	approvedGate(t, rig, waitChild)
 	if merged {
 		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 			_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, waitChild, mnwMerge)
@@ -693,7 +692,6 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 			rig := newWaitRig(t, "")
 			lingeringRoot(t, rig)
 			rig.seedChild(waitChild, phase.Done, "done")
-			approvedGate(t, rig, waitChild)
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 				_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, waitChild, mnwMerge)
 				return err

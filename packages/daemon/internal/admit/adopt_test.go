@@ -21,12 +21,6 @@ import (
 func seedOpenTree(t *testing.T, pool *pgxpool.Pool, root string) {
 	t.Helper()
 	seedSlotted(t, pool, root, "A")
-	approved := 1
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutGate(context.Background(), tx, record.DesignGate{Issue: root, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1, ApprovedVersion: &approved}); err != nil {
-			t.Fatalf("seed gate: %v", err)
-		}
-	})
 }
 
 func queuedRoot(key, parent, rank string, seq int64) record.Issue {
@@ -316,7 +310,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 				if err != nil {
 					t.Fatalf("read what is blocked: %v", err)
 				}
-				if want := []record.BlockedIssue{{Issue: child, BlockedBy: []string{blocker}}}; !reflect.DeepEqual(read.blocked, want) {
+				if want := []record.BlockedIssue{{Issue: old, BlockedBy: []string{child}}, {Issue: child, BlockedBy: []string{blocker}}}; !reflect.DeepEqual(read.blocked, want) {
 					t.Fatalf("blocked = %#v, want %#v", read.blocked, want)
 				}
 			})
@@ -326,7 +320,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 			if got := issue(t, pool, child); got.Tree != child || got.Status != "in_progress" {
 				t.Fatalf("%s = %#v once %s is done, want it promoted as its own root", child, got, blocker)
 			}
-			assertSlots(t, pool, []record.Slot{{Issue: old, Index: 0, AdmittedAt: fixedNow}, {Issue: child, Index: 1, AdmittedAt: fixedNow}})
+			assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 		})
 	}
 }
@@ -575,5 +569,5 @@ func TestAnAnsweredRootIsNotHeldByTheChainItQueuedUnder(t *testing.T) {
 	})
 	seedSlotted(t, pool, ancestor, "A")
 
-	assertWaiting(t, pool, []string{root})
+	assertWaiting(t, pool, []string{root, ancestor})
 }

@@ -142,8 +142,6 @@ func treeClearMemberClosed(t *testing.T, pool *pgxpool.Pool, admission *Admissio
 	seedSlottedInPhase(t, pool, testProject, tcRoot, "B", phase.Admitted, func(root *record.Issue) {
 		root.Title, root.DispatchStatus, root.LastDispatchSeq = "root", "in_progress", 1
 	})
-	approved := 3
-	seedGate(t, pool, record.DesignGate{Issue: tcRoot, ArtifactID: "artifact-660", LatestVersion: 3, ApprovedVersion: &approved, EverOpened: true})
 	parent := tcRoot
 	putIssue(t, pool, record.Issue{Key: tcMember, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: tcMember, Tree: tcRoot, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
@@ -413,9 +411,6 @@ func treeClearMergerStarts(t *testing.T, pool *pgxpool.Pool, since int64) []tree
 			t.Fatalf("decode the merger start %d of %s: %v", id, tcMember, err)
 		}
 		start := decoded.(record.SuperviseRequest)
-		if start.News {
-			continue
-		}
 		starts = append(starts, treeClearStart{generation: start.Generation, phase: start.Phase, resume: start.ResumeTask,
 			readmitted: start.Readmission != nil, task: start.Task})
 	}

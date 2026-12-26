@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -187,7 +186,7 @@ func receiveBeforeAnswer[G any](t *testing.T, what string, gate <-chan G, call *
 
 func fenceOrderAPI(r *causalRig, client dispatch.Client) http.Handler {
 	return api.NewServer("127.0.0.1", 0, api.Options{Project: mnwToken, DispatchProject: mnwProject,
-		Steps: config.DesignGateRootIssues.Steps(), Supervisor: r.sup, Grants: r.grants, Pool: r.pool, Record: r.records,
+		Supervisor: r.sup, Grants: r.grants, Pool: r.pool, Record: r.records,
 		Handlers: r.handlers, Dispatch: client, Acceptance: r.engine, PrepareRepository: r.w.prepareObserved, Log: quietLogger(),
 	}).Handler
 }

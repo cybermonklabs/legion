@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -72,7 +71,7 @@ func TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt(t *testing.T) {
 		to      phase.Phase
 		waiting *record.Awaiting
 	}{
-		{phase.AwaitingPerson, &record.Awaiting{GateVersion: 1, Artifact: "artifact-root", Since: record.EventMark{Seq: r.nextSeq()}}},
+		{phase.AwaitingPerson, &record.Awaiting{Ask: "ask-root", Since: record.EventMark{Seq: r.nextSeq()}}},
 		{phase.Planning, nil},
 	} {
 		root := r.issue()
@@ -97,7 +96,7 @@ func (r *mainPathRig) rootView() api.Issue {
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		state, err = projection.Project(r.ctx, projection.Inputs{
-			Tx: tx, Store: r.records, Project: mainPathProject, Steps: config.DesignGateRootIssues.Steps(),
+			Tx: tx, Store: r.records, Project: mainPathProject,
 			Claims: []supervise.Claim{r.machine().Claim()}, Now: time.Now().UTC(),
 		})
 		return err

@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -43,7 +42,7 @@ func TestAHookPromptNamesTheAgentOfItsRolesStep(t *testing.T) {
 				StepTask: "a", StepPlace: 2, Entry: 1})
 			seedRunAt(t, pool, issue.Key, issue.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
 				wakeTokenOf(t, issue.Key, tc.agent), record.RunEntry{Entry: 1}, stepClock, true)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			hook := Hook{Name: "review-again", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleTester}, Prompt: "Test it again."}
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				s, err := firstScope(ctx, tx, engine, issue)
@@ -94,7 +93,7 @@ func TestOnlyTheFailureOfTheStepsWorkerIsItsSteps(t *testing.T) {
 				keyed, record.RunEntry{Entry: 1}, stepClock, true)
 			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:failed:"+string(tc.named),
 				intake.ClaimFailed{Issue: issue.Key, Role: claim.RoleTester, Claim: tc.named, Reason: "the launch budget ran out"},
-				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				testEngine(nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the failure: %v", err)
 			}
 			if got := storedIssue(t, pool, issue.Key); got.Phase != phase.Testing || got.Hold != nil {

@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -212,7 +211,7 @@ func (r *causalRig) beginCausalRoute(t *testing.T, role claim.Role, outcome caus
 		t.Fatal(err)
 	}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{Project: mnwToken, DispatchProject: mnwProject,
-		Steps: config.DesignGateRootIssues.Steps(), Supervisor: r.sup, Grants: r.grants, Pool: r.pool, Record: r.records,
+		Supervisor: r.sup, Grants: r.grants, Pool: r.pool, Record: r.records,
 		Handlers: r.handlers, Dispatch: call.remote, Log: quietLogger(),
 		PrepareRepository: func(ctx context.Context, fact intake.DispatchIssue) (intake.DispatchIssue, error) {
 			call.milestones <- causalRouteStop{fact: &fact}

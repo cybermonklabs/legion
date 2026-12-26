@@ -145,7 +145,6 @@
 ["TestAHeldRelaunchTheGateRefusesAtTheTurnsEndWaitsForTheNextSweep"]	300
 ["TestAHeldStepTaskIsSentWithTheTextOfItsTaskAtTheSend"]	300
 ["TestAHeldTaskEndsTheHoldItTookThoughATakeBackTookItBack"]	300
-["TestAHeldTaskWithNewsTakesALaterTextOnlyWithItsRender"]	300
 ["TestAHeldTokenIsReadAgainOnlyWhenItCouldExpireBeforeTheBrokerVerifiesIt"]	300
 ["TestAHelloDecisionDoesNotWaitOnTheRegistrationQueue"]	300
 ["TestAHelloDuringAFailingSendTriggersTheResend"]	300
@@ -186,7 +185,6 @@
 ["TestALauncherReportedExitStopsTheSession"]	300
 ["TestALetGoTakesARestoredDoubtBack"]	300
 ["TestALetOutKeptPlaceCannotBeKeptAgain"]	300
-["TestALocallyFinishedPromptThenAResendWithOtherNewsCreditsNoNews"]	300
 ["TestALoneWakeLaunchesAtOnce"]	300
 ["TestAMachineBuiltOverAStoredClaimReadsTheSetOffIt"]	300
 ["TestAMachineEndedWhileItsWriteIsInFlightIsCountedCancelled"]	300
@@ -198,7 +196,6 @@
 ["TestAMessageWakeLetOutLongAfterItsMarkSaysItCameLate"]	300
 ["TestAMinuteOfStalePluginRePostsOverAWaitingWakeTakesNoSecondToken"]	300
 ["TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle"]	300
-["TestANarrowedRootTaskIsSentWithTheNewsItCarriesAndCreditsOnlyThat"]	300
 ["TestANewAgentIsNotToldAnotherAgentsLostSessionAsItsOwn"]	300
 ["TestANewIncarnationsFirstWriteFollowsTheOldOnesLastWrite"]	300
 ["TestANewProcessesRegistrationIsWrittenInItsHelloDecision"]	300
@@ -207,8 +204,6 @@
 ["TestANewerTaskQueuedWhileTheLadderWaitsReplacesTheTaskItKept"]	300
 ["TestANewerTaskTakesTheLateTurnsTaskPlace"]	300
 ["TestANewerTaskTakesThePlaceOfOneATurnHasTaken"]	300
-["TestANewsOnlyTaskARestartRetiresAnswersTheQuestionTheRestartLeft"]	300
-["TestANewsOnlyTaskLeftWithNothingToSayIsRetiredUnsent"]	300
 ["TestANextChangesTaskAsksTheRuntimeForNothing"]	300
 ["TestANoRouteStopIsNamedByItsClassAndFailsNothing"]	300
 ["TestANoSourceDaemonRecordsAndAcceptsAStaleRegistrationWithoutRelaunching"]	300
@@ -273,7 +268,6 @@
 ["TestARefusalOfTheResentTaskIsJudgedAgainstItsOwnAcknowledgement"]	300
 ["TestARefusalOutsideAWakeArmsNoTimerTheFenceHasFired"]	300
 ["TestARefusalRebuildKeepsUnwrittenBackgroundLoss"]	300
-["TestARefusalReplayedAfterAPromptTheOldConnectionStillCarriedCreditsNoNews"]	300
 ["TestARefusalWhoseWriteFailedIsWrittenBeforeARestartReadsIt"]	300
 ["TestARefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing"]	300
 ["TestARefusedAdmissionLeavesTheClaimsSessionWhereItWas"]	300
@@ -383,7 +377,6 @@
 ["TestAReplayedRefusalOfTheLostResendLeavesTheEarlierMark"]	300
 ["TestAReplayedRefusalOnlyClearsTheMarkItsPromptSet"]	300
 ["TestAReplayedRefusalTakesBackATaskAForeignTurnConfirmed"]	300
-["TestAReplayedRefusalThenAResendWithOtherNewsCreditsNoNews"]	300
 ["TestAReplayedRefusalWhileTheSendIsInFlightLeavesTheConfirmedTask"]	300
 ["TestAReplayedStartOfTheRunningTurnWritesNoTurnLines"]	300
 ["TestAReplayedTurnStartIsFencedOnItsDeliveryID"]	300
@@ -395,18 +388,13 @@
 ["TestARequestRefusedForItsStandingCutsNoStartInFlight"]	300
 ["TestARequestsStandingIsJudgedUnderTheLockAtItsFirstAct"]	300
 ["TestAResendOfTheGivenEntryQueuesItsTaskWhereTheEntryAloneDeclinesIt"]	300
-["TestAResentEntryTaskRecordsTheNewsItsOwnPromptCarried"]	300
-["TestARestartAfterAReRenderCreditsNoNews"]	300
 ["TestARestartBeforeTheFirstRegistrationIsTakenKeepsItABindingWrite"]	300
 ["TestARestartChargesADeathWhoseRelaunchWaitedNoSecondLaunchFailure"]	300
-["TestARestartCreditsTheNewsOfATaskNoPromptCarriedBefore"]	300
 ["TestARestartDoesNotReArmTheProvisioningBoundForAClaimAlreadyPastItsHello"]	300
 ["TestARestartKeepsTheEnrollmentAndTellsTheReconnectedShim"]	300
-["TestARestartNeverConfirmsANewsTaskNoPromptCarriedByATurnOfTheAgentsOwn"]	300
 ["TestARestartNeverConfirmsANextChangesTaskNoPromptCarriedByATurnOfTheAgentsOwn"]	300
 ["TestARestartOfAClaimStillLaunchingKeepsTheFullProvisioningBound"]	300
 ["TestARestartReadsTheGivenEntryAndTheServedEntryBack"]	300
-["TestARestartTakesTheTurnOfAnAcknowledgedNewsPromptForItsTask"]	300
 ["TestARestartWhileASessionIsBeingCompactedConfirmsTheOwedTaskAtAStartThatNamesIt"]	300
 ["TestARestartWhileASessionIsBeingCompactedKeepsTheOwedTaskThroughATurnThatNamesNoDelivery"]	300
 ["TestARestartWhileASessionIsBeingCompactedSendsNothingWhileItsAgentIsInATurn"]	300
@@ -425,7 +413,6 @@
 ["TestAResumeOfASessionTheClaimDoesNotHoldIsRefused"]	300
 ["TestAResumeRefusedForAnUnknownResumeDirectoryStartsOneFreshAgentAndNoLoop"]	300
 ["TestAResumeRefusedForAnyOtherReasonIsChargedAndKeepsTheSession"]	300
-["TestAResumeTaskIsSentWithItsTextAndTheNewsItCarriesAfterIt"]	300
 ["TestAResumeTheRuntimeRefusesIsALaunchFailure"]	300
 ["TestAResumedClaimEnrollsOnItsHello"]	300
 ["TestARetiredLooksTaskLeavesItsLookOnTheClaimUntilAnotherLooksTask"]	300
@@ -529,7 +516,6 @@
 ["TestAStartCutShortByItsContextLeavesNoLeakCheckCause"]	300
 ["TestAStartEndedFromOutsideFarPastTheLimitNeverFailsAClaimHoldingItsTask"]	300
 ["TestAStartForAnotherAgentLeavesTheClaimsSessionBehind"]	300
-["TestAStartOfNoEntryWaitsBehindAnUntakenNewsTask"]	300
 ["TestAStartParkedAtThePodsGateIsJudgedAgainAtItsGrant"]	300
 ["TestAStartReleasesTheHeldTaskUnlessItsOwnTaskSupersedesIt"]	300
 ["TestAStartRetriedAfterTheSessionStoreFailedJudgesItsWorkAgain"]	300
@@ -566,12 +552,6 @@
 ["TestATakenBackConfirmationIsTakenFromTheHandshake"]	300
 ["TestATakenEventOfAnOlderIncarnationRecordsNothing"]	300
 ["TestATakenOverResumeOfASessionFoundNowhereSpawnsAFreshSessionUncharged"]	300
-["TestATaskCarryingNewsABusyAnswerHoldsIsSentOnceMoreAtTheTurnsEnd"]	300
-["TestATaskCarryingNewsIsConfirmedByTheLateTurnOfItsFirstPrompt"]	300
-["TestATaskCarryingNewsIsSentAsTheRecordReadsAtItsSend"]	300
-["TestATaskCarryingNewsQueuedInATurnWaitsForTheTurnsEnd"]	300
-["TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace"]	300
-["TestATaskCarryingNoNewsIsNeverPutToDesignNews"]	300
 ["TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStarts"]	300
 ["TestATaskDeliveryAsksTheRuntimeForNothingButThePrompt"]	300
 ["TestATaskGivenBeforeReadyWaitsForReady"]	300
@@ -580,7 +560,6 @@
 ["TestATaskNotYetBegunWhenTheProcessDiedIsResentAsItWas"]	300
 ["TestATaskOfARetroAfterACloseIsSentOnlyWhileThatRetroIsOpen"]	300
 ["TestATaskOfAnotherRoleIsWeighedAgainstThatRolesEntryAlone"]	300
-["TestATaskOfNewsAloneRaisesNoEntryAndConfirmsNoHandshake"]	300
 ["TestATaskQueuedBeforeReadyIsDeliveredOnceAtReady"]	300
 ["TestATaskSentAgainAfterACleanResultSaysNothingOfAnInterruption"]	300
 ["TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult"]	300
@@ -594,7 +573,6 @@
 ["TestATransportErrorRequeuesWithoutACharge"]	300
 ["TestATurnEndTheDaemonNeverSawBeginSendsTheTaskItHolds"]	300
 ["TestATurnStartReportsTheWorkingClaim"]	300
-["TestATurnTakenForANewerTaskWhileAnOlderTasksSendIsOutRaisesNoneOfThatSendsNews"]	300
 ["TestATurnThatEndsAfterAFalseDeathDuringACompactionLeavesTheRunningVerdictNoCompaction"]	300
 ["TestATurnThatEndsClearsTheDeathsEvenWhenItNeverRanTheTask"]	300
 ["TestATurnThatEndsDuringACompactionLeavesTheClaimWorking"]	300
@@ -645,7 +623,6 @@
 ["TestAnAnswerToAGivenUpPromptNeitherMovesNorChargesTheTask"]	300
 ["TestAnArchitectsStopKeepsTheTaskTheLadderKeptAndTheRetrySendsIt"]	300
 ["TestAnEarlierPromptsErrorEndsNoDoubtALaterSendLeft"]	300
-["TestAnEarlierPromptsNoTurnResultReadAfterALaterSendCreditsNoNews"]	300
 ["TestAnEarlierPromptsResultEndsTheDoubtALaterSendLeft"]	300
 ["TestAnEarlierPromptsResultWhileTheResendIsOnItsWayLeavesThatPromptUnsent"]	300
 ["TestAnEndAfterARunningReadRecordsTheTurnItCutsOff"]	300
@@ -664,7 +641,6 @@
 ["TestAnEndedLooksTaskGivesWayToTheNextTask"]	300
 ["TestAnEnrollmentHeldPastTheHelloTokensExpiryPresentsAFreshToken"]	300
 ["TestAnEntrysTaskRefusedBehindAWakesTaskIsSentOnceTheWakesTurnEnds"]	300
-["TestAnEntrysTaskTakesTheUntakenNewsTasksPlaceForEveryRole"]	300
 ["TestAnErrorResultBeforeACleanReportKeepsItsTasksOwnEffect"]	300
 ["TestAnEventForAnotherClaimIsAnError"]	300
 ["TestAnEventWithNULAndAnInvalidByteReachesTheClaimAsTheStoreKeepsIt"]	300
@@ -682,7 +658,6 @@
 ["TestAnIssueCloseRetiresTheClaimAndKeepsItsSessionForAReopen"]	300
 ["TestAnIssueCloseWhoseReleaseFailsKeepsTheClaimForTheRetry"]	300
 ["TestAnIssuePodProcessEnrollsWithItsPodUIDAndRoleSlot"]	300
-["TestAnItemThatStopsStandingIsGoneFromTheDeliveryItsConfirmationWrites"]	300
 ["TestAnObservationOfTheProcessTheRefreshsRelaunchReplacesDecidesNothing"]	300
 ["TestAnOhMyPiRelaunchOnAnotherRoleProfileStillResumesItsSession"]	300
 ["TestAnOldProcessesRefusalLeavesTheNewSendsMark"]	300
@@ -754,7 +729,6 @@
 ["TestDroppingATaskForItsPhaseAlsoDropsTheQuestionARestartLeft"]	300
 ["TestEachClaimLogsWhatItGotForAnEndFromOutsideItsPod"]	300
 ["TestEachClaimOfOneRoleInAPodEnrollsInASlotOfItsOwn"]	300
-["TestEachPathThatCreditsATurnAsksTheOneRule"]	300
 ["TestEachProcessRegistersAtItsLaunchGeneration"]	300
 ["TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentence"]	300
 ["TestEndsFromOutsideFarPastTheLimitNeverFailAReadyAgentHoldingItsTask"]	300
@@ -863,7 +837,6 @@
 ["TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend"]	300
 ["TestRetryRelaunchesAFailedClaimOnItsSessionWithFreshBudgets"]	300
 ["TestRetryWaitsOutTheProcessTheClaimLastRan"]	300
-["TestReviewARefusalsLaterResultMustNotForgetTheNextPromptsRecord"]	300
 ["TestReviveLeavesAnotherAgentsSessionWhoeverCallsIt"]	300
 ["TestSixNoRouteTurnsWithThePluginsRefusedReportsAreToldOnceAtTheSixth"]	300
 ["TestSpawnPersistsTheBootTokenHashBeforeItLaunches"]	300
@@ -985,7 +958,6 @@
 ["TestTheWindowKeepsOnlyTheNewestReportsTheRunCanBeDerivedFrom"]	300
 ["TestTheWindowStillHoldsBackTheDaemonsOwnWrites"]	300
 ["TestTheWriteATurnStartOwedIsMadeAtTheClaimsNextDecision"]	300
-["TestTheWriteBeforeASecondRenderingStoresTheShimRecordUnknown"]	300
 ["TestThreeDeathsInTurnsFailTheClaimAndANormalTurnBetweenThemClearsTheCount"]	300
 ["TestTreeCloseReleasesALiveRoot"]	300
 ["TestTwoConcurrentToolStepsOfOneToolWithIdenticalArgumentsAreToldApart"]	300

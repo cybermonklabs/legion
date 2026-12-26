@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	coreflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -132,7 +131,7 @@ func cwVerdict(trigger TriggerKind) string {
 func TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	held := map[phase.Phase]bool{}
 	n := 0
 	for _, row := range Table {
@@ -174,7 +173,7 @@ func TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting(t *testing.
 func TestAnOpenChildHoldsNoStartOutsideTheRule(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	for i, tc := range []struct {
 		name    string
 		from    phase.Phase
@@ -183,7 +182,7 @@ func TestAnOpenChildHoldsNoStartOutsideTheRule(t *testing.T) {
 		want    phase.Phase
 		merged  bool
 	}{
-		{name: "the first phase", from: phase.Admitted, role: claim.RoleArchitect, trigger: TriggerGateOpened, want: phase.Planning},
+		{name: "the first phase", from: phase.Admitted, role: claim.RoleArchitect, trigger: TriggerFirstPhase, want: phase.Planning},
 		{name: "the implementer's move back from retro", from: phase.Retro, role: claim.RoleImplementer, trigger: TriggerBackward, want: phase.Implementing},
 		{name: "the merger's move back from merging", from: phase.Merging, role: claim.RoleMerger, trigger: TriggerBackward, want: phase.Implementing},
 		{name: "the architect's sign-off", from: phase.Accepting, role: claim.RoleArchitect, trigger: TriggerSignOff, want: phase.Retro},
@@ -239,7 +238,7 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 			seedMirrorChild(t, pool, "LEGION-210", "backlog", cwParent)
 			tc.handoff.Issue = cwParent
 
-			cwTransition(t, pool, testEngine(config.DesignGateRootIssues, nil), cwParent, tc.trigger, tc.to, tc.handoff, tc.reason)
+			cwTransition(t, pool, testEngine(nil), cwParent, tc.trigger, tc.to, tc.handoff, tc.reason)
 
 			told := noticesOfKind(t, pool, cwParent, AwaitingChildrenNoticeKind)
 			if len(told) != 1 {
@@ -327,7 +326,7 @@ func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T
 			return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: "OTHR-9", Project: "OTHR", Seq: 1,
 				Status: record.Carry("todo"), Parent: record.Carry(cwParent), Blockers: record.Carry[[]string](nil)})
 		})
-		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+		apply := applyFacts(t, pool, testEngine(nil))
 		for _, tc := range []struct {
 			name string
 			fact intake.Fact
@@ -365,7 +364,7 @@ func TestTheMoveKeepsTheHeldStart(t *testing.T) {
 	cwSeedParent(t, pool, cwParent, phase.Implementing, 42)
 	seedMirrorChild(t, pool, cwChild, "in_progress", cwParent)
 
-	cwTransition(t, pool, testEngine(config.DesignGateRootIssues, nil), cwParent, TriggerImplementationReady, phase.Testing,
+	cwTransition(t, pool, testEngine(nil), cwParent, TriggerImplementationReady, phase.Testing,
 		record.PhaseRow{Issue: cwParent, Role: claim.RoleImplementer, HandoffCommit: "head", Summary: "implemented"}, "")
 
 	got := storedIssue(t, pool, cwParent)
@@ -387,6 +386,31 @@ func TestTheMoveKeepsTheHeldStart(t *testing.T) {
 	}
 }
 
+func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.StatusWrite {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), "select payload from outbox where kind = 'dispatch_status' and issue = $1 order by id", issue)
+	if err != nil {
+		t.Fatalf("read status writes: %v", err)
+	}
+	defer rows.Close()
+	var writes []record.StatusWrite
+	for rows.Next() {
+		var payload []byte
+		if err := rows.Scan(&payload); err != nil {
+			t.Fatalf("scan status write: %v", err)
+		}
+		var write record.StatusWrite
+		if err := json.Unmarshal(payload, &write); err != nil {
+			t.Fatalf("decode status write %s: %v", payload, err)
+		}
+		writes = append(writes, write)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate status writes: %v", err)
+	}
+	return writes
+}
+
 func sameChildrenWait(a, b *record.ChildrenWait) bool {
 	return a != nil && b != nil && a.Start == b.Start && a.Task == b.Task && a.Reason == b.Reason && a.Since.Equal(b.Since)
 }
@@ -394,7 +418,7 @@ func sameChildrenWait(a, b *record.ChildrenWait) bool {
 func TestASecondMoveOfAWaitingParentSendsNothingAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	cwSeedParent(t, pool, cwParent, phase.Testing, 42)
 	seedMirrorChild(t, pool, cwChild, "todo", cwParent)
 	cwTransition(t, pool, engine, cwParent, TriggerTesterPassed, phase.Reviewing, record.PhaseRow{Issue: cwParent, Role: claim.RoleTester, Verdict: "pass"}, "")
@@ -426,7 +450,7 @@ func TestASecondMoveOfAWaitingParentSendsNothingAgain(t *testing.T) {
 func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 	t.Parallel()
 	hooked := New(record.NewStore(), Config{
-		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
+		Project: "LEGION", Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
 		ReviewAppLogin: testReviewApp, Repositories: testRepositories, Clock: func() time.Time { return cwAt },
 		Hooks: []Hook{{Name: "back", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer}, Prompt: "Read the failing check first."}},
 	}, nil, testCore)
@@ -463,7 +487,7 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 		seedMirrorChild(t, pool, cwChild, "todo", cwParent)
 		seedReturnCounts(t, pool, cwParent, record.ReturnCounts{Pass: 2})
 
-		cwTransition(t, pool, testEngine(config.DesignGateRootIssues, nil), cwParent, TriggerReviewRejected, "", record.PhaseRow{Issue: cwParent, Role: claim.RoleReviewer}, "rename the widget")
+		cwTransition(t, pool, testEngine(nil), cwParent, TriggerReviewRejected, "", record.PhaseRow{Issue: cwParent, Role: claim.RoleReviewer}, "rename the widget")
 
 		if got := storedIssue(t, pool, cwParent); got.Phase != phase.AwaitingChildren {
 			t.Fatalf("the parent = %s, want awaiting_children", got.Phase)
@@ -483,7 +507,7 @@ func TestFactsDuringTheWaitStartNothing(t *testing.T) {
 	pool := migratedPool(t)
 	waiting := cwSeedWaiting(t, pool, cwParent, phase.Testing)
 	seedMirrorChild(t, pool, cwChild, "todo", cwParent)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	apply := applyFacts(t, pool, testEngine(nil))
 
 	apply("conflict", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: "head",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty})
@@ -554,7 +578,7 @@ func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 	pool := migratedPool(t)
 	cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
 	seedMirrorChild(t, pool, cwChild, "in_progress", cwParent)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	apply := applyFacts(t, pool, testEngine(nil))
 	back := fmt.Sprintf(cwBackAsTesting, phase.Reviewing)
 	architects := "Act on the children: release one that should run, or move one out from under " + cwParent + " to an issue outside its tree or to no parent. " +
 		otherProjectChild + " " + record.StatusNotTakenYet + " " + record.EndChildRule
@@ -623,7 +647,7 @@ func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 				t.Fatalf("seed the tester's claim: %v", err)
 			}
 
-			result := complete(t, pool, testEngine(config.DesignGateRootIssues, nil), "late", completion)
+			result := complete(t, pool, testEngine(nil), "late", completion)
 
 			if refused := refusalCode(result) == "HANDOFF_NOT_CURRENT_PHASE"; refused != tc.refused {
 				t.Fatalf("the late completion = %+v, want refused %t", result.Refusal, tc.refused)
@@ -681,7 +705,7 @@ func TestAParentWhosePullRequestMergedIntoAnotherIssuesBranchIsNotHeldForItsChil
 	passed := func(t *testing.T, base string) record.Issue {
 		t.Helper()
 		pool := migratedPool(t)
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 		cwSeedParent(t, pool, cwParent, phase.Testing, 42)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: cwParent, Repo: "sjawhar/legion", Number: 42,
 			Branch: "legion/" + cwParent, Base: base, HeadSHA: "head", MergeSHA: "merge", Failing: []string{}})

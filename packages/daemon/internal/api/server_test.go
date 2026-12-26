@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -68,7 +67,7 @@ func serve(t *testing.T, src StateSource, method, target string) *httptest.Respo
 
 func serveWithTransactions(t *testing.T, src StateSource, txs *fakeStateTransactions, method, target string) *httptest.ResponseRecorder {
 	t.Helper()
-	server := NewServer("127.0.0.1", 8437, Options{State: src, StateTransactions: txs, Steps: config.DesignGateRootIssues.Steps(), OperatorToken: testOperatorToken})
+	server := NewServer("127.0.0.1", 8437, Options{State: src, StateTransactions: txs, OperatorToken: testOperatorToken})
 	request := httptest.NewRequest(method, target, nil)
 	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
 	recorder := httptest.NewRecorder()
@@ -182,8 +181,8 @@ func TestStateRouteServesTheConsumersLagReadAfterTheCommit(t *testing.T) {
 	oldest := time.Date(2026, 10, 28, 9, 2, 26, 0, time.UTC)
 	committedAtRead := false
 	server := NewServer("127.0.0.1", 8437, Options{
-		Steps: config.DesignGateRootIssues.Steps(), OperatorToken: testOperatorToken,
-		State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: tx},
+		OperatorToken: testOperatorToken,
+		State:         fakeSource{}, StateTransactions: &fakeStateTransactions{tx: tx},
 		ConsumerLag: func(context.Context) []intake.ConsumerLag {
 			committedAtRead = tx.committed
 			return []intake.ConsumerLag{
@@ -225,8 +224,8 @@ func TestStateRouteServesTheConsumersLagReadAfterTheCommit(t *testing.T) {
 func TestStateRouteReportsASourceFailure(t *testing.T) {
 	t.Parallel()
 	server := NewServer("127.0.0.1", 8437, Options{State: fakeSource{err: errors.New("dial db.internal: refused")},
-		StateTransactions: &fakeStateTransactions{tx: &fakeTx{}}, Steps: config.DesignGateRootIssues.Steps(),
-		OperatorToken: testOperatorToken, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
+		OperatorToken:     testOperatorToken, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
 	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
 	recorder := httptest.NewRecorder()
@@ -321,7 +320,7 @@ func TestUnknownPathIsARefusedRoute(t *testing.T) {
 
 func TestServerBindsTheConfiguredAddressOnly(t *testing.T) {
 	t.Parallel()
-	server := NewServer("127.0.0.1", 8437, Options{State: fakeSource{}, Steps: config.DesignGateRootIssues.Steps()})
+	server := NewServer("127.0.0.1", 8437, Options{State: fakeSource{}})
 	if server.Addr != "127.0.0.1:8437" {
 		t.Fatalf("addr = %q, want 127.0.0.1:8437", server.Addr)
 	}

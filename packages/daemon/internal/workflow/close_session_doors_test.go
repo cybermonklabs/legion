@@ -67,7 +67,6 @@ func childOnItsNextChange(t *testing.T) *waitRig {
 	rig := newWaitRig(t, "")
 	mergedChild(t, rig)
 	seedArchitectClaim(t, rig.pool, waitRoot)
-	approvedGate(t, rig, waitChild)
 	rig.read(waitChild, answerOf(waitChild, nil, failing("c-after", waitChildMerge)))
 	rig.started(waitChild, changeGeneration, 1)
 	return rig

@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -45,7 +44,7 @@ func TestALevelPhaseWorkerBetweenTurnsIsAnsweredItsResumeTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedSilence(t, pool, aSilentTester())
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	tester := silenceToken(t, claim.RoleTester)
 
 	got := phaseWorkerTaskOf(t, pool, engine, tester)
@@ -78,7 +77,7 @@ func TestALevelPhaseWorkerOfANextChangeIsAnsweredNoStartLine(t *testing.T) {
 			rec.nextChangeHead = merged
 		}
 		seedSilence(t, pool, rec)
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 		got := phaseWorkerTaskOf(t, pool, engine, silenceToken(t, claim.RoleTester))
 		resume := phaseResumeTask(t, pool, engine, silenceIssue)
 		if strings.Contains(got, "legion working-copy") {
@@ -111,7 +110,7 @@ func TestAPhaseWorkerTheRepairPassesOverIsAnsweredNothing(t *testing.T) {
 			rec := aSilentTester()
 			tc.change(&rec)
 			seedSilence(t, pool, rec)
-			if got := phaseWorkerTaskOf(t, pool, testEngine(config.DesignGateRootIssues, nil), silenceToken(t, claim.RoleTester)); got != "" {
+			if got := phaseWorkerTaskOf(t, pool, testEngine(nil), silenceToken(t, claim.RoleTester)); got != "" {
 				t.Fatalf("a worker %s was answered %q, want nothing", tc.name, got)
 			}
 		})

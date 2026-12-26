@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -38,8 +37,8 @@ func newHandOverCorrectionRig(t *testing.T) *handOverCorrectionRig {
 	t.Helper()
 	r := &handOverCorrectionRig{t: t, pool: isolatedOutboxPool(t), records: record.NewStore()}
 	r.engine = workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: handOverCorrectionRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
-		Clock: func() time.Time { return handOverCorrectionMoment }}, quietLogger(), workflowtest.Core)
+		Linger: time.Hour,
+		Clock:  func() time.Time { return handOverCorrectionMoment }}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, r.engine, 1, "LEGION", quietLogger())
 	r.seed()
 	return r

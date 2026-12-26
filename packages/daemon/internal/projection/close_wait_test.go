@@ -93,40 +93,11 @@ func TestTheStateNamesWhatTheCloseWaitsFor(t *testing.T) {
 	}
 }
 
-func TestTheStateNamesAnApprovedCheckMissingFromTheRead(t *testing.T) {
-	since := projectedAt.Add(-time.Hour).UTC()
-	issue := lineIssue("LEGION-820", "LEGION-820", "testing", phase.Verifying, "A")
-	issue.CloseWaitSince = &since
-	var err error
-	issue.CloseWait, err = json.Marshal(map[string]any{"unlisted": record.WaitUnapproved{
-		Checks: []string{"c-unlisted"}, Since: since,
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	store := projectionStore{issues: []record.Issue{issue}, lifecycles: []string{issue.Key}}
-	state, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := state.Issues[issue.Key]
-	if got.CloseWait == nil || len(got.CloseWait.Checks) != 1 {
-		t.Fatalf("closeWait = %+v, want the unlisted check", got.CloseWait)
-	}
-	check := got.CloseWait.Checks[0]
-	if check.ID != "c-unlisted" || check.Answer != "" || !check.Since.Equal(since) {
-		t.Fatalf("check = %+v, want c-unlisted with no answer since %s", check, since)
-	}
-	if got.Why == nil || got.Why.State != api.WhyWaiting || !strings.Contains(got.Why.Reason, "c-unlisted") {
-		t.Fatalf("why = %+v, want the unlisted check named in the wait", got.Why)
-	}
-}
-
 func TestACloseWaitWithNilChecksMarshalsNoNull(t *testing.T) {
 	since := projectedAt.Add(-time.Hour)
 	issue := lineIssue("LEGION-820", "LEGION-820", "testing", phase.Verifying, "A")
 	issue.CloseWaitSince = &since
-	issue = withStoredWait(t, issue, record.StoredWait{Entered: since, Unapproved: &record.WaitUnapproved{Since: since}})
+	issue = withStoredWait(t, issue, record.StoredWait{Entered: since, Unread: &record.WaitUnread{Since: since}})
 	store := projectionStore{issues: []record.Issue{issue}, lifecycles: []string{"LEGION-820"}}
 
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
@@ -134,8 +105,8 @@ func TestACloseWaitWithNilChecksMarshalsNoNull(t *testing.T) {
 		t.Fatalf("Project: %v", err)
 	}
 	wait := got.Issues["LEGION-820"].CloseWait
-	if wait == nil || wait.Unapproved == nil {
-		t.Fatalf("LEGION-820's closeWait = %+v, want an unapproved wait", wait)
+	if wait == nil || wait.Unread == nil {
+		t.Fatalf("LEGION-820's closeWait = %+v, want an unread wait", wait)
 	}
 	encoded, err := json.Marshal(wait)
 	if err != nil {
@@ -172,11 +143,6 @@ func TestCloseWaitReasonReadsWholeWithEmptyFields(t *testing.T) {
 			name: "an unread cause that is empty",
 			wait: &api.CloseWaitView{Unread: &api.CloseWaitUnreadView{}},
 			want: prefix + "a read of its checks that counts.",
-		},
-		{
-			name: "an unapproved wait with no checks",
-			wait: &api.CloseWaitView{Unapproved: &api.CloseWaitUnapprovedView{}},
-			want: prefix + "a person's approval of its Verification document.",
 		},
 		{
 			name: "a production check with no state",

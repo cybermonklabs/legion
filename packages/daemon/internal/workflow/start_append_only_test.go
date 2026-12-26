@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -68,7 +67,7 @@ func TestTwoTransitionsBeforeTheSlotLeaveTheLaterStartAppendOnly(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAppendOnlyRoot(t, pool, appendOnlyIssue, 42)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 
 	applyRefusingNothing(t, pool, engine, plannerDone(t, appendOnlyIssue))
 	first := owedStartsOf(t, pool, appendOnlyIssue)
@@ -111,7 +110,7 @@ func TestTwoTransitionsOfOneTasksAgentsBeforeTheSlotLeaveOneStart(t *testing.T) 
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	first := owedStartsOf(t, pool, root.Key)
 	implementer := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
 	if len(first) != 1 || first[0].role != claim.RoleImplementer || len(implementer) != 1 ||
@@ -142,7 +141,7 @@ func TestTwoTransitionsOfOneTasksAgentsBeforeTheSlotLeaveOneStart(t *testing.T) 
 func TestASecondTransitionBeforeTheSlotKeepsTheIssuesPlaceInTheWaitingLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	const ahead, behind = "LEGION-100", "LEGION-300"
 	for i, key := range []string{ahead, appendOnlyIssue, behind} {
 		seedAppendOnlyRoot(t, pool, key, 40+i)
@@ -179,7 +178,7 @@ func waitingLine(t *testing.T, pool *pgxpool.Pool, engine *Engine) []string {
 		if err != nil {
 			return err
 		}
-		facts, err := record.ReadLineFacts(t.Context(), tx, store, "LEGION", issues, engine.cfg.Steps)
+		facts, err := record.ReadLineFacts(t.Context(), tx, store, "LEGION", issues)
 		if err != nil {
 			return err
 		}

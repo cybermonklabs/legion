@@ -106,7 +106,7 @@ func TestAnArchitectThatReadiesDuringItsIssuesPublicationIsNamedWhenThatPublicat
 
 	const session = "ses-architect"
 	architectClaim := r.seedClaim(issue, claim.RoleArchitect, session, supervise.StateReady, 0)
-	w := &workflowRuntime{pool: r.pool, records: r.records, dispatchProject: gatePublishProject, log: quietLogger()}
+	w := &workflowRuntime{pool: r.pool, records: r.records, dispatchProject: roleHolderProject, log: quietLogger()}
 	if err := w.roleHoldersChanged(r.ctx, supervise.Claim{Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleArchitect}); err != nil {
 		t.Fatalf("the ready's queue of the publication of %s: %v", issue, err)
 	}
@@ -126,7 +126,7 @@ func TestAPublicationQueuedAgainInFlightKeepsItsLeaseSoTheOlderSetNeverLandsLast
 	clock := microClock()
 	held := newHeldRoleHoldersPublish(r.client)
 	r.runner.dispatch, r.runner.now, r.runner.clock = held, clock.Now, clock
-	other := &outbox{pool: r.pool, records: r.records, dispatch: r.client, dispatchProject: gatePublishProject, now: clock.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
+	other := &outbox{pool: r.pool, records: r.records, dispatch: r.client, dispatchProject: roleHolderProject, now: clock.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
 
 	r.enqueueAt(issue, clock.Now())
 	end := held.drain(t, r, issue)

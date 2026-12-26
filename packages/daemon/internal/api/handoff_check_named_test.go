@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -372,7 +371,7 @@ func TestAStartedStepsLateCompletionWithNoReportIsRefused(t *testing.T) {
 
 func testLateNamedCompletion(t *testing.T, started, hasRecord bool, want string) {
 	t.Helper()
-	h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()})
+	h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories})
 	seedIssueAt(t, h, "LEGION-208", phase.Reviewing)
 	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
 	c := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)

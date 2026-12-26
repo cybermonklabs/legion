@@ -28,7 +28,6 @@ func readyChild(t *testing.T, at phase.Phase) *waitRig {
 	} else {
 		rig.seedChild(waitChild, at, "todo")
 	}
-	approvedGate(t, rig, waitChild)
 	if at == phase.Verifying {
 		rig.mergeChild()
 	}
@@ -439,7 +438,6 @@ func endedChildChange(t *testing.T) *waitRig {
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Implementing, "in_progress")
 	rig.seedChild(waitChild, phase.Merging, "retro")
-	approvedGate(t, rig, waitChild)
 	rig.mergeChild()
 	defect := rig.seedDefect(waitChild, "The page is blank after a save.")
 	rig.now = waitMergedAt.Add(2 * time.Hour)

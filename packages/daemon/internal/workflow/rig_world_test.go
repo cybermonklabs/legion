@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -121,56 +120,6 @@ func TestRigWorld(t *testing.T) {
 		}
 	})
 
-	t.Run("the owner's recorded gates", func(t *testing.T) {
-		for _, tc := range []struct {
-			name  string
-			gates []record.CatchUpGate
-		}{
-			{"unregistered spec before criteria", []record.CatchUpGate{
-				{Step: record.DesignStepSpec, Gated: true, Unregistered: true, Open: false},
-				{Step: record.DesignStepCriteria, Gated: true, Unregistered: true, Open: false},
-			}},
-			{"unregistered criteria before spec", []record.CatchUpGate{
-				{Step: record.DesignStepCriteria, Gated: true, Unregistered: true, Open: false},
-				{Step: record.DesignStepSpec, Gated: true, Unregistered: true, Open: false},
-			}},
-			{"criteria beside spec", []record.CatchUpGate{
-				{Step: record.DesignStepSpec, Gated: true, Artifact: "rig-spec", Version: 2, Approved: 2, Open: true},
-				{Step: record.DesignStepCriteria, Gated: true, Artifact: "rig-criteria", Version: 4, Open: false},
-			}},
-			{"an earlier approved version", []record.CatchUpGate{
-				{Step: record.DesignStepSpec, Gated: true, Artifact: "rig-spec", Version: 4, Approved: 2, Open: false},
-			}},
-			{"an approved basis", []record.CatchUpGate{
-				{Step: record.DesignStepSpec, Gated: true, Artifact: "rig-spec", Version: 2, Open: true,
-					Basis: &record.CatchUpBasis{Issue: "LEGION-9", Artifact: "rig-ancestor", Version: 3,
-						Approver: "user:rig", ApprovedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}},
-			}},
-			{"a pending basis", []record.CatchUpGate{
-				{Step: record.DesignStepSpec, Gated: true, Artifact: "rig-spec", Version: 4, Approved: 2, Open: false, Pending: true,
-					Basis: &record.CatchUpBasis{Issue: "LEGION-9", Artifact: "rig-ancestor", Version: 3, Ask: "rig-ask"}},
-			}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				world := rigOwnWorld()
-				world.Gates = tc.gates
-				world.PullRequest = nil
-				world.Moment, world.Role = "owner", string(claim.RoleArchitect)
-				got := rigOneCatchUp(t, rigWorld(t, world)).CatchUp.Gates
-				actual, err := json.Marshal(got)
-				if err != nil {
-					t.Fatal(err)
-				}
-				want, err := json.Marshal(tc.gates)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !bytes.Equal(actual, want) {
-					t.Fatalf("the catch-up's gates = %s, want %s", actual, want)
-				}
-			})
-		}
-	})
 }
 
 const rigWorldHead = "5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e"
@@ -180,7 +129,6 @@ func rigOwnWorld() rigWorldRequest {
 	return rigWorldRequest{
 		Project: "LEGION", Repository: "rig-owner/rig-repo", DefaultBranch: "trunk", Workspace: "/rig/workspaces/rig-owner/rig-repo/LEGION-1",
 		Issues:      []rigWorldIssue{{Key: root, Title: "The rig's root", Tree: root, Status: "in_progress", Phase: &admitted}},
-		Gates:       []record.CatchUpGate{{Step: record.DesignStepSpec, Gated: true, Version: 1, Approved: 1, Open: true, Artifact: "rig-spec-document-5d1e"}},
 		Subject:     root,
 		PullRequest: &rigWorldPullRequest{Number: 7, Head: rigWorldHead},
 		Earlier:     []rigWorldStep{},
@@ -232,7 +180,6 @@ type rigWorldRequest struct {
 	DefaultBranch string               `json:"defaultBranch"`
 	Workspace     string               `json:"workspace"`
 	Issues        []rigWorldIssue      `json:"issues"`
-	Gates         []record.CatchUpGate `json:"gates"`
 	Subject       string               `json:"subject"`
 	Plan          *rigWorldPlan        `json:"plan"`
 	Earlier       []rigWorldStep       `json:"earlier"`
@@ -339,15 +286,6 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 	pool := migratedPool(t)
 	engine := returnEngine()
 	engine.cfg.Project = req.Project
-	engine.cfg.Steps = config.Gates{}.Steps()
-	if len(req.Gates) > 0 {
-		engine.cfg.Steps = nil
-		for _, gate := range req.Gates {
-			if gate.Gated && !slices.Contains(engine.cfg.Steps, gate.Step) {
-				engine.cfg.Steps = append(engine.cfg.Steps, gate.Step)
-			}
-		}
-	}
 	engine.cfg.Repositories = fixedRepositories{served: map[string]string{req.Repository: req.DefaultBranch}}
 	engine.cfg.WorkspaceDir = func(string, ghrepo.Repository) string { return req.Workspace }
 
@@ -367,40 +305,6 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 		if claim.IsTreeRoot(issue.Key, issue.Tree) {
 			seedTreeLifecycle(t, pool, issue.Key)
 		}
-	}
-	for _, gate := range req.Gates {
-		if gate.Unregistered {
-			continue
-		}
-		root := req.Subject
-		for _, issue := range req.Issues {
-			if issue.Key == req.Subject {
-				root = issue.Tree
-				break
-			}
-		}
-		seeded := record.DesignGate{Issue: root, Step: gate.Step, ArtifactID: gate.Artifact,
-			LatestVersion: gate.Version, EverOpened: gate.Open || gate.Approved > 0}
-		if basis := gate.Basis; basis != nil {
-			stored := record.GateBasis{Issue: basis.Issue, ArtifactID: basis.Artifact, Version: basis.Version,
-				Approval: record.EventMark{Seq: 1, At: basis.ApprovedAt}, Approver: basis.Approver,
-				RegisteredAt: engine.cfg.Clock()}
-			if gate.Pending {
-				seeded = record.PendOnBasis(seeded, stored, basis.Ask)
-			} else {
-				seeded = record.OpenOnBasis(seeded, stored)
-			}
-		}
-		if gate.Approved > 0 && !seeded.OnBasis() {
-			approved := gate.Approved
-			seeded.ApprovedVersion = &approved
-		}
-		if record.ToldStanding(seeded) != gate.Open {
-			open := gate.Open
-			seeded.Verdict = &record.GateVerdict{Version: gate.Version, Current: open}
-			seeded.ToldOpen = &open
-		}
-		seedGate(t, pool, seeded)
 	}
 	if pr := req.PullRequest; pr != nil {
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: req.Subject, Repo: req.Repository, Number: pr.Number,
@@ -459,14 +363,6 @@ func checkRigWorldRequest(t *testing.T, req rigWorldRequest) {
 	for _, issue := range req.Issues {
 		if issue.Phase != nil && !slices.Contains(phase.All, phase.Phase(*issue.Phase)) {
 			t.Fatalf("issue %s of the world request is in phase %q, which this label does not have", issue.Key, *issue.Phase)
-		}
-	}
-	for _, gate := range req.Gates {
-		if !gate.Unregistered && (gate.Artifact == "" || gate.Version <= 0) {
-			t.Fatalf("the world request's %s gate names no artifact or version", gate.Step)
-		}
-		if gate.Pending && (gate.Basis == nil || gate.Basis.Ask == "") {
-			t.Fatalf("the world request's %s gate is pending with no basis request", gate.Step)
 		}
 	}
 	if req.Plan == nil && len(req.Earlier) > 0 {
@@ -566,7 +462,7 @@ func (w rigWalk) owner() {
 		if err != nil {
 			return err
 		}
-		return QueueCatchUp(ctx, tx, w.engine.store, w.engine.cfg.Steps, *issue, 1, "", w.engine.cfg.Clock())
+		return QueueCatchUp(ctx, tx, w.engine.store, *issue, 1, "", w.engine.cfg.Clock())
 	})
 }
 

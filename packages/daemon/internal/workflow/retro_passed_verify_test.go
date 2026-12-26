@@ -45,7 +45,7 @@ func walkedMergeBesideTasks(t *testing.T, others []planTask, mNeeds []string, pr
 	seedPR(t, pool, own)
 	key, gen := root.Key, root.Generation
 	mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, keyed(t, "m", "", []string{"implementer", "reviewer"}))))
-	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	assertAttestationRun(t, pool, key, gen)
 	(&retroRig{pool: pool, engine: engine, apply: apply}).walkTo(t, key, phase.Merging)
 	assertTask(t, tasksOf(t, pool, engine, key), "m", record.TaskRunning, record.TaskPlace{Kind: record.PlaceMerge})

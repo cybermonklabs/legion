@@ -128,13 +128,13 @@ func TestLiveTaskUsesKeptPodWorkspace(t *testing.T) {
 			}
 			c := supervise.Claim{Issue: "LEGION-208", WorkingRepository: &repo, Locator: &runtime.Locator{Sandbox: &runtime.SandboxLocator{}}}
 			text := "Working copy: branch legion/LEGION-208, directory /old.\nContinue."
-			got, _, err := w.workingCopy(t.Context(), c, supervise.Delivery{Task: text})
+			got, err := w.workingCopy(t.Context(), c, supervise.Delivery{Task: text})
 			want := "Working copy: branch legion/LEGION-208, directory " + tc.want + ".\nContinue."
 			if err != nil || got != want {
 				t.Fatalf("task = %q, %v; want %q", got, err, want)
 			}
 			task := "Working copy: branch legion/LEGION-208.b, directory /old.\nContinue."
-			got, _, err = w.workingCopy(t.Context(), c, supervise.Delivery{Task: task})
+			got, err = w.workingCopy(t.Context(), c, supervise.Delivery{Task: task})
 			want = "Working copy: branch legion/LEGION-208.b, directory /legion/workspaces/sjawhar/legion/legion-208.b.\nContinue."
 			if err != nil || got != want {
 				t.Fatalf("task-copy text = %q, %v; want %q", got, err, want)
