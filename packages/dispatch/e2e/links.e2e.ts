@@ -81,7 +81,6 @@ async function newPageAt(
     }),
     act(),
   ]);
-  // The initial blank document can finish loading before the destination starts.
   await page
     .waitForURL((url) => url.href !== "about:blank", {
       timeout: expectTimeout,
@@ -1124,7 +1123,6 @@ test("k-link-click: a comment's Plan and Conversation links use their own routes
           await expect(popup, `${step} starts blank`).toHaveURL("about:blank");
           await popup.waitForLoadState("domcontentloaded", { timeout: expectTimeout });
           await popup.evaluate((destination) => {
-            // Reproduce a popup where the initial document loads before navigation begins.
             window.setTimeout(() => window.location.assign(destination), 500);
           }, AWAY);
         },
