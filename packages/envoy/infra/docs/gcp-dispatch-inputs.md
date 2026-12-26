@@ -33,9 +33,10 @@ tailnetAuthKey or tailnetIdentity)`.
 The fourteen are optional in the schema because a generated SDK's constructor refuses a nil
 required input. A cluster-only consumer, which sets none of them, could not call the component
 while they stayed required. `tailnetAuthKey`, `natsUrl`, `natsSeedSecret`, `signInClientSecret`,
-`iapAudience`, `databaseWaitsFor`, `databasePassword`, `existingDatabaseInstance` and the three
+`iapAudience`, `databaseWaitsFor`, `databasePassword`, `existingDatabaseInstance` and the five
 fields of `eventStore` are Pulumi inputs and may come from another resource or stack.
-`signInClientSecret`, `databasePassword` and `eventStore.schemaPassword` are secrets. The tailnet
+`signInClientSecret`, `databasePassword`, `eventStore.schemaPassword` and
+`eventStore.readPassword` are secrets. The tailnet
 group's two credential inputs are:
 
 | Input | Default | What it is |
@@ -821,29 +822,42 @@ naming `migrateDeadlineSeconds`. It also refuses a value above 9,223,372,036, th
 Pulumi's engine reads as a duration, and the input without `migrateStep`, whose Job alone it bounds.
 
 `eventStore`, unset by default, is the ClickHouse of Legion's event store, whose event schema
-Dispatch applies. It is an object of three fields, all required: `url`, the base URL of
-ClickHouse's HTTP interface, such as `http://<name>.<namespace>.svc.cluster.local:8123`;
-`schemaUser`, the ClickHouse user the schema's migrations run as; and `schemaPassword`, that
-user's password, a secret, which is the empty string for a user with no password, as Dispatch
-reads it. Each is a Pulumi input, which a deployment takes from the outputs of
-the program that runs its store; that store meets "What a deployment must provide" in
+Dispatch applies and whose views it reads. It is an object of three required fields and an
+optional pair: `url`, the base URL of ClickHouse's HTTP interface, such as
+`http://<name>.<namespace>.svc.cluster.local:8123`; `schemaUser`, the ClickHouse user the schema's
+migrations run as; `schemaPassword`, that user's password; and the read login, `readUser`, the
+ClickHouse user Dispatch's reads of the store's views run as, a user of the role
+`legion_dispatch_reader`, with `readPassword`, that user's password. Each password is a secret,
+which is the empty string for a user with no password, as Dispatch reads it. Each field is a
+Pulumi input, which a deployment takes from the outputs of the program that runs its store, such as
+`gcp:EventStore`'s `httpUrl`, `schemaUser`, `schemaPassword`, `dispatchReaderUser` and
+`dispatchReaderPassword`; that store meets "What a deployment must provide" in
 `packages/envoy/internal/dispatch/telemetry/REFERENCE.md`. The component sets
-`DISPATCH_CLICKHOUSE_URL` and `DISPATCH_CLICKHOUSE_SCHEMA_USER` to the first two on the
+`DISPATCH_CLICKHOUSE_URL` and `DISPATCH_CLICKHOUSE_SCHEMA_USER` to `url` and `schemaUser` on the
 `envoy-dispatch` container alone, and `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` from the key of that
-name it adds to the Secret `<hostname>-dispatch`. Dispatch applies the schema in the background
-once its Postgres migrations have run, and runs it again every 5 minutes until every migration has
-applied, so the app starts and serves while the store is down or not yet made. Once each value
-resolves, the component refuses what Dispatch refuses at its start, naming the field, such as
-`eventStore.url`, and never quoting a URL or the password: a URL that is not an absolute http(s)
-URL, or that carries a user, a password, a query or a fragment; a blank user; and a value that
-holds an nkey seed. In a preview where a value is unknown, as it is while the
-store is made in the same update, the component judges it at the update. The app's
-NetworkPolicy admits traffic in and fences none out, so nothing here admits the app to the store:
-the store's own policy must admit Dispatch's namespace. `clusterOnly` refuses the input. Unset,
-nothing is rendered, so a deployment that leaves it unset renders the pod and the Secret it
-always had. Setting, changing or unsetting it replaces the app's pods as any change to its pod
-template does, and a new password alone rolls them by the Secret's checksum. An `envoyImage`
-whose `envoy-dispatch` predates the three settings ignores them.
+name it adds to the Secret `<hostname>-dispatch`; with the read login, it also sets
+`DISPATCH_CLICKHOUSE_READ_USER` to `readUser`, and `DISPATCH_CLICKHOUSE_READ_PASSWORD` from a key
+of that name in the same Secret. Dispatch applies the schema in the background once its Postgres
+migrations have run, and runs it again every 5 minutes until every migration has applied, so the
+app starts and serves while the store is down or not yet made. With the read login, the Legion
+board and each project's Delivery and Pipeline pages show the store's numbers. Without it, as with
+the three-field `eventStore` of envoy-infra v17.3.0, Dispatch applies the schema and reads
+nothing: those pages say `telemetry not configured` where the numbers would be. Before anything is
+registered, the component refuses, naming the missing field, an `eventStore` missing one of its
+three required fields, and one half of the read login without the other, such as
+`eventStore.readPassword is required with eventStore.readUser`. Once each value resolves, the
+component refuses, naming the
+field, such as `eventStore.url`, and never quoting a URL or a password: a URL that is not an
+absolute http(s) URL, or that carries a user, a password, a query or a fragment, and a blank
+`schemaUser`, each of which Dispatch refuses at its start; a blank `readUser`, with which Dispatch
+would read nothing; and a value that holds an nkey seed. In a preview where a value is unknown, as
+it is while the store is made in the same update, the component judges it at the update. The
+app's NetworkPolicy admits traffic in and fences none out, so nothing here admits the app to the
+store: the store's own policy must admit Dispatch's namespace. `clusterOnly` refuses the input.
+Unset, nothing is rendered, so a deployment that leaves it unset renders the pod and the Secret it
+always had. Setting, changing or unsetting it or its read login replaces the app's pods as any
+change to its pod template does, and a new password alone rolls them by the Secret's checksum. An
+`envoyImage` whose `envoy-dispatch` predates these settings ignores those it does not know.
 
 ### Issue policies and cleanup
 
