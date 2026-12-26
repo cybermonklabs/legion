@@ -157,7 +157,7 @@ class BuildOutputsTest(unittest.TestCase):
             def work():
                 try:
                     outcome["paths"] = fixtures.build_outputs(
-                        [sys.executable, str(root / "bazel.py")], [], self.targets, None, notices)
+                        [sys.executable, str(root / "bazel.py")], [], self.targets, notices)
                 except Exception as error:
                     outcome["error"] = error
 

@@ -124,9 +124,9 @@ def bazel_info(bazel, key):
     return answer or None
 
 
-def bazel_output(command, env):
+def bazel_output(command):
     try:
-        return subprocess.run(command, stdout=subprocess.PIPE, text=True, check=False, env=env,
+        return subprocess.run(command, stdout=subprocess.PIPE, text=True, check=False,
                               timeout=BAZEL_TIMEOUT).stdout
     except subprocess.TimeoutExpired:
         return ""
@@ -161,8 +161,8 @@ def stop_server(bazel, output_base, notices):
         pass
 
 
-def run_build(bazel, command, phase, env, notices, output_base):
-    client = subprocess.Popen(command, stdout=sys.stderr, env=env)
+def run_build(bazel, command, phase, notices, output_base):
+    client = subprocess.Popen(command, stdout=sys.stderr)
     try:
         status = client.wait(timeout=BUILD_TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -181,20 +181,20 @@ def run_build(bazel, command, phase, env, notices, output_base):
     return status
 
 
-def build_outputs(bazel, config, targets, env, notices, output_base=None):
+def build_outputs(bazel, config, targets, notices, output_base=None):
     if output_base is None:
         output_base = bazel_info(bazel, "output_base")
     print(f"Building Bazel fixtures: {', '.join(targets)}", file=sys.stderr)
     build = [*bazel, "build", *config, "--spawn_strategy=local", "--keep_going"]
-    statuses = [run_build(bazel, [*build, "--output_groups=compilation_outputs", *targets], "parallel", env,
+    statuses = [run_build(bazel, [*build, "--output_groups=compilation_outputs", *targets], "parallel",
                           notices, output_base),
-                run_build(bazel, [*build, "--jobs=1", *targets], "one-at-a-time", env, notices, output_base)]
+                run_build(bazel, [*build, "--jobs=1", *targets], "one-at-a-time", notices, output_base)]
     print("Finding the built fixture files.", file=sys.stderr)
     wanted = "set(" + " ".join(map(json.dumps, targets)) + ")"
 
     expr = '"\\t".join([str(target.label)] + [file.path for file in target.files.to_list()])'
     cquery = [*bazel, "cquery", *config, "--keep_going"]
-    files = bazel_output([*cquery, "--output=starlark", f"--starlark:expr={expr}", wanted], env)
+    files = bazel_output([*cquery, "--output=starlark", f"--starlark:expr={expr}", wanted])
     execution_root = bazel_info(bazel, "execution_root")
     if execution_root is None or output_base is None:
         raise ValueError("Bazel did not report an execution root and output base.")
@@ -208,7 +208,7 @@ def build_outputs(bazel, config, targets, env, notices, output_base=None):
     for label in targets:
         outputs = by_label.get(label)
         if outputs is None:
-            outputs = bazel_output([*cquery, "--output=files", label], env).splitlines()
+            outputs = bazel_output([*cquery, "--output=files", label]).splitlines()
         candidates = (execroot / name for name in outputs)
         matches = [path.resolve(strict=True) for path in candidates if path.exists()]
         if len(matches) == 1:
@@ -384,7 +384,7 @@ def prepare(directory, config, daemon_helper):
             if not targets:
                 continue
             try:
-                outputs, root = build_outputs(bazel, flags, targets, None, notices)
+                outputs, root = build_outputs(bazel, flags, targets, notices)
                 paths.update(outputs)
             except (OSError, ValueError, subprocess.CalledProcessError) as error:
                 print(error, file=sys.stderr)

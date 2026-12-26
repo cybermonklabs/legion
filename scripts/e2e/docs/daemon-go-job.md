@@ -116,9 +116,9 @@ Fixture builds run each Go link (`GoLink`) in its own Bazel sandbox directory an
 Under gVisor, Zig links that share one cache can wait on its lock files forever.
 The Job also builds in two passes: it first builds the compilation outputs of the fixtures in parallel, which compiles their Go packages and runs `nogo` on them.
 It then builds the fixtures with `--jobs=1`, which runs the links, and builds any fixture that is not a Go program, one action at a time.
-A build that exits with a nonzero status gives a notice.
-Each of the two builds stops after 30 minutes: the Job interrupts the Bazel client, records a notice, and then stops the Bazel server, killing it if `bazel shutdown` does not return within a minute, so that no later Bazel command waits on a stuck server.
-It kills the process that `server/server.pid.txt` in the output base names only if that process's command line has the `--output_base=<output base>` argument; otherwise it kills nothing and records a notice that names the process.
+A build that exits with a nonzero status gives a notice and stops the steps that need its fixtures.
+Each of the two builds stops after 30 minutes: the Job interrupts the Bazel client, kills it if it does not stop within a minute, and records a notice.
+The fixture step runs every Bazel command in Bazel's batch mode, so its builds start no Bazel server.
 Each later Bazel command of the fixture step stops after 5 minutes.
 It sets fixture variables for the steps that use them, unless the caller sets a `LEGION_` fixture variable with `--env`.
 The Job streams fixture progress to the test container's log.

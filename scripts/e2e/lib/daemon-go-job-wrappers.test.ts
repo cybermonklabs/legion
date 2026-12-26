@@ -738,7 +738,7 @@ class Graph:
     def load(**_):
         with open('graph.ndjson') as lines:
             return rule_graph(lines)
-def build_outputs(bazel, flags, targets, env, notices, output_base=None):
+def build_outputs(bazel, flags, targets, notices, output_base=None):
     paths = {}
     for target in targets:
         path = Path.cwd() / 'external' / target.removeprefix('@').split('//')[0] / 'state'
