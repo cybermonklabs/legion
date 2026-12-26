@@ -112,7 +112,7 @@ Each row's check, and the fact a passing one reports:
   - The HTTP clients that write the line: `agent-secrets`' calls to the broker, trades, sign-in and machine identity exchanges, and its read of Google's userinfo endpoint for `--owner me`; the daemon's GitHub REST client and its agent-secrets login; the trades at the secrets broker that the daemon and `legion controller start` make, with their machine identity's exchanges; the launcher's and the session proxy's token exchanges; workspace-init's downloads from the repository cache's bucket; the CLI's reads of the daemon's API; and the Claude bridge's turn reports.
 
 The daemon renders a live row from its live sessions' reports.
-A live session is a claim that is ready, working or idle whose report came from its current process (the report's `incarnation` is the claim's locator's), so a claim relaunched, suspended or retired since its session reported keeps no row open until the new process reports.
+A live session is a claim that is ready, working or idle whose report came from its current process (the report's `incarnation` is the claim's locator's), so a claim relaunched or stopped since its session reported keeps no row open until the new process reports.
 The row is `present` when no live session fails it and at least one proved it, its detail `proved by <N> live session(s); latest pod
 <sandbox>/<container> (<role>, <issue>) measured <RFC 3339 time>: <fact>` (the latest measurement;
 `pane <window>:<pane>` in place of the pod under tmux);

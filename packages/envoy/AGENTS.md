@@ -39,7 +39,3 @@ Run each command from `packages/envoy`, unless it names another directory.
 - A transaction that appends events for more than one owner calls `events.Broker.LockOwners` on all of them before its first `Append`, or two writers can deadlock (`internal/dispatch/events/broker.go`).
 
 - A Dispatch route whose answer holds a credential goes in `answerHoldsSecret` (`internal/dispatch/api/request_keys.go`), or the keyed-write layer persists the credential in its cached answer.
-
-- Above one replica, Dispatch and the broker can migrate at boot while the previous release still serves the same database.
-  Their `Store.Migrate` implementations are in `internal/dispatch/store/store.go` and `internal/cipher/store/store.go`.
-  A migration that drops, renames or narrows waits a release (`internal/dispatch/store/README.md`, "Rolling releases").
