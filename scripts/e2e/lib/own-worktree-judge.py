@@ -217,8 +217,14 @@ def placed_failures(row):
             # the one the judge selects — the scope the build rule above already uses. A session is
             # a generation and a pid together; a second ask of one session is answered from its
             # first result and recorded as a re-ask, which runs no action and so is not a call.
+            # Only an invocation that recorded an exit counts as a read: one cut off mid-action
+            # shares its session with the complete one that followed, and failing on that would
+            # red a session that read once. Two completed reads are a repeat however many cut-off
+            # invocations sit beside them.
             calls = {}
             for ran in runs:
+                if ran['exit'] == -1:
+                    continue
                 session = (require(ran, 'generation', int), require(ran, 'pid', int))
                 calls.setdefault(session, set()).add(ran.get('invocation'))
             if any(len(tokens) > 1 for tokens in calls.values()):

@@ -277,6 +277,14 @@ class PlacedTest(unittest.TestCase):
                               'runs': [codegraph_run(generation=2, pid=23, judged=False, invocation='2-23-1798253155789238756'),
                                        codegraph_run(invocation='3-24-1798253219299521403', pid=24, started='2026-12-25T10:23:00Z')]}
         self.assertEqual(self.failures(apart), set())
+        # Two completed reads of one session with a cut-off invocation beside them: the narrowing
+        # that keeps a cut-off read from counting must not hide the repeat.
+        beside = placed('kubernetes')
+        beside['codegraph'] = {**read_query(), 'generation': 2,
+                               'runs': [codegraph_run(generation=2, pid=23, judged=False, invocation='2-23-1798253155789238756'),
+                                        codegraph_run(generation=2, pid=23, exit=-1, judged=False, invocation='2-23-1798253190000000000'),
+                                        codegraph_run(generation=2, pid=23, invocation='2-23-1798253219299521403', started='2026-12-25T10:23:00Z')]}
+        self.assertEqual(self.failures(beside), {'codegraph-read'})
 
 
 class RefusedTest(unittest.TestCase):
