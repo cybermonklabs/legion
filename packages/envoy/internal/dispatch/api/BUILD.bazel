@@ -150,7 +150,11 @@ go_library(
 
 NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
 
-DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
+DISPATCH_CLI = [
+    "TestAReadingIsAChildNodeOfTheDecisionItReads",
+    "TestNodeReadDescendantPlanIntegration",
+    "TestTheTesterAndReviewerRecordTheResultOfTheirCheckoutThroughDispatch",
+]
 
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
@@ -561,6 +565,7 @@ go_test_part(
     tools = [
         "bun",
         "bun_checkout",
+        "git",
         "source_tree",
     ],
 )

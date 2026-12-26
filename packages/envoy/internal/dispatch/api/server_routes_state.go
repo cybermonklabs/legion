@@ -4,6 +4,7 @@ import "net/http"
 
 type serverRouteState struct {
 	resultsRefusal   string
+	deploysRefusal   string
 	approveRefusal   string
 	readOnlyRefusal  string
 	routeIndex       []routeIndexEntry

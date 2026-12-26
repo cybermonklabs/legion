@@ -177,7 +177,13 @@ func (s *server) judgeIDPrefixes(ctx context.Context, q queryer, caller ruleCall
 	return layerJudgement{unreadable: !readable}, nil
 }
 
-func (*server) judgeSignIn(_ context.Context, _ queryer, caller ruleCaller, _ *ruleStep, _ []byte) (layerJudgement, error) {
+func (s *server) judgeSignIn(_ context.Context, _ queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
+	if err := deploysScopeRefusal(caller.credential, step.route.DeploysScope, s.deploysRefusal); err != nil {
+		return layerJudgement{refusal: err}, nil
+	}
+	if step.route.CallerIntrospection {
+		return layerJudgement{}, nil
+	}
 	return layerJudgement{refusal: signInRefusal(caller.actor, caller.broker)}, nil
 }
 

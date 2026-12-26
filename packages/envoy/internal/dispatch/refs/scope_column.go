@@ -150,7 +150,8 @@ func sourceScope(kind string, visible scopeVisibility) string {
 // the column its inner select reads (a message's is s.id, so `id`), and a read that orders by a
 // column of its own named id would find two.
 func ScopeColumn(kind, id, param string) string {
-	return `(select ` + sourceScope(kind, scopeVisibleAt(param)) + ` as text_scope from (select ` + id + ` as id) scope_source)`
+	visible := func(kind, address string) string { return VisibleKind(kind, address, param) }
+	return `(select ` + sourceScope(kind, visible) + ` as text_scope from (select ` + id + ` as id) scope_source)`
 }
 
 // ScopeColumnByKind is ScopeColumn for a read whose rows are sources of more than one kind: kind

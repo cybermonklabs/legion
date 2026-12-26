@@ -557,7 +557,7 @@ var builtReads = map[SiteKey]BuiltRead{
 			"(inbox/inboxsql/asks.go) each readerIssueAsksQuery and readerArtifactAsksQuery variable (asks.go), the open and answered ones with " +
 			"asks.NodeStateOf's state, documentIssueAsksQuery's select of the issue's asks of one document, filtered by asks.NodeStateOf's state " +
 			"(asks.go), and askThreadRowsQuery (thread_pages.go) hold. Their reader-scope column is refs.ScopeColumn's select expression. " +
-			"scopeVisibleAt supplies VisibleKind alone to scopeVisibility.of and scopeVisibility.and: visibleWhere builds a scalar select, " +
+			"ScopeColumn's local closure supplies VisibleKind alone to scopeVisibility.of and scopeVisibility.and: visibleWhere builds a scalar select, " +
 			"comparison.authorIs builds boolean comparisons through graphstore's author SQL helpers, and notStaleOfLiteralKind builds true or " +
 			"StaleSQL's exists over standingWalkSQL's recursive select. StoredKindOf and storedKindSQL use the registry's literal kind rewrites; " +
 			"QuoteLiterals quotes the standing kinds. commentStepTests supplies only these predicates to commentScopeWalk's select columns " +
@@ -697,6 +697,9 @@ var depsCalls = map[SiteKey]Call{
 	{Function: "api.server.lookUpResultCommit", Form: "HeadsAttributedTo", Ordinal: 1}: {
 		Followed: []string{"delivery.Attributor.HeadsAttributedTo"}, Reason: attributorHeadsReason + "headsAttributedWriterRead)",
 	},
+	{Function: "api.server.resultCISubject", Form: "HeadsAttributedTo", Ordinal: 1}: {
+		Followed: []string{"delivery.Attributor.HeadsAttributedTo"}, Reason: attributorHeadsReason + "headsAttributedWriterRead)",
+	},
 	{Function: "api.server.readCloseCheckBasis", Form: "HeadsAttributedTo", Ordinal: 1}: {
 		Followed: []string{"delivery.Attributor.HeadsAttributedTo"}, Reason: attributorHeadsReason + "headsAttributedWriterRead, as no answers are passed)",
 	},
@@ -751,9 +754,14 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.server.judgeResultRetraction", Form: atCallForm, Ordinal: 1}: {"api.resultRetractionRefusal"},
 	{Function: "api.server.judgeResultRecord", Form: atCallForm, Ordinal: 1}: {"api.refuseCheckProvedByCI",
 		"docs.Service.Text", "docs.Service.TextWithBlocks", "pmdoc.ParseRendering",
+		"api.server.resultCISubject", "api.server.requireCIAbsence", "api.refuseSupersededCIResult",
 		"api.server.refuseUnknownCommit", "api.issuesOpenForResult", "api.server.recordResultUnderOwnerLocks",
 		"api.refuseMissingNegativeControl", "api.server.refuseResultScreenshots", "api.insertCheckResult"},
-	{Function: "api.server.judgeResultRecord", Form: atCallForm, Ordinal: 2}: {"api.server.refuseUnknownCommit",
+	{Function: "api.server.judgeResultRecord", Form: atCallForm, Ordinal: 2}: {"api.server.requireCIAbsence",
+		"api.refuseSupersededCIResult", "api.refuseCheckProvedByCI",
+		"api.issuesOpenForResult", "api.server.recordResultUnderOwnerLocks",
+		"api.refuseMissingNegativeControl", "api.server.refuseResultScreenshots", "api.insertCheckResult"},
+	{Function: "api.server.judgeResultRecord", Form: atCallForm, Ordinal: 3}: {"api.server.refuseUnknownCommit",
 		"api.issuesOpenForResult", "api.server.recordResultUnderOwnerLocks",
 		"api.refuseMissingNegativeControl", "api.server.refuseResultScreenshots", "api.insertCheckResult"},
 	{Function: "api.server.judgeResultCarry", Form: atCallForm, Ordinal: 1}: {"api.prepareResultCarry",
@@ -823,8 +831,8 @@ var atCallReasons = map[string]string{
 		"only the call writes",
 	"api.refuseBoardRank": "a close plans its move on the board only after statements the check cannot read, so only the call decides " +
 		"whether the plan refuses the move",
-	"api.refuseCheckProvedByCI": "the ci_check of an unpinned check that no approved Verification version holds is the check block's live " +
-		"attribute, which only the call reads through the document service",
+	"api.refuseCheckProvedByCI": "the call rechecks CI eligibility and any CI supersession after verifying absence through the CI service, " +
+		"which only the call reads; for an unpinned check no approved Verification holds, its live ci_check is also read only at the call",
 	"api.prepareResultCarry": "the ci_check and subject of an unpinned check that no approved Verification version holds are live attributes " +
 		"read through the document service only at the call, and decide whether a CI or live-system check may be carried",
 	"api.refuseResultOnClosedIssue": "a carry whose live check attributes the judge cannot read reaches its closed-issue check after " +
@@ -849,6 +857,12 @@ var atCallReasons = map[string]string{
 		"refuses by what it reads under them, which only the call takes",
 	"api.server.refuseResultScreenshots": "it reads the image documents the screenshots name as the write's transaction holds them, which " +
 		"only the call reads",
+	"api.server.resultCISubject": "an unpinned check no approved Verification holds supplies its ci_check and ci_repo through the live document " +
+		"service only at the call; those attributes decide whether and in which repository the call selects a CI subject",
+	"api.server.requireCIAbsence": "the call asks the CI evidence service or listener records whether the named job is absent at the selected " +
+		"repository and commit, which the read-only capability check does not contact",
+	"api.refuseSupersededCIResult": "after the call verifies CI absence through the CI service, it refuses a counted run already observed " +
+		"at that repository and commit; the step stops at the preceding external decision",
 	"api.server.refuseUnknownCommit": "GitHub answers whether a repository holds the result's commit, which only the call asks",
 	"api.specFormMarkdown": "it reads the markdown of the version the write itself queued (docs.QueuedVersionMarkdown), or stored, which " +
 		"only the call's transaction holds",

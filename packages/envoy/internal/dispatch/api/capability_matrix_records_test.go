@@ -248,7 +248,8 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 	for _, key := range []string{matrixRecord(matrixResults), matrixRecord(matrixSharedCheck), matrixRecord(matrixCarryResults), parent.Key} {
 		uploadDocument(t, fill.handler, "/api/v1/issues/"+key, "verification.md", twoChecks)
 	}
-	uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixRecord(matrixCIChecks), "verification.md", ciCheckBlock("c1", ciCheckKept)+"\n"+twoChecks+
+	uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixRecord(matrixCIChecks), "verification.md", ciCheckBlock("c1", ciCheckKept)+"\n"+
+		ciCheckBlock("scoped", ciCheckKept+` ci_repo="acme/matrix-records"`)+"\n"+twoChecks+
 		"\n:::check{#production when=\"after_merge\" subject=\"production\"}\nProduction answers.\n:::\n"+
 		"\n:::check{#graph when=\"after_merge\" subject=\"graph\"}\nThe graph answers.\n:::\n")
 	approved := uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixRecord(matrixApprovedChecks), "verification.md", ciCheckBlock("c1", ciCheckKept)+"\n"+twoChecks)
@@ -294,6 +295,8 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 		writeHeadOf(t, fill.database, "acme/matrix-records", 700+number, key, pushOf(formerA, newHeadCommit, 20))
 	}
 	writeHeadOf(t, fill.database, "acme/matrix-records", 710, matrixRecord(matrixCarryResults), prEventOf("opened", strayCommit, 0))
+	writeHeadOf(t, fill.database, "acme/matrix-records", 711, matrixRecord(matrixCIChecks), prEventOf("opened", newHeadCommit, 0))
+	writeHeadOf(t, fill.database, "acme/matrix-other", 712, matrixRecord(matrixCIChecks), prEventOf("opened", newHeadCommit, 0))
 	requireTaken(t, "close "+matrixRecord(matrixClosedHandoffs), fill.asPerson(t, http.MethodPatch, "/api/v1/issues/"+matrixRecord(matrixClosedHandoffs), map[string]any{"status": "done"}), http.StatusOK)
 	notes := uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixRecord(matrixLenses), "notes.md", "# Notes\n\nA document an earlier build deleted.\n")
 	for _, statement := range []struct {
@@ -458,6 +461,16 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 		policy: map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-c1@v1",
 			"verdict": "fail", "commit": headCommit},
 		want: matrixRecordsWant(wantDenied("CHECK_PROVED_BY_CI"))},
+	{tool: "dispatch_result", state: "a-pinned-ci-check-with-an-ambiguous-commit",
+		targets: map[string]string{"issue": matrixRecord(matrixCIChecks)},
+		policy: map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-c1@v1",
+			"verdict": "fail", "commit": newHeadCommit},
+		want: matrixRecordsWant(wantDenied("CHECK_PROVED_BY_CI"))},
+	{tool: "dispatch_result", state: "a-pinned-ci-check-scoped-to-one-commit-repository",
+		targets: map[string]string{"issue": matrixRecord(matrixCIChecks)},
+		policy: map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-scoped@v1",
+			"verdict": "fail", "commit": newHeadCommit},
+		want: matrixRecordsWant(wantRuleAtCallAnswering("CHECK_PROVED_BY_CI", http.StatusConflict))},
 	{tool: "dispatch_result", state: "a-pinned-check-ci-does-not-prove",
 		targets: map[string]string{"issue": matrixRecord(matrixCIChecks)},
 		policy: map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-k1@v1",
@@ -769,8 +782,9 @@ var _ = capabilityMatrixStates{
 	"api.resultRetractionRefusal":   {cases: []string{"dispatch_result/setters-repeat", "dispatch_result/setters-repeat-without-the-reason"}},
 	"api.server.resolveCheckRows": {cases: []string{"dispatch_result/unknown-check", "dispatch_result/a-check-its-private-parent-shares",
 		"dispatch_result/carry-a-private-parents-check"}},
-	"api.server.resolveCheckPin":       {cases: []string{"dispatch_result/a-pin-past-the-newest-version"}},
-	"api.refuseCheckProvedByCI":        {cases: []string{"dispatch_result/a-pinned-check-ci-proves"}},
+	"api.server.resolveCheckPin": {cases: []string{"dispatch_result/a-pin-past-the-newest-version"}},
+	"api.ciResultRefusal": {cases: []string{"dispatch_result/a-pinned-check-ci-proves", "dispatch_result/an-unpinned-check-ci-proves-in-an-approved-verification",
+		"dispatch_result/a-pinned-ci-check-with-an-ambiguous-commit", "dispatch_result/a-pinned-ci-check-scoped-to-one-commit-repository"}},
 	"api.refuseResultOnClosedIssue":    {cases: []string{"dispatch_result/a-pinned-result-on-a-closed-issue", "dispatch_result/carry-on-a-closed-issue"}},
 	"api.refuseMissingNegativeControl": {cases: []string{"dispatch_result/a-pinned-pass-with-no-negative-control"}},
 	"api.server.refuseResultScreenshots": {cases: []string{"dispatch_result/a-pinned-result-with-a-screenshot-of-no-image",

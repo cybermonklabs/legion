@@ -85,11 +85,19 @@ func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCa
 		return ruleAtCallOf(apicode.CheckProvedByCI,
 			"the ci_check of an unpinned check that no approved Verification version holds is the check block's live attribute, which only the call reads through the document service"), nil
 	}
-	if err := refuseCheckProvedByCI(ctx, q, check); err != nil {
+	ci, err := isCIResultCheck(ctx, q, check)
+	if err == nil && ci {
+		_, err = s.resultCISubject(ctx, q, check, input.Commit)
+	}
+	if accessErr := refuseHiddenResultCheck(ctx, q, caller.project, check.IssueKey, input.Check); accessErr != nil {
+		return nil, accessErr
+	}
+	if err != nil {
 		return nil, err
 	}
-	if err := refuseHiddenResultCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
-		return nil, err
+	if ci {
+		return ruleAtCallOf(apicode.CheckProvedByCI,
+			"Dispatch accepts an agent result for a CI job only after the call verifies the job's absence at the commit through its CI service; a counted run or missing absence evidence refuses the result"), nil
 	}
 	lookup, err := s.lookUpResultCommit(ctx, q, check.IssueKey, s.resultCheckRepository(ctx, q, check.IssueKey), input.Commit)
 	if err != nil {

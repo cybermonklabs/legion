@@ -17,8 +17,8 @@ var walkStops = map[string]WalkStop{
 	"api.server.goingIssueCommit": {Kind: Holds, Reason: "createIssueFrom and both writeIssueAttempt commit paths construct their local " +
 		"CommitReading callback only for a non-nil goingMutation; an ordinary step passes nil, and this helper also returns before loadIssue " +
 		"or keepIssue where its mutation is nil. " + noGoingMutationReason},
-	"api.server.asOfGate":                      {Kind: Holds, Reason: "it answers an as_of query, which the going call never sends"},
-	"api.server.optionalActor":                 {Kind: Holds, Reason: "the caller's own resolution, which runs for the capability request itself"},
+	"api.server.asOfGate":      {Kind: Holds, Reason: "it answers an as_of query, which the going call never sends"},
+	"api.server.optionalActor": {Kind: Holds, Reason: "the caller's own resolution, which runs for the capability request itself"},
 	"api.server.queueIssueComment": {Kind: Holds, Reason: "the comment a write of this process leaves on an issue, at a visibility the code fixes: on a route a step can be " +
 		"planned for it is the system actor's comment of a status change, whose graph writes are over a node and words the server builds, which policy.actor reaches " +
 		"only as a code span cut to 64 runes; the outage route's join puts its body's kind, subject and last_error into the words (outageJoinComment), but no step " +

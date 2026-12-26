@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -65,6 +66,47 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		driveCallerIntrospectionAdmission(t, []apiRoute{introspectionRoute(t, table, introspectionDocument), check, read})
 	})
 
+	t.Run("deploys-only", func(t *testing.T) {
+		rig := newBrokerTokenRig(t)
+		caller := newBrokerCaller(t)
+		rig.broker.Says("deploys-only", deploysOnlyToken(caller.jkt))
+		credential := &model.Credential{DeploysOnly: true, ProjectScope: ciphertoken.ProjectScopeDeploys}
+		actor := model.Actor{Service: new(deploysTokenService), Credential: credential}
+		judgedCaller := ruleCaller{actor: actor, credential: credential, broker: true}
+		for _, route := range []apiRoute{introspectionRoute(t, table, introspectionDocument), check, read} {
+			t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
+				ran := false
+				route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+					ran = true
+					w.WriteHeader(http.StatusNoContent)
+				}
+				request := caller.presenting(t, route.Method, readOnlyProbePath(route.Pattern), "deploys-only", routeProbeBodyValue(route))
+				response := httptest.NewRecorder()
+				rig.served.routeHandler(route)(response, request)
+				if why := notTheGatesRefusal(response, apicode.DeploysOnlyToken.Name(), ""); why != "" {
+					t.Fatalf("%s, want 403 DEPLOYS_ONLY_TOKEN", why)
+				}
+				if ran {
+					t.Fatal("a refused deploys token ran the caller-introspection handler")
+				}
+				step := &ruleStep{route: &route}
+				judged, err := rig.served.judgeLimitedToken(t.Context(), nil, judgedCaller, step, nil)
+				want := layerVerdict{refusal: handlerRefusal{
+					status: http.StatusForbidden, code: apicode.DeploysOnlyToken.Name(), message: rig.served.deploysRefusal,
+				}}
+				if got := judgeVerdict(t, rig.served, request, judged, err); got != want {
+					t.Errorf("the limited-token judge answered %+v, want %+v", got, want)
+				}
+				if route.Method != http.MethodGet {
+					judged, err = rig.served.judgeSignIn(t.Context(), nil, judgedCaller, step, nil)
+					if got := judgeVerdict(t, rig.served, request, judged, err); got != want {
+						t.Errorf("the sign-in judge answered %+v, want %+v", got, want)
+					}
+				}
+			})
+		}
+	})
+
 	t.Run("mark-removed", func(t *testing.T) {
 		unmarked := slices.Clone(table)
 		at := slices.IndexFunc(unmarked, func(route apiRoute) bool { return route.Method+" "+route.Pattern == introspectionDocument })
@@ -91,6 +133,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		}{
 			{"results-only", "RESULTS_ONLY_TOKEN", resultsOnlyToken(caller.jkt, resultsTokenProject)},
 			{"approve-only", "APPROVE_ONLY_TOKEN", approveOnlyAnswer(caller.jkt)},
+			{"deploys-only", "DEPLOYS_ONLY_TOKEN", deploysOnlyToken(caller.jkt)},
 			{"cut", "AS_OF_TOKEN_NOT_SERVED", cutTokenAnswer(t, caller.jkt, cut)},
 		} {
 			t.Run(row.name, func(t *testing.T) {
@@ -130,10 +173,20 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				}
 			}
 		}
-		holds(introspectionDocument, operation("/api/v2/openapi").RefusalCodes, true)
-		holds(introspectionRead, openAPIOperationCodes(read), false)
+		wantDeployRefusal := func(name string, codes map[string]any) {
+			if got := codes["DEPLOYS_ONLY_TOKEN"]; got != http.StatusForbidden && got != float64(http.StatusForbidden) {
+				t.Errorf("%s lists DEPLOYS_ONLY_TOKEN at %v, want 403", name, got)
+			}
+		}
+		documentCodes := operation("/api/v2/openapi").RefusalCodes
+		holds(introspectionDocument, documentCodes, true)
+		wantDeployRefusal(introspectionDocument, documentCodes)
+		readCodes := openAPIOperationCodes(read)
+		holds(introspectionRead, readCodes, false)
+		wantDeployRefusal(introspectionRead, readCodes)
 		checked := openAPIOperationCodes(check)
 		holds(introspectionCheck, checked, false)
+		wantDeployRefusal(introspectionCheck, checked)
 		for _, code := range []apicode.Code{apicode.SignInRequired, apicode.KeyReused, apicode.KeyInFlight, apicode.KeyInvalid, apicode.KeyCommitted, apicode.AnswerNotKept} {
 			if _, exists := checked[code.Name()]; exists {
 				t.Errorf("%s lists %s, which no credential and no Idempotency-Key gets of it", introspectionCheck, code.Name())
@@ -144,6 +197,14 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			if got := me.RefusalCodes[code]; got != float64(http.StatusForbidden) {
 				t.Errorf("GET /api/v2/me lists %s at %v, want 403", code, got)
 			}
+		}
+		if _, listed := me.RefusalCodes["DEPLOYS_ONLY_TOKEN"]; listed {
+			t.Error("GET /api/v2/me lists DEPLOYS_ONLY_TOKEN, which the route does not answer")
+		}
+		if deploy, exists := document.Paths["/api/v2/deploys"]["post"]; !exists {
+			t.Errorf("POST /api/v2/deploys has no operation")
+		} else if got := deploy.RefusalCodes["DEPLOYS_ONLY_TOKEN"]; got != float64(http.StatusForbidden) {
+			t.Errorf("POST /api/v2/deploys lists DEPLOYS_ONLY_TOKEN at %v, want 403", got)
 		}
 	})
 

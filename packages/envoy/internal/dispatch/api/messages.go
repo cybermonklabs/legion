@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
 
 const maxMessageReplyPreview16 = 160
@@ -44,6 +45,7 @@ type createMessageInput struct {
 	Actor          *model.Actor `json:"actor"`
 	sendRequestKey *string
 	liveView       bool
+	returnPending  bool
 	mentionPeople  *[]string
 	recordWith     func(b *store.WriteBatch, messageID string)
 }
@@ -143,6 +145,7 @@ func hasLiveViewMessageSource(r *http.Request) bool {
 func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentMessageInput) {
 	messageInput := input.messageTo(r.PathValue("session_id"))
 	messageInput.liveView = hasLiveViewMessageSource(r)
+	messageInput.returnPending = actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit)
 	delivery, err := validateCreateMessage(&messageInput)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -532,9 +535,12 @@ func (s *server) createStoredMessage(
 	}
 	if message.Target != nil {
 		message.Deliveries = []model.MessageDelivery{attempt}
-		s.awaitRelayOutcome(ctx,
-			deliveryWrite{PostKind: model.IntentPostMessage, PostID: messageID, IntentIDs: intentIDs},
-			intentIDs,
+		write := deliveryWrite{PostKind: model.IntentPostMessage, PostID: messageID, IntentIDs: intentIDs}
+		if input.returnPending {
+			s.runAfterDeliveryCommit(ctx, write)
+			return message, advice, nil
+		}
+		s.awaitRelayOutcome(ctx, write, intentIDs,
 			func(ctx context.Context) (bool, error) {
 				settled, err := loadMessageDeliveryAttempt(ctx, s.deps.Store.Pool, messageID, attempt.Attempt)
 				if err != nil {

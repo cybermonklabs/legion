@@ -444,13 +444,17 @@ func addressesOneSession(route apiRoute) bool {
 }
 
 func (s *server) writeNeedsASignedInPerson(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	if route.CallerIntrospection {
-		return handler
-	}
+	deploysScope, introspection := route.DeploysScope, route.CallerIntrospection
 	return func(w http.ResponseWriter, r *http.Request) {
-		if err := signInRefusal(s.brokerCredentialActor(r)); err != nil {
+		if err := deploysScopeRefusal(resolvedCredential(r.Context()), deploysScope, s.deploysRefusal); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
+		}
+		if !introspection {
+			if err := signInRefusal(s.brokerCredentialActor(r)); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 		}
 		handler(w, r)
 	}
@@ -470,7 +474,7 @@ func signInRefusal(actor model.Actor, broker bool) error {
 		*actor.Service)
 }
 
-var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic}
+var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic, ciphertoken.ProjectScopeDeploys}
 
 func writesAsItsService(credential *model.Credential) bool {
 	return credential != nil && slices.Contains(writingServiceScopes, credential.ProjectScope)

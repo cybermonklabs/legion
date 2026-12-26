@@ -224,6 +224,7 @@ type routeRow struct {
 	Read                    readEntry
 	CallerIntrospection     bool
 	DelegationRead          bool
+	DeploysScope            bool
 
 	CLI        []cliBinding
 	NoCommand  string
@@ -299,7 +300,7 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
 		Scope: declaration.WriteClass, WritesContent: declaration.WritesContent, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative,
 		Shape: declaration.Shape, IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
-		VariesOnAsks: declaration.VariesOnAsks, HidesRow: declaration.HidesRow,
+		VariesOnAsks: declaration.VariesOnAsks, HidesRow: declaration.HidesRow, DeploysScope: declaration.DeploysScope,
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)
