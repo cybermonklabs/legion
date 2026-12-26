@@ -13,7 +13,7 @@ type GroupTargetCheck struct {
 }
 
 // GroupTargetEvidence is the complete batch of the exact accepted staging run.
-// Missing or mismatched evidence for a reached target must not look unselected.
+// An unselected target cannot prove an explicit check of that target.
 type GroupTargetEvidence interface {
 	Proves(number int, head string, check GroupTargetCheck) (selected, passed bool)
 }
@@ -62,7 +62,7 @@ func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTa
 		m := group.member
 		for _, check := range group.checks {
 			selected, passed := evidence.Proves(m.Number, m.Head, check)
-			if !selected || passed {
+			if selected && passed {
 				continue
 			}
 			left := stagingLeft(l.s, m, LeftOwnFailure, run, check.ID)

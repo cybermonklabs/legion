@@ -14,6 +14,12 @@ func (p landingTargetProof) Proves(number int, head string, check mergebot.Group
 	return true, bool(p) && number == 2 && head == "head-2" && check.Target == "//pkg:test" && check.Test == "TestSpec"
 }
 
+type unselectedLandingTargetProof struct{}
+
+func (unselectedLandingTargetProof) Proves(int, string, mergebot.GroupTargetCheck) (bool, bool) {
+	return false, false
+}
+
 func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 	for _, row := range []struct {
 		name        string
@@ -22,6 +28,7 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 		wantOwnFail bool
 	}{
 		{name: "reached_missing", proof: landingTargetProof(false), wantOwnFail: true},
+		{name: "target_omitted", proof: unselectedLandingTargetProof{}, wantOwnFail: true},
 		{name: "all_proved_pass", proof: landingTargetProof(true), wantMerges: 3},
 		{name: "batch_incomplete"},
 	} {

@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// MainFailureBatch refers to a red build whose group reached its final merge intent.
+// MainFailureBatch is owed only after a successful landing, even if the merges confirm earlier.
 type MainFailureBatch struct {
 	ID     int64
 	Group  uuid.UUID
@@ -27,8 +27,6 @@ type mainFailureRecords interface {
 	PendingMainFailureRecords(context.Context, string, int64, int) ([]MainFailureBatch, error)
 	RecordMainFailures(context.Context, Staging, int, string, map[string]string) error
 	AcknowledgeMainFailureRecord(context.Context, string, BuildRunRef) error
-	Merges(context.Context, string, uuid.UUID) ([]MergeAction, error)
-	ConfirmMerge(context.Context, int64, []MergeLayer, bool) error
 }
 
 func failedTargetObjectLink(settings BuildSettings, job string, object BuildObjectRef) string {
@@ -170,13 +168,6 @@ func (b *Bot) recordMainFailurePage(ctx context.Context, repo string, after int6
 
 func (b *Bot) writeMainFailureBatch(ctx context.Context, store mainFailureRecords, reads LandReads, repo string, batch MainFailureBatch) error {
 	if !batch.Main {
-		if batch.Commit == "" {
-			commit, err := b.recoverMainFailureCommit(ctx, store, reads, repo, batch.Run.Staging)
-			if err != nil || commit == "" {
-				return err
-			}
-			batch.Commit = commit
-		}
 		commit, err := reads.Commit(ctx, repo, batch.Commit)
 		if err != nil {
 			return err
@@ -200,51 +191,4 @@ func (b *Bot) writeMainFailureBatch(ctx context.Context, store mainFailureRecord
 		}
 	}
 	return store.AcknowledgeMainFailureRecord(ctx, repo, batch.Run)
-}
-
-func (b *Bot) recoverMainFailureCommit(ctx context.Context, store mainFailureRecords, reads LandReads, repo string, stagingID uuid.UUID) (string, error) {
-	staging, found, err := b.Stagings.Staging(ctx, repo, stagingID)
-	if err != nil || !found {
-		return "", err
-	}
-	actions, err := store.Merges(ctx, repo, stagingID)
-	if err != nil {
-		return "", err
-	}
-	var last string
-	for _, unit := range StagingUnits(staging.Members) {
-		if action, confirmed := confirmedIn(actions, unit); confirmed {
-			last = action.top().Commit
-			continue
-		}
-		at := slices.IndexFunc(actions, func(action MergeAction) bool {
-			return action.of(unit) && action.Action == MergeSuccessPosted && action.RefusedAt.IsZero()
-		})
-		if at < 0 {
-			return "", nil
-		}
-		action := actions[at]
-		if last != "" && action.Main != last {
-			return "", fmt.Errorf("merge %d does not start at the preceding confirmed commit", action.ID)
-		}
-		layers := make([]MergeLayer, 0, len(unit))
-		for _, member := range unit {
-			pull, err := reads.PullRequest(ctx, repo, member.Number)
-			if err != nil {
-				return "", err
-			}
-			if !pull.Merged || pull.Head != member.Head || pull.MergeCommit == "" {
-				return "", nil
-			}
-			layers = append(layers, MergeLayer{Number: member.Number, Head: member.Head, Commit: pull.MergeCommit, LandedAt: pull.MergedAt})
-		}
-		if _, reason, err := readChain(ctx, reads, repo, action.Main, layers); err != nil || reason != "" {
-			return "", err
-		}
-		if err := store.ConfirmMerge(ctx, action.ID, layers, true); err != nil {
-			return "", err
-		}
-		last = layers[len(layers)-1].Commit
-	}
-	return last, nil
 }

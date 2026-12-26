@@ -298,21 +298,15 @@ func TestMergeBotRedGroupRetriesTheFailureRecordAfterMerging(t *testing.T) {
 func TestMergeBotRedGroupKeepsTheFailureRecordAfterMainMoves(t *testing.T) {
 	requireDatabaseInCI(t)
 	r, g, records, finish := testerBuildStaging(t)
-	var landed string
-	records.onConfirm = func(layers []mergebot.MergeLayer) {
-		for _, layer := range layers {
-			if layer.Number == 4 {
-				landed = layer.Commit
-				g.pushMain()
-			}
-		}
-	}
 	r.step(t)
 	started := r.first(t)
 	finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
 	r.step(t)
-	if len(g.merges()) != len(started.Members) || landed == "" || g.main == landed {
-		t.Fatalf("control did not move main after all tested members merged: merges=%v main=%s landed=%s", g.merges(), g.main, landed)
+	requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
+	landed := g.main
+	g.pushMain()
+	if landed == g.main {
+		t.Fatal("the control did not advance main after the confirmed landing")
 	}
 	r.b = &mergebot.Bot{Stagings: records, StagingGitHub: g, Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}}
 	if err := finishFailureRecords(t, r); err != nil {
@@ -323,7 +317,7 @@ func TestMergeBotRedGroupKeepsTheFailureRecordAfterMainMoves(t *testing.T) {
 	}
 }
 
-func TestMergeBotRedGroupRecoversTheLastSquashInStageMode(t *testing.T) {
+func TestMergeBotRedGroupOnlyRecordsTheRecoveredLastSquashAfterConfirmation(t *testing.T) {
 	requireDatabaseInCI(t)
 	r, g, records, finish := testerBuildStaging(t)
 	var landed string
@@ -332,7 +326,6 @@ func TestMergeBotRedGroupRecoversTheLastSquashInStageMode(t *testing.T) {
 			if layer.Number == 4 {
 				landed = layer.Commit
 				records.beforeConfirm = nil
-				g.pushMain()
 				return fmt.Errorf("the process stopped before recording the last merge")
 			}
 		}
@@ -342,18 +335,24 @@ func TestMergeBotRedGroupRecoversTheLastSquashInStageMode(t *testing.T) {
 	started := r.first(t)
 	finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
 	r.step(t)
-	if len(g.merges()) != len(started.Members) || landed == "" || g.main == landed {
-		t.Fatalf("control did not interrupt confirmation after the last merge: merges=%v main=%s landed=%s", g.merges(), g.main, landed)
+	if len(g.merges()) != len(started.Members) || landed == "" || g.main != landed || !r.first(t).EndedAt.IsZero() {
+		t.Fatalf("control did not interrupt the last confirmation: merges=%v main=%s landed=%s", g.merges(), g.main, landed)
 	}
-	r.b.Modes[stagingRepo] = mergebot.ModeStage
-	r.step(t)
-	r.b = &mergebot.Bot{Stagings: records, StagingGitHub: g, Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}}
 	calls := slices.Clone(g.calls)
 	if err := finishFailureRecords(t, r); err != nil {
 		t.Fatal(err)
 	}
+	if len(records.writes) != 0 || !slices.Equal(g.calls, calls) || !r.first(t).EndedAt.IsZero() {
+		t.Fatalf("the reporter handled an unsettled landing: records=%+v writes=%v", records.writes, g.calls)
+	}
+	r.step(t)
+	requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
+	r.b = &mergebot.Bot{Stagings: records, StagingGitHub: g, Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}}
+	if err := finishFailureRecords(t, r); err != nil {
+		t.Fatal(err)
+	}
 	if len(records.writes) != 1 || records.writes[0].commit != landed || !slices.Equal(g.calls, calls) {
-		t.Fatalf("stage-mode recovery wrote %+v and called GitHub writes %v, want a record at %s and no additional GitHub writes", records.writes, g.calls, landed)
+		t.Fatalf("the confirmed landing gave records=%+v and GitHub writes=%v, want a record at %s with no new GitHub write", records.writes, g.calls, landed)
 	}
 }
 
@@ -404,13 +403,7 @@ func TestMergeBotRedGroupLandingDoesNotWriteTheDocument(t *testing.T) {
 
 func finishFailureRecords(t *testing.T, r *stagingRig) error {
 	t.Helper()
-	if bot, ok := any(r.b).(interface {
-		RecordMainFailureStep(context.Context, string) error
-	}); ok {
-		return bot.RecordMainFailureStep(t.Context(), stagingRepo)
-	}
-	r.step(t)
-	return nil
+	return r.b.RecordMainFailureStep(t.Context(), stagingRepo)
 }
 
 func testerGitHubStaging(t *testing.T, conclusion string) (*stagingRig, *landingGitHub) {
@@ -501,7 +494,6 @@ type testerMainFailureStore struct {
 	writes        []testerMainFailureWrite
 	attempts      int
 	refuse        bool
-	onConfirm     func([]mergebot.MergeLayer)
 	beforeConfirm func([]mergebot.MergeLayer) error
 }
 
@@ -520,13 +512,7 @@ func (s *testerMainFailureStore) ConfirmMerge(ctx context.Context, id int64, lay
 			return err
 		}
 	}
-	if err := s.Store.ConfirmMerge(ctx, id, layers, found); err != nil {
-		return err
-	}
-	if s.onConfirm != nil {
-		s.onConfirm(layers)
-	}
-	return nil
+	return s.Store.ConfirmMerge(ctx, id, layers, found)
 }
 
 func testerBuildStaging(t *testing.T) (*stagingRig, *landingGitHub, *testerMainFailureStore, func(mergebot.Staging, *mergebot.FailedTargetsFile)) {

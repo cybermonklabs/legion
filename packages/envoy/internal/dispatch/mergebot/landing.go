@@ -113,6 +113,9 @@ func (l *landing) step(ctx context.Context) error {
 		if mode == ModeDrain {
 			return l.end(ctx, drainReason)
 		}
+		if l.b.BuildTester == nil {
+			return errBuildTesterMissing
+		}
 		if profileErr != nil {
 			return profileErr
 		}
@@ -673,7 +676,7 @@ func (l *landing) finish(ctx context.Context, mainAt, branch string) error {
 		return l.fail(ctx, reason)
 	}
 	var main *MainBuildSubject
-	if l.s.Tester == TesterBuild && l.b.BuildTester != nil && l.b.Modes.Of(l.s.Repo) == ModeLand {
+	if l.s.Tester == TesterBuild && l.s.StartedMode == ModeLand && l.s.EndedMode == ModeLand {
 		if len(commit.Parents) != 1 {
 			return fmt.Errorf("the landed commit %s has no unique parent", head)
 		}

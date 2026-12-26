@@ -108,7 +108,7 @@ func TestBuildJournalKeepsEachEventInOrder(t *testing.T) {
 	}
 }
 
-func confirmedBuildLanding(t *testing.T, s *mergebotstore.Store, repo string) mergebot.Staging {
+func pushedBuildStaging(t *testing.T, s *mergebotstore.Store, repo string) mergebot.Staging {
 	t.Helper()
 	ctx := t.Context()
 	g := mergebot.Staging{
@@ -132,6 +132,13 @@ func confirmedBuildLanding(t *testing.T, s *mergebotstore.Store, repo string) me
 			t.Fatalf("MarkPushSent %d = %t, %v", n, ok, err)
 		}
 	}
+	return g
+}
+
+func confirmedBuildLanding(t *testing.T, s *mergebotstore.Store, repo string) mergebot.Staging {
+	t.Helper()
+	ctx := t.Context()
+	g := pushedBuildStaging(t, s, repo)
 	if ok, err := s.EndStaging(ctx, repo, g.ID, 2, 0, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
 		t.Fatalf("EndStaging = %t, %v", ok, err)
 	}
@@ -161,6 +168,9 @@ func TestFinishLandingJournalsMainBuildAtomically(t *testing.T) {
 		if ok, err := s.FinishLanding(ctx, g.Repo, g.ID, &subject); ok || err != nil {
 			t.Fatalf("FinishLanding(%+v) = %t, %v", subject, ok, err)
 		}
+	}
+	if ok, err := s.FinishLanding(ctx, g.Repo, g.ID, nil); ok || err != nil {
+		t.Fatalf("FinishLanding without a main subject = %t, %v; want false, nil", ok, err)
 	}
 	subject := &mergebot.MainBuildSubject{Commit: "last-landed", Base: "first-landed"}
 	if _, err := p.Exec(ctx, `alter table merge_bot_build_journal add constraint planted_failure check (kind <> 'main_intent')`); err != nil {
@@ -203,11 +213,12 @@ func TestMainBuildJournalRequiresLandBuildAndPush(t *testing.T) {
 	t.Parallel()
 	s, p := openStore(t)
 	for _, tc := range []struct {
-		name, sql string
+		name, sql         string
+		finishWithoutMain bool
 	}{
-		{"stage-mode", `update merge_bot_stagings set started_mode='stage' where repo=$1 and id=$2`},
-		{"github-tester", `update merge_bot_stagings set tester='github' where repo=$1 and id=$2`},
-		{"no-group-push", `delete from merge_bot_staging_pushes where repo=$1 and staging=$2`},
+		{"stage-mode", `update merge_bot_stagings set started_mode='stage' where repo=$1 and id=$2`, true},
+		{"github-tester", `update merge_bot_stagings set tester='github' where repo=$1 and id=$2`, true},
+		{"no-group-push", `delete from merge_bot_staging_pushes where repo=$1 and staging=$2`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -219,8 +230,12 @@ func TestMainBuildJournalRequiresLandBuildAndPush(t *testing.T) {
 			if ok, err := s.FinishLanding(ctx, g.Repo, g.ID, subject); ok || err != nil {
 				t.Fatalf("ineligible main finish = %t, %v", ok, err)
 			}
-			if ok, err := s.FinishLanding(ctx, g.Repo, g.ID, nil); !ok || err != nil {
-				t.Fatalf("finish without main = %t, %v", ok, err)
+			if ok, err := s.FinishLanding(ctx, g.Repo, g.ID, nil); ok != tc.finishWithoutMain || err != nil {
+				t.Fatalf("finish without main = %t, %v; want %t, nil", ok, err, tc.finishWithoutMain)
+			}
+			var ended bool
+			if err := p.QueryRow(ctx, `select ended_at is not null from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&ended); ended != tc.finishWithoutMain || err != nil {
+				t.Fatalf("staging ended = %t, %v; want %t, nil", ended, err, tc.finishWithoutMain)
 			}
 			if got, err := s.MainBuildIntents(ctx, g.Repo, g.ID); len(got) != 0 || err != nil {
 				t.Fatalf("MainBuildIntents = %+v, %v", got, err)
@@ -267,11 +282,11 @@ func TestMainBuildRunsAtRequiresFirstBoundTerminalResult(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			main := subject
 			if tc.name == "missing-intent" {
-				main = nil
-			}
-			if ok, err := s.FinishLanding(ctx, g.Repo, g.ID, main); !ok || err != nil {
+				if _, err := p.Exec(ctx, `update merge_bot_stagings set ended_at=clock_timestamp() where repo=$1 and id=$2`, g.Repo, g.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else if ok, err := s.FinishLanding(ctx, g.Repo, g.ID, subject); !ok || err != nil {
 				t.Fatalf("FinishLanding = %t, %v", ok, err)
 			}
 			if tc.name == "stage-only" {
@@ -368,6 +383,80 @@ func TestMainFailureRecordsKeepGroupAndMainRunsSeparate(t *testing.T) {
 	batches, err = s.PendingMainFailureRecords(ctx, g.Repo, batches[0].ID, 1)
 	if err != nil || len(batches) != 1 || !batches[0].Main || batches[0].Run.Push != 3 || batches[0].Commit != "last-landed" {
 		t.Fatalf("second failure page = %+v, %v", batches, err)
+	}
+}
+
+func TestGroupMainFailureRecordsRequireSuccessfulLanding(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	for _, tc := range []struct {
+		name    string
+		label   string
+		confirm bool
+		end     string
+		want    bool
+	}{
+		{name: "success_posted", label: "//pkg:red_test"},
+		{name: "confirmed_open", label: "//pkg:red_test", confirm: true},
+		{name: "successful_terminal", label: "//pkg:red_test", confirm: true, end: "finished", want: true},
+		{name: "failed_and_discarded", label: "//pkg:red_test", confirm: true, end: "discarded"},
+		{name: "empty_target_label", confirm: true, end: "finished"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			g := pushedBuildStaging(t, s, "acme/"+tc.name)
+			ref := mergebot.BuildRunRef{Staging: g.ID, Push: 2}
+			if err := s.AppendBuildEvent(ctx, mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: ref.Push, Kind: mergebot.BuildResult, Result: "failed"}); err != nil {
+				t.Fatal(err)
+			}
+			cause := &mergebot.Cause{Complete: true, Targets: []mergebot.CauseTarget{{Label: tc.label}}}
+			if _, err := s.RecordBuildCause(ctx, mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: ref.Push, Cause: cause}); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := s.EndStaging(ctx, g.Repo, g.ID, ref.Push, 0, mergebot.StagingLands, nil, nil, mergebot.ModeLand); !ok || err != nil {
+				t.Fatalf("EndStaging = %t, %v", ok, err)
+			}
+			id, err := s.IntendMerge(ctx, g.Repo, g.ID, g.Members, g.BaseSHA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.PostedSuccess(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			if tc.confirm {
+				if err := s.ConfirmMerge(ctx, id, []mergebot.MergeLayer{{Commit: "first-landed"}, {Commit: "last-landed"}}, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch tc.end {
+			case "finished":
+				if ok, err := s.FinishLanding(ctx, g.Repo, g.ID, &mergebot.MainBuildSubject{Commit: "last-landed", Base: "first-landed"}); !ok || err != nil {
+					t.Fatalf("FinishLanding = %t, %v", ok, err)
+				}
+			case "discarded":
+				const reason = "main moved past the group's last merge"
+				if err := s.FailLanding(ctx, g.Repo, g.ID, reason); err != nil {
+					t.Fatal(err)
+				}
+				if ok, err := s.DiscardStaging(ctx, g.Repo, g.ID, reason); !ok || err != nil {
+					t.Fatalf("DiscardStaging = %t, %v", ok, err)
+				}
+			}
+			batches, err := s.PendingMainFailureRecords(ctx, g.Repo, 0, 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.want {
+				if len(batches) != 0 {
+					t.Fatalf("PendingMainFailureRecords = %+v; want no group failure batch", batches)
+				}
+				return
+			}
+			if len(batches) != 1 || batches[0].Main || batches[0].Group != g.Group || batches[0].Run != ref ||
+				batches[0].Commit != "last-landed" || batches[0].Tree != "tested-tree" {
+				t.Fatalf("PendingMainFailureRecords = %+v; want one group failure batch at last-landed", batches)
+			}
+		})
 	}
 }
 

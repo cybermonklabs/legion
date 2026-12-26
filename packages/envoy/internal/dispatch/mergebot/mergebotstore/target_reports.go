@@ -139,7 +139,7 @@ func (e groupTargetEvidence) Proves(number int, head string, check mergebot.Grou
 	}
 	r, selected := e.reports[check.Target]
 	if !selected {
-		return true, false
+		return false, false
 	}
 	if !slices.Contains(r.Members, member) || r.MissingOutput || r.Failure != "" || r.Result != "PASSED" || r.External && r.Cached {
 		return true, false

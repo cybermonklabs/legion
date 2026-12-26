@@ -133,8 +133,8 @@ func TestMergeBotTargetReportsRouteServesAcceptedCIIntakeBatch(t *testing.T) {
 	if selected, passed := proveStagingTargetFixture(t, db, s, 1, targetReportFixtureLabel, "pkg.Example.omitted"); !selected || passed {
 		t.Fatalf("an omitted case gives selected=%t passed=%t; want the explicit case refused", selected, passed)
 	}
-	if selected, passed := proveStagingTargetFixture(t, db, s, 1, "//pkg:omitted", ""); !selected || passed {
-		t.Fatalf("an omitted label gives selected=%t passed=%t; want the explicit target refused", selected, passed)
+	if selected, passed := proveStagingTargetFixture(t, db, s, 1, "//pkg:omitted", ""); selected || passed {
+		t.Fatalf("an omitted label gives selected=%t passed=%t; want neither", selected, passed)
 	}
 	unauthenticated := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/target-reports?"+query, nil, "")
 	if unauthenticated.Code != http.StatusUnauthorized {

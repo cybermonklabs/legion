@@ -14,9 +14,20 @@ import (
 const fakeBazel = `#!/usr/bin/env bash
 case $1 in
 query)
+	if [[ " $* " == *" --output=streamed_jsonproto "* ]]; then
+		cat <<'JSON'
+{"type":"RULE","rule":{"name":"//a:a_test","ruleClass":"go_test","attribute":[{"name":"args","stringListValue":["$(rootpath //m:inner_test)"]},{"name":"data","stringListValue":["//m:inner_test","//m:manual_test"]}]}}
+{"type":"RULE","rule":{"name":"//m:inner_test","ruleClass":"go_test","attribute":[{"name":"tags","stringListValue":["manual","ci-inner"]}]}}
+{"type":"RULE","rule":{"name":"//m:manual_test","ruleClass":"go_test","attribute":[{"name":"tags","stringListValue":["manual","ci-inner"]}]}}
+JSON
+		exit 0
+	fi
 	expr=${*: -1}
 	printf '%s\n' 'go_test rule //a:a_test' 'go_library rule //a:lib' 'go_test rule //i:incompat_test' 'go_test rule //r:arm_only_test'
-	[[ $expr == *'except attr(tags, "\bmanual\b"'* ]] || printf '%s\n' 'go_test rule //m:manual_test'
+	if [[ $expr != *'except attr(tags, "\bmanual\b"'* ]]; then
+		printf '%s\n' 'go_library rule //m:manual_library' 'go_test rule //m:inner_test'
+		[[ -z ${FAKE_MANUAL_TEST:-} ]] || printf '%s\n' 'go_test rule //m:manual_test'
+	fi
 	;;
 cquery)
 	file="" expr="" platform=""
@@ -51,14 +62,18 @@ func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
 	t.Parallel()
 	t.Run("an Arm part", func(t *testing.T) { t.Parallel(); planCommandRun(t, false) })
 	t.Run("no Arm part", func(t *testing.T) { t.Parallel(); planCommandRun(t, true) })
-	t.Run("dirty checkout", func(t *testing.T) { t.Parallel(); planCommandOnCheckout(t, false, true) })
+	t.Run("dirty checkout", func(t *testing.T) { t.Parallel(); planCommandOnCheckout(t, false, true, false) })
+	t.Run("manual test makes coverage incomplete", func(t *testing.T) {
+		t.Parallel()
+		planCommandOnCheckout(t, false, false, true)
+	})
 }
 
 func planCommandRun(t *testing.T, noArm bool) {
-	planCommandOnCheckout(t, noArm, false)
+	planCommandOnCheckout(t, noArm, false, false)
 }
 
-func planCommandOnCheckout(t *testing.T, noArm, dirty bool) {
+func planCommandOnCheckout(t *testing.T, noArm, dirty, manualTest bool) {
 	t.Helper()
 	for _, tool := range []string{"bash", "git", "jq", "awk", "sha256sum", "stat"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -98,6 +113,9 @@ func planCommandOnCheckout(t *testing.T, noArm, dirty bool) {
 	if noArm {
 		cmd.Env = append(cmd.Env, "FAKE_NO_ARM=1")
 	}
+	if manualTest {
+		cmd.Env = append(cmd.Env, "FAKE_MANUAL_TEST=1")
+	}
 	output, err := cmd.CombinedOutput()
 	if dirty {
 		if err == nil || !strings.Contains(string(output), "the checkout does not match the tree of "+commit) {
@@ -127,6 +145,12 @@ func planCommandOnCheckout(t *testing.T, noArm, dirty bool) {
 	if err := json.Unmarshal(objects, &inventory); err != nil {
 		t.Fatal(err)
 	}
+	if manualTest {
+		if got := checkPlan(Staging{SHA: commit, BaseSHA: strings.Repeat("b", 40)}, settings, p, inventory, 2); !strings.Contains(got, "//m:manual_test") {
+			t.Fatalf("accepted coverage without the manual test: %q", got)
+		}
+		return
+	}
 	if got := checkPlan(Staging{SHA: commit, BaseSHA: strings.Repeat("b", 40)}, settings, p, inventory, 2); got != "" {
 		t.Fatalf("the plan and its unfiltered checkout inventory do not reconcile: %s", got)
 	}
@@ -149,7 +173,7 @@ func planCommandOnCheckout(t *testing.T, noArm, dirty bool) {
 	for _, d := range p.Dropped {
 		dropped[d.Label] = d.Reason
 	}
-	wantDropped := map[string]string{"//m:manual_test": "manual", "//i:incompat_test": "incompatible"}
+	wantDropped := map[string]string{"//m:manual_library": "manual", "//m:inner_test": "manual", "//i:incompat_test": "incompatible"}
 	if noArm {
 		wantDropped["//r:arm_only_test"] = "incompatible"
 	}

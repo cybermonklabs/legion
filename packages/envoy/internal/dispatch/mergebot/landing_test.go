@@ -432,6 +432,7 @@ func acceptBuildPassForLanding(t *testing.T, r *stagingRig, staging mergebot.Sta
 	if err != nil || changed.RowsAffected() != 1 {
 		t.Fatalf("accept build verdict for %s: %v, %v", staging.ID, changed, err)
 	}
+	r.b.BuildTester = &mergebot.BuildTester{Journal: r.s}
 }
 
 func landed(t *testing.T, r *stagingRig) bool {
@@ -671,6 +672,24 @@ func TestMergeBotLandsDirectNothingBeforeTheStagingPasses(t *testing.T) {
 	}
 	if s := r.first(t); s.Verdict != "" || len(g.calls) != 0 {
 		t.Fatalf("a staging whose run has not passed reached GitHub: staging=%+v calls=%v", s, g.calls)
+	}
+}
+
+func TestMergeBotLandsDirectWaitsForTheBuildTester(t *testing.T) {
+	r, g := newLandingRig(t)
+	staging := r.first(t)
+	tester := r.b.BuildTester
+	r.b.BuildTester = nil
+	r.step(t)
+	if len(g.calls) != 0 || !r.first(t).EndedAt.IsZero() {
+		t.Fatalf("a staging whose build tester is unavailable reached GitHub: calls=%v staging=%+v", g.calls, r.first(t))
+	}
+	r.b.BuildTester = tester
+	r.step(t)
+	intents, err := r.s.MainBuildIntents(t.Context(), stagingRepo, staging.ID)
+	if err != nil || !landed(t, r) || len(intents) != 1 || intents[0].MainCommit != g.main {
+		t.Fatalf("the recovered landing did not queue the exact main build: landed=%t main=%s intents=%+v err=%v",
+			landed(t, r), g.main, intents, err)
 	}
 }
 

@@ -310,7 +310,8 @@ const openSuccessfulLanding = `s.repo=$1 and s.id=$2 and s.ended_at is null and 
 
 func (s *Store) FinishLanding(ctx context.Context, repo string, staging uuid.UUID, main *mergebot.MainBuildSubject) (bool, error) {
 	if main == nil {
-		tag, err := s.pool.Exec(ctx, `update merge_bot_stagings s set ended_at=clock_timestamp() where `+openSuccessfulLanding, repo, staging)
+		tag, err := s.pool.Exec(ctx, `update merge_bot_stagings s set ended_at=clock_timestamp() where `+openSuccessfulLanding+`
+			and not (s.tester='build' and s.started_mode='land' and s.ended_mode='land')`, repo, staging)
 		return tag.RowsAffected() == 1, err
 	}
 	if main.Commit == "" || main.Base == "" || main.Commit == main.Base {

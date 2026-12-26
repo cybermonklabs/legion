@@ -68,8 +68,9 @@ type buildDropped struct {
 }
 
 type buildTarget struct {
-	Label string `json:"label"`
-	Test  bool   `json:"test"`
+	Label  string   `json:"label"`
+	Test   bool     `json:"test"`
+	Owners []string `json:"owners,omitempty"`
 }
 
 type buildPlanPart struct {
@@ -271,32 +272,37 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget
 		return fmt.Sprintf("the plan's Bazel options %q are not the settings' %q", p.BazelOptions, settings.BazelOptions)
 	}
 	listed := map[string]bool{}
-	inventory := make(map[string]bool, len(all))
+	inventory := make(map[string]buildTarget, len(all))
 	for _, target := range all {
 		if _, seen := inventory[target.Label]; seen || target.Label == "" {
 			return fmt.Sprintf("the target inventory has an empty or repeated label %q", target.Label)
 		}
-		inventory[target.Label] = target.Test
+		inventory[target.Label] = target
 	}
 	for _, target := range p.Targets {
-		if want, listed := inventory[target.Label]; !listed || want != target.Test {
+		if want, listed := inventory[target.Label]; !listed || want.Test != target.Test {
 			return fmt.Sprintf("the plan changes or invents target %s", target.Label)
 		}
 		delete(inventory, target.Label)
-		listed[target.Label] = true
+		listed[target.Label] = target.Test
 	}
 	dropped := map[string]bool{}
 	for _, d := range p.Dropped {
+		_, wasListed := listed[d.Label]
 		switch {
 		case d.Reason != droppedManual && d.Reason != droppedIncompatible:
 			return fmt.Sprintf("the plan drops target %s for the reason %q", d.Label, d.Reason)
-		case listed[d.Label]:
+		case wasListed:
 			return fmt.Sprintf("the plan both lists and drops target %s", d.Label)
 		case dropped[d.Label]:
 			return fmt.Sprintf("the plan drops target %s twice", d.Label)
 		}
-		if _, exists := inventory[d.Label]; !exists {
+		target, exists := inventory[d.Label]
+		if !exists {
 			return fmt.Sprintf("the plan drops target %s, which the inventory does not contain", d.Label)
+		}
+		if target.Test && d.Reason == droppedManual && !slices.ContainsFunc(target.Owners, func(owner string) bool { return listed[owner] }) {
+			return fmt.Sprintf("test %s is tagged manual; the full run would omit it", d.Label)
 		}
 		delete(inventory, d.Label)
 		dropped[d.Label] = true
@@ -392,6 +398,7 @@ type bepRun struct {
 	exit        int
 	lastMessage bool
 	commit      string
+	filter      string
 	base        string
 }
 
@@ -433,6 +440,9 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 		if len(line) == 0 {
 			continue
 		}
+		if run.lastMessage {
+			return nil, bepRun{}, errors.New("the BEP has events after its last message")
+		}
 		var e bepTargetEvent
 		if err := json.Unmarshal(line, &e); err != nil {
 			return nil, bepRun{}, fmt.Errorf("a BEP event does not decode: %w", err)
@@ -451,6 +461,12 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 		if e.CommandLine != nil && e.CommandLine.Label == "canonical" {
 			for _, section := range e.CommandLine.Sections {
 				for _, option := range section.Options.Options {
+					switch option.Name {
+					case "test_filter", "test_size_filters", "test_tag_filters", "test_lang_filters", "test_timeout_filters":
+						if option.Value != "" {
+							run.filter = option.Name
+						}
+					}
 					if option.Name != "repo_env" {
 						continue
 					}
@@ -568,6 +584,8 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 	if len(want) > 0 {
 		_, boundOutput := objects[buildTargetTags]
 		switch {
+		case run.filter != "":
+			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP applies --%s; the full run requires unfiltered tests", part.Part, run.filter)
 		case (boundOutput || run.commit != "") && run.commit != s.SHA:
 			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP ran commit %q, want %s", part.Part, run.commit, s.SHA)
 		case (boundOutput || run.base != "") && run.base != p.Base:

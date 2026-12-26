@@ -568,11 +568,9 @@ func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int
 }
 
 func (b *Bot) advanceMainBuild(ctx context.Context, repo string) error {
-	store, ok := b.Stagings.(interface {
-		NextMainBuild(context.Context, string) (BuildEvent, bool, error)
-	})
+	store, ok := b.Stagings.(LandStore)
 	if !ok {
-		return nil
+		return errors.New("the merge bot has no landing store for pending main builds")
 	}
 	intent, found, err := store.NextMainBuild(ctx, repo)
 	if err != nil || !found {

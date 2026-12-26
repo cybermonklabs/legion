@@ -29,19 +29,20 @@ const acceptedMainFailure = `r.payload->>'Result'='failed' and r.payload->'Cause
 
 func (s *Store) PendingMainFailureRecords(ctx context.Context, repo string, after int64, limit int) ([]mergebot.MainFailureBatch, error) {
 	rows, err := s.pool.Query(ctx, `with owed(id,group_id,staging,push,commit,tree,main) as (
-		select j.id,s.group_id,j.staging,j.push,
-			case when `+allStagingMembersConfirmed+` then landed.commit else '' end,s.tree,false
+		select j.id,s.group_id,j.staging,j.push,landed.commit,s.tree,false
 		from merge_bot_build_journal j join merge_bot_stagings s on (s.repo,s.id)=(j.repo,j.staging)
 		join lateral (
-			select coalesce(l->>'commit','') as commit
-			from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
-			where a.repo=s.repo and a.staging=s.id
-			  and (a.confirmed_at is not null or (a.action='success_posted' and a.refused_at is null))
-			  and l->>'number'=s.members->(-1)->>'number' and l->>'head'=s.members->(-1)->>'head'
-			order by (a.confirmed_at is not null) desc,a.id desc limit 1
+			select a.layers->(-1)->>'commit' as commit
+			from merge_bot_merges a
+			where a.repo=s.repo and a.staging=s.id and a.confirmed_at is not null
+			  and a.layers->(-1)->>'number'=s.members->(-1)->>'number'
+			  and a.layers->(-1)->>'head'=s.members->(-1)->>'head'
+			order by a.id desc limit 1
 		) landed on true
-		where j.repo=$1 and j.id>$2 and j.kind='evidence' and j.job='' and j.payload->'Cause'->'Targets'->0->>'Label' is not null
-		  and s.tester='build' and s.started_mode='land'
+		where j.repo=$1 and j.id>$2 and j.kind='evidence' and j.job='' and j.payload->'Cause'->'Targets'->0->>'Label'<>''
+		  and s.tester='build' and s.started_mode='land' and s.ended_mode='land'
+		  and s.ended_at is not null and s.discarded_at is null and s.landing_failure='' and s.verdict in ('passed','lands')
+		  and `+allStagingMembersConfirmed+`
 		  and j.push=(select max(p.n) from merge_bot_staging_pushes p where (p.repo,p.staging)=(j.repo,j.staging))
 		union all
 		select r.id,s.group_id,i.staging,i.push,i.payload->>'main_commit','',true

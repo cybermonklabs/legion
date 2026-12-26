@@ -455,7 +455,7 @@ func (r *buildRig) plan() buildPlan {
 	}
 	p := buildPlan{Commit: r.s.SHA, Base: r.s.BaseSHA, BazelOptions: r.tester.Settings.BazelOptions,
 		BaseFiles: map[string]string{"go.mod": strings.Repeat("d", 64)}, TargetsSHA256: targetsSHA256(labels),
-		Targets: r.targets, Dropped: []buildDropped{{Label: "//m:manual_test", Reason: droppedManual}}}
+		Targets: r.targets, Dropped: []buildDropped{{Label: "//m:manual_library", Reason: droppedManual}}}
 	for i := 1; i <= r.tester.Settings.Parts; i++ {
 		p.Parts = append(p.Parts, buildPlanPart{Part: i, Arch: "amd64", Targets: []string{}})
 	}

@@ -141,6 +141,18 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			objects[buildTargetTags] = []byte(`{"//a:a_test":[]}`)
 			return r.partsRun(map[int]jobRun{1: {objects: objects}})
 		}},
+		{name: "bep_filtered_test_cases", want: "BEP applies --test_filter", run: func(t *testing.T, r *buildRig) BuildRead {
+			objects := r.partObjects(1, 0, nil)
+			const filter = `{"optionName":"test_filter","optionValue":"TestOnlyOneCase"}`
+			bep := strings.Replace(string(objects[BuildBEPObject]), `{"optionName":"repo_env"`, filter+`,{"optionName":"repo_env"`, 1)
+			objects[BuildBEPObject] = []byte(bep)
+			return r.partsRun(map[int]jobRun{1: {objects: objects}})
+		}},
+		{name: "bep_with_events_after_last_message", want: "events after its last message", run: func(t *testing.T, r *buildRig) BuildRead {
+			objects := r.partObjects(1, 0, nil)
+			objects[BuildBEPObject] = append(objects[BuildBEPObject], []byte("\n{}\n")...)
+			return r.partsRun(map[int]jobRun{1: {objects: objects}})
+		}},
 		{name: "planned_test_without_summary", want: "has no result", run: func(t *testing.T, r *buildRig) BuildRead {
 			objects := r.partObjects(1, 0, nil)
 			label := r.plan().Parts[0].Targets[0]
