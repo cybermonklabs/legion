@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import select
 import signal
 import sys
 import tempfile
@@ -129,22 +130,37 @@ with open(os.path.join(root, "argv.jsonl"), "a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
 command = next(arg for arg in sys.argv[1:] if not arg.startswith("-"))
 signal.signal(signal.SIGINT, lambda *_: sys.exit(130))
+
+def ready():
+    fd = int(os.environ["FAKE_BAZEL_READY_FD"])
+    os.write(fd, b"1")
+    os.close(fd)
+
 if command == "build" and os.environ.get("FAKE_BAZEL_STUCK"):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     pid = os.path.join(root, "server", "server.pid.txt")
+    held = os.environ.get("FAKE_SERVER_PLAIN") and os.path.exists(pid)
     if os.path.exists(pid):
         os.remove(pid)
     marker = [] if os.environ.get("FAKE_SERVER_PLAIN") else [f"--output_base={root}"]
-    server = subprocess.Popen([sys.executable, os.path.join(root, "server.py"), root, *marker], start_new_session=True)
+    server = subprocess.Popen([sys.executable, os.path.join(root, "server.py"), root, *marker],
+                              stdout=subprocess.DEVNULL if held else subprocess.PIPE, start_new_session=True)
     with open(os.path.join(root, "servers"), "a") as servers:
         servers.write(f"{server.pid}\\n")
-    for _ in range(100):
-        if os.path.exists(pid):
-            break
-        time.sleep(0.1)
+    if not held:
+        with server.stdout:
+            if server.stdout.readline() != b"ready\\n":
+                sys.exit("fake Bazel server exited before becoming ready")
+    ready()
     time.sleep(300)
 with open(os.path.join(root, "lock"), "a") as lock:
-    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        ready()
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    else:
+        ready()
     if command == "build":
         time.sleep(float(os.environ.get("FAKE_BAZEL_SLEEP", "0")))
         sys.exit(int(os.environ.get("FAKE_BAZEL_STATUS", "0")))
@@ -160,6 +176,7 @@ fcntl.flock(lock, fcntl.LOCK_EX)
 os.makedirs(os.path.join(root, "server"), exist_ok=True)
 with open(os.path.join(root, "server", "server.pid.txt"), "w") as pid:
     pid.write(str(os.getpid()))
+print("ready", flush=True)
 time.sleep(300)
 """
 
@@ -201,6 +218,26 @@ class BuildOutputsTest(unittest.TestCase):
             notices = RecordingNotices(log)
             limits = [mock.patch.object(fixtures, name, seconds, create=True)
                       for name, seconds in (("BUILD_TIMEOUT", 1), ("STOP_TIMEOUT", 1), ("BAZEL_TIMEOUT", 2))]
+            popen = fixtures.subprocess.Popen
+
+            def start(command, **kwargs):
+                # The cut timeouts must measure the fake's behavior, not Python startup.
+                read, write = os.pipe()
+                with os.fdopen(read, "rb") as ready:
+                    try:
+                        client = popen(command, env={**os.environ, "FAKE_BAZEL_READY_FD": str(write)},
+                                       pass_fds=(write,), **kwargs)
+                    finally:
+                        os.close(write)
+                    try:
+                        if not select.select([ready], [], [], 10)[0] or ready.read(1) != b"1":
+                            self.fail(f"fake Bazel did not become ready: {command}")
+                    except BaseException:
+                        client.kill()
+                        client.wait()
+                        raise
+                return client
+
             outcome = {}
 
             def work():
@@ -212,7 +249,8 @@ class BuildOutputsTest(unittest.TestCase):
 
             worker = threading.Thread(target=work)
             with mock.patch.dict(os.environ, settings), open(os.devnull, "w") as quiet, \
-                    mock.patch.object(sys, "stderr", quiet), limits[0], limits[1], limits[2]:
+                    mock.patch.object(sys, "stderr", quiet), limits[0], limits[1], limits[2], \
+                    mock.patch.object(fixtures.subprocess, "Popen", start):
                 try:
                     worker.start()
                     worker.join(30)
@@ -227,6 +265,8 @@ class BuildOutputsTest(unittest.TestCase):
                         except ProcessLookupError:
                             pass
                     worker.join(30)
+            if isinstance(outcome.get("error"), AssertionError):
+                raise outcome["error"]
             calls = [json.loads(line) for line in log.read_text().splitlines()]
             return calls, notices, ended
 
