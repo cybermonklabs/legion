@@ -360,7 +360,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		), records as (
 			select l.key, n.kind, n.id, n.attributes, n.made_by, n.made_at,
 			       r.ended_at, r.failed, false as fix, null::int as rating, null::text as rating_reason,
-			       null::timestamptz as rating_ended_at,
+			       null::timestamptz as rating_ended_at, 0::bigint as rating_generation,
 			       case when n.kind = '`+KindPlan+`' then (
 			           select json_agg(json_build_object('kind', v.kind, 'value', v.to_id, 'at', v.at) order by v.seq)
 			           from workflow_tuples v
@@ -378,9 +378,11 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			       greatest(launch_ends.latest_end, coalesce(launch_ends.report_launch_end, r.ended_at)),
 			       r.failed, coalesce(a.fix_check <> '', false),
 			       case when a.task->>'role' = 'retro' then r.rating end, r.rating_reason,
-			       launch_ends.report_launch_end, null
+			       launch_ends.report_launch_end, coalesce((p.attributes->>'`+AttributeGeneration+`')::bigint, 0), null
 			from listed l join workflow_task_attempts a on a.issue_key = l.key
 			left join receipts r on r.issue_key = a.issue_key and r.run_id = a.id::text
+			left join workflow_nodes p on p.kind = '`+KindPlan+`' and p.id = a.plan_id
+				and a.task->>'role' = 'retro' and r.rating is not null
 			cross join lateral (
 				select max(launch.ended_at) as latest_end,
 				       max(launch.ended_at) filter (where launch.launch = r.launch) as report_launch_end
@@ -390,7 +392,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		)
 		select (select count(*) from kept), (select count(*) from finished),
 		       l.key, l.title, l.closed_at, n.kind, n.id, n.attributes, n.made_by, n.made_at,
-		       n.ended_at, n.failed, n.fix, n.rating, n.rating_reason, n.rating_ended_at, n.plan_history
+		       n.ended_at, n.failed, n.fix, n.rating, n.rating_reason, n.rating_ended_at, coalesce(n.rating_generation, 0), n.plan_history
 		from (values (1)) as answer (one)
 		left join (listed l left join records n on n.key = l.key) on true
 		order by l.closed_at desc, l.key, n.made_at, n.id
@@ -405,13 +407,17 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		reportedAt   *time.Time
 		reportFailed *bool
 	}
+	type ratedRun struct {
+		run    Step
+		rating Rating
+	}
 	type gathering struct {
 		issue           IssuePlan
 		steps           []reportedStep
 		plans           []MadePlan
 		latest          *MadePlan
 		attempts        map[string]projectPlanRun
-		authoredRatings []Rating
+		authoredRatings []ratedRun
 	}
 	var issues []gathering
 	var read PlansRead
@@ -423,8 +429,9 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		var rating *int
 		var ratingReason *string
 		var ratingEndedAt *time.Time
+		var ratingGeneration int64
 		if err := rows.Scan(&read.Total, &read.FinishedTotal, &key, &title, &closed, &kind, &id,
-			&attributes, &madeBy, &made, &reportedAt, &failed, &fix, &rating, &ratingReason, &ratingEndedAt, &planHistory); err != nil {
+			&attributes, &madeBy, &made, &reportedAt, &failed, &fix, &rating, &ratingReason, &ratingEndedAt, &ratingGeneration, &planHistory); err != nil {
 			return PlansRead{}, fmt.Errorf("read the plans of %s: %w", project, err)
 		}
 		if key == nil {
@@ -462,7 +469,10 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		case *kind == "task_attempt":
 			last.attempts[*id] = projectPlanRun{start: made, end: reportedAt, failed: failed != nil && *failed, fix: *fix}
 			if rating != nil && ratingReason != nil {
-				last.authoredRatings = append(last.authoredRatings, Rating{Rating: *rating, Reason: *ratingReason, StepID: *id, EndedAt: ratingEndedAt})
+				last.authoredRatings = append(last.authoredRatings, ratedRun{
+					run:    Step{ID: *id, Generation: ratingGeneration, StartedAt: made},
+					rating: Rating{Rating: *rating, Reason: *ratingReason, StepID: *id, EndedAt: ratingEndedAt},
+				})
 			}
 		}
 	}
@@ -481,6 +491,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			issue.Plan = &gathered.latest.Plan
 		}
 		slices.SortFunc(gathered.steps, func(a, b reportedStep) int { return compareRuns(a.Step, b.Step) })
+		ratings := gathered.authoredRatings
 		var newest int64
 		for _, step := range gathered.steps {
 			if step.Generation > newest {
@@ -498,7 +509,9 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 				failed = step.Kind == StepKindStep && *step.reportFailed
 			}
 			if attempt, overlaps := gathered.attempts[step.ID]; overlaps {
-				attempt.end = cmp.Or(attempt.end, step.EndedAt)
+				if step.EndedAt != nil && (attempt.end == nil || step.EndedAt.After(*attempt.end)) {
+					attempt.end = step.EndedAt
+				}
 				attempt.failed = attempt.failed || failed
 				attempt.fix = attempt.fix || step.FixCheck != ""
 				gathered.attempts[step.ID] = attempt
@@ -521,11 +534,17 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 				issue.SetModelSteps.On++
 			}
 			if step.Kind == StepKindRetro && step.Rating != nil &&
-				!slices.ContainsFunc(gathered.authoredRatings, func(rating Rating) bool { return rating.StepID == step.ID }) {
-				issue.Ratings = append(issue.Ratings, Rating{Rating: step.Rating.Rating, Reason: step.Rating.Reason, StepID: step.ID, EndedAt: step.EndedAt})
+				!slices.ContainsFunc(gathered.authoredRatings, func(rating ratedRun) bool { return rating.run.ID == step.ID }) {
+				ratings = append(ratings, ratedRun{
+					run:    step.Step,
+					rating: Rating{Rating: step.Rating.Rating, Reason: step.Rating.Reason, StepID: step.ID, EndedAt: step.EndedAt},
+				})
 			}
 		}
-		issue.Ratings = append(issue.Ratings, gathered.authoredRatings...)
+		slices.SortFunc(ratings, func(a, b ratedRun) int { return compareRuns(a.run, b.run) })
+		for _, rating := range ratings {
+			issue.Ratings = append(issue.Ratings, rating.rating)
+		}
 		for _, attempt := range gathered.attempts {
 			issue.addRun(attempt)
 		}

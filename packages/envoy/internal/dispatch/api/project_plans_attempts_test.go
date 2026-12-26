@@ -245,6 +245,86 @@ func TestProjectPlansUsesLatestRecordedLaunchEndWithoutStandingReport(t *testing
 	}
 }
 
+func TestProjectPlansPreservesMixedRunEndAndRatingOrder(t *testing.T) {
+	t.Parallel()
+	rig := newTaskWorkflowRig(t)
+	issue, project := rig.issue.Key, legionProjectOf(rig.issue.Key)
+	rig.setPlan(t, map[string]any{"id": "work", "role": "implementer"}, map[string]any{"id": "retro", "role": "retro"})
+
+	workTeam := uuid.NewString()
+	work := rig.take(t, "work", workTeam)
+	workBinding := rig.confirm(t, work, workTeam, rig.worker(t, "session-mixed-plans-work"))
+	launch := "/runs/" + work + "/launches/1"
+	wantStatus(t, "record the task launch end", rig.call(t, http.MethodPut, launch+"/execution", rig.daemon,
+		report.LaunchExecution{TeamRun: workTeam, BindingID: workBinding, EndedAt: new(at(37))}), http.StatusOK)
+	wantStatus(t, "retire the task launch", rig.call(t, http.MethodDelete, launch, rig.daemon, nil), http.StatusOK)
+
+	projection := map[string]any{
+		"actor": daemonSessionOf(project), "task": "default", "step": 1, "kind": "step",
+		"role": "implementer", "generation": 1,
+	}
+	putStepOK(t, rig.handler, issue, work, withFields(projection, map[string]any{"started_at": at(0)}))
+	putStepOK(t, rig.handler, issue, work, withFields(projection, map[string]any{"ended_at": at(60), "result": "passed"}))
+
+	legacy := recordRuns(t, rig.handler, project, issue,
+		run{"retro", "implementer", 0, new(at(1)), new(at(5)), "passed"},
+		run{"retro", "implementer", 0, new(at(20)), new(at(23)), "passed"},
+	)
+	rateRetro(t, rig.handler, project, issue, legacy[0], 1, 3, "Earlier legacy retro.")
+	rateRetro(t, rig.handler, project, issue, legacy[1], 1, 5, "Later legacy retro.")
+
+	retroTeam := uuid.NewString()
+	retro := rig.take(t, "retro", retroTeam)
+	retroWorker := rig.worker(t, "session-mixed-plans-retro")
+	retroBinding := rig.confirm(t, retro, retroTeam, retroWorker)
+	wantStatus(t, "record the retro launch end", rig.call(t, http.MethodPut, "/runs/"+retro+"/launches/1/execution", rig.daemon,
+		report.LaunchExecution{TeamRun: retroTeam, BindingID: retroBinding, EndedAt: new(at(30))}), http.StatusOK)
+	receipt := decodeBody[report.Receipt](t, wantStatus(t, "accept the task retro",
+		rig.submit(t, retro, retroBinding, retroWorker, report.Facts{
+			Summary: "Task retro", Rating: new(4), RatingReason: new("Middle task retro."),
+		}), http.StatusOK))
+	if receipt.ID == "" || receipt.Run != retro || receipt.Status != report.Accepted {
+		t.Fatalf("want a standing task retro, got %+v", receipt)
+	}
+	seedExec(t, rig.database, "record distinct task start times", `
+		update workflow_task_attempts
+		set started_at = case id when $2::uuid then $4::timestamptz else $5::timestamptz end
+		where issue_key = $1 and id in ($2, $3)`, issue, work, retro, at(0), at(10))
+	closeIssueAt(t, rig.handler, rig.database, issue, at(100))
+
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			path := "/api/" + version + "/projects/" + project + "/plans"
+			response := wantStatus(t, "read the mixed finished issue",
+				dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice"), http.StatusOK)
+			answer := decodeBody[struct {
+				Issues []model.FinishedIssue `json:"issues"`
+				Items  []model.FinishedIssue `json:"items"`
+			}](t, response)
+			rows := answer.Issues
+			if version == "v2" {
+				rows = answer.Items
+			}
+			if len(rows) != 1 || rows[0].Issue != issue {
+				t.Fatalf("want exactly the finished issue %s, got %s", issue, response.Body)
+			}
+			row := rows[0]
+			if row.EndedAt == nil || !row.EndedAt.Equal(at(60)) || row.DurationSeconds == nil || *row.DurationSeconds != 3600 {
+				t.Errorf("mixed work ended at %s after %s seconds, want the shared legacy run's last end at %s and 3600 seconds",
+					asJSON(t, row.EndedAt), asJSON(t, row.DurationSeconds), at(60))
+			}
+			if row.Attempts == nil || *row.Attempts != 4 || row.Failures == nil || *row.Failures != 0 {
+				t.Errorf("want four original runs and zero failures, got %s", response.Body)
+			}
+			if len(row.Ratings) != 3 || row.Ratings[0].StepID != legacy[0] || row.Ratings[1].StepID != retro ||
+				row.Ratings[2].StepID != legacy[1] || row.Ratings[1].Rating != 4 ||
+				row.Ratings[1].Reason != "Middle task retro." || row.Ratings[1].EndedAt == nil || !row.Ratings[1].EndedAt.Equal(at(30)) {
+				t.Errorf("ratings = %+v, want the earlier legacy, middle task, and later legacy retro in run order", row.Ratings)
+			}
+		})
+	}
+}
+
 func TestProjectPlansKeepsVersionsOfTheSameSelection(t *testing.T) {
 	tour := newRouteTour(t)
 	rig := newDependencyPlanIssue(t, tour, "work")

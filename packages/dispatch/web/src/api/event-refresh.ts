@@ -1001,6 +1001,7 @@ export const QUESTION_MAP_RULES: Record<
   "references.published": "none",
   "result.recorded": "none",
   "result.retracted": "none",
+  "result.superseded": "none",
   "role.undelivered": "none",
   "settings.architecture_source.updated": "none",
   "settings.project_default_assignee.updated": "none",
@@ -1167,6 +1168,7 @@ function verifiedCloseTargets(event: DispatchEvent): RefreshTarget[] {
     case "issue.closed":
     case "issue.pull_request_attribution_changed":
     case "pull_request.finalized":
+    case "result.superseded":
     case "workflow.report.accepted":
     case "workflow.task.changed":
       break;
@@ -1570,7 +1572,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     return targets;
   }
-  if (event.type === "check.state_changed") {
+  if (event.type === "check.state_changed" || event.type === "result.superseded") {
     targets.push({ queryKey: ["issue", key, "results"] });
     return targets;
   }

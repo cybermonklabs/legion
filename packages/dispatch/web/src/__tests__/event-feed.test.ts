@@ -1968,6 +1968,19 @@ test("a retracted result refreshes the results of the check's issue and of the r
   ]);
 });
 
+test("a superseded result refreshes verification on the check's issue", () => {
+  const incoming = eventsByType["result.superseded"];
+  expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
+    ["issue", "CORE-1"],
+    ["issue", "CORE-1", "full"],
+    ["events", "CORE-1"],
+    ["issues", "project", "CORE"],
+    issueResultsQuery("CORE-1").queryKey,
+    issueVerifiedCloseQuery("CORE-1").queryKey,
+    ["issues", "board", "CORE"],
+  ]);
+});
+
 test("a result without a visible recording issue refreshes the check’s results and close state", () => {
   for (const kind of ["result.recorded", "result.retracted"] as const) {
     const incoming = event(kind, { check_block_id: "k1", check_issue: "CORE-1" });
@@ -2424,6 +2437,12 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     commit_sha: "1111111111111111111111111111111111111111",
     issue: "CORE-1",
     reason: "The run was against the wrong commit.",
+  }),
+  "result.superseded": event("result.superseded", {
+    check_block_id: "k1",
+    commit_sha: "1111111111111111111111111111111111111111",
+    result_id: "result-2",
+    supersedes: "result-1",
   }),
   "issue.pull_request_attribution_changed": event("issue.pull_request_attribution_changed", {
     repo: "acme/widgets",
