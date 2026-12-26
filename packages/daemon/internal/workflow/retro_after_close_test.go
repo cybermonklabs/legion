@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -116,6 +117,7 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 			var run record.Run
 			var pr *record.PullRequest
 			var reviewPulls []record.PullRequest
+			var priorDecision *record.ReviewDecision
 			onTask(t, r.pool, r.engine, key, w.Task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 				var found bool
 				var err error
@@ -130,6 +132,11 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 				if err != nil || from != phase.Reviewing {
 					return err
 				}
+				reviewer, err := r.engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+				if err != nil {
+					return err
+				}
+				priorDecision = reviewer.Decision
 				pulls, err := r.engine.roundPullsOn(ctx, tx, s, pr)
 				if err != nil {
 					return err
@@ -169,7 +176,7 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 								Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded,
 								ReadAt: r.engine.now()}))
 					}
-					mustTake(t, "the reviewer's own approval", r.apply("retro-walk-review:"+id,
+					mustTake(t, "the reviewer's GitHub observation", r.apply("retro-walk-review:"+id,
 						intake.PullRequestReview{Repo: pull.Repo, Number: pull.Number, ID: run.Ref.Starts(), State: "approved",
 							CommitID: pull.HeadSHA, HeadSHA: pull.HeadSHA, Author: r.engine.cfg.ReviewAppLogin, SubmittedAt: r.engine.now(),
 							Body: "approved", Submitted: submittedAt(run.Claim, pull.HeadSHA, run.Entry.Entry)}))
@@ -177,12 +184,73 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 				finishRetroWalkAncestry(t, r.pool, r.engine, key, w.Task)
 			}
 			mustTake(t, "the worker's passing completion", complete(t, r.pool, r.engine, "retro-walk-complete:"+run.Kept.ID, report))
+			if from == phase.Reviewing {
+				if got := issueAt(t, r.pool, key); got != phase.Reviewing {
+					t.Fatalf("the GitHub observation and positional handoff moved %s to %s without a task decision", key, got)
+				}
+				r.continueAfterRetainedApproval(t, key, w.Task, report, reviewPulls, run.Ref.Starts(), priorDecision)
+			}
 		}
 		finishRetroWalkAncestry(t, r.pool, r.engine, key, w.Task)
 		if got := issueAt(t, r.pool, key); got != line[next] {
 			t.Fatalf("the %s of %s left it in %s, want %s", trigger, key, got, line[next])
 		}
 	}
+}
+
+// Dispatch decides whether review evidence stands. The downstream lifecycle
+// fixture supplies that decision after the handoff and repository observations.
+func (r *retroRig) continueAfterRetainedApproval(t *testing.T, key, task string, report intake.HandoffComplete, pulls []record.PullRequest, reviewID int64, priorDecision *record.ReviewDecision) {
+	t.Helper()
+	onTask(t, r.pool, r.engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		row, err := r.engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(row.Decision, priorDecision) {
+			return fmt.Errorf("repository observations and the handoff changed the review decision from %+v to %+v", priorDecision, row.Decision)
+		}
+		if row.HandoffRecord != report.HandoffRecord || row.HandoffVersion != report.HandoffVersion || row.HandoffCommit != report.Commit {
+			return fmt.Errorf("review handoff = %q version %d at %q, want %q version %d at %q",
+				row.HandoffRecord, row.HandoffVersion, row.HandoffCommit, report.HandoffRecord, report.HandoffVersion, report.Commit)
+		}
+		pr, err := r.engine.scopePullRequestRow(ctx, tx, s)
+		if err != nil {
+			return err
+		}
+		for _, pull := range pulls {
+			observed, err := r.engine.pullRequestRow(ctx, tx, pull.Repo, pull.Number)
+			if err != nil {
+				return err
+			}
+			if observed == nil || observed.HeadSHA != pull.HeadSHA || observed.ReviewSeen.ID != reviewID {
+				return fmt.Errorf("pull %s did not retain review %d at %s", prName(pull.Repo, pull.Number), reviewID, pull.HeadSHA)
+			}
+			if !reflect.DeepEqual(observed.ReviewDecision, pull.ReviewDecision) {
+				return fmt.Errorf("repository observations changed the review decision of %s", prName(pull.Repo, pull.Number))
+			}
+			decision := &record.ReviewDecision{State: "approved", Head: pull.HeadSHA, ReviewID: reviewID}
+			if r.engine.roundsOwn(pr, pull) {
+				row.Decision = decision
+			} else if err := r.engine.PutLinkedDecision(ctx, tx, pull.Repo, pull.Number, decision); err != nil {
+				return err
+			}
+		}
+		if row.Decision == nil {
+			return fmt.Errorf("the review handoff has no approval of its own pull request")
+		}
+		if err := r.engine.store.PutPhase(ctx, tx, row); err != nil {
+			return err
+		}
+		ready, err := r.engine.approveAttestation(ctx, tx, s, row)
+		if err != nil {
+			return err
+		}
+		if !ready {
+			return fmt.Errorf("the reviewer could not attest its pull request at %s", report.Commit)
+		}
+		return r.engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pr, "")
+	})
 }
 
 func finishRetroWalkAncestry(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string) {

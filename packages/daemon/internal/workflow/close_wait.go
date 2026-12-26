@@ -1285,10 +1285,7 @@ func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScop
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a lingering tree's member closed on its checks", "issue", issue.Key, "tree", issue.Tree, "status", issue.Status)
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return nil
-	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: fmt.Sprintf("%s is done", issue.Key)})
+	return nil
 }
 
 func (e *Engine) judgeEachOnChecks(ctx context.Context, tx pgx.Tx, issues []record.Issue) error {

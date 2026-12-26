@@ -690,21 +690,35 @@ func TestAnApprovalStandsOnlyForTheHeadItNames(t *testing.T) {
 func TestACommentLeavesTheRoundsRequestForChanges(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	seedReview(t, pool, "")
 	engine := testEngine(nil)
-	for i, fact := range []intake.Fact{
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)},
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "commented", CommitID: headOne, Body: "one more thought"},
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
-	} {
-		id := fmt.Sprintf("step-%d", i)
-		if result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", id, fact, completion(pool, engine, id), engine); err != nil || result.Refusal != nil {
-			t.Fatalf("step %d = %+v, %v", i, result.Refusal, err)
-		}
+	row := reviewerRow(t, pool)
+	rejection := record.ReviewDecision{State: "changes_requested", Head: headOne, Body: "rename the widget", ReviewID: 10}
+	row.Decision = &rejection
+	seedPhase(t, pool, row)
+
+	comment := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "commented",
+		CommitID: headOne, Body: "one more thought", SubmittedAt: reviewTestedAt}
+	mustTake(t, "the GitHub comment", applyFacts(t, pool, engine)("review-comment", comment))
+	if observed := storedPullRequest(t, pool, comment.Repo, comment.Number); observed == nil || observed.ReviewSeen.ID != comment.ID {
+		t.Fatalf("the comment was not observed: %+v", observed)
 	}
+	if got := issuePhase(t, pool); got != phase.Reviewing {
+		t.Fatalf("the GitHub comment moved the issue to %s without a task decision", got)
+	}
+	mustTake(t, "the reviewer's original handoff", complete(t, pool, engine, "reviewer-handoff", intake.HandoffComplete{
+		Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
+		Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1,
+	}))
+	row = reviewerRow(t, pool)
+	if row.HandoffRecord != "review-1" || row.HandoffVersion != 1 || row.Decision == nil || row.Decision.Body != rejection.Body ||
+		row.Decision.State != rejection.State || row.Decision.Head != rejection.Head || row.Decision.ReviewID != rejection.ReviewID {
+		t.Fatalf("the completed review lost its handoff or request for changes: %+v", row)
+	}
+	move(t, pool, engine, "LEGION-208", TriggerReviewRejected, record.TaskPlace{}, row)
 	if got := issuePhase(t, pool); got != phase.Implementing {
-		t.Fatalf("the issue is in %s, want implementing", got)
+		t.Fatalf("the retained rejection left the issue in %s, want implementing", got)
 	}
 	var task string
 	if err := pool.QueryRow(ctx, "select payload->>'task' from outbox where kind = 'supervise' and payload->>'op' = 'start' order by id desc limit 1").Scan(&task); err != nil {
