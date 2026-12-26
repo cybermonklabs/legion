@@ -359,7 +359,8 @@ func TestTheLookupPathWritesARowForEachSessionTheEventReached(t *testing.T) {
 // T-1's events are edits: events_person_words_destinations refuses the subject of its 3,000-byte
 // session in a comment.created, and the lookup path still sends to that session. Each role's issue
 // gets a person's comments, whose subjects that index keys, and the issue of the role past the cap
-// gets a person's edit too, which that index does not key.
+// gets a person's edit too, which that index does not key. The role past the cap gets its row and
+// its copy of both; only a comment's record leaves its subject out.
 func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -444,11 +445,11 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 		if slices.ContainsFunc(row.destinations, func(subject string) bool { return strings.HasPrefix(subject, contracts.RoleTopicPrefix) }) {
 			t.Errorf("the comment %d records a role's subject among its destinations, want none past the cap", id)
 		}
-		if rows := rowsInBrief(t, database, id); len(rows) != 0 {
-			t.Errorf("the comment %d on the issue of the role of %d bytes has the rows %v, want none", id, len(overCap), rows)
+		if rows := rowsInBrief(t, database, id); !slices.Equal(rows, []string{fmt.Sprintf("role route of %d bytes", len(overCap))}) {
+			t.Errorf("the comment %d on the issue of the role of %d bytes has the rows %v, want its route's", id, len(overCap), rows)
 		}
-		if roleForwarded(publisher, id) {
-			t.Errorf("the comment %d was forwarded to the holder of the role of %d bytes", id, len(overCap))
+		if !roleForwarded(publisher, id) {
+			t.Errorf("the comment %d was forwarded to no holder of the role of %d bytes", id, len(overCap))
 		}
 	}
 

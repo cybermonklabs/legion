@@ -19,9 +19,10 @@ import (
 
 // destination is one subject an event is sent to, named by label and id in what a failure reports
 // (`publish route "role:reviewer": …`), since a subject alone does not say which of the event's
-// destinations it was. subject is also what published_destinations records once it is reached. A
-// role route's subject is its role topic and role its role; forward is how the batch reaches the
-// role's holder (resolveRoleHolders), nil for every other destination, which is published to
+// destinations it was. subject is also what published_destinations records once it is reached, but
+// for a role's that model.MaxRoleSubjectBytes keeps out of it. A role route's subject is its role
+// topic and role its role; forward is how the batch reaches the role's holder
+// (resolveRoleHolders), nil for every other destination, which is published to
 // subject itself. dedupeKey is the dedupe key this copy carries in place of the event's own
 // (envelope), "" for every destination that carries the event's: the copy of a new comment sent
 // to a session whose mention failed sets it, to that mention's send's key

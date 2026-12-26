@@ -802,8 +802,10 @@ func itemRows(viewer string, atCut bool, bound string) string {
 		    then ` + model.CommandHeadSQL("m.body") + ` end as head
 	) cmd
 	left join lateral (
-		-- The one accepted attempt wins, even if someone later tried a different mode.
-		select d.session_id, d.attempt, d.state, d.reply_id, d.command_outcome, d.command_outcome_at,
+		-- The one accepted attempt wins, even if someone later tried a different mode. At a cut
+		-- between the accept and the receipt the attempt's shadow names no session. It is $1: a
+		-- command (cmd.head) is addressed to $1, and only an attempt's own session accepts it.
+		select coalesce(nullif(d.session_id, ''), $1) as session_id, d.attempt, d.state, d.reply_id, d.command_outcome, d.command_outcome_at,
 		       d.state = 'failed' and d.error = '` + stoppedBeforeCommand + `' as stopped
 		from message_deliveries d
 		where d.message_id = m.id and d.accepted_at is not null and cmd.head is not null

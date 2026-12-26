@@ -23,8 +23,8 @@ body: |-
   not compress, a person's answer, comment, new message, reply to a message or ask resolution
   leaves that subject out of `published_destinations`. On the release before, that index refused
   such a subject, which failed the outbox's record on every try and held back every later event of
-  the issue. Each recipient or subject left out is logged as one warning, with the event's id, the
-  reason and the length.
+  the issue. Each session or role subject left out is logged with the event's id, the reason and
+  the length.
 
   An expiry notice of a role's kept copy is passed over, with an error in the log, where the role's
   name is longer than 2,600 bytes. On the release before, such a notice could fail on every try and

@@ -18,7 +18,8 @@ const (
 // back every later event of the owner, and no API bounds a role's name. So the outbox sends such a
 // role its copy and leaves its subject alone out of the column (outbox.unrecordedRoles). Until the
 // event is published, a retry of it cannot see that the role was reached: it sends the copy again,
-// which the stream drops as a repeat, and the owner's later copies to that role wait for the retry.
+// and the owner's later copies to that role wait for the retry. The stream drops the repeat to the
+// same holder; a session that took the role since gets the copy too.
 const MaxRoleSubjectBytes = 2696
 
 // Why an event goes to a recipient (event_recipients.reason): the route of the event's issue; the
