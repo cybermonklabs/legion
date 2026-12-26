@@ -67,13 +67,6 @@ func podReleaseRun(c *operatorCall, request func(issue string) (method, path str
 			print = writeAnswer
 		}
 		method, path, body := request(args[0])
-		if method == http.MethodPost && path == podReleaseConfirmationRoute {
-			op.OnSuccess = func(headers http.Header) {
-				if warning := headers.Get(api.PodReleaseWarningHeader); warning != "" {
-					fmt.Fprintf(c.stderr, "%s: warning: %s\n", c.name(), terminalText(warning))
-				}
-			}
-		}
 		return c.send(ctx, op, method, path, body, print)
 	})
 }
