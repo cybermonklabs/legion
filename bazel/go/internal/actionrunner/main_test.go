@@ -158,21 +158,23 @@ func TestCoverageRunObservesFailuresBeforeCleanup(t *testing.T) {
 			if got := reportTemporary(t, diagnostic); got != invocations[0].Temporary {
 				t.Fatalf("reported temporary = %q, child used %q", got, invocations[0].Temporary)
 			}
-			src := reportSubtotal(t, diagnostic, "src")
-			if src.files != 2 || src.logicalBytes <= 16 {
-				t.Fatalf("remaining staged sources = %+v", src)
-			}
-			cache := reportSubtotal(t, diagnostic, "cache")
-			if tc.mode == "compile-delete-fail" {
-				if cache.files != 0 {
-					t.Fatalf("child-deleted cache still reported: %+v", cache)
+			if measurementsAvailable(t, diagnostic) {
+				src := reportSubtotal(t, diagnostic, "src")
+				if src.files != 2 || src.logicalBytes <= 16 {
+					t.Fatalf("remaining staged sources = %+v", src)
 				}
-			} else if cache.files != 1 || cache.logicalBytes != 13 {
-				t.Fatalf("remaining cache = %+v", cache)
-			}
-			if tc.mode == "compile-fail" {
-				if attempts := reportSamplingAttempts(t, diagnostic); attempts < 2 || attempts > 14400 {
-					t.Fatalf("live child sampling attempts = %d", attempts)
+				cache := reportSubtotal(t, diagnostic, "cache")
+				if tc.mode == "compile-delete-fail" {
+					if cache.files != 0 {
+						t.Fatalf("child-deleted cache still reported: %+v", cache)
+					}
+				} else if cache.files != 1 || cache.logicalBytes != 13 {
+					t.Fatalf("remaining cache = %+v", cache)
+				}
+				if tc.mode == "compile-fail" {
+					if attempts := reportSamplingAttempts(t, diagnostic); attempts < 2 || attempts > 14400 {
+						t.Fatalf("live child sampling attempts = %d", attempts)
+					}
 				}
 			}
 			assertRemoved(t, invocations[0].Temporary)
@@ -201,8 +203,10 @@ func TestCoverageRunObservesStagingFailure(t *testing.T) {
 		t.Fatalf("staging error = %v", err)
 	}
 	assertFailureReport(t, diagnostic)
-	if src := reportSubtotal(t, diagnostic, "src"); src.files != 2 {
-		t.Fatalf("partially staged sources = %+v", src)
+	if measurementsAvailable(t, diagnostic) {
+		if src := reportSubtotal(t, diagnostic, "src"); src.files != 2 {
+			t.Fatalf("partially staged sources = %+v", src)
+		}
 	}
 	assertRemoved(t, reportTemporary(t, diagnostic))
 	if _, err := os.Stat(trace); !errors.Is(err, os.ErrNotExist) {
@@ -378,6 +382,24 @@ func assertFailureReport(t *testing.T, report string) {
 	if strings.Contains(report, "fixture-secret") || strings.Contains(report, "https://credentials.example/") {
 		t.Fatal("diagnostics exposed fixture contents or inherited input")
 	}
+}
+
+func measurementsAvailable(t *testing.T, report string) bool {
+	t.Helper()
+	root, err := openDiagnosticRoot(t.TempDir())
+	if root != nil {
+		root.Close()
+	}
+	if errors.Is(err, errFilesystemUnavailable) {
+		if !strings.Contains(report, "samples unavailable") || !strings.Contains(report, "incomplete=unavailable") {
+			t.Fatalf("fallback did not report unavailable measurements: %q", report)
+		}
+		return false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return true
 }
 
 func assertRemoved(t *testing.T, path string) {
