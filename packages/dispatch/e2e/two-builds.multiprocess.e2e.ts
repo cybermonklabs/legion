@@ -653,6 +653,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     { route: "/settings", shows: (page) => [heading(page, "Settings")], url: "/settings" },
     {
+      after: async (page) => {
+        if (!hasChunk(dist, "PRList")) return;
+        await page.getByRole("button", { exact: true, name: "List" }).click();
+        await expect(page.getByRole("table", { name: "Merged pull requests" })).toBeVisible();
+      },
       route: "/delivery",
       shows: (page) => [
         page.getByTestId("delivery-chart").locator("canvas").first().or(heading(page, "Inbox")),
