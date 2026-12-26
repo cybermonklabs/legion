@@ -11,7 +11,8 @@ export interface DraftReveal {
 export function useDraftReveal(
   frame: string | undefined,
   settled: string | undefined,
-  settledDrawn: boolean
+  settledDrawn: boolean,
+  placeReady = true
 ): DraftReveal {
   const [shown, setShown] = useState<string | undefined>(undefined);
   const target = frame ?? (shown === undefined ? undefined : settled);
@@ -21,12 +22,10 @@ export function useDraftReveal(
   }, [target]);
   useEffect(() => {
     if (!done) return undefined;
-    const release = window.setTimeout(
-      () => setShown(undefined),
-      settledDrawn ? SETTLE_HOLD_MS : SETTLE_WAIT_MS
-    );
+    const wait = settledDrawn ? (placeReady ? 0 : SETTLE_HOLD_MS) : SETTLE_WAIT_MS;
+    const release = window.setTimeout(() => setShown(undefined), wait);
     return () => window.clearTimeout(release);
-  }, [done, settledDrawn]);
+  }, [done, settledDrawn, placeReady]);
   return {
     markdown: shown,
     revealing: shown !== undefined && target !== undefined && !(done && settledDrawn),

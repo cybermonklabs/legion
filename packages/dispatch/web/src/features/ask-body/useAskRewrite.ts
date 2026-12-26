@@ -61,6 +61,7 @@ export function useAskRewrite({
   ask,
   inBlock,
   isApproval,
+  placeReady,
   questionLabel,
   rewrite,
   root,
@@ -68,6 +69,7 @@ export function useAskRewrite({
   ask: Ask;
   inBlock: boolean;
   isApproval: boolean;
+  placeReady: boolean;
   questionLabel: () => string;
   rewrite: (id: string, bounds: WriteBounds, instructions?: string) => Promise<AskRewriteAnswer>;
   root: Element | null;
@@ -152,7 +154,8 @@ export function useAskRewrite({
   const reveal = useDraftReveal(
     streamed,
     settled,
-    useBlockDraws(blockFrame, settled, failed ? undefined : shownRewrite?.original?.body)
+    useBlockDraws(blockFrame, settled, failed ? undefined : shownRewrite?.original?.body),
+    inBlock ? placeReady : true
   );
   const draft = reveal.markdown;
   const ownWordsInBlock = inBlock && (original !== undefined || draft !== undefined);

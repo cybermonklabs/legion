@@ -21,10 +21,13 @@ function easeTo(box: HTMLElement, height: number, reduced: boolean): void {
 export function useGrowingBox(
   growing: boolean,
   floorSource: Element | null,
-  filled: boolean
+  filled: boolean,
+  onReached?: () => void
 ): (element: HTMLElement | null) => void {
   const [box, setBox] = useState<HTMLElement | null>(null);
   const floor = useRef(0);
+  const reached = useRef(onReached);
+  reached.current = onReached;
   useLayoutEffect(() => {
     if (box === null) return undefined;
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
@@ -42,10 +45,21 @@ export function useGrowingBox(
         return undefined;
       }
       if (floorSource !== null) {
-        if (!reduced) {
-          easeTo(box, drawnHeight(floorSource, box.getBoundingClientRect().width), reduced);
+        const target = drawnHeight(floorSource, box.getBoundingClientRect().width);
+        if (reduced) {
+          box.style.height = `${target}px`;
+          reached.current?.();
+          return undefined;
         }
-        return undefined;
+        const from = box.getBoundingClientRect().height;
+        easeTo(box, target, reduced);
+        const arrive = (): void => reached.current?.();
+        box.addEventListener("transitionend", arrive);
+        const late = window.setTimeout(arrive, easeMs(from, target) + 40);
+        return () => {
+          window.clearTimeout(late);
+          box.removeEventListener("transitionend", arrive);
+        };
       }
       return undefined;
     }

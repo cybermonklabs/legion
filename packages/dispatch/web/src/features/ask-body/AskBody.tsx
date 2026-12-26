@@ -274,10 +274,12 @@ export function AskBody({
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const [askerOpen, setAskerOpen] = useState(false);
+  const [placeReady, setPlaceReady] = useState(false);
   const rewriting = useAskRewrite({
     ask: displayedAsk,
     inBlock,
     isApproval,
+    placeReady,
     questionLabel,
     rewrite,
     root,
@@ -318,8 +320,12 @@ export function AskBody({
   const questionBox = useGrowingBox(
     drafting,
     questionSlot === null ? null : rewriting.blockText,
-    ownWording !== undefined
+    ownWording !== undefined,
+    () => setPlaceReady(true)
   );
+  useLayoutEffect(() => {
+    if (drafting) setPlaceReady(false);
+  }, [drafting]);
   const optionsBox = useGrowingBox(drafting, null, drafting);
   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
   const menu = useAskCardMenu({
