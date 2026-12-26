@@ -127,6 +127,12 @@ for name in FILES:
     except yaml.YAMLError as error:
         print(f"::error::{name}: is not readable YAML: {error}")
         sys.exit(UNREADABLE)
+    if not isinstance(doc, dict):
+        # An empty file parses to None, and `None.get` is a traceback whose exit status is 1,
+        # which a case expecting a refusal accepts. A reviewer emptied a fixture and watched
+        # every probe case stay green on it.
+        print(f"::error::{name}: holds no YAML mapping, so this check read no workflow from it")
+        sys.exit(UNREADABLE)
     read_steps[name] = 0
     for job_name, job in (doc.get("jobs") or {}).items():
         for step in job.get("steps") or ():
