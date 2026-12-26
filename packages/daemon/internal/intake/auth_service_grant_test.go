@@ -183,7 +183,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	notice := keptNoticeNamed(t, "expired")
 	keptSent := publishKeptNotice(t, admin, keptNoticeOn(t, notice, spec.Project), notice.NatsMsgID, []byte(notice.Body))
 	wakeSent := publish(t, admin, legionWakeSubject, envelopeJSON(t, "listener-wake-grant", "envoy",
-		fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli())))
+		fmt.Sprintf(`{"kind":%q,"session":"session-grant","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli())))
 	for _, name := range names {
 		awaitWaiting(t, stream, name, 1)
 	}

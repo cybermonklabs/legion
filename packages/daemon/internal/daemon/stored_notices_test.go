@@ -825,16 +825,6 @@ func TestAStoredNoticeOfTheDaemonsOwnSendThatItDoesNotSettleWarnsOnce(t *testing
 	}
 }
 
-// A stored lost notice reads, inside its fact transaction, what decides its copy: the claim of an
-// architect the supervisor holds no machine of, which it reads from the store, and, for an
-// architect the project release stopped whose tree lingers, the records that say whether the
-// daemon's next boot starts it, its issue's and its tree's. Each read joins the notice's fact
-// transaction, so the notice applies at its first delivery and is not given up. The architect
-// whose retired claim the supervisor evicted has not said it is ready, so its notice is queued
-// again after the first re-send delay. The project-released architect of a lingering tree, its
-// root's, which left the workflow when the tree closed, or a member's still in the workflow, stopped
-// with its finished tree, so its notice is not queued again and one line says so. Each row is a
-// daemon of its own, so a notice whose handling fails is the one its durable delivers again.
 func TestAStoredLostNoticeReadsItsArchitectInsideItsFact(t *testing.T) {
 	t.Parallel()
 	const root, member = "INFRA-15", "INFRA-16"
@@ -846,7 +836,7 @@ func TestAStoredLostNoticeReadsItsArchitectInsideItsFact(t *testing.T) {
 		putOutboxIssue(t, r.pool, r.runner.records, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: storedNoticeProject, Tree: root, Parent: new(root), Title: "Member", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
 		if _, _, err := createPinnedForTest(t, r.sup, t.Context(), supervise.Claim{Token: storedArchitect(t, issue), Project: "infra", Tree: root, Issue: issue,
-			Role: claim.RoleArchitect, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByProjectRelease}); err != nil {
+			Role: claim.RoleArchitect, State: supervise.StateQueued, ProjectReleaseStopped: true}); err != nil {
 			t.Fatalf("create the project-released architect claim of %s: %v", issue, err)
 		}
 	}
@@ -857,18 +847,17 @@ func TestAStoredLostNoticeReadsItsArchitectInsideItsFact(t *testing.T) {
 		copies                              []storedCopy
 		line                                string
 	}{
-		{name: "lost to an architect whose retired claim the supervisor evicted", id: "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000062:5a1c9e3b7d2f4068",
+		{name: "lost to an architect whose over claim the supervisor evicted", id: "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000062:5a1c9e3b7d2f4068",
 			issue: "INFRA-14", kind: "design-approved", payload: `{"kind":"design-approved","version":3}`, key: "legion-outbox:62",
 			seed: func(t *testing.T, r *storedNoticeRig) {
 				t.Helper()
 				evicted := storedArchitect(t, "INFRA-14")
-				if err := r.claims.PutClaim(t.Context(), supervise.Claim{Token: evicted, Project: "infra", Tree: "INFRA-14", Issue: "INFRA-14",
-					Role: claim.RoleArchitect, Generation: 1, State: supervise.StateRetired}); err != nil {
-					t.Fatalf("store the retired architect claim of INFRA-14: %v", err)
-				}
-				loadRetiredMachine(t, r.sup, evicted)
+				putOutboxIssue(t, r.pool, r.runner.records, runningRoot("INFRA-14", phase.Implementing))
+				putOverClaim(t, r.claims, r.pool, supervise.Claim{Token: evicted, Project: "infra", Tree: "INFRA-14", Issue: "INFRA-14",
+					Role: claim.RoleArchitect, Generation: 1})
+				loadOverMachine(t, r.sup, evicted)
 				if _, held := r.sup.supervisedMachine(evicted); held {
-					t.Fatalf("the supervisor holds the machine of the retired claim %s, want it evicted", evicted)
+					t.Fatalf("the supervisor holds the machine of the over claim %s, want it evicted", evicted)
 				}
 			},
 			copies: []storedCopy{{issue: "INFRA-14", notice: record.Notice{Kind: "design-approved", Version: 3, Resends: 1, ResendOf: 62}, of: 62, due: noticeReholdDelays[0]}},

@@ -234,7 +234,7 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 		publish(t, admin, fmt.Sprintf("notifications.github.sjawhar.legion.pr.%d", number), pullRequestOpenedEnvelope(t, number))
 	}
 	publish(t, admin, legionWakeSubject, envelopeJSON(t, "wake-1", "envoy",
-		fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, clock.Now().UnixMilli())))
+		fmt.Sprintf(`{"kind":%q,"session":"session-lag","at":%d}`, ListenerWakeAgent, clock.Now().UnixMilli())))
 	notice := keptNoticeNamed(t, "expired")
 	publishKeptNotice(t, admin, keptNoticeOn(t, notice, spec.Project), notice.NatsMsgID, []byte(notice.Body))
 	awaitWaiting(t, stream, dispatchConsumerName(spec.Project), 1)
