@@ -547,6 +547,9 @@ type Machine struct {
 	ordinaryResult        *promptResultOrigin
 	resultIngress         sync.Map
 	resultSeq             uint64
+	takebackOwed          string
+	resultWriteSeq        uint64
+	resultEffects         [9]uint64
 	askDelivered          string
 	awaitingRecord        afterRecord
 	sentThrough           uint64
@@ -722,6 +725,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.send, m.helloDuringSend, m.heldSend, m.refusedEarly, m.unansweredPrompt, m.unsaved, m.owedWrite = nil, false, "", early, unansweredSend{}, false, nil
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.waitedOut, m.ranTask, m.carryPending = nil, "", waitedOut{}, "", false
+	m.takebackOwed = ""
 	m.markedThrough = 0
 	m.prompts = restoredPrompts(c.Pending)
 	m.restoreIssued(m.claim.Pending)

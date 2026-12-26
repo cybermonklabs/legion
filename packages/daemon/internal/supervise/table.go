@@ -1235,6 +1235,7 @@ func refused(m *Machine, ctx context.Context, ev Event) (err error) {
 		args = append(args, "outcome", string(outcome))
 	}
 	p.failedSend(m.deps.Clock.Now(), m.logFarSideError(ctx, level, msg, r.Err, args...))
+	m.advanceResultEffects(resultFailure)
 	var written error
 	if untold || handshakeMoved {
 		written = m.saved(m.writeFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))

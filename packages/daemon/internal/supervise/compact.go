@@ -151,6 +151,7 @@ func compactEnded(m *Machine, ctx context.Context, ev Event) error {
 func (m *Machine) compactionOver(ctx context.Context, run compacting, ended CompactEnded) error {
 	m.disarm(TimerPromptRetry)
 	if ended.Compacted {
+		m.invalidateResultStages("", resultProvider)
 		m.claim.ProviderErrorRun = 0
 	}
 	m.log.Info("supervise: the compaction of the claim's session is over", "compacted", ended.Compacted,

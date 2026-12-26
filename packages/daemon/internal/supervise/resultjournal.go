@@ -43,10 +43,13 @@ const (
 
 type promptResultWrite struct {
 	accounting                          promptAccounting
+	effects                             [9]uint64
 	claim, delivery                     promptResultStages
+	possible                            promptResultStages
 	claimSuperseded, deliverySuperseded promptResultStages
 	claimPresent, deliveryPresent       bool
 	deliveryCovered                     promptResultStages
+	claimCovered                        promptResultStages
 	overwritten                         promptWriteParts
 	excluded                            promptResultStages
 	distinct                            promptWriteParts
@@ -105,6 +108,7 @@ func (r *promptResultOrigin) needsSilenceReset() bool {
 }
 
 func (r *promptResultOrigin) wrote(w promptResultWrite) {
+	r.provisional &^= w.claim | w.delivery | w.claimSuperseded | w.deliverySuperseded
 	r.stored |= w.claim | w.delivery
 	r.supersessionStored |= w.claimSuperseded | w.deliverySuperseded
 	if r.kind == ordinaryOrigin && w.claimPresent && w.deliveryPresent && !r.accountingOwed() {
@@ -119,14 +123,20 @@ func (m *Machine) requireResultStages(stages promptResultStages) {
 }
 
 func (m *Machine) resultStage(stage promptResultStages) {
+	m.advanceResultEffects(stage)
 	if r := m.ordinaryResult; r != nil {
 		r.required |= stage
 		r.superseded &^= stage
+		r.provisional &^= stage
 		r.applied |= stage
+		for i := range r.writes {
+			r.writes[i].excluded |= stage
+		}
 	}
 }
 
 func (m *Machine) invalidateResultStages(delivery string, stages promptResultStages) {
+	m.advanceResultEffects(stages)
 	invalidate := func(r *promptResultOrigin) {
 		if r == nil || delivery != "" && r.receipt.delivery != delivery ||
 			m.ordinaryResult != nil && r.order > m.ordinaryResult.order {
@@ -158,12 +168,15 @@ func (m *Machine) promptWrite(c *Claim, d *Delivery, claimStages, deliveryStages
 		if r == nil || !r.receipt.holds(m.claim) || slices.ContainsFunc(origins, func(o promptWriteOrigin) bool { return o.origin == r }) {
 			return
 		}
-		w := promptResultWrite{}
+		w := promptResultWrite{effects: m.resultEffects}
 		if c != nil && c.Generation == r.receipt.generation && c.Session == r.receipt.session {
 			w.accounting = resultAccounting(*c)
 			w.claimPresent = true
 			w.claim = (r.applied | r.provisional) & claimStages
+			w.claimCovered = claimStages
 			w.claimSuperseded = r.superseded & claimStages
+			w.possible |= r.possibleResultStages() & claimStages
+			w.possible &^= w.claim | w.claimSuperseded
 		}
 		if d != nil && d.ID == r.receipt.delivery {
 			a := resultAccounting(Claim{Pending: d})
@@ -175,6 +188,8 @@ func (m *Machine) promptWrite(c *Claim, d *Delivery, claimStages, deliveryStages
 			w.accounting.lastSendFailureAt, w.accounting.lastSendError = a.lastSendFailureAt, a.lastSendError
 			w.delivery = (r.applied | r.provisional) & deliveryStages
 			w.deliverySuperseded = r.superseded & deliveryStages
+			w.possible |= r.possibleResultStages() & deliveryStages
+			w.possible &^= w.delivery | w.deliverySuperseded
 			if deliveryStages == resultRan && a.ran && !a.confirmedAt.IsZero() {
 				w.deliverySuperseded |= r.superseded & resultTakeback
 			}
@@ -213,6 +228,15 @@ func (m *Machine) promptWrite(c *Claim, d *Delivery, claimStages, deliveryStages
 	return origins
 }
 
+func (m *Machine) advanceResultEffects(stages promptResultStages) {
+	m.resultWriteSeq++
+	for i := range m.resultEffects {
+		if stages&(1<<i) != 0 {
+			m.resultEffects[i] = m.resultWriteSeq
+		}
+	}
+}
+
 func promptWriteUncertain(err error) bool {
 	return errors.Is(err, pg.ErrCommitOutcomeUnknown) ||
 		err != nil && !errors.Is(err, errWritesWait) && writeFailureOf(err) != WriteRefused
@@ -225,6 +249,20 @@ func promptWriteWritten(origins []promptWriteOrigin, err error) {
 	for _, o := range origins {
 		r, w := o.origin, o.write
 		if err == nil {
+			var carried promptResultStages
+			for _, stage := range [...]promptResultStages{resultProvider, resultRetry, resultAnswer, resultFailure} {
+				if w.possible&stage == 0 {
+					continue
+				}
+				if slices.ContainsFunc(r.writes, func(old promptResultWrite) bool {
+					return (old.claim|old.delivery)&stage != 0 && old.excluded&stage == 0 &&
+						old.sameEffectVersion(w, stage) && old.accounting.sameEffect(w.accounting, stage)
+				}) {
+					carried |= stage
+				}
+			}
+			w.claim |= carried & resultClaimStages
+			w.delivery |= carried & resultDeliveryStages
 			r.wrote(w)
 			if w.checkpoint {
 				r.stored |= resultCheckpoint
@@ -233,11 +271,17 @@ func promptWriteWritten(origins []promptWriteOrigin, err error) {
 				old := &r.writes[i]
 				if w.deliveryPresent && w.deliveryCovered == resultDeliveryStages && old.deliveryPresent {
 					old.overwritten |= promptWriteDelivery
-					old.excluded |= resultDeliveryStages
+					for _, stage := range [...]promptResultStages{resultRetry, resultAnswer, resultFailure} {
+						if !old.sameEffectVersion(w, stage) {
+							old.excluded |= stage
+						}
+					}
 				}
 				if w.claimPresent && old.claimPresent {
 					old.overwritten |= promptWriteClaim
-					old.excluded |= resultClaimStages
+					if !old.sameEffectVersion(w, resultProvider) {
+						old.excluded |= resultProvider
+					}
 				}
 			}
 			if w.claimPresent {
@@ -262,13 +306,35 @@ func (r *promptResultOrigin) reconcile(row Claim) {
 	a := resultAccounting(row)
 	r.applied, r.superseded, r.provisional = 0, 0, 0
 	kept := r.writes[:0]
-	for _, w := range r.writes {
-		claim := !w.claimPresent || a.sameClaim(w.accounting)
-		delivery := !w.deliveryPresent || row.Pending != nil && row.Pending.ID == r.receipt.delivery && a.sameDelivery(w.accounting)
+	for i := range r.writes {
+		w := &r.writes[i]
 		if w.deliveryPresent && row.Pending == nil && r.receipt.deleted {
 			w.overwritten |= promptWriteDelivery
 		}
-		if w.overwritten == 0 && claim && delivery {
+		for _, stage := range [...]promptResultStages{resultProvider, resultRetry, resultAnswer, resultFailure} {
+			if (w.claim|w.delivery)&stage != 0 && !w.accounting.sameEffect(a, stage) {
+				w.excluded |= stage
+			}
+		}
+	}
+	conflicts := func(w promptResultWrite, stage promptResultStages) bool {
+		return slices.ContainsFunc(r.writes, func(other promptResultWrite) bool {
+			return other.covers(stage) && other.excluded&stage == 0 &&
+				(other.claim|other.delivery|other.possible)&stage == 0 && other.accounting.sameEffect(a, stage) &&
+				!other.sameEffectVersion(w, stage)
+		})
+	}
+	for _, w := range r.writes {
+		claim := !w.claimPresent || a.sameClaim(w.accounting)
+		delivery := !w.deliveryPresent || row.Pending != nil && row.Pending.ID == r.receipt.delivery && a.sameDelivery(w.accounting)
+		uncontested := true
+		for _, stage := range [...]promptResultStages{resultProvider, resultRetry, resultAnswer, resultFailure} {
+			if (w.claim|w.delivery)&stage != 0 && conflicts(w, stage) {
+				uncontested = false
+			}
+		}
+		if w.overwritten == 0 && claim && delivery && uncontested &&
+			(w.claim|w.delivery)&w.excluded == 0 {
 			keyed := r.receipt.send != ""
 			marked := row.Pending != nil && slices.ContainsFunc(row.Pending.IssuedSends, func(s IssuedSend) bool {
 				return s.Request == r.receipt.send && s.Generation == r.receipt.generation && s.ResultApplied
@@ -283,17 +349,14 @@ func (r *promptResultOrigin) reconcile(row Claim) {
 			}
 		}
 		for _, stage := range [...]promptResultStages{resultProvider, resultRetry, resultAnswer, resultFailure} {
-			if (w.claim|w.delivery)&stage == 0 || (w.excluded|r.resolved())&stage != 0 {
-				continue
-			}
-			if r.counterIncluded(stage, w.accounting, a, row.Pending != nil) {
+			if (w.claim|w.delivery)&stage != 0 && (w.excluded|r.resolved())&stage == 0 &&
+				r.counterIncluded(stage, w.accounting, a, row.Pending != nil) && !conflicts(w, stage) {
 				r.provisional |= stage
-			} else {
-				w.excluded |= stage
 			}
 		}
-		if (w.claim|w.delivery|w.claimSuperseded|w.deliverySuperseded)&^r.resolved() != 0 ||
-			w.checkpoint && r.stored&resultCheckpoint == 0 {
+	}
+	for _, w := range r.writes {
+		if r.accountingOwed() || w.checkpoint && r.stored&resultCheckpoint == 0 {
 			kept = append(kept, w)
 		}
 	}
@@ -309,18 +372,46 @@ func (m *Machine) confirmationTakebackPending(delivery string) bool {
 	return delivery != "" && m.takebackOwed == delivery
 }
 
+func (r *promptResultOrigin) possibleResultStages() promptResultStages {
+	var stages promptResultStages
+	for _, w := range r.writes {
+		stages |= (w.claim | w.delivery | w.possible) &^ (w.excluded | r.resolved())
+	}
+	return stages
+}
+
 func (r *promptResultOrigin) counterIncluded(stage promptResultStages, written, restored promptAccounting, delivery bool) bool {
+	if stage == resultProvider {
+		return r.receipt.result.AgentInvoked && r.receipt.result.Error != "" && written.sameEffect(restored, stage)
+	}
+	return delivery && written.sameEffect(restored, stage)
+}
+
+func (a promptAccounting) sameEffect(b promptAccounting, stage promptResultStages) bool {
 	switch stage {
 	case resultProvider:
-		return r.receipt.result.AgentInvoked && r.receipt.result.Error != "" &&
-			written.providerRun == restored.providerRun
+		return a.providerRun == b.providerRun
 	case resultRetry:
-		return delivery && written.retries == restored.retries
+		return a.retries == b.retries
 	case resultAnswer:
-		return delivery && written.answeredFailures == restored.answeredFailures
+		return a.answeredFailures == b.answeredFailures
 	case resultFailure:
-		return delivery && written.sendFailures == restored.sendFailures &&
-			written.lastSendFailureAt.Equal(restored.lastSendFailureAt) && written.lastSendError == restored.lastSendError
+		return a.sendFailures == b.sendFailures && a.lastSendFailureAt.Equal(b.lastSendFailureAt) &&
+			a.lastSendError == b.lastSendError
+	}
+	return false
+}
+
+func (w promptResultWrite) covers(stage promptResultStages) bool {
+	return stage&resultClaimStages != 0 && w.claimPresent && w.claimCovered&stage != 0 ||
+		stage&resultDeliveryStages != 0 && w.deliveryPresent && w.deliveryCovered&stage != 0
+}
+
+func (w promptResultWrite) sameEffectVersion(other promptResultWrite, stage promptResultStages) bool {
+	for i, version := range w.effects {
+		if stage == 1<<i {
+			return version == other.effects[i]
+		}
 	}
 	return false
 }

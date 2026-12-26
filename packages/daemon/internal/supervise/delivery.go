@@ -1547,7 +1547,7 @@ func (m *Machine) interrupted(ctx context.Context, why string, outOfMemory bool)
 
 func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemory bool) (string, error) {
 	p := m.claim.Pending
-	if p == nil || p.ConfirmedAt.IsZero() && !m.promptResultTakebackPending(p.ID) {
+	if p == nil || p.ConfirmedAt.IsZero() && !m.confirmationTakebackPending(p.ID) {
 		return "", nil
 	}
 	m.log.Warn("supervise: "+why+"; the task is taken back from that turn", "delivery", p.ID)
@@ -1576,7 +1576,7 @@ func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemo
 	}
 	method := "PutDelivery"
 	var err error
-	if !m.promptResultTakebackPending(p.ID) && m.promptResultConfirmationUnwritten(p.ID) && m.takesPromptResults(m.Deciding()) {
+	if !m.confirmationTakebackPending(p.ID) && m.promptResultConfirmationUnwritten(p.ID) && m.takesPromptResults(m.Deciding()) {
 		m.carryPending = true
 	} else if untold || handshakeMoved || keptEarlier {
 		method = "PutClaimAndDelivery"
@@ -1848,20 +1848,7 @@ func (m *Machine) takeBackPendingMemory(read bool) (cleared, changed bool) {
 
 func (m *Machine) takeBackConfirmation(p *Delivery) (cleared, handshakeMoved bool) {
 	if !p.ConfirmedAt.IsZero() && !m.promptResultConfirmationUnwritten(p.ID) {
-		remember := func(r *promptResultOrigin) {
-			if r != nil && r.receipt.delivery == p.ID && r.receipt.holds(m.claim) {
-				r.takebackPending = true
-			}
-		}
-		remember(m.ordinaryResult)
-		for _, r := range m.unfinishedResults {
-			remember(r)
-		}
-		for _, r := range m.resultReceipts {
-			if r.phase != resultFinished {
-				remember(r.origin)
-			}
-		}
+		m.takebackOwed = p.ID
 	}
 	if r := m.ordinaryResult; r != nil && r.receipt.delivery == p.ID {
 		m.resultStage(resultTakeback)

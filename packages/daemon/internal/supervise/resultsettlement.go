@@ -56,7 +56,6 @@ type promptResultReceipt struct {
 	retryArmed       bool
 	notice           *providerErrorNotice
 	noticeTold       bool
-	ackedSend        string
 	turnStartedAt    time.Time
 	outcomeKnown     bool
 	origin           *promptResultOrigin
@@ -115,9 +114,9 @@ func (m *Machine) finishNormalResult(r *promptResultOrigin, err error) {
 	}
 	id := r.receipt.promptResultIdentity
 	m.unfinishedResults = slices.DeleteFunc(m.unfinishedResults, func(old *promptResultOrigin) bool {
-		return old == r || old.receipt.promptResultIdentity == id || m.resultIdentityAged(old.receipt.promptResultIdentity)
+		return old == r || m.resultIdentityAged(old.receipt.promptResultIdentity)
 	})
-	if err == nil && m.refusal == nil && !r.accountingOwed() {
+	if err == nil && m.refusal == nil && !r.accountingOwed() && r.receipt.turnEndedAt.IsZero() {
 		if !slices.Contains(m.normalResults, id) {
 			m.normalResults = slices.DeleteFunc(m.normalResults, m.resultIdentityAged)
 			m.normalResults = append(m.normalResults, id)
@@ -154,6 +153,12 @@ func (m *Machine) retainPromptResult(result StreamPromptResult, arrival promptRe
 		return false
 	}
 	deferred := arrival.view.readEpisode%2 != 0 || arrival.view.readEpisode != m.readEpisode || m.hasPromptResults()
+	if slices.ContainsFunc(m.unfinishedResults, func(r *promptResultOrigin) bool {
+		return r.receipt.promptResultIdentity == id
+	}) {
+		m.receivePromptResult(result, arrival)
+		return true
+	}
 	for _, held := range m.resultReceipts {
 		if held.promptResultIdentity == id {
 			return true
@@ -191,20 +196,14 @@ func (m *Machine) receivePromptResult(result StreamPromptResult, arrival promptR
 			return
 		}
 	}
-	if result.SendID != "" {
-		i := m.issuedAt(result.DeliveryID, result.SendID)
-		if arrival.send.ResultApplied || i >= 0 && m.issued[i].ResultApplied {
-			return
-		}
-		if i < 0 {
-			m.issued = append(m.issued, issuedSend{delivery: id.delivery, IssuedSend: arrival.send})
-		}
-	}
 	if i := slices.IndexFunc(m.unfinishedResults, func(r *promptResultOrigin) bool {
 		return r.receipt.promptResultIdentity == id
 	}); i >= 0 {
 		normal := m.unfinishedResults[i]
 		at := slices.IndexFunc(m.resultReceipts, func(r *promptResultReceipt) bool { return r.origin.order > normal.order })
+		if normal.stored&resultCheckpoint != 0 && !normal.accountingOwed() {
+			normal.receipt.phase = resultAccounted
+		}
 		if at < 0 {
 			at = len(m.resultReceipts)
 		}
@@ -213,6 +212,15 @@ func (m *Machine) receivePromptResult(result StreamPromptResult, arrival promptR
 		m.rejectBusyQuestion(&normal.receipt)
 		m.issued = m.capIssued(m.issued)
 		return
+	}
+	if result.SendID != "" {
+		i := m.issuedAt(result.DeliveryID, result.SendID)
+		if arrival.send.ResultApplied || i >= 0 && m.issued[i].ResultApplied {
+			return
+		}
+		if i < 0 {
+			m.issued = append(m.issued, issuedSend{delivery: id.delivery, IssuedSend: arrival.send})
+		}
 	}
 	m.resultSeq++
 	origin := &promptResultOrigin{receipt: m.promptResultReceipt(result, arrival), order: m.resultSeq,
@@ -228,7 +236,7 @@ func (m *Machine) receivePromptResult(result StreamPromptResult, arrival promptR
 
 func (m *Machine) promptResultReceipt(result StreamPromptResult, arrival promptResultArrival) promptResultReceipt {
 	r := promptResultReceipt{promptResultIdentity: arrival.id, result: result, task: arrival.view.Pending, outcome: result.Outcome,
-		ackedSend: m.prompts.acked, turnStartedAt: arrival.view.LastTurnStart}
+		turnStartedAt: arrival.view.LastTurnStart}
 	r.carried, r.waited = m.carried, m.waitedOutOf(result.DeliveryID)
 	if !result.AgentInvoked {
 		switch r.outcome {
@@ -246,11 +254,25 @@ func (m *Machine) resultDeliveryAuthority(r *promptResultReceipt) bool {
 	if !r.holds(m.claim) || !r.origin.deliveryAuthority() {
 		return false
 	}
-	acked := m.prompts.acked
-	if acked != "" && acked != r.ackedSend && acked != r.send {
+	request := r.send
+	if request == "" {
+		request = r.legacySend
+	}
+	own := m.issuedAt(r.delivery, request)
+	current := func(request string) bool {
+		if request == "" {
+			return true
+		}
+		if request == r.send || request == r.legacySend {
+			return true
+		}
+		at := m.issuedAt(r.delivery, request)
+		return own >= 0 && at >= 0 && at < own
+	}
+	if !current(m.prompts.acked) || m.send != nil && !current(m.send.request) {
 		return false
 	}
-	return !m.claim.LastTurnStart.After(r.turnStartedAt) || acked == r.send
+	return !m.claim.LastTurnStart.After(r.turnStartedAt) || m.prompts.acked == request && request != ""
 }
 
 func (m *Machine) resultSendAt(r *promptResultReceipt) int {
@@ -415,7 +437,7 @@ func (m *Machine) applyPromptResult(ctx context.Context, r *promptResultReceipt,
 		if r.origin.needsSilenceReset() {
 			m.endSilentRun()
 		}
-		if result.AgentInvoked && (r.origin.resolved()|r.origin.applied|r.origin.superseded)&resultProvider == 0 {
+		if result.AgentInvoked && (r.origin.resolved()|r.origin.applied|r.origin.provisional|r.origin.superseded)&resultProvider == 0 {
 			if result.Error == "" && !m.refusedTurnAfter(result.TurnSequence) {
 				m.providerErrorRunOver("supervise: a received clean result ends the provider-error run")
 			} else if result.Error != "" {
@@ -453,14 +475,10 @@ func (m *Machine) applyPromptResult(ctx context.Context, r *promptResultReceipt,
 				attrs:           []any{"delivery", result.DeliveryID, "retryable", result.Retryable, "provider", result.Provider, "code", result.Code},
 				next:            fmt.Sprintf("the daemon keeps the task and sends it again every %s at most", promptRetryMax),
 			}
-			if (r.origin.resolved()|r.origin.superseded|r.origin.applied)&resultProvider != 0 {
+			if (r.origin.resolved()|r.origin.superseded|r.origin.applied|r.origin.provisional)&resultProvider != 0 {
 				turn.beforeCleanTurn = true
 			}
 			class := classifyProviderError(result.HTTPStatus, result.Code)
-			if r.origin.includesUncertainCounter(resultProvider, m.claim) {
-				turn.beforeCleanTurn = true
-				m.resultStage(resultProvider)
-			}
 			notice := m.applyProviderError(turn, class)
 			m.requireResultStages(resultTakeback)
 			if notice != nil {
@@ -473,10 +491,8 @@ func (m *Machine) applyPromptResult(ctx context.Context, r *promptResultReceipt,
 			if r.origin.stored&resultTakeback == 0 && authority {
 				m.takeBackPendingMemory(taskRead)
 			}
-			if class.fails == "" && (r.origin.resolved()|r.origin.applied)&resultRetry == 0 {
-				if r.origin.includesUncertainCounter(resultRetry, m.claim) {
-					m.resultStage(resultRetry)
-				} else if authority {
+			if class.fails == "" && (r.origin.resolved()|r.origin.applied|r.origin.provisional)&resultRetry == 0 {
+				if authority {
 					m.prepareProviderRetry(class.cause)
 				} else {
 					m.recordProviderRetry()
@@ -541,6 +557,9 @@ func (m *Machine) applyNoTurnResult(ctx context.Context, r *promptResultReceipt,
 	a.failed = r.outcome != runtime.OutcomeAgentBusy
 	r.answerFailed, r.answerIssued = a.failed, a.issued || repeat
 	authority := m.resultDeliveryAuthority(r)
+	if authority {
+		r.waited = r.waited || r.origin.required&resultTakeback != 0 && r.origin.resolved()&resultTakeback == 0
+	}
 	if !repeat {
 		r.markedAnswer = a.issued
 		if authority {
@@ -575,25 +594,22 @@ func (m *Machine) applyNoTurnResult(ctx context.Context, r *promptResultReceipt,
 			r.busy = !a.failed
 		}
 	}
-	if !repeat && !r.waited && a.failed && r.origin.resolved()&resultFailure == 0 {
+	if !repeat && !r.waited && a.failed && (r.origin.resolved()|r.origin.provisional)&resultFailure == 0 {
 		p.failedSend(m.deps.Clock.Now(), storetext.FarSideError(result.Error))
 		m.resultStage(resultFailure)
 	}
-	if repeat {
-		if r.origin.needsSilenceReset() {
-			m.endSilentRun()
+	if !repeat {
+		if (r.origin.resolved()|r.origin.provisional)&resultFailure != 0 {
+			a.why = ""
 		}
-		return
+		a.silenceStored = !r.origin.needsSilenceReset()
+		if (r.origin.stored|r.origin.provisional)&resultAnswer != 0 {
+			a.issued = false
+		}
+		m.applyAnswer(a)
+	} else if r.origin.needsSilenceReset() {
+		m.endSilentRun()
 	}
-	if r.origin.resolved()&resultFailure != 0 {
-		a.why = ""
-	}
-	a.silenceStored = !r.origin.needsSilenceReset()
-	if r.origin.stored&resultAnswer != 0 || r.origin.includesUncertainCounter(resultAnswer, m.claim) {
-		a.issued = false
-		m.resultStage(resultAnswer)
-	}
-	m.applyAnswer(a)
 }
 
 func (m *Machine) writePromptResultCheckpoint(ctx context.Context, firstRead bool) error {
@@ -640,7 +656,8 @@ func (m *Machine) continuePromptResult(ctx context.Context, r *promptResultRecei
 		}
 		return nil
 	}
-	if !r.turnEndedAt.IsZero() && m.claim.State == StateWorking && !m.claim.LastTurnStart.After(r.turnEndedAt) {
+	ended := !r.turnEndedAt.IsZero() && r.holds(m.claim) && !m.claim.LastTurnStart.After(r.turnEndedAt)
+	if ended && m.claim.State == StateWorking {
 		m.finishTurn(r.turnEndedAt)
 		m.claim.State = StateIdle
 		m.askFirst, m.busyTurn = false, false
@@ -670,6 +687,9 @@ func (m *Machine) continuePromptResult(ctx context.Context, r *promptResultRecei
 			}
 		}
 		if !m.resultDeliveryAuthority(r) {
+			if ended {
+				return m.afterTurn(ctx)
+			}
 			return nil
 		}
 		if !r.turnEndedAt.IsZero() || r.afterTurn {
@@ -684,6 +704,9 @@ func (m *Machine) continuePromptResult(ctx context.Context, r *promptResultRecei
 	if result.Error != "" {
 		class := classifyProviderError(result.HTTPStatus, result.Code)
 		if !m.resultDeliveryAuthority(r) {
+			if ended {
+				return m.afterTurn(ctx)
+			}
 			return nil
 		}
 		if class.fails != "" {
@@ -704,6 +727,9 @@ func (m *Machine) continuePromptResult(ctx context.Context, r *promptResultRecei
 		return nil
 	}
 	if !m.resultDeliveryAuthority(r) {
+		if ended {
+			return m.afterTurn(ctx)
+		}
 		return nil
 	}
 	m.ranTask = p.ID
