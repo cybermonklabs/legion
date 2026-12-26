@@ -328,6 +328,31 @@ test("k-remap: a key pressed in Settings and left by a click on the page before 
     await inbox.keyboard.press("Escape");
     await expect(control).toHaveAttribute("aria-expanded", "false");
     await expect(readingView(inbox).getByTestId("inbox-pane-scroller")).toBeFocused();
+
+    const writes: string[] = [];
+    inbox.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (
+        (request.method() === "PUT" && path === `/api/v1/me/asks/${ask.id}/snooze`) ||
+        (request.method() === "POST" && path === `/api/v1/issues/${issue.key}/comments`)
+      ) {
+        writes.push(path);
+      }
+    });
+    await inbox.goto("/");
+    await row.focus();
+    await expect(row).toBeFocused();
+    await inbox.keyboard.press("Shift+B");
+    await expect(row).not.toBeVisible();
+    const search = inbox.getByRole("combobox", { name: "Search snooze times" });
+    await expect(search).toBeFocused();
+    await inbox.keyboard.press("Tab");
+    await expect(control).toHaveAttribute("aria-expanded", "false");
+    expect(writes).toHaveLength(0);
+    await expect(
+      readingView(inbox).getByTestId("inbox-pane-scroller"),
+      "Tab from compact Snooze"
+    ).toBeFocused();
   } finally {
     await inbox.close();
   }
@@ -392,6 +417,17 @@ for (const surface of ["split pane", "drawer"] as const) {
       await expect(answer).toHaveValue(draft);
     }
 
+    const search = page.getByRole("combobox", { name: "Search snooze times" });
+    await row.focus();
+    await expect(row).toBeFocused();
+    await page.keyboard.press("b");
+    await expect(search).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(choices).toHaveCount(0);
+    expect(snoozeWrites).toBe(0);
+    expect(commentRequests).toHaveLength(0);
+    await expect.soft(row, `Tab from single Snooze in the ${surface}`).toBeFocused();
+
     await row.focus();
     await page.keyboard.press("x");
     await row.focus();
@@ -402,6 +438,18 @@ for (const surface of ["split pane", "drawer"] as const) {
     await expect(markedChoices).toHaveCount(0);
     await expect(row).toBeFocused();
     expect(snoozeWrites).toBe(0);
+    await page.keyboard.press("h");
+    await expect(markedChoices).toBeVisible();
+    await expect(search).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(markedChoices).toHaveCount(0);
+    expect(snoozeWrites).toBe(0);
+    expect(commentRequests).toHaveLength(0);
+    await expect.soft(row, `Tab from marked Snooze in the ${surface}`).toBeFocused();
+    if (surface === "drawer") {
+      await expect(page.getByRole("dialog", { name: "Inbox" })).toBeVisible();
+    }
+    await row.focus();
     await page.keyboard.press("x");
 
     await option.focus();

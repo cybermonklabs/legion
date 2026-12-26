@@ -37,7 +37,13 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
-import { AnchoredPanel, type PanelDismissal, scrollToShow, shownSpan } from "./AnchoredPanel";
+import {
+  AnchoredPanel,
+  type PanelDismissal,
+  returnPanelFocus,
+  scrollToShow,
+  shownSpan,
+} from "./AnchoredPanel";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
 import { armPickFrom, focusLost } from "./focus-place";
@@ -431,6 +437,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     }
     if (event.key === "Tab") {
       event.preventDefault();
+      returnPanelFocus(props.returnFocusRef);
       onOpenChange(false, "tab");
     }
   };

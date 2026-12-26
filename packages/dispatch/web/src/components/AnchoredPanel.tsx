@@ -130,6 +130,13 @@ function moveAnchor(anchor: HTMLElement, by: number): void {
 
 export type PanelDismissal = "dialog" | "escape" | "gone" | "press" | "tab";
 
+export function returnPanelFocus(
+  returnFocusRef: RefObject<HTMLElement | null> | undefined,
+  anchorRef?: RefObject<HTMLElement | null>
+): void {
+  (returnFocusRef?.current ?? anchorRef?.current)?.focus();
+}
+
 export function AnchoredPanel({
   align = "left",
   anchorRef,
@@ -290,7 +297,7 @@ export function AnchoredPanel({
       }
       if (open === null) return;
       if (inside.current) {
-        (returnFocusRef?.current ?? anchorRef.current)?.focus();
+        returnPanelFocus(returnFocusRef, anchorRef);
         dismiss.current("tab");
         return;
       }
@@ -326,7 +333,7 @@ export function AnchoredPanel({
       event.stopPropagation();
       if (event.repeat) return;
       appKeymap.suppressRepeatsFor(event);
-      (returnFocusRef?.current ?? anchorRef.current)?.focus();
+      returnPanelFocus(returnFocusRef, anchorRef);
       dismiss.current("escape");
     };
     document.addEventListener("focusin", followFocus, true);
