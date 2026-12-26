@@ -434,16 +434,25 @@ Nothing in the code fences that window, and the first registration to land does 
 So this reset belongs to an operator who can establish exclusive registration of that session id and hold it from the delete until the readback agrees.
 An operator who cannot establish that deletes nothing: the session waits for a recovery that fences the window.
 
-Then check the record itself, which is the only authority on what landed:
+Then check what the bucket's **leader** holds, which is the only authority on what landed:
 
 ```sh
-nats kv get --raw envoy_known_sessions <session-id>
+nats req --raw '$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions' \
+  '{"last_by_subj":"$KV.envoy_known_sessions.<session-id>"}'
 ```
 
-`--raw` is not optional here: without it the CLI prints `Showing first 120 bytes of <size>, use --raw for full data` and stops before both fields.
-The record's `principal` must be the owner's and its `key_thumbprint` must be the key the restored process now holds; that process has the `registration_proof` its registration answered.
+Read the leader, not `nats kv get`: that sends a direct get, which a copy that is behind answers, so it can still show the key from before the recovery after the recovery has landed.
+`internal/bus/kv_leader_read_test.go` holds the two apart, `Get` to the direct get and `GetFromLeader` to this stream message get, and says why: "a copy that is behind answers one".
+Where `nats kv get` is used for anything here it needs `--raw`, since without it the CLI prints `Showing first 120 bytes of <size>, use --raw for full data` and stops before both fields; it is still a direct get, so it decides nothing.
+
+The record the leader answers must name the owner in `principal` and the key the restored process now holds in `key_thumbprint`; that process has the `registration_proof` its registration answered.
 A recovery writes no `listener re-keyed a session's registration` line: that line records a key **replaced** on a record that held one, and this path leaves no record to replace.
-If the record names another principal, or a key that is not the restored process's, the window was taken: stop whatever took it, and run the delete again with it down.
+
+A mismatch ends the procedure: stop, and delete nothing more.
+Never answer a mismatch with another delete.
+Exclusivity was established before the first one, so a mismatch means either that assumption broke or this read is behind, and the two look the same from here; a second delete on a read that was merely behind throws away the key the owner has just restored.
+Wait for the restored process's next registration and read the leader again.
+Only where the leader still names another principal is the window taken: find that process, stop it, and start this procedure again from the holder check.
 
 ## Private projects on a shared listener
 
