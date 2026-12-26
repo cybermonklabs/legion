@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Scratch probe, never merged: every go_srcs target of the tree, and everything that holds one,
+# built with the recorder's setting off and on. go_srcs reads its deps with the setting off through
+# a transition, so both builds must give the same files and neither may fail.
+set -uo pipefail
+source .github/scripts/ci-tools.sh
+ci_tools_fetch bazel "$RUNNER_TEMP/bazel"
+chmod +x "$RUNNER_TEMP/bazel"
+bazel() { "$RUNNER_TEMP/bazel" "$@"; }
+noise='^\[|^Analyzing|^Computing|^Loading|^INFO: (Repo|Build Event|Invocation)'
+
+bazel query 'kind("go_srcs rule", //...)' 2>/dev/null | sort > "$RUNNER_TEMP/gosrcs"
+echo "PROBE go_srcs targets: $(wc -l < "$RUNNER_TEMP/gosrcs")"
+test -s "$RUNNER_TEMP/gosrcs" || { echo "PROBE UNKNOWN: the query named no go_srcs target"; exit 1; }
+sed 's/^/"/;s/$/"/' "$RUNNER_TEMP/gosrcs" | tr '\n' ' ' > "$RUNNER_TEMP/set"
+bazel query "rdeps(//..., set($(cat "$RUNNER_TEMP/set")), 1)" 2>/dev/null | sort > "$RUNNER_TEMP/holders"
+# A go_source_tree, a build action and each test whose data holds one of them.
+comm -13 "$RUNNER_TEMP/gosrcs" "$RUNNER_TEMP/holders" > "$RUNNER_TEMP/users"
+echo "PROBE targets that hold a go_srcs: $(wc -l < "$RUNNER_TEMP/users")"
+cat "$RUNNER_TEMP/gosrcs" "$RUNNER_TEMP/users" | sort -u > "$RUNNER_TEMP/both"
+echo "PROBE building $(wc -l < "$RUNNER_TEMP/both") targets each way"
+
+for setting in false true; do
+  bazel build --config=ci -k --//bazel/go:record=$setting --target_pattern_file="$RUNNER_TEMP/both" > "$RUNNER_TEMP/build-$setting.log" 2>&1
+  echo "PROBE record=$setting exit $?"
+  grep -v -E "$noise" "$RUNNER_TEMP/build-$setting.log" | grep -E '^ERROR|^compilepkg:|^nogo:|Build DID NOT|Build completed' | cut -c1-400 | sort -u | head -20
+  # The files each go_srcs reports, so that the two readings can be compared by name.
+  bazel cquery --config=ci --//bazel/go:record=$setting --output=files --target_pattern_file="$RUNNER_TEMP/gosrcs" 2>/dev/null |
+    sed -E 's|^bazel-out/[^/]+/bin/||' | sort > "$RUNNER_TEMP/files-$setting"
+  echo "PROBE record=$setting files reported by the go_srcs targets: $(wc -l < "$RUNNER_TEMP/files-$setting")"
+done
+if diff "$RUNNER_TEMP/files-false" "$RUNNER_TEMP/files-true" > "$RUNNER_TEMP/files.diff"; then
+  echo "PROBE the go_srcs targets report the same files either way"
+else
+  echo "PROBE the files differ in $(grep -c '^[<>]' "$RUNNER_TEMP/files.diff") lines"
+  cut -c1-200 "$RUNNER_TEMP/files.diff" | head -30
+fi
+echo "PROBE control: a rewritten package's own sources do move under the setting"
+for setting in false true; do
+  bazel cquery --config=ci --//bazel/go:record=$setting --output=files //packages/envoy/clock:clock 2>/dev/null |
+    sed -E 's|^bazel-out/[^/]+/bin/||' | sort > "$RUNNER_TEMP/clock-$setting"
+done
+diff "$RUNNER_TEMP/clock-false" "$RUNNER_TEMP/clock-true" > /dev/null &&
+  echo "PROBE control FAILED: the setting moves no file of //packages/envoy/clock:clock" ||
+  echo "PROBE control: the setting moves $(diff "$RUNNER_TEMP/clock-false" "$RUNNER_TEMP/clock-true" | grep -c '^[<>]') files of //packages/envoy/clock:clock"
