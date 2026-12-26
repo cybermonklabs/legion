@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The timeline refresh (`events.issue_timeline_rows_refresh`) computes at most 250 stale issues a
+  run, not 2,000. After the load of Dispatch's history, a batch of 2,000 needed over 7.46 GiB, past
+  `legion_schema`'s production limit of 4,000,000,000 bytes a query, so from 2026-12-25 06:33Z every
+  run failed and the stored timeline stopped; a batch of 500 still reached 3.72 GiB. Migration
+  `20261225073000_timeline_refresh_batch` makes, on the refresh's newest query, the four changes
+  that production's refresh was given by hand at 07:20:57Z: `LIMIT 251`, `arraySlice(stale, 1,
+  250)`, `length(stale) > 250` and `stale[251].3`.
+time: 2026-12-25T07:30:00Z
+custom:
+    Issue: INFRA-979

@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -17,19 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
-
-// allPublicVolatile is the members of a GET row's answer, beside its drive's own volatile members,
-// in which two servers' answers on one state differ: each delivery read stamps the moment it
-// computed its answer, at /api/v1 and at /api/v2 alike. The read drive reads each of these rows once
-// a world, so its drives name no such member.
-var allPublicVolatile = map[string][]volatileMember{
-	"GET /api/v1/delivery/timeline": {{"measures.computed_at", readTime}},
-	"GET /api/v1/delivery/measures": {{"computed_at", readTime}},
-	"GET /api/v1/delivery/pipeline": {{"computed_at", readTime}},
-	"GET /api/v2/delivery/timeline": {{"measures.computed_at", readTime}},
-	"GET /api/v2/delivery/measures": {{"computed_at", readTime}},
-	"GET /api/v2/delivery/pipeline": {{"computed_at", readTime}},
-}
 
 // allPublicPair is the two servers TestAllPublicDeploymentUnchanged compares on one seeded
 // database: the baseline, whose request store sends the viewer's settings as the owner and so
@@ -73,7 +59,7 @@ func newAllPublicPair(t *testing.T, world *driveWorld) allPublicPair {
 // (readRowDrives, getWriteDrives) with the drive's writing token, from the baseline and then from
 // the request store's server, each server's work awaited after its read, in the order the GETs
 // that write need (sendOrder). It fails, naming the row, for a row whose two answers differ in
-// status or in any member but those its drive and allPublicVolatile name; for a row whose baseline
+// status or in any member but those its drive names; for a row whose baseline
 // answers another status than its drive reads, since two refusals alike prove nothing; and for a
 // GET row with no drive.
 func TestAllPublicDeploymentUnchanged(t *testing.T) {
@@ -109,7 +95,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 			t.Errorf("%s at %s: the baseline answered %d %s, and the drive's state answers %d, so the comparison proves nothing",
 				name, target, baseline.Code, cutBody(baseline.Body.String()), want)
 		}
-		if difference := allPublicDifference(request, baseline, append(slices.Clone(drive.volatile), allPublicVolatile[name]...)); difference != "" {
+		if difference := allPublicDifference(request, baseline, drive.volatile); difference != "" {
 			t.Errorf("%s at %s: %s", name, target, difference)
 		}
 	}

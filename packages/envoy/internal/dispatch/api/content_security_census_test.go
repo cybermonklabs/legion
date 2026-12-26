@@ -83,14 +83,14 @@ func contentRouteOwners(route apiRoute) []string {
 		switch parts[2] {
 		case "issues", "labels":
 			return []string{"sibling-issue-access"}
-		case "delivery", "pipeline", "plans":
+		case "plans":
 			return []string{"sibling-repositories-graph-workflow"}
 		}
 	}
 	switch parts[0] {
 	case "access", "members", "people", "users", "credential-requests", "credential-grants", "machine-logins", "machine-login-lookups", "signins", "credentials", "whoami", "me":
 		return []string{"sibling-issue-access"}
-	case "repositories", "covered-repositories", "github", "delivery", "deploys", "deploy-runs", "priorities", "references", "reference-reads", "reference-targets", "block-links", "lenses", "lens-kinds", "nodes", "merge-window", "merge-bot", "workflow-changes", "ci-reconcile", "ci-reconcile-passes", "ci-verification", "session-groups", "session-moves":
+	case "repositories", "covered-repositories", "github", "deploys", "priorities", "references", "reference-reads", "reference-targets", "block-links", "lenses", "lens-kinds", "nodes", "merge-window", "merge-bot", "workflow-changes", "ci-reconcile", "ci-reconcile-passes", "ci-verification", "session-moves":
 		return []string{"sibling-repositories-graph-workflow"}
 	case "", "openapi", "schema", "block-schema", "limits", "limit-set", "settings", "request-keys", "dashboard", "dashboard-builds", "server-processes", "source-maps", "health", "live", "ws", "markdown-file-round-trips", "markdown-round-trips", "markdown":
 		return []string{"deployment-or-live-transport"}
