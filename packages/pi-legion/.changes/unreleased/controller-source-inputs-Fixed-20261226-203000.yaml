@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Controller process tests copy and index only the source files their prebuilt-program path reads, while retaining rig source guards and rejection of changed checkouts.
+time: 2026-12-26T20:30:00Z
+custom:
+  Issue: INFRA-8747

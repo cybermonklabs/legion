@@ -441,3 +441,13 @@ exports_files(
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
+
+# keep
+exports_files(
+    [
+        "rig_daemon_live_test.go",
+        "rig_daemon_test.go",
+        "rig_launch_test.go",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)

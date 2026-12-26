@@ -177,3 +177,9 @@ exports_files(
     ["engine_dispatch.go"],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
+
+# keep
+exports_files(
+    ["rig_world_test.go"],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
