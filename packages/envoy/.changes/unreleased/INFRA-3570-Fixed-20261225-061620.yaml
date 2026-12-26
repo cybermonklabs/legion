@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  In stored CI mode, Dispatch reads a missing GitHub check suite when a check run completes.
+  The suite response identifies the GitHub App when the run omitted it. A completed Actions
+  workflow can trigger one refresh. If GitHub still reports the suite in progress, the listener
+  waits for fresh GitHub evidence.
+
+  Switch Dispatch to legacy CI serving and suspend an active CI lane before this upgrade.
+  Follow the CI lane rollout procedure before selecting stored serving again.
+time: 2026-12-25T06:16:20Z
+custom:
+  Issue: INFRA-3570

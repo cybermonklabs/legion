@@ -78,7 +78,8 @@ func suiteGaps(st State, verdictApp string) []suiteGap {
 		}
 		n := newestAttemptOf(st, id, runs[id])
 		switch {
-		case n > 1 && !completionCurrent(st, suite, n, runs[id]):
+		case suite.RepairAttempt > 0 && (suite.RepairAttempt != n || !repairCoversChecks(st, suite, n, runs[id])),
+			n > 1 && !completionCurrent(st, suite, n, runs[id]):
 			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteRunning})
 		case heldInAttempt(st, id, n, runs[id]) < suite.LatestRuns:
 			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteShort})
@@ -102,14 +103,65 @@ func suiteRuns(st State, verdictApp string) map[string][]Check {
 	return runs
 }
 
+func holdsActionsSuite(st State, id string) bool {
+	if suite, ok := st.Suites[id]; ok {
+		return contracts.GithubSuiteCanHold(suite.AppID)
+	}
+	for run := range st.eachRun() {
+		if run.SuiteID == id && run.CheckRunID > 0 && contracts.GithubSuiteCanHold(run.AppID) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) applyNonActionsSuiteApp(st *State, observation contracts.CIObservation) bool {
+	id := observation.SuiteID
+	suite := st.Suites[id]
+	if st.SettledEmitted || suite.AppID != "" || st.SuiteFacts[id].Known() || !contracts.IsGithubAppID(observation.AppID) {
+		return false
+	}
+	var unknown bool
+	for run := range st.eachRun() {
+		if run.SuiteID != id || run.CheckRunID == 0 {
+			continue
+		}
+		if placedAttempt(*st, run) > observation.RunAttempt || (run.AppID != "" && run.AppID != observation.AppID) {
+			return false
+		}
+		unknown = unknown || run.AppID == ""
+	}
+	if !unknown {
+		return false
+	}
+	if st.Suites == nil {
+		st.Suites = map[string]Suite{}
+	}
+	suite.ID, suite.AppID = id, observation.AppID
+	st.Suites[id] = suite
+	rearm(st)
+	st.SettledHash = ""
+	st.LastEventAt = s.clock.Now().UnixMilli()
+	return true
+}
+
 func placedAttempt(st State, run Check) int {
 	return cmp.Or(run.RunAttempt, st.JobAttempts[run.CheckRunID])
 }
 
-func attemptOfSuite(st *State, next *Suite) {
-	if next.Status == "completed" {
-		next.CompletedAttempt = newestAttempt(*st, next.ID)
+func attemptOfSuite(st *State, next *Suite, repairAttempt int) bool {
+	if next.Status != "completed" && repairAttempt == 0 {
+		return true
 	}
+	newest := newestAttempt(*st, next.ID)
+	if repairAttempt > 0 && repairAttempt < newest {
+		return false
+	}
+	if next.Status == "completed" {
+		next.CompletedAttempt = cmp.Or(repairAttempt, newest)
+		next.RepairAttempt = repairAttempt
+	}
+	return true
 }
 
 func keepSuiteCounts(next *Suite, current Suite) {
@@ -117,7 +169,10 @@ func keepSuiteCounts(next *Suite, current Suite) {
 		return
 	}
 	next.LatestRuns = cmp.Or(next.LatestRuns, current.LatestRuns)
-	next.CompletedAttempt = max(next.CompletedAttempt, current.CompletedAttempt)
+	if current.CompletedAttempt > next.CompletedAttempt ||
+		(current.RepairAttempt > 0 && next.RepairAttempt == 0 && next.Status == current.Status) {
+		next.CompletedAttempt, next.RepairAttempt = current.CompletedAttempt, current.RepairAttempt
+	}
 }
 
 func mergeNotes(merged *State, st State) {
@@ -174,6 +229,19 @@ func heldInAttempt(st State, suiteID string, n int, runs []Check) int {
 		}
 	}
 	return len(counted)
+}
+
+func repairCoversChecks(st State, suite Suite, attempt int, runs []Check) bool {
+	updated, readUpdated := readTime(suite.ObservedAt)
+	for _, run := range runs {
+		if run.Status != "completed" || cmp.Or(placedAttempt(st, run), 1) != attempt {
+			continue
+		}
+		if completed, read := readTime(run.CompletedAt); read && (!readUpdated || completed.After(updated)) {
+			return false
+		}
+	}
+	return true
 }
 
 func completionCurrent(st State, suite Suite, n int, runs []Check) bool {
