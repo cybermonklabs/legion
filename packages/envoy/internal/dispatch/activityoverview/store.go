@@ -97,7 +97,25 @@ func (t *Tables) fill(ctx context.Context, now time.Time) (int, error) {
 				when i.status is null or i.status = '' then 'unknown'
 				else 'open'
 			end,
-			exists (select 1 from issue_blockers b where b.issue_key = i.key and b.cleared_at is null),
+			-- An issue waits on an open prerequisite: a blocked_by link whose target issue is
+			-- itself not done and not closed. This rule is derived from this schema, not carried
+			-- over from the database the preview read.
+			--
+			-- What stood here read issue_blockers with cleared_at is null, and this schema has
+			-- neither: no such relation, and no such column. The missing relation was the lesser
+			-- half. Had only the name been wrong, replacing it would have produced a wrong number
+			-- rather than a failing query, and a wrong number is the harder fault: it runs, it
+			-- looks like data, and nothing fails. A prerequisite here is cleared by removing the
+			-- link, so the link's existence is not the answer; a link to an issue that is done
+			-- blocks nothing, and counting links alone would have read as a blocked count.
+			--
+			-- A target whose status is null is not proof the prerequisite finished, so it blocks;
+			-- a link whose target row is gone cannot be shown as open, so it does not.
+			exists (
+				select 1 from issue_links l join issues t on t.key = l.target_key
+				where l.issue_key = i.key and l.kind = 'blocked_by'
+					and (t.status is null or t.status not in ('done', 'canceled', 'duplicate', 'rejected'))
+			),
 			i.created_at, $1, i.priority, i.claimed_by is not null, i.last_event_at
 		from issues i
 		on conflict (issue_key) do update set project_key = excluded.project_key,
