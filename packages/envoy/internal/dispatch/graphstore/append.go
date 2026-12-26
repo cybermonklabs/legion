@@ -14,6 +14,7 @@ type appending struct {
 	tuples   int
 	tuple    func(index int) Tuple
 	nodes    []Node
+	actors   []Node
 	mark     int64
 	baseAt   int
 	cause    *int64
@@ -21,22 +22,50 @@ type appending struct {
 	appended *int64
 	run      string
 	changes  []Tuple
+	owned    func(index int) bool
 }
 
 func queueAppend(b *store.WriteBatch, write appending) {
-	if write.tuples == 0 && len(write.changes) == 0 && write.mark == 0 && !(write.sentinel && len(write.nodes) > 0) {
+	if write.tuples == 0 && len(write.changes) == 0 && write.mark == 0 && !(write.sentinel && len(write.nodes)+len(write.actors) > 0) {
 		return
 	}
 	order, majors, before, baseSlot := appendOrder(write.tuples, write.tuple, write.baseAt)
-	nodes := write.nodes
+	nodes, actors := write.nodes, write.actors
 	if write.mark == 0 && !write.sentinel {
-		nodes = nil
+		nodes, actors = nil, nil
 	}
 	own := statedAttributes(write.tuples, write.tuple)
 	restore := b.QueueStatementTimeout(appendStatementTimeout)
+	var ownedOrder []int
+	var ownedMajors []int64
+	ownedBefore := 0
+	if write.owned != nil {
+		stood, kept := before, 0
+		for at, index := range order {
+			if !write.owned(index) {
+				order[kept], majors[kept] = index, majors[at]
+				kept++
+				continue
+			}
+			ownedOrder, ownedMajors = append(ownedOrder, index), append(ownedMajors, majors[at])
+			if at < stood {
+				before--
+				ownedBefore++
+			}
+		}
+		order, majors = order[:kept], majors[:kept]
+	}
 	for _, segment := range appendSegments(len(order), before, len(nodes)) {
 		queueAppendStatement(b, order[segment.tuplesFrom:segment.tuplesTo], majors[segment.tuplesFrom:segment.tuplesTo],
 			nodes[segment.nodesFrom:segment.nodesTo], write, own, baseSlot)
+	}
+	if len(ownedOrder) > 0 || len(actors) > 0 {
+		store.QueueAsOwner(b, store.OwnerStatesDerivedGraph, func(b *store.WriteBatch) {
+			for _, segment := range appendSegments(len(ownedOrder), ownedBefore, len(actors)) {
+				queueAppendStatement(b, ownedOrder[segment.tuplesFrom:segment.tuplesTo], ownedMajors[segment.tuplesFrom:segment.tuplesTo],
+					actors[segment.nodesFrom:segment.nodesTo], write, own, baseSlot)
+			}
+		})
 	}
 	if len(write.changes) > 0 {
 		queueChangedByRun(b, write.changes, write.run, write.appended)

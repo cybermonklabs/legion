@@ -86,12 +86,21 @@ func commentListCacheHolds(cache *commentListCache) (held int64, lists, evicted 
 	return cache.held, len(cache.items), cache.evicted
 }
 
+func commentListSight(t *testing.T, served *server, login string) string {
+	t.Helper()
+	ctx := served.requestContext(withRequestViewer(t.Context(), model.BrowserActor(login)))
+	if _, err := served.requestViewer(ctx); err != nil {
+		t.Fatalf("resolve the comment list reader %s: %v", login, err)
+	}
+	return listAnswerSight(ctx)
+}
+
 func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, issue, write string, fromKept bool) {
 	t.Helper()
 	target := commentListOf(issue)
 	for _, variant := range commentListVariants {
 		what := fmt.Sprintf("GET %s (trees %t, gzip %t) after %s", target, variant.trees, variant.gzip, write)
-		key := commentListKey{owner: issue, trees: variant.trees}
+		key := commentListKey{owner: issue, trees: variant.trees, sight: commentListSight(t, served, "alice")}
 		before := served.commentLists.get(key)
 		kept := commentListBody(t, listRead(t, handler, target, variant), what)
 		if variant.gzip {
@@ -112,7 +121,7 @@ func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, 
 func requireBrowserListBuilt(t *testing.T, world *asOfThreadWorld, what string, fromKept bool) {
 	t.Helper()
 	target := commentListOf(world.issue)
-	key := commentListKey{owner: world.issue, trees: true}
+	key := commentListKey{owner: world.issue, trees: true, sight: commentListSight(t, world.served, "alice")}
 	before := world.served.commentLists.get(key)
 	read := commentListBody(t, listRead(t, world.handler, target, browserListRead), "GET "+target+" "+what)
 	switch shared := sharesRows(before, world.served.commentLists.get(key)); {
@@ -294,7 +303,6 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentsTheReaderResolvesAgainst(t
 	world.settle(t)
 
 	target := commentListOf(world.issue)
-	key := commentListKey{owner: world.issue, trees: true}
 	readers := map[string]model.Actor{"alice": privateNodeAuthor(), "bob": privateNodeReader()}
 	onIssueNames := ""
 	read := func(login, want, when string) *commentList {
@@ -316,32 +324,38 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentsTheReaderResolvesAgainst(t
 		if got != onIssueNames || got == "absent" {
 			t.Fatalf("%s names %s for the comment on the issue, want %s, as the first read named it", what, got, onIssueNames)
 		}
+		key := commentListKey{owner: world.issue, trees: true, sight: commentListSight(t, served, login)}
 		kept := served.commentLists.get(key)
 		if kept == nil {
 			t.Fatalf("%s kept no list", what)
 		}
 		return kept
 	}
-	requireBuiltFrom := func(before, after *commentList, what string) {
+	requireBuiltFrom := func(before, after *commentList, rebuildPrivate bool, what string) {
 		t.Helper()
 		if keptRowOf(after, onIssue) != keptRowOf(before, onIssue) {
 			t.Fatalf("%s was not built from the list kept before it: the row of the comment on the issue was made again", what)
 		}
-		if keptRowOf(after, onPrivate) == keptRowOf(before, onPrivate) {
+		if rebuildPrivate && keptRowOf(after, onPrivate) == keptRowOf(before, onPrivate) {
 			t.Fatalf("%s answered the row of the comment on the reserved document that the read before it kept", what)
+		}
+		if !rebuildPrivate && keptRowOf(after, onPrivate) != keptRowOf(before, onPrivate) {
+			t.Fatalf("%s rebuilt the unchanged reserved document row for the same reader", what)
 		}
 	}
 	first := read("alice", private.Artifact.ID, "first")
 	second := read("bob", "null", "after alice's")
-	requireBuiltFrom(first, second, "bob's read after alice's")
+	if sharesRows(first, second) {
+		t.Fatal("bob's read reused rows kept for alice's distinct sight")
+	}
 	third := read("alice", private.Artifact.ID, "after bob's")
-	requireBuiltFrom(second, third, "alice's read after bob's")
+	requireBuiltFrom(first, third, false, "alice's read after bob's")
 	fourth := read("bob", "null", "after alice's second")
-	requireBuiltFrom(third, fourth, "bob's read after alice's second")
+	requireBuiltFrom(second, fourth, false, "bob's read after alice's second")
 
 	setScopedDocumentVisibility(t, served.deps.System, private.Artifact.RefKey, graphstore.VisibilityProject)
 	opened := read("bob", private.Artifact.ID, "once the document opened to him")
-	requireBuiltFrom(fourth, opened, "bob's read once the document opened to him")
+	requireBuiltFrom(fourth, opened, true, "bob's read once the document opened to him")
 }
 
 func freezeCommentListRows(t *testing.T, served *server) {
@@ -783,6 +797,7 @@ func TestACommentListWithATriggerMissingOrNotAlwaysOnBuildsEveryReadWhole(t *tes
 	t.Parallel()
 	for _, state := range []struct{ name, statement string }{
 		{"a trigger missing", `drop trigger comment_list_marks_guard on comment_list_marks`},
+		{"a retained source trigger missing", `drop trigger comment_list_mark_source_before on comments`},
 		{"a trigger firing in ordinary sessions only", `alter table comments enable trigger comments_watermark`},
 	} {
 		t.Run(state.name, func(t *testing.T) {
@@ -809,7 +824,7 @@ func TestACommentListWithATriggerMissingOrNotAlwaysOnBuildsEveryReadWhole(t *tes
 			}
 			requireListAsReadWhole(t, world, list, "in that state")
 			commentListBody(t, listRead(t, world.handler, list.target, listReadOptions{trees: true}), "GET "+list.target+" plain")
-			if world.served.commentLists.get(commentListKey{owner: list.value, trees: true}) != nil {
+			if world.served.commentLists.get(commentListKey{owner: list.value, trees: true, sight: commentListSight(t, world.served, "alice")}) != nil {
 				t.Fatalf("the server kept the list of %s, read in that state", list.target)
 			}
 			if held := world.served.listAnswers.Held(); held != 0 {

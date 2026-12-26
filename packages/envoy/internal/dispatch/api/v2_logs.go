@@ -261,10 +261,6 @@ func ownerEventsPage(ctx context.Context, owner owner, read ownerEventsRead) (pa
 		conditions = append(conditions, "e.id = any("+argument(read.ids)+")")
 	}
 	where = ` where ` + strings.Join(conditions, " and ")
-	if owner.IssueKey != nil {
-		visible, bound := childEventVisibility(ctx, arguments)
-		where, arguments = where+visible, bound
-	}
 	whereArguments = arguments[:len(arguments):len(arguments)]
 	page = where + ` order by e.seq ` + sqlDirection(read.sort) +
 		` limit ` + argument(read.page.Limit) + ` offset ` + argument(read.page.Offset)
@@ -300,9 +296,7 @@ func (s *server) eventFeedV2ETag(who model.Actor, basis eventFeedBasis, read own
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\ncreated=%d\nlast_seq=%d\nafter=%s\nbefore=%s\ndescending=%t\nlimit=%d\noffset=%d\n",
 		basis.createdAt.UnixMicro(), basis.lastSeq, position(read.after), position(read.before), read.sort.Descending, read.page.Limit, read.page.Offset)
-	if sight != "" {
-		_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
-	}
+	_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
 	for _, id := range read.ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
 	}

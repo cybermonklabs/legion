@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
@@ -31,14 +33,14 @@ func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 
 	served.warmCommentLists(served.lifetime, commentListWarmPlan{active: time.Hour, minComments: 2, lists: 10})
 	for key, want := range map[string]bool{large: true, small: false, quiet: false} {
-		kept := served.commentLists.get(commentListKey{owner: key, trees: true}) != nil
+		kept := served.commentLists.get(commentListKey{owner: key, trees: true, sight: commentListSight(t, served, "alice")}) != nil
 		if kept != want {
 			t.Fatalf("after the warm-up, the list of %s is kept: %t, want %t", key, kept, want)
 		}
 	}
 
 	target := commentListOf(large)
-	key := commentListKey{owner: large, trees: true}
+	key := commentListKey{owner: large, trees: true, sight: commentListSight(t, served, "alice")}
 	warmed := served.commentLists.get(key)
 	warm := commentListBody(t, listRead(t, handler, target, browserListRead), "GET "+target+" after the warm-up")
 	if !sharesRows(warmed, served.commentLists.get(key)) {
@@ -46,5 +48,28 @@ func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 	}
 	if whole := wholeCommentList(t, served, privateNodeAuthor(), issueOwner(large), "", true); !bytes.Equal(warm, whole) {
 		t.Fatalf("the read after the warm-up answers other bytes than the list read whole:\n\twarm:  %s\n\twhole: %s", abbreviate(warm), abbreviate(whole))
+	}
+}
+
+func TestAWarmedCommentListDoesNotShareItsAuthorsOnlyRows(t *testing.T) {
+	t.Parallel()
+	world, _ := newAsOfThreadWorld(t, "WPRIV")
+	const words = "Words reserved for the assigned writer."
+	seedAuthorOnlyComment(t, world.served.deps.System, world.issue, model.Actor{Kind: "user", ID: "alice"}, words)
+	world.served.warmCommentLists(world.served.lifetime, commentListWarmPlan{active: time.Hour, minComments: 1, lists: 10})
+	aliceKey := commentListKey{owner: world.issue, trees: true, sight: commentListSight(t, world.served, "alice")}
+	warmed := world.served.commentLists.get(aliceKey)
+	if warmed == nil {
+		t.Fatal("the assigned writer's comment list was not warmed")
+	}
+	target := commentListOf(world.issue)
+	alice := commentListBody(t, listRead(t, world.handler, target, browserListRead), "the assigned writer's list")
+	if !bytes.Contains(alice, []byte(words)) || !sharesRows(warmed, world.served.commentLists.get(aliceKey)) {
+		t.Fatalf("the assigned writer did not reuse her warm list with her private words: %s", alice)
+	}
+	bob := commentListBody(t, listRead(t, world.handler, target, listReadOptions{login: "bob", trees: true, gzip: true}), "another person's list")
+	bobKey := commentListKey{owner: world.issue, trees: true, sight: commentListSight(t, world.served, "bob")}
+	if bytes.Contains(bob, []byte(words)) || sharesRows(warmed, world.served.commentLists.get(bobKey)) {
+		t.Fatalf("another person reused the assigned writer's private rows: %s", bob)
 	}
 }

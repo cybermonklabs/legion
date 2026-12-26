@@ -19,7 +19,24 @@ const shortCardSources = `select kind, item_id from going_request_sources where 
     where request_id = $1::uuid and message_id is not null`
 
 func (s *server) canReplayShortCard(ctx context.Context, id string, reader model.Actor) (bool, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, shortCardSources, id, contracts.GoingEventItem)
+	ctx = withRequestViewer(ctx, reader)
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	var present bool
+	if err := tx.QueryRow(ctx, `select true from going_requests where id = $1::uuid`, id).Scan(&present); err != nil {
+		if goingRowMissing(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	rows, err := tx.Query(ctx, shortCardSources, id, contracts.GoingEventItem)
 	if err != nil {
 		return false, err
 	}
@@ -31,10 +48,6 @@ func (s *server) canReplayShortCard(ctx context.Context, id string, reader model
 	})
 	if err != nil || len(sources) == 0 {
 		return err == nil, err
-	}
-	viewer, err := access.Resolve(ctx, s.deps.Store.Pool, reader)
-	if err != nil {
-		return false, err
 	}
 	argument := access.VisibilityArgument(viewer)
 	batch := &pgx.Batch{}
@@ -67,7 +80,7 @@ func (s *server) canReplayShortCard(ctx context.Context, id string, reader model
 			return nil
 		})
 	}
-	if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return false, err
 	}
 	return visible, nil

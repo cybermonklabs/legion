@@ -1,0 +1,156 @@
+package access
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func TestGlobalProjectFactsUseTheSuppliedViewerBeyondRequestRLS(t *testing.T) {
+	t.Parallel()
+	database := seedAccess(t)
+	requests := storetest.Request(t, database)
+	allProjects := []string{"OTHER", "PRIV", "PUB"}
+	for _, c := range []struct {
+		name     string
+		ambient  store.Viewer
+		supplied model.Viewer
+		rows     int
+		complete bool
+		private  bool
+		other    bool
+	}{
+		{"partial request", store.Viewer{Open: true, Sees: []string{"PUB"}}, model.Viewer{Sees: []string{"PUB"}}, 1, false, true, true},
+		{"all ambient projects do not widen supplied viewer", store.Viewer{Open: true, Sees: allProjects}, model.Viewer{Sees: []string{"PUB"}}, 3, false, true, true},
+		{"complete supplied viewer under partial request", store.Viewer{Open: true, Sees: []string{"PUB"}}, model.Viewer{Sees: allProjects}, 1, true, false, false},
+		{"supplied private project", store.Viewer{Sees: []string{"PUB"}}, model.Viewer{Sees: []string{"PRIV", "PUB"}}, 1, false, false, true},
+		{"closed supplied viewer under complete request", store.Viewer{Open: true, Sees: allProjects}, model.Viewer{}, 3, false, true, true},
+		{"closed request with complete supplied viewer", store.Viewer{}, model.Viewer{Sees: allProjects}, 0, true, false, false},
+		{"server supplied viewer under closed request", store.Viewer{}, *model.ServerViewer, 0, true, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := store.WithViewer(t.Context(), c.ambient)
+			tx, err := requests.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			var role string
+			var count int
+			var complete, private, other, public, missing, nullKey bool
+			statement := `with projects as (select 'PRIV'::text as key, 'public'::text as visibility)
+				select current_user::text, (select count(*) from public.projects), ` + EveryProjectClause("$1") + `, ` +
+				HiddenPrivateProjectClause("'PRIV'", "$1") + `, ` + HiddenPrivateProjectClause("'OTHER'", "$1") + `, ` +
+				HiddenPrivateProjectClause("'PUB'", "$1") + `, ` + HiddenPrivateProjectClause("'MISSING'", "$1") + `, ` +
+				HiddenPrivateProjectClause("null::text", "$1")
+			if err := tx.QueryRow(ctx, statement, VisibilityArgument(c.supplied)).Scan(&role, &count, &complete, &private, &other, &public, &missing, &nullKey); err != nil {
+				t.Fatal(err)
+			}
+			if role != store.RequestRole || count != c.rows || complete != c.complete || private != c.private || other != c.other || public || missing || nullKey {
+				t.Fatalf("role=%q rows=%d complete=%t private=%t other=%t public=%t missing=%t null=%t; want dispatch_app rows=%d complete=%t private=%t other=%t and no other hidden project", role, count, complete, private, other, public, missing, nullKey, c.rows, c.complete, c.private, c.other)
+			}
+		})
+	}
+}
+
+func TestGlobalProjectFactsReadPresentProjectsAtAnAsOfCut(t *testing.T) {
+	t.Parallel()
+	database := seedAccess(t)
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, `update projects set created_at = '2026-01-01';
+		insert into projects (key, name, default_assignee, visibility, created_at)
+		values ('LATER', 'After the cut', 'olga@example.com', 'private', '2026-03-01')`); err != nil {
+		t.Fatal(err)
+	}
+	cut, err := asof.ParseCut("2026-02-01T00:00:00Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := storetest.Request(t, database)
+	atCut := store.WithViewer(asof.WithCut(ctx, cut), store.Viewer{Open: true, Sees: []string{"PUB"}})
+	tx, err := requests.Pool.BeginTx(atCut, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(atCut)
+	var role string
+	var visible []string
+	var complete, hiddenLater, hiddenPrivate bool
+	statement := `select current_user::text, coalesce((select array_agg(key order by key) from projects), '{}'::text[]), ` +
+		EveryProjectClause("$1") + `, ` + HiddenPrivateProjectClause("'LATER'", "$1") + `, ` + HiddenPrivateProjectClause("'PRIV'", "$1")
+	if err := tx.QueryRow(atCut, statement, VisibilityArgument(model.Viewer{Sees: []string{"OTHER", "PRIV", "PUB"}})).Scan(&role, &visible, &complete, &hiddenLater, &hiddenPrivate); err != nil {
+		t.Fatal(err)
+	}
+	if role != store.RequestRole || !slices.Equal(visible, []string{"PUB"}) || complete || !hiddenLater || hiddenPrivate {
+		t.Fatalf("as-of request: role=%q visible=%v complete=%t later-hidden=%t private-hidden=%t; want dispatch_app, PUB, false, true, false", role, visible, complete, hiddenLater, hiddenPrivate)
+	}
+	if err := tx.QueryRow(atCut, `select `+HiddenPrivateProjectClause("'PRIV'", "$1"),
+		VisibilityArgument(model.Viewer{Sees: []string{"PUB"}})).Scan(&hiddenPrivate); err != nil {
+		t.Fatal(err)
+	}
+	if !hiddenPrivate {
+		t.Fatal("as-of project privacy ignored the present private project")
+	}
+	var projectedCount int
+	var laterExists bool
+	if err := tx.QueryRow(atCut, `select (select count(*) from projects), exists (select 1 from public.projects where key = 'LATER')`).Scan(&projectedCount, &laterExists); err != nil {
+		t.Fatal(err)
+	}
+	if projectedCount != 1 || laterExists {
+		t.Fatalf("ordinary as-of request reads escaped RLS: count=%d later=%t", projectedCount, laterExists)
+	}
+}
+
+func TestGlobalProjectFactsKeepTheRequestSnapshotAndFunctionPrivileges(t *testing.T) {
+	t.Parallel()
+	database := seedAccess(t)
+	requests := storetest.Request(t, database)
+	ctx := store.WithViewer(t.Context(), store.Viewer{Open: true, Sees: []string{"PUB"}})
+	tx, err := requests.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	viewer := VisibilityArgument(model.Viewer{Sees: []string{"OTHER", "PRIV", "PUB"}})
+	read := func(q store.Queryer) (bool, bool) {
+		t.Helper()
+		var complete, hidden bool
+		if err := q.QueryRow(ctx, `select `+EveryProjectClause("$1")+`, `+HiddenPrivateProjectClause("'NEWER'", "$1"), viewer).Scan(&complete, &hidden); err != nil {
+			t.Fatal(err)
+		}
+		return complete, hidden
+	}
+	if complete, hidden := read(tx); !complete || hidden {
+		t.Fatalf("before concurrent project: complete=%t hidden=%t", complete, hidden)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, visibility)
+		values ('NEWER', 'After snapshot', 'olga@example.com', 'private')`); err != nil {
+		t.Fatal(err)
+	}
+	if complete, hidden := read(tx); !complete || hidden {
+		t.Fatalf("fixed snapshot observed a later project: complete=%t hidden=%t", complete, hidden)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if complete, hidden := read(requests.Pool); complete || !hidden {
+		t.Fatalf("fresh statement missed committed project: complete=%t hidden=%t", complete, hidden)
+	}
+	var requestExecutes, limitedExecutes, publicExecutes bool
+	if err := database.Pool.QueryRow(t.Context(), `select
+		has_function_privilege('dispatch_app', 'public.dispatch_project_hidden_private(text,text[])', 'EXECUTE'),
+		has_function_privilege('dispatch_row_limited', 'public.dispatch_project_hidden_private(text,text[])', 'EXECUTE'),
+		exists (select 1 from pg_proc p cross join lateral aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
+			where p.oid = 'public.dispatch_project_hidden_private(text,text[])'::regprocedure and acl.grantee = 0 and acl.privilege_type = 'EXECUTE')`).Scan(&requestExecutes, &limitedExecutes, &publicExecutes); err != nil {
+		t.Fatal(err)
+	}
+	if !requestExecutes || limitedExecutes || publicExecutes {
+		t.Fatalf("helper EXECUTE request=%t limited=%t public=%t; want true false false", requestExecutes, limitedExecutes, publicExecutes)
+	}
+}

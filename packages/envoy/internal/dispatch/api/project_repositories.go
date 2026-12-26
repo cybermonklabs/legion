@@ -121,21 +121,23 @@ func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 	defer tx.Rollback(ctx)
 	key := r.PathValue("key")
 	var held bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from projects where key = $1)`, key).Scan(&held); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read whether project %s is held: %w", key, err))
-		return
-	}
-	if !held {
-		s.writeHandlerError(w, r, errProjectNotFound())
-		return
-	}
 	var repositories []string
 	if err := store.AsOwnerIn(ctx, tx, store.OwnerReadsProjectRepositories, func(q store.Queryer) error {
+		if err := q.QueryRow(ctx, `select exists (select 1 from projects where key = $1)`, key).Scan(&held); err != nil {
+			return fmt.Errorf("read whether project %s is held: %w", key, err)
+		}
+		if !held {
+			return nil
+		}
 		var err error
 		repositories, err = refs.ProjectRepositories(ctx, q, key)
 		return err
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !held {
+		s.writeHandlerError(w, r, errProjectNotFound())
 		return
 	}
 	WriteJSON(w, http.StatusOK, projectRepositories{Project: key, Repositories: repositories})

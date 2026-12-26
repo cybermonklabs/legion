@@ -10,7 +10,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightPath,
 		Read:  declaredRead("GET /api/v1/issues/{key}/events"),
 		Description: "Page an issue's event log. " + ownerLogText + " For callers who are not limited members, the ETag covers the issue's event " +
-			"sequence, the query, the caller and what decides the documents the page's texts resolve against. For a limited member the server recomputes the filtered page and tags the response bytes. " +
+			"sequence, the query and the caller's effective project, party and author visibility. For a limited member the server recomputes the filtered page and tags the response bytes. " +
 			"If-None-Match answers 304 on a match. An event's actor carries proven: true when the write's " +
 			"credential proved it (a browser's person, a broker-issued token's session), and no proven when the request " +
 			"only named it. " + eventDocumentsText + " 404 ISSUE_NOT_FOUND for an issue that does not exist." + limitedEventAudience + childEventFeedDescription,

@@ -1874,7 +1874,7 @@ const stampPullRequestHeadChecked = `
 // reads no attribution, so it leaves the row's issue and its attribution_complete as the last
 // write left them (UpsertPullRequestHead).
 func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull string, number int, now time.Time) error {
-	err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadChecked, repoFull, number, now, AttributionRuleVersion)
+	err := execDiscoveryWriteAsOwner(ctx, pool, store.OwnerStoresPullRequestHeads, stampPullRequestHeadChecked, repoFull, number, now, AttributionRuleVersion)
 	if err != nil {
 		return fmt.Errorf("stamp the head of %s#%d: %w", repoFull, number, err)
 	}
@@ -1882,7 +1882,7 @@ func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull 
 }
 
 func stampRefusedWindowHead(ctx context.Context, pool *store.Pool, repoFull string, number int, now time.Time) error {
-	err := execDiscoveryWrite(ctx, pool, `
+	err := execDiscoveryWriteAsOwner(ctx, pool, store.OwnerStoresPullRequestHeads, `
 		with stamped as (`+stampPullRequestHeadChecked+`
 			returning number, state, issue_key
 		), owed as (
@@ -1930,7 +1930,7 @@ func (a *Attributor) LeaveLinkedHeadsUnread(ctx context.Context, pool *store.Poo
 	if len(repos) == 0 {
 		return nil
 	}
-	if err := execDiscoveryWrite(ctx, pool, leaveHeadsUnread, repos, numbers); err != nil {
+	if err := execDiscoveryWriteAsOwner(ctx, pool, store.OwnerRefreshesLinkedPullRequests, leaveHeadsUnread, repos, numbers); err != nil {
 		return fmt.Errorf("leave the heads of %d linked pull requests unread: %w", len(repos), err)
 	}
 	return nil
@@ -1974,8 +1974,10 @@ func (a *Attributor) QueueLinkedReads(b *store.WriteBatch, urls []string) {
 	if len(repos) == 0 {
 		return
 	}
-	b.Queue("owe the merge window the reads of the linked pull requests", linkedReadsOwed,
-		repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+	store.QueueAsOwner(b, store.OwnerRefreshesLinkedPullRequests, func(b *store.WriteBatch) {
+		b.Queue("owe the merge window the reads of the linked pull requests", linkedReadsOwed,
+			repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+	})
 }
 
 const linkedReadsOwed = `
@@ -2041,10 +2043,10 @@ func (a *Attributor) leaveUnreadIfOvertaken(ctx context.Context, pool *store.Poo
 		return nil
 	}
 	repos, numbers := []string{read.head.Repo}, []int64{int64(read.head.Number)}
-	unread := execDiscoveryWrite(ctx, pool, leaveHeadsUnread, repos, numbers)
+	unread := execDiscoveryWriteAsOwner(ctx, pool, store.OwnerStoresPullRequestHeads, leaveHeadsUnread, repos, numbers)
 	var owed error
 	if len(a.mergeWindow) != 0 {
-		owed = execDiscoveryWrite(ctx, pool, linkedReadsOwed, repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+		owed = execDiscoveryWriteAsOwner(ctx, pool, store.OwnerStoresPullRequestHeads, linkedReadsOwed, repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
 	}
 	return errors.Join(errors.Join(err, unread), owed)
 }

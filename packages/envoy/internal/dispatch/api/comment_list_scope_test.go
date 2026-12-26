@@ -203,7 +203,7 @@ func TestACommentListsValidatorAndKeptUpdateReadAsMuchOfALongList(t *testing.T) 
 		if updated.Code != http.StatusOK {
 			t.Fatalf("GET %s of %d comments after one more: status=%d, want 200", target, list.held, updated.Code)
 		}
-		if list.served.commentLists.get(commentListKey{owner: list.world.issue, trees: true}) == nil {
+		if list.served.commentLists.get(commentListKey{owner: list.world.issue, trees: true, sight: commentListSight(t, list.served, "alice")}) == nil {
 			t.Fatalf("GET %s of %d comments kept no list, so no update was measured", target, list.held)
 		}
 		measured.update = readListWork(t, pool, list.recorder.take(), true)
@@ -367,5 +367,96 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentOfTheBlockAReplyQuotes(t *t
 	answer := commentListBody(t, response, "bob's read once the document opened to him")
 	if got := replyBlockDocumentOf(t, answer, reply, "bob's read once the document opened to him"); got != `"`+private.Artifact.ID+`"` {
 		t.Fatalf("bob's read once the document opened to him: the reply's block names %s, want the document", got)
+	}
+}
+
+func TestARequestWriterInvalidatesAKeptCommentListWhoseDependentsAreHidden(t *testing.T) {
+	t.Parallel()
+	world, _ := newAsOfThreadWorld(t, "SCOPER")
+	handler, served := world.handler, world.served
+	first := uploadDocument(t, handler, "/api/v1/issues/"+world.issue, "first.md", "# First\n\nThe first passage.\n")
+	second := uploadDocument(t, handler, "/api/v1/issues/"+world.issue, "second.md", "# Second\n\nThe second passage.\n")
+	root := world.comment(t, map[string]any{"body": "Alpha.\n\nBeta.",
+		"anchor": map[string]any{"artifact": first.Artifact.Slug, "quote": "The first passage."}})
+	reply := world.comment(t, map[string]any{"body": "On beta.", "reply_to": root, "reply_to_block": "b2"})
+	unrelated := world.comment(t, map[string]any{"body": "An unchanged anchored comment.",
+		"anchor": map[string]any{"artifact": first.Artifact.Slug, "quote": "The first passage."}})
+	reserved, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(privateNodeAuthor()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	setScopedNodeVisibility(t, served.deps.System, graphstore.KindComment, reply, privateNodeAuthor(), reserved)
+	world.settle(t)
+	target := commentListOf(world.issue)
+	warmed := listRead(t, handler, target, browserListRead)
+	etag := listETagOf(t, warmed, "alice's list before the anchor changed")
+	beforeBody := commentListBody(t, warmed, "alice's list before the anchor changed")
+	if got := questionDocumentOf(t, beforeBody, root, "alice's list before the anchor changed"); got != first.Artifact.ID {
+		t.Fatalf("the root names %s before the write, want %s", got, first.Artifact.ID)
+	}
+	key := commentListKey{owner: world.issue, trees: true, sight: commentListSight(t, served, "alice")}
+	before := served.commentLists.get(key)
+	if before == nil || keptRowOf(before, root) == nil || keptRowOf(before, reply) == nil || keptRowOf(before, unrelated) == nil {
+		t.Fatal("alice's read kept no complete comment list")
+	}
+	viewer := store.WithViewer(t.Context(), store.Viewer{Sees: []string{"SCOPER"}, Person: "bob", Open: true})
+	err = pgx.BeginFunc(viewer, served.deps.Store.Pool, func(tx pgx.Tx) error {
+		var role string
+		var hidden int
+		if err := tx.QueryRow(viewer, `select current_user::text,
+			(select count(*) from comments where id = $1::uuid)`, reply).Scan(&role, &hidden); err != nil {
+			return err
+		}
+		if role != store.RequestRole || hidden != 0 {
+			return fmt.Errorf("writer role=%s reads %d dependent comments, want dispatch_app and zero", role, hidden)
+		}
+		written, err := tx.Exec(viewer, `update comments
+			set anchor = jsonb_build_object('artifact_id', $2::text, 'quote', 'The second passage.')
+			where id = $1::uuid`, root, second.Artifact.ID)
+		if err != nil {
+			return err
+		}
+		if written.RowsAffected() != 1 {
+			return fmt.Errorf("writer changed %d root comments, want one", written.RowsAffected())
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("change the anchor under the request role with a hidden dependent comment: %v", err)
+	}
+	var marked bool
+	if err := served.deps.System.Pool.QueryRow(t.Context(), `select seq > $2 from comment_list_marks
+		where issue_key = $1 and comment_id = $3::uuid`, world.issue, before.watermark, reply).Scan(&marked); err != nil || !marked {
+		t.Fatalf("hidden dependent marked past the kept list=%t (%v), want true", marked, err)
+	}
+	response := listRead(t, handler, target, listReadOptions{trees: true, gzip: true, etag: etag})
+	if response.Code == http.StatusNotModified {
+		t.Fatal("alice's old validator was answered 304 after a writer changed the hidden comment's scope")
+	}
+	answer := commentListBody(t, response, "alice's list after bob changed the anchor")
+	if got := questionDocumentOf(t, answer, root, "alice's list after bob changed the anchor"); got != second.Artifact.ID {
+		t.Fatalf("the root names %s, want the replacement document %s", got, second.Artifact.ID)
+	}
+	if got := replyBlockDocumentOf(t, answer, reply, "alice's list after bob changed the anchor"); got != `"`+second.Artifact.ID+`"` {
+		t.Fatalf("the hidden reply's quoted block names %s, want the replacement document %s", got, second.Artifact.ID)
+	}
+	if whole := wholeCommentList(t, served, privateNodeAuthor(), issueOwner(world.issue), "", true); !bytes.Equal(answer, whole) {
+		t.Fatalf("alice's kept list differs from a full authorized read:\n\tkept: %s\n\twhole: %s", abbreviate(answer), abbreviate(whole))
+	}
+	after := served.commentLists.get(key)
+	if keptRowOf(after, root) == keptRowOf(before, root) || keptRowOf(after, reply) == keptRowOf(before, reply) {
+		t.Fatal("the kept list reused a hidden dependent's stale row")
+	}
+	if keptRowOf(after, unrelated) != keptRowOf(before, unrelated) {
+		t.Fatal("the authorized reread rebuilt the unrelated comment instead of updating the kept list")
+	}
+	var role string
+	var hidden int
+	if err := served.deps.Store.Pool.QueryRow(viewer, `select current_user::text,
+		(select count(*) from comments where id = $1::uuid)`, reply).Scan(&role, &hidden); err != nil {
+		t.Fatal(err)
+	}
+	if role != store.RequestRole || hidden != 0 {
+		t.Fatalf("maintenance exposed dependent comments to the writer: role=%s rows=%d", role, hidden)
 	}
 }

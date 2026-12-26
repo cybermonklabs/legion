@@ -122,7 +122,7 @@ func (s *server) decideDocumentSocketCaller(next http.HandlerFunc) http.HandlerF
 				s.writeAuthenticationError(w, r, err)
 				return
 			}
-			recorded, err := bearerSessionActor(r, caller, nil)
+			recorded, err := s.bearerSessionActor(r, caller, nil)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return

@@ -61,6 +61,16 @@ The seed judges empty tables after all tables are processed, because a later tri
 A pull request that leaves a table empty must add its entry to `applyOrderSeedValues` in `apply_order_test.go`.
 The entry identifies the constraint, trigger or unsupported column type it handles.
 
+**A migration that makes a table, a partition or a view gives it a class.**
+Add its entry to `RowSecurityClasses` in [`row_security_classes.go`](row_security_classes.go): whose rows it holds, and which row gives each of them its project.
+`TestEveryTableIsClassedForRowSecurity` compares the list with the catalog of a migrated database, and joins each table to the parents that its entry names.
+
+Stored protection preserves the meaning of an existing project column.
+A filing belongs to the filing session's project and requires visibility of each referenced issue's project; it never takes the filed issue's project as its home.
+Both endpoints protect a dependency link.
+A task-progress stamp whose issue is absent remains inert, with unresolved protection, and prevents final completeness validation while it remains unresolved.
+Key fills and propagation change no by-session role-holder claim or daemon proof; semantic legacy writes retain their mirror.
+
 `TestEveryMigrationFileIsEmbedded` checks the files on disk against the `all:` embedding, and `TestTheEmbeddedMigrationsPassEveryCheckLoadMakes` runs `pgmigrate.Load` on the embedded set.
 The [package documentation of `internal/pgmigrate`](../../pgmigrate/doc.go) describes the loaders, version identities and verbatim refusals, retry and lock rules, and migration execution modes.
 The two-build rollout harness (`cmd/dispatch/twobuild_harness_test.go`) and the browser harness (`packages/dispatch/e2e/harness-listeners.ts`) use a starting schema the earlier executable migrated from empty.
@@ -270,6 +280,9 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 When a migration adds a column holding a credential or its hash, name it in the pull request to whoever maintains the deployment's exclusion list.
 Get the column on that list before the release reaches production, since a deployment's read-only login may otherwise read it as soon as the table or column exists.
 
+Schema producers grant `dispatch_reader` only their named safe columns, and only when that deployment-owned role exists.
+They neither create the role nor grant table-wide or default privileges; a later column stays unreadable until its producer grants it.
+
 See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) for the database encoding and collation requirements.
 
 **A request runs as `dispatch_app` under the viewer its context carries.**
@@ -399,8 +412,7 @@ The detach and the FINALIZE run under a session `lock_timeout` of 14 s and `stat
 Every wait of theirs is a lock wait, and the lock timeout bounds each one on its own: a lock on `text_trees` or the partition, and the wait for older transactions, a `ShareLock` on each one's `virtualxid` (FINALIZE behind an old snapshot waits as `Lock/virtualxid` on PostgreSQL 18.6).
 Each single wait ends at the 14 s lock timeout with 55P03, which is retried: a step-off boot and `envoy-dispatch migrate` try their repair's FINALIZE again within their window (neither runs a detach), and the fill and retention try either on their next pass.
 Besides their waits the two statements do catalog work only, so the statement timeout is long, 55 s, under the 60 s window in which a step-off boot or `envoy-dispatch migrate` tries its ensure again: it ends a statement stuck in its own catalog work, or a rare chain of four or more lock waits, each ending just under 14 s, that together pass 55 s, with 57014, which no caller tries again, since a statement timeout can be a genuinely slow statement; the next fill pass repairs a partition left pending that way.
-At 15 s the statement timeout ended a FINALIZE that had waited 2 s for `text_trees` during its wait for an old transaction, and the boot gave up.
-No read or store waits on them: the read of the partitions an ensure makes (`store.TextTreePartitions`) writes each bound with `pg_get_expr(relpartbound, 0)`, which opens no partition, so it does not queue behind FINALIZE's ACCESS EXCLUSIVE on the pending partition (with `pg_get_expr(relpartbound, <partition oid>)` it did, for as long as the FINALIZE waited).
+No read or store waits on them: the read of the partitions an ensure makes (`store.TextTreePartitions`) writes each bound with `pg_get_expr(relpartbound, 0)`, which opens no partition, so it does not queue behind FINALIZE's ACCESS EXCLUSIVE on the pending partition.
 An ensure that meanwhile needs the partition key or text_trees' SHARE UPDATE EXCLUSIVE times out at 500 ms and is tried again, by a step-off boot or `envoy-dispatch migrate` for a minute.
 One that reaches either bound ends the pass with its error and leaves the partition pending for the next.
 Every DROP is guarded, in one transaction under a 1 s lock timeout and a 10 min statement timeout: it locks the table ACCESS EXCLUSIVE and drops it only if `pg_inherits` does not hold it, so it never drops a table an ensure attached again; a guard that times out on its lock skips the table for the next pass.

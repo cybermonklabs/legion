@@ -107,9 +107,11 @@ type CIRecords = delivery.CIRecords
 
 // Deps are the API's application dependencies.
 type Deps struct {
-	// Store executes caller SQL under row security.
+	// Store is the store a request's statements run on: in a deployment, the request pool, on which
+	// each statement runs as store.RequestRole under its request's viewer.
 	Store *store.Store
-	// System resolves grants and runs owner-authorized server work. Nil defaults to Store.
+	// System is the store the server's own work runs on, as the tables' owner. It resolves each
+	// request's caller too, before that request has a viewer. Nil means Store.
 	System   *store.Store
 	Identity identity.Identity
 	// IdentityCache is the process's identity cache: the personal tokens this server resolves are
@@ -553,6 +555,7 @@ const defaultSocketCheckBound = 3 * time.Second
 
 // DepsInput contains raw boot values used to construct API dependencies.
 type DepsInput struct {
+	// Store and System are Deps.Store and Deps.System.
 	Store, System *store.Store
 	Identity      identity.Identity
 	// IdentityCache is the process's one identity cache, which the caller also gives each
@@ -1761,13 +1764,8 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// person claims no idempotency key and costs no body (withinProjectScope,
 		// withinSessionScope, writeNeedsASignedInPerson).
 		handler = s.withinProjectScope(route, handler)
-		// The sight gate, just outside the project check: for a caller that does not see every
-		// row, a write to a row it does not see and a write to a row nobody holds get the gate's
-		// one answer before the project check reads either, since that check answers a row of
-		// another project and a missing row differently. The session, login and sign-in checks
-		// outside answer first, as they do for a missing row (sight.go). A row the hidden-target
-		// check outside holds is that check's alone (withinSeenTarget): the gate carries its viewer,
-		// and both writes get the route's own answer of a missing row.
+		// A scoped credential's missing-target answer belongs to the project check; other
+		// callers must be refused before the decoder reads a hidden path's body.
 		handler = s.holdToSight(route, handler)
 		handler = s.withinSessionScope(route, handler)
 		// Outermost of the three, so a machine's credential that names a service and no person,
@@ -1787,10 +1785,8 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// whole id the handler reads (sight.go).
 		handler = s.holdToSight(route, handler)
 	}
-	// Just inside the prefix layer and outside every other, so a request for an ask, or for a
-	// comment's create an issue, of a project its caller does not read is marked before any layer
-	// or the handler reads it, and each read of it by its name answers as for a name no row has
-	// (withinSeenTarget).
+	// Target checks must precede decoding and keyed recovery because either can expose
+	// whether the named row exists.
 	handler = s.withinSeenTarget(route, handler)
 	// Outside the two scope checks and outside the GET test, so it runs before them and
 	// before every handler, on a read as on a write: the whole id it resolves a path
@@ -2571,16 +2567,16 @@ func (s *server) actorFrom(r *http.Request, supplied *model.Actor) (model.Actor,
 	if err != nil {
 		return model.Actor{}, err
 	}
-	return recordedActor(r, actor, present, supplied)
+	return s.recordedActor(r, actor, present, supplied)
 }
 
 // recordedActor is actorFrom for a caller that optionalActor already resolved: the caller, when
 // present says the caller is a person at a browser, else the session that bearerSessionActor
 // resolves, with no credential.
-func recordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
+func (s *server) recordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
 	if !present {
 		var err error
-		if caller, err = bearerSessionActor(r, caller, supplied); err != nil {
+		if caller, err = s.bearerSessionActor(r, caller, supplied); err != nil {
 			return model.Actor{}, err
 		}
 	}
@@ -2632,7 +2628,7 @@ func actScopes(credential *model.Credential) []string {
 // names no session ID: it points the caller at whoami, which names the session the credential
 // proved. Every credential that proves no session — a cookie, a personal token, a Kubernetes
 // service-account token — keeps the rule above exactly.
-func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+func (s *server) bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	// The origin of the body's actor is free text a reader is shown, so it is stored with line
 	// feeds alone (pmdoc.LineFeeds), as every free text a write stores is, on both branches below.
 	// The id is left as sent: it names the writer.
@@ -2687,6 +2683,9 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 	}
 	warnOfALoneCR(r, "actor.id", supplied.ID)
 	accesslog.Note(r.Context(), accesslog.KindSession, supplied.ID)
+	if err := s.recordNamedSession(r.Context(), authenticated, supplied.ID); err != nil {
+		return model.Actor{}, err
+	}
 	return model.Actor{
 		Kind:    "session",
 		ID:      supplied.ID,
@@ -3291,6 +3290,10 @@ func (s *server) actingResolvedPerson(w http.ResponseWriter, r *http.Request, ac
 				return model.Actor{}, false
 			}
 			session = named
+			if err := s.recordNamedSession(r.Context(), actor, session); err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Actor{}, false
+			}
 		}
 	}
 	personWithCredential := personActor(actor, session)
@@ -3378,7 +3381,7 @@ func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied
 // rows a person's scope opened are DELETEs with no body at all. A browser's actor names no agent
 // (act is nil), so there is nothing for a body to name, and its body actor is ignored here as it
 // always was.
-func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
+func (s *server) actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
 	warnLoneCRActSession(r, actor, supplied)
 	named := ""
 	if supplied != nil && supplied.Kind == "session" {
@@ -3390,6 +3393,14 @@ func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Acto
 	if actor.Act.Session != "" && actor.Act.Session != named {
 		writeError(w, r, apicode.ActorSessionMismatch,
 			"this request acts for a session of its own, and its actor names another session; GET /api/v1/whoami names the session its credential proved, and otherwise its session parameter names it")
+		return model.Actor{}, false
+	}
+	caller, _, err := s.optionalActor(r)
+	if err == nil {
+		err = s.recordNamedSession(r.Context(), caller, named)
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
 	// A copy, so a handler holding the actor actingPerson answered keeps the act it was given.

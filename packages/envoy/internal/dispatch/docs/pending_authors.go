@@ -452,8 +452,9 @@ func settlementPendingStatement(rooms []string, lastActor *model.Actor, setLastA
 			marked_at = case when $4 then now() else doc_settlements_pending.marked_at end,
 			last_person = case when $6 then excluded.last_person else doc_settlements_pending.last_person end
 	`,
-		args: []any{rooms, encoded, setLastActor, updateMarkedAt, encodedPerson, setPerson},
-		what: "record the document's pending settlement",
+		args:      []any{rooms, encoded, setLastActor, updateMarkedAt, encodedPerson, setPerson},
+		what:      "record the document's pending settlement",
+		ownerRule: store.OwnerMaintainsDocumentWork,
 	}, nil
 }
 
@@ -482,9 +483,11 @@ func encodeActor(actor *model.Actor) (any, error) {
 
 func readLastPerson(ctx context.Context, q store.Queryer, room string) (*model.Actor, error) {
 	var encoded []byte
-	err := q.QueryRow(ctx, `
-		select last_person from doc_settlements_pending where artifact_id = $1
-	`, room).Scan(&encoded)
+	err := readWorkMarkers(ctx, q, func(markers store.Queryer) error {
+		return markers.QueryRow(ctx, `
+			select last_person from doc_settlements_pending where artifact_id = $1
+		`, room).Scan(&encoded)
+	})
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && encoded == nil) {
 		return nil, nil
 	}
@@ -507,9 +510,11 @@ func transactionLastPerson(ctx context.Context, tx pgx.Tx, room string) (*model.
 
 func readOwedSettlement(ctx context.Context, q store.Queryer, room string) (owed bool, lastActor *model.Actor, err error) {
 	var encoded []byte
-	err = q.QueryRow(ctx, `
-		select last_actor from doc_settlements_pending where artifact_id = $1
-	`, room).Scan(&encoded)
+	err = readWorkMarkers(ctx, q, func(markers store.Queryer) error {
+		return markers.QueryRow(ctx, `
+			select last_actor from doc_settlements_pending where artifact_id = $1
+		`, room).Scan(&encoded)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil, nil
 	}
@@ -533,7 +538,10 @@ func readSettlementEditSource(ctx context.Context, tx pgx.Tx, room string) (reco
 		return nil, false, fmt.Errorf("encode the document's queued edit source: %w", err)
 	}
 	var encoded []byte
-	if err := tx.QueryRow(ctx, settlementEditSourceQuery, room, source, queued.sourceSet).Scan(&encoded, &kept); err != nil {
+	err = readWorkMarkers(ctx, tx, func(markers store.Queryer) error {
+		return markers.QueryRow(ctx, settlementEditSourceQuery, room, source, queued.sourceSet).Scan(&encoded, &kept)
+	})
+	if err != nil {
 		return nil, false, fmt.Errorf("read the document's latest edit source: %w", err)
 	}
 	if encoded == nil {
@@ -573,9 +581,11 @@ func readSettlementRowFacts(ctx context.Context, q store.Queryer, room string) (
 		markedAt  time.Time
 		lastActor []byte
 	)
-	err := q.QueryRow(ctx, `
-		select marked_at, last_actor from doc_settlements_pending where artifact_id = $1
-	`, room).Scan(&markedAt, &lastActor)
+	err := readWorkMarkers(ctx, q, func(markers store.Queryer) error {
+		return markers.QueryRow(ctx, `
+			select marked_at, last_actor from doc_settlements_pending where artifact_id = $1
+		`, room).Scan(&markedAt, &lastActor)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return settlementRowFacts{}, nil
 	}

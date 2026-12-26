@@ -1,9 +1,8 @@
 package api
 
 import (
-	"net/http"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"net/http"
 )
 
 var _ = declareRow(func(s *server) routeRow {

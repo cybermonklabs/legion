@@ -12,11 +12,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *server) authorizeGoingReversalKey(w http.ResponseWriter, r *http.Request) bool {
@@ -33,6 +35,7 @@ func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Req
 	var lines []struct{ Plan, Row int32 }
 	if json.Unmarshal(body, &held) != nil || json.Unmarshal(held["run"], &heldRun) != nil || heldRun != id ||
 		json.Unmarshal(held["lines"], &lines) != nil || lines == nil {
+		w.Header().Del(contracts.IdempotencyKeyHeader)
 		writeGoingRunNotFound(w, r)
 		return false
 	}
@@ -40,6 +43,7 @@ func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Req
 		switch key {
 		case "run", "lines", "write_recipients":
 		default:
+			w.Header().Del(contracts.IdempotencyKeyHeader)
 			writeGoingRunNotFound(w, r)
 			return false
 		}
@@ -57,6 +61,7 @@ func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Req
 		return false
 	}
 	if !visible {
+		w.Header().Del(contracts.IdempotencyKeyHeader)
 		writeGoingRunNotFound(w, r)
 		return false
 	}
@@ -569,17 +574,28 @@ func undoneGoingField(field string) goingplan.UndoField {
 }
 
 func goingLaterWriter(ctx context.Context, q queryer, issue, run, field string, after int, created bool) (*goingplan.UndoWriter, bool, error) {
-	var who goingplan.UndoWriter
-	err := q.QueryRow(ctx, `select coalesce(actor->>'kind', ''), coalesce(actor->>'id', '') from events
-		where issue_key = $1 and seq > $2 and actor->'act'->>'run' is distinct from $3
-		and ((type in ('issue.updated', 'issue.closed', 'issue.created') and coalesce(payload->'changed', '[]'::jsonb) ? $4)
-		or ($4 = 'claim' and type in ('issue.claimed', 'issue.released'))
-		or ($5 and actor->>'kind' in ('user', 'session') and
-		  (type like 'ask.%' or type like 'message.%' or type like 'comment.%'
-		    or type in ('issue.updated', 'issue.closed', 'issue.claimed', 'issue.released'))))
-		order by seq desc limit 1`, issue, after, run, field, created).Scan(&who.Kind, &who.ID)
+	var event int64
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsGoingLaterWrites, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select id from events
+			where issue_key = $1 and seq > $2 and actor->'act'->>'run' is distinct from $3
+			and ((type in ('issue.updated', 'issue.closed', 'issue.created') and coalesce(payload->'changed', '[]'::jsonb) ? $4)
+			or ($4 = 'claim' and type in ('issue.claimed', 'issue.released'))
+			or ($5 and actor->>'kind' in ('user', 'session') and
+			  (type like 'ask.%' or type like 'message.%' or type like 'comment.%'
+			    or type in ('issue.updated', 'issue.closed', 'issue.claimed', 'issue.released'))))
+			order by seq desc limit 1`, issue, after, run, field, created).Scan(&event)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	var who goingplan.UndoWriter
+	err = q.QueryRow(ctx, `select coalesce(actor->>'kind', ''), coalesce(actor->>'id', '')
+		from events where id = $1`, event).Scan(&who.Kind, &who.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, true, nil
 	}
 	if err != nil {
 		return nil, false, err

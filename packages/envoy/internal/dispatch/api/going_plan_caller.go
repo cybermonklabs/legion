@@ -225,11 +225,13 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		}
 		mutation.sequence = &issue.LastSeq
 	}
+	// The canonical route's owner rules do not govern the worker's grant recheck.
+	workerCtx := ctx
 	mutation.keep = func(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, status int) error {
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
 		}
-		current, refused := a.authorizeCallOn(ctx, tx, request, true)
+		current, refused := a.authorizeCallOn(workerCtx, tx, request, true)
 		if refused != nil {
 			return refused
 		}

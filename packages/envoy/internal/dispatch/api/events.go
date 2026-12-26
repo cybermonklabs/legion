@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -110,9 +109,7 @@ func (s *server) eventFeedETag(who model.Actor, basis eventFeedBasis, options ev
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "created=%d\nlast_seq=%d\nafter=%d\nbefore=%d\nhas_before=%t\ndescending=%t\nlimit=%d\n",
 		basis.createdAt.UnixMicro(), basis.lastSeq, options.after, options.before, options.hasBefore, options.descending, options.limit)
-	if sight != "" {
-		_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
-	}
+	_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
 	for _, id := range options.ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
 	}
@@ -260,21 +257,8 @@ func (options eventListOptions) excludeTypesCondition(arguments ...any) (string,
 	return fmt.Sprintf(" and not (e.type = any($%d))", len(arguments)), arguments
 }
 
-var childEventIssueKeyPattern = "^(" + strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$") + ")-[0-9]+$"
-
 var childEventFeedDescription = " The feed leaves out child events (" + strings.Join(contracts.DispatchChildEventTypes(), ", ") +
-	") when the caller cannot see the child's project. The limit counts only visible events. The ETag for a present read also depends on the projects the caller sees."
-
-func childEventVisibility(ctx context.Context, arguments []any) (string, []any) {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
-		return "", arguments
-	}
-	arguments = append(arguments, contracts.DispatchChildEventTypes(), childEventIssueKeyPattern, access.VisibilityArgument(viewer))
-	childProject := `substring(e.payload->>'` + contracts.DispatchChildKeyField + `' from $` + strconv.Itoa(len(arguments)-1) + `::text)`
-	return ` and (not (e.type = any($` + strconv.Itoa(len(arguments)-2) + `::text[])) or ` +
-		access.ProjectClause(childProject, "$"+strconv.Itoa(len(arguments))) + `)`, arguments
-}
+	") when the caller cannot see the child's project. The limit counts only visible events. The ETag for a present read also depends on the caller's effective project, party and author visibility."
 
 func eventPage(ctx context.Context, owner owner, options eventListOptions) (string, []any, error) {
 	var predicate, ownerValue string
@@ -286,16 +270,8 @@ func eventPage(ctx context.Context, owner owner, options eventListOptions) (stri
 	default:
 		return "", nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
-	conditions := func(arguments ...any) (string, []any) {
-		exclude, arguments := options.excludeTypesCondition(arguments...)
-		if owner.IssueKey == nil {
-			return exclude, arguments
-		}
-		visible, arguments := childEventVisibility(ctx, arguments)
-		return exclude + visible, arguments
-	}
 	if len(options.ids) > 0 {
-		exclude, arguments := conditions(ownerValue, options.ids)
+		exclude, arguments := options.excludeTypesCondition(ownerValue, options.ids)
 		return `
 			where ` + predicate + ` and e.id = any($2)` + exclude + `
 			order by e.seq asc
@@ -303,19 +279,19 @@ func eventPage(ctx context.Context, owner owner, options eventListOptions) (stri
 	}
 	if options.descending {
 		if options.hasBefore {
-			exclude, arguments := conditions(ownerValue, options.before, options.limit)
+			exclude, arguments := options.excludeTypesCondition(ownerValue, options.before, options.limit)
 			return `
 				where ` + predicate + ` and e.seq < $2` + exclude + `
 				order by e.seq desc limit $3
 			`, arguments, nil
 		}
-		exclude, arguments := conditions(ownerValue, options.limit)
+		exclude, arguments := options.excludeTypesCondition(ownerValue, options.limit)
 		return `
 			where ` + predicate + exclude + `
 			order by e.seq desc limit $2
 		`, arguments, nil
 	}
-	exclude, arguments := conditions(ownerValue, options.after, options.limit)
+	exclude, arguments := options.excludeTypesCondition(ownerValue, options.after, options.limit)
 	return `
 		where ` + predicate + ` and e.seq > $2` + exclude + `
 		order by e.seq asc limit $3

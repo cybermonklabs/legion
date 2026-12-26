@@ -84,7 +84,6 @@ func buildIssueWriteEventPayload(ctx context.Context, tx pgx.Tx, before, after m
 	}
 	return newIssueEventPayload(ctx, tx, after, edges, changed)
 }
-
 func (s *server) ownerIssueRead(ctx context.Context, q store.Queryer, issue model.Issue) (model.Issue, error) {
 	if !viewerHidesRows(ctx) {
 		return issue, nil
@@ -108,7 +107,6 @@ func (s *server) queueChildStatusEvent(ctx context.Context, ledger *docs.Ledger,
 		contracts.DispatchChildKeyField: after.Key, "from": previousStatus, "to": after.Status,
 	}))
 }
-
 func (s *server) queueDerivedIssueEvent(ctx context.Context, ledger *docs.Ledger, event model.Event) (*model.Event, error) {
 	if projectSeen(ctx)(legionProjectOf(*event.IssueKey)) {
 		return s.queueEvent(ledger, event)

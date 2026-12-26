@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -616,6 +618,89 @@ func TestAPastTimeSearchANDsItsWords(t *testing.T) {
 		at := w.searchAt(t, q, cut)
 		if len(at.Results) != 0 || at.Total != 0 || at.Reachable != 0 {
 			t.Errorf("the search at the cut for %q answers %+v (total %d): a query that matched nothing at the cut answers no result", q.Encode(), at.Results, at.Total)
+		}
+	}
+}
+
+func TestHistoricalSearchUsesAuthoritativeProjectCoverage(t *testing.T) {
+	t.Parallel()
+	f := seedProjectAccess(t, true)
+	requests, err := store.OpenRequestStore(t.Context(), f.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var projects int
+	if err := f.database.Pool.QueryRow(t.Context(), `select count(*) from public.projects`).Scan(&projects); err != nil {
+		t.Fatal(err)
+	}
+	for _, login := range []string{"bob", "alice"} {
+		viewer, err := access.Resolve(t.Context(), f.database.Pool, model.BrowserActor(login))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := store.WithViewer(t.Context(), store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Open: viewer.Open})
+		var role string
+		var visible int
+		var every, hiddenReadable, projectlessReadable bool
+		if err := requests.Pool.QueryRow(ctx, `with q as (select $1::jsonb as viewer)
+			select current_user, (select count(*) from public.projects), `+searchSeesEveryProject+`,
+			       `+searchAsOfReadable("'VAULT'")+`, `+searchAsOfOwnedReadable("false", "null::text", access.OpenClause(searchViewer))+`
+			  from q`, access.VisibilityArgument(viewer)).Scan(&role, &visible, &every, &hiddenReadable, &projectlessReadable); err != nil {
+			t.Fatal(err)
+		}
+		wantEvery := login == "alice"
+		if role != store.RequestRole || every != wantEvery || hiddenReadable != wantEvery || !projectlessReadable {
+			t.Errorf("%s raw historical access: role %q, every %t, hidden readable %t, projectless readable %t; want request role, %t, %t, true",
+				login, role, every, hiddenReadable, projectlessReadable, wantEvery, wantEvery)
+		}
+		if visible == 0 || (visible == projects) != wantEvery {
+			t.Fatalf("%s sees %d of %d project rows; hidden-project control is not exercised", login, visible, projects)
+		}
+		if wantEvery {
+			for _, supplied := range []struct {
+				name    string
+				viewer  model.Viewer
+				every   bool
+				unowned bool
+			}{
+				{"narrower supplied viewer", model.Viewer{Sees: []string{"OPEN"}, Open: true}, false, true},
+				{"limited supplied viewer", model.Viewer{Sees: []string{"OPEN"}, Person: "bob"}, false, false},
+				{"server supplied viewer", everyProjectViewer, true, true},
+			} {
+				var every, unowned bool
+				if err := requests.Pool.QueryRow(ctx, `with q as (select $1::jsonb as viewer)
+					select `+searchSeesEveryProject+`, `+searchAsOfOwnedReadable("false", "null::text", access.OpenClause(searchViewer))+`
+					  from q`, access.VisibilityArgument(supplied.viewer)).Scan(&every, &unowned); err != nil {
+					t.Fatal(err)
+				}
+				if every != supplied.every || unowned != supplied.unowned {
+					t.Errorf("%s under broader request grants: every %t, projectless readable %t; want %t, %t",
+						supplied.name, every, unowned, supplied.every, supplied.unowned)
+				}
+			}
+		}
+		var want []string
+		for project, items := range f.items {
+			if project == "VAULT" && !wantEvery {
+				continue
+			}
+			for _, item := range items {
+				if strings.HasPrefix(item, "ask ") || strings.HasPrefix(item, "message ") {
+					want = append(want, item)
+				}
+			}
+		}
+		slices.Sort(want)
+		for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
+			for _, keywordOnly := range []string{"true", "false"} {
+				query := url.Values{"q": {projectAccessWord}, "kind": {"ask", "message"}, "keywords_only": {keywordOnly}}
+				got := f.search(t, withAsOf(t, path+"?"+query.Encode(), f.cut), login)
+				slices.Sort(got.hits)
+				if !slices.Equal(got.hits, want) || got.total != len(want) || got.reachable != len(want) || got.degraded != "" {
+					t.Errorf("%s %s keywords_only=%s: hits %v, total %d, reachable %d, degraded %q; want %v",
+						login, path, keywordOnly, got.hits, got.total, got.reachable, got.degraded, want)
+				}
+			}
 		}
 	}
 }

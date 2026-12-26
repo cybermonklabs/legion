@@ -13,3 +13,8 @@ paths:
   - packages/envoy/dispatchwire/going
   - packages/envoy/dispatchwire/events/going.go
 ---
+
+Replay checks the complete set of recorded sources against one current-reader snapshot.
+A denied source withdraws the answer rather than disappearing from that set.
+Stored plan outcomes retain their copied plan and target protection.
+Credential-reference validation and later-write detection use separate narrow owner operations; a hidden later writer is not named in the reversal answer.

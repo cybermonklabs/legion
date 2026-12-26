@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -477,6 +478,104 @@ func TestKeyedReversalAgreesWithFirstReceiptVisibility(t *testing.T) {
 				}
 			}
 			w.unchanged(t, afterFirst)
+		})
+	}
+}
+
+func TestCommandReversalKeepsCreatedIssueAfterAHiddenLaterWriter(t *testing.T) {
+	t.Parallel()
+	for _, hidden := range []bool{false, true} {
+		name := "visible_later_writer"
+		if hidden {
+			name = "hidden_author_only_later_writer"
+		}
+		t.Run(name, func(t *testing.T) {
+			w := newCommandWitness(t)
+			parent := createTestIssue(t, w.alice, commandWitnessProject, "Existing ferry work")
+			path, client := w.propose(t, "Create the dock schedule", agentwire.PlanChange{
+				Tool: "dispatch_issue", Arguments: commandJSON(t, map[string]string{
+					"project": commandWitnessProject, "parent": parent, "title": "New dock schedule",
+				}),
+			})
+			plan := w.readPlan(t, path)
+			requireCommandStatus(t, "approve the issue creation", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+			applyCommandRows(t, client, plan.Run, []int{0})
+			landings, err := goingplan.Landings(t.Context(), w.db.Pool, plan.Run)
+			if err != nil || len(landings) != 1 || landings[0].Effect == nil || landings[0].Effect.Kind != "create" {
+				t.Fatalf("created issue effect = %+v, %v", landings, err)
+			}
+			issue := landings[0].Effect.Item
+			const words = "The later author's private dock note"
+			var comment string
+			if hidden {
+				comment = seedAuthorOnlyComment(t, w.db, issue, model.Actor{Kind: "user", ID: commandWitnessBob}, words)
+				seedExec(t, w.db, "the author-only comment's later issue event", `with bumped as (
+					update issues set last_seq=last_seq+1 where key=$1 returning last_seq
+				) insert into events (issue_key, seq, type, actor, payload, notify)
+				select $1, last_seq, 'comment.created', $2::jsonb,
+					jsonb_build_object('id', $3::text, 'body', $4::text), false from bumped`,
+					issue, commandJSON(t, model.Actor{Kind: "user", ID: commandWitnessBob}), comment, words)
+			} else {
+				comment = createThreadComment(t, w.bob, issue, map[string]any{"body": words}, "").ID
+			}
+			requests := storetest.Request(t, w.db)
+			for _, person := range []string{commandWitnessAlice, commandWitnessBob} {
+				ctx := store.WithViewer(t.Context(), store.Viewer{Person: person, Sees: []string{commandWitnessProject}, Open: true})
+				var role string
+				var events int
+				if err := requests.Pool.QueryRow(ctx, `select current_user::text,
+					(select count(*) from events where issue_key=$1 and payload->>'id'=$2)`, issue, comment).Scan(&role, &events); err != nil {
+					t.Fatal(err)
+				}
+				want := 1
+				if hidden && person == commandWitnessAlice {
+					want = 0
+				}
+				if role != store.RequestRole || events != want {
+					t.Fatalf("%s reads role %q and %d later events; want dispatch_app and %d", person, role, events, want)
+				}
+			}
+			before := w.issues(t)
+			send := func() *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+				req.Header.Set(contracts.IdempotencyKeyHeader, "created-issue-later-writer")
+				res := httptest.NewRecorder()
+				w.alice.ServeHTTP(res, req)
+				return res
+			}
+			first := send()
+			requireCommandStatus(t, "keep the later writer's created issue", first, http.StatusOK)
+			undo := decodeBody[goingplan.Undo](t, first)
+			if undo.Run != plan.Run || len(undo.Lines) != 1 || len(undo.Lines[0].Fields) != 1 {
+				t.Fatalf("created issue reversal receipt = %+v", undo)
+			}
+			field := undo.Lines[0].Fields[0]
+			if field.Field != "status" || field.OK {
+				t.Fatalf("created issue was reversed despite its later writer: %+v", field)
+			}
+			if hidden {
+				if field.By != nil {
+					t.Fatalf("hidden later writer disclosed in receipt: %+v", field.By)
+				}
+				for _, marker := range []string{commandWitnessBob, comment, words} {
+					if bytes.Contains(first.Body.Bytes(), []byte(marker)) {
+						t.Errorf("reversal disclosed hidden event data %q", marker)
+					}
+				}
+			} else if field.By == nil || field.By.Kind != "user" || field.By.ID != commandWitnessBob {
+				t.Fatalf("visible later writer absent from receipt: %+v", field.By)
+			}
+			repeat := send()
+			requireCommandStatus(t, "replay the authorized redacted receipt", repeat, http.StatusOK)
+			if !replayed(repeat) || !bytes.Equal(first.Body.Bytes(), repeat.Body.Bytes()) {
+				t.Fatalf("stored reversal receipt changed: first %s; replay %s", first.Body, repeat.Body)
+			}
+			unkeyed := reverseCommand(w.alice, path)
+			requireCommandStatus(t, "read the saved reversal without a key", unkeyed, http.StatusOK)
+			if !bytes.Equal(first.Body.Bytes(), unkeyed.Body.Bytes()) {
+				t.Fatalf("saved reversal receipt changed: first %s; unkeyed %s", first.Body, unkeyed.Body)
+			}
+			w.unchanged(t, before)
 		})
 	}
 }

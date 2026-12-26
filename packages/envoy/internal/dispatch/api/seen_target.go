@@ -43,7 +43,7 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 		switch {
 		case err != nil:
 			s.writeHandlerError(w, r, err)
-		case found && !sees:
+		case !found || !sees:
 			hidden(w, r)
 		default:
 			handler(w, r)
@@ -56,10 +56,10 @@ func viewerSeesEveryRow(viewer model.Viewer) bool {
 }
 
 var (
-	seenAskStatement    = `select ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from public.asks a where a.id = $1`
-	seenIssueStatement  = `select ` + access.IssueProjectClause("i.key", "$2") + ` from public.issues i where i.key = $1`
-	unseenAsksStatement = `select a.id::text from public.asks a where a.id = any($1::uuid[]) and not ` +
-		access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2")
+	seenAskStatement       = `select true from public.asks a where a.id = $1 and $2::jsonb is not null`
+	seenIssueStatement     = `select ` + access.IssueProjectClause("i.key", "$2") + ` from public.issues i where i.key = $1`
+	unseenThreadsStatement = `select named.id::text from unnest($1::uuid[]) named(id)
+		where $2::jsonb is not null and not (` + threadRootExists("named.id") + `)`
 )
 
 type seenResolver func(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (found, sees bool, err error)
@@ -68,11 +68,19 @@ func seenAsk(ctx context.Context, q queryer, r *http.Request, viewer model.Viewe
 	return readAskSeen(ctx, q, r.PathValue("id"), viewer)
 }
 
-func seenMarkedAsk(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
-	if kind := r.PathValue("kind"); kind != "ask" && kind != "thread" {
-		return false, false, nil
+func seenThread(ctx context.Context, q queryer, r *http.Request, _ model.Viewer) (bool, bool, error) {
+	return scanSeen(q.QueryRow(ctx, threadExistsStatement, r.PathValue("id")), "the thread "+r.PathValue("id"))
+}
+
+func seenMarkTarget(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
+	switch r.PathValue("kind") {
+	case "ask":
+		return seenAsk(ctx, q, r, viewer)
+	case "thread":
+		return seenThread(ctx, q, r, viewer)
+	default:
+		return true, true, nil
 	}
-	return seenAsk(ctx, q, r, viewer)
 }
 
 func seenIssue(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (found, sees bool, err error) {
@@ -101,13 +109,40 @@ func scanSeen(row pgx.Row, what string) (bool, bool, error) {
 func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenResolver, http.HandlerFunc) {
 	switch {
 	case route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/comments"):
-		return seenIssue, func(w http.ResponseWriter, r *http.Request) { handler(w, markPathKeyHidden(r)) }
-	case route.IDs != nil && route.IDs.Kind == "ask", holdsSegments(route.Pattern, "/me/threads/{id}"):
-		return seenAsk, markedByID(handler, missingAskAnswer(route))
+		return seenIssue, s.missingSeenIssueAnswer(route)
+	case route.IDs != nil && route.IDs.Kind == "ask":
+		return seenAsk, s.missingSeenTargetAnswer(route, handler)
+	case holdsSegments(route.Pattern, "/me/threads/{id}"):
+		return seenThread, s.missingSeenTargetAnswer(route, handler)
 	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
-		return seenMarkedAsk, markedByID(handler, missingAskAnswer(route))
+		return seenMarkTarget, s.missingSeenTargetAnswer(route, handler)
 	}
 	return nil, nil
+}
+
+func (s *server) missingSeenIssueAnswer(route apiRoute) http.HandlerFunc {
+	missing := func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, r, apicode.IssueNotFound, "issue not found")
+	}
+	held := s.withinProjectScope(route, missing)
+	held = s.withinSessionScope(route, held)
+	held = s.writeNeedsASignedInPerson(route, held)
+	held = s.refuseChangedLogin(held)
+	return func(w http.ResponseWriter, r *http.Request) {
+		held(w, markPathKeyHidden(r))
+	}
+}
+
+func (s *server) missingSeenTargetAnswer(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	missing := missingAskAnswer(route)
+	if route.Method == http.MethodGet {
+		return markedByID(handler, missing)
+	}
+	held := s.withinProjectScope(route, missing)
+	held = s.withinSessionScope(route, held)
+	held = s.writeNeedsASignedInPerson(route, held)
+	held = s.refuseChangedLogin(held)
+	return markedByID(held, missing)
 }
 
 func (s *server) heldByTheHiddenTargetCheck(route apiRoute) bool {
@@ -131,16 +166,27 @@ func missingAskAnswer(route apiRoute) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
 		return func(w http.ResponseWriter, r *http.Request) {
-			code := apicode.AskNotFound
+			missing := askNotFoundV2(r.PathValue("id"))
 			if r.PathValue("kind") == "thread" {
-				code = apicode.ThreadNotFound
+				missing = threadNotFoundV2(r.PathValue("id"))
 			}
-			writeError(w, r, code, askNotFoundV2(r.PathValue("id")).message)
+			writeError(w, r, missing.code, missing.message)
 		}
 	}
-	code := route.IDs.NotFound
 	return func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, r, code, askNotFoundV2(r.PathValue("id")).message)
+		message := route.IDs.NotFoundMessage
+		if message == "" {
+			switch {
+			case route.Version == apiV2 || holdsSegments(route.Pattern, "/asks/{id}/rewrites") ||
+				holdsSegments(route.Pattern, "/asks/{id}/instructed-rewrites"):
+				message = askNotFoundV2(r.PathValue("id")).message
+			case holdsSegments(route.Pattern, "/me/asks/{id}/snooze"), holdsSegments(route.Pattern, "/asks/{id}/agreement"):
+				message = "no ask " + r.PathValue("id")
+			default:
+				message = "not found"
+			}
+		}
+		writeError(w, r, route.IDs.NotFound, message)
 	}
 }
 
@@ -169,8 +215,8 @@ func markPathKeyHidden(r *http.Request) *http.Request {
 	return markHidden(r, nil, []string{r.PathValue("key")})
 }
 
-func (s *server) markHiddenTargets(r *http.Request, documents, asks []string) (*http.Request, error) {
-	if len(documents) == 0 && len(asks) == 0 {
+func (s *server) markHiddenTargets(r *http.Request, documents, threads []string) (*http.Request, error) {
+	if len(documents) == 0 && len(threads) == 0 {
 		return r, nil
 	}
 	caller, _, err := s.optionalActor(r)
@@ -182,31 +228,31 @@ func (s *server) markHiddenTargets(r *http.Request, documents, asks []string) (*
 	if err != nil {
 		return r, err
 	}
-	hiddenAsks, err := s.unseenAsks(r.Context(), asks)
+	hiddenThreads, err := s.unseenThreads(r.Context(), threads)
 	if err != nil {
 		return r, err
 	}
-	if len(hiddenDocuments) == 0 && len(hiddenAsks) == 0 {
+	if len(hiddenDocuments) == 0 && len(hiddenThreads) == 0 {
 		return r, nil
 	}
-	return markHidden(r, slices.Concat(slices.Sorted(maps.Keys(hiddenDocuments)), hiddenAsks), nil), nil
+	return markHidden(r, slices.Concat(slices.Sorted(maps.Keys(hiddenDocuments)), hiddenThreads), nil), nil
 }
 
-func (s *server) unseenAsks(ctx context.Context, asks []string) ([]string, error) {
-	if len(asks) == 0 {
+func (s *server) unseenThreads(ctx context.Context, threads []string) ([]string, error) {
+	if len(threads) == 0 {
 		return nil, nil
 	}
 	viewer, err := s.requestViewer(ctx)
 	if err != nil || viewerSeesEveryRow(viewer) {
 		return nil, err
 	}
-	rows, err := s.deps.Store.Pool.Query(asof.WithoutCut(ctx), unseenAsksStatement, asks, access.VisibilityArgument(viewer))
+	rows, err := s.deps.Store.Pool.Query(asof.WithoutCut(ctx), unseenThreadsStatement, threads, access.VisibilityArgument(viewer))
 	if err != nil {
-		return nil, fmt.Errorf("read which asks a request names its caller does not see: %w", err)
+		return nil, fmt.Errorf("read which threads a request names its caller does not see: %w", err)
 	}
 	unseen, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, fmt.Errorf("read which asks a request names its caller does not see: %w", err)
+		return nil, fmt.Errorf("read which threads a request names its caller does not see: %w", err)
 	}
 	return unseen, nil
 }

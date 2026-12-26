@@ -156,15 +156,15 @@ func (target artifactTarget) refPrefix() string {
 	return target.Project
 }
 
-func (target artifactTarget) atSlug(slug string) (where string, args []any) {
+func (target artifactTarget) atSlug(slug, table string) (where string, args []any) {
 	refKey := target.refPrefix() + "/" + slug
 	switch {
 	case target.Session != "":
-		return `ref_key = $1 and session_id = $2`, []any{refKey, target.Session}
+		return table + `.ref_key = $1 and ` + table + `.session_id = $2`, []any{refKey, target.Session}
 	case target.IssueKey != nil:
-		return `ref_key = $1 and issue_key = $2`, []any{refKey, *target.IssueKey}
+		return table + `.ref_key = $1 and ` + table + `.issue_key = $2`, []any{refKey, *target.IssueKey}
 	}
-	return `ref_key = $1 and issue_key is null and project_key = $2`, []any{refKey, target.Project}
+	return table + `.ref_key = $1 and ` + table + `.issue_key is null and ` + table + `.project_key = $2`, []any{refKey, target.Project}
 }
 
 type jsonArtifactUpload struct {
@@ -620,19 +620,30 @@ func (s *server) writeUploadNoTokenError(w http.ResponseWriter, r *http.Request,
 
 func (s *server) queueFileVersion(
 	ctx context.Context,
-	db store.Queryer,
+	db pgx.Tx,
 	ledger *docs.Ledger,
-	artifactID string,
+	artifact model.Artifact,
 	input artifactUploadInput,
 	sha string,
 	summary *string,
 	actor model.Actor,
 ) (model.Version, error) {
+	artifactID := artifact.ID
 	authors, err := encodeJSON([]model.Actor{actor})
 	if err != nil {
 		return model.Version{}, err
 	}
-	number, createdAt, err := ledger.NextVersion(ctx, artifactID)
+	var number int
+	var createdAt time.Time
+	if artifact.SessionID == nil {
+		number, createdAt, err = ledger.NextVersion(ctx, artifactID)
+	} else {
+		err = store.AsOwner(ctx, db, store.OwnerNumbersArtifactVersion, func(pgx.Tx) error {
+			var err error
+			number, createdAt, err = ledger.NextVersion(ctx, artifactID)
+			return err
+		})
+	}
 	if err != nil {
 		return model.Version{}, err
 	}
@@ -885,7 +896,7 @@ func (s *server) storeArtifact(
 		if s.refuseFileBase(w, r, kind, input.name, input.precondition, standing) {
 			return
 		}
-		version, err = s.queueFileVersion(r.Context(), tx, ledger, artifact.ID, input, sha, documentSummary, actor)
+		version, err = s.queueFileVersion(r.Context(), tx, ledger, artifact, input, sha, documentSummary, actor)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -985,6 +996,16 @@ func (s *server) storeArtifact(
 	}
 	var responsePayload any
 	if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if target.Session != "" {
+			if err := store.AsOwner(ctx, tx, store.OwnerCopiesDocumentKeys, func(tx pgx.Tx) error {
+				if err := store.CopyKeys(ctx, tx, "artifact_versions", map[string]any{"artifact_id": artifact.ID, "number": version.Number}); err != nil {
+					return err
+				}
+				return store.CopyKeys(ctx, tx, "artifacts", map[string]any{"id": artifact.ID})
+			}); err != nil {
+				return err
+			}
+		}
 		responsePayload, err = answer(ctx, tx, artifact, version)
 		return err
 	}); err != nil {
@@ -1269,6 +1290,9 @@ func (s *server) describedTexts(ctx context.Context, artifactIDs []string, texts
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
+		return nil, err
+	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
 	}
@@ -1466,7 +1490,7 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 	shape.flag("download", options.download)
 	shape.flag("task-identities", options.taskIdentities)
 	noteReadShape(r.Context(), shape)
-	artifact, err := s.loadArtifactRowForRequest(r.Context(), s.deps.Store.Pool, r)
+	artifact, err := s.artifactVersionAddress(r.Context(), s.deps.Store.Pool, r, number)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -2165,8 +2189,12 @@ func (head artifactHead) newest() int {
 	return *head.number
 }
 
+const visibleArtifactVersionCount = `case when artifacts.session_id is not null
+	then (select count(*) from artifact_versions counted where counted.artifact_id = artifacts.id)
+	else ` + model.KeptVersionCount + ` end`
+
 var artifactHeadsStatement = `
-		select artifacts.id::text, newest.number, newest.created_at, newest.size, ` + model.KeptVersionCount + `
+		select artifacts.id::text, newest.number, newest.created_at, newest.size, ` + visibleArtifactVersionCount + `
 		from artifacts
 		left join lateral (
 			select v.number, v.created_at, ` + versions.SizeOf("v") + ` as size
@@ -2360,7 +2388,7 @@ const (
 		from artifacts` + docs.ArtifactDeletionJoin + ` where issue_key = $1 and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
 	projectDocumentReferencesSQL = `
 			select ` + docs.ArtifactColumns + `
-			from artifacts` + docs.ArtifactDeletionJoin + ` where project_key = $1 and issue_key is null and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
+			from artifacts` + docs.ArtifactDeletionJoin + ` where artifacts.project_key = $1 and issue_key is null and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
 )
 
 func (s *server) loadDocumentReferences(ctx context.Context, q queryer, target artifactTarget) ([]model.Artifact, error) {
@@ -2540,12 +2568,12 @@ const artifactAtSlugSelect = `
 		from artifacts` + docs.ArtifactDeletionJoin + ` where `
 
 func (s *server) loadArtifactAtSlug(ctx context.Context, q queryer, target artifactTarget, slug string) (model.Artifact, error) {
-	where, args := target.atSlug(slug)
+	where, args := target.atSlug(slug, "artifacts")
 	return s.loadArtifactRow(ctx, q, q.QueryRow(ctx, artifactAtSlugSelect+where, args...))
 }
 
 func loadArtifactRowAtSlug(ctx context.Context, q queryer, target artifactTarget, slug string) (model.Artifact, error) {
-	where, args := target.atSlug(slug)
+	where, args := target.atSlug(slug, "artifacts")
 	return scanArtifactOrNotFound(q.QueryRow(ctx, artifactAtSlugSelect+where, args...))
 }
 
@@ -2597,7 +2625,7 @@ func loadLiveArtifactRowByID(ctx context.Context, q queryer, id string) (model.A
 	return liveArtifact(loadArtifactRowByID(ctx, q, id))
 }
 
-const artifactOwnerKey = `coalesce(issue_key, project_key, 'agent/' || session_id)`
+const artifactOwnerKey = `coalesce(artifacts.issue_key, artifacts.project_key, 'agent/' || artifacts.session_id)`
 
 const (
 	artifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where ` + artifactOwnerKey +
@@ -2951,25 +2979,36 @@ func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 
 func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifactTarget, name string) (string, error) {
 	base := model.ArtifactSlug(name)
-	for suffix := 1; ; suffix++ {
-		candidate := base
-		if suffix > 1 {
-			candidate = fmt.Sprintf("%s-%d", base, suffix)
-		}
-		var taken pgx.Row
-		if target.Session != "" {
-			taken = q.QueryRow(ctx, agentArtifactSlugTakenSQL, target.Session, candidate)
-		} else {
-			taken = q.QueryRow(ctx, artifactSlugTakenSQL, target.refPrefix(), candidate)
-		}
-		var inUse bool
-		if err := taken.Scan(&inUse); err != nil {
-			return "", err
-		}
-		if !inUse {
-			return candidate, nil
+	var free string
+	allocate := func(addresses store.Queryer) error {
+		for suffix := 1; ; suffix++ {
+			candidate := base
+			if suffix > 1 {
+				candidate = fmt.Sprintf("%s-%d", base, suffix)
+			}
+			var taken pgx.Row
+			if target.Session != "" {
+				taken = addresses.QueryRow(ctx, agentArtifactSlugTakenSQL, target.Session, candidate)
+			} else {
+				taken = addresses.QueryRow(ctx, artifactSlugTakenSQL, target.refPrefix(), candidate)
+			}
+			var inUse bool
+			if err := taken.Scan(&inUse); err != nil {
+				return err
+			}
+			if !inUse {
+				free = candidate
+				return nil
+			}
 		}
 	}
+	var err error
+	if target.Session == "" {
+		err = allocate(q)
+	} else {
+		err = store.AsOwnerIn(ctx, q, store.OwnerAllocatesArtifactAddress, allocate)
+	}
+	return free, err
 }
 
 func (s *server) quiesceDocuments(w http.ResponseWriter, r *http.Request) {

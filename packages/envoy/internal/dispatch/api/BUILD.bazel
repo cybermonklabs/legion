@@ -1,11 +1,12 @@
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 workspace_sources(name = "tree")
 
 # gazelle:build_tags basebuild
+# gazelle:build_tags requestroletiming
 
 go_library(
     name = "api",
@@ -171,6 +172,14 @@ _TEST_MEMBERSHIP = {
         "source_guards",
     ]
 }
+
+SESSION_USE = [
+    "TestASessionOfAHiddenProjectIsHidden",
+    "TestACredentialThatOnlyNamesASessionCountsAsAUser",
+    "TestALimitedMembersSingleProjectTokenGivesItsSessionItsProject",
+    "TestANamedTokenGivesItsSessionItsProject",
+    "TestASessionKeepsItsFirstProject",
+]
 
 COUNTED_WALK_PACKAGES = [
     "github.com/sjawhar/envoy/internal/dispatch/api",
@@ -396,6 +405,7 @@ go_test(
             _TEST_MEMBERSHIP["access_plan"] +
             _TEST_MEMBERSHIP["access_cases"] +
             _TEST_MEMBERSHIP["architecture_notes"] +
+            SESSION_USE +
             _TEST_MEMBERSHIP["append_cost"] +
             _TEST_MEMBERSHIP["board_telemetry"] +
             ISSUE_SURFACE +
@@ -433,6 +443,8 @@ go_test(
         "//packages/contracts:srcs",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
+        "//packages/envoy/cmd/dispatch:tree",  # keep
+        "//packages/envoy/internal/dispatch:tree",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
@@ -603,7 +615,6 @@ go_test(
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
@@ -661,11 +672,13 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sync//semaphore",
     ],
@@ -785,6 +798,22 @@ go_test_part(
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = ["//:dispatch_architecture"],
+    deadline = 60,
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_session_use_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(SESSION_USE),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     shared = True,
     tags = _API_PART_TAGS,
@@ -1010,4 +1039,21 @@ filegroup(
 exports_files(
     ["status_change.go"],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# keep
+go_tagged_inner(
+    name = "api_content_cutover_fixture_inner",
+    of = "api_norace_test",
+    data = [],
+    tag = "basebuild",
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+# keep
+go_tagged_inner(
+    name = "api_request_role_timing_inner",
+    of = "api_norace_test",
+    standalone = True,
+    tag = "requestroletiming",
 )

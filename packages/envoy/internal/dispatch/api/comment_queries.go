@@ -162,9 +162,7 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 	}
 	basis.settle()
 	basis.createdAt = timeOrZero(createdAt)
-	if viewerHidesRows(ctx) {
-		basis.sight = listAnswerSight(ctx)
-	}
+	basis.sight = listAnswerSight(ctx)
 	return basis, nil
 }
 
@@ -356,6 +354,9 @@ func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Acto
 	var replies []model.Comment
 	var blocks displaymodel.ItemBlocks
 	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if _, err := conversationVisibility(ctx, tx); err != nil {
+			return err
+		}
 		var err error
 		if comment, replies, err = s.readCommentThreadRows(ctx, tx, who, id); err != nil {
 			return err

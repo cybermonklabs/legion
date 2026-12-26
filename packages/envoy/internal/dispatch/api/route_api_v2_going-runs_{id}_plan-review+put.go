@@ -6,11 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/going-runs/{id}/plan-review", Auth: authSignIn, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsGoingRunGrant},
+		Method:     http.MethodPut, Pattern: "/going-runs/{id}/plan-review", Auth: authSignIn, Versions: onlyV2,
 		Sight:       sightOwn,
 		Description: "Approve or reject the displayed version of your run's plan with your current sign-in. Approval runs only rows sent with tick: true and skips rows that need an omitted change. If a value changed, the same run waits for review again without its previous lease.",
 		Handler:     s.reviewGoingPlan, Resource: "plan-review", Kind: kindSingleton,

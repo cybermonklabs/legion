@@ -91,14 +91,6 @@ func (scope searchProjectScope) ofReadableBy(column, viewer string) string {
 	return scope.of(column) + " and " + searchPlanNeutral(access.ProjectClause(column, viewer))
 }
 
-func (scope searchProjectScope) ofOwnedReadable(column, session string) string {
-	return scope.ofOwnedReadableBy(column, session, searchViewer)
-}
-
-func (scope searchProjectScope) ofOwnedReadableBy(column, session, viewer string) string {
-	return scope.of(column) + " and " + searchPlanNeutral(access.OwnedRowClause(column, session, viewer))
-}
-
 type searchWindow int
 
 const (
@@ -136,7 +128,7 @@ func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScop
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
-   where ` + match + ` and ` + projects.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
+   where ` + match + ` and ` + projects.of("coalesce(i.project_key, p.key)") + ` and ` + searchStoredReadable("comments", "c") +
 			searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window)
 	}
 	projectStatus := searchStatusProjectFilterSQL(searchViewer) + " and " + searchStatusCommentAuthorSQL("c.author")
@@ -155,7 +147,7 @@ func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScop
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
-   where k.search @@ q.tsq and ` + projects.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
+   where k.search @@ q.tsq and ` + projects.of("coalesce(i.project_key, p.key)") + ` and ` + searchStoredReadable("asks", "k") +
 		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window)
 	message := `
   select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
@@ -305,6 +297,25 @@ const searchPartsGateSQL = `p.is_free and strpos(p.headline, p.start_sel) = 0
                        or lexeme.word[1] like '%i'
                           and strpos(lower(p.text), left(lexeme.word[1], -1) || 'y') > 0)`
 
+var searchProtectionLateralSQL = `  left join lateral (
+    select i.project_key as project, null::text as owner, null::text[] as parties, '{}'::text[] as targets,
+           false as owner_required, '{}'::text[] as target_parties
+      from public.issues i where r.kind = 'issue' and i.key = r.id
+    union all
+    select a.subject_project, a.owner, a.parties, '{}'::text[], false, '{}'::text[]
+      from public.artifacts a where r.kind = 'document' and a.id = r.artifact_id
+    union all
+    select c.project_key, c.owner, c.parties, c.target_project_keys, c.target_owner_required, c.target_parties
+      from public.comments c where r.kind = 'comment' and c.id = ` + store.CanonicalUUID("r.id") + `
+    union all
+    select k.project_key, k.owner, k.parties, '{}'::text[], false, '{}'::text[]
+      from public.asks k where r.kind = 'ask' and k.id = ` + store.CanonicalUUID("r.id") + `
+    union all
+    select m.project_key, m.owner, m.parties, m.target_project_keys, m.target_owner_required, m.target_parties
+      from public.messages m where r.kind = 'message' and m.id = ` + store.CanonicalUUID("r.id") + `
+  ) protection on true
+`
+
 func searchPageAndTailReading(legsSource, texts, shown string, seen int) string {
 	page := "page"
 	if shown != "" {
@@ -322,7 +333,8 @@ select p.total, p.reachable, p.kind, p.owner_kind,
        p.artifact_slug, p.artifact_name, p.artifact_is_primary, p.id, p.block_id, p.hit_block_id, p.score::float8,
        p.headline, p.text, p.start_sel, p.stop_sel, p.is_free,
        p.window_start, p.origin_text, p.origin_pieces,
-       %[6]s, p.capped
+       %[6]s, p.capped, p.source_project, p.source_owner, p.source_parties, p.source_targets,
+       p.source_owner_required, p.source_target_parties
   from (
 select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 'issue' else 'document' end as owner_kind,
        r.issue_key, r.issue_title, r.issue_status,
@@ -330,7 +342,9 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        ar.slug as artifact_slug, ar.name as artifact_name, coalesce(ar.is_primary, false) as artifact_is_primary,
        r.id, r.block_id, hit.block_id as hit_block_id, r.score,
        %[4]s, t.capped,
-       r.own_lead, r.updated_at
+       r.own_lead, r.updated_at, protection.project as source_project, protection.owner as source_owner,
+       protection.parties as source_parties, protection.targets as source_targets,
+       coalesce(protection.owner_required, false) as source_owner_required, protection.target_parties as source_target_parties
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
 %[5]s order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
@@ -343,7 +357,7 @@ func searchSnippetLaterals(texts string, seen int) string {
 	visibleBlock := refs.VisibleEnd(searchBlockKinds, `case r.kind when 'document' then 'block' else r.kind || '_block' end`,
 		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
 		true, searchParam(seen))
-	return fmt.Sprintf(`%[1]s  -- The window of the text the headline is cut from: the %[5]d characters from 1500 before the
+	return searchProtectionLateralSQL + fmt.Sprintf(`%[1]s  -- The window of the text the headline is cut from: the %[5]d characters from 1500 before the
   -- query's first term, or the text's head. It is selected beside the headline as well, so the
   -- scan has the very text ts_headline read and can set the headline back into it
   -- (pmdoc.SearchSnippet).
@@ -401,6 +415,9 @@ snippets as (
          r.block_id, r.score, r.own_lead, r.updated_at, r.passage_id, r.passage_score,
          ar.slug as ar_slug, ar.name as ar_name, ar.is_primary as ar_is_primary,
          hit.block_id as match_block_id,
+         protection.project as source_project, protection.owner as source_owner, protection.parties as source_parties,
+         protection.targets as source_targets, coalesce(protection.owner_required, false) as source_owner_required,
+         protection.target_parties as source_target_parties,
          %[3]s
     from page r cross join q
     left join artifacts ar on ar.id = r.artifact_id
@@ -411,7 +428,8 @@ select p.total, p.reachable, p.kind, p.owner_kind,
        p.ar_slug, p.ar_name, p.ar_is_primary, p.id, p.block_id, p.hit_block_id, p.score,
        p.headline, p.text, p.start_sel, p.stop_sel, p.is_free,
        p.window_start, p.origin_text, p.origin_pieces,
-       %[5]s, p.capped
+       %[5]s, p.capped, p.source_project, p.source_owner, p.source_parties, p.source_targets,
+       p.source_owner_required, p.source_target_parties
   from (
 select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 'issue' else 'document' end as owner_kind,
        x.issue_key, x.issue_title, x.issue_status,
@@ -421,18 +439,19 @@ select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 
        x.score::float8 as score,
        case when p.id is not null then p.headline else x.headline end as headline,
        case when p.id is not null then p.text else x.text end as text,
-       -- A page with no hit answers one row of totals and no snippet row (x is null), which the
-       -- scanner skips on its null kind; its sentinel pair and window start are still read into
-       -- non-null columns, so they fall back to the first pair and the text's head as the inline
-       -- sel lateral gives them for a null text (searchSentinelLateralSQL). Each snippet column
-       -- carries the name the scanner and searchTaskOriginColumns read it by, as main's does.
        case when p.id is not null then p.start_sel else coalesce(x.start_sel, U&'\E000') end as start_sel,
        case when p.id is not null then p.stop_sel else coalesce(x.stop_sel, U&'\E001') end as stop_sel,
        case when p.id is not null then p.is_free else coalesce(x.is_free, false) end as is_free,
        case when p.id is not null then p.window_start else coalesce(x.window_start, 1) end as window_start,
        case when p.id is not null then p.origin_text else x.origin_text end as origin_text,
        case when p.id is not null then p.origin_pieces else x.origin_pieces end as origin_pieces,
-       t.capped, x.passage_score, x.passage_id, x.own_lead, x.updated_at
+       t.capped, x.passage_score, x.passage_id, x.own_lead, x.updated_at,
+       case when p.id is not null then p.source_project else x.source_project end as source_project,
+       case when p.id is not null then p.source_owner else x.source_owner end as source_owner,
+       case when p.id is not null then p.source_parties else x.source_parties end as source_parties,
+       case when p.id is not null then p.source_targets else x.source_targets end as source_targets,
+       coalesce(case when p.id is not null then p.source_owner_required else x.source_owner_required end, false) as source_owner_required,
+       case when p.id is not null then p.source_target_parties else x.source_target_parties end as source_target_parties
   from totals t cross join q
   left join snippets x on true
   left join snippets p on x.passage_id is not null and p.id = x.passage_id and p.kind = 'document'
@@ -486,19 +505,22 @@ func searchJoinedReadable(project string) string {
 	return searchPlanNeutral(access.ProjectClause(`(case when e.id is not null then `+project+` end)`, "q.viewer"))
 }
 
-func searchJoinedReadableOrNone(project string) string {
-	return searchPlanNeutral(`(` + project + ` is null or ` +
-		access.ProjectClause(`(case when e.id is not null then `+project+` end)`, "q.viewer") + `)`)
-}
-
 func searchPlanNeutral(test string) string {
 	return searchAccessTestMarker + `(nullif(` + test + `, false) is not null)`
 }
 
 const searchAccessTestMarker = "/* access test */ "
 
-func searchOwnedReadable(project, session string) string {
-	return searchPlanNeutral(access.OwnedRowClause(project, session, searchViewer))
+func searchStoredReadable(table, alias string) string {
+	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, table, alias, store.RowSecurityViewer{
+		Projects: `array(select jsonb_array_elements_text(` + searchViewer + `::jsonb->'sees'))`,
+		Open:     access.ViewerFlag(searchViewer, "open"),
+		Parties:  `array_remove(array['person:' || (` + access.ViewerPerson(searchViewer) + `)], null)`,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return searchPlanNeutral(`(` + access.ViewerFlag(searchViewer, "all") + ` or (` + predicate + `))`)
 }
 
 func searchLabelReadable(label string, unlabelledPasses bool) string {
@@ -949,10 +971,10 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $11`+scope.candidateProject("coalesce(i.project_key, p.key)")+`
-     and `+searchJoinedReadableOrNone("coalesce(i.project_key, p.key)")+label+`
+     and `+searchStoredReadable("asks", "k")+label+`
      and `+refs.VisibleKind("ask", "k.id::text", searchParam(seen))+
 		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window),
-		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningAskProjectionWhere(searchMeaningAskOwnerRule)
+		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningAskProjection
 	message := searchMeaningCandidates("meaning_message", `
   select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
          e.embedding <=> $9::vector as distance
@@ -1024,7 +1046,16 @@ var (
    order by meaning_document_candidates.id, r desc, window_id
 ),
 `
-	searchMeaningAskProjection     = searchMeaningAskProjectionWhere("")
+	searchMeaningAskProjection = `meaning_ask as (
+  select distinct on (meaning_ask_candidates.id) 'ask' as kind, 'meaning' as list, issue_key, case when issue_key is null then coalesce(artifact_id, block_artifact_id) else null::uuid end,
+         coalesce(artifact_id, block_artifact_id, ` + store.CastableUUID(`anchor->>'artifact_id'`) + `), id::text, block_id,
+         window_id, covers,
+         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
+         false, ` + searchMeaningSimilarity + ` as r
+    from meaning_ask_candidates where ` + searchMeaningSimilarity + ` >= $10
+   order by meaning_ask_candidates.id, r desc, window_id
+),
+`
 	searchMeaningMessageProjection = `meaning_message as (
   select distinct on (meaning_message_candidates.id) 'message' as kind, 'meaning' as list, issue_key, null::uuid, null::uuid, id::text, null::text,
          window_id, covers,
@@ -1035,23 +1066,6 @@ var (
 ),
 `
 )
-
-func searchMeaningAskProjectionWhere(extra string) string {
-	return `meaning_ask as (
-  select distinct on (meaning_ask_candidates.id) 'ask' as kind, 'meaning' as list, issue_key, case when issue_key is null then coalesce(artifact_id, block_artifact_id) else null::uuid end,
-         coalesce(artifact_id, block_artifact_id, ` + store.CastableUUID(`anchor->>'artifact_id'`) + `), id::text, block_id,
-         window_id, covers,
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
-         false, ` + searchMeaningSimilarity + ` as r
-    from meaning_ask_candidates where ` + searchMeaningSimilarity + ` >= $10` + extra + `
-   order by meaning_ask_candidates.id, r desc, window_id
-),
-`
-}
-
-var searchMeaningAskOwnerRule = `
-     and (owner_project is not null or issue_key is not null or ` +
-	access.ItemOwnerClause("issue_key", "coalesce(artifact_id, block_artifact_id)", searchViewer) + `)`
 
 func searchMeaningRankedPage(keywordLegs, fused, exclude, texts, shown string, seen int, kinds searchKinds) string {
 	return searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown, seen, kinds, searchRankedLegs)
@@ -1304,6 +1318,7 @@ func searchMeaningCommentArm(scope meaningProjectScope, window searchWindow, see
    where e.kind = 'comment_block' and e.embedding is not null and e.model = $11` +
 		scope.candidateProject(searchMeaningCommentProject) + `
      and ` + searchLabelReadable("e.project_key", true) + `
+     and ` + searchStoredReadable("embeddings", "e") + `
      and ` + refs.VisibleKind("comment", windowItemUUID+`::text`, searchParam(seen)) + `
    order by distance
    ` + searchWindowLimit + `
@@ -1319,7 +1334,7 @@ meaning_comment as (
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
-   where ` + searchMeaningSimilarity + ` >= $10 and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") +
+   where ` + searchMeaningSimilarity + ` >= $10 and ` + searchStoredReadable("comments", "c") +
 		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
    order by c.id, r desc, meaning_comment_candidates.window_id
 )`
@@ -1339,7 +1354,7 @@ func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindo
     left join projects p on p.key = a.project_key, q
    where e.kind = 'comment_block' and e.embedding is not null and e.model = $11` +
 		scope.candidateProject(searchMeaningCommentProject) + `
-     and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") + `
+     and ` + searchStoredReadable("comments", "c") + `
      and ` + refs.VisibleKind("comment", "c.id::text", searchParam(seen)) +
 		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
    order by distance
@@ -2154,9 +2169,9 @@ const (
 
 const embeddingProjectKeysFilledLockWait = `set local lock_timeout = '200ms'`
 
-const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key_backfill`
+const embeddingProjectKeysFilledQuery = `select public.dispatch_embedding_project_keys_filled()`
 
-const searchLabelFillDone = `(select done from embeddings_project_key_backfill)`
+const searchLabelFillDone = `(select public.dispatch_embedding_project_keys_filled())`
 
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
 	response := displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}
@@ -2204,6 +2219,12 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 			&headlineParts,
 			&textParts,
 			&response.TotalCapped,
+			&result.Protection.Project,
+			&result.Protection.Owner,
+			&result.Protection.Parties,
+			&result.Protection.TargetProjectKeys,
+			&result.Protection.TargetOwnerRequired,
+			&result.Protection.TargetParties,
 		); err != nil {
 			return displaymodel.SearchResponse{}, err
 		}

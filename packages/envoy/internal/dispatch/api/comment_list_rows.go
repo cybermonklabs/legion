@@ -97,6 +97,7 @@ var commentListStorageSQL = store.StorageIdentity{
 		"comment_list_mark_document(uuid, text)",
 		"comment_quoted_item(text)",
 	},
+	Parts: []string{"select nullif(" + store.RowSecurityRetainedCommentStorage().SQL() + ", '')"},
 }.SQL()
 
 func (s *commentListStamp) settle() {
@@ -263,6 +264,9 @@ func (s *server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := conversationVisibility(ctx, tx); err != nil {
+		return nil, err
+	}
 	var now commentListStamp
 	var marked commentListMarkColumns
 	if err := tx.QueryRow(ctx, query, value, kept.watermark).Scan(

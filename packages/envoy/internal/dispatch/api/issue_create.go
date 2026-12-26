@@ -157,7 +157,19 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			}
 		}
 		if callerProject != "" {
-			private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
+			var private, found bool
+			var err error
+			if outage != nil && admittedIssueWriteProject(r.Context()) == input.Project {
+				tx, beginErr := s.begin(r.Context())
+				if beginErr != nil {
+					s.writeHandlerError(w, r, beginErr)
+					return
+				}
+				private, found, err = projectVisibility(r.Context(), tx, input.Project)
+				_ = tx.Rollback(r.Context())
+			} else {
+				private, found, err = projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
+			}
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -186,6 +198,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	var assignee *string
 	if input.Unassigned {
+		// Validate before an existing external reference can return its issue.
 		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee, "")
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -617,6 +630,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				return
 			}
 			existingKey, err := s.resolveIssueRef(r.Context(), input.External)
+			if errors.Is(err, pgx.ErrNoRows) {
+				writeError(w, r, apicode.ExternalProjectMismatch, fmt.Sprintf(
+					"%s is already linked to an issue of another project, so it cannot be imported into project %s", input.External, input.Project))
+				return
+			}
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -639,17 +657,17 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	issue.LastSeq++
-	issue, err = s.ownerIssueRead(r.Context(), tx, issue)
+	recorded, err := s.ownerIssueRead(r.Context(), tx, issue)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	blockerChanges, err := issueEdgeChanges(r.Context(), tx, unsetIssue, issue, false)
+	blockerChanges, err := issueEdgeChanges(r.Context(), tx, unsetIssue, recorded, false)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	payload, err := newIssueEventPayload(r.Context(), tx, issue, refs.MergeChanges(specChanges, blockerChanges), issueChangedFields(unsetIssue, issue))
+	payload, err := newIssueEventPayload(r.Context(), tx, recorded, refs.MergeChanges(specChanges, blockerChanges), issueChangedFields(unsetIssue, recorded))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

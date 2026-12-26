@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/events", Auth: authAny, Versions: onlyV2,
-		Sight: sightUntilPrivate,
+		Sight: sightFiltered,
 		Read:  declaredRead("GET /api/v1/events/log"),
 		Description: "Page the event log, whatever owns each event (an issue, a document, a project or none), read up to the " +
 			"log's safe horizon. Position: id, each " +
@@ -21,7 +21,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"comes back short. An after above the highest event id written, or an after or a before that is no integer of 0 " +
 			"or more, is 400 POSITION_INVALID naming the parameter and id. An event's actor carries proven: true when the " +
 			"credential of the write it records proved it (a browser's person, a broker-issued token's session), and no " +
-			"proven when the request only named it or the event was written before Dispatch recorded the mark.",
+			"proven when the request only named it or the event was written before Dispatch recorded the mark. Events outside " +
+			"the caller's stored project, party or copied-source protection are omitted before the limit and offset.",
 		Handler:  s.listEventLogV2,
 		Resource: "events", Kind: kindLog, Position: eventIDPosition,
 		Query:    eventLogV2Query{},

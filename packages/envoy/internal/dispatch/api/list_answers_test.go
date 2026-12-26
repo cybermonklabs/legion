@@ -15,6 +15,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -677,6 +679,122 @@ func TestAListOfAnOwnerNoRowHoldsKeepsNothing(t *testing.T) {
 				t.Errorf("GET %s left the cache charged %d bytes, want the %d it held before: nothing of an owner with no row is kept",
 					list.target, held, before)
 			}
+		})
+	}
+}
+
+func requireEventAskBacklinkCount(t *testing.T, response *httptest.ResponseRecorder, askID string, want int) {
+	t.Helper()
+	if response.Code != http.StatusOK {
+		t.Fatalf("read event ask count: status=%d body=%s, want 200", response.Code, response.Body.String())
+	}
+	type event struct {
+		Type    string           `json:"type"`
+		Payload askBacklinkCount `json:"payload"`
+	}
+	var events []event
+	if bytes.HasPrefix(bytes.TrimSpace(response.Body.Bytes()), []byte("{")) {
+		events = decodeBody[struct {
+			Items []event `json:"items"`
+		}](t, response).Items
+	} else {
+		events = decodeBody[[]event](t, response)
+	}
+	found := false
+	for _, event := range events {
+		if event.Payload.ID != askID || !strings.HasPrefix(event.Type, "ask.") {
+			continue
+		}
+		found = true
+		if count := event.Payload.ReferencedByCount; count == nil || *count != want {
+			t.Fatalf("%s for ask %s counts %v, want %d: %s", event.Type, askID, count, want, response.Body.String())
+		}
+	}
+	if !found {
+		t.Fatalf("no ask event for %s: %s", askID, response.Body.String())
+	}
+}
+
+func TestKeptIssueEventPagesDoNotShareAuthorOnlyAskCounts(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
+	issue := createInteractionIssue(t, handler, "EVCOUNT", "Reader-specific event counts", "A public spec.")
+	ask := createReferenceAPIAsk(t, handler, issue.Key, "Which release should ship?")
+	createReferenceAPIComment(t, handler, issue.Key, "A public reference to dispatch://"+issue.Key+"/ask/"+ask.ID+".")
+	comment := seedAuthorOnlyComment(t, database, issue.Key, model.Actor{Kind: "user", ID: "alice"}, "A reference reserved for its author.")
+	seedExec(t, database, "the author-only comment's ask reference", `
+		insert into refs (from_kind, from_id, kind, to_kind, to_id)
+		values ('comment', $1, 'mentions', 'ask', $2)
+	`, comment, ask.ID)
+	alice, err := access.Resolve(t.Context(), database.Pool, model.BrowserActor("alice"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := access.Resolve(t.Context(), database.Pool, model.BrowserActor("bob"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !alice.Open || !bob.Open || alice.Restricted || bob.Restricted || alice.AnyPrivate || bob.AnyPrivate || !slices.Equal(alice.Sees, bob.Sees) {
+		t.Fatalf("need two full members of the same all-public project set, got alice=%+v bob=%+v", alice, bob)
+	}
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			path := "/api/" + version + "/issues/" + issue.Key + "/events"
+			first := listRead(t, handler, path, listReadOptions{login: "alice"})
+			aliceTag := listETagOf(t, first, "alice's event page")
+			requireEventAskBacklinkCount(t, first, ask.ID, 2)
+			before := served.listAnswers.answered()
+			warm := listRead(t, handler, path, listReadOptions{login: "alice"})
+			requireEventAskBacklinkCount(t, warm, ask.ID, 2)
+			if served.listAnswers.answered() != before+1 {
+				t.Fatal("alice's second event page did not exercise the kept answer")
+			}
+			other := listRead(t, handler, path, listReadOptions{login: "bob"})
+			bobTag := listETagOf(t, other, "bob's event page")
+			requireEventAskBacklinkCount(t, other, ask.ID, 1)
+			if aliceTag == bobTag {
+				t.Fatalf("different author-only counts share ETag %s", aliceTag)
+			}
+			requireEventAskBacklinkCount(t, listRead(t, handler, path, listReadOptions{login: "bob", etag: aliceTag}), ask.ID, 1)
+			requireEventAskBacklinkCount(t, listRead(t, handler, path, listReadOptions{login: "alice", etag: bobTag}), ask.ID, 2)
+			requireNotModified(t, listRead(t, handler, path, listReadOptions{login: "alice", etag: aliceTag}), aliceTag, "alice's own validator")
+			requireNotModified(t, listRead(t, handler, path, listReadOptions{login: "bob", etag: bobTag}), bobTag, "bob's own validator")
+		})
+	}
+}
+
+func TestAnEventPagesAskCountsLeaveOutAHiddenProjectsReferences(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
+	target := rig.issue(t, brokerTestProject, "A public ask", nil)
+	source := rig.issue(t, privateTestProject, "A private reference", nil)
+	ask := createReferenceAPIAsk(t, rig.handler, target, "Which deployment should ship?")
+	for _, key := range []string{target, source} {
+		createReferenceAPIComment(t, rig.handler, key, "A reference to dispatch://"+target+"/ask/"+ask.ID+".")
+	}
+	paths := []string{"/api/v1/issues/" + target + "/events", "/api/v2/issues/" + target + "/events"}
+	tags := make([]string, len(paths))
+	for index, path := range paths {
+		alice := listRead(t, rig.handler, path, listReadOptions{login: "alice"})
+		bob := listRead(t, rig.handler, path, listReadOptions{login: "bob"})
+		requireEventAskBacklinkCount(t, alice, ask.ID, 2)
+		requireEventAskBacklinkCount(t, bob, ask.ID, 2)
+		if !bytes.Equal(alice.Body.Bytes(), bob.Body.Bytes()) {
+			t.Fatalf("all-public event output differs between full members: alice=%s bob=%s", alice.Body, bob.Body)
+		}
+		tags[index] = listETagOf(t, bob, "bob's all-public event page")
+	}
+	rig.makePrivate(t)
+	for index, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			alice := listRead(t, rig.handler, path, listReadOptions{login: "alice"})
+			requireEventAskBacklinkCount(t, alice, ask.ID, 2)
+			bob := listRead(t, rig.handler, path, listReadOptions{login: "bob", etag: tags[index]})
+			requireEventAskBacklinkCount(t, bob, ask.ID, 1)
+			if tag := listETagOf(t, bob, "bob's filtered event page"); tag == tags[index] || tag == alice.Header().Get("ETag") {
+				t.Fatalf("filtered event count reuses a validator for a different answer: %s", tag)
+			}
+			requireEventAskBacklinkCount(t, listRead(t, rig.handler, path, listReadOptions{login: "bob", etag: alice.Header().Get("ETag")}), ask.ID, 1)
 		})
 	}
 }

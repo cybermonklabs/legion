@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -29,6 +30,7 @@ type planBackend struct {
 	writer     issueWriter
 	lookups    goingplan.Lookups
 	issues     map[string]model.Issue
+	protection goingCopyProtection
 }
 
 func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.Actor) (*planBackend, error) {
@@ -335,6 +337,14 @@ func (b *planBackend) observeDocument(ctx context.Context, change agentwire.Plan
 	return shown, nil
 }
 func (b *planBackend) release(ctx context.Context, plan *goingplan.Plan) error {
+	var seen bool
+	if err := b.q.QueryRow(ctx, `select exists (select from going_plans p where p.run_id=$1::uuid and p.plan=$2 and `+
+		goingStoredSourceSeen("going_plans", "p", "$3")+`)`, plan.Run, plan.Number, b.visibility).Scan(&seen); err != nil {
+		return err
+	}
+	if !seen {
+		return planTargetRefusal()
+	}
 	for i := range plan.Rows {
 		if err := b.releaseRow(ctx, &plan.Rows[i]); err != nil {
 			return err
@@ -440,6 +450,9 @@ func (b *planBackend) project(ctx context.Context, ref string) (string, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", planTargetRefusal()
 	}
+	if err == nil {
+		b.protection.projects = append(b.protection.projects, key)
+	}
 	return key, err
 }
 
@@ -499,6 +512,7 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 	if issue.Key == "" {
 		return model.Issue{}, planTargetRefusal()
 	}
+	b.protection.projects = append(b.protection.projects, issue.Project)
 	b.issues[ref], b.issues[issue.Key] = issue, issue
 	return issue, nil
 }
@@ -523,10 +537,14 @@ func (b *planBackend) ask(ctx context.Context, ref string) (goingPlanAsk, error)
 		id = candidate.ID
 	}
 	var ask goingPlanAsk
-	err := b.q.QueryRow(ctx, `select a.id::text, a.issue_key from asks a where a.id = $1::uuid and `+
-		access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2"), id, b.visibility).Scan(&ask.ID, &ask.IssueKey)
+	var source displaymodel.SearchProtection
+	err := b.q.QueryRow(ctx, `select a.id::text, a.issue_key, a.project_key, a.owner, a.parties from asks a where a.id = $1::uuid and `+
+		access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2"), id, b.visibility).Scan(&ask.ID, &ask.IssueKey, &source.Project, &source.Owner, &source.Parties)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return goingPlanAsk{}, planTargetRefusal()
+	}
+	if err == nil {
+		b.protection.add(source)
 	}
 	return ask, err
 }

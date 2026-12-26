@@ -218,16 +218,16 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 		}
 		return err
 	}
-	search := s.goingSearch(origin, request.Project, request.Author, caller)
-	if s.deps.GoingFrozenSearch != nil {
+	search := s.goingSearchForRequest(origin, request.Project, request.Author, caller, request.ID)
+	if s.deps.TestHooksEnabled && s.deps.GoingFrozenSearch != nil {
 		search = s.goingFrozenSeed(request.ID, request.Project, request.Words, search)
 	}
 	err := s.deps.Answerer.Run(answering, going.Request{
 		Words:  request.Words,
 		Page:   page,
 		Search: search,
-		Bodies: s.goingBodies(request.ID),
-		Named:  s.goingNamed(request.Project, caller),
+		Bodies: s.goingBodies(request.ID, caller),
+		Named:  s.goingNamed(request.ID, request.Project, caller),
 		OnOutcome: func(outcome going.Outcome) error {
 			record.Card = &modelrun.CardRun{ModelCalls: outcome.ModelCalls, Searches: outcome.Searches, SeedBodyChars: outcome.SeedBodyChars}
 			if first := outcome.FirstCall; first.Metered {
@@ -252,6 +252,10 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 }
 
 func (s *server) goingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) ([]going.Hit, error) {
+	return s.goingSearchForRequest(origin, project, author, caller, "")
+}
+
+func (s *server) goingSearchForRequest(origin searchorigin.Origin, project string, author, caller model.Actor, requestID string) func(context.Context, string) ([]going.Hit, error) {
 	return func(ctx context.Context, q string) ([]going.Hit, error) {
 		ctx = withRequestViewer(ctx, caller)
 		viewer, err := s.requestViewer(ctx)
@@ -263,17 +267,34 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author,
 		if err != nil {
 			return nil, err
 		}
+		if requestID != "" {
+			var protection goingCopyProtection
+			for _, result := range found.Results {
+				protection.add(result.Protection)
+			}
+			if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, "going_requests", requestID, protection); err != nil {
+				return nil, err
+			}
+		}
 		return goingHits(found), nil
 	}
 }
 
-func (s *server) goingNamed(project string, caller model.Actor) func(context.Context, []string) ([]going.Hit, error) {
+func (s *server) goingNamed(requestID, project string, caller model.Actor) func(context.Context, []string) ([]going.Hit, error) {
 	return func(ctx context.Context, keys []string) ([]going.Hit, error) {
-		viewer, err := s.viewerOf(ctx, caller)
+		ctx = withRequestViewer(ctx, caller)
+		viewer, err := s.requestViewer(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return goingNamedIssues(ctx, s.deps.Store.Pool, keys, project, viewer)
+		hits, protection, err := goingNamedProtected(ctx, s.deps.Store.Pool, keys, project, viewer)
+		if err != nil {
+			return nil, err
+		}
+		if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, "going_requests", requestID, protection); err != nil {
+			return nil, err
+		}
+		return hits, nil
 	}
 }
 
@@ -292,10 +313,14 @@ func goingHitTitle(result displaymodel.SearchResult) string {
 	return result.Owner.Name
 }
 
-func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit) (map[string]going.Body, error) {
+func (s *server) goingBodies(requestID string, caller model.Actor) func(context.Context, []going.Hit) (map[string]going.Body, error) {
 	return func(ctx context.Context, hits []going.Hit) (map[string]going.Body, error) {
-		texts, err := goingItemText(ctx, s.deps.Store.Pool, hits, contracts.GoingHitRuneMax)
+		ctx = withRequestViewer(ctx, caller)
+		texts, protection, err := goingItemTextProtected(ctx, s.deps.Store.Pool, hits, contracts.GoingHitRuneMax)
 		if err != nil {
+			return nil, err
+		}
+		if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, "going_requests", requestID, protection); err != nil {
 			return nil, err
 		}
 		if err := s.recordGoingSources(ctx, requestID, hits, texts); err != nil {
@@ -317,7 +342,7 @@ func (s *server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request)
 		return goingRequest{}, model.Actor{}, false
 	}
 	request, err := s.readGoingRequest(r.Context(), id.String())
-	if errors.Is(err, pgx.ErrNoRows) {
+	if goingRowMissing(err) {
 		writeGoingRequestNotFound(w, r)
 		return goingRequest{}, model.Actor{}, false
 	}

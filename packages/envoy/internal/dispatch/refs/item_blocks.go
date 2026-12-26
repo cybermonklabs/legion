@@ -443,6 +443,11 @@ func (r *ItemIndexRead) Index(ctx context.Context, q store.Queryer) (ItemIndex, 
 	}
 	index := r.index
 	index.state = r.state
+	var err error
+	index.held, index.refs, index.refsRead, err = heldItemBlockLinks(ctx, q, r.kind, r.tables, r.itemID)
+	if err != nil {
+		return ItemIndex{}, err
+	}
 	return index, nil
 }
 
@@ -844,34 +849,18 @@ type raisedItem struct {
 	id   string
 }
 
-// queueReplyListsRaise names the comment or ask itemID for the mark of each reply that names one
-// of its blocks (comment_list_mark, migration 20261213074229), which raises the watermark of the
-// reply's comment list and marks the reply with it. A reply carries the text of the block it
-// answers, and whether it is removed, read from these rows (ReplyBlocks): a block of the comment
-// it answers, or a part of the ask it was asked under. The list's validator stands on that
-// watermark (api's readCommentListBasis), and the triggers that mark a comment watch comments,
-// comment_mentions and comment_deliveries, none of which an index of an item's blocks writes. The
-// block-index reconciliation (IndexOwedItemBlocks), a re-index under this build's grammar
-// (ReindexOwed, ReindexScopeSource) and the restoration of a decided ask's wording (docs'
-// restoreWordings) write an item's blocks with no event and no row of those tables, so without
-// this mark a reader of the list kept the old text, or was answered 304 for it, until the list's
-// next write (INFRA-4345 R22). The mark names the reply, as a write of the reply's own row would,
-// so a list kept at the old watermark is read again from the marked rows (api's
-// commentList.continuedBy refuses a raise that marks no comment). A message's blocks are named by
-// message replies alone, and no message list answers under this watermark, so a message marks
-// nothing.
-//
-// The mark holds each list's watermark row until the transaction commits, and a writer of a
-// comment marks under the same row at its own commit, while it may hold a row this batch takes
-// later: the state row of the next item the batch indexes, an item of another owner where no one
-// owner lock covers the batch, as at the boot's restoration, which holds the copy locks alone. So
-// the batch marks every reply once, in one statement sent after every other statement of the
-// batch (store.WriteBatch.QueueLast), in the order of the replies' lists.
+// A reply list's validator must change when the text it quotes changes, even without a write to
+// a comment row. Hidden replies need the same invalidation, and comment_list_mark is private
+// maintenance, so this runs under the text index's owner rule. Watermark rows stay locked until
+// commit; taking them before another item's state lock can deadlock with a comment writer.
+// Every item therefore contributes to one sorted statement after the batch's other writes.
 func queueReplyListsRaise(b *store.WriteBatch, kind ItemKind, itemID string) {
 	if kind != ItemComment && kind != ItemAsk {
 		return
 	}
-	b.QueueLast(replyListsRaise, raisedItem{kind: kind, id: itemID}, replyListsRaiseStatement)
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		b.QueueLast(replyListsRaise, raisedItem{kind: kind, id: itemID}, replyListsRaiseStatement)
+	})
 }
 
 // replyListsRaiseStatement is the one statement of the batch's mark over the items its indexes
@@ -972,15 +961,17 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 		}
 		statement = `with ` + strings.Join(settles, ", ") + ` ` + statement
 	}
-	b.Queue(what, statement, args...)
-	// kept for one release: decisions-ref-repair
-	// kept for one release: store-forms-ref-repair
-	// kept for one release: result-forms-ref-repair
-	// kept for one release: one-source-ref-repair
-	if i.settleForms {
-		b.Queue(fmt.Sprintf("settle the relayed forms index owed by %s %s", i.kind, i.itemID),
-			settleRelayedFormsStatement, string(i.kind), i.itemID)
+	if i.settleForms || i.settleGrammar {
+		store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+			b.Queue(what, statement, args...)
+			if i.settleForms {
+				b.Queue(fmt.Sprintf("settle the relayed forms index owed by %s %s", i.kind, i.itemID),
+					settleRelayedFormsStatement, string(i.kind), i.itemID)
+			}
+		})
+		return
 	}
+	b.Queue(what, statement, args...)
 }
 
 // ItemWindows builds an item's windows. Pass one stored id per block, or nil to use
@@ -1095,14 +1086,17 @@ func scanItemState(row pgx.Row, kind ItemKind, tables itemTables, itemID string)
 // a read of its own (ItemIndex.HeldRefs).
 func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (held []itemBlockLink, refs []Target, read bool, err error) {
 	query, args, read := heldItemBlockLinksQuery(kind, tables, itemID)
-	rows, err := q.Query(ctx, query, args...)
-	if err != nil {
-		return nil, nil, false, fmt.Errorf("read the block mentions of %s %s: %w", kind, itemID, err)
-	}
-	if held, refs, err = scanHeldItemBlockLinks(rows, kind, itemID); err != nil {
-		return nil, nil, false, err
-	}
-	return held, refs, read, nil
+	err = store.AsOwnerIn(ctx, q, store.OwnerWritesTextReferences, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, query, args...)
+		if err != nil {
+			return fmt.Errorf("read the block mentions of %s %s: %w", kind, itemID, err)
+		}
+		if held, refs, err = scanHeldItemBlockLinks(rows, kind, itemID); err != nil {
+			return err
+		}
+		return nil
+	})
+	return held, refs, read, err
 }
 
 // heldItemBlockLinksQuery is heldItemBlockLinks' statement and its arguments, and whether it
@@ -1350,18 +1344,22 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 	for index, pair := range pairs {
 		blockIDs[index], kinds[index], toKinds[index], toIDs[index] = pair.blockID, pair.kind, pair.target.Kind, pair.target.ID
 	}
-	if !i.firstIndexing {
-		b.Queue(fmt.Sprintf("delete the block mentions %s %s dropped", kind, itemID), `
+	if i.firstIndexing && len(pairs) == 0 {
+		return
+	}
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		if !i.firstIndexing {
+			b.Queue(fmt.Sprintf("delete the block mentions %s %s dropped", kind, itemID), `
 			delete from `+tables.refs+` r
 			where r.`+tables.item+` = $1::uuid and not exists (
 				select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
 				where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
 		`, itemID, blockIDs, kinds, toKinds, toIDs)
-	}
-	if len(pairs) == 0 {
-		return
-	}
-	b.Queue(fmt.Sprintf("record the block mentions of %s %s", kind, itemID), `
+		}
+		if len(pairs) == 0 {
+			return
+		}
+		b.Queue(fmt.Sprintf("record the block mentions of %s %s", kind, itemID), `
 		insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, created_at, source_seq)
 		select $1::uuid, p.block_id, $6::text || '/' || $1::uuid::text || '#' || p.block_id, p.to_kind, p.to_id, p.kind,
 		       coalesce(case when $8::boolean then r.created_at end, $7::timestamptz), case when $8::boolean then r.source_seq end
@@ -1370,6 +1368,7 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 		                and r.to_kind = p.to_kind and r.to_id = p.to_id
 		on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
 	`, itemID, blockIDs, kinds, toKinds, toIDs, string(kind), i.at, i.firstIndexing)
+	})
 }
 
 // OwedItemBlock is one comment, message or ask owed a block index: its state row's owed_at is
