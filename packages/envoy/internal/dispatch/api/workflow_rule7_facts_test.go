@@ -157,6 +157,15 @@ func TestAdmissionCheckReadsBothBlockersFromOneSnapshot(t *testing.T) {
 }
 
 func TestCheckedAdmissionStatusWriteRefusesAReopenedBlockerAndReplaysItsReceipt(t *testing.T) {
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			checkAdmissionStatusReplay(t, version)
+		})
+	}
+}
+
+func checkAdmissionStatusReplay(t *testing.T, version string) {
+	t.Helper()
 	rig := newTaskWorkflowRig(t)
 	key := rig.issue.Key
 	blocker := newRule7Issue(t, rig, "Admission dependency")
@@ -171,18 +180,21 @@ func TestCheckedAdmissionStatusWriteRefusesAReopenedBlockerAndReplaysItsReceipt(
 		return sequence
 	}
 	sequence := readRevision()
-	send := func(status, requestKey string) *httptest.ResponseRecorder {
+	sendAs := func(caller tourCaller, status, requestKey string) *httptest.ResponseRecorder {
 		t.Helper()
 		input := map[string]any{"expected_sequence": sequence, "check_admission": true}
 		if status != "" {
 			input["status"] = status
 		}
-		req := rig.request(t, apiRoute{routeRow: routeRow{Method: http.MethodPatch, Pattern: "/api/v1/issues/" + key}},
-			tourRequest{As: rig.daemon, Body: input}, "")
+		req := rig.request(t, apiRoute{routeRow: routeRow{Method: http.MethodPatch, Pattern: "/api/" + version + "/issues/" + key}},
+			tourRequest{As: caller, Body: input}, "")
 		if requestKey != "" {
 			req.Header.Set(contracts.IdempotencyKeyHeader, requestKey)
 		}
 		return rig.serve(req)
+	}
+	send := func(status, requestKey string) *httptest.ResponseRecorder {
+		return sendAs(rig.daemon, status, requestKey)
 	}
 	wantStatus(t, "check the original eligible revision", send("", ""), http.StatusOK)
 	writeRule7Issue(t, rig, blocker, map[string]any{"status": "in_progress"})
@@ -205,6 +217,8 @@ func TestCheckedAdmissionStatusWriteRefusesAReopenedBlockerAndReplaysItsReceipt(
 	if !answer.AdmissionChecked || answer.Status != "in_progress" || answer.LastSeq <= sequence {
 		t.Fatalf("checked admission wrote %+v, want in_progress beyond revision %d", answer, sequence)
 	}
+	wantStatus(t, "a same-login person cannot replay a daemon admission receipt",
+		sendAs(tourPerson("alice"), "in_progress", requestKey), http.StatusForbidden)
 	writeRule7Issue(t, rig, blocker, map[string]any{"status": "in_progress"})
 	retry := wantStatus(t, "replay the committed admission status after losing its reply", send("in_progress", requestKey), http.StatusOK)
 	if !replayed(retry) || retry.Body.String() != receipt || readRevision() != answer.LastSeq {
@@ -219,6 +233,29 @@ func TestCheckedAdmissionStatusWriteRefusesAReopenedBlockerAndReplaysItsReceipt(
 		send("in_progress", requestKey), http.StatusOK)
 	if !replayed(recovered) || recovered.Body.String() != receipt || readRevision() != answer.LastSeq {
 		t.Fatalf("commit recovery gave %s, want the original checked receipt without a new write", recovered.Body.String())
+	}
+	wantStatus(t, "a same-login person cannot recover a daemon admission receipt",
+		sendAs(tourPerson("alice"), "in_progress", requestKey), http.StatusForbidden)
+	if _, err := rig.database.Pool.Exec(t.Context(), `update request_keys set created_at = now() - interval '48 hours'
+		where idempotency_key = $1`, requestKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := sweepRequestKeys(t.Context(), rig.database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	late := wantStatus(t, "recover the current checked reply after the ordinary key lifetime",
+		send("in_progress", requestKey), http.StatusOK)
+	if !replayed(late) || late.Body.String() != receipt || readRevision() != answer.LastSeq {
+		t.Fatalf("long restart recovered %s, want the original checked receipt without a new write", late.Body.String())
+	}
+	writeRule7Issue(t, rig, key, map[string]any{"status": "backlog"})
+	if err := sweepRequestKeys(t.Context(), rig.database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	var kept bool
+	if err := rig.database.Pool.QueryRow(t.Context(), `select exists (
+		select 1 from request_keys where idempotency_key = $1)`, requestKey).Scan(&kept); err != nil || kept {
+		t.Fatalf("superseded checked admission receipt still survives expiry: %v, %v", kept, err)
 	}
 }
 
