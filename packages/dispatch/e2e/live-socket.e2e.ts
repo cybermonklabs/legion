@@ -30,7 +30,7 @@ import {
   rotateLiveSockets,
   setAgentStreamResponder,
 } from "./api";
-import { seedDeliveryFixture } from "./delivery-seed";
+import { waitingOf } from "./dashboard-support";
 import { listTrigger, pickFromList } from "./filters";
 import { entryChunkOf, webDistOf } from "./harness-processes";
 import { expectSettledNear } from "./held-turns";
@@ -215,8 +215,7 @@ function trackDocumentLoads(page: Page): string[] {
 // SLOW(>=2s): one socket for every live view is read over three live views, so the row loads and
 test("a tab holds one live socket for every live view @webkit @firefox", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
-  await createIssue({ project: "CORE", title: "Board issue" });
-  await seedDeliveryFixture();
+  const issue = await createIssue({ project: "CORE", title: "Board issue" });
   await setLiveSessions([agent]);
   await setAgentStreamResponder(agent.session_id, true);
 
@@ -234,8 +233,8 @@ test("a tab holds one live socket for every live view @webkit @firefox", async (
     await expect(page.getByTestId("agent-thread")).toBeVisible();
     await expect.poll(() => sockets.open.size).toBe(1);
 
-    await navigateInApp(page, "/delivery?mode=list");
-    await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
+    await navigateInApp(page, `/issues/${issue.key}/dashboard`);
+    await expect(waitingOf(page.locator("#issue-dashboard-panel"))).toBeVisible();
     await expect.poll(() => sockets.open.size).toBe(1);
 
     const views = () =>
@@ -246,7 +245,7 @@ test("a tab holds one live socket for every live view @webkit @firefox", async (
       kind: "agent",
       session_id: agent.session_id,
     });
-    await expect.poll(views).toContainEqual(expect.objectContaining({ kind: "timeline" }));
+    await expect.poll(views).toContainEqual({ issue: issue.key, kind: "legion_issue" });
     expect(sockets.opened).toHaveLength(1);
   } finally {
     await alice.close();
@@ -260,8 +259,7 @@ const SILENCE_CHECK_MS = 15_000;
 test("no request to Dispatch stays open while the page idles", async ({ browser }) => {
   test.setTimeout(40_000);
   await createProject({ key: "CORE", name: "Core" });
-  await createIssue({ project: "CORE", title: "Board issue" });
-  await seedDeliveryFixture();
+  const issue = await createIssue({ project: "CORE", title: "Board issue" });
   await setLiveSessions([agent]);
   await setAgentStreamResponder(agent.session_id, true);
 
@@ -269,8 +267,8 @@ test("no request to Dispatch stays open while the page idles", async ({ browser 
   try {
     const board = await alice.newPage();
     const live = await alice.newPage();
-    const delivery = await alice.newPage();
-    const pages = [board, live, delivery] as const;
+    const dashboard = await alice.newPage();
+    const pages = [board, live, dashboard] as const;
     await alice.clock.install();
     const traffic = trackApiRequests(...pages);
     const sockets = pages.map(watchLiveSockets);
@@ -280,8 +278,8 @@ test("no request to Dispatch stays open while the page idles", async ({ browser 
     await expect(board.getByRole("region", { name: "Todo" })).toBeVisible();
     await live.goto(`/agents/${agent.session_id}/live`);
     await expect(live.getByTestId("agent-thread")).toBeVisible();
-    await delivery.goto("/delivery?mode=list");
-    await expect(delivery.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
+    await dashboard.goto(`/issues/${issue.key}/dashboard`);
+    await expect(waitingOf(dashboard.locator("#issue-dashboard-panel"))).toBeVisible();
     for (const pageSockets of sockets) await untilFeedStarts(pageSockets);
     await waitForReads(traffic);
 

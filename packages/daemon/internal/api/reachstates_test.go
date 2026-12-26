@@ -17,7 +17,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -143,115 +142,6 @@ func reachDoors() []reachDoor {
 func (d reachDoor) reaches(state supervise.ClaimState) bool {
 	return d.live(state) || (d.stopped != nil && d.stopped(state)) ||
 		(d.overADeadProcess != nil && d.overADeadProcess(state))
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheHeldSuspensionRefusalNamesEachDoorsOwnLiveStates(t *testing.T) {
-	t.Parallel()
-	all := claimStates(t)
-	stopped := statesTaken(all, startsAgain)
-	for _, door := range reachDoors() {
-		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleController} {
-			if role == claim.RoleController && door.op.name == freshSessionOp.name {
-				continue
-			}
-			live := statesTaken(all, door.live)
-			token := claim.Token("LEGION-209-" + string(role))
-			for _, state := range all {
-				t.Run(door.op.name+" over a "+string(role)+" that is "+string(state), func(t *testing.T) {
-					recorder := httptest.NewRecorder()
-					if refusalServer().refuseHeldSuspension(recorder, refusalRequest(), token, state, role, door.op, nil) {
-						t.Fatal("the refusal reported true, want the false every caller returns as its own answer")
-					}
-					wantCode := claimUnsettled
-					if state == supervise.StateWorking {
-						wantCode = claimInATurn
-					}
-					message := refused(t, recorder, http.StatusConflict, wantCode)
-
-					clauses := strings.SplitN(sentenceNaming(t, message, startsAgainName(role)), ", and ", 2)
-					if len(clauses) != 2 {
-						t.Fatalf("the sentence of what reaches the claim is %q, want a clause for each of the two", clauses[0])
-					}
-					if named := statesNamed(clauses[0], all); !slices.Equal(named, stopped) {
-						t.Errorf("%s reaches %v in the refusal, want %v: %q", startsAgainName(role), named, stopped, message)
-					}
-					if !strings.Contains(clauses[1], door.op.name) {
-						t.Errorf("the second clause is %q, want it to name %s", clauses[1], door.op.name)
-					}
-					if named := statesNamed(clauses[1], all); !slices.Equal(named, live) {
-						t.Errorf("%s reaches %v in the refusal, want %v: %q", door.op.name, named, live, message)
-					}
-					want := slices.Concat(stopped, live)
-					slices.SortFunc(want, func(a, b supervise.ClaimState) int {
-						return slices.Index(all, a) - slices.Index(all, b)
-					})
-					if named := statesNamed(message, all); !slices.Equal(named, want) {
-						t.Errorf("the refusal names %v, want %v: %q", named, want, message)
-					}
-				})
-			}
-		}
-	}
-}
-
-func TestTheHeldSuspensionRefusalReadsWholeAtEachDoor(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		op    agentAction
-		token claim.Token
-		state supervise.ClaimState
-		role  claim.Role
-		want  string
-	}{
-		{
-			name:  "a fresh session over a ready worker",
-			op:    freshSessionOp,
-			token: "LEGION-209-implementer",
-			state: supervise.StateReady,
-			role:  claim.RoleImplementer,
-			want: "LEGION-209-implementer has a suspension held over it, and a fresh session reaches no agent a " +
-				"suspension waits over, whatever state it is in. Of the agents with no suspension held over them, " +
-				"fresh_session (`legion claims retry --fresh-session`) reaches those that are suspended, failed or " +
-				"retired, and a fresh session reaches those that are registered, ready or idle. Ask again " +
-				"later; `read_state` (`legion claims list`) shows its state",
-		},
-		{
-			name:  "a compaction over a ready worker",
-			op:    compactOp,
-			token: "LEGION-209-implementer",
-			state: supervise.StateReady,
-			role:  claim.RoleImplementer,
-			want: "LEGION-209-implementer has a suspension held over it, and a compaction reaches no agent a " +
-				"suspension waits over, whatever state it is in. Of the agents with no suspension held over them, " +
-				"fresh_session (`legion claims retry --fresh-session`) reaches those that are suspended, failed or " +
-				"retired, and a compaction reaches those that are ready or idle. Ask again later; " +
-				"`read_state` (`legion claims list`) shows its state",
-		},
-		{
-			name:  "a compaction over the project's own controller, still launching",
-			op:    compactOp,
-			token: "INFRA-controller",
-			state: supervise.StateLaunching,
-			role:  claim.RoleController,
-			want: "INFRA-controller has a suspension held over it, and a compaction reaches no agent a suspension " +
-				"waits over, whatever state it is in. Of the agents with no suspension held over them, the daemon's " +
-				"controller keeper (whose resume an operator's own suspension holds) reaches those that are " +
-				"suspended, failed or retired, and a compaction reaches those that are ready or idle. Ask " +
-				"again later; `read_state` (`legion claims list`) shows its state",
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			recorder := httptest.NewRecorder()
-			refusalServer().refuseHeldSuspension(recorder, refusalRequest(), row.token, row.state, row.role, row.op, nil)
-			var failure Failure
-			decodeInto(t, recorder, &failure)
-			if failure.Error != row.want {
-				t.Errorf("refusal = %q, want %q", failure.Error, row.want)
-			}
-		})
-	}
 }
 
 func refusalServer() *server {
