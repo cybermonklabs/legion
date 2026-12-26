@@ -1,0 +1,40 @@
+name: Release tripwire Darwin proof
+on:
+  push:
+    branches: [scratch/INFRA-9590/darwin-boundary8]
+cache-mode: none
+permissions:
+  contents: read
+jobs:
+  tripwire:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-15
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 19cda7ba814c28b56e90dec4bd5910295d82816b
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            bazel/sh
+      - name: Check the supplied runner and interpreter
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(git rev-parse HEAD)" = 19cda7ba814c28b56e90dec4bd5910295d82816b
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          /bin/bash --version
+          git --version
+          sw_vers
+      - name: Check the actual runner holds no credential
+        run: /bin/bash .github/scripts/release-push.sh no-credential
+      - name: Exercise credential and read-failure controls
+        run: NO_CREDENTIAL_BASH=/bin/bash /bin/bash .github/scripts/release-push.test.sh no-credential
