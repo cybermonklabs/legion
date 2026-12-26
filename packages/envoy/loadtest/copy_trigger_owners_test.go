@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
@@ -131,6 +134,8 @@ var (
 		"issue_resolved":         "issue_resolved_recompute writes what an issue resolves from its chain and its component, whether issues' or issue_components' trigger calls it",
 	}
 	copyKeptCounters = map[string]string{
+		"comment_list_marks":          "comment_list_mark stores each affected comment at the watermark it raises in the same transaction; comment inserts mark themselves, and a copied list starts with no process-local cache (api/comment_list_rows.go)",
+		"comment_watermarks":          "comment_list_mark raises a list's watermark above its prior value and every mark, independent of how many scope writes find existing comments; readers compare only that list's watermark and marks (api/comment_list_rows.go)",
 		"question_document_revisions": "a revision is a counter each write of a document's keys moves, compared only with itself (api/question_map_etag.go)",
 		"question_owner_revisions":    "a revision is a counter each write of an owner's keys moves, compared only with itself (api/question_map_etag.go)",
 		"question_version_revisions":  "a stamp each write of a version moves, compared only with itself (refs/question_blocks_cache.go)",
@@ -234,6 +239,130 @@ func TestEveryTriggerOwnerIsWrittenInOrder(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestCopiedCommentListsKeepTheirScopeMarks(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "WMCP", 1)
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'WMCP'`); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().Add(-72 * time.Hour).UTC(),
+	})
+	if err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	if len(rec.PrivateProjects) != 1 || rec.PrivateProjects[0] == "WMCP" {
+		t.Fatalf("the copy names the private projects %v, want the renamed source project", rec.PrivateProjects)
+	}
+	project := rec.PrivateProjects[0]
+	if _, err := database.Pool.Exec(ctx, `insert into project_access (project_key, principal_kind, principal, added_by)
+		values ($1, 'person', 'alice', '{"kind":"user","id":"alice"}') on conflict do nothing`, project); err != nil {
+		t.Fatalf("give alice access to the copied project: %v", err)
+	}
+	handler := newCopyTestServer(t, database)
+	read := func(key, etag string, status int, document *string) string {
+		t.Helper()
+		target := "/api/v1/issues/" + key + "/comments"
+		request := httptest.NewRequest(http.MethodGet, target, nil)
+		request.Header.Set("X-Dispatch-User", "alice")
+		request.Header.Set("Dispatch-Trees", "1")
+		request.Header.Set("If-None-Match", etag)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != status {
+			t.Fatalf("GET %s with validator %q: status=%d body=%s, want %d", target, etag, response.Code, response.Body.String(), status)
+		}
+		if status == http.StatusNotModified {
+			return etag
+		}
+		next := response.Header().Get("ETag")
+		if next == "" || next == etag {
+			t.Fatalf("GET %s answered validator %q, want a new nonempty validator after %q", target, next, etag)
+		}
+		var comments []struct {
+			QuestionDocument json.RawMessage `json:"question_document"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &comments); err != nil {
+			t.Fatalf("decode %s: %v", target, err)
+		}
+		if len(comments) != 1 || len(comments[0].QuestionDocument) == 0 {
+			t.Fatalf("GET %s answered %s, want one comment with its question_document", target, response.Body.String())
+		}
+		var got *string
+		if err := json.Unmarshal(comments[0].QuestionDocument, &got); err != nil {
+			t.Fatal(err)
+		}
+		if (got == nil) != (document == nil) || got != nil && *got != *document {
+			t.Fatalf("GET %s answered question_document %s, want %v", target, comments[0].QuestionDocument, document)
+		}
+		return next
+	}
+	type listState struct {
+		key, document, commentXID, etag string
+		watermark                       int64
+	}
+	history := func(key string) (int64, string) {
+		t.Helper()
+		var watermark, mark int64
+		var paired bool
+		var commentXID string
+		if err := database.Pool.QueryRow(ctx, `
+			select w.seq, m.seq, w.xmin = m.xmin, c.xmin::text
+			from comments c
+			join comment_watermarks w on w.issue_key = c.issue_key
+			join comment_list_marks m on m.issue_key = c.issue_key and m.comment_id = c.id
+			where c.issue_key = $1`, key).Scan(&watermark, &mark, &paired, &commentXID); err != nil {
+			t.Fatalf("read %s's copied comment history: %v", key, err)
+		}
+		if watermark <= 0 || mark != watermark || !paired {
+			t.Fatalf("%s: watermark=%d mark=%d same transaction=%t, want the comment marked at its list's positive watermark in the same transaction",
+				key, watermark, mark, paired)
+		}
+		return watermark, commentXID
+	}
+	lists := []listState{{key: project + "-1"}, {key: project + "-2"}}
+	for index := range lists {
+		list := &lists[index]
+		if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, list.key).Scan(&list.document); err != nil {
+			t.Fatalf("read %s's copied spec: %v", list.key, err)
+		}
+		list.watermark, list.commentXID = history(list.key)
+		list.etag = read(list.key, "", http.StatusOK, &list.document)
+		read(list.key, list.etag, http.StatusNotModified, nil)
+	}
+	if lists[0].document == lists[1].document {
+		t.Fatal("the replica's comment resolves against its source's spec")
+	}
+	var eventsBefore int64
+	if err := database.Pool.QueryRow(ctx, `select count(*) from events`).Scan(&eventsBefore); err != nil {
+		t.Fatal(err)
+	}
+	for index := range lists {
+		list := &lists[index]
+		if _, err := database.Pool.Exec(ctx, `update artifacts set is_primary = false where id = $1`, list.document); err != nil {
+			t.Fatalf("remove %s's spec: %v", list.key, err)
+		}
+		watermark, commentXID := history(list.key)
+		if watermark <= list.watermark || commentXID != list.commentXID {
+			t.Fatalf("%s's scope-only write moved watermark %d to %d and comment transaction %s to %s, want a raised watermark without rewriting the comment",
+				list.key, list.watermark, watermark, list.commentXID, commentXID)
+		}
+		list.etag = read(list.key, list.etag, http.StatusOK, nil)
+		read(list.key, list.etag, http.StatusNotModified, nil)
+		other := &lists[1-index]
+		read(other.key, other.etag, http.StatusNotModified, nil)
+	}
+	var eventsAfter int64
+	if err := database.Pool.QueryRow(ctx, `select count(*) from events`).Scan(&eventsAfter); err != nil {
+		t.Fatal(err)
+	}
+	if eventsAfter != eventsBefore {
+		t.Fatalf("the scope-only writes changed the event count from %d to %d", eventsBefore, eventsAfter)
 	}
 }
 

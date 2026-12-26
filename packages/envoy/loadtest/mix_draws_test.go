@@ -18,12 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestASeedsCopyReadsTheSeedsDocumentsAtTheDaysWeights: a copy of the seed holds none of the
-// issues and projects the day's document reads named, which are production's. Its reads of an
-// issue's document, of a version of one and of a project's document name documents of the seed,
-// each answered 2xx, with each recorded issue's and project's weight on one issue or project of the
-// seed. Taken for a copy of production, which holds none of the documents the day named, the same
-// database refuses each of those reads by name.
 func TestASeedsCopyReadsTheSeedsDocumentsAtTheDaysWeights(t *testing.T) {
 	t.Parallel()
 	database, handler, start, end := seedTestDatabase(t)
@@ -50,10 +44,11 @@ func TestASeedsCopyReadsTheSeedsDocumentsAtTheDaysWeights(t *testing.T) {
 	s := planAsTheRunDoes(t, database, doc, *rec)
 	asProduction := *rec
 	asProduction.Source.Kind = copySourceDump
+	asProduction.ProjectSpans = []copyProjectSpan{{Project: "KEPTA", Issues: 2000}, {Project: "KEPTF", Issues: 1000}, {Project: "KEPTB", Issues: 1}}
 	_, production := prepareAsTheRunDoes(t, database, doc, asProduction)
 	for _, name := range []string{documents, versions, projectDocuments} {
 		if production == nil || !strings.Contains(production.Error(), "\n  "+name+" (") {
-			t.Errorf("taken for a copy of production, which holds none of the day's documents, the seed's copy planned %s with %v; want it refused", name, production)
+			t.Errorf("with no documents of its source projects, the dump copy planned %s with %v; want it refused", name, production)
 		}
 	}
 	spans := rec.projectSpans()
@@ -105,12 +100,6 @@ func TestASeedsCopyReadsTheSeedsDocumentsAtTheDaysWeights(t *testing.T) {
 	}
 }
 
-// TestVersionReadsNameVersionNumbersAtTheDaysWeights: a version read names a version of its
-// document by the day's spread of version numbers over the versions that document holds, not
-// evenly among them: of documents holding versions 1 to 3, read on the day at version 2 half the
-// time and version 1 three tenths of it, half the reads name version 2 and three tenths version 1.
-// The read of a document by its id and the read of an issue's document by its slug both do, and
-// each answers 2xx.
 func TestVersionReadsNameVersionNumbersAtTheDaysWeights(t *testing.T) {
 	t.Parallel()
 	database, handler, keys := copyWithIssues(t, 2)
@@ -183,10 +172,6 @@ func TestVersionReadsNameVersionNumbersAtTheDaysWeights(t *testing.T) {
 	}
 }
 
-// TestVersionReadsAtMultipleTenNameAsManyDocumentsAsTheDay: at copy multiple 10 the version read
-// draws its documents from as many documents of the copy's replica 0 as the day's reads named,
-// 5,200 here, more than the 5,000 that 50,000 rows over ten replicas would hold, and names each
-// of them in any of the ten replicas.
 func TestVersionReadsAtMultipleTenNameAsManyDocumentsAsTheDay(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -200,6 +185,7 @@ func TestVersionReadsAtMultipleTenNameAsManyDocumentsAsTheDay(t *testing.T) {
 	for _, q := range []string{
 		`select set_config('statement_timeout', '0', true)`,
 		`set local session_replication_role = replica`,
+		`alter table artifacts disable trigger artifacts_scope_marks`,
 		`insert into people (email, member_kind) values ('alice', 'full') on conflict do nothing`,
 		`insert into projects (key, name, next_number, default_assignee) values ('VER', 'Versions', 2, 'alice')`,
 		`insert into issues (key, project_key, number, title, status, created_by, rank)
@@ -238,6 +224,9 @@ func TestVersionReadsAtMultipleTenNameAsManyDocumentsAsTheDay(t *testing.T) {
 		select id, 1, '# Doc', 'text/markdown', 5, true from artifacts where project_key = 'VER'`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := tx.Exec(ctx, `alter table artifacts enable always trigger artifacts_scope_marks`); err != nil {
+		t.Fatal(err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -272,11 +261,6 @@ func TestVersionReadsAtMultipleTenNameAsManyDocumentsAsTheDay(t *testing.T) {
 	}
 }
 
-// TestAVersionReadOfAReplicaHoldingNoDocumentGoesOutOnNoItem: a version read pinned to one replica
-// of the copy, as each copy of a phase arrival is, takes a document of that replica alone. On a
-// copy at multiple 3 whose documents sit in replicas 0 and 1, the reads pinned to those replicas
-// name version 1 of a document of their own replica, and the read pinned to replica 2, which holds
-// none, goes out on no item: it names no empty id and no empty version number.
 func TestAVersionReadOfAReplicaHoldingNoDocumentGoesOutOnNoItem(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -346,5 +330,58 @@ func TestAVersionReadOfAReplicaHoldingNoDocumentGoesOutOnNoItem(t *testing.T) {
 				t.Fatalf("the read pinned to replica %d went out (%t) as %q, want version 1 of a document of replica %d", k, held[k], req.path, k)
 			}
 		}
+	}
+}
+
+func TestVersionDrawKeepsItsRecordedAggregateTailWeight(t *testing.T) {
+	t.Parallel()
+	h := &mixHoleDraw{hole: "number", rest: []string{"21"}}
+	for number := 1; number <= 20; number++ {
+		h.top = append(h.top, strconv.Itoa(number))
+		h.cum = append(h.cum, float64(number)*0.048)
+	}
+	var held []string
+	for number := 1; number <= 101; number++ {
+		held = append(held, strconv.Itoa(number))
+	}
+	r := rand.New(rand.NewPCG(7159, 26))
+	const draws = 100000
+	tail := 0
+	for range draws {
+		value, err := strconv.Atoi(h.drawHeld(r, held))
+		if err != nil || value < 1 || value > 101 {
+			t.Fatalf("draw names invalid held version %d (%v)", value, err)
+		}
+		if value > 20 {
+			tail++
+		}
+	}
+	if share := float64(tail) / draws; share < 0.03 || share > 0.05 {
+		t.Errorf("held version tail drew %.5f of %d reads, want aggregate 0.04 within [0.03,0.05]", share, draws)
+	}
+}
+
+func TestVersionDrawKeepsMissingDomainSemantics(t *testing.T) {
+	t.Parallel()
+	h := &mixHoleDraw{top: []string{"1", "2"}, cum: []float64{0.6, 0.9}, rest: []string{"3"}}
+	r := rand.New(rand.NewPCG(7159, 260))
+	if got := h.drawHeld(r, nil); got != "" {
+		t.Errorf("an empty version domain drew %q", got)
+	}
+	counts := map[string]int{}
+	for range 10000 {
+		counts[h.drawHeld(r, []string{"2", "40", "41"})]++
+	}
+	if share := float64(counts["2"]) / 10000; share < 0.72 || share > 0.78 {
+		t.Errorf("the remaining top drew %.3f, want 0.3/(0.3+0.1) = 0.75: %v", share, counts)
+	}
+	h.rest = nil
+	for range 100 {
+		if got := h.drawHeld(r, []string{"2", "40"}); got != "2" {
+			t.Fatalf("without recorded tail mass, drew %q instead of the eligible top", got)
+		}
+	}
+	if got := h.drawHeld(r, []string{"40"}); got != "40" {
+		t.Errorf("an all-missing recorded domain drew %q, want its only held stand-in", got)
 	}
 }

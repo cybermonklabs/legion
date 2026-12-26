@@ -151,7 +151,7 @@ func TestTheMergesDriverMovesTheHubsSeries(t *testing.T) {
 		return answered, answered == mergesE2EViews
 	})
 
-	publish, closeNATS, err := jetStreamPublisher(natsURL)
+	publish, _, closeNATS, err := jetStreamPublisher(natsURL)
 	if err != nil {
 		t.Fatal(err)
 	}

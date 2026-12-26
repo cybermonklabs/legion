@@ -92,6 +92,14 @@ packages/envoy/loadtest/stack.sh loadgen server-latency -h
 
 `loadgen server-latency` judges the server's own time per route from a step's *dispatch.log* request lines: p95 at most 300 ms, p99 at most 1,000 ms and at most 1 answer in 1,000 a 5xx, and, with the step's *summary.json*, each listed route's 200s against its schedule.
 
+### Conditional reads and server cost
+
+Use `--route-mix routes-conditional.txt` on both comparison builds: baseline GETs plus GET-IF events/comments.
+Route lines accept `<weight> <caller> <person|agent> <GET|GET-IF> <path>`.
+GET-IF retains each reader/URL's ETag, primes twice before load (*conditional-prime.json*) and tolerates validated 304s; plain GET sends no validator.
+Afterward, `stack.sh loadgen route-cost --step "$step_dir"` writes *route-cost.json*: seven reads' server p95 and status counts over `[window_start, window_end)`.
+Missing warm rows fail; no latency gate is added. `loadgen route-cost -h` gives selection and refusals; [fixtures](testdata/route-cost/README.md) record expectations.
+
 ### Editors and the hold check
 
 `run-step.sh --editors N` adds browser editors: Yjs peers on the document websocket, each typing into one of the first `--editor-docs` seeded specs.
@@ -177,14 +185,16 @@ Run the quick profile first:
 packages/envoy/loadtest/cluster/cluster.sh all \
   --namespace "$test_namespace" --storage-class "$storage_class" \
   --dispatch-commit "$dispatch_commit" --pg-major "$pg_major" \
-  --production-repo "$deployment_repo" --file-store-no-record "$file_store_why" --profile quick
+  --production-repo "$deployment_repo" --file-store-no-record "$file_store_why" \
+  --chat-no-record "$chat_why" --gateway-no-record "$gateway_why" \
+  --broker-no-record "$broker_why" --identity-no-record "$identity_why" --profile quick
 ```
 
 `all` brings up and seeds the copy, runs the series, the soak and, given usable inputs, the replay phases, collects the results and tears the copy down.
 Choose the full profile for the longer windows and refinement steps.
 The cluster copy uses a runner pod for load and a separate Postgres pod, listener, and three-pod NATS hub.
-Postgres gets production's database tier by default (`up --pg-cpu`, `--pg-memory`, on a node of `--pg-compute-class`), and Dispatch production's CPU and the memory `up --dispatch-memory` gives it.
-The Postgres claim is `--pg-volume`, or, for a run at a multiple, the source's size (`--source-size-gib`) times `--claim-multiple` with 30% free.
+Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), and Dispatch to production's CPU and `--dispatch-memory`.
+`--pg-volume`, or `--source-size-gib` × `--claim-multiple`, sizes the Postgres claim with 30% free.
 With `up --database cloudsql`, the run's database is one outside the pod, named by `--db-host`, `--db-port`, `--db-instance` and the login Secret `--db-login-secret`; the target guard refuses production's address and any instance outside `--instance-prefix`.
 The runner uses credentials made for this copy.
 
@@ -198,13 +208,9 @@ Load Services target only `api` pods; cgroup samples name each Deployment.
 Default `--layout all` runs one Deployment; `replay-prepare` and `all` require it, while `replay-mix` refuses `--fleet` and `--rollback-after-ddl` under `split`.
 `--grace-seconds` (35) and `--prestop-seconds` (5) set pod shutdown; both 0 disable production shutdown.
 
-To drive one step manually, bring up the copy with the same deployment flags. Then seed, run the step, collect, and tear down:
+For a manual step, replace `all` above with `up`; then seed, run, collect and tear down:
 
 ```bash
-packages/envoy/loadtest/cluster/cluster.sh up \
-  --namespace "$test_namespace" --storage-class "$storage_class" \
-  --dispatch-commit "$dispatch_commit" --pg-major "$pg_major" \
-  --production-repo "$deployment_repo" --file-store-no-record "$file_store_why"
 packages/envoy/loadtest/cluster/cluster.sh seed --namespace "$test_namespace"
 packages/envoy/loadtest/cluster/cluster.sh step --namespace "$test_namespace" smoke 1
 packages/envoy/loadtest/cluster/cluster.sh collect --namespace "$test_namespace"
@@ -405,12 +411,21 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | `standin.<key>.served` | Each stand-in the run started passes when alive at the window's start and end, with at least one answer and no refusal, abandoned call or failed publish; otherwise, or with a sample not of the mix's day, it is unmeasured. Gated. |
 | `part.<name>` | A part the run ran whose file has no line of its own, unmeasured where that file is missing or unread, gated. |
 | `background.<loop>.base`, `background.<loop>.start_deviation`, `background.<loop>.start_share` | With the pre-window phase and a base (`--background-base`, or at M 1 its own start), per gated loop: base ≥ 20 (Legion facts: pending events + workflow-stale issues), and start ÷ (M × base) within 0.1 of 1 (≥ 0.9 only for compaction sweep). Gated; missing count or mismatched T/CI lane leaves lines unmeasured, zero base leaves start unmeasured; loops stopped by CI lane mode have no line. |
-| `background.pod.<pod>.stop_after_last_write`, `background.pods.latest_stop_apart` | Each pod step 4 stopped: gone ≤ 120 s after the phase's last write (compaction tail), and base vs. run latest stops ≤ 60 s apart, gated. Last write is the latest send in *summary.json* (`requests.last_sent`), *merges.json* or *webhooks.json* (`last_sent`); stops use nanosecond instants. |
-| `background.rooms.held_at_stop` | Every room the open-documents drive held is connected when step 4 stops api and rooms pods, gated; unmeasured without *phase-rooms.json* (required by `phase` beside *phase.json*). |
+| `background.pod.<pod>.stop_after_last_write`, `.stop_after_cutoff_write` | Each captured old UID stops within 120 s of its own receipt-confirmed send, under both Actual and frozen pre-scale Cutoff clocks. Unknown origins or uncertainty crossing the bound are unmeasured. |
+| `background.pods.latest_stop_apart`, `.latest_stop_apart_cutoff` | The runs' chronologically latest old-pod stop delays, each from that UID's own origin, differ by at most 60 s under both clocks, using the full uncertainty intervals. |
+| `background.rooms.held_at_stop` | Every room the open-documents drive held is connected when step 4 stops api and rooms pods, gated; derived in `judge-input.json`'s `background.prewindow.rooms` from *phase-rooms.json* (required by `phase` beside *phase.json*). |
 
 The deploy lines appear when the mix holds a deploy write, and the hub lines for a run with *merges.json*.
+The phase report separates replay offers from transport-confirmed sends and lists incomplete entries; neither count proves committed writes.
+Its room and per-pod stop gates remain required without a comparison base; only cross-run comparisons need the base.
+Phase send events and stop observations share the coordinator's `/proc/uptime` clock; probes bound sends without comparing host wall clocks.
+`phase.json` records the cutoff, old pod UIDs and probes; producer reports retain attempts and receipts.
+HTTP receipts need the tested server's additive `X-Dispatch-Process` response header; older builds remain usable but provide no positive receiver identity.
+Broker acknowledgements and listener answers do not prove old-pod receipt; unresolved sends remain unmeasured unless strictly dominated by a later confirmed send to the same UID.
 A missing or unread file of a declared part makes its lines unmeasured. `summary.json` names `probe`, `github_fake`, `merges` and `effects` from run flags; `-step-parts` declares `pod_restarts`, `pg_statements`, `hub_store`, `pr_subscribers`, `layout`, `rollout`, `background`, `phase`, `webhooks`, `stand_ins`, `attribution`, `bus_stream` and `ci_lane`.
 An entry the replay sent under 0.95 of its offer (`summary.json`'s `unmeasured_entries`) leaves every line over its route unmeasured: its family and kind's, its route's, the results or deploy lines it belongs to, and `errors.all.5xx_rate`.
+Sends count completed transport writes, including requests whose reply was lost, but not failed dials or authentication setup.
+Routes quiet in the selected hour retain their daily-qualified unmeasured judgments without added traffic.
 Without `-floors tenfold` the load lines are reported and not gated.
 `loadgen judge -h` gives its exit codes.
 `GET /api/v1/projects/{key}/artifacts` is gated only with its family; its p95, p99 and largest answer are reported.

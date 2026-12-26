@@ -168,7 +168,7 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 	if read, err = countBM25(ctx, tx, parameters, read); err != nil {
 		return SearchPlan{}, fmt.Errorf("explain a search: run its capped count: %w", err)
 	}
-	plan.Arguments = searchBM25StatementArguments(plan.Arguments, read)
+	plan.Arguments = searchBM25StatementArguments(plan.Arguments, read, false)
 	if !request.KeywordsOnly {
 		var queue *meaningQueue
 		if len(arms) > 0 {

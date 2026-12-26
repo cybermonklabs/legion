@@ -11,6 +11,53 @@ The artifact puts `test.log` and `test.xml` for failed attempts under `failed-te
 For a local run, Bazel writes these files under the directory reported by `bazel info bazel-testlogs`.
 For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks as errors with `failures="0"`; use Bazel's target status instead.
 
+## Failed targets and interruptions
+
+Download `bazel-bep` from the run and read `ci-failed-targets.json` for the last Bazel invocation.
+The `ci` job publishes it for pull requests and merge-bot staging pushes.
+The record is diagnostic evidence, not a queue verdict or a replacement for the exact query's target list.
+A job killed before it can upload anything has no record.
+An absent artifact or an artifact without `ci-failed-targets.json` means the result is unknown, not an empty failure list.
+
+Version 1 records `producer`, `run_id`, `head_sha` and `base_sha` (null if the job did not find a base).
+For the producer `github-actions`, `run_id` is `<repository>/<run ID>/<attempt>/<job>`.
+Readers must match the producer, run and revision and reject versions they do not know.
+The reader rejects a stream whose Bazel `COMMIT_SHA` metadata disagrees with `head_sha`.
+`command` identifies `build` or `test`, or is null before Bazel starts.
+`termination` is `exited`, `timed_out`, `interrupted` or `not_started`; `exit_code` is the observed code when available.
+`event_file` is `complete`, `incomplete` or `missing`.
+`complete` describes the event stream, not how many requested targets ran.
+An exited Bazel client with a cut event file can still report a confirmed result from the readable prefix.
+An interrupted or timed-out client cannot attest its file, so no event in it counts, even if Bazel later appends a failure and a finish event while the runner tears down Docker.
+
+`failed_targets` lists confirmed `test_failure` and `build_failure` rows by label, configuration and Bazel status.
+`test_summaries` includes judged Bazel statuses, including `FLAKY` separately from a target failure.
+`unjudged_targets` lists explicit aborts and test summaries that did not give a test verdict.
+`tests_judged` counts observed target and configuration pairs with a judged test summary; it is a lower bound when the event file is incomplete, or null when an incomplete test invocation yielded no trusted summary.
+A timeout in `build` reports `tests_judged: 0` because the test command did not run.
+
+`test_attempts` identifies each observed attempt by label, configuration, run, shard and attempt, with its Bazel status, cache provenance and the report URIs Bazel emitted.
+Where available, `xml_path` points to the collected XML, and `case_signals` preserves the XML's retry and failure markers and any case file or line it names.
+`case_evidence` distinguishes `framework_retry`, `case_failure`, `all_cases_skipped`, `no_cases`, `missing_xml`, `unreadable_xml` and `reported_cases`.
+When configurations share the same attempt numbers, the collector separates their reports by configuration; use `xml_path` to locate the report.
+An XML file over 16 MiB or one that declares a document type is `unreadable_xml`.
+`reported_cases` does not prove an uncached first-attempt pass; a reporter can omit retry history.
+
+The same reader accepts a gate partition's event file and independently observed Bazel exit:
+
+```sh
+python3 .github/scripts/ci-failed-targets.py group.bep.json ci-failed-targets.json \
+  --head-sha "$head" --base-sha "$base" --command test --termination exited \
+  --exit-code "$bazel_exit" --producer group-gate --run-id "$partition_run" \
+  --xml-index test-xml-index.json
+```
+
+The optional XML index maps each `test.xml` URI from the event file to the actual collected file, by a path relative to the index.
+Pass `--termination timed_out` or `--termination interrupted`, not `exited`, if the runner stopped the command or did not observe an orderly exit.
+For the predecessor, pass its own event file, revision and run identity; never fill these from the candidate's event stream.
+
+## Cache and reruns
+
 Declared test data affect Bazel's cache key.
 When a test needs only a few rows of `.github/ci-tools.yaml`, it can declare a `ci_tools_excerpt` (`bazel/ci_tools_excerpt.bzl`) instead of the whole file.
 Changing an unrelated row can still make bazel-diff select the test, but Bazel can reuse its result if the excerpt and other inputs are unchanged.

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type copyAttribute struct {
@@ -94,6 +95,49 @@ var copyAttributeKinds = map[pmdoc.BlockAttributeKind]copyAttribute{
 	pmdoc.BlockAttributeBlockList:  {Why: "canonical block references"},
 }
 
+func copyPlanTasksJSON(raw []byte, seed uint64) ([]byte, error) {
+	var tasks []workflowstore.PlanTask
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&tasks); err != nil {
+		return nil, err
+	}
+	kept := copyKept{fields: map[string]copyKeptField{"role": copyRoleKept}, seed: seed}
+	for i := range tasks {
+		if len(tasks[i].Steps) == 0 {
+			return nil, fmt.Errorf("plan task %s has no steps", tasks[i].ID)
+		}
+		for j, word := range tasks[i].Steps {
+			steps := workflowstore.JoinedSteps(word)
+			for k, step := range steps {
+				role, key, keyed := strings.Cut(step, ":")
+				steps[k], _ = kept.value("role", role)
+				if keyed {
+					steps[k] += ":" + key
+				}
+			}
+			tasks[i].Steps[j] = strings.Join(steps, workflowstore.StepJoin)
+		}
+	}
+	return json.Marshal(tasks)
+}
+
+func copyPlanTaskRoles(value any, seed uint64) (any, bool) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, false
+	}
+	out, err := copyPlanTasksJSON(raw, seed)
+	if err != nil {
+		return nil, false
+	}
+	var tasks any
+	if err := json.Unmarshal(out, &tasks); err != nil {
+		return nil, false
+	}
+	return tasks, true
+}
+
 func privateValue(value string, kept copyKept, classes map[string]copyAttribute, name string, kind pmdoc.BlockAttributeKind, choices []string, seed uint64) string {
 	if out, ok := kept.value(name, value); ok {
 		return out
@@ -166,13 +210,22 @@ func scrubPrivateValueTuples(ctx context.Context, pool *store.Pool, types map[st
 		}
 		key := quoteIdent(rule.PKCols[0])
 		_, hasProject := types[nodes]["project_key"]
+		frameColumns := `'null'::jsonb, false`
+		if nodes == "graph_nodes" {
+			frameColumns = `case when t.kind = '` + graphstore.AttributeFrame + `' then
+				(select e.data from going_events e where e.request_id::text = t.from_id
+				  and e.sequence = (t.to_id::jsonb->>'sequence')::integer) end,
+				case when t.kind = '` + graphstore.AttributeFrame + `' then exists (
+					select 1 from going_events e where e.request_id::text = t.from_id
+					  and e.sequence = (t.to_id::jsonb->>'sequence')::integer) else false end`
+		}
 		rows, err := pool.Query(ctx, fmt.Sprintf(`
-			select t.%[1]s, t.kind, t.to_id, coalesce(a.kind, ''), coalesce(a.choices, '[]'::jsonb)
+			select t.%[1]s, t.kind, t.to_id, coalesce(a.kind, ''), coalesce(a.choices, '[]'::jsonb), %[7]s
 			from %[2]s t
 			join %[3]s n on n.kind = t.from_kind and n.id = t.from_id
 			left join lateral (%[4]s) a on true
 			where t.to_kind = 'value' and t.kind not in (%[5]s) and %[6]s
-			order by t.%[1]s`, key, quoteIdent(table), quoteIdent(nodes), declaredAttributeSQL, base, privateNodeWhere(table, hasProject)), privateProjects)
+			order by t.%[1]s`, key, quoteIdent(table), quoteIdent(nodes), declaredAttributeSQL, base, privateNodeWhere(table, hasProject), frameColumns), privateProjects)
 		if err != nil {
 			return fmt.Errorf("read the private values of %s: %w", table, err)
 		}
@@ -184,7 +237,39 @@ func scrubPrivateValueTuples(ctx context.Context, pool *store.Pool, types map[st
 		var seq int64
 		var name, value, kind string
 		var choices []string
-		if _, err := pgx.ForEachRow(rows, []any{&seq, &name, &value, &kind, &choices}, func() error {
+		var frameData []byte
+		var frameHeld bool
+		if _, err := pgx.ForEachRow(rows, []any{&seq, &name, &value, &kind, &choices, &frameData, &frameHeld}, func() error {
+			if nodes == "graph_nodes" && name == graphstore.AttributeFrame {
+				var frame map[string]json.RawMessage
+				if err := json.Unmarshal([]byte(value), &frame); err != nil {
+					return fmt.Errorf("decode interaction frame %d: %w", seq, err)
+				}
+				data := frameData
+				if !frameHeld {
+					var err error
+					data, err = replacePrivateJSON(frame["data"], hashScrubSeed(seedBase, table, "to_id", uint64(seq)), nil,
+						copyKept{fields: copyRules["going_events"].KeptJSONFields, seed: seedBase})
+					if err != nil {
+						return err
+					}
+				}
+				frame["data"] = data
+				out, err := json.Marshal(frame)
+				if err != nil {
+					return err
+				}
+				changes = append(changes, change{seq, string(out)})
+				return nil
+			}
+			if nodes == "workflow_nodes" && name == workflowstore.AttributeTasks {
+				out, err := copyPlanTasksJSON([]byte(value), seedBase)
+				if err != nil {
+					return err
+				}
+				changes = append(changes, change{seq, string(out)})
+				return nil
+			}
 			if out := privateValue(value, kept, copyStoreAttributes[nodes], name, pmdoc.BlockAttributeKind(kind), choices, hashScrubSeed(seedBase, table, "to_id", uint64(seq))); out != value {
 				changes = append(changes, change{seq, out})
 			}
@@ -243,6 +328,18 @@ func scrubPrivateNodeAttributes(ctx context.Context, pool *store.Pool, types map
 				seed := hashScrubSeed(seedBase, nodes, name, index)
 				class, classified := classes[name]
 				switch v := held[name].(type) {
+				case []any:
+					if nodes == "workflow_nodes" && name == workflowstore.AttributeTasks {
+						if tasks, ok := copyPlanTaskRoles(v, seedBase); ok {
+							held[name], changed = tasks, true
+							continue
+						}
+						return fmt.Errorf("decode the tasks of plan %s", id)
+					}
+					if !classified || class.Prose {
+						seq := seed
+						held[name], changed = scrubJSONValue(v, name, &seq), true
+					}
 				case string:
 					next := v
 					if out, ok := kept.value(name, v); ok {
@@ -253,7 +350,7 @@ func scrubPrivateNodeAttributes(ctx context.Context, pool *store.Pool, types map
 					if next != v {
 						held[name], changed = next, true
 					}
-				case map[string]any, []any:
+				case map[string]any:
 					if !classified || class.Prose {
 						seq := seed
 						held[name], changed = scrubJSONValue(v, name, &seq), true

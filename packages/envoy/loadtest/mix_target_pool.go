@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -26,13 +27,22 @@ type mixTarget struct {
 	gate       mixHeldGate
 	body       map[string]any
 	refused    bool
-	bound      bool
 	fed        *mixTarget
 	landed     func()
 }
 
+type mixTargetIdentity struct {
+	id     string
+	person string
+}
+
+func (t mixTarget) identity() mixTargetIdentity {
+	return mixTargetIdentity{id: t.id, person: t.person}
+}
+
 type mixReplicaOf struct {
 	source  string
+	person  string
 	replica int
 }
 
@@ -76,38 +86,49 @@ func (src *mixSources) spread(spread mixKeySpread) {
 }
 
 type mixTargetPool struct {
-	mu         sync.Mutex
-	held       []mixTarget
-	refused    *mixTargetPool
-	byID       map[string]int
-	replicas   map[mixReplicaOf]int
-	sources    mixSources
-	named      map[string]bool
-	perReplica bool
-	unused     map[int]int
-	unusedAll  int
-	used       map[string]bool
-	uses       map[string]int
-	read       func(ctx context.Context, conn *pgx.Conn) ([]mixTarget, error)
-	exhausted  bool
+	mu           sync.Mutex
+	held         []mixTarget
+	refused      *mixTargetPool
+	byID         map[mixTargetIdentity]int
+	replicas     map[mixReplicaOf]int
+	families     []mixTargetIdentity
+	people       map[string][]string
+	sources      mixSources
+	named        map[string]bool
+	perReplica   bool
+	replicaCount int
+	unused       map[int]int
+	unusedAll    int
+	used         map[mixTargetIdentity]bool
+	uses         map[mixTargetIdentity]int
+	read         func(ctx context.Context, conn *pgx.Conn) ([]mixTarget, error)
+	exhausted    bool
 }
 
 func newMixTargetPool(perReplica bool, read func(ctx context.Context, conn *pgx.Conn) ([]mixTarget, error)) *mixTargetPool {
-	return &mixTargetPool{byID: map[string]int{}, replicas: map[mixReplicaOf]int{}, named: map[string]bool{}, perReplica: perReplica,
-		unused: map[int]int{}, used: map[string]bool{}, uses: map[string]int{}, read: read}
+	return &mixTargetPool{byID: map[mixTargetIdentity]int{}, replicas: map[mixReplicaOf]int{}, named: map[string]bool{},
+		people: map[string][]string{}, perReplica: perReplica, unused: map[int]int{}, used: map[mixTargetIdentity]bool{},
+		uses: map[mixTargetIdentity]int{}, read: read}
 }
 
 func (p *mixTargetPool) hold(t mixTarget) bool {
-	i, held := p.byID[t.id]
+	p.replicaCount = max(p.replicaCount, t.replica+1)
+	i, held := p.byID[t.identity()]
 	if !held {
 		i = len(p.held)
-		p.byID[t.id] = i
+		p.byID[t.identity()] = i
 		p.held = append(p.held, t)
 		p.unused[t.replica]++
 		p.unusedAll++
 	}
-	if _, ok := p.replicas[mixReplicaOf{t.source, t.replica}]; !ok {
-		p.replicas[mixReplicaOf{t.source, t.replica}] = i
+	family := mixTargetIdentity{id: t.source, person: t.person}
+	replica := mixReplicaOf{source: t.source, person: t.person, replica: t.replica}
+	if _, ok := p.replicas[replica]; !ok {
+		p.replicas[replica] = i
+		if people := p.people[t.source]; !slices.Contains(people, t.person) {
+			p.people[t.source] = append(people, t.person)
+			p.families = append(p.families, family)
+		}
 	}
 	if !p.named[t.source] {
 		p.named[t.source] = true
@@ -119,16 +140,17 @@ func (p *mixTargetPool) hold(t mixTarget) bool {
 func (p *mixTargetPool) add(t mixTarget) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	t.source = t.id
+	t.source = cmp.Or(t.source, t.id)
 	p.hold(t)
 }
 
 func (p *mixTargetPool) spend(t mixTarget) {
-	if p.used[t.id] {
+	id := t.identity()
+	if p.used[id] {
 		return
 	}
-	p.used[t.id] = true
-	p.unused[p.held[p.byID[t.id]].replica]--
+	p.used[id] = true
+	p.unused[p.held[p.byID[id]].replica]--
 	p.unusedAll--
 }
 
@@ -152,14 +174,15 @@ func (p *mixTargetPool) refill(rows []mixTarget) int {
 }
 
 func writable(t mixTarget, spec mixTargetSpec) bool {
-	return !spec.writerUnproven || !t.proven
+	return (!spec.writerUnproven || !t.proven) && (!spec.writerBound || t.session == "") &&
+		(t.person == "" || spec.caller == mixPersonKind)
 }
 
 func (p *mixTargetPool) usable(t mixTarget, spec mixTargetSpec, person bool) bool {
-	return (!spec.once || !p.used[t.id]) && (!spec.byKind || (t.person != "") == person) && writable(t, spec)
+	return (!spec.once || !p.used[t.identity()]) && (!spec.byKind || (t.person != "") == person) && writable(t, spec)
 }
 
-func (p *mixTargetPool) take(r *rand.Rand, spec mixTargetSpec, src string, pooled bool, replica int, person, pinned bool) (mixTarget, bool, bool) {
+func (d *mixDrawer) take(r *rand.Rand, p *mixTargetPool, spec mixTargetSpec, src string, pooled bool, replica int, person, pinned bool) (mixTarget, bool, bool) {
 	source, remapped := src, false
 	if stand, ok := p.sources.stand[src]; ok && !pooled {
 		source, remapped = stand, true
@@ -169,33 +192,80 @@ func (p *mixTargetPool) take(r *rand.Rand, spec mixTargetSpec, src string, poole
 		return mixTarget{}, remapped, false
 	}
 	usable := func(t mixTarget) bool { return p.usable(t, spec, person) }
-	if i, ok := p.replicas[mixReplicaOf{source, replica}]; ok && usable(p.held[i]) {
-		return p.held[i], remapped, true
+	if pinned {
+		t, ok := d.pinned(r, p, source, replica, usable)
+		if !ok {
+			p.exhausted = true
+		}
+		return t, remapped || (!pooled && src != "" && t.source != source), ok
+	}
+	if t, ok := p.ofSource(r, source, replica, usable); ok {
+		return t, remapped, true
 	}
 	remapped = remapped || (!pooled && src != "")
-	fits := []func(mixTarget) bool{usable}
-	if !spec.once {
-		fits = append(fits, func(t mixTarget) bool { return writable(t, spec) })
+	if t, ok := p.anyOf(r, replica, usable); ok {
+		return t, remapped, true
 	}
-	for _, fit := range fits {
-		if t, ok := p.anyOf(r, replica, fit); ok {
-			return t, remapped, true
-		}
-		if pinned {
-			continue
-		}
-		if t, ok := p.anyHeld(r, fit); ok {
-			return t, remapped, true
-		}
+	if t, ok := p.anyHeld(r, usable); ok {
+		return t, remapped, true
 	}
 	p.exhausted = true
 	return mixTarget{}, remapped, false
 }
 
+func (d *mixDrawer) pinned(r *rand.Rand, p *mixTargetPool, source string, replica int, fit func(mixTarget) bool) (mixTarget, bool) {
+	if d.pinArrival && d.pinReady && d.pinPool == p {
+		i, held := p.replicas[mixReplicaOf{source: d.pinFamily.id, person: d.pinFamily.person, replica: replica}]
+		if held && fit(p.held[i]) {
+			return p.held[i], true
+		}
+		return mixTarget{}, false
+	}
+	eligible := func(family mixTargetIdentity) (int, bool) {
+		copies := p.replicaCount
+		if d.s != nil && d.s.opt.phaseCopies > 0 {
+			copies = min(copies, d.s.opt.phaseCopies)
+		}
+		for k := range copies {
+			if i, held := p.replicas[mixReplicaOf{source: family.id, person: family.person, replica: k}]; held && fit(p.held[i]) {
+				return i, true
+			}
+		}
+		return 0, false
+	}
+	var family mixTarget
+	var ok bool
+	if people := p.people[source]; len(people) > 0 {
+		family, ok = p.find(r, len(people), func(k int) (int, bool) {
+			return eligible(mixTargetIdentity{id: source, person: people[k]})
+		})
+	}
+	if !ok {
+		family, ok = p.find(r, len(p.families), func(k int) (int, bool) { return eligible(p.families[k]) })
+	}
+	if !ok {
+		return mixTarget{}, false
+	}
+	d.pinPool, d.pinFamily, d.pinReady = p, mixTargetIdentity{id: family.source, person: family.person}, true
+	i, held := p.replicas[mixReplicaOf{source: family.source, person: family.person, replica: replica}]
+	if !held || !fit(p.held[i]) {
+		return mixTarget{}, false
+	}
+	return p.held[i], true
+}
+
+func (p *mixTargetPool) ofSource(r *rand.Rand, source string, replica int, fit func(mixTarget) bool) (mixTarget, bool) {
+	people := p.people[source]
+	return p.find(r, len(people), func(k int) (int, bool) {
+		i, ok := p.replicas[mixReplicaOf{source: source, person: people[k], replica: replica}]
+		return i, ok && fit(p.held[i])
+	})
+}
+
 func (p *mixTargetPool) anyOf(r *rand.Rand, replica int, fit func(mixTarget) bool) (mixTarget, bool) {
-	list := p.sources.list
-	return p.find(r, len(list), func(k int) (int, bool) {
-		i, ok := p.replicas[mixReplicaOf{list[k], replica}]
+	return p.find(r, len(p.families), func(k int) (int, bool) {
+		family := p.families[k]
+		i, ok := p.replicas[mixReplicaOf{source: family.id, person: family.person, replica: replica}]
 		return i, ok && fit(p.held[i])
 	})
 }
@@ -218,18 +288,27 @@ func (p *mixTargetPool) find(r *rand.Rand, n int, at func(k int) (int, bool)) (m
 	return mixTarget{}, false
 }
 
-func (p *mixTargetPool) refusal(r *rand.Rand, replica int) mixTarget {
+func (d *mixDrawer) refusal(r *rand.Rand, p *mixTargetPool, spec mixTargetSpec, replica int, person, pinned bool) (mixTarget, bool) {
 	from := p
-	if p.refused != nil {
+	if spec.refused != "" {
 		from = p.refused
 	}
-	all := func(mixTarget) bool { return true }
-	t, ok := from.anyOf(r, replica, all)
-	if !ok {
-		t, _ = from.anyHeld(r, all)
+	if from == nil {
+		return mixTarget{}, false
+	}
+	fit := func(t mixTarget) bool { return (!spec.byKind || (t.person != "") == person) && writable(t, spec) }
+	var t mixTarget
+	var ok bool
+	if pinned {
+		t, ok = d.pinned(r, from, "", replica, fit)
+	} else {
+		t, ok = from.anyOf(r, replica, fit)
+		if !ok {
+			t, ok = from.anyHeld(r, fit)
+		}
 	}
 	t.refused = true
-	return t
+	return t, ok
 }
 
 func (d *mixDrawer) drawPooled(r *rand.Rand, e *mixEntry, pool *mixTargetPool, spec mixTargetSpec, person bool) (t mixTarget, source string, remapped int, ok bool) {
@@ -240,17 +319,20 @@ func (d *mixDrawer) drawPooled(r *rand.Rand, e *mixEntry, pool *mixTargetPool, s
 	}
 	pool.mu.Lock()
 	defer pool.mu.Unlock()
-	if !spec.noRefusal && (spec.refused == "" || pool.refused != nil) && r.Float64() < refusedShare(e.source) {
-		return d.advance(pool.refusal(r, s.drawReplica(r)), pool, spec), src, 0, true
+	if !spec.noRefusal && r.Float64() < refusedShare(e.source) {
+		t, held := d.refusal(r, pool, spec, s.drawReplica(r), person, s.pin > 0)
+		if !held {
+			return mixTarget{}, src, 0, false
+		}
+		return d.advance(t, pool, spec), src, 0, true
 	}
-	t, moved, ok := pool.take(r, spec, src, pooled, s.drawReplica(r), person, s.pin > 0)
+	t, moved, ok := d.take(r, pool, spec, src, pooled, s.drawReplica(r), person, s.pin > 0)
 	if !ok {
 		return mixTarget{}, "", 0, false
 	}
 	if spec.once {
 		pool.spend(t)
 	}
-	t.bound = spec.byKind
 	if moved {
 		remapped = 1
 	}
@@ -261,7 +343,7 @@ func (d *mixDrawer) advance(t mixTarget, pool *mixTargetPool, spec mixTargetSpec
 	if spec.next == nil {
 		return t
 	}
-	held := t.id
+	held := t.identity()
 	t = spec.next(t, pool.uses[held], d.nonce)
 	pool.uses[held]++
 	if fed, feeds := t.fed, d.s.pools.targets[spec.feeds]; fed != nil && feeds != nil {
@@ -277,6 +359,7 @@ type mixReplicaForm struct {
 	key        bool
 	replicated bool
 	spans      map[string]int
+	table      mixIDTable
 }
 
 func mixReplicaFormOf(s *mixSetup, e *mixEntry, spec mixTargetSpec) mixReplicaForm {
@@ -293,6 +376,7 @@ func mixReplicaFormOf(s *mixSetup, e *mixEntry, spec mixTargetSpec) mixReplicaFo
 	}
 	how, _ := table.held()
 	f.replicated = how == mixIDReplicated
+	f.table = table
 	return f
 }
 
@@ -350,22 +434,30 @@ func readMixRefusals(ctx context.Context, conn *pgx.Conn, spec mixTargetSpec, f 
 
 func readMixTargets(ctx context.Context, conn *pgx.Conn, held, needsProof string, decode func(t *mixTarget, extra string) error,
 	top []string, sources int, f mixReplicaForm) ([]mixTarget, error) {
-	source, replica := "true", "s.id"
 	args := []any{top, max(1, sources), f.multiple}
+	families := `select h.*, h.id as source, r.k as replica from h cross join generate_series(0, $3::integer - 1) r(k)`
 	switch {
 	case f.key:
-		source = `split_part(h.id, '-', 2) ~ '^[0-9]+$' and split_part(h.id, '-', 2)::bigint <= ($4::jsonb ->> split_part(h.id, '-', 1))::bigint`
-		replica = `split_part(s.id, '-', 1) || '-' || (split_part(s.id, '-', 2)::bigint + r.k * ($4::jsonb ->> split_part(s.id, '-', 1))::bigint)`
+		families = `select h.*, split_part(h.id, '-', 1) || '-' || (1 + (split_part(h.id, '-', 2)::bigint - 1) % span.n) as source,
+			(split_part(h.id, '-', 2)::bigint - 1) / span.n as replica
+			from h cross join lateral (select ($4::jsonb ->> split_part(h.id, '-', 1))::bigint n) span
+			where split_part(h.id, '-', 2) ~ '^[0-9]+$' and span.n > 0
+				and split_part(h.id, '-', 2)::bigint between 1 and span.n * $3::integer`
 		args = append(args, f.spans)
 	case f.replicated && f.multiple > 1:
-		source = `exists (select 1 from h twin where twin.id = md5(h.id || ':1')::uuid::text)`
-		replica = `case when r.k = 0 then s.id else md5(s.id || ':' || r.k)::uuid::text end`
+		ids := `select distinct ` + quoteIdent(f.table.Column) + `::text as id from public.` + quoteIdent(f.table.Table)
+		families = `with ids as materialized (` + ids + `),
+			originals as (select source.id from ids source join ids twin on twin.id = md5(source.id || ':1')::uuid::text)
+			select h.*, source.id as source, r.k as replica from originals source cross join generate_series(0, $3::integer - 1) r(k)
+			join h on h.id = case when r.k = 0 then source.id else md5(source.id || ':' || r.k)::uuid::text end`
 	}
 	rows, err := conn.Query(ctx, `with h as materialized (select t.id, t.person, t.session, t.extra, `+cmp.Or(needsProof, "false")+` proven
 			from (`+held+`) t(id, person, session, extra)),
-		s as (select h.id, row_number() over (order by (h.id = any($1)) desc, md5(h.id)) o from h where `+source+` order by o limit $2)
-		select h.id, h.person, h.session, h.extra, h.proven, s.id, r.k from s cross join generate_series(0, $3::integer - 1) r(k)
-		join h on h.id = `+replica+` order by s.o, r.k`, args...)
+		f as materialized (`+families+`),
+		s as (select source, row_number() over (order by (source = any($1)) desc, md5(source)) o
+			from (select distinct source from f) sources order by o limit $2)
+		select f.id, f.person, f.session, f.extra, f.proven, s.source, f.replica from s
+		join f on f.source = s.source order by s.o, f.replica, f.person`, args...)
 	if err != nil {
 		return nil, err
 	}

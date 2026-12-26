@@ -13,6 +13,7 @@ import (
 )
 
 func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*testCampaign)
@@ -145,6 +146,21 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "passed its check no document_cap"},
+		{"a matching recall-part proof whose check failed without an input refusal", func(c *testCampaign) {
+			path := argAfter(c.start, "-recall-dry-run")
+			proof, _, err := readStepFile[campaignCheckProof](path, "dry-run check", "a dry-run-check.json", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			proof.RecallOnly, proof.Failure = true, "has no result: the check exited 2"
+			b, err := json.Marshal(proof)
+			if err == nil {
+				err = os.WriteFile(path, b, 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, "-recall-dry-run"},
 		{"the filter count bound and cap of no kind, as the old check took them", func(c *testCampaign) {
 			for _, name := range []string{"document_t", "document_cap", "comment_t", "comment_cap"} {
 				i := slices.Index(c.start, name+"=api."+name)
@@ -223,6 +239,7 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 }
 
 func TestCampaignScheduledWindowHoldsTheBusiestMinuteEighth(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		busiest int
 		window  time.Duration
@@ -235,6 +252,7 @@ func TestCampaignScheduledWindowHoldsTheBusiestMinuteEighth(t *testing.T) {
 }
 
 func TestCampaignRehearsalRunsWithNoScheduleAndSaysSo(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	why := "the head carries no pass indexes yet"
 	tc.start = append(dropFlags(testDryRunStart(tc.start), "-schedule", "-schedule-full-count"), "-rehearsal", why)
@@ -271,6 +289,7 @@ func TestCampaignRehearsalRunsWithNoScheduleAndSaysSo(t *testing.T) {
 }
 
 func TestCampaignPlansStepFourAtItsOwnSessionCount(t *testing.T) {
+	t.Parallel()
 	table := testShapeTable()
 	large := testTableShapeAt(table, 1)
 	large["scope"], large["restarts"] = tableScopeRerank, []any{"restart:DISPATCH_MEANING_PREWARM_SCOPE=graphs"}
@@ -291,6 +310,7 @@ func TestCampaignPlansStepFourAtItsOwnSessionCount(t *testing.T) {
 }
 
 func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
+	t.Parallel()
 	table := testShapeTable()
 	prod, n4, inrow, small := testTableShapeAt(table, 0), testTableShapeAt(table, 3), testTableShapeAt(table, 4), testTableShapeAt(table, 6)
 	prod["read_limit_iops"], prod["read_limit_mibps"] = 31920, 654.7

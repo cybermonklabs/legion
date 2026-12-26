@@ -225,7 +225,7 @@ func TestAPrivateLensVerdictIsReplacedInItsNodeAndItsTuple(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, ids, err := scrubPrivateData(ctx, database, nil, 13)
+	_, ids, err := scrubPrivateData(ctx, database, nil, 13, nil)
 	if err != nil {
 		t.Fatalf("scrubPrivateData: %v", err)
 	}

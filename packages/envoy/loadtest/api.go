@@ -20,9 +20,10 @@ import (
 )
 
 type api struct {
-	base   string
-	token  string
-	client *http.Client
+	base        string
+	token       string
+	client      *http.Client
+	conditional conditionalReads
 }
 
 const (
@@ -52,6 +53,9 @@ type callResult struct {
 	replayed          bool
 	attachment        bool
 	start, wrote, end int64
+	process           string
+	received          int64
+	transportAttempts int64
 	connWait          time.Duration
 	conn              connInfo
 	err               error
@@ -223,6 +227,7 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 
 type sendOptions struct {
 	ifNoneMatch string
+	userAgent   string
 	anonymous   bool
 	credential  *callerCredential
 }
@@ -232,12 +237,15 @@ func (a *api) callMix(ctx context.Context, method, path string, w who, body any,
 }
 
 func (a *api) send(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string, opts sendOptions) callResult {
+	res := callResult{start: time.Now().UnixNano()}
 	var getConn, gotConn, wrote atomic.Int64
+	var transportAttempts atomic.Int64
 	var connectErr atomic.Pointer[error]
 	var conn atomic.Pointer[connInfo]
 	trace := &httptrace.ClientTrace{
 		GetConn: func(string) { getConn.Store(time.Now().UnixNano()) },
 		GotConn: func(info httptrace.GotConnInfo) {
+			transportAttempts.Add(1)
 			gotConn.Store(time.Now().UnixNano())
 			conn.Store(&connInfo{got: true, reused: info.Reused, wasIdle: info.WasIdle, idleTime: info.IdleTime})
 		},
@@ -258,9 +266,17 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 	}
 	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), method, a.base+path, rdr)
 	if err != nil {
-		return callResult{err: err}
+		res.end, res.err = time.Now().UnixNano(), err
+		return res
 	}
 	req.Header.Set("Accept", "application/json")
+	routeCostTagReferences(req)
+	if opts.ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", opts.ifNoneMatch)
+	}
+	if opts.userAgent != "" {
+		req.Header.Set("User-Agent", opts.userAgent)
+	}
 	if payload != nil && contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -268,25 +284,29 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 	case opts.anonymous:
 	case w.person != "":
 		if err := setPerson(ctx, req.Header, a.base, w.person, isWrite(method)); err != nil {
-			return callResult{err: err}
+			res.end, res.err = time.Now().UnixNano(), err
+			return res
 		}
 	case opts.credential != nil:
 		if err := opts.credential.present(req.Header, method, a.base+path); err != nil {
-			return callResult{err: err}
+			res.end, res.err = time.Now().UnixNano(), err
+			return res
 		}
 	default:
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
-	if opts.ifNoneMatch != "" {
-		req.Header.Set("If-None-Match", opts.ifNoneMatch)
-	}
 	if key != "" {
 		req.Header.Set(contracts.IdempotencyKeyHeader, key)
 	}
-	res := callResult{start: time.Now().UnixNano()}
+	res.start = time.Now().UnixNano()
 	resp, err := a.client.Do(req)
 	if err == nil {
 		res.status = resp.StatusCode
+		if processes := resp.Header.Values("X-Dispatch-Process"); len(processes) == 1 &&
+			processes[0] != "" && !strings.ContainsFunc(processes[0], func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+			res.process = processes[0]
+		}
+		res.received = time.Now().UnixNano()
 		res.etag = resp.Header.Get("ETag")
 		res.replayed = resp.Header.Get(contracts.IdempotencyReplayedHeader) == "?1"
 		res.attachment = isAttachment(resp.Header.Get("Content-Disposition"))
@@ -296,6 +316,7 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 	res.end = time.Now().UnixNano()
 	res.err = err
 	res.wrote = wrote.Load()
+	res.transportAttempts = transportAttempts.Load()
 	if got := conn.Load(); got != nil {
 		res.conn = *got
 	}

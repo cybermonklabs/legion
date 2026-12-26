@@ -11,6 +11,7 @@ import (
 )
 
 func TestCampaignStopsWithTheReasonWhenEveryShapeAndBothLaddersFail(t *testing.T) {
+	t.Parallel()
 	fail := []string{"fail"}
 	outcomes := map[string][]string{"shared-96/ladder": fail, "alone-64/ladder": fail, "alone-96/ladder": fail}
 	for _, name := range []string{"prod-32", "large-48", "shared-64", "alone-32", "n4-48", "n4-48-inrow", "ep-32-cache"} {
@@ -49,6 +50,7 @@ func TestCampaignStopsWithTheReasonWhenEveryShapeAndBothLaddersFail(t *testing.T
 }
 
 func TestCampaignRecordsAFailedJobRunsItAgainAndStopsItsShapeAfterTwo(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"large-48/first": {"job-fails"}, "large-48/rerun": {"job-fails"}})
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -74,6 +76,7 @@ func TestCampaignRecordsAFailedJobRunsItAgainAndStopsItsShapeAfterTwo(t *testing
 }
 
 func TestCampaignRunsAShapeVoidForAServersCPUAgainOnTheLargerFleetInAWaveOfItsPlaces(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"large-48/first": {"void-cpu"}})
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -98,6 +101,7 @@ func TestCampaignRunsAShapeVoidForAServersCPUAgainOnTheLargerFleetInAWaveOfItsPl
 }
 
 func TestCampaignGivesARunTheLargestStoreTheRoomHolds(t *testing.T) {
+	t.Parallel()
 	const gib = 1 << 30
 	run := func(name string, state string, store *campaignRunStore) *campaignJob {
 		return &campaignJob{Name: name, Role: campaignRoleShape, Shape: "prod-32", Kind: shapeKindFirst, State: state, Store: store,
@@ -149,6 +153,7 @@ func TestCampaignGivesARunTheLargestStoreTheRoomHolds(t *testing.T) {
 }
 
 func TestCampaignStartsASecondRunWhileOtherRunsAreUnderWay(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{tableCopyAPrime: {"slow"}, "ep-32-cache/first": {"slow"}})
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -166,6 +171,7 @@ func TestCampaignStartsASecondRunWhileOtherRunsAreUnderWay(t *testing.T) {
 }
 
 func TestCampaignKeepsTheVerdictOfARunWhoseJobEndedAfterItsMeasuredStep(t *testing.T) {
+	t.Parallel()
 	ended := []string{"ends-after-measured"}
 	tc := newTestCampaign(t, map[string][]string{"prod-32/first": {"last-ends-after-measured"}, "alone-32/first": ended, "alone-32/second": ended})
 	err := tc.run(tc.start...)
@@ -212,10 +218,23 @@ func TestCampaignKeepsTheVerdictOfARunWhoseJobEndedAfterItsMeasuredStep(t *testi
 }
 
 func TestCampaignDryRunMeasuresTheHubStoresGrowth(t *testing.T) {
+	t.Parallel()
 	dry := func(outcomes map[string][]string) (*testCampaign, error) {
 		tc := newTestCampaign(t, outcomes)
 		tc.start = append(testDryRunStart(tc.start), "-cold-read-rate", "7.5e8")
-		return tc, tc.run(tc.start...)
+		kube := &hookedCampaignCluster{fakeCampaignCluster: tc.cluster, fetched: func(name, dir string) {
+			if j := tc.cluster.jobs[name]; j.role != campaignRoleShape || j.outcome == "no-growth" {
+				return
+			}
+			hub := testHubStreams(testHubGrowth)
+			hub["streams"] = append(hub["streams"].([]any),
+				map[string]any{"stream": "recent-events", "replicas": 3, "growth_bytes_per_hour": float64(testHubGrowth) / 4, "max_bytes": 6 << 30, "discard": "old"})
+			hub["sizing"] = map[string]any{"need_bytes": 1 << 40, "claim_bytes": 1280 << 30}
+			if err := writeIndentedJSON(filepath.Join(dir, campaignHubStoreFile), hub); err != nil {
+				t.Fatal(err)
+			}
+		}}
+		return tc, tc.runOn(kube, tc.tools, tc.start...)
 	}
 	tc, err := dry(nil)
 	if err != nil {
@@ -234,22 +253,27 @@ func TestCampaignDryRunMeasuresTheHubStoresGrowth(t *testing.T) {
 		}
 	}
 	posted, _, err := readStepFile[campaignHubFile](filepath.Join(tc.state, campaignHubGrowthFile), "hub growth", "a hub-growth.json", false)
-	if err != nil || len(posted.Streams) != 2 || *posted.Streams[1].GrowthBytesPerHour != testHubGrowth || posted.Streams[0].Discard != "new" {
+	if err != nil || len(posted.Streams) != 3 || *posted.Streams[1].GrowthBytesPerHour != testHubGrowth || posted.Streams[0].Discard != "new" ||
+		posted.Streams[2].Stream != "recent-events" || *posted.Streams[2].GrowthBytesPerHour != float64(testHubGrowth)/4 || posted.Streams[2].MaxBytes != 6<<30 || posted.Streams[2].Discard != "old" {
 		t.Errorf("the dry run posted %+v (%v), want each stream's growth, limit and discard", posted, err)
 	}
 	stores, _, err := readStepFile[struct {
 		Runs []struct {
 			Run      string `json:"run"`
 			HubClaim struct {
-				Basis string `json:"basis"`
+				Basis   string  `json:"basis"`
+				Bytes   float64 `json:"bytes"`
+				ClaimGi int     `json:"claim_gi"`
 			} `json:"hub_claim"`
 			Window string         `json:"step_4_window"`
 			Step4  *campaignStep4 `json:"step_4_plan"`
 		} `json:"runs"`
 		First []struct {
-			Shape string                `json:"shape"`
-			Least []campaignStreamBytes `json:"least"`
-			Full  []campaignStreamBytes `json:"full"`
+			Shape      string                `json:"shape"`
+			Least      []campaignStreamBytes `json:"least"`
+			LeastBytes float64               `json:"least_bytes"`
+			Full       []campaignStreamBytes `json:"full"`
+			FullBytes  float64               `json:"full_bytes"`
 		} `json:"first_runs"`
 		Room campaignRoom `json:"room"`
 	}](filepath.Join(tc.state, "dry-run-stores.json"), "stores", "the dry run's stores", false)
@@ -257,15 +281,71 @@ func TestCampaignDryRunMeasuresTheHubStoresGrowth(t *testing.T) {
 		t.Fatalf("the dry run posted the stores %+v (%v), want each of its %d runs, the 7 first runs and the room", stores, err, len(shapeJobs(st, 0)))
 	}
 	for _, r := range stores.Runs {
-		if j := jobOfName(st, r.Run); r.HubClaim.Basis != "every_byte_sent" || (j.Kind.firstSteps() && (r.Window != "9600s" || r.Step4 == nil || r.Step4.Rate != 7.5e8)) {
-			t.Errorf("the dry run posted its run %s's store as %+v, want every byte sent, and on a first run the 9,600 s step-4 window at 750,000,000 B/s", r.Run, r)
+		if j := jobOfName(st, r.Run); r.HubClaim.Basis != "every_byte_sent" || r.HubClaim.Bytes != 1<<40 || r.HubClaim.ClaimGi != 1280 ||
+			(j.Kind.firstSteps() && (r.Window != "9600s" || r.Step4 == nil || r.Step4.Rate != 7.5e8)) {
+			t.Errorf("the dry run posted its run %s's store as %+v, want every byte sent (1 TiB, a 1,280 GiB claim), and on a first run the 9,600 s step-4 window at 750,000,000 B/s", r.Run, r)
 		}
 	}
 	prod := stores.First[0]
-	least := []campaignStreamBytes{{Stream: "revisions", Bytes: 10 << 30}, {Stream: "events", Bytes: float64(testHubGrowth) * 16290 / 3600}}
-	full := []campaignStreamBytes{{Stream: "revisions", Bytes: 10 << 30}, {Stream: "events", Bytes: float64(testHubGrowth) * 19090 / 3600}}
-	if prod.Shape != "prod-32" || !slices.Equal(prod.Least, least) || !slices.Equal(prod.Full, full) {
-		t.Errorf("the dry run posted prod-32's first run's stores as %+v, want the least %v and the full %v", prod, least, full)
+	least := []campaignStreamBytes{{Stream: "revisions", Bytes: 10 << 30}, {Stream: "events", Bytes: float64(testHubGrowth) * 16290 / 3600}, {Stream: "recent-events", Bytes: 6 << 30}}
+	full := []campaignStreamBytes{{Stream: "revisions", Bytes: 10 << 30}, {Stream: "events", Bytes: float64(testHubGrowth) * 19090 / 3600}, {Stream: "recent-events", Bytes: 6 << 30}}
+	leastBytes, fullBytes := 106.5*testGiB, 10*testGiB+float64(testHubGrowth)*19090/3600+6*testGiB
+	if prod.Shape != "prod-32" || !slices.Equal(prod.Least, least) || !slices.Equal(prod.Full, full) ||
+		prod.LeastBytes != leastBytes || prod.FullBytes < fullBytes-1 || prod.FullBytes > fullBytes+1 {
+		t.Errorf("the dry run posted prod-32's first run's stores as %+v, want the least %v (%.0f bytes) and the full %v (%.0f bytes)",
+			prod, least, leastBytes, full, fullBytes)
+	}
+	counted := newTestCampaign(t, nil)
+	table := testShapeTable()
+	large := testTableShapeAt(table, 1)
+	large["scope"], large["restarts"] = tableScopeRerank, []any{"restart:DISPATCH_MEANING_PREWARM_SCOPE=graphs"}
+	counted.start = append(dropFlags(counted.start, "-hub-growth", "-table"), "-hub-growth", filepath.Join(tc.state, campaignHubGrowthFile),
+		"-cold-read-rate", "7.5e8", "-prewarm-probe-ms", "0.1", "-table", writeShapeTable(t, t.TempDir(), table))
+	if err := counted.run(counted.start...); err != nil {
+		t.Fatalf("the campaign using the dry run's measured growth ended with %v; it printed:\n%s", err, &counted.out)
+	}
+	countedState := counted.stateNow()
+	for _, want := range []struct {
+		shape string
+		full  float64
+		bytes float64
+	}{
+		{"prod-32", 9600, 10*testGiB + float64(testHubGrowth)*22290/3600 + 6*testGiB},
+		{"large-48", 3600, 106.5 * testGiB},
+	} {
+		j := jobOfState(countedState, want.shape, shapeKindFirst)
+		if j == nil || j.Store == nil {
+			t.Fatalf("the campaign recorded no first-run store for %s; it printed:\n%s", want.shape, &counted.out)
+		}
+		if s := j.Store; s.BeforeStep4S != 12690 || s.FullS != want.full || s.Step4S != want.full ||
+			s.Bytes < want.bytes-1 || s.Bytes > want.bytes+1 || s.FullBytes < want.bytes-1 || s.FullBytes > want.bytes+1 {
+			t.Errorf("%s's first run takes %+v, want 12,690 s before step 4 and its full %.0f s, %.0f bytes from measured growth, not the dry run's 1 TiB sent",
+				want.shape, s, want.full, want.bytes)
+		}
+		if want.shape == "large-48" && (j.Step4 == nil || j.Step4.StepOneSessions != 1 || j.Step4.Sessions != 3 || j.Step4.Rate != 2.25e9) {
+			t.Errorf("large-48's step 4 is %+v, want 3 sessions against step 1's 1 and the 750,000,000 B/s rate scaled to 2,250,000,000 B/s", j.Step4)
+		}
+	}
+	cache := jobOfState(countedState, "ep-32-cache", shapeKindFirst)
+	if cache == nil {
+		t.Fatalf("the campaign ran %v, want ep-32-cache's first run", shapeJobs(countedState, 0))
+	}
+	cacheArgs := counted.cluster.jobs[cache.Name].args
+	wantPrewarm := "stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank,DISPATCH_MEANING_PREWARM_SESSIONS=1,restart:DISPATCH_MEANING_PREWARM_SESSIONS=1,restart:DISPATCH_MEANING_PREWARM_SCOPE=graphs,DISPATCH_MEANING_PREWARM_SESSIONS=3"
+	production := checkArgs(cacheArgs, "--production-env")
+	if argAfter(cacheArgs, "--prewarm") != wantPrewarm || argAfter(cacheArgs, "--prewarm-past-60") != "stop" ||
+		!slices.Contains(production, "DISPATCH_MEANING_PREWARM_SCOPE=rerank") || !slices.Contains(production, "DISPATCH_MEANING_PREWARM_SESSIONS=1") ||
+		cache.Step4 == nil || cache.Step4.Step != "stop" || cache.Step4.StepOneSessions != 1 || cache.Step4.Sessions != 1 {
+		t.Errorf("ep-32-cache's first run takes %v and step 4 %+v, want step 1 in rerank with 1 session, then only stop-rerank (1), restart-rerank (1), restart-graphs (3), with the stop extended",
+			cacheArgs, cache.Step4)
+	}
+	var cacheScopes []string
+	var cacheSessions []int
+	for _, s := range cache.PrewarmSessions {
+		cacheScopes, cacheSessions = append(cacheScopes, s.Scope), append(cacheSessions, s.Sessions)
+	}
+	if !slices.Equal(cacheScopes, []string{tableScopeRerank, tableScopeRerank, "graphs"}) || !slices.Equal(cacheSessions, []int{1, 1, 3}) {
+		t.Errorf("ep-32-cache records the restart scopes %v and sessions %v, want rerank, rerank, graphs at 1, 1, 3 sessions", cacheScopes, cacheSessions)
 	}
 	tc, err = dry(map[string][]string{"alone-32/first": {"no-growth"}})
 	if err == nil || !strings.Contains(err.Error(), "measured no hub store growth by stream") || !strings.Contains(err.Error(), jobOfState(tc.stateNow(), "alone-32", shapeKindFirst).Name) {

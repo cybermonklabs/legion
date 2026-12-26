@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -871,6 +872,7 @@ func filterKeyedHeaders(headers http.Header) {
 			delete(headers, name)
 		}
 	}
+	headers.Del(docs.ProcessHeader)
 	hopheader.Remove(headers)
 }
 

@@ -79,7 +79,7 @@ func TestEachKeptFieldOfAWritersWordKeepsOnlyItsFixedSet(t *testing.T) {
 // TestEachKeptFieldOfAWritersWordKeepsOnlyItsFixedSet, so a kept field with neither test fails.
 func TestEachServerWrittenKeptFieldIsKeptByItsOwnRuleAlone(t *testing.T) {
 	t.Parallel()
-	writers := map[string]bool{"events.phase": true, "events.role": true, "events.mime": true,
+	writers := map[string]bool{"events.phase": true, "events.role": true, "events.roles": true, "events.mime": true,
 		"legion_current.role": true, "legion_observations.role": true, "graph_nodes.source": true, "workflow_nodes.role": true}
 	cases := map[string]string{
 		"events.kind":                "user",
@@ -92,6 +92,7 @@ func TestEachServerWrittenKeptFieldIsKeptByItsOwnRuleAlone(t *testing.T) {
 		"events.surface":             "cli",
 		"going_events.kind":          "comment",
 		"going_events.state":         "done",
+		"going_events.code":          "NO_MODEL_CONFIGURED",
 		"asks.kind":                  "declined",
 		"spec_check_results.verdict": "could_not_run",
 		"legion_current.kind":        "ask",

@@ -34,7 +34,7 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 			page = strings.Replace(page, countedCTE(t, page), withoutCountLabel(t, countedCTE(t, page), scope), 1)
 		}
 		return readStatementAnswer(t, ctx, database, page, withMeaningVectorChoiceWhere(t, ctx, database, parameters, meaning,
-			searchBM25StatementArguments(presentPageArguments(ctx, parameters, meaning), read)), nil)
+			searchBM25StatementArguments(presentPageArguments(ctx, parameters, meaning), read, true)), nil)
 	}
 	if labels != 0 {
 		t.Fatalf("the page statement whose count is a statement of its own tests the project label %d times, want none:\n%s", labels, page)
@@ -48,7 +48,7 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 	}
 	read.matched = &matched
 	return readStatementAnswer(t, ctx, database, page, withMeaningVectorChoiceWhere(t, ctx, database, parameters, meaning,
-		searchBM25StatementArguments(presentPageArguments(ctx, parameters, meaning), read)), nil)
+		searchBM25StatementArguments(presentPageArguments(ctx, parameters, meaning), read, true)), nil)
 }
 
 // If this test fails because it is brittle, delete it.

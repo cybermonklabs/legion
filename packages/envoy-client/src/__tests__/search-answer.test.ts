@@ -32,7 +32,6 @@ function degradedResponse(
 }
 
 describe("searchAnswer: degraded wording", () => {
-  // If this test fails because it is brittle, delete it.
   test("names the degraded reason in the text and carries it in details, with results", () => {
     const search = degradedResponse([hit], { took_ms: 9 });
     const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
@@ -73,7 +72,6 @@ describe("searchAnswer: degraded wording", () => {
     expect(details.degraded).toBe(SEARCH_DEGRADED_MEANING_PARTIAL);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a busy search's answer prints the keyword-only warning that released clients print", () => {
     const busy = "embedder_unavailable";
     const search = { ...fakeSearchResponse([hit], { took_ms: 9 }), degraded: busy };
@@ -86,7 +84,6 @@ describe("searchAnswer: degraded wording", () => {
     expect(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE).toBe(busy);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("labels keyword results at a cut after the meaning statement times out", () => {
     const cut = "2026-11-15T16:30:00Z";
     const { snippet: _snippet, ...leftOut } = hit;
@@ -109,7 +106,6 @@ describe("searchAnswer: degraded wording", () => {
     expect(details.degraded).toBe(SEARCH_DEGRADED_MEANING_TIMEOUT);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("names the degraded reason even when the fallback finds nothing", () => {
     const search = degradedResponse([]);
     const { text, details } = searchAnswer(
@@ -174,7 +170,6 @@ function searchText(result: SearchResult): string[] {
 }
 
 describe("searchAnswer: where an ask hit stands", () => {
-  // If this test fails because it is brittle, delete it.
   test("an answered ask with no option chosen names who answered, when, and none chosen", () => {
     const lines = searchText(
       askHit({
@@ -207,7 +202,6 @@ describe("searchAnswer: where an ask hit stands", () => {
     ]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("an answered ask lists its options and indents every later line of its text", () => {
     const lines = searchText(
       askHit({
@@ -232,7 +226,6 @@ describe("searchAnswer: where an ask hit stands", () => {
     ]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("an answered ask with an empty or null text reads none", () => {
     for (const text of ["", null]) {
       const lines = searchText(
@@ -251,7 +244,6 @@ describe("searchAnswer: where an ask hit stands", () => {
     }
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a resolved ask with no answer says so and names the actor as the tools do", () => {
     const lines = searchText(
       askHit({
@@ -276,7 +268,6 @@ describe("searchAnswer: where an ask hit stands", () => {
     ]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a resolved ask with a last answer shows the closing and then that answer", () => {
     const lines = searchText(
       askHit({
@@ -372,7 +363,6 @@ describe("searchAnswer: where an ask hit stands", () => {
 });
 
 describe("searchAnswer: a deleted post's hit", () => {
-  // If this test fails because it is brittle, delete it.
   test("prints the deleted line in place of the snippet, on an issue's hit and a document's", () => {
     const deleted = {
       deleted_at: "2026-10-02T00:00:00Z",
@@ -423,7 +413,6 @@ describe("searchAnswer: an edited post's hit", () => {
 });
 
 describe("searchAnswer: the id of the search's record", () => {
-  // If this test fails because it is brittle, delete it.
   test("an answer that carries search_id reads as one without it", () => {
     const without = fakeSearchResponse([hit], { took_ms: 9 });
     const carrying: SearchResponse & { readonly search_id: string } = {
@@ -440,7 +429,6 @@ describe("searchAnswer: the id of the search's record", () => {
 describe("searchAnswer: a count that stopped at its cap", () => {
   const page = { total: 1000, reachable: 300, limit: 20, offset: 0, took_ms: 9 } as const;
 
-  // If this test fails because it is brittle, delete it.
   test("shows the count as 1000+ and carries total_capped in the details", () => {
     const search: SearchResponse = { ...fakeSearchResponse([hit], page), total_capped: true };
     const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
@@ -468,8 +456,57 @@ describe("searchAnswer: a count that stopped at its cap", () => {
   });
 });
 
+describe("searchAnswer: an answer whose reachable rows outnumber its total", () => {
+  const issueHit: SearchResult = {
+    kind: "issue",
+    owner: { kind: "issue", key: "LEGION-3", title: "Pelican roster", status: "triage" },
+    id: "LEGION-3",
+    snippet: "The <mark>zygquxflux</mark> rollout schedule",
+    rank: 0.6,
+    href: "/issues/LEGION-3",
+  };
+  const planHit: SearchResult = {
+    kind: "document",
+    owner: { kind: "issue", key: "LEGION-3", title: "Pelican roster", status: "triage" },
+    id: "plan-3",
+    snippet: "The <mark>zygquxflux</mark> rollout schedule",
+    rank: 0.5,
+    href: "/issues/LEGION-3/rollout-plan",
+  };
+
+  test("a whole answer on one page reads as its rows, not as more than it matched", () => {
+    const search = fakeSearchResponse([issueHit, planHit], {
+      total: 1,
+      reachable: 2,
+      limit: 20,
+      offset: 0,
+      took_ms: 9,
+    });
+    const { text, details } = searchAnswer(search, "zygquxflux", undefined, "http://dispatch.test");
+
+    expect(text.split("\n")[0]).toBe('2 results for "zygquxflux" (9 ms)');
+    expect(text).not.toContain("of 1,");
+    expect(text).not.toContain("Next page");
+    expect(details).toMatchObject({ total: 1, reachable: 2 });
+  });
+
+  test("a first page of such an answer shows its place among the reachable rows", () => {
+    const search = fakeSearchResponse([issueHit], {
+      total: 1,
+      reachable: 2,
+      limit: 1,
+      offset: 0,
+      took_ms: 9,
+    });
+    const { text } = searchAnswer(search, "zygquxflux", undefined, "http://dispatch.test");
+
+    expect(text.split("\n")[0]).toBe('1 result for "zygquxflux" (showing 1-1 of 2, 9 ms)');
+    expect(text).toContain("Next page: offset 1.");
+    expect(text).not.toContain("can be paged to");
+  });
+});
+
 describe("searchAnswer: a broadened answer", () => {
-  // If this test fails because it is brittle, delete it.
   test("says no item met the operators, under the count, and carries broadened in the details", () => {
     const search: SearchResponse = {
       ...fakeSearchResponse([hit], { took_ms: 9 }),

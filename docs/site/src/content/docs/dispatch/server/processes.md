@@ -420,12 +420,14 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   the edit being admitted holds one for its short admission transaction, the edit whose turn it is holds its write transaction, and an edit that has just left holds one to write this process's count, which it does after it hands the turn on (`releaseConditionalEdit`).
   An edit that waits for its admission, or for its turn, holds none.
 
-- **Which process served a socket.**
-  Every answer to a `/ws/doc/{room}` request carries `X-Dispatch-Process: <host name>`: the pod's name in production.
-  That includes the `101` upgrade, the document service's own `404` and `503` answers, and every answer the api package writes before the upgrade: each refusal of a credential (`401`, `403`, `429`, `503`), the `404` of a room whose project the credential does not read, and the `400` answers to a room id or a query parameter that holds U+0000 or bytes that are not UTF-8.
-  A check that opens sockets through a load balancer reads it to record which process each socket reached.
+- **Which process answered a request.**
+  HTTP answers carry `X-Dispatch-Process: <host name>`: the pod's name in production.
+  The header identifies the responding process, not a committed write or receipt by an asynchronous downstream consumer.
+  A keyed replay keeps the current responding process, not the process that stored its original answer.
+  Document sockets retain it on the `101` upgrade and every refusal.
+  A check through a load balancer binds it to that specific request or socket and a verified pod-name-to-UID mapping.
   A host name the process cannot read, or one that holds bytes a header cannot carry, sends no header.
-  Before its readiness gate opens, a step-on process answers such a request with a `503` (`routes.RefuseWhileStarting`) that carries no such header.
+  Before its readiness gate opens, a step-on process also identifies itself on its `503` answer (`routes.RefuseWhileStarting`).
 
 The processes a question waits for are the members: the processes whose listener connection is named `dispatch-listener <process id>` in `pg_stat_activity`.
 Each process makes its id when it starts.
@@ -835,7 +837,7 @@ Beside the previous release, a page of this tree is admitted by that release's n
 For the owner lock refusal rows (`twobuild_owner_lock_test.go`) `build-dispatch-build.sh` also builds the protocol-0 release `legion-envoy-v30.20.2`, the first-rollout build, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9`: the tests require its dashboard publish and its registration to fail on a migrated database, and require this build's migration to refuse while that release still serves.
 The test ages the build's departure time, and its publish before it, past the hour after that release stops, then starts this build and requires a new boot of the protocol-0 release to be refused at publication.
 That tag is lightweight and can move, so the commit is the pin: the test fails a first-rollout build of another commit (`firstRolloutRelease` in `twobuild_harness_test.go`), and `packages/envoy/scripts/dispatch-build-prepare.sh` fails when the tag names another commit (`FIRST_ROLLOUT_COMMIT` of `dispatch-build-pins.txt`).
-The browser target `//packages/dispatch:e2e_cross_build_previous` runs the browser suite's `cross-build.multiprocess` beside the previous release, each build's page against the other build's server, and expects the document writable or read-only as the live registry's numbers admit it (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`, `pageWritable`).
+The browser target `//packages/dispatch:e2e_cross_build_previous_transport` runs each build's page against the other build's server and checks whether the live registry's schema numbers admit the document as writable or read-only (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`, `pageWritable`).
 
 Every healthy Dispatch-server launch records that instance's `/healthz` commit with the SHA-256 of its executable, read through `/proc/<pid>/exe` on Linux and checked against the launch input's file identity.
 Ordinary current-side servers carry the checkout's actual commit; the forward-repair registry control and the same-source control keep their deliberate empty stamps and are identified as controls.

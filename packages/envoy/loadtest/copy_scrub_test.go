@@ -925,7 +925,7 @@ func TestAnAuthorOnlyGoingRunIsReplacedWhateverItsProject(t *testing.T) {
 		}
 	}
 
-	if _, _, err := scrubPrivateData(ctx, database, nil, 17); err != nil {
+	if _, _, err := scrubPrivateData(ctx, database, nil, 17, nil); err != nil {
 		t.Fatalf("scrubPrivateData: %v", err)
 	}
 	for run, question := range questions {
@@ -1026,7 +1026,7 @@ func TestAPrivateUploadKeepsOnlyItsMediaType(t *testing.T) {
 		t.Fatalf("the upload has the events %v, want its artifact.created and its artifact.version", before)
 	}
 
-	if _, _, err := scrubPrivateData(ctx, database, nil, 19); err != nil {
+	if _, _, err := scrubPrivateData(ctx, database, nil, 19, nil); err != nil {
 		t.Fatalf("scrubPrivateData: %v", err)
 	}
 	if err := database.Pool.QueryRow(ctx, `select array(select v.mime from artifact_versions v where v.artifact_id = $1::uuid order by v.number)`, artifact).Scan(&stored); err != nil {
@@ -1215,7 +1215,7 @@ func TestAPrivateCustomRoleReadsAsOneWordWhereverTheCopyHoldsIt(t *testing.T) {
 		}
 	}
 
-	_, ids, err := scrubPrivateData(ctx, database, nil, 31)
+	_, ids, err := scrubPrivateData(ctx, database, nil, 31, nil)
 	if err != nil {
 		t.Fatalf("scrubPrivateData: %v", err)
 	}

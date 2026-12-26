@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,12 +56,24 @@ func (g *upkeepGiveWays) all() []pgmigrate.GaveWay {
 // (startupState.openStore), since storetest.Open takes no store option: a migration or a retired
 // index's drop the case runs through it then cancels a maintenance backend as a release does, and
 // GaveWays reads what that watch cancelled. RestartPostgres stays nil: a test shares its server.
+// The store's sessions start with max_parallel_maintenance_workers 0, so a case's own index builds
+// take no shared-memory segment: a parallel HNSW build takes one of nearly its maintenance_work_mem,
+// 64 MB by default, which a 64 MB /dev/shm that other processes also use refuses, and on
+// dispatch_posix_dsm_test's server only the rebuild case o provokes may meet that refusal.
 func upkeepHarness(t *testing.T, processes int) upkeeptest.Harness {
 	t.Helper()
 	database := storetest.Open(t)
 	dsn := database.Pool.Config().ConnString()
+	fixtures, err := url.Parse(dsn)
+	if err != nil {
+		// url.Parse's error can quote the URL's password.
+		t.Fatal("the test database's URL does not parse")
+	}
+	settings := fixtures.Query()
+	settings.Set("max_parallel_maintenance_workers", "0")
+	fixtures.RawQuery = settings.Encode()
 	gave := &upkeepGiveWays{}
-	db, err := store.Open(context.Background(), dsn, store.WithGiveWay(pgmigrate.GiveWay{Namespace: indexupkeep.KeyNamespace, Key: 0,
+	db, err := store.Open(context.Background(), fixtures.String(), store.WithGiveWay(pgmigrate.GiveWay{Namespace: indexupkeep.KeyNamespace, Key: 0,
 		ApplicationPrefix: store.MaintenanceApplicationPrefix, Gave: gave.add}))
 	if err != nil {
 		t.Fatalf("open the upkeep harness's store with the give-way: %v", err)

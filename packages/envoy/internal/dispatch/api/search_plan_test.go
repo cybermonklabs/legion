@@ -109,7 +109,7 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 			if len(answer) < 4 {
 				t.Fatalf("ExplainSearch binds %d arguments, fewer than the BM25 read's answer alone", len(plan.Arguments))
 			}
-			if ids, _ := answer[len(answer)-2].([]string); len(ids) == 0 {
+			if ids, _ := answer[len(answer)-3].([]string); len(ids) == 0 {
 				t.Fatalf("the BM25 read found no candidate for %q, so no read's answer is compared", words)
 			}
 			if record := oneSearchRecord(t, database, "id = $1::uuid", id); plan.Shape != record.Shape {

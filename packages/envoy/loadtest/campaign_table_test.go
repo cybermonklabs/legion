@@ -6,6 +6,7 @@ import (
 )
 
 func TestShapeTableReadsEachShapeAndEachCasesLadder(t *testing.T) {
+	t.Parallel()
 	table, err := readShapeTable(writeShapeTable(t, t.TempDir(), testShapeTable()))
 	if err != nil {
 		t.Fatal(err)
@@ -42,6 +43,7 @@ func TestShapeTableReadsEachShapeAndEachCasesLadder(t *testing.T) {
 }
 
 func TestShapeTableRefusesAMissingFieldOrAnUnknownValueByName(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(map[string]any)

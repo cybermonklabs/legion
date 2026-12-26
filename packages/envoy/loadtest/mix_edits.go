@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -16,6 +17,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -26,8 +29,9 @@ const (
 )
 
 type mixEditBody struct {
-	Ops     []replayEditOp `json:"ops"`
-	Summary string         `json:"summary,omitempty"`
+	Ops            []replayEditOp `json:"ops"`
+	Summary        string         `json:"summary,omitempty"`
+	source, target string
 }
 
 type mixEditStep struct {
@@ -35,9 +39,8 @@ type mixEditStep struct {
 }
 
 type mixEditWalk struct {
-	setup    *mixEditBody
+	texts    []string
 	steps    []mixEditStep
-	spare    *mixEditWalk
 	fallback bool
 	depth    int
 	back     bool
@@ -58,8 +61,8 @@ func (w *mixEditWalk) next() (body mixEditBody, down bool) {
 
 func (w *mixEditWalk) answered(down, landed bool) {
 	switch {
-	case !landed && w.spare != nil && (down && w.depth == 0 || !down && w.depth == len(w.steps)):
-		*w = *w.spare
+	case !landed && !w.fallback:
+		w.fallback = true
 	case !landed:
 		w.back = !down
 	case down:
@@ -83,7 +86,7 @@ func (v mixEditVersion) summaryOf() string {
 	return v.summary
 }
 
-func planEditWalk(newestFirst []mixEditVersion, tag string) *mixEditWalk {
+func planEditWalk(newestFirst []mixEditVersion) *mixEditWalk {
 	var vs []mixEditVersion
 	for _, v := range newestFirst {
 		if len(vs) > 0 && vs[len(vs)-1].text == v.text {
@@ -103,52 +106,43 @@ func planEditWalk(newestFirst []mixEditVersion, tag string) *mixEditWalk {
 			break
 		}
 		w.steps = append(w.steps, mixEditStep{
-			undo: mixEditBody{Ops: undo, Summary: older.summaryOf()},
-			redo: mixEditBody{Ops: redo, Summary: newer.summaryOf()},
+			undo: mixEditBody{Ops: undo, Summary: older.summaryOf(), source: newer.text, target: older.text},
+			redo: mixEditBody{Ops: redo, Summary: newer.summaryOf(), source: older.text, target: newer.text},
 		})
 	}
-	spare := fallbackEditWalk(vs, tag)
 	if len(w.steps) == 0 {
-		return spare
+		return fallbackEditWalk(vs)
 	}
-	w.spare = spare
+	for _, v := range vs[:len(w.steps)+1] {
+		w.texts = append(w.texts, v.text)
+	}
 	return w
 }
 
-func fallbackEditWalk(vs []mixEditVersion, tag string) *mixEditWalk {
+func fallbackEditWalk(vs []mixEditVersion) *mixEditWalk {
 	if len(vs) < 2 {
 		return nil
 	}
-	return copyEditWalk(vs[1], vs[0], fmt.Sprintf("%sv%d", tag, vs[0].number))
-}
-
-func copyEditWalk(older, newer mixEditVersion, id string) *mixEditWalk {
+	older, newer := vs[1], vs[0]
 	removed, added := changedChunks(older.text, newer.text)
-	was, now := copyBlock(removed, id), copyBlock(added, id)
-	if was == "" && now == "" {
+	if len(removed) == 0 && len(added) == 0 {
 		return nil
 	}
-	turn := func(from, to, summary string) mixEditBody {
-		var ops []replayEditOp
-		if from != "" {
-			ops = append(ops, replayEditOp{Op: "delete", Block: id})
+	return &mixEditWalk{fallback: true, texts: []string{newer.text, older.text}, steps: []mixEditStep{{
+		undo: mixEditBody{Summary: older.summaryOf(), source: newer.text, target: older.text},
+		redo: mixEditBody{Summary: newer.summaryOf(), source: older.text, target: newer.text},
+	}}}
+}
+
+func (w *mixEditWalk) align(text string) bool {
+	for depth, source := range w.texts {
+		if strings.TrimRight(text, "\n") == strings.TrimRight(source, "\n") {
+			w.depth = depth
+			w.back = true
+			return true
 		}
-		if to != "" {
-			ops = append(ops, replayEditOp{Op: "insert", After: "end", Markdown: to})
-		}
-		return mixEditBody{Ops: ops, Summary: summary}
 	}
-	w := &mixEditWalk{fallback: true}
-	if was == "" {
-		w.steps = []mixEditStep{{undo: turn("", now, newer.summaryOf()), redo: turn(now, "", older.summaryOf())}}
-		return w
-	}
-	if now != "" {
-		setup := turn("", now, "")
-		w.setup = &setup
-	}
-	w.steps = []mixEditStep{{undo: turn(now, was, older.summaryOf()), redo: turn(was, now, newer.summaryOf())}}
-	return w
+	return false
 }
 
 func changedChunks(older, newer string) (removed, added []string) {
@@ -162,29 +156,6 @@ func changedChunks(older, newer string) (removed, added []string) {
 		added = append(added, chunkTexts(run.added)...)
 	}
 	return removed, added
-}
-
-var (
-	typedBlockIDShort  = regexp.MustCompile(`(?m)^([ \t]*:{3,}[A-Za-z][\w-]*\{#)([^\s}]+)`)
-	typedBlockIDQuoted = regexp.MustCompile(`(?m)^([ \t]*:{3,}[A-Za-z][\w-]*\{[^}\n]*\bid=")([^"]*)`)
-)
-
-func copyBlock(chunks []string, id string) string {
-	if len(chunks) == 0 {
-		return ""
-	}
-	body := strings.Join(chunks, "\n\n")
-	body = typedBlockIDShort.ReplaceAllString(body, "${1}${2}-"+id)
-	body = typedBlockIDQuoted.ReplaceAllString(body, "${1}${2}-"+id)
-	fence := 3
-	for _, line := range strings.Split(body, "\n") {
-		trimmed := strings.TrimLeft(line, " \t")
-		if n := len(trimmed) - len(strings.TrimLeft(trimmed, ":")); n >= fence {
-			fence = n + 1
-		}
-	}
-	colons := strings.Repeat(":", fence)
-	return colons + "callout{#" + id + "}\n" + body + "\n" + colons
 }
 
 func mdChunkTexts(text string) ([]string, bool) {
@@ -464,8 +435,6 @@ type mixEditCounts struct {
 	Walked            int64 `json:"walked"`
 	WalkedOps         int64 `json:"walked_ops"`
 	Fallback          int64 `json:"fallback"`
-	SetUps            int64 `json:"set_ups"`
-	SetUpsFailed      int64 `json:"set_ups_failed"`
 	Refused           int64 `json:"refused"`
 	NotLanded         int64 `json:"not_landed"`
 	Unread            int64 `json:"unread"`
@@ -482,15 +451,17 @@ type mixEditSlot struct {
 }
 
 type mixEditWalks struct {
-	pgURL string
-	open  sync.Mutex
-	pool  *pgxpool.Pool
-	form  versions.Form
+	pgURL          string
+	open           sync.Mutex
+	pool           *pgxpool.Pool
+	form           versions.Form
+	database       *store.Store
+	documentsStore *docs.PgVersioned
 
 	mu    sync.Mutex
 	slots map[string]*mixEditSlot
 
-	walked, walkedOps, fallback, setUps, setUpsFailed, refused, notLanded, unread, unchanged, documents, fallbackDocuments atomic.Int64
+	walked, walkedOps, fallback, refused, notLanded, unread, unchanged, documents, fallbackDocuments atomic.Int64
 }
 
 func newMixEditWalks(pgURL string) *mixEditWalks {
@@ -517,7 +488,13 @@ func (ws *mixEditWalks) connect(ctx context.Context) error {
 		pool.Close()
 		return fmt.Errorf("the edits' versions: %w", err)
 	}
-	ws.pool, ws.form = pool, form
+	if _, err := pool.Exec(ctx, mixEditSourcesDDL); err != nil {
+		pool.Close()
+		return fmt.Errorf("the edits' source history: %w", err)
+	}
+	database := &store.Store{Pool: store.NewPool(pool)}
+	ws.pool, ws.form, ws.database = pool, form, database
+	ws.documentsStore = docs.NewPgVersioned(database)
 	return nil
 }
 
@@ -527,8 +504,8 @@ func (ws *mixEditWalks) close() {
 	}
 	ws.open.Lock()
 	defer ws.open.Unlock()
-	if ws.pool != nil {
-		ws.pool.Close()
+	if ws.database != nil {
+		ws.database.Pool.Close()
 	}
 }
 
@@ -545,7 +522,20 @@ func (ws *mixEditWalks) hold(ctx context.Context, id string) *mixEditSlot {
 		vs, deletes, err := ws.read(ctx, id)
 		slot.read, slot.deletes = err == nil, deletes
 		if slot.read && len(vs) > 0 {
-			slot.walk = planEditWalk(vs, "lt"+mixEditTag(id))
+			slot.walk = planEditWalk(vs)
+			if slot.walk != nil {
+				var newest *string
+				err := ws.pool.QueryRow(ctx, `select `+ws.form.TextOf("v")+`
+					from public.artifact_versions v where v.artifact_id = $1::uuid
+					order by v.number desc limit 1`, id).Scan(&newest)
+				if err != nil {
+					slot.read = false
+					return slot
+				}
+				if newest != nil {
+					slot.walk.align(*newest)
+				}
+			}
 			ws.documents.Add(1)
 			if slot.walk != nil && slot.walk.fallback {
 				ws.fallbackDocuments.Add(1)
@@ -564,6 +554,9 @@ func (ws *mixEditWalks) read(ctx context.Context, id string) ([]mixEditVersion, 
 	if err := ws.connect(ctx); err != nil {
 		return nil, 0, err
 	}
+	if err := ws.prepare(ctx, []string{id}); err != nil {
+		return nil, 0, err
+	}
 	vs, err := readEditVersions(ctx, ws.pool, ws.form, id)
 	if err != nil {
 		return nil, 0, err
@@ -578,7 +571,8 @@ type editQuerier interface {
 
 func readEditVersions(ctx context.Context, q editQuerier, form versions.Form, id string) ([]mixEditVersion, error) {
 	rows, err := q.Query(ctx, `select v.number, `+form.TextOf("v")+`, v.named, coalesce(v.summary, '')
-		from public.artifact_versions v where v.artifact_id = $1::uuid and `+form.IsDocument("v")+`
+		from public.artifact_versions v join public.loadtest_mix_edit_sources s on s.artifact_id = v.artifact_id
+		where v.artifact_id = $1::uuid and v.number <= s.source_number and `+form.IsDocument("v")+`
 		order by v.number desc limit $2`, id, mixEditDepth+1)
 	if err != nil {
 		return nil, err
@@ -600,8 +594,8 @@ func (ws *mixEditWalks) counts() mixEditCounts {
 	if ws == nil {
 		return mixEditCounts{}
 	}
-	return mixEditCounts{Walked: ws.walked.Load(), WalkedOps: ws.walkedOps.Load(), Fallback: ws.fallback.Load(), SetUps: ws.setUps.Load(),
-		SetUpsFailed: ws.setUpsFailed.Load(), Refused: ws.refused.Load(), NotLanded: ws.notLanded.Load(), Unread: ws.unread.Load(),
+	return mixEditCounts{Walked: ws.walked.Load(), WalkedOps: ws.walkedOps.Load(), Fallback: ws.fallback.Load(),
+		Refused: ws.refused.Load(), NotLanded: ws.notLanded.Load(), Unread: ws.unread.Load(),
 		Unchanged: ws.unchanged.Load(), Documents: ws.documents.Load(), FallbackDocuments: ws.fallbackDocuments.Load()}
 }
 
@@ -644,19 +638,19 @@ func (e *mixEdit) write(ctx context.Context, call func(body any) callResult) (ca
 		return call(e.request(slot, mixEditBody{Ops: []replayEditOp{{Op: "replace", Find: e.marker + " " + mixEditTag(e.marker), With: &with}}})), true
 	}
 	walk := slot.walk
-	switch {
-	case walk == nil:
+	if walk == nil {
 		ws.unchanged.Add(1)
 		return callResult{}, false
-	case walk.setup != nil:
-		ws.setUps.Add(1)
-		if !call(e.request(slot, *walk.setup)).ok() {
-			ws.setUpsFailed.Add(1)
-			return callResult{}, false
-		}
-		walk.setup = nil
 	}
 	body, down := walk.next()
+	if walk.fallback {
+		ops, err := ws.fallbackOps(ctx, e.id, body.source, body.target)
+		if err != nil {
+			ws.unread.Add(1)
+			return callResult{err: err}, false
+		}
+		body.Ops = ops
+	}
 	res := call(e.request(slot, body))
 	landed := res.ok()
 	switch {
@@ -670,4 +664,130 @@ func (e *mixEdit) write(ctx context.Context, call func(body any) callResult) (ca
 	}
 	walk.answered(down, landed)
 	return res, true
+}
+
+const mixEditSourcesDDL = `create table if not exists public.loadtest_mix_edit_sources (
+	artifact_id uuid primary key,
+	source_number integer not null check (source_number > 0)
+)`
+
+func (ws *mixEditWalks) prepare(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := ws.connect(ctx); err != nil {
+		return err
+	}
+	_, err := ws.pool.Exec(ctx, `insert into public.loadtest_mix_edit_sources (artifact_id, source_number)
+		select v.artifact_id, max(v.number) from public.artifact_versions v
+		where v.artifact_id = any($1::uuid[]) and `+ws.form.IsDocument("v")+`
+		group by v.artifact_id on conflict (artifact_id) do nothing`, ids)
+	if err != nil {
+		return fmt.Errorf("record the edits' source history: %w", err)
+	}
+	return nil
+}
+
+type mixEditBlock struct {
+	id, markdown string
+}
+
+func editBlocks(tree *pmdoc.Node) ([]mixEditBlock, error) {
+	text, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]pmdoc.BlockOffset, len(offsets))
+	for _, offset := range offsets {
+		byID[offset.ID] = offset
+	}
+	blocks := make([]mixEditBlock, 0, len(tree.Children))
+	for _, child := range tree.Children {
+		offset, ok := byID[child.ID()]
+		if !ok {
+			if strings.TrimSpace(text) == "" {
+				continue
+			}
+			return nil, fmt.Errorf("the document's block %q has no stored range", child.ID())
+		}
+		blocks = append(blocks, mixEditBlock{id: child.ID(), markdown: strings.TrimRight(text[offset.From:offset.To], "\n")})
+	}
+	return blocks, nil
+}
+
+func (ws *mixEditWalks) fallbackOps(ctx context.Context, id, source, target string) ([]replayEditOp, error) {
+	loaded, err := ws.documentsStore.LoadDocument(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if loaded.Doc == nil {
+		return nil, errors.New("the edit's document has no stored tree")
+	}
+	live, err := pmdoc.ReadUnshared(loaded.Doc.GetXmlFragment("prosemirror"))
+	if err != nil {
+		return nil, err
+	}
+	before, err := editBlocks(live.Node())
+	if err != nil {
+		return nil, err
+	}
+	tree, err := pmdoc.ParseRendering(target)
+	if err != nil {
+		return nil, err
+	}
+	after, err := editBlocks(tree)
+	if err != nil {
+		return nil, err
+	}
+	sourceTree, err := pmdoc.ParseRendering(source)
+	if err != nil {
+		return nil, err
+	}
+	recorded, err := editBlocks(sourceTree)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.EqualFunc(before, recorded, func(live, original mixEditBlock) bool { return live.markdown == original.markdown }) {
+		return nil, errors.New("the edit's stored blocks no longer hold its source version")
+	}
+	was := make([]string, len(before))
+	for i, block := range before {
+		was[i] = block.markdown
+	}
+	now := make([]string, len(after))
+	for i, block := range after {
+		now[i] = block.markdown
+	}
+	encoded := chunkLines(was)
+	diff, _ := dispatchtext.UnifiedDiffCut(encoded, chunkLines(now), math.MaxInt)
+	runs, ok := diffRuns(strings.Split(encoded, "\n"), diff)
+	if !ok {
+		return nil, errors.New("the edit's source transition changes no stored block")
+	}
+	var ops []replayEditOp
+	for _, run := range runs {
+		for i := range run.removed {
+			block := before[run.at+i]
+			if block.id == "" {
+				return nil, errors.New("the edit's changed block has no stored identity")
+			}
+			ops = append(ops, replayEditOp{Op: "delete", Block: block.id})
+		}
+	}
+	for _, run := range slices.Backward(runs) {
+		if len(run.added) == 0 {
+			continue
+		}
+		op := replayEditOp{Op: "insert", Markdown: strings.Join(chunkTexts(run.added), "\n\n")}
+		switch {
+		case run.at+len(run.removed) < len(before):
+			op.Before = "block:" + before[run.at+len(run.removed)].id
+		case run.at > 0:
+			op.After = "block:" + before[run.at-1].id
+		default:
+			op.After = "end"
+		}
+		ops = append(ops, op)
+	}
+	return ops, nil
 }

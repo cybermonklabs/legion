@@ -147,6 +147,8 @@ type campaignConfig struct {
 	Repo                string            `json:"repo"`
 	Floors              string            `json:"floors"`
 	RecallCommand       string            `json:"recall_command,omitempty"`
+	RecallLauncher      bool              `json:"recall_launcher,omitempty"`
+	RecallEvidenceGiB   int64             `json:"recall_evidence_gib,omitempty"`
 	RecallInputs        []string          `json:"recall_inputs,omitempty"`
 	RecallSource        string            `json:"recall_source,omitempty"`
 	RecallCommit        string            `json:"recall_commit,omitempty"`
@@ -871,6 +873,7 @@ type campaignRecallAttempt struct {
 	Instance string           `json:"instance"`
 	Job      string           `json:"job"`
 	Deadline campaignDuration `json:"deadline"`
+	Claim    string           `json:"claim,omitempty"`
 	Fix      string           `json:"fix,omitempty"`
 	Version  string           `json:"version"`
 	Failure  string           `json:"failure,omitempty"`
@@ -878,18 +881,19 @@ type campaignRecallAttempt struct {
 }
 
 type campaignRecallVersion struct {
-	Hash      string            `json:"hash"`
-	Files     map[string]string `json:"files"`
-	Commit    string            `json:"commit"`
-	Fix       string            `json:"fix,omitempty"`
-	Command   string            `json:"command,omitempty"`
-	Inputs    []string          `json:"inputs,omitempty"`
-	Time      campaignDuration  `json:"time"`
-	Values    map[string]string `json:"values,omitempty"`
-	Constants map[string]string `json:"constants,omitempty"`
-	Unproven  []string          `json:"unproven,omitempty"`
-	DryRun    string            `json:"dry_run,omitempty"`
-	Failed    string            `json:"failed,omitempty"`
+	Hash           string            `json:"hash"`
+	Files          map[string]string `json:"files"`
+	Commit         string            `json:"commit"`
+	Fix            string            `json:"fix,omitempty"`
+	Command        string            `json:"command,omitempty"`
+	ContentVersion string            `json:"content_version,omitempty"`
+	Inputs         []string          `json:"inputs,omitempty"`
+	Time           campaignDuration  `json:"time"`
+	Values         map[string]string `json:"values,omitempty"`
+	Constants      map[string]string `json:"constants,omitempty"`
+	Unproven       []string          `json:"unproven,omitempty"`
+	DryRun         string            `json:"dry_run,omitempty"`
+	Failed         string            `json:"failed,omitempty"`
 }
 
 type campaignStepMemory struct {
@@ -900,39 +904,40 @@ type campaignStepMemory struct {
 }
 
 type campaignJob struct {
-	Name            string                    `json:"name"`
-	Role            string                    `json:"role"`
-	Dump            int                       `json:"dump"`
-	Copy            string                    `json:"copy,omitempty"`
-	Wave            int                       `json:"wave,omitempty"`
-	Shape           string                    `json:"shape,omitempty"`
-	Case            shapeCase                 `json:"case,omitempty"`
-	Kind            shapeRunKind              `json:"kind,omitempty"`
-	Fleet           string                    `json:"fleet,omitempty"`
-	Args            []string                  `json:"args"`
-	Dir             string                    `json:"dir"`
-	State           string                    `json:"state"`
-	Failure         string                    `json:"failure,omitempty"`
-	CreatedAt       time.Time                 `json:"created_at"`
-	EndedAt         *time.Time                `json:"ended_at"`
-	Reads           int                       `json:"reads"`
-	Fetched         bool                      `json:"fetched"`
-	Measured        bool                      `json:"measured,omitempty"`
-	Judged          bool                      `json:"judged"`
-	Host            string                    `json:"host,omitempty"`
-	PlannedPrewarmS float64                   `json:"planned_prewarm_s,omitempty"`
-	Planned         *campaignPlannedRun       `json:"planned,omitempty"`
-	Late            string                    `json:"late,omitempty"`
-	PlaceAt         *time.Time                `json:"place_at,omitempty"`
-	Store           *campaignRunStore         `json:"store,omitempty"`
-	Step4           *campaignStep4            `json:"step_4,omitempty"`
-	Yielded         string                    `json:"yielded,omitempty"`
-	Resumed         bool                      `json:"resumed,omitempty"`
-	Decided         bool                      `json:"decided,omitempty"`
-	PrewarmSessions []campaignPrewarmSessions `json:"prewarm_sessions,omitempty"`
-	Settings        []campaignSetting         `json:"production_settings,omitempty"`
-	PausedAt        *time.Time                `json:"paused_at,omitempty"`
-	Swap            *campaignSwap             `json:"swap,omitempty"`
+	Name             string                    `json:"name"`
+	Role             string                    `json:"role"`
+	Dump             int                       `json:"dump"`
+	Copy             string                    `json:"copy,omitempty"`
+	Wave             int                       `json:"wave,omitempty"`
+	Shape            string                    `json:"shape,omitempty"`
+	Case             shapeCase                 `json:"case,omitempty"`
+	Kind             shapeRunKind              `json:"kind,omitempty"`
+	Fleet            string                    `json:"fleet,omitempty"`
+	Args             []string                  `json:"args"`
+	Dir              string                    `json:"dir"`
+	State            string                    `json:"state"`
+	Failure          string                    `json:"failure,omitempty"`
+	CreatedAt        time.Time                 `json:"created_at"`
+	EndedAt          *time.Time                `json:"ended_at"`
+	Reads            int                       `json:"reads"`
+	Fetched          bool                      `json:"fetched"`
+	Measured         bool                      `json:"measured,omitempty"`
+	Judged           bool                      `json:"judged"`
+	Host             string                    `json:"host,omitempty"`
+	PlannedPrewarmS  float64                   `json:"planned_prewarm_s,omitempty"`
+	Planned          *campaignPlannedRun       `json:"planned,omitempty"`
+	Late             string                    `json:"late,omitempty"`
+	PlaceAt          *time.Time                `json:"place_at,omitempty"`
+	Store            *campaignRunStore         `json:"store,omitempty"`
+	Step4            *campaignStep4            `json:"step_4,omitempty"`
+	Yielded          string                    `json:"yielded,omitempty"`
+	Resumed          bool                      `json:"resumed,omitempty"`
+	Decided          bool                      `json:"decided,omitempty"`
+	PrewarmSessions  []campaignPrewarmSessions `json:"prewarm_sessions,omitempty"`
+	Settings         []campaignSetting         `json:"production_settings,omitempty"`
+	PausedAt         *time.Time                `json:"paused_at,omitempty"`
+	Swap             *campaignSwap             `json:"swap,omitempty"`
+	RecallClaimBytes int64                     `json:"recall_claim_bytes,omitempty"`
 }
 
 type campaignPrewarmSessions struct {
@@ -1271,6 +1276,9 @@ func (c *campaign) check(ctx context.Context) error {
 		return fmt.Errorf("production's instance %s starts with the scratch prefix %s, so the scratch tool could act on it: give the deployment's scratch prefix", cfg.ProdInstance, cfg.InstancePrefix)
 	}
 	checks.ProdInstanceNotScratch = fmt.Sprintf("%s does not start with %s", cfg.ProdInstance, cfg.InstancePrefix)
+	if err := c.provePreparedRecall(ctx); err != nil {
+		return err
+	}
 	if cfg.RecallOnly {
 		if err := c.refuseUnfitTime("-recall-time", c.version().Time); err != nil {
 			return err
@@ -2001,6 +2009,7 @@ func (c *campaign) makeRun(ctx context.Context, j *campaignJob, room campaignRoo
 		j.Settings = c.productionSettings(shape)
 	}
 	j.Args, j.PrewarmSessions, j.Store, j.Step4, j.CreatedAt, j.State = args, sessions, store, step4, c.now(), jobCreating
+	j.RecallClaimBytes = c.prospectiveRecallBytes(j)
 	if mode := argAfterFlag(args, "--swap-index"); mode != "" {
 		j.Swap = &campaignSwap{Mode: mode}
 	}
@@ -2106,7 +2115,7 @@ func (c *campaign) deadCopies(d *campaignDump) string {
 		if !died(cp) || i < 0 || slices.ContainsFunc(c.st.CopyRulings, func(r string) bool { return strings.HasPrefix(r, key+"=") }) {
 			continue
 		}
-		waits = append(waits, fmt.Sprintf("the copy %s died on dumps %d and %d in a row (%s; then %s), its steps on dump %d: %s, and on dump %d: %s: the architect's ruling on it, -copy-ruling %s=REFERENCE",
+		waits = append(waits, fmt.Sprintf("the copy %s died on dumps %d and %d in a row (%s; then %s), its steps on dump %d: %s, and on dump %d: %s: post both through this issue's architect for INFRA-7170's architect's ruling on it, -copy-ruling %s=REFERENCE",
 			cp.Key, before.Index, d.Index, before.Copies[i].Dead, cp.Dead, before.Index, c.copySteps(before.Copies[i]), d.Index, c.copySteps(cp), key))
 	}
 	return strings.Join(waits, "; ")
@@ -2334,7 +2343,8 @@ var campaignCopyHub = campaignClaims{Bytes: campaignHubReplicas * 20 << 30, Coun
 func (c *campaign) claimingJobs() []*campaignJob {
 	var jobs []*campaignJob
 	for _, j := range c.st.Jobs {
-		if (j.State == jobCreating || j.State == jobRunning) && (j.Role == campaignRoleShape || j.Role == campaignRolePrepare || j.Role == campaignRoleDerive) {
+		if ((j.State == jobCreating || j.State == jobRunning) && (j.Role == campaignRoleShape || j.Role == campaignRolePrepare || j.Role == campaignRoleDerive || j.Role == campaignRoleRecall)) ||
+			(j.Role == campaignRoleRecall && argAfterFlag(j.Args, "--check-claim") != "") {
 			jobs = append(jobs, j)
 		}
 	}
@@ -2356,10 +2366,19 @@ func (c *campaign) roomLeft(room campaignRoom) (storage, claims, whole, wholeCla
 		b := room.Bound[j.Name]
 		bound.Bytes, bound.Count = bound.Bytes+b.Bytes, bound.Count+b.Count
 		switch {
+		case j.Role == campaignRoleRecall && argAfterFlag(j.Args, "--check-claim") != "":
+			bytes, _ := strconv.ParseInt(argAfterFlag(j.Args, "--check-claim-bytes"), 10, 64)
+			held.Bytes, held.Count = held.Bytes+max(float64(bytes), b.Bytes), held.Count+max(1, b.Count)
+		case j.Role == campaignRoleRecall:
 		case j.Role != campaignRoleShape:
 			held.Bytes, held.Count = held.Bytes+max(campaignCopyHub.Bytes, b.Bytes), held.Count+max(campaignCopyHub.Count, b.Count)
 		case j.Store != nil:
 			held.Bytes, held.Count = held.Bytes+j.Store.RoomBytes, held.Count+campaignHubReplicas
+		case j.Role == campaignRoleShape && c.st.Config.DryRun:
+			held.Bytes, held.Count = held.Bytes+max(campaignCopyHub.Bytes, b.Bytes), held.Count+max(campaignHubReplicas, b.Count)
+		}
+		if reserved := c.untransferredRecallReservation(j); reserved > 0 {
+			held.Bytes, held.Count = held.Bytes+float64(reserved), held.Count+1
 		}
 	}
 	if room.Storage != nil {
@@ -2393,6 +2412,11 @@ func (c *campaign) storeFor(j *campaignJob, room campaignRoom) (*campaignRunStor
 		}
 	}
 	free, claims, _, _ := c.roomLeft(room)
+	recall := c.prospectiveRecallBytes(j)
+	free -= float64(recall)
+	if recall > 0 {
+		claims--
+	}
 	least := c.taking(plan, plan.LeastS)
 	if least.RoomBytes > free || claims < campaignHubReplicas {
 		return nil, nil
@@ -2431,6 +2455,9 @@ func (c *campaign) refuseLeastStores(runs []campaignPlannedRun, room campaignRoo
 		p, err := c.storePlan(r)
 		if err != nil {
 			return err
+		}
+		if c.st.Config.RecallLauncher && (whole < float64(c.recallClaimBytes()) || wholeClaims < campaignHubReplicas+1) {
+			return errors.New("the campaign's room cannot hold a run's hub and its required private recall claim")
 		}
 		if least := c.taking(p, p.LeastS); least.RoomBytes > whole {
 			return fmt.Errorf("%s's %s run's least store takes %.0f bytes, %d hub claims of %d bytes for %s before step 4 and %s of it, and the campaign's whole room is %.0f bytes (%s): no run starts",
@@ -2627,19 +2654,15 @@ func (c *campaign) drive(ctx context.Context, jobs []*campaignJob, places int, d
 				busy++
 			}
 		}
-		var room *campaignRoom
 		for _, j := range jobs {
 			if j.State != jobQueued || (places != 0 && busy >= places) {
 				continue
 			}
-			if room == nil {
-				r, err := c.kube.Room(ctx, c.claimingNames())
-				if err != nil {
-					return err
-				}
-				room = &r
+			room, err := c.kube.Room(ctx, c.claimingNames())
+			if err != nil {
+				return err
 			}
-			made, err := c.makeRun(ctx, j, *room)
+			made, err := c.makeRun(ctx, j, room)
 			if err != nil {
 				return err
 			}
@@ -2798,6 +2821,7 @@ func (c *campaign) recallJob(ctx context.Context, host *campaignJob, cp *campaig
 	if err != nil {
 		return nil, err
 	}
+	a.Claim = argAfterFlag(args, "--check-claim")
 	cp.Recall.Attempts = append(cp.Recall.Attempts, a)
 	if fix != "" && fix == cp.Recall.FixWaits {
 		cp.Recall.FixWaits = ""
@@ -2894,6 +2918,9 @@ func (c *campaign) recallArgs(ctx context.Context, d *campaignDump, cp *campaign
 		}
 	}
 	maps.Copy(vars, v.Values)
+	if cfg.RecallLauncher {
+		return c.preparedRecallArgs(ctx, args, d, cp, host, v, vars, inst.Address)
+	}
 	if cfg.RecallTestPackage != "" {
 		binary, err := c.recallBinary(ctx, d.ServerCommit, v)
 		if err != nil {
@@ -3028,7 +3055,7 @@ func psqlRecallFiles(command string, inputs []string) (map[string]string, error)
 	return files, nil
 }
 
-func (c *campaign) keepPsqlVersion(command string, inputs []string, commit string) (*campaignRecallVersion, error) {
+func (c *campaign) keepPsqlVersion(command string, inputs []string, commit string, launcher bool) (*campaignRecallVersion, error) {
 	files, err := psqlRecallFiles(command, inputs)
 	if err != nil {
 		return nil, err
@@ -3052,6 +3079,16 @@ func (c *campaign) keepPsqlVersion(command string, inputs []string, commit strin
 		} else {
 			v.Inputs = append(v.Inputs, kept)
 		}
+	}
+	if launcher {
+		content, actual, err := preparedRecallFiles(v.Command, v.Inputs)
+		if err != nil {
+			return nil, err
+		}
+		if !maps.Equal(actual, v.Files) {
+			return nil, errors.New("the kept prepared recall source differs from its intended file identities")
+		}
+		v.ContentVersion = content
 	}
 	return v, nil
 }
@@ -3078,15 +3115,23 @@ func (c *campaign) recallBinary(ctx context.Context, server string, v *campaignR
 }
 
 func recallVersionInputs(goTest bool, v *campaignRecallVersion) []string {
-	names := []string{"COPY_HOST", "PROD_ADDRESS", "HEAD_SHA", "MAIN_SHA", "COPY_MULTIPLE"}
+	var names []string
 	vars := slices.Concat(campaignCheckVars, campaignCheckNames(), slices.Collect(maps.Keys(v.Values)), slices.Collect(maps.Keys(v.Constants)))
-	if goTest {
-		names = append(names, campaignGoTestDSNEnv, campaignGoTestEnv+"HEAD_SHA", campaignGoTestEnv+"MAIN_SHA")
+	if v.ContentVersion != "" {
+		names = []string{"CB_RECALL_COPY_DSN", "CB_RECALL_COPY_HOST", "CB_RECALL_PROD_ADDRESS", "CB_RECALL_HEAD_SHA", "CB_RECALL_MAIN_SHA", "CB_RECALL_COPY_MULTIPLE", "CB_RECALL_OUT", "CB_RECALL_FILES", "CB_RECALL_BINARY_SHA256"}
 		for _, name := range vars {
 			names = append(names, campaignGoTestEnv+strings.ToUpper(name))
 		}
 	} else {
-		names = append(append(names, "COPY_DSN"), vars...)
+		names = []string{"COPY_HOST", "PROD_ADDRESS", "HEAD_SHA", "MAIN_SHA", "COPY_MULTIPLE"}
+		if goTest {
+			names = append(names, campaignGoTestDSNEnv, campaignGoTestEnv+"HEAD_SHA", campaignGoTestEnv+"MAIN_SHA")
+			for _, name := range vars {
+				names = append(names, campaignGoTestEnv+strings.ToUpper(name))
+			}
+		} else {
+			names = append(append(names, "COPY_DSN"), vars...)
+		}
 	}
 	slices.Sort(names)
 	return names
@@ -3102,6 +3147,10 @@ func checkProof(proof campaignCheckProof, goTest bool, v *campaignRecallVersion)
 	switch {
 	case proof.SetupStop != "":
 		return fmt.Errorf("the dry run's check stopped at setup, not ready (%s), on a head without the pass indexes: no dry run ran this check version there; run one on a head that carries them", proof.SetupStop)
+	case proof.Failure != "":
+		return fmt.Errorf("the dry run's check did not pass: %s", proof.Failure)
+	case v.ContentVersion != "" && proof.ContentVersion != v.ContentVersion:
+		return errors.New("the dry run does not bind the prepared recall source's ordered content version")
 	case !maps.Equal(proof.Version, v.Files):
 		return fmt.Errorf("no dry run ran this check version (%v): the dry run ran %v; run a dry run with it first", v.Files, proof.Version)
 	case len(missing) > 0:
@@ -3123,18 +3172,19 @@ func (c *campaign) nextVersion(ctx context.Context, f campaignVersionFlags, serv
 	cfg := c.st.Config
 	cur := c.version()
 	next := &campaignRecallVersion{Hash: cur.Hash, Files: cur.Files, Commit: cur.Commit, Command: cur.Command, Inputs: cur.Inputs,
-		Time: cmp.Or(f.time, cur.Time), Values: maps.Clone(cur.Values), Constants: maps.Clone(cur.Constants)}
+		ContentVersion: cur.ContentVersion, Time: cmp.Or(f.time, cur.Time), Values: maps.Clone(cur.Values), Constants: maps.Clone(cur.Constants)}
 	goTest := cfg.RecallTestPackage != ""
 	switch commit := cmp.Or(f.commit, server); {
 	case !goTest && f.command != "":
 		if len(f.inputs) == 0 || !campaignFullCommit(f.commit) {
 			return nil, fmt.Errorf("-recall-version-command needs its -recall-version-input files and -recall-version-commit, the full commit they came from (given %q)", f.commit)
 		}
-		kept, err := c.keepPsqlVersion(f.command, f.inputs, f.commit)
+		kept, err := c.keepPsqlVersion(f.command, f.inputs, f.commit, cfg.RecallLauncher)
 		if err != nil {
 			return nil, err
 		}
 		next.Hash, next.Files, next.Commit, next.Command, next.Inputs = kept.Hash, kept.Files, kept.Commit, kept.Command, kept.Inputs
+		next.ContentVersion = kept.ContentVersion
 	case !goTest && (len(f.inputs) > 0 || f.commit != ""):
 		return nil, errors.New("-recall-version-input and -recall-version-commit go with -recall-version-command, the psql reference's version")
 	case goTest && (f.command != "" || len(f.inputs) > 0):
@@ -3347,6 +3397,18 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 	if a.Job != j.Name || a.Failure != "" || (rc.File != "" && a.Fix == "") {
 		return nil, nil
 	}
+	if argAfterFlag(j.Args, "--check-claim") != "" {
+		if _, err := os.Stat(filepath.Join(j.Dir, campaignRecallFile)); errors.Is(err, os.ErrNotExist) {
+			if err := c.fetch(ctx, j); err != nil {
+				return nil, err
+			}
+		}
+		if err := c.collectRecallAttempt(ctx, j); err != nil {
+			j.Fetched = false
+			_ = c.save()
+			return nil, err
+		}
+	}
 	rec, found, err := readStepFile[map[string]json.RawMessage](filepath.Join(j.Dir, campaignRecallFile), "recall check", "a recall record", true)
 	if err != nil {
 		found = false
@@ -3355,6 +3417,24 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 	if found {
 		_ = json.Unmarshal(rec["outcome"], &outcome)
 		_ = json.Unmarshal(rec["not_ready"], &notReady)
+		if claim := argAfterFlag(j.Args, "--check-claim"); claim != "" {
+			receipt, receiptErr := recallEvidenceFromJob(j.Dir)
+			if receiptErr != nil {
+				return nil, receiptErr
+			}
+			if err := recallPublicReceipt(rec, receipt); err != nil {
+				return nil, err
+			}
+			var verdict string
+			_ = json.Unmarshal(rec["verdict"], &verdict)
+			var pending bool
+			_ = json.Unmarshal(rec["collection_pending"], &pending)
+			if outcome == shapeRecallPass && (!receipt.qualifies() || string(rec["exit_status"]) != "0" || verdict != shapeRecallPass || pending) {
+				outcome = shapeRecallNoResult
+				rec["outcome"], _ = json.Marshal(outcome)
+				rec["reason"], _ = json.Marshal("prepared recall requires exit 0, V|pass, matching source/executable identities and complete privately collected evidence")
+			}
+		}
 	}
 	held := (shapeRecall{Outcome: outcome}).held()
 	setup := c.st.Config.DryRun && outcome == shapeRecallSetupStop
@@ -3368,6 +3448,10 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 		}
 		fields := map[string]any{"server_commit": rc.ServerCommit, "depths": rc.Depths, "depths_source": sources,
 			"check_version": v.Hash, "check_commit": v.Commit}
+		if v.ContentVersion != "" {
+			fields["content_version"] = v.ContentVersion
+			fields["source_files"] = v.Files
+		}
 		if a.Fix != "" {
 			fields["fix"] = a.Fix
 		}
@@ -3391,6 +3475,7 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 		}
 		proof := campaignCheckProof{Version: v.Files, Inputs: checkInputNames(j.Args), RecallTime: v.Time, Record: record, RecallOnly: c.st.Config.RecallOnly,
 			Failure: why, InputFault: inputFault(rec, j.Args)}
+		proof.ContentVersion = v.ContentVersion
 		if setup {
 			proof.SetupStop = cmp.Or(notReady, "a setup stop with no not_ready")
 		}
@@ -3405,6 +3490,10 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 			return nil, fmt.Errorf("the dry run's recall check of the copy %s on %s (Job %s) stopped at setup, not ready (%s): it proves no version", cp.Key, a.Instance, j.Name, proof.SetupStop)
 		}
 		if why != "" {
+			if proof.InputFault != "" {
+				c.say("dump %d: the dry run's recall check of the copy %s refused an input the campaign passed (%s): post it for the architect, not the check's owner; its record is %s",
+					j.Dump, cp.Key, proof.InputFault, record)
+			}
 			return nil, fmt.Errorf("the dry run's recall check of the copy %s on %s (Job %s) %s", cp.Key, a.Instance, j.Name, why)
 		}
 		c.say("dump %d: the dry run's recall check of the copy %s ended %s with the inputs %s (the source of each value in %s); %s records the check's version for the campaigns that start with it",
@@ -3453,6 +3542,13 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 	}
 	if found {
 		c.say("dump %d: the copy %s's recall check had no result (%s): post its E and ERROR lines (post in %s) for the check's owner", j.Dump, cp.Key, a.Failure, record)
+		var post []string
+		_ = json.Unmarshal(rec["post"], &post)
+		for _, line := range post {
+			if strings.HasPrefix(line, "E|") || strings.Contains(line, "ERROR:") || strings.Contains(line, "FATAL:") || strings.HasPrefix(line, "psql: error:") {
+				c.say("%s", line)
+			}
+		}
 	}
 	if a.Fix != "" && rc.Held != "" {
 		c.say("dump %d: the copy %s's recall check, run again for the fix %s, has no result, so the copy's check keeps its earlier end: %s", j.Dump, cp.Key, a.Fix, a.Failure)
@@ -3959,6 +4055,13 @@ func (j *campaignJob) what() string {
 }
 
 func (c *campaign) create(ctx context.Context, j *campaignJob) error {
+	if k, ok := c.kube.(kubeCampaignCluster); ok {
+		k.bindRecallJobs([]*campaignJob{j})
+		c.kube = k
+	}
+	if err := c.reserveRecallClaim(ctx, j); err != nil {
+		return err
+	}
 	s, err := c.kube.Status(ctx, j.Name)
 	if err != nil {
 		return err
@@ -3985,6 +4088,9 @@ func (c *campaign) fetch(ctx context.Context, j *campaignJob) error {
 		return err
 	}
 	err := c.kube.Fetch(ctx, j.Name, j.CreatedAt.Add(-time.Minute), c.now(), j.Dir)
+	if err != nil && argAfterFlag(j.Args, "--check-claim") != "" {
+		return fmt.Errorf("%w: recovering prepared recall %s failed: %v; resume retries the same attempt and claim", errCampaignWaits, j.Name, err)
+	}
 	_, statErr := os.Stat(filepath.Join(j.Dir, campaignLastFile[j.Role]))
 	j.Reads++
 	switch {
@@ -6116,6 +6222,7 @@ func (c *campaign) writeResults() error {
 	if cfg := c.st.Config; cfg.StorageCap > 0 {
 		fmt.Fprintf(&b, "\nThe runs' hub claims are held to %.0f bytes together (-campaign-storage-cap, %s), within the namespace's quota.\n", cfg.StorageCap, cfg.StorageCapSource)
 	}
+	b.WriteString(c.recallStorageText())
 	b.WriteString("\n## Dumps and copies\n\n| Dump | Snapshot | Copy | Instance | Job | Steps | Recall check |\n| ---: | --- | --- | --- | --- | --- | --- |\n")
 	for _, d := range c.st.Dumps {
 		for _, cp := range d.Copies {
@@ -6589,7 +6696,8 @@ carry. In order:
      late run, not a Job that ended. A copy the sweeper deletes before it is ready, or before a run
      of it is cloned, sends its runs to the next dump, counting toward no stop and no hold; n4-48's
      move that fails or dies makes its runs late from their own steps. One that dies on two dumps
-     in a row waits for the architect's ruling (-copy-ruling), posted with its steps.
+     in a row waits for INFRA-7170's architect's ruling (-copy-ruling), with both dumps' steps
+     posted through this issue's architect.
      Each run is a shape Job: a clone of its copy set to its table shape, its case's neighbour load,
      its table settings (--dispatch-env), --wave and --run-kind, the dump's bounds as --graph-bound
      KIND>N or KIND>=N as meaning-bounds gives them (not on the base's control), the fleet's flags
@@ -6710,7 +6818,8 @@ carry. In order:
      them, else at its -dry-run-stand-in values (each value's source in its record), gives
      shapes-report -recall-not-gating, records the check's version and every input it passed in
      dry-run-check.json, which a campaign starts with (-recall-dry-run, refused for any other
-     version or a missing input; a time other than the dry run's is held to the fit rule alone),
+     version, a missing input or a check that did not pass; a time other than the dry run's is held
+     to the fit rule alone),
      and fails on a check with no result, a K line with walked_without_graph or
      graphs_not_as_specified above 0, a check that found no host, or a copy whose prepare.json does
      not show guard_before refused and guard_after passed. With -recall-only it is the recall part
@@ -6800,6 +6909,8 @@ server-code fix, with the version flags of the check their commit carries.`)
 	namespace := fs.String("namespace", "", "the namespace the Jobs run in (required)")
 	storageCap := fs.String("campaign-storage-cap", "", "the storage the runs' hub claims may hold together, in bytes or as a Kubernetes quantity such as 2052Gi, within the namespace's quota, while a wait posted elsewhere caps it; with -resume, a new cap, 0 to drop it (default: none, the quota alone)")
 	storageCapSource := fs.String("campaign-storage-cap-source", "", "where the wait that caps the runs' storage is posted (required with -campaign-storage-cap)")
+	recallLauncher := fs.Bool("recall-launcher", false, "use -recall-command's unchanged stage/build/run launcher with its four original -recall-input files, instead of the legacy psql command; requires -recall-goarch and -recall-build-lock")
+	recallEvidenceGiB := fs.Int64("recall-evidence-gib", 20, "unmeasured private evidence allowance in GiB per prepared recall attempt; its PVC adds 30% free space, rounded up to GiB")
 	hubGrowth := fs.String("hub-growth", "", "the dry run's hub-growth.json, or a hub-store.json of its measured step: each stream's growth_bytes_per_hour at the ten-times rate, its max_bytes and discard, and the hub's max_file_store, from which each run's hub claims are sized (required but with -dry-run)")
 	degradedCauses := fs.String("degraded-causes", "", "the dry run's degraded-causes.json: each search route's answers marked degraded, by class and meaning_partial cause, over the answers its p99 counted; a cause outside the shape that alone spends a route's p99 budget holds every run until -degraded-ruling (required but with -dry-run)")
 	degradedRuling := fs.String("degraded-ruling", "", "with -resume, the reference of the database owner's ruling on the dry run's degraded causes outside the shape that alone spend a search route's p99 budget, without which no run starts")
@@ -6870,7 +6981,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 	recallGOARCH := fs.String("recall-goarch", "", "the architecture of the recall check's pod's node, GOARCH of its static test binary (required with -recall-test-package)")
 	recallBuildLock := fs.String("recall-build-lock", "", "the lock file every build in the issue pod takes, so the check's test build runs alone (required with -recall-test-package)")
 	recallTestSwitch := fs.String("recall-test-switch", "", "where INFRA-7302 posted that its Go test replaces the command, printing the command's lines, running the same guard on the same inputs and taking frozen_at (required with -recall-test-package)")
-	recallDryRun := fs.String("recall-dry-run", "", "the dry run's dry-run-check.json: the check version it ran (the hash of the psql reference's files, or of the Go test's own files at its commit, never the server commit) and every input it passed, which must be this campaign's version and hold every input it passes; a -recall-time other than the dry run's is held to the fit rule alone (required with a check but in the dry run)")
+	recallDryRun := fs.String("recall-dry-run", "", "the dry run's dry-run-check.json: the check version it ran (the hash of the psql reference's files, or of the Go test's own files at its commit, never the server commit) and every input it passed, which must be this campaign's version, hold every input it passes and record no failure; a -recall-time other than the dry run's is held to the fit rule alone (required with a check but in the dry run)")
 	recallTime := fs.Duration("recall-time", 0, "the recall check's given time, its posted time from a cold start: each attempt's Job is bounded at it and 30 minutes until a later version brings its own (-recall-version-time), a run that may host its copy's check pauses for all its instance's life leaves the check, and a time whose attempt and rerun do not fit an instance's life is refused before the first restore (required with a check)")
 	readyMax := fs.Duration("ready-max", 30*time.Minute, "how long a counted copy's recall Job waits for the copy's search_items fill and pass indexes before its check (cluster.sh recall --ready-max): each attempt's Job and the host's pause for it hold it beside the attempt's bound, and the instance's life is read for the sum; a dry run's check waits for none (--dry-run)")
 	afterHourBound := fs.Duration("after-hour-bound", 20*time.Minute, "item 2's bound after a run's measured step at INFRA-7302's head's build: how long the two queue counts may run from the first restarted Dispatch pod's readiness, which each such run takes as cluster.sh shape --after-hour-bound and the state records (INFRA-7302's architect may lower it from the dry run's drain and pass times; a higher one needs INFRA-7170's architect)")
@@ -7290,6 +7401,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 				HarnessLoadgen: *harnessLoadgen, DegradedEvidence: *degradedEvidence,
 				RulesSeedDSNFile: *rulesSeed, NamedChanges: *namedChanges, ServerCommit: *serverCommit, Repo: *repo, Floors: *floors,
 				RecallCommand: *recallCommand, RecallInputs: recallInputs, RecallSource: *recallSource, RecallCommit: *recallCommit,
+				RecallLauncher: *recallLauncher, RecallEvidenceGiB: *recallEvidenceGiB,
 				RecallTestPackage: *recallTestPackage, RecallTestRun: *recallTestRun, RecallTestFiles: recallTestFiles, RecallGOARCH: *recallGOARCH,
 				RecallBuildLock: *recallBuildLock, RecallTestSwitch: *recallTestSwitch, RecallDryRun: *recallDryRun,
 				RecallTime: campaignDuration(*recallTime), ReadyMax: campaignDuration(*readyMax), DepthConstants: depthConstants, StandIns: standIns, NeighbourPrefix: *neighbourPrefix,
@@ -7303,6 +7415,10 @@ server-code fix, with the version flags of the check their commit carries.`)
 		c.kube = deps.kube(c.st.Config)
 	} else {
 		c.kube = kubeCampaignCluster{cfg: c.st.Config, dir: c.dir}
+	}
+	if k, ok := c.kube.(kubeCampaignCluster); ok {
+		k.bindRecallJobs(c.st.Jobs)
+		c.kube = k
 	}
 	err = c.run(ctx)
 	switch {
@@ -7517,6 +7633,9 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	if err := checkRecallInputs(cfg); err != nil {
 		return err
 	}
+	if err := checkPreparedRecallConfig(cfg, dir); err != nil {
+		return err
+	}
 	if len(in.values) > 0 && cfg.RecallCommand == "" && cfg.RecallTestPackage == "" {
 		return errors.New("-recall-value goes with a recall check, -recall-command or -recall-test-package")
 	}
@@ -7647,7 +7766,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	var version *campaignRecallVersion
 	switch {
 	case cfg.RecallCommand != "":
-		if version, err = c.keepPsqlVersion(cfg.RecallCommand, cfg.RecallInputs, cfg.RecallCommit); err != nil {
+		if version, err = c.keepPsqlVersion(cfg.RecallCommand, cfg.RecallInputs, cfg.RecallCommit, cfg.RecallLauncher); err != nil {
 			return err
 		}
 		cfg.RecallCommand, cfg.RecallInputs = version.Command, version.Inputs
@@ -7702,7 +7821,7 @@ func checkRecallInputs(cfg campaignConfig) error {
 		return errors.New("-recall-dry-run is required: a campaign starts only with a check version a dry run ran with every input the campaign passes, its dry-run-check.json")
 	case binary && !campaignFullCommit(cfg.ServerCommit):
 		return fmt.Errorf("-server-commit %q is not a full commit (40 lower-case hex digits): the recall check's test is built at it, and its record names it", cfg.ServerCommit)
-	case !binary && (cfg.RecallTestRun != "" || cfg.RecallGOARCH != "" || cfg.RecallBuildLock != "" || len(cfg.RecallTestFiles) > 0):
+	case !binary && !cfg.RecallLauncher && (cfg.RecallTestRun != "" || cfg.RecallGOARCH != "" || cfg.RecallBuildLock != "" || len(cfg.RecallTestFiles) > 0):
 		return errors.New("-recall-test-run, -recall-test-file, -recall-goarch and -recall-build-lock go with -recall-test-package")
 	case !psql && !binary && cfg.DryRun:
 		return errors.New("-dry-run runs the recall check through its route: give -recall-command or -recall-test-package")
@@ -7731,14 +7850,15 @@ func checkRecallInputs(cfg campaignConfig) error {
 const campaignDryRunCheckFile = "dry-run-check.json"
 
 type campaignCheckProof struct {
-	Version    map[string]string `json:"version"`
-	Inputs     []string          `json:"inputs"`
-	RecallTime campaignDuration  `json:"recall_time"`
-	Record     string            `json:"record"`
-	RecallOnly bool              `json:"recall_only,omitempty"`
-	Failure    string            `json:"failure,omitempty"`
-	InputFault string            `json:"input_fault,omitempty"`
-	SetupStop  string            `json:"setup_stop,omitempty"`
+	Version        map[string]string `json:"version"`
+	ContentVersion string            `json:"content_version,omitempty"`
+	Inputs         []string          `json:"inputs"`
+	RecallTime     campaignDuration  `json:"recall_time"`
+	Record         string            `json:"record"`
+	RecallOnly     bool              `json:"recall_only,omitempty"`
+	Failure        string            `json:"failure,omitempty"`
+	InputFault     string            `json:"input_fault,omitempty"`
+	SetupStop      string            `json:"setup_stop,omitempty"`
 }
 
 func refuseUnprovenCheck(cfg campaignConfig, v *campaignRecallVersion) error {
@@ -7918,12 +8038,13 @@ func readCampaignArgs(flagName, file string, allowEnv bool) ([]string, error) {
 }
 
 type kubeCampaignCluster struct {
-	cfg campaignConfig
-	dir string
+	cfg        campaignConfig
+	dir        string
+	recallArgs map[string][]string
 }
 
 func (k kubeCampaignCluster) Create(ctx context.Context, name string, args []string) error {
-	if args[0] == campaignRoleRecall && slices.Contains(args, "--check-binary") {
+	if args[0] == campaignRoleRecall && (slices.Contains(args, "--check-binary") || slices.Contains(args, "--check-stage")) {
 		return k.startRecall(name, args)
 	}
 	cmd := exec.CommandContext(ctx, k.cfg.ClusterSh, append([]string{"run-job", "--create", "--own-names", "--name", name,
@@ -7942,9 +8063,24 @@ func (k kubeCampaignCluster) Create(ctx context.Context, name string, args []str
 }
 
 func (k kubeCampaignCluster) Status(ctx context.Context, name string) (campaignJobStatus, error) {
+	if args, known := k.recallArgs[name]; known {
+		status, err := k.jobStatus(ctx, name+"-recall")
+		if err != nil || status.State != jobAbsent {
+			return status, err
+		}
+		claim, err := k.kubectl(ctx, "get", "pvc", argAfterFlag(args, "--check-claim"), "--ignore-not-found", "-o", "name")
+		if err != nil || claim == "" {
+			return campaignJobStatus{State: jobAbsent}, err
+		}
+		return campaignJobStatus{State: jobFailed, Reason: "the prepared writer is absent; recover the same attempt from its retained claim"}, nil
+	}
 	if s, ok := k.recallStatus(name); ok {
 		return s, nil
 	}
+	return k.jobStatus(ctx, name)
+}
+
+func (k kubeCampaignCluster) jobStatus(ctx context.Context, name string) (campaignJobStatus, error) {
 	cmd := exec.CommandContext(ctx, "kubectl", "-n", k.cfg.Namespace, "get", "job", name, "-o", "json")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -7987,7 +8123,16 @@ func campaignJobStatusOf(b []byte) (campaignJobStatus, error) {
 }
 
 func (k kubeCampaignCluster) Fetch(ctx context.Context, name string, from, to time.Time, dir string) error {
+	if _, known := k.recallArgs[name]; known {
+		if err := k.recoverRecall(ctx, name); err != nil {
+			return err
+		}
+		return k.fetchRecall(name, dir)
+	}
 	if _, err := os.Stat(k.recallDir(name)); err == nil {
+		if err := k.recoverRecall(ctx, name); err != nil {
+			return err
+		}
 		return k.fetchRecall(name, dir)
 	}
 	return jobFilesFetchCommand(ctx, []string{"-project", k.cfg.Project, "-namespace", k.cfg.Namespace, "-job", name, "-run", name,
@@ -8000,6 +8145,9 @@ func (k kubeCampaignCluster) recallDir(name string) string {
 
 func (k kubeCampaignCluster) startRecall(name string, args []string) error {
 	dir := k.recallDir(name)
+	if k.cfg.RecallLauncher {
+		return errRecallCustody
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}

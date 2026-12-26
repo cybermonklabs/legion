@@ -412,24 +412,25 @@ func webhookReplicas(heads []prHead, spans map[string]int, copies int) ([][]prHe
 }
 
 type webhooksRecord struct {
-	From         time.Time           `json:"from"`
-	To           time.Time           `json:"to"`
-	Source       string              `json:"source"`
-	Hour         string              `json:"hour"`
-	RateMultiple float64             `json:"rate_multiple"`
-	Copies       int                 `json:"copies"`
-	Started      time.Time           `json:"started"`
-	Ended        time.Time           `json:"ended"`
-	LastSent     *time.Time          `json:"last_sent,omitempty"`
-	Split        *webhookSplit       `json:"split,omitempty"`
-	Sent         []webhooksSent      `json:"sent"`
-	Dropped      int                 `json:"dropped"`
-	LeftOut      []webhookLeft       `json:"left_out,omitempty"`
-	Deliveries   int                 `json:"deliveries"`
-	Answered     map[string]int      `json:"answered"`
-	MergeState   *webhooksMergeState `json:"merge_state,omitempty"`
-	statuses     map[string]*webhooksSent
-	mu           sync.Mutex
+	From          time.Time           `json:"from"`
+	To            time.Time           `json:"to"`
+	Source        string              `json:"source"`
+	Hour          string              `json:"hour"`
+	RateMultiple  float64             `json:"rate_multiple"`
+	Copies        int                 `json:"copies"`
+	Started       time.Time           `json:"started"`
+	Ended         time.Time           `json:"ended"`
+	LastSent      *time.Time          `json:"last_sent,omitempty"`
+	Split         *webhookSplit       `json:"split,omitempty"`
+	Sent          []webhooksSent      `json:"sent"`
+	Dropped       int                 `json:"dropped"`
+	LeftOut       []webhookLeft       `json:"left_out,omitempty"`
+	Deliveries    int                 `json:"deliveries"`
+	Answered      map[string]int      `json:"answered"`
+	MergeState    *webhooksMergeState `json:"merge_state,omitempty"`
+	PhaseReceipts *phaseReceiptLedger `json:"phase_receipts,omitempty"`
+	statuses      map[string]*webhooksSent
+	mu            sync.Mutex
 }
 
 type webhooksMergeState struct {
@@ -469,6 +470,7 @@ type webhookPoster struct {
 	client   *http.Client
 	listener string
 	secret   string
+	receipts *phaseReceiptCollector
 }
 
 func (p webhookPoster) post(ctx context.Context, d webhookDraw) (answer string, sent time.Time) {
@@ -493,7 +495,15 @@ func (p webhookPoster) post(ctx context.Context, d webhookDraw) (answer string, 
 	req.Header.Set("X-GitHub-Event", d.event)
 	req.Header.Set("X-GitHub-Delivery", d.guid())
 	req.Header.Set("X-Hub-Signature-256", verify.GithubSignature(p.secret, body))
+	var receiptID uint64
+	if p.receipts != nil {
+		receiptID = p.receipts.begin("webhooks", "http-relay", "", d.guid(), time.Now().UTC())
+	}
 	resp, err := p.client.Do(req)
+	receivedAt := time.Now().UTC()
+	if receiptID != 0 && resp != nil {
+		p.receipts.observed(receiptID, resp.Header.Get("X-Dispatch-Process"), receivedAt)
+	}
 	answer = "error"
 	if err == nil {
 		_, _ = io.Copy(io.Discard, resp.Body)
@@ -502,6 +512,17 @@ func (p webhookPoster) post(ctx context.Context, d webhookDraw) (answer string, 
 	}
 	if w := wrote.Load(); w != 0 {
 		sent = time.Unix(0, w).UTC()
+	}
+	if receiptID != 0 {
+		end := sent
+		if end.IsZero() {
+			end = time.Now().UTC()
+		}
+		receiptErr := err
+		if receiptErr == nil {
+			receiptErr = errors.New("consumer not observed")
+		}
+		p.receipts.finish(receiptID, end, receiptErr)
 	}
 	return answer, sent
 }
@@ -603,16 +624,6 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 			seq++
 		}
 		inflight.Add(int64(len(draws)))
-		if base {
-			wg.Go(func() {
-				for _, d := range draws {
-					answer, sent := w.poster.post(ctx, d)
-					rec.add(d.event, d.action, answer, sent)
-					inflight.Add(-1)
-				}
-			})
-			continue
-		}
 		for _, d := range draws {
 			wg.Go(func() {
 				defer inflight.Add(-1)
@@ -638,8 +649,9 @@ func runWebhooks(args []string) error {
 	seed := fs.Uint64("rng-seed", 1, "the seed of the arrivals and of each delivery's event and head, so one seed sends one schedule")
 	subscribedPath := fs.String("subscribed", "", "loadgen pr-subscribers' record: each pull_request delivery of an action that owes a merge-state read names a subscribed pull request at the record's share of the named day, and each push names the base main at the day's share of pushes to a base")
 	out := fs.String("out", "", "where the record is written (required)")
+	probePath := fs.String("phase-probe", "", "serve causal phase event snapshots on this Unix socket until all deliveries finish")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen webhooks -listener <url> -secret-file <path> -rates <file> -mix <file> -heads <seeded-heads.json> -copy <copy.json> -hour <day|peak|HH> -duration <d> [-phase-copies <m> | -rate-multiple <r>] [-subscribed <pr-subscribers.json>] -out <file>")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen webhooks -listener <url> -secret-file <path> -rates <file> -mix <file> -heads <seeded-heads.json> -copy <copy.json> -hour <day|peak|HH> -duration <d> [-phase-copies <m> | -rate-multiple <r>] [-subscribed <pr-subscribers.json>] [-phase-probe <socket>] -out <file>")
 		_, _ = fmt.Fprintln(fs.Output(), "Posts GitHub webhook deliveries to the copy's listener, signed with its secret, at the rate of each event and action")
 		_, _ = fmt.Fprintln(fs.Output(), "on the named day of -mix, which -rates must be of, each naming an open pull request head the copy holds, and writes")
 		_, _ = fmt.Fprintln(fs.Output(), `{"from","to","source","hour","rate_multiple","copies","started","ended","last_sent","sent":[{"event","action","sent","answered"}],"dropped","left_out":[{"event","deliveries","why"}],"deliveries","answered",`)
@@ -727,13 +739,37 @@ func runWebhooks(args []string) error {
 		}
 		mergeState = &webhooksMergeState{Subscribed: len(subscriptions.subscribed) * sends, TriggerShare: subscriptions.triggerShare, BasePushShare: subscriptions.baseShare}
 	}
+	var receipts *phaseReceiptCollector
+	if phase {
+		receipts = newPhaseReceiptCollector("webhooks")
+	}
+	if *probePath != "" {
+		probeCtx, cancelProbe := context.WithCancel(context.Background())
+		defer cancelProbe()
+		stopProbe, ready, err := servePhaseProbe(probeCtx, *probePath)
+		if err != nil {
+			return err
+		}
+		defer stopProbe()
+		select {
+		case <-ready:
+		case <-probeCtx.Done():
+			return probeCtx.Err()
+		}
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+	defer client.CloseIdleConnections()
 	start := time.Now()
 	run := webhookRun{plan: plan, replicas: replicas, copies: sends, run: start.Unix(), seed: *seed, inflight: webhookInflight, subscriptions: subscriptions,
-		poster: webhookPoster{client: &http.Client{Timeout: 30 * time.Second}, listener: *listener, secret: secret}, sleep: sleepUntil}
+		poster: webhookPoster{client: client, listener: *listener, secret: secret, receipts: receipts}, sleep: sleepUntil}
 	record := &webhooksRecord{From: rates.From, To: rates.To, Source: rates.Source, Split: rates.Split, Hour: *hour, RateMultiple: *rateMultiple,
 		Copies: sends, Started: start.UTC(), LeftOut: plan.leftOut, Answered: map[string]int{}, MergeState: mergeState, statuses: map[string]*webhooksSent{}}
 	run.send(context.Background(), start, start.Add(*duration), record)
 	record.Ended = time.Now().UTC()
+	if receipts != nil {
+		ledger := receipts.snapshot()
+		record.PhaseReceipts = &ledger
+	}
 	for _, key := range slices.Sorted(maps.Keys(record.statuses)) {
 		record.Sent = append(record.Sent, *record.statuses[key])
 	}

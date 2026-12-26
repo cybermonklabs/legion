@@ -62,6 +62,7 @@ type openDocsReport struct {
 	ConnectFailures   map[string]int           `json:"connect_failures"`
 	Closes            map[string]int           `json:"closes"`
 	Updates           openDocsReportUpdates    `json:"updates"`
+	PhaseReceipts     *phaseReceiptLedger      `json:"phase_receipts,omitempty"`
 }
 
 type openDocsReportDocument struct {
@@ -111,6 +112,7 @@ type openDocsDrive struct {
 	rows             []openDocsMixRow
 	docs             []*openDocsDocument
 	stdout, stderr   io.Writer
+	phaseReceipts    *phaseReceiptCollector
 
 	recordsMu sync.Mutex
 	report    openDocsReport
@@ -216,6 +218,9 @@ open-docs.json, times RFC 3339 in UTC with microseconds, null where the drive ne
               server made, by close code, 1006 with no close frame, or "read error")
   updates     sent, acknowledged and refused (the room's SyncStatus 1 and 0), and not_sent by
               reason (disconnected, write failed)
+  phase_receipts with -phase-probe: each sync/update attempt's writer, sequence, transport interval,
+                 process from the upgrade, FIFO receipt time and outcome, and begin/end event counters.
+                 Coordinator probe snapshots bound those counters on the same monotonic clock as the stops.
 loadgen open-docs-series turns one run of the drive into series.json, which open-docs-judge judges.`)
 	baseURL := fs.String("url", "", "Dispatch's base URL, http://host:port or https://...; the sockets dial its ws:// or wss:// form (required)")
 	multiple := fs.Int("multiple", 0, "copies of each row of the mix to hold open, a whole number from 1 to 100 (required)")
@@ -233,6 +238,7 @@ loadgen open-docs-series turns one run of the drive into series.json, which open
 	dials := fs.Int("dial-concurrency", 16, "socket dials in flight at most, 1 or more")
 	rngSeed := fs.Uint64("rng-seed", 1, "seed of the specs' text and of every socket's typing schedule")
 	out := fs.String("out", "", "directory to write open-docs.json in (required)")
+	phaseProbe := fs.String("phase-probe", "", "unix socket for the phase coordinator's causal event snapshots; empty disables phase receipts")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
@@ -321,6 +327,19 @@ loadgen open-docs-series turns one run of the drive into series.json, which open
 		return errors.Join(err, dr.write())
 	}
 	dr.report.SeededAt = openDocsStamp(time.Now())
+	if *phaseProbe != "" {
+		stopProbe, ready, err := servePhaseProbe(context.Background(), *phaseProbe)
+		if err != nil {
+			return err
+		}
+		defer stopProbe()
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		dr.phaseReceipts = newPhaseReceiptCollector("rooms")
+	}
 	dr.hold(ctx)
 	return dr.write()
 }
@@ -609,6 +628,7 @@ func (dr *openDocsDrive) hold(ctx context.Context) {
 		}
 	}
 	stats := newEditorStats()
+	stats.receipts = dr.phaseReceipts
 	started := time.Now()
 	end := started.Add(dr.warmup + dr.duration + openDocsHoldPastWindow)
 	dr.report.Started = openDocsStamp(started)
@@ -635,6 +655,10 @@ func (dr *openDocsDrive) hold(ctx context.Context) {
 	dr.report.Closes = stats.closes
 	dr.report.Updates = openDocsReportUpdates{Sent: stats.sent, Acknowledged: stats.acked, Refused: stats.refused, NotSent: stats.notSent}
 	stats.mu.Unlock()
+	if stats.receipts != nil {
+		receipts := stats.receipts.snapshot()
+		dr.report.PhaseReceipts = &receipts
+	}
 }
 
 func (dr *openDocsDrive) keepOpen(ctx context.Context, s *openDocsDriveSocket, schema string, inFlight chan struct{}, stats *editorStats) {

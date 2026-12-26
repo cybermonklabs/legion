@@ -11,6 +11,7 @@ import (
 )
 
 func TestCampaignDryRunPostsEachSearchRoutesDegradedShareByCause(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	tc.start = testDryRunStart(tc.start)
 	const related = "GET /api/v1/issues/{key}/related"
@@ -57,6 +58,7 @@ func TestCampaignDryRunPostsEachSearchRoutesDegradedShareByCause(t *testing.T) {
 }
 
 func TestCampaignStartsNoRunUntilTheOwnerRulesOnACauseOutsideTheShape(t *testing.T) {
+	t.Parallel()
 	const ruling = "dispatch://example/comment/degraded-ruling"
 	for _, tc := range []struct {
 		name   string

@@ -20,50 +20,85 @@ type mixHoleDraw struct {
 	cum      []float64
 	rest     []string
 	poolRest bool
+	poolTop  bool
+	replicas map[string][]string
 }
 
 func (h *mixHoleDraw) draw(r *rand.Rand) (value string, pooled bool) {
 	u := r.Float64()
 	for i, c := range h.cum {
 		if u < c {
-			return h.top[i], false
+			value, pooled = h.top[i], h.poolTop
+			break
 		}
 	}
-	if len(h.rest) > 0 {
-		return h.rest[r.IntN(len(h.rest))], true
-	}
-	if h.poolRest || len(h.top) == 0 {
-		return "", h.poolRest
-	}
-	return h.top[len(h.top)-1], false
-}
-
-func (h *mixHoleDraw) weightOf(value string) float64 {
-	below := 0.0
-	for i, key := range h.top {
-		if key == value {
-			return h.cum[i] - below
+	if value == "" {
+		switch {
+		case len(h.rest) > 0:
+			value, pooled = h.rest[r.IntN(len(h.rest))], true
+		case h.poolRest || len(h.top) == 0:
+			pooled = h.poolRest
+		default:
+			value, pooled = h.top[len(h.top)-1], h.poolTop
 		}
-		below = h.cum[i]
 	}
-	if len(h.rest) == 0 {
-		return 0
+	if replicas := h.replicas[value]; len(replicas) > 0 {
+		value = replicas[r.IntN(len(replicas))]
 	}
-	return max(0, 1-below) / float64(len(h.rest))
+	return value, pooled
 }
 
 func (h *mixHoleDraw) drawHeld(r *rand.Rand, held []string) string {
-	total := 0.0
-	for _, v := range held {
-		total += h.weightOf(v)
+	if len(held) == 0 {
+		return ""
 	}
+	var weights [mixTopKeys]float64
+	topWeight, below, topHeld := 0.0, 0.0, 0
+	for i, key := range h.top {
+		weight := h.cum[i] - below
+		if slices.Contains(held, key) {
+			if i < len(weights) {
+				weights[i] = weight
+			}
+			topWeight += weight
+			topHeld++
+		}
+		below = h.cum[i]
+	}
+	tails := min(len(h.rest), len(held)-topHeld)
+	tailWeight := 0.0
+	if tails > 0 {
+		tailWeight = max(0, 1-below)
+	}
+	total := topWeight + tailWeight
 	if total <= 0 {
 		return held[r.IntN(len(held))]
 	}
-	u := r.Float64() * total
-	for _, v := range held {
-		if u -= h.weightOf(v); u < 0 {
-			return v
+	u, below := r.Float64()*total, 0.0
+	for i, key := range h.top {
+		weight := 0.0
+		if i < len(weights) {
+			weight = weights[i]
+		} else if slices.Contains(held, key) {
+			weight = h.cum[i] - below
+		}
+		if weight > 0 {
+			if u -= weight; u < 0 {
+				return key
+			}
+		}
+		below = h.cum[i]
+	}
+	if tails > 0 {
+		at := r.IntN(tails)
+		for _, value := range held {
+			if slices.Contains(h.top, value) {
+				continue
+			}
+			if at == 0 {
+				return value
+			}
+			at--
 		}
 	}
 	return held[len(held)-1]
@@ -86,6 +121,15 @@ func (s *mixSetup) planHoles() {
 		e.correlation = entryCorrelationOf(e.Method, e.Route)
 		for _, hole := range e.routeHoles {
 			h := s.newHoleDraw(e.Route, holeSpread(e.source.Keys, hole))
+			if h.resolver == resolveUUID && !e.correlation.fills(hole) && e.correlation != correlateOwned {
+				h.mapPlainIDs(s, e.Route, holeSpread(e.source.Keys, hole))
+			}
+			if e.correlation == correlateDoc && hole == "key" && s.pools.read {
+				h.rest = s.pools.docRoutes[e.Route].tail
+			}
+			if e.correlation == correlateDoc && hole == "slug" {
+				h.poolRest = true
+			}
 			if pool := s.pools.targets[e.Method+" "+e.Route]; pool != nil && hole == correlatedPoolHole(e) {
 				h.rest, h.poolRest = pool.sources.tail, true
 			}
@@ -126,6 +170,10 @@ func (s *mixSetup) newHoleDraw(route string, spread mixKeySpread) *mixHoleDraw {
 		h.top = append(h.top, k.Key)
 		h.cum = append(h.cum, acc)
 	}
+	if spread.Hole == "room" {
+		h.mapPlainIDs(s, route, spread)
+		return h
+	}
 	restN := spreadRest(spread)
 	if restN == 0 {
 		return h
@@ -157,6 +205,37 @@ func (s *mixSetup) newHoleDraw(route string, spread mixKeySpread) *mixHoleDraw {
 		}
 	}
 	return h
+}
+
+func (h *mixHoleDraw) mapPlainIDs(s *mixSetup, route string, spread mixKeySpread) {
+	if s.pools.dry || !s.pools.read {
+		return
+	}
+	h.table = mixPlainIDTable(route, spread.Hole)
+	h.replicas = s.pools.idReplicas[h.table.pool()]
+	pool := s.pools.ids[h.table.pool()]
+	if s.seeded() && !s.pools.dry && s.pools.read {
+		src := mixSources{list: pool}
+		src.spread(spread)
+		for i, id := range h.top {
+			if stand, ok := src.stand[id]; ok {
+				h.top[i] = stand
+			} else if !slices.Contains(pool, id) && len(pool) > 0 {
+				h.top[i] = pool[i%len(pool)]
+			}
+		}
+		h.rest, h.poolTop = src.tail, true
+		return
+	}
+	h.rest = nil
+	for _, id := range pool {
+		if len(h.rest) == spreadRest(spread) {
+			break
+		}
+		if !slices.Contains(h.top, id) {
+			h.rest = append(h.rest, id)
+		}
+	}
 }
 
 func spreadRest(spread mixKeySpread) int {
@@ -431,7 +510,7 @@ func (d *mixDrawer) correlateDoc(r *rand.Rand, e *mixEntry, withNumber bool) (ma
 	}
 	remapped := 0
 	owner, source := src, src
-	if stand, ok := s.pools.docStand[src]; ok {
+	if stand, ok := s.pools.docRoutes[e.Route].stand[src]; ok {
 		owner = stand
 		remapped++
 	}
@@ -446,7 +525,32 @@ func (d *mixDrawer) correlateDoc(r *rand.Rand, e *mixEntry, withNumber bool) (ma
 	if len(docs) == 0 {
 		return nil, nil, 0, ""
 	}
-	doc := docs[r.IntN(len(docs))]
+	slugs := s.pools.docSlugs[e.Route][owner]
+	sourceSlug := ""
+	if h := s.holeOf(e, "slug"); h != nil {
+		sourceSlug, _ = h.draw(r)
+	}
+	slug := sourceSlug
+	if stand, ok := slugs.stand[slug]; ok {
+		slug = stand
+		remapped++
+	} else if !slices.Contains(slugs.list, slug) {
+		available := slugs.tail
+		if len(available) == 0 {
+			available = slugs.list
+		}
+		if len(available) > 0 {
+			slug = available[r.IntN(len(available))]
+		}
+		remapped++
+	}
+	var doc mixDoc
+	for _, held := range docs {
+		if held.slug == slug {
+			doc = held
+			break
+		}
+	}
 	key := owner
 	if project {
 		if s.spans[owner] == 0 {
@@ -457,7 +561,7 @@ func (d *mixDrawer) correlateDoc(r *rand.Rand, e *mixEntry, withNumber bool) (ma
 		key, _ = s.replicaKey(owner, r)
 	}
 	vals := map[string]string{"key": key, "slug": doc.slug}
-	srcs := map[string]string{"key": source, "slug": doc.slug}
+	srcs := map[string]string{"key": source, "slug": cmp.Or(sourceSlug, doc.slug)}
 	if withNumber {
 		num := "1"
 		if len(doc.versions) > 0 {
@@ -573,4 +677,18 @@ func (d *mixDrawer) correlateVersion(r *rand.Rand, e *mixEntry) (map[string]stri
 	}
 	num := s.holeOf(e, "number").drawHeld(r, t.versions)
 	return map[string]string{"id": t.id, "number": num}, map[string]string{"id": source, "number": num}, remapped, true
+}
+
+func (s *mixSetup) drawDeployPair(r *rand.Rand) (repo, program string) {
+	if !s.pools.dry && len(s.pools.deployPairs) > 0 {
+		u := r.Float64()
+		for i, c := range s.pools.deployCum {
+			if u < c {
+				return s.pools.deployPairs[i][0], s.pools.deployPairs[i][1]
+			}
+		}
+		last := s.pools.deployPairs[len(s.pools.deployPairs)-1]
+		return last[0], last[1]
+	}
+	return "example/repo", "dispatch"
 }

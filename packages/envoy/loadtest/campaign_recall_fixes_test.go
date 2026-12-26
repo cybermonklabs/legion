@@ -16,6 +16,7 @@ import (
 )
 
 func TestCampaignGivesARerunAfterACutAttemptWhatItsHostsLifeLeaves(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-cut"}})
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -36,6 +37,7 @@ func TestCampaignGivesARerunAfterACutAttemptWhatItsHostsLifeLeaves(t *testing.T)
 }
 
 func TestCampaignBoundsARerunWithinItsHostsPause(t *testing.T) {
+	t.Parallel()
 	table, err := readShapeTable(writeShapeTable(t, t.TempDir(), testShapeTable()))
 	if err != nil {
 		t.Fatal(err)
@@ -54,36 +56,76 @@ func TestCampaignBoundsARerunWithinItsHostsPause(t *testing.T) {
 	}
 }
 
-func TestCampaignSendsAFixTheHostsLifeNoLongerHoldsToTheNextHost(t *testing.T) {
+func TestCampaignRunsANamedFixOnlyOnceWhenItsAttemptHasNoResult(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-invalid", "recall-none"}})
+	var exit exitStatusError
+	if err := tc.run(tc.start...); !errors.As(err, &exit) || exit.status != campaignExitStopped {
+		t.Fatalf("the campaign ended with %v, want it stopped waiting for a fix; it printed:\n%s", err, &tc.out)
+	}
+	cp := copyOfState(tc.stateNow(), 1, tableCopyPrepared)
+	const ref = "dispatch://example/comment/fix-with-no-result"
+	args := []string{"-state", tc.state, "-resume", "-recall-fix", cp.Instance + "@" + stampUTC(testCampaignSnapshot) + "=" + ref}
+	for range 2 {
+		err := tc.run(args...)
+		st := tc.stateNow()
+		rc := copyOfState(st, 1, tableCopyPrepared).Recall
+		fixed := 0
+		for _, a := range rc.Attempts {
+			if a.Fix == ref {
+				fixed++
+			}
+		}
+		if !errors.As(err, &exit) || exit.status != campaignExitStopped ||
+			fixed != 1 || len(rc.Attempts) != 2 || rc.Attempts[1].Failure == "" || rc.Held != shapeRecallInvalid ||
+			rc.Passed != nil || rc.FixWaits != "" || rc.HostLost != "" || st.Outcome == nil || st.Outcome.Named != "" {
+			t.Fatalf("the same fix ended with %v and the check %+v (%d attempts for %s), want one fixed attempt with no result and a finite stop keeping the invalid check; it printed:\n%s",
+				err, rc, fixed, ref, &tc.out)
+		}
+	}
+}
+
+func TestCampaignMovesAFixWithNoHostThatHoldsItsBoundToTheNextDump(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-invalid"}})
-	preparedOf := func(st *campaignState) *campaignCopy {
-		return st.Dumps[0].Copies[slices.IndexFunc(st.Dumps[0].Copies, func(cp *campaignCopy) bool { return cp.Key == tableCopyPrepared })]
+	var exit exitStatusError
+	if err := tc.run(tc.start...); !errors.As(err, &exit) || exit.status != campaignExitStopped {
+		t.Fatalf("the campaign ended with %v, want it stopped after every host's run ended; it printed:\n%s", err, &tc.out)
 	}
-	tc.cluster.crashWhen = func(st *campaignState) bool {
-		rc := preparedOf(st).Recall
-		return rc != nil && rc.Held == shapeRecallInvalid && jobOfName(st, rc.Attempts[0].Host).Resumed
-	}
-	if err := tc.run(tc.start...); !errors.Is(err, errFakeCampaignCrash) {
-		t.Fatalf("the campaign ended with %v, want the pod replaced once the invalid check's host was resumed; it printed:\n%s", err, &tc.out)
-	}
-	prepared := preparedOf(tc.stateNow())
+	st := tc.stateNow()
+	prepared := copyOfState(st, 1, tableCopyPrepared)
 	first := prepared.Recall.Attempts[0]
+	if (&campaign{st: st, table: tc.table()}).hostLeft(st.Dumps[0], prepared) {
+		t.Fatal("the prepared copy still has a run left to host its fix")
+	}
 	deleteAfter, _ := time.Parse(time.RFC3339, argAfter(tc.cluster.jobs[first.Host].args, "--delete-after"))
 	tc.clock.at = deleteAfter.Add(-campaignLifeMargin - 40*time.Minute)
 	const ref = "dispatch://example/comment/fix-late"
-	if err := tc.run("-state", tc.state, "-resume", "-recall-fix", prepared.Instance+"@"+stampUTC(testCampaignSnapshot)+"="+ref); errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("the campaign taken up with the fix spun past %s without ending its dump: %v; it printed:\n%s", testCampaignBound, err, &tc.out)
+	err := tc.run("-state", tc.state, "-resume", "-recall-fix", prepared.Instance+"@"+stampUTC(testCampaignSnapshot)+"="+ref)
+	st = tc.stateNow()
+	rc := copyOfState(st, 1, tableCopyPrepared).Recall
+	if !errors.As(err, &exit) || exit.status != campaignExitNextDump || len(rc.Attempts) != 1 ||
+		rc.HostLost == "" || rc.Held != "" || rc.FixWaits != "" || rc.File != "" || st.Outcome != nil {
+		t.Fatalf("the last host had only 40 minutes left, and the fix ended with %v and check %+v, want no attempt, no hold and the runs owed to the next dump; it printed:\n%s", err, rc, &tc.out)
 	}
-	rc := preparedOf(tc.stateNow()).Recall
-	if slices.ContainsFunc(rc.Attempts, func(a *campaignRecallAttempt) bool { return a.Fix == ref && a.Host == first.Host }) {
-		t.Errorf("the fix ran on the host %s's instance, whose life no longer held a full bound: %+v", first.Host, rc.Attempts)
+	rep, _, err := readStepFile[campaignReport](filepath.Join(st.Reports[len(st.Reports)-1], shapesReportFile), "report", "a shapes-report output", false)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !slices.ContainsFunc(rc.Attempts, func(a *campaignRecallAttempt) bool { return a.Fix == ref && a.Job != "" }) && rc.HostLost == "" {
-		t.Errorf("the prepared copy's check is %+v, want the fix run on the copy's next host or its runs moved to the next dump; it printed:\n%s", rc, &tc.out)
+	if !slices.ContainsFunc(rep.NextDump, func(n campaignOwedEntry) bool { return slices.Contains(prepared.Shapes, n.Shape) }) ||
+		slices.ContainsFunc(rep.CopiesStopped, func(s campaignCopyStop) bool { return s.Copy == prepared.Instance }) ||
+		slices.ContainsFunc(rep.CopiesHeldCheck, func(s campaignCopyStop) bool { return s.Copy == prepared.Instance }) {
+		t.Errorf("the last report owes %+v, stops %+v and holds %+v, want the prepared copy's runs owed and no copy stop or hold", rep.NextDump, rep.CopiesStopped, rep.CopiesHeldCheck)
+	}
+	for _, shape := range rep.Shapes {
+		if slices.Contains(prepared.Shapes, shape.Name) && (shape.Held || shape.Stopped != "" || st.FailureStops[shape.Name] != "") {
+			t.Errorf("the moved shape %s is held %t, stopped %q or failure-stopped %q, want none", shape.Name, shape.Held, shape.Stopped, st.FailureStops[shape.Name])
+		}
 	}
 }
 
 func TestCampaignEndsAHostsStepFourWhereANamedFixWouldNoLongerFit(t *testing.T) {
+	t.Parallel()
 	clock := &fakeCampaignClock{at: testCampaignSnapshot}
 	deleteAfter := testCampaignSnapshot.Add(campaignDeleteAfter)
 	threshold := deleteAfter.Add(-campaignLifeMargin - 50*time.Minute - campaignRecallStart)
@@ -110,6 +152,7 @@ func TestCampaignEndsAHostsStepFourWhereANamedFixWouldNoLongerFit(t *testing.T) 
 }
 
 func TestCampaignHoldsAFixWithANewInputUntilItsDryRun(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-invalid"}})
 	_ = tc.run(tc.start...)
 	cp := copyOfState(tc.stateNow(), 1, tableCopyPrepared)
@@ -149,34 +192,42 @@ func TestCampaignHoldsAFixWithANewInputUntilItsDryRun(t *testing.T) {
 	if err := tc.run("-state", tc.state, "-resume", "-recall-version-dry-run", unproven); err == nil || !strings.Contains(err.Error(), "window_rows") {
 		t.Errorf("a dry run that passed no window_rows was taken for the version with %v, want it refused naming it", err)
 	}
-	for _, waits := range []campaignCheckProof{
-		{Failure: "has no result: the check exited 3", InputFault: "it refused the input window_rows"},
-		{SetupStop: "pass_index:search_items(project_key,kind,issue_key)"},
-	} {
-		waits.Version, waits.Inputs, waits.RecallTime, waits.RecallOnly = v.Files, recallVersionInputs(false, v), v.Time, true
-		path := filepath.Join(t.TempDir(), campaignDryRunCheckFile)
-		b, _ = json.Marshal(waits)
-		if err := os.WriteFile(path, b, 0o644); err != nil {
-			t.Fatal(err)
+	dryRun := func(outcome string) (*testCampaign, string) {
+		t.Helper()
+		dry := newTestCampaign(t, map[string][]string{"recall/prepared": {outcome}})
+		dry.start = append(dropFlags(testDryRunStart(dry.start), "-recall-command", "-recall-input", "-recall-commit"),
+			"-recall-only", "-recall-command", command, "-recall-input", inputs[0], "-recall-input", inputs[1],
+			"-recall-commit", "7302730273027302730273027302730273027304", "-recall-value", "window_rows=500")
+		runErr := dry.run(dry.start...)
+		if (outcome == "pass" && runErr != nil) || (outcome != "pass" && runErr == nil) {
+			t.Fatalf("the recall-only producer for %s ended with %v; it printed:\n%s", outcome, runErr, &dry.out)
+		}
+		return dry, filepath.Join(dry.state, campaignDryRunCheckFile)
+	}
+	for _, outcome := range []string{"recall-input-fault", "recall-setup-stop"} {
+		dry, path := dryRun(outcome)
+		proof, proofErr := readRecallOnlyProof(path)
+		if proofErr != nil || !maps.Equal(proof.Version, v.Files) || !slices.Contains(proof.Inputs, "window_rows") ||
+			(outcome == "recall-input-fault" && (proof.Failure == "" || !strings.Contains(proof.InputFault, "document_cap"))) ||
+			(outcome == "recall-setup-stop" && proof.SetupStop == "") {
+			t.Fatalf("the recall-only producer for %s wrote %+v (%v), want the fix's proof with its refused input or setup stop; it printed:\n%s", outcome, proof, proofErr, &dry.out)
 		}
 		err := tc.run("-state", tc.state, "-resume", "-recall-version-dry-run", path)
 		st := tc.stateNow()
-		if w, rc := st.RecallVersions[1], copyOfState(st, 1, tableCopyPrepared).Recall; len(w.Unproven) == 0 || w.Failed != "" || rc.Awaiting == "" || len(rc.Attempts) != 1 {
-			t.Errorf("after the dry run %+v the version is %+v and the check %+v (the campaign ended with %v), want the version still waiting and failed by none", waits, w, rc, err)
+		w, rc := st.RecallVersions[1], copyOfState(st, 1, tableCopyPrepared).Recall
+		if !errors.As(err, &exit) || exit.status != campaignExitWaits || len(w.Unproven) == 0 || w.Failed != "" ||
+			rc.Awaiting == "" || len(rc.Attempts) != 1 || st.Outcome != nil || len(st.FailureStops) != 0 {
+			t.Errorf("after the produced proof %+v the version is %+v and check %+v (ended %v), want a finite wait with no new attempt or stop", proof, w, rc, err)
 		}
-		if posted := cmp.Or(waits.SetupStop, waits.InputFault); !testInputTaken(err) || !strings.Contains(tc.out.String(), posted) {
-			t.Errorf("the dry run %+v ended the campaign with %v, want it taken and %q posted; it printed:\n%s", waits, err, posted, &tc.out)
+		if posted := cmp.Or(proof.SetupStop, proof.InputFault); !strings.Contains(tc.out.String(), posted) {
+			t.Errorf("the produced proof %+v did not post %q; it printed:\n%s", proof, posted, &tc.out)
 		}
 	}
-	proof := filepath.Join(t.TempDir(), campaignDryRunCheckFile)
-	b, _ = json.Marshal(campaignCheckProof{Version: v.Files, Inputs: recallVersionInputs(false, v), RecallTime: v.Time, RecallOnly: true})
-	if err := os.WriteFile(proof, b, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	_, proof := dryRun("pass")
 	err = tc.run("-state", tc.state, "-resume", "-recall-version-dry-run", proof)
 	rc = copyOfState(tc.stateNow(), 1, tableCopyPrepared).Recall
 	again := rc.Attempts[len(rc.Attempts)-1]
-	if len(rc.Attempts) != 2 || again.Fix != ref || again.Host != host || again.Version != v.Hash ||
+	if err != nil || len(rc.Attempts) != 2 || again.Fix != ref || again.Host != host || again.Version != v.Hash ||
 		!slices.Contains(checkArgs(tc.cluster.jobs[again.Job].args, "--check-arg"), "window_rows=500") || rc.Passed == nil || !*rc.Passed {
 		t.Errorf("after the version's dry run the check is %+v, want the fix run once on its host %s at %s given window_rows=500, and passed; the campaign ended with %v and printed:\n%s",
 			rc, host, v.Hash, err, &tc.out)
@@ -184,11 +235,13 @@ func TestCampaignHoldsAFixWithANewInputUntilItsDryRun(t *testing.T) {
 }
 
 func TestCampaignBuildsATestOnlyFixIntoTheRunsServerCommit(t *testing.T) {
+	t.Parallel()
 	tc := newTestGoTestCampaign(t, map[string][]string{"recall/prepared": {"recall-invalid"}}, testGoTestServer)
 	_ = tc.run(tc.start...)
 	cp := copyOfState(tc.stateNow(), 1, tableCopyPrepared)
 	key := cp.Instance + "@" + stampUTC(testCampaignSnapshot)
 	const fixAt, serverCode = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1", "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+	tc.tools.depths[fixAt] = 9000
 	tc.tools.testFiles[fixAt] = maps.Clone(testRecallTestFiles)
 	tc.tools.testFiles[fixAt][campaignRecallTestFiles[0]] = "func TestMeaningRecallCheck(t *testing.T) { t.Log(\"fixed\") }\n"
 	tc.tools.testFiles[serverCode] = maps.Clone(testRecallTestFiles)

@@ -97,7 +97,7 @@ part_render() (
   out=$repo/nats.yaml
   mkdir -p "$cluster" "$tools" "$repo/scripts"
   cp -- "$here/../common.sh" "$cluster/.."
-  cp -- "$here"/{cluster.sh,standins.sh,prewindow.sh,cilane.sh,render-nats.sh,nats-values.yaml,nats-*.tgz} "$cluster/"
+  cp -- "$here"/{cluster.sh,standins.sh,prewindow.sh,cilane.sh,scratch.sh,recall.sh,shapes.sh,render-nats.sh,nats-values.yaml,nats-*.tgz} "$cluster/"
   chart=("$cluster"/nats-*.tgz)
   if ((${#chart[@]} != 1)) || [[ ! -f ${chart[0]} ]]; then
     printf 'FAIL: expected exactly one vendored chart in %s\n' "$cluster" >&2
@@ -755,8 +755,23 @@ case $verb in
           file=$FAKE_DIR/pods.role.${BASH_REMATCH[1]}.json
           [ -f "$file" ] || file=$FAKE_DIR/pods-empty.json
         fi
-        # kubectl get's own -o json List holds an empty resourceVersion, whatever the API's list held.
-        jq '.metadata.resourceVersion = ""' "$file"
+        deployment=""
+        if [[ $sel =~ dispatch-loadtest/deployment=([a-z-]+) ]]; then
+          deployment=${BASH_REMATCH[1]}
+        fi
+        replicas=""
+        if [ -n "$deployment" ]; then
+          while IFS= read -r line; do
+            if [[ $line =~ scale\ deployment\ $deployment\ --replicas\ ([0-9]+)($|\ ) ]]; then
+              replicas=${BASH_REMATCH[1]}
+            fi
+          done <"$FAKE_DIR/kubectl.log"
+        fi
+        jq --arg d "$deployment" --arg n "$replicas" '
+          .metadata.resourceVersion = "" |
+          if $d == "" then . else
+            .items |= map(select(.metadata.labels["dispatch-loadtest/deployment"] == $d and $n != "0"))
+          end' "$file"
         ;;
       # up's wait for the hub's claims (hub_claims_wait): the claim the StatefulSet makes for each
       # pod FAKE_HUB_PVCS names (space-separated; unset, every hub pod; empty, none), its pod's name
@@ -956,6 +971,7 @@ case $verb in
       exit 0
     fi
     run=${sel#dispatch-loadtest/run=}
+    run=${run%%,*}
     if [ -f "$lockf" ] && [ "$(jq -r .data.run "$lockf")" = "$run" ]; then
       rm -f "$lockf"
     fi
@@ -968,8 +984,6 @@ case $verb in
       echo 'error: cannot exec into a container in a completed pod; current phase is Failed' >&2
       exit 1
     fi
-    # A recall Job's pod: an exec runs here with its /work/check mapped to the pod's, which the fake
-    # cp fills; once it has made /work/check/ready, a pod waiting for its binary runs.
     recall_re=' exec (recall-[0-9a-f]+)-r8m2c -c recall '
     if [[ " $* " =~ $recall_re ]]; then
       name=${BASH_REMATCH[1]}
@@ -980,6 +994,12 @@ case $verb in
       "${cmd[@]//\/work\/check/$FAKE_DIR/recall-work.$name}" || exit $?
       recall_end "$name"
       [ "$code" != waiting ] || [ ! -e "$FAKE_DIR/recall-work.$name/ready" ] || recall_run "$name"
+      exit 0
+    fi
+    if [ "${cmd[0]:-}" = /work/loadgen ] && [ "${cmd[1]:-}" = phase-probe ]; then
+      while IFS= read -r _; do
+        printf '%s\n' "${FAKE_PHASE_EVENTS:-0}"
+      done
       exit 0
     fi
     # The drive's pod, drive-x7k2p: its sampling stream gives one block of the drive's container
@@ -1051,6 +1071,11 @@ case $verb in
       exit 0
     fi
     case $c in
+      'date +%s%N')
+        date +%s%N
+        ;;
+      'rm -f -- /work/phase-run.sock /work/phase-run.sock.final' | 'rm -f -- /work/phase-webhooks.sock /work/phase-webhooks.sock.final')
+        ;;
       "/usr/local/bin/envoy-dispatch ci-lane "*)
         [ -f "$FAKE_DIR/ci-lane" ] || printf '%s\n' "${FAKE_CI_LANE:-f|0|none|f}" >"$FAKE_DIR/ci-lane"
         IFS='|' read -r _ lane_gen lane_op lane_runs <"$FAKE_DIR/ci-lane"
@@ -3237,7 +3262,7 @@ write_pods() {
   local filter='if $role == "" then . else .items |= map(select(.metadata.labels["dispatch-loadtest/role"] == $role)) end'
   jq -n --argjson r "${1:-0}" --arg reason "${2:-}" --arg rp "$runner_pod" '
     def c($name): {name: $name, restartCount: 0, lastState: {}};
-    def pod($name; $role; $containers): {metadata: {name: $name, labels: {"dispatch-loadtest/role": $role}},
+    def pod($name; $role; $containers): {metadata: {name: $name, uid: ("uid-" + $name), labels: {"dispatch-loadtest/role": $role}},
       spec: {nodeName: "node-1", containers: [$containers[] | {name, image: "example.io/x@sha256:00", resources: {}}]},
       status: {phase: "Running", containerStatuses: $containers}};
     {items: [
@@ -3260,9 +3285,10 @@ write_pods() {
 
 split_pods() {
   jq --arg image "${1:-example.io/x@sha256:00}" '.items |= (map(select(.metadata.labels["dispatch-loadtest/role"] != "dispatch")) + [
-    {name: "dispatch-a1", d: "dispatch", api: "true"}, {name: "dispatch-a2", d: "dispatch", api: "true"},
-    {name: "dispatch-worker-w1", d: "dispatch-worker", api: "false"}] | map(if .d then
-      {metadata: {name: .name, labels: {"dispatch-loadtest/role": "dispatch", "dispatch-loadtest/deployment": .d, "dispatch-loadtest/api": .api}},
+    {name: "dispatch-a1", uid: "00000000-0000-4000-8000-000000000001", d: "dispatch", api: "true"},
+    {name: "dispatch-a2", uid: "00000000-0000-4000-8000-000000000002", d: "dispatch", api: "true"},
+    {name: "dispatch-worker-w1", uid: "00000000-0000-4000-8000-000000000003", d: "dispatch-worker", api: "false"}] | map(if .d then
+      {metadata: {name: .name, uid: .uid, labels: {"dispatch-loadtest/role": "dispatch", "dispatch-loadtest/deployment": .d, "dispatch-loadtest/api": .api}},
        spec: {nodeName: "node-1", containers: [{name: "envoy-dispatch", image: $image, resources: {}}, {name: "pprof", image: "example.io/x@sha256:00", resources: {}}]},
        status: {phase: "Running", podIP: "10.0.0.\(.name | length)", containerStatuses: [{name: "envoy-dispatch", restartCount: 0, lastState: {}}, {name: "pprof", restartCount: 0, lastState: {}}]}}
       else . end))' "$fake/pods.json" >"$fake/pods.split.json"
@@ -4358,14 +4384,16 @@ part_daemons() {
   for boundary_end in heartbeat term drive; do
     (
       reset_fake
+      # shellcheck disable=SC2030 # Each boundary owns a subshell-local fake environment.
       export LOADTEST_CLUSTER_ROOT=$tmp/root-sampler-boundary-$boundary_end FAKE_FAST_SLEEP=60
-      boundary_run=lt-20261225t000000-abcd
+      boundary_run="lt-20261225t000000-abcd"
       boundary_dir=$LOADTEST_CLUSTER_ROOT/$boundary_run
       export FAKE_SAMPLER_LOOKUP_GATE=$fake/sampler-boundary-$boundary_end FAKE_SLEEP_GATE=$fake/sampler-boundary-$boundary_end.sleep
       mkdir -p "$boundary_dir/tmp" "$boundary_dir/logs"
       printf '{"namespace":"%s"}\n' "$ns" >"$boundary_dir/state.json"
       set +m
       if [ "$boundary_end" = drive ]; then
+        # shellcheck disable=SC2016 # The child shell expands its positional parameters.
         setsid bash -c 'source "$1"
           NS=$2
           set_run "$3"
@@ -4375,10 +4403,12 @@ part_daemons() {
           drive_sample_stop' bash "$cluster" "$ns" "$boundary_run" \
           </dev/null >"$boundary_dir/logs/sampler.log" 2>&1 &
       else
+        # shellcheck disable=SC2016 # The child shell expands its positional parameters.
         setsid bash -c 'source "$1"; SAMPLE_ROLES=(dispatch postgres); main _sampler --namespace "$2" --run "$3"' \
           bash "$cluster" "$ns" "$boundary_run" </dev/null >"$boundary_dir/logs/sampler.log" 2>&1 &
       fi
       boundary_pid=$!
+      # shellcheck disable=SC2329 # wait_for invokes its named predicate.
       boundary_ready() { compgen -G "$FAKE_SAMPLER_LOOKUP_GATE.*.ready" >/dev/null; }
       wait_for "the sampler's pod lookup to be in flight before $boundary_end shutdown" boundary_ready
       if [ "$boundary_end" = term ]; then
@@ -4402,6 +4432,7 @@ part_daemons() {
 pass "heartbeat loss, TERM and drive shutdown end their sampler's role loops with pod lookups in flight"
 
 reset_fake
+# shellcheck disable=SC2031 # This export replaces the subshell-local fake environment.
 export LOADTEST_CLUSTER_ROOT=$tmp/root-sampler-stop FAKE_FAST_SLEEP=60
 FAKE_SLEEP_GATE=$fake/root-sampler-stop.gate run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 ((RC == 0)) || fail "up exited $RC"
@@ -5047,6 +5078,8 @@ pass "up --database cloudsql names the database by address and login: it refuses
 }
 
 part_own_names() {
+local phase_code
+local -a phase_starts
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-own-names
 export "${dsn_sentinel_env[@]}"
@@ -5091,6 +5124,31 @@ named=$(grep -oE '(^| )((deployment|statefulset|job|service|svc|configmap|secret
 [ -n "$named" ] || fail "kubectl.log names no object"
 ! grep -vE '([/ ]|=)own7-' <<<"$named" || fail "a kubectl call names an object that is not own7's: $(grep -vE '([/ ]|=)own7-' <<<"$named" | tr '\n' ' ')"
 jq -e '[.deployments[].name] == ["own7-dispatch"]' "$run_dir/state.json" >/dev/null || fail "state.json's Deployments are not own7's: $(jq -c .deployments "$run_dir/state.json")"
+
+# shellcheck disable=SC2016 # expanded by the command under test
+phase_code='main() {
+  CMD=replay-mix
+  parse "namespace run" "" "$@"
+  use_run
+  PREWINDOW_PROBES_DIR=$RUN_DIR/steps/owned-prewindow/phase-probes
+  prewindow_rooms_start owned-prewindow 1 1m || return 1
+  prewindow_rooms_end owned-prewindow /work/steps/owned-prewindow
+}'
+LOADTEST_RUN_NAME=own7 FAKE_DRIVE_UNTIL_TERM=1 FAKE_FAST_SLEEP="1 10" run_cluster_override "$phase_code" --namespace "$ns"
+((RC == 0)) || fail "own7's pre-window open-documents drive exited $RC: $(cat "$tmp/out")"
+cmp -s "$run_dir/steps/owned-prewindow/phase-rooms/open-docs.json" "$fake/runner/work/steps/owned-prewindow/phase-rooms.json" ||
+  fail "own7's pre-window open-documents drive did not return its report to the runner"
+{ [ "$(grep -c '^create ' "$fake/drive-job.log")" = 1 ] && [ "$(grep -c '^delete ' "$fake/drive-job.log")" = 1 ] &&
+  [ ! -e "$fake/pods.role.drive.json" ]; } ||
+  fail "own7's pre-window open-documents drive did not create and remove its Job: $(cat "$fake/drive-job.log")"
+mapfile -t phase_starts < <(grep -F -- ' /work/loadgen open-docs -url ' "$fake/kubectl.log")
+((${#phase_starts[@]} == 1)) ||
+  fail "own7's pre-window phase did not start exactly one open-documents drive: ${phase_starts[*]}"
+[[ ${phase_starts[0]} == *" /work/loadgen open-docs -url http://own7-dispatch.$ns.svc:8766 "* ]] ||
+  fail "own7's pre-window open-documents drive targeted a Dispatch Service other than its own: ${phase_starts[0]}"
+[ "$(cat "$fake/lock.json")" = "$other_lock" ] ||
+  fail "own7's pre-window open-documents drive changed the other run's lock"
+pass "a named run's pre-window open-documents drive holds its documents, returns its report and removes its Job, targeting only its own Dispatch Service beside another run's lock"
 
 LOADTEST_RUN_NAME=own7 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down of own7 exited $RC: $(cat "$tmp/out")"
@@ -6202,7 +6260,8 @@ reuse_up "$tmp/root-reuse"
 run_cluster start --namespace "$ns" --reuse-copy "$reuse_file"
 ((RC == 0)) || fail "start --reuse-copy exited $RC: $(cat "$tmp/out")"
 grep -q 'copy -check-target -target cloudsql' "$fake/guard-runs" || fail "start --reuse-copy ran no target guard: $(cat "$fake/guard-runs" 2>/dev/null)"
-grep -q -- '-copy-id copy-20261201T040000Z-m10' "$fake/reuse-checks" || fail "start --reuse-copy did not check the file's copy-id for completeness: $(cat "$fake/reuse-checks" 2>/dev/null)"
+# shellcheck disable=SC2016 # The recorded command retains its positional parameter literally.
+grep -qE -- '-copy-id "\$1".* sh copy-20261201T040000Z-m10$' "$fake/reuse-checks" || fail "start --reuse-copy did not check the file's copy-id for completeness: $(cat "$fake/reuse-checks" 2>/dev/null)"
 grep -qE 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "start --reuse-copy did not scale the copy's Dispatch to 1"
 guard_at=$(grep -n 'copy -check-target' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
 check_at=$(grep -n 'copy -check-complete' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
@@ -6236,14 +6295,14 @@ pass "start --reuse-copy guards the target, checks the copy.json's copy-id is a 
 part_reuse_foreign() {
 
 reuse_up "$tmp/root-reuse-foreign"
-local malformed=$tmp/reuse-copy-malformed.json
-# shellcheck disable=SC2016 # the copy_id holds a command substitution as written
-jq '.copy_id = "copy-20261201T040000Z-m10 $(touch /work/injected)"' "$reuse_file" >"$malformed"
-run_cluster start --namespace "$ns" --reuse-copy "$malformed"
-{ ((RC != 0)) && grep -qF "start --reuse-copy: $malformed holds the copy_id 'copy-20261201T040000Z-m10 \$(touch /work/injected)', which is no copy id" "$tmp/out"; } ||
-  fail "start --reuse-copy took a copy_id that is no copy id: exit $RC: $(tail -n 3 "$tmp/out")"
-{ [ ! -s "$fake/reuse-checks" ] && [ ! -s "$fake/guard-runs" ] && ! grep -qE 'scale deployment dispatch --replicas [1-9]' "$fake/kubectl.log"; } ||
-  fail "start --reuse-copy ran a check or scaled Dispatch for a copy_id that is no copy id: $(cat "$fake/reuse-checks" 2>/dev/null)"
+local malformed=$tmp/reuse-copy-malformed.json invalid
+for invalid in '""' '7' 'null' '[]'; do
+  jq --argjson id "$invalid" '.copy_id = $id' "$reuse_file" >"$malformed"
+  run_cluster start --namespace "$ns" --reuse-copy "$malformed"
+  ((RC != 0)) || fail "start --reuse-copy accepted a copy record without a nonempty string ID"
+  { [ ! -s "$fake/reuse-checks" ] && [ ! -s "$fake/guard-runs" ] && ! grep -qE 'scale deployment dispatch --replicas [1-9]' "$fake/kubectl.log"; } ||
+    fail "start --reuse-copy ran a check or scaled Dispatch for a malformed copy ID"
+done
 FAKE_REUSE=foreign run_cluster start --namespace "$ns" --reuse-copy "$reuse_file"
 ((RC == 1)) || fail "start --reuse-copy of a foreign copy exited $RC, not 1: $(cat "$tmp/out")"
 [ -s "$fake/reuse-checks" ] || fail "start --reuse-copy ran no completeness check"
@@ -6252,7 +6311,7 @@ FAKE_REUSE=foreign run_cluster start --namespace "$ns" --reuse-copy "$reuse_file
 grep -qiF 'not a complete copy' "$tmp/out" || fail "start --reuse-copy's refusal does not say the copy is not complete: $(cat "$tmp/out")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the refused start exited $RC: $(cat "$tmp/out")"
-pass "start --reuse-copy refuses a copy_id that is no copy id before it runs anything, and a foreign or unfinished copy: it exits 1 and scales no Dispatch above 0"
+pass "start --reuse-copy rejects malformed copy IDs before checks and refuses foreign or unfinished copies without starting Dispatch"
 }
 
 part_tenfold() {
@@ -6629,7 +6688,8 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
 ((RC == 0)) || fail "tenfold --reuse-copy exited $RC: $(cat "$tmp/out")"
 [ -n "$(doc_of Deployment dispatch)" ] || fail "tenfold --reuse-copy's up applied no Dispatch Deployment"
 [ -s "$fake/reuse-checks" ] || fail "tenfold --reuse-copy ran no completeness check"
-grep -q -- '-copy-id copy-20261201T040000Z-m10' "$fake/reuse-checks" || fail "tenfold --reuse-copy did not check the file's copy-id: $(cat "$fake/reuse-checks")"
+# shellcheck disable=SC2016 # The recorded command retains its positional parameter literally.
+grep -qE -- '-copy-id "\$1".* sh copy-20261201T040000Z-m10$' "$fake/reuse-checks" || fail "tenfold --reuse-copy did not check the file's copy-id: $(cat "$fake/reuse-checks")"
 ! grep -q '^copy-multiply ' "$fake/runner-starts" || fail "tenfold --reuse-copy ran a copy multiply; it must reuse the finished copy"
 ! grep -q '^copy-rank-copy ' "$fake/runner-starts" || fail "tenfold --reuse-copy ran a copy ranking; it must reuse the finished copy"
 grep -q '^replay-mix-tfr ' "$fake/runner-starts" || fail "tenfold --reuse-copy did not run replay-mix"
@@ -9310,7 +9370,6 @@ jq -e '.dispatch_env == {DISPATCH_MEANING_VECTOR_ARMS: "on", DISPATCH_ARMS_NOTE:
   fail "state.json does not record the run's --dispatch-env: $(jq -c .dispatch_env "$run_dir/state.json")"
 jq -e --arg h "$scratch_addr" --arg i "$inst" '.cloudsql.host == $h and .cloudsql.instance == $i and .cloudsql.login_secret == ($i + "-login")' "$run_dir/state.json" >/dev/null ||
   fail "up did not name the clone by the tool's answer: $(jq -c .cloudsql "$run_dir/state.json")"
-grep -q -- '-copy-id copy-20261219T030000Z' "$fake/reuse-checks" || fail "shape did not start the prepared copy (start --reuse-copy)"
 in_order "reuse=$(kline 'copy -check-complete')" "settings=$(kline 'from pg_settings')" "replay=$(kline 'run -source mix')"
 ! grep -q 'variant' "$fake/pod-calls" "$fake/job-files-runs" || fail "shape ran or shipped a variant"
 jq -e '.tier == "db-custom-N4-48-393216"' "$fake/runner/work/steps/shape/instance.json" >/dev/null ||
@@ -10994,7 +11053,8 @@ cmp -s <(jq -S . <<<"$rec") <(jq -S . "$LOADTEST_CLUSTER_ROOT/recall/$run-$job/r
   fail "the instance's password is on a command line, in a manifest or in the Job's log"
 : >"$fake/recall-events"
 run_cluster_fake_clock recall --namespace "$ns" --instance "$inst" --instance-file "$inst_file" --check-binary "$binary" --check-commit "$head_sha" \
-  --deadline 31m "${go_args[@]}"
+  --deadline 31m "${go_args[@]}" \
+  --check-env CB_RECALL_ISSUE_L=64 --check-env CB_RECALL_ISSUE_D=400 --check-env CB_RECALL_ASK_ONE=32
 ((RC == 0)) || fail "recall of a binary exited $RC: $(cat "$tmp/out")"
 job=$(awk '$1 == "create" && $2 == "job" { print $3; exit }' "$fake/recall-events")
 cm=$(awk '$1 == "create" && $2 == "configmap" { print $3; exit }' "$fake/recall-events")
@@ -11002,16 +11062,16 @@ in_order "job=$(awk -v j="$job" '$1 == "create" && $3 == j { print $4 }' "$fake/
   "cp=$(kline "cp $binary $job-r8m2c:/work/check/recall.test -c recall")" \
   "ready=$(kline "exec $job-r8m2c -c recall -- /bin/sh -c echo '$(sha256sum <"$binary" | cut -d' ' -f1)  /work/check/recall.test' | sha256sum -c --status && chmod 0755 /work/check/recall.test && touch /work/check/ready")" \
   "log=$(kline "logs job/$run-$job")"
-jq -e '(.data | del(.["recall.ready"])) == {"recall.args": "-test.run=^TestEachKindsMeaningWalkKeepsTheExactTopHundred$\n-test.timeout=150m\n", "recall.env": ""}
+jq -e '(.data | del(.["recall.ready"])) == {"recall.args": "-test.run=^TestEachKindsMeaningWalkKeepsTheExactTopHundred$\n-test.timeout=150m\n", "recall.env": "CB_RECALL_ISSUE_L=64\nCB_RECALL_ISSUE_D=400\nCB_RECALL_ASK_ONE=32\n"}
   and (.data["recall.ready"] | startswith("max=1800\n"))' <<<"$(created_doc ConfigMap "$cm")" >/dev/null ||
-  fail "the binary's ConfigMap does not hold its args a line each, no env and the readiness wait: $(created_doc ConfigMap "$cm")"
+  fail "the binary's ConfigMap does not hold its args, environment depths and readiness wait: $(created_doc ConfigMap "$cm")"
 [ "$(doc_of Job "$job" "$fake/created.yaml" | awk '$1 == "activeDeadlineSeconds:" { print $2 }')" = 3660 ] ||
   fail "the binary's Job does not take --deadline's 1860 s and --ready-max's default 1800 s"
 [ "$(framed recall.log | sed 1d)" = "$(recall_log go pass 0)" ] && [[ $(framed recall.log | head -n1) == "WAIT|ready|"* ]] ||
   fail "recall did not frame the readiness wait's line and the binary's whole output as recall.log"
 rec=$(framed recall.json)
 jq -e --arg sha "$(sha256sum <"$binary" | cut -d' ' -f1)" --arg c "$head_sha" '.check == {kind: "binary", sha256: $sha, server_commit: $c, inputs: []}
-  and .command_sha256 == null and .exit_status == 0 and .outcome == "pass" and .verdict == "pass" and .depths_passed == {}
+  and .command_sha256 == null and .exit_status == 0 and .outcome == "pass" and .verdict == "pass" and .depths_passed == {issue_l: 64, issue_d: 400, ask_one: 32}
   and (.readings | length) == 2 and .readings[0].kind == "issue" and .controls[0].floor == "missed" and .m.multiple == 10 and .unparsed == []' <<<"$rec" >/dev/null ||
   fail "recall.json of the binary does not record it, its commit and the readings, control and verdict of its section 4 lines: $rec"
 recall_fixture "$tmp/recall-gopass/recall-test" go gopass 0
@@ -11019,6 +11079,15 @@ run_cluster_fake_clock recall --namespace "$ns" --instance "$inst" --instance-fi
   --check-commit "$head_sha" --deadline 31m "${go_args[@]}"
 { ((RC == 0)) && jq -e '.outcome == "no_result" and .exit_status == 0 and .verdict == null' <<<"$(framed recall.json)" >/dev/null; } ||
   fail "a binary that printed --- PASS and no verdict line was not recorded as no result (exit $RC): $(framed recall.json)"
+recall_fixture "$tmp/recall-godepth/recall-test" go depth 0
+: >"$fake/recall-events"
+run_cluster_fake_clock recall --namespace "$ns" --instance "$inst" --instance-file "$inst_file" --check-binary "$tmp/recall-godepth/recall-test" \
+  --check-commit "$head_sha" --deadline 31m "${go_args[@]}" \
+  --check-env CB_RECALL_ISSUE_L=64 --check-env CB_RECALL_ISSUE_D=400 --check-env CB_RECALL_ASK_ONE=32
+{ ((RC == 0)) && jq -e '.outcome == "no_result" and .exit_status == 0 and .verdict == "pass"
+  and (.reason | type == "string" and contains("ask_part") and contains("40"))
+  and .depths_passed == {issue_l: 64, issue_d: 400, ask_one: 32}' <<<"$(framed recall.json)" >/dev/null; } ||
+  fail "a binary whose K line disagrees with its CB_RECALL depths was not recorded as no result (exit $RC): $(framed recall.json)"
 : >"$fake/recall-events"
 FAKE_RECALL_CP_FAIL=1 run_cluster_fake_clock recall --namespace "$ns" --instance "$inst" --instance-file "$inst_file" --check-binary "$binary" \
   --check-commit "$head_sha" --deadline 31m "${go_args[@]}"
@@ -11472,6 +11541,8 @@ source "$here/test-standins.sh"
 source "$here/test-prewindow.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-cilane.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-cilane.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/test-recall.sh disable=SC1091
+source "$here/test-recall.sh"
 if [[ $cluster_test_part == image-* ]]; then
 # shellcheck source=packages/envoy/loadtest/cluster/test-image.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-image.sh"

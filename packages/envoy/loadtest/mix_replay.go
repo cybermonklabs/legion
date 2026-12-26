@@ -339,29 +339,38 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 	for _, t := range rec.WriteTargets.Targets {
 		s.createTargets[t.EventType] = append(s.createTargets[t.EventType], t)
 	}
+	changes := make([]mixChange, 0, len(o.changes))
+	for _, text := range o.changes {
+		c, err := parseMixChange(text)
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, c)
+	}
 	s.planPopulations()
 	s.planEntries()
+	for _, c := range changes {
+		if err := s.apply(c); err != nil {
+			return nil, err
+		}
+	}
 	s.tenfold = tenfoldRateMultipleOf(s.offeredEntries())
 	if hour == -2 {
 		s.hour = s.tenfold.Hour
 		s.entries, s.liveOpens, s.leftOut, s.sockets = nil, nil, nil, nil
 		s.planPopulations()
 		s.planEntries()
+		for _, c := range changes {
+			if err := s.apply(c); err != nil {
+				return nil, err
+			}
+		}
 	}
+	s.changes = changes
 	if in := o.schedule; in != nil {
 		if err := in.checkHour(o.hour, s.hour); err != nil {
 			return nil, err
 		}
-	}
-	for _, text := range o.changes {
-		c, err := parseMixChange(text)
-		if err != nil {
-			return nil, err
-		}
-		if err := s.apply(c); err != nil {
-			return nil, err
-		}
-		s.changes = append(s.changes, c)
 	}
 	var refused []string
 	kept := s.entries[:0]
@@ -649,6 +658,16 @@ func (s *mixSetup) gap(e *mixEntry) string {
 	}
 	if s.pools.read {
 		owners, project := s.docOwners(e.Route)
+		if s.seeded() && correlation == correlateNone {
+			for _, hole := range routeHoles(e.Route) {
+				if res, _ := holeResolver(e.Route, hole); res == resolveUUID {
+					table := mixPlainIDTable(e.Route, hole)
+					if len(s.pools.ids[table.pool()]) == 0 {
+						why = append(why, fmt.Sprintf("its {%s} names a row of %s, and the copy holds none", hole, table.pool()))
+					}
+				}
+			}
+		}
 		switch _, table := holeResolver(e.Route, "id"); {
 		case correlation == correlateHandoffs && len(s.pools.handoffIssues) == 0:
 			whose := "an issue the mix names"
@@ -676,6 +695,8 @@ func (s *mixSetup) gap(e *mixEntry) string {
 			of, from, to := s.uploadWindow()
 			why = append(why, fmt.Sprintf("its file takes the size of an upload of %s, and the copy holds no file version made from %s to %s",
 				mixUploadsWords[of], from.Format(time.RFC3339), to.Format(time.RFC3339)))
+		case mount == "POST /api/v1/deploys" && len(s.pools.deployPairs) == 0:
+			why = append(why, "its body names a repository and program with a live production or graph check, and the copy holds none")
 		}
 	}
 	if e.Kind == kindWrite {

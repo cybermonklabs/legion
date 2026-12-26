@@ -12,6 +12,11 @@ SETTLER_LOG_RE='level=(WARN|ERROR) msg="[^"]*check states'
 SETTLER_CI_READ='msg="dispatch: read the CI record of a head whose check states are owed'
 PREWINDOW_SINCE=""
 BACKGROUND_CANCELS=()
+PREWINDOW_PROBES_DIR=""
+declare -A PREWINDOW_PROBE_PIDS=()
+PREWINDOW_CLOCK_SOURCE='coordinator /proc/uptime CLOCK_BOOTTIME, fixed epoch 2000-01-01'
+PREWINDOW_CLOCK_QUANTUM_NS=10000000
+PREWINDOW_PROBE_SECONDS=1
 
 prewindow_check_opts() {
   local cmd=$1 f
@@ -185,17 +190,151 @@ replay_pr_subscribers_start() {
   die "replay-mix $name: loadgen pr-subscribers wrote no record of its sessions${rc:+ and ended with $rc}, so no pull request is subscribed; its log is /work/logs/$job.log in the runner pod"
 }
 
+prewindow_uptime_ns() {
+  [[ $1 =~ ^([0-9]+)\.([0-9]{2})$ ]] || return 1
+  printf '%s\n' "$(((946684800 + 10#${BASH_REMATCH[1]}) * 1000000000 + 10#${BASH_REMATCH[2]} * PREWINDOW_CLOCK_QUANTUM_NS))"
+}
+
+prewindow_clock_ns() {
+  local uptime rest
+  read -r uptime rest </proc/uptime || return 1
+  prewindow_uptime_ns "$uptime"
+}
+
+prewindow_clock_at() {
+  local ns
+  ns=$(prewindow_clock_ns) || return 1
+  printf '%(%Y-%m-%dT%H:%M:%S)T.%09dZ\n' "$((ns / 1000000000))" "$((ns % 1000000000))"
+}
+
+prewindow_probe_loop() (
+  local domain=$1 pod=$2 container=$3 socket=$4 parent=$5 dir=$PREWINDOW_PROBES_DIR
+  local probe_pid="" read_fd="" write_fd="" control_fd="" before after answer err events json broken final=""
+  trap - EXIT
+  trap 'exit 143' HUP INT TERM
+  trap '' PIPE
+  # shellcheck disable=SC2016 # expanded when the sampler exits
+  trap '[ -z "$write_fd" ] || exec {write_fd}>&-; [ -z "$read_fd" ] || exec {read_fd}<&-; if [ -n "$probe_pid" ]; then kill -KILL "$probe_pid" 2>/dev/null || true; wait "$probe_pid" 2>/dev/null || true; fi' EXIT
+  exec {control_fd}<>"$dir/$domain.control"
+  coproc PREWINDOW_PROBE {
+    IFS= read -r -u "$control_fd" || exit 1
+    exec kubectl -n "$NS" exec -i "$pod" -c "$container" -- /work/loadgen phase-probe -socket "$socket"
+  }
+  probe_pid=$!
+  exec {read_fd}<&"${PREWINDOW_PROBE[0]}" {write_fd}>&"${PREWINDOW_PROBE[1]}"
+  printf '\n' >&"$control_fd"
+  while kill -0 "$parent" 2>/dev/null; do
+    [ ! -f "$dir/$domain.stop" ] || final=1
+    before=$(prewindow_clock_ns) || before=""
+    answer="" err="" events=0 broken=""
+    # shellcheck disable=SC2071 # uint64 values can exceed Bash's signed integer range.
+    if ! { printf '\n' >&"$write_fd"; } 2>/dev/null; then
+      err="probe request stream closed" broken=1
+    elif ! IFS= read -r -t 5 -u "$read_fd" answer; then
+      err="probe answer not received" broken=1
+    elif [[ $answer =~ ^(0|[1-9][0-9]*)$ ]] &&
+      { ((${#answer} < 20)) || { ((${#answer} == 20)) && [[ $answer < 18446744073709551615 || $answer == 18446744073709551615 ]]; }; }; then
+      events=$answer
+    else
+      err=${answer:-empty probe answer}
+    fi
+    after=$(prewindow_clock_ns) || after=""
+    if [ -z "$before" ] || [ -z "$after" ]; then err="${err:+$err; }coordinator clock unavailable"; fi
+    # shellcheck disable=SC2016 # jq expands these variables
+    json=$(jq -nc --arg b "$before" --arg a "$after" --arg e "$err" '{before_ns: $b, after_ns: $a} + (if $e == "" then {} else {error: $e} end)')
+    printf '%s,"events":%s}\n' "${json%\}}" "$events" >>"$dir/$domain.samples"
+    if [ -n "$final" ] || [ -n "$broken" ]; then break; fi
+    IFS= read -r -t "$PREWINDOW_PROBE_SECONDS" -u "$control_fd" answer || true
+  done
+)
+
+prewindow_probe_start() {
+  local domain=$1 pod=$2 container=$3 socket=$4 dir=$PREWINDOW_PROBES_DIR
+  mkdir -p -- "$dir"
+  copy_exec "$pod" "$container" "the phase receipt probe's pod $pod" rm -f -- "$socket" "$socket.final" ||
+    die "could not remove a stale phase receipt probe in pod $pod"
+  rm -f -- "$dir/$domain.control" "$dir/$domain.stop" "$dir/$domain.ended"
+  mkfifo -- "$dir/$domain.control"
+  : >"$dir/$domain.samples"
+  # shellcheck disable=SC2016 # jq expands this variable
+  jq -nc --arg s "coordinator probes of pod $pod container $container socket $socket" '$s' >"$dir/$domain.source"
+  prewindow_probe_loop "$domain" "$pod" "$container" "$socket" "$$" </dev/null >/dev/null 2>"$dir/$domain.log" &
+  PREWINDOW_PROBE_PIDS[$domain]=$!
+}
+
+prewindow_probe_ended() {
+  local domain=$1
+  [ -n "${PREWINDOW_PROBE_PIDS[$domain]:-}" ] || return 0
+  prewindow_clock_ns >"$PREWINDOW_PROBES_DIR/$domain.ended"
+}
+
+prewindow_probe_finish() {
+  local domain=$1 pid=${PREWINDOW_PROBE_PIDS[$1]:-} control_fd
+  [ -n "$pid" ] || return 0
+  : >"$PREWINDOW_PROBES_DIR/$domain.stop"
+  exec {control_fd}<>"$PREWINDOW_PROBES_DIR/$domain.control"
+  printf '\n' >&"$control_fd"
+  exec {control_fd}>&-
+  wait "$pid" || note "the phase receipt sampler $domain exited without a terminal sample"
+  unset 'PREWINDOW_PROBE_PIDS[$domain]'
+}
+
+prewindow_probe_drive_ended() {
+  [ -n "${PREWINDOW_PROBE_PIDS[rooms]:-}" ] || return 0
+  prewindow_probe_ended rooms
+  prewindow_probe_finish rooms
+}
+
+prewindow_probe_abort() {
+  local domain pid
+  for domain in "${!PREWINDOW_PROBE_PIDS[@]}"; do
+    pid=${PREWINDOW_PROBE_PIDS[$domain]}
+    kill -TERM "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    unset 'PREWINDOW_PROBE_PIDS[$domain]'
+  done
+}
+
+prewindow_probe_records() {
+  local domain comma="" sample sep ended source
+  printf '{'
+  for domain in run webhooks rooms; do
+    [ -f "$PREWINDOW_PROBES_DIR/$domain.samples" ] || continue
+    source=$(<"$PREWINDOW_PROBES_DIR/$domain.source")
+    printf '%s"%s":{"source":%s,"samples":[' "$comma" "$domain" "$source"
+    sep=""
+    while IFS= read -r sample; do
+      printf '%s%s' "$sep" "$sample"
+      sep=,
+    done <"$PREWINDOW_PROBES_DIR/$domain.samples"
+    printf ']'
+    if [ -s "$PREWINDOW_PROBES_DIR/$domain.ended" ]; then
+      ended=$(<"$PREWINDOW_PROBES_DIR/$domain.ended")
+      printf ',"ended_after_ns":"%s"' "$ended"
+    fi
+    printf '}'
+    comma=,
+  done
+  printf '}\n'
+}
+
 replay_phase_stop_pods() {
-  local name=$1 d n now listed pod deadline left=0 pods="" names=()
-  local -A replicas=() scaled_at=() gone_at=() owner=()
+  local name=$1 d n now listed pod uid deadline cutoff="" rooms_stopped_at="" left=0 pods="" names=() uids=()
+  local -A replicas=() scaled_at=() gone_at=() owner=() pod_name=()
   while read -r d n; do
     [ "$d" != "$DISPATCH_WORKER" ] || continue
     replicas[$d]=$n
     # shellcheck disable=SC2016 # $l and $d are jq's variables
-    listed=$(kube get pods -l "$RUN_LABEL=$RUN,$DEPLOYMENT_LABEL=$d" -o json "$LIVE_PODS" |
-      jq -r --arg l "$DEPLOYMENT_LABEL" --arg d "$d" '.items[] | select(.metadata.labels[$l] == $d) | .metadata.name') ||
+    listed=$(kube get pods -l "$RUN_LABEL=$RUN,$DEPLOYMENT_LABEL=$d" -o json |
+      jq -r --arg l "$DEPLOYMENT_LABEL" --arg d "$d" '.items[] | select(.metadata.labels[$l] == $d) | [.metadata.name, .metadata.uid] | @tsv') ||
       die "replay-mix $name: kubectl could not list the pods of deployment $d before step 4"
-    for pod in $listed; do names+=("$pod") owner[$pod]=$d; done
+    while IFS=$'\t' read -r pod uid; do
+      [ -n "$pod" ] || continue
+      if ! valid pod "$pod" || ! valid uid "$uid"; then
+        die "replay-mix $name: deployment $d listed pod '$pod' without a valid pod name and UID before step 4; nothing was scaled"
+      fi
+      names+=("$pod") uids+=("$uid") owner[$uid]=$d pod_name[$uid]=$pod
+    done <<<"$listed"
   done < <(dispatch_replicas)
   ((${#replicas[@]} > 0)) || die "replay-mix $name: step 4 found no api or rooms Deployment to stop"
   for d in "${!replicas[@]}"; do
@@ -204,31 +343,38 @@ replay_phase_stop_pods() {
   done
   note "replay-mix $name: step 4: stopping every api and rooms pod at once (${names[*]})"
   for d in "${!replicas[@]}"; do
+    if [ -z "$cutoff" ]; then rooms_stopped_at=$(utc_now_ns); fi
+    scaled_at[$d]=$(prewindow_clock_at)
+    [ -n "$cutoff" ] || cutoff=${scaled_at[$d]}
     kube scale deployment "$d" --replicas 0 >/dev/null || die "kubectl could not scale deployment $d to 0"
-    scaled_at[$d]=$(utc_now_ns)
   done
   deadline=$((EPOCHSECONDS + 180))
   while :; do
     listed=" "
     for d in "${!replicas[@]}"; do
-      listed+="$(kube get pods -l "$RUN_LABEL=$RUN,$DEPLOYMENT_LABEL=$d" -o name "$LIVE_PODS" | tr '\n' ' ') " ||
-        die "replay-mix $name: kubectl could not list the pods of deployment $d at step 4"
+      uid=$(kube get pods -l "$RUN_LABEL=$RUN,$DEPLOYMENT_LABEL=$d" -o json |
+        jq -r '.items[].metadata.uid | if type == "string" and length > 0 then . else error("pod holds no UID") end') ||
+        die "replay-mix $name: kubectl could not list the pod UIDs of deployment $d at step 4"
+      listed+="${uid//$'\n'/ } "
     done
-    now=$(utc_now_ns) left=0
-    for pod in "${names[@]}"; do
-      [ -z "${gone_at[$pod]:-}" ] || continue
-      if [[ $listed == *" pod/$pod "* ]]; then left=$((left + 1)); else gone_at[$pod]=$now; fi
+    now=$(prewindow_clock_at) left=0
+    for uid in "${uids[@]}"; do
+      [ -z "${gone_at[$uid]:-}" ] || continue
+      if [[ $listed == *" $uid "* ]]; then left=$((left + 1)); else gone_at[$uid]=$now; fi
     done
     ((left > 0)) || break
     ((EPOCHSECONDS < deadline)) || die "replay-mix $name: step 4: $left api or rooms pods were still there 180 s after their Deployments were scaled to 0"
     sleep 1
   done
   for d in "${!replicas[@]}"; do scale_to "$d" "${replicas[$d]}" "" "$DEPLOYMENT_LABEL=$d"; done
-  for pod in "${names[@]}"; do
-    pods+=$(jq -nc --arg p "$pod" --arg d "${owner[$pod]}" --arg s "${scaled_at[${owner[$pod]}]}" --arg g "${gone_at[$pod]}" \
-      '{pod: $p, deployment: $d, scaled_at: $s, gone_at: $g}')$'\n'
+  for uid in "${uids[@]}"; do
+    # shellcheck disable=SC2016 # jq expands these variables
+    pods+=$(jq -nc --arg p "${pod_name[$uid]}" --arg u "$uid" --arg d "${owner[$uid]}" \
+      --arg s "${scaled_at[${owner[$uid]}]}" --arg g "${gone_at[$uid]}" \
+      '{pod: $p, uid: $u, deployment: $d, scaled_at: $s, gone_at: $g}')$'\n'
   done
-  printf '%s' "$pods" | jq -sc .
+  # shellcheck disable=SC2016 # jq expands these variables
+  printf '%s' "$pods" | jq -sc --arg cutoff "$cutoff" --arg rooms "$rooms_stopped_at" '{cutoff: $cutoff, rooms_stopped_at: $rooms, pods: .}'
 }
 
 prewindow_rooms_lists() {
@@ -254,7 +400,7 @@ prewindow_rooms_start() {
   local name=$1 m=$2 t=$3 dir=$RUN_DIR/steps/$1/$PREWINDOW_ROOMS_DIR warmup duration token secrets
   PREWINDOW_EXIT=$(trap -p EXIT)
   # shellcheck disable=SC2016 # expanded as the trap runs
-  trap 'drive_at_exit; [ -z "$PREWINDOW_EXIT" ] || { eval "set -- $PREWINDOW_EXIT"; eval "$3"; }' EXIT
+  trap 'drive_at_exit; prewindow_probe_abort; [ -z "$PREWINDOW_EXIT" ] || { eval "set -- $PREWINDOW_EXIT"; eval "$3"; }' EXIT
   mkdir -p -- "$dir" && prewindow_rooms_lists "$name" "$m" "$dir" || return 1
   warmup=$(duration_seconds "$DRIVE_BESIDE_WARMUP")
   duration=$(($(duration_seconds "$t") + 20 + RUNNER_RUN_SLACK_SECONDS + DRIVE_BESIDE_EXTRA_SECONDS))
@@ -267,9 +413,10 @@ prewindow_rooms_start() {
     note "$STATE holds no Dispatch agent token of the copy's shape"
     return 1
   }
-  drive_exec -i sh -c "$DRIVE_START" sh "$secrets" /work/loadgen open-docs -url "http://dispatch.$NS.svc:8766" \
+  prewindow_probe_start rooms "$DRIVE_POD" drive /work/phase-rooms.sock
+  drive_exec -i sh -c "$DRIVE_START" sh "$secrets" /work/loadgen open-docs -url "http://${P}dispatch.$NS.svc:8766" \
     -multiple "$m" -docs /work/phase-rooms-docs.txt -fallback /work/phase-rooms-fallback.txt \
-    -token-file "$secrets/dispatch-token" -warmup "$DRIVE_BESIDE_WARMUP" -duration "${duration}s" -updates-per-minute 1 -out /work/out <<<"$token" || {
+    -token-file "$secrets/dispatch-token" -warmup "$DRIVE_BESIDE_WARMUP" -duration "${duration}s" -updates-per-minute 1 -out /work/out -phase-probe /work/phase-rooms.sock <<<"$token" || {
     note "replay-mix $name: the open-documents drive was not started in its pod $DRIVE_POD"
     return 1
   }
@@ -280,15 +427,19 @@ prewindow_rooms_start() {
 prewindow_rooms_end() {
   local name=$1 step=$2 dir=$DRIVE_DIR pod=$DRIVE_POD held
   held=$(drive_state)
-  if [ -n "$PREWINDOW_EXIT" ]; then eval "$PREWINDOW_EXIT"; else trap - EXIT; fi
   drive_finish "$name" 0 term
   case $held in
+    holding) ;;
     gone)
       note "replay-mix $name: the open-documents drive's pod $pod was gone as step 4 ended"
       return 1
       ;;
     "ended "*)
       note "replay-mix $name: the open-documents drive had ended with exit status ${held#ended } as step 4 ended, before its SIGTERM"
+      return 1
+      ;;
+    *)
+      note "replay-mix $name: the open-documents drive's status did not confirm it was holding as step 4 ended (pod $pod, status '${held:-unknown}')"
       return 1
       ;;
   esac
@@ -305,7 +456,8 @@ prewindow_rooms_end() {
 
 replay_prewindow() {
   local name=$1 base=$2 hour=$3 m=${OPT[background-multiple]} t=${OPT[phase-duration]}
-  local dir=$RUN_DIR/steps/$name step=/work/steps/$name rc seconds worker pods merges=()
+  local dir=$RUN_DIR/steps/$name step=/work/steps/$name rc seconds worker stopped probes phase merges=() phase_parts=()
+  PREWINDOW_PROBES_DIR=$dir/phase-probes
   PREWINDOW_SINCE=$(utc_now)
   worker=$(dispatch_replicas | awk -v w="$DISPATCH_WORKER" '$1 == w { print $2 }')
   [ -n "$worker" ] || die "replay-mix $name: the pre-window phase stops $DISPATCH_WORKER, which run $RUN does not have"
@@ -322,31 +474,45 @@ replay_prewindow() {
   endpoints "phase-$name"
   [ -z "${OPT[merges-per-day]:-}" ] ||
     merges=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json" -merge-settings "$COPY_DIR/delivery-settings.json" -github-fake "http://${P}github-fake.$NS.svc:9022")
+  [ -z "${OPT[webhook-rates]:-}" ] || phase_parts=(-step-parts webhooks)
   note "replay-mix $name: step 3: replaying the mix's writes for $t, each $m times (loadgen run -source mix -phase-copies $m)"
   stub_legion_publishing "$name" "phase&copies=$m&for=$t"
+  prewindow_probe_start run "$RUNNER_POD" runner /work/phase-run.sock
   runner_start -C "$JOB_SECRETS" "phase-$name" \
     /work/loadgen run -source mix -allow-foreign -name "$name-phase" -out "$step/phase" -events 0 -requests 0 \
     -mix "$step/$base" -copy "$COPY_DIR/copy.json" -mix-hour "$hour" -rate-multiple 1 -session-multiple 1 \
     "${REPLAY_CREDENTIAL_FLAGS[@]}" \
-    -duration "$t" -warmup 0s -grace 20s -rng-seed 1 -phase-copies "$m" -build-commit "$(state .dispatch_commit)" \
-    ${merges[@]+"${merges[@]}"} "${ENDPOINTS[@]}"
-  [ -z "${OPT[webhook-rates]:-}" ] || replay_webhooks_start "$name" "webhooks-phase-$name" "$step/phase/$WEBHOOKS_FILE" "$hour" "$t" -phase-copies "$m"
+    -duration "$t" -warmup 0s -grace 20s -rng-seed 1 -phase-copies "$m" -build-commit "$(state .dispatch_commit)" -phase-probe /work/phase-run.sock \
+    ${phase_parts[@]+"${phase_parts[@]}"} ${merges[@]+"${merges[@]}"} "${ENDPOINTS[@]}"
+  if [ -n "${OPT[webhook-rates]:-}" ]; then
+    prewindow_probe_start webhooks "$RUNNER_POD" runner /work/phase-webhooks.sock
+    replay_webhooks_start "$name" "webhooks-phase-$name" "$step/phase/$WEBHOOKS_FILE" "$hour" "$t" -phase-copies "$m" -phase-probe /work/phase-webhooks.sock
+  fi
   seconds=$(($(duration_seconds "$t") + 20 + RUNNER_RUN_SLACK_SECONDS))
   rc=$(runner_wait "phase-$name" "$seconds" "$dir")
   [ "$rc" = 0 ] || die "replay-mix $name: the pre-window phase stopped at step 3: its loadgen run ended with $rc (see $dir/phase-$name.log)"
+  prewindow_probe_ended run
   if [ -n "${OPT[webhook-rates]:-}" ]; then
     rc=$(runner_wait "webhooks-phase-$name" "$seconds" "$dir")
     [ "$rc" = 0 ] || die "replay-mix $name: the pre-window phase stopped at step 3: its webhook sender ended with $rc (see $dir/webhooks-phase-$name.log)"
+    prewindow_probe_ended webhooks
   fi
 
-  pods=$(replay_phase_stop_pods "$name") || exit 1
+  stopped=$(replay_phase_stop_pods "$name") || exit 1
   note "replay-mix $name: step 4 has stopped and started the api and rooms pods; stopping the open-documents drive, which must have held the copy's documents through it"
   prewindow_rooms_end "$name" "$step" ||
     die "replay-mix $name: the pre-window phase stopped at step 4: the open-documents drive did not hold the copy's documents through it (above; its log is $dir/$PREWINDOW_ROOMS_DIR/open-docs.log)"
-  # shellcheck disable=SC2016 # $m, $t, $n and $p are jq's variables
-  jq --argjson m "$m" --arg t "$t" --argjson n "${OPT[embed-pending]}" --argjson p "$pods" \
-    '{multiple: $m, duration: $t, embed_pending: $n, stub_embed: (.stub_embed // null), pods: $p}' "$STATE" >"$dir/$PREWINDOW_FILE" ||
+  prewindow_probe_finish run
+  prewindow_probe_finish webhooks
+  probes=$(prewindow_probe_records)
+  # shellcheck disable=SC2016 # jq expands these variables
+  phase=$(jq -c --argjson m "$m" --arg t "$t" --argjson n "${OPT[embed-pending]}" --argjson p "$stopped" \
+    --arg source "$PREWINDOW_CLOCK_SOURCE" --argjson q "$PREWINDOW_CLOCK_QUANTUM_NS" \
+    '{multiple: $m, duration: $t, embed_pending: $n, stub_embed: (.stub_embed // null), cutoff: $p.cutoff, rooms_stopped_at: $p.rooms_stopped_at, pods: $p.pods, clock: {source: $source, quantum_ns: $q}}' "$STATE") ||
+    die "replay-mix $name: could not assemble $dir/$PREWINDOW_FILE"
+  printf '%s,"receipt_probes":%s}\n' "${phase%\}}" "$probes" >"$dir/$PREWINDOW_FILE" ||
     die "replay-mix $name: could not write $dir/$PREWINDOW_FILE"
+  if [ -n "$PREWINDOW_EXIT" ]; then eval "$PREWINDOW_EXIT"; else trap - EXIT; fi
   runner_put "$dir/$PREWINDOW_FILE" "$step/$PREWINDOW_FILE"
 
   replay_phase_count "$name" start

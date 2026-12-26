@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -65,10 +64,11 @@ func run() error {
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err
 	}
-	ports, err := freePorts(5)
+	ports, held, err := reservePorts()
 	if err != nil {
 		return err
 	}
+	defer closePorts(held[:])
 	log, err := os.Create(filepath.Join(logs, "clickhouse.log"))
 	if err != nil {
 		return err
@@ -113,7 +113,10 @@ func run() error {
 		return nil
 	}
 	settle := func() error {
-		deadline := time.Now().Add(2 * time.Minute)
+		deadline := time.NewTimer(2 * time.Minute)
+		defer deadline.Stop()
+		poll := time.NewTicker(100 * time.Millisecond)
+		defer poll.Stop()
 		for {
 			ready, err := telemetrytest.PrebuiltStoreReady(ctx, admin)
 			if err != nil {
@@ -122,10 +125,11 @@ func run() error {
 			if ready {
 				break
 			}
-			if time.Now().After(deadline) {
+			select {
+			case <-deadline.C:
 				return errors.New("the events database did not take DDL within 2 minutes of its restart")
+			case <-poll.C:
 			}
-			time.Sleep(100 * time.Millisecond)
 		}
 		broken, err := admin.Query(ctx, "SELECT name FROM system.databases WHERE name LIKE 'events\\_broken%' FORMAT TabSeparated")
 		if err != nil {
@@ -180,22 +184,25 @@ func serve(launcher string, env []string, log *os.File, url string, work func() 
 
 func awaitServer(url string, ended <-chan error) error {
 	client := http.Client{Timeout: time.Second}
-	deadline := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(deadline) {
-		select {
-		case err := <-ended:
-			return fmt.Errorf("ClickHouse ended before it answered /ping: %v", err)
-		default:
-		}
+	deadline := time.NewTimer(2 * time.Minute)
+	defer deadline.Stop()
+	poll := time.NewTicker(100 * time.Millisecond)
+	defer poll.Stop()
+	for {
 		if response, err := client.Get(url + "/ping"); err == nil {
 			_ = response.Body.Close()
 			if response.StatusCode == http.StatusOK {
 				return nil
 			}
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case err := <-ended:
+			return fmt.Errorf("ClickHouse ended before it answered /ping: %v", err)
+		case <-deadline.C:
+			return errors.New("ClickHouse did not answer /ping within 2 minutes")
+		case <-poll.C:
+		}
 	}
-	return errors.New("ClickHouse did not answer /ping within 2 minutes")
 }
 
 func keep(server, out string) error {
@@ -219,23 +226,28 @@ func keep(server, out string) error {
 	return os.RemoveAll(server)
 }
 
-func freePorts(count int) ([]string, error) {
-	ports := make([]string, 0, count)
-	listeners := make([]net.Listener, 0, count)
-	defer func() {
-		for _, listener := range listeners {
-			_ = listener.Close()
+func reservePorts() ([5]string, [5]int, error) {
+	var ports [5]string
+	var held [5]int
+	for i := range ports {
+		fd, port, err := telemetrytest.ReservePort(&syscall.SockaddrInet6{})
+		if errors.Is(err, syscall.EAFNOSUPPORT) {
+			fd, port, err = telemetrytest.ReservePort(&syscall.SockaddrInet4{})
 		}
-	}()
-	for range count {
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
-			return nil, err
+			closePorts(held[:i])
+			return ports, held, err
 		}
-		listeners = append(listeners, listener)
-		ports = append(ports, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
+		held[i] = fd
+		ports[i] = strconv.Itoa(port)
 	}
-	return ports, nil
+	return ports, held, nil
+}
+
+func closePorts(held []int) {
+	for _, fd := range held {
+		_ = syscall.Close(fd)
+	}
 }
 
 func withLog(err error, path string) error {

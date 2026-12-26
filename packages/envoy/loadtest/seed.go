@@ -79,9 +79,10 @@ func runSeed(args []string) error {
 	fs := newCommandFlagSet("seed", "[flags]", `Seeds projects, issues, specs and comments through the Dispatch API. Each project holds a
 charter, an architecture and a runbook document of its own. One issue in four also holds two
 handoffs, its Legion daemon's plan, a step run and a retro run, an uploaded file, a plan document,
-a Verification document whose check holds a session's failed and passed results, an open
-question, and a person's comment a session answers. Each project also holds one closed issue,
-with its spec and comments, for every four open ones; seed.json lists the open ones alone.
+a Verification document whose CLI check holds a session's failed and passed results and whose
+production check holds a result for a named program, an open question, a message, and a person's
+comment a session answers. Each project also holds one closed issue, with its spec and comments,
+for every four open ones; seed.json lists the open ones alone.
 Reads the stack and writes seed.json under $LOADTEST_ROOT by default.
 
 JSON fields:
@@ -293,9 +294,12 @@ const (
 var seedHandoffPhases = []string{"plan", "implement"}
 
 const (
-	seedTask     = "work"
-	seedCheckID  = "seed-check"
-	seedCheckRun = "go test ./..."
+	seedTask          = "work"
+	seedCheckID       = "seed-check"
+	seedCheckRun      = "go test ./..."
+	seedLiveCheckID   = "seed-live"
+	seedDeployRepo    = "example/loadtest"
+	seedDeployProgram = "seed-worker"
 )
 
 func seedIssueWork(ctx context.Context, a *api, sess, key string, r *rand.Rand) error {
@@ -348,6 +352,11 @@ func seedIssueWork(ctx context.Context, a *api, sess, key string, r *rand.Rand) 
 }
 
 func seedIssueTalk(ctx context.Context, a *api, sess, key string, r *rand.Rand) error {
+	res := a.callRetryKeyed(ctx, "PATCH", "/api/v1/issues/"+key, who{},
+		map[string]any{"repo": seedDeployRepo, "actor": sessionActor(sess)}, "seed-repo-"+key)
+	if !res.ok() && !res.landed() {
+		return fmt.Errorf("seed the repository of %s: %d %s %v", key, res.status, trunc(res.body), res.err)
+	}
 	keyed := func(what, path string, body map[string]any, requestKey string) error {
 		res := a.callRetryKeyed(ctx, "POST", path, who{}, body, requestKey)
 		if !res.ok() && !res.landed() {
@@ -357,8 +366,9 @@ func seedIssueTalk(ctx context.Context, a *api, sess, key string, r *rand.Rand) 
 	}
 	for _, doc := range []struct{ name, content, requestKey string }{
 		{"plan.md", fmt.Sprintf("# Plan\n\n:::plan_task{#%s steps=\"planner implementer\"}\n%s.\n:::\n", seedTask, sentence(r, 12)), "seed-plan-" + key},
-		{"verification.md", fmt.Sprintf("# Verification\n\n:::check{#%s surface=\"cli\" run=\"%s\" negative_control=\"%s.\"}\n%s.\n:::\n",
-			seedCheckID, seedCheckRun, sentence(r, 8), sentence(r, 12)), "seed-verification-" + key},
+		{"verification.md", fmt.Sprintf("# Verification\n\n:::check{#%s surface=\"cli\" run=\"%s\" negative_control=\"%s.\"}\n%s.\n:::\n\n"+
+			":::check{#%s when=\"after_merge\" subject=\"production\" program=\"%s\" surface=\"api\" run=\"GET /healthz\"}\nThe deployed program answers its health check.\n:::\n",
+			seedCheckID, seedCheckRun, sentence(r, 8), sentence(r, 12), seedLiveCheckID, seedDeployProgram), "seed-verification-" + key},
 	} {
 		if err := keyed(doc.name, "/api/v1/issues/"+key+"/artifacts", map[string]any{"name": doc.name, "content": doc.content, "actor": sessionActor(sess)}, doc.requestKey); err != nil {
 			return err
@@ -376,12 +386,17 @@ func seedIssueTalk(ctx context.Context, a *api, sess, key string, r *rand.Rand) 
 			return err
 		}
 	}
+	if err := keyed("a live production result", "/api/v1/issues/"+key+"/results",
+		map[string]any{"check": seedLiveCheckID, "verdict": "pass", "commit": seedCommit(key, 2), "surface": "api", "run": "GET /healthz",
+			"observed": "The deployed program answered its health check.", "actor": sessionActor(sess)}, "seed-live-result-"+key); err != nil {
+		return err
+	}
 	options := []map[string]string{{"label": "Yes", "description": sentence(r, 4)}, {"label": "No", "description": sentence(r, 4)}}
 	if err := keyed("a question", "/api/v1/issues/"+key+"/asks", map[string]any{"question": sentence(r, 12) + "?", "urgency": "low",
 		"options": options, "actor": sessionActor(sess)}, "seed-ask-"+key); err != nil {
 		return err
 	}
-	res := a.callRetry(ctx, "POST", "/api/v1/issues/"+key+"/comments", who{person: seedPerson}, map[string]any{"body": sentence(r, 25)})
+	res = a.callRetry(ctx, "POST", "/api/v1/issues/"+key+"/comments", who{person: seedPerson}, map[string]any{"body": sentence(r, 25)})
 	var said struct {
 		ID string `json:"id"`
 	}
@@ -396,7 +411,8 @@ func seedIssueTalk(ctx context.Context, a *api, sess, key string, r *rand.Rand) 
 	if !res.ok() {
 		return fmt.Errorf("seed a session's answer to the person's comment on %s: %d %s %v", key, res.status, trunc(res.body), res.err)
 	}
-	return nil
+	return keyed("a message", "/api/v1/issues/"+key+"/messages",
+		map[string]any{"body": sentence(r, 20), "actor": sessionActor(sess)}, "seed-message-"+key)
 }
 
 func seedCommit(key string, i int) string {

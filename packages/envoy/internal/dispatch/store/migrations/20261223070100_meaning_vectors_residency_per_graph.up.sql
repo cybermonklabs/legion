@@ -17,6 +17,8 @@ alter table public.meaning_vectors_residency
   drop constraint meaning_vectors_residency_pkey,
   -- squawk-ignore adding-serial-primary-key-field
   add primary key (graph_oid),
+  -- The truncate above leaves no row for the check to scan.
+  -- squawk-ignore adding-not-nullable-field
   alter column partition_oid set not null;
 
 -- squawk-ignore require-concurrent-index-creation

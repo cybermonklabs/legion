@@ -333,8 +333,6 @@ public API routes.
 Legion's `.github/workflows/ci.yaml` runs its one job, `ci`, on pull requests and on the bot's
 pushes to `automation/merge-bot/**`. On a staging push, `ci` builds the targets the group affects
 against the `main` commit the group is built on and runs their small tests.
-`.github/workflows/main-cache.yaml` runs the same steps on pushes to `main`, and only its
-`main-cache` job saves the Bazel repository cache.
 
 For a repository that publishes GitHub Actions CI on staging pushes, the staging reader binds to a
 `push` run of `ci.yaml` on the intended branch and staged commit, chooses the lowest matching run
@@ -439,8 +437,8 @@ matter. If sources disagree on the target, neither clears it. Build failures, ti
 flaky results stay in the verdict. After leaving out a target, known-empty leg defects and
 no defects in the remaining failed targets are required for complete evidence.
 
-The current `ci` and `main-cache` jobs each publish `bazel-bep` for their own run. Neither
-that artifact nor a cache hit supplies a failed input key or authorizes a merge.
+The current `ci` job publishes `bazel-bep` for its own run. Neither that artifact nor a cache hit
+supplies a failed input key or authorizes a merge.
 
 The live bot does not start or continue keyed retries. A staging with a stored retry ends
 `retry_unproven`, without a pass or blame. A landing that had already accepted a retry does not

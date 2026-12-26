@@ -27,6 +27,7 @@ The three share one module, which pins their dependency versions, and one image;
 ### The Dispatch server
 
 - `cmd/dispatch` builds `envoy-dispatch`: the API, document rooms, sign-in, the GitHub read proxy and the web app's build (`packages/dispatch/ARCHITECTURE.md`).
+  Its HTTP response header `X-Dispatch-Process` identifies the responding process for probes through a load balancer; it proves neither commit nor asynchronous downstream receipt.
 
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres.
@@ -233,6 +234,11 @@ The three share one module, which pins their dependency versions, and one image;
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.
   The rule lives in `natsversion`, a root package, so the daemon's module can read it too.
+
+- Load-test campaigns consume externally versioned recall checks without rewriting them and keep per-row evidence on a standalone attempt volume, separate from public run reports and disposable issue-pod staging.
+  Job completion, ordinary run teardown and collection retries do not delete that volume.
+  A bounded tokenless read-only collector uses the submitter's existing Kubernetes exec route; public results contain identities and collection receipts, not row-level evidence.
+  Its reader authorization and evidence lifetime must be settled before an attempt starts; a digest or acceptance result does not replace the retained private bytes.
 
 ## Delegated credentials
 

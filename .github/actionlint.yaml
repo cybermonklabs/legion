@@ -9,6 +9,9 @@ paths:
       # sets `cache-mode: none` (.github/scripts/check-release-credentials.sh rule 1c). actionlint
       # does not know it yet: rhysd/actionlint#745 adds it, and #762 reports it.
       - 'unexpected key "cache-mode" for "job" section'
+  .github/workflows/ci.yaml:
+    ignore:
+      - '^unexpected key "background" for step to run shell command\.'
   .github/workflows/dispatch-ci-inputs.yaml:
     ignore:
       - 'unexpected key "cache-mode" for "workflow" section'

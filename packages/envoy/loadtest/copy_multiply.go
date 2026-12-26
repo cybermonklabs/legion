@@ -955,6 +955,10 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 		return "case when t.issue_key is null and t.artifact_id is null and t.project_key is not null then t.seq + $1 * lp.s_p else t.seq end", true
 	case table == "events" && c.Name == "payload":
 		return "loadtest_copy.evp(loadtest_copy.idsj(t.payload, $1), $1)", true
+	case table == "issue_role_session_holders" && c.Name == "claim":
+		return `case when t.claim = '' then '' else regexp_replace(t.claim,
+			'^(legion-[a-z0-9]+-)[a-z][a-z0-9]*-[0-9]+-',
+			'\1' || lower(loadtest_copy.key(t.issue_key, $1)) || '-') end`, true
 	}
 	in := func(list []string) bool { return slices.Contains(list, c.Name) }
 	if in(rule.VectorCols) {
@@ -1127,6 +1131,11 @@ func (mp *copyMultiplier) replicate(ctx context.Context, table string, r int) er
 	meta := mp.meta[table]
 	rule := copyRules[table]
 	ran, err := mp.runStep(ctx, copyStepReplicate, table, r, func(tx pgx.Tx) error {
+		if table == "issue_role_holders" || table == "issue_role_session_holders" {
+			if _, err := tx.Exec(ctx, `set local legion.role_holders_by_session = 'on'`); err != nil {
+				return err
+			}
+		}
 		remapped, err := mp.remapTexts(ctx, tx, meta, rule, r)
 		if err != nil {
 			return err

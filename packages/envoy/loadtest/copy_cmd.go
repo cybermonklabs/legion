@@ -184,19 +184,20 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		return nil, err
 	}
 	if !scrubbed {
-		scrubbedProjects, ids, err := scrubPrivateData(ctx, database, opts.PrivateProjects, seed)
+		checkpoint := &copyScrubCheckpoint{progress: progress, record: rec}
+		pending, err := checkpoint.pending(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("scrub private text: %w", err)
-		}
-		rec.PrivateProjects = scrubbedProjects
-		if existing, err := readCopyRecordFile(opts.OutDir); err == nil {
-			rec.Largest = existing.Largest
-		}
-		ids.renameRecord(rec)
-		if err := progress.mark(ctx, database.Pool, copyStepCensus, "", 0, rec); err != nil {
 			return nil, err
 		}
-		if err := progress.mark(ctx, database.Pool, copyStepScrub, "", 0, nil); err != nil {
+		if pending == nil {
+			if existing, err := readCopyRecordFile(opts.OutDir); err == nil {
+				rec.Largest = existing.Largest
+			}
+		}
+		if _, _, err := scrubPrivateData(ctx, database, opts.PrivateProjects, seed, checkpoint); err != nil {
+			return nil, fmt.Errorf("scrub private text: %w", err)
+		}
+		if err := checkpoint.complete(ctx); err != nil {
 			return nil, err
 		}
 		logger.Printf("scrubbed private text for projects=%v", rec.PrivateProjects)
@@ -243,7 +244,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	return rec, nil
 }
 
-var copyOwnTables = []string{"loadtest_copy_progress", "loadtest_doc_update_commits", "loadtest_event_commits"}
+var copyOwnTables = []string{"loadtest_copy_progress", "loadtest_doc_update_commits", "loadtest_event_commits", "loadtest_mix_edit_sources"}
 
 func copyTablesWithNoRule(ctx context.Context, pool *store.Pool) ([]string, error) {
 	rows, err := pool.Query(ctx, `
@@ -790,7 +791,7 @@ func parsePrivateProjectsFlag(raw string) ([]string, error) {
 	if trimmed == "" {
 		return nil, errors.New("-private-projects is required (comma-separated keys, or literal \"none\")")
 	}
-	if strings.EqualFold(trimmed, "none") {
+	if trimmed == "none" {
 		return []string{}, nil
 	}
 	parts := strings.Split(trimmed, ",")
@@ -800,7 +801,7 @@ func parsePrivateProjectsFlag(raw string) ([]string, error) {
 		if p == "" {
 			continue
 		}
-		if strings.EqualFold(p, "none") {
+		if p == "none" {
 			return nil, errors.New("-private-projects cannot mix \"none\" with project keys")
 		}
 		out = append(out, p)

@@ -310,9 +310,9 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 	}
 	defer func() {
 		cleanup := ctx
-		if err != nil || !l.Deadline.IsZero() || sent != nil {
+		if err != nil || !l.deadline().IsZero() || sent != nil {
 			var cancel context.CancelFunc
-			cleanup, cancel = l.Deadline.WithTimeout(l.clock(), context.WithoutCancel(ctx), diagnosisCleanupTimeout)
+			cleanup, cancel = l.deadline().WithTimeout(l.clock(), context.WithoutCancel(ctx), diagnosisCleanupTimeout)
 			defer cancel()
 		}
 		var rest []setting

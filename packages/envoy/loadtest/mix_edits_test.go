@@ -11,9 +11,10 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
-	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -26,11 +27,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const editRoute = "POST /api/v1/artifacts/{id}/edits"
 
 func newEditTestServer(t *testing.T, database *store.Store, deferBlocks int) http.Handler {
+	t.Helper()
+	handler, stop := newStoppableEditTestServer(t, database, deferBlocks)
+	t.Cleanup(stop)
+	return handler
+}
+
+func newStoppableEditTestServer(t *testing.T, database *store.Store, deferBlocks int) (http.Handler, func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	broker := events.NewBroker()
@@ -44,18 +53,21 @@ func newEditTestServer(t *testing.T, database *store.Store, deferBlocks int) htt
 	deps, err := dispatchapi.NewDeps(dispatchapi.DepsInput{Store: database, Identity: ident, Docs: docSvc, Events: broker, AgentTokens: tokens})
 	if err != nil {
 		cancel()
+		_ = docSvc.Shutdown(context.Background())
 		t.Fatalf("api.NewDeps: %v", err)
 	}
 	mux := http.NewServeMux()
 	bg := dispatchapi.Register(mux, ctx, deps)
-	t.Cleanup(func() {
-		cancel()
-		bg.Wait()
-		if err := docSvc.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown docs service: %v", err)
-		}
-	})
-	return mux
+	var once sync.Once
+	return mux, func() {
+		once.Do(func() {
+			cancel()
+			bg.Wait()
+			if err := docSvc.Shutdown(context.Background()); err != nil {
+				t.Errorf("shutdown docs service: %v", err)
+			}
+		})
+	}
 }
 
 func editTestCall(t *testing.T, handler http.Handler, method, path, person string, body any) (int, []byte) {
@@ -189,12 +201,6 @@ var editHistoryOps = [][]map[string]any{
 	{{"op": "delete", "find": "Retries back off for a minute."}},
 }
 
-// TestAReplayedEditWritesTheVersionBesideItsDocumentsNewest: a document whose edits wrote a
-// paragraph, a word, an ask block, a list and a deletion is replayed through the mix's edit body
-// (genArtifactEdit, mixRun.send) on a server built at the head: each replayed edit is answered 2xx,
-// writes one new version, and leaves the document's text that of the version before or after the
-// one it held, so the walk undoes the five edits and redoes them. Its control, the body the replay
-// sent before (no operations), is answered 200 and writes no version and changes no text.
 func TestAReplayedEditWritesTheVersionBesideItsDocumentsNewest(t *testing.T) {
 	t.Parallel()
 	h := writeEditHistory(t, 0, "# Spec\n\nThe service reads the queue.\n", editHistoryOps...)
@@ -243,14 +249,6 @@ func loopCount(t *testing.T, pool *store.Pool, name string) int64 {
 	return 0
 }
 
-// TestAReplayedEditIndexesItsOwnExcerpts: an edit through the API writes its version's block index
-// and excerpts in its own request at any size, since only a room's settlement leaves a version's
-// blocks to the block index (docs' versionWrite.deferBlockIndex, settlement_version.go). So on a
-// server that leaves to the block index any version of more than one block
-// (DeferBlockIndexBlocks 1, production's is 2,000), a replayed edit of a document that mentions
-// another issue owes the reference excerpt reconciliation nothing: its count (backgroundLoops)
-// stays 0, and refs_forms_owed holds no row of the document. The edits route cannot feed that
-// loop; a settled room's version or a new document above the bound does.
 func TestAReplayedEditIndexesItsOwnExcerpts(t *testing.T) {
 	t.Parallel()
 	h := writeEditHistory(t, 1, "# Spec\n\nThe queue's other end is ED-1.\n\nThe service reads the queue.\n",
@@ -291,39 +289,24 @@ func TestAReplayedEditIndexesItsOwnExcerpts(t *testing.T) {
 	}
 }
 
-// TestAnEditWalkTheServerRefusesAtItsEndFallsBack: a walk whose first undo the server refuses has
-// no edit to turn to at the document's newest version, so it turns to a copy of the document's last
-// change at its end. Its set-up, which the replay sends outside the measured arrivals, inserts the
-// newer text's copy, and the walk's next edit turns that copy into the older text. When the server
-// refuses that edit, the walk's next edit is the same turn again.
 func TestAnEditWalkTheServerRefusesAtItsEndFallsBack(t *testing.T) {
 	t.Parallel()
-	w := planEditWalk([]mixEditVersion{{number: 2, text: "# Spec\n\nThe service drains the queue.\n"}, {number: 1, text: "# Spec\n\nThe service reads the queue.\n"}}, "ltpad")
+	w := planEditWalk([]mixEditVersion{{number: 2, text: "# Spec\n\nThe service drains the queue.\n"}, {number: 1, text: "# Spec\n\nThe service reads the queue.\n"}})
 	body, down := w.next()
 	if !down || len(body.Ops) != 1 || body.Ops[0].Op != "replace" {
-		t.Fatalf("the walk's first edit is %+v (down %t), want the undo of the last edit", body, down)
+		t.Fatalf("first edit = %+v (down %t), want the undo", body, down)
 	}
 	w.answered(down, false)
-	setup := w.setup
-	if setup == nil || len(setup.Ops) != 1 || setup.Ops[0].Op != "insert" || setup.Ops[0].After != "end" ||
-		!strings.Contains(setup.Ops[0].Markdown, "\nThe service drains the queue.\n") || strings.Contains(setup.Ops[0].Markdown, "reads") {
-		t.Fatalf("after the refused undo the walk's set-up is %+v, want the newer text's copy inserted at the end", setup)
-	}
-	copied := editCopyBlock.FindStringSubmatch(setup.Ops[0].Markdown)
 	body, down = w.next()
-	if !w.fallback || copied == nil || len(body.Ops) != 2 || body.Ops[0].Op != "delete" || body.Ops[0].Block != copied[1] || body.Ops[1].Op != "insert" || body.Ops[1].After != "end" ||
-		!strings.Contains(body.Ops[1].Markdown, "{#"+copied[1]+"}\nThe service reads the queue.\n") {
-		t.Fatalf("after the refused undo the walk's next edit is %+v, want the set-up's copy (%q) turned into the older text", body, copied)
+	if !w.fallback || body.target != "# Spec\n\nThe service reads the queue.\n" {
+		t.Fatalf("fallback = %+v, want the older source text", body)
 	}
 	w.answered(down, false)
-	if again, downAgain := w.next(); !w.fallback || downAgain != down || !reflect.DeepEqual(again, body) {
-		t.Errorf("after the server refused the copy's turn the walk's next edit is %+v (down %t), want the same turn %+v again", again, downAgain, body)
+	if again, downAgain := w.next(); downAgain != down || !reflect.DeepEqual(again, body) {
+		t.Errorf("refused fallback changed from %+v to %+v", body, again)
 	}
 }
 
-// TestAnEditWalkOfAHistoryWithNoChangeWritesNothing: a document whose newest versions hold one text,
-// or texts that differ only in the blank lines between their blocks, has no change to replay in
-// place or on a copy, so a draw of it sends no edit.
 func TestAnEditWalkOfAHistoryWithNoChangeWritesNothing(t *testing.T) {
 	t.Parallel()
 	for name, vs := range map[string][]mixEditVersion{
@@ -333,7 +316,7 @@ func TestAnEditWalkOfAHistoryWithNoChangeWritesNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			const id = "6f9619ff-8b86-4d11-b42d-000000000002"
 			ws := newMixEditWalks("")
-			ws.slots[id] = &mixEditSlot{read: true, walk: planEditWalk(vs, "ltpad")}
+			ws.slots[id] = &mixEditSlot{read: true, walk: planEditWalk(vs)}
 			_, measured := newMixEdit(ws, id, "lt-draw", nil, false).write(context.Background(), func(body any) callResult {
 				t.Errorf("a draw of a history of %s sent %+v, want nothing", name, body)
 				return callResult{status: http.StatusOK}
@@ -345,56 +328,41 @@ func TestAnEditWalkOfAHistoryWithNoChangeWritesNothing(t *testing.T) {
 	}
 }
 
-// TestACopysRefusedSetUpSendsNoEdit: a draw of a document whose last change the walk replays on a
-// copy sends the copy's set-up before its measured edit. When the server refuses the set-up, the
-// draw sends no measured edit, and the next draw sends the set-up again and then turns the copy
-// into the older text.
-func TestACopysRefusedSetUpSendsNoEdit(t *testing.T) {
+func TestAFallbackReplyFailurePreservesItsTransportTimestamp(t *testing.T) {
 	t.Parallel()
-	const id = "6f9619ff-8b86-4d11-b42d-000000000003"
-	ws := newMixEditWalks("")
-	ws.slots[id] = &mixEditSlot{read: true, walk: planEditWalk([]mixEditVersion{
-		{number: 2, text: strings.Join(editRewrittenTo, "\n\n") + "\n"},
-		{number: 1, text: strings.Join(editRewrittenFrom, "\n\n") + "\n"},
-	}, "ltcopy")}
-	var sent [][]replayEditOp
-	answer := http.StatusConflict
-	call := func(body any) callResult {
-		payload, err := json.Marshal(body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var got struct {
-			Ops []replayEditOp `json:"ops"`
-		}
-		if err := json.Unmarshal(payload, &got); err != nil {
-			t.Fatal(err)
-		}
-		sent = append(sent, got.Ops)
-		return callResult{status: answer}
+	h := fallbackEditHistory(t, false)
+	ws := newMixEditWalks(h.url)
+	t.Cleanup(ws.close)
+	if err := ws.prepare(context.Background(), []string{h.doc}); err != nil {
+		t.Fatal(err)
 	}
-	inserts := func(ops []replayEditOp, text string) bool {
-		return len(ops) == 1 && ops[0].Op == "insert" && ops[0].After == "end" && strings.HasPrefix(ops[0].Markdown, ":::callout{#ltcopyv2}\n") && strings.Contains(ops[0].Markdown, text)
+	calls := 0
+	result := callResult{status: http.StatusConflict, start: 100, wrote: 110, end: 120}
+	var sent mixEditRequest
+	res, measured := newMixEdit(ws, h.doc, "lt-first", nil, false).write(context.Background(), func(body any) callResult {
+		sent = body.(mixEditRequest)
+		calls++
+		return result
+	})
+	if !measured || calls != 1 || res.status != http.StatusConflict || res.wrote != 110 {
+		t.Fatalf("fallback returned %+v, measured %t, calls %d; want one measured written refusal", res, measured, calls)
 	}
-	if _, measured := newMixEdit(ws, id, "lt-first", nil, false).write(context.Background(), call); measured || len(sent) != 1 || !inserts(sent[0], editRewrittenTo[0]) {
-		t.Fatalf("the draw whose set-up the server refused was measured %t and sent %+v, want the newer text's copy inserted alone", measured, sent)
+	if len(sent.Ops) == 0 || sent.Ops[0].Op != "delete" || sent.Ops[0].Block == "" {
+		t.Fatalf("fallback request = %+v, want the real block removed", sent)
 	}
-	sent, answer = nil, http.StatusOK
-	res, measured := newMixEdit(ws, id, "lt-second", nil, false).write(context.Background(), call)
-	if !measured || res.status != http.StatusOK || len(sent) != 2 || !inserts(sent[0], editRewrittenTo[0]) ||
-		len(sent[1]) != 2 || sent[1][0].Op != "delete" || sent[1][0].Block != "ltcopyv2" || !inserts(sent[1][1:], editRewrittenFrom[0]) {
-		t.Fatalf("the next draw was measured %t (answered %d) and sent %+v, want the set-up again and then the copy turned into the older text", measured, res.status, sent)
+	var stored bool
+	if err := h.database.Pool.QueryRow(context.Background(), `select exists (select 1 from document_blocks where artifact_id = $1::uuid and block_id = $2)`, h.doc, sent.Ops[0].Block).Scan(&stored); err != nil || !stored {
+		t.Fatalf("deleted block %q is not a stored block (%v)", sent.Ops[0].Block, err)
 	}
-	if c := ws.counts(); c.SetUps != 2 || c.SetUpsFailed != 1 || c.Fallback != 1 || c.NotLanded != 0 {
-		t.Errorf("the edit counts are %+v, want two set-ups, one of them failed, and one fallback edit", c)
+	s := &mixSetup{edits: ws}
+	if status := h.replay(t, s, h.replayed(t, s, 2)); status/100 != 2 {
+		t.Fatalf("retry answered %d", status)
+	}
+	if _, now := newestVersion(t, h.database.Pool, h.doc); !sameText(now, h.texts[1]) {
+		t.Fatalf("refused fallback advanced: got %q, want %q", now, h.texts[1])
 	}
 }
 
-var editCopyBlock = regexp.MustCompile(`^:{3,}callout\{#([^\s}]+)\}\n`)
-
-// TestAFallbackCopyHoldsOnlyTheChangedBlocks: a typed block that holds another closes with a fence of
-// four colons, and the document splits into blocks at that close, so the copy of a change after it
-// holds the one paragraph the change rewrote, not the rest of the document.
 func TestAFallbackCopyHoldsOnlyTheChangedBlocks(t *testing.T) {
 	t.Parallel()
 	head := "::::decision{#queue}\nWe keep one queue.\n\n:::reading{#why}\nIt is enough.\n:::\n::::\n\n"
@@ -404,10 +372,6 @@ func TestAFallbackCopyHoldsOnlyTheChangedBlocks(t *testing.T) {
 	}
 }
 
-// TestAnEditWalkCrossesATypedBlockThatHoldsAnother: a document holds a callout that holds another,
-// which the server writes with fences of four colons outside and three inside. Its edits replace a
-// word in the paragraph after that block and then delete the block by its id, and the walk replays
-// both, down and back up, on a server built at the head, with no fallback edit.
 func TestAnEditWalkCrossesATypedBlockThatHoldsAnother(t *testing.T) {
 	t.Parallel()
 	h := writeEditHistory(t, 0, "# Spec\n\n::::callout{#outer}\nThe outer note.\n\n:::callout{#inner}\nThe inner note.\n:::\n::::\n\nThe service reads the queue.\n",
@@ -430,8 +394,8 @@ func TestAnEditWalkCrossesATypedBlockThatHoldsAnother(t *testing.T) {
 			t.Fatalf("replayed edit %d left the text\n%q\nwant version %d's\n%q", i+1, now, holds, h.texts[holds])
 		}
 	}
-	if c := s.edits.counts(); c.Walked != int64(len(want)) || c.Fallback != 0 || c.SetUps != 0 || c.NotLanded != 0 {
-		t.Errorf("the edit counts are %+v, want %d walked edits and no fallback edit, set-up or refused edit", c, len(want))
+	if c := s.edits.counts(); c.Walked != int64(len(want)) || c.Fallback != 0 || c.NotLanded != 0 {
+		t.Errorf("the edit counts are %+v, want %d walked edits and no fallback or refused edit", c, len(want))
 	}
 }
 
@@ -483,91 +447,203 @@ func (c editChange) matches(want editChange) bool {
 	return near(c.removed, want.removed) && near(c.added, want.added)
 }
 
-// TestAFallbackEditWritesTheKindSizeAsksAndMentionsOfTheRecordedChange: a document's last edit
-// rewrote all five of its blocks, an ask and a mention of ED-1 among them, which the walk cannot
-// replay in place (editOps). Each replayed edit of it then writes that change on a copy at the
-// document's end. Before the first, a set-up writes the newer blocks' copy outside the measured
-// arrivals: the replay records one answer, and the set-up writes a version of its own. Each
-// replayed edit, the first included, turns the copy into the older blocks or back, so each removes
-// and adds what the recorded change or its undo did, within a tenth of its bytes and with as many
-// asks and mentions on each side, and the server indexes the copy's ask and adds and drops the
-// document's mention of ED-1.
+func fallbackEditHistory(t *testing.T, newestMention bool) editHistory {
+	t.Helper()
+	from, to := slices.Clone(editRewrittenFrom), slices.Clone(editRewrittenTo)
+	if newestMention {
+		from[1] = strings.ReplaceAll(from[1], "ED-1", "the producer")
+		to[1] += " See ED-1."
+	}
+	spec := strings.Join([]string{from[0], from[1], editAskBlock, from[3], from[4]}, "\n\n") + "\n"
+	var rewrite []map[string]any
+	for i, text := range from {
+		rewrite = append(rewrite, map[string]any{"op": "replace", "find": text, "with": to[i]})
+	}
+	return writeEditHistory(t, 0, spec, rewrite)
+}
+
 func TestAFallbackEditWritesTheKindSizeAsksAndMentionsOfTheRecordedChange(t *testing.T) {
 	t.Parallel()
-	spec := strings.Join([]string{editRewrittenFrom[0], editRewrittenFrom[1], editAskBlock, editRewrittenFrom[3], editRewrittenFrom[4]}, "\n\n") + "\n"
-	var rewrite []map[string]any
-	for i, from := range editRewrittenFrom {
-		rewrite = append(rewrite, map[string]any{"op": "replace", "find": from, "with": editRewrittenTo[i]})
-	}
-	h := writeEditHistory(t, 0, spec, rewrite)
-	if _, ok := editOps(h.texts[2], h.texts[1]); ok {
-		t.Fatalf("UNKNOWN: the walk replays the rewrite\n%q\nin place, want a change it cannot replay", h.texts[2])
-	}
-	recorded := changeOf(h.texts[1], h.texts[2])
-	if !strings.Contains(recorded.removed, "ED-1") || strings.Contains(recorded.added, "ED-1") || !strings.Contains(recorded.added, ":::ask{") {
-		t.Fatalf("UNKNOWN: the recorded change is %s, want an ask on both sides and ED-1 dropped", recorded)
-	}
-	ctx := context.Background()
-	count := func(sql string) int {
-		t.Helper()
-		var n int
-		if err := h.database.Pool.QueryRow(ctx, sql, h.doc).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	asks := func() int {
-		return count(`select count(*)::int from document_blocks where artifact_id = $1::uuid and type = 'ask'`)
-	}
-	mentions := func() int {
-		return count(`select count(*)::int from refs where from_kind = 'artifact' and from_id = $1`)
-	}
-	baseAsks, baseMentions := asks(), mentions()
-	s := &mixSetup{edits: newMixEditWalks(h.url)}
-	t.Cleanup(s.edits.close)
-
-	want := []struct {
-		change         editChange
-		asks, mentions int
-	}{
-		{recorded.inverse(), baseAsks + 1, baseMentions + 1},
-		{recorded, baseAsks + 1, baseMentions},
-		{recorded.inverse(), baseAsks + 1, baseMentions + 1},
-		{recorded, baseAsks + 1, baseMentions},
-	}
-	setUp := editChange{added: recorded.added}
-	for i, w := range want {
-		number, _ := newestVersion(t, h.database.Pool, h.doc)
-		status := h.replay(t, s, h.replayed(t, s, uint64(i+1)))
-		after, now := newestVersion(t, h.database.Pool, h.doc)
-		wrote := 1
-		if i == 0 {
-			wrote = 2
-		}
-		if status/100 != 2 || after != number+wrote {
-			t.Fatalf("replayed edit %d was answered %d and left the newest version %d (from %d), want 2xx and %d", i+1, status, after, number, number+wrote)
-		}
-		if i == 0 {
-			if got := changeOf(textOfVersion(t, h.database.Pool, h.doc, number), textOfVersion(t, h.database.Pool, h.doc, number+1)); !got.matches(setUp) {
-				t.Fatalf("the set-up before replayed edit 1 %s\nwant it to have %s", got, setUp)
+	for _, newestMention := range []bool{false, true} {
+		t.Run(fmt.Sprintf("newest_mention_%t", newestMention), func(t *testing.T) {
+			t.Parallel()
+			h := fallbackEditHistory(t, newestMention)
+			if _, ok := editOps(h.texts[2], h.texts[1]); ok {
+				t.Fatal("fixture is not a fallback rewrite")
 			}
-		}
-		if got := changeOf(textOfVersion(t, h.database.Pool, h.doc, after-1), now); !got.matches(w.change) {
-			t.Fatalf("replayed edit %d %s\nwant it to have %s\n(text after it: %q)", i+1, got, w.change, now)
-		}
-		if a, m := asks(), mentions(); a != w.asks || m != w.mentions {
-			t.Fatalf("after replayed edit %d the server indexes %d asks and %d mentions of the document, want %d and %d", i+1, a, m, w.asks, w.mentions)
-		}
-	}
-	if c := s.edits.counts(); c.Fallback != int64(len(want)) || c.SetUps != 1 || c.SetUpsFailed != 0 || c.Walked != 0 || c.NotLanded != 0 {
-		t.Errorf("the edit counts are %+v, want %d fallback edits, one set-up and no walked or refused edit", c, len(want))
+			recorded := changeOf(h.texts[1], h.texts[2])
+			s := &mixSetup{edits: newMixEditWalks(h.url)}
+			t.Cleanup(s.edits.close)
+			if err := s.edits.prepare(context.Background(), []string{h.doc}); err != nil {
+				t.Fatal(err)
+			}
+			prepared, _ := newestVersion(t, h.database.Pool, h.doc)
+			if prepared != 2 {
+				t.Fatalf("preparation wrote version %d, want 2", prepared)
+			}
+			for i, source := range []int{1, 2, 1, 2} {
+				before, _ := newestVersion(t, h.database.Pool, h.doc)
+				if status := h.replay(t, s, h.replayed(t, s, uint64(i+1))); status/100 != 2 {
+					t.Fatalf("edit %d answered %d", i+1, status)
+				}
+				after, now := newestVersion(t, h.database.Pool, h.doc)
+				if after != before+1 || !sameText(now, h.texts[source]) {
+					t.Fatalf("edit %d wrote version %d from %d holding %q, want source version %d: %q", i+1, after, before, now, source, h.texts[source])
+				}
+				want := recorded
+				if source == 1 {
+					want = recorded.inverse()
+				}
+				if got := changeOf(textOfVersion(t, h.database.Pool, h.doc, before), now); !got.matches(want) {
+					t.Fatalf("edit %d: %s, want %s", i+1, got, want)
+				}
+				var asks, mentions int
+				if err := h.database.Pool.QueryRow(context.Background(), `select
+					(select count(*) from document_blocks where artifact_id = $1::uuid and type = 'ask'),
+					(select count(*) from refs where from_kind = 'artifact' and from_id = $1::text and to_kind = 'issue' and to_id = 'ED-1')`, h.doc).Scan(&asks, &mentions); err != nil {
+					t.Fatal(err)
+				}
+				wantMention := 0
+				if (source == 2) == newestMention {
+					wantMention = 1
+				}
+				if asks != 1 || mentions != wantMention {
+					t.Fatalf("edit %d indexes %d asks and %d ED-1 references, want 1 and %d", i+1, asks, mentions, wantMention)
+				}
+			}
+			if c := s.edits.counts(); c.Fallback != 4 || c.Walked != 0 || c.NotLanded != 0 {
+				t.Fatalf("edit counts = %+v, want four fallback edits", c)
+			}
+		})
 	}
 }
 
-// TestADocumentWhoseHistoryReadFailedIsReadAgain: a draw whose read of the document's versions fails,
-// at its query or at the connection, sends nothing: the server writes no version and the replay
-// records no answer. The next draw of that document reads its versions again and undoes its last
-// edit.
+func TestPreparedFallbackAddsOnlyOneServerObservationPerArrival(t *testing.T) {
+	t.Parallel()
+	h := fallbackEditHistory(t, true)
+	registry := metrics.New()
+	observer := accesslog.NewObserver(registry, []string{http.MethodPost})
+	h.server.Close()
+	h.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.handler.ServeHTTP(w, r.WithContext(accesslog.WithObserver(r.Context(), observer)))
+	}))
+	t.Cleanup(h.server.Close)
+	count := func() int64 {
+		t.Helper()
+		name := accesslog.RequestDurationMetric + `_count{method="POST",route="/api/v1/artifacts/{id}/edits",code="2xx"} `
+		for line := range strings.SplitSeq(string(registry.Text(accesslog.RequestDurationMetric)), "\n") {
+			if value, ok := strings.CutPrefix(line, name); ok {
+				n, err := strconv.ParseInt(value, 10, 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+		}
+		return 0
+	}
+	s := &mixSetup{edits: newMixEditWalks(h.url)}
+	t.Cleanup(s.edits.close)
+	if err := s.edits.prepare(context.Background(), []string{h.doc}); err != nil {
+		t.Fatal(err)
+	}
+	baseline := count()
+	for i := 1; i <= 3; i++ {
+		h.replay(t, s, h.replayed(t, s, uint64(i)))
+		if got := count() - baseline; got != int64(i) {
+			t.Fatalf("%d arrivals added %d server observations, want %d", i, got, i)
+		}
+	}
+}
+
+func TestFreshEditWalkersKeepTheOriginalSourceHistory(t *testing.T) {
+	t.Parallel()
+	h := fallbackEditHistory(t, true)
+	for process, sources := range [][]int{{1}, {2, 1, 2}, {1, 2}} {
+		ws := newMixEditWalks(h.url)
+		if err := ws.prepare(context.Background(), []string{h.doc}); err != nil {
+			ws.close()
+			t.Fatal(err)
+		}
+		vs, _, err := ws.read(context.Background(), h.doc)
+		if err != nil || len(vs) != 2 || vs[0].number != 2 || vs[1].number != 1 {
+			ws.close()
+			t.Fatalf("process %d source history = %+v, %v; want versions 2 and 1", process, vs, err)
+		}
+		s := &mixSetup{edits: ws}
+		for i, source := range sources {
+			before, _ := newestVersion(t, h.database.Pool, h.doc)
+			status := h.replay(t, s, h.replayed(t, s, uint64(i+1)))
+			after, now := newestVersion(t, h.database.Pool, h.doc)
+			if status/100 != 2 || after != before+1 || !sameText(now, h.texts[source]) {
+				ws.close()
+				t.Fatalf("process %d edit %d answered %d and wrote %d from %d holding %q, want source %d: %q", process, i, status, after, before, now, source, h.texts[source])
+			}
+		}
+		ws.close()
+	}
+}
+
+func TestFreshWalkersResumeAtTheSourceVersionAlreadyStored(t *testing.T) {
+	t.Parallel()
+	h := writeEditHistory(t, 0, "# Spec\n\nThe service reads the queue.\n", editHistoryOps...)
+	for process, sources := range [][]int{{5, 4, 3}, {2, 1, 2, 3, 4, 5, 6}} {
+		ws := newMixEditWalks(h.url)
+		if err := ws.prepare(context.Background(), []string{h.doc}); err != nil {
+			ws.close()
+			t.Fatal(err)
+		}
+		s := &mixSetup{edits: ws}
+		for i, source := range sources {
+			status := h.replay(t, s, h.replayed(t, s, uint64(i+1)))
+			if _, now := newestVersion(t, h.database.Pool, h.doc); status/100 != 2 || !sameText(now, h.texts[source]) {
+				ws.close()
+				t.Fatalf("process %d edit %d answered %d holding %q, want source version %d: %q", process, i, status, now, source, h.texts[source])
+			}
+		}
+		ws.close()
+	}
+}
+
+func TestEditPreparationRefusesAnInvalidDocumentID(t *testing.T) {
+	t.Parallel()
+	h := fallbackEditHistory(t, false)
+	ws := newMixEditWalks(h.url)
+	t.Cleanup(ws.close)
+	if err := ws.prepare(context.Background(), []string{"not-a-document-id"}); err == nil {
+		t.Fatal("preparation accepted an invalid document ID")
+	}
+	if err := ws.prepare(context.Background(), []string{h.doc}); err != nil {
+		t.Fatal(err)
+	}
+	var source int
+	if err := h.database.Pool.QueryRow(context.Background(), `select source_number from public.loadtest_mix_edit_sources where artifact_id = $1::uuid`, h.doc).Scan(&source); err != nil || source != 2 {
+		t.Fatalf("source boundary = %d, %v; want 2", source, err)
+	}
+}
+
+func TestAFallbackTinyFencedInsertionKeepsItsStoredBytes(t *testing.T) {
+	t.Parallel()
+	h := writeEditHistory(t, 0, "Before.\n\nAfter.\n",
+		[]map[string]any{{"op": "insert", "after": "Before.", "markdown": "```\nx\n```"}})
+	if _, ok := editOps(h.texts[2], h.texts[1]); ok {
+		t.Fatal("fixture does not need fallback")
+	}
+	s := &mixSetup{edits: newMixEditWalks(h.url)}
+	t.Cleanup(s.edits.close)
+	if err := s.edits.prepare(context.Background(), []string{h.doc}); err != nil {
+		t.Fatal(err)
+	}
+	for i, source := range []int{1, 2, 1} {
+		before, _ := newestVersion(t, h.database.Pool, h.doc)
+		status := h.replay(t, s, h.replayed(t, s, uint64(i+1)))
+		after, now := newestVersion(t, h.database.Pool, h.doc)
+		if status/100 != 2 || after != before+1 || !sameText(now, h.texts[source]) {
+			t.Fatalf("edit %d answered %d and wrote %d from %d: %q, want %q", i, status, after, before, now, h.texts[source])
+		}
+	}
+}
+
 func TestADocumentWhoseHistoryReadFailedIsReadAgain(t *testing.T) {
 	t.Parallel()
 	h := writeEditHistory(t, 0, "# Spec\n\nThe service reads the queue.\n", []map[string]any{{"op": "replace", "find": "reads", "with": "drains"}})
@@ -616,10 +692,6 @@ func TestADocumentWhoseHistoryReadFailedIsReadAgain(t *testing.T) {
 	}
 }
 
-// TestAnEditOfARestoredDocumentCarriesItsCountOfDeletes: a document deleted once and restored holds
-// a count of deletes of 1 (artifact_deletions), and the server refuses an edit made at another count
-// (docs' refuseStaleContent). So the replayed edit of such a document carries delete_count 1 and
-// lands, and the replayed edit of a document never deleted carries no count.
 func TestAnEditOfARestoredDocumentCarriesItsCountOfDeletes(t *testing.T) {
 	t.Parallel()
 	for _, deletes := range []int64{0, 1} {

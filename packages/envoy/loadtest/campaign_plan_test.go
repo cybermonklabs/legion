@@ -48,7 +48,8 @@ func planRun(t *testing.T, plan campaignPlan, wave int, name string) campaignRun
 }
 
 func TestCampaignPlanStartsEachWaveWhenTheLongestRunBeforeItEnds(t *testing.T) {
-	plan := runCampaignPlanOn(t, "-copy-ready", "2026-12-01T06:00:00Z", "-wave", "a=1h,b=2h", "-wave", "c=30m")
+	plan := runCampaignPlanOn(t, "-copy-ready", "2026-12-01T06:00:00Z", "-places", "4", "-wave", "a=1h,b=2h",
+		"-wave", "c=30m,s:second=30m,base:control=0s,delay:control-delay=0s")
 	if !plan.Headroom || len(plan.HeadroomMissed) != 0 {
 		t.Fatalf("headroom=%v missed=%+v, want it kept: every replay starts by midnight on 2 December", plan.Headroom, plan.HeadroomMissed)
 	}
@@ -61,13 +62,23 @@ func TestCampaignPlanStartsEachWaveWhenTheLongestRunBeforeItEnds(t *testing.T) {
 		{1, "a", "2026-12-01T06:00:00Z", "2026-12-01T07:30:00Z", "2026-12-01T08:40:00Z", "2026-12-01T10:00:00Z"},
 		{1, "b", "2026-12-01T06:00:00Z", "2026-12-01T08:30:00Z", "2026-12-01T09:40:00Z", "2026-12-01T11:00:00Z"},
 		{2, "c", "2026-12-01T11:00:00Z", "2026-12-01T12:00:00Z", "", "2026-12-01T13:30:00Z"},
+		{2, "s", "2026-12-01T11:00:00Z", "2026-12-01T12:00:00Z", "", "2026-12-01T13:30:00Z"},
+		{2, "base", "2026-12-01T11:00:00Z", "2026-12-01T11:30:00Z", "", "2026-12-01T13:00:00Z"},
+		{2, "delay", "2026-12-01T11:00:00Z", "2026-12-01T11:30:00Z", "", "2026-12-01T13:00:00Z"},
 	} {
 		r := planRun(t, plan, c.wave, c.name)
-		if !r.CloneStart.Equal(at(t, c.clone)) || !r.ReplayStart.Equal(at(t, c.replay)) || !r.End.Equal(at(t, c.ends)) || !r.ReplayFits {
-			t.Fatalf("%s: clone %s replay %s end %s fits %v, want clone %s replay %s end %s, fitting", c.name, r.CloneStart, r.ReplayStart, r.End, r.ReplayFits, c.clone, c.replay, c.ends)
+		if !r.CloneStart.Equal(at(t, c.clone)) || !r.ReplayStart.Equal(at(t, c.replay)) || !r.End.Equal(at(t, c.ends)) ||
+			!r.CopyFits || !r.CloneFits || !r.ReplayFits {
+			t.Fatalf("%s: clone %s replay %s end %s, copy/clone/replay fit %v/%v/%v, want clone %s replay %s end %s, fitting",
+				c.name, r.CloneStart, r.ReplayStart, r.End, r.CopyFits, r.CloneFits, r.ReplayFits, c.clone, c.replay, c.ends)
 		}
 		if (c.headroom == "") != (r.HeadroomStart == nil) || (r.HeadroomStart != nil && !r.HeadroomStart.Equal(at(t, c.headroom))) {
 			t.Fatalf("%s: headroom start %v, want %q (none where empty): only wave 1's runs take the headroom steps", c.name, r.HeadroomStart, c.headroom)
+		}
+	}
+	for name, kind := range map[string]shapeRunKind{"s": shapeKindSecond, "base": shapeKindControl, "delay": shapeKindControlDelay} {
+		if r := planRun(t, plan, 2, name); r.Kind != kind {
+			t.Fatalf("%s's kind is %q, want %q after the earlier wave's verdicts", name, r.Kind, kind)
 		}
 	}
 	if w := plan.Waves[1]; !w.Start.Equal(at(t, "2026-12-01T11:00:00Z")) || !w.End.Equal(at(t, "2026-12-01T13:30:00Z")) {
@@ -255,20 +266,30 @@ func TestCampaignPlanGivesEachFreedPlaceToTheFirstRunWhoseCopyIsReady(t *testing
 }
 
 func TestCampaignPlanGivesAFreePlaceToASecondRunAheadOfAFirstRunWhoseCopyIsNotReady(t *testing.T) {
-	args := []string{"-copy-ready", "2026-12-01T06:00:00Z", "-places", "2", "-wave", "a:first=1h,b:first=2h,x:first=1h,c:first=30m,s:second=30m",
-		"-copy", "aprime=x@2026-12-01T12:00:00Z"}
-	for _, p := range []string{"a=5000", "b=5000", "x=5000", "c=5000", "s=1000"} {
-		args = append(args, "-price", p)
-	}
-	plan := runCampaignPlanOn(t, args...)
-	for name, clone := range map[string]string{"a": "2026-12-01T06:00:00Z", "b": "2026-12-01T06:00:00Z", "c": "2026-12-01T10:00:00Z",
-		"s": "2026-12-01T11:00:00Z", "x": "2026-12-01T13:30:00Z"} {
-		if r := planRun(t, plan, 1, name); !r.CloneStart.Equal(at(t, clone)) {
-			t.Fatalf("%s clones at %s, want %s", name, r.CloneStart, clone)
+	for _, source := range []struct {
+		flag, copy, startBy string
+	}{
+		{"-copy", "aprime", "2026-12-02T12:00:00Z"},
+		{"-move", "hd", "2026-12-02T06:00:00Z"},
+	} {
+		args := []string{"-copy-ready", "2026-12-01T06:00:00Z", "-places", "2", "-wave", "a:first=1h,b:first=2h,x:first=1h,c:first=30m,s:second=30m",
+			source.flag, source.copy + "=x@2026-12-01T12:00:00Z"}
+		for _, p := range []string{"a=5000", "b=5000", "x=5000", "c=5000", "s=1000"} {
+			args = append(args, "-price", p)
 		}
-	}
-	if s := planRun(t, plan, 1, "s"); s.Kind != shapeKindSecond {
-		t.Fatalf("s's kind is %q, want second, as its -wave gives it", s.Kind)
+		plan := runCampaignPlanOn(t, args...)
+		for name, clone := range map[string]string{"a": "2026-12-01T06:00:00Z", "b": "2026-12-01T06:00:00Z", "c": "2026-12-01T10:00:00Z",
+			"s": "2026-12-01T11:00:00Z", "x": "2026-12-01T13:30:00Z"} {
+			if r := planRun(t, plan, 1, name); !r.CloneStart.Equal(at(t, clone)) {
+				t.Fatalf("%s: %s clones at %s, want %s", source.flag, name, r.CloneStart, clone)
+			}
+		}
+		if s := planRun(t, plan, 1, "s"); s.Kind != shapeKindSecond {
+			t.Fatalf("%s: s's kind is %q, want second, as its -wave gives it", source.flag, s.Kind)
+		}
+		if x := planRun(t, plan, 1, "x"); !x.StartBy.Equal(at(t, source.startBy)) {
+			t.Fatalf("%s: x's start_by is %s, want %s", source.flag, x.StartBy, source.startBy)
+		}
 	}
 	if err := runCampaignPlan(append(append([]string{"-out", filepath.Join(t.TempDir(), "plan.json")}, testPlanSteps...),
 		"-copy-ready", "2026-12-01T06:00:00Z", "-wave", "a:later=1h")); err == nil || !strings.Contains(err.Error(), "later") {
@@ -340,9 +361,9 @@ func TestCampaignPlanClonesARunAtOnceOnAFreePlaceWhenItsLateCopyComes(t *testing
 func TestCampaignPlanQueuesAWavesRunsPastItsPlaces(t *testing.T) {
 	plan := runCampaignPlanOn(t, "-copy-ready", "2026-12-01T06:00:00Z", "-wave", "a=1h,b=2h,c=30m", "-places", "2")
 	if c := planRun(t, plan, 1, "c"); !c.CloneStart.Equal(at(t, "2026-12-01T10:00:00Z")) || !c.ReplayStart.Equal(at(t, "2026-12-01T11:00:00Z")) ||
-		!plan.Waves[0].End.Equal(at(t, "2026-12-01T13:30:00Z")) || plan.Places != 2 {
-		t.Fatalf("c: clone %s replay %s, wave 1 ends %s, places %d, want 10:00 on the first place to free, 11:00, 13:30 and 2",
-			c.CloneStart, c.ReplayStart, plan.Waves[0].End, plan.Places)
+		!c.CopyFits || !c.CloneFits || !c.ReplayFits || !plan.Waves[0].End.Equal(at(t, "2026-12-01T13:30:00Z")) || plan.Places != 2 {
+		t.Fatalf("c: clone %s replay %s, copy/clone/replay fit %v/%v/%v, wave 1 ends %s, places %d, want 10:00 on the first place to free, 11:00, fitting, 13:30 and 2",
+			c.CloneStart, c.ReplayStart, c.CopyFits, c.CloneFits, c.ReplayFits, plan.Waves[0].End, plan.Places)
 	}
 }
 

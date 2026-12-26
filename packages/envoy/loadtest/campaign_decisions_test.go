@@ -15,6 +15,7 @@ import (
 )
 
 func TestCampaignMatchesAWavesRunsToCampaignPlansByShapeAndKind(t *testing.T) {
+	t.Parallel()
 	var runs []campaignPlannedRun
 	for _, shape := range []string{"prod-32", "alone-32"} {
 		for _, kind := range []shapeRunKind{shapeKindSecond, shapeKindControl, shapeKindControlDelay} {
@@ -34,6 +35,7 @@ func TestCampaignMatchesAWavesRunsToCampaignPlansByShapeAndKind(t *testing.T) {
 }
 
 func TestCampaignWaitsForTheArchitectOnABlockedCaseAndRunsNoHeldShape(t *testing.T) {
+	t.Parallel()
 	table, err := readShapeTable(writeShapeTable(t, t.TempDir(), testShapeTable()))
 	if err != nil {
 		t.Fatal(err)
@@ -66,6 +68,7 @@ func TestCampaignWaitsForTheArchitectOnABlockedCaseAndRunsNoHeldShape(t *testing
 }
 
 func TestCampaignPutsAHeldShapeRuledFirstAheadOfTheOwedRuns(t *testing.T) {
+	t.Parallel()
 	table, err := readShapeTable(writeShapeTable(t, t.TempDir(), testShapeTable()))
 	if err != nil {
 		t.Fatal(err)
@@ -116,6 +119,7 @@ func TestCampaignPutsAHeldShapeRuledFirstAheadOfTheOwedRuns(t *testing.T) {
 }
 
 func TestCampaignEndsAnUnjudgedStepForARunWaitingForAPlace(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	table := testShapeTable()
 	table["shapes"] = slices.Delete(table["shapes"].([]any), 3, 4)
@@ -131,6 +135,7 @@ func TestCampaignEndsAnUnjudgedStepForARunWaitingForAPlace(t *testing.T) {
 }
 
 func TestCampaignClassesALateRunByItsPlaceOrItsOwnStart(t *testing.T) {
+	t.Parallel()
 	ready := testCampaignSnapshot.Add(3 * time.Hour)
 	after := func(d time.Duration) *time.Duration { return &d }
 	for _, tc := range []struct {
@@ -271,6 +276,7 @@ func TestCampaignClassesALateRunByItsPlaceOrItsOwnStart(t *testing.T) {
 }
 
 func TestCampaignGivesShapesReportTheCasesTheOwnersSpecNamesNone(t *testing.T) {
+	t.Parallel()
 	for _, refused := range []string{"alone", "alone=", "both=dispatch://example/1"} {
 		if _, err := campaignCaseNone(refused); err == nil {
 			t.Errorf("-case-none %q was taken", refused)
@@ -302,6 +308,7 @@ func TestCampaignGivesShapesReportTheCasesTheOwnersSpecNamesNone(t *testing.T) {
 }
 
 func TestCampaignMovesASecondRunAndItsControlsTogether(t *testing.T) {
+	t.Parallel()
 	var runs []campaignPlannedRun
 	for _, shape := range []string{"prod-32", "alone-32", "shared-64"} {
 		for _, kind := range []shapeRunKind{shapeKindSecond, shapeKindControl, shapeKindControlDelay} {

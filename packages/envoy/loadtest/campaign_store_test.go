@@ -148,31 +148,72 @@ func TestCampaignSaysBeforeStepFourThatARunTakesLessThanItsFullStore(t *testing.
 
 func TestCampaignReadsTheRoomBeforeEachStart(t *testing.T) {
 	tc := newTestCampaign(t, nil)
-	tc.cluster.storage = 600 * testGiB
+	const quota = 4800 * testGiB
+	tc.cluster.storage, tc.cluster.otherUsed = quota, 300*testGiB
 	tc.start = append(tc.start, "-cold-read-rate", "7.5e8")
-	first := ""
+	first, second := "", ""
+	heldAtSecond, quotaAtSecond := 0.0, 0.0
 	kube := &hookedCampaignCluster{fakeCampaignCluster: tc.cluster, created: func(name string) {
-		if first == "" && tc.cluster.jobs[name].role == campaignRoleShape {
-			first, tc.cluster.storage = name, 100<<40
+		if tc.cluster.jobs[name].role != campaignRoleShape {
+			return
+		}
+		switch held := testClaimsUnderWay(tc.cluster); {
+		case first == "":
+			first, tc.cluster.storage = name, held+378*testGiB
+		case second == "":
+			second, heldAtSecond, quotaAtSecond = name, held, tc.cluster.storage
+			tc.cluster.storage = quota
 		}
 	}}
 	if err := tc.runOn(kube, tc.tools, tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
 	}
 	st := tc.stateNow()
-	next := tc.cluster.jobs[first].createdAt.Add(parseTestDuration(argAfter(tc.start, "-poll")))
+	one, two := jobOfName(st, first), jobOfName(st, second)
+	if one == nil || two == nil || one.Shape != "alone-32" || two.Shape != "large-48" {
+		t.Fatalf("the campaign started %q then %q, want alone-32's first run then large-48's, the two cheapest of wave 1 whose stores the sizes below are taken from; it printed:\n%s",
+			first, second, &tc.out)
+	}
+	if made, next := tc.cluster.jobs[first].createdAt, tc.cluster.jobs[second].createdAt; !made.Equal(next) {
+		t.Fatalf("large-48's first run was made at %s, not beside alone-32's at %s: this scenario holds no second start that reads the quota that alone-32's start changed", next, made)
+	}
+	if heldAtSecond != quotaAtSecond {
+		t.Errorf("with large-48's first run made, the namespace's claims held %.0f GiB of the %.0f GiB quota that alone-32's start left, want its store to take the 378 GiB left and no more",
+			heldAtSecond/testGiB, quotaAtSecond/testGiB)
+	}
+	for _, want := range []struct {
+		j     *campaignJob
+		room  float64
+		step4 float64
+		cut   bool
+	}{
+		{one, 504 * testGiB, 9600, false},
+		{two, 378 * testGiB, 3600, true},
+	} {
+		j := want.j
+		if j.Store == nil {
+			t.Errorf("%s's first run took no store, want %.0f GiB of the room", j.Shape, want.room/testGiB)
+			continue
+		}
+		claimed, claims := tc.cluster.jobs[j.Name].claim()
+		if j.Store.RoomBytes != want.room || j.Store.Step4S != want.step4 || j.Store.Cut != want.cut ||
+			claimed != want.room || claims != campaignHubReplicas || argAfter(tc.cluster.jobs[j.Name].args, "--hub-claim-bytes") != fmt.Sprint(j.Store.ClaimBytes) {
+			t.Errorf("%s's first run stored %+v and its Job claims %.0f GiB in %d claims, want %.0f GiB in %d for %g s of step 4 (cut %t), its stored claim bytes given to the Job",
+				j.Shape, j.Store, claimed/testGiB, claims, want.room/testGiB, campaignHubReplicas, want.step4, want.cut)
+		}
+	}
 	runs := 0
+	table := tc.table()
 	for _, j := range st.Jobs {
-		if cp, _ := (&campaign{table: tc.table()}).copyOf(st.Dumps[0], j.Shape); j.Role != campaignRoleShape || j.Dump != 1 || j.Wave != 1 || cp.Key != tableCopyPrepared {
+		if cp, _ := (&campaign{table: table}).copyOf(st.Dumps[0], j.Shape); j.Role != campaignRoleShape || j.Dump != 1 || j.Wave != 1 || cp.Key != tableCopyPrepared {
 			continue
 		}
 		runs++
-		made := tc.cluster.jobs[j.Name].createdAt
 		switch {
-		case j.Name == first && (j.Store == nil || !j.Store.Cut):
-			t.Errorf("%s's first run, made in a room of 600 GiB, took the store %+v, want the least that room held", j.Shape, j.Store)
-		case j.Name != first && (!made.Equal(next) || j.Store == nil || j.Store.Cut):
-			t.Errorf("%s's first run was made at %s with the store %+v, want it made at the next poll, %s, its full store sized on the raised quota", j.Shape, made, j.Store, next)
+		case tc.cluster.jobs[j.Name] == nil || j.Store == nil:
+			t.Errorf("%s's first run was not made (store %+v), want every prepared-copy run of wave 1 made once the quota holds its store", j.Shape, j.Store)
+		case j.Name != second && j.Store.Cut:
+			t.Errorf("%s's first run took the cut store %+v, want its full store: the room it read holds it", j.Shape, j.Store)
 		}
 	}
 	if runs != 5 {

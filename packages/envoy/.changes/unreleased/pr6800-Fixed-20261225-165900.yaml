@@ -1,19 +1,23 @@
 kind: Fixed
 body: |-
-  The load-test copy scrubs author-only questions in public projects, removes
-  private text from writer-chosen phase, role and media-type fields, and keeps
-  each renamed phase or role consistent across its stored forms. Private project
-  keys are renamed independently of the word scrub, including issue rankings.
-  Replayed writes count arrivals whose target pool is exhausted, qualify result
-  checks by document, preserve the drawn writer's credentials, and use distinct
-  workflow ids across runs. Seeded document reads use documents the seed holds.
-  Document edits send their setup outside measured arrivals and carry restored
-  documents' delete counts. The pre-window phase rejects a lost document drive,
-  records actual send and pod-stop times, and gates rooms held at the stop.
-  In-cluster commands read their trigger, document reading and replay inputs from
-  the load generator rather than files absent from the image.
-  Bazel includes the copy's two new SQL writers in the write census and builds
-  the pre-window judge tests with their shared step-file helper.
+  Load-test copies preserve typed frames, role identities, proved holders and
+  resumable private-key renames while removing private prose.
+  Replay targets retain eligible source and replica identities, caller kinds,
+  outcome shares, document types and aggregate tail weights.
+  Deploy writes use copied live-check repositories and programs.
+  Document edits retain source-history boundaries across runs and apply captured
+  changes to the actual blocks without setup requests or wrapper padding.
+  Replay entries, minute totals and load gates count transport-confirmed sends;
+  daily-qualified routes remain named when the selected hour has no traffic.
+  Result markers take precedence over marker-shaped structural identifiers.
+  Pre-window reports distinguish offers from sends, require declared evidence
+  and affirmative drive status, and retain independent room and stop gates.
+  Both old-pod stop clocks use per-UID receipts and causal send bounds;
+  ambiguous receivers and undominated retries cannot pass.
+  HTTP answers expose the existing server-derived process identity header;
+  keyed replays keep the current responder rather than a cached process.
+  Copy reuse passes opaque IDs as shell arguments rather than executable text.
+  In-cluster commands read embedded trigger, document and replay inputs.
 time: 2026-12-25T16:59:00Z
 custom:
   Issue: pr6800

@@ -57,7 +57,7 @@ func newAzureStandIn(t *testing.T) *azureStandIn {
 		for index := range body.Input {
 			answer.Data = append(answer.Data, item{Index: index, Embedding: queryVector()})
 		}
-		w.Header().Set("apim-request-id", "6c975de6-d65d-4dba-9bb6-c98af4d2af6f")
+		w.Header().Set("apim-request-id", "00000000-0000-0000-0000-000000000000")
 		w.Header().Set("x-ms-region", "East US 2")
 		_ = json.NewEncoder(w).Encode(answer)
 	}))
@@ -68,7 +68,7 @@ func newAzureStandIn(t *testing.T) *azureStandIn {
 func azureClientOf(t *testing.T, server *httptest.Server, clock embed.CallClock) *embed.AzureClient {
 	t.Helper()
 	client, err := embed.NewAzure(embed.AzureConfig{
-		Endpoint: server.URL + "/models", Deployment: "embed-v-4-0", TokensPerMinute: 300_000, APIKey: "azure-key",
+		Endpoint: server.URL + "/models", Deployment: "embed-v-4-0", TokensPerMinute: 300_000, APIKey: "k",
 		HTTPClient: server.Client(), Clock: clock,
 	})
 	if err != nil {
@@ -177,7 +177,7 @@ func requireEmbedCalls(t *testing.T, what string, calls []searchEmbedCall, deplo
 		t.Fatalf("%s marks %+v taken, want exactly one", what, calls)
 	}
 	taken, ended := calls[took], calls[1-took]
-	if taken.Outcome != searchOutcomeOK || taken.Headers["apim-request-id"] != "6c975de6-d65d-4dba-9bb6-c98af4d2af6f" || taken.Headers["x-ms-region"] != "East US 2" {
+	if taken.Outcome != searchOutcomeOK || taken.Headers["apim-request-id"] != "00000000-0000-0000-0000-000000000000" || taken.Headers["x-ms-region"] != "East US 2" {
 		t.Errorf("%s lists the taken call %+v, want it ok with the stand-in's headers", what, taken)
 	}
 	// net/http sets content-type and date on the stand-in's answer; their names alone are listed.

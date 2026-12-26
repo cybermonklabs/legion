@@ -592,6 +592,31 @@ jobs:
           name: legion-envoy-${{ matrix.arch }}
           path: packages/envoy/legion-envoy-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
+      - name: Build the merge-bot-check archive
+        env:
+          SHA: ${{ env.RELEASE_SHA }}
+          GOOS: linux
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p out/merge-bot-check
+          go build -buildvcs=false -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=$SHA" \
+            -o out/merge-bot-check/merge-bot-check ./cmd/merge-bot-check
+          go version -m out/merge-bot-check/merge-bot-check | grep -F -- "buildversion.commit=$SHA" >/dev/null
+          for command in failed-targets executed-inputs; do
+            if ! help=$(out/merge-bot-check/merge-bot-check "$command" --help 2>&1); then
+              printf '%s\n' "$help" >&2
+              exit 1
+            fi
+          done
+          ../../scripts/go-third-party-notices.sh out/merge-bot-check/THIRD_PARTY_NOTICES ./cmd/merge-bot-check
+          tar czf "merge-bot-check-$GOARCH.tar.gz" -C out/merge-bot-check merge-bot-check THIRD_PARTY_NOTICES
+        working-directory: packages/envoy
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: legion-envoy-merge-bot-check-${{ matrix.arch }}
+          path: packages/envoy/merge-bot-check-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
       - name: Build the listener image the smoke test runs against
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
@@ -688,8 +713,26 @@ jobs:
           provenance: false
           build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
           tags: ${{ env.INTAKE_RECEIVER_IMAGE }}
-      - name: List files and check the receiver entrypoint
-        run: .github/scripts/check-intake-receiver-image.sh "$INTAKE_RECEIVER_IMAGE"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Check the receiver image archive
+        env:
+          CRANE_ROW: ${{ matrix.arch == 'arm64' && 'crane-aarch64' || 'crane' }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/intake-image.XXXXXXXX")
+          source .github/scripts/ci-tools.sh
+          ci_tools_fetch "$CRANE_ROW" "$work/crane.tar.gz"
+          tar -xzf "$work/crane.tar.gz" -C "$work" crane
+          docker image save --output "$work/receiver.tar" "$INTAKE_RECEIVER_IMAGE"
+          PATH="$work:$PATH" GOWORK=off GOPROXY=off go -C packages/envoy test -v -count=1 \
+            -run '^TestIntakeImageInventory$' ./intake_inventory_test.go \
+            -args -intake-image-archive "$work/receiver.tar"
+          docker run --rm "$INTAKE_RECEIVER_IMAGE" --help
       - name: Export the tested receiver image with provenance
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
