@@ -1257,6 +1257,9 @@ test("today's Decisions tab and Spec margin draw every statement's first line fr
 function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string): void {
   const paths = getPaths(traffic);
   const issue = `/api/v1/issues/${data.key}`;
+  // Every page under this row reads the issue through `issueQuery`'s default shape, which narrows
+  // the answer to the documents at their latest version (web/src/api/queries.ts).
+  const issueRead = `${issue}?artifacts=documents&versions=latest`;
   const api = "/api/v1";
   const referenceReads = `${api}/reference-reads`;
   const specArtifact = `${api}/artifacts/${data.specArtifactId}`;
@@ -1276,7 +1279,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   ]);
   const project = data.key.split("-")[0];
   const issuePage = new Set([
-    issue,
+    issueRead,
     `${issue}/asks?state=all`,
     `${issue}/comments`,
     `${api}/me/state`,
@@ -1298,7 +1301,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       data.asks.approval.id,
     ].map(askRead)
   );
-  const replyPaneReads = new Set([askRead(data.records.thread), issue, `${issue}/messages`]);
+  const replyPaneReads = new Set([askRead(data.records.thread), issueRead, `${issue}/messages`]);
   const commentThreadRead = `${api}/comments/${data.threads.comment}`;
   const inbox =
     surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
@@ -1390,6 +1393,11 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     });
     expect(threadReads, "the drawer reads the seeded comment thread exactly once").toHaveLength(1);
     expect(threadReads[0], "the drawer reads its comment thread directly").toBe(commentThreadRead);
+    // `getPaths` reads each path once, so the count of the issue's reads is read here.
+    const issueReads = traffic.requests.filter(
+      ({ method, path }) => method === "GET" && path === issueRead
+    );
+    expect(issueReads, "the drawer reads the issue exactly once").toHaveLength(1);
   }
   const batches = referenceTargetReads(traffic);
   expect(
