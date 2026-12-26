@@ -1,4 +1,5 @@
 import type { BrokerSessionName } from "./broker-credential";
+import { type CodexPaneEnvironment, codexPaneBroker } from "./codex-pane";
 import {
   type DispatchConfigResolution,
   type DispatchEnvironment,
@@ -106,17 +107,31 @@ export type SessionNameOption = { readonly session?: BrokerSessionName | undefin
 
 export async function sessionSettings(
   file: SessionConfigFile,
-  env: EnvoyEnvironment,
-  options: { readonly cwd: string; readonly nats?: boolean | undefined } & SessionNameOption
+  env: EnvoyEnvironment & CodexPaneEnvironment,
+  options: {
+    readonly cwd: string;
+    readonly nats?: boolean | undefined;
+    readonly codexPaneWait?: AbortSignal | undefined;
+  } & SessionNameOption
 ): Promise<SessionSettings> {
   if (file.path === null) {
     const off = offWithError(file.error);
     return { dispatch: off, envoy: off, notice: `${file.error}: Dispatch and Envoy are off` };
   }
+  const pane = await codexPaneBroker(env, options.session, options.codexPaneWait);
+  if ("error" in pane) {
+    const off = offWithError(pane.error);
+    return { dispatch: off, envoy: off, notice: pane.error };
+  }
+  env = { ...env, ...pane.env };
   const config = await readEnvoyConfig(file.path, env, options);
   const [dispatch, envoy] = await Promise.all([
     dispatchSettings(env, config, { session: options.session }),
-    envoySettings(env, config, { nats: options.nats, session: options.session }),
+    envoySettings(env, config, {
+      nats: options.nats,
+      session: options.session,
+      brokerOnly: pane.required,
+    }),
   ]);
   return {
     dispatch,
@@ -139,7 +154,7 @@ export interface SessionDispatch {
 
 export async function sessionDispatchSettings(
   file: SessionConfigFile,
-  env: DispatchEnvironment,
+  env: DispatchEnvironment & CodexPaneEnvironment,
   options: {
     readonly cwd: string;
     readonly commands?: CommandMode | (() => CommandMode) | undefined;
@@ -148,6 +163,9 @@ export async function sessionDispatchSettings(
 ): Promise<SessionDispatch> {
   if (file.path === null)
     return { dispatch: offWithError(file.error), warnings: [], missing: null };
+  const pane = await codexPaneBroker(env, options.session);
+  if ("error" in pane) return { dispatch: offWithError(pane.error), warnings: [], missing: null };
+  env = { ...env, ...pane.env };
   const config = await readEnvoyConfig(file.path, env, options);
   return {
     dispatch: await dispatchSettings(env, config, {
@@ -162,21 +180,28 @@ export async function sessionDispatchSettings(
 
 export async function sessionDispatchUrl(
   file: SessionConfigFile,
-  env: DispatchEnvironment,
-  options: { readonly cwd: string }
+  env: DispatchEnvironment & CodexPaneEnvironment,
+  options: { readonly cwd: string } & SessionNameOption
 ): Promise<string | undefined> {
   if (file.path === null) return undefined;
+  const pane = await codexPaneBroker(env, options.session);
+  if ("error" in pane) return undefined;
+  env = { ...env, ...pane.env };
   return dispatchUrl(env, await readEnvoyConfig(file.path, env, options));
 }
 
 export async function sessionEnvoySettings(
   file: SessionConfigFile,
-  env: EnvoyEnvironment,
+  env: EnvoyEnvironment & CodexPaneEnvironment,
   options: { readonly cwd: string; readonly nats?: boolean | undefined } & SessionNameOption
 ): Promise<EnvoySettings> {
   if (file.path === null) return offWithError(file.error);
+  const pane = await codexPaneBroker(env, options.session);
+  if ("error" in pane) return offWithError(pane.error);
+  env = { ...env, ...pane.env };
   return envoySettings(env, await readEnvoyConfig(file.path, env, options), {
     nats: options.nats,
     session: options.session,
+    brokerOnly: pane.required,
   });
 }

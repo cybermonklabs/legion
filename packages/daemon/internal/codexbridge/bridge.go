@@ -1,0 +1,416 @@
+package codexbridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
+)
+
+const startupTimeout = 90 * time.Second
+
+const maxEarlyEvents = 128
+
+type bridge struct {
+	shim           *shimwire.Writer
+	native         *json.Encoder
+	nativeMessages <-chan wireRead[nativeMessage]
+	nextID         int
+	threadID       string
+	cwd            string
+	issueWorkspace string
+	wantedCwd      string
+	starting       *pendingStart
+	active         *activeTurn
+	lastTurnID     string
+	interrupting   *pendingInterrupt
+	roleLifecycle  *roleOutput
+}
+
+type pendingStart struct {
+	id        int
+	prompt    shimwire.Prompt
+	cwd       string
+	early     []turnEvent
+	interrupt string
+}
+
+type activeTurn struct {
+	id            string
+	promptID      string
+	failure       *nativeTurnError
+	assistantText string
+	promptText    string
+}
+
+type pendingInterrupt struct {
+	id      int
+	request string
+}
+
+type turnEvent struct {
+	method        string
+	id            string
+	terminal      nativeTurn
+	failure       *nativeTurnError
+	userText      string
+	assistantText string
+}
+
+func serve(ctx context.Context, cfg Config, in io.Reader, out io.Writer, nativeIn io.Writer, nativeOut io.Reader) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	b := &bridge{shim: shimwire.NewWriter(out), native: json.NewEncoder(nativeIn), nativeMessages: nativeReader(ctx, nativeOut)}
+	startup, endStartup := context.WithTimeout(ctx, startupTimeout)
+	defer endStartup()
+	if err := b.openThread(startup, cfg); err != nil {
+		return err
+	}
+	if cfg.Register != nil {
+		if err := cfg.Register(startup, cfg.Env); err != nil {
+			return fmt.Errorf("register the Codex role: %w", err)
+		}
+	}
+	endStartup()
+	if cfg.Lifecycle != nil {
+		role, err := cfg.Lifecycle(ctx, cfg.Env)
+		if err != nil {
+			return fmt.Errorf("start the Codex role lifecycle: %w", err)
+		}
+		b.roleLifecycle = startRoleOutput(ctx, role, cfg.Warn)
+		defer b.roleLifecycle.close()
+	}
+	shim := shimReader(ctx, in)
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case read, ok := <-b.nativeMessages:
+			m, err := readNative(read, ok)
+			if err != nil {
+				return err
+			}
+			if err := b.fromNative(m); err != nil {
+				return err
+			}
+		case read, ok := <-shim:
+			if !ok || errors.Is(read.err, io.EOF) {
+				if b.active != nil || b.starting != nil {
+					return errors.New("worker-shim input ended during a Codex turn")
+				}
+				return nil
+			}
+			if read.err != nil {
+				return fmt.Errorf("read worker-shim: %w", read.err)
+			}
+			if read.value.FrameType() == shimwire.TypeShutdown {
+				return nil
+			}
+			if err := b.fromShim(read.value); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (b *bridge) reply(id, command, failure string) error {
+	return b.shim.WriteFrame(shimwire.Response{ID: id, Command: command, Success: failure == "", Error: failure})
+}
+
+func (b *bridge) fromShim(frame shimwire.Frame) error {
+	switch f := frame.(type) {
+	case shimwire.NegotiateProtocol:
+		if f.ProtocolVersion != 2 {
+			return b.reply(f.ID, shimwire.TypeNegotiateProtocol, "the Codex bridge supports worker protocol version 2")
+		}
+		return b.reply(f.ID, shimwire.TypeNegotiateProtocol, "")
+	case shimwire.GetState:
+		streaming := b.starting != nil || b.active != nil
+		data, err := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
+		if err != nil {
+			return err
+		}
+		return b.shim.WriteFrame(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
+	case shimwire.Prompt:
+		return b.startTurn(f)
+	case shimwire.Raw:
+		var request struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(f.JSON, &request); err != nil || request.ID == "" {
+			return nil
+		}
+		if f.Type == "abort" {
+			return b.interruptTurn(request.ID)
+		}
+		return b.reply(request.ID, f.Type, "the Codex bridge does not support this worker request")
+	default:
+		return nil
+	}
+}
+
+func (b *bridge) startTurn(prompt shimwire.Prompt) error {
+	if prompt.ID == "" || prompt.DeliveryID == "" || prompt.Message == "" {
+		return b.reply(prompt.ID, shimwire.TypePrompt, "the prompt requires a request ID, delivery ID, and text")
+	}
+	if b.starting != nil || b.active != nil {
+		return b.shim.WriteFrame(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Error: "Codex is already running a turn", Code: shimwire.CodeSessionBusy})
+	}
+	if branch, dir := taskDirectory(prompt.Message); dir != "" {
+		canonical, err := workspace.TaskDir(b.issueWorkspace, branch)
+		if err != nil || canonical != dir {
+			return b.reply(prompt.ID, shimwire.TypePrompt, "the task working copy does not match the issue workspace and branch")
+		}
+		b.wantedCwd = canonical
+	}
+	cwd := b.cwd
+	if b.wantedCwd != "" {
+		info, err := os.Lstat(b.wantedCwd)
+		switch {
+		case err == nil && info.IsDir():
+			cwd = b.wantedCwd
+		case errors.Is(err, os.ErrNotExist):
+			// The implementer can create its task's working copy in this turn.
+		default:
+			return b.reply(prompt.ID, shimwire.TypePrompt, "the task working copy is not an accessible directory")
+		}
+	}
+	id, err := b.nextRequest("turn/start", map[string]any{
+		"threadId": b.threadID, "cwd": cwd,
+		"input": []map[string]any{{"type": "text", "text": prompt.Message, "text_elements": []any{}}},
+	})
+	if err != nil {
+		return err
+	}
+	b.starting = &pendingStart{id: id, prompt: prompt, cwd: cwd}
+	return nil
+}
+
+func (b *bridge) interruptTurn(request string) error {
+	switch {
+	case b.interrupting != nil || b.starting != nil && b.starting.interrupt != "":
+		return b.reply(request, "abort", "a Codex interrupt is already pending")
+	case b.starting != nil:
+		b.starting.interrupt = request
+		return nil
+	case b.active == nil:
+		return b.reply(request, "abort", "")
+	}
+	id, err := b.nextRequest("turn/interrupt", map[string]string{"threadId": b.threadID, "turnId": b.active.id})
+	if err != nil {
+		return err
+	}
+	b.interrupting = &pendingInterrupt{id: id, request: request}
+	return nil
+}
+
+func (b *bridge) fromNative(m nativeMessage) error {
+	if m.Method != "" {
+		if len(m.ID) != 0 {
+			return b.refuseNativeRequest(m)
+		}
+		return b.notify(m)
+	}
+	id, ok := rpcID(m)
+	if !ok {
+		return nil
+	}
+	switch {
+	case b.starting != nil && id == b.starting.id:
+		return b.started(m)
+	case b.interrupting != nil && id == b.interrupting.id:
+		request := b.interrupting.request
+		b.interrupting = nil
+		if m.Error != nil {
+			return b.reply(request, "abort", fmt.Sprintf("Codex turn/interrupt refused with error code %d", m.Error.Code))
+		}
+		if len(m.Result) == 0 || string(m.Result) == "null" {
+			return b.reply(request, "abort", "Codex turn/interrupt returned no result")
+		}
+		return b.reply(request, "abort", "")
+	default:
+		return nil
+	}
+}
+
+func (b *bridge) started(m nativeMessage) error {
+	start := b.starting
+	b.starting = nil
+	if m.Error != nil {
+		if err := b.reply(start.prompt.ID, shimwire.TypePrompt, fmt.Sprintf("Codex turn/start refused with error code %d", m.Error.Code)); err != nil {
+			return err
+		}
+		if start.interrupt != "" {
+			if err := b.reply(start.interrupt, "abort", "Codex did not accept the turn"); err != nil {
+				return err
+			}
+		}
+		for _, event := range start.early {
+			if err := b.turnEvent(event); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	var result struct {
+		Turn nativeTurn `json:"turn"`
+	}
+	if err := json.Unmarshal(m.Result, &result); err != nil || result.Turn.ID == "" || result.Turn.ID == b.lastTurnID {
+		return errors.New("Codex turn/start returned no new native turn ID")
+	}
+	b.cwd = start.cwd
+	if err := b.reply(start.prompt.ID, shimwire.TypePrompt, ""); err != nil {
+		return err
+	}
+	if err := b.begin(result.Turn.ID, start.prompt); err != nil {
+		return err
+	}
+	for _, event := range start.early {
+		if event.id == result.Turn.ID {
+			if err := b.turnEvent(event); err != nil {
+				return err
+			}
+		}
+	}
+	if start.interrupt != "" {
+		return b.interruptTurn(start.interrupt)
+	}
+	return nil
+}
+
+func (b *bridge) notify(m nativeMessage) error {
+	event := turnEvent{method: m.Method}
+	switch m.Method {
+	case "turn/started", "turn/completed":
+		var n turnNotification
+		if err := json.Unmarshal(m.Params, &n); err != nil || n.ThreadID != b.threadID || n.Turn.ID == "" {
+			return nil
+		}
+		event.id, event.terminal = n.Turn.ID, n.Turn
+	case "error":
+		var n nativeErrorNotification
+		if err := json.Unmarshal(m.Params, &n); err != nil || n.ThreadID != b.threadID || n.TurnID == "" || n.WillRetry {
+			return nil
+		}
+		event.id, event.failure = n.TurnID, &n.Error
+	case "item/completed":
+		if b.roleLifecycle == nil {
+			return nil
+		}
+		var ok bool
+		event, ok = b.textItem(m.Params)
+		if !ok {
+			return nil
+		}
+	default:
+		return nil
+	}
+	if b.starting != nil {
+		if len(b.starting.early) == maxEarlyEvents {
+			return errors.New("too many Codex lifecycle notifications before the turn/start response")
+		}
+		b.starting.early = append(b.starting.early, event)
+		return nil
+	}
+	return b.turnEvent(event)
+}
+
+func (b *bridge) turnEvent(event turnEvent) error {
+	if event.id == b.lastTurnID {
+		return nil
+	}
+	if b.active == nil {
+		if event.method == "turn/started" {
+			return b.begin(event.id, shimwire.Prompt{})
+		}
+		return nil
+	}
+	if event.id != b.active.id {
+		return nil
+	}
+	switch event.method {
+	case "error":
+		b.active.failure = event.failure
+	case "item/completed":
+		if event.userText != "" && event.userText != b.active.promptText {
+			b.lifecycle(roleEvent{Event: "turn-input", Text: event.userText})
+		}
+		if event.assistantText != "" {
+			b.active.assistantText = event.assistantText
+		}
+	case "turn/completed":
+		return b.end(event.terminal)
+	}
+	return nil
+}
+
+func (b *bridge) begin(turnID string, prompt shimwire.Prompt) error {
+	b.active = &activeTurn{id: turnID, promptID: prompt.ID, promptText: prompt.Message}
+	if err := b.shim.WriteFrame(shimwire.AgentStart{DeliveryID: prompt.DeliveryID}); err != nil {
+		return err
+	}
+	b.lifecycle(roleEvent{Event: "turn-started", Text: prompt.Message})
+	return nil
+}
+
+func (b *bridge) end(turn nativeTurn) error {
+	if turn.Status == "inProgress" {
+		return errors.New("Codex reported an in-progress turn as terminal")
+	}
+	active := b.active
+	b.active = nil
+	b.lastTurnID = turn.ID
+	if err := b.shim.WriteFrame(shimwire.AgentEnd{}); err != nil {
+		return err
+	}
+	result := shimwire.PromptResult{ID: active.promptID, AgentInvoked: true}
+	failure := turn.Error
+	if failure == nil {
+		failure = active.failure
+	}
+	refused := turn.Status != "completed" || failure != nil
+	if active.promptID != "" {
+		switch {
+		case turn.Status == "interrupted" && failure == nil:
+			result.Status = "aborted"
+		case !refused:
+			result.Status = shimwire.PromptStatusCompleted
+		default:
+			result.Status = "error"
+			result.Error = providerFailure(failure)
+		}
+		if err := b.shim.WriteFrame(result); err != nil {
+			return err
+		}
+	}
+	b.lifecycle(roleEvent{Event: "turn-ended", LastAssistantText: active.assistantText, Refused: refused})
+	return nil
+}
+
+func providerFailure(failure *nativeTurnError) *shimwire.PromptError {
+	result := &shimwire.PromptError{Message: "Codex reported a failed turn"}
+	if failure == nil {
+		return result
+	}
+	var detail map[string]struct {
+		HTTPStatus int `json:"httpStatusCode"`
+	}
+	if err := json.Unmarshal(failure.Info, &detail); err != nil {
+		return result
+	}
+	for _, value := range detail {
+		if status := value.HTTPStatus; status >= 400 && status < 600 {
+			result.HTTPStatus = status
+			result.Message = fmt.Sprintf("Codex reported a provider error (HTTP %d)", status)
+			result.Retryable = status == 429 || status >= 500
+			break
+		}
+	}
+	return result
+}

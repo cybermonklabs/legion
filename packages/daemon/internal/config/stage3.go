@@ -847,7 +847,7 @@ func resolveDispatchTokenBroker(file fileConfig, configDir string, cfg *Config) 
 		return errors.New("dispatch_token_file and dispatch_token_broker are both set: under runtime kubernetes the daemon's Dispatch credential is its own pod identity traded at the secrets broker, and each role trades its pod's identity for its own, so nothing reads the file; remove dispatch_token_file")
 	case kubernetes && (file.Kubernetes.AgentSecrets == nil || file.Kubernetes.AgentSecrets.ExchangeAudience == ""):
 		return errors.New("dispatch_token_broker needs runtime.kubernetes.agent_secrets.exchange_audience: under the setting a launch carries no Dispatch token, and each role trades its pod's exchange identity for its own, which no pod carries while exchange_audience is unset")
-	case !kubernetes && file.DispatchTokenFile == nil:
+	case !kubernetes && file.DispatchTokenFile == nil && !runtime.TmuxDispatchUsesOnlyBroker(slices.Collect(maps.Values(file.WorkerBackends))):
 		return errors.New("dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer each Claude Code pane presents to Dispatch, where each Oh My Pi pane trades a session of its own at the secrets broker; the daemon's own calls present its traded token")
 	}
 	cfg.DispatchTokenBroker = true

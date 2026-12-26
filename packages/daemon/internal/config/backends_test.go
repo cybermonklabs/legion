@@ -2,6 +2,7 @@ package config
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -35,6 +36,64 @@ func TestWorkerBackendsChooseClaudePerRole(t *testing.T) {
 	}
 }
 
+func TestCodexImplementerConfigOnBothRuntimes(t *testing.T) {
+	const selected = "worker_backends: {implementer: codex}\n"
+	for name, fixture := range map[string]struct{ config, projection, missing string }{
+		"tmux": {
+			minimalFile + "runtime:\n  tmux:\n    pane_env:\n      LEGION_CODEX_BASE_URL: https://models.example/v1\n      LEGION_CODEX_MODEL: codex-example\n",
+			"      LEGION_CODEX_TOKEN_FILE: /var/run/operator/token\n",
+			"LEGION_CODEX_TOKEN_FILE",
+		},
+		"kubernetes": {
+			kubernetesFile + "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, keep_volume: true}}\n" +
+				"    pod:\n      env: {LEGION_CODEX_BASE_URL: 'https://models.example/v1', LEGION_CODEX_MODEL: codex-example}\n",
+			"      volumes: [{name: gateway, projected: {sources: [{service_account_token: {audience: model.example, path: token}}]}}]\n" +
+				"      volume_mounts: [{volume: gateway, mount_path: /var/run/operator}]\n",
+			"rotating service account token",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := LoadForValidation(writeConfigFile(t, fixture.config+fixture.projection+selected), noEnv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Runtime.Name != name || cfg.BackendFor(claim.RoleImplementer) != "codex" || cfg.BackendFor(claim.RoleArchitect) != runtime.BackendOmp {
+				t.Fatalf("runtime = %s, backends = %v", cfg.Runtime.Name, cfg.WorkerBackends)
+			}
+			if _, err := LoadForValidation(writeConfigFile(t, fixture.config+selected), noEnv); err == nil || !strings.Contains(err.Error(), fixture.missing) {
+				t.Fatalf("missing gateway credential binding: %v", err)
+			}
+			invalid := strings.Replace(fixture.config, "https://models.example/v1", "relative/model-path", 1)
+			if _, err := LoadForValidation(writeConfigFile(t, invalid+fixture.projection+selected), noEnv); err == nil || !strings.Contains(err.Error(), "LEGION_CODEX_BASE_URL") {
+				t.Fatalf("relative gateway URL with a credential binding: %v", err)
+			}
+			for _, selector := range []string{"anthropic/example", "openai/", "openai/openai/example", "codex-example:", "codex-example:unknown", "codex-example:high:xhigh"} {
+				invalid := strings.Replace(fixture.config, "codex-example", "'"+selector+"'", 1)
+				if _, err := LoadForValidation(writeConfigFile(t, invalid+fixture.projection+selected), noEnv); err == nil || !strings.Contains(err.Error(), "LEGION_CODEX_MODEL") {
+					t.Errorf("load with invalid Codex selector %q: %v", selector, err)
+				}
+			}
+		})
+	}
+}
+
+func TestKubernetesCodexRequiresKeepVolume(t *testing.T) {
+	path := writeConfigFile(t, kubernetesFile+
+		"    sandbox: {type: microvm, microvm: {compute_class: example-microvm}}\n"+
+		"    pod: {env: {LEGION_CODEX_BASE_URL: 'https://models.example/v1', LEGION_CODEX_MODEL: codex-example}}\n"+
+		"worker_backends: {implementer: codex}\n")
+	if _, err := LoadForValidation(path, noEnv); err == nil || !strings.Contains(err.Error(), "keep_volume: true") {
+		t.Fatalf("Codex on a pod whose volume goes with it: %v", err)
+	}
+}
+
+func TestCodexArchitectIsRefused(t *testing.T) {
+	_, err := LoadForValidation(writeConfigFile(t, minimalFile+"worker_backends: {architect: codex}\n"), noEnv)
+	if err == nil || !strings.Contains(err.Error(), "which runs only implementer") {
+		t.Fatalf("Codex architect: %v", err)
+	}
+}
+
 func TestBackendsAreTheBackendsInUse(t *testing.T) {
 	for _, tc := range []struct {
 		name, line string
@@ -62,7 +121,7 @@ func TestWorkerBackendsRefusals(t *testing.T) {
 		name, line, want string
 	}{
 		{"a list", "worker_backends: [implementer]",
-			"worker_backends must be a mapping of an issue role to its backend (claude, omp), e.g. {implementer: claude}"},
+			"worker_backends must be a mapping of an issue role to its backend (claude, codex, omp), e.g. {implementer: claude}"},
 		{"the architect on claude", "worker_backends: {architect: claude}",
 			"worker_backends.architect is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
 				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code"},
@@ -73,10 +132,10 @@ func TestWorkerBackendsRefusals(t *testing.T) {
 		{"an unknown role on claude", "worker_backends: {coder: claude}",
 			"worker_backends.coder is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
 				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code"},
-		{"an unknown backend", "worker_backends: {implementer: codex}",
-			`worker_backends.implementer must be one of claude, omp (got "codex")`},
+		{"an unknown backend", "worker_backends: {implementer: unknown}",
+			`worker_backends.implementer must be one of claude, codex, omp (got "unknown")`},
 		{"a backend that is not a scalar", "worker_backends: {implementer: [claude]}",
-			"worker_backends.implementer must be one of claude, omp"},
+			"worker_backends.implementer must be one of claude, codex, omp"},
 		{"a role named twice", "worker_backends: {implementer: claude, implementer: omp}",
 			"worker_backends names implementer twice"},
 	} {

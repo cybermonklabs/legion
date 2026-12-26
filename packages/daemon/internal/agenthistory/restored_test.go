@@ -88,7 +88,8 @@ func TestTheRecorderRestoresTheSessionOfALoadedClaimTheTableLacks(t *testing.T) 
 	ctx := context.Background()
 
 	reviewer := supervise.Claim{Token: token(t, "LEGION-9", claim.RoleReviewer), Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-9",
-		Role: claim.RoleReviewer, Session: "ses-reviewer", SessionFile: "/sessions/ses-reviewer.jsonl", LastReady: ready}
+		Role: claim.RoleReviewer, Session: "ses-reviewer", SessionFile: "/sessions/ses-reviewer.jsonl", LastReady: ready,
+		SessionRun: supervise.SessionRun{Backend: runtime.BackendOmp}}
 	controller := supervise.Claim{Token: claim.ControllerToken(legionProject), Project: legionProject, Role: claim.RoleController,
 		Session: "ses-controller", SessionFile: "/sessions/ses-controller.jsonl"}
 	again := supervise.Claim{Token: registered.Token, Project: legionProject, Tree: "LEGION-1", Issue: registered.Issue, Role: registered.Role,
@@ -118,8 +119,8 @@ func TestTheRecorderRestoresTheSessionOfALoadedClaimTheTableLacks(t *testing.T) 
 		t.Fatalf("conversations = %+v; want the registered one, the reviewer's and the controller's", rows)
 	}
 	if got := bySession["ses-reviewer"]; got.Source != store.ConversationScanned || got.Token != reviewer.Token || !got.StartedAt.Equal(ready) ||
-		got.Location != reviewer.SessionFile {
-		t.Fatalf("the reviewer's conversation = %+v; want it scanned under its token, started when it was last ready, at its file", got)
+		got.Location != reviewer.SessionFile || got.Harness != "omp" {
+		t.Fatalf("the reviewer's conversation = %+v; want it scanned as omp under its token, started when it was last ready, at its file", got)
 	}
 	if got := bySession["ses-controller"]; got.Source != store.ConversationScanned || got.Token != controller.Token || got.Issue != "" ||
 		!got.StartedAt.Equal(backfillNow) {

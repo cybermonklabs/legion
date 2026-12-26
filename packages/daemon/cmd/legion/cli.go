@@ -48,6 +48,7 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		newWorkerShimCommand(stdout, own),
 		newLauncherCommand(stdout, stderr),
 		newClaudeBridgeCommand(stdout, stderr),
+		newCodexBridgeCommand(stdout, stderr),
 		newModelTokenCommand(stdout, own),
 		newProbeImageCommand(stdout, own),
 		newWorkspaceInitCommand(stdout, own, ws),

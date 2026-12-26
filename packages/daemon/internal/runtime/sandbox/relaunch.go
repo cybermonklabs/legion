@@ -191,6 +191,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if replacement == "" {
 		replacement = volumeReset(s, pod)
 	}
+	if replacement != "" && l.runsCodex() && spec.ResumeSessionFile != "" {
+		return fail("keep the recorded Codex transcript", fmt.Errorf("its issue volume cannot be reused: %s", replacement))
+	}
 	covered := roundCovers(l.kind)
 	liveVirtual := live && pod.Labels[labelWorkspace] == workspaceVirtual
 	shape := l.shapeKey()
@@ -216,6 +219,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	var took string
 	if covered {
 		took = forced
+	}
+	if !replace && l.runsCodex() {
+		_, otherImage := imageDrift(pod, r.image)
+		if !ownsKeptVolume(s) || otherImage {
+			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
+				Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+				Reason: fmt.Sprintf("pod %s needs the configured worker image and a kept issue volume before Codex can start", pod.Name),
+			})
+		}
 	}
 	slot, _ := spec.Claim.Slot()
 	var lacks runtime.PodLack
@@ -305,7 +317,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return runtime.Locator{}, err
 	}
 	trades := l.trades(r)
-	if r.captureSessionEvidence && !trades && !l.runsClaude() {
+	if r.captureSessionEvidence && !trades && l.runsOMP() {
 		return runtime.Locator{}, r.awaitingPodRound(&l, pod, "capture_session_evidence needs a named Oh My Pi session; release or replace the old staging pod")
 	}
 	if !trades {
@@ -920,6 +932,9 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			if strings.HasPrefix(l.name, poolNamePrefix) {
 				return nil, fmt.Errorf("the warm pod %s the issue adopted is gone; the next try makes the issue's own Sandbox", l.name)
 			}
+			if err := l.checkCodexVirtualVolume(nil); err != nil {
+				return nil, err
+			}
 			created, err := r.createSandbox(ctx, l)
 			if err == nil {
 				return created, nil
@@ -948,6 +963,9 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			return nil, fmt.Errorf("sandbox %s exists but is not project %s's (%s=%q)", l.name, r.project, labelProject, s.Labels[labelProject])
 		}
 		if s.DeletionTimestamp == nil {
+			if err := l.checkCodexVirtualVolume(s); err != nil {
+				return nil, err
+			}
 			if s.Labels[labelTree] == tree {
 				return s, nil
 			}

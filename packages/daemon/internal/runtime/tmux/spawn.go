@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -93,6 +95,9 @@ func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEn
 	}
 
 	for _, key := range providerKeys {
+		if runtime.Of(spec.Backend) == runtime.BackendCodex && codexPaneCredential(key) {
+			return refuse("provider key %s would supply a credential the Codex pane gets from its broker", key)
+		}
 		_, inEnv := spec.Env[key]
 		_, isSecret := spec.Secrets[key]
 		_, pointerInEnv := spec.Env[key+"_FILE"]
@@ -170,6 +175,9 @@ func secretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile {
 	dir := runtime.SecretsDir(stateDir)
 	files := []runtime.SecretFile{{Variable: "LEGION_BOOT_TOKEN", Path: filepath.Join(dir, string(spec.Claim)), Value: spec.BootToken}}
 	for _, name := range sortedKeys(spec.Secrets) {
+		if runtime.Of(spec.Backend) == runtime.BackendCodex && codexPaneCredential(name) {
+			continue
+		}
 		files = append(files, runtime.SecretFile{
 			Variable: name,
 			Path:     filepath.Join(dir, runtime.ClaimFile(spec.Claim, strings.ToLower(name))),
@@ -200,9 +208,50 @@ func (r *Runtime) paneStateDir() string {
 	return paneuser.PaneStateDir(r.stateDir)
 }
 
+var codexPaneSharedCredentials = []string{
+	"DISPATCH_TOKEN", "DISPATCH_TOKEN_FILE", "CIPHER_TOKEN", "CIPHER_TOKEN_FILE",
+	"ENVOY_TOKEN", "ENVOY_TOKEN_FILE",
+	"NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE", "NATS_DAEMON_NKEY_SEED", "NATS_DAEMON_NKEY_SEED_FILE",
+}
+
+func codexPaneCredential(name string) bool {
+	switch name {
+	case shimwire.DispatchTokenBrokerVariable, codexPaneReceiptVar:
+		return true
+	default:
+		return strings.HasPrefix(name, "AGENT_SECRETS_") || slices.Contains(codexPaneSharedCredentials, name)
+	}
+}
+
+func (r *Runtime) codexPaneUnsets(broker []string) []string {
+	names := map[string]bool{
+		"AGENT_SECRETS_TOKEN": true, "AGENT_SECRETS_TOKEN_FILE": true,
+		"AGENT_SECRETS_MACHINE_TOKEN": true, "AGENT_SECRETS_MACHINE_TOKEN_FILE": true,
+		"AGENT_SECRETS_SIGNIN_DIR": true, "AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE": true,
+		"AGENT_SECRETS_PERSON": true, "AGENT_SECRETS_SESSION": true,
+	}
+	for _, set := range [][]string{paneBrokerNames, machineIdentityNames, codexPaneSharedCredentials} {
+		for _, name := range set {
+			names[name] = true
+		}
+	}
+	for _, entry := range r.ownEnviron {
+		name, _, _ := strings.Cut(entry, "=")
+		if runtime.IsEnvName(name) && codexPaneCredential(name) {
+			names[name] = true
+		}
+	}
+	for _, pair := range broker {
+		name, _, _ := strings.Cut(pair, "=")
+		delete(names, name)
+	}
+	return slices.Sorted(maps.Keys(names))
+}
+
 func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile) []string {
 	var pairs []string
 	add := func(name, value string) { pairs = append(pairs, "-e", name+"="+value) }
+	codex := runtime.Of(spec.Backend) == runtime.BackendCodex
 	controller := spec.Role == claim.RoleController
 	if controller {
 		add("LEGION_CONTROLLER", "1")
@@ -229,7 +278,7 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	add("ENVOY_URL", in.EnvoyURL)
 	if in.DispatchURL != "" {
 		add("DISPATCH_URL", in.DispatchURL)
-		if in.DispatchBroker == nil {
+		if in.DispatchBroker == nil && !codex {
 			add("DISPATCH_TOKEN_FILE", in.DispatchTokenFile)
 		}
 		for _, pair := range in.DispatchBroker {
@@ -244,7 +293,7 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		add("LEGION_GH_OWNERS_DIR", in.GHOwnersDir)
 		add("LEGION_GH_PATH", in.GH)
 	}
-	if in.SessionDSNFile != "" {
+	if in.SessionDSNFile != "" && !codex {
 		add(ompsessions.StorageVariable, ompsessions.SQLStorage)
 		add(ompsessions.DSNFileVariable, in.SessionDSNFile)
 	}
@@ -259,15 +308,21 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		add(leakguard.CheckerVar, in.LeakCheckManifestSHA256)
 	}
 	for _, name := range sortedKeys(in.OperatorEnv) {
-		if !composed[name] && name != "PATH" {
+		if !composed[name] && name != "PATH" && !(codex && (runtime.ReplacedByCodex(name) || codexPaneCredential(name))) {
 			add(name, in.OperatorEnv[name])
 		}
 	}
 	add(runtime.SpendAttributesVariable, runtime.SpendResourceAttributes(in.OperatorEnv[runtime.SpendAttributesVariable], spec))
 	for _, name := range sortedKeys(spec.Env) {
+		if codex && (runtime.ReplacedByCodex(name) || codexPaneCredential(name)) {
+			continue
+		}
 		add(name, spec.Env[name])
 	}
 	for _, file := range files {
+		if codex && (codexPaneCredential(file.Variable) || codexPaneCredential(file.Variable+"_FILE")) {
+			continue
+		}
 		add(file.Variable+"_FILE", file.Path)
 	}
 	return pairs
@@ -376,6 +431,12 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 }
 
 func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	backend := runtime.Of(spec.Backend)
+	if backend == runtime.BackendCodex {
+		spec.Env, spec.Secrets = maps.Clone(spec.Env), maps.Clone(spec.Secrets)
+		maps.DeleteFunc(spec.Env, func(name, _ string) bool { return codexPaneCredential(name) })
+		maps.DeleteFunc(spec.Secrets, func(name, _ string) bool { return codexPaneCredential(name) || codexPaneCredential(name+"_FILE") })
+	}
 	if err := validateSpawnSpec(spec, r.providerKeys, r.operatorEnv); err != nil {
 		return runtime.Locator{}, err
 	}
@@ -383,7 +444,6 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
-	backend := runtime.Of(spec.Backend)
 	launcher, ok := r.launchers[backend]
 	if !ok {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: its role runs on %s, and the daemon resolved no %s launch (worker_backends)",
@@ -399,7 +459,15 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
 	resumedByID := spec.ResumeSession
-	if spec.ResumeSessionFile != "" || spec.ResumeSession != "" {
+	if backend == runtime.BackendCodex {
+		root, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir}, nil, "")
+		if err != nil {
+			return runtime.Locator{}, err
+		}
+		if _, err := runtime.CodexHome(root, spec); err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+	} else if spec.ResumeSessionFile != "" || spec.ResumeSession != "" {
 		var found string
 		if r.sessionInDatabase(backend) {
 			found, err = r.resumedRow(ctx, spec)
@@ -428,6 +496,13 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err := r.refuseLiveIncarnation(ctx, spec.Claim); err != nil {
 		return runtime.Locator{}, err
 	}
+	var broker []string
+	if backend == runtime.BackendCodex {
+		broker, err = r.codexPaneBrokerPairs(spec.Claim, spec.Generation)
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+	}
 	files := secretFiles(r.stateDir, spec)
 	if err := runtime.WriteSecretFiles(r.stateDir, files, r.pane.Modes()); err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
@@ -441,7 +516,6 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		return runtime.Locator{}, err
 	}
 	host := Host{StateDir: r.stateDir, Legion: r.legion, Modes: r.pane.Modes()}
-	var broker []string
 	if identity != nil {
 		r.endPaneSession(spec.Claim, "")
 		keyDir, registrar, err := r.registerPane(ctx, spec.Claim, *identity)
@@ -472,6 +546,9 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		streamAddress: r.streamAddress, bootTokenFile: files[0].Path, providerEnvDir: r.providerEnvDir,
 		sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner,
 	})
+	if backend == runtime.BackendCodex {
+		command = "unset " + strings.Join(r.codexPaneUnsets(broker), " ") + " && " + command
+	}
 	leakCheck, err := resolveLeakCheck(r.ownEnviron)
 	if err != nil {
 		if broken, ok := leakguard.BrokenAt(err); ok {

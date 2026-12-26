@@ -71,6 +71,7 @@ env:
     --patch-path scripts/go-third-party-notices.sh --patch-path scripts/assemble-third-party-notices.sh
     --patch-path tools/pinned/go-licenses/go.mod --patch-path tools/pinned/go-licenses/go.sum
     --patch-path .github/go-release-targets.json
+    --patch-path .codex-pin
     -- packages/daemon/ packages/daemon/internal/prompts/roles/ packages/pi-shared/src/role-skills.json
     packages/envoy/agentloop/ packages/envoy/agentloop/anthropicsdk/ packages/envoy/agentloop/protocols/ packages/envoy/agentloop/responsessdk/ packages/envoy/legionacp/
     packages/envoy/awsbody/ packages/envoy/checknames/ packages/envoy/cicase/ packages/envoy/cievidence/ packages/envoy/commitid/
@@ -100,6 +101,7 @@ env:
     :(exclude)tools/**/*_test.go :(exclude)tools/**/testdata/**
     :(exclude)tools/moves/internal/testrepo :(exclude)tools/moves/internal/splittest
     scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh .github/go-release-targets.json
+    .codex-pin
     tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum
 
   GOPROXY: https://proxy.golang.org|direct

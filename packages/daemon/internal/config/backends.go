@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -30,6 +31,59 @@ func (c Config) Backends() []runtime.Backend {
 		}
 	}
 	return backends
+}
+
+func (c Config) CheckCodex() error {
+	if c.BackendFor(claim.RoleImplementer) != runtime.BackendCodex {
+		return nil
+	}
+	var env map[string]string
+	switch {
+	case c.Runtime.Kubernetes != nil:
+		block := c.Runtime.Kubernetes
+		env = block.Pod.Env
+		sandbox := block.Sandbox
+		if !sandbox.AnyMicroVM() || sandbox.MicroVM == nil || !sandbox.MicroVM.KeepVolume {
+			return fmt.Errorf("worker_backends.implementer: Kubernetes Codex needs a microVM with runtime.kubernetes.sandbox.microvm.keep_volume: true")
+		}
+		if !codexGatewayProjection(block.Pod) {
+			return fmt.Errorf("worker_backends.implementer: Kubernetes Codex needs a rotating service account token projected at %s", runtime.CodexPodTokenFile)
+		}
+	case c.Runtime.Tmux != nil:
+		env = c.Runtime.Tmux.PaneEnv
+		if path := env[runtime.CodexTokenFileVariable]; !filepath.IsAbs(path) || path != filepath.Clean(path) {
+			return fmt.Errorf("worker_backends.implementer: runtime.tmux.pane_env.%s must name the gateway token file by a clean absolute path", runtime.CodexTokenFileVariable)
+		}
+	}
+	for _, key := range c.ProviderKeys {
+		if runtime.ReplacedByCodex(key.Env) {
+			return fmt.Errorf("worker_backends.implementer: provider_keys.%s would replace the Codex launch's own session environment", key.Env)
+		}
+	}
+	if _, err := runtime.ResolveCodexModel(env[runtime.CodexURLVariable], env[runtime.CodexModelVariable]); err != nil {
+		return fmt.Errorf("worker_backends.implementer: %w", err)
+	}
+	return nil
+}
+
+func codexGatewayProjection(pod PodConfig) bool {
+	for _, mount := range pod.VolumeMounts {
+		if mount.SubPath != "" || mount.SubPathExpr != "" {
+			continue
+		}
+		for _, volume := range pod.Volumes {
+			if volume.Name != mount.Name || volume.Projected == nil {
+				continue
+			}
+			for _, source := range volume.Projected.Sources {
+				if token := source.ServiceAccountToken; token != nil &&
+					filepath.Join(mount.MountPath, token.Path) == runtime.CodexPodTokenFile {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Backend, error) {

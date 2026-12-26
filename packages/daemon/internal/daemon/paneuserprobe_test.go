@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -983,6 +984,41 @@ func TestTheProbeRefusesACanReadLineOfAPathItDidNotAskAboutOrOfOneTwice(t *testi
 				t.Fatalf("the probe whose can-read answered %s = %v, want the boot refused, naming %q", tc.name, err, tc.says)
 			}
 		})
+	}
+}
+
+func TestCodexTmuxGatewayTokenIsProbedAsThePaneUser(t *testing.T) {
+	t.Parallel()
+	tokenFile := filepath.Join(t.TempDir(), "pane-owned-projection")
+	cfg := config.Config{
+		WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendCodex},
+		Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{PaneEnv: map[string]string{
+			runtime.CodexTokenFileVariable: tokenFile,
+		}}},
+	}
+	for _, readable := range []bool{false, true} {
+		var looked bool
+		host := canReadAnswering(func(paths []string) []paneuser.CanReadAnswer {
+			var replies []paneuser.CanReadAnswer
+			for _, path := range paths {
+				switch path {
+				case tokenFile:
+					looked = true
+					replies = append(replies, paneuser.CanReadAnswer{Path: path, Readable: readable, Why: "permission denied"})
+				default:
+					replies = append(replies, paneuser.CanReadAnswer{Path: path})
+				}
+			}
+			return replies
+		})
+		probe := newPaneUserProbe(host, paneuser.Account{Name: "legion-pane"}, cfg, nil, lookup(nil))
+		err := probe.keys(t.Context())
+		if !looked {
+			t.Fatal("the daemon never asked the pane user about its designated token file")
+		}
+		if readable && err != nil || !readable && (err == nil || !strings.Contains(err.Error(), runtime.CodexTokenFileVariable)) {
+			t.Fatalf("pane user readability %t: %v", readable, err)
+		}
 	}
 }
 

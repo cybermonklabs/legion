@@ -26,6 +26,7 @@ go_library(
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/clicmd",
         "//packages/daemon/internal/clikit",
+        "//packages/daemon/internal/codexbridge",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/control",
         "//packages/daemon/internal/daemon",
@@ -180,6 +181,7 @@ go_test(
         "x86_64",
     ],  # keep
     tools = [
+        "codex",
         "gh",
         "git",
         "go",

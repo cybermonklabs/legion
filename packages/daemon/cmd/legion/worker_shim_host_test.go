@@ -698,6 +698,57 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 		}
 	})
 
+	t.Run("verify-codex-thread", func(t *testing.T) {
+		t.Parallel()
+		const thread = "01991617-91b2-7000-8000-000000000007"
+		root := paneDir(t, under, "codex-claim", 0o777)
+		home := filepath.Join(root, "7")
+		marker := filepath.Join(home, "thread-7.json")
+		transcript := filepath.Join(home, "sessions", "rollout-"+thread+".jsonl")
+		body, err := json.Marshal(map[string]string{"threadId": thread, "transcriptPath": transcript})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := func(script string, args ...string) {
+			t.Helper()
+			out, err := paneuser.HostOne[paneuser.RunAnswer](t.Context(), host, paneuser.OpRun, paneuser.RunRequest{
+				Dir: root, Argv: append([]string{"/bin/sh", "-c", script, "fixture"}, args...),
+			})
+			if err != nil || out.Exit != 0 {
+				t.Fatalf("prepare private Codex files: %v, %+v", err, out)
+			}
+		}
+		run(`set -eu
+umask 077
+mkdir -p -- "$1/sessions"
+printf '%s\n' "$2" > "$1/thread-7.json"
+printf '{}\n' > "$3"`, home, string(body), transcript)
+		if sudo != "" {
+			if _, err := os.ReadFile(marker); !errors.Is(err, os.ErrPermission) {
+				t.Fatalf("daemon read of the pane's marker = %v, want a permission refusal", err)
+			}
+		}
+		want := paneuser.VerifyCodexThreadRequest{Root: root, Generation: 7, Session: thread, Transcript: transcript}
+		verify := func(req paneuser.VerifyCodexThreadRequest) error {
+			_, err := paneuser.HostOne[paneuser.ActLine](t.Context(), host, paneuser.OpVerifyCodexThread, req)
+			return err
+		}
+		bad := want
+		bad.Transcript = filepath.Join(root, "neighbor", filepath.Base(transcript))
+		if err := verify(bad); err == nil {
+			t.Fatal("the helper accepted a transcript outside the claim's home")
+		}
+		if err := verify(want); err != nil {
+			t.Fatalf("the pane user could not verify its exact native thread: %v", err)
+		}
+		run(`set -eu
+mv -- "$1" "$1.old"
+ln -s -- "$1.old" "$1"`, marker)
+		if err := verify(want); err == nil {
+			t.Fatal("the helper followed a symbolic link at the native marker")
+		}
+	})
+
 	t.Run("run", func(t *testing.T) {
 		t.Parallel()
 		where := paneDir(t, under, "run", 0o777)

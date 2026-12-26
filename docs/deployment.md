@@ -1294,19 +1294,15 @@ worker_backends:
   implementer: claude
 ```
 
-Each key is one of Legion's issue roles (`architect`, `planner`, `implementer`, `tester`,
-`reviewer`, `merger`). Each value is `omp` or `claude`, and a role left
-out runs on Oh My Pi, as a role an issue's plan defines always does. What each harness may run is
-one table, `runtime.Backends` (`packages/daemon/internal/runtime/backend.go`): Claude Code runs the
-phase workers alone, since the architect's loop and the controller's are proven only on Oh My Pi,
-and it runs them under either runtime — a tmux
-pane here, and an issue pod under `runtime: kubernetes`, whose worker image carries the
-claude-envoy plugin and Claude Code's pin, from which the pod installs and verifies the pinned
-Claude Code at every launch (`docs/kubernetes/configuration.md`). The loader refuses a role on a harness that does
-not run it, naming both, a role named twice, and any other value. The
-controller always runs on Oh My Pi.
+Each key is one of Legion's issue roles (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`).
+A role left out runs on Oh My Pi, and the controller always uses Oh My Pi.
+Each value is `omp`, `claude`, or `codex`.
+Claude Code runs the phase workers under either runtime.
+Its Kubernetes worker image carries the claude-envoy plugin and the pin from which the pod installs and verifies Claude Code at launch.
+Codex runs the implementer alone.
+The loader refuses a role on a harness that cannot run it and names both.
 
-For such a role the pane's shim runs `legion claude-bridge -- claude -p --input-format stream-json
+For a Claude Code role the pane's shim runs `legion claude-bridge -- claude -p --input-format stream-json
 --output-format stream-json --verbose --replay-user-messages --thinking-display summarized
 --permission-mode bypassPermissions --strict-mcp-config …`.
 With `--replay-user-messages` Claude Code re-emits each user message it takes,
@@ -1388,8 +1384,27 @@ not know which harness a process runs. A harness is four pieces in the daemon:
 Boot resolves a launch for each harness `worker_backends` uses (`legion config check` makes
 the same refusals), and the tmux runtime refuses a launch on a harness it has no launcher for. A
 pane is its recorded process only while its root process's command line, `sh -c` on the whole pane
-command, holds a configured harness's marker: `omp` for Oh My Pi, ` claude-bridge -- ` for Claude
-Code. A daemon with no `worker_backends` has Oh My Pi's launcher alone and checks for `omp` alone.
+command, holds a configured harness's marker: `omp`, ` claude-bridge -- `, or ` codex-bridge -- `.
+A daemon with no `worker_backends` uses the Oh My Pi launcher.
+
+## Implementer on Codex
+
+Set `worker_backends.implementer: codex` for the role.
+Set `LEGION_CODEX_BASE_URL` to the Responses gateway's base URL, including `/v1` when the gateway uses it, and set `LEGION_CODEX_MODEL` to a model it serves.
+The role's configured model takes precedence. `openai/gpt-6.2:xhigh` selects `gpt-6.2` with `xhigh` reasoning effort.
+The Codex launcher refuses a different provider prefix or unknown effort.
+The Kubernetes worker reads the projected gateway credential from `/var/run/operator/token`.
+Its native provider reloads the token on refresh and after a gateway authentication refusal.
+
+On tmux, the daemon resolves the native CLI through `LEGION_CODEX_PATH` or `PATH`.
+Set the tmux pane's `LEGION_CODEX_TOKEN_FILE` to the absolute path of its gateway credential file.
+Enable `dispatch_token_broker: true` so the worker can trade credentials under the thread it registers. See [What a pane's Dispatch credential is](#what-a-panes-dispatch-credential-is).
+A broker-only tmux daemon configured with Codex and Oh My Pi writes no shared Dispatch token file. Panes that share a Unix account can still read any old copies that account can access.
+The daemon resolves the Codex Envoy package through `LEGION_CODEX_PLUGIN_DIR` and the Legion role server under `LEGION_CLAUDE_PLUGIN_DIR`.
+A replacement pane resumes the exact native thread recorded by the daemon.
+Kubernetes loads the CLI and both plugin entries from the worker image and requires a non-virtual microVM issue pod with [a kept volume](kubernetes/a-kept-volume-on-a-microvm-pod.md).
+If a recorded thread's rollout is unavailable, the Codex launch refuses to replace it with a new conversation.
+An explicit fresh-session operation gives it a new thread.
 
 ## No limit on a session's GitHub REST calls
 

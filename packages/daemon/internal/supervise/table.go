@@ -1904,10 +1904,8 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 
 func register(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestRegister)
-	if err := checkSessionNames(r.Session, r.SessionFile, m.paneDataDirs()); err != nil {
-		return err
-	}
-	if err := m.holdRecorded(ctx, r.Session, r.SessionFile); err != nil {
+	activate, err := m.prepareRegistration(ctx, r)
+	if err != nil {
 		return err
 	}
 	if reader, ok := m.deps.Runtime.(runtime.WorkerImageReader); ok && m.recordsWorkerEvents() {
@@ -1933,8 +1931,7 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
-	m.registered(ctx)
-	if err := m.staleRegistration(ctx, r.PluginContract); err != nil {
+	if err := m.finishRegistration(ctx, r.PluginContract, activate); err != nil {
 		return err
 	}
 	return m.ensureEnrolled(ctx)
@@ -1942,10 +1939,8 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 
 func reregister(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestRegister)
-	if err := checkSessionNames(r.Session, r.SessionFile, m.paneDataDirs()); err != nil {
-		return err
-	}
-	if err := m.holdRecorded(ctx, r.Session, r.SessionFile); err != nil {
+	activate, err := m.prepareRegistration(ctx, r)
+	if err != nil {
 		return err
 	}
 	m.claim.SessionFile = r.SessionFile
@@ -1957,8 +1952,52 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
+	return m.finishRegistration(ctx, r.PluginContract, activate)
+}
+
+type codexPaneRegistrar interface {
+	PrepareCodexPaneRegistration(context.Context, runtime.Locator, uint64, string, string) (func(context.Context) error, error)
+}
+
+func (m *Machine) prepareRegistration(ctx context.Context, r RequestRegister) (func(context.Context) error, error) {
+	if err := checkSessionNames(r.Session, r.SessionFile, m.paneDataDirs()); err != nil {
+		return nil, err
+	}
+	var activate func(context.Context) error
+	c := &m.claim
+	if c.SessionRun.Backend == runtime.BackendCodex && c.Locator != nil && c.Locator.Runtime == runtime.RuntimeTmux {
+		pane, ok := m.deps.Runtime.(codexPaneRegistrar)
+		if !ok {
+			return nil, errors.New("the tmux runtime cannot register the Codex pane's thread with the secrets broker")
+		}
+		if c.SessionFile != "" && c.SessionFile != r.SessionFile {
+			return nil, fmt.Errorf("the registering Codex transcript differs from the adopted transcript: %w", claim.SameAgentRefusal)
+		}
+		var err error
+		activate, err = pane.PrepareCodexPaneRegistration(ctx, *c.Locator, r.Generation, r.Session, r.SessionFile)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := m.holdRecorded(ctx, r.Session, r.SessionFile); err != nil {
+		return nil, err
+	}
+	return activate, nil
+}
+
+func (m *Machine) finishRegistration(ctx context.Context, plugin int, activate func(context.Context) error) error {
+	if activate == nil {
+		m.registered(ctx)
+		return m.staleRegistration(ctx, plugin)
+	}
+	if err := m.staleRegistration(ctx, plugin); err != nil {
+		return err
+	}
+	if err := activate(ctx); err != nil {
+		return err
+	}
 	m.registered(ctx)
-	return m.staleRegistration(ctx, r.PluginContract)
+	return nil
 }
 
 func ready(m *Machine, ctx context.Context, _ Event) error {

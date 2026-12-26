@@ -284,8 +284,9 @@ def _npm_pinned_tarball_impl(rctx):
     if not pinned:
         fail("npm_pinned_tarball: %s pins no version" % rctx.attr.pin)
     version = _expand(rctx.attr.version, pinned)
-    if rctx.attr.pin_integrity:
-        integrity = words[1] if len(words) > 1 else ""
+    index = rctx.attr.pin_integrity_index
+    if index:
+        integrity = words[index] if len(words) > index else ""
         where = str(rctx.attr.pin)
     else:
         integrity = rctx.attr.integrity.get(pinned, "")
@@ -307,7 +308,7 @@ npm_pinned_tarball = repository_rule(
         "integrity": attr.string_dict(doc = "The npm dist.integrity (sha512-<base64>) of the tarball, by the version the pin names: a pin moved to a version with no entry fails the fetch."),
         "package": attr.string(mandatory = True, doc = "The npm package, scope included."),
         "pin": attr.label(allow_single_file = True, mandatory = True, doc = "The pin file, whose first word is the version."),
-        "pin_integrity": attr.bool(doc = "The pin file's second word is the tarball's integrity, which integrity then does not repeat."),
+        "pin_integrity_index": attr.int(doc = "Zero-based word index of the archive integrity in the pin file. Zero reads the integrity attribute."),
         "version": attr.string(default = "{version}", doc = "The package version, {version} being the pin's: Codex publishes each platform as <version>-<platform>."),
     },
     doc = "An npm package's tarball at the version a pin file names, held to its sha512 integrity.",

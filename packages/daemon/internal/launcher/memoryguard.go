@@ -403,6 +403,15 @@ func protectAgent(t *memoryguard.Table, agent *memoryguard.Process, protected ma
 		}
 		return
 	}
+	if argument(agent, 1) == "codex-bridge" && argument(agent, 2) == "--" && argument(agent, 4) == "app-server" {
+		binary := argument(agent, 3)
+		for _, p := range t.Children(agent.PID) {
+			if filepath.IsAbs(binary) && p.Exe == binary && argument(p, 1) == "app-server" {
+				protected[p.PID] = true
+			}
+		}
+		return
+	}
 	parents := []int{agent.PID}
 	for seen := map[int]bool{agent.PID: true}; len(parents) > 0; {
 		parent := parents[0]

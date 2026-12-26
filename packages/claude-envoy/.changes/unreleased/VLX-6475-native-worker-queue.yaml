@@ -1,0 +1,6 @@
+kind: Added
+body: |
+  When Legion starts a Codex implementer, Envoy attaches the issue role to the parent thread and queues deliveries through that thread's native app server. The separately packaged role server exposes the implementer's phase operations to the bound thread.
+time: 2026-12-26T06:34:19Z
+custom:
+  Issue: VLX-6475

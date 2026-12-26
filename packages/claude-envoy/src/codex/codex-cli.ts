@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import { QUEUE_RUN_MAX_MS } from "./codex-inbox"
 
 export interface CodexCommand {
@@ -38,15 +38,25 @@ function childEnv(command: CodexCommand): Record<string, string> {
   return env
 }
 
+export function isCodexQueueRemote(value: string | undefined): value is string {
+  const scheme = "unix://"
+  return value?.startsWith(scheme) === true && isAbsolute(value.slice(scheme.length))
+}
+
 export function queueMessage(
   command: CodexCommand,
   threadId: string,
   message: string,
 ): Promise<void> {
+  const remote = command.env["LEGION_CODEX_QUEUE_REMOTE"]
+  if (remote && !isCodexQueueRemote(remote)) {
+    return Promise.reject(new Error("LEGION_CODEX_QUEUE_REMOTE must name an absolute Unix socket"))
+  }
+  const endpoint = remote ? ["--remote", remote] : []
   return new Promise((resolve, reject) => {
     const child = spawn(
       command.executable,
-      ["queue", "--thread", threadId, `--message=${message}`],
+      ["queue", ...endpoint, "--thread", threadId, `--message=${message}`],
       {
         env: childEnv(command),
         stdio: ["ignore", "pipe", "pipe"],

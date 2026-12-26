@@ -2454,7 +2454,7 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 	}
 	backend := runtime.Of(spec.Backend)
 	claude := backend == runtime.BackendClaude
-	recorded := worksession.Launch{Backend: string(m.claim.recordedSessionBackend()), Role: string(m.claim.SessionRun.Role)}
+	recorded := worksession.Launch{Backend: string(m.claim.RecordedSessionBackend()), Role: string(m.claim.SessionRun.Role)}
 	next := worksession.Launch{Backend: string(backend), Role: string(spec.Role)}
 	if change := worksession.ChangeOfLaunch(recorded, next, claude); change != "" {
 		return m.startFresh(ctx, token, SessionLoss(change), nil,

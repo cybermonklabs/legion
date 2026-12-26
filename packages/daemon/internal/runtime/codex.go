@@ -1,0 +1,261 @@
+package runtime
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+)
+
+const (
+	CodexHomeVariable         = "CODEX_HOME"
+	CodexThreadFileVariable   = "LEGION_CODEX_THREAD_FILE"
+	CodexResumeIDVariable     = "LEGION_CODEX_RESUME_THREAD_ID"
+	CodexResumeFileVariable   = "LEGION_CODEX_RESUME_TRANSCRIPT"
+	CodexResumeMarkerVariable = "LEGION_CODEX_RESUME_MARKER"
+	CodexPromptVariable       = "LEGION_CODEX_PROMPT_FILE"
+	CodexMarketplaceVariable  = "LEGION_CODEX_MARKETPLACE"
+	CodexPluginVariable       = "LEGION_CODEX_PLUGIN_DIR"
+	CodexBunVariable          = "LEGION_CODEX_BUN"
+	CodexRoleEntryVariable    = "LEGION_CODEX_ROLE_ENTRY"
+	CodexBinaryVariable       = "LEGION_CODEX_BINARY"
+	CodexURLVariable          = "LEGION_CODEX_BASE_URL"
+	CodexModelVariable        = "LEGION_CODEX_MODEL"
+	CodexTokenFileVariable    = "LEGION_CODEX_TOKEN_FILE"
+	CodexPodTokenFile         = "/var/run/operator/token"
+	CodexRoleEntry            = "legion/codex-role-server.js"
+)
+
+var CodexRuntimeVariables = []string{
+	CodexThreadFileVariable, CodexResumeIDVariable, CodexResumeFileVariable, CodexPromptVariable,
+	CodexResumeMarkerVariable,
+	CodexMarketplaceVariable, CodexPluginVariable, CodexBunVariable, CodexRoleEntryVariable, CodexBinaryVariable,
+	"LEGION_CODEX_QUEUE_REMOTE", "LEGION_CODEX_CLAIM_FILE", "LEGION_CODEX_LEGION_BINARY", "LEGION_CODEX_PANE_RECEIPT",
+}
+
+func ReplacedByCodex(name string) bool {
+	return name == CodexHomeVariable || name == "AGENT_SESSION_OMP_ID"
+}
+
+type CodexModel struct {
+	id, effort string
+}
+
+var codexModelID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
+
+func ResolveCodexModel(base, selector string) (CodexModel, error) {
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil ||
+		u.RawQuery != "" || u.ForceQuery || strings.Contains(base, "#") || strings.ContainsFunc(base, unicode.IsSpace) {
+		return CodexModel{}, fmt.Errorf("%s must name an absolute HTTP or HTTPS Responses gateway base URL without credentials, query or fragment", CodexURLVariable)
+	}
+	model, effort, hasEffort := strings.Cut(strings.TrimPrefix(selector, "openai/"), ":")
+	if !codexModelID.MatchString(model) {
+		return CodexModel{}, fmt.Errorf("%s must name a bare Responses model or a model prefixed by openai/", CodexModelVariable)
+	}
+	if hasEffort {
+		switch effort {
+		case "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent":
+		default:
+			return CodexModel{}, fmt.Errorf("%s has an unsupported Codex reasoning effort", CodexModelVariable)
+		}
+	}
+	return CodexModel{id: model, effort: effort}, nil
+}
+
+var codexID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+func CodexHome(root string, spec SpawnSpec) (string, error) {
+	if !filepath.IsAbs(root) || spec.Generation == 0 {
+		return "", errors.New("Codex needs an absolute claim home root and a launch generation")
+	}
+	if spec.ResumeSession != "" || spec.ResumeByAgent {
+		return "", errors.New("Codex resumes only from its recorded thread ID and transcript together")
+	}
+	file, id := spec.ResumeSessionFile, spec.ResumeSessionID
+	if file == "" && id == "" {
+		return filepath.Join(root, strconv.FormatUint(spec.Generation, 10)), nil
+	}
+	if !codexID.MatchString(id) || file == "" {
+		return "", errors.New("Codex resumes only from its recorded native thread ID and transcript together")
+	}
+	rel, err := filepath.Rel(root, file)
+	if err != nil || !filepath.IsLocal(rel) || file != filepath.Clean(file) {
+		return "", errors.New("the recorded transcript is outside the claim's Codex home")
+	}
+	generation, subpath, ok := strings.Cut(rel, string(filepath.Separator))
+	parsed, parseErr := strconv.ParseUint(generation, 10, 64)
+	if !ok || parseErr != nil || parsed == 0 || parsed > spec.Generation || strconv.FormatUint(parsed, 10) != generation ||
+		!strings.HasPrefix(subpath, "sessions/") || !strings.HasPrefix(filepath.Base(subpath), "rollout-") ||
+		!strings.HasSuffix(subpath, "-"+id+".jsonl") {
+		return "", errors.New("the recorded transcript is not a native rollout for that thread in the claim's Codex home")
+	}
+	return filepath.Join(root, generation), nil
+}
+
+type CodexInstall struct {
+	Binary, Bun, Plugin, RoleEntry string
+}
+
+func (i CodexInstall) Validate() error {
+	for _, tool := range []struct{ name, path string }{{"Codex", i.Binary}, {"Bun", i.Bun}} {
+		info, err := os.Stat(tool.path)
+		if !filepath.IsAbs(tool.path) || err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			return fmt.Errorf("Codex worker needs the %s executable at an absolute path", tool.name)
+		}
+	}
+	for _, asset := range []struct{ name, path string }{
+		{"codex-envoy manifest", filepath.Join(i.Plugin, ".codex-plugin", "plugin.json")},
+		{"codex-envoy hooks", filepath.Join(i.Plugin, "hooks", "hooks.json")},
+		{"codex-envoy server", filepath.Join(i.Plugin, "dist", "envoy-channel.js")},
+		{"Legion role server", i.RoleEntry},
+	} {
+		info, err := os.Stat(asset.path)
+		if !filepath.IsAbs(asset.path) || err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("Codex worker is missing the %s", asset.name)
+		}
+	}
+	return nil
+}
+
+func CodexInstallFromEnv(env []string) CodexInstall {
+	return CodexInstall{
+		Binary: shimwire.EnvValue(env, CodexBinaryVariable), Bun: shimwire.EnvValue(env, CodexBunVariable),
+		Plugin: shimwire.EnvValue(env, CodexPluginVariable), RoleEntry: shimwire.EnvValue(env, CodexRoleEntryVariable),
+	}
+}
+
+func (i CodexInstall) Environment(home, prompt string, spec SpawnSpec) []string {
+	original := ""
+	if spec.ResumeSessionID != "" {
+		original = filepath.Join(home, "thread-"+filepath.Base(home)+".json")
+	}
+	return []string{
+		CodexHomeVariable + "=" + home,
+		CodexThreadFileVariable + "=" + filepath.Join(home, fmt.Sprintf("thread-%d.json", spec.Generation)),
+		CodexResumeIDVariable + "=" + spec.ResumeSessionID,
+		CodexResumeFileVariable + "=" + spec.ResumeSessionFile,
+		CodexResumeMarkerVariable + "=" + original,
+		CodexPromptVariable + "=" + prompt,
+		CodexBinaryVariable + "=" + i.Binary,
+		CodexBunVariable + "=" + i.Bun,
+		CodexPluginVariable + "=" + i.Plugin,
+		CodexRoleEntryVariable + "=" + i.RoleEntry,
+	}
+}
+
+const codexMarketplace = `{"name":"legion","plugins":[{"name":"codex-envoy","policy":{"authentication":"ON_INSTALL","installation":"AVAILABLE"},"source":{"source":"local","path":"./plugins/codex-envoy"}}]}`
+
+const codexStartup = `set -eu
+umask 077
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+[ -f "$3" ] && [ -s "$3" ] && [ -r "$3" ] || fail 'Codex worker needs a readable gateway credential file'
+[ -x "$LEGION_CODEX_BINARY" ] && [ -x "$LEGION_CODEX_BUN" ] && [ -r "$LEGION_CODEX_ROLE_ENTRY" ] &&
+  [ -r "$LEGION_CODEX_PLUGIN_DIR/.codex-plugin/plugin.json" ] && [ -r "$LEGION_CODEX_PLUGIN_DIR/hooks/hooks.json" ] &&
+  [ -r "$LEGION_CODEX_PLUGIN_DIR/dist/envoy-channel.js" ] || fail 'Codex worker bundle is incomplete'
+[ -s "$LEGION_CODEX_PROMPT_FILE" ] || fail 'Codex worker cannot read its launch prompt'
+[ "$(realpath -m -- "$CODEX_HOME")" = "$CODEX_HOME" ] || fail 'Codex launch home has a symbolic link in its path'
+[ ! -e "$LEGION_CODEX_THREAD_FILE" ] && [ ! -L "$LEGION_CODEX_THREAD_FILE" ] || fail 'This Codex launch already has a thread marker'
+if [ -n "$LEGION_CODEX_RESUME_THREAD_ID" ]; then
+  for file in "$LEGION_CODEX_RESUME_MARKER" "$LEGION_CODEX_RESUME_TRANSCRIPT"; do
+    [ "$(realpath -e -- "$file")" = "$file" ] && [ -f "$file" ] || fail 'The recorded Codex thread or transcript is missing or was replaced by a symbolic link'
+  done
+else
+  mkdir -p -- "$CODEX_HOME"
+  chmod 00700 -- "$CODEX_HOME"
+fi
+[ "$(stat -c '%a' -- "$CODEX_HOME")" = 700 ] || fail 'Codex launch home must be mode 0700'
+git_count=${GIT_CONFIG_COUNT:-0}
+case "$git_count" in
+  *[!0-9]*) fail 'The role has an invalid GIT_CONFIG_COUNT' ;;
+esac
+[ "$git_count" -ge 0 ] 2>/dev/null || fail 'The role has an invalid GIT_CONFIG_COUNT'
+config=$(mktemp "$CODEX_HOME/config.XXXXXX")
+printf '%s\n' "$1" > "$config"
+git_index=0
+while [ "$git_index" -lt "$git_count" ]; do
+  git_key=GIT_CONFIG_KEY_$git_index
+  git_value=GIT_CONFIG_VALUE_$git_index
+  printenv "$git_key" "$git_value" >/dev/null || fail 'The role has an incomplete Git configuration pair'
+  printf '  "%s", "%s",\n' "$git_key" "$git_value" >> "$config"
+  git_index=$((git_index + 1))
+done
+printf ']\n' >> "$config"
+mv -fT -- "$config" "$CODEX_HOME/config.toml"
+market=$(mktemp -d "$CODEX_HOME/marketplace.XXXXXX")
+mkdir -p -- "$market/.agents/plugins" "$market/plugins/codex-envoy" "$market/bin"
+cp -R -- "$LEGION_CODEX_PLUGIN_DIR/." "$market/plugins/codex-envoy/"
+ln -s -- "$LEGION_CODEX_BUN" "$market/bin/bun"
+export PATH="$market/bin:$PATH"
+LEGION_CODEX_MARKETPLACE="$market/.agents/plugins/marketplace.json"
+export LEGION_CODEX_MARKETPLACE
+printf '%s\n' "$2" > "$LEGION_CODEX_MARKETPLACE"
+shift 3
+case "$1" in
+  /*) [ -x "$1" ] || fail 'The Codex worker needs its executable Legion binary' ;;
+  *) fail 'The Codex worker needs an absolute Legion executable' ;;
+esac
+export LEGION_CODEX_LEGION_BINARY="$1"
+unset AGENT_SESSION_OMP_ID CODEX_THREAD_ID
+exec "$@"
+`
+
+func (i CodexInstall) Argv(legion, base string, model CodexModel, prompt, tokenFile string, writableRoots ...string) []string {
+	quote := func(value string) string {
+		quoted, _ := json.Marshal(value)
+		return string(quoted)
+	}
+	roots, _ := json.Marshal(append([]string{}, writableRoots...))
+	effort := ""
+	if model.effort != "" {
+		effort = "model_reasoning_effort = " + quote(model.effort) + "\n"
+	}
+	config := fmt.Sprintf(`model = %s
+%smodel_provider = "legion"
+model_instructions_file = %s
+approval_policy = "never"
+sandbox_mode = "workspace-write"
+check_for_update_on_startup = false
+[features]
+code_mode = true
+[features.multi_agent_v2]
+enabled = true
+wait_agent_enabled = true
+non_code_mode_only = false
+[sandbox_workspace_write]
+network_access = true
+writable_roots = %s
+[shell_environment_policy]
+exclude = ["LEGION_BOOT_TOKEN_FILE", "LEGION_CODEX_CLAIM_FILE"]
+[model_providers.legion]
+name = "Legion Responses gateway"
+base_url = %s
+wire_api = "responses"
+requires_openai_auth = false
+[model_providers.legion.auth]
+command = "/bin/cat"
+args = [%s]
+refresh_interval_ms = 300000
+[mcp_servers.legion]
+command = %s
+args = [%s]
+env_vars = [
+  "CODEX_HOME", "LEGION_CODEX_THREAD_FILE", "LEGION_CODEX_CLAIM_FILE", "LEGION_CODEX_LEGION_BINARY",
+  "LEGION_BOOT_TOKEN_FILE", "LEGION_DAEMON_URL", "LEGION_ROLE", "LEGION_GENERATION", "LEGION_ISSUE", "LEGION_WORKSPACE",
+  "GH_CONFIG_DIR", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH", "LEGION_STATE_DIR",
+  "GIT_TERMINAL_PROMPT", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "LEGION_POD_GIT_INCLUDES",
+  "JJ_USER", "JJ_EMAIL", "LEGION_GIT_BASE_URL", "LEGION_GIT_ORIGIN_CA_FILE",
+  "PUBLIC_LEAK_CHECK", "LEGION_LEAK_CHECK_TAG", "LEGION_LEAK_CHECK_MANIFEST_SHA256", "LEGION_LEAK_CHECKER_MANIFEST_SHA256",
+  "LEGION_LEAK_CHECKER_BYTECODE_SHA256", "LEGION_PRIVATE_NAME_RULES_FILE",
+  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO",
+`, quote(model.id), effort, quote(prompt), roots, quote(base), quote(tokenFile), quote(i.Bun), quote(i.RoleEntry))
+	return []string{"/bin/sh", "-c", codexStartup, "legion-codex", config, codexMarketplace, tokenFile, legion, "codex-bridge", "--", i.Binary, "app-server"}
+}

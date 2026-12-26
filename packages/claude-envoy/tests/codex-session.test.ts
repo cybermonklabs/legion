@@ -243,8 +243,9 @@ describe("the Codex session record", () => {
   })
 
   test("the codex process is the nearest ancestor named codex, else the parent", () => {
+    const processParent = 600
     const parents = new Map([
-      [process.ppid, 500],
+      [processParent, 500],
       [500, 400],
     ])
     const names = new Map([[500, "codex"]])
@@ -252,14 +253,16 @@ describe("the Codex session record", () => {
       codexProcessId(
         (pid) => names.get(pid),
         (pid) => parents.get(pid),
+        processParent,
       ),
     ).toBe(500)
     expect(
       codexProcessId(
         () => "bash",
         () => undefined,
+        processParent,
       ),
-    ).toBe(process.ppid)
+    ).toBe(processParent)
   })
 })
 
@@ -970,6 +973,38 @@ describe("codex queue", () => {
       "thread-1",
       "--message=- item\n- two",
     ])
+  })
+
+  test("queues to the Legion worker's Unix app server", async () => {
+    const command = join(root, "codex-remote")
+    writeFileSync(
+      command,
+      '#!/bin/sh\n[ "$1" = queue ] && [ "$2" = --remote ] && [ "$3" = unix:///worker/bridge.sock ]\n',
+      { mode: 0o755 },
+    )
+    await queueMessage(
+      {
+        codexHome: root,
+        env: { LEGION_CODEX_QUEUE_REMOTE: "unix:///worker/bridge.sock" },
+        executable: command,
+      },
+      "thread-1",
+      "message",
+    )
+  })
+
+  test("refuses a network endpoint for the Legion worker", async () => {
+    await expect(
+      queueMessage(
+        {
+          codexHome: root,
+          env: { LEGION_CODEX_QUEUE_REMOTE: "ws://127.0.0.1:31415" },
+          executable: "/nonexistent/codex",
+        },
+        "thread-1",
+        "message",
+      ),
+    ).rejects.toThrow("must name an absolute Unix socket")
   })
 })
 

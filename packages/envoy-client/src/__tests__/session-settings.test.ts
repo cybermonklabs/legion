@@ -76,6 +76,63 @@ describe("sessionConfigFile", () => {
   });
 });
 
+test("only the current Codex pane thread can use the pane registration for Dispatch and Envoy", async () => {
+  const home = tempDir();
+  const receipt = path.join(home, "pane-receipt.json");
+  const chosen = {
+    path: writeFile(path.join(home, "envoy.json"), {
+      dispatch: dispatchOn,
+      envoy: { ...envoyOn, token: FILE_TOKEN },
+    }),
+    error: null,
+  } as const;
+  const env = {
+    HOME: home,
+    LEGION_GENERATION: "5",
+    LEGION_CODEX_PANE_RECEIPT: receipt,
+    AGENT_SECRETS_URL: "https://broker.example",
+    AGENT_SECRETS_MACHINE_IDENTITY: "pane",
+    AGENT_SECRETS_KEY_DIR: home,
+    ENVOY_TOKEN: FILE_TOKEN,
+    DISPATCH_TOKEN: FILE_TOKEN,
+  };
+  const parent = "01900000-0000-7000-b000-000000000001";
+  const child = "01900000-0000-7000-b000-000000000002";
+  const settings = (session: string) => sessionSettings(chosen, env, { cwd: home, session });
+  expect((await settings(parent)).dispatch.enabled).toBe(false);
+  expect((await sessionEnvoySettings(chosen, env, { cwd: home, session: parent })).enabled).toBe(
+    false
+  );
+  writeFile(receipt, { registrar: "account:fixture", generation: 4, session: parent });
+  expect((await settings(parent)).dispatch.enabled).toBe(false);
+  const cancelled = new AbortController();
+  cancelled.abort();
+  await expect(
+    sessionSettings(chosen, env, { cwd: home, session: parent, codexPaneWait: cancelled.signal })
+  ).rejects.toThrow();
+  writeFile(receipt, { registrar: "account:fixture", generation: 5, session: parent });
+  const denied = await settings(child);
+  expect(denied.dispatch.enabled).toBe(false);
+  expect(denied.envoy.enabled).toBe(false);
+  expect((await sessionEnvoySettings(chosen, env, { cwd: home, session: child })).enabled).toBe(
+    false
+  );
+  expect(
+    (await sessionDispatchSettings(chosen, env, { cwd: home, session: child })).dispatch.enabled
+  ).toBe(false);
+  const parentSettings = await settings(parent);
+  expect(parentSettings.dispatch).toMatchObject({ enabled: true, credential: { scheme: "DPoP" } });
+  expect(parentSettings.envoy).toMatchObject({
+    enabled: true,
+    credential: { scheme: "DPoP" },
+    inbound: { natsCredential: { kind: "broker" } },
+  });
+  expect(await sessionEnvoySettings(chosen, env, { cwd: home, session: parent })).toMatchObject({
+    enabled: true,
+    credential: { scheme: "DPoP" },
+  });
+});
+
 describe("sessionSettings", () => {
   test("reads Dispatch and Envoy at once, each section's `!` command running beside the other's", async () => {
     const home = tempDir();

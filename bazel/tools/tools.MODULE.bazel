@@ -551,9 +551,9 @@ npm_pinned_tarball(
 npm_pinned_tarball(
     name = "codex_linux_amd64",
     build_file_content = 'filegroup(name = "codex", srcs = glob(["vendor/*/bin/codex"]), data = glob(["vendor/**"]), visibility = ["//visibility:public"])',
-    integrity = {"0.171.0": "sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw=="},
     package = "@openai/codex",
     pin = "//:.codex-pin",
+    pin_integrity_index = 2,
     version = "{version}-linux-x64",
 )
 
@@ -562,6 +562,6 @@ npm_pinned_tarball(
     build_file_content = 'filegroup(name = "codex", srcs = glob(["vendor/*/bin/codex"]), data = glob(["vendor/**"]), visibility = ["//visibility:public"])',
     package = "@openai/codex",
     pin = "//:.codex-pin",
-    pin_integrity = True,
+    pin_integrity_index = 1,
     version = "{version}-linux-arm64",
 )

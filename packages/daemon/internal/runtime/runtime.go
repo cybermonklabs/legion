@@ -479,8 +479,10 @@ func RegistrationDeadline(boot time.Duration, intervals int, grace time.Duration
 }
 
 type Known struct {
-	Claim   claim.Token
-	Locator *Locator
+	Claim      claim.Token
+	Locator    *Locator
+	Backend    Backend
+	Generation uint64
 }
 
 func (k Known) Validate() error {

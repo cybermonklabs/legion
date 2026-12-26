@@ -161,6 +161,36 @@ func TestAnEntryRoundTripsThroughEveryRead(t *testing.T) {
 	}
 }
 
+func TestAKnownHarnessRoundTripsUnderItsIssueAndClaim(t *testing.T) {
+	r := openRegistry(t)
+	for i, harness := range []string{"omp", "claude", "codex"} {
+		entry := agent("infra", "INFRA-448", "implementer", "ses-"+harness, "2026-10-26T03:15:00Z")
+		entry.RoleToken += "-" + strconv.Itoa(i+2)
+		entry.Harness = harness
+		if _, err := r.store.Put(ctx(t), entry); err != nil {
+			t.Fatalf("put %s: %v", harness, err)
+		}
+		entry.RecordedAt = "2026-10-26T04:00:00Z"
+		byClaim, err := r.store.ByRoleToken(ctx(t), entry.RoleToken)
+		if err != nil || len(byClaim) != 1 || byClaim[0].LegionAgentEntry != entry {
+			t.Fatalf("claim %s holds %#v, %v; want %#v", entry.RoleToken, byClaim, err, entry)
+		}
+	}
+	byIssue, err := r.store.ByIssue(ctx(t), "INFRA-448")
+	if err != nil || len(byIssue) != 3 {
+		t.Fatalf("issue holds %#v, %v; want all three sessions", byIssue, err)
+	}
+	got := map[string]string{}
+	for _, entry := range byIssue {
+		got[entry.SessionID] = entry.Harness
+	}
+	for _, harness := range []string{"omp", "claude", "codex"} {
+		if got["ses-"+harness] != harness {
+			t.Errorf("issue holds %v, want session ses-%s with harness %s", got, harness, harness)
+		}
+	}
+}
+
 func TestAControllerEntryIsReadByItsSessionAndItsRoleToken(t *testing.T) {
 	r := openRegistry(t)
 	want := legionagents.Entry{
@@ -335,7 +365,7 @@ func TestEveryInvalidEntryIsRefusedByBothWrites(t *testing.T) {
 		{"a numbered agent of another issue", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-449-tester-2" }, "role_token"},
 		{"a lower-case issue", func(e *legionagents.Entry) { e.Issue = "infra-448" }, "issue"},
 		{"an issue that is not a key", func(e *legionagents.Entry) { e.Issue = "INFRA" }, "issue"},
-		{"a harness outside the two", func(e *legionagents.Entry) { e.Harness = "codex" }, "harness"},
+		{"an unknown harness", func(e *legionagents.Entry) { e.Harness = "unknown-backend" }, "harness"},
 		{"a started_at with an offset", func(e *legionagents.Entry) { e.StartedAt = "2026-10-26T05:15:00+02:00" }, "started_at"},
 		{"a started_at that is not RFC 3339", func(e *legionagents.Entry) { e.StartedAt = "2026-10-26 03:15:00" }, "started_at"},
 		{"a title too long", func(e *legionagents.Entry) { e.Title = strings.Repeat("t", 1025) }, "title"},

@@ -4,6 +4,7 @@ go_library(
     name = "runtime",
     srcs = [
         "backend.go",
+        "codex.go",
         "conn.go",
         "drift.go",
         "gateway_class.go",

@@ -39,7 +39,7 @@ type SessionRun struct {
 	TurnFinished  bool            `json:"turnFinished,omitempty"`
 }
 
-func (c *Claim) recordedSessionBackend() runtime.Backend {
+func (c *Claim) RecordedSessionBackend() runtime.Backend {
 	if b := c.SessionRun.Backend; b != "" || c.SessionFile == "" {
 		return b
 	}

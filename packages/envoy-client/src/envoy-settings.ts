@@ -186,8 +186,10 @@ async function natsCredential(
   section: EnvoyFileSettings,
   namedNatsUrls: readonly string[],
   filePath: string,
-  session: BrokerSessionName | undefined
+  session: BrokerSessionName | undefined,
+  brokerOnly = false
 ): Promise<NatsCredential> {
+  if (brokerOnly) return sessionBrokerNatsCredential(env, session, NATS_AUTH_VAR);
   const named = nonEmpty(env.NATS_AUTH);
   const auth =
     named !== undefined
@@ -208,11 +210,20 @@ async function natsCredential(
     return { kind: "seed", seed };
   }
   if (auth?.value !== "broker") return { kind: "none" };
-  const route = brokerRouteConfigured(env);
-  if (!route.traded) throw new Error(`${auth.source} is broker, but ${route.gap}`);
+  const credential = sessionBrokerNatsCredential(env, session, auth.source);
   if (named === undefined) requireFileServers(section, namedNatsUrls, filePath, "NATS_AUTH=broker");
-  if (session === undefined) throw new NoSessionNamedError(auth.source);
-  return { kind: "broker", broker: sessionNatsCredential(env, session, auth.source) };
+  return credential;
+}
+
+function sessionBrokerNatsCredential(
+  env: EnvoyEnvironment,
+  session: BrokerSessionName | undefined,
+  source: string
+): NatsCredential {
+  if (session === undefined) throw new NoSessionNamedError(source);
+  const route = brokerRouteConfigured(env);
+  if (!route.traded) throw new Error(`${source} is broker, but ${route.gap}`);
+  return { kind: "broker", broker: sessionNatsCredential(env, session, source) };
 }
 
 const LOOPBACK_HOST = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
@@ -258,6 +269,7 @@ export async function envoySettings(
   options: {
     readonly nats?: boolean | undefined;
     readonly session?: BrokerSessionName | undefined;
+    readonly brokerOnly?: boolean | undefined;
   } = {}
 ): Promise<EnvoySettings> {
   if (config.kind === "failed") return offWithError(config.error);
@@ -315,19 +327,20 @@ export async function envoySettings(
   let credential: RequestCredential | undefined;
   let noBrokerRoute = "";
   try {
-    const source = usesTokenFile(env)
-      ? ({ kind: "none" } as const)
-      : await bearerSource(env, "ENVOY", () =>
-          section.token === undefined
-            ? undefined
-            : {
-                token: section.token,
-                field: "envoy.token",
-                path: config.path,
-                server: listener,
-                checkout: false,
-              }
-        );
+    const source =
+      options.brokerOnly || usesTokenFile(env)
+        ? ({ kind: "none" } as const)
+        : await bearerSource(env, "ENVOY", () =>
+            section.token === undefined
+              ? undefined
+              : {
+                  token: section.token,
+                  field: "envoy.token",
+                  path: config.path,
+                  server: listener,
+                  checkout: false,
+                }
+          );
     if (source.kind === "none") {
       const route = brokerRouteConfigured(env);
       credential = route.traded ? brokerCredential(env, options.session) : undefined;
@@ -363,7 +376,8 @@ export async function envoySettings(
           section,
           namedNatsUrls,
           config.path,
-          options.session
+          options.session,
+          options.brokerOnly
         ),
       };
     } catch (error) {

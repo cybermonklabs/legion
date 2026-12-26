@@ -1,11 +1,13 @@
 package supervise
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 const (
@@ -87,4 +89,88 @@ func TestARegistrationUnderAPaneUserNamesOnlyThePanesOwnData(t *testing.T) {
 			t.Fatalf("the refused re-registration left the claim recording %q, want the file it recorded, %q", c.SessionFile, recorded)
 		}
 	})
+}
+
+type codexRegistrationRuntime struct {
+	runtime.Runtime
+	prepare func(runtime.Locator, uint64, string, string) (func(context.Context) error, error)
+}
+
+func (r codexRegistrationRuntime) PrepareCodexPaneRegistration(_ context.Context, loc runtime.Locator, gen uint64, session, file string) (func(context.Context) error, error) {
+	return r.prepare(loc, gen, session, file)
+}
+
+func TestCodexPaneRegistrationWaitsForTheCurrentClaimToAdoptTheThread(t *testing.T) {
+	t.Parallel()
+	const native = "01991617-91b2-7000-8000-000000000007"
+	const transcript = "/state/codex/legion-LEGION-209-implementer/7/sessions/rollout-" + native + ".jsonl"
+	h := newBareHarness(t)
+	c := queuedClaim()
+	c.State, c.Generation, c.SessionRun.Backend = StateShimConnected, 7, runtime.BackendCodex
+	c.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: c.Token, Incarnation: "4242:77",
+		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	brokerError := errors.New("broker refused the native thread registration")
+	var prepared, issued int
+	h.deps.Runtime = codexRegistrationRuntime{Runtime: h.rt, prepare: func(loc runtime.Locator, gen uint64, session, file string) (func(context.Context) error, error) {
+		prepared++
+		if loc.Claim != c.Token || loc.Incarnation != "4242:77" || gen != 7 {
+			t.Fatalf("prepared the pane %v at generation %d, want the current launch of %s", loc, gen, c.Token)
+		}
+		if session != native || file != transcript {
+			return nil, claim.SameAgentRefusal
+		}
+		return func(context.Context) error {
+			adopted := h.store.load(c.Token)
+			if adopted.State != StateRegistered || adopted.Session != native || adopted.SessionFile != transcript || adopted.Generation != 7 {
+				t.Fatalf("issued the registration before durable adoption: %+v", adopted)
+			}
+			issued++
+			if issued == 1 {
+				return brokerError
+			}
+			return nil
+		}, nil
+	}}
+	h.start(c)
+	req := RequestRegister{Claim: c.Token, Generation: 7, Session: native, SessionFile: transcript,
+		PluginContract: h.deps.PluginContract}
+	stale := req
+	stale.Generation = 6
+	if err := h.handle(stale); !errors.Is(err, claim.StaleGeneration) {
+		t.Fatalf("stale generation: %v", err)
+	}
+	foreign := req
+	foreign.Claim = testerToken
+	if err := h.handle(foreign); err == nil {
+		t.Fatal("another claim registered in this machine")
+	}
+	if prepared != 0 {
+		t.Fatalf("the stale generation or foreign claim reached the runtime %d times", prepared)
+	}
+	wrong := req
+	wrong.Session = "01991617-91b2-7000-8000-000000000008"
+	if err := h.handle(wrong); !errors.Is(err, claim.SameAgentRefusal) {
+		t.Fatalf("foreign thread: %v", err)
+	}
+	if got := h.store.load(c.Token); got.Session != "" || got.SessionFile != "" || issued != 0 {
+		t.Fatalf("a foreign thread changed the claim or obtained a registration: %+v, issued=%d", got, issued)
+	}
+	if err := h.handle(req); !errors.Is(err, brokerError) {
+		t.Fatalf("registration without a broker credential = %v, want the broker failure", err)
+	}
+	h.must(req)
+	if issued != 2 {
+		t.Fatalf("the native thread made %d issuance attempts, want one failure and one successful retry", issued)
+	}
+	wrongFile := req
+	wrongFile.SessionFile += ".different"
+	if err := h.handle(wrongFile); !errors.Is(err, claim.SameAgentRefusal) {
+		t.Fatalf("changing the adopted transcript at registration: %v", err)
+	}
+	if got := h.store.load(c.Token).SessionFile; got != transcript {
+		t.Fatalf("the claim adopted the wrong transcript %s", got)
+	}
 }

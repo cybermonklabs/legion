@@ -30,8 +30,9 @@ var (
 	renderedVolumeVariables = map[runtime.Backend][]string{
 		runtime.BackendOmp:    ompVolumeVariables,
 		runtime.BackendClaude: append(slices.Clone(ompVolumeVariables), "CLAUDE_CONFIG_DIR"),
+		runtime.BackendCodex:  append(slices.Clone(ompVolumeVariables), "CODEX_HOME", "LEGION_CODEX_THREAD_FILE"),
 	}
-	renderedIssueVolumePathsOf = map[runtime.Backend]int{runtime.BackendOmp: 12, runtime.BackendClaude: 13}
+	renderedIssueVolumePathsOf = map[runtime.Backend]int{runtime.BackendOmp: 12, runtime.BackendClaude: 13, runtime.BackendCodex: 14}
 )
 
 func TestEveryPathTheRendererPutsOnTheIssueVolumeIsNamedByTheTrimmersLists(t *testing.T) {
@@ -123,7 +124,7 @@ func issueVolumePaths(t *testing.T, issue string, role claim.Role, backend runti
 
 func issueVolumeDirectories(t *testing.T, issue string, role claim.Role, backend runtime.Backend) []string {
 	t.Helper()
-	r, err := configure(goldenOptions())
+	r, err := configure(volumePathOptions(backend))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,6 +144,15 @@ func issueVolumeDirectories(t *testing.T, issue string, role claim.Role, backend
 	return dirs
 }
 
+func volumePathOptions(backend runtime.Backend) Options {
+	opts := goldenOptions()
+	if backend == runtime.BackendCodex {
+		keptVolumes(SandboxMicroVM)(&opts)
+		opts.Pod.Env = map[string]string{"LEGION_CODEX_BASE_URL": "https://models.example/v1", "LEGION_CODEX_MODEL": "codex-example"}
+	}
+	return opts
+}
+
 func backendsRunning(t *testing.T, role claim.Role) []runtime.Backend {
 	t.Helper()
 	var backends []runtime.Backend
@@ -159,7 +169,7 @@ func backendsRunning(t *testing.T, role claim.Role) []runtime.Backend {
 
 func volumeVariableNames(t *testing.T, issue string, role claim.Role, backend runtime.Backend, values []string) []string {
 	t.Helper()
-	r, err := configure(goldenOptions())
+	r, err := configure(volumePathOptions(backend))
 	if err != nil {
 		t.Fatal(err)
 	}

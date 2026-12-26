@@ -18,7 +18,7 @@ type Entry = listenerwire.LegionAgentEntry
 
 type Agent = listenerwire.LegionAgent
 
-var Harnesses = []string{"omp", "claude"}
+var Harnesses = []string{"omp", "claude", "codex"}
 
 const MaxBatch = 256
 

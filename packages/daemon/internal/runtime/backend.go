@@ -13,6 +13,7 @@ type Backend string
 const (
 	BackendOmp    Backend = "omp"
 	BackendClaude Backend = "claude"
+	BackendCodex  Backend = "codex"
 )
 
 type BackendInfo struct {
@@ -33,6 +34,13 @@ var Backends = map[Backend]BackendInfo{
 		Runtimes:   []string{"tmux", "kubernetes"},
 		PromptPart: "claude-mechanics.md",
 	},
+	BackendCodex: {
+		Name:       "Codex",
+		Roles:      []claim.Role{claim.RoleImplementer},
+		Why:        "native Codex is enabled for the built-in implementation phase",
+		Runtimes:   []string{"tmux", "kubernetes"},
+		PromptPart: "codex-mechanics.md",
+	},
 }
 
 func Of(backend Backend) Backend {
@@ -40,6 +48,12 @@ func Of(backend Backend) Backend {
 		return BackendOmp
 	}
 	return backend
+}
+
+func TmuxDispatchUsesOnlyBroker(backends []Backend) bool {
+	return slices.Contains(backends, BackendCodex) && !slices.ContainsFunc(backends, func(backend Backend) bool {
+		return Of(backend) != BackendOmp && backend != BackendCodex
+	})
 }
 
 func BackendNames() []string {

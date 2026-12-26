@@ -63,6 +63,7 @@ import {
 } from "../envoy-channel-server"
 import { inboundOffChannelSession } from "../envoy-off"
 import { channelConnectionName, installedPluginVersion } from "../installed-build"
+import { attachCodexEnvoyRole } from "../legion/codex-role-binding"
 import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
@@ -166,10 +167,11 @@ export function codexDispatchClient(
 export function codexSessionDispatch(
   configFile: SessionConfigFile,
   cwd: string,
+  session?: () => string,
 ): (ms: number) => Promise<DispatchClient | undefined> {
   return async (ms) => {
     const active = activeDispatchSettings(
-      (await sessionDispatchSettings(configFile, process.env, { cwd })).dispatch,
+      (await sessionDispatchSettings(configFile, process.env, { cwd, session })).dispatch,
     )
     return active === null ? undefined : codexDispatchClient(active, ms)
   }
@@ -1355,6 +1357,7 @@ function startCodexThreadRuntime(
     const { dispatch, envoy, notice } = await sessionSettings(configFile, process.env, {
       cwd: bound.cwd,
       session: () => id.id,
+      codexPaneWait: AbortSignal.any([stopping.signal, AbortSignal.timeout(30_000)]),
     })
     if (notice !== null) warn(notice)
     const title = await sessionTitle(
@@ -1558,7 +1561,7 @@ function startCodexThreadRuntime(
         }
         await requireActive()
       }
-      const sessionDispatch = codexSessionDispatch(configFile, bound.cwd)
+      const sessionDispatch = codexSessionDispatch(configFile, bound.cwd, () => id.id)
       const started = await startChannelSession({
         capabilities: () => CODEX_CAPABILITIES,
         client,
@@ -1599,6 +1602,18 @@ function startCodexThreadRuntime(
       })
       session = started
       await requireActive()
+      void attachCodexEnvoyRole({
+        marker: process.env["LEGION_CODEX_THREAD_FILE"],
+        sessionID: () => id.id,
+        client,
+        clientInstanceID,
+        session: started,
+        signal: stopping.signal,
+        log: warn,
+      }).catch((error: unknown) => {
+        if (!stopping.signal.aborted)
+          warn(`could not attach the Codex Legion role: ${messageFor(error)}`)
+      })
     }
     runtime = { client, clientInstanceID, identity: id, session }
     if (following === undefined) follow(bound.session_id, bound.transcript_path)
