@@ -92,8 +92,10 @@ def parent_of(proc_root, pid):
 
 
 def pids_of(proc_root):
+    """Each pid proc_root lists, once: gVisor's /proc can list a pid twice
+    (google/gvisor#15504)."""
     try:
-        return [entry for entry in os.listdir(proc_root) if entry.isdigit()]
+        return [entry for entry in dict.fromkeys(os.listdir(proc_root)) if entry.isdigit()]
     except OSError as error:
         fail("could not list %s: %s" % (proc_root, error))
 

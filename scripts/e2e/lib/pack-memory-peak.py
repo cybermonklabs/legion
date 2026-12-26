@@ -183,9 +183,10 @@ def parse(argv):
 
 
 def children():
-    """Each process's children, read from each process's parent in /proc/<pid>/stat."""
+    """Each process's children, read from each process's parent in /proc/<pid>/stat, each process
+    once: gVisor's /proc can list a pid twice (google/gvisor#15504)."""
     found = {}
-    for entry in os.listdir("/proc"):
+    for entry in dict.fromkeys(os.listdir("/proc")):
         if not entry.isdigit():
             continue
         try:

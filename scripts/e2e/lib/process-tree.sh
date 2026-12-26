@@ -450,7 +450,7 @@ bounds_shown() {
 
 procs_naming() {
   local dir=$1 proc=${proc_root:-/proc} p pid before status=0 name err empties complaint line rest shell comm unread='' naming
-  local child child_start at lost='' lineage='' found held again shown walk_snap hold hold_seconds exec_seconds deadline='' incomplete=''
+  local child child_start at lost='' lineage='' found held again shown walk_snap hold hold_seconds exec_seconds deadline='' incomplete='' last=''
   local batch='awk_failed=
 before=$(awk "$NAMING_SNAP" "$@" 2>/dev/null) || awk_failed="the bounds read before grep (awk exited $?)"
 said=$(grep -lzF "$@" 2>&1 >&3 3>&- 4>&-)
@@ -502,6 +502,8 @@ exit 2'
     return 2
   }
   for p in "${listed[@]}"; do
+    [ "$p" != "$last" ] || continue
+    last=$p
     if [ ! -O "${p%/environ}" ]; then
       if [ "${procs_naming_report_other_users:-}" = 1 ] && [ -d "${p%/environ}" ]; then
         pid=${p%/environ}

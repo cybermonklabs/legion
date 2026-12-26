@@ -34,7 +34,7 @@ func procPIDs(root string) ([]int, error) {
 		return nil, err
 	}
 	pids := make([]int, 0, len(entries))
-	for _, entry := range entries {
+	for _, entry := range fault.ProcEntries(entries) {
 		name := entry.Name()
 		if name == "" || name[0] < '0' || name[0] > '9' {
 			continue
