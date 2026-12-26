@@ -40,6 +40,18 @@ type PlanTaskCancellation struct {
 	Reason string `json:"reason"`
 }
 
+type PlanTaskTransfer struct {
+	Task    string `json:"task"`
+	Binding string `json:"binding"`
+}
+
+type PlanTaskArchive struct {
+	Task       string `json:"task"`
+	Repository string `json:"repository"`
+	Tag        string `json:"tag"`
+	Commit     string `json:"commit"`
+}
+
 type TaskPlanWrite struct {
 	Generation          uint64  `json:"generation"`
 	Source              string  `json:"source"`
@@ -51,6 +63,8 @@ type TaskPlanWrite struct {
 	*PlanDocument
 	Tasks         []WorkflowTask         `json:"tasks"`
 	Cancellations []PlanTaskCancellation `json:"cancellations,omitempty"`
+	Transfers     []PlanTaskTransfer     `json:"transfers,omitempty"`
+	Archives      []PlanTaskArchive      `json:"archives,omitempty"`
 }
 
 func (c *HTTPClient) PutTaskPlan(ctx context.Context, issue, id string, plan TaskPlanWrite) (WorkflowPlan, error) {

@@ -1307,7 +1307,6 @@
 ["TestTheChildrenNoticesEndEachCycleSentenceWithAFullStop"]	300
 ["TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs"]	300
 ["TestTheChildsOwnArchitectsDoneLeavesAHeldMergedChildHeld"]	300
-["TestTheClaimOnTheReviewersStepDecidesTheRoundByItsOwnClaim"]	300
 ["TestTheCloseFromVerifyingKeepsTheOpenRetroBesideTheMerge"]	300
 ["TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace"]	300
 ["TestTheCloseOfACheckAtALeaveQueuesNothingOfItsOwn"]	300

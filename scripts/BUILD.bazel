@@ -450,6 +450,20 @@ bun_test(
     script = None,
 )
 
+bun_test(
+    name = "bun_test_results_many_heads_receipts",
+    size = "small",
+    srcs = ["e2e/results-many-heads-receipts.test.ts"],
+    bun_args = ["scripts/e2e/results-many-heads-receipts.test.ts"],
+    data = [
+        ":e2e_files",
+        "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:all_files",
+    ],
+    directory = "",
+    script = None,
+)
+
 bun_script_test(
     name = "typecheck_guide_layout",
     size = "small",
@@ -534,6 +548,9 @@ exports_files(
     [
         "e2e/daemon-go-job.sh",
         "e2e/daemon-go-job.yaml",
+        "e2e/docs/daemon-go-job.md",
+        "e2e/docs/results-many-heads.md",
+        "e2e/docs/verification-results.md",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )

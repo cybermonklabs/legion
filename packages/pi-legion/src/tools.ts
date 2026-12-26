@@ -130,7 +130,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
 
 const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   register_gate: ["issue", "artifactId", "version", "step", "basis", "basisVersion", "reason"],
-  register_plan: ["issue", "artifactId", "version", "cancellations"],
+  register_plan: ["issue", "artifactId", "version", "cancellations", "transfers", "archives"],
   take_task: ["issue", "task"],
   stop_task: ["issue", "task"],
   release_children: ["issues"],
@@ -487,6 +487,18 @@ function toolSchema(pi: PiApi): unknown {
         "The task names this plan version removes, each with the reason for its cancellation."
       )
       .optional(),
+    transfers: z
+      .array(z.object({ task: z.string(), binding: z.string() }))
+      .describe("The removed tasks to continue under new bindings in this task-form plan.")
+      .optional(),
+    archives: z
+      .array(
+        z.object({ task: z.string(), repository: z.string(), tag: z.string(), commit: z.string() })
+      )
+      .describe(
+        "The remote tags Dispatch verifies reach the retained commits in this task-form plan."
+      )
+      .optional(),
     step: z
       .enum(DESIGN_GATE_STEPS)
       .describe(
@@ -837,6 +849,8 @@ export function createLegionTool(deps: {
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each `plan_task` block is a task. " +
         "When this version removes a task, give its task name and reason in cancellations to record that decision. " +
+        "For a task-form plan, transfers name each removed task and the new binding that continues it. " +
+        "Archives name the task, repository, remote tag and retained commit for Dispatch to verify. " +
         "Its `steps` lists the roles in execution order: built-in step roles, roles its `plan_role` blocks define, or roles a file " +
         "`.legion/roles/<role>.md` of the issue's repository defines. " +
         "Each role appears once per task. A role block's id is its name, `type` its type, `model` its model and text its prompt. " +
@@ -868,7 +882,7 @@ export function createLegionTool(deps: {
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
         "that kind (PLAN_REFUSED, including unknown needs, cycles, removal of a task with " +
         "implementation work (its own branch, a pull request in any state or a run of it, or work an earlier run of the issue left under its id " +
-        "and did not merge: a step run, its branch and an open pull request there), which needs a recorded disposition that this release cannot take, so keep that task in the plan, " +
+        "and did not merge: a step run, its branch and an open pull request there), which needs a recorded disposition, " +
         "and a change to a running task beyond its text or merge choice, or to a role its steps name: stop that task with stop_task first. " +
         "It also refuses a collision of an assigned claim slot with a pod volume or tmux GitHub directory, and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
@@ -1401,6 +1415,8 @@ export function createLegionTool(deps: {
             const cancellations = LegionPlanRegisterRequest.shape.cancellations.parse(
               parameters.cancellations
             );
+            const transfers = LegionPlanRegisterRequest.shape.transfers.parse(parameters.transfers);
+            const archives = LegionPlanRegisterRequest.shape.archives.parse(parameters.archives);
             const artifactId = await documentIdOf("register_plan", dispatch, issue, reference);
             const taken = await retryWhileDaemonRestarts(
               "register_plan",
@@ -1411,6 +1427,8 @@ export function createLegionTool(deps: {
                   artifactId,
                   version,
                   ...(cancellations === undefined ? {} : { cancellations }),
+                  ...(transfers === undefined ? {} : { transfers }),
+                  ...(archives === undefined ? {} : { archives }),
                 }),
               restart
             );

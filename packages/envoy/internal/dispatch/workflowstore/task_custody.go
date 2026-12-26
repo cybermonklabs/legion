@@ -279,7 +279,7 @@ func (w *TaskWorkflow) LaunchAllowed(a *TaskAttempt) bool {
 	if a.TaskKey == PlanningTaskKey {
 		return w.Plan == nil || a.LatestLaunch() != nil
 	}
-	task := w.PlanTask(a.Task)
+	_, task := w.MatchTask(a.TaskKey)
 	if task == nil || task.TaskKey() != a.TaskKey {
 		return false
 	}

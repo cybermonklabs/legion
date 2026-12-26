@@ -44,18 +44,21 @@ func (p *Plan) CarryTaskSlotKeys(planID string, source *string, generation *int6
 	for i := range tasks {
 		tasks[i].slotKey = ""
 	}
-	if !p.TaskForm() || source == nil || *source != PlanSourceOwner {
+	if !p.TaskForm() || source == nil {
 		return
 	}
-	continuesDefault := p.Source == PlanSourceDefault && generation != nil &&
+	continuesDefault := *source == PlanSourceOwner && p.Source == PlanSourceDefault && generation != nil &&
 		planID == p.ID && *generation == p.Generation
 	for i := range tasks {
 		task := &tasks[i]
-		if task.BlockID == "" {
-			continue
-		}
 		prior := p.taskByID(task.ID)
 		if prior == nil {
+			continue
+		}
+		if *source != PlanSourceOwner || task.BlockID == "" {
+			if *source == PlanSourceDefault && p.Source == PlanSourceDefault && prior.BlockID == task.BlockID && prior.slotKey != "" {
+				task.slotKey = prior.slotKey
+			}
 			continue
 		}
 		if prior.BlockID == task.BlockID {
@@ -67,6 +70,69 @@ func (p *Plan) CarryTaskSlotKeys(planID string, source *string, generation *int6
 			task.slotKey = prior.TaskKey()
 		}
 	}
+}
+
+// PlanTaskTransfer moves a selected task to a new binding in the same issue.
+type PlanTaskTransfer struct {
+	Task    string `json:"task" required:"true"`
+	Binding string `json:"binding" required:"true"`
+}
+
+// TransferTaskSlotKeys attaches new bindings to the original slots.
+func (p *Plan) TransferTaskSlotKeys(tasks []PlanTask, transfers []PlanTaskTransfer) error {
+	if len(transfers) == 0 {
+		return nil
+	}
+	if !p.TaskForm() {
+		return refusal(ErrPlanInput, "transfers require an existing task plan")
+	}
+	candidate := make(map[string]*PlanTask, len(tasks))
+	for i := range tasks {
+		candidate[tasks[i].ID] = &tasks[i]
+	}
+	bindings := make(map[string]string, len(transfers))
+	assigned := make(map[string]bool, len(transfers))
+	for _, transfer := range transfers {
+		switch {
+		case p.taskByID(transfer.Task) == nil || candidate[transfer.Task] != nil:
+			return refusal(ErrPlanInput, "task transfer must name a removed task, got %q", transfer.Task)
+		case p.taskByID(transfer.Binding) != nil || candidate[transfer.Binding] == nil:
+			return refusal(ErrPlanInput, "task transfer for %s must name a new binding, got %q", transfer.Task, transfer.Binding)
+		case bindings[transfer.Task] != "" || assigned[transfer.Binding]:
+			return refusal(ErrPlanInput, "task transfer for %s or binding %s appears more than once", transfer.Task, transfer.Binding)
+		}
+		bindings[transfer.Task] = transfer.Binding
+		assigned[transfer.Binding] = true
+	}
+	for _, transfer := range transfers {
+		prior := p.taskByID(transfer.Task)
+		next := candidate[transfer.Binding]
+		if !reflect.DeepEqual(transferExecutionDefinition(*prior, bindings), transferExecutionDefinition(*next, nil)) {
+			return refusal(ErrPlanInput, "task transfer from %s to %s must keep the original execution definition", prior.ID, next.ID)
+		}
+	}
+	for _, transfer := range transfers {
+		candidate[transfer.Binding].slotKey = p.taskByID(transfer.Task).TaskKey()
+	}
+	return nil
+}
+
+func transferExecutionDefinition(task PlanTask, bindings map[string]string) PlanTask {
+	rebind := func(names []string) []string {
+		var out []string
+		for _, name := range names {
+			if binding := bindings[name]; binding != "" {
+				name = binding
+			}
+			out = append(out, name)
+		}
+		return out
+	}
+	task = taskExecutionDefinition(task)
+	task.ID = ""
+	task.Needs = new(rebind(taskNeeds(task)))
+	task.Attests = rebind(task.Attests)
+	return task
 }
 
 func taskExecutionDefinition(task PlanTask) PlanTask {
