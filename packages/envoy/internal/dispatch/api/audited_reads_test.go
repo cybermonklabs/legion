@@ -24,11 +24,11 @@ type auditedRead struct {
 var auditedReads = []auditedRead{
 	{
 		name:       "an issue's asks, every state",
-		query:      listIssueAsksQueryAll,
+		query:      readerIssueAsksQueryAll,
 		relation:   "asks",
 		index:      "asks_issue_key",
-		parameters: []string{"text"},
-		literals:   []string{"'TEST-1'"},
+		parameters: []string{"text", "jsonb"},
+		literals:   []string{"'TEST-1'", "null"},
 	},
 	{
 		name:       "an issue's root messages",
@@ -40,11 +40,11 @@ var auditedReads = []auditedRead{
 	},
 	{
 		name:       "a document's open asks",
-		query:      listArtifactAsksQueryOpen,
+		query:      readerArtifactAsksQueryOpen,
 		relation:   "asks",
 		index:      "asks_artifact_id",
-		parameters: []string{"uuid"},
-		literals:   []string{"'00000000-0000-4000-8000-00000000000a'"},
+		parameters: []string{"uuid", "jsonb"},
+		literals:   []string{"'00000000-0000-4000-8000-00000000000a'", "null"},
 	},
 	{
 		name:       "an issue's comment thread page",

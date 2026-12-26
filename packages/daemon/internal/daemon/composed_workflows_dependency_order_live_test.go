@@ -181,6 +181,7 @@ func (f *composedOutside) racePlanTakes(source scratchIssue, revision int64, fir
 	for i, team := range teams {
 		body := map[string]any{
 			"team_issue": team.issue, "team_run": team.run, "request_id": uuid.NewString(),
+			"architect_session":  team.architectSession,
 			"readiness_revision": revision, "capability": map[string]string{"repository": composedSourceRepo, "role": "planner"},
 		}
 		requests[i] = body

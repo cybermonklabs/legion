@@ -66,7 +66,7 @@
         "kind": "issue",
         "issue": "LEGION-212",
         "outcome": "left",
-        "reason": "an operator suspended its reviewer"
+        "reason": "the ask to its running roles could not be written"
       }
     ],
     "claims": [
@@ -98,7 +98,7 @@
         "issue": "LEGION-210",
         "role": "tester",
         "session": "ses_tester",
-        "ended": "daemon",
+        "ended": "queued",
         "bootStarts": false
       },
       {
@@ -108,7 +108,7 @@
         "session": "ses_planner",
         "ended": "working",
         "bootStarts": false,
-        "detail": "not stored suspended by operator within 20s: it stands working"
+        "detail": "not stopped by the release within 20s: it stands working"
       }
     ]
   }

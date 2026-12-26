@@ -2,7 +2,10 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -10,6 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -29,12 +34,56 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 	candidates := make([]intake.DispatchIssue, 0, len(listed))
 	summaries := make([]dispatch.IssueSummary, 0, len(listed))
 	var retained []intake.DispatchIssue
-	bindings := make(map[string]admit.ChildAdmissionBinding)
+	keys := make(map[string]struct{})
+	for key, issue := range records {
+		if issue.Project == w.dispatchProject && !record.OutOfWorkflow(issue.Status) &&
+			(issue.Status == "todo" || issue.Phase == phase.Admitted) {
+			keys[key] = struct{}{}
+		}
+	}
 	for _, summary := range listed {
+		if issue := records[summary.Key]; issue != nil && issue.Project == w.dispatchProject && !record.OutOfWorkflow(issue.Status) {
+			keys[summary.Key] = struct{}{}
+		}
 		fact := intake.ListedIssue(summary)
 		if !fact.AdmissionBound() {
 			continue
 		}
+		if recorded := records[fact.Key]; fact.Parent == "" && recorded != nil {
+			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
+			recoverClose := recorded.VerifiedClosedRoot()
+			if !recoverClose && recorded.TaskRootNeedsHistory(fact.Seq) {
+				closed, err := intake.ReadUnobservedTaskClose(ctx, w.dispatch.EventsPage, fact.Key, recorded.LastDispatchSeq, fact.Seq)
+				if errors.Is(err, intake.ErrTaskRootMembershipChanged) {
+					continue
+				}
+				if err != nil {
+					w.log.Warn("could not verify the status history of the root before admitting it", "issue", fact.Key, "error", err)
+					w.taskIssues.deferRead(hint)
+					continue
+				}
+				recoverClose = closed.Event != 0
+				if !recoverClose {
+					current, err := w.taskRootIssueAt(ctx, fact.Key, w.dispatchProject, fact.Status, fact.Seq)
+					if err != nil {
+						w.log.Warn("could not confirm root membership before admitting it", "issue", fact.Key, "error", err)
+						w.taskIssues.deferRead(hint)
+						continue
+					}
+					if current.Parent != nil || !current.HandedOver {
+						continue
+					}
+					fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq}
+				}
+			}
+			if recoverClose {
+				if !w.taskIssues.offer(ctx, hint, w.taskIssues.retryAfter(w.life, hint)) && ctx.Err() == nil {
+					w.taskIssues.deferRead(hint)
+				}
+				continue
+			}
+		}
+		keys[summary.Key] = struct{}{}
 		prepared, err := w.prepareListed(ctx, records, ancestry, fact, boot)
 		if err != nil {
 			return fmt.Errorf("prepare admission of %s: %w", summary.Key, err)
@@ -44,12 +93,9 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			retained = append(retained, prepared)
 			continue
 		}
-		if !prepared.HandedOver {
-			bindings[prepared.Key] = w.readChildAdmissionBinding(ctx, prepared.Key)
-		}
 		candidates = append(candidates, prepared)
 	}
-	ctx = admit.WithChildAdmissionBindings(ctx, bindings)
+	ctx = w.admission.ReadTaskAdmission(ctx, slices.Sorted(maps.Keys(keys)))
 	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, summaries); err != nil {
 			return err
@@ -66,23 +112,16 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 	})
 }
 
-func (w *workflowRuntime) readChildAdmissionBinding(ctx context.Context, issue string) admit.ChildAdmissionBinding {
-	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, issue)
+func (w *workflowRuntime) taskRootIssueAt(ctx context.Context, key, project, status string, revision int64) (dispatch.Issue, error) {
+	issue, err := w.dispatch.IssueRow(ctx, key)
 	if err != nil {
-		if !dispatch.Missing(err) && ctx.Err() == nil {
-			w.log.Warn("could not read the child's parent task for admission", "issue", issue, "error", err)
-			w.readAdmittedTask(issue)
-		}
-		return admit.ChildAdmissionBinding{}
+		return dispatch.Issue{}, err
 	}
-	if snapshot.Issue != issue || snapshot.Project != w.dispatchProject || !snapshot.Open || snapshot.Status != "todo" {
-		return admit.ChildAdmissionBinding{}
+	if issue.Key != key || issue.Project != project || issue.LastSeq != revision || issue.Status != status {
+		return dispatch.Issue{}, fmt.Errorf("Dispatch issue %s in %s at revision %d with status %s does not match %s in %s at revision %d with status %s",
+			issue.Key, issue.Project, issue.LastSeq, issue.Status, key, project, revision, status)
 	}
-	binding := admit.ChildAdmissionBinding{Revision: snapshot.Revision}
-	if snapshot.Parent != nil && snapshot.Parent.TaskKey != "" {
-		binding.Parent = snapshot.Parent.Issue
-	}
-	return binding
+	return issue, nil
 }
 
 func (w *workflowRuntime) readAdmittedTask(issue string) {

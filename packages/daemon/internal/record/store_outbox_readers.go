@@ -94,7 +94,7 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 
 func outboxDueArgs(now time.Time, own ...any) []any {
 	return append([]any{now, string(OutboxKindDispatchStatus), string(OutboxKindSupervise),
-		lifecycleKindNames, string(OutboxKindIssueRelease), stateKindNames}, own...)
+		lifecycleKindNames, stateKindNames}, own...)
 }
 
 func kindNames(kinds []OutboxKind) []string {
@@ -171,6 +171,14 @@ func (s *Postgres) OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, ki
 		return false, fmt.Errorf("read whether a %s row of %s is still queued: %w", kind, issue, err)
 	}
 	return queued, nil
+}
+
+// HeldRefreshPending reports whether the issue's architect still owes the refresh notice.
+func (s *Postgres) HeldRefreshPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	var pending bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1
+		and kind = $2 and payload->>'kind' = $3)`, issue, string(OutboxKindNotice), string(RefreshHeldNotice)).Scan(&pending)
+	return pending, err
 }
 
 func (s *Postgres) PullRequestBranchReadPending(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
@@ -526,7 +534,7 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	var stateSeq, stateTx *int64
 	var stateAt *time.Time
 	if err := row.Scan(append([]any{&out.ID, &kind, &out.Issue, &payload, &out.Attempts, &out.NextAt, &out.LastError,
-		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &stateSeq, &stateAt, &stateTx, &first, &out.WriteMark}, extra...)...); err != nil {
+		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &stateSeq, &stateAt, &stateTx, &first}, extra...)...); err != nil {
 		return OutboxRow{}, err
 	}
 	out.Kind = OutboxKind(kind)

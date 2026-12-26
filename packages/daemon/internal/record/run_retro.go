@@ -122,10 +122,28 @@ func (s *Postgres) MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, 
 	if !besideMerge {
 		query = `insert into run_retros (issue, generation, tree, started_at, retro_beside_merge, task_attestations)
 		values ($1, $2, $3, $4, $5, false)` + conflict
+	} else {
+		carried := `with carried as (select bool_or(carried_task_attestations) as attests from issue_plans
+			where issue = $1 and generation = $2)
+		insert into run_retros (issue, generation, tree, started_at, retro_beside_merge, task_attestations)
+		select $1::text, $2::bigint, $3::text, $4::timestamptz, $5::boolean, carried.attests from carried where carried.attests is not null` + conflict
+		if _, err := tx.Exec(ctx, carried, issue, int64(generation), tree, at, besideMerge); err != nil {
+			return fmt.Errorf("mark run %d of %s started with its carried rules: %w", generation, issue, err)
+		}
 	}
 	if _, err := tx.Exec(ctx, query, issue, int64(generation), tree, at, besideMerge); err != nil {
 		return fmt.Errorf("mark run %d of %s started: %w", generation, issue, err)
 	}
+	return nil
+}
+
+func (s *Postgres) CarryRunRules(ctx context.Context, tx pgx.Tx, issue string, from, to uint64) error {
+	if _, err := tx.Exec(ctx, `update issue_plans set carried_task_attestations = coalesce(
+		(select task_attestations from run_retros where issue = $1 and generation = $2), false)
+		where issue = $1 and generation = $3`, issue, int64(from), int64(to)); err != nil {
+		return fmt.Errorf("carry the rules of run %d of %s to its plan at generation %d: %w", from, issue, to, err)
+	}
+	noteRecordWrite(ctx)
 	return nil
 }
 

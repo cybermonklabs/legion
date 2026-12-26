@@ -342,6 +342,37 @@ func TestAMergersMergeReportOfAnAlreadyClosedIssueReadsNothingFromGitHub(t *test
 	mergeReportLeftTheRecord(t, h, merger, before, asked, 0)
 }
 
+func TestALinkedMergerWithoutACompletionRefusesSummaryWithoutAdvancingSibling(t *testing.T) {
+	t.Parallel()
+	const key, repo = "LEGION-234", "acme/widgets"
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	seedIssueAt(t, h, key, phase.Implementing)
+	seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskRunning})
+	merger := untaskedClaim(t, h, key, claim.RoleMerger)
+	records := record.NewStore()
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return records.ReplacePullRequestLinks(ctx, tx, key, []record.PullRequestLink{{Repo: repo, Number: 41}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	message := refused(t, h.complete(HandoffCompleteRequest{
+		GrantID: merger.grant(t), Summary: "Submitted linked pull request #41 for merging.",
+	}), http.StatusConflict, "HANDOFF_NO_RUN")
+	if !strings.Contains(message, "does not serve an imported launch") {
+		t.Fatalf("the refusal did not explain why the summary was not retained: %q", message)
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("the unbound report produced workflow facts: %+v", got)
+	}
+	if at := issuePhaseOf(t, h, key); at != phase.Implementing {
+		t.Fatalf("the linked report advanced the sibling issue to %s", at)
+	}
+	var reports int
+	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from task_workflow_import_reports where issue = $1`, key).Scan(&reports); err != nil || reports != 0 {
+		t.Fatalf("the refused report changed the staged reports: count %d, error %v", reports, err)
+	}
+}
+
 func TestAMergeReportUsesTheMergersOwnRunNotItsSibling(t *testing.T) {
 	t.Parallel()
 	h, _, _ := statusHarness(t)
@@ -568,7 +599,7 @@ func dropTheMergeTaskAtTheNextSend(t *testing.T, h *harness, merger liveClaim) {
 	if !ok {
 		t.Fatalf("no machine for %s", merger.token)
 	}
-	if err := machine.StartedBy(h.ctx, machine.Claim().LastStartRow+1, nil, nil); err != nil {
+	if err := machine.StartedBy(h.ctx, machine.Claim().LastStartRow+1, nil); err != nil {
 		t.Fatalf("run a start against %s: %v", merger.token, err)
 	}
 	settled(h, merger.token)

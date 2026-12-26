@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -122,6 +123,12 @@ var itemRowLockTable = []itemRowLockCase{
 		file:     "internal/dispatch/api/messages.go",
 		function: "createStoredMessage",
 		ready:    readyIssueMessage,
+	},
+	{
+		name:     "the task workflow notice",
+		file:     "internal/dispatch/api/task_dependent_notices.go",
+		function: "appendTaskNoticeMessages",
+		ready:    readyTaskWorkflowNotice,
 	},
 	{
 		name:     "the issue message edit route",
@@ -633,6 +640,35 @@ func readyIssueMessage(t *testing.T) lockedItemWrite {
 				t.Fatalf("the message's stored body = %q, want %q", stored, body)
 			}
 		})
+}
+
+func readyTaskWorkflowNotice(t *testing.T) lockedItemWrite {
+	t.Helper()
+	fixture := newItemRowFixture(t, testServerOptions{}, "Task workflow notice", "A spec.\n")
+	database, pid := oneConnectionStore(t, fixture.deps)
+	const body = "The task notice the held lock delays."
+	var appended []model.Event
+	var err error
+	return lockedItemWrite{
+		database: fixture.database,
+		owner:    store.IssueOwner(fixture.issueKey),
+		pid:      pid,
+		writes:   "the issue's task notice message",
+		call: func() string {
+			appended, err = writeTaskNoticeBatch(t.Context(), database, fixture.deps.Events, &fixture.issueKey,
+				graphstore.LatestEvent, []taskNoticeMessage{{session: "s1", body: body}})
+			return fmt.Sprint(err)
+		},
+		wrote: func(t *testing.T) {
+			if err != nil || len(appended) != 1 {
+				t.Fatalf("write the notice once the owner lock was released: %d events, %v", len(appended), err)
+			}
+			payload := appended[0].Payload.(model.MessageEventPayload)
+			if got := fixture.messageBody(t, payload.ID); got != body {
+				t.Fatalf("the task notice stored %q, want %q", got, body)
+			}
+		},
+	}
 }
 
 func readyMessageEdit(t *testing.T) lockedItemWrite {

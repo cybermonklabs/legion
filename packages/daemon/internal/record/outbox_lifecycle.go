@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
@@ -115,23 +116,9 @@ type IssueWorkspaceCheck struct {
 	Launcher       bool         `json:"launcher,omitempty"`
 	Close          bool         `json:"close,omitempty"`
 	PodUID         string       `json:"podUid,omitempty"`
-	AllHeads       bool         `json:"allHeads,omitempty"`
 }
-
-func (c IssueWorkspaceCheck) LeftPodClose() bool { return len(c.CloseRoles) > 0 || c.Close }
 
 func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundle }
-
-type IssueRelease struct {
-	Tree           string `json:"tree"`
-	Generation     uint64 `json:"generation"`
-	TreeGeneration uint64 `json:"treeGeneration"`
-	PodUID         string `json:"podUid,omitempty"`
-	ReadScope      string `json:"readScope,omitempty"`
-	ReadConfirmed  bool   `json:"readConfirmed,omitempty"`
-}
-
-func (IssueRelease) OutboxKind() OutboxKind { return OutboxKindIssueRelease }
 
 type WorkspaceRemove struct {
 	Linger uint64 `json:"linger"`

@@ -14,13 +14,14 @@ import (
 )
 
 type TaskWorkflowImport struct {
-	ID         string                `json:"import_id" required:"true"`
-	Plan       TaskImportPlan        `json:"plan"`
-	Attempts   []TaskImportAttempt   `json:"attempts" required:"true"`
-	Stopped    []string              `json:"stopped_tasks,omitempty"`
-	PersonWait *TaskImportPersonWait `json:"person_wait,omitempty"`
-	Waits      []TaskImportWait      `json:"waits,omitempty"`
-	Notices    []WorkflowNotice      `json:"notices,omitempty"`
+	ID                     string                `json:"import_id" required:"true"`
+	Plan                   TaskImportPlan        `json:"plan"`
+	Attempts               []TaskImportAttempt   `json:"attempts" required:"true"`
+	Stopped                []string              `json:"stopped_tasks,omitempty"`
+	CompletedWithoutCommit []string              `json:"completed_without_commit,omitempty"`
+	PersonWait             *TaskImportPersonWait `json:"person_wait,omitempty"`
+	Waits                  []TaskImportWait      `json:"waits,omitempty"`
+	Notices                []WorkflowNotice      `json:"notices,omitempty"`
 }
 
 type TaskImportPlan struct {
@@ -123,11 +124,28 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 			return answer, false, err
 		}
 	}
+	completed := make(map[string]bool, len(input.CompletedWithoutCommit))
+	for _, id := range input.CompletedWithoutCommit {
+		task, found := bySlug[id]
+		if !found || completed[id] || task.ChildIssue != "" {
+			return answer, false, ErrTaskStale
+		}
+		closed, err := tx.Exec(ctx, `update workflow_task_slots set closed_at = $3
+			where issue_key = $1 and task_key = $2 and attempt is null and result_attempt is null
+				and closed_at is null and release_id is null and not cancelled`, w.Issue, task.TaskKey(), at)
+		if err != nil {
+			return answer, false, err
+		}
+		if closed.RowsAffected() != 1 {
+			return answer, false, ErrTaskStale
+		}
+		completed[id] = true
+	}
 	attempts := make(map[string]TaskImportAttempt, len(input.Attempts))
 	current := make(map[string]bool)
 	for _, attempt := range input.Attempts {
 		task, found := bySlug[attempt.Task]
-		if !found || attempt.ID == "" || attempt.TeamRun == "" || attempts[attempt.ID].ID != "" || attempt.Current && current[task.ID] {
+		if !found || completed[attempt.Task] || attempt.ID == "" || attempt.TeamRun == "" || attempts[attempt.ID].ID != "" || attempt.Current && current[task.ID] {
 			return answer, false, ErrTaskStale
 		}
 		attempts[attempt.ID] = attempt
@@ -205,7 +223,13 @@ func putImportedPlan(ctx context.Context, tx pgx.Tx, w *TaskWorkflow, input Task
 	}
 	tasks := make([]PlanTask, len(input.Tasks))
 	for i, task := range input.Tasks {
-		tasks[i] = PlanTask(task)
+		tasks[i] = PlanTask{
+			ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, Attesters: task.Attesters,
+			Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model, Attests: task.Attests,
+			Workspace: task.Workspace, Merges: task.Merges, Repository: task.Repository, PullRequest: task.PullRequest,
+			ChildIssue: task.ChildIssue, QualifiedNeeds: task.QualifiedNeeds, DependencyInputs: task.DependencyInputs,
+			FixesDefect: task.FixesDefect, Text: task.Text, Guidance: task.Guidance, RolePrompt: task.RolePrompt,
+		}
 	}
 	written, changed, err := PutPlan(ctx, tx, PlanWrite{
 		ID: input.ID, Issue: w.Issue, Group: input.PlanGroup, Generation: &input.Generation,

@@ -1,5 +1,8 @@
 {
   "properties": {
+    "architect_session": {
+      "type": "string"
+    },
     "capability": {
       "$ref": "#/components/schemas/TaskCapability"
     },
@@ -8,6 +11,9 @@
         "$ref": "#/components/schemas/TaskDependencyResult"
       },
       "type": "array"
+    },
+    "held_attempt": {
+      "type": "string"
     },
     "readiness_revision": {
       "format": "int64",

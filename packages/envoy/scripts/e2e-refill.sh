@@ -2,6 +2,11 @@
 # shellcheck disable=SC2317,SC2329,SC2119 # cleanup is trap-invoked; start_listener takes extra environment only when given one
 set -euo pipefail
 unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
+test_deadline_end="${LEGION_DEADLINE_END:-}"
+if [[ -z "$test_deadline_end" && -n "${TEST_TIMEOUT:-}" ]]; then
+  test_deadline_end=$(($(date +%s) + TEST_TIMEOUT))
+fi
+readonly test_deadline_end
 
 usage() {
   cat <<'EOF'
@@ -53,6 +58,10 @@ Options:
 
 Exit status: 0 every verdict PASS, 1 a FAIL, 4 an INVALID and no FAIL, 2 usage, 3 environment.
 Ports: E2E_REFILL_NATS_PORT (14232), E2E_REFILL_PORT (19030).
+Relay startup waits for its listening announcement until LEGION_DEADLINE_END (epoch
+seconds), else TEST_TIMEOUT seconds from script entry. The duration fallback excludes
+earlier harness setup and can be preempted by the enclosing test timeout. With neither
+input, startup waits for the announcement or child failure and can be cancelled.
 EOF
 }
 
@@ -402,7 +411,7 @@ wait_polls() {
   sleep_until_ms $((after / 1000000))
   deadline=$(($(date +%s%N) + 60000000000))
   for file in "$@"; do
-    until have="$(jq -R --argjson after "$after" 'fromjson? | select(.start > $after) | .start' "$file" 2>/dev/null | wc -l)" &&
+    until have="$(jq -R --argjson after "$after" 'fromjson? | objects | select(.start > $after) | .start' "$file" 2>/dev/null | wc -l)" &&
       ((have >= count)); do
       if (($(date +%s%N) >= deadline)); then
         say "ERR: ${file} holds ${have:-0} answers begun after ${after}, not ${count}, within 60 seconds"
@@ -490,11 +499,12 @@ start_readhold() {
   readhold_log="${run_dir}/readhold.jsonl"
   mkdir -p "$readhold_dir"
   : >"$readhold_log"
+  : >"${run_dir}/readhold.out"
   "$rig" readhold -listen "${nats_host}:0" -target "$nats_url" -control "$readhold_dir" \
     -log "$readhold_log" >"${run_dir}/readhold.out" &
   readhold_pid=$!
-  local deadline=$((SECONDS + 30)) address
-  while ((SECONDS < deadline)); do
+  local address
+  while [[ -z "$test_deadline_end" ]] || (($(date +%s) < test_deadline_end)); do
     if ! kill -0 "$readhold_pid" 2>/dev/null; then
       say "ERR: the relay ended before it listened"
       return 1
@@ -506,7 +516,7 @@ start_readhold() {
     fi
     sleep 0.05
   done
-  say "ERR: the relay did not listen within 30 seconds"
+  say "ERR: reread gave up at ${test_deadline_end} (epoch seconds) waiting for the relay's listening announcement"
   return 1
 }
 
@@ -524,7 +534,7 @@ arm_readhold() {
   printf '{"phase":"%s","bucket":"%s"}\n' "$name" "$kind" >"$arm"
   mv -f -- "$arm" "${readhold_dir}/arm"
   until tail -c "+$((offset + 1))" -- "$readhold_log" |
-    jq -e -R --arg phase "$name" 'fromjson? | select(.event == "armed" and .phase == $phase)' >/dev/null 2>&1; do
+    jq -e -R --arg phase "$name" 'fromjson? | objects | select(.event == "armed" and .phase == $phase)' >/dev/null 2>&1; do
     if ((SECONDS >= deadline)); then
       say "ERR: the relay logged no armed line for ${name} within 10 seconds"
       return 1

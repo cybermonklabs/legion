@@ -327,6 +327,8 @@ type PlanTask struct {
 	Text       string                 `json:"text,omitempty"`
 	Guidance   model.PlanTaskGuidance `json:"guidance"`
 	RolePrompt *string                `json:"role_prompt" nullable:"true"`
+
+	slotKey string
 }
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task and the place
@@ -359,6 +361,7 @@ type PlanDocument struct {
 // plan write names its generation, its source and its tasks, and an owner's plan its document; a
 // Document left zero states none, as a default plan's does. The project is set once, never
 // required.
+// CancelAll permits an explicitly empty tasks list after the selector validates the cancellations.
 type PlanWrite struct {
 	ID, Issue           string
 	Group               string
@@ -368,6 +371,7 @@ type PlanWrite struct {
 	Document            PlanDocument
 	TextEditBaseVersion *int
 	Tasks               []PlanTask
+	CancelAll           bool
 }
 
 // IssuePlan is one finished issue of a project as the read of the project answers it: its plan

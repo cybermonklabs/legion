@@ -12,12 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
-
-const MaxWaitAhead = 24 * time.Hour
 
 func StandingWait(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token) (record.Run, bool, error) {
 	run, found, err := records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
@@ -55,7 +53,7 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	if strings.TrimSpace(fact.WaitingOn) == "" {
 		return refused("WAIT_TEXT_REQUIRED", "waitingOn must say what you wait for")
 	}
-	if fact.WakeAt.Sub(fact.At) > MaxWaitAhead {
+	if fact.WakeAt.Sub(fact.At) > wait.MaxWaitAhead {
 		return refused("WAIT_TOO_FAR", "wakeAt must be at most 24 hours after the declaration")
 	}
 	run, found, err := e.store.Run(ctx, tx, fact.Run)
@@ -142,18 +140,6 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 		return intake.Result{}, err
 	}
 	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", fact.ID, run.Wait.WaitingOn)
-	if e.cfg.Pods != nil {
-		released, found, err := e.cfg.Pods.ReleasedClaimOfToken(ctx, tx, issue.Key, run.Claim)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		if found {
-			woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeWaitTime, text, fact.ID)
-			if err != nil || woken {
-				return intake.Result{}, err
-			}
-		}
-	}
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return intake.Result{}, err
@@ -188,19 +174,12 @@ func (r WaitReconciler) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
+	causes, err := r.Engine.store.WaitEndCauses(ctx, tx, r.Engine.cfg.Project, runs)
+	if err != nil {
+		return err
+	}
 	for _, run := range runs {
-		issue, err := r.Engine.store.Issue(ctx, tx, run.Ref.Issue())
-		if err != nil {
-			return err
-		}
-		cause := "issue no longer recorded"
-		if issue != nil {
-			cause, err = record.WaitEndCause(ctx, r.Engine.store, tx, *issue, run)
-			if err != nil {
-				return err
-			}
-		}
-		if cause != "" {
+		if cause := causes[run.Ref]; cause != "" {
 			if _, err := endRunWait(ctx, tx, r.Engine.store, run, cause, "fact settlement", r.Engine.now()); err != nil {
 				return err
 			}

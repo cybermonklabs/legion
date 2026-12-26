@@ -498,7 +498,7 @@ func (r *localRuntime) StopTaskScope(ctx context.Context, loc runtime.Locator, g
 	return nil
 }
 
-func (r *localRuntime) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *localRuntime) Stop(ctx context.Context, loc runtime.Locator) error {
 	return r.stop(ctx, loc)
 }
 

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -124,6 +125,7 @@ type composedOutside struct {
 	clients          map[*personHandoverRig]*http.Client
 	architectClients map[string]*http.Client
 	streams          map[*personHandoverRig]*built
+	workerRuntimes   map[*personHandoverRig]*composedWorkerRuntime
 	broker           *ciphertest.Rig
 	sourceAccess     *composedSourceApp
 	pullObservations *sync.Map
@@ -148,6 +150,7 @@ func newComposedOutside(t *testing.T, name string) *composedOutside {
 	otherGit := githubtest.GitRepository(t, "example-org", "contributor", "main")
 	sourceAccess := &composedSourceApp{}
 	pullObservations := &sync.Map{}
+	readPermissions := map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read"}
 	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		if status := int(sourceAccess.repositoryStatus.Load()); status != 0 && req.Method == http.MethodGet && req.URL.Path == "/repos/"+composedSourceRepo {
 			token := req.Header.Get("Authorization")
@@ -188,10 +191,25 @@ func newComposedOutside(t *testing.T, name string) *composedOutside {
 			_, _ = io.WriteString(w, `[]`)
 		case req.Method == http.MethodGet && req.URL.Path == "/app/installations":
 			_, _ = io.WriteString(w, `[{"id":1,"account":{"login":"example-org"}}]`)
-		case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/installation"):
-			_, _ = io.WriteString(w, `{"id":1,"account":{"login":"example-org"}}`)
+		case req.Method == http.MethodGet && (req.URL.Path == "/app/installations/1" || strings.HasSuffix(req.URL.Path, "/installation")):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": 1, "account": map[string]string{"login": "example-org"}, "permissions": readPermissions,
+			})
 		case req.Method == http.MethodPost && req.URL.Path == "/app/installations/1/access_tokens":
-			mintedToken(w, "composed-workflow-app-token", nil)
+			w.WriteHeader(http.StatusCreated)
+			mintedToken(w, "composed-workflow-app-token", readPermissions)
+		case req.Method == http.MethodGet && (req.URL.Path == "/repos/"+composedSourceRepo+"/actions/workflows" ||
+			req.URL.Path == "/repos/example-org/contributor/actions/workflows"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"total_count":0,"workflows":[]}`)
+		case req.Method == http.MethodGet && slices.Contains([]string{
+			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results.yaml/runs",
+			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results-push.yaml/runs",
+			"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results.yaml/runs",
+			"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results-push.yaml/runs",
+		}, req.URL.Path):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"total_count":0,"workflow_runs":[]}`)
 		case req.Method == http.MethodGet && (strings.Contains(req.URL.Path, "/contents/.legion/roles") || strings.HasSuffix(req.URL.Path, "/protection/required_status_checks")):
 			rigGitHub(w, req)
 		case req.Method == http.MethodPost && req.URL.Path == "/graphql":
@@ -212,6 +230,8 @@ func newComposedOutside(t *testing.T, name string) *composedOutside {
 			"DISPATCH_AGENT_SECRETS_URL=" + broker.URL,
 			"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + brokerRig.file("dispatch-token", broker.UIToken),
 			"DISPATCH_PROOF_ORIGINS=" + front.URL,
+			"DISPATCH_TEST_HOOKS=1",
+			"DISPATCH_TEST_CREATE_STAGED=1",
 			"ENVOY_URL=" + listener.URL,
 		},
 	})
@@ -231,6 +251,7 @@ func newComposedOutside(t *testing.T, name string) *composedOutside {
 		t: t, name: name, board: board, proxy: proxy, home: home, other: other, gitHome: homeGit, gitOther: otherGit,
 		clients: map[*personHandoverRig]*http.Client{}, streams: map[*personHandoverRig]*built{}, broker: broker, origin: front.URL,
 		sourceAccess:     sourceAccess,
+		workerRuntimes:   map[*personHandoverRig]*composedWorkerRuntime{},
 		pullObservations: pullObservations, architectClients: map[string]*http.Client{},
 	}
 	for r, account := range map[*personHandoverRig]string{
@@ -250,13 +271,16 @@ func newComposedOutside(t *testing.T, name string) *composedOutside {
 		}
 		f.clients[r] = &http.Client{Transport: transport, Timeout: 30 * time.Second}
 		f.streams[r] = &built{}
+		r.bootRuntime = fake.NewRuntime()
+		workers := newComposedWorkerRuntime(r.bootRuntime)
+		f.workerRuntimes[r] = workers
 		r.tune = func(o *overrides) {
 			o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roles appauth.RoleApps,
 				repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store,
 				cached func() []ghrepo.Repository, proactive func() bool) (runtime.Runtime, error) {
-				rt, err := fakeRuntime(r.rt, f.streams[r]).runtime(ctx, listener, address, apps, roles, repository, st, cached, proactive)
+				rt, err := fakeRuntime(workers, f.streams[r]).runtime(ctx, listener, address, apps, roles, repository, st, cached, proactive)
 				if err == nil && r == home && f.launchFailure != nil {
-					return composedFailureRuntime{Runtime: r.rt, failure: f.launchFailure}, nil
+					return composedFailureRuntime{composedWorkerRuntime: workers, failure: f.launchFailure}, nil
 				}
 				return rt, err
 			}
@@ -362,7 +386,7 @@ func (f *composedOutside) call(label, method, path string, input any, want int) 
 	return f.callWith(f.clients[f.home], label, method, path, input, want)
 }
 
-func (f *composedOutside) callWith(client *http.Client, label, method, path string, input any, want int) []byte {
+func (f *composedOutside) callWith(client *http.Client, label, method, path string, input any, want ...int) []byte {
 	f.t.Helper()
 	var body io.Reader
 	if input != nil {
@@ -391,8 +415,8 @@ func (f *composedOutside) callWith(client *http.Client, label, method, path stri
 		evidence["body"] = json.RawMessage(answer)
 	}
 	composedCapture(f.t, f.name+"-"+label+".json", evidence, f.origin, "http://dispatch.example", f.board.base, "http://dispatch.example")
-	if response.StatusCode != want {
-		f.t.Fatalf("%s %s %s: HTTP %d %s, want %d", label, method, path, response.StatusCode, answer, want)
+	if !slices.Contains(want, response.StatusCode) {
+		f.t.Fatalf("%s %s %s: HTTP %d %s, want one of %v", label, method, path, response.StatusCode, answer, want)
 	}
 	return answer
 }
@@ -412,8 +436,9 @@ type composedOutsideSlot struct {
 }
 
 type composedOutsideWorkflow struct {
-	Issue    string               `json:"issue"`
-	PlanTask *composedOutsideSlot `json:"plan_task"`
+	Issue    string                 `json:"issue"`
+	PlanTask *composedOutsideSlot   `json:"plan_task"`
+	Asks     []dispatch.WorkflowAsk `json:"asks"`
 	Plan     *struct {
 		ID      string                      `json:"id"`
 		Version int                         `json:"version"`

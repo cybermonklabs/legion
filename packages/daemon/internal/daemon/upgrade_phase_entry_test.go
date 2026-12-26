@@ -115,7 +115,6 @@ type upgradeShape struct {
 	claimed       bool
 	serving       string
 	state         supervise.ClaimState
-	suspendedBy   supervise.SuspendSource
 	session       string
 	delivery      string
 	owedTask      string
@@ -142,10 +141,8 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 			wantGiven: 1},
 		{key: "UPGRADE-803", title: "the claim never given it", assignment: "a-803-entered-again",
 			claimed: true, serving: "a-803-handed-out", state: supervise.StateReady, session: "ses-803"},
-		{key: "UPGRADE-804", title: "the claim an operator suspended", assignment: "a-804",
-			claimed: true, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByOperator, session: "ses-804"},
-		{key: "UPGRADE-805", title: "the claim an idle release suspended", assignment: "a-805",
-			claimed: true, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased, session: "ses-805"},
+		{key: "UPGRADE-805", title: "the claim whose session ended", assignment: "a-805",
+			claimed: true, state: supervise.StateQueued, session: "ses-805"},
 		{key: "UPGRADE-806", title: "the role with no claim row", assignment: "a-806"},
 		{key: "UPGRADE-807", title: "the role whose start was still owed", assignment: "a-807",
 			claimed: true, state: supervise.StateReady, session: "ses-807",
@@ -215,10 +212,10 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 		if shape.claimed {
 			if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, capability_hash,
-				serving_generation, serving_assignment, suspended_by)
-				values ($1, $2, $3, $4, 'tester', 1, $5, '', $6, 0, 0, 0, 0, $7, 1, $8, $9)`,
+				serving_generation, serving_assignment)
+				values ($1, $2, $3, $4, 'tester', 1, $5, '', $6, 0, 0, 0, 0, $7, 1, $8)`,
 				string(tokens[shape.key]), project, root.Key, shape.key, shape.session, string(shape.state),
-				[]byte("capability-"+shape.key), shape.serving, string(shape.suspendedBy)); err != nil {
+				[]byte("capability-"+shape.key), shape.serving); err != nil {
 				t.Fatalf("record the claim of %s: %v", shape.key, err)
 			}
 		}
@@ -369,11 +366,9 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	}
 
 	held := claimsByToken(t, st)
-	if c := held[tokens["UPGRADE-804"]]; !c.RuleHolds() {
-		t.Fatalf("the claim of UPGRADE-804 = state %q suspended by %q, want the operator's suspension preserved", c.State, c.SuspendedBy)
-	}
-	if c := held[tokens["UPGRADE-805"]]; !c.Released() || !c.RuleMayResume() {
-		t.Fatalf("the claim of UPGRADE-805 = state %q suspended by %q, want the resumable idle release preserved", c.State, c.SuspendedBy)
+	if c, found := held[tokens["UPGRADE-805"]]; !found || c.State != supervise.StateQueued ||
+		c.Session != "ses-805" || c.Locator != nil {
+		t.Fatalf("the claim of UPGRADE-805 = %+v (found %t), want queued, retaining ses-805, without a process", c, found)
 	}
 
 	upgradeOwedStartGivesItsEntry(t, st, issues["UPGRADE-807"], held[tokens["UPGRADE-807"]], owedRows["UPGRADE-807"], false)
@@ -383,9 +378,7 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	upgradeOwedStartGivesItsEntry(t, st, issues["UPGRADE-810"], held[tokens["UPGRADE-810"]], owedRows["UPGRADE-810"], false)
 
 	removed := upgradeRecoveryReadsAnswer(t, pool, tokens["UPGRADE-802"], "UPGRADE-802")
-	if applied, err := st.Migrate(ctx); err != nil || applied != removed {
-		t.Fatalf("roll forward re-applied %d migrations, %v, want the %d that ran their way back", applied, err, removed)
-	}
+	upgradeRollForwardRetainsTheNewClaimEntry(t, st, w, root, removed)
 }
 
 func claimsByToken(t *testing.T, st *store.Store) map[claim.Token]supervise.Claim {
@@ -448,7 +441,7 @@ func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.I
 		PluginContract: 24,
 	}
 	t.Cleanup(sup.stop)
-	machine, _, err := createPinnedForTest(t, sup, ctx, held, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, held)
 	if err != nil {
 		t.Fatalf("supervise the claim the upgrade left on %s: %v", issue.Key, err)
 	}

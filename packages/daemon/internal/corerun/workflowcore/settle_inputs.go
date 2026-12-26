@@ -24,11 +24,7 @@ func newOpenRunReads() openRunReads {
 	return openRunReads{lines: map[uint64][]line{}, retros: map[record.TaskRetroKey]bool{}}
 }
 
-func (c Core) openRuns(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.OpenRun, error) {
-	rows, err := c.store.OpenRuns(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return nil, err
-	}
+func (c Core) openRuns(ctx context.Context, tx pgx.Tx, issue record.Issue, rows []record.Run) ([]workflow.OpenRun, error) {
 	reads := newOpenRunReads()
 	var open []workflow.OpenRun
 	for _, row := range rows {

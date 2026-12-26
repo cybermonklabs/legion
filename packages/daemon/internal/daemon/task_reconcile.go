@@ -11,7 +11,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
@@ -20,13 +22,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type taskHintRead struct {
-	hint     intake.IssueHint
-	complete []func(error)
+	hint            intake.IssueHint
+	discoverOutside bool
+	complete        []func(error)
 }
 
 type pendingTaskIssue struct {
@@ -35,22 +39,23 @@ type pendingTaskIssue struct {
 }
 
 type taskIssueQueue struct {
-	engine      *engine.Engine
-	work        *workflowRuntime
-	client      dispatch.TaskIssueClient
-	apply       func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error
-	prepare     func(context.Context, string) error
-	ready       <-chan struct{}
-	life        context.Context
-	retained    func(context.Context, string) ([]string, error)
-	mu          sync.Mutex
-	issues      map[string]*pendingTaskIssue
-	outside     taskIssueLinks
-	teamSources taskIssueLinks
-	room        chan struct{}
-	roster      chan struct{}
-	retryRoster bool
-	retryReads  map[string]int64
+	engine            *engine.Engine
+	work              *workflowRuntime
+	client            dispatch.TaskIssueClient
+	apply             func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error
+	prepare           func(context.Context, string) error
+	lifecycleHandlers []intake.Handler
+	ready             <-chan struct{}
+	life              context.Context
+	retained          func(context.Context, string) ([]string, error)
+	mu                sync.Mutex
+	issues            map[string]*pendingTaskIssue
+	outside           taskIssueLinks
+	teamSources       taskIssueLinks
+	room              chan struct{}
+	roster            chan struct{}
+	retryRoster       bool
+	retryReads        map[string]int64
 }
 
 func newTaskIssueQueue(w *workflowRuntime, client dispatch.TaskIssueClient, apply func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error) (*taskIssueQueue, error) {
@@ -71,7 +76,9 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 	if pending == nil {
 		pending = &pendingTaskIssue{}
 	}
+	discoverOutside := hint.Kind == report.TaskDependencyChangedEvent && claim.KeyOfProject(q.work.dispatchProject, hint.Issue)
 	if hint.Reload && pending.reload != nil {
+		pending.reload.discoverOutside = pending.reload.discoverOutside || discoverOutside
 		if hint.Revision > pending.reload.hint.Revision {
 			pending.reload.hint = hint
 		}
@@ -85,7 +92,7 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 		q.mu.Unlock()
 		return false
 	}
-	item := &taskHintRead{hint: hint}
+	item := &taskHintRead{hint: hint, discoverOutside: discoverOutside}
 	if complete != nil {
 		item.complete = append(item.complete, complete)
 	}
@@ -96,9 +103,14 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 			if pending.reload == item {
 				pending.reload = nil
 			}
-			current := item.hint
+			current, discoverOutside := item.hint, item.discoverOutside
 			q.mu.Unlock()
-			return q.reconcile(pg.ForConcurrentWorker(ctx), current)
+			ctx = pg.ForConcurrentWorker(ctx)
+			err := q.reconcile(ctx, current)
+			if discoverOutside && ctx.Err() == nil {
+				err = errors.Join(err, q.discoverOutsideGrants(ctx, current.Issue))
+			}
+			return err
 		},
 	}
 	accepted, err := q.engine.Offer(ctx, task, func(_ engine.Done, err error) {
@@ -158,8 +170,27 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	if snapshot.Revision < hint.Revision {
 		return fmt.Errorf("workflow of %s is at revision %d, need at least %d", hint.Issue, snapshot.Revision, hint.Revision)
 	}
-	if snapshot.Project == q.work.dispatchProject && hint.Lifecycle {
-		if err := q.applyLifecycle(ctx, snapshot, hint); err != nil {
+	var resumed bool
+	if snapshot.Project == q.work.dispatchProject {
+		switch {
+		case hint.Kind == "artifact.approved" && snapshot.Open && snapshot.Plan != nil:
+			err = q.noticeVerificationBranchEntries(ctx, snapshot, hint)
+		case snapshot.Parent == nil && (hint.Kind == "result.retracted" || snapshot.Status == record.DoneStatus &&
+			(hint.Kind == "issue.closed" || hint.Kind == "result.recorded")):
+			err = q.applyTaskCloseObservation(ctx, hint, snapshot.Revision)
+		case hint.Lifecycle:
+			resumed, err = q.applyLifecycle(ctx, snapshot, hint)
+		case hint.Reload && snapshot.Open && snapshot.Status == "todo" && snapshot.Parent == nil && snapshot.Labeled:
+			var history *intake.TaskRootHistoryRead
+			history, resumed, err = q.recoverTaskRootReopen(ctx, snapshot)
+			if errors.Is(err, errTaskRootAdmissionMoved) {
+				return nil
+			}
+			if history != nil {
+				q.work.wakeIssueReconcile(snapshot.Issue)
+			}
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -181,7 +212,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			return err
 		}
 	}
-	if snapshot.Project == q.work.dispatchProject && !hint.Reload {
+	if snapshot.Project == q.work.dispatchProject && !hint.Reload && !resumed {
 		for _, source := range q.outsideOfTeam(snapshot.Issue) {
 			q.wakeOutsideIssue(source)
 		}
@@ -218,13 +249,14 @@ func (q *taskIssueQueue) wakeOutsideIssue(issue string) {
 
 func (q *taskIssueQueue) rememberOutsideTeams(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (bool, error) {
 	teams := make(map[string]struct{})
-	for _, slot := range taskSlots(snapshot) {
-		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
-		if found && outsideAttemptMatches(q.work.dispatchProject, snapshot.Issue, slot, attempt) {
-			teams[attempt.TeamIssue] = struct{}{}
-		}
+	grants := outsideTaskGrantsIn(q.work.dispatchProject, snapshot)
+	for _, grant := range grants {
+		teams[grant.Team] = struct{}{}
 	}
 	if q.work.bootStore != nil && (len(teams) != 0 || q.tracksOutsideIssue(snapshot.Issue)) {
+		if err := q.work.bootStore.RememberOutsideTaskGrants(ctx, grants); err != nil {
+			return false, err
+		}
 		pending, err := store.OutstandingOutsideTasks(ctx, q.work.pool, q.work.dispatchProject, snapshot.Issue)
 		if err != nil {
 			return false, err
@@ -234,9 +266,34 @@ func (q *taskIssueQueue) rememberOutsideTeams(ctx context.Context, snapshot disp
 		}
 	}
 	q.mu.Lock()
+	var released []string
+	for team := range q.outside[snapshot.Issue] {
+		if _, held := teams[team]; !held {
+			released = append(released, team)
+		}
+	}
 	replaceTaskIssueLinks(q.outside, q.teamSources, snapshot.Issue, teams)
 	q.mu.Unlock()
+	for _, team := range released {
+		q.wakeOutsideIssue(team)
+	}
 	return len(teams) != 0, nil
+}
+
+func outsideTaskGrantOf(source string, attempt dispatch.WorkflowAttempt) store.OutsideTaskGrant {
+	return store.OutsideTaskGrant{Issue: source, Task: attempt.TaskKey, Attempt: attempt.ID,
+		Team: attempt.TeamIssue, TeamRun: attempt.TeamRun}
+}
+
+func outsideTaskGrantsIn(project string, snapshot dispatch.WorkflowSnapshot) []store.OutsideTaskGrant {
+	var grants []store.OutsideTaskGrant
+	for _, slot := range taskSlots(snapshot) {
+		if attempt, found := taskAttemptOf(snapshot, slot.Attempt); found &&
+			outsideAttemptMatches(project, snapshot.Issue, slot, attempt) {
+			grants = append(grants, outsideTaskGrantOf(snapshot.Issue, attempt))
+		}
+	}
+	return grants
 }
 
 func outsideSourceSnapshot(project string, source dispatch.WorkflowSnapshot) dispatch.WorkflowSnapshot {
@@ -286,7 +343,7 @@ func taskSlots(snapshot dispatch.WorkflowSnapshot) []dispatch.WorkflowTaskSlot {
 func outsideAttemptMatches(project, source string, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) bool {
 	return attempt.TeamProject == project && attempt.TeamIssue != source && claim.IsIssueKey(attempt.TeamIssue) &&
 		claim.KeyOfProject(project, attempt.TeamIssue) && attempt.TeamRun != "" && attempt.TeamRun == slot.TeamRun &&
-		attempt.TaskKey == slot.Key && attempt.Task == slot.ID &&
+		slot.Key != "" && attempt.TaskKey == slot.Key &&
 		(attempt.Current || slot.Cancelled || slot.ClosedAt != nil && slot.ReleaseID != "")
 }
 
@@ -361,33 +418,289 @@ func (q *taskIssueQueue) outsideOfTeam(team string) []string {
 	return sources
 }
 
-func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
-	change, err := intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
+func (q *taskIssueQueue) applyTaskCloseObservation(ctx context.Context, hint intake.IssueHint, through int64) error {
+	fact, err := intake.ReadTaskIssueFact(ctx, q.work.dispatch.IssueEvent, hint)
+	if err != nil || fact == nil {
+		return err
+	}
+	switch f := fact.(type) {
+	case intake.DispatchIssue:
+		return q.applyTaskCloseFact(ctx, hint.Event, f)
+	case intake.DispatchResultChanged:
+		if f.Retracted {
+			return q.applyTaskCloseFact(ctx, hint.Event, f)
+		}
+		if f.Verdict != "fail" {
+			return nil
+		}
+		if err := q.catchUpTaskClosedPeriod(ctx, hint.Issue, hint.Revision-1); err != nil {
+			return err
+		}
+		retracted, err := intake.ReadTaskResultRetraction(ctx, q.work.dispatch.EventsPage, f, through)
+		if err != nil {
+			return err
+		}
+		if retracted.Event != 0 {
+			return q.applyTaskCloseFactFrom(ctx, "dispatch-closed-check-recovery", retracted.Event, retracted.Fact)
+		}
+		return q.applyTaskCloseFact(ctx, hint.Event, f)
+	}
+	return nil
+}
+
+func (q *taskIssueQueue) catchUpTaskClosedPeriod(ctx context.Context, key string, through int64) error {
+	issue, err := store.ReadOnly(ctx, q.work.pool, "read issue before its closed period", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+		return q.work.records.Issue(ctx, tx, key)
+	})
+	if err != nil || issue == nil || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return err
+	}
+	closed := issue.Status == record.DoneStatus && issue.ClosedOnChecksAt != nil
+	after := issue.LastDispatchSeq
+	if issue.Status == record.DoneStatus && !closed {
+		after = max(0, after-1)
+	}
+	facts, err := intake.ReadTaskClosedPeriod(ctx, q.work.dispatch.EventsPage, key, after, through, closed)
 	if err != nil {
 		return err
 	}
+	for _, observed := range facts {
+		if err := q.applyTaskCloseFact(ctx, observed.Event, observed.Fact); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (q *taskIssueQueue) applyTaskCloseFact(ctx context.Context, id int64, fact intake.Fact) error {
+	return q.applyTaskCloseFactFrom(ctx, "dispatch", id, fact)
+}
+
+func (q *taskIssueQueue) applyTaskCloseFactFrom(ctx context.Context, source string, id int64, fact intake.Fact) error {
+	handlers := q.lifecycleHandlers
+	if failed, ok := fact.(intake.DispatchResultChanged); ok {
+		handlers = []intake.Handler{taskLifecycleWrite(func(ctx context.Context, tx pgx.Tx) error {
+			return q.work.engine.KeepClosedCheckFailure(ctx, tx, failed)
+		})}
+	}
+	_, err := intake.ApplyFact(ctx, q.work.pool, source, intake.DispatchEventID(id), fact, handlers...)
+	return err
+}
+
+var errTaskRootAdmissionMoved = errors.New("the current issue is no longer a labeled root at todo")
+
+func (q *taskIssueQueue) recoverTaskRootReopen(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (*intake.TaskRootHistoryRead, bool, error) {
+	through := snapshot.Revision
+	issue, err := store.ReadOnly(ctx, q.work.pool, "read the root before recovering its reopen", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+		return record.NewStore().Issue(ctx, tx, snapshot.Issue)
+	})
+	if err != nil || issue == nil {
+		return nil, false, err
+	}
+	closeRevision, closedAt := issue.LastDispatchSeq, issue.ClosedOnChecksAt
+	var closed intake.TaskCloseObservation
+	if !issue.VerifiedClosedRoot() {
+		if !issue.TaskRootNeedsHistory(through) {
+			return nil, false, nil
+		}
+		closed, err = intake.ReadUnobservedTaskClose(ctx, q.work.dispatch.EventsPage, issue.Key, issue.LastDispatchSeq, through)
+		if errors.Is(err, intake.ErrTaskRootMembershipChanged) {
+			return nil, false, errTaskRootAdmissionMoved
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		if closed.Event == 0 {
+			if err := q.checkTaskRootAdmission(ctx, snapshot); err != nil {
+				return nil, false, err
+			}
+			return &intake.TaskRootHistoryRead{After: issue.LastDispatchSeq, Through: through}, false, nil
+		}
+		fact := closed.Fact.(intake.DispatchIssue)
+		closeRevision, closedAt = fact.Seq, fact.VerifiedCloseAt
+	}
+	recovered, err := intake.ReadTaskReopenRecovery(ctx, q.work.dispatch.EventsPage, issue.Key, closeRevision, through, *closedAt)
+	if errors.Is(err, intake.ErrTaskRootMembershipChanged) {
+		return nil, false, errTaskRootAdmissionMoved
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if err := q.checkTaskRootAdmission(ctx, snapshot); err != nil {
+		return nil, false, err
+	}
+	if err := q.applyRecoveredTaskClosedPeriod(ctx, closed, recovered); err != nil {
+		return nil, false, err
+	}
+	resumed, err := q.applyTaskLifecycle(ctx, snapshot, recovered.Hint, recovered.Change, recovered.Issue, true)
+	return nil, resumed, err
+}
+
+func (q *taskIssueQueue) checkTaskRootAdmission(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	if !snapshot.Open || !snapshot.Labeled || snapshot.Status != "todo" {
+		return errTaskRootAdmissionMoved
+	}
+	current, err := q.work.taskRootIssueAt(ctx, snapshot.Issue, snapshot.Project, snapshot.Status, snapshot.Revision)
+	if err != nil {
+		return err
+	}
+	if current.Parent != nil || !current.HandedOver {
+		return errTaskRootAdmissionMoved
+	}
+	return nil
+}
+
+func (q *taskIssueQueue) applyRecoveredTaskClosedPeriod(ctx context.Context, closed intake.TaskCloseObservation, recovered intake.TaskReopenRecovery) error {
+	if closed.Event != 0 {
+		if err := q.applyTaskCloseFact(ctx, closed.Event, closed.Fact); err != nil {
+			return err
+		}
+	}
+	proof := intake.WithTaskClosedPeriod(ctx, recovered)
+	for _, failed := range recovered.Failures {
+		if err := q.applyTaskCloseFactFrom(proof, "dispatch-closed-check-recovery", failed.Event, failed.Fact); err != nil {
+			return err
+		}
+	}
+	for _, retraction := range recovered.Retractions {
+		if err := q.applyTaskCloseFactFrom(proof, "dispatch-closed-check-recovery", retraction.Event, retraction.Fact); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (q *taskIssueQueue) recoverVerifiedCloseBeforeTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through int64) (*intake.TaskRootHistoryRead, error) {
+	issue, err := store.ReadOnly(ctx, q.work.pool, "read a root before its stop", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+		return q.work.records.Issue(ctx, tx, snapshot.Issue)
+	})
+	if err != nil || issue == nil || issue.VerifiedClosedRoot() || !issue.TaskRootNeedsHistory(through) {
+		return nil, err
+	}
+	closed, err := intake.ReadUnobservedTaskClose(ctx, q.work.dispatch.EventsPage, issue.Key, issue.LastDispatchSeq, through)
+	if errors.Is(err, intake.ErrTaskRootMembershipChanged) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	current, err := q.work.taskRootIssueAt(ctx, snapshot.Issue, snapshot.Project, snapshot.Status, snapshot.Revision)
+	if err != nil || current.Parent != nil {
+		return nil, err
+	}
+	if closed.Event == 0 {
+		return &intake.TaskRootHistoryRead{After: issue.LastDispatchSeq, Through: through}, nil
+	}
+	fact := closed.Fact.(intake.DispatchIssue)
+	recovered, err := intake.ReadTaskReopenProgress(ctx, q.work.dispatch.EventsPage, issue.Key, fact.Seq, through, *fact.VerifiedCloseAt)
+	if errors.Is(err, intake.ErrTaskRootMembershipChanged) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	current, err = q.work.taskRootIssueAt(ctx, snapshot.Issue, snapshot.Project, snapshot.Status, snapshot.Revision)
+	if err != nil || current.Parent != nil {
+		return nil, err
+	}
+	return nil, q.applyRecoveredTaskClosedPeriod(ctx, closed, recovered)
+}
+
+func taskLifecycleStops(snapshot dispatch.WorkflowSnapshot, change intake.TaskIssueLifecycle) bool {
+	return change.RemovedLabel && !snapshot.Labeled || change.Parked && (dispatch.Parked(snapshot.Status) || snapshot.Status == "triage")
+}
+
+func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) (bool, error) {
+	change, fact, err := intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
+	if err != nil {
+		return false, err
+	}
+	if snapshot.Open && snapshot.Parent == nil && taskLifecycleStops(snapshot, change) {
+		history, err := q.recoverVerifiedCloseBeforeTaskStop(ctx, snapshot, hint.Revision)
+		if err != nil {
+			return false, err
+		}
+		fact.TaskRootHistory = history
+	}
+	if change.Resumed && snapshot.Open && snapshot.Parent == nil && !dispatch.Parked(snapshot.Status) && snapshot.Status != "triage" {
+		history, resumed, err := q.recoverTaskRootReopen(ctx, snapshot)
+		if errors.Is(err, errTaskRootAdmissionMoved) {
+			return false, nil
+		}
+		if resumed || err != nil {
+			return resumed, err
+		}
+		if history != nil && history.Through != fact.Seq {
+			superseded, err := intake.TaskAdmissionSuperseded(ctx, q.work.dispatch.EventsPage, fact.Key, fact.Seq, history.Through)
+			if err != nil || superseded {
+				return false, err
+			}
+			history.Through = fact.Seq
+		}
+		fact.TaskRootHistory = history
+	}
+	return q.applyTaskLifecycle(ctx, snapshot, hint, change, fact, false)
+}
+
+func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, change intake.TaskIssueLifecycle, fact intake.DispatchIssue, recovered bool) (bool, error) {
 	parked := dispatch.Parked(snapshot.Status) || snapshot.Status == "triage"
-	stop := change.RemovedLabel && !snapshot.Labeled || change.Parked && parked
+	stop := taskLifecycleStops(snapshot, change)
 	resume := change.Resumed && !parked
 	if !snapshot.Open || !stop && !resume {
-		return nil
+		return false, nil
+	}
+	if resume && (change.Reopened || recovered) && snapshot.Parent == nil {
+		if !recovered {
+			if err := q.catchUpTaskClosedPeriod(ctx, hint.Issue, hint.Revision-1); err != nil {
+				return false, err
+			}
+		}
+		ctx = intake.WithTaskRootReopen(ctx, fact.Key, fact.Seq)
 	}
 	event := intake.DispatchEventID(hint.Event)
+	var err error
 	var targets []string
+	var stoppedSources map[string][]string
+	var resumedSources []string
 	if stop {
 		targets, err = q.lifecycleIssues(ctx, hint.Issue)
+		if err != nil {
+			return false, err
+		}
+		stoppedSources = make(map[string][]string, len(targets))
+		for _, target := range targets {
+			sources, err := q.outsideSourcesForTeam(ctx, target)
+			if err != nil {
+				return false, err
+			}
+			stoppedSources[target] = sources
+		}
 	} else {
-		err = q.requireStopRelease(ctx, snapshot, event)
+		resumedSources, err = q.requireStopRelease(ctx, snapshot, event)
+		if err != nil {
+			return false, err
+		}
 	}
-	if err != nil {
-		return err
+	if recovered {
+		if err := q.checkTaskRootAdmission(ctx, snapshot); err != nil {
+			return false, err
+		}
 	}
 	records := q.work.records
 	var changed []string
-	if err := store.Transact(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := records.MarkProcessed(ctx, tx, "dispatch", event)
-		if err != nil || !fresh {
+	write := taskLifecycleWrite(func(ctx context.Context, tx pgx.Tx) (err error) {
+		// Recovery takes admission before changing the issue or its Dispatch copy.
+		if err := store.LockAdmission(ctx, tx); err != nil {
 			return err
+		}
+		if recovered {
+			current, err := records.Issue(ctx, tx, hint.Issue)
+			if err != nil {
+				return err
+			}
+			if current == nil || !current.VerifiedClosedRoot() || current.LastDispatchSeq > snapshot.Revision {
+				return errTaskRootAdmissionMoved
+			}
 		}
 		if stop {
 			changed, err = records.MarkStopped(ctx, tx, targets, hint.Issue)
@@ -395,11 +708,22 @@ func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.W
 			changed, err = records.ResumeStopped(ctx, tx, hint.Issue)
 		}
 		return err
-	}); err != nil {
-		return err
+	})
+	// Apply the issue fact in the same transaction as its stop marker so
+	// the mirror and admission see the status even after a restart.
+	handlers := append([]intake.Handler{write}, q.lifecycleHandlers...)
+	if _, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", event, fact, handlers...); err != nil {
+		return false, err
 	}
 	for _, key := range changed {
-		for _, source := range q.outsideOfTeam(key) {
+		for _, source := range stoppedSources[key] {
+			q.trackOutsideIssue(source, key)
+		}
+		sources := resumedSources
+		if stop {
+			sources = q.outsideOfTeam(key)
+		}
+		for _, source := range sources {
 			q.wakeOutsideIssue(source)
 		}
 		if key == hint.Issue {
@@ -407,10 +731,69 @@ func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.W
 		}
 		q.wakeLifecycleIssue(ctx, key)
 	}
-	return nil
+	return resume, nil
 }
 
-func (q *taskIssueQueue) requireStopRelease(ctx context.Context, snapshot dispatch.WorkflowSnapshot, event string) error {
+type taskLifecycleWrite func(context.Context, pgx.Tx) error
+
+func (fn taskLifecycleWrite) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
+	return intake.Result{}, fn(ctx, tx)
+}
+
+func (q *taskIssueQueue) outsideSourcesForTeam(ctx context.Context, issue string) ([]string, error) {
+	sources := q.outsideOfTeam(issue)
+	if q.work.bootStore == nil {
+		return sources, nil
+	}
+	saved, err := q.work.bootStore.OutsideTaskSources(ctx, issue)
+	if err != nil {
+		return nil, err
+	}
+	sources = append(sources, saved...)
+	slices.Sort(sources)
+	return slices.Compact(sources), nil
+}
+
+func readOutsideTaskSnapshot(ctx context.Context, read func(context.Context, string) (dispatch.WorkflowSnapshot, error), issue string) (dispatch.WorkflowSnapshot, error) {
+	snapshot, err := read(ctx, issue)
+	if err != nil {
+		return dispatch.WorkflowSnapshot{}, err
+	}
+	if snapshot.Issue != issue || !claim.KeyOfProject(snapshot.Project, issue) {
+		return dispatch.WorkflowSnapshot{}, fmt.Errorf("received workflow %s from project %s for outside issue %s", snapshot.Issue, snapshot.Project, issue)
+	}
+	return snapshot, nil
+}
+
+func (w *workflowRuntime) clearedOutsideTakes(ctx context.Context, client dispatch.TaskPlanClient, issue, team string) ([]string, error) {
+	takes, err := w.bootStore.RecordedOutsideTakesBeforeLaunch(ctx, issue, team)
+	if err != nil {
+		return nil, err
+	}
+	bySource := make(map[string][]dispatch.WorkflowTaskSlot)
+	var cleared []string
+	for _, take := range takes {
+		slots, read := bySource[take.Issue]
+		if !read {
+			source, err := readOutsideTaskSnapshot(ctx, client.WorkflowSnapshot, take.Issue)
+			if err != nil {
+				return cleared, err
+			}
+			slots = taskSlots(source)
+			bySource[take.Issue] = slots
+		}
+		if !slices.ContainsFunc(slots, func(slot dispatch.WorkflowTaskSlot) bool {
+			return slot.Key == take.Task && slot.Attempt == take.Attempt && !slot.Cancelled
+		}) {
+			cleared = append(cleared, take.RequestID)
+		} else if w.taskIssues != nil {
+			w.taskIssues.trackOutsideIssue(take.Issue, issue)
+		}
+	}
+	return cleared, nil
+}
+
+func (q *taskIssueQueue) requireStopRelease(ctx context.Context, snapshot dispatch.WorkflowSnapshot, event string) ([]string, error) {
 	team, err := store.ReadOnly(ctx, q.work.pool, "read local custody affected by the stop", func(ctx context.Context, tx pgx.Tx) (string, error) {
 		var team string
 		err := tx.QueryRow(ctx, `
@@ -425,25 +808,62 @@ func (q *taskIssueQueue) requireStopRelease(ctx context.Context, snapshot dispat
 		return team, err
 	})
 	if err != nil || team == "" {
-		return err
+		return nil, err
 	}
-	for _, slot := range snapshot.Tasks {
+	pending, err := q.stopGrantPending(ctx, snapshot, snapshot.Tasks, team)
+	if err != nil {
+		return nil, err
+	}
+	if pending {
+		q.wakeLifecycleIssue(ctx, snapshot.Issue)
+	}
+	sources := q.outsideOfTeam(snapshot.Issue)
+	if q.work.bootStore != nil {
+		sources, err = q.work.bootStore.UnreleasedOutsideTaskSources(ctx, snapshot.Issue, team)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, key := range sources {
+		foreign, err := readOutsideTaskSnapshot(ctx, q.client.WorkflowSnapshot, key)
+		if err != nil {
+			return nil, err
+		}
+		if q.work.bootStore != nil {
+			if err := q.work.bootStore.RememberOutsideTaskGrants(ctx, outsideTaskGrantsIn(q.work.dispatchProject, foreign)); err != nil {
+				return nil, err
+			}
+		}
+		// The foreign slot retains its grant until Open, even after the process ends.
+		held := slices.ContainsFunc(taskSlots(foreign), func(slot dispatch.WorkflowTaskSlot) bool {
+			return !slot.Cancelled && slot.Attempt != "" && slot.TeamRun == team
+		})
+		if held {
+			pending = true
+			q.trackOutsideIssue(key, snapshot.Issue)
+			q.wakeOutsideIssue(key)
+		}
+	}
+	if pending {
+		return nil, fmt.Errorf("resume of %s waits for its task custody to be released", snapshot.Issue)
+	}
+	return sources, nil
+}
+
+func (q *taskIssueQueue) stopGrantPending(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slots []dispatch.WorkflowTaskSlot, team string) (bool, error) {
+	for _, slot := range slots {
 		if slot.Cancelled || slot.Attempt == "" || slot.TeamRun != team {
 			continue
 		}
-		if slot.ClosedAt != nil {
-			ended, err := q.work.closedTaskGrantEnded(ctx, snapshot, slot)
-			if err != nil {
-				return err
-			}
-			if ended {
-				continue
-			}
+		if slot.ClosedAt == nil {
+			return true, nil
 		}
-		q.wakeLifecycleIssue(ctx, snapshot.Issue)
-		return fmt.Errorf("resume of %s waits for its local task custody to be released", snapshot.Issue)
+		ended, err := q.work.closedTaskGrantEnded(ctx, snapshot, slot)
+		if err != nil || !ended {
+			return !ended, err
+		}
 	}
-	return nil
+	return false, nil
 }
 
 func (q *taskIssueQueue) wakeLifecycleIssue(ctx context.Context, issue string) {
@@ -573,10 +993,7 @@ func (q *taskIssueQueue) readRoster(ctx context.Context) error {
 			q.trackOutsideIssue(take.Source, take.Team)
 		}
 	}
-	var grants []dispatch.OutsideTaskGrant
-	if q.work.bootStore != nil {
-		grants, err = q.client.OutsideTaskGrants(ctx, q.work.dispatchProject)
-	}
+	grants, err := q.outsideGrants(ctx)
 	for _, grant := range grants {
 		q.trackOutsideIssue(grant.Issue, grant.TeamIssue)
 		if _, exists := kept[grant.Issue]; !exists {
@@ -590,16 +1007,56 @@ func (q *taskIssueQueue) readRoster(ctx context.Context) error {
 			continue
 		}
 		delete(kept, issue.Key)
-		hint := intake.IssueHint{Issue: issue.Key, Revision: revision, Reload: true}
-		if !q.offer(ctx, hint, q.retryAfter(ctx, hint)) && ctx.Err() == nil {
-			q.deferRead(hint)
-		}
-	}
-	var refusal *dispatch.Error
-	if errors.As(err, &refusal) && refusal.Status == http.StatusNotFound {
-		return ctx.Err()
+		q.offerRosterIssue(ctx, issue.Key, revision)
 	}
 	return errors.Join(ctx.Err(), err)
+}
+
+func (q *taskIssueQueue) outsideGrants(ctx context.Context) ([]dispatch.OutsideTaskGrant, error) {
+	if q.work.bootStore == nil {
+		return nil, nil
+	}
+	grants, err := q.client.OutsideTaskGrants(ctx, q.work.dispatchProject)
+	if dispatch.Missing(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	known := make([]store.OutsideTaskGrant, 0, len(grants))
+	for _, grant := range grants {
+		known = append(known, store.OutsideTaskGrant{Issue: grant.Issue, Task: grant.Task,
+			Attempt: grant.Attempt, Team: grant.TeamIssue, TeamRun: grant.TeamRun})
+	}
+	if err := q.work.bootStore.RememberOutsideTaskGrants(ctx, known); err != nil {
+		return nil, err
+	}
+	return grants, nil
+}
+
+func (q *taskIssueQueue) discoverOutsideGrants(ctx context.Context, team string) error {
+	grants, err := q.outsideGrants(ctx)
+	if err != nil {
+		return err
+	}
+	sources := make(map[string]int64)
+	for _, grant := range grants {
+		if grant.TeamIssue == team {
+			q.trackOutsideIssue(grant.Issue, team)
+			sources[grant.Issue] = max(sources[grant.Issue], grant.Revision)
+		}
+	}
+	for issue, revision := range sources {
+		q.offerRosterIssue(ctx, issue, revision)
+	}
+	return ctx.Err()
+}
+
+func (q *taskIssueQueue) offerRosterIssue(ctx context.Context, issue string, revision int64) {
+	hint := intake.IssueHint{Issue: issue, Revision: revision, Reload: true}
+	if !q.offer(ctx, hint, q.retryAfter(ctx, hint)) && ctx.Err() == nil {
+		q.deferRead(hint)
+	}
 }
 
 func (q *taskIssueQueue) enqueue(ctx context.Context, hint intake.IssueHint, complete func(error)) error {
@@ -682,7 +1139,9 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		return err
 	}
 	managed := snapshot.Labeled || snapshot.Parent != nil
-	if local.stoppedBy == "" && !local.admitted && (snapshot.Admission.Eligible || snapshot.Status == "todo" && managed) {
+	waitingForAdmission := !local.admitted && (snapshot.Admission.Eligible || snapshot.Status == "todo" && managed)
+	admittedWithBlockers := local.admitted && snapshot.Open && len(snapshot.Admission.BlockedBy) != 0
+	if local.stoppedBy == "" && (waitingForAdmission || admittedWithBlockers) {
 		w.wakeIssueReconcile(snapshot.Issue)
 	}
 	closed := snapshot.Status == "done"
@@ -699,6 +1158,12 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		TeamRun:        team,
 		Slots:          make([]taskgraph.Slot, 0, len(snapshot.Tasks)),
 		SelectedWork:   selectedTaskWork(snapshot),
+		AllTasksCancelled: snapshot.Plan != nil && snapshot.Plan.Source == "owner" &&
+			snapshot.Plan.ArtifactID != nil && snapshot.Plan.Version != nil &&
+			snapshot.Plan.Tasks != nil && len(snapshot.Plan.Tasks) == 0 &&
+			slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+				return slot.Cancelled && slot.CancelReason != nil
+			}),
 	}
 	waitingOn, waitingAttempts := taskWaitStanding(snapshot, team)
 	definitions := make(map[string]dispatch.WorkflowTask)
@@ -718,6 +1183,13 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 			Ready: slot.Ready, LaunchReady: slot.LaunchReady && !waitingAttempts[slot.Attempt], Cancelled: slot.Cancelled, Releasing: slot.ClosedAt != nil,
 		})
 		slots[slot.Key] = slot
+	}
+	if w.admission != nil && facts.Runnable && waitingOn != "" {
+		cleared, err := w.clearedOutsideTakes(ctx, plans, snapshot.Issue, team)
+		if err != nil {
+			outsideErr = errors.Join(outsideErr, err)
+		}
+		ctx = admit.WithReleasedOutsideTakes(ctx, snapshot.Issue, cleared)
 	}
 	if err := w.reconcileTaskWaitAdmission(ctx, snapshot, facts, waitingOn, local.releasedForWait); err != nil {
 		return err
@@ -791,7 +1263,7 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 			done = !child.Open && child.Status == "done"
 		}
 		selected = append(selected, taskgraph.TaskSettlement{
-			Finished: done && slot.ClosedAt == nil, Cancelled: slot.Cancelled,
+			Finished: slot.CompletedWithoutCommit || done && slot.ClosedAt == nil, Cancelled: slot.Cancelled,
 		})
 	}
 	return selected
@@ -865,6 +1337,10 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 			definition.Merges = new(true)
 		}
 		tasks = append(tasks, definition)
+	}
+	allowed, err := w.taskLaunchAllowed(ctx, issue)
+	if err != nil || !allowed {
+		return err
 	}
 	_, err = plans.PutTaskPlan(ctx, issue, workflow.PlanID(issue, generation), dispatch.TaskPlanWrite{
 		Generation: generation, Source: "default", Group: group, Tasks: tasks, ProductionCheckRole: new(w.productionCheckRole()),

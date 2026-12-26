@@ -93,61 +93,77 @@ func (r *dependencyResultsReader) visible(ctx context.Context, issue string) (bo
 	return err == nil && visible(project, private), err
 }
 
-// FilterTaskDependencyEvidence removes foreign dependency references and evidence the snapshot's reader cannot see.
+// FilterTaskDependencyEvidence removes issue references the workflow snapshot's reader cannot see.
 func (w *TaskWorkflow) FilterTaskDependencyEvidence(ctx context.Context, q store.Queryer) error {
 	r := dependencyResultsReader{q: q}
 	seen := map[string]bool{w.Issue: true}
-	visible := func(issue string) (bool, error) {
-		if allowed, read := seen[issue]; read {
-			return allowed, nil
+	project := func(task *PlanTask) error {
+		for _, issue := range task.AppendReferenceIssues(nil) {
+			if _, read := seen[issue]; read {
+				continue
+			}
+			allowed, err := r.visible(ctx, issue)
+			if err != nil {
+				return err
+			}
+			seen[issue] = allowed
 		}
-		allowed, err := r.visible(ctx, issue)
-		seen[issue] = allowed
-		return allowed, err
+		task.FilterReferenceIssues(func(issue string) bool { return seen[issue] })
+		return nil
 	}
 	if w.Plan != nil {
 		for i := range w.Plan.Tasks {
-			if err := filterQualifiedTaskNeeds(&w.Plan.Tasks[i], visible); err != nil {
+			if err := project(&w.Plan.Tasks[i]); err != nil {
 				return err
 			}
 		}
 	}
 	for i := range w.Attempts {
-		a := &w.Attempts[i]
-		if err := filterQualifiedTaskNeeds(&a.Definition, visible); err != nil {
+		if err := project(&w.Attempts[i].Definition); err != nil {
 			return err
 		}
-		var kept []TaskDependencyResult
-		for _, input := range a.Definition.DependencyInputs {
-			allowed, err := visible(input.Issue)
-			if err != nil {
-				return err
-			}
-			if allowed {
-				kept = append(kept, input)
-			}
-		}
-		a.Definition.DependencyInputs = kept
 	}
 	return nil
 }
 
-func filterQualifiedTaskNeeds(task *PlanTask, visible func(string) (bool, error)) error {
-	if len(task.QualifiedNeeds) == 0 {
-		return nil
+// AppendReferenceIssues appends the issue keys held by a task's resolved references.
+func (task PlanTask) AppendReferenceIssues(keys []string) []string {
+	if task.ChildIssue != "" {
+		keys = append(keys, task.ChildIssue)
 	}
-	hidden := make(map[string]bool)
 	for _, need := range task.QualifiedNeeds {
-		allowed, err := visible(need.Issue)
-		if err != nil {
-			return err
-		}
-		if !allowed {
+		keys = append(keys, need.Issue)
+	}
+	for _, input := range task.DependencyInputs {
+		keys = append(keys, input.Issue)
+	}
+	return keys
+}
+
+// FilterReferenceIssues projects the task's stored issue references in a reader's copy.
+func (task *PlanTask) FilterReferenceIssues(visible func(string) bool) bool {
+	changed := task.ChildIssue != "" && !visible(task.ChildIssue)
+	if changed {
+		task.ChildIssue = ""
+	}
+	inputs := slices.DeleteFunc(slices.Clone(task.DependencyInputs), func(input TaskDependencyResult) bool {
+		return !visible(input.Issue)
+	})
+	if len(inputs) != len(task.DependencyInputs) {
+		task.DependencyInputs = inputs
+		changed = true
+	}
+	var hidden map[string]bool
+	for _, need := range task.QualifiedNeeds {
+		if !visible(need.Issue) {
+			if hidden == nil {
+				hidden = make(map[string]bool)
+			}
 			hidden[need.Reference] = true
 		}
 	}
 	if len(hidden) == 0 {
-		return nil
+		return changed
 	}
 	task.QualifiedNeeds = slices.DeleteFunc(slices.Clone(task.QualifiedNeeds), func(need TaskNeed) bool {
 		return hidden[need.Reference]
@@ -155,7 +171,7 @@ func filterQualifiedTaskNeeds(task *PlanTask, visible func(string) (bool, error)
 	if task.Needs != nil {
 		task.Needs = new(slices.DeleteFunc(slices.Clone(*task.Needs), func(ref string) bool { return hidden[ref] }))
 	}
-	return nil
+	return true
 }
 
 func (w *TaskWorkflow) ResolveDependencies(ctx context.Context, q store.Queryer) error {
@@ -468,11 +484,11 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
 	if task.ChildIssue != "" {
 		return r.verifiedClose(ctx, task.ChildIssue)
 	}
-	attempt := workflow.TaskResultAttempt(workflow.Slot(key))
+	attempt := workflow.TaskResultAttempt(workflow.Slot(task.TaskKey()))
 	if attempt == nil || attempt.Report == nil {
 		return nil, nil
 	}
-	result := &TaskDependencyResult{Issue: issue, TaskKey: key, Attempt: attempt.ID, Revision: attempt.Report.Commit}
+	result := &TaskDependencyResult{Issue: issue, TaskKey: task.TaskKey(), Attempt: attempt.ID, Revision: attempt.Report.Commit}
 	if launch := attempt.LatestLaunch(); launch != nil && launch.Placement != nil {
 		result.Repository = strings.ToLower(launch.Placement.Repository)
 	}

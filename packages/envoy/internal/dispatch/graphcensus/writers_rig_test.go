@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -26,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -56,6 +59,7 @@ type writersRig struct {
 	database  *store.Store
 	documents *docs.Service
 	handler   http.Handler
+	daemon    *ciphertokentest.Caller
 	// arrived is signalled once the held mention's send reaches the listener, and release lets it
 	// answer.
 	arrived chan struct{}
@@ -157,10 +161,29 @@ func newWritersRig(t *testing.T) *writersRig {
 	if err := os.WriteFile(accountToken, []byte("dispatch-test-account-token\n"), 0o600); err != nil {
 		t.Fatalf("write Dispatch's test account token: %v", err)
 	}
+	rig.daemon = ciphertokentest.NewCaller(t)
+	tokenBroker := ciphertokentest.NewStubBroker(t)
+	tokenBroker.Says(sizingDaemonToken, ciphertoken.Introspection{
+		Active: true, Session: ciphertoken.LegionDaemonSessionPrefix + "SIZE", Person: "alice",
+		ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"SIZE"},
+		Scope: ciphertoken.ScopeLegionStatus, ClientID: ciphertoken.ExchangeClientID,
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), Thumbprint: rig.daemon.JKT(),
+	})
+	verifier, err := ciphertoken.New(ciphertoken.Options{
+		BrokerURL: tokenBroker.Server.URL,
+		Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountToken),
+		Origins:   []string{writersServerURL},
+		Replay:    dpopreplay.NewDPoPProofs(rig.database.Pool),
+		Address:   auth.ForwardedAddress,
+	})
+	if err != nil {
+		t.Fatalf("build the test broker token verifier: %v", err)
+	}
 	deps, err := api.NewDeps(api.DepsInput{
 		Store:                 rig.database,
 		Identity:              caller,
 		AgentTokens:           tokens,
+		BrokerTokens:          verifier,
 		ServerURL:             writersServerURL,
 		EnvoyURL:              listener.URL,
 		EnvoyAccountTokenFile: accountToken,
@@ -240,6 +263,27 @@ func (r *writersRig) requestForRun(t *testing.T, run, method, target string, bod
 	return response.Body.Bytes()
 }
 
+const sizingDaemonToken = "sizing-daemon-token"
+
+func (r *writersRig) putTaskPlan(t *testing.T, id string, body map[string]any) {
+	t.Helper()
+	path := "/api/v2/issues/" + r.issue + "/plans/" + id
+	signed := r.daemon.Signed(t, http.MethodPut, writersServerURL+path, sizingDaemonToken)
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("encode the task plan: %v", err)
+	}
+	request := httptest.NewRequest(http.MethodPut, path, bytes.NewReader(encoded))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", signed.Header.Get("Authorization"))
+	request.Header.Set("DPoP", signed.Header.Get("DPoP"))
+	response := httptest.NewRecorder()
+	r.handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("select the task plan: status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
 // askRun asks a question of the command bar as alice under the issue's project and answers the
 // run's id once the run's one frame has landed: the rig holds no model, so the answer the POST
 // starts stores the no-model error as the run's terminal frame, after the POST has answered. The
@@ -248,7 +292,7 @@ func (r *writersRig) askRun(t *testing.T, words string) string {
 	t.Helper()
 	run := decoded[struct {
 		ID string `json:"id"`
-	}](t, r.request(t, http.MethodPost, "/api/v1/going/requests", map[string]any{"words": words, "project": "SIZE"},
+	}](t, r.request(t, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": words, "project": "SIZE"},
 		"alice", http.StatusCreated)).ID
 	r.awaitTrue(t, "run "+run+"'s answer storing its frame", `
 		select exists (select 1 from going_events where request_id = $1::uuid)

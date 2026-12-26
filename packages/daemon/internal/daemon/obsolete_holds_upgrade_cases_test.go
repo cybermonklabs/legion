@@ -57,9 +57,7 @@ func supersededHeldEntry(t *testing.T, other obsoleteHoldOwe, resend bool) {
 	}
 	debt, runs := obsoleteHoldDebt(t, pool), obsoleteHoldRuns(t, pool, key)
 
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	applyObsoleteHoldsByHand(t, st)
 	var taskState string
 	if err := pool.QueryRow(ctx, `select state from plan_tasks where issue=$1 and generation=$2 and task=$3`,
 		key, int64(generation), task).Scan(&taskState); err != nil {
@@ -118,8 +116,8 @@ const (
 
 func TestAHeldJoinedGroupThroughMigration(t *testing.T) {
 	t.Parallel()
-	working, failed := joinedClaim{state: supervise.StateWorking}, joinedClaim{state: supervise.StateFailed}
-	suspended := joinedClaim{state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByDaemon}
+	working, failed := joinedClaim{state: string(supervise.StateWorking)}, joinedClaim{state: string(supervise.StateFailed)}
+	suspended := joinedClaim{state: "suspended", suspendedBy: "daemon"}
 	reported := []int32{3}
 	for _, tc := range []struct {
 		name             string
@@ -193,9 +191,7 @@ func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, repor
 		}
 		return
 	}
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the held joined group: %v", err)
-	}
+	applyObsoleteHoldsByHand(t, st)
 	var taskState, reason, wait string
 	var joined []int32
 	var effect int64
@@ -274,14 +270,14 @@ func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, repor
 }
 
 type joinedClaim struct {
-	state       supervise.ClaimState
-	suspendedBy supervise.SuspendSource
+	state       string
+	suspendedBy string
 	givenOffset int64
 	tree        string
 }
 
 func releasedJoinedClaim(givenOffset int64, tree string) joinedClaim {
-	return joinedClaim{state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased, givenOffset: givenOffset, tree: tree}
+	return joinedClaim{state: "suspended", suspendedBy: "released", givenOffset: givenOffset, tree: tree}
 }
 
 func joinedHoldReason(sinks bool) string {
@@ -407,15 +403,18 @@ func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerCla
 	}
 	for _, member := range members {
 		given := member.entry + member.claim.givenOffset
-		c := supervise.Claim{Token: member.token, Project: "legion", Issue: joinedKey, Tree: cmp.Or(member.claim.tree, joinedKey), TreeEpoch: 1,
-			Role: member.role, Generation: 1, ServingGeneration: joinedGeneration, GivenEntry: given, ServedEntry: given,
-			State: member.claim.state, SuspendedBy: member.claim.suspendedBy, Session: "ses-joined-" + string(member.role)}
-		if member.claim.state == supervise.StateFailed {
-			c.Failure, c.FailureCause, c.FailedAt = "the launch budget ran out", supervise.CauseLaunchRefused, now
-			c.Budgets = supervise.Budgets{LaunchFailures: 3}
+		failure, cause, launchFailures := "", "", 0
+		var failedAt *time.Time
+		if member.claim.state == string(supervise.StateFailed) {
+			failure, cause, launchFailures, failedAt = "the launch budget ran out", string(supervise.CauseLaunchRefused), 3, &now
 		}
-		if err := st.PutClaim(ctx, c); err != nil {
-			t.Fatalf("record the %s %s claim: %v", member.claim.state, member.role, err)
+		if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file,
+			state, suspended_by, serving_generation, given_entry, served_entry, failure, failure_cause, failed_at,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ($1, 'legion', $2, $3, $4, 1, 1, $5, '', $6, $7, $8, $9, $9, $10, $11, $12, $13, 0, 0, 0)`,
+			string(member.token), cmp.Or(member.claim.tree, joinedKey), joinedKey, string(member.role), "ses-joined-"+string(member.role),
+			member.claim.state, member.claim.suspendedBy, int64(joinedGeneration), given, failure, cause, failedAt, launchFailures); err != nil {
+			t.Fatalf("record the %s %s claim as main's daemon did: %v", member.claim.state, member.role, err)
 		}
 	}
 
@@ -440,7 +439,7 @@ func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerCla
 		var state, by, tree string
 		var given int64
 		if err := pool.QueryRow(ctx, `select state, suspended_by, given_entry, tree from claims where token=$1`, string(member.token)).
-			Scan(&state, &by, &given, &tree); err != nil || state != string(member.claim.state) || by != string(member.claim.suspendedBy) ||
+			Scan(&state, &by, &given, &tree); err != nil || state != member.claim.state || by != member.claim.suspendedBy ||
 			given != member.entry+member.claim.givenOffset || tree != cmp.Or(member.claim.tree, joinedKey) {
 			t.Fatalf("predecessor claim %s is %q by %q, given entry %d, in tree %s (%v); want %+v at run entry %d",
 				member.token, state, by, given, tree, err, member.claim, member.entry)

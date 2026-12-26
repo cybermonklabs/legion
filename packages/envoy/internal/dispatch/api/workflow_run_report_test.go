@@ -17,6 +17,69 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+const (
+	latestReportReadRow  = "GET /api/v2/issues/{key}/runs/{run}/report"
+	receiptReportReadRow = "GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}"
+)
+
+type stepReportRead struct {
+	report.Receipt
+	worker tourCaller
+}
+
+func newReportReadWorker(t *testing.T, rig *brokerTokenRig, project, person string) tourCaller {
+	t.Helper()
+	caller := newBrokerCaller(t)
+	session := "ses-report-read-" + uuid.NewString()
+	token := liveNamedToken(caller.jkt)
+	token.Session, token.Person, token.Projects = session, person, []string{project}
+	rig.broker.Says(session, token)
+	return tourCaller{Token: session, Broker: caller}
+}
+
+func seedStepReportRead(t *testing.T, rig *brokerTokenRig, issue, person, body string) stepReportRead {
+	t.Helper()
+	project := legionProjectOf(issue)
+	daemon := newBrokerCaller(t)
+	daemonToken := "report-read-daemon-" + daemon.jkt
+	rig.broker.Says(daemonToken, liveDaemonTokenOf(daemon.jkt, project))
+	worker := newReportReadWorker(t, rig, project, person)
+	run, binding := uuid.NewString(), uuid.NewString()
+	issuePath := "/api/v2/issues/" + issue
+	runPath := issuePath + "/runs/" + run
+	wantStatus(t, "project the report probe's step start",
+		rig.serve(daemon.presenting(t, http.MethodPut, issuePath+"/steps/"+run, daemonToken, implementerStart(daemonSessionOf(project)))), http.StatusOK)
+	wantStatus(t, "bind the report probe's worker",
+		rig.serve(daemon.presenting(t, http.MethodPut, runPath+"/launches/1", daemonToken,
+			report.Binding{Session: worker.Token, Start: 1, BindingID: binding})), http.StatusOK)
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	facts := report.Facts{Summary: "Work for the report read probes", Commit: commit, Body: body}
+	submission := report.Submission{Launch: 1, BindingID: binding, Facts: facts}
+	receipt := decodeBody[report.Receipt](t, wantStatus(t, "accept the report probe's submission",
+		rig.serve(worker.Broker.presenting(t, http.MethodPut, runPath+"/report", worker.Token, submission)), http.StatusOK))
+	if !receipt.ForLaunch(issue, run, 1, worker.Token) || receipt.Status != report.Accepted ||
+		receipt.HandoffID == "" || !receipt.Facts.SameAs(facts) {
+		t.Fatalf("seeded report receipt = %+v, want the accepted report and handoff of %s/%s/1 from %s", receipt, issue, run, worker.Token)
+	}
+	return stepReportRead{Receipt: receipt, worker: worker}
+}
+
+func (seed stepReportRead) paths() map[string]string {
+	run := "/api/v2/issues/" + seed.Issue + "/runs/" + seed.Run
+	return map[string]string{
+		latestReportReadRow:  run + "/report",
+		receiptReportReadRow: run + "/reports/" + seed.ID,
+	}
+}
+
+func (seed stepReportRead) requireReceipt(t *testing.T, path string, response *httptest.ResponseRecorder) {
+	t.Helper()
+	got := decodeBody[report.Receipt](t, wantStatus(t, "read the seeded report at "+path, response, http.StatusOK))
+	if !reflect.DeepEqual(got, seed.Receipt) {
+		t.Fatalf("report at %s = %+v, want %+v", path, got, seed.Receipt)
+	}
+}
+
 func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
@@ -865,4 +928,58 @@ func TestSignedRetroReportRating(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRunReportRejectsNewDecisionBlocksAndReplaysStoredSummary(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRig(t)
+	issue := rig.issue(t, nil, "", "")
+	daemon := rig.credential(t, legionDaemonToken)
+	run, binding := uuid.NewString(), uuid.NewString()
+	const session = "ses-report-summary-worker"
+	worker := newBrokerCaller(t)
+	token := liveNamedToken(worker.jkt)
+	token.Session = session
+	rig.broker.Says("report-summary-worker", token)
+
+	prefix := "/api/v2/issues/" + issue
+	runPath := prefix + "/runs/" + run
+	wantStatus(t, "record the implementation run", daemon.send(t, http.MethodPut, prefix+"/steps/"+run,
+		implementerStart(daemonSessionOf(brokerTestProject))), http.StatusOK)
+	wantStatus(t, "bind the worker's launch", daemon.send(t, http.MethodPut, runPath+"/launches/1",
+		map[string]any{"session": session, "start": 1, "binding_id": binding}), http.StatusOK)
+	submit := func(summary string) *httptest.ResponseRecorder {
+		return rig.serve(worker.presenting(t, http.MethodPut, runPath+"/report", "report-summary-worker", map[string]any{
+			"launch": 1, "binding_id": binding, "summary": summary,
+			"commit": "0123456789abcdef0123456789abcdef01234567", "body": `{"summary":"The handoff is ready."}`,
+		}))
+	}
+	requireWrites := func(want int64) {
+		t.Helper()
+		for _, query := range []string{
+			`select count(*) from workflow_run_reports where issue_key = $1`,
+			`select count(*) from handoffs where issue_key = $1`,
+			`select count(*) from events where issue_key = $1 and type = 'workflow.report.accepted'`,
+		} {
+			if got := countRows(t, rig.database, query, issue); got != want {
+				t.Errorf("%s returned %d, want %d", query, got, want)
+			}
+		}
+	}
+	requireRefused(t, submit(theDecisionBlock), http.StatusBadRequest, "DECISION_BLOCK_IN_BODY")
+	requireWrites(0)
+
+	accepted := decodeBody[report.Receipt](t, wantStatus(t, "accept an ordinary summary", submit("Ready for review"), http.StatusOK))
+	// Model a receipt committed by a build that accepted an ask block in its summary.
+	tag, err := rig.database.Pool.Exec(t.Context(), `update workflow_run_reports set summary = $2 where id = $1`,
+		accepted.ID, theDecisionBlock)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed the prior build's summary: changed %d rows: %v", tag.RowsAffected(), err)
+	}
+	response := wantStatus(t, "retry the stored summary without an HTTP idempotency key", submit(theDecisionBlock), http.StatusOK)
+	replayed := decodeBody[report.Receipt](t, response)
+	if replayed.ID != accepted.ID || replayed.Summary != theDecisionBlock || replayed.Status != report.Accepted {
+		t.Fatalf("replayed receipt = %+v, want accepted receipt %s with its stored summary", replayed, accepted.ID)
+	}
+	requireWrites(1)
 }

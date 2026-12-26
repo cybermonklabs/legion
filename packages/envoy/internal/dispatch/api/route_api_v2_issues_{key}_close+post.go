@@ -11,7 +11,7 @@ import (
 )
 
 const closeVerificationDescription = "Dispatch uses the live Verification checks for an issue with no parent in its project when the project gates no step. " +
-	"Other issues use the approved Verification version. If approval is required and no version is approved, no checks count. "
+	"Other issues use the standing approved Verification version, including after a newer draft. If approval is required and no version is approved, no checks count. "
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
@@ -23,7 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"Dispatch stores request IDs in lowercase. A repeat returns the first close record. Changing the actor or expected_revision " +
 			"of an existing request gives 409 CLOSE_REQUEST_REUSED. " +
 			closeVerificationDescription +
-			"Dispatch computes the standing check verdicts before taking the issue's lock. " +
+			"Dispatch computes the standing check verdicts before taking the issue's lock and compares their inputs under the lock. Repeated changes give 503 ISSUE_CHECKS_CHANGED. " +
 			"Under the lock, Dispatch answers already_closed for a done issue, then checks the rules in order. " +
 			"A changed revision gives CLOSE_REVISION_STALE. An open child gives CLOSE_CHILD_OPEN. An open attributed pull request " +
 			"gives CLOSE_PULL_REQUEST_OPEN. A non-cancelled task that merges separately gives CLOSE_DELIVERY_MISSING until it " +
@@ -59,6 +59,7 @@ var _ = declareRow(func(s *server) routeRow {
 			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, parentStatusConflictRefusal,
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
+			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
 		),
 	}
 })
@@ -114,13 +115,7 @@ func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
 		s.writeCloseRecord(w, held)
 		return
 	}
-	checks, err := s.readCloseChecks(ctx, key)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	request := &issueCloseRequest{requestID: input.RequestID, expected: *input.ExpectedRevision, actor: actor, checks: checks,
-		sees: closeSight(ctx)}
+	request := &issueCloseRequest{requestID: input.RequestID, expected: *input.ExpectedRevision, actor: actor, sees: closeSight(ctx)}
 	done := "done"
 	if _, err := s.writeIssue(ctx, issueWriteCall{
 		writer: writer, key: key, fields: updateIssueInput{Status: &done},

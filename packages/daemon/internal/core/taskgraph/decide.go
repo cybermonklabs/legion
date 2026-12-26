@@ -21,16 +21,17 @@ type Action struct {
 }
 
 type Issue struct {
-	Runnable       bool
-	Stopped        bool
-	Closed         bool
-	Admitted       bool
-	Approved       bool
-	Selected       bool
-	DefaultBlocked bool
-	TeamRun        string
-	Slots          []Slot
-	SelectedWork   []TaskSettlement
+	Runnable          bool
+	Stopped           bool
+	Closed            bool
+	Admitted          bool
+	Approved          bool
+	Selected          bool
+	DefaultBlocked    bool
+	TeamRun           string
+	Slots             []Slot
+	SelectedWork      []TaskSettlement
+	AllTasksCancelled bool
 }
 
 type TaskSettlement struct {
@@ -78,7 +79,7 @@ func Decide(issue Issue) []Action {
 			actions = append(actions, action)
 		}
 	}
-	if issue.Runnable && issue.Selected && selectedWorkFinished(issue.SelectedWork) {
+	if issue.Runnable && issue.Selected && (issue.AllTasksCancelled || selectedWorkFinished(issue.SelectedWork)) {
 		actions = append(actions, Action{Kind: RequestClose})
 	}
 	return actions

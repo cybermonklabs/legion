@@ -26,7 +26,7 @@ def go_environment():
 def resolve(root, steps):
     resolved = {}
     go_env = go_environment()
-    for step in steps:
+    for step in (step for step in steps if "script" not in step):
         module = root / step["dir"]
         packages = {}
         for spec in step["packages"]:
@@ -85,9 +85,10 @@ def patch_only_packages(root, paths, source, ref):
 
 
 def query(root, steps, source, ref, has_patch):
-    paths = set().union(*(step["packages"] for step in steps))
+    go_steps = [step for step in steps if "script" not in step]
+    paths = set().union(*(step["packages"] for step in go_steps))
     patch_only = patch_only_packages(root, paths, source, ref) if has_patch else set()
-    for step in steps:
+    for step in go_steps:
         for path in patch_only.intersection(step["packages"]):
             step["packages"][path]["probe_without_build"] = True
     labels = " ".join(f'"//{path}:*"' for path in sorted(paths - patch_only))
@@ -239,6 +240,9 @@ def route(root, steps, rules, command, race):
     routed = []
     cache = {}
     for step in steps:
+        if "script" in step:
+            routed.append(step)
+            continue
         packages = step["packages"]
         ordinary_without_bazel = set()
         for pkg, metadata in packages.items():

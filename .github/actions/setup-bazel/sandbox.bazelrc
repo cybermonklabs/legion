@@ -19,3 +19,4 @@ build --sandbox_block_path=/run/docker.sock
 build --sandbox_block_path=/run/dbus/system_bus_socket
 build --sandbox_block_path=/run/systemd/resolve/io.systemd.Resolve
 build --sandbox_block_path=/run/postgresql
+test --sandbox_base=/mnt/legion-bazel-sandbox

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "exchange",
     srcs = [
+        "actor_pilot.go",
         "exchange.go",
         "jobs.go",
         "private_projects.go",

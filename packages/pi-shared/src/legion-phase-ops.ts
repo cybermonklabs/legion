@@ -55,7 +55,6 @@ export interface ClaimCapability {
 
 export const PHASE_OPS = [
   "read_record",
-  "read_release_records",
   "handoff_complete",
   "request_backward_move",
   "ready_for_update",
@@ -85,12 +84,6 @@ const rfc3339String = (op: PhaseOp, field: string, message: string) =>
     (value) => value.trim() === "" || LegionInstant.safeParse(value).success,
     { error: message }
   );
-
-const windowStart = rfc3339String(
-  "read_release_records",
-  "since",
-  "read_release_records' since is an RFC 3339 time, as 2026-11-02T09:00:00Z is"
-);
 
 const nextLook = rfc3339String(
   "handoff_complete",
@@ -133,8 +126,7 @@ const planReason = legionPlanReasonRules(z.string({ error: PLAN_REASON_REQUIRED 
   long: `handoff_complete's plan_reason holds at most ${PLAN_REASON_MOST} characters`,
 });
 
-const REPORT_REFUSAL =
-  'handoff_complete\'s report is the text of one JSON object, as {"head":"<the 40-character commit your work was done against>","note":"<what the next role needs>"} is';
+const REPORT_REFUSAL = `handoff_complete's report is the text of one JSON object, as {"head":"<the commit your work was done against, ${COMMIT_ID_RULE_WORDS}>","note":"<what the next role needs>"} is`;
 
 const handoffReport = legionHandoffReportRules(z.string({ error: REPORT_REFUSAL }), {
   object: REPORT_REFUSAL,
@@ -218,9 +210,6 @@ export const PhaseOpArguments = z.discriminatedUnion(
       issue: z
         .string({ error: "read_record's issue is an issue key, as LEGION-208 is" })
         .optional(),
-    }),
-    operation("read_release_records", {
-      since: windowStart,
     }),
     operation("declare_wait", {
       waiting_on: requiredString("declare_wait", "waiting_on"),
@@ -342,10 +331,7 @@ export const PhaseOpArguments = z.discriminatedUnion(
         error: "submit_review's event is approve, request_changes or comment",
       }),
       body: z.string({ error: "submit_review's body is text" }).optional(),
-      head: z
-        .string()
-        .regex(/^[0-9a-f]{40}$/)
-        .optional(),
+      head: z.string().regex(COMMIT_ID_PATTERN).optional(),
       comments: z.array(reviewComment, { error: REVIEW_COMMENT_REFUSAL }).optional(),
       pull_request: reviewedPullRequest.optional(),
     }).refine((args) => !legionReviewBodyMissing(args.event, args.body), {
@@ -418,13 +404,6 @@ export const PHASE_OP_SENTENCES = {
     "`submittedReviews` lists, newest first, each review the daemon posted as the review App for a claim of the issue (`submit_review`): " +
     "the pull request (`repo`, `number`), `reviewId`, `event`, the `head` it read, the `claim` and `session` whose review it is, the round's `entry` and `submittedAt`. " +
     "Nothing else says that a review App review is a role's. ",
-  readReleaseRecords:
-    "read_release_records returns this deployment's idle-release records from `since` (an RFC 3339 time) on, read with this session's own claim: " +
-    "every release, resume and hold the daemon recorded, and over them the counts of releases, of the releases among them that suspended no " +
-    "role, of resumes by wake kind and of holds by reason, the pod-hours released, the share of releases woken again within ten minutes, and " +
-    "the median, 90th percentile and maximum seconds from a wake to the woken role's first turn. A wake that a project pause held is " +
-    "counted as `heldByPause` and left out of those seconds, since its wait measures the pause. A release that suspended no role is woken by " +
-    "nothing, so the pod-hours released and the woken share count the releases that suspended a role alone. ",
   requestBackwardMove:
     "request_backward_move returns an issue to an earlier phase (`to`, `reason`, `return_to`, `task`). A phase worker moves its own issue. " +
     "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task; `task` names the task, and an architect's move that names none is refused TASK_REQUIRED, naming the tasks, where two or more tasks of the issue each have a step that started and has not ended, or two or more stand at accepting. " +
@@ -505,7 +484,7 @@ export function legionToolDescription(host: {
     "When the work you attest reads several inputs, name the unmerged input whose work can carry the fix. " +
     "Work whose own pull request merged is on main, and no return takes it back: a failure that names only such inputs is refused (FAILED_INPUTS_ON_MAIN), unspent; pass the step instead, a reviewer after approving the pull request, and tell the architect what fails on main. " +
     "A planning, implementing, testing or reviewing phase completes with `report`, its handoff report: the text of one JSON object of at most " +
-    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give. ` +
+    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the commit the work it reports was done against, its whole id of ${COMMIT_ID_RULE_WORDS}, and the fields your role's instructions give. ` +
     "Copy `task_report` unchanged from the `Task report identity:` line of your current task. " +
     "Omit it if your task has no such line. Never reuse it from another task, even in the same session. " +
     "When you open a pull request for a bound task, include `pull_request` in the JSON `report` with `repository` as owner/name and `number` as the pull request number. " +
@@ -522,7 +501,9 @@ export function legionToolDescription(host: {
     "implementer's `@-` not yet on that branch at origin, or an implement report whose head is not that pushed `@-`, each naming the remedy. " +
     "Once the daemon records the task's pull request merged and GitHub deleted its branch, a completion whose `@-` is the merged head and whose report names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
     "That deleted-branch exception permits completion of the merged work, not resolution of a next change without its own pull request. " +
-    "After GitHub reports a pull request merged, the merger calls handoff_complete with `merged_pull_request`: `repo` (owner/name), `number`, `head` and `merge_commit` from GitHub. This needs only `summary` beside it. The daemon reads GitHub before it records the merge. " +
+    "After GitHub reports a pull request merged, the merger calls handoff_complete with `summary` and `merged_pull_request`: `repo` (owner/name), `number`, `head` and `merge_commit` from GitHub. " +
+    "If the merge task has a `Task report identity:` line, include its copied `task_report`. Dispatch checks the assigned pull request against its recorded protected finalization. " +
+    "For a merge task without that line, the daemon verifies the reported merge with GitHub. " +
     "A production check report gives `check_opened_at` and `look_id`. " +
     "Copy both from the task of its look, the `Production check of <KEY>` task. " +
     "`check_opened_at` is the RFC 3339 opening time in that task. Keep its stored microseconds unchanged. " +
@@ -622,7 +603,6 @@ export interface PhaseOpRuntime {
   readonly onWaitDeclared?: (id: string) => void | Promise<void>;
   readonly restart?: DaemonRestartRetry;
   readonly dispatch?: () => Promise<DispatchClient | undefined>;
-  readonly now?: () => Date;
 }
 
 export async function mintClaimGrant(
@@ -714,8 +694,6 @@ export async function executePhaseOp(
       const issue = named !== "" ? named : claim.issue;
       return { record: await recordFrom(daemon, claim, issue) };
     }
-    case "read_release_records":
-      return releaseRecords(runtime, args.since);
     case "declare_wait": {
       const answer = await daemon.declareWait({
         claimToken: claim.claimToken,
@@ -822,14 +800,12 @@ export async function executePhaseOp(
       return readBuild(runtime);
     case "submit_review": {
       const { comments, pull_request: pullRequest } = args;
-      let head = args.head;
-      if (pullRequest === undefined) {
-        const { LEGION_REVIEW_HEAD: configured } = runtime.env ?? process.env;
-        head = configured;
-      }
-      if (pullRequest === undefined && (head === undefined || !/^[0-9a-f]{40}$/.test(head))) {
+      // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
+      const head =
+        pullRequest === undefined ? (runtime.env ?? process.env)["LEGION_REVIEW_HEAD"] : args.head;
+      if (pullRequest === undefined && (head === undefined || !COMMIT_ID_PATTERN.test(head))) {
         throw new Error(
-          "submit_review requires LEGION_REVIEW_HEAD, the full 40-character lower-case commit your review pane read. Use the review pane that supplies legion review-read."
+          `submit_review requires LEGION_REVIEW_HEAD, the whole commit your review pane read (${COMMIT_ID_RULE_WORDS}). Use the review pane that supplies legion review-read.`
         );
       }
       return retryWhileDaemonRestarts(
@@ -847,102 +823,6 @@ export async function executePhaseOp(
       );
     }
   }
-}
-
-const WOKEN_SOON_MS = 10 * 60 * 1000;
-
-const countedBy = <Row>(
-  rows: readonly Row[],
-  key: (row: Row) => string
-): Readonly<Record<string, number>> => {
-  const counts: Record<string, number> = {};
-  for (const row of rows) counts[key(row)] = (counts[key(row)] ?? 0) + 1;
-  return counts;
-};
-
-const percentile = (sorted: readonly number[], share: number): number | null =>
-  sorted.length === 0 ? null : (sorted[Math.max(Math.ceil(share * sorted.length), 1) - 1] ?? null);
-
-async function releaseRecords(
-  runtime: PhaseOpRuntime,
-  since: string
-): Promise<Readonly<Record<string, unknown>>> {
-  const { claim } = runtime;
-  const records = await runtime.daemon.releaseRecords({
-    claimToken: claim.claimToken,
-    secret: claim.secret,
-    since,
-  });
-  const asOf = runtime.now?.() ?? new Date();
-  const wokenAt = new Map<number, number>();
-  const heldWakes = new Map<string, number[]>();
-  for (const resume of records.resumes) {
-    const at = Date.parse(resume.at);
-    if (resume.pause !== undefined) {
-      const held = heldWakes.get(resume.issue);
-      if (held === undefined) heldWakes.set(resume.issue, [at]);
-      else held.push(at);
-      continue;
-    }
-    if (resume.release === 0) continue;
-    const first = wokenAt.get(resume.release);
-    if (first === undefined || at < first) wokenAt.set(resume.release, at);
-  }
-  let releasedMs = 0;
-  let wokenSoon = 0;
-  let suspendedNoRole = 0;
-  for (const release of records.releases) {
-    if (release.roles.length === 0) {
-      suspendedNoRole += 1;
-      continue;
-    }
-    const from = Date.parse(release.at);
-    let woken = wokenAt.get(release.id);
-    for (const at of heldWakes.get(release.issue) ?? []) {
-      if (at >= from && (woken === undefined || at < woken)) woken = at;
-    }
-    releasedMs += Math.max((woken ?? asOf.getTime()) - from, 0);
-    if (woken !== undefined && woken - from <= WOKEN_SOON_MS) wokenSoon += 1;
-  }
-  const wakeable = records.releases.length - suspendedNoRole;
-  let heldByPause = 0;
-  let withoutFirstTurn = 0;
-  const waits: number[] = [];
-  for (const resume of records.resumes) {
-    if (resume.pause !== undefined) heldByPause += 1;
-    else if (resume.firstTurnAt === undefined) withoutFirstTurn += 1;
-    else waits.push((Date.parse(resume.firstTurnAt) - Date.parse(resume.at)) / 1000);
-  }
-  waits.sort((one, other) => one - other);
-  const whole = (value: number | null) => (value === null ? null : Math.round(value));
-  return {
-    since,
-    asOf: asOf.toISOString(),
-    releases: records.releases,
-    resumes: records.resumes,
-    holds: records.holds,
-    counts: {
-      releases: records.releases.length,
-      releasesSuspendingNoRole: suspendedNoRole,
-      resumes: records.resumes.length,
-      resumesByKind: countedBy(records.resumes, (resume) => resume.kind),
-      holds: records.holds.length,
-      holdsByReason: countedBy(records.holds, (hold) => hold.reason),
-    },
-    podHoursReleased: Math.round((releasedMs / 3_600_000) * 100) / 100,
-    wokenWithinTenMinutes: {
-      releases: wokenSoon,
-      share: wakeable === 0 ? 0 : Math.round((wokenSoon / wakeable) * 1000) / 1000,
-    },
-    wakeToFirstTurnSeconds: {
-      measured: waits.length,
-      withoutFirstTurn,
-      heldByPause,
-      median: whole(percentile(waits, 0.5)),
-      p90: whole(percentile(waits, 0.9)),
-      max: whole(waits.at(-1) ?? null),
-    },
-  };
 }
 
 interface PlanRatingGiven {
@@ -977,6 +857,8 @@ async function completeTaskReport(
   const { phase } = task;
   const { role, sessionID } = runtime.claim;
   const retro = role === "retro" && phase === "step";
+  const merged = args.merged_pull_request;
+  const merger = role === "merger" && phase === "step";
   if (
     (phase !== "planning" &&
       phase !== "implementing" &&
@@ -987,7 +869,7 @@ async function completeTaskReport(
     args.verdict === "pending" ||
     args.wake_at !== undefined ||
     (!retro && args.plan_rating !== undefined) ||
-    args.merged_pull_request !== undefined
+    (!merger && merged !== undefined)
   ) {
     throw new Error(
       "task_report only reports a regular task. Follow the task's own instructions for production checks, retros and merges."
@@ -998,6 +880,12 @@ async function completeTaskReport(
     (args.verdict !== undefined || args.report !== undefined || args.failed_tasks !== undefined)
   ) {
     throw new Error("A retro task report carries no verdict, handoff report or failed_tasks.");
+  }
+  if (
+    merged !== undefined &&
+    (args.verdict !== undefined || args.report !== undefined || args.failed_tasks !== undefined)
+  ) {
+    throw new Error("A merger task report carries only summary, task_report and merged_pull_request.");
   }
   const issue = task.issue ?? runtime.claim.issue;
   const identity: TaskReportIdentity = [
@@ -1016,7 +904,17 @@ async function completeTaskReport(
     ...(task.after_receipt === undefined ? {} : { after_receipt: task.after_receipt }),
     summary: args.summary,
   };
-  if (pending === undefined && retro) {
+  if (pending === undefined && merged !== undefined) {
+    pending = store.save(identity, {
+      ...submission,
+      commit: merged.head,
+      pull_request: {
+        repository: merged.repo,
+        number: merged.number,
+        merge_commit: merged.merge_commit,
+      },
+    });
+  } else if (pending === undefined && retro) {
     const { plan_rating: rating, plan_reason: reason } = args;
     pending = store.save(identity, {
       ...submission,

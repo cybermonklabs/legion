@@ -2,6 +2,7 @@ import { actorActText } from "@legion/contracts/actor-label";
 import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { DispatchEvent, DisplayTree } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { linkText, textMutedOnSurface } from "../../theme/shell-classes";
 import { AskOptionList } from "../ask-body/AskOptionList";
@@ -14,7 +15,6 @@ import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { buildReferencePath, itemRoute } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { eventTextScope, SentenceParts } from "./SentenceParts";
@@ -38,7 +38,7 @@ function AskEventBody({
   event: AskEvent;
   onRendered?: () => void;
 }): ReactNode {
-  const source = textSourceOf("ask", event.payload.id, event.issue_key);
+  const source = textSourceOf("ask", event.payload.id, event.issue_key, event.question_document);
   const { answer, question, options, resolution, created_at } = event.payload;
   const resolutionReason = resolution === undefined ? undefined : askResolutionReason(resolution);
   const previous = event.type === "ask.answered" ? event.payload.previous_answer : undefined;
@@ -206,7 +206,12 @@ export function EventBody({
           deleted={deleted}
           markdown={event.payload.body ?? ""}
           onRendered={onRendered}
-          source={textSourceOf(message ? "message" : "comment", event.payload.id, event.issue_key)}
+          source={textSourceOf(
+            message ? "message" : "comment",
+            event.payload.id,
+            event.issue_key,
+            event.question_document
+          )}
           surface="activity-event-body"
           tree={payloadTree(event, "payload.body")}
           wholeText

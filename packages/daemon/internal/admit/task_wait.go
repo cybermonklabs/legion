@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type TaskWaitFacts struct {
@@ -53,17 +54,16 @@ func (a *Admission) taskWaitHoldsReturn(ctx context.Context, tx pgx.Tx, issue st
 	return standing, err
 }
 
+type releasedOutsideTakesKey struct{}
+
+// WithReleasedOutsideTakes carries exact take requests cleared by Dispatch before admission locks.
+func WithReleasedOutsideTakes(ctx context.Context, issue string, requests []string) context.Context {
+	return context.WithValue(ctx, releasedOutsideTakesKey{}, map[string][]string{issue: requests})
+}
+
 func taskWaitReleaseAllowed(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
-	var active bool
-	err := tx.QueryRow(ctx, `select exists (
-		select 1 from task_take_requests where issue = $1 and attempt is null and not refused
-		union all
-		select 1 from task_agent_launches l join claims c on c.token = l.claim_token and c.issue = l.issue
-		where l.issue = $1 and l.ended_at is null and (l.process_generation = 0 or (
-			c.generation = l.process_generation and c.process_ended_generation is distinct from c.generation
-			and c.state in ('queued', 'launch_uncertain', 'launching', 'shim_connected', 'registered', 'ready', 'working')))
-	)`, issue).Scan(&active)
-	return !active, err
+	released, _ := ctx.Value(releasedOutsideTakesKey{}).(map[string][]string)
+	return store.TaskWaitReleaseAllowed(ctx, tx, issue, released[issue])
 }
 
 func hasTaskCustody(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {

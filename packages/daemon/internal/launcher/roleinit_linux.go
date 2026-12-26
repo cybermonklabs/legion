@@ -18,7 +18,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/programfile"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -83,6 +87,11 @@ func roleWorkspace(ctx context.Context) error {
 	if dir == "" {
 		return nil
 	}
+	if repo := os.Getenv(workspace.TaskRepositoryVariable); repo != "" {
+		if err := provisionOutsideRepository(ctx, dir, repo); err != nil {
+			return fmt.Errorf("prepare the task's original repository: %w", err)
+		}
+	}
 	if root, err := workspace.ReviewRootOf(dir); err == nil {
 		if err := coverReviews(root); err != nil {
 			return err
@@ -95,6 +104,41 @@ func roleWorkspace(ctx context.Context) error {
 		return fmt.Errorf("start the role in %s: %w", dir, err)
 	}
 	return nil
+}
+
+func provisionOutsideRepository(ctx context.Context, dir, name string) error {
+	repo, err := ghrepo.Parse("the outside task repository", name)
+	if err != nil {
+		return err
+	}
+	const root = workspace.VirtualStateDir
+	issue := os.Getenv("LEGION_ISSUE")
+	where, err := workspace.Location(root, repo, issue)
+	if err != nil {
+		return err
+	}
+	if where.Dir != dir {
+		return fmt.Errorf("the task names workspace %s and repository %s, whose workspace is %s", dir, repo, where.Dir)
+	}
+	git, jj := CompiledOnPath("git"), CompiledOnPath("jj")
+	if git == "" || jj == "" {
+		return errors.New("the task's repository needs the pod's Git and Jujutsu executables")
+	}
+	origin, err := workspace.GitOriginFrom(os.LookupEnv)
+	if err != nil {
+		return err
+	}
+	log := func(line string) { fmt.Fprintln(os.Stderr, "role-init: "+line) }
+	token := func() (string, error) { return ghconfig.DirToken(os.Getenv("GH_CONFIG_DIR")) }
+	run := workspace.NewPodRunnerEntering(roleSetupStarter, workspace.CommandTimeout,
+		map[string]string{"git": git, "jj": jj}, enterRoleUserNamespace(0))
+	_, err = workspace.ProvisionOutsideRepository(ctx, run, workspace.Request{
+		StateDir: root, Repo: repo, Issue: issue, DefaultBranch: os.Getenv(workspace.TaskDefaultBranchVariable),
+		CredentialHelper: workspace.GitHubCredentialHelper,
+		Source: workspace.ForIssuePod(token, os.TempDir(), "", "", clock.Real(), 0, procgroup.NoReaper, log),
+		Log: log, Origin: origin,
+	})
+	return err
 }
 
 func prepareReviewObjects(ctx context.Context, dir string) error {
@@ -218,7 +262,7 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 				return fmt.Errorf("give the role its own %s: %w", path, err)
 			}
 		case roleTerminals:
-			return privateTerminals(path)
+			return privateTerminals(path, cfg.systemPath("dev/ptmx"))
 		case roleQueues:
 			return privateQueues(path)
 		case roleHidden:
@@ -247,11 +291,10 @@ type homeLayer struct {
 
 const homeLayerOptions = "size=256m,mode=0755"
 
-func privateTerminals(pts string) error {
+func privateTerminals(pts, ptmx string) error {
 	if err := unix.Mount("devpts", pts, "devpts", unix.MS_NOSUID|unix.MS_NOEXEC, "newinstance,ptmxmode=0666"); err != nil {
 		return fmt.Errorf("give the role its own %s: %w", pts, err)
 	}
-	ptmx := systemPath("dev/ptmx")
 	info, err := os.Lstat(ptmx)
 	switch {
 	case errors.Is(err, fs.ErrNotExist), err == nil && info.Mode()&fs.ModeSymlink != 0:

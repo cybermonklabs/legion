@@ -1,0 +1,13 @@
+# ack-before-commit: the gateway acknowledges an input it has not committed, and a gateway crash
+# then loses it: refutes NoLostInput.
+--- a/tests/models/agentsession/protocol.qnt
++++ b/tests/models/agentsession/protocol.qnt
+@@ -166,7 +166,7 @@
+   }
+ 
+   action gwAck(u: str): bool = all {
+-    toAck.contains(u),
++    pending.union(toAck).contains(u),
+     toAck' = toAck.exclude(Set(u)), acked' = acked.union(Set(u)),
+     pending' = pending, sends' = sends, cancelSent' = cancelSent,
+     keepLease, keepDrivers, keepEx, keepLog, keepCrashes, keepGhost,

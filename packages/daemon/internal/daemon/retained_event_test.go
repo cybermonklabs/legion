@@ -163,7 +163,7 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 	if park.ID == 0 {
 		t.Fatalf("Dispatch did not store the person's park of %s at sequence %d", key, parked.LastSeq)
 	}
-	change, err := intake.ReadTaskIssueLifecycle(t.Context(), dispatchClient.IssueEvent, intake.IssueHint{
+	change, _, err := intake.ReadTaskIssueLifecycle(t.Context(), dispatchClient.IssueEvent, intake.IssueHint{
 		Issue: key, Revision: park.Seq, Event: park.ID, Kind: park.Type, Lifecycle: true,
 	})
 	if err != nil || change != (intake.TaskIssueLifecycle{Parked: true}) {

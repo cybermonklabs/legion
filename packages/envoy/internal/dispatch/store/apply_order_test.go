@@ -493,7 +493,21 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"handed_back_reply_id": "null", "artifact_id": "null", "issue_key": "(select max(key) from issues)"},
 		},
 	},
-	"block_grammar_owed.kind":        {meets: "block_grammar_owed_kind_check", literal: "'comment'"},
+	"block_grammar_owed.kind": {meets: "block_grammar_owed_kind_check", literal: "'comment'"},
+	"check_result_supersessions": {
+		meets: "the two result references identify different measurements",
+		rows: []map[string]string{{
+			"created_at":      "'2026-01-04 00:00:00+00'",
+			"later_result_id": "(select id from check_results order by created_at desc limit 1)",
+		}},
+	},
+	"check_results": {
+		meets: "supersession's two source rows have different recorded times",
+		rows: []map[string]string{
+			{"id": "'00000000-0000-4000-8000-000000000001'", "created_at": "'2026-01-01 00:00:00+00'"},
+			{"id": "'00000000-0000-4000-8000-000000000002'", "created_at": "'2026-01-02 00:00:00+00'"},
+		},
+	},
 	"check_results.commit_sha":       {meets: "check_results_commit_sha_check", literal: seedCommitSHA},
 	"check_results.role":             {meets: "check_results_role_check", literal: "'tester'"},
 	"check_results.verdict":          {meets: "check_results_verdict_check", literal: "'pass'"},
@@ -583,7 +597,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"github_repository_visibility.visibility": {meets: "github_repository_visibility_visibility_check", literal: "'PUBLIC'"},
 	"going_plan_rows.state":                   {meets: "going_plan_rows_state_check", literal: "'waiting'"},
-	"going_plans.state":                       {meets: "going_plans_state_check", literal: "'waiting'"},
+	"going_plans": {
+		meets: "going_plans_approver_check, a sign-in approver with the generation and expiry the seed writes, and a plan with no approver",
+		rows:  []map[string]string{{"approver_kind": "'sign_in'"}, {}},
+	},
+	"going_plans.state": {meets: "going_plans_state_check", literal: "'waiting'"},
 	"going_request_posts": {
 		meets: "going_request_posts_one_post, a comment's post and a message's",
 		rows: []map[string]string{

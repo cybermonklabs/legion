@@ -17,14 +17,20 @@ import (
 const MergerCompletionBound = time.Hour
 
 type ChangePlace struct {
-	Tree       string
-	Parent     *string
-	WaitsSince *time.Time
-	Request    *Request
+	Tree                 string
+	Parent               *string
+	WaitsSince           *time.Time
+	Request              *Request
+	Carry                *VersionCarry
+	RetainedClosedChecks bool
 }
 
 func ChangeInPlace(issue record.Issue) ChangePlace {
 	return ChangePlace{Tree: issue.Tree, Parent: issue.Parent}
+}
+
+func (e *Engine) ChangeCarry(ctx context.Context, tx pgx.Tx, issue record.Issue) (*VersionCarry, error) {
+	return e.pendingVersion(ctx, tx, issue)
 }
 
 func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Issue, reasons []record.Defect, place ChangePlace) (*record.Issue, error) {
@@ -32,6 +38,13 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		e.logOnCommit(ctx, "workflow: no next change starts while one of the issue is open", "issue", issue.Key,
 			"generation", issue.Generation, "open", issue.NextChange)
 		return nil, nil
+	}
+	carry := place.Carry
+	if carry == nil {
+		var err error
+		if carry, err = e.pendingVersion(ctx, tx, issue); err != nil {
+			return nil, err
+		}
 	}
 	now := e.now()
 	next := nextGeneration(issue)
@@ -65,6 +78,9 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	started.NextChangeStart = start
 	started.Generation, started.NextChange = next, next
 	started.NextChanges++
+	if place.RetainedClosedChecks {
+		started.ReadmittedGeneration, started.ReadmittedSeq = next, issue.LastDispatchSeq
+	}
 	started.SetChildrenWait(nil)
 	started.OwnState, started.Awaiting = record.IssueAdmitted, nil
 	started.Status = "todo"
@@ -120,8 +136,13 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	e.logOnCommit(ctx, "workflow: the next change of an issue starts", "issue", started.Key, "tree", started.Tree,
 		"generation", next, "changes", started.NextChanges, "reason_count", len(carried))
-	if err := e.notice(ctx, tx, started.Key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect,
-		Reason: nextChangeReason(started, carried)}); err != nil {
+	if !place.RetainedClosedChecks {
+		if err := e.notice(ctx, tx, started.Key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect,
+			Reason: nextChangeReason(started, carried)}); err != nil {
+			return nil, err
+		}
+	}
+	if err := e.carryVersion(ctx, tx, started.Key, carry, &started); err != nil {
 		return nil, err
 	}
 	return &started, nil

@@ -59,6 +59,6 @@ func shimShellCommand(c shimCommand) string {
 	return marker + export + "exec " + switchUser + shellprefix.Word(c.legion) +
 		" worker-shim" + pathFlag + " --dir " + shellprefix.Word(c.workspace) +
 		" --connect " + shellprefix.Word(c.streamAddress) +
-		" --boot-token-file " + shellprefix.Word(c.bootTokenFile) + providerEnv + scope +
+		" --boot-token-file " + shellprefix.Word(c.bootTokenFile) + providerEnv + scope + " --" + shimwire.FreezeWritersFlag +
 		" -- " + c.inner
 }

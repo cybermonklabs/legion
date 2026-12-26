@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "google",
     srcs = [
+        "actor_pilot.go",
         "entries.go",
         "google.go",
         "identity.go",
@@ -35,6 +36,7 @@ go_test(
     name = "google_test",
     size = "small",
     srcs = [
+        "actor_pilot_test.go",
         "contract_test.go",
         "machine_test.go",
         "settings_test.go",
