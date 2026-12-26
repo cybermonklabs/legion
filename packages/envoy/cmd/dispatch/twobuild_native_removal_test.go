@@ -19,32 +19,32 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// A build below the native removal step's protocol cannot start beside the step's turn-on record:
-// the pre-step build, started on a database this tree migrated that holds the record, has its
-// first registration refused by server_processes' BEFORE INSERT trigger with check_violation
-// naming server_processes and the record, logs the refusal and exits non-zero before it serves
-// HTTP, so it never writes its listening line and the registry holds no row of it.
 func TestABuildBelowTheStepsProtocolExitsAtItsFirstRegistration(t *testing.T) {
 	t.Parallel()
-	builds := newPreStepBuilds(t)
-	writeTurnOnRecord(t, builds.database)
+	build := openPreStepBuild(t)
+	database := storetest.Open(t)
+	writeTurnOnRecord(t, database)
+	_, nats := multiprocessNATS(t)
 
-	options := builds.options(nil)
-	options.WebDist = builds.build.path("web")
-	process := builds.build.executable().start(t, builds.databaseURL(t), options)
+	executable := build.executable()
+	process := executable.start(t, databaseURLOf(t, database), dispatchOptions{
+		NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: build.path("web"),
+	})
+	file := openTwoBuildCommand(t, executable, process.Cmd)
 	process.WaitExit(t, "its first registration beside the turn-on record")
+	recordTwoBuildCommand(t, executable, file, process.Cmd)
 	output := process.Output.String()
 	if code := process.Cmd.ProcessState.ExitCode(); code == 0 {
-		t.Fatalf("the %s exited 0 beside the turn-on record, want a refused start:\n%s", builds.previousName(), output)
+		t.Fatalf("the pre-step build %s exited 0 beside the turn-on record, want a refused start:\n%s", shortCommit(build.commit), output)
 	}
 	if strings.Contains(output, process.listeningLine()) {
-		t.Fatalf("the %s served HTTP before its registration was refused:\n%s", builds.previousName(), output)
+		t.Fatalf("the pre-step build %s served HTTP before its registration was refused:\n%s", shortCommit(build.commit), output)
 	}
 	if !process.logged(`msg="dispatch: register this server process"`, "native_removal_latch", "SQLSTATE 23514") {
-		t.Fatalf("the %s logged no registration refused with check_violation naming the turn-on record:\n%s", builds.previousName(), output)
+		t.Fatalf("the pre-step build %s logged no registration refused with check_violation naming the turn-on record:\n%s", shortCommit(build.commit), output)
 	}
 	var registered int
-	if err := builds.database.Pool.QueryRow(t.Context(), `select count(*) from server_processes`).Scan(&registered); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from server_processes`).Scan(&registered); err != nil {
 		t.Fatalf("count the registered server processes: %v", err)
 	}
 	if registered != 0 {
