@@ -304,6 +304,9 @@ var sessionTieStatement = sync.OnceValue(func() string {
 	return normalizedStatement(sent.sql)
 })
 
+var personRecordStatement = regexp.MustCompile(`(?is)^\s*with\s+stale\s+as\s*\(\s*update\s+people\s+set\s+last_request_at\s*=\s*now\(\)\s+where\s+email\s*=\s*\$1\s+and\s+\(last_request_at\s+is\s+null\s+or\s+last_request_at\s*<\s*now\(\)\s*-\s*interval\s+'1 hour'\)\s+returning\s+1\s*\)\s*` +
+	`insert\s+into\s+people\s*\(\s*email\s*,\s*last_request_at\s*\)\s+select\s+\$1\s*,\s*now\(\)\s+where\s+not\s+exists\s*\(\s*select\s+1\s+from\s+stale\s*\)\s+on\s+conflict\s*\(\s*email\s*\)\s+do\s+nothing\s*$`)
+
 type statementRecorder struct{ sql string }
 
 func (sent *statementRecorder) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {

@@ -271,10 +271,10 @@ var testSeams = map[string]string{
 	"refs.countStatementKey{}":                     "only WithCountStatement stores it, and only tests call that",
 	"agentloop.Tool.Run": "no production code builds an agentloop.Tool: only test files and package goingtest, which only tests " +
 		"import, store Run",
-	"agentloop.CallRequest.OnText": "only test files of agentloop set it; the server's going answerer sets Request.OnText, a different field, " +
-		"and no server production caller supplies CallRequest.OnText",
-	"agentloop.CallRequest.OnWait": "only test files of agentloop set it; the server's going answerer sets Request.OnWait, a different field, " +
-		"and no server production caller supplies CallRequest.OnWait",
+	"agentloop.CallRequest.OnText": "within the analyzed envoy module only agentloop tests set it; the server's going answerer sets " +
+		"Request.OnText, a different field, and daemon's modelcall forwarding is outside this module",
+	"agentloop.CallRequest.OnWait": "within the analyzed envoy module only agentloop tests set it; the server's going answerer sets " +
+		"Request.OnWait, a different field, and daemon's modelcall forwarding is outside this module",
 	"api.gitHubSnippetFiles.joined":                 "only test files of internal/dispatch/api set it",
 	"api.gitHubSnippetFiles.lost":                   "only test files of internal/dispatch/api set it",
 	"api.questionMapReadHooks.afterScope":           "only test files of internal/dispatch/api set it",
