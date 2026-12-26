@@ -1,26 +1,74 @@
 diff --git a/private/itest.bzl b/private/itest.bzl
 --- a/private/itest.bzl
 +++ b/private/itest.bzl
-@@ -508,3 +508,10 @@
+@@ -408,5 +408,5 @@
+-def _create_svcinit_actions(ctx, services):
++def _create_svcinit_actions(ctx, services, launcher = None):
+     ctx.actions.symlink(
+-        output = ctx.outputs.executable,
++        output = launcher if launcher != None else ctx.outputs.executable,
+         target_file = ctx.executable._svcinit,
+     )
+@@ -427,5 +427,6 @@
+-def _service_test_impl(ctx):
++def _service_test_files(ctx, launcher):
+     service_specs_file = _create_svcinit_actions(
+         ctx,
+         _collect_services(ctx.attr.services),
++        launcher,
+     )
+@@ -443,9 +444,13 @@
+     runfiles = ctx.runfiles(ctx.files.data + [service_specs_file, env_file])
+     runfiles = runfiles.merge_all(_services_runfiles(ctx) + [
+         ctx.attr.test.default_runfiles,
+     ])
+-
++
++    return fixed_env, runfiles
++
++def _service_test_impl(ctx):
++    fixed_env, runfiles = _service_test_files(ctx, ctx.outputs.executable)
+     return [
+         RunEnvironmentInfo(environment = fixed_env, inherited_environment = ctx.attr.env_inherit),
+         DefaultInfo(runfiles = runfiles),
+     ]
+@@ -508,3 +513,25 @@
  )
 -
 +
++ServiceTestLauncherInfo = provider(
++    fields = ["launcher", "environment", "inherited_environment"],
++)
++
++def _service_test_binary_impl(ctx):
++    launcher = ctx.actions.declare_file(ctx.label.name)
++    fixed_env, runfiles = _service_test_files(ctx, launcher)
++    return [
++        DefaultInfo(files = depset([launcher]), runfiles = runfiles),
++        ServiceTestLauncherInfo(
++            launcher = launcher,
++            environment = fixed_env,
++            inherited_environment = ctx.attr.env_inherit,
++        ),
++    ]
++
 +service_test_binary = rule(
-+    implementation = _service_test_impl,
-+    attrs = _service_test_attrs,
-+    executable = True,
-+    doc = "Builds an executable service fixture that a separate test rule runs.",
++    implementation = _service_test_binary_impl,
++    attrs = _service_test_attrs | {"args": attr.string_list()},
++    doc = "Provides a service launcher whose owning test builds the runfiles tree.",
 +)
 +
  def _create_version_file(ctx, inputs):
 diff --git a/itest.bzl b/itest.bzl
 --- a/itest.bzl
 +++ b/itest.bzl
-@@ -8,3 +8,4 @@
+@@ -8,3 +8,5 @@
      _itest_task = "itest_task",
      _service_test = "service_test",
++    _ServiceTestLauncherInfo = "ServiceTestLauncherInfo",
 +    _service_test_binary = "service_test_binary",
  )
-@@ -112,1 +113,2 @@
+@@ -112,1 +114,3 @@
  service_test = _service_test
++ServiceTestLauncherInfo = _ServiceTestLauncherInfo
 +service_test_binary = _service_test_binary

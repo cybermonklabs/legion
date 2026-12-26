@@ -29,6 +29,7 @@ control_run_inventory_test: every patch under the control directories has a go_c
 that runs its mutant; an apply or compile test alone does not count.
 """
 
+load("@rules_itest//:itest.bzl", "ServiceTestLauncherInfo")
 load("@rules_go//go:def.bzl", "GoInfo", "go_context", "go_rule")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/control:defs.bzl", "apply_control")
@@ -268,7 +269,7 @@ def _test_invocation_impl(_target, ctx):
         service = attr.service
         inner = service[_TestInvocationInfo]
         return [_TestInvocationInfo(
-            args = [attr.args[0], service[DefaultInfo].files_to_run.executable.short_path] + inner.args,
+            args = [attr.args[0], service[ServiceTestLauncherInfo].launcher.short_path] + inner.args,
             env = inner.env,
             services = inner.services,
             tags = tags,
