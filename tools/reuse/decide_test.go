@@ -2,6 +2,7 @@ package reuse
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 )
@@ -333,6 +334,50 @@ func (e *editingAnswers) Answer(q Question) Answer {
 		}
 	}
 	return e.answers.Answer(q)
+}
+
+type editingRequest struct {
+	answers AnswerMap
+	unit    Unit
+	invalid Invalidations
+	trust   *TrustedWriters
+	id      RecordID
+}
+
+func (e *editingRequest) Answer(q Question) Answer {
+	e.unit.Name[len(e.unit.Name)-1] = "TestOther"
+	e.invalid[e.id] = Cause{Run: "weekly-9", Reason: "withdrawn under the decision"}
+	*e.trust = TrustedWriters{"nobody"}
+	return e.answers.Answer(q)
+}
+
+func TestDecideReportsTheUnitOfTheRecordItReused(t *testing.T) {
+	t.Parallel()
+	stale := passRecord([]Read{{Question: qFile, Answer: Answer{Hash: "gone"}}}, "full-suite", true, "r-stale")
+	rec := passRecord(holdingReads(), "full-suite", true, "r1")
+	unit := Unit{Kind: testUnit().Kind, Name: slices.Clone(testUnit().Name)}
+	trust := TrustedWriters{"full-suite"}
+	req := baseRequest(stale, rec)
+	req.Unit = unit
+	req.Invalid = Invalidations{}
+	req.Trust = &trust
+	req.Answers = &editingRequest{
+		answers: AnswerMap{qFile: {Hash: "f1"}, qDecl: {Hash: "d1"}},
+		unit:    unit,
+		invalid: req.Invalid,
+		trust:   &trust,
+		id:      rec.ID,
+	}
+	dec := Decide(req)
+	if !dec.Reuse || dec.Record == nil || dec.Record.ID != rec.ID {
+		t.Fatalf("a decision whose answers edit its request gives reuse=%t for %q, want the holding record", dec.Reuse, dec.Reason)
+	}
+	if !sameUnit(dec.Unit, dec.Record.Unit) {
+		t.Fatalf("the decision reports the unit %s and returns a record of %s", dec.Unit, dec.Record.Unit)
+	}
+	if !sameUnit(dec.Unit, testUnit()) {
+		t.Fatalf("the decision reports the unit %s, want the one it was asked about %s", dec.Unit, testUnit())
+	}
 }
 
 func TestDecideReusesTheFirstHoldingRecordOfSeveral(t *testing.T) {

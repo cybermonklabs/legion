@@ -180,6 +180,7 @@ func (m *memory) Invalidate(ctx context.Context, unit Unit, answers Answers, cau
 	answers = &askedOnce{from: answers}
 	marked := []RecordID{}
 	seen := map[RecordID]bool{}
+	var unreadable error
 	for pass := 0; pass <= invalidationRescans; pass++ {
 		if err := ctx.Err(); err != nil {
 			return marked, err
@@ -188,7 +189,10 @@ func (m *memory) Invalidate(ctx context.Context, unit Unit, answers Answers, cau
 		if err != nil {
 			return marked, err
 		}
-		holding, fresh := holdingRecords(set, answers, seen)
+		holding, fresh := holdingRecords(ctx, set, answers, seen)
+		if err := ctx.Err(); err != nil {
+			return marked, err
+		}
 		if !fresh {
 			return marked, set.unreadableError()
 		}
@@ -203,14 +207,18 @@ func (m *memory) Invalidate(ctx context.Context, unit Unit, answers Answers, cau
 			marked = append(marked, rec.ID)
 		}
 		m.mu.Unlock()
+		unreadable = set.unreadableError()
 	}
-	return marked, ctx.Err()
+	return marked, errors.Join(ctx.Err(), unreadable)
 }
 
-func holdingRecords(set RecordSet, answers Answers, seen map[RecordID]bool) ([]Record, bool) {
+func holdingRecords(ctx context.Context, set RecordSet, answers Answers, seen map[RecordID]bool) ([]Record, bool) {
 	holding := []Record{}
 	fresh := false
 	for _, rec := range set.Records() {
+		if ctx.Err() != nil {
+			return holding, fresh
+		}
 		if seen[rec.ID] {
 			continue
 		}
@@ -375,6 +383,7 @@ func (d dir) Invalidate(ctx context.Context, unit Unit, answers Answers, cause C
 	answers = &askedOnce{from: answers}
 	marked := []RecordID{}
 	seen := map[RecordID]bool{}
+	var unreadable error
 	for pass := 0; pass <= invalidationRescans; pass++ {
 		if err := ctx.Err(); err != nil {
 			return marked, err
@@ -383,11 +392,17 @@ func (d dir) Invalidate(ctx context.Context, unit Unit, answers Answers, cause C
 		if err != nil {
 			return marked, err
 		}
-		holding, fresh := holdingRecords(set, answers, seen)
+		holding, fresh := holdingRecords(ctx, set, answers, seen)
+		if err := ctx.Err(); err != nil {
+			return marked, err
+		}
 		if !fresh {
 			return marked, set.unreadableError()
 		}
 		for _, rec := range holding {
+			if err := ctx.Err(); err != nil {
+				return marked, err
+			}
 			path := d.invalidPath(unit, rec.ID)
 			if held, err := os.Stat(path); err == nil && held.Mode().IsRegular() {
 				marked = append(marked, rec.ID)
@@ -402,8 +417,9 @@ func (d dir) Invalidate(ctx context.Context, unit Unit, answers Answers, cause C
 			}
 			marked = append(marked, rec.ID)
 		}
+		unreadable = set.unreadableError()
 	}
-	return marked, ctx.Err()
+	return marked, errors.Join(ctx.Err(), unreadable)
 }
 
 func (d dir) Invalidations(_ context.Context, unit Unit) (Invalidations, error) {

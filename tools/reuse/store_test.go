@@ -662,15 +662,59 @@ func (a *addingAnswers) Answer(q Question) Answer {
 func TestInvalidateStopsWhenItsContextIsCancelled(t *testing.T) {
 	t.Parallel()
 	eachStore(t, func(t *testing.T, store Store, _ *fakeClock) {
-		mustAdd(t, store, recordOf("run-1", "h"))
+		rec := recordOf("run-1", "h")
+		mustAdd(t, store, rec, recordOf("run-2", "h"))
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		answers := &addingAnswers{cancel: cancel}
-		_, err := store.Invalidate(ctx, testUnit(), answers, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
+		marked, err := store.Invalidate(ctx, testUnit(), answers, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("Invalidate under a cancelled context gave the error %v, want %v", err, context.Canceled)
 		}
+		if len(marked) != 0 {
+			t.Fatalf("Invalidate named %d records after its context was cancelled, want none", len(marked))
+		}
+		if held := mustInvalidations(t, store); len(held) != 0 {
+			t.Fatalf("Invalidate withdrew %d records after its context was cancelled, want none", len(held))
+		}
+		if calls := answers.calls.Load(); calls > 1 {
+			t.Fatalf("Invalidate asked %d times after its context was cancelled on the first, want no more", calls)
+		}
 	})
+}
+
+func TestInvalidateKeepsAnUnreadableRecordWhenTheRescanRunsOut(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	store := Dir(root)
+	mustAdd(t, store, recordOf("run-1", "h"))
+	writeRecordFile(t, root, "damaged.json", "{not json")
+	stop := make(chan struct{})
+	ready := make(chan struct{})
+	var added atomic.Int64
+	var writing sync.WaitGroup
+	writing.Go(func() {
+		for n := 0; ; n++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if err := store.Add(context.Background(), recordOf("run-added-"+strconv.Itoa(n), "h")); err != nil {
+				return
+			}
+			if added.Add(1) == 4 {
+				close(ready)
+			}
+		}
+	})
+	<-ready
+	_, err := store.Invalidate(t.Context(), testUnit(), AnswerMap{fileQ: {Hash: "h"}}, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
+	close(stop)
+	writing.Wait()
+	if err == nil || !strings.Contains(err.Error(), "damaged.json") {
+		t.Fatalf("Invalidate over a damaged record gave the error %v while %d records arrived, want one naming damaged.json", err, added.Load())
+	}
 }
 
 func TestInvalidateReturnsWhileRecordsKeepArriving(t *testing.T) {

@@ -1,6 +1,7 @@
 package reuse
 
 import (
+	"maps"
 	"slices"
 	"time"
 )
@@ -108,9 +109,15 @@ type Decision struct {
 // by; a record the decision cannot read, whether the store said so or its content left its
 // identity, runs the unit and examines no record.
 //
-// Decide works from its own copy of the records and asks each question at most once, so an Answers
-// that changes the request's records or answers midway cannot change a record it already judged.
+// Decide copies the unit, the records and the invalidation list it is given, and asks each question
+// and each writer's trust at most once, all before its first call back into the caller. An Answers
+// or a Trust that edits any of those midway therefore changes nothing it has judged, and the unit a
+// decision reports is the unit of the record it reused.
 func Decide(req Request) Decision {
+	req.Unit = req.Unit.clone()
+	req.Invalid = maps.Clone(req.Invalid)
+	req.Trust = &trustedOnce{from: req.Trust}
+	req.Answers = &askedOnce{from: req.Answers}
 	decision := Decision{Unit: req.Unit}
 	records := clonedRecords(req.Records.Records())
 	if len(req.Records.Unreadable()) > 0 || slices.ContainsFunc(records, damaged) {
@@ -121,9 +128,8 @@ func Decide(req Request) Decision {
 		decision.Reason = ReasonNoRecord
 		return decision
 	}
-	answers := &askedOnce{from: req.Answers}
 	for i := range records {
-		verdict := judge(records[i], req, answers)
+		verdict := judge(records[i], req, req.Answers)
 		decision.Verdicts = append(decision.Verdicts, verdict)
 		if verdict.Reason == ReasonReused {
 			decision.Reuse = true
@@ -134,6 +140,23 @@ func Decide(req Request) Decision {
 	}
 	decision.Reason = decision.Verdicts[0].Reason
 	return decision
+}
+
+type trustedOnce struct {
+	from  Trust
+	asked map[string]bool
+}
+
+func (t *trustedOnce) Trusted(writer string) bool {
+	if trusted, ok := t.asked[writer]; ok {
+		return trusted
+	}
+	trusted := t.from != nil && t.from.Trusted(writer)
+	if t.asked == nil {
+		t.asked = map[string]bool{}
+	}
+	t.asked[writer] = trusted
+	return trusted
 }
 
 func clonedRecords(records []Record) []Record {
