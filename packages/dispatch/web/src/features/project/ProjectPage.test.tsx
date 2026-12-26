@@ -239,7 +239,7 @@ test("Finished shows issue records across pages", async () => {
     await userEvent.setup().click(screen.getByRole("button", { name: "Next page" }));
     const older = await screen.findByRole("row", { name: /CORE-17/ });
     expect(older).toHaveTextContent("Default plan");
-    const failures = within(table)
+    const failures = within(screen.getByRole("table", { name: "Finished issues" }))
       .getAllByRole("columnheader")
       .findIndex((column) => column.textContent === "Failures");
     expect(within(older).getAllByRole("cell")[failures]).toHaveTextContent(/^—$/u);
@@ -261,7 +261,7 @@ test("reopening Finished checks access even when the previous page is fresh", as
       if (!allowed) {
         return Response.json({ code: "PROJECT_NOT_FOUND" }, { status: 404 });
       }
-      return Response.json({ items: [], total: 0, limit: 50, offset: 0 });
+      return Response.json({ items: null, total: 0, limit: 50, offset: 0 });
     })
   );
   const page = renderPage("/projects/CORE/issues");
@@ -269,7 +269,8 @@ test("reopening Finished checks access even when the previous page is fresh", as
   page.queryClient.setQueryDefaults(projectPlansQuery("CORE", 0).queryKey, { staleTime: Infinity });
   try {
     await user.click(await screen.findByRole("tab", { name: "Finished" }));
-    await screen.findByRole("table", { name: "Finished issues" });
+    const table = await screen.findByRole("table", { name: "Finished issues" });
+    expect(table).toHaveTextContent("No finished issues on this page.");
     await user.click(screen.getByRole("tab", { name: "Issues" }));
     allowed = false;
     await user.click(screen.getByRole("tab", { name: "Finished" }));
@@ -294,16 +295,76 @@ test("a denial on a later Finished page closes the project view", async () => {
   const page = renderPage("/projects/CORE/finished");
   try {
     await userEvent.setup().click(await screen.findByRole("button", { name: "Next page" }));
-    await waitFor(() =>
-      expect(page.queryClient.getQueryState(projectPlansQuery("CORE", 1).queryKey)?.status).toBe(
-        "error"
-      )
-    );
-    const heading = await screen.findByRole("heading", { name: /^(Core|Page not found)$/u });
-    expect(heading).toHaveTextContent("Page not found");
+    await screen.findByRole("heading", { name: "Page not found" });
     expect(screen.queryByRole("tab", { name: "Finished" })).not.toBeInTheDocument();
     expect(screen.queryByRole("table", { name: "Finished issues" })).not.toBeInTheDocument();
   } finally {
+    page.restore();
+  }
+});
+
+test("returning to a warm Finished offset checks project access", async () => {
+  let allowed = true;
+  const offsets: string[] = [];
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", ({ request }) => {
+      const offset = new URL(request.url).searchParams.get("offset") ?? "";
+      offsets.push(offset);
+      if (!allowed) {
+        return Response.json({ code: "PROJECT_NOT_FOUND" }, { status: 404 });
+      }
+      return Response.json({ items: [], total: 2, limit: 1, offset: Number(offset) });
+    })
+  );
+  const page = renderPage("/projects/CORE/finished");
+  page.queryClient.setQueryDefaults(["project-plans", "CORE"], { staleTime: Infinity });
+  const user = userEvent.setup();
+  try {
+    await user.click(await screen.findByRole("button", { name: "Next page" }));
+    const previous = await screen.findByRole("button", { name: "Previous page" });
+    await waitFor(() => expect(previous).not.toHaveAttribute("aria-disabled", "true"));
+    await user.click(previous);
+    const next = await screen.findByRole("button", { name: "Next page" });
+    await waitFor(() => expect(next).not.toHaveAttribute("aria-disabled", "true"));
+    allowed = false;
+    await user.click(next);
+    const heading = await screen.findByRole("heading", { name: /^(Core|Page not found)$/u });
+    expect(heading).toHaveTextContent("Page not found");
+    expect(screen.queryByRole("table", { name: "Finished issues" })).not.toBeInTheDocument();
+    expect(offsets.filter((offset) => offset === "1")).toHaveLength(2);
+  } finally {
+    page.restore();
+  }
+});
+
+test("reopening Finished cannot consume the pending response from its previous visit", async () => {
+  const firstStarted = Promise.withResolvers<void>();
+  const releaseFirst = Promise.withResolvers<void>();
+  let reads = 0;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", async () => {
+      reads += 1;
+      if (reads === 1) {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+        return Response.json({ items: [], total: 0, limit: 50, offset: 0 });
+      }
+      return Response.json({ code: "PROJECT_NOT_FOUND" }, { status: 404 });
+    })
+  );
+  const page = renderPage(["/projects/CORE/issues", "/projects/CORE/finished"]);
+  const user = userEvent.setup();
+  try {
+    await firstStarted.promise;
+    await user.click(screen.getByRole("button", { name: "Go back" }));
+    await user.click(await screen.findByRole("tab", { name: "Finished" }));
+    await act(async () => releaseFirst.resolve());
+    const heading = await screen.findByRole("heading", { name: /^(Core|Page not found)$/u });
+    expect(heading).toHaveTextContent("Page not found");
+    expect(screen.queryByRole("table", { name: "Finished issues" })).not.toBeInTheDocument();
+    expect(reads).toBe(2);
+  } finally {
+    releaseFirst.resolve();
     page.restore();
   }
 });

@@ -7,6 +7,7 @@ import { ApiError } from "../../api/client";
 import {
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
+  projectPlansQuery,
   projectsQuery,
 } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
@@ -45,11 +46,7 @@ import { useUserPreference } from "../shell/userPreference";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
 import { ProjectAccessPanel } from "./ProjectAccessPanel";
-import {
-  type FinishedIssuePages,
-  ProjectFinishedIssues,
-  useFinishedIssuePages,
-} from "./ProjectFinishedIssues";
+import { type FinishedIssuePage, ProjectFinishedIssues } from "./ProjectFinishedIssues";
 
 const IssuesTable = lazy(() =>
   importWhenOnline(() => import("./IssuesTable")).then((module) => ({
@@ -77,22 +74,25 @@ export function ProjectPage(): ReactNode {
 }
 
 function FinishedProjectPage({ project }: { project: string }): ReactNode {
-  const pages = useFinishedIssuePages(project);
-  const { query } = pages;
-  const [hasRead, setHasRead] = useState(false);
-  const freshRead = query.isFetchedAfterMount && query.isSuccess && !query.isPlaceholderData;
+  const [request, setRequest] = useState(() => ({ id: crypto.randomUUID(), offset: 0 }));
+  const options = projectPlansQuery(project, request.offset);
+  // A page visit must not use a response that was authorized for an earlier request.
+  const query = useQuery({ ...options, queryKey: [...options.queryKey, request.id], gcTime: 0 });
   const denied =
     query.error instanceof ApiError && (query.error.status === 403 || query.error.status === 404);
-  const canRead = !denied && (hasRead || freshRead);
-  useEffect(() => {
-    if (freshRead) setHasRead(true);
-  }, [freshRead]);
-  useDocumentTitle("Finished · Dispatch", !denied && !canRead);
+  useDocumentTitle("Finished · Dispatch", !denied && !query.isSuccess);
   if (denied) {
     return <NotFoundPage />;
   }
-  if (canRead) {
-    return <ProjectPageContent finishedPages={pages} />;
+  if (query.isSuccess) {
+    return (
+      <ProjectPageContent
+        finishedPages={{
+          page: query.data,
+          setOffset: (offset) => setRequest({ id: crypto.randomUUID(), offset }),
+        }}
+      />
+    );
   }
   if (query.isError) {
     return (
@@ -106,7 +106,7 @@ function FinishedProjectPage({ project }: { project: string }): ReactNode {
   return <p className={textMutedOnCanvas}>Loading project…</p>;
 }
 
-function ProjectPageContent({ finishedPages }: { finishedPages?: FinishedIssuePages }): ReactNode {
+function ProjectPageContent({ finishedPages }: { finishedPages?: FinishedIssuePage }): ReactNode {
   const address = usePageAddress();
   const navigate = useNavigate();
   const [issueView, setIssueView] = useUserPreference<IssueView>(

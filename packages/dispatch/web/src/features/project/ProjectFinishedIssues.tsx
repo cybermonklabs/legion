@@ -5,13 +5,9 @@ import type {
   PlanRecord,
 } from "@legion/contracts/dispatch-api-v2";
 import { durationText } from "@legion/contracts/elapsed-text";
-import { keepPreviousData, type UseQueryResult, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { projectPlansQuery } from "../../api/queries";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { QueryError } from "../../components/QueryError";
 import { StepButton } from "../../components/StepButton";
 import {
   TableBody,
@@ -89,76 +85,53 @@ function FinishedIssueRow({ issue }: { issue: FinishedIssue }): ReactNode {
   );
 }
 
-export interface FinishedIssuePages {
-  query: UseQueryResult<PageOfFinishedIssue>;
+export interface FinishedIssuePage {
+  page: PageOfFinishedIssue;
   setOffset: (offset: number) => void;
 }
 
-export function useFinishedIssuePages(project: string): FinishedIssuePages {
-  const [offset, setOffset] = useState(0);
-  const query = useQuery({
-    ...projectPlansQuery(project, offset),
-    placeholderData: keepPreviousData,
-    refetchOnMount: "always",
-  });
-  return { query, setOffset };
-}
-
-export function ProjectFinishedIssues({ query, setOffset }: FinishedIssuePages): ReactNode {
-  const page = query.data;
-  const issues = page?.items ?? [];
-  const nextOffset = page === undefined ? 0 : page.offset + page.limit;
+export function ProjectFinishedIssues({ page, setOffset }: FinishedIssuePage): ReactNode {
+  const issues = page.items ?? [];
+  const nextOffset = page.offset + page.limit;
   return (
     <section aria-label="Finished issues" className="flex flex-col gap-1">
       <h2 className={`text-sm font-semibold ${textPrimaryOnCanvas}`}>Finished issues</h2>
-      {query.isError ? (
-        <QueryError
-          message="Could not load this project's finished issues."
-          onRetry={() => void query.refetch()}
-          retrying={query.isFetching}
-        />
+      <TableShell holdsControls label="Finished issues" size="compact">
+        <TableHead>
+          <TableHeadCell>Issue</TableHeadCell>
+          <TableHeadCell>Plans</TableHeadCell>
+          <TableHeadCell align="right">Duration</TableHeadCell>
+          <TableHeadCell align="right">Attempts</TableHeadCell>
+          <TableHeadCell align="right">Failures</TableHeadCell>
+          <TableHeadCell align="right">Fixes</TableHeadCell>
+          <TableHeadCell>Retro ratings</TableHeadCell>
+        </TableHead>
+        <TableBody>
+          {issues.length === 0 ? (
+            <TableEmpty colSpan={7}>No finished issues on this page.</TableEmpty>
+          ) : (
+            issues.map((issue) => <FinishedIssueRow issue={issue} key={issue.issue} />)
+          )}
+        </TableBody>
+      </TableShell>
+      {page.total > page.limit || page.offset > 0 ? (
+        <div className="flex flex-wrap justify-end gap-2">
+          <StepButton
+            ariaDisabled={page.offset === 0}
+            onClick={() => setOffset(Math.max(0, page.offset - page.limit))}
+            size="compact"
+          >
+            Previous page
+          </StepButton>
+          <StepButton
+            ariaDisabled={nextOffset >= page.total}
+            onClick={() => setOffset(nextOffset)}
+            size="compact"
+          >
+            Next page
+          </StepButton>
+        </div>
       ) : null}
-      {query.isPending ? <LoadingSkeleton label="Loading finished issues" /> : null}
-      {page === undefined ? null : (
-        <>
-          <TableShell holdsControls label="Finished issues" size="compact">
-            <TableHead>
-              <TableHeadCell>Issue</TableHeadCell>
-              <TableHeadCell>Plans</TableHeadCell>
-              <TableHeadCell align="right">Duration</TableHeadCell>
-              <TableHeadCell align="right">Attempts</TableHeadCell>
-              <TableHeadCell align="right">Failures</TableHeadCell>
-              <TableHeadCell align="right">Fixes</TableHeadCell>
-              <TableHeadCell>Retro ratings</TableHeadCell>
-            </TableHead>
-            <TableBody>
-              {issues.length === 0 ? (
-                <TableEmpty colSpan={7}>No finished issues on this page.</TableEmpty>
-              ) : (
-                issues.map((issue) => <FinishedIssueRow issue={issue} key={issue.issue} />)
-              )}
-            </TableBody>
-          </TableShell>
-          {page.total > page.limit || page.offset > 0 ? (
-            <div className="flex flex-wrap justify-end gap-2">
-              <StepButton
-                ariaDisabled={page.offset === 0 || query.isPlaceholderData}
-                onClick={() => setOffset(Math.max(0, page.offset - page.limit))}
-                size="compact"
-              >
-                Previous page
-              </StepButton>
-              <StepButton
-                ariaDisabled={nextOffset >= page.total || query.isPlaceholderData}
-                onClick={() => setOffset(nextOffset)}
-                size="compact"
-              >
-                Next page
-              </StepButton>
-            </div>
-          ) : null}
-        </>
-      )}
     </section>
   );
 }

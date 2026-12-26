@@ -692,7 +692,7 @@ test("project routes render the project page and a project document route", asyn
     expect(heading).toHaveTextContent("Core");
     await screen.findByRole("table", { name: "Finished issues" });
     expect(screen.getByRole("tab", { name: "Finished" })).toHaveAttribute("aria-selected", "true");
-    expect(listProjectPlans).toHaveBeenCalledWith("CORE", 0);
+    expect(listProjectPlans).toHaveBeenCalledWith("CORE", 0, expect.any(AbortSignal));
     finished.unmount();
 
     listProjectPlans.mockRejectedValue(

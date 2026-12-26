@@ -409,7 +409,7 @@ export const projectArchitectureSourcesQuery = (project: string) =>
 export const projectPlansQuery = (project: string, offset: number) =>
   queryOptions({
     queryKey: ["project-plans", project, offset],
-    queryFn: () => api.listProjectPlans(project, offset),
+    queryFn: ({ signal }) => api.listProjectPlans(project, offset, signal),
   });
 
 export const projectDefaultAssigneesQuery = () =>

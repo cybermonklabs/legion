@@ -1594,8 +1594,13 @@ export class DispatchApiClient {
     return this.read("/api/v2/projects/{key}/labels", { key });
   }
 
-  listProjectPlans(key: string, offset: number) {
-    return this.read("/api/v2/projects/{key}/plans", { key }, { offset });
+  listProjectPlans(key: string, offset: number, signal?: AbortSignal) {
+    return this.read(
+      "/api/v2/projects/{key}/plans",
+      { key },
+      { offset },
+      { signal, cache: "no-store" }
+    );
   }
 
   getSessionAskCounts() {
