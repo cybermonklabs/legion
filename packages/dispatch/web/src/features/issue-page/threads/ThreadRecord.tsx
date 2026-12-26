@@ -276,7 +276,11 @@ export function OpenedRecord({
       }}
       ref={article}
     >
-      <h2 className={`text-[15px] font-semibold ${pageInkText}`} {...pageChrome}>
+      <h2
+        className={`text-sm font-semibold ${pageInkText}`}
+        {...{ elementtiming: "issue-panel-content" }}
+        {...pageChrome}
+      >
         <KindWords text={threadRow(record, names)} />
       </h2>
       {record.onText && record.quote !== undefined ? (

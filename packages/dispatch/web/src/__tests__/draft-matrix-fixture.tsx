@@ -134,7 +134,12 @@ export function inTheTab(text: string): boolean {
 
 export const alice: Actor = { id: "alice", kind: "user" };
 
-function conversationComment(id: string, body: string, createdAt: string, author: Actor): Comment {
+export function conversationComment(
+  id: string,
+  body: string,
+  createdAt: string,
+  author: Actor
+): Comment {
   return {
     ...commentDeliveryFields(),
     anchor: null,
@@ -166,11 +171,30 @@ export const commentB = conversationComment("comment-b", "Comment B", "2026-09-2
 });
 
 export function listTurn(id: string): HTMLElement {
-  const found = [...document.querySelectorAll<HTMLElement>(`[data-turn="comment:${id}"]`)].find(
-    (element) => element.closest('[role="dialog"]') === null
-  );
+  const found = [
+    ...document.querySelectorAll<HTMLElement>(
+      `[data-turn="comment:${id}"]:not([data-turn-deferred])`
+    ),
+  ].find((element) => element.closest('[role="dialog"]') === null);
   if (found === undefined) throw new Error(`expected ${id}'s turn`);
   return found;
+}
+
+export function mountedTurn(id: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const found = document.querySelector<HTMLElement>(
+      `[data-turn="${id}"]:not([data-turn-deferred])`
+    );
+    if (found === null) throw new Error(`expected ${id}'s turn to mount`);
+    return found;
+  });
+}
+
+export async function everyTurnMounted(): Promise<void> {
+  await waitFor(() => {
+    expect(document.querySelector("[data-turn]")).not.toBeNull();
+    expect(document.querySelector("[data-turn-deferred]")).toBeNull();
+  });
 }
 
 export interface BodyRead {
@@ -187,7 +211,18 @@ export interface Lists {
   handoffs?: Handoff[];
   head?: DispatchEvent[];
   messages?: MessageRead[];
+  messagesFail?: boolean;
   unread?: DispatchEvent[];
+}
+
+function compareInstants(left: string, right: string): number {
+  const parts = (at: string): [number, number] => {
+    const match = /^(.*?)(?:\.(\d+))?Z$/.exec(at);
+    return [Date.parse(`${match?.[1] ?? at}Z`), Number((match?.[2] ?? "").padEnd(9, "0"))];
+  };
+  const [leftSeconds, leftFraction] = parts(left);
+  const [rightSeconds, rightFraction] = parts(right);
+  return leftSeconds - rightSeconds || leftFraction - rightFraction;
 }
 
 export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => void } {
@@ -195,11 +230,41 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
   const registry = answerRegistry(() => lists.agents ?? []);
   const spies = [
     spyOn(api, "listIssueAskThreads").mockImplementation(async () => lists.asks ?? []),
+    spyOn(api, "listAskThreads").mockImplementation(async () => ({
+      before: null,
+      remaining: 0,
+      threads: (lists.asks ?? []).map((ask) => ({ ...ask, last_activity_at: ask.created_at })),
+    })),
     spyOn(api, "listComments").mockImplementation(async () => lists.comments ?? []),
-    spyOn(api, "listCommentThreads").mockImplementation(async () =>
-      commentThreadPage(lists.comments ?? [])
-    ),
-    spyOn(api, "listIssueMessages").mockImplementation(async () => lists.messages ?? []),
+    spyOn(api, "listCommentThreads").mockImplementation(async (_key, query = {}) => {
+      const rows = [...(commentThreadPage(lists.comments ?? []).threads ?? [])].sort(
+        (left, right) =>
+          compareInstants(right.last_activity_at, left.last_activity_at) ||
+          left.comment.id.localeCompare(right.comment.id)
+      );
+      const cursor = (row: { last_activity_at: string; comment: { id: string } }) =>
+        `${row.last_activity_at},${row.comment.id}`;
+      const [at = "", id = ""] = (query.before ?? "").split(",");
+      const qualifies = (row: { last_activity_at: string; comment: { id: string } }) => {
+        if (query.before === undefined) return true;
+        const order = compareInstants(row.last_activity_at, at);
+        return order < 0 || (order === 0 && row.comment.id > id);
+      };
+      const after = rows.filter(qualifies);
+      const threads = after.slice(0, query.limit ?? after.length);
+      const remaining = after.length - threads.length;
+      const last = threads.at(-1);
+      return {
+        before: remaining > 0 && last !== undefined ? cursor(last) : null,
+        remaining,
+        threads,
+      };
+    }),
+    spyOn(api, "listIssueMessages").mockImplementation(async () => {
+      if (lists.messagesFail === true)
+        throw new ApiError(503, { error: "the messages read failed" });
+      return lists.messages ?? [];
+    }),
     spyOn(api, "listHandoffs").mockImplementation(async () => lists.handoffs ?? []),
     spyOn(api, "getHandoff").mockImplementation(async (id) => {
       const found = lists.handoffs?.find((row) => row.id === id);

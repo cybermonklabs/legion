@@ -86,6 +86,7 @@ const TODAYS_TABS: readonly (string | RegExp)[] = [
   "Plan",
   "Steps",
   "Conversation",
+  /^Threads( \d+)?$/,
   "Children",
   /^Artifacts( \d+)?$/,
   "Activity",

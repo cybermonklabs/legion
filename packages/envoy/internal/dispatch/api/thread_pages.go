@@ -21,10 +21,11 @@ import (
 const threadActivityTime = "2006-01-02T15:04:05.000000Z"
 
 type threadPage struct {
-	limit  int
-	before *threadPosition
-	author string
-	person string
+	limit        int
+	before       *threadPosition
+	author       string
+	person       string
+	conversation bool
 }
 
 type threadPosition struct {
@@ -32,11 +33,18 @@ type threadPosition struct {
 	id string
 }
 
-func (p threadPosition) activity() string { return p.at.UTC().Format(threadActivityTime) }
+func (p threadPosition) activity(conversation bool) string {
+	if conversation {
+		return p.at.UTC().Format(time.RFC3339Nano)
+	}
+	return p.at.UTC().Format(threadActivityTime)
+}
 
-func (p threadPosition) cursor() string { return p.activity() + "," + p.id }
+func (p threadPosition) cursor(conversation bool) string {
+	return p.activity(conversation) + "," + p.id
+}
 
-func parseThreadPage(query url.Values, people ...string) (*threadPage, error) {
+func parseThreadPage(query url.Values, allowConversation bool, people ...string) (*threadPage, error) {
 	invalid := func(key string) error {
 		return errorf(apicode.InvalidQuery, "%s must be %s", key, threadPageValues(key, people))
 	}
@@ -57,10 +65,11 @@ func parseThreadPage(query url.Values, people ...string) (*threadPage, error) {
 		}
 		return nil, nil
 	}
-	if query.Get("order") != "activity" {
+	conversation := allowConversation && query.Get("order") == "conversation"
+	if query.Get("order") != "activity" && !conversation {
 		return nil, invalid("order")
 	}
-	p := &threadPage{limit: contracts.DefaultThreadPageLimit, author: query.Get("author"), person: query.Get("person")}
+	p := &threadPage{limit: contracts.DefaultThreadPageLimit, author: query.Get("author"), person: query.Get("person"), conversation: conversation}
 	if limit, present, valid := parseQueryInt(query, "limit", 1, contracts.MaxThreadPageLimit); present {
 		if !valid {
 			return nil, invalid("limit")
@@ -70,10 +79,17 @@ func parseThreadPage(query url.Values, people ...string) (*threadPage, error) {
 	if query.Has("before") {
 		before := query.Get("before")
 		at, id, _ := strings.Cut(before, ",")
-		stamp, timeErr := time.Parse(threadActivityTime, at)
+		layout := threadActivityTime
+		if conversation {
+			layout = time.RFC3339Nano
+		}
+		stamp, timeErr := time.Parse(layout, at)
 		parsed, idErr := uuid.Parse(id)
 		pos := threadPosition{at: stamp, id: parsed.String()}
-		if timeErr != nil || idErr != nil || pos.cursor() != before {
+		if timeErr != nil || idErr != nil || pos.cursor(conversation) != before {
+			if conversation {
+				return nil, errorf(apicode.InvalidQuery, "before must be a UTC RFC 3339 timestamp at full precision, a comma, and a lower-case UUID")
+			}
 			return nil, invalid("before")
 		}
 		p.before = &pos
@@ -115,6 +131,9 @@ func (p threadPage) args(key string) []any {
 	var at, id any
 	if p.before != nil {
 		at, id = p.before.at, p.before.id
+		if p.conversation {
+			at = p.before.activity(true)
+		}
 	}
 	return []any{key, p.author, at, id, p.limit}
 }
@@ -137,7 +156,7 @@ func (s selectedThreads) ids() []string {
 	return ids
 }
 
-func selectThreads(ctx context.Context, q queryer, statement string, args ...any) (selectedThreads, error) {
+func selectThreads(ctx context.Context, q queryer, statement string, conversation bool, args ...any) (selectedThreads, error) {
 	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return selectedThreads{}, err
@@ -147,7 +166,14 @@ func selectThreads(ctx context.Context, q queryer, statement string, args ...any
 	var total int
 	for rows.Next() {
 		var pos threadPosition
-		if err := rows.Scan(&pos.id, &pos.at, &total); err != nil {
+		if conversation {
+			var seconds int64
+			var nanos int64
+			if err := rows.Scan(&pos.id, &seconds, &nanos, &total); err != nil {
+				return selectedThreads{}, err
+			}
+			pos.at = time.Unix(seconds, nanos)
+		} else if err := rows.Scan(&pos.id, &pos.at, &total); err != nil {
 			return selectedThreads{}, err
 		}
 		result.positions = append(result.positions, pos)
@@ -157,7 +183,7 @@ func selectThreads(ctx context.Context, q queryer, statement string, args ...any
 	}
 	result.remaining = total - len(result.positions)
 	if result.remaining > 0 {
-		result.before = new(result.positions[len(result.positions)-1].cursor())
+		result.before = new(result.positions[len(result.positions)-1].cursor(conversation))
 	}
 	return result, nil
 }
@@ -193,6 +219,8 @@ var commentThreadsWith = `
     (reply_to is null and anchor is not null) or replies_to_quote is not null))
  )`
 
+var conversationCommentThreadQuery = commentThreadsWith + selectConversationThreadPage(`extract(epoch from last_activity_at)`)
+
 // Historical replies can point to other replies. Walk only the descendants
 // of this artifact page's selected roots, without changing unscoped pages.
 const scopedCommentThreadRows = `
@@ -209,7 +237,11 @@ var commentThreadPageQuery = commentThreadsWith + selectThreadPage
 
 func (s *server) readCommentThreadPage(ctx context.Context, who model.Actor, key, artifact string, page threadPage, trees bool) (commentThreadPage, error) {
 	pool := s.deps.Store.Pool
-	selected, err := selectThreads(ctx, pool, commentThreadPageQuery, page.commentArgs(key, artifact)...)
+	statement := commentThreadPageQuery
+	if page.conversation {
+		statement = conversationCommentThreadQuery
+	}
+	selected, err := selectThreads(ctx, pool, statement, page.conversation, page.commentArgs(key, artifact)...)
 	if err != nil {
 		return commentThreadPage{}, err
 	}
@@ -217,7 +249,7 @@ func (s *server) readCommentThreadPage(ctx context.Context, who model.Actor, key
 	if len(selected.positions) == 0 {
 		return result, nil
 	}
-	statement := `select ` + inboxsql.CommentColumns + `
+	statement = `select ` + inboxsql.CommentColumns + `
   from comments where (id = any($1::uuid[]) or reply_to = any($1::uuid[]))
    and issue_key = $2 and ask_id is null
   order by created_at, id`
@@ -239,7 +271,7 @@ func (s *server) readCommentThreadPage(ctx context.Context, who model.Actor, key
 	indexes := make(map[string]int, len(selected.positions))
 	for i, pos := range selected.positions {
 		indexes[pos.id] = i
-		result.Threads[i] = commentThreadRow{commentRead: commentRead{Replies: []shapedComment{}}, LastActivityAt: pos.activity()}
+		result.Threads[i] = commentThreadRow{commentRead: commentRead{Replies: []shapedComment{}}, LastActivityAt: pos.activity(page.conversation)}
 	}
 	parents := make(map[string]string)
 	if artifact != "" {
@@ -310,7 +342,7 @@ var messageThreadPageQuery = `
 
 func (s *server) readMessageThreadPage(ctx context.Context, who model.Actor, key string, page threadPage, trees bool) (messageThreadPage, error) {
 	pool := s.deps.Store.Pool
-	selected, err := selectThreads(ctx, pool, messageThreadPageQuery, append(page.args(key), page.person, legionDaemonSessionOf(key))...)
+	selected, err := selectThreads(ctx, pool, messageThreadPageQuery, false, append(page.args(key), page.person, legionDaemonSessionOf(key))...)
 	if err != nil {
 		return messageThreadPage{}, err
 	}
@@ -333,7 +365,7 @@ func (s *server) readMessageThreadPage(ctx context.Context, who model.Actor, key
 		return messageThreadPage{}, err
 	}
 	for i, read := range reads {
-		result.Threads = append(result.Threads, messageThreadRow{messageRead: read, LastActivityAt: selected.positions[i].activity()})
+		result.Threads = append(result.Threads, messageThreadRow{messageRead: read, LastActivityAt: selected.positions[i].activity(false)})
 	}
 	return result, nil
 }
@@ -350,22 +382,33 @@ type askThreadPage struct {
 }
 
 var (
-	askThreadPageQueryAll      = askThreadPageStatement("")
-	askThreadPageQueryOpen     = askThreadPageStatement(" and " + asks.NodeStateOf("a") + " = 'open'")
-	askThreadPageQueryAnswered = askThreadPageStatement(" and " + asks.NodeStateOf("a") + " = 'answered'")
-	askThreadRowsQuery         = `select ` + inboxsql.AskReadColumns + `, ` + askReaderScopeColumn(2) + ` ` + inboxsql.AskReadFrom + `
+	askThreadPageQueryAll            = askThreadPageStatement("", false)
+	askThreadPageQueryOpen           = askThreadPageStatement(" and "+asks.NodeStateOf("a")+" = 'open'", false)
+	askThreadPageQueryAnswered       = askThreadPageStatement(" and "+asks.NodeStateOf("a")+" = 'answered'", false)
+	conversationAskPageQueryAll      = askThreadPageStatement("", true)
+	conversationAskPageQueryOpen     = askThreadPageStatement(" and "+asks.NodeStateOf("a")+" = 'open'", true)
+	conversationAskPageQueryAnswered = askThreadPageStatement(" and "+asks.NodeStateOf("a")+" = 'answered'", true)
+	askThreadRowsQuery               = `select ` + inboxsql.AskReadColumns + `, ` + askReaderScopeColumn(2) + ` ` + inboxsql.AskReadFrom + `
   join unnest($1::uuid[]) with ordinality picked(thread_id, pos) on a.id = picked.thread_id
   order by picked.pos`
 )
 
-func askThreadPageStatement(stateFilter string) string {
+func askThreadPageStatement(stateFilter string, conversation bool) string {
 	resolution := `(` + asks.NodeResolutionOf("a") + `)`
+	answered := asks.NodeAnsweredAtTextOf("a")
+	resolved := resolution + `->>'at'`
+	activity := `greatest(a.created_at, max(c.created_at),
+   regexp_replace(` + answered + `, '(\.\d{6})\d+', '\1')::timestamptz,
+   regexp_replace(` + resolved + `, '(\.\d{6})\d+', '\1')::timestamptz)`
+	selection := selectThreadPage
+	if conversation {
+		activity = `greatest(extract(epoch from a.created_at), extract(epoch from max(c.created_at)), ` +
+			preciseThreadActivity(answered) + `, ` + preciseThreadActivity(resolved) + `)`
+		selection = selectConversationThreadPage("last_activity_at")
+	}
 	return `
  with threads as (
-  select a.id, greatest(a.created_at, max(c.created_at),
-   regexp_replace(` + asks.NodeAnsweredAtTextOf("a") + `, '(\.\d{6})\d+', '\1')::timestamptz,
-   regexp_replace(` + resolution + `->>'at', '(\.\d{6})\d+', '\1')::timestamptz
-  ) as last_activity_at
+  select a.id, ` + activity + ` as last_activity_at
   from asks a left join comments c on c.ask_id = a.id
   where a.issue_key = $1` + stateFilter + `
   group by a.id
@@ -373,7 +416,7 @@ func askThreadPageStatement(stateFilter string) string {
    or bool_or(` + threadAuthorMatches("c.author") + `)
    or user_threads_login(` + asks.NodeAnswererOf("a") + `) = user_threads_login($2)
    or ` + threadAuthorMatches("("+resolution+"->'actor')") + `
- )` + selectThreadPage
+ )` + selection
 }
 
 func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, state string, page threadPage, withThread, trees bool) (askThreadPage, error) {
@@ -386,8 +429,18 @@ func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, st
 	default:
 		statement = askThreadPageQueryAll
 	}
+	if page.conversation {
+		switch state {
+		case "open":
+			statement = conversationAskPageQueryOpen
+		case "answered":
+			statement = conversationAskPageQueryAnswered
+		default:
+			statement = conversationAskPageQueryAll
+		}
+	}
 	pool := s.deps.Store.Pool
-	selected, err := selectThreads(ctx, pool, statement, page.args(key)...)
+	selected, err := selectThreads(ctx, pool, statement, page.conversation, page.args(key)...)
 	if err != nil {
 		return askThreadPage{}, err
 	}
@@ -404,7 +457,7 @@ func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, st
 		return askThreadPage{}, err
 	}
 	for i, read := range reads {
-		result.Threads = append(result.Threads, askThreadRow{issueAskRow: read, LastActivityAt: selected.positions[i].activity()})
+		result.Threads = append(result.Threads, askThreadRow{issueAskRow: read, LastActivityAt: selected.positions[i].activity(page.conversation)})
 	}
 	return result, nil
 }

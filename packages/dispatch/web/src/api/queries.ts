@@ -24,6 +24,7 @@ import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { queryRetry } from "./query-client";
 import type {
+  AuthenticatedUser,
   DeliveryLiveView,
   InboxRow,
   IssueDetails,
@@ -34,10 +35,17 @@ import type {
   ReferenceTarget,
 } from "./types";
 
+export type SignedInUser = Omit<AuthenticatedUser, "event_head">;
+
+function signedInUser({ event_head: _eventHead, ...user }: AuthenticatedUser): SignedInUser {
+  return user;
+}
+
 export const whoAmIQuery = () =>
   queryOptions({
     queryKey: ["whoami"],
     queryFn: () => api.whoAmI(),
+    select: signedInUser,
   });
 
 export const goingCapabilityQuery = () =>

@@ -23,7 +23,9 @@ import { commentDeliveryFields, commentThreadPage } from "../../__tests__/commen
 import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
 import {
+  everyTurnMounted,
   type Lists,
+  mountedTurn,
   newQueryClient,
   STOPPED_NOTES,
   stubLists,
@@ -217,6 +219,241 @@ function askRow(overrides: Partial<Ask> = {}, replies: Comment[] = []): IssueAsk
     },
   };
 }
+
+test("the first load reads 25 threads of each and no more", async () => {
+  const newest = comment("newest", { created_at: "2026-09-20T01:00:00Z" });
+  const boundary = comment("boundary", { created_at: "2026-09-20T00:30:00Z" });
+  const older = comment("older", { created_at: "2026-09-20T00:00:00Z" });
+  const question = askRow({
+    created_at: "2026-09-20T02:00:00Z",
+    question: "Newest question",
+  });
+  const stub = stubLists({ asks: [question], comments: [newest, older] });
+  const asks = spyOn(api, "listAskThreads").mockResolvedValue({
+    before: null,
+    remaining: 0,
+    threads: [{ ...question, last_activity_at: question.created_at }],
+  });
+  const comments = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  comments.mockImplementation(async (_key, options) =>
+    options?.before === undefined
+      ? { ...commentThreadPage([newest, boundary]), before: "older", remaining: 1 }
+      : commentThreadPage([older])
+  );
+  const view = render(tab({}, true, newQueryClient()));
+  try {
+    await screen.findByText(question.question);
+    await screen.findByText(newest.body);
+    expect(comments.mock.calls.map(([, options]) => options?.limit)).toEqual([25]);
+    expect(asks.mock.calls.map(([, options]) => options?.limit)).toEqual([25]);
+    expect(screen.queryByText(older.body)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    asks.mockRestore();
+    stub.restore();
+  }
+});
+
+test("a draft stays mounted when a new question pushes its card off a full page", async () => {
+  const user = userEvent.setup();
+  const oldest = askRow({
+    id: "oldest-question",
+    question: "The question with the draft",
+    state: "answered",
+    answer: { at: baseAsk.created_at, selected: ["Ship"], text: null, user: "alice" },
+  });
+  const newer = Array.from({ length: 24 }, (_, i) =>
+    askRow({ id: `newer-${i}`, created_at: `2026-09-11T${String(23 - i).padStart(2, "0")}:00:00Z` })
+  );
+  const arrived = askRow({
+    id: "arrived-question",
+    created_at: "2026-09-12T00:00:00Z",
+    question: "The question that just arrived",
+  });
+  const rows = (list: readonly IssueAskThreadRow[]) =>
+    list.map((ask) => ({ ...ask, last_activity_at: ask.created_at }));
+  const stub = stubLists();
+  const asks = spyOn(api, "listAskThreads").mockResolvedValue({
+    before: null,
+    remaining: 0,
+    threads: rows([...newer, oldest]),
+  });
+  const client = newQueryClient();
+  const view = render(tab({}, true, client));
+  try {
+    await screen.findByText(oldest.question);
+    const turn = await mountedTurn(`ask:${oldest.id}`);
+    await user.click(within(turn).getByRole("button", { name: "Write a reply" }));
+    const draft = await within(turn).findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    await user.type(draft, "Keep this draft with the question");
+
+    asks.mockImplementation(async (_key, options) =>
+      options?.before === undefined
+        ? { before: "older", remaining: 1, threads: rows([arrived, ...newer]) }
+        : { before: null, remaining: 0, threads: rows([oldest]) }
+    );
+    await act(async () => client.invalidateQueries({ queryKey: ["asks", "CORE-1"] }));
+    await screen.findByText(arrived.question);
+    expect(draft.isConnected).toBe(true);
+    expect(document.activeElement).toBe(draft);
+    expect(draft.value).toBe("Keep this draft with the question");
+
+    const older = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Load older conversations",
+    });
+    await act(async () => older.click());
+    await waitFor(() => expect(older).not.toBeInTheDocument());
+    expect(within(turn).getByRole("textbox", { name: "Reply" })).toBe(draft);
+    expect(draft.value).toBe("Keep this draft with the question");
+  } finally {
+    view.unmount();
+    client.clear();
+    asks.mockRestore();
+    stub.restore();
+  }
+});
+
+test("threads tied across a page boundary keep their displayed order as the next page arrives", async () => {
+  const user = userEvent.setup();
+  const newest = comment("newest", { created_at: "2026-09-21T00:00:00Z" });
+  const firstOnServer = comment("00000000-0000-4000-8000-000000000001");
+  const secondOnServer = comment("00000000-0000-4000-8000-000000000002");
+  const stub = stubLists();
+  const comments = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  comments.mockImplementation(async (_key, options) =>
+    options?.before === undefined
+      ? { ...commentThreadPage([newest, firstOnServer]), before: "older", remaining: 1 }
+      : commentThreadPage([secondOnServer])
+  );
+  const view = render(tab({}, true, newQueryClient()));
+  const ids = () =>
+    Array.from(view.container.querySelectorAll("[data-turn]"), (turn) =>
+      turn.getAttribute("data-turn")
+    );
+  try {
+    await screen.findByText(newest.body);
+    expect(ids()).toEqual([`comment:${newest.id}`, `comment:${firstOnServer.id}`]);
+    await user.click(screen.getByRole("button", { name: "Load older conversations" }));
+    await screen.findByText(secondOnServer.body);
+    expect(ids()).toEqual([
+      `comment:${newest.id}`,
+      `comment:${firstOnServer.id}`,
+      `comment:${secondOnServer.id}`,
+    ]);
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+test.each([26, 276])(
+  "Conversation draws one page of a %i-thread equal-time bucket",
+  async (total) => {
+    const user = userEvent.setup();
+    const tied = Array.from({ length: total }, (_, index) =>
+      comment(`00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`)
+    );
+    const stub = stubLists();
+    const comments = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+    comments.mockImplementation(async (_key, options) => {
+      const offset = Number(options?.before ?? 0);
+      const next = offset + 25;
+      const page = commentThreadPage(tied.slice(offset, next));
+      return {
+        threads: page.threads?.reverse() ?? [],
+        before: next < total ? String(next) : null,
+        remaining: Math.max(total - next, 0),
+      };
+    });
+    const client = newQueryClient();
+    const view = render(tab({}, true, client));
+    try {
+      const turns = await screen.findByRole("list", { name: "Conversation turns" });
+      await waitFor(() => expect(turns.childElementCount).toBe(25), { timeout: 1_500 });
+      expect(turns.firstElementChild).toHaveAttribute("data-turn", `comment:${tied[0]?.id}`);
+      expect(comments).toHaveBeenCalledTimes(1);
+      await user.click(screen.getByRole("button", { name: "Load older conversations" }));
+      await waitFor(() => expect(turns.childElementCount).toBe(Math.min(50, total)));
+      expect(turns.firstElementChild).toHaveAttribute("data-turn", `comment:${tied[0]?.id}`);
+      expect(comments.mock.calls.map(([, options]) => options?.before)).toEqual([undefined, "25"]);
+    } finally {
+      view.unmount();
+      client.clear();
+      stub.restore();
+    }
+  }
+);
+
+test("question pages and their display order use full timestamp precision", async () => {
+  const user = userEvent.setup();
+  const safe = comment("safe", { created_at: "2026-09-21T00:00:00Z" });
+  const firstOnServer = askRow({
+    id: "00000000-0000-4000-8000-000000000002",
+    question: "Answered first",
+    state: "answered",
+    answer: { at: "2026-09-20T00:00:00.123456900Z", selected: ["Ship"], text: null, user: "alice" },
+  });
+  const secondOnServer = askRow({
+    id: "00000000-0000-4000-8000-000000000001",
+    question: "Answered second",
+    state: "answered",
+    answer: { at: "2026-09-20T00:00:00.123456100Z", selected: ["Ship"], text: null, user: "alice" },
+  });
+  const stub = stubLists({ comments: [safe] });
+  const asks = spyOn(api, "listAskThreads").mockImplementation(async (_key, options) =>
+    options?.before === undefined
+      ? {
+          before: "older",
+          remaining: 1,
+          threads: [{ ...firstOnServer, last_activity_at: "2026-09-20T00:00:00.123456900Z" }],
+        }
+      : {
+          before: null,
+          remaining: 0,
+          threads: [{ ...secondOnServer, last_activity_at: "2026-09-20T00:00:00.123456100Z" }],
+        }
+  );
+  const client = newQueryClient();
+  const view = render(tab({}, true, client));
+  try {
+    await screen.findByText(safe.body);
+    await everyTurnMounted();
+    expect(screen.getByText(firstOnServer.question)).toBeInTheDocument();
+    expect(asks).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Load older conversations" }));
+    await screen.findByText(secondOnServer.question);
+    await everyTurnMounted();
+    const turns = screen.getByRole("list", { name: "Conversation turns" });
+    expect(Array.from(turns.children, (turn) => turn.getAttribute("data-turn"))).toEqual([
+      `comment:${safe.id}`,
+      `ask:${firstOnServer.id}`,
+      `ask:${secondOnServer.id}`,
+    ]);
+  } finally {
+    view.unmount();
+    client.clear();
+    asks.mockRestore();
+    stub.restore();
+  }
+});
+
+test("paged questions do not replace the focused ask's flat-list cache", async () => {
+  const legacy = askRow({ id: "cached-ask" });
+  const drawn = askRow({ id: "paged-ask", question: "Question from the paged read" });
+  const stub = stubLists({ asks: [drawn] });
+  const client = newQueryClient();
+  const legacyKey = ["asks", "CORE-1", "thread"];
+  client.setQueryData(legacyKey, [legacy]);
+  const view = render(tab({}, true, client));
+  try {
+    await screen.findByText(drawn.question);
+    expect(client.getQueryData<IssueAskThreadRow[]>(legacyKey)).toEqual([legacy]);
+  } finally {
+    view.unmount();
+    client.clear();
+    stub.restore();
+  }
+});
 
 function headEvent(seq: number, at = "2026-09-20T00:00:00Z"): DispatchEvent {
   return {
@@ -578,6 +815,7 @@ test("each refused pin is retried on its own, over the state Dispatch holds", as
 
     unmount = render(tab({ "CORE-1": issueState() }, true, queryClient)).unmount;
     await screen.findByText("Body of message-2");
+    await everyTurnMounted();
     const pins = screen.getAllByRole("button", { name: "Pin" });
     expect(pins.map((button) => button.getAttribute("aria-pressed"))).toEqual(["false", "false"]);
     for (const button of pins) {
@@ -752,6 +990,7 @@ test("a mention its session answered with an error is pointed at a new comment, 
     await screen.findByText(
       wholeText(`session:worker… · failed · worker failed. ${answeredWithErrorGuidance("mention")}`)
     );
+    await everyTurnMounted();
     expect(document.querySelector('[data-agent-name="worker"] a')?.getAttribute("href")).toBe(
       "/agents/worker/live"
     );
@@ -767,6 +1006,7 @@ test("a mention its session answered with an error is pointed at a new comment, 
     await screen.findByText(
       wholeText(`session:worker… · failed · worker failed. ${answeredWithErrorGuidance("mention")}`)
     );
+    await everyTurnMounted();
     screen.getByText(
       wholeText(
         `session:reviewer… · failed · reviewer failed. ${safeRetryGuidance("mention", "reviewer failed")}`
@@ -825,6 +1065,7 @@ test("an attempt a post's delete ended offers no Retry or mode change, and a sta
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
+    await everyTurnMounted();
     await screen.findByText(wholeText("session:worker… · Ended by the post's delete"));
     expect(
       screen.queryByText(wholeText(`session:worker… · failed · ${DELETED_POST_DELIVERY_ERROR}`))
@@ -1787,6 +2028,7 @@ test("on a phone, another comment's Reply opens the thread whose reply was refus
 
   try {
     await screen.findByText("Comment A");
+    await everyTurnMounted();
     await user.click(within(turn("comment-a")).getByRole("button", { name: "Reply" }));
     let dialog = await screen.findByRole("dialog", { name: "Thread" });
     const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
@@ -1841,6 +2083,7 @@ test("at a desktop width, another comment's Reply redirects onto the one whose r
 
   try {
     await screen.findByText("Comment A");
+    await everyTurnMounted();
     await user.click(within(turn("comment-a")).getByRole("button", { name: "Reply" }));
     const composer = screen.getByRole("form", { name: "Comment composer" });
     const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
@@ -2000,6 +2243,7 @@ test("another message's Reply redirects onto the one whose refusal the docked co
 
   try {
     await screen.findByText("Message A");
+    await everyTurnMounted();
     await user.click(within(turn("message-1")).getByRole("button", { name: "Reply" }));
     const composer = screen.getByRole("form", { name: "Comment composer" });
     const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
@@ -2123,7 +2367,9 @@ function phoneOverCommentA(
       restoreViewport();
     },
     turn: () => {
-      const element = view.container.querySelector<HTMLElement>('[data-turn="comment:comment-a"]');
+      const element = view.container.querySelector<HTMLElement>(
+        '[data-turn="comment:comment-a"]:not([data-turn-deferred])'
+      );
       if (element === null) throw new Error("expected comment-a's turn");
       return element;
     },
@@ -2165,6 +2411,7 @@ test("Comment hands the focus on once its write lands", async () => {
   const phone = phoneOverCommentA(create);
   try {
     await screen.findByText("Comment A");
+    await mountedTurn("comment:comment-a");
     const dialog = await writeInThread(user, phone.turn(), "A reply");
     const field = within(dialog).getByRole("textbox", { name: "Comment" });
     await user.keyboard("{Control>}{Enter}{/Control}");
@@ -2193,6 +2440,7 @@ test("on a phone, a thread reply refused is posted as a new comment from the doc
 
   try {
     await screen.findByText("Comment A");
+    await mountedTurn("comment:comment-a");
     const dialog = await writeInThread(user, phone.turn(), "Reply meant for A");
     await user.click(within(dialog).getByRole("button", { name: "Send" }));
     await within(dialog).findByText(refusedText);
@@ -2228,6 +2476,7 @@ test("on a phone, a thread reply never sent is the docked composer's draft after
 
   try {
     await screen.findByText("Comment A");
+    await mountedTurn("comment:comment-a");
     const dialog = await writeInThread(user, phone.turn(), "Reply never sent");
 
     await user.click(within(dialog).getByRole("button", { name: "Cancel reply" }));
@@ -2258,6 +2507,7 @@ test("on a phone, Cancel reply over a docked draft of its own keeps both, and th
 
   try {
     await screen.findByText("Comment A");
+    await mountedTurn("comment:comment-a");
     const composer = screen.getByRole("form", { name: "Comment composer" });
     const docked = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await user.click(docked);
@@ -2321,6 +2571,7 @@ for (const held of ["typed", "refused", "stopped"] as const) {
 
     try {
       await screen.findByText("Comment A");
+      await mountedTurn("comment:comment-a");
       let dialog: HTMLElement;
       if (held === "stopped") {
         dialog = await reply();
@@ -2365,6 +2616,7 @@ test.each(["Cancel reply", "Escape in the field", "Discard draft after a stopped
     const phone = phoneOverCommentA(createComment, queryClient);
     try {
       await screen.findByText("Comment A");
+      await mountedTurn("comment:comment-a");
       let dialog: HTMLElement;
       if (stopped) {
         await user.click(within(phone.turn()).getByRole("button", { name: "Reply" }));
@@ -2398,6 +2650,7 @@ test("on a phone, the thread composer's Escape pressed from the keyboard while a
   const phone = phoneOverCommentA(createComment);
   try {
     await screen.findByText("Comment A");
+    await mountedTurn("comment:comment-a");
     await user.click(within(phone.turn()).getByRole("button", { name: "Reply" }));
     let dialog = await screen.findByRole("dialog", { name: "Thread" });
     await user.click(within(dialog).getByRole("button", { name: "Back" }));
@@ -2446,6 +2699,7 @@ test("on a phone, the thread composer's Retry pressed from the keyboard hands th
   const stopFocusFixup = emulateChromiumFocusFixup();
   try {
     await screen.findByText("Comment A");
+    await mountedTurn("comment:comment-a");
     const dialog = await writeInThread(user, phone.turn(), "A reply sent again");
     await user.click(within(dialog).getByRole("button", { name: "Send" }));
     const retry = await within(dialog).findByRole("button", { name: "Retry" });
@@ -2486,7 +2740,7 @@ test("on a phone, the thread composer's Escape pressed from the keyboard while t
   });
   const phone = phoneOverCommentA(createComment, queryClient);
   try {
-    await screen.findByText("Comment A");
+    await mountedTurn("comment:comment-a");
     await user.click(within(phone.turn()).getByRole("button", { name: "Expand thread" }));
     const dialog = await screen.findByRole("dialog", { name: "Thread" });
     await within(dialog).findByText(stoppedText);
@@ -2523,6 +2777,7 @@ test.each(["Escape in the field", "Cancel reply"] as const)(
     const phone = phoneOverCommentA(createComment);
     try {
       await screen.findByText("Comment A");
+      await mountedTurn("comment:comment-a");
       const composer = screen.getByRole("form", { name: "Comment composer" });
       const docked = within(composer).getByRole<HTMLTextAreaElement>("textbox", {
         name: "Comment",
@@ -2568,6 +2823,7 @@ for (const held of ["typed", "refused", "stopped"] as const) {
 
     try {
       await screen.findByText("Comment A");
+      await mountedTurn("comment:comment-a");
       let dialog = await openThread();
       const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
       if (held === "stopped") {
@@ -2640,6 +2896,55 @@ test(
       await waitFor(() => expect(screen.queryByText("A resolved comment")).not.toBeInTheDocument());
 
       expect(screen.getByTestId("jump-to-latest").textContent).toBe("Jump to latest");
+    } finally {
+      view.unmount();
+      layout.restore();
+      stub.restore();
+    }
+  })
+);
+
+test(
+  "Jump to latest counts unread threads beyond the loaded page",
+  withScrollY(async () => {
+    const user = userEvent.setup();
+    const layout = installScrollLayoutMocks();
+    const unreadSince = "2026-09-19T00:00:00Z";
+    const stub = stubLists({ unread: [headEvent(9, unreadSince)] });
+    const roots = Array.from({ length: 25 }, (_, i) =>
+      comment(`unread-${i}`, {
+        created_at: `2026-09-20T00:${String(i).padStart(2, "0")}:00Z`,
+        resolved: i === 24,
+      })
+    );
+    const comments = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+    comments.mockResolvedValue({ ...commentThreadPage(roots), before: "older", remaining: 35 });
+    const reads: string[] = [];
+    answerRequests(
+      http.get("/api/v1/issues/CORE-1/conversation-unread", ({ request }) => {
+        const { searchParams } = new URL(request.url);
+        expect(searchParams.get("since")).toBe(unreadSince);
+        const filter = searchParams.get("filter") ?? "";
+        reads.push(filter);
+        return Response.json(filter === "closed" ? 11 : 60);
+      })
+    );
+    const view = render(tab({ "CORE-1": issueState([], 3) }, true, newQueryClient()));
+    try {
+      await screen.findByText(roots[24]?.body ?? "");
+      await waitFor(() => expect(window.scrollY).toBe(RESTING_SCROLL_Y));
+      expect(reads).toEqual([]);
+      Object.defineProperty(window, "scrollY", {
+        configurable: true,
+        value: 4_500,
+        writable: true,
+      });
+      act(() => window.dispatchEvent(new Event("scroll")));
+      await waitFor(() => expect(screen.getByTestId("jump-to-latest")).toHaveTextContent("60 new"));
+      await user.click(screen.getByRole("button", { name: "Closed" }));
+      await waitFor(() => expect(screen.getByTestId("jump-to-latest")).toHaveTextContent("11 new"));
+      expect(reads).toEqual(["all", "closed"]);
+      expect(comments).toHaveBeenCalledTimes(1);
     } finally {
       view.unmount();
       layout.restore();
@@ -3544,11 +3849,7 @@ test("a message that is nothing but a reference shows its card", async () => {
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
 
   try {
-    const turn = await waitFor(() => {
-      const found = view.container.querySelector<HTMLElement>('[data-turn="message:message-1"]');
-      if (found === null) throw new Error("the turn has not rendered");
-      return found;
-    });
+    const turn = await mountedTurn("message:message-1");
     const cards = await within(turn).findByRole("region", { name: "References" });
     expect(
       within(cards)
@@ -3596,11 +3897,7 @@ test("a Conversation turn links the `#q2` the question map of its message names"
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
 
   try {
-    const turn = await waitFor(() => {
-      const found = view.container.querySelector<HTMLElement>('[data-turn="message:message-1"]');
-      if (found === null) throw new Error("the turn has not rendered");
-      return found;
-    });
+    const turn = await mountedTurn("message:message-1");
     const link = await waitFor(() => {
       const found = turn.querySelector<HTMLElement>("a[data-dispatch-ref]");
       if (found === null) throw new Error("the `#q2` is still plain text");
@@ -3630,8 +3927,8 @@ test("the Conversation marks an edited message and reads a deleted one as delete
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    const turn = await screen.findByText("Body of message-1");
-    const card = turn.closest("[data-turn]") as HTMLElement;
+    await screen.findByText("Body of message-1");
+    const card = await mountedTurn("message:message-1");
     expect(card.textContent).toContain("edited");
     await waitFor(() => expect(card.textContent).toContain("Deleted by alice"));
     expect(card.textContent).not.toContain("Body of message-2");
@@ -3705,7 +4002,8 @@ test("the composer's quote of a message deleted while the draft is open reads as
   const composer = () => screen.getByRole("form", { name: "Comment composer" });
 
   try {
-    const turn = (await screen.findByText("Alpha.")).closest("[data-turn]") as HTMLElement;
+    await screen.findByText("Alpha.");
+    const turn = await mountedTurn("message:message-1");
     await user.click(within(turn).getByRole("button", { name: "Reply" }));
     await waitFor(() => expect(composer().textContent).toContain("Replying to alice — Alpha."));
 
@@ -3746,11 +4044,13 @@ test("the Conversation offers no Reply on a deleted message, reply or comment, a
     ],
   });
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
-  const turn = (id: string) => view.container.querySelector(`[data-turn="${id}"]`);
+  const turn = (id: string) =>
+    view.container.querySelector(`[data-turn="${id}"]:not([data-turn-deferred])`);
 
   try {
     await screen.findByText("Body of message-2");
     await screen.findByText("Body of comment-2");
+    await everyTurnMounted();
     expect({
       deletedComment: ownReplies(turn("comment:comment-1")),
       deletedMessage: ownReplies(turn("message:message-1")),
@@ -3783,7 +4083,8 @@ test("a reply open when its message is deleted sends nothing, and Cancel reply t
     within(composer()).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
 
   try {
-    const turn = (await screen.findByText("Alpha.")).closest("[data-turn]") as HTMLElement;
+    await screen.findByText("Alpha.");
+    const turn = await mountedTurn("message:message-1");
     await user.click(within(turn).getByRole("button", { name: "Reply" }));
     await user.click(field());
     await user.keyboard("{Control>}a{/Control}");
@@ -3822,7 +4123,7 @@ for (const { cause, replaced } of [
   { cause: "a page's read starts and answers", replaced: false },
   { cause: "a read of all its pages replaces a page's read and answers", replaced: true },
 ]) {
-  test(`the Conversation reads on to its last page when ${cause} within one of TanStack's notifications`, async () => {
+  test(`the Conversation reads on to its last page when the reader reaches the oldest thread and ${cause} within one of TanStack's notifications`, async () => {
     const viewport = installIntersectionObserver();
     const written = (id: string, minute: number) =>
       comment(id, { created_at: `2026-09-20T00:0${minute}:00Z` });
@@ -3836,11 +4137,18 @@ for (const { cause, replaced } of [
     };
     const walk: string[] = [];
     const replacedRead = Promise.withResolvers<void>();
+    const firstOlderRead = Promise.withResolvers<void>();
+    const readAgain = Promise.withResolvers<void>();
     answerRequests(
       http.get("/api/v1/issues/:key/comments", async ({ request }) => {
         const page = new URL(request.url).searchParams.get("before") ?? "first";
         walk.push(page);
         if (replaced && walk.length === 1) await replacedRead.promise;
+        if (!replaced && page === "older-1") {
+          await (walk.filter((read) => read === "older-1").length === 1
+            ? firstOlderRead.promise
+            : readAgain.promise);
+        }
         return Response.json(pages[page as keyof typeof pages]);
       })
     );
@@ -3849,38 +4157,69 @@ for (const { cause, replaced } of [
     const queryClient = newQueryClient();
     const pagesKey = conversationCommentsQuery("CORE-1").queryKey;
     queryClient.setQueryData(pagesKey, { pageParams: [null], pages: [pages.first] });
-    const notifications = holdNotifications();
+    const user = userEvent.setup();
+    const reach = async () => {
+      const older = screen.getByRole("button", { name: "Load older conversations" });
+      const edge = older.parentElement;
+      if (edge === null) throw new Error("expected the oldest thread's edge");
+      viewport.show(edge);
+      await user.click(older);
+    };
+    let notifications: ReturnType<typeof holdNotifications> | undefined;
+    const anchorOf = () =>
+      screen
+        .getByRole("list", { name: "Conversation turns" })
+        .querySelector("[data-turn]")
+        ?.getAttribute("data-turn");
 
     try {
       render(tab({ "CORE-1": issueState() }, true, queryClient));
+      await screen.findByText(firstPage[0]?.body ?? "");
+      const anchor = anchorOf();
+      expect({ anchor, walk }).toEqual({ anchor: "comment:newest", walk: [] });
+
+      notifications = holdNotifications();
+      await reach();
       await waitFor(() => expect(walk).toEqual(["older-1"]));
+      await reach();
+      firstOlderRead.resolve();
       if (replaced) void queryClient.invalidateQueries({ queryKey: pagesKey });
       await waitFor(() => {
         const state = queryClient.getQueryState(pagesKey);
         expect({
-          held: notifications.held() > 0,
+          held: (notifications?.held() ?? 0) > 0,
           pages: state?.data?.pages.length,
           read: state?.fetchStatus,
         }).toEqual({ held: true, pages: replaced ? 1 : 2, read: "idle" });
       });
 
       notifications.tell();
+      for (let reaches = 0; reaches < 4; reaches += 1) {
+        await waitFor(() => expect(screen.queryByText("Loading older comments…")).toBeNull());
+        if (screen.queryByRole("button", { name: "Load older conversations" }) === null) break;
+        await reach();
+      }
       await waitFor(() =>
         expect({
+          anchor: anchorOf(),
           drawn: [...firstPage, ...secondPage, ...thirdPage]
             .filter((row) => screen.queryAllByText(row.body).length > 0)
             .map((row) => row.id),
           line: screen.queryByText("Loading older comments…") !== null,
-          walk,
+          older: screen.queryByRole("button", { name: "Load older conversations" }) !== null,
         }).toEqual({
+          anchor,
           drawn: ["newest", "newer", "older", "old", "earlier", "oldest"],
           line: false,
-          walk: [...(replaced ? ["older-1", "first"] : []), "older-1", "older-2"],
+          older: false,
         })
       );
+      expect(walk).toEqual([...(replaced ? ["older-1", "first"] : []), "older-1", "older-2"]);
     } finally {
       replacedRead.resolve();
-      notifications.tell();
+      firstOlderRead.resolve();
+      readAgain.resolve();
+      notifications?.tell();
       await act(async () => {
         cleanup();
         queryClient.clear();
@@ -3961,6 +4300,7 @@ async function drawAskCards(point: "button" | "textbox", carrier: "column" | "pa
   };
   try {
     await screen.findByText(reading.question);
+    await everyTurnMounted();
     const above = view.container.querySelector<HTMLElement>('[data-turn="ask:newest-ask"]');
     const row = view.container.querySelector<HTMLElement>('[data-turn="ask:reading-ask"]');
     const root = screen.getByRole("region", { name: "Conversation" });

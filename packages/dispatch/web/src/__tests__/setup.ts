@@ -30,6 +30,7 @@ import {
   installActMessageRecorder,
   restoreQuietConsoleError,
 } from "./act-warnings";
+import { resetConversationTabStorage } from "./conversation-tab-storage";
 import { reportableJestDomMatchers } from "./jest-dom-matchers";
 import { forgetTestAnswers, requestsThatReachedNetwork } from "./network";
 import { resetRouteAnswers } from "./send-answers";
@@ -119,6 +120,7 @@ afterEach(() => {
   madeStores.clear();
 });
 afterEach(resetWriteStorage);
+afterEach(resetConversationTabStorage);
 afterEach(resetPinState);
 afterEach(resetReachability);
 afterEach(resetPageGoing);
