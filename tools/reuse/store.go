@@ -136,7 +136,7 @@ func (m *memory) Records(_ context.Context, unit Unit) (RecordSet, error) {
 	defer m.mu.Unlock()
 	held := make([]addedRecord, 0, len(m.records[unit.String()]))
 	for _, rec := range m.records[unit.String()] {
-		held = append(held, rec)
+		held = append(held, addedRecord{record: rec.record.clone(), added: rec.added})
 	}
 	return RecordSet{records: sortRecords(held)}, nil
 }
@@ -154,32 +154,52 @@ func (m *memory) Add(_ context.Context, rec Record) error {
 	if _, held := m.records[name][rec.ID]; held {
 		return nil
 	}
-	m.records[name][rec.ID] = addedRecord{record: rec, added: m.now().UTC()}
+	m.records[name][rec.ID] = addedRecord{record: rec.clone(), added: m.now().UTC()}
 	return nil
 }
 
 func (m *memory) Invalidate(ctx context.Context, unit Unit, answers Answers, cause Cause) ([]RecordID, error) {
-	set, err := m.Records(ctx, unit)
-	if err != nil {
-		return nil, err
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	name := unit.String()
 	marked := []RecordID{}
-	for _, rec := range set.Records() {
-		if _, _, differs := firstDifference(rec, answers); differs {
-			continue
+	seen := map[RecordID]bool{}
+	for {
+		set, err := m.Records(ctx, unit)
+		if err != nil {
+			return nil, err
 		}
-		marked = append(marked, rec.ID)
+		holding, fresh := holdingRecords(set, answers, seen)
+		if !fresh {
+			return marked, set.unreadableError()
+		}
+		m.mu.Lock()
 		if m.invalid[name] == nil {
 			m.invalid[name] = Invalidations{}
 		}
-		if _, held := m.invalid[name][rec.ID]; !held {
-			m.invalid[name][rec.ID] = cause
+		for _, rec := range holding {
+			if _, held := m.invalid[name][rec.ID]; !held {
+				m.invalid[name][rec.ID] = cause
+			}
+			marked = append(marked, rec.ID)
 		}
+		m.mu.Unlock()
 	}
-	return marked, set.unreadableError()
+}
+
+func holdingRecords(set RecordSet, answers Answers, seen map[RecordID]bool) ([]Record, bool) {
+	holding := []Record{}
+	fresh := false
+	for _, rec := range set.Records() {
+		if seen[rec.ID] {
+			continue
+		}
+		seen[rec.ID] = true
+		fresh = true
+		if _, _, differs := firstDifference(rec, answers); differs {
+			continue
+		}
+		holding = append(holding, rec)
+	}
+	return holding, fresh
 }
 
 func (m *memory) Invalidations(_ context.Context, unit Unit) (Invalidations, error) {
@@ -322,30 +342,33 @@ func writeWhole(path string, data []byte) error {
 }
 
 func (d dir) Invalidate(ctx context.Context, unit Unit, answers Answers, cause Cause) ([]RecordID, error) {
-	set, err := d.Records(ctx, unit)
-	if err != nil {
-		return nil, err
-	}
 	marked := []RecordID{}
-	for _, rec := range set.Records() {
-		if _, _, differs := firstDifference(rec, answers); differs {
-			continue
-		}
-		path := d.invalidPath(unit, rec.ID)
-		if held, err := os.Stat(path); err == nil && held.Mode().IsRegular() {
-			marked = append(marked, rec.ID)
-			continue
-		}
-		data, err := json.Marshal(storedInvalidation{Version: InvalidationFormat, At: d.now().UTC(), Cause: cause})
+	seen := map[RecordID]bool{}
+	for {
+		set, err := d.Records(ctx, unit)
 		if err != nil {
 			return marked, err
 		}
-		if err := writeWhole(path, data); err != nil {
-			return marked, err
+		holding, fresh := holdingRecords(set, answers, seen)
+		if !fresh {
+			return marked, set.unreadableError()
 		}
-		marked = append(marked, rec.ID)
+		for _, rec := range holding {
+			path := d.invalidPath(unit, rec.ID)
+			if held, err := os.Stat(path); err == nil && held.Mode().IsRegular() {
+				marked = append(marked, rec.ID)
+				continue
+			}
+			data, err := json.Marshal(storedInvalidation{Version: InvalidationFormat, At: d.now().UTC(), Cause: cause})
+			if err != nil {
+				return marked, err
+			}
+			if err := writeWhole(path, data); err != nil {
+				return marked, err
+			}
+			marked = append(marked, rec.ID)
+		}
 	}
-	return marked, set.unreadableError()
 }
 
 func (d dir) Invalidations(_ context.Context, unit Unit) (Invalidations, error) {

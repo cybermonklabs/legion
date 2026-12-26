@@ -188,6 +188,68 @@ func TestDecideFreshnessGate(t *testing.T) {
 	}
 }
 
+func TestDecideRunsWhenTheRecordIsOfAnotherUnit(t *testing.T) {
+	t.Parallel()
+	other := Unit{Kind: UnitTest, Name: []string{"//pkg:target", "pkg", "TestOther"}}
+	rec := NewRecord(other, Result{Kind: ResultPass, Hash: "pass-r1"}, "r1", "commit-r1", "full-suite", holdingReads(), true)
+	dec := Decide(baseRequest(rec))
+	if dec.Reuse || dec.Reason != ReasonUnusable {
+		t.Fatalf("a record of %s gives reuse=%t for %q, want a run for %q", other, dec.Reuse, dec.Reason, ReasonUnusable)
+	}
+}
+
+func TestDecideRunsWhenARecordLeftItsIdentity(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*Record){
+		"its identity cleared":   func(r *Record) { r.ID = "" },
+		"another writer":         func(r *Record) { r.Writer = "pull-request" },
+		"its reads taken away":   func(r *Record) { r.Reads = nil },
+		"its completeness moved": func(r *Record) { r.Complete = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := passRecord(holdingReads(), "full-suite", true, "r1")
+			if name == "its completeness moved" {
+				rec = passRecord(holdingReads(), "full-suite", false, "r1")
+			}
+			change(&rec)
+			dec := Decide(baseRequest(rec))
+			if dec.Reuse || dec.Reason != ReasonUnusable {
+				t.Fatalf("a record with %s gives reuse=%t for %q, want a run for %q", name, dec.Reuse, dec.Reason, ReasonUnusable)
+			}
+		})
+	}
+}
+
+func TestDecideReusesTheFirstHoldingRecordOfSeveral(t *testing.T) {
+	t.Parallel()
+	first := passRecord(holdingReads(), "full-suite", true, "r-first")
+	later := passRecord(holdingReads(), "full-suite", true, "r-later")
+	dec := Decide(baseRequest(first, later))
+	if !dec.Reuse || dec.Record == nil || dec.Record.ID != first.ID {
+		t.Fatalf("Decide reused %+v, want the first holding record %q", dec.Record, first.ID)
+	}
+}
+
+func TestDecideRunsWhenTheClockIsUnsetOrTheFullRunIsAhead(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	rec := passRecord(holdingReads(), "full-suite", true, "r1")
+	for name, fresh := range map[string]Freshness{
+		"no clock":                {Newest: now, Complete: true},
+		"a full run after now":    {Newest: now.Add(time.Second), Complete: true, Now: now},
+		"a full run far after it": {Newest: now.AddDate(1, 0, 0), Complete: true, Now: now},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := baseRequest(rec)
+			req.Freshness = fresh
+			dec := Decide(req)
+			if dec.Reuse || dec.Reason != ReasonNoFullRun {
+				t.Fatalf("with %s the decision is reuse=%t for %q, want a run for %q", name, dec.Reuse, dec.Reason, ReasonNoFullRun)
+			}
+		})
+	}
+}
+
 func TestDecideReusesAnAbsentRecordedAnswerThatIsStillAbsent(t *testing.T) {
 	t.Parallel()
 	gone := Question{Kind: "file", Name: "looked-for"}

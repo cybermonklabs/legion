@@ -8,12 +8,15 @@ import (
 	"github.com/sjawhar/legion/tools/reuse"
 )
 
-func shippedDecide(c genCase) (bool, string) {
-	dec := reuse.Decide(c.request())
-	if dec.Reuse && dec.Record != nil {
-		return true, dec.Record.Result.Hash
+func shippedResult(dec reuse.Decision) (bool, string) {
+	if !dec.Reuse || dec.Record == nil {
+		return dec.Reuse, ""
 	}
-	return dec.Reuse, ""
+	return true, string(dec.Record.Result.Kind) + "~" + dec.Record.Result.Hash
+}
+
+func shippedDecide(c genCase) (bool, string) {
+	return shippedResult(reuse.Decide(c.request()))
 }
 
 func firstRecordOnly(c genCase) (bool, string) {
@@ -22,26 +25,44 @@ func firstRecordOnly(c genCase) (bool, string) {
 	if len(records) > 1 {
 		req.Records = reuse.RecordSetOf(records[0])
 	}
-	dec := reuse.Decide(req)
-	if dec.Reuse && dec.Record != nil {
-		return true, dec.Record.Result.Hash
+	return shippedResult(reuse.Decide(req))
+}
+
+func lastMatchingRecord(c genCase) (bool, string) {
+	req := c.request()
+	records := req.Records.Records()
+	for i := len(records) - 1; i >= 0; i-- {
+		one := req
+		one.Records = reuse.RecordSetOf(records[i])
+		if dec := reuse.Decide(one); dec.Reuse {
+			return shippedResult(dec)
+		}
 	}
-	return dec.Reuse, ""
+	return false, ""
 }
 
 func oneDifferenceAllowed(c genCase) (bool, string) {
 	req := c.request()
 	dec := reuse.Decide(req)
 	if dec.Reuse && dec.Record != nil {
-		return true, dec.Record.Result.Hash
+		return shippedResult(dec)
 	}
 	records := req.Records.Records()
 	for i, v := range dec.Verdicts {
 		if v.Reason == reuse.ReasonAnswerDiffers && i < len(records) {
-			return true, records[i].Result.Hash
+			return true, string(records[i].Result.Kind) + "~" + records[i].Result.Hash
 		}
 	}
 	return false, ""
+}
+
+func failureResult(c genCase) (bool, string) {
+	reuseIt, result := shippedDecide(c)
+	if !reuseIt {
+		return reuseIt, result
+	}
+	_, hash, _ := strings.Cut(result, "~")
+	return true, string(reuse.ResultFailure) + "~" + hash
 }
 
 // TestDifferenceControlsFailTheCheck plants each negative control of c-core-proof that concerns the
@@ -86,11 +107,11 @@ func TestDifferenceControlsFailTheCheck(t *testing.T) {
 	t.Run("a generator that makes only refused cases is incomplete", func(t *testing.T) {
 		var refused []genCase
 		for _, c := range good {
-			if c.class != "reused" {
+			if c.class() != "reused" {
 				refused = append(refused, c)
 			}
 		}
-		for len(refused) < 10000 {
+		for len(refused) < diffCaseMinimum {
 			refused = append(refused, refused...)
 		}
 		v := judgeCounts(refused)
@@ -99,37 +120,50 @@ func TestDifferenceControlsFailTheCheck(t *testing.T) {
 		}
 	})
 
-	t.Run("a generator with one record for each case is incomplete", func(t *testing.T) {
-		single := make([]genCase, 0, len(good))
+	t.Run("a generator whose cases keep only their last record is incomplete", func(t *testing.T) {
+		truncated := make([]genCase, 0, len(good))
 		for _, c := range good {
-			c := c
 			if len(c.records) > 1 {
 				c.records = c.records[len(c.records)-1:]
 			}
-			var combos []string
-			for _, combo := range c.combos {
-				if combo != "several-records" {
-					combos = append(combos, combo)
+			truncated = append(truncated, c)
+		}
+		v := judgeCounts(truncated)
+		if v.state != "incomplete" {
+			t.Fatalf("want incomplete for cases truncated to their last record, got %s", v)
+		}
+		t.Logf("truncation control: %s", v)
+	})
+
+	t.Run("a generator with no absent answer is incomplete", func(t *testing.T) {
+		present := make([]genCase, 0, len(good))
+		for _, c := range good {
+			world := map[string]genAnswer{}
+			for q, a := range c.world {
+				if a.absent {
+					a = genAnswer{hash: "present-" + q}
 				}
+				world[q] = a
 			}
-			c.combos = combos
-			single = append(single, c)
+			c.world = world
+			present = append(present, c)
 		}
-		v := judgeCounts(single)
-		if v.state != "incomplete" || !strings.Contains(v.reason, "several-records") {
-			t.Fatalf("want incomplete naming several-records, got %s", v)
-		}
-	})
-
-	t.Run("a decision that reads only the first record fails", func(t *testing.T) {
-		if v := compare(good, answers, firstRecordOnly); v.state != "fail" {
-			t.Fatalf("want fail for the first-record-only decision, got %s", v)
+		v := judgeCounts(present)
+		if v.state != "incomplete" || !strings.Contains(v.reason, "absent-answer") {
+			t.Fatalf("want incomplete naming absent-answer, got %s", v)
 		}
 	})
 
-	t.Run("a decision that reuses a record with one differing answer fails", func(t *testing.T) {
-		if v := compare(good, answers, oneDifferenceAllowed); v.state != "fail" {
-			t.Fatalf("want fail for the one-difference decision, got %s", v)
-		}
-	})
+	for name, decide := range map[string]func(genCase) (bool, string){
+		"a decision that reads only the first record":                firstRecordOnly,
+		"a decision that takes the last matching record":             lastMatchingRecord,
+		"a decision that reuses a record with one differing answer":  oneDifferenceAllowed,
+		"a decision that keeps the result hash but changes its kind": failureResult,
+	} {
+		t.Run(name+" fails", func(t *testing.T) {
+			if v := compare(good, answers, decide); v.state != "fail" {
+				t.Fatalf("want fail for %s, got %s", name, v)
+			}
+		})
+	}
 }

@@ -481,3 +481,105 @@ func TestInvalidateReadsAnAbsentRecordedAnswer(t *testing.T) {
 		})
 	}
 }
+
+type answersThen struct {
+	answers Answers
+	once    sync.Once
+	then    func()
+}
+
+func (a *answersThen) Answer(q Question) Answer {
+	a.once.Do(a.then)
+	return a.answers.Answer(q)
+}
+
+func TestInvalidateWithdrawsARecordAddedWhileItRuns(t *testing.T) {
+	t.Parallel()
+	eachStore(t, func(t *testing.T, store Store, _ *fakeClock) {
+		first, late := recordOf("run-1", "h"), recordOf("run-2", "h")
+		mustAdd(t, store, first)
+		answers := &answersThen{
+			answers: AnswerMap{fileQ: {Hash: "h"}},
+			then:    func() { mustAdd(t, store, late) },
+		}
+		marked, err := store.Invalidate(t.Context(), testUnit(), answers, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
+		if err != nil {
+			t.Fatalf("Invalidate: %v", err)
+		}
+		if !slices.Contains(marked, first.ID) || !slices.Contains(marked, late.ID) {
+			t.Fatalf("Invalidate marked %v, want both %v and the record added while it ran %v", marked, first.ID, late.ID)
+		}
+		if dec := decideFrom(t, store, "h"); dec.Reuse {
+			t.Fatalf("after the invalidation the unit reuses a record for %q, want every holding record withdrawn", dec.Reason)
+		}
+	})
+}
+
+func TestInvalidateAnswersThroughTheSameStore(t *testing.T) {
+	t.Parallel()
+	eachStore(t, func(t *testing.T, store Store, _ *fakeClock) {
+		rec := recordOf("run-1", "h")
+		mustAdd(t, store, rec)
+		answers := &answersThen{
+			answers: AnswerMap{fileQ: {Hash: "h"}},
+			then:    func() { mustRecords(t, store) },
+		}
+		done := make(chan []RecordID, 1)
+		go func() {
+			marked, err := store.Invalidate(t.Context(), testUnit(), answers, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
+			if err != nil {
+				t.Errorf("Invalidate: %v", err)
+			}
+			done <- marked
+		}()
+		select {
+		case marked := <-done:
+			if !slices.Contains(marked, rec.ID) {
+				t.Fatalf("Invalidate marked %v, want %v", marked, rec.ID)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("Invalidate did not return while its answers read the same store")
+		}
+	})
+}
+
+func TestAStoreKeepsItsOwnCopyOfARecord(t *testing.T) {
+	t.Parallel()
+	eachStore(t, func(t *testing.T, store Store, _ *fakeClock) {
+		rec := recordOf("run-1", "h")
+		mustAdd(t, store, rec)
+		rec.Reads[0].Answer = Answer{Hash: "moved"}
+		if dec := decideFrom(t, store, "moved"); dec.Reuse {
+			t.Fatalf("a read changed after Add reused the stored pass for the new answer, reason %q", dec.Reason)
+		}
+		if dec := decideFrom(t, store, "h"); !dec.Reuse {
+			t.Fatalf("the stored pass runs for %q after its caller changed its own slice", dec.Reason)
+		}
+		held := mustRecords(t, store).Records()
+		held[0].Reads[0].Answer = Answer{Hash: "moved-again"}
+		if dec := decideFrom(t, store, "moved-again"); dec.Reuse {
+			t.Fatalf("a read changed through the records a lookup returned reused the stored pass, reason %q", dec.Reason)
+		}
+	})
+}
+
+func TestAStoreTellsApartNamesThatDifferOnlyInInvalidBytes(t *testing.T) {
+	t.Parallel()
+	eachStore(t, func(t *testing.T, store Store, _ *fakeClock) {
+		raw := Unit{Kind: UnitTest, Name: []string{"\xff"}}
+		replacement := Unit{Kind: UnitTest, Name: []string{"\ufffd"}}
+		if raw.String() == replacement.String() {
+			t.Fatalf("both unit names render as %q", raw.String())
+		}
+		reads := []Read{{Question: fileQ, Answer: Answer{Hash: "h"}}}
+		rec := NewRecord(raw, Result{Kind: ResultPass}, "run-1", "commit-1", "full-suite", reads, true)
+		mustAdd(t, store, rec)
+		set, err := store.Records(t.Context(), replacement)
+		if err != nil {
+			t.Fatalf("Records of the other unit: %v", err)
+		}
+		if len(set.Records()) != 0 {
+			t.Fatalf("the record of %q answered a lookup of %q", raw.Name[0], replacement.Name[0])
+		}
+	})
+}

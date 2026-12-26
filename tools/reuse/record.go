@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"slices"
 	"strings"
 	"time"
 )
@@ -46,16 +47,20 @@ type Question struct {
 }
 
 // Answer is what a question answered. Absent says the world has no such thing, which is an answer
-// of its own and not a missing one.
+// of its own and not a missing one; an absent answer carries no hash, and a record that gives one
+// a hash is refused.
 type Answer struct {
 	Absent bool   `json:"absent,omitempty"`
 	Hash   string `json:"hash,omitempty"`
 }
 
 // Equal reports whether two answers say the same thing. An absent answer and an empty hash are not
-// the same answer.
+// the same answer, and an absent answer says nothing by its hash.
 func (a Answer) Equal(b Answer) bool {
-	return a.Absent == b.Absent && a.Hash == b.Hash
+	if a.Absent || b.Absent {
+		return a.Absent == b.Absent
+	}
+	return a.Hash == b.Hash
 }
 
 // Read is one question a unit asked and the answer it got.
@@ -84,7 +89,10 @@ type Result struct {
 // RecordID is a record's identity, the hex SHA-256 of its content.
 type RecordID string
 
-// Record is what one run of one unit read and produced.
+// Record is what one run of one unit read and produced. Complete says the run ended and this
+// result is its final one: the core cannot see a producer, so a caller writes a record with
+// Complete only after the run it describes has finished, and writes an unfinished run, if at all,
+// with Complete false. A record that is not complete is never reused.
 type Record struct {
 	ID       RecordID `json:"id"`
 	Unit     Unit     `json:"unit"`
@@ -104,6 +112,13 @@ func NewRecord(unit Unit, result Result, run, commit, writer string, reads []Rea
 	rec := Record{Unit: unit, Result: result, Run: run, Commit: commit, Reads: reads, Writer: writer, Complete: complete}
 	rec.ID = rec.identity()
 	return rec
+}
+
+func (r Record) clone() Record {
+	copied := r
+	copied.Unit.Name = slices.Clone(r.Unit.Name)
+	copied.Reads = slices.Clone(r.Reads)
+	return copied
 }
 
 func (r Record) identity() RecordID {
@@ -180,8 +195,9 @@ func knownResultKind(k ResultKind) bool {
 	}
 }
 
-// Valid reports what refuses a record: an invalid unit, a result of an unknown kind, one question
-// answered twice differently, or content that is not the content of its identity.
+// Valid reports what refuses a record: an invalid unit, a result of an unknown kind, no run, commit
+// or writer, an absent answer that also carries a hash, one question answered twice differently, or
+// content that is not the content of its identity.
 func (r Record) Valid() error {
 	if err := r.Unit.Valid(); err != nil {
 		return err
@@ -189,8 +205,20 @@ func (r Record) Valid() error {
 	if !knownResultKind(r.Result.Kind) {
 		return fmt.Errorf("result kind %q is of no result", r.Result.Kind)
 	}
+	if r.Run == "" {
+		return errors.New("record names no run")
+	}
+	if r.Commit == "" {
+		return errors.New("record names no commit")
+	}
+	if r.Writer == "" {
+		return errors.New("record names no writer")
+	}
 	seen := make(map[Question]Answer, len(r.Reads))
 	for _, read := range r.Reads {
+		if read.Answer.Absent && read.Answer.Hash != "" {
+			return fmt.Errorf("question %+v has an absent answer that also carries a hash", read.Question)
+		}
 		if prior, ok := seen[read.Question]; ok && !prior.Equal(read.Answer) {
 			return fmt.Errorf("question %+v is answered twice differently", read.Question)
 		}
@@ -220,11 +248,12 @@ func (u Unit) String() string {
 }
 
 func writeField(b *strings.Builder, field string) {
-	for _, r := range field {
-		if r == unitSeparator || r == unitEscape {
+	for i := range len(field) {
+		c := field[i]
+		if c == unitSeparator || c == unitEscape {
 			b.WriteByte(unitEscape)
 		}
-		b.WriteRune(r)
+		b.WriteByte(c)
 	}
 }
 
@@ -244,20 +273,19 @@ func ParseUnit(name string) (Unit, error) {
 func splitFields(name string) ([]string, error) {
 	fields := []string{}
 	var field strings.Builder
-	runes := []rune(name)
-	for i := 0; i < len(runes); i++ {
-		switch runes[i] {
+	for i := 0; i < len(name); i++ {
+		switch name[i] {
 		case unitEscape:
 			i++
-			if i >= len(runes) {
+			if i >= len(name) {
 				return nil, fmt.Errorf("unit name %q ends on a dangling escape", name)
 			}
-			field.WriteRune(runes[i])
+			field.WriteByte(name[i])
 		case unitSeparator:
 			fields = append(fields, field.String())
 			field.Reset()
 		default:
-			field.WriteRune(runes[i])
+			field.WriteByte(name[i])
 		}
 	}
 	fields = append(fields, field.String())

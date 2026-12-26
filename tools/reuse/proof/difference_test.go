@@ -39,11 +39,10 @@ func TestDifferenceShippedMatchesProvedRule(t *testing.T) {
 	if v := judgeCounts(cases); v.state != "pass" {
 		t.Fatalf("%s", v)
 	}
+	classCount, comboCount := countCases(cases)
 
-	classCount := map[string]int{}
 	lines := make([]string, len(cases))
 	for i, c := range cases {
-		classCount[c.class]++
 		lines[i] = c.wire()
 	}
 
@@ -61,19 +60,15 @@ func TestDifferenceShippedMatchesProvedRule(t *testing.T) {
 		if proved.ID != c.id {
 			t.Fatalf("oracle answer %d is for %q, sent %q", i, proved.ID, c.id)
 		}
-		dec := reuse.Decide(c.request())
-		shippedResult := ""
-		if dec.Reuse {
-			if dec.Record == nil {
-				t.Fatalf("case %s: Decide reuses but names no record", c.id)
-			}
-			shippedResult = dec.Record.Result.Hash
+		reuseIt, shippedResult := shippedResult(reuse.Decide(c.request()))
+		if reuseIt && shippedResult == "" {
+			t.Fatalf("case %s: Decide reuses but names no record", c.id)
 		}
-		if dec.Reuse != proved.Reuse || shippedResult != proved.Result {
+		if reuseIt != proved.Reuse || shippedResult != proved.Result {
 			mismatch++
 			if mismatch <= 10 {
 				t.Errorf("case %s class=%s: shipped=(reuse=%v,result=%q) proved=(reuse=%v,result=%q)\nwire=%q",
-					c.id, c.class, dec.Reuse, shippedResult, proved.Reuse, proved.Result, c.wire())
+					c.id, c.class(), reuseIt, shippedResult, proved.Reuse, proved.Result, c.wire())
 			}
 		}
 	}
@@ -81,5 +76,8 @@ func TestDifferenceShippedMatchesProvedRule(t *testing.T) {
 		t.Fatalf("%d of %d cases disagreed between the shipped decision and the proved rule", mismatch, len(cases))
 	}
 
-	t.Logf("difference test: %d cases, classes %v, every required combination present", len(cases), classCount)
+	for _, combo := range requiredCombos {
+		t.Logf("combination %q: %d cases", combo, comboCount[combo])
+	}
+	t.Logf("difference test: %d cases, classes %v", len(cases), classCount)
 }

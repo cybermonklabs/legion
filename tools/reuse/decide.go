@@ -48,7 +48,11 @@ type Freshness struct {
 }
 
 func (f Freshness) inside() bool {
-	return f.Complete && !f.Newest.IsZero() && f.Now.Sub(f.Newest) <= FullRunMaxAge
+	if !f.Complete || f.Newest.IsZero() || f.Now.IsZero() {
+		return false
+	}
+	age := f.Now.Sub(f.Newest)
+	return age >= 0 && age <= FullRunMaxAge
 }
 
 // Reason says why a unit reused a record or ran.
@@ -62,6 +66,7 @@ const (
 	ReasonAnswerDiffers Reason = "an answer differs"
 	ReasonUntrusted     Reason = "the writer is not trusted"
 	ReasonInvalidated   Reason = "the record is invalidated"
+	ReasonUnusable      Reason = "the record does not belong to the request"
 	ReasonUnreadable    Reason = "a record of the unit could not be read"
 	ReasonNoFullRun     Reason = "no complete full run inside the limit"
 )
@@ -133,6 +138,8 @@ func Decide(req Request) Decision {
 func judge(rec Record, req Request) RecordVerdict {
 	verdict := RecordVerdict{ID: rec.ID}
 	switch {
+	case !sameUnit(rec.Unit, req.Unit) || rec.Valid() != nil:
+		verdict.Reason = ReasonUnusable
 	case !rec.Complete:
 		verdict.Reason = ReasonIncomplete
 	case req.Trust == nil || !req.Trust.Trusted(rec.Writer):
@@ -152,6 +159,10 @@ func judge(rec Record, req Request) RecordVerdict {
 		verdict.Now = now
 	}
 	return verdict
+}
+
+func sameUnit(a, b Unit) bool {
+	return a.Kind == b.Kind && slices.Equal(a.Name, b.Name)
 }
 
 func firstDifference(rec Record, answers Answers) (Read, Answer, bool) {

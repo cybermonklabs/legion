@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/reuse"
@@ -35,15 +36,43 @@ type genRecord struct {
 	reads      []genRead
 }
 
+func (r genRecord) resultToken() string { return string(r.resultKind) + "~" + r.result }
+
+func (r genRecord) holds(world map[string]genAnswer) bool {
+	for _, rd := range r.reads {
+		if rd.answer != worldAnswer(world, rd.question) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r genRecord) differsAfterMatch(world map[string]genAnswer) bool {
+	for k, rd := range r.reads {
+		if rd.answer == worldAnswer(world, rd.question) {
+			continue
+		}
+		return k >= 1
+	}
+	return false
+}
+
+func worldAnswer(world map[string]genAnswer, q string) genAnswer {
+	if a, ok := world[q]; ok {
+		return a
+	}
+	return genAnswer{absent: true}
+}
+
 type genCase struct {
 	id      string
 	kind    reuse.UnitKind
 	world   map[string]genAnswer
 	order   []string
 	records []genRecord
-	class   string
-	combos  []string
 }
+
+func (c genCase) unit() reuse.Unit { return reuse.Unit{Kind: c.kind, Name: []string{c.id}} }
 
 func (c genCase) wire() string {
 	worlds := make([]string, 0, len(c.order))
@@ -65,7 +94,7 @@ func (c genCase) wire() string {
 		if r.complete {
 			flag = "1"
 		}
-		recStrs = append(recStrs, flag+":"+r.result+":"+strings.Join(rs, ","))
+		recStrs = append(recStrs, flag+":"+r.resultToken()+":"+strings.Join(rs, ","))
 	}
 	return c.id + "\t" + strings.Join(worlds, ",") + "\t" + strings.Join(recStrs, ";")
 }
@@ -85,20 +114,112 @@ func (c genCase) request() reuse.Request {
 			reads = append(reads, reuse.Read{Question: questionOf(rd.question), Answer: rd.answer.reuse()})
 		}
 		result := reuse.Result{Kind: r.resultKind, Hash: r.result}
-		rec := reuse.NewRecord(
-			reuse.Unit{Kind: c.kind, Name: []string{c.id, fmt.Sprintf("rec%d", i)}},
-			result, "run-"+c.id, "commit-"+c.id, "trusted-writer", reads, r.complete,
-		)
+		rec := reuse.NewRecord(c.unit(), result, "run-"+c.id+"-"+strconv.Itoa(i), "commit-"+c.id, "trusted-writer", reads, r.complete)
 		records = append(records, rec)
 	}
 	return reuse.Request{
-		Unit:      reuse.Unit{Kind: c.kind, Name: []string{c.id}},
+		Unit:      c.unit(),
 		Records:   reuse.RecordSetOf(records...),
 		Answers:   answers,
 		Trust:     reuse.TrustedWriters{"trusted-writer"},
 		Invalid:   reuse.NoInvalidations(),
 		Freshness: freshNow(),
 	}
+}
+
+func (c genCase) chosen() (int, bool) {
+	for i, r := range c.records {
+		if r.complete && r.holds(c.world) {
+			return i, true
+		}
+	}
+	return -1, false
+}
+
+func (c genCase) class() string {
+	if len(c.records) == 0 {
+		return "no-record"
+	}
+	if _, ok := c.chosen(); ok {
+		return "reused"
+	}
+	for _, r := range c.records {
+		if r.complete {
+			return "answer-differs"
+		}
+	}
+	return "incomplete"
+}
+
+func (c genCase) combos() []string {
+	combos := []string{}
+	add := func(s string) { combos = append(combos, s) }
+	if len(c.records) == 0 {
+		add("no-record")
+	}
+	if len(c.records) >= 2 {
+		add("several-records")
+	}
+	if len(c.order) >= 2 {
+		add("several-questions")
+	}
+	for _, q := range c.order {
+		if c.world[q].absent {
+			add("absent-answer")
+			break
+		}
+	}
+	for _, r := range c.records {
+		if r.resultKind == reuse.ResultValue {
+			add("result-value")
+			break
+		}
+	}
+	if len(c.records) > 0 {
+		add("kind-" + string(c.kind))
+	}
+	for _, r := range c.records {
+		if r.differsAfterMatch(c.world) {
+			add("differ-after-match")
+			break
+		}
+	}
+	chosen, ok := c.chosen()
+	if !ok {
+		return combos
+	}
+	incompleteBefore, staleBefore := false, false
+	for i := range chosen {
+		if c.records[i].complete {
+			staleBefore = true
+		} else {
+			incompleteBefore = true
+		}
+	}
+	if incompleteBefore {
+		add("incomplete-before-holds")
+	}
+	if staleBefore {
+		add("stale-before-holds")
+	}
+	if len(c.records) >= 2 {
+		switch {
+		case chosen == 0:
+			add("match-first-of-several")
+		case chosen == len(c.records)-1:
+			add("match-last-of-several")
+		default:
+			add("match-middle-of-several")
+		}
+	}
+	for i := chosen + 1; i < len(c.records); i++ {
+		r := c.records[i]
+		if r.complete && r.holds(c.world) && r.resultToken() != c.records[chosen].resultToken() {
+			add("two-holding-records-differ")
+			break
+		}
+	}
+	return combos
 }
 
 func questionOf(token string) reuse.Question {
@@ -118,7 +239,7 @@ func generateCases(n int) []genCase {
 		class := classes[i%4]
 		kind := genKinds[(i/4)%4]
 		valueResult := i%7 == 0
-		c := genCase{id: fmt.Sprintf("c%d", i), kind: kind, world: map[string]genAnswer{}, class: class}
+		c := genCase{id: fmt.Sprintf("c%d", i), kind: kind, world: map[string]genAnswer{}}
 		nq := 1 + rng.IntN(3)
 		for j := range nq {
 			qi++
@@ -126,13 +247,9 @@ func generateCases(n int) []genCase {
 			c.order = append(c.order, q)
 			if i%3 == 0 && j == 0 {
 				c.world[q] = genAnswer{absent: true}
-				c.combos = append(c.combos, "absent-answer")
 				continue
 			}
 			c.world[q] = newAnswer()
-		}
-		if nq >= 2 {
-			c.combos = append(c.combos, "several-questions")
 		}
 		resultKind := reuse.ResultPass
 		if valueResult {
@@ -145,56 +262,45 @@ func generateCases(n int) []genCase {
 			}
 			return rs
 		}
-		differAfterMatch := func() []genRead {
+		differReads := func() []genRead {
 			rs := holdReads()
 			rs[nq-1] = genRead{question: c.order[nq-1], answer: newAnswer()}
-			if nq >= 2 {
-				c.combos = append(c.combos, "differ-after-match")
-			}
 			return rs
+		}
+		holding := func(tag string) genRecord {
+			return genRecord{complete: true, result: tag, resultKind: resultKind, reads: holdReads()}
+		}
+		incomplete := func() genRecord {
+			return genRecord{complete: false, result: "lead", resultKind: reuse.ResultPass, reads: holdReads()}
+		}
+		stale := func() genRecord {
+			return genRecord{complete: true, result: "lead", resultKind: reuse.ResultPass, reads: differReads()}
 		}
 		result := fmt.Sprintf("res%d", i)
 		switch class {
 		case "no-record":
-			c.combos = append(c.combos, "no-record")
 		case "incomplete":
-			k := 1 + rng.IntN(2)
-			for range k {
-				c.records = append(c.records, genRecord{complete: false, result: result, resultKind: resultKind, reads: holdReads()})
-			}
-			if k >= 2 {
-				c.combos = append(c.combos, "several-records")
+			for range 1 + rng.IntN(2) {
+				c.records = append(c.records, incomplete())
 			}
 		case "answer-differs":
-			k := 1 + rng.IntN(2)
-			for range k {
-				c.records = append(c.records, genRecord{complete: true, result: result, resultKind: resultKind, reads: differAfterMatch()})
-			}
-			if k >= 2 {
-				c.combos = append(c.combos, "several-records")
+			for range 1 + rng.IntN(2) {
+				c.records = append(c.records, stale())
 			}
 		case "reused":
-			switch rng.IntN(3) {
+			switch (i / 4) % 6 {
 			case 0:
-				c.records = append(c.records, genRecord{complete: false, result: "lead1", resultKind: reuse.ResultPass, reads: holdReads()})
-				c.combos = append(c.combos, "incomplete-before-holds")
+				c.records = append(c.records, holding(result))
 			case 1:
-				c.records = append(c.records, genRecord{complete: true, result: "lead1", resultKind: reuse.ResultPass, reads: differAfterMatch()})
-				c.combos = append(c.combos, "stale-before-holds")
+				c.records = append(c.records, incomplete(), holding(result))
 			case 2:
-				c.records = append(c.records, genRecord{complete: false, result: "lead1", resultKind: reuse.ResultPass, reads: holdReads()})
-				c.records = append(c.records, genRecord{complete: true, result: "lead2", resultKind: reuse.ResultPass, reads: differAfterMatch()})
-				c.combos = append(c.combos, "incomplete-before-holds", "stale-before-holds")
-			}
-			c.records = append(c.records, genRecord{complete: true, result: result, resultKind: resultKind, reads: holdReads()})
-			if len(c.records) >= 2 {
-				c.combos = append(c.combos, "several-records")
-			}
-		}
-		if len(c.records) > 0 {
-			c.combos = append(c.combos, "kind-"+string(kind))
-			if valueResult {
-				c.combos = append(c.combos, "result-value")
+				c.records = append(c.records, stale(), holding(result))
+			case 3:
+				c.records = append(c.records, holding(result), stale())
+			case 4:
+				c.records = append(c.records, holding(result), holding(result+"b"))
+			case 5:
+				c.records = append(c.records, incomplete(), holding(result), stale())
 			}
 		}
 		cases = append(cases, c)
@@ -210,6 +316,10 @@ var requiredCombos = []string{
 	"incomplete-before-holds",
 	"stale-before-holds",
 	"differ-after-match",
+	"match-first-of-several",
+	"match-middle-of-several",
+	"match-last-of-several",
+	"two-holding-records-differ",
 	"kind-test",
 	"kind-module-build",
 	"kind-pipeline-stage",
@@ -226,18 +336,23 @@ type verdict struct {
 
 func (v verdict) String() string { return v.state + ": " + v.reason }
 
+func countCases(cases []genCase) (map[string]int, map[string]int) {
+	classCount := map[string]int{}
+	comboCount := map[string]int{}
+	for _, c := range cases {
+		classCount[c.class()]++
+		for _, combo := range c.combos() {
+			comboCount[combo]++
+		}
+	}
+	return classCount, comboCount
+}
+
 func judgeCounts(cases []genCase) verdict {
 	if len(cases) < diffCaseMinimum {
 		return verdict{"incomplete", fmt.Sprintf("fewer than %d cases", diffCaseMinimum)}
 	}
-	classCount := map[string]int{}
-	comboCount := map[string]int{}
-	for _, c := range cases {
-		classCount[c.class]++
-		for _, combo := range c.combos {
-			comboCount[combo]++
-		}
-	}
+	classCount, comboCount := countCases(cases)
 	for _, class := range requiredClasses {
 		if classCount[class] < classFloor {
 			return verdict{"incomplete", fmt.Sprintf("class %q has %d cases, under the floor of %d", class, classCount[class], classFloor)}

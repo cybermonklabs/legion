@@ -75,6 +75,7 @@ var reasonOrder = []Reason{
 	ReasonAnswerDiffers,
 	ReasonUntrusted,
 	ReasonInvalidated,
+	ReasonUnusable,
 	ReasonUnreadable,
 	ReasonNoFullRun,
 }

@@ -175,6 +175,50 @@ func TestRecordValidRefusesAnIdentityThatIsNotTheContent(t *testing.T) {
 	}
 }
 
+func TestRecordValidRefusesARecordThatNamesNoRun(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*recordArgs){
+		"no run":    func(a *recordArgs) { a.run = "" },
+		"no commit": func(a *recordArgs) { a.commit = "" },
+		"no writer": func(a *recordArgs) { a.writer = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			args := baseArgs()
+			change(&args)
+			if err := args.record().Valid(); err == nil {
+				t.Fatalf("Valid of a complete record with %s is nil", name)
+			}
+		})
+	}
+}
+
+func TestRecordValidRefusesAnAbsentAnswerThatCarriesAHash(t *testing.T) {
+	t.Parallel()
+	args := baseArgs()
+	args.reads[0].Answer = Answer{Absent: true, Hash: "h"}
+	if err := args.record().Valid(); err == nil {
+		t.Fatal("Valid of a record whose absent answer carries a hash is nil")
+	}
+}
+
+func TestUnitStringTellsApartNamesThatDifferOnlyInInvalidBytes(t *testing.T) {
+	t.Parallel()
+	raw := Unit{Kind: UnitTest, Name: []string{"\xff"}}
+	replacement := Unit{Kind: UnitTest, Name: []string{"\ufffd"}}
+	if raw.String() == replacement.String() {
+		t.Fatalf("%q and %q both render as %q", raw.Name[0], replacement.Name[0], raw.String())
+	}
+	for _, unit := range []Unit{raw, replacement, {Kind: UnitTest, Name: []string{"a\xffb", "c|d", `e\f`}}} {
+		got, err := ParseUnit(unit.String())
+		if err != nil {
+			t.Fatalf("ParseUnit(%q): %v", unit.String(), err)
+		}
+		if !slices.Equal(got.Name, unit.Name) {
+			t.Fatalf("ParseUnit(%q) gave the name %q, want %q", unit.String(), got.Name, unit.Name)
+		}
+	}
+}
+
 func TestRecordValidRefusesAnUnknownResultKind(t *testing.T) {
 	t.Parallel()
 	args := baseArgs()
