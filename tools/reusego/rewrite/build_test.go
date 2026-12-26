@@ -4,15 +4,23 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 )
 
-const runPath = "example.com/legion/run"
+const (
+	runPath    = "example.com/legion/run"
+	reportPath = "example.com/legion/report"
+)
 
 // rawLine is one line of the file a recorded run writes.
 type rawLine struct {
@@ -49,7 +57,7 @@ func copyInto(t *testing.T, dir, from string) {
 	}
 }
 
-// fixtureModule is a module that holds the rewritten fixture and the hooks it calls, which are the
+// fixtureModule is a module that holds the rewritten fixtures and the hooks they call, which are the
 // sources of rechook and rectest as they stand.
 func fixtureModule(t *testing.T) string {
 	t.Helper()
@@ -62,15 +70,20 @@ func fixtureModule(t *testing.T) string {
 
 	out := filepath.Join(module, "run")
 	library := Options{ImportPath: runPath, Var: "lib", Out: out, Files: []string{
+		filepath.Join("testdata", "run", "literals.go"),
 		filepath.Join("testdata", "run", "run.go"),
 		filepath.Join("testdata", "run", "worker.go"),
 	}}
 	test := Options{ImportPath: runPath, Var: "test", Out: out, External: true, Files: []string{
+		filepath.Join("testdata", "run", "literals_test.go"),
 		filepath.Join("testdata", "run", "run_test.go"),
 		filepath.Join("testdata", "run", "run_x_test.go"),
 		filepath.Join("testdata", "run", "worker_test.go"),
 	}}
-	for _, o := range []Options{library, test} {
+	reported := filepath.Join(module, "report")
+	report := Options{ImportPath: reportPath, Var: "lib", Out: reported, Files: []string{filepath.Join("testdata", "report", "report.go")}}
+	reportTest := Options{ImportPath: reportPath, Var: "test", Out: reported, External: true, Files: []string{filepath.Join("testdata", "report", "report_test.go")}}
+	for _, o := range []Options{library, test, report, reportTest} {
 		if err := Rewrite(o); err != nil {
 			t.Fatalf("Rewrite -var %s: %v", o.Var, err)
 		}
@@ -156,19 +169,105 @@ func recorded(t *testing.T, dir string) (map[string][]string, map[string]string,
 	return tests, results, slices.Compact(unattributed), holes
 }
 
-func TestTheRewrittenFixtureBuildsRunsAndRecordsWhatItExecuted(t *testing.T) {
+// goTool runs the go command in a module, with the raw directory a run records into or none.
+func goTool(t *testing.T, module, raw string, args ...string) ([]byte, error) {
+	t.Helper()
 	goBin, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatalf("no go on PATH (rewrite's build test names the go tool, which with-tools.sh puts on PATH): %v", err)
 	}
-	module := fixtureModule(t)
-	raw := filepath.Join(t.TempDir(), "raw")
-	cmd := exec.CommandContext(t.Context(), goBin, "test", "-count=1", "./run")
+	cmd := exec.CommandContext(t.Context(), goBin, args...)
 	cmd.Dir = module
 	cmd.Env = append(os.Environ(),
 		"GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off", "GOFLAGS=-mod=mod",
 		"LEGION_RECORD_RAW="+raw)
-	out, err := cmd.CombinedOutput()
+	return cmd.CombinedOutput()
+}
+
+// The rewriter marks the body of each function declaration and of each function literal. Those are
+// all the code there is while no other node of go/ast holds a statement and is none itself, which a
+// release of Go can change.
+func TestOnlyAFunctionAndALiteralHoldStatementsAndAreNone(t *testing.T) {
+	root, err := goTool(t, t.TempDir(), "", "env", "GOROOT")
+	if err != nil {
+		t.Fatalf("go env GOROOT: %v\n%s", err, root)
+	}
+	nodes, err := parser.ParseFile(token.NewFileSet(), filepath.Join(strings.TrimSpace(string(root)), "src", "go", "ast", "ast.go"), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statement, structs := map[string]bool{"Stmt": true}, map[string]*ast.StructType{}
+	for _, d := range nodes.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			if d.Name.Name == "stmtNode" {
+				statement[receiverName(d.Recv)] = true
+			}
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				if spec, ok := spec.(*ast.TypeSpec); ok {
+					if held, ok := spec.Type.(*ast.StructType); ok {
+						structs[spec.Name.Name] = held
+					}
+				}
+			}
+		}
+	}
+	var holders []string
+	for name, held := range structs {
+		holds := false
+		ast.Inspect(held, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && statement[id.Name] {
+				holds = true
+			}
+			return true
+		})
+		if holds && !statement[name] {
+			holders = append(holders, name)
+		}
+	}
+	slices.Sort(holders)
+	if want := []string{"FuncDecl", "FuncLit"}; !slices.Equal(holders, want) {
+		t.Fatalf("the nodes that hold a statement and are none are %q, and the rewriter marks %q", holders, want)
+	}
+}
+
+var elapsed = regexp.MustCompile(`\d+\.\d+s\b`)
+
+func TestARecordedRunReportsWhatTheSourcesAsWrittenReport(t *testing.T) {
+	plain := t.TempDir()
+	write(t, plain, "go.mod", "module example.com/legion\n\ngo 1.27\n")
+	if err := os.CopyFS(filepath.Join(plain, "report"), os.DirFS(filepath.Join("testdata", "report"))); err != nil {
+		t.Fatal(err)
+	}
+	module, raw := fixtureModule(t), filepath.Join(t.TempDir(), "raw")
+
+	report := func(module, raw string) (string, int) {
+		out, err := goTool(t, module, raw, "test", "-count=1", "-v", "./report")
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			t.Fatalf("a run of the fixture, which holds failing tests, ends with %v:\n%s", err, out)
+		}
+		return elapsed.ReplaceAllString(string(out), "ELAPSED"), exit.ExitCode()
+	}
+	want, status := report(plain, "")
+	if sites := strings.Count(want, " report_test.go:"); sites == 0 || !strings.Contains(want, "--- FAIL: TestEach/two ") {
+		t.Fatalf("the sources as written name %d lines and do not run to their end:\n%s", sites, want)
+	}
+	for name, raw := range map[string]string{"recorded": raw, "rewritten and not recorded": ""} {
+		if got, exit := report(module, raw); got != want || exit != status {
+			t.Errorf("%s, the fixture exits %d and reports\n%s\nand as written it exits %d and reports\n%s", name, exit, got, status, want)
+		}
+	}
+	if tests, _, _, _ := recorded(t, raw); len(tests["TestEach/two"]) == 0 {
+		t.Errorf("the run that is compared as recorded holds no record of TestEach/two: %v", tests)
+	}
+}
+
+func TestTheRewrittenFixtureBuildsRunsAndRecordsWhatItExecuted(t *testing.T) {
+	module := fixtureModule(t)
+	raw := filepath.Join(t.TempDir(), "raw")
+	out, err := goTool(t, module, raw, "test", "-count=1", "./run")
 	if err != nil {
 		t.Fatalf("the rewritten fixture does not build or does not pass: %v\n%s", err, out)
 	}
@@ -189,6 +288,15 @@ func TestTheRewrittenFixtureBuildsRunsAndRecordsWhatItExecuted(t *testing.T) {
 			runPath + ".TestStartsWorkers", runPath + ".called", runPath + ".finished",
 		},
 		"TestSharesWorkers": {runPath + ".(Looper).Do", runPath + ".TestSharesWorkers"},
+
+		"TestLiteral":                      {runPath + ".Handler", runPath + ".TestLiteral", runPath + ".want"},
+		"TestLiteralInALiteral":            {runPath + ".Handlers", runPath + ".TestLiteralInALiteral", runPath + ".want"},
+		"TestLiteralOfTheSecondOfTwo":      {runPath + ".TestLiteralOfTheSecondOfTwo", runPath + ".first", runPath + ".second", runPath + ".want"},
+		"TestLiteralOfTheSecondOfTwoAlone": {runPath + ".TestLiteralOfTheSecondOfTwoAlone", runPath + ".second", runPath + ".want"},
+		"TestLiteralOfOneCallForTwo":       {runPath + ".TestLiteralOfOneCallForTwo", runPath + ".paired", runPath + ".want"},
+		"TestLiteralOfABlankVariable":      {runPath + ".TestLiteralOfABlankVariable", runPath + "._#literals.go#0", runPath + ".want"},
+		"TestInstalls":                     {runPath + ".Install", runPath + ".TestInstalls"},
+		"TestRunsWhatAnotherTestInstalled": {runPath + ".Install", runPath + ".Installed", runPath + ".TestRunsWhatAnotherTestInstalled", runPath + ".want"},
 	}
 	for name, ids := range want {
 		if got := tests[name]; !slices.Equal(got, ids) {

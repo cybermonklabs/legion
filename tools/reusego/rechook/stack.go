@@ -78,8 +78,9 @@ const leaving = 10 * time.Microsecond
 // for the calling goroutine's, that do not count for every test yet, in rising order.
 //
 // A frame of a registered package that names no declaration of its table, such as a function
-// literal of a package variable, stands for everything r's test ran: some declaration that the
-// test ran mentions that code.
+// literal of a package variable, which the runtime names after the package's initialization and not
+// after the variable, stands for everything r's test ran: that holds the variable, because the
+// literal marked it as it was entered.
 func running(r *record) []int {
 	label := getProfLabel()
 	setProfLabel(unsafe.Pointer(reader))

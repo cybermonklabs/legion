@@ -181,6 +181,46 @@ func TestTheAnswerOfADeclarationHoldsTheDirectivesItIsCompiledUnder(t *testing.T
 	}
 }
 
+func TestTheAnswerOfAVariableMovesWithItsOwnSpecificationAlone(t *testing.T) {
+	plain := answerOf(t, "package p\n\nvar F = func() int { return 1 }\n")
+	for name, source := range map[string]string{
+		"a comment":              "// F returns 1.\nvar F = func() int { return 1 /* one */ }\n",
+		"a group around it":      "var (\n\tF = func() int { return 1 }\n)\n",
+		"a variable beside it":   "var (\n\tG = 2\n\tF = func() int { return 1 }\n\tH = func() int { return 3 }\n)\n",
+		"a directive of another": "var (\n\t//go:embed a.txt\n\tG string\n\tF = func() int { return 1 }\n)\n",
+	} {
+		if got := answerOf(t, "package p\n\n"+source); got != plain {
+			t.Errorf("%s moved the answer to %s, and it is %s with none", name, got, plain)
+		}
+	}
+	for name, source := range map[string]string{
+		"an edit of the literal":     "var F = func() int { return 2 }\n",
+		"a type":                     "var F func() int = func() int { return 1 }\n",
+		"code around the literal":    "var F = keep(func() int { return 1 })\n",
+		"a directive above it":       "//go:noinline\nvar F = func() int { return 1 }\n",
+		"a directive in its literal": "var F = func() int {\n//line b.go:7\nreturn 1 }\n",
+	} {
+		if got := answerOf(t, "package p\n\n"+source); got == plain {
+			t.Errorf("%s left the answer at %s", name, got)
+		}
+	}
+}
+
+func TestACgoFileCountsItsCAndEachDeclarationThatHoldsCode(t *testing.T) {
+	const c = "package p\n\n// int one(void) { return 1; }\nimport \"C\"\n\n"
+	for source, want := range map[string]string{
+		c:                            "1",
+		c + "var X = int(C.one())\n": "1",
+		c + "var F = func() int { return int(C.one()) }":                                        "2",
+		c + "func F() {}\n\nfunc _() {}\n\nfunc (T) M() { _ = func() {} }\n\ntype T struct{}\n": "3",
+	} {
+		out := rewritten(t, Options{ImportPath: "example.com/p", Var: "p", Files: []string{write(t, t.TempDir(), "a.go", source)}})
+		if got := string(out["legion_rec_p.go"]); !strings.HasSuffix(got, "[]string{}, []string{}, "+want+")\n") {
+			t.Errorf("of\n%s\nthe registration is\n%s\nand wants no declaration and a count of %s", source, got, want)
+		}
+	}
+}
+
 func write(t *testing.T, dir, name, content string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)

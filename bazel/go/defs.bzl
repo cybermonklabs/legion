@@ -95,7 +95,7 @@ load(
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/control:defs.bzl", "control_sources")
 load("//bazel/go:gofmt.bzl", "daemon_source_checks")
-load("//bazel/go:record.bzl", "record_selects", "recorded_binary", "records_itself")
+load("//bazel/go:record.bzl", "record_refusal", "record_selects", "recorded_binary", "records_itself")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:test_pipeline.bzl", "public_tests", _go_case_cap = "go_case_cap")
@@ -388,7 +388,9 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
 
     record = True gives the test a second public target, `<name>_record`, which runs the same
     tests from a binary built with the recorder's rewrite on (bazel/go/record.bzl). It is tagged
-    manual, so only a run that names it builds it, and it writes one record of each test it ran.
+    manual, so only a run that names it builds it. A recorded run, of that target or of any built
+    under --//bazel/go:record=true, leaves the raw marks of each test it ran in its undeclared
+    outputs. A test the recorder could not name the declarations of is refused record = True.
 
     control_sources = True lets a go_control_run_test (bazel/controls.bzl) whose library is this
     test patch its srcs and embedsrcs, as one whose library is a go_library patches the library's;
@@ -410,10 +412,13 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         return
     if control_sources:
         kwargs.update(_control_selects(name, kwargs.get("srcs", []), kwargs.get("embedsrcs", [])))
-    if not records_itself():
-        named = _record_naming(kwargs)
-        if named:
-            kwargs.update(record_selects(name, kwargs.get("srcs", []), kwargs.get("deps", []), external = True, **named))
+    named = _record_naming(kwargs)
+    refusal = record_refusal(record, bool(named), records_itself())
+    if refusal:
+        fail("%s: %s" % (_label(name), refusal))
+    record_target = _record_target(name, kwargs)
+    if record_target:
+        kwargs.update(record_selects(name, kwargs.get("srcs", []), kwargs.get("deps", []), external = True, **named))
     _go_test_or_wrapper(
         name = name,
         data = data,
@@ -432,6 +437,7 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         shard_check_tags = shard_check_tags,
         shards = shards,
         record = record,
+        record_target = record_target,
     )
 
 def go_analysis_test(name, tools = [], **kwargs):
@@ -487,7 +493,13 @@ def _record_naming(attrs):
     embed = attrs.get("embed") or []
     return {"library": embed[0]} if len(embed) == 1 else {}
 
-def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, shard_check_tags = [], race_memory_limit_kb = None, case_caps = None, record = False):
+def _record_target(name, attrs):
+    """The label a recorded run of the public test `name` is recorded for, None where the recorder
+    rewrites none of its sources. attrs are those of the go_test whose sources it compiles: a part
+    takes its base's rewritten sources whether or not it takes what names them."""
+    return _label(name) if not records_itself() and _record_naming(attrs) else None
+
+def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, shard_check_tags = [], race_memory_limit_kb = None, case_caps = None, record = False, record_target = None):
     """Declare one public test, or with shards one a shard; its inner Go test is never independently selected."""
     if shards != None and (type(shards) != "int" or shards < 2):
         fail("%s: shards is the count of the test's shards, a whole number of 2 or more, not %r" % (name, shards))
@@ -528,14 +540,12 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
     # A recorded run writes raw marks into its undeclared outputs and converts nothing, so no test
     # carries the converter or the core in its runfiles: a test action's key covers its runfiles,
     # and an edit to the core would otherwise rerun every Go test of the repository.
-    if not records_itself() and _record_naming(attrs):
-        public["env"] = dict(public["env"], LEGION_RECORD_TARGET = _label(name))
-    public_tests(name, inner, list(attrs.get("args", [])), data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, attrs.get("target_compatible_with"), race_memory_limit_kb, case_caps)
+    public_tests(name, inner, list(attrs.get("args", [])), data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, attrs.get("target_compatible_with"), race_memory_limit_kb, case_caps, record_target)
     if record:
+        twin = name + "_record"
         recorded = inner + "_record"
-        recorded_binary(name = recorded, binary = ":" + inner, testonly = True, tags = ["manual", "ci-inner"], visibility = ["//visibility:private"])
-        recorded_public = dict(public, env = dict(public["env"], LEGION_RECORD_REQUIRED = "1"))
-        public_tests(name + "_record", recorded, list(attrs.get("args", [])), data, list(tags) + ["manual"], deadline, check, tagged, shards, tools, images, services, cacheable, recorded_public, attrs.get("target_compatible_with"), race_memory_limit_kb, case_caps)
+        recorded_binary(name = recorded, binary = ":" + inner, recorded_as = ":" + twin + "_recorded", testonly = True, tags = ["manual", "ci-inner"], visibility = ["//visibility:private"])
+        public_tests(twin, recorded, list(attrs.get("args", [])), data, list(tags) + ["manual"], deadline, check, tagged, shards, tools, images, services, cacheable, public, attrs.get("target_compatible_with"), race_memory_limit_kb, case_caps, record_target)
     if shards:
         # Listing runs TestMain, so it needs the same command-line tools as the shards.
         checker = "//bazel/go:shard-partition-check.sh"
@@ -680,6 +690,7 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
         keep_inner_args = not shared_inner,
         race_memory_limit_kb = race_memory_limit_kb,
         case_caps = case_caps,
+        record_target = _record_target(name, build),
     )
 
 _SHARED_PART_ATTRS = ["env", "env_inherit", "size", "timeout", "tags", "flaky", "visibility"]
@@ -753,6 +764,7 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
         public = dict(attrs, env = env, env_inherit = env_inherit),
         target_compatible_with = target_compatible_with,
         case_caps = case_caps,
+        record_target = _record_target(name, build),
     )
 
 def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shards = None, package_test_files = True, case_caps = None, **attrs):
@@ -787,6 +799,7 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
     _inherit(attrs, public, build, cacheable)
     if of_services and "importpath" not in attrs and build.get("importpath"):
         attrs["importpath"] = build["importpath"]
+    record_target = None if "srcs" in attrs else _record_target(name, build)
     for attr in ["srcs", "deps", "embed", "embedsrcs"]:
         if attr not in attrs and build.get(attr):
             attrs[attr] = build[attr]
@@ -802,7 +815,7 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
     given_images = _image_inheritance(public) if images == None else images
     if not given_images:
         tags = without_docker(tags)
-    _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs, shards = shards, case_caps = case_caps)
+    _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs, shards = shards, case_caps = case_caps, record_target = record_target)
 
 def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, standalone = False):
     """Compile `of`'s test sources and dependencies with the selected build tag.
