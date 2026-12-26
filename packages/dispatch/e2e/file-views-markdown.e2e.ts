@@ -23,6 +23,23 @@ test("a Markdown file formats and keeps raw HTML inert", async ({ browser }) => 
   const file = await uploadFixture(issue.key, "notes.md");
   await withAlice(browser, async (page) => {
     await page.goto(filePage(issue.key, file.slug));
+    await page.evaluate(() => {
+      const scratch = document.createElement("div");
+      scratch.id = "markdown-control";
+      scratch.append(
+        document
+          .createRange()
+          .createContextualFragment(
+            "<script>window.mdProbe = 1</script><img src=x onerror='window.mdProbe = 2'>"
+          )
+      );
+      document.body.append(scratch);
+    });
+    await expect.poll(() => page.evaluate(() => Reflect.get(window, "mdProbe"))).toBe(2);
+    await page.evaluate(() => {
+      document.getElementById("markdown-control")?.remove();
+      Reflect.deleteProperty(window, "mdProbe");
+    });
     const view = page.getByRole("region", { name: "notes.md version 1" });
     await expect(view.getByRole("heading", { name: "Notes fixture" })).toBeVisible();
     await expect(view.getByRole("listitem")).toHaveText(["one", "two"]);
@@ -39,19 +56,6 @@ test("a Markdown file formats and keeps raw HTML inert", async ({ browser }) => 
     ).toBeVisible();
     await sleep(1_000);
     expect(await page.evaluate(() => Reflect.get(window, "mdProbe"))).toBeUndefined();
-    await page.evaluate(() => {
-      const scratch = document.createElement("div");
-      scratch.id = "markdown-control";
-      scratch.append(
-        document
-          .createRange()
-          .createContextualFragment(
-            "<script>window.mdProbe = 1</script><img src=x onerror='window.mdProbe = 2'>"
-          )
-      );
-      document.body.append(scratch);
-    });
-    await expect.poll(() => page.evaluate(() => Reflect.get(window, "mdProbe"))).toBe(2);
   });
 });
 
