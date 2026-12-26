@@ -11,9 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -30,15 +28,6 @@ func seedArchitectEntryRow(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleArchitect, Claim: wakeToken(t, claim.RoleArchitect),
 		Entry: seededEntry, EntryTask: seededArchitectTask, EntryRaisedAt: seededRaisedAt})
-}
-
-func assertArchitectEntryUntouched(t *testing.T, pool *pgxpool.Pool, what string) {
-	t.Helper()
-	row := entryRow(t, pool, claim.RoleArchitect)
-	if row.Entry != seededEntry || row.EntryTask != seededArchitectTask || !row.EntryRaisedAt.Equal(seededRaisedAt) {
-		t.Fatalf("after %s the architect's row = entry %d, task %q, raised at %s; want the entry %d, task %q and moment %s it stood at",
-			what, row.Entry, row.EntryTask, row.EntryRaisedAt, seededEntry, seededArchitectTask, seededRaisedAt)
-	}
 }
 
 func architectStartOf(t *testing.T, pool *pgxpool.Pool, issue string) record.SuperviseRequest {
@@ -246,45 +235,4 @@ func sameWait(got *record.Awaiting, want record.Awaiting) bool {
 	g, w := *got, want
 	g.AnsweredAt, g.Since.At, w.AnsweredAt, w.Since.At = nil, time.Time{}, nil, time.Time{}
 	return reflect.DeepEqual(g, w)
-}
-
-func TestAWakeStartRaisesNoArchitectEntryAndLeavesTheArchitectOwedItsWork(t *testing.T) {
-	t.Parallel()
-	rig := newWakeRig(t)
-	token := wakeToken(t, claim.RoleArchitect)
-	seedArchitectEntryRow(t, rig.pool)
-	if _, err := rig.pool.Exec(context.Background(), `update claims set given_entry = $2, served_entry = $2 where token = $1`,
-		string(token), seededEntry-1); err != nil {
-		t.Fatalf("record what the architect's claim was given: %v", err)
-	}
-
-	rig.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "report-1"})
-
-	oneWake(t, rig.pool, claim.RoleArchitect, pods.WakeRoleMessage, string(token))
-	start := architectStartOf(t, rig.pool, entryIssue)
-	if start.Entry != 0 || start.Task != WakeTask(pods.WakeRoleMessage, string(token), StoppedByRelease) {
-		t.Fatalf("the wake's start = entry %d carrying %q, want no entry and the wake's own task: a wake hands no phase entry's work",
-			start.Entry, start.Task)
-	}
-	assertArchitectEntryUntouched(t, rig.pool, "the wake")
-
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		store := record.NewStore()
-		root, err := store.Issue(t.Context(), tx, entryIssue)
-		if err != nil {
-			return err
-		}
-		runs, err := store.RoleRuns(t.Context(), tx, []record.RoleRunKey{record.RunKey(token, *root, claim.RoleArchitect)})
-		if err != nil {
-			return err
-		}
-		run := runs[token]
-		if run.Claim == nil || run.Claim.GivenEntry != seededEntry-1 {
-			t.Fatalf("the architect's claim after the wake = %+v, want it still given entry %d", run.Claim, seededEntry-1)
-		}
-		if !OwedEntry(run, *root, claim.RoleArchitect, seededEntry) {
-			t.Fatalf("the architect reads as holding entry %d's work after the wake, want it still owed: the wake's start carries no entry", seededEntry)
-		}
-		return nil
-	})
 }

@@ -1,0 +1,265 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
+)
+
+const (
+	parkOrderRoot   = "LEGION-208"
+	parkOrderChild  = "LEGION-209"
+	parkOrderLookID = "LASTLOOK2ABCDEFGHIJKLMNOPQ"
+)
+
+func TestAParkAResultAndAResumeInAnyOrderLeaveOneCheckerOnTheLastLook(t *testing.T) {
+	t.Parallel()
+	for _, order := range [][]string{
+		{"park", "result", "resume"},
+		{"park", "resume", "result"},
+		{"result", "park", "resume"},
+		{"park", "result", "person's in_progress"},
+		{"park", "person's done"},
+	} {
+		t.Run(fmt.Sprint(order), func(t *testing.T) {
+			t.Parallel()
+			r := newParkOrderRig(t)
+			if got := r.launches(); got != 1 {
+				t.Fatalf("launches of the checker of %s on its last look = %d, want 1", parkOrderChild, got)
+			}
+			parked, resumed := false, false
+			for _, step := range order {
+				r.restart()
+				switch step {
+				case "park":
+					r.moves("backlog")
+					r.drain()
+					r.lookBoundComes()
+					parked = true
+				case "result":
+					r.fact(intake.DispatchResultChanged{Key: parkOrderChild, Seq: r.seq(), ResultID: "result-late", Check: "c-after", Verdict: "fail"})
+					r.drain()
+				case "resume":
+					r.moves("todo")
+					r.drain()
+					resumed = true
+				case "person's in_progress", "person's done":
+					r.personMoves(strings.TrimPrefix(step, "person's "))
+					r.drain()
+					resumed = true
+				}
+				if got := r.launches(); parked && !resumed && got != 1 {
+					t.Fatalf("launches of the checker of %s after %s, while parked = %d, want 1: a parked issue starts no checker", parkOrderChild, step, got)
+				}
+				if got := r.launches(); got > 2 {
+					t.Fatalf("launches of the checker of %s after %s = %d, want at most 2: one live checker at a time", parkOrderChild, step, got)
+				}
+			}
+			r.restart()
+			r.drain()
+			check := readProductionCheck(t, r.pool, r.records, parkOrderChild)
+			if got := r.launches(); got != 2 || !check.Open() || !check.LookOpen || r.runsNothing() {
+				t.Fatalf("after %v and a restart between each two: launches = %d, the check = %+v, the checker runs nothing = %t; want 2 launches and the checker on an open look: an issue that waits with nothing left to wake it waits for ever",
+					order, got, check, r.runsNothing())
+			}
+		})
+	}
+}
+
+type parkOrderRig struct {
+	t       *testing.T
+	pool    *store.Pool
+	st      *store.Store
+	records record.Store
+	rt      *fake.Runtime
+	sup     *supervisor
+	runner  *outbox
+	engine  *workflow.Engine
+	token   claim.Token
+	facts   int
+	moved   int64
+}
+
+func newParkOrderRig(t *testing.T) *parkOrderRig {
+	t.Helper()
+	ctx := context.Background()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	parent := parkOrderRoot
+	root := record.Issue{Key: parkOrderRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: parkOrderRoot,
+		Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+	child := record.Issue{Key: parkOrderChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: parkOrderRoot,
+		Parent: &parent, Title: parkOrderChild, Phase: phase.Verifying, Generation: 1, Status: "testing", DispatchStatus: "testing", Rank: "V", LastDispatchSeq: 1}
+	putOutboxIssue(t, pool, records, root)
+	putOutboxIssue(t, pool, records, child)
+	r := &parkOrderRig{t: t, pool: pool, st: outboxTreeStore(t, pool, root.Key), records: records, rt: fake.NewRuntime(),
+		token: mustClaimToken(t, child.Key, claim.RoleImplementer), moved: 1}
+	r.boot()
+
+	check := openCheck(child, "merge-209")
+	check.Generation, check.OpenedGeneration = child.Generation, child.Generation
+	check.BoundAt = time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
+	check.Looks, check.Last, check.LookID, check.LookIDLook = 2, true, parkOrderLookID, 2
+	check.LastWakeKind, check.LastWakeDetail = "bound", "the bound of the check"
+	putProductionCheck(t, pool, records, check)
+	answer := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child.Key, VerificationArtifactID: "verification-209", Checks: []dispatch.CheckBlock{{
+		BlockID: "c-after", ArtifactID: "verification-209", When: dispatch.CheckAfterMerge,
+		PassStands: dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult}}}}}
+	encoded, err := json.Marshal(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: child.Key, Repo: check.Repo, Number: check.Number,
+			Branch: claim.IssueBranch(child.Key), Base: "main", HeadSHA: check.MergeSHA, MergeSHA: check.MergeSHA, MergedAt: check.OpenedAt,
+			MergedAsOwn: true, Generation: int64(child.Generation), Failing: []string{}}); err != nil {
+			return err
+		}
+		_, err := records.PutCheckRead(ctx, tx, record.CheckRead{Issue: child.Key, Generation: child.Generation, ReadAt: time.Now().UTC().Truncate(time.Microsecond),
+			Answer: encoded, RecordedAt: time.Now().UTC()})
+		return err
+	}); err != nil {
+		t.Fatalf("store the merged pull request and the read of %s's checks: %v", child.Key, err)
+	}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, child.Key, record.SuperviseRequest{Op: "start", Tree: child.Tree, Role: check.Role, Generation: child.Generation,
+		CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, LookID: check.LookID, Task: "Production check of " + child.Key + ". Look 2."}, time.Now()))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, child.Key, record.CheckLook{Look: check.Looks, OpenedAt: check.OpenedAt}, time.Now().Add(workflow.CheckLookBound)))
+	r.drain()
+	machine, found := r.sup.Machine(r.token)
+	if !found {
+		t.Fatalf("the look start of %s stored no claim", child.Key)
+	}
+	if err := machine.Handle(ctx, supervise.RequestRegister{Claim: r.token, Generation: machine.Claim().Generation, Session: "ses-checker", SessionFile: "/tmp/checker.jsonl"}); err != nil {
+		t.Fatalf("register the checker of %s: %v", child.Key, err)
+	}
+	return r
+}
+
+func (r *parkOrderRig) boot() {
+	r.t.Helper()
+	ctx := context.Background()
+	sup, _ := newOutboxSupervisor(r.t, "legion", r.t.TempDir())
+	sup.deps.Runtime = r.rt
+	sup.deps.Timeouts.Boot = time.Hour
+	onTheClaimsStore(sup, r.st, false)
+	claims, err := snapshotClaims(ctx, r.st, "legion")
+	if err != nil {
+		r.t.Fatalf("read the claims the daemon restores: %v", err)
+	}
+	if _, err := sup.restore(ctx, claims); err != nil {
+		r.t.Fatalf("restore the claims: %v", err)
+	}
+	r.sup = sup
+	r.engine = workflow.New(r.records, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleImplementer},
+		quietLogger(), workflowtest.Core)
+	r.runner = &outbox{pool: r.pool, records: r.records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: r.st, tokens: outboxTokens{},
+		stateDir: r.t.TempDir(), handlers: []intake.Handler{r.engine}, log: quietLogger(), now: time.Now,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		acts: outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: r.t.TempDir(), Bookmark: "legion/" + request.Issue}, nil
+		}}}
+}
+
+func (r *parkOrderRig) restart() {
+	r.t.Helper()
+	r.sup.stop()
+	r.boot()
+}
+
+func (r *parkOrderRig) drain() {
+	r.t.Helper()
+	for range 6 {
+		if err := r.runner.RunOnce(context.Background()); err != nil {
+			r.t.Fatalf("run the due outbox rows: %v", err)
+		}
+		r.sup.wait()
+	}
+}
+
+func (r *parkOrderRig) seq() int64 {
+	r.moved++
+	return r.moved
+}
+
+func (r *parkOrderRig) fact(fact intake.Fact) {
+	r.t.Helper()
+	r.facts++
+	if _, err := intake.ApplyFact(context.Background(), r.pool, "dispatch", fmt.Sprintf("park-order-%d", r.facts), fact, r.engine); err != nil {
+		r.t.Fatalf("apply %T: %v", fact, err)
+	}
+}
+
+func (r *parkOrderRig) moves(status string) {
+	r.t.Helper()
+	seq := r.seq()
+	r.fact(intake.DispatchIssue{Key: parkOrderChild, Seq: seq, Type: "issue.updated", Status: status, Title: parkOrderChild,
+		Parent: parkOrderRoot, Rank: "V", DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: seq})
+}
+
+func (r *parkOrderRig) personMoves(status string) {
+	r.t.Helper()
+	seq, kind := r.seq(), "issue.updated"
+	if status == record.DoneStatus {
+		kind = "issue.closed"
+	}
+	r.fact(intake.DispatchIssue{Key: parkOrderChild, Seq: seq, Type: kind, Status: status, Title: parkOrderChild, Parent: parkOrderRoot, Rank: "V"})
+	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, parkOrderChild)
+		if err != nil || issue == nil || issue.Outdates(record.EventSeq, seq) {
+			return err
+		}
+		issue.Status, issue.DispatchStatus, issue.LastDispatchSeq = status, status, seq
+		return r.engine.WriteIssue(ctx, tx, *issue)
+	}); err != nil {
+		r.t.Fatalf("record a person's %s of %s as admission does: %v", status, parkOrderChild, err)
+	}
+}
+
+func (r *parkOrderRig) lookBoundComes() {
+	r.t.Helper()
+	if _, err := r.pool.Exec(context.Background(), `update outbox set next_at = now() where issue = $1 and kind = 'check_look'`, parkOrderChild); err != nil {
+		r.t.Fatalf("bring the look bound of %s due: %v", parkOrderChild, err)
+	}
+	r.drain()
+}
+
+func (r *parkOrderRig) launches() int {
+	r.t.Helper()
+	ofIssue, ofChecker := 0, 0
+	for _, method := range []string{"Spawn", "Resume"} {
+		for _, call := range r.rt.CallsOf(method) {
+			if call.Spec.Issue == parkOrderChild {
+				ofIssue++
+			}
+			if call.Spec.Claim == r.token {
+				ofChecker++
+			}
+		}
+	}
+	if ofIssue != ofChecker {
+		r.t.Fatalf("launches for %s = %d, of its checker's claim %s = %d: a launch under another claim is a second live checker", parkOrderChild, ofIssue, r.token, ofChecker)
+	}
+	return ofIssue
+}
+
+func (r *parkOrderRig) runsNothing() bool {
+	machine, found := r.sup.Machine(r.token)
+	return !found || machine.Claim().RunsNothing()
+}
