@@ -28,6 +28,14 @@ import (
 
 type Fact interface{ namedIssue() (string, bool) }
 
+type DispatchReport struct {
+	Issue   string
+	Run     string
+	Receipt string
+}
+
+func (f DispatchReport) namedIssue() (string, bool) { return f.Issue, true }
+
 type DispatchIssue struct {
 	Key          string
 	CreatedAt    time.Time
@@ -169,10 +177,10 @@ func DetailLinks(issue dispatch.Issue) ([]PullRequestLink, bool) {
 	return links, true
 }
 
-func OwnStatusWrite(written dispatch.Issue, requester claim.Role, personActor string) DispatchIssue {
+func OwnStatusWrite(written dispatch.Issue, requester claim.Role) DispatchIssue {
 	event := ObservedIssue(written)
 	event.Observed, event.DaemonActor, event.StatusMoveSeq, event.Type = false, true, event.Seq, "issue.updated"
-	event.Requester, event.PersonActor = requester, personActor
+	event.Requester = requester
 	if written.Status == "done" {
 		event.Type = "issue.closed"
 	}
@@ -218,21 +226,6 @@ type Handover struct {
 }
 
 func (f Handover) namedIssue() (string, bool) { return f.Issue, true }
-
-type ChildAdoption struct {
-	Tree     string
-	Children []AdoptedChild
-}
-
-type AdoptedChild struct {
-	Issue     string
-	Parent    string
-	Status    string
-	BlockedBy []string
-	Seq       int64
-}
-
-func (ChildAdoption) namedIssue() (string, bool) { return "", false }
 
 func (f DispatchIssue) namedIssue() (string, bool) { return f.Key, true }
 
@@ -1817,14 +1810,6 @@ func stoppedSentence(issue, task, reason string) string {
 		return reason
 	}
 	return fmt.Sprintf("task %s of %s was stopped: %s", task, issue, reason)
-}
-
-func ChildInOtherTree(key, tree, want string) *Refusal {
-	return &Refusal{Status: 409, Code: "CHILD_IN_OTHER_TREE", Message: fmt.Sprintf("%s runs in the tree of %s, not %s", key, tree, want)}
-}
-
-func ChildNotAdoptable(key, tree, reason string) *Refusal {
-	return &Refusal{Status: 409, Code: "CHILD_NOT_ADOPTABLE", Message: fmt.Sprintf("%s cannot join the tree of %s: %s", key, tree, reason)}
 }
 
 func StepWorkerFence(issue string, role claim.Role, token, worker claim.Token) *Refusal {

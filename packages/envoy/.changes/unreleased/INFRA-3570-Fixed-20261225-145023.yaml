@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  In a project whose Legion status rules are on, a child's managing architect can now set to todo a child in backlog that was never set to todo, as it could such a child in triage.
+  A child that was ever set to todo still waits for a person or the project's controller to resume it, and so does any child in icebox.
+  To hold a child that has never run, a person moves it to icebox, not to backlog.
+time: 2026-12-25T14:50:23Z
+custom:
+  Issue: INFRA-3570

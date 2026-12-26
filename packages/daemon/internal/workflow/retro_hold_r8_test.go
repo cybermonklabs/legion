@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const heldParentNeverReleased = "LEGION-211"
-
 func reviewingWithoutAcceptance(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	seedStepsPlan(t, pool, key, 1, "implementer", "reviewer")

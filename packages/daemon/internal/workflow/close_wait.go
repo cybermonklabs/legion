@@ -1399,7 +1399,7 @@ func waitedFor(issue record.Issue) []string {
 	return items
 }
 
-func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.Issue, person string) error {
+func (e *Engine) closedBeforeChecks(ctx context.Context, tx pgx.Tx, issue *record.Issue, actor, person string) error {
 	now := e.now()
 	members, err := e.treeMembers(ctx, tx, *issue)
 	if err != nil {
@@ -1416,7 +1416,7 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 	if err != nil {
 		return err
 	}
-	body := fmt.Sprintf("A person closed %s before the checks of its goal closed it.", issue.Key)
+	body := dispatchCloseReceipt(issue.Key, actor, person, "before the checks of its goal closed it.")
 	if len(items) > 0 {
 		body += " Its close waited for:" + bulleted(items)
 	}
@@ -1433,23 +1433,31 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 		return err
 	}
 	issue.NextChange = 0
-	e.logOnCommit(ctx, "workflow: a person closed an issue whose close waited for its checks", "issue", issue.Key, "waited", items,
-		"person", person, "ended", ended, "requests_left_open", ids)
+	e.logOnCommit(ctx, "workflow: an accepted Dispatch move closed an issue whose close waited for its checks", "issue", issue.Key, "waited", items,
+		"actor", actor, "person", person, "ended", ended, "requests_left_open", ids)
 	return e.WriteIssue(ctx, tx, *issue)
 }
 
-func (e *Engine) doneOnClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, person string) error {
+func (e *Engine) doneOnClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, actor, person string) error {
 	ended, left, err := e.store.CloseDefectsByPerson(ctx, tx, issue.Key, person, e.now())
 	if err != nil || len(ended) == 0 && len(left) == 0 {
 		return err
 	}
 	lines, ids := leftOpen(left)
-	e.logOnCommit(ctx, "workflow: a done on an issue at done ended the open reasons it may end", "issue", issue.Key, "person", person,
-		"ended", ended, "requests_left_open", ids)
+	e.logOnCommit(ctx, "workflow: a done on an issue at done ended the open reasons it may end", "issue", issue.Key,
+		"actor", actor, "person", person, "ended", ended, "requests_left_open", ids)
 	if len(left) == 0 {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: fmt.Sprintf("A person closed %s while a request for new work on it was open.", issue.Key) + lines})
+	body := dispatchCloseReceipt(issue.Key, actor, person, "while a request for new work on it was open.")
+	return e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: body + lines})
+}
+
+func dispatchCloseReceipt(key, actor, person, detail string) string {
+	if person != "" {
+		return "A person closed " + key + " " + detail
+	}
+	return key + " was closed by " + actor + " " + detail
 }
 
 func leftOpen(left []record.Defect) (string, []int64) {
@@ -1469,13 +1477,6 @@ func requestLeftOpen(request record.Defect) string {
 	}
 	return fmt.Sprintf("Request %d stays open: only %s, who asked for it, ends it with no pull request, by setting %s to icebox, then to done.",
 		request.ID, request.Person, request.Issue)
-}
-
-func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return false, nil
-	}
-	return e.mergedThisGeneration(ctx, tx, issue)
 }
 
 func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
@@ -1515,18 +1516,12 @@ func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fac
 	switch {
 	case held:
 		told, set = writer, fmt.Sprintf("The daemon set your %s on %s back.", fact.Status, issue.Key)
-	case fact.ActorSession == "":
+	case controllerStatusWrite(fact):
 		set = fmt.Sprintf("The controller set %s to %s, and the daemon set it back.", issue.Key, fact.Status)
 	}
 	setBack, closes := issue.Status, " Its pull request merged, so its checks or a person close it. Read what its close waits for in close-wait.md."
 	if fact.Status == record.DoneStatus && record.HeldFor(*issue, record.HoldTaskStopped) && !awaitsMerge(*issue) {
-		owns := false
-		if held {
-			if owns, err = e.architectOwns(ctx, tx, *issue, writer); err != nil {
-				return err
-			}
-		}
-		if !owns {
+		if !held || writer != issue.Key {
 			closes = " Its pull request merged, but it stays held with its task stopped. Only the done of the architect that owns it stands it in verifying, where its checks close it, or a person closes it."
 		} else {
 			moved, stays, err := e.stoppedMergeVerifies(ctx, tx, *issue)
@@ -1610,7 +1605,7 @@ func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue reco
 	if moved == nil || moved.Phase != phase.Verifying {
 		return nil, "", fmt.Errorf("stand %s in verifying at the merge of %s: the take of the merge left it elsewhere", issue.Key, prName(pr.Repo, pr.Number))
 	}
-	e.logOnCommit(ctx, "workflow: the owning architect's done stands a merged child held with its task stopped in verifying", "issue", issue.Key,
+	e.logOnCommit(ctx, "workflow: the root architect's done stands a merged root held with its task stopped in verifying", "issue", issue.Key,
 		"tree", issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "heldFrom", issue.Hold.From)
 	return moved, "", nil
 }

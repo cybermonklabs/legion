@@ -554,7 +554,7 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleController)
 	})
 
-	t.Run("release_children on a parked merged child", func(t *testing.T) {
+	t.Run("Dispatch todo on a parked merged child", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		seedSlottedInPhase(t, pool, testProject, mnwRoot, "A", phase.Implementing, func(root *record.Issue) { root.LastDispatchSeq = mnwSeq })
@@ -566,14 +566,9 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		treeRun := issue(t, pool, mnwRoot).TreeRun()
 		others := map[string]string{mnwRoot: mnwState(t, pool, mnwRoot), mnwMember: mnwState(t, pool, mnwMember)}
 
-		written := dispatch.Issue{Key: mnwChild, Title: mnwChild, Status: "todo", Parent: new(mnwRoot), Rank: "B", HandedOver: true, LastSeq: mnwSeq + 1,
-			ResolvedRepo: "acme/widgets"}
-		event := intake.OwnStatusWrite(written, claim.RoleArchitect, "")
-		fact := intake.ObservedIssue(written)
-		fact.Delivered = &event
-		applyFact(t, pool, admission, "mnw-release-children", fact)
+		mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "session"))
 
-		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleArchitect)
+		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), record.RequesterPerson)
 		if after := mnwGateIdentity(mnwGates(t, pool, mnwChild)); !reflect.DeepEqual(after, gates) {
 			t.Fatalf("%s's gate after the release = %v, want the approved design %v", mnwChild, after, gates)
 		}
@@ -680,18 +675,18 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
 	})
 
-	t.Run("an architect's rerun_child with its echo starts one change", func(t *testing.T) {
+	t.Run("a legacy attributed todo and its event start one change", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		seedSlottedInPhase(t, pool, testProject, mnwRoot, "A", phase.Implementing, func(root *record.Issue) { root.LastDispatchSeq = mnwSeq })
 		putIssue(t, pool, mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Done, "done", 1))
 		mnwSnapshot(t, pool, mnwChild)
 		mnwGate(t, pool, mnwChild)
-		rerun := mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "architect")
-		echo := rerun
+		attributed := mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "architect")
+		echo := attributed
 		echo.StatusMoveSeq, echo.Requester = 0, ""
-		mnwMoves(t, pool, admission, rerun)
-		apply(t, pool, admission, "mnw-rerun-echo", echo, admission.engine)
+		mnwMoves(t, pool, admission, attributed)
+		apply(t, pool, admission, "mnw-legacy-todo-echo", echo, admission.engine)
 		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleArchitect)
 	})
 

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -11,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -25,17 +23,6 @@ const (
 	rerunChildTitle = "the child"
 	rerunChildRank  = "B"
 )
-
-func (r *correctionRig) childStatusWrite(seq int64, status, resolved string) {
-	r.t.Helper()
-	parent := correctionKey
-	written := dispatch.Issue{Key: rerunChildKey, Project: correctionProject, Title: rerunChildTitle, Status: status, Parent: &parent,
-		Rank: rerunChildRank, LastSeq: seq, ResolvedRepo: resolved}
-	event := intake.OwnStatusWrite(written, claim.RoleArchitect, "")
-	fact := r.prepared(intake.ObservedIssue(written))
-	fact.Delivered = &event
-	applyFact(r.t, r.pool, "api", fmt.Sprintf("status/own-write-%d", seq), fact, r.engine, r.admission)
-}
 
 func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 	t.Parallel()
@@ -55,14 +42,19 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 		t.Fatalf("record the child of %s: %v", correctionKey, err)
 	}
 
-	applyFact(t, r.pool, "dispatch", "child-backlog-3", r.prepared(intake.DispatchIssue{Key: rerunChildKey, Seq: 3, Type: "issue.updated",
-		Status: "backlog", Title: rerunChildTitle, Parent: correctionKey, Rank: rerunChildRank, ResolvedRepo: "acme/widgets"}), r.engine, r.admission)
+	applyFact(t, r.pool, "dispatch", "child-backlog-3", r.prepared(intake.DispatchIssue{
+		Key: rerunChildKey, Seq: 3, Type: "issue.updated", Status: "backlog", StatusChanged: true, PersonActor: "operator",
+		Title: rerunChildTitle, Parent: correctionKey, Rank: rerunChildRank, ResolvedRepo: "acme/widgets",
+	}), r.engine, r.admission)
 	out := recordOf(t, r.pool, r.records, rerunChildKey)
 	if out.Phase != phase.Done || out.Status != "backlog" || out.Generation != 1 || out.Repo != "acme/widgets" || out.RepoCorrection != nil {
 		t.Fatalf("the child out of the workflow = %#v, want it at generation 1, backlog, on acme/widgets and corrected in nothing", out)
 	}
 
-	r.childStatusWrite(4, "todo", "acme/tools")
+	applyFact(t, r.pool, "dispatch", "child-todo-4", r.prepared(intake.DispatchIssue{
+		Key: rerunChildKey, Seq: 4, Type: "issue.updated", Status: "todo", StatusChanged: true, PersonActor: "operator",
+		Title: rerunChildTitle, Parent: correctionKey, Rank: rerunChildRank, ResolvedRepo: "acme/tools",
+	}), r.engine, r.admission)
 	rerun := recordOf(t, r.pool, r.records, rerunChildKey)
 	r.correctedOn(rerun, "acme/tools", "release/v7.1", "acme/tools", "acme/widgets")
 	if rerun.Generation != 2 || rerun.Phase != phase.Planning {

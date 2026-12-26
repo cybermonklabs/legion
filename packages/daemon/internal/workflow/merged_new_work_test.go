@@ -261,7 +261,7 @@ func TestAPendingRequestSurvivesItsUnreadMergeRead(t *testing.T) {
 			t.Fatalf("the requests of %s after b-person's done = %+v, want the operator's ended %s and a-person's kept open with its asker",
 				waitChild, got, record.DefectClosedByPerson)
 		}
-		closeMessage(t, rig, waitChild, got[1], "a-person", true)
+		closeMessage(t, rig, waitChild, "A person closed "+waitChild, got[1], "a-person", true)
 	})
 }
 
@@ -390,9 +390,9 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		merged      bool
 	}{
 		{name: "the controller's request whose echo applies first starts the change", asker: "controller", role: claim.RoleController, merged: true},
-		{name: "an architect's rerun_child whose echo applies first starts the change", asker: "architect", role: claim.RoleArchitect, merged: true},
+		{name: "a stored architect request whose echo applies first starts the change", asker: "architect", role: claim.RoleArchitect, merged: true},
 		{name: "the controller's request whose echo applies first waits for its merge read", asker: "controller", role: claim.RoleController},
-		{name: "an architect's rerun_child whose echo applies first waits for its merge read", asker: "architect", role: claim.RoleArchitect},
+		{name: "a stored architect request whose echo applies first waits for its merge read", asker: "architect", role: claim.RoleArchitect},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -439,7 +439,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		done := todoBy("", seq)
 		done.Status, done.Type = "done", "issue.closed"
 		if closer == "" {
-			done.ActorSession = "ses-elsewhere"
+			done.ActorSession, done.StatusChanged = "ses-elsewhere", true
 		} else {
 			done.PersonActor = closer
 		}
@@ -457,10 +457,10 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 			closer: "b-person"},
 		{name: "any person's done ends a request whose door named nobody", asker: "", role: record.RequesterPerson, closer: "b-person",
 			ends: true},
-		{name: "a session's done is set back and leaves a request whose door named nobody open", asker: "", role: record.RequesterPerson},
+		{name: "a session's done closes the child and leaves a request whose door named nobody open", asker: "", role: record.RequesterPerson},
 		{name: "another person's done ends a request of the controller", asker: "controller", role: claim.RoleController, closer: "b-person",
 			ends: true},
-		{name: "a session's done is set back and leaves a request of an architect open", asker: "architect", role: claim.RoleArchitect},
+		{name: "a session's done closes the child and ends an architect's request", asker: "architect", role: claim.RoleArchitect, ends: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -473,15 +473,8 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 				t.Fatalf("the requests of %s = %+v, want one of %s that keeps %q as its asker", waitChild, request, tc.role, tc.person)
 			}
 			rig.fact(closedBy(tc.closer, started.LastDispatchSeq+1))
-			if tc.closer == "" {
-				setBackOnItsChange(t, rig, waitChild, started)
-				if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != "" {
-					t.Fatalf("the request after a session's done = %+v, want it open", got)
-				}
-				return
-			}
 			if got := rig.issue(waitChild); got.Phase != phase.Done || got.NextChange != 0 {
-				t.Fatalf("%s stands in %s with change %d open after the done, want done with no change open: a person's done closes it",
+				t.Fatalf("%s stands in %s with change %d open after the accepted done, want done with no change open",
 					waitChild, got.Phase, got.NextChange)
 			}
 			want := ""
@@ -491,7 +484,11 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 			if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != want {
 				t.Fatalf("the request after the done of %q = %+v, want its withdrawal %q", tc.closer, got, want)
 			}
-			closeMessage(t, rig, waitChild, request[0], tc.person, !tc.ends)
+			receipt := "A person closed " + waitChild
+			if tc.closer == "" {
+				receipt = waitChild + " was closed by session ses-elsewhere"
+			}
+			closeMessage(t, rig, waitChild, receipt, request[0], tc.person, !tc.ends)
 		})
 	}
 
@@ -566,7 +563,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 				}
 				return
 			}
-			closeMessage(t, rig, waitChild, request[0], "a-person", true)
+			closeMessage(t, rig, waitChild, "A person closed "+waitChild, request[0], "a-person", true)
 			iceboxThenDone(t, rig, "a-person", 3)
 			if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != record.DefectClosedByPerson {
 				t.Fatalf("the request after a-person's icebox and done = %+v, want it ended %s", got, record.DefectClosedByPerson)
@@ -578,7 +575,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 			if confirmed {
 				t.Fatalf("%s holds a confirmation that its work never merged after a-person's icebox and done, want none: the act confirms nothing", waitChild)
 			}
-			closeMessage(t, rig, waitChild, request[0], "a-person", true)
+			closeMessage(t, rig, waitChild, "A person closed "+waitChild, request[0], "a-person", true)
 		})
 	}
 
@@ -638,7 +635,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		}
 	})
 
-	t.Run("an agent's done on a closed child of a running tree is set back and ends nothing", func(t *testing.T) {
+	t.Run("an agent's accepted done on a parked closed child leaves the person's request open", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
 		closedChild(t, rig, false)
@@ -651,15 +648,16 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		done := closedBy("", 4)
 		done.ActorSession = "ses-reviewer"
 		rig.observe(done)
-		if got := rig.requests(waitChild); len(got) != 1 || got[0].person != "a-person" || got[0].withdrawn != "" {
-			t.Errorf("the requests of %s after the agent's done = %+v, want a-person's open", waitChild, got)
+		rig.stands(waitChild, phase.Done, record.DoneStatus)
+		request := rig.requests(waitChild)
+		if len(request) != 1 || request[0].person != "a-person" || request[0].withdrawn != "" {
+			t.Fatalf("the requests of %s after the agent's done = %+v, want a-person's open", waitChild, request)
 		}
-		if found := closeMessages(t, rig, waitChild); len(found) != 0 {
-			t.Errorf("the messages of the close of %s = %q, want none: an agent's done on a running tree is set back", waitChild, found)
+		if writes := rig.reasserts(waitChild); writes != 0 {
+			t.Errorf("%s holds %d reassertions after the accepted done, want none", waitChild, writes)
 		}
-		if rig.firstID(waitChild, "dispatch_status", "kind", string(record.ReassertStatusRow)) == 0 {
-			t.Errorf("%s holds no status write that sets the agent's done back, want one", waitChild)
-		}
+		closeMessage(t, rig, waitChild, waitChild+" was closed by session ses-reviewer while a request for new work on it was open.",
+			request[0], "a-person", true)
 		iceboxThenDone(t, rig, "a-person", 4)
 		if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != record.DefectClosedByPerson {
 			t.Fatalf("the request after a-person's icebox and done = %+v, want it ended %s", got, record.DefectClosedByPerson)
@@ -745,7 +743,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 				}
 				return
 			}
-			closeMessage(t, rig, waitChild, request, "a-person", true)
+			closeMessage(t, rig, waitChild, "A person closed "+waitChild, request, "a-person", true)
 		})
 	}
 
@@ -762,7 +760,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != "" {
 			t.Fatalf("the request after b-person's done = %+v, want it open: only a-person's own done ends it", got)
 		}
-		body := closeMessage(t, rig, waitChild, request, "a-person", true)
+		body := closeMessage(t, rig, waitChild, "A person closed "+waitChild, request, "a-person", true)
 		if act := "setting " + waitChild + " to icebox, then to done"; !strings.Contains(body, act) {
 			t.Fatalf("the message of the close of %s = %q, want it to name the asker's act %q", waitChild, body, act)
 		}
@@ -793,7 +791,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 			t.Fatalf("the request after a-person's icebox and done = %+v, want it ended %s", got, record.DefectClosedByPerson)
 		}
 		rig.noChange(waitChild, waitGeneration)
-		closeMessage(t, rig, waitChild, request, "a-person", true)
+		closeMessage(t, rig, waitChild, "A person closed "+waitChild, request, "a-person", true)
 	})
 
 	t.Run("a merged child parked in verifying while its check runs keeps its checking role and its pod", func(t *testing.T) {
@@ -839,18 +837,21 @@ func closeMessages(t *testing.T, rig *waitRig, issue string) []string {
 	t.Helper()
 	var found []string
 	for _, body := range messageBodies(t, rig.pool) {
-		if strings.HasPrefix(body, "A person closed "+issue+" ") {
+		if strings.Contains(body, " closed "+issue+" ") || strings.HasPrefix(body, issue+" was closed ") {
 			found = append(found, body)
 		}
 	}
 	return found
 }
 
-func closeMessage(t *testing.T, rig *waitRig, issue string, request requestSeen, asker string, open bool) string {
+func closeMessage(t *testing.T, rig *waitRig, issue, opening string, request requestSeen, asker string, open bool) string {
 	t.Helper()
 	found := closeMessages(t, rig, issue)
 	if len(found) != 1 {
 		t.Fatalf("the messages of the close of %s = %q, want one", issue, found)
+	}
+	if !strings.HasPrefix(found[0], opening) {
+		t.Fatalf("the message of the close of %s = %q, want it to start with %q", issue, found[0], opening)
 	}
 	if !open {
 		if left := fmt.Sprintf("Request %d stays open", request.id); strings.Contains(found[0], left) {

@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
+# gazelle:build_tags e2e
+
 go_library(
     name = "api",
     srcs = glob(
@@ -49,6 +51,7 @@ go_library(
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/dispatchbody",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
         "//packages/envoy/natsurl",
         "//packages/envoy/steprecord",
@@ -142,7 +145,9 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
         "//packages/envoy/dispatchbody",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
+        "//packages/envoy/hosttool",
         "//packages/envoy/steprecord",
         "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",

@@ -43,22 +43,12 @@ func TestARetroOfTheAncestorEndsAWaitOnlyWhileTheCopyShowsIt(t *testing.T) {
 		t.Fatalf("the seed of the late retro, with the copy at seq 11 showing in_progress and the record still holding retro, left the spec step %#v; want it still waiting", gate)
 	}
 
-	ancestor = issueRecord(t, pool, basisAncestor)
-	ancestor.DispatchStatus, ancestor.LastDispatchSeq = "in_progress", 11
-	seedIssue(t, pool, *ancestor)
+	ancestorRecorded(t, pool, "in_progress", 11)
 	copyReading(t, pool, basisAncestor, "retro", 12)
+	seedOutboxRow(t, pool, basisAncestor, record.ReassertStatusWrite("in_progress", "retro", 12))
 	apply("session-retro", retro(12, "session-outside"))
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() {
-		t.Fatalf("a session's retro at seq 12 left the spec step %#v; want it still waiting: the daemon may set that write back", gate)
-	}
-	var over map[string]bool
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		var err error
-		over, err = record.ReassertedStatuses(t.Context(), record.NewStore(), tx, basisAncestor)
-		return err
-	})
-	if !over["retro"] {
-		t.Fatalf("the re-asserts queued over %s's statuses after the session's retro = %v, want one over retro: the daemon sets that write back", basisAncestor, over)
+		t.Fatalf("a session's retro at seq 12 left the spec step %#v; want it still waiting", gate)
 	}
 	apply("session-retro-seed", seedRead(requestOpen(), intake.AncestorRead{Status: "retro", HandedOver: true}))
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() {

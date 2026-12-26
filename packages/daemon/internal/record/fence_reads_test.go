@@ -270,7 +270,6 @@ var silentRefusals = []string{
 	"record Postgres.PutHandover",
 	"record Postgres.PutIssue",
 	"record Postgres.PutMergeSnapshot",
-	"record Postgres.PutReleaseRetry",
 	"record Postgres.PutReviewAssignment",
 	"record Postgres.PutRunWait",
 	"record Postgres.PutStanding",

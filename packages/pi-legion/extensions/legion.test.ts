@@ -4137,17 +4137,15 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const worker = await bootStalling({});
       await expect(
         worker.legionTool.execute(
-          "call-release",
-          { op: "release_children", issues: ["REPO-44"] },
+          "call-sign-off",
+          { op: "sign_off", issue: "REPO-44" },
           undefined,
           undefined,
           worker.context
         )
       ).resolves.toMatchObject({
         isError: true,
-        content: [
-          { type: "text", text: "release_children is not available to a phase-worker session" },
-        ],
+        content: [{ type: "text", text: "sign_off is not available to a phase-worker session" }],
       });
     });
 
@@ -5423,6 +5421,12 @@ interface LaunchedControllerOptions {
   readonly daemonContract?: number;
 }
 
+const CONTROLLER_POD_UPDATE = {
+  round: "pod:9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22",
+  reasons: "the project's controller asked for the replacement of this pod",
+  opened: true,
+};
+
 async function launchedController(options: LaunchedControllerOptions): Promise<LaunchedController> {
   const project = options.project ?? "omp";
   const token = `legion-${project}-controller`;
@@ -5494,7 +5498,9 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
           : { headers: { "Legion-Daemon-Contract": String(options.daemonContract) } }
       );
     }
-    if (url.pathname === "/legion/v1/issues/status") return Response.json({});
+    if (url.pathname === "/legion/v1/issues/pod-update") {
+      return Response.json(CONTROLLER_POD_UPDATE);
+    }
     if (url.pathname === "/legion/v1/claims/ready") return new Response(null, { status: 204 });
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: "no route" }, { status: 404 });
@@ -5661,7 +5667,7 @@ const claimRefusedAfterSend = (error: string): CommandNotice => ({
 });
 
 const REGISTRATION_REVOKED_WARNING =
-  "legion: re-claiming the controller for this session failed (POST /legion/v1/claims/register failed with 403: capability revoked). Until a re-claim succeeds, controller wakes and merges will not reach this session, and the `legion` tool's set_status and its other operations that call the daemon have no controller grant to mint and fail.";
+  "legion: re-claiming the controller for this session failed (POST /legion/v1/claims/register failed with 403: capability revoked). Until a re-claim succeeds, controller wakes and merges will not reach this session, and the `legion` tool's operations that call the daemon have no controller grant to mint and fail.";
 
 async function loggedErrors<T>(
   run: () => Promise<T>
@@ -6134,13 +6140,16 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     });
     await expect(
       legion.execute(
-        "start-turn-status",
-        { op: "set_status", issue: "REPO-42", status: "todo", sequence: 17 },
+        "start-turn-replace-pod",
+        { op: "replace_pod", issue: "REPO-42" },
         undefined,
         undefined,
         context
       )
-    ).resolves.toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
+    ).resolves.toEqual({
+      content: [{ type: "text", text: JSON.stringify(CONTROLLER_POD_UPDATE) }],
+      details: CONTROLLER_POD_UPDATE,
+    });
     expect(daemonRequests(controller.requests.slice(requestsBeforeTool))).toEqual([
       { path: "/legion/v1/state", body: undefined },
       {
@@ -6148,13 +6157,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         body: { sessionId: "ses_controller_role_refused", secret: controller.registration.secret },
       },
       {
-        path: "/legion/v1/issues/status",
-        body: {
-          grantId: "controller-grant-1",
-          issue: "REPO-42",
-          status: "todo",
-          expectedSequence: 17,
-        },
+        path: "/legion/v1/issues/pod-update",
+        body: { grantId: "controller-grant-1", issue: "REPO-42" },
       },
     ]);
 
@@ -6285,7 +6289,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       {
         key: "legion-controller-claim",
         lines: [
-          "legion: re-claiming the controller for this session failed (role claims are closed). The session keeps its controller registration, so the `legion` tool's set_status still works, but until a re-claim succeeds controller wakes and merges will not reach this session.",
+          "legion: re-claiming the controller for this session failed (role claims are closed). The session keeps its controller registration, but until a re-claim succeeds controller wakes and merges will not reach this session.",
         ],
       },
     ]);
@@ -7441,7 +7445,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   });
 
   // If this test fails because it is brittle, delete it.
-  test("set_status fails naming the daemon's refusal when it refuses the controller grant", async () => {
+  test("replace_pod reports the daemon's refusal to mint a controller grant", async () => {
     const controller = await launchedController({
       sessionId: "ses_controller_refused",
       grant: () => Response.json({ error: "Invalid controller capability" }, { status: 403 }),
@@ -7453,7 +7457,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await expect(
       legion?.execute(
         "controller-refused",
-        { op: "set_status", issue: "REPO-42", status: "icebox", sequence: 17 },
+        { op: "replace_pod", issue: "REPO-42" },
         undefined,
         undefined,
         context
@@ -7468,7 +7472,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       ],
     });
     expect(controller.requests.map((request) => request.path)).not.toContain(
-      "/legion/v1/issues/status"
+      "/legion/v1/issues/pod-update"
     );
   });
 
@@ -7569,7 +7573,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     });
   }
 
-  test("the controller's legion tool reads the whole state without a grant and sets a status with a grant minted from its registration secret", async () => {
+  test("the controller reads state without a grant and requests pod replacement with a grant minted from its registration secret", async () => {
     const controller = await launchedController({ sessionId: "ses_controller_tool" });
     const context = controller.context("ses_controller_tool");
     expect(controller.tools.map((tool) => tool.name)).not.toContain("legion");
@@ -7598,34 +7602,33 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         },
       ],
     });
-    const requestsBeforeStatus = controller.requests.length;
-    for (const parameters of [
-      { op: "set_status", issue: "REPO-42", status: "todo" },
-      { op: "set_status", issue: "REPO-42", status: "todo", sequence: 0 },
-    ]) {
-      await expect(
-        legion.execute("controller-status-unfenced", parameters, undefined, undefined, context)
-      ).resolves.toEqual({
-        content: [
-          {
-            type: "text",
-            text: "set_status requires sequence, the last_seq of your newest reading of the issue",
-          },
-        ],
-        details: {},
-        isError: true,
-      });
-    }
-    expect(daemonRequests(controller.requests.slice(requestsBeforeStatus))).toEqual([]);
+    const requestsBeforeReplacement = controller.requests.length;
     await expect(
       legion.execute(
-        "controller-status",
-        { op: "set_status", issue: "REPO-42", status: "todo", sequence: 17 },
+        "controller-replace-no-issue",
+        { op: "replace_pod" },
         undefined,
         undefined,
         context
       )
-    ).resolves.toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
+    ).resolves.toEqual({
+      content: [{ type: "text", text: "replace_pod requires issue" }],
+      details: {},
+      isError: true,
+    });
+    expect(daemonRequests(controller.requests.slice(requestsBeforeReplacement))).toEqual([]);
+    await expect(
+      legion.execute(
+        "controller-replace-pod",
+        { op: "replace_pod", issue: "REPO-42" },
+        undefined,
+        undefined,
+        context
+      )
+    ).resolves.toEqual({
+      content: [{ type: "text", text: JSON.stringify(CONTROLLER_POD_UPDATE) }],
+      details: CONTROLLER_POD_UPDATE,
+    });
     expect(daemonRequests(controller.requests.slice(requestsAfterClaim))).toEqual([
       { path: "/legion/v1/state", body: undefined },
       {
@@ -7633,13 +7636,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         body: { sessionId: "ses_controller_tool", secret: controller.registration.secret },
       },
       {
-        path: "/legion/v1/issues/status",
-        body: {
-          grantId: "controller-grant-1",
-          issue: "REPO-42",
-          status: "todo",
-          expectedSequence: 17,
-        },
+        path: "/legion/v1/issues/pod-update",
+        body: { grantId: "controller-grant-1", issue: "REPO-42" },
       },
     ]);
     await expect(

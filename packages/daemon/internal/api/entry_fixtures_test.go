@@ -125,6 +125,7 @@ func composeEntries(base contractRecords, entries []numberedFixture) ([]contract
 		if answerRows, err = withAnswerRows(entry, answerRows, refused); err != nil {
 			return nil, err
 		}
+		answerRows = withoutRemovedAnswerRoutes(answerRows, removedAnswerRoute(entry.fixture.Routes))
 		if enumeratedRows, err = withEnumeratedRows(entry, enumeratedRows, refused); err != nil {
 			return nil, err
 		}
@@ -516,7 +517,7 @@ func entryFixtureOf(before, at contractRecords) (entryFixture, error) {
 			fixture.Routes = append(fixture.Routes, change)
 		}
 	}
-	rows, err := answerRowsOf(before.Answers, at.Answers, at.Contract)
+	rows, err := answerRowsOf(withoutRemovedAnswerRoutes(before.Answers, removedAnswerRoute(fixture.Routes)), at.Answers, at.Contract)
 	if err != nil {
 		return entryFixture{}, err
 	}
@@ -529,6 +530,13 @@ func entryFixtureOf(before, at contractRecords) (entryFixture, error) {
 	return fixture, nil
 }
 
+func removedAnswerRoute(routes []routeChange) func(string) bool {
+	return func(route string) bool {
+		return slices.ContainsFunc(routes, func(change routeChange) bool {
+			return change.Change == changeRemove && change.Route == route
+		})
+	}
+}
 func keysOfEither[K cmp.Ordered, V any](a, b map[K]V) []K {
 	keys := slices.Collect(maps.Keys(a))
 	for key := range b {

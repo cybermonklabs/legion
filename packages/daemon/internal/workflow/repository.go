@@ -80,10 +80,11 @@ func (e *Engine) RefuseRecording(ctx context.Context, tx pgx.Tx, key, resolved s
 		return false, nil
 	}
 	note := "Legion did not admit this issue: " + refused.Refusal + ". Set its repository (" + setRepositoryHint + "), or the default repository of project " +
-		e.cfg.Project + ", in Dispatch, and move it to todo again."
+		e.cfg.Project + ", in Dispatch. Leave the issue in todo; Legion checks the repository again on the next issue update."
 	if refused.LeftOut {
 		note = "Legion did not admit this issue: " + refused.Refusal + ". GitHub answers for " + resolved +
-			" neither as installed nor as present: install the App on it, or correct the repository (" + setRepositoryHint + "), and move the issue to todo again."
+			" neither as installed nor as present: install the App on it, or correct the repository (" + setRepositoryHint + "). " +
+			"Leave the issue in todo; Legion checks the repository again on the next issue update."
 	}
 	return e.noteOnce(ctx, tx, key, resolved, note)
 }
@@ -213,5 +214,5 @@ func (e *Engine) refuseChild(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	}
 	e.logOnCommit(ctx, "workflow: child not recorded; GitHub does not answer for its repository as one Legion's Apps reach", "issue", key, "tree", root.Key, "resolved", resolved, "reason", refused.Refusal)
 	return e.notice(ctx, tx, on, record.Notice{Kind: "child-not-recorded", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s was not recorded under your tree: %s; the daemon said so on the issue. Set a repository both Legion Apps are installed on, spelled as GitHub spells it (dispatch issue-update --repo owner/name), then release it again.", key, refused.Refusal)})
+		Reason: fmt.Sprintf("%s was not recorded under your tree: %s; the daemon said so on the issue. Set a repository both Legion Apps are installed on, spelled as GitHub spells it (dispatch issue-update --repo owner/name). Leave the child in todo; Legion checks the repository again on the next issue update.", key, refused.Refusal)})
 }

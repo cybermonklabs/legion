@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -143,7 +144,7 @@ func writeCarriedPhase(task *strings.Builder, start ArchitectStart) {
 	}
 	fmt.Fprintf(task, "%s is yours and stands in %s, %s%s. "+
 		"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. "+
-		"Decompose nothing and release no child.",
+		"Decompose nothing and set no child to todo.",
 		start.Root.Key, start.Root.Phase, ArchitectCarriedPhaseLabel, gate)
 	if start.PhaseFinished {
 		task.WriteString(" Its pull request has merged, so the daemon starts no worker for that phase. The root moves into " +
@@ -172,8 +173,7 @@ func writeGateOpen(task *strings.Builder, start ArchitectStart) {
 		"Take it up in this turn, as your role says: claim it in Dispatch and take the tree up from where it stands. "+
 		"The daemon starts its first phase itself once it holds an admission slot and nothing holds that phase back. "+
 		"An open child under it holds that phase back, and so does an issue it is blocked by. "+
-		"Each open child under it that is not released yet waits for its plan and its release, which you give in this turn, "+
-		"as your role says, so do not wait for that phase.",
+		coreworkflow.StartChildWords+" Do not wait for that phase.",
 		start.Root.Key, ArchitectGateOpenLabel, gateStanding(start.Gate))
 }
 

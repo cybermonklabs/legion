@@ -87,9 +87,14 @@ func TestTheStatusRepairSkipsEveryIssueItsRulesExclude(t *testing.T) {
 			root := repairIssue("LEGION-208", "LEGION-208", phase.Done, "done", "done")
 			root.LingerUntil = &lingerUntil
 			seedAt(t, pool, root, phase.Done)
-			seedAt(t, pool, repairIssue("LEGION-209", "LEGION-208", phase.Implementing, "in_progress", "todo"), phase.Implementing)
+			seedAt(t, pool, repairIssue("LEGION-209", "LEGION-208", phase.Implementing, "in_progress", "testing"), phase.Implementing)
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 		}},
+		{name: "the same stale member under a running root", seed: func(t *testing.T, pool *pgxpool.Pool) {
+			seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "in_progress", "in_progress"), phase.Implementing)
+			seedAt(t, pool, repairIssue("LEGION-209", "LEGION-208", phase.Implementing, "in_progress", "testing"), phase.Implementing)
+			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
+		}, want: []statusRow{{"LEGION-209", "in_progress", "testing"}}},
 		{name: "an issue whose status write is already queued", seed: func(t *testing.T, pool *pgxpool.Pool) {
 			seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "in_progress", "todo"), phase.Implementing)
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})

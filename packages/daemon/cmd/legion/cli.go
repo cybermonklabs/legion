@@ -30,8 +30,7 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		newRankReadersCommand(stdout),
 		newLegionsCommand(stdout, own),
 		newStatusCommand(stdout, own),
-		clicmd.Group(&cobra.Command{Use: "issue", Short: "the operator's hand on an issue: its Dispatch status, and the release of its pod"},
-			newIssueStatusCommand(stdout, own),
+		clicmd.Group(&cobra.Command{Use: "issue", Short: "the operator's hand on an issue: the release of its pod"},
 			newIssueConfirmPodReleaseCommand(stdout, own),
 			newIssuePodReleaseRecordsCommand(stdout, own),
 		),
@@ -141,10 +140,6 @@ func movedForm(args []string) (string, bool) {
 		}
 	case "config-reference":
 		return `legion config-reference: config-reference is now "legion config reference"`, true
-	case "status":
-		if len(args) >= 3 && !strings.HasPrefix(args[1], "-") && !strings.HasPrefix(args[2], "-") {
-			return fmt.Sprintf(`legion status: setting an issue's status is now "legion issue status %s %s --sequence <n>", where <n> is the last_seq of your newest reading of %s`, args[1], args[2], args[1]), true
-		}
 	}
 	return "", false
 }

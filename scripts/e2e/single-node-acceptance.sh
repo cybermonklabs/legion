@@ -13,28 +13,30 @@ set -Eeuo pipefail
 . "$(dirname "$0")/lib/subreaper.sh"
 
 usage() {
-  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
+  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|tree-stop --source CHECKOUT [--kit DIR] [--expect EXPECTATION] [--control CONTROL]' \
     '  two-merges:      --expect refused (register_plan refuses the plan) or two-merges' \
-    '  counter-control: the counter'\''s own controls; takes no --expect'
+    '  counter-control: the counter'\''s own controls; takes no --expect' \
+    '  tree-stop:       takes no --expect; --control child-left-running counts the moved child among the sessions the parent'\''s stop must end, so the run must FAIL'
 }
-scenario='' source_root='' kit='' expect=''
+scenario='' source_root='' kit='' expect='' tree_stop_control=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --help) usage; exit 0 ;;
-    --scenario | --source | --kit | --expect)
+    --scenario | --source | --kit | --expect | --control)
       [ "$#" -ge 2 ] || { usage >&2; exit 2; }
       case "$1" in
         --scenario) scenario=$2 ;;
         --source) source_root=$2 ;;
         --kit) kit=$2 ;;
         --expect) expect=$2 ;;
+        --control) tree_stop_control=$2 ;;
       esac
       shift 2 ;;
     *) usage >&2; exit 2 ;;
   esac
 done
-case "$scenario:$expect" in
-  two-merges:refused | two-merges:two-merges | counter-control:) ;;
+case "$scenario:$expect:$tree_stop_control" in
+  two-merges:refused: | two-merges:two-merges: | counter-control:: | tree-stop:: | tree-stop::child-left-running) ;;
   *) usage >&2; exit 2 ;;
 esac
 [ -d "$source_root/packages/daemon" ] || { echo "--source must name a Legion checkout" >&2; exit 2; }
@@ -95,6 +97,32 @@ issue=
 run_dir=
 run_dirs=()
 timeout_hook=
+tree_stop_cap=3
+tree_stop_owed=
+[ "$scenario" != tree-stop ] || tree_stop_owed=1
+tree_stop_dir=
+tree_stop_failures=()
+tree_stop_unknowns=()
+tree_stop_p_live=()
+tree_stop_c_live=()
+tree_stop_watched=()
+tree_stop_stopped=()
+tree_stop_left=()
+tree_stop_removed=(
+  'column issues.parent' 'column issues.ancestry' 'column issues.handed_over' 'column issues.handed_over_from'
+  'column issues.told_parent' 'column issues.tree' 'column issues.tree_generation' 'column issues.taken_back'
+  'column issues.linger_until' 'column issues.tree_stalled_told_at' 'column issues.children_wait_*'
+  'column issues.children_waited_at' 'column issues.slot_binding_tree' 'column issues.awaiting_ask'
+  'column issues.awaiting_artifact' 'column issues.awaiting_answered_*' 'column issues.awaiting_since'
+  'column issues.awaiting_since_seq' 'column issues.status' 'column review_assignments.tree_generation'
+  'column claims.tree' 'column claims.tree_epoch' 'column children_first_notices.tree'
+  'column architect_stalled_notices.tree' 'column run_retros.tree' 'column step_starts_rollback.tree'
+  'column production_checks.tree'
+  'table dispatch_issues' 'table dispatch_issue_refills' 'table tree_lifecycles' 'table handovers'
+  'table handed_over_roots' 'table child_release_retries' 'table root_asks'
+  'function legion_tree_fence' 'function legion_fence_cascades' 'trigger *_tree_fence' 'trigger *_truncate_fence'
+  'outbox-kind linger_close'
+)
 
 begin() { check=$1; printf '== %s\n' "$check"; }
 note() { printf '   %s\n' "$*"; }
@@ -363,6 +391,7 @@ cleanup() {
   teardown || removed=$?
   if [ -n "${ok:-}" ] && [ "$removed" = 0 ]; then rm -rf "$work"; else printf "the run's scratch workspace is %s\n" "$work" >&2; fi
   printf "the run's evidence is %s\n" "$evidence" >&2
+  [ -z "$tree_stop_owed" ] || printf 'tree-stop: UNKNOWN the run ended at %s before its verdict (above)\n' "$check"
   if [ "$removed" != 0 ]; then
     echo "single-node acceptance: FAIL (teardown: what the run made was not all removed, above)" >&2
     exit "$((status == 0 ? 1 : status))"
@@ -488,15 +517,25 @@ write_legion_config() {
   local -a pane_env=("RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}")
   [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL=$model_base_url")
   {
-    scratch_legion_config
+    if [ "$scenario" = tree-stop ]; then
+      scratch_legion_config | sed "s/^admission_cap: 1\$/admission_cap: $tree_stop_cap/"
+    else
+      scratch_legion_config
+    fi
     cat "$work/github-apps.yaml"
     scratch_pane_env "${pane_env[@]}"
   } >"$work/legion.yaml"
+  [ "$scenario" != tree-stop ] || grep -qx "admission_cap: $tree_stop_cap" "$work/legion.yaml" ||
+    fail "legion.yaml holds no admission_cap: $tree_stop_cap, which P, C and Q need to run at once"
 }
 
 start_daemon() {
   keep_port daemon_keeper port_daemon
   write_legion_config
+  launch_daemon
+}
+
+launch_daemon() {
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
     -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "${session_unsets[@]}" -u ANTHROPIC_API_KEY \
@@ -733,6 +772,20 @@ pull requests, repositories, or issues.
 EOF
 }
 
+instructions_for_tree_stop() {
+  cat >"$work/instructions.md" <<'EOF'
+# Single-node acceptance run: a tree a person rearranges and stops
+
+This is a test project on a scratch Dispatch. Its issues hold no work: the driver moves one issue
+from under one root to under another, moves a root to backlog, and reads what Legion does.
+
+For every role on every issue: register no plan and no gate, write to no repository, branch or
+pull request, create no issue, change no issue's status, labels or parent, and communicate with no
+one outside the issue. Answer each notice, reminder and task with one line saying you are standing
+by.
+EOF
+}
+
 
 
 
@@ -879,7 +932,7 @@ for package in pi-envoy pi-legion; do
   (cd "$source_root" && bash scripts/e2e/lib/install-plugin-profile.sh --package "$package" --profile "$profile" --home "$omp_home" \
     --dest "$work/$package" --omp "$pin") >"$work/$package.manifest"
 done
-case $scenario in counter-control) instructions_for_control ;; *) instructions_for_work ;; esac
+case $scenario in counter-control) instructions_for_control ;; tree-stop) instructions_for_tree_stop ;; *) instructions_for_work ;; esac
 start_daemon
 bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null
 start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
@@ -1050,13 +1103,393 @@ Give no approval, request no changes, and do not call handoff_complete. Stop aft
   runner capture --label end >/dev/null || note "the capture is incomplete; see $run_dir/snapshots/end/index.json"
 }
 
+tree_stop_spec() {
+  printf '%s\n' "# Tree-stop $1" "" "$2" "" \
+    "It holds no work: register no plan, write to no repository and change no issue; answer each notice with one line saying you are standing by." \
+    >"$work/tree-stop-$1.md"
+}
+
+tree_stop_join() {
+  local out='' item
+  for item; do out+=${out:+; }$item; done
+  printf '%s' "$out"
+}
+
+tree_stop_events() {
+  bun "$root/scripts/e2e/lib/tree-stop-events.ts" "$1" --nats "nats://$nats_host:$port_nats" "${@:2}"
+}
+
+tree_stop_reparent_event() {
+  tree_stop_events events --project "$project" --issue "$1" |
+    jq -sce --arg parent "$2" \
+      '[.[] | select(.type == "issue.updated" and .parent == $parent and (.changed | any(. == "parent")))] | first // empty'
+}
+
+tree_stop_taken() {
+  tree_stop_events consumers --project "$project" | jq -e --argjson seq "$1" 'any(.[]; .ack_floor >= $seq)' >/dev/null
+}
+
+tree_stop_within() {
+  local limit=$1 what=$2 began=$SECONDS
+  shift 2
+  note "waiting up to ${limit}s for $what"
+  while ((SECONDS - began < limit)); do
+    if "$@" >/dev/null 2>&1; then return 0; fi
+    sleep 2
+  done
+  "$@" >/dev/null 2>&1
+}
+
+tree_stop_patch() {
+  local key=$1 change=$2 seq attempt answer
+  for attempt in 1 2 3 4 5; do
+    seq=$(dispatch_get "issues/$key" | jq -er '.last_seq | numbers') || return 1
+    if answer=$(dispatch_human PATCH "issues/$key" "$(jq -cn --argjson seq "$seq" --argjson change "$change" '$change + {expected_sequence: $seq}')" 2>&1); then
+      printf '%s\n' "$answer" >>"$tree_stop_dir/patches.jsonl"
+      return 0
+    fi
+    note "Dispatch refused the person's write of $change to $key at sequence $seq (attempt $attempt of 5): ${answer:0:300}"
+    sleep 2
+  done
+  return 1
+}
+
+tree_stop_pane_alive() {
+  local out dead pid
+  [ -n "$1" ] || return 1
+  out=$(TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" display-message -p -t "$1" '#{pane_dead} #{pane_pid}' 2>/dev/null) || return 1
+  read -r dead pid <<<"$out"
+  if [ "$dead" != 0 ] || ! [[ $pid =~ ^[1-9][0-9]*$ ]]; then return 1; fi
+  ps -o stat= -g "$pid" 2>/dev/null | awk '$1 !~ /^Z/ { alive = 1 } END { exit !alive }'
+}
+
+tree_stop_live() {
+  local token role session pane
+  while IFS=$'\t' read -r token role session pane; do
+    if [ -n "$token" ] && tree_stop_pane_alive "$pane"; then
+      printf '%s\t%s\t%s\t%s\t%s\n' "$3" "$token" "$role" "$session" "$pane"
+    fi
+  done < <(jq -r --arg issue "$2" '.claims[]
+    | select(.issue == $issue and (.session // "") != "" and (.state | IN("ready", "working", "idle")) and ((.processGone // false) | not))
+    | [.token, .role, .session, (.locator.tmux.pane // "")] | @tsv' <<<"$1")
+}
+
+tree_stop_has_live() {
+  local claims
+  claims=$(claims_list) || return 1
+  [ -n "$(tree_stop_live "$claims" "$1" "$1")" ]
+}
+
+tree_stop_still_live() {
+  local token session pane
+  IFS=$'\t' read -r _ token _ session pane <<<"$2"
+  jq -e --arg token "$token" --arg session "$session" \
+    'any(.claims[]; .token == $token and .session == $session and (.state | IN("ready", "working", "idle")) and ((.processGone // false) | not))' \
+    <<<"$1" >/dev/null && tree_stop_pane_alive "$pane"
+}
+
+tree_stop_ended() {
+  local token pane
+  IFS=$'\t' read -r _ token _ _ pane <<<"$2"
+  if jq -e --arg token "$token" \
+    'any(.claims[]; .token == $token and (.state | IN("ready", "working", "idle")) and ((.processGone // false) | not))' \
+    <<<"$1" >/dev/null; then
+    return 1
+  fi
+  ! tree_stop_pane_alive "$pane"
+}
+
+tree_stop_reading() {
+  local who token role session pane claim process=gone
+  IFS=$'\t' read -r who token role session pane <<<"$2"
+  claim=$(jq -r --arg token "$token" \
+    'first(.claims[] | select(.token == $token) | "\(.state) with session \(.session)\(if .processGone then ", process gone" else "" end)") // "absent"' \
+    <<<"$1")
+  if tree_stop_pane_alive "$pane"; then process=live; fi
+  printf '%s %s session %s (claim %s: %s, pane %s: %s)' "$who" "$role" "$session" "$token" "$claim" "${pane:-none}" "$process"
+}
+
+tree_stop_read_watch() {
+  local line
+  tree_stop_stopped=() tree_stop_left=()
+  for line in "${tree_stop_c_live[@]}"; do
+    tree_stop_still_live "$1" "$line" || tree_stop_stopped+=("$(tree_stop_reading "$1" "$line")")
+  done
+  for line in "${tree_stop_watched[@]}"; do
+    tree_stop_ended "$1" "$line" || tree_stop_left+=("$(tree_stop_reading "$1" "$line")")
+  done
+  printf '%s: %s of %s watched session(s) ended%s; %s of %s session(s) of C live%s\n' "$(now)" \
+    "$((${#tree_stop_watched[@]} - ${#tree_stop_left[@]}))" "${#tree_stop_watched[@]}" \
+    "${tree_stop_left[*]:+, not yet: $(tree_stop_join "${tree_stop_left[@]}")}" \
+    "$((${#tree_stop_c_live[@]} - ${#tree_stop_stopped[@]}))" "${#tree_stop_c_live[@]}" \
+    "${tree_stop_stopped[*]:+, not: $(tree_stop_join "${tree_stop_stopped[@]}")}" >>"$tree_stop_dir/after-stop.log"
+}
+
+tree_stop_watch_stop() {
+  local deadline=$((SECONDS + 300)) hold='' claims c_stopped='' reads=0 ended control=''
+  while :; do
+    if claims=$(claims_list); then
+      reads=$((reads + 1))
+      tree_stop_read_watch "$claims"
+      if [ -z "$c_stopped" ] && ((${#tree_stop_stopped[@]} > 0)); then
+        c_stopped=$(tree_stop_join "${tree_stop_stopped[@]}")
+        note "C stopped after P's stop: $c_stopped"
+      fi
+      if [ -z "$hold" ] && ((${#tree_stop_left[@]} == 0)); then
+        hold=$((SECONDS + 60))
+        note "the ${#tree_stop_watched[@]} watched session(s) ended by $(now); C stays under watch for 60s more"
+      fi
+    fi
+    if [ -n "$hold" ]; then
+      ((SECONDS < hold)) || break
+    elif ((SECONDS >= deadline)); then
+      break
+    fi
+    sleep 3
+  done
+  if claims=$(claims_list); then
+    reads=$((reads + 1))
+    printf '%s\n' "$claims" >"$tree_stop_dir/claims-after-stop.json"
+    tree_stop_read_watch "$claims"
+  else
+    note "the daemon's claims could not be read at the end of the watch; the last read stands"
+  fi
+  if ((reads == 0)); then
+    tree_stop_unknowns+=("the daemon's claims could not be read once after P's stop")
+    return 0
+  fi
+  [ -n "$c_stopped" ] || ((${#tree_stop_stopped[@]} == 0)) || c_stopped=$(tree_stop_join "${tree_stop_stopped[@]}")
+  [ -z "$c_stopped" ] || tree_stop_failures+=("C stopped after P's stop: $c_stopped")
+  ended=$((${#tree_stop_watched[@]} - ${#tree_stop_left[@]}))
+  [ -z "$tree_stop_control" ] || control=" (--control $tree_stop_control counts C's sessions among them)"
+  if ((${#tree_stop_left[@]} == 0)); then
+    ((${#tree_stop_watched[@]} == 0)) || note "each of the ${#tree_stop_watched[@]} watched session(s) ended"
+  elif ((ended == 0)); then
+    tree_stop_unknowns+=("no session of P ended within 300s of its backlog move$control: $(tree_stop_join "${tree_stop_left[@]}")")
+  else
+    tree_stop_failures+=("$ended of the ${#tree_stop_watched[@]} session(s) P's stop must end ended, and these stayed live past 300s$control: $(tree_stop_join "${tree_stop_left[@]}")")
+  fi
+}
+
+tree_stop_schema() {
+  local label=$1 catalog entry line
+  local -a found=()
+  if ! catalog=$(docker exec "$rig_postgres_id" psql -X -v ON_ERROR_STOP=1 -U legion -d legion -tA -c "
+    select 'column ' || table_name || '.' || column_name from information_schema.columns where table_schema = 'public'
+    union all select 'table ' || table_name from information_schema.tables where table_schema = 'public'
+    union all select 'function ' || p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public'
+    union all select 'trigger ' || tgname from pg_trigger where not tgisinternal
+    union all select distinct 'outbox-kind ' || kind from outbox" 2>"$tree_stop_dir/schema-$label.err"); then
+    tree_stop_unknowns+=("psql could not read the rig database's catalog $label: $(head -c 300 "$tree_stop_dir/schema-$label.err")")
+    return 0
+  fi
+  printf '%s\n' "$catalog" >"$tree_stop_dir/schema-$label.txt"
+  if ! grep -qxF 'column issues.key' <<<"$catalog" || ! grep -qxF 'table outbox' <<<"$catalog" ||
+    ! grep -q '^function ' <<<"$catalog" || ! grep -q '^trigger ' <<<"$catalog"; then
+    tree_stop_unknowns+=("the catalog read $label listed no issues.key column, no outbox table, no function or no trigger, which every daemon store holds, so its silence on the removed ones proves nothing (schema-$label.txt)")
+    return 0
+  fi
+  for entry in "${tree_stop_removed[@]}"; do
+    while IFS= read -r line; do
+      # shellcheck disable=SC2053 # an entry may be a glob pattern, as for the trigger names
+      if [[ $line == $entry ]]; then
+        found+=("$line")
+      fi
+    done <<<"$catalog"
+  done
+  if ((${#found[@]} > 0)); then
+    tree_stop_failures+=("the rig database $label still holds $(tree_stop_join "${found[@]}")")
+  else
+    note "the catalog read $label lists $(wc -l <<<"$catalog") entries, none of the ${#tree_stop_removed[@]} removed ones"
+  fi
+}
+
+tree_stop_applied() {
+  printf '%s\n' "select count(*) filter (where event_id = :'id'), count(*) from processed_events where source = 'dispatch'" |
+    docker exec -i "$rig_postgres_id" psql -X -v ON_ERROR_STOP=1 -U legion -d legion -tA -v id="$1" -f - 2>&1
+}
+
+tree_stop_applied_late() {
+  local answer
+  answer=$(tree_stop_applied "$1") || return 1
+  [[ $answer =~ ^[1-9][0-9]*\|[0-9]+$ ]]
+}
+
+tree_stop_verdict() {
+  local line
+  if ((${#tree_stop_failures[@]} > 0)); then
+    line="tree-stop: FAIL $(tree_stop_join "${tree_stop_failures[@]}")"
+    ((${#tree_stop_unknowns[@]} == 0)) || line+=" (also not observed: $(tree_stop_join "${tree_stop_unknowns[@]}"))"
+  elif ((${#tree_stop_unknowns[@]} > 0)); then
+    line="tree-stop: UNKNOWN $(tree_stop_join "${tree_stop_unknowns[@]}")"
+  else
+    printf 'every observation held\n' >"$tree_stop_dir/verdict.txt"
+    note "every observation held; the run prints tree-stop: PASS once its teardown holds"
+    return 0
+  fi
+  printf '%s\n' "$line" | tee "$tree_stop_dir/verdict.txt"
+  tree_stop_owed=
+  exit 1
+}
+
+run_tree_stop() {
+  local p q c p_dir q_dir c_dir dir reparent reparent_seq reparent_event withheld move move_seq late late_seq applied claims p_status c_parent stop_at
+  tree_stop_dir=$evidence/tree-stop
+  mkdir -p "$tree_stop_dir"
+  [ -z "$tree_stop_control" ] ||
+    note "control $tree_stop_control: C's sessions count among the sessions P's stop must end, so this run must print FAIL"
+
+  begin tree-stop-issues
+  tree_stop_spec p "P: the root C first runs under."
+  new_run tree-stop-p "$work/tree-stop-p.md"
+  p=$issue p_dir=$run_dir
+  tree_stop_spec q "Q: the root a person moves C under."
+  new_run tree-stop-q "$work/tree-stop-q.md"
+  q=$issue q_dir=$run_dir
+  tree_stop_spec c "C: the child a person moves from under P to under Q."
+  new_run tree-stop-c "$work/tree-stop-c.md"
+  c=$issue c_dir=$run_dir
+  printf 'P %s\nQ %s\nC %s\n' "$p" "$q" "$c" >"$tree_stop_dir/issues.txt"
+  note "stopping the daemon $daemon_pid, so its Dispatch consumer takes no event of C's move under P"
+  stop_pid "$daemon_pid"
+  daemon_pid=
+  tree_stop_patch "$c" "$(jq -cn --arg parent "$p" '{parent: $parent}')" || fail "Dispatch refused the person's move of $c under $p (above)"
+  [ "$(dispatch_get "issues/$c" | jq -r .parent)" = "$p" ] || fail "Dispatch does not show $c under $p after the person's move"
+  until_true 120 "Dispatch's issue.updated naming $p as $c's new parent on the stream" tree_stop_reparent_event "$c" "$p"
+  reparent=$(tree_stop_reparent_event "$c" "$p")
+  printf '%s\n' "$reparent" >"$tree_stop_dir/reparent-event.json"
+  reparent_seq=$(jq -er .stream_seq <<<"$reparent")
+  withheld=$(tree_stop_events withhold --seq "$reparent_seq") ||
+    fail "Dispatch's event of C's move under P (stream sequence $reparent_seq) could not be held out of the stream (above)"
+  printf '%s\n' "$withheld" >"$tree_stop_dir/withheld-event.json"
+  jq -e '.withheld and (.event_id | length > 0)' <<<"$withheld" >/dev/null ||
+    fail "the stream still holds Dispatch's event of C's move under P, so the daemon would take it before C moves to Q: $withheld"
+  reparent_event=$(jq -er .event_id <<<"$withheld")
+  launch_daemon
+  note "P $p, Q $q, C $c; a person put C under P while the daemon was stopped, and Dispatch's event of it ($reparent_event, stream sequence $reparent_seq) is held out of the stream for a late delivery"
+  note "the daemon $daemon_pid serves again on port $port_daemon"
+  pass
+
+  begin tree-stop-start
+  runner_in "$p_dir" start >/dev/null
+  until_true 600 "a live session of P ($p)" tree_stop_has_live "$p"
+  tree_stop_patch "$c" '{"status":"todo","labels_add":["legion"]}' || fail "Dispatch refused the person's start of $c under $p (above)"
+  until_true 600 "a live session of C ($c) under P" tree_stop_has_live "$c"
+  runner_in "$q_dir" start >/dev/null
+  until_true 600 "a live session of Q ($q)" tree_stop_has_live "$q"
+  claims=$(claims_list) || fail "the daemon's claims could not be read"
+  tree_stop_live "$claims" "$c" "C $c" >"$tree_stop_dir/c-sessions-before-move.tsv"
+  pass
+
+  begin tree-stop-move
+  tree_stop_patch "$c" "$(jq -cn --arg parent "$q" '{parent: $parent}')" || fail "Dispatch refused the person's move of $c from $p to $q (above)"
+  [ "$(dispatch_get "issues/$c" | jq -r .parent)" = "$q" ] || fail "Dispatch does not show $c under $q after the person's move"
+  until_true 120 "Dispatch's issue.updated naming $q as $c's new parent on the stream" tree_stop_reparent_event "$c" "$q"
+  move=$(tree_stop_reparent_event "$c" "$q")
+  printf '%s\n' "$move" >"$tree_stop_dir/move-event.json"
+  move_seq=$(jq -er .stream_seq <<<"$move")
+  until_true 300 "the daemon's Dispatch consumer to acknowledge C's move under Q (stream sequence $move_seq)" tree_stop_taken "$move_seq"
+  note "a person moved C from P to Q, and the daemon acknowledged Dispatch's event of it, stream sequence $move_seq"
+  pass
+
+  begin tree-stop-restart
+  note "stopping the daemon $daemon_pid"
+  stop_pid "$daemon_pid"
+  daemon_pid=
+  launch_daemon
+  note "the daemon $daemon_pid serves again on port $port_daemon"
+  until_true 300 "a live session of C on the restarted daemon" tree_stop_has_live "$c"
+  pass
+
+  begin tree-stop-schema-before-late-event
+  tree_stop_schema before-the-late-event
+  pass
+
+  begin tree-stop-late-event
+  if ! applied=$(tree_stop_applied "$reparent_event"); then
+    tree_stop_unknowns+=("psql could not read whether the daemon applied $reparent_event before its late delivery: ${applied:0:300}")
+  elif [[ ! $applied =~ ^[0-9]+\|[0-9]+$ ]]; then
+    tree_stop_unknowns+=("the read of the daemon's applied Dispatch facts answered ${applied:0:300}, which is no pair of counts")
+  elif [ "${applied##*|}" = 0 ]; then
+    tree_stop_unknowns+=("the daemon's store holds no applied Dispatch fact at all, so its silence on $reparent_event proves nothing")
+  elif [ "${applied%%|*}" != 0 ]; then
+    tree_stop_unknowns+=("the daemon applied $reparent_event before its late delivery (${applied%%|*} of ${applied##*|} Dispatch facts), so intake takes that delivery as a duplicate and the workflow never sees it")
+  else
+    note "before the late delivery the daemon's store holds none of $reparent_event among its ${applied##*|} applied Dispatch facts"
+  fi
+  late=$(tree_stop_events deliver --held "$tree_stop_dir/withheld-event.json") ||
+    fail "the held event of C's move under P could not be delivered (above)"
+  printf '%s\n' "$late" >"$tree_stop_dir/late-event.json"
+  late_seq=$(jq -er .seq <<<"$late")
+  if ! jq -e '.duplicate == false and .same_subject and .same_data' <<<"$late" >/dev/null; then
+    tree_stop_unknowns+=("the stream did not store the held event of C's move under P with its own subject and bytes: $late")
+  elif ! tree_stop_within 300 "the daemon's Dispatch consumer to acknowledge the late event (stream sequence $late_seq)" tree_stop_taken "$late_seq"; then
+    tree_stop_unknowns+=("the daemon's Dispatch consumer did not acknowledge the late event of C's move under P (stream sequence $late_seq) within 300s")
+  elif tree_stop_within 60 "the daemon to apply $reparent_event" tree_stop_applied_late "$reparent_event"; then
+    note "the daemon took stream sequence $late_seq, the first delivery of $reparent_event, Dispatch's event of C's move under P, and applied it after C's move to Q"
+  else
+    tree_stop_unknowns+=("the daemon acknowledged the late event (stream sequence $late_seq) but applied no fact of $reparent_event, so the workflow did not see the stale parent")
+  fi
+  tree_stop_events consumers --project "$project" >"$tree_stop_dir/consumers-after-late-event.json" 2>&1 || true
+  pass
+
+  begin tree-stop-stop
+  tree_stop_within 600 "a live session of P ($p), C no longer under it" tree_stop_has_live "$p" ||
+    note "P has no live session after 600s"
+  claims=$(claims_list) || fail "the daemon's claims could not be read before P's stop"
+  printf '%s\n' "$claims" >"$tree_stop_dir/claims-before-stop.json"
+  mapfile -t tree_stop_p_live < <(tree_stop_live "$claims" "$p" "P $p")
+  mapfile -t tree_stop_c_live < <(tree_stop_live "$claims" "$c" "C $c")
+  printf '%s\n' "${tree_stop_p_live[@]}" "${tree_stop_c_live[@]}" >"$tree_stop_dir/sessions-before-stop.tsv"
+  ((${#tree_stop_p_live[@]} > 0)) || tree_stop_unknowns+=("no session of P was live before its stop, so there was none for the stop to end")
+  ((${#tree_stop_c_live[@]} > 0)) || tree_stop_unknowns+=("C had no live session before P's stop, so whether the stop left C running was not observed")
+  tree_stop_watched=("${tree_stop_p_live[@]}")
+  [ -z "$tree_stop_control" ] || tree_stop_watched+=("${tree_stop_c_live[@]}")
+  stop_at=$(now)
+  tree_stop_patch "$p" '{"status":"backlog"}' || note "Dispatch refused each of the person's five backlog moves of $p (above)"
+  p_status=$(dispatch_get "issues/$p" | jq -r .status) || p_status=unreadable
+  printf '%s %s\n' "$stop_at" "$p_status" >"$tree_stop_dir/p-stop.txt"
+  if [ "$p_status" = backlog ]; then
+    note "a person moved P ($p) to backlog at $stop_at; watching ${#tree_stop_watched[@]} session(s) the stop must end and ${#tree_stop_c_live[@]} of C's it must not"
+    tree_stop_watch_stop
+  else
+    tree_stop_unknowns+=("P never reached backlog: Dispatch shows $p $p_status after the person's move")
+  fi
+  if ! c_parent=$(dispatch_get "issues/$c" | jq -r '.parent // "no parent"'); then
+    tree_stop_unknowns+=("Dispatch's issue $c could not be read after P's stop")
+  elif [ "$c_parent" != "$q" ]; then
+    tree_stop_failures+=("Dispatch shows C ($c) under $c_parent, not Q ($q)")
+  fi
+  pass
+
+  begin tree-stop-capture
+  for dir in "$p_dir" "$q_dir" "$c_dir"; do
+    runner_in "$dir" capture --label end >/dev/null || note "the capture is incomplete; see $dir/snapshots/end/index.json"
+  done
+  agent_turns >"$tree_stop_dir/agent-turns.txt" || note "the agents' turns could not all be read"
+  pass
+
+  begin tree-stop-schema-after-stop
+  tree_stop_schema after-the-stop
+  pass
+
+  begin tree-stop-verdict
+  tree_stop_verdict
+  pass
+}
+
 case $scenario in
   two-merges) begin two-merges; run_two_merges; pass ;;
   counter-control) run_counter_control ;;
+  tree-stop) run_tree_stop ;;
 esac
 
 begin teardown
 teardown || fail "what the run made was not all removed (above)"
 pass
 ok=1
+if [ "$scenario" = tree-stop ]; then
+  tree_stop_owed=
+  echo "tree-stop: PASS (evidence: $evidence)"
+fi
 echo "single-node acceptance $scenario: PASS (evidence: $evidence)"

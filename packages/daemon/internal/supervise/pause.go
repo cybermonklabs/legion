@@ -59,7 +59,9 @@ func (m *Machine) dropEndedPauseHold() {
 	m.dropHeld()
 }
 
-func (m *Machine) launchMet() bool { return m.wake != nil || m.relaunch != nil }
+func (m *Machine) launchMet() bool {
+	return m.wake != nil || m.relaunch != nil || m.reportRelaunch != nil
+}
 
 func (m *Machine) holdsTask() bool {
 	p := m.claim.Pending

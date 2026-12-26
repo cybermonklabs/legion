@@ -89,6 +89,15 @@ func (a routeAnswer) refused(t *testing.T, what string, status int, code string)
 	return refusedAs(t, what, a.status, a.body, status, code)
 }
 
+func refusedAs(t *testing.T, what string, status int, body []byte, wantStatus int, wantCode string) string {
+	t.Helper()
+	var failure api.Failure
+	if err := json.Unmarshal(body, &failure); err != nil || status != wantStatus || failure.Code != wantCode {
+		t.Fatalf("%s = %d %s, want %d %s", what, status, body, wantStatus, wantCode)
+	}
+	return failure.Error
+}
+
 func sendHeld(t *testing.T, d *daemon, path string, body any) <-chan routeAnswer {
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -470,12 +479,6 @@ func (h *callHold) hook(ctx context.Context, key string) {
 	case <-ctx.Done():
 	}
 }
-
-func (h *callHold) statusWriteHook(ctx context.Context, route, issue string) {
-	h.hook(ctx, statusWriteKey(route, issue))
-}
-
-func statusWriteKey(route, issue string) string { return route + " " + issue }
 
 type outboxHold struct {
 	mu       sync.Mutex

@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -85,21 +84,6 @@ func (b *liveDispatch) retainCue(key, kind string, payload any) liveDispatchEven
 	return b.keepEvent(key, issue.listedSeq, kind, map[string]string{"kind": "user", "id": "operator"}, payload)
 }
 
-type liveStatusReplyHold struct {
-	written chan liveDispatchEvent
-	release chan struct{}
-}
-
-func (b *liveDispatch) holdStatusReply(key, status string) (<-chan liveDispatchEvent, func()) {
-	hold := &liveStatusReplyHold{written: make(chan liveDispatchEvent, 1), release: make(chan struct{})}
-	b.mu.Lock()
-	b.replyHolds[key+"/"+status] = hold
-	b.mu.Unlock()
-	release := sync.OnceFunc(func() { close(hold.release) })
-	b.t.Cleanup(release)
-	return hold.written, release
-}
-
 func (b *liveDispatch) takeStatusWrite(key string, marked bool, req *http.Request, w http.ResponseWriter) {
 	var write struct {
 		Status           string         `json:"status"`
@@ -131,7 +115,7 @@ func (b *liveDispatch) takeStatusWrite(key string, marked bool, req *http.Reques
 	if marked {
 		b.retainedWrites[key] = true
 	}
-	event := b.appendEvent(key, "issue.updated", map[string]string{"kind": write.Actor.Kind, "id": write.Actor.ID}, func() map[string]any {
+	b.appendEvent(key, "issue.updated", map[string]string{"kind": write.Actor.Kind, "id": write.Actor.ID}, func() map[string]any {
 		payload := b.issueBody(key)
 		if changed {
 			payload["changed"] = []string{"status"}
@@ -146,18 +130,7 @@ func (b *liveDispatch) takeStatusWrite(key string, marked bool, req *http.Reques
 	if retain {
 		answer = b.issueBody(key)
 	}
-	holdKey := key + "/" + write.Status
-	hold := b.replyHolds[holdKey]
-	delete(b.replyHolds, holdKey)
 	b.mu.Unlock()
-	if hold != nil {
-		hold.written <- event
-		select {
-		case <-hold.release:
-		case <-req.Context().Done():
-			return
-		}
-	}
 	if idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader); idempotencyKey != "" {
 		w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 	}

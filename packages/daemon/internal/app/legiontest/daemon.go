@@ -1,16 +1,14 @@
 // Package legiontest holds the fixtures the tests of the legion command line and of the commands
-// legiond runs for it share: a fake daemon `legion controller start` and `legion issue status`
-// reach, and the configuration and registry homes those tests write.
+// legiond runs for it share: a fake daemon `legion controller start` reaches, and the configuration
+// and registry homes those tests write.
 package legiontest
 
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -26,8 +24,6 @@ import (
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -87,68 +83,12 @@ func (m *memoryController) RegisterController(_ context.Context, _ string, gener
 	return true, nil
 }
 
-type statusWrites struct {
-	dispatch.Client
-	mu        sync.Mutex
-	Writes    []string
-	Sequences []int64
-	lastSeq   map[string]int64
-	t         testing.TB
-}
-
-func (s *statusWrites) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
-	return dispatchtest.NoStoredEvents(s.t, "statusWrites", key, id)
-}
-
-func statusWritesAtTheirReadings(t testing.TB) *statusWrites {
-	return &statusWrites{t: t, lastSeq: map[string]int64{"LEGSMOKE-3": 5, "DEMO-1": 3}}
-}
-
-// StandsAt has Dispatch hold issue at lastSeq from here on.
-func (s *statusWrites) StandsAt(issue string, lastSeq int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.lastSeq == nil {
-		s.lastSeq = map[string]int64{}
-	}
-	s.lastSeq[issue] = lastSeq
-}
-
-func (s *statusWrites) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	at, ok := s.lastSeq[key]
-	if !ok {
-		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound, Message: "issue not found"}
-	}
-	return dispatch.Issue{Key: key, LastSeq: at}, nil
-}
-
-func (s *statusWrites) SetStatusAtKeyed(_ context.Context, reading dispatch.Issue, status, _ string) (dispatch.Issue, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if at := s.lastSeq[reading.Key]; reading.LastSeq != at {
-		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "the issue changed since the sequence you read"}
-	}
-	s.Writes = append(s.Writes, reading.Key+"="+status)
-	s.Sequences = append(s.Sequences, reading.LastSeq)
-	return dispatch.Issue{}, nil
-}
-
-// SetStatusMarked is this stand-in's own SetStatusAt too: the marked write is a status write.
-func (s *statusWrites) SetStatusMarked(ctx context.Context, reading dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
-	return s.SetStatusAt(ctx, reading, status)
-}
-
-// ControllerDaemon is the daemon's HTTP surface as `legion controller start` and `legion issue status`
-// reach it: the real api.NewServer over an in-memory controller record, grants, and Dispatch, on
-// a loopback port, with every request that reached it recorded.
+// ControllerDaemon is the daemon's HTTP surface as `legion controller start` reaches it:
+// the real api.NewServer over an in-memory controller record and grants, on a loopback port,
+// with every request that reached it recorded.
 type ControllerDaemon struct {
-	t          *testing.T
 	URL        string
-	Port       int
 	Controller *memoryController
-	Dispatch   *statusWrites
 
 	mu   sync.Mutex
 	seen []SeenRequest
@@ -269,15 +209,15 @@ func (fixedStateSource) Claim(context.Context, pgx.Tx, legionclaim.Token) (super
 	return supervise.Claim{}, false, nil
 }
 
-// NewControllerDaemonWithOptions is the daemon's HTTP surface as `legion controller start` and
-// `legion issue status` reach it: the real api.NewServer over an in-memory controller record, grants,
-// and Dispatch, on a loopback port, with every request that reached it recorded.
+// NewControllerDaemonWithOptions is the daemon's HTTP surface as `legion controller start` reaches it:
+// the real api.NewServer over an in-memory controller record and grants, on a loopback port,
+// with every request that reached it recorded.
 func NewControllerDaemonWithOptions(t *testing.T, opts ControllerDaemonOptions) *ControllerDaemon {
 	t.Helper()
-	d := &ControllerDaemon{t: t, Controller: &memoryController{}, Dispatch: statusWritesAtTheirReadings(t)}
+	d := &ControllerDaemon{Controller: &memoryController{}}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Project: ControllerProject, OperatorToken: ControllerOperatorToken, Controller: d.Controller,
-		Steps: opts.Steps, Dispatch: d.Dispatch, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Steps: opts.Steps, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		ControllerRepository: opts.ControllerRepository,
 		Tokens:               opts.Tokens, Served: ServesOneOf(opts.Repos), RepositoryRenames: opts.Renames,
 		State: fixedStateSource{repositories: opts.Repositories}, StateTransactions: fixedStateTransactions{},
@@ -313,7 +253,6 @@ func NewControllerDaemonWithOptions(t *testing.T, opts ControllerDaemonOptions) 
 	}))
 	t.Cleanup(server.Close)
 	d.URL = server.URL
-	d.Port = server.Listener.Addr().(*net.TCPAddr).Port
 	return d
 }
 

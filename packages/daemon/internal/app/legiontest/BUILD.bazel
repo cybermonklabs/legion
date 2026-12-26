@@ -17,8 +17,6 @@ go_library(
         "//packages/daemon/internal/clicmd",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
-        "//packages/daemon/internal/dispatch",
-        "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/record",

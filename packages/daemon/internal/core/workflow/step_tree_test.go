@@ -3,6 +3,7 @@ package workflow
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -35,6 +36,31 @@ func TestStepTree(t *testing.T) {
 	}
 }
 
+func TestAnArchitectWaitingOnChildrenIsNotToldToDetachThem(t *testing.T) {
+	t.Parallel()
+	child := OpenChild{Key: "LEG-8", Status: "todo"}
+	waiting := with(accepting(), func(s *State) {
+		s.OpenChildren = []OpenChild{child}
+		s.Tasks[0].At, s.Tasks[0].State = 2, TaskAwaitingChildren
+	})
+	for name, event := range map[string]Event{
+		"sign-off":  NewSignOff(300, ""),
+		"move back": NewBackward(300, Backward{Role: Architect, To: Implementing, Run: waiting.OpenStep}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, effects := Step(waiting, event)
+			if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != waitingOnChildren {
+				t.Fatalf("the request on a waiting parent = %s, want WAITING_ON_CHILDREN", encoded(effects))
+			}
+			words := effects[0].Refuse.Words
+			const advice = "Do not detach a child or give it away yourself. Ask an authorized person or the project controller to move a child outside this tree or remove its parent in Dispatch."
+			if !strings.Contains(words, advice) || strings.Contains(words, "Or move one out from under") {
+				t.Errorf("the refusal does not leave redistribution to authorized people and the controller: %q", words)
+			}
+		})
+	}
+}
+
 func openChildren(children ...OpenChild) func(*State) {
 	return func(s *State) { s.OpenChildren = children }
 }
@@ -42,11 +68,13 @@ func openChildren(children ...OpenChild) func(*State) {
 func awaitingWords(held, cause, children, cycles, back string) string {
 	return "LEG-7 is in awaiting_children, holding the start of " + held + ": " + cause +
 		". No phase of LEG-7 starts while Dispatch shows an open child under it: " + children + "." + cycles +
-		" The wait ends when no child under LEG-7 is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under LEG-7 to an issue outside its tree or to no parent." +
+		" The wait ends when no child under LEG-7 is open. A child leaves the workflow when it closes, or when an authorized person or the project controller" +
+		" moves it to icebox, moves it outside this tree or removes its parent in Dispatch: ask them for such a move, and do not write it yourself." +
+		" For a child you manage in triage or backlog that was never set to todo, register its plan with register_plan, then set it to todo in Dispatch." +
 		" Then LEG-7 goes back to the start it held by itself" + back + ", on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of LEG-7 runs on its head merged with the tip of the pull request's base branch." +
 		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (WAITING_ON_CHILDREN)." +
-		" A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it." +
-		" A child you released and a child you did not release leave by the same status write. " + record.EndChildRule
+		" A child of another project is not yours to end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it. " +
+		record.EndChildRule
 }
 
 func waited(s *State, start Phase, reason string, at core.Time, children ...string) {

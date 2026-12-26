@@ -34,7 +34,6 @@ const (
 
 type heldMergeCloseLive struct {
 	liveIssueProof
-	architect                                             *liveSession
 	entry, closes, waits, echoes, refused, alone, running *heldMergeChild
 	at                                                    string
 }
@@ -54,19 +53,19 @@ func (c *heldMergeChild) verification() string {
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its subtests watch liveSettle's 3 s for what must not happen.
 func TestHeldMergeCloseLive(t *testing.T) {
 	r := newHeldMergeCloseLive(t)
-	r.run("a-the-done-stands-the-held-merged-child-in-verifying", r.doneStandsItInVerifying)
+	r.run("a-merging-child-enters-verifying", r.mergeStandsItInVerifying)
 	r.run("b-a-child-whose-check-passes-closes-on-its-checks", r.passingCheckClosesIt)
 	r.run("c-a-check-with-no-pass-keeps-it-in-verifying-and-close-wait-md-names-it", r.checkWithNoPassKeepsItWaiting)
 	r.run("e-the-echoes-of-the-daemons-status-writes-leave-it-in-verifying", r.echoesLeaveItInVerifying)
 	r.run("g-a-refused-first-status-write-still-leaves-dispatch-at-testing", r.refusedWriteStillLeavesItAtTesting)
-	r.run("d-a-merge-with-no-done-leaves-the-held-child-held", r.mergeAloneLeavesItHeld)
-	r.run("f-the-done-on-a-merged-running-child-is-set-back", r.doneOnARunningChildIsSetBack)
+	r.run("d-a-merge-leaves-the-stopped-child-held", r.mergeAloneLeavesItHeld)
+	r.run("f-an-early-merge-leaves-the-child-implementing", r.earlyMergeLeavesItImplementing)
 }
 
 func newHeldMergeCloseLive(t *testing.T) *heldMergeCloseLive {
 	t.Helper()
 	r := &heldMergeCloseLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/held-merge-close.sh", heldMergeCloseBase,
-		"the root whose children merge before their architect's done")}
+		"the root whose children merge at different workflow phases")}
 	child := func(n int, scenario, check string) *heldMergeChild {
 		return &heldMergeChild{key: fmt.Sprintf("%s-%d", r.cfg.Project, n), number: r.number + n - 1,
 			head: "hmc-" + scenario + "-head", merge: "hmc-" + scenario + "-merge", check: check, seq: 1}
@@ -76,13 +75,11 @@ func newHeldMergeCloseLive(t *testing.T) *heldMergeCloseLive {
 	project := r.cfg.Projects[r.cfg.Project]
 	project.ProductionCheck = ""
 	r.cfg.Projects[r.cfg.Project] = project
-	r.serveGitHub(&liveGitHub{sha: heldMergeCloseHead})
+	r.serveGitHub(&liveGitHub{sha: heldMergeCloseHead, also: map[string]any{}})
 	r.seed()
 	r.boot(nil)
-	r.architect = r.register(claim.RoleArchitect, heldMergeCloseArchitect)
-	r.architect.ready()
-	r.note("the root's architect is registered and ready as session %s on the launch this boot made for the claim the fixture left mid-launch",
-		r.architect.session)
+	architect := r.register(claim.RoleArchitect, heldMergeCloseArchitect)
+	architect.ready()
 	r.awaitBootFact()
 	return r
 }
@@ -92,20 +89,53 @@ func (r *heldMergeCloseLive) seed() {
 	t.Helper()
 	ctx := context.Background()
 	r.seedGatedRoot(heldMergeCloseHead)
-	for _, c := range []*heldMergeChild{r.entry, r.closes, r.waits, r.echoes, r.refused, r.alone} {
-		r.board.place(c.key, "todo", r.key, true)
-		r.write("the held child "+c.key+" and its plan", func(tx pgx.Tx) error {
-			child := r.child(c, phase.Held, "todo")
-			if err := recordtest.WriteIssue(ctx, tx, r.records, child); err != nil {
+	for _, c := range []*heldMergeChild{r.entry, r.closes, r.waits, r.echoes, r.refused} {
+		r.board.place(c.key, "retro", r.key, true)
+		r.write("seed the merging child "+c.key, func(tx pgx.Tx) error {
+			child, err := seedIssueAt(ctx, tx, r.records, r.child(c, phase.Merging, "retro"), phase.Merging)
+			if err != nil {
 				return err
 			}
-			if err := r.seedPlan(ctx, tx, c, record.TaskStopped, record.TaskPlace{}); err != nil {
+			runs, err := r.records.OpenRuns(ctx, tx, []string{child.Key})
+			if err != nil {
 				return err
 			}
-			_, err := seedIssueAt(ctx, tx, r.records, child, phase.Held)
-			return err
+			run, found := recordtest.RunOfRole(runs, child.Key, claim.RoleMerger)
+			if !found || run.Ref.Kind() != record.PlaceMerge {
+				return fmt.Errorf("%s has no current merge run", child.Key)
+			}
+			if err := r.records.PutPhase(ctx, tx, record.PhaseRow{
+				Issue: child.Key, Role: claim.RoleMerger, Claim: run.Claim, HandoffCommit: c.head,
+				StepTask: run.Ref.Task().String(), StepPlace: run.Ref.Position(),
+			}); err != nil {
+				return err
+			}
+			r.github.also[fmt.Sprintf("/pulls/%d", c.number)] = map[string]any{
+				"number": c.number, "state": "open", "mergeable": true,
+				"base": map[string]string{"ref": r.base, "sha": liveBaseSHA},
+				"head": map[string]string{"ref": run.Branch, "sha": c.head},
+			}
+			r.github.also["/git/ref/heads/"+run.Branch] = map[string]any{
+				"ref": "refs/heads/" + run.Branch, "object": map[string]string{"sha": c.head},
+			}
+			return r.records.PutPullRequest(ctx, tx, record.PullRequest{
+				State: record.PullRequestOpen, Issue: child.Key, Repo: liveRepo, Number: c.number,
+				Branch: run.Branch, HeadSHA: c.head, Base: r.base, Failing: []string{},
+			})
 		})
 	}
+	r.board.place(r.alone.key, "todo", r.key, true)
+	r.write("seed the held child "+r.alone.key, func(tx pgx.Tx) error {
+		child := r.child(r.alone, phase.Held, "todo")
+		if err := recordtest.WriteIssue(ctx, tx, r.records, child); err != nil {
+			return err
+		}
+		if err := r.seedPlan(ctx, tx, r.alone, record.TaskStopped, record.TaskPlace{}); err != nil {
+			return err
+		}
+		_, err := seedIssueAt(ctx, tx, r.records, child, phase.Held)
+		return err
+	})
 	running := r.running
 	r.board.place(running.key, "in_progress", r.key, true)
 	r.write("the running child "+running.key+", its plan and its slot", func(tx pgx.Tx) error {
@@ -140,8 +170,7 @@ func (r *heldMergeCloseLive) seed() {
 	r.board.verify(r.refused.key, r.refused.verification(), r.afterMerge(r.refused, dispatch.PassStandsNo, dispatch.PassStandsReasonNoResult))
 	r.note("seeded: %s implementing on pull request #%d at %s, base %s, holding its slot, its design gate approved, its implementer and its architect mid-launch",
 		r.key, r.number, heldMergeCloseHead, r.base)
-	r.note("seeded: %s, %s, %s, %s, %s and %s held from admitted for their stopped task at todo under %s, and %s implementing under it with a slot, task a running at step 1",
-		r.entry.key, r.closes.key, r.waits.key, r.echoes.key, r.refused.key, r.alone.key, r.key, running.key)
+	r.note("seeded five merging children beside %s held with a stopped task and %s implementing", r.alone.key, running.key)
 	r.note("seeded: the board answers the results read of %s, %s, %s and %s with one check of no result, and of %s with one check that passes",
 		r.entry.key, r.waits.key, r.echoes.key, r.refused.key, r.closes.key)
 }
@@ -245,31 +274,27 @@ func (r *heldMergeCloseLive) fails(assertion, format string, args ...any) {
 	r.t.Fatalf(assertion+": "+format, args...)
 }
 
-func (r *heldMergeCloseLive) doneStandsItInVerifying() {
+func (r *heldMergeCloseLive) mergeStandsItInVerifying() {
 	c := r.entry
-	r.opensAndMerges(c)
-	r.stillHeld("a-held-before-the-done", c)
-	r.architectsDone(c)
+	r.merge(c)
 	got := r.issue(c.key)
 	if got.Phase != phase.Verifying || got.Status != "testing" || got.Generation != 1 {
-		r.fails("a-verifying", "after its architect's done %s, want verifying at status testing and generation 1", describeChild(c, got))
+		r.fails("a-verifying", "after its merge %s, want verifying at status testing and generation 1", describeChild(c, got))
 	}
 	if got.CloseWait == nil || got.CloseWait.Since == nil {
-		r.fails("a-close-wait", "after its architect's done %s stands in verifying with the stored wait %+v, want its wait, waiting since its merge",
+		r.fails("a-close-wait", "%s stands in verifying with stored wait %+v, want it waiting since its merge",
 			c.key, got.CloseWait)
 	}
-	r.note("read back: in the move the done made, %s and its stored wait waits since %s", describeChild(c, got),
+	r.note("read back after the merge: %s and its stored wait since %s", describeChild(c, got),
 		got.CloseWait.Since.UTC().Format(time.RFC3339))
 	r.echo(c)
 }
 
 func (r *heldMergeCloseLive) passingCheckClosesIt() {
 	c := r.closes
-	r.opensAndMerges(c)
-	r.stillHeld("b-held-before-the-done", c)
-	r.architectsDone(c)
+	r.merge(c)
 	if got := r.issue(c.key); got.Phase != phase.Verifying && got.Phase != phase.Done {
-		r.fails("b-moved", "after its architect's done %s, want verifying, or done once its checks closed it", describeChild(c, got))
+		r.fails("b-moved", "after its merge %s, want verifying, or done once its checks closed it", describeChild(c, got))
 	}
 	var got api.Issue
 	var written []string
@@ -277,7 +302,7 @@ func (r *heldMergeCloseLive) passingCheckClosesIt() {
 		got, written = r.issue(c.key), r.board.statusWritesOf(c.key)
 		return got.Phase == phase.Done && got.Status == record.DoneStatus && len(written) > 0 && written[len(written)-1] == record.DoneStatus
 	}) {
-		r.fails("b-closed-on-its-checks", "%s within %s of its architect's done, and the board took the status writes %v of it; want done at the status done, the daemon's done the last write",
+		r.fails("b-closed-on-its-checks", "%s within %s of its merge, and the board took the status writes %v of it; want done at the status done, the daemon's done the last write",
 			describeChild(c, got), heldMergeCloseWait, written)
 	}
 	r.note("read back: its checks closed it: %s, and the board took the daemon's status writes %v of it", describeChild(c, got), written)
@@ -293,11 +318,9 @@ func (r *heldMergeCloseLive) passingCheckClosesIt() {
 
 func (r *heldMergeCloseLive) checkWithNoPassKeepsItWaiting() {
 	c := r.waits
-	r.opensAndMerges(c)
-	r.stillHeld("c-held-before-the-done", c)
-	r.architectsDone(c)
+	r.merge(c)
 	if got := r.issue(c.key); got.Phase != phase.Verifying {
-		r.fails("c-verifying", "after its architect's done %s, want verifying", describeChild(c, got))
+		r.fails("c-verifying", "after its merge %s, want verifying", describeChild(c, got))
 	}
 	named := "`" + c.check + "`"
 	var uploads []string
@@ -305,7 +328,7 @@ func (r *heldMergeCloseLive) checkWithNoPassKeepsItWaiting() {
 		uploads = r.board.closeWaitsOf(c.key)
 		return len(uploads) > 0 && strings.Contains(uploads[len(uploads)-1], named)
 	}) {
-		r.fails("c-close-wait-md-names-the-check", "within %s of its architect's done the daemon uploaded %d close-wait.md of %s, the last %q; want one that names %s",
+		r.fails("c-close-wait-md-names-the-check", "within %s of its merge the daemon uploaded %d close-wait.md of %s, the last %q; want one that names %s",
 			heldMergeCloseWait, len(uploads), c.key, lastOf(uploads), named)
 	}
 	r.note("read back: the close-wait.md the daemon uploaded names %s:\n%s", named, uploads[len(uploads)-1])
@@ -328,14 +351,12 @@ func (r *heldMergeCloseLive) checkWithNoPassKeepsItWaiting() {
 
 func (r *heldMergeCloseLive) echoesLeaveItInVerifying() {
 	c := r.echoes
-	r.opensAndMerges(c)
-	r.stillHeld("e-held-before-the-done", c)
-	r.architectsDone(c)
+	r.merge(c)
 	if got := r.issue(c.key); got.Phase != phase.Verifying {
-		r.fails("e-verifying", "after its architect's done %s, want verifying", describeChild(c, got))
+		r.fails("e-verifying", "after its merge %s, want verifying", describeChild(c, got))
 	}
 	if echoed := r.echo(c); len(echoed) == 0 {
-		r.fails("e-status-written", "the daemon posted no status for %s after its architect's done, want the move's testing", c.key)
+		r.fails("e-status-written", "the daemon posted no status for %s after its merge, want testing", c.key)
 	}
 	verifying := func(got api.Issue) string {
 		if got.Phase != phase.Verifying || got.Status != "testing" || got.Generation != 1 {
@@ -355,21 +376,19 @@ func (r *heldMergeCloseLive) echoesLeaveItInVerifying() {
 
 func (r *heldMergeCloseLive) refusedWriteStillLeavesItAtTesting() {
 	c := r.refused
-	r.opensAndMerges(c)
-	r.stillHeld("g-held-before-the-done", c)
 	r.board.refuseNextStatusWrite(c.key)
 	r.note("armed the board to refuse the next status write of %s once, 409 ISSUE_CHANGED", c.key)
-	r.architectsDone(c)
+	r.merge(c)
 	if got := r.issue(c.key); got.Phase != phase.Verifying {
-		r.fails("g-verifying", "after its architect's done %s, want verifying", describeChild(c, got))
+		r.fails("g-verifying", "after its merge %s, want verifying", describeChild(c, got))
 	}
 	if !testwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool { return r.board.statusWriteRefused(c.key) }) {
-		r.fails("g-refusal-made", "within %s of its architect's done the daemon posted no status write of %s for the board to refuse", heldMergeCloseWait, c.key)
+		r.fails("g-refusal-made", "within %s of its merge the daemon posted no status write of %s for the board to refuse", heldMergeCloseWait, c.key)
 	}
-	r.note("read back: the board refused the daemon's first status write of %s after the done, 409 ISSUE_CHANGED", c.key)
+	r.note("read back: the board refused the daemon's first status write of %s after the merge, 409 ISSUE_CHANGED", c.key)
 	r.echo(c)
 	if shown := r.board.statusOf(c.key); shown != "testing" {
-		r.fails("g-dispatch-shows-testing", "after the daemon's retry and Dispatch's echoes of the status writes %v the board took, Dispatch shows %s at %s, want testing, the status of its move into verifying",
+		r.fails("g-dispatch-shows-testing", "after the retry and the echoes of %v, Dispatch shows %s at %s, want testing",
 			r.board.statusWritesOf(c.key), c.key, shown)
 	}
 	if got := r.issue(c.key); got.Phase != phase.Verifying || got.Generation != 1 {
@@ -397,7 +416,7 @@ func (r *heldMergeCloseLive) mergeAloneLeavesItHeld() {
 	r.note("read back over %s after its merge: %s, and the board took no status write of it", liveSettle, describeChild(c, r.issue(c.key)))
 }
 
-func (r *heldMergeCloseLive) doneOnARunningChildIsSetBack() {
+func (r *heldMergeCloseLive) earlyMergeLeavesItImplementing() {
 	c := r.running
 	implementing := func(got api.Issue) string {
 		if got.Phase != phase.Implementing || got.Status != "in_progress" || got.Generation != 1 {
@@ -406,31 +425,27 @@ func (r *heldMergeCloseLive) doneOnARunningChildIsSetBack() {
 		return ""
 	}
 	r.opensAndMerges(c)
-	if why := implementing(r.issue(c.key)); why != "" {
-		r.fails("f-implementing-before-the-done", "after its merge %s", why)
-	}
-	before := len(r.board.statusWritesOf(c.key))
-	r.architectsDone(c)
-	var written []string
-	if !testwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool {
-		written = r.board.statusWritesOf(c.key)
-		return len(written) > before
-	}) || written[before] != "in_progress" {
-		r.fails("f-set-back", "within %s of its architect's done the board took the status writes %v of %s, %d of them before the done; want in_progress written back first",
-			heldMergeCloseWait, written, c.key, before)
-	}
-	r.note("read back: the daemon wrote %s's earlier status back over the done: the status writes %v", c.key, written[before:])
-	if why := implementing(r.issue(c.key)); why != "" {
-		r.fails("f-stays-in-its-phase", "after the set-back %s", why)
-	}
-	r.echo(c)
-	r.staysFor("f-stays-in-its-phase-after-the-echoes", c, implementing)
-	r.note("read back over %s after the echoes: %s", liveSettle, describeChild(c, r.issue(c.key)))
+	r.staysFor("f-stays-in-implementing", c, func(got api.Issue) string {
+		if why := implementing(got); why != "" {
+			return why
+		}
+		if writes := r.board.statusWritesOf(c.key); len(writes) != 0 {
+			return fmt.Sprintf("the early merge wrote status %v for %s", writes, c.key)
+		}
+		return ""
+	})
 }
 
 func (r *heldMergeCloseLive) opensAndMerges(c *heldMergeChild) {
 	r.t.Helper()
 	r.publishPull(c, "opened")
+	r.awaitPullRequest(c, record.PullRequestOpen)
+	r.publishPull(c, "closed")
+	r.awaitPullRequest(c, record.PullRequestMerged)
+}
+
+func (r *heldMergeCloseLive) merge(c *heldMergeChild) {
+	r.t.Helper()
 	r.awaitPullRequest(c, record.PullRequestOpen)
 	r.publishPull(c, "closed")
 	r.awaitPullRequest(c, record.PullRequestMerged)
@@ -459,20 +474,6 @@ func (r *heldMergeCloseLive) awaitPullRequest(c *heldMergeChild, state record.Pu
 		r.t.Fatalf("GET /legion/v1/state shows %s's pull request as %+v within %s, want #%d %s", c.key, got.PullRequest, heldMergeCloseWait, c.number, state)
 	}
 	r.note("read back: %s's pull request #%d recorded %s", c.key, c.number, state)
-}
-
-func (r *heldMergeCloseLive) stillHeld(assertion string, c *heldMergeChild) {
-	r.t.Helper()
-	if why := heldAsSeeded(c, r.issue(c.key)); why != "" {
-		r.fails(assertion, "after its merge %s", why)
-	}
-	r.note("read back: its merge moved %s nowhere: %s", c.key, describeChild(c, r.issue(c.key)))
-}
-
-func (r *heldMergeCloseLive) architectsDone(c *heldMergeChild) {
-	r.t.Helper()
-	r.board.place(c.key, record.DoneStatus, r.key, true)
-	r.publishIssue(c, record.DoneStatus, map[string]string{"kind": "session", "id": r.architect.session})
 }
 
 func (r *heldMergeCloseLive) echo(c *heldMergeChild) []string {

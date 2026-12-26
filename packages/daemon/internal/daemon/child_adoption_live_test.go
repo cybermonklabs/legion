@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -31,10 +30,8 @@ import (
 )
 
 const (
-	childAdoptionCap        = 3
-	childAdoptionLinger     = 8 * time.Second
-	childAdoptionOutboxPoll = 2 * time.Second
-	childAdoptionGate       = "5b7c9e1a-3d2f-4a6b-8c0e-1f3a5b7d9e2c"
+	childAdoptionCap  = 3
+	childAdoptionGate = "5b7c9e1a-3d2f-4a6b-8c0e-1f3a5b7d9e2c"
 )
 
 type childAdoptionLive struct {
@@ -51,23 +48,19 @@ func TestAQueuedRootUnderALiveTreeJoinsItLive(t *testing.T) {
 	fixtureenv.Live(t)
 	r := newChildAdoptionLive(t)
 	r.step("queued-root-leaves-the-line", r.queuedRootLeavesTheLine)
-	r.step("release-adopts-from-todo", r.releaseAdoptsFromTodo)
-	r.step("release-adopts-from-backlog", r.releaseAdoptsFromBacklog)
-	r.step("release-adopts-infra-214-state", r.releaseAdoptsInfra214State)
+	r.step("reparented-root-waits-for-a-slot", r.reparentedRootWaitsForASlot)
 	r.step("held-under-an-unreleased-child", r.heldUnderAnUnreleasedChild)
 	r.step("child-of-an-ancestry-held-root-waits-with-it", r.childOfAnAncestryHeldRootWaitsWithIt)
 	r.step("ancestry-held-past-a-parked-root-on-its-chain", r.ancestryHeldPastAParkedRootOnItsChain)
 	r.step("ancestry-held-root-queues-once-its-parent-leaves", r.ancestryHeldRootQueuesOnceItsParentLeaves)
 	r.step("a-root-that-ran-keeps-queueing", r.aRootThatRanKeepsQueueing)
 	r.step("ancestry-held-root-queues-once-a-recorded-ancestor-leaves", r.ancestryHeldRootQueuesOnceARecordedAncestorLeaves)
-	r.step("release-refuses", r.releaseRefuses)
 }
 
 func newChildAdoptionLive(t *testing.T) *childAdoptionLive {
 	t.Helper()
 	proof := newLiveProof(t, "scripts/e2e/child-adoption.sh")
 	proof.cfg.AdmissionCap = childAdoptionCap
-	proof.cfg.Linger = childAdoptionLinger
 	rt := fake.NewRuntime()
 	rt.InPod = true
 	r := &childAdoptionLive{
@@ -157,7 +150,6 @@ func (r *childAdoptionLive) seedTrees() {
 
 type childAdoptionArchitect struct {
 	session string
-	secret  string
 }
 
 func (r *childAdoptionLive) registerArchitect() *childAdoptionArchitect {
@@ -184,53 +176,7 @@ func (r *childAdoptionLive) registerArchitect() *childAdoptionArchitect {
 	}, false); status != http.StatusNoContent {
 		t.Fatalf("ready %s = %d %s, want 204", token, status, body)
 	}
-	return &childAdoptionArchitect{session: session, secret: registered.Secret}
-}
-
-func (r *childAdoptionLive) grant() string {
-	t := r.t
-	t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: r.architect.session, Secret: r.architect.secret, Tree: r.tree, Issue: r.tree}, false)
-	if status != http.StatusOK {
-		t.Fatalf("the architect's grant = %d %s, want 200", status, body)
-	}
-	var granted api.GrantResponse
-	if err := json.Unmarshal(body, &granted); err != nil {
-		t.Fatalf("decode the architect's grant: %v", err)
-	}
-	return granted.GrantID
-}
-
-func (r *childAdoptionLive) release(keys ...string) (int, api.Failure) {
-	r.t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release", api.WaveReleaseRequest{GrantID: r.grant(), Issues: keys}, false)
-	var failure api.Failure
-	if status != http.StatusOK {
-		if err := json.Unmarshal(body, &failure); err != nil {
-			r.t.Fatalf("decode the release's answer %d %s: %v", status, body, err)
-		}
-	}
-	return status, failure
-}
-
-func (r *childAdoptionLive) runsInTheArchitectsTree(key string) {
-	r.t.Helper()
-	writes := len(r.board.writes())
-	status, body := r.d.request(http.MethodPost, "/legion/v1/children/rerun", api.ChildRequest{GrantID: r.grant(), Issue: key}, false)
-	var failure api.Failure
-	if status == http.StatusConflict {
-		if err := json.Unmarshal(body, &failure); err != nil {
-			r.t.Fatalf("decode the answer of rerun_child of %s: %d %s: %v", key, status, body, err)
-		}
-	}
-	if status != http.StatusConflict || failure.Code != "CHILD_RUNNING" {
-		r.t.Fatalf("rerun_child of %s by the architect of %s = %d %s, want 409 CHILD_RUNNING", key, r.tree, status, body)
-	}
-	if wrote := r.board.writes()[writes:]; len(wrote) != 0 {
-		r.t.Fatalf("the refused rerun_child of %s wrote %+v to the Dispatch stand-in, want nothing", key, wrote)
-	}
-	r.note("drove POST /legion/v1/children/rerun of %s by %s's architect: %d %s — %s", key, r.tree, status, failure.Code, failure.Error)
+	return &childAdoptionArchitect{session: session}
 }
 
 func (r *childAdoptionLive) token(issue string, role claim.Role) claim.Token {
@@ -246,23 +192,6 @@ func (r *childAdoptionLive) launched(token claim.Token) bool {
 	return slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
 		return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token
 	})
-}
-
-func (r *childAdoptionLive) stopped(issue string) []string {
-	tokens := map[claim.Token]bool{}
-	for _, role := range claim.Roles {
-		tokens[r.token(issue, role)] = true
-	}
-	var got []string
-	for _, call := range r.rt.Calls() {
-		switch {
-		case call.Method == "Suspend" && tokens[call.Locator.Claim],
-			call.Method == "Release" && tokens[call.Released.Claim],
-			call.Method == "CleanupTree" && call.Tree == issue:
-			got = append(got, fmt.Sprintf("%s %s%s%s", call.Method, call.Locator.Claim, call.Released.Claim, call.Tree))
-		}
-	}
-	return got
 }
 
 func (r *childAdoptionLive) write(what string, body func(tx pgx.Tx) error) {
@@ -385,43 +314,17 @@ func (r *childAdoptionLive) waitsForASlot(key string) {
 
 func (r *childAdoptionLive) backlogAndFree(key string) {
 	r.t.Helper()
-	r.runsInTheArchitectsTree(key)
+	r.inTree(key, r.tree)
+	r.runsInTree(key)
 	r.board.mu.Lock()
 	issue := r.board.issues[key]
 	r.board.mu.Unlock()
 	r.publishIssueBy(map[string]string{"kind": "session", "id": r.architect.session}, key, "backlog", issue.parent, issue.handed)
 	r.note("drove %s's architect's own write of %s to backlog: an issue.updated envelope, actor %s", r.tree, key, r.architect.session)
-	r.waitFor(key+" out of the workflow with its slot freed", key, func(got api.Issue) bool { return got.Phase == phase.Done && got.Slot == nil })
+	r.waitFor(key+" out of the workflow with its slot freed", key, func(got api.Issue) bool {
+		return got.Phase == phase.Done && got.Status == "backlog" && got.Slot == nil
+	})
 	r.note("read back: %s is at %s in backlog and holds no slot, admission.active %v", key, phase.Done, r.state().Admission.Active)
-}
-
-func (r *childAdoptionLive) statusWrites(since int) []liveDispatchWrite {
-	var got []liveDispatchWrite
-	for _, write := range r.board.writes()[since:] {
-		if write.Status != "" {
-			got = append(got, write)
-		}
-	}
-	return got
-}
-
-func (r *childAdoptionLive) outboxMark() int64 {
-	r.t.Helper()
-	var mark int64
-	if err := r.st.Pool().QueryRow(context.Background(), "select coalesce(max(id), 0) from outbox").Scan(&mark); err != nil {
-		r.t.Fatalf("read the outbox's newest row: %v", err)
-	}
-	return mark
-}
-
-func (r *childAdoptionLive) outboxRows(key string, mark int64, where string) int {
-	r.t.Helper()
-	var n int
-	if err := r.st.Pool().QueryRow(context.Background(),
-		"select count(*) from outbox where issue = $1 and id > $2 and "+where, key, mark).Scan(&n); err != nil {
-		r.t.Fatalf("count the outbox rows of %s: %v", key, err)
-	}
-	return n
 }
 
 func (r *childAdoptionLive) key(n int) string { return fmt.Sprintf("%s-%d", r.cfg.Project, n) }
@@ -429,10 +332,10 @@ func (r *childAdoptionLive) key(n int) string { return fmt.Sprintf("%s-%d", r.cf
 func (r *childAdoptionLive) queuedRootLeavesTheLine() {
 	t := r.t
 	c := r.key(3)
-	r.publishIssue(c, "todo", "", true, false)
+	r.publishIssue(c, "todo", "", true)
 	r.note("drove %s labelled todo with no parent: a notifications.dispatch.issue.%s.issue.updated envelope", c, c)
 	r.waitWaiting(c)
-	r.publishIssue(c, "todo", r.tree, true, false)
+	r.publishIssue(c, "todo", r.tree, true)
 	r.note("drove %s's re-parent under %s: an issue.updated envelope, status todo, parent %s", c, r.tree, r.tree)
 	testwait.Eventually(t, "the daemon's record of "+c+" in the tree of "+r.tree, func() bool {
 		recorded := r.recorded(c)
@@ -469,147 +372,23 @@ func (r *childAdoptionLive) queuedRootLeavesTheLine() {
 	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, want)
 }
 
-func (r *childAdoptionLive) releaseAdoptsFromTodo() {
-	t := r.t
+func (r *childAdoptionLive) reparentedRootWaitsForASlot() {
 	d := r.key(4)
-	r.publishIssue(d, "todo", "", true, false)
-	r.note("drove %s labelled todo with no parent: an issue.updated envelope", d)
+	r.publishIssue(d, "todo", "", true)
 	r.waitWaiting(d)
-	r.board.place(d, "todo", r.tree, true)
-	r.note("the Dispatch stand-in shows %s todo under %s; no envelope of the re-parent is published", d, r.tree)
-	writes := len(r.board.writes())
-	status, failure := r.release(d)
-	if status != http.StatusOK {
-		t.Fatalf("release_children of %s = %d %s %s, want 200", d, status, failure.Code, failure.Error)
-	}
-	r.note("drove POST /legion/v1/waves/release {%s} by %s's architect: %d", d, r.tree, status)
-	recorded := r.inTree(d, r.tree)
-	r.note("read back as the release answered, before any envelope: the daemon records %s in the tree of %s at generation %d",
-		d, recorded.Tree, recorded.Generation)
+	r.publishIssue(d, "todo", r.tree, true)
+	testwait.Eventually(r.t, "the reparented issue to join the live tree", func() bool {
+		issue := r.recorded(d)
+		return issue != nil && issue.Tree == r.tree
+	})
 	r.waitsForASlot(d)
-	if wrote := r.statusWrites(writes); len(wrote) != 0 {
-		t.Fatalf("the release wrote %+v to Dispatch, want nothing: %s was already todo", wrote, d)
-	}
-	r.note("read back: the Dispatch stand-in took no status write")
-	r.publishIssue(r.spare, "backlog", "", true, false)
-	r.note("drove %s, the third slotted tree, to backlog: an issue.updated envelope", r.spare)
-	r.waitFor(r.spare+"'s slot freed", r.spare, func(got api.Issue) bool { return got.Slot == nil })
+	r.publishIssue(r.spare, "backlog", "", true)
 	r.runsInTree(d)
-}
-
-func (r *childAdoptionLive) releaseAdoptsFromBacklog() {
-	t := r.t
-	f := r.key(5)
-	r.publishIssue(f, "todo", "", true, false)
-	r.note("drove %s labelled todo with no parent: an issue.updated envelope", f)
-	r.waitWaiting(f)
-	r.publishIssue(f, "backlog", "", true, false)
-	r.note("drove %s to backlog: an issue.updated envelope", f)
-	left := r.waitFor(f+" out of the line in backlog", f, func(got api.Issue) bool { return got.Status == "backlog" && got.Phase == phase.Done })
-	if r.waiting(f) {
-		t.Fatalf("%s is in admission.waiting in backlog", f)
-	}
-	if lingering := r.recorded(f); lingering.LingerUntil == nil {
-		t.Fatalf("%s left the workflow without lingering", f)
-	}
-	r.note("read back: %s is %s, phase %s, out of admission.waiting, its record lingering", f, left.Status, left.Phase)
-	r.board.place(f, "backlog", r.tree, true)
-	r.note("the Dispatch stand-in shows %s backlog under %s; no envelope of the re-parent is published", f, r.tree)
-	writes := len(r.board.writes())
-	status, failure := r.release(f)
-	if status != http.StatusOK {
-		t.Fatalf("release_children of %s = %d %s %s, want 200", f, status, failure.Code, failure.Error)
-	}
-	r.note("drove POST /legion/v1/waves/release {%s} by %s's architect: %d", f, r.tree, status)
-	recorded := r.inTree(f, r.tree)
-	if recorded.Phase != phase.Done || recorded.LingerUntil != nil {
-		t.Fatalf("the daemon records %s in %s (lingering %v) as the release answers, want parked at done with no linger", f, recorded.Phase, recorded.LingerUntil)
-	}
-	r.note("read back as the release answered, before any envelope: the daemon records %s in the tree of %s at generation %d, phase %s, no linger",
-		f, recorded.Tree, recorded.Generation, recorded.Phase)
-	wrote := r.statusWrites(writes)
-	if len(wrote) != 1 || wrote[0].Issue != f || wrote[0].Status != "todo" {
-		t.Fatalf("the release wrote %+v to Dispatch, want the one todo of %s", wrote, f)
-	}
-	r.note("read back: the Dispatch stand-in took the release's PATCH of %s to todo", f)
-	r.publishIssue(f, "todo", r.tree, true, true)
-	r.note("drove that write's own event: an issue.updated envelope of %s, status todo, actor %s", f, dispatch.DaemonSession(f))
-	r.waitFor(f+" back in the line in the tree of "+r.tree, f, func(got api.Issue) bool { return got.Phase == phase.Admitted })
-	r.waitsForASlot(f)
-	r.backlogAndFree(r.key(4))
-	r.runsInTree(f)
-	r.inTree(f, r.tree)
-}
-
-func (r *childAdoptionLive) releaseAdoptsInfra214State() {
-	t := r.t
-	e := r.key(6)
-	r.publishIssue(e, "todo", "", true, false)
-	r.note("drove %s labelled todo with no parent: an issue.updated envelope", e)
-	r.waitWaiting(e)
-	r.publishIssue(e, "backlog", "", true, false)
-	r.note("drove %s to backlog: an issue.updated envelope", e)
-	r.waitFor(e+" in backlog", e, func(got api.Issue) bool { return got.Status == "backlog" && got.Phase == phase.Done })
-	lingering := r.recorded(e)
-	if lingering.LingerUntil == nil {
-		t.Fatalf("%s left the workflow without lingering", e)
-	}
-	deadline, generation := *lingering.LingerUntil, lingering.Generation
-	r.note("read back: %s lingers at generation %d until %s", e, generation, deadline.Format(time.RFC3339Nano))
-	r.publishIssue(e, "backlog", "", false, false)
-	r.publishIssue(e, "todo", "", false, false)
-	r.note("drove %s's label off, then %s back to todo with no label: two issue.updated envelopes", e, e)
-	r.waitFor(e+" todo without the label", e, func(got api.Issue) bool { return got.Status == "todo" })
-	if got := r.issue(e); got.Phase != phase.Done || r.waiting(e) {
-		t.Fatalf("%s is in %s (waiting %v) after its unlabelled todo, want done and out of the line, as INFRA-214 stood", e, got.Phase, r.waiting(e))
-	}
-	r.note("read back: %s is todo, phase done, not in admission.waiting — INFRA-214's state", e)
-	r.board.place(e, "todo", r.tree, false)
-	r.note("the Dispatch stand-in shows %s todo under %s; no envelope of the re-parent is published", e, r.tree)
-	mark := r.outboxMark()
-	status, failure := r.release(e)
-	if status != http.StatusOK {
-		t.Fatalf("release_children of %s = %d %s %s, want 200", e, status, failure.Code, failure.Error)
-	}
-	released := time.Now()
-	if !released.Before(deadline) {
-		t.Fatalf("the release came at %s, past %s's linger deadline %s: raise childAdoptionLinger", released.Format(time.RFC3339Nano), e, deadline.Format(time.RFC3339Nano))
-	}
-	r.note("drove POST /legion/v1/waves/release {%s} by %s's architect inside its linger: %d", e, r.tree, status)
-	recorded := r.inTree(e, r.tree)
-	r.note("read back as the release answered: the daemon records %s in the tree of %s at generation %d", e, recorded.Tree, recorded.Generation)
-	r.waitsForASlot(e)
-	r.backlogAndFree(r.key(5))
-	adopted := r.runsInTree(e)
-
-	time.Sleep(time.Until(deadline.Add(childAdoptionOutboxPoll)))
-	testwait.Eventually(t, "the old linger's close of "+e+" run", func() bool { return r.outboxRows(e, 0, "kind = 'linger_close'") == 0 })
-	r.note("read back past the old deadline plus %s: no linger_close row of %s is left in the outbox — the old linger's close ran", childAdoptionOutboxPoll, e)
-	got := r.issue(e)
-	if !planning(got) || got.Generation != adopted.Generation {
-		t.Fatalf("after its old linger's deadline %s is in %s at generation %d with workers %v, want planning at %d with its planner", e, got.Phase, got.Generation, got.Workers, adopted.Generation)
-	}
-	if again := r.inTree(e, r.tree); again.Generation != recorded.Generation || again.LingerUntil != nil {
-		t.Fatalf("after its old linger's deadline the daemon records %s at generation %d, lingering %v; want generation %d, no linger", e, again.Generation, again.LingerUntil, recorded.Generation)
-	}
-	r.note("read back: %s is still in planning at generation %d with its planner's claim %s, in the tree of %s", e, got.Generation, got.Workers[claim.RolePlanner].Claim.State, r.tree)
-	if closes := r.outboxRows(e, mark, "kind = 'supervise' and payload->>'op' = 'tree_close'"); closes != 0 {
-		t.Fatalf("the outbox holds %d tree_close rows of %s queued after the release, want none", closes, e)
-	}
-	if removals := r.outboxRows(e, mark, "kind = 'workspace_remove'"); removals != 0 {
-		t.Fatalf("the outbox holds %d workspace_remove rows of %s queued after the release, want none", removals, e)
-	}
-	r.note("read back: the outbox holds no tree_close supervise row and no workspace_remove row of %s queued after the release (rows past id %d)", e, mark)
-	if stops := r.stopped(e); len(stops) != 0 {
-		t.Fatalf("the fake runtime was asked %v of %s, want nothing stopped", stops, e)
-	}
-	r.note("read back: the fake runtime was asked to suspend, release or clean up nothing of %s", e)
-	r.backlogAndFree(e)
+	r.backlogAndFree(d)
 	r.backlogAndFree(r.key(3))
-	back := r.waitFor(r.tree+" back in planning on a slot, with no child of it open", r.tree, func(got api.Issue) bool {
+	r.waitFor(r.tree+" back in planning on a slot", r.tree, func(got api.Issue) bool {
 		return got.Phase == phase.Planning && got.Slot != nil
 	})
-	r.note("read back: with no child of it open, %s is back in %s on admission slot %d (dispatch://INFRA-3320 R12)", r.tree, back.Phase, back.Slot.Index)
 }
 
 func (r *childAdoptionLive) heldUnderAnUnreleasedChild() {
@@ -617,11 +396,11 @@ func (r *childAdoptionLive) heldUnderAnUnreleasedChild() {
 	p, h := r.key(7), r.key(8)
 	r.board.place(p, "backlog", r.tree, false)
 	r.note("the Dispatch stand-in shows %s backlog under %s; the daemon has no event of it", p, r.tree)
-	r.publishIssue(h, "todo", p, true, false)
+	r.publishIssue(h, "todo", p, true)
 	r.note("drove %s labelled todo under %s: an issue.updated envelope", h, p)
 	testwait.Eventually(t, "the daemon's record of "+h, func() bool { return r.recorded(h) != nil })
 	if recorded := r.recorded(h); recorded.Tree != h {
-		t.Fatalf("the daemon records %s in the tree of %s, want a root of its own until a release", h, recorded.Tree)
+		t.Fatalf("the daemon records %s in the tree of %s, want an ancestry-held root of its own", h, recorded.Tree)
 	}
 	held := func(when string) {
 		t.Helper()
@@ -633,7 +412,7 @@ func (r *childAdoptionLive) heldUnderAnUnreleasedChild() {
 	held("recorded")
 	r.note("read back: the daemon records %s as a root of its own, and it is not in admission.waiting %v, with no slot and no architect", h, r.state().Admission.Waiting)
 
-	r.publishIssue(r.filler, "backlog", "", true, false)
+	r.publishIssue(r.filler, "backlog", "", true)
 	r.note("drove %s, the second slotted tree, to backlog: an issue.updated envelope", r.filler)
 	r.waitFor(r.filler+"'s slot freed", r.filler, func(got api.Issue) bool { return got.Slot == nil })
 	deadline := time.Now().Add(liveSettle)
@@ -647,52 +426,21 @@ func (r *childAdoptionLive) heldUnderAnUnreleasedChild() {
 	}
 	r.note("read back over %s: admission.active %v of cap %d, admission.waiting %v, and %s holds no slot and no architect",
 		liveSettle, state.Admission.Active, state.Admission.Cap, state.Admission.Waiting, h)
-
-	status, failure := r.release(h)
-	if status != http.StatusOK {
-		t.Fatalf("release_children of %s = %d %s %s, want 200", h, status, failure.Code, failure.Error)
-	}
-	r.note("drove POST /legion/v1/waves/release {%s} by %s's architect: %d", h, r.tree, status)
-	recorded := r.inTree(h, r.tree)
-	r.note("read back as the release answered: the daemon records %s in the tree of %s at generation %d, parent %s", h, recorded.Tree, recorded.Generation, *recorded.Parent)
-	r.runsInTree(h)
-	r.backlogAndFree(h)
 }
 
 func (r *childAdoptionLive) childOfAnAncestryHeldRootWaitsWithIt() {
-	t := r.t
 	p, h, k := r.key(13), r.key(14), r.key(15)
 	r.board.place(p, "backlog", r.tree, false)
 	r.note("the Dispatch stand-in shows %s backlog under %s; the daemon has no event of it", p, r.tree)
-	r.publishIssue(h, "todo", p, true, false)
+	r.publishIssue(h, "todo", p, true)
 	r.note("drove %s labelled todo under %s: an issue.updated envelope", h, p)
 	r.recordedAsAncestryHeld(h)
-	r.publishIssue(k, "todo", h, true, false)
+	r.publishIssue(k, "todo", h, true)
 	r.note("drove %s labelled todo under %s: an issue.updated envelope", k, h)
-	testwait.Eventually(t, "the daemon's record of "+k, func() bool { return r.recorded(k) != nil })
+	testwait.Eventually(r.t, "the daemon's record of "+k, func() bool { return r.recorded(k) != nil })
 	recorded := r.inTree(k, h)
 	r.note("read back: the daemon records %s in the tree of %s, parent %s", k, recorded.Tree, *recorded.Parent)
 	r.ancestryHeldWithASlotFree(h, k)
-	r.refusedInOtherTree(k, h)
-
-	status, failure := r.release(h)
-	if status != http.StatusOK {
-		t.Fatalf("release_children of %s = %d %s %s, want 200", h, status, failure.Code, failure.Error)
-	}
-	r.note("drove POST /legion/v1/waves/release {%s} by %s's architect: %d", h, r.tree, status)
-	for _, key := range []string{h, k} {
-		recorded := r.inTree(key, r.tree)
-		r.note("read back as the release answered: the daemon records %s in the tree of %s at generation %d, parent %s", key, recorded.Tree, recorded.Generation, *recorded.Parent)
-	}
-	r.runsInTree(k)
-	if got := r.issue(h); got.Phase != phase.Admitted || got.Slot != nil || got.Architect != nil || r.waiting(h) || r.launched(r.token(h, claim.RoleArchitect)) {
-		t.Fatalf("%s is %s, slot %v, architect %v, waiting %v while its child %s runs: want it admitted out of the line with no slot and no architect, waiting for its open child",
-			h, got.Phase, got.Slot, got.Architect, r.waiting(h), k)
-	}
-	r.note("read back: %s is %s, out of admission.waiting, with no slot and no architect, while its own child %s runs", h, phase.Admitted, k)
-	r.backlogAndFree(k)
-	r.runsInTree(h)
-	r.backlogAndFree(h)
 }
 
 func (r *childAdoptionLive) ancestryHeldPastAParkedRootOnItsChain() {
@@ -711,21 +459,11 @@ func (r *childAdoptionLive) ancestryHeldPastAParkedRootOnItsChain() {
 	r.note("the Dispatch stand-in shows %s backlog under %s; the daemon records it with no parent and has no event of the re-parent", q, r.tree)
 	r.board.place(p, "backlog", q, false)
 	r.note("the Dispatch stand-in shows %s backlog under %s, under %s; the daemon has no event of %s", p, q, r.tree, p)
-	r.publishIssue(h, "todo", p, true, false)
+	r.publishIssue(h, "todo", p, true)
 	r.note("drove %s labelled todo under %s: an issue.updated envelope", h, p)
 	testwait.Eventually(r.t, "the daemon's record of "+h, func() bool { return r.recorded(h) != nil })
 	r.ancestryHeldWithASlotFree(h)
 	r.recordedAsAncestryHeld(h)
-
-	status, failure := r.release(h)
-	if status != http.StatusOK {
-		r.t.Fatalf("release_children of %s = %d %s %s, want 200", h, status, failure.Code, failure.Error)
-	}
-	r.note("drove POST /legion/v1/waves/release {%s} by %s's architect: %d", h, r.tree, status)
-	recorded := r.inTree(h, r.tree)
-	r.note("read back as the release answered: the daemon records %s in the tree of %s at generation %d, parent %s", h, recorded.Tree, recorded.Generation, *recorded.Parent)
-	r.runsInTree(h)
-	r.backlogAndFree(h)
 }
 
 func (r *childAdoptionLive) ancestryHeldRootQueuesOnceItsParentLeaves() {
@@ -733,16 +471,16 @@ func (r *childAdoptionLive) ancestryHeldRootQueuesOnceItsParentLeaves() {
 	p, h := r.key(9), r.key(10)
 	r.board.place(p, "backlog", r.tree, false)
 	r.note("the Dispatch stand-in shows %s backlog under %s; the daemon has no event of it", p, r.tree)
-	r.publishIssue(h, "todo", p, true, false)
+	r.publishIssue(h, "todo", p, true)
 	r.note("drove %s labelled todo under %s: an issue.updated envelope", h, p)
 	r.recordedAsAncestryHeld(h)
 	r.ancestryHeldWithASlotFree(h)
 
-	r.publishIssue(p, "backlog", "", false, false)
+	r.publishIssue(p, "backlog", "", false)
 	r.note("drove %s's move to no parent: the Dispatch stand-in shows it backlog with no parent, and its own issue.updated envelope, status backlog, no parent", p)
 	r.takesTheFreeSlot(h)
 	if r.recorded(p) != nil {
-		t.Fatalf("the daemon records %s, want it unrecorded: it was never released", p)
+		t.Fatalf("the daemon records %s, want it unrecorded: it stayed in backlog", p)
 	}
 	r.note("read back: the daemon records no %s", p)
 }
@@ -756,7 +494,7 @@ func (r *childAdoptionLive) aRootThatRanKeepsQueueing() {
 	r.note("seeded: a tree lifecycle under %s, opened by the workflow as a promotion opens one; the daemon records no %s", root, root)
 	r.board.place(p, "backlog", r.tree, false)
 	r.note("the Dispatch stand-in shows %s backlog under %s; the daemon has no event of it", p, r.tree)
-	r.publishIssue(root, "todo", p, true, false)
+	r.publishIssue(root, "todo", p, true)
 	r.note("drove %s labelled todo under %s: an issue.updated envelope", root, p)
 	r.takesTheFreeSlot(root)
 }
@@ -778,12 +516,12 @@ func (r *childAdoptionLive) ancestryHeldRootQueuesOnceARecordedAncestorLeaves() 
 	r.inTree(q, tree)
 	r.board.place(p, "backlog", q, false)
 	r.note("the Dispatch stand-in shows %s backlog under %s, under %s; the daemon has no event of %s", p, q, tree, p)
-	r.publishIssue(h, "todo", p, true, false)
+	r.publishIssue(h, "todo", p, true)
 	r.note("drove %s labelled todo under %s: an issue.updated envelope", h, p)
 	r.recordedAsAncestryHeld(h)
 	r.ancestryHeldWithASlotFree(h)
 
-	r.publishIssue(q, "backlog", "", false, false)
+	r.publishIssue(q, "backlog", "", false)
 	r.note("drove %s's move to no parent: the Dispatch stand-in shows it backlog with no parent, and its own issue.updated envelope, status backlog, no parent", q)
 	r.takesTheFreeSlot(h)
 	if r.recorded(p) != nil {
@@ -846,83 +584,15 @@ func (r *childAdoptionLive) takesTheFreeSlot(key string) {
 
 func (r *childAdoptionLive) frees(key, parent, which string) {
 	r.t.Helper()
-	r.publishIssue(key, "backlog", parent, true, false)
+	r.publishIssue(key, "backlog", parent, true)
 	r.note("drove %s, %s, to backlog: an issue.updated envelope", key, which)
 	r.waitFor(key+"'s slot freed", key, func(got api.Issue) bool { return got.Slot == nil })
 	r.note("read back: %s holds no slot, admission.active %v", key, r.state().Admission.Active)
 }
 
-func (r *childAdoptionLive) releaseRefuses() {
-	t := r.t
-	u, g := r.key(11), r.key(12)
-	r.frees(r.key(20), r.key(19), "the root step 10 slotted")
-	ctx := context.Background()
-	r.board.show(u, "in_progress")
-	r.write(fmt.Sprintf("%s, a second tree holding a free slot, and %s, its child parked in backlog", u, g), func(tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
-			Key: u, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: u, Project: r.cfg.Project,
-			Title: u, Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B",
-			LastDispatchSeq: r.seq, HandedOver: true,
-		}, phase.Planning); err != nil {
-			return err
-		}
-		if err := r.admit(ctx, tx, u); err != nil {
-			return err
-		}
-		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{
-			Key: g, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: u, Project: r.cfg.Project,
-			Title: g, Parent: &u, Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "C",
-			LastDispatchSeq: r.seq,
-		}, phase.Done)
-		return err
-	})
-	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, u, treelifecycle.AuthorityWorkflow); err != nil {
-		t.Fatalf("open the lifecycle of %s: %v", u, err)
-	}
-	r.inTree(g, u)
-	if got := r.issue(u); got.Slot == nil {
-		t.Fatalf("%s holds no slot", u)
-	}
-	r.board.place(g, "backlog", r.tree, false)
-	r.note("the Dispatch stand-in shows %s backlog under %s", g, r.tree)
-	r.refusedInOtherTree(g, u)
-}
-
-func (r *childAdoptionLive) refusedInOtherTree(key, other string) {
-	t := r.t
-	t.Helper()
-	before := r.inTree(key, other)
-	writes := len(r.board.writes())
-	status, failure := r.release(key)
-	if status != http.StatusConflict || failure.Code != "CHILD_IN_OTHER_TREE" {
-		t.Fatalf("release_children of %s = %d %s %s, want 409 CHILD_IN_OTHER_TREE", key, status, failure.Code, failure.Error)
-	}
-	for _, want := range []string{key, other} {
-		if !strings.Contains(failure.Error, want) {
-			t.Fatalf("the refusal %q does not name %s", failure.Error, want)
-		}
-	}
-	r.note("drove POST /legion/v1/waves/release {%s} by %s's architect: %d %s — %s", key, r.tree, status, failure.Code, failure.Error)
-	after := r.inTree(key, other)
-	if after.Generation != before.Generation || after.Phase != before.Phase || after.Status != before.Status ||
-		before.Parent == nil || after.Parent == nil || *after.Parent != *before.Parent || after.LastDispatchSeq != before.LastDispatchSeq {
-		t.Fatalf("the refused release changed %s's record from %+v to %+v", key, before, after)
-	}
-	r.note("read back: the daemon records %s as before — the tree of %s, parent %s, phase %s, status %s, generation %d",
-		key, after.Tree, *after.Parent, after.Phase, after.Status, after.Generation)
-	if wrote := r.statusWrites(writes); len(wrote) != 0 {
-		t.Fatalf("the refused release wrote %+v to Dispatch, want nothing", wrote)
-	}
-	r.note("read back: the Dispatch stand-in took no status write")
-}
-
-func (r *childAdoptionLive) publishIssue(key, status, parent string, handed, daemon bool) {
+func (r *childAdoptionLive) publishIssue(key, status, parent string, handed bool) {
 	r.t.Helper()
-	actor := map[string]string{"kind": "user", "id": "operator"}
-	if daemon {
-		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}
-	}
-	r.publishIssueBy(actor, key, status, parent, handed)
+	r.publishIssueBy(map[string]string{"kind": "user", "id": "operator"}, key, status, parent, handed)
 }
 
 func (r *childAdoptionLive) publishIssueBy(actor map[string]string, key, status, parent string, handed bool) {

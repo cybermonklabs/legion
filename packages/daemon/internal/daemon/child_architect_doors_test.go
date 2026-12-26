@@ -135,13 +135,14 @@ func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
 	applyCompletion(r.t, r.pool, id, fact, r.handlers...)
 }
 
-func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
+func (r *childArchitectRig) personMoves(id string, issue dispatch.Issue) {
 	r.t.Helper()
 	r.dispatch.issue = issue
-	event := intake.OwnStatusWrite(issue, "", "")
-	fact := intake.ObservedIssue(issue)
-	fact.Delivered = &event
-	r.apply(id, fact)
+	r.apply(id, intake.DispatchIssue{
+		Key: issue.Key, Status: issue.Status, Title: issue.Title, Parent: intake.ParentKey(issue.Parent),
+		Seq: issue.LastSeq, ResolvedRepo: issue.ResolvedRepo, Rank: issue.Rank,
+		Type: "issue.updated", PersonActor: "operator", StatusChanged: true,
+	})
 }
 
 func (r *childArchitectRig) drain() {
@@ -255,17 +256,11 @@ func (r *childArchitectRig) wantChildsArchitectToldItsIssues(want []string) {
 
 func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	t.Parallel()
-	t.Run("release_children", func(t *testing.T) {
-		rig := newChildArchitectRig(t)
-		rig.written("release", childAt("todo", 2))
-		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
-	})
-
-	t.Run("rerun_child", func(t *testing.T) {
+	t.Run("a closed child returns", func(t *testing.T) {
 		rig := newChildArchitectRig(t)
 		rig.put(rig.member(doorChild, doorRoot, phase.Done, "done", "V"), rig.member(doorGrandchild, doorChild, phase.Done, "done", "W"))
 		confirmOutboxNeverMerged(t, rig.pool, doorChild)
-		rig.written("rerun", childAt("todo", 2))
+		rig.personMoves("return", childAt("todo", 2))
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild, doorGrandchild})
 	})
 
@@ -329,7 +324,7 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 				t.Fatalf("the architect of %s is %s by %s, want %s (released %t)", parent, got.State, got.SuspendedBy, tc.state, tc.released)
 			}
 
-			rig.written("release", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
+			rig.personMoves("child-todo", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
 				ResolvedRepo: "acme/widgets", LastSeq: 2})
 			rig.drain()
 			if told := rig.noticesTo(parent); tc.released && len(told) != 0 {

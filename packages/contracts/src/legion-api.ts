@@ -1743,11 +1743,6 @@ export type LegionGrant = z.output<typeof LegionGrantResponse>;
 
 export const LegionEmptyResponse = z.object({});
 export const LegionHandoffCompleteResponse = z.object({});
-export const LegionWaveReleaseResponse = z.object({
-  released: z.array(nonEmptyString).optional(),
-  started: z.array(issueKey).optional(),
-  held: z.array(legionBlockedIssue).optional(),
-});
 
 const legionAnsweredPause = z.object({
   id: z.number().int().positive().optional(),
@@ -1985,13 +1980,6 @@ export const LegionReviewSubmitResponse = z.object({
   head: nonEmptyString.optional(),
 });
 
-export const LegionIssueStatusRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  status: z.enum(["todo", "backlog", "icebox"]),
-  expectedSequence: z.number().int().positive(),
-});
-
 export const LegionProjectPauseRequest = z.strictObject({
   grantId: nonEmptyString,
   reason: nonEmptyString,
@@ -2066,11 +2054,6 @@ export const LegionGateRegisterRequest = z.strictObject({
   reason: nonEmptyString.optional(),
 });
 
-export const LegionWaveReleaseRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issues: z.array(nonEmptyString),
-});
-
 export const LegionPhaseBackwardRequest = z.strictObject({
   grantId: nonEmptyString,
   to: z.enum(LEGION_PHASE_BACKWARD_TARGETS),
@@ -2109,11 +2092,6 @@ export const LegionRootCloseRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
   reason: nonEmptyString,
-});
-
-export const LegionChildRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
 });
 
 export const LegionReviewAssignRequest = z.strictObject({
@@ -2322,7 +2300,6 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "holds",
     "holds[].reason",
   ],
-  LegionWaveReleaseResponse: ["held[].issue"],
   LegionProjectPauseResponse: [
     "pause.by|0.kind",
     "pause.by|1.kind",

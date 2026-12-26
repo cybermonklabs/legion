@@ -18,10 +18,10 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		return nil, err
 	}
 	judged := given.issue
-	if given.released {
-		released := *judged
-		released.Tree = fact.Adopting
-		judged = &released
+	if given.adopting {
+		future := *judged
+		future.Tree = fact.Adopting
+		judged = &future
 	}
 	if given.stored != nil && judged != nil && (!given.recorded || beforeItsWork(*judged)) {
 		earlier, err := record.GivenByEarlierOwners(ctx, e.store, tx, given.stored.Version, *judged)

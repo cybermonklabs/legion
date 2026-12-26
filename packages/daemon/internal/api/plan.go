@@ -310,7 +310,7 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issu
 		return grant, recorded.Generation, "", true
 	}
 	if recorded != nil {
-		if s.releaseWouldTake(w, r, grant, issue) {
+		if s.planMayAwaitAdoption(w, r, grant, *recorded) {
 			return grant, 0, grant.Tree, true
 		}
 		return credential.Grant{}, 0, "", false
@@ -324,7 +324,7 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issu
 	if !found {
 		return credential.Grant{}, 0, "", false
 	}
-	if _, ok := s.treeChain(w, r, issue, shown, grant.Tree, read); !ok {
+	if !s.treeChain(w, r, issue, shown, grant.Tree, read) {
 		return credential.Grant{}, 0, "", false
 	}
 	switch shown.Status {
@@ -337,25 +337,22 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issu
 	return credential.Grant{}, 0, "", false
 }
 
-func (s *server) releaseWouldTake(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue string) bool {
+func (s *server) planMayAwaitAdoption(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue record.Issue) bool {
 	outside := func() bool {
 		s.writeFailure(w, r, http.StatusForbidden, "ISSUE_OUTSIDE_TREE", "issue is outside the architect tree")
 		return false
 	}
-	if s.dispatch == nil {
+	if s.dispatch == nil || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return outside()
 	}
 	held := &heldAnswer{header: w.Header()}
 	read := s.cachedIssueReader(registerPlanRoute)
-	shown, found := read(held, r, issue)
+	shown, found := read(held, r, issue.Key)
 	if found {
-		if _, found = s.treeChain(held, r, issue, shown, grant.Tree, read); found {
-			if shown.Status == record.DoneStatus {
-				s.writeFailure(w, r, http.StatusConflict, "ISSUE_ALREADY_RELEASED", fmt.Sprintf(
-					"%s is done in Dispatch, and release_children releases no child Dispatch shows done, so no release would run a plan given for it now",
-					issue))
-				return false
-			}
+		if shown.Status == record.DoneStatus {
+			return outside()
+		}
+		if s.treeChain(held, r, issue.Key, shown, grant.Tree, read) {
 			return true
 		}
 	}
@@ -390,7 +387,19 @@ func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.applyFact(w, r, requestFactID("tasks/stop"), intake.TaskStopped{Issue: req.Issue, Task: req.Task, By: grant.Claim, Generation: recorded.Generation}, EmptyResponse{})
+	unlock := s.issueLocks.Lock(req.Issue)
+	defer unlock()
+	answer := &heldAnswer{header: w.Header()}
+	s.applyFact(answer, r, requestFactID("tasks/stop"), intake.TaskStopped{Issue: req.Issue, Task: req.Task, By: grant.Claim, Generation: recorded.Generation}, EmptyResponse{})
+	if answer.status < 400 {
+		if err := s.cancelTaskReports(r.Context(), req.Issue, req.Task); err != nil {
+			s.logRequestFailure(r, err, "api: retire the stopped task's report launch", "issue", req.Issue, "task", req.Task)
+			s.writeFailure(w, r, http.StatusBadGateway, "REPORT_RETIRE_UNCONFIRMED", "the daemon stopped the task and will retry retiring its report launch; Dispatch has not confirmed retirement yet")
+			return
+		}
+	}
+	w.WriteHeader(answer.status)
+	_, _ = w.Write(answer.body.Bytes())
 }
 
 func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, reference string, version int, issue string) (plan.Plan, bool) {

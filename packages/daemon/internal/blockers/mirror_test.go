@@ -60,8 +60,6 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		{name: "ControllerTick with observations", fact: intake.ControllerTick{Observed: []intake.IssueStatus{
 			{Key: "LEGION-901", Project: testProject, Status: "done", Seq: 6}}}, rows: []string{"LEGION-901"}},
 		{name: "ControllerTick with no observation", fact: intake.ControllerTick{}},
-		{fact: intake.ChildAdoption{Tree: "LEGION-800", Children: []intake.AdoptedChild{
-			{Issue: "LEGION-902", Parent: "LEGION-800", Status: "todo", Seq: 7}}}, rows: []string{"LEGION-902"}},
 		{fact: intake.DispatchClaim{Key: "LEGION-903", Seq: 3, ClaimedBy: "user:alice"}, claims: []string{"LEGION-903"}},
 		{fact: intake.DispatchCheckState{Key: "LEGION-904", Mark: record.EventMark{Seq: 8}, Repo: "acme/widgets",
 			Head: "1111111111111111111111111111111111111111", Checks: []string{"k1"}, Check: "k1", State: "yes"}},
@@ -142,8 +140,6 @@ func TestAReadingLeavesTheValuesItDoesNotCarry(t *testing.T) {
 		Labels: labels, LabelsSeq: 20, Rank: "UUU", RankSeq: 20, Seq: 20, AppliedSeq: 20}
 	read := b
 	read.AppliedSeq = 0
-	released := read
-	released.Labels, released.LabelsSeq, released.Rank, released.RankSeq = a.Labels, a.LabelsSeq, a.Rank, a.RankSeq
 	apply := func(fact intake.Fact) func(pgx.Tx) error {
 		return func(tx pgx.Tx) error {
 			result, err := mirror.Apply(context.Background(), tx, fact)
@@ -167,8 +163,6 @@ func TestAReadingLeavesTheValuesItDoesNotCarry(t *testing.T) {
 			return Reconcile(context.Background(), tx, records, testProject, []dispatch.IssueSummary{{Key: "LEGION-913", Status: "todo",
 				Parent: &parent, Rank: "UUU", Labels: labels, LastSeq: 20, BlockedBy: blockedBy}})
 		}, want: read},
-		{name: "the release's read", key: "LEGION-914", read: apply(intake.ChildAdoption{Tree: parent, Children: []intake.AdoptedChild{
-			{Issue: "LEGION-914", Parent: parent, Status: "todo", BlockedBy: blockedBy, Seq: 20}}}), want: released},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inTx(t, pool, func(tx pgx.Tx) {
@@ -212,32 +206,6 @@ func TestMirrorWritesEveryRowAControllerTickObserved(t *testing.T) {
 		{Key: "LEGION-900", Project: testProject, Status: "in_progress", Blockers: []string{}, Seq: 9, Labels: []string{}},
 		{Key: "LEGION-901", Project: testProject, Status: "done", Blockers: []string{"LEGION-902"}, Seq: 6, Labels: []string{}},
 	}
-	if got := mirrored(t, pool, records); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the mirror holds %#v, want %#v", got, want)
-	}
-}
-
-func TestMirrorWritesTheParentAnAdoptionRead(t *testing.T) {
-	pool := migratedPool(t)
-	records := record.NewStore()
-	mirror := NewMirror(records, testProject)
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := records.PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: "LEGION-900", Project: testProject, Seq: 4,
-			Status: record.Carry("todo"), Parent: record.Carry("LEGION-800"), Blockers: record.Carry[[]string](nil)}); err != nil {
-			t.Fatalf("seed the child's row: %v", err)
-		}
-		result, err := mirror.Apply(context.Background(), tx, intake.ChildAdoption{Tree: "LEGION-800",
-			Children: []intake.AdoptedChild{{Issue: "LEGION-900", Parent: "LEGION-800", Status: "todo",
-				BlockedBy: []string{"LEGION-901"}, Seq: 7}}})
-		if err != nil {
-			t.Fatalf("apply the adoption: %v", err)
-		}
-		if result.Refusal != nil {
-			t.Fatalf("the mirror refused %#v; it decides nothing", result.Refusal)
-		}
-	})
-	want := []record.DispatchIssueRow{{Key: "LEGION-900", Project: testProject, Status: "todo",
-		Blockers: []string{"LEGION-901"}, Seq: 7, Parent: "LEGION-800", Labels: []string{}}}
 	if got := mirrored(t, pool, records); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the mirror holds %#v, want %#v", got, want)
 	}

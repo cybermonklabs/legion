@@ -255,9 +255,7 @@
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","keeps its controller topic open across /new and /resume when legion.ts handles the switch first"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","refuses before claiming the role when the registration names another controller role"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","refuses before it registers when LEGION_PROJECT is not the daemon's project"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","set_status fails naming the daemon's refusal when it refuses the controller grant"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","subscribes to its project's controller topic: it follows it and registers it with the listener"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the controller's legion tool reads the whole state without a grant and sets a status with a grant minted from its registration secret"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the daemon-launched controller marks its startup turn according to its launch form"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the operator's controller marks its start turn unsent at session_start and claims nothing, and the start command's send marks it sent"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the project's Slack channels","a resume retires a listed channel's stored Slack interest its ledger does not remember too, so losing the role leaves no Slack subscription"]	300
@@ -1239,7 +1237,6 @@
 ["packages/pi-legion/src/tools.test.ts","register_plan takes the document reference the Dispatch tools take and answers the plan Legion took"]	300
 ["packages/pi-legion/src/tools.test.ts","report_defect and withdraw_defect refuse each field they require by name, and a head that is no full commit, before any grant"]	300
 ["packages/pi-legion/src/tools.test.ts","report_defect moves no phase"]	300
-["packages/pi-legion/src/tools.test.ts","rerun_child refuses a reason before any grant, naming issue and the dispatch comment the why goes in"]	300
 ["packages/pi-legion/src/tools.test.ts","resume_agent resumes an agent, resume names no issue, and a paused project's refusal names resume"]	300
 ["packages/pi-legion/src/tools.test.ts","retry_or_escalate takes a reason"]	300
 ["packages/pi-legion/src/tools.test.ts","sign_off, retry_or_escalate and request_backward_move send the task they name"]	300
@@ -1248,7 +1245,6 @@
 ["packages/pi-legion/src/tools.test.ts","the controller asks for the replacement of an issue's pod with its own grant"]	300
 ["packages/pi-legion/src/tools.test.ts","the controller can stop the claim named in read_state"]	300
 ["packages/pi-legion/src/tools.test.ts","the controller pauses the project with its reason and resumes it, and each answer is the daemon's golden"]	300
-["packages/pi-legion/src/tools.test.ts","the controller reads the state without a grant and sets an issue's status with its own"]	300
 ["packages/pi-legion/src/tools.test.ts","the controller sets and clears the P0 bound, each request the contract's and each answer the daemon's golden"]	300
 ["packages/pi-legion/src/tools.test.ts","the controller stops, retries, suspends and resumes an agent it names by issue and role"]	300
 ["packages/pi-legion/src/tools.test.ts","the controller's discard_give_up sends its reason and returns the daemon's answer"]	300

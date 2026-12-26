@@ -1449,13 +1449,17 @@ func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	seedIssueAt(t, h, "LEGION-500", phase.Admitted)
 	root, otherRoot := "LEGION-208", "LEGION-299"
+	foreign := "OTHR-1"
 	statuses.issues = map[string]dispatch.Issue{
 		"LEGION-208": {Key: "LEGION-208", Status: "todo", LastSeq: 7},
 		"LEGION-209": {Key: "LEGION-209", Status: "backlog", Parent: &root},
 		"LEGION-211": {Key: "LEGION-211", Status: "in_progress", Parent: &root},
 		"LEGION-299": {Key: "LEGION-299", Status: "todo"},
 		"LEGION-300": {Key: "LEGION-300", Status: "backlog", Parent: &otherRoot},
+		foreign:      {Key: foreign, Status: "todo", Parent: &root},
+		"LEGION-301": {Key: "LEGION-301", Status: "backlog", Parent: &foreign},
 	}
+	statuses.readFails = map[string]error{"LEGION-209": errors.New("detail read failed")}
 	statuses.givePlan(planDoc, 4, taskBlock("a", "implementer reviewer"))
 	statuses.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"))
 
@@ -1463,10 +1467,13 @@ func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
 		t.Fatalf("register the root's plan = %d %s, want 200", recorder.Code, recorder.Body)
 	}
 	if recorder := registerPlan(h, architect.grant(t), "LEGION-209", childDoc, 1); recorder.Code != http.StatusOK {
-		t.Fatalf("register the unreleased child's plan = %d %s, want 200", recorder.Code, recorder.Body)
+		t.Fatalf("register the unrecorded child's plan = %d %s, want 200", recorder.Code, recorder.Body)
 	}
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-300", childDoc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE",
 		"LEGION-300 is outside the architect tree LEGION-208")
+	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-301", childDoc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE",
+		"LEGION-301 is outside the architect tree LEGION-208: its parent OTHR-1 is of another project, "+
+			"so LEGION-301 is at the top of a tree of its own, which the daemon of its own project, LEGION, runs once LEGION-301 has the legion label and is todo")
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-404", childDoc, 1), http.StatusNotFound, "ISSUE_NOT_FOUND",
 		"LEGION-404 is not a Dispatch issue")
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-211", childDoc, 1), http.StatusConflict, "ISSUE_ALREADY_RELEASED",
@@ -1485,38 +1492,33 @@ func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
 
 func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 	t.Parallel()
-	h, facts, statuses := planHarness(t)
-	earlier := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	root := "LEGION-208"
-	statuses.issues = map[string]dispatch.Issue{
-		"LEGION-208": {Key: "LEGION-208", Status: "todo", LastSeq: 7},
-		"LEGION-209": {Key: "LEGION-209", Status: "backlog", Parent: &root},
-	}
+	a := newAdoptionHarness(t, 2)
+	const key = "LEGION-209"
+	a.shows(key, "backlog", adoptionTree, 1, false)
+	a.statuses.documents = map[string]string{childDoc: key}
+	a.statuses.approvals = map[string]dispatch.Approval{childDoc: {State: "none", LatestVersion: 3}}
+	a.statuses.plans = map[string]dispatch.DocumentVersion{}
 	for version := 1; version <= 3; version++ {
-		statuses.givePlan(childDoc, version, taskBlock("a", "implementer reviewer"))
+		a.statuses.givePlan(childDoc, version, taskBlock("a", "planner implementer reviewer"))
 	}
-	if recorder := registerPlan(h, earlier.grant(t), "LEGION-209", childDoc, 1); recorder.Code != http.StatusOK {
+	if recorder := registerPlan(a.harness, a.architect.grant(t), key, childDoc, 1); recorder.Code != http.StatusOK {
 		t.Fatalf("the first owner's plan = %d %s, want 200", recorder.Code, recorder.Body)
 	}
 
-	seedIssueAt(t, h, "LEGION-209", phase.Admitted)
-	owner := newLiveClaim(t, h, "LEGION-209", claim.RoleArchitect)
-	if recorder := registerPlan(h, owner.grant(t), "LEGION-209", childDoc, 2); recorder.Code != http.StatusOK {
+	a.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: key, Project: testDispatchProject, Title: key, Phase: phase.Admitted, Generation: 1,
+		Status: "todo", DispatchStatus: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1})
+	a.openTree(t, testDispatchProject, key)
+	owner := newLiveClaim(t, a.harness, key, claim.RoleArchitect)
+	if recorder := registerPlan(a.harness, owner.grant(t), key, childDoc, 2); recorder.Code != http.StatusOK {
 		t.Fatalf("the new owner's plan = %d %s, want 200", recorder.Code, recorder.Body)
 	}
-	if recorder := registerPlan(h, earlier.grant(t), "LEGION-209", childDoc, 3); recorder.Code != http.StatusOK {
-		t.Fatalf("the first owner's give after the issue left its tree = %d %s, want it handed to the workflow", recorder.Code, recorder.Body)
+	refused(t, registerPlan(a.harness, a.architect.grant(t), key, childDoc, 3), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+	if plan := a.planAt(key, 0); plan == nil || plan.Version.Version != 1 || plan.Version.GivenBy != a.architect.token {
+		t.Fatalf("the earlier owner's pending plan = %+v, want its original version 1", plan)
 	}
-
-	adopting := givenPlan("LEGION-209", 0, earlier.token, childDoc, 3, implementerReviewer...)
-	adopting.Adopting = "LEGION-208"
-	want := []intake.Fact{
-		givenPlan("LEGION-209", 0, earlier.token, childDoc, 1, implementerReviewer...),
-		givenPlan("LEGION-209", 1, owner.token, childDoc, 2, implementerReviewer...),
-		adopting,
-	}
-	if got := facts.recorded(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("facts = %#v, want %#v: each plan naming the owner that gave it", got, want)
+	if plan := a.planAt(key, 1); plan == nil || plan.Version.Version != 2 || plan.Version.GivenBy != owner.token {
+		t.Fatalf("the current owner's plan = %+v, want its version 2", plan)
 	}
 }
 

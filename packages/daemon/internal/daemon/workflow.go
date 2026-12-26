@@ -50,6 +50,7 @@ type workflowRuntime struct {
 	admission                                                          *admit.Admission
 	handlers                                                           []intake.Handler
 	dispatch                                                           dispatch.Client
+	completeReport                                                     api.ReportCompleter
 	runner                                                             *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
 	startFailures                                                      *startFailureQueue
 	alerts                                                             *alertline.Route
@@ -140,9 +141,6 @@ type workflowRuntime struct {
 	recoveringMu                                                       sync.Mutex
 	recovering                                                         map[string]bool
 	silenced                                                           map[string]map[string]bool
-	releaseWaits                                                       map[string]map[string]releaseWait
-	recoveryHeldSince                                                  time.Time
-	recoveryBoundChecked                                               bool
 	recheckAfter                                                       func(time.Duration) <-chan time.Time
 	refreshClock                                                       legionclock.Clock
 	listedWritesMu                                                     sync.Mutex
@@ -355,7 +353,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.owedPasses = newOwedPassTimer()
 	w.admission.UseOwedPassTimer(w.owedPasses)
 	w.useRankWake()
-	w.handlers, w.reviewAppLogin = handlers, reviewAppLogin
+	w.handlers, w.reviewAppLogin = append(handlers, workflowReportWake{w}), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
 		return nil, err
@@ -515,6 +513,9 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 					}
 					if change.Actor.Kind == "session" && !change.DaemonActor {
 						fact.ActorSession = change.Actor.ID
+					}
+					if change.Requester != "" {
+						fact.Requester, fact.StatusMoveSeq = change.Requester, change.Seq
 					}
 					if change.WriteID != "" {
 						fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
