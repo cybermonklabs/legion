@@ -169,39 +169,8 @@ with recursive advances_relations as (
 	       moved.created_at, moved.actor,
 	       priority_resolved.priority, priority_resolved.source,
 	       i.assignee, i.route, i.updated_at, i.last_seq, coalesce((select revision from delivery_rank_issue_revisions where issue_key = i.key), 0),
-	       issue_unmet_blockers((select jsonb_object_agg(unmet_link.target_key, jsonb_build_object(
-			'status', unmet_target.status,
-			'close', unmet_target_delivery.close_disposition,
-			'delegated', unmet_target.parent_key = (i.key),
-			'integrations', unmet_target_delivery.integrations,
-			'qualified', unmet_target_delivery.qualified,
-			'owed', unmet_target_delivery.owed))
-		from issue_links unmet_link join issues unmet_target on unmet_target.key = unmet_link.target_key left join lateral (
-			select count(*) filter (where not delivery_pull.intermediate) as integrations,
-			       count(*) filter (where delivery_pull.qualified) as qualified,
-			       greatest((select count(*) from workflow_task_slots delivery_slot
-			                  where delivery_slot.issue_key = unmet_target.key
-			                    and delivery_slot.merges and not delivery_slot.cancelled)
-			                - count(*) filter (where delivery_pull.qualified), 0) as owed,
-			       (select delivery_close.payload #>> '{close,disposition}'
-			          from events delivery_close
-			         where unmet_target.status = 'done' and delivery_close.issue_key = unmet_target.key
-			           and delivery_close.type = 'issue.closed'
-			           and delivery_close.seq <= unmet_target.last_seq
-			         order by delivery_close.seq desc limit 1) as close_disposition
-			  from (
-			    select delivery_head.attribution_complete and delivery_head.state = 'merged'
-			             and delivery_head.merge_commit_sha <> ''
-			             and delivery_repo.default_branch = delivery_head.base_ref as qualified,
-			           delivery_head.attribution_complete and delivery_head.state = 'merged'
-			             and delivery_head.merge_commit_sha <> '' and delivery_head.base_ref <> ''
-			             and delivery_repo.default_branch is not null
-			             and delivery_repo.default_branch <> delivery_head.base_ref as intermediate
-			      from pull_request_heads delivery_head
-			      left join merge_window_repositories delivery_repo on delivery_repo.repo = lower(delivery_head.repo)
-			     where delivery_head.issue_key = unmet_target.key
-			  ) delivery_pull
-		) unmet_target_delivery on true
+	       issue_unmet_blockers((select jsonb_object_agg(unmet_link.target_key, unmet_target.status)
+		from issue_links unmet_link join issues unmet_target on unmet_target.key = unmet_link.target_key
 		where unmet_link.issue_key = i.key and unmet_link.kind = 'blocked_by')), i.created_by, i.created_at,
 	       coalesce(spec.id, ''),
 	       i.claimed_by, i.claimed_at,

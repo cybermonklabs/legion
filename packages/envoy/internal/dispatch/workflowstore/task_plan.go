@@ -100,29 +100,12 @@ func validateTaskPlan(tasks []PlanTask) error {
 	return nil
 }
 
-// SeparatelyMerges answers whether the plan's task merges its own work separately: the task's own
-// mark where it carries one, else a producer of work that no other producer of the plan needs.
-// It is the one rule of which tasks merge; SyncTaskPlan stamps each slot with it, and the task
-// reads and issue_unmet_blockers read the stamp rather than deciding it again.
-func (p *Plan) SeparatelyMerges(task PlanTask) bool {
-	if task.Merges != nil {
-		return *task.Merges
-	}
-	if !task.ProducesWork() {
-		return false
-	}
-	return !slices.ContainsFunc(p.Tasks, func(other PlanTask) bool {
-		return other.ProducesWork() && slices.Contains(taskNeeds(other), task.ID)
-	})
-}
-
 func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, selected *Plan) error {
 	if !selected.TaskForm() {
 		return nil
 	}
 	keys := make([]string, 0, len(selected.Tasks))
 	slugs := make([]string, 0, len(selected.Tasks))
-	merges := make([]bool, 0, len(selected.Tasks))
 	changed := make([]string, 0, len(selected.Tasks))
 	old := make(map[string]string)
 	if previous.TaskForm() {
@@ -137,7 +120,6 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 	for _, task := range selected.Tasks {
 		key := task.TaskKey()
 		keys, slugs = append(keys, key), append(slugs, task.ID)
-		merges = append(merges, selected.SeparatelyMerges(task))
 		body, err := json.Marshal(task)
 		if err != nil {
 			return err
@@ -148,11 +130,11 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		delete(old, key)
 	}
 	_, err := tx.Exec(ctx, `
-		insert into workflow_task_slots (issue_key, task_key, task_id, merges)
-		select $1, t.key, t.slug, t.merges from unnest($2::text[], $3::text[], $4::boolean[]) t(key, slug, merges)
-		on conflict (issue_key, task_key) do update set task_id = excluded.task_id, merges = excluded.merges
-		where workflow_task_slots.task_id <> excluded.task_id or workflow_task_slots.merges <> excluded.merges
-	`, issue, keys, slugs, merges)
+		insert into workflow_task_slots (issue_key, task_key, task_id)
+		select $1, t.key, t.slug from unnest($2::text[], $3::text[]) t(key, slug)
+		on conflict (issue_key, task_key) do update set task_id = excluded.task_id
+		where workflow_task_slots.task_id <> excluded.task_id
+	`, issue, keys, slugs)
 	if err != nil {
 		return err
 	}

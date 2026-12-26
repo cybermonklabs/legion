@@ -167,11 +167,9 @@ func TestIssueBlockedByRoundTrip(t *testing.T) {
 	requireEligibility("the add's issue.updated", lastUpdate("the add"), false, []string{second.Key})
 }
 
-// A blocker that plans no merge takes a verified close (R40): with no pull request attributed to
-// it, it has no planned protected integration to deliver, so a close short of done — as a child
-// cancelled without delivery is — still blocks. The dependent's read, its row of the issue list
-// and its row of a priority's list keep it ineligible with that blocker unmet, and the same
-// blocker's status at done frees it.
+// Only done meets a blocker: a blocker closed short of done, as a child cancelled without delivery
+// is, still blocks. The dependent's read, its row of the issue list and its row of a priority's
+// list keep it ineligible with that blocker unmet, and the same blocker's status at done frees it.
 // Dispatch refuses writes to a closed issue, so the test sets both states in the store.
 func TestABlockerClosedShortOfDoneStillBlocks(t *testing.T) {
 	t.Parallel()

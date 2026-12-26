@@ -415,12 +415,6 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			head.AttributionReason = again.reason
 		}
 	}
-	var metBefore map[string]bool
-	if broker != nil {
-		if metBefore, err = deliveryMetOf(ctx, tx, left, head.IssueKey); err != nil {
-			return headWritten{}, markHeadNotStored(err)
-		}
-	}
 	applied, err := upsertHeadRow(ctx, tx, head)
 	if err != nil {
 		return headWritten{}, err
@@ -439,7 +433,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 				return headWritten{}, markHeadNotStored(err)
 			}
 		}
-		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove, metBefore); err != nil {
+		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
 	}
@@ -596,108 +590,12 @@ func attributionMoveEvents(repo string, number int, url string, from, to *string
 	return moves
 }
 
-// DeliveryEligibilityActor is the actor of the issue.eligibility_changed a head write appends on
-// each issue waiting on one whose protected delivery that write changed.
-var DeliveryEligibilityActor = model.Actor{Kind: "system", ID: "delivery-eligibility"}
-
-// deliveryMetOf answers, for each issue of keys that Dispatch holds, whether its planned
-// protected integrations all qualify: the delivery half of the rule issue_unmet_blockers judges a
-// blocker by (store.IssueBlockerFact). A nil key and a key named twice are read once.
-func deliveryMetOf(ctx context.Context, tx pgx.Tx, keys ...*string) (map[string]bool, error) {
-	named := make([]string, 0, len(keys))
-	for _, key := range keys {
-		if key != nil && !slices.Contains(named, *key) {
-			named = append(named, *key)
-		}
-	}
-	if len(named) == 0 {
-		return nil, nil
-	}
-	rows, err := tx.Query(ctx, `
-		select t.key, t_delivery.integrations > 0 and t_delivery.qualified = t_delivery.integrations
-			and t_delivery.owed = 0
-		from issues t`+store.IssueBlockerDeliveryJoin("t")+` where t.key = any($1)`, named)
-	if err != nil {
-		return nil, fmt.Errorf("read the protected delivery of %v: %w", named, err)
-	}
-	defer rows.Close()
-	met := make(map[string]bool, len(named))
-	for rows.Next() {
-		var key string
-		var delivered bool
-		if err := rows.Scan(&key, &delivered); err != nil {
-			return nil, fmt.Errorf("read the protected delivery of %v: %w", named, err)
-		}
-		met[key] = delivered
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the protected delivery of %v: %w", named, err)
-	}
-	return met, nil
-}
-
-// eligibilityChangedEvents is the issue.eligibility_changed this write owes: where it changed
-// whether an issue's planned protected integrations all qualify, each issue that is not done and
-// holds a blocked_by link to that issue is told its own eligibility after the write, as api's
-// readDependents and queueEligibilityChangedEvents tell them of a change of done-ness. The broker
-// stamps each payload with the waiting issue's unmet blockers and eligibility as the write leaves
-// them (events.Broker.QueueAppend).
-func eligibilityChangedEvents(ctx context.Context, tx pgx.Tx, before map[string]bool, keys ...*string) ([]model.Event, error) {
-	after, err := deliveryMetOf(ctx, tx, keys...)
-	if err != nil {
-		return nil, err
-	}
-	changed := make([]string, 0, len(after))
-	for key, delivered := range after {
-		if before[key] != delivered {
-			changed = append(changed, key)
-		}
-	}
-	if len(changed) == 0 {
-		return nil, nil
-	}
-	slices.Sort(changed)
-	rows, err := tx.Query(ctx, `
-		select distinct l.issue_key from issue_links l join issues waiting on waiting.key = l.issue_key
-		where l.kind = 'blocked_by' and l.target_key = any($1) and waiting.status <> 'done'
-		order by 1`, changed)
-	if err != nil {
-		return nil, fmt.Errorf("read the issues waiting on %v: %w", changed, err)
-	}
-	defer rows.Close()
-	var told []model.Event
-	for rows.Next() {
-		var waiting string
-		if err := rows.Scan(&waiting); err != nil {
-			return nil, fmt.Errorf("read the issues waiting on %v: %w", changed, err)
-		}
-		told = append(told, model.Event{
-			IssueKey: &waiting, Type: model.IssueEligibilityChangedEventType, Actor: DeliveryEligibilityActor,
-			Payload: model.IssueEligibilityChangedEventPayload{Key: waiting},
-		})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the issues waiting on %v: %w", changed, err)
-	}
-	return told, nil
-}
-
 func writeHeadAttributionAndLinkRead(
 	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, recordMove bool,
-	metBefore map[string]bool,
 ) ([]model.Event, error) {
 	var changes []model.Event
 	if recordMove {
 		changes = attributionMoveEvents(head.Repo, head.Number, head.URL, left, head.IssueKey, head.AttributionSource, head.AttributionReason)
-	}
-	if broker != nil {
-		told, err := eligibilityChangedEvents(ctx, tx, metBefore, left, head.IssueKey)
-		if err != nil {
-			return nil, fmt.Errorf("tell the issues waiting on %s#%d: %w", head.Repo, head.Number, err)
-		}
-		changes = append(changes, told...)
-	}
-	if len(changes) > 0 {
 		if err := broker.LockOwners(ctx, tx, changes...); err != nil {
 			return nil, fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
 		}

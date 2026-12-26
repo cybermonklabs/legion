@@ -267,9 +267,7 @@ func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, readable R
 			join readable_projects p on p.key = i.project_key
 			where l.kind = 'blocked_by'
 		), unmet_candidates(key) as (
-			select unnest(issue_unmet_blockers((select jsonb_object_agg(t.key, `+
-		store.IssueBlockerFact("t", "t_delivery", "null::text")+`)
-				from issues t`+store.IssueBlockerDeliveryJoin("t")+` where t.key = any($3))))
+			select unnest(issue_unmet_blockers((select jsonb_object_agg(t.key, t.status) from issues t where t.key = any($3))))
 		), closure(key) as (
 			select issue_key from unfinished_links where target_key in (select key from unmet_candidates)
 			union
@@ -308,10 +306,9 @@ var rankInputs = `
 		where i.key = any($3::text[])
 	),
 	blockers as (
-		select l.issue_key, issue_unmet_blockers(jsonb_object_agg(l.target_key, ` +
-	store.IssueBlockerFact("t", "t_delivery", "l.issue_key") + `)) as unmet
+		select l.issue_key, issue_unmet_blockers(jsonb_object_agg(l.target_key, t.status)) as unmet
 		from subjects s join issue_links l on l.issue_key = s.key and l.kind = 'blocked_by'
-		join issues t on t.key = l.target_key` + store.IssueBlockerDeliveryJoin("t") + `
+		join issues t on t.key = l.target_key
 		group by l.issue_key
 	),
 	prerequisites as (

@@ -116,10 +116,6 @@ var priorityListShapes = map[bool]map[string]relationShape{
 		"priority_nodes":                {full: 2},
 		"projects":                      {full: 1},
 		"delivery_rank_issue_revisions": {probes: 1},
-		"pull_request_heads":            {links: 1},
-		"merge_window_repositories":     {links: 1},
-		"workflow_task_slots":           {links: 1},
-		"events":                        {links: 1},
 	},
 	true: {
 		"issues":                        {probes: 2},
@@ -131,10 +127,6 @@ var priorityListShapes = map[bool]map[string]relationShape{
 		"priority_nodes":                {full: 3, probes: 1},
 		"projects":                      {probes: 1},
 		"delivery_rank_issue_revisions": {probes: 1},
-		"pull_request_heads":            {links: 1},
-		"merge_window_repositories":     {links: 1},
-		"workflow_task_slots":           {links: 1},
-		"events":                        {links: 1},
 	},
 }
 
