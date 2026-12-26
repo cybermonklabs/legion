@@ -91,6 +91,7 @@ go_test(
         "lead_live_test.go",
         "longstop11_replay_helpers_live_test.go",
         "longstop11_replay_live_test.go",
+        "longstop11_reset_diagnostic_live_test.go",
         "mailbox_reads_live_test.go",
         "marker_capacity_live_test.go",
         "marks_live_test.go",
