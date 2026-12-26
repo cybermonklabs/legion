@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// A round's reasons are read by kind and logged by kind: Breaks is whether any reason is of a kind
-// that breaks, Kinds names each reason's kind in order, once, and String is the phrases as a
-// round's terms record them: each reason of a kind that breaks first, starting with BreakingDrift,
-// then each reason of a kind that drains, carrying no mark (RoundReasons), so the terms open on the
-// mark exactly where a reason breaks (Breaks).
 func TestDriftReasonsAreReadByKind(t *testing.T) {
 	draining := DriftReasons{{Kind: DriftImage, Text: "image a, now b"}, {Kind: DriftLeakCheck, Text: "leak check x, now y"}}
 	if draining.Breaks() {
@@ -37,10 +32,6 @@ func TestDriftReasonsAreReadByKind(t *testing.T) {
 	}
 }
 
-// One phrase is one reason: Union adds each reason whose phrase the reasons do not hold yet, in
-// order, and a phrase held under a kind that drains takes the kind that breaks where a later read
-// gives it one, since the pod breaks for the role that read gave it (the exchange identity read
-// for two roles, one of whose launches is refused). A phrase held under a kind that breaks keeps it.
 func TestDriftReasonsUnionKeepsOnePhraseOnce(t *testing.T) {
 	const exchange = "agent-secrets-exchange (unset), now audience=a expiry=3600s path=token"
 	served := DriftReason{Kind: DriftExchangeIdentityServed, Text: exchange}

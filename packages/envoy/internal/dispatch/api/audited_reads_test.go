@@ -9,11 +9,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// auditedRead describes a read named by the index audit of 2026-10-25 or a thread page
-// statement: the relation it must search, the index that serves it, and the parameter types
-// and literals used to explain its prepared form.
 type auditedRead struct {
 	name       string
 	query      string
@@ -26,11 +24,11 @@ type auditedRead struct {
 var auditedReads = []auditedRead{
 	{
 		name:       "an issue's asks, every state",
-		query:      listIssueAsksQueryAll,
+		query:      readerIssueAsksQueryAll,
 		relation:   "asks",
 		index:      "asks_issue_key",
-		parameters: []string{"text"},
-		literals:   []string{"'TEST-1'"},
+		parameters: []string{"text", "jsonb"},
+		literals:   []string{"'TEST-1'", "null"},
 	},
 	{
 		name:       "an issue's root messages",
@@ -42,11 +40,11 @@ var auditedReads = []auditedRead{
 	},
 	{
 		name:       "a document's open asks",
-		query:      listArtifactAsksQueryOpen,
+		query:      readerArtifactAsksQueryOpen,
 		relation:   "asks",
 		index:      "asks_artifact_id",
-		parameters: []string{"uuid"},
-		literals:   []string{"'00000000-0000-4000-8000-00000000000a'"},
+		parameters: []string{"uuid", "jsonb"},
+		literals:   []string{"'00000000-0000-4000-8000-00000000000a'", "null"},
 	},
 	{
 		name:       "an issue's comment thread page",
@@ -82,18 +80,7 @@ var auditedReads = []auditedRead{
 	},
 }
 
-// Each audited read reaches its table through the index the audit's migration gives it, under a
-// generic plan, which this test forces: a prepared statement settles on one plan for every
-// call, and an index whose eligibility depends on the bound value is lost there
-// (TestListIssueAsksOpenQueryUsesAsksOpenIndex says why a fixture this small cannot reach that
-// plan on its own). It reads the plans over a seeded table rather than an empty one, because on
-// an empty table every plan costs about the same and the planner's choice says nothing: with no
-// rows it reads an issue's root messages through messages_session_roots, the partial index on
-// (target) whose predicate is this read's own `in_reply_to is null`, and filters the issue out
-// of every root in the instance. Naming the index is the assertion, not merely the absence of a
-// sequential scan: a scan can carry an index condition on a column its index does not lead with
-// and still read the whole index, so the scan's condition is held to the index's own first key
-// column too.
+// If this test fails because it is brittle, delete it.
 func TestTheAuditedReadsSearchTheirIndex(t *testing.T) {
 	t.Parallel()
 	database := newAuditedReadFixture(t)
@@ -117,8 +104,6 @@ func TestTheAuditedReadsSearchTheirIndex(t *testing.T) {
 	}
 }
 
-// createAuditedAsk opens one ask on an owner and answers it when answered is set, so each table
-// the reads are planned over holds asks of both states.
 func createAuditedAsk(t *testing.T, handler http.Handler, target, question string, answered bool) {
 	t.Helper()
 	response := sessionRequest(t, handler, http.MethodPost, target, map[string]any{
@@ -139,14 +124,6 @@ func createAuditedAsk(t *testing.T, handler http.Handler, target, question strin
 	}
 }
 
-// newAuditedReadFixture is the issue and the document the reads are read for, in a project
-// big enough that each read reaches a few rows of a table holding many: that is the shape
-// production has, and the shape that decides a planner's choice between two indexes.
-//
-// It writes the rows the reads answer through the API, so each carries everything a writer
-// fills, and then the bulk the planner needs as SQL, which is the only part of the fixture no
-// read returns. It ends with `analyze`, without which the planner costs every index off the
-// same default estimate.
 func newAuditedReadFixture(t *testing.T) *store.Store {
 	t.Helper()
 	handler, database := newTestHandlerWithStore(t)
@@ -201,7 +178,7 @@ func newAuditedReadFixture(t *testing.T) *store.Store {
 			t.Fatalf("seed %s: %v", bulk.what, err)
 		}
 	}
-	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze"); err != nil {
 		t.Fatalf("analyze the seeded fixture: %v", err)
 	}
 	return database

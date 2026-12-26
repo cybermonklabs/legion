@@ -32,7 +32,6 @@ func init() {
 		standIns: []standIn{{contract: deliveryRankContract, state: withBelowFirstWaitingCount, issue: withLegacyRootRank}},
 		enumeratedFields: []EnumeratedField{{
 			Answer: AnswerState, KeyPath: "admission.rank.setting",
-			// Both values arrive with the whole object, which the band strips for older callers.
 			Values: valuesFrom(deliveryRankContract, string(record.PriorityFirst), string(record.BoardRankAlone)),
 		}},
 	})

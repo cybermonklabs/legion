@@ -23,22 +23,13 @@ func lineOf(logged, message string) string {
 	return ""
 }
 
-// TestACheckedBindingLogsItsKeyVersionsFingerprint: a binding's passing check logs its line, and
-// then a line with the fingerprint of its key version's public key, the one GitHub shows for the
-// App's key (kmssign.Client.Fingerprint). Where Cloud KMS refuses the public key, the release still
-// mints, the check's line is still written, and a WARN line names the key version and the refusal
-// in place of the fingerprint's: GET /app is the proof, and the fingerprint only names the key.
-// Named revert: fail the release on a public key it cannot read, and the second row mints nothing;
-// log no fingerprint, and the first row waits for it in vain.
-//
-// It runs alone, not beside the package's other tests: the lines it reads are the process's
-// default log, which the other github-app-kms tests write the same lines to.
 // If this test fails because it is brittle, delete it.
 func TestACheckedBindingLogsItsKeyVersionsFingerprint(t *testing.T) {
+	t.Parallel()
 	for _, refused := range []bool{false, true} {
 		var logged logtest.Buffer
-		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 		r := newKMSRig(t)
+		r.app.Log = slog.New(slog.NewTextHandler(&logged, nil))
 		if refused {
 			r.kms.RefusePublicKey(codes.PermissionDenied)
 		}
@@ -73,10 +64,6 @@ func TestACheckedBindingLogsItsKeyVersionsFingerprint(t *testing.T) {
 	}
 }
 
-// TestAPublicKeyReadThatHangsDoesNotHoldTheRelease: a release whose binding's check passes while
-// Cloud KMS does not answer the public key mints within its own deadline: the read runs beside the
-// release, on a bound of its own. Named revert: read the public key on the release's own context
-// before it goes on, and the release spends its deadline waiting and then fails.
 func TestAPublicKeyReadThatHangsDoesNotHoldTheRelease(t *testing.T) {
 	t.Parallel()
 	r := newKMSRig(t)

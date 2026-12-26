@@ -310,11 +310,6 @@ func writerRepo(t *testing.T, times ...string) (string, []string) {
 	return dir, commits
 }
 
-// The live reading reads the day's journal, walks main's first-parent history down to its first
-// commit that landed before the day and before each row's write, whatever the committer dates on
-// the way, compares a tip that is not GitHub's main with it, reads every page of each listing,
-// reads the ruleset last, and records what it read, so that the replay of its record gives the
-// same verdict.
 func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 	dir, commits := writerRepo(t, "2026-12-07T10:00:00Z", "2026-12-08T22:00:00Z", "2026-12-08T23:30:00Z", "2026-12-09T01:00:05Z", "2026-12-10T00:30:00Z")
 	older, boundary, queued, merge, tip := commits[0], commits[1], commits[2], commits[3], commits[4]
@@ -466,7 +461,8 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 				case path == "/repos/acme/widgets/commits/"+head10+"/check-runs":
 					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{}})
 				case path == "/repos/acme/widgets/rulesets/12331919":
-					_ = json.NewEncoder(w).Encode(map[string]any{"id": 12331919, "bypass_actors": []any{}, "rules": []any{map[string]any{"type": "required_linear_history"}}})
+					admin := map[string]any{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": 12331919, "bypass_actors": []any{admin}, "rules": []any{map[string]any{"type": "required_linear_history"}}})
 				default:
 					t.Errorf("unexpected read %s", r.URL)
 					http.NotFound(w, r)
@@ -547,7 +543,6 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 	}
 }
 
-// A ref the checkout does not hold, or a ref that git would read as an option, is never a pass.
 func TestWriterLiveMainRefIsReadOrRefused(t *testing.T) {
 	dir, _ := writerRepo(t, "2026-12-08T23:00:00Z")
 	t.Setenv("BUILD_WORKSPACE_DIRECTORY", dir)
@@ -571,8 +566,6 @@ func TestWriterLiveMainRefIsReadOrRefused(t *testing.T) {
 	}
 }
 
-// git log prints the oldest commit of a shallow clone with no parent, as if it were the
-// repository's root, so a walk that ends there has not reached the day's start.
 func TestWriterLiveShallowHistoryIsUnknown(t *testing.T) {
 	dir, commits := writerRepo(t, "2026-12-08T23:00:00Z", "2026-12-09T01:00:05Z", "2026-12-10T00:30:00Z")
 	clone := filepath.Join(t.TempDir(), "clone")
@@ -694,9 +687,6 @@ func TestStagingLiveDefaultSHAUsesDispatchAssociation(t *testing.T) {
 	}
 }
 
-// TestStagingLiveSlowArtifactOutlastsTheRequestTimeout serves a leg archive more slowly than the
-// request timeout allows, as a large archive on a slow link comes: half, a pause longer than the
-// timeout, then the rest. The test lowers the timeout so the pause takes seconds, not minutes.
 func TestStagingLiveSlowArtifactOutlastsTheRequestTimeout(t *testing.T) {
 	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 	archive := httptest.NewRecorder()

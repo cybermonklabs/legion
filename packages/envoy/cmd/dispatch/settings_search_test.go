@@ -19,10 +19,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_SEARCH_HEDGE_AFTER": func(t *testing.T) {
-		// A positive Go duration below the bound on a search statement, whitespace at either
-		// end ignored, handed to the router, which passes it to the API's dependencies
-		// (routes.BuildAppContext). Unset or empty, it is 0, no hedge. Any other value refuses
-		// the boot, naming the variable and the value.
 		for value, want := range map[string]time.Duration{"": 0, " ": 0, "9s": 9 * time.Second, " 9s ": 9 * time.Second, "14.999s": 14999 * time.Millisecond, "1ms": time.Millisecond} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_HEDGE_AFTER": value})
 			if boot.SearchHedgeAfter != want {
@@ -35,6 +31,20 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, value := range []string{"0", "0s", "-9s", "15s", "1m", "9", "nine seconds"} {
 			refusedWith(t, map[string]string{"DISPATCH_SEARCH_HEDGE_AFTER": value},
 				`DISPATCH_SEARCH_HEDGE_AFTER="`+value+`" (expected a positive Go duration below 15s`)
+		}
+	},
+	"DISPATCH_SEARCH_ADDED_ISSUES": func(t *testing.T) {
+		for value, on := range map[string]bool{"": false, "off": false, "on": true} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_ADDED_ISSUES": value})
+			if boot.SearchAddedIssues != on {
+				t.Errorf("DISPATCH_SEARCH_ADDED_ISSUES=%q: SearchAddedIssues = %v, want %v", value, boot.SearchAddedIssues, on)
+			}
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.SearchAddedIssues != on {
+				t.Errorf("DISPATCH_SEARCH_ADDED_ISSUES=%q: the router is handed SearchAddedIssues = %v, want %v", value, options.SearchAddedIssues, on)
+			}
+		}
+		for _, value := range []string{"ON", "On", " on", "1", "true", "yes"} {
+			refusedWith(t, map[string]string{"DISPATCH_SEARCH_ADDED_ISSUES": value}, `DISPATCH_SEARCH_ADDED_ISSUES="`+value+`" (expected on or off)`)
 		}
 	},
 })

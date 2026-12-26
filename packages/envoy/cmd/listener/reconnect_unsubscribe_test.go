@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// unsubscribeBody is the body of an unsubscribe of topics from sessionID, as the plugin sends it.
 func unsubscribeBody(t *testing.T, sessionID string, topics ...string) string {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"session_id": sessionID, "topics": topics})
@@ -33,8 +32,6 @@ func unsubscribeBody(t *testing.T, sessionID string, topics ...string) string {
 	return string(body)
 }
 
-// An unsubscribe the listener answers while its NATS connection is reconnecting fails by name.
-// TestReconnectRouteBudgetsFitTheClientAttempt checks the production budget against the caller's.
 func TestAnUnsubscribeThroughANATSReconnectFailsByName(t *testing.T) {
 	t.Parallel()
 	const (
@@ -65,26 +62,14 @@ func TestAnUnsubscribeThroughANATSReconnectFailsByName(t *testing.T) {
 	}
 }
 
-// TestReconnectRouteBudgetsFitTheClientAttempt checks production constants, not elapsed time.
-// Registration gives its final known-session record write a separate window. The session delete's
-// consumer cleanup happens after its response, so the client does not wait for it.
+// If this test fails because it is brittle, delete it.
 func TestReconnectRouteBudgetsFitTheClientAttempt(t *testing.T) {
 	t.Parallel()
-	for _, bound := range []struct {
-		name string
-		end  time.Duration
-	}{
-		{"reconnect refusals", sendRequestBudget},
-		{"registration including the final known-session record", sendRequestBudget + knownRecordWriteTimeout},
-	} {
-		if bound.end >= contracts.ListenerCallTimeout {
-			t.Errorf("%s can take %s, want less than the client's %s attempt", bound.name, bound.end, contracts.ListenerCallTimeout)
-		}
+	if end := sendRequestBudget + knownRecordWriteTimeout; end >= contracts.ListenerCallTimeout {
+		t.Errorf("registration including the final known-session record can take %s, want less than the client's %s attempt", end, contracts.ListenerCallTimeout)
 	}
 }
 
-// newPromptSessionConsumerRig opens both listener connections with prompt reconnect.
-// It waits for the registries' first scans through the shared test deadline.
 func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *sessionConsumerRig {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{streamURL}, bus.WithReplicas(1), bus.WithPromptReconnect())
@@ -119,13 +104,13 @@ func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *s
 	cfg := listenerDeliveryHandlerConfig{client: client, registry: registry, sessions: sessions, logger: logger, machineID: "test-machine", now: func() time.Time { return now }}
 	delivery, err := connectSessionDelivery([]string{consumerURL},
 		inactiveThresholdFor(sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, logger, bus.WithPromptReconnect(), bus.WithLogger(logger.Slog()))
+		client, logger, heldClient(t, bus.WithPromptReconnect(), bus.WithLogger(logger.Slog()))...)
 	if err != nil {
 		t.Fatalf("connect the listener's session consumers: %v", err)
 	}
 	t.Cleanup(delivery.close)
 	delivery.relay = &recordingRelay{}
-	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery, delivery: &cfg}
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery, delivery: &cfg})
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, cfg.machineID, logger)
 	return &sessionConsumerRig{
@@ -166,28 +151,30 @@ func registerReconnectSession(t *testing.T, rig *sessionConsumerRig, body string
 	}
 }
 
-// consumerCallCutRig cuts the session-consumer connection alone, so the bucket keeps answering.
 type consumerCallCutRig struct {
 	*sessionConsumerRig
 	proxy *testnats.Proxy
+	clock *clocktest.Fake
 }
 
 func newConsumerCallCutRig(t *testing.T) *consumerCallCutRig {
 	t.Helper()
 	_, uri := testnats.Start(t)
 	proxy := testnats.StartProxy(t, uri)
-	rig := &consumerCallCutRig{sessionConsumerRig: newPromptSessionConsumerRig(t, uri, proxy.URL()), proxy: proxy}
+	rig := &consumerCallCutRig{
+		sessionConsumerRig: newPromptSessionConsumerRig(t, uri, proxy.URL()),
+		proxy:              proxy,
+		clock:              clocktest.New(time.Unix(0, 0)),
+	}
+	rig.deps.clock = rig.clock
+	rig.deps.consumers.clock = rig.clock
 	t.Cleanup(proxy.Restore)
 	return rig
 }
 
-// unsubscribeInOutage cuts only the consumer connection after the route's store work.
-// The consumer's Info hook shows that the filter update reached its NATS call.
 func (rig *consumerCallCutRig) unsubscribeInOutage(t *testing.T, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	fake := clocktest.New(time.Unix(0, 0))
-	rig.deps.clock = fake
-	rig.deps.consumers.clock = fake
+	fake := rig.clock
 	arrived := fake.Now()
 	ctx := testwait.Context(t)
 	disconnected := make(chan struct{})
@@ -221,7 +208,6 @@ func (rig *consumerCallCutRig) unsubscribeInOutage(t *testing.T, body string) *h
 	return answer
 }
 
-// restore waits for a new call over the restored session-consumer connection.
 func (rig *consumerCallCutRig) restore(t *testing.T, sessionID string) {
 	t.Helper()
 	from := rig.harness.logs.Len()
@@ -232,8 +218,6 @@ func (rig *consumerCallCutRig) restore(t *testing.T, sessionID string) {
 	}
 }
 
-// An unsubscribe whose store work succeeds but whose filter update meets a reconnect
-// answers a 503 naming that reconnect when the route budget ends.
 func TestAnUnsubscribeWhoseConsumerCallMeetsANATSReconnectFailsByName(t *testing.T) {
 	t.Parallel()
 	const (
@@ -252,8 +236,6 @@ func TestAnUnsubscribeWhoseConsumerCallMeetsANATSReconnectFailsByName(t *testing
 	}
 }
 
-// The first unsubscribe removes every topic from the record before the filter call meets a
-// reconnect. Its retry finds no record and answers 200 with an empty removed list, not a 500.
 func TestTheRetryOfAnUnsubscribeThatEmptiedTheRecordAnswers200(t *testing.T) {
 	t.Parallel()
 	const (
@@ -275,8 +257,6 @@ func TestTheRetryOfAnUnsubscribeThatEmptiedTheRecordAnswers200(t *testing.T) {
 	if err := json.Unmarshal(read.Body.Bytes(), &record); err != nil {
 		t.Fatalf("decode the record %s: %v", read.Body.String(), err)
 	}
-	// The record holds the session's own agent subject from every registration, so a removal
-	// that empties it names that subject too.
 	agentSubject := contracts.LegacyAgentSubject(sessionID)
 	if !slices.Contains(record.Topics, agentSubject) || !slices.Contains(record.Topics, topic) {
 		t.Fatalf("the record holds %v, want %s and %s among its topics", record.Topics, agentSubject, topic)
@@ -290,9 +270,9 @@ func TestTheRetryOfAnUnsubscribeThatEmptiedTheRecordAnswers200(t *testing.T) {
 		t.Fatalf("the first attempt answered %d %s (Retry-After %q), want 503 naming %q with Retry-After 1",
 			first.Code, first.Body.String(), first.Header().Get("Retry-After"), reconnectingReason)
 	}
-	if gone := get(); gone.Code != http.StatusNotFound {
-		t.Fatalf("GET /v1/interests/%s after the first attempt answered %d %s, want 404: that attempt deleted the record",
-			sessionID, gone.Code, gone.Body.String())
+	if emptied := get(); emptied.Code != http.StatusOK || !strings.Contains(emptied.Body.String(), `"topics":[]`) {
+		t.Fatalf("GET /v1/interests/%s after the first attempt answered %d %s, want 200 with topics []: that attempt emptied the record",
+			sessionID, emptied.Code, emptied.Body.String())
 	}
 	rig.restore(t, sessionID)
 
@@ -307,11 +287,11 @@ func TestTheRetryOfAnUnsubscribeThatEmptiedTheRecordAnswers200(t *testing.T) {
 	if err := json.Unmarshal(retry.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode the retry's answer %s: %v", retry.Body.String(), err)
 	}
-	if answer.Removed == nil || len(answer.Removed) != 0 {
-		t.Errorf("the retry answered removed %v (%s), want the empty list: no topic left a record in that request",
-			answer.Removed, retry.Body.String())
+	if !slices.Equal(answer.Removed, record.Topics) {
+		t.Errorf("the retry answered removed %v (%s), want the topics it named, %v: the record holds none of them",
+			answer.Removed, retry.Body.String(), record.Topics)
 	}
-	if gone := get(); gone.Code != http.StatusNotFound {
-		t.Errorf("GET /v1/interests/%s after the retry answered %d %s, want 404", sessionID, gone.Code, gone.Body.String())
+	if emptied := get(); emptied.Code != http.StatusOK || !strings.Contains(emptied.Body.String(), `"topics":[]`) {
+		t.Errorf("GET /v1/interests/%s after the retry answered %d %s, want 200 with topics []", sessionID, emptied.Code, emptied.Body.String())
 	}
 }

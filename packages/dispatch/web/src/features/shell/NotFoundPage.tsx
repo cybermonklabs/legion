@@ -8,8 +8,6 @@ import {
 } from "../../theme/shell-classes";
 import { useDocumentTitle } from "./useDocumentTitle";
 
-/** Shared not-found view: an unrecognized top-level route, an unrecognized issue sub-route, and
- *  an issue item whose id names nothing, which passes its own `title` and `detail`. */
 export function NotFoundPage({
   backTo = "/",
   backLabel = "Back to inbox",

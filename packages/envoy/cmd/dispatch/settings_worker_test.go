@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -182,8 +182,6 @@ func TestS7PrivateWorkerSettings(t *testing.T) {
 	}
 	transport := cfg.Model.Endpoint.Transport.(*http.Transport)
 	t.Cleanup(transport.CloseIdleConnections)
-	// Trust the local fixture cert in place of the worker's system roots.
-	// Leave the server name to the production transport and the request URL.
 	roots := x509.NewCertPool()
 	roots.AddCert(gateway.Certificate())
 	if transport.TLSClientConfig == nil {
@@ -219,8 +217,6 @@ func TestS7PrivateWorkerSettings(t *testing.T) {
 func TestS7PrivateWorkerRejectsPlaintextGateway(t *testing.T) {
 	values := privateWorkerEnv()
 	values[workerChatEndpoint] = "http://example.com"
-	// runAgent resolves these settings before handing either client to the
-	// worker loop. A successful resolution would permit plaintext chat.
 	_, _, err := resolvePrivateWorker(envGetter(values))
 	workerSettingError(t, err, workerChatEndpoint)
 }
@@ -245,8 +241,6 @@ func TestS7PublicWorkerAliasAbsent(t *testing.T) {
 		return serve(handler, req).Code
 	}
 
-	// Inject a mounted but auth-gated alias behind the same production
-	// root handler: its 401 must not count as absence.
 	injected := http.NewServeMux()
 	injected.HandleFunc("POST "+path, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)

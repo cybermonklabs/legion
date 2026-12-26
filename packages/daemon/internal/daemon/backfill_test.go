@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// listingDispatch lists summaries for the project.
 type listingDispatch struct {
 	outboxDispatch
 	summaries []dispatch.IssueSummary
@@ -30,11 +29,6 @@ func (d *listingDispatch) ListChildren(_ context.Context, parent string) ([]disp
 	return childrenIn(d.summaries, parent), nil
 }
 
-// A record written before the record carried the issue's repository is filled at boot from the
-// repository Dispatch resolves the issue to and that repository's default branch, GitHub read once
-// per repository. A record Dispatch resolves to none is left as it is, and the issue and the cause
-// are logged, while every other record is filled: one record's repository never stops the boot,
-// and the backfill answers that a record is left, for the refresher to try it again.
 func TestTheBootFillsRecordsWithNoRepository(t *testing.T) {
 	t.Parallel()
 	seed := func(t *testing.T) *workflowRuntime {

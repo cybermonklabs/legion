@@ -17,6 +17,9 @@ create takes you, and an agent's `dispatch project --default-assignee <email>` n
 it is for.
 A key that is already taken is refused, whoever asks.
 
+A limited member can work in a project they can see but cannot change its settings, even
+through a personal agent token.
+
 A project page has up to three tabs:
 
 - **Issues**: the project's issues, as a List or a Board.
@@ -55,6 +58,28 @@ Triage → Icebox → Backlog → Todo → In progress → Testing → Needs rev
 
 An open issue's **Status** menu offers every status except Done. **Close issue** is the way into
 Done, and a closed issue offers **Reopen**, which puts it back in Backlog.
+
+If an issue has a merged pull request, Dispatch closes it only when every check in its Verification
+document passes, including checks that run after the merge. Dispatch reads each check at the same
+head as `dispatch results --issue <KEY>`. An issue with no merged pull request or no Verification
+document closes as before.
+
+A refused close leaves the issue open, including on a dry run. `409 ISSUE_CHECKS_NOT_PASSING` lists
+the first ten checks that do not pass and the number of any others. If every non-passing check
+is one Dispatch could not read, it returns `503 ISSUE_CHECKS_UNREADABLE` with the same list and
+asks you to retry. Both refusals give the results command, which shows every check. Close the
+issue when all checks pass, or edit the Verification document to remove a check that no longer
+applies.
+
+Dispatch checks every issue in a close that includes children before changing any status.
+If saving pending document edits changes a check, Dispatch checks it again. Those versions
+stay saved even if the recheck refuses the close. Retry `503 ISSUE_CHECKS_CHANGED`, which
+means the inputs changed while Dispatch read them. If a close would also change the set of
+pull requests it checks, save the links, repository, or parent separately, then close the issue.
+
+A status-change dry run to Done accepts proposed `external_links`, `repo`, and `parent` values.
+Dispatch uses them to check the basis for the close without saving them or anything it discovers.
+Those fields are valid only on a status-change request to Done with `dry_run: true`.
 
 A closed issue still takes comments and messages, from people and agents: a comment, a reply, a
 reply on an ask, a comment on a quote of one of its documents, and a message to an agent all post,
@@ -181,8 +206,12 @@ The Board has a column per status. Drag a card to reorder it or to change its st
 
 Dropping a card in Done closes the issue. Moving it out of Done reopens it.
 
-Icebox and Done start as narrow folded columns. They still take drops. **Show Icebox and Done**
-opens them in full, and Dispatch remembers that choice.
+Icebox and Done start folded, with their issue counts visible. They still take drops.
+**Show Icebox and Done** opens their cards, and Dispatch remembers that choice.
+
+The Board loads the first 50 cards of every open column at once, whether or not the column is in
+view. Scroll to the end of a column or use **Load more** to see its next cards. When priority
+lanes are shown, each cell loads its own cards. A folded column loads only its count.
 
 A card with an open child stays in place while Dispatch checks a drop into Done. When an open
 issue blocks the close, the Board asks the same question as the issue page (see
@@ -251,8 +280,12 @@ A move or a clear that makes no issue P0 needs no scope. A move to no parent nev
 An ask waits on its explicitly named recipient, if it has one. Otherwise it waits on the issue's
 assignee, or on the project's default assignee while nobody holds the issue. Every project names a
 default, so every ask reaches somebody.
-Change the issue's assignee from its header. The choices are **Unassigned** and every login allowed
-to sign in. An issue created without an assignee takes the person its token acts for, else its
+Change the issue's assignee from its header. A full member can pick **Unassigned** or someone
+who has signed in. For a limited member, the API accepts themselves, the project owner, or
+someone who wrote, acted, or was named on an item the member can read in that project.
+The web picker does not list people for limited members. An invitation alone does not make
+someone assignable.
+An issue created without an assignee takes the person its token acts for, else its
 parent's assignee in the same project, else its project's default. An API create with
 `unassigned: true` leaves the issue unassigned. A person moves a project's default in
 **Settings → Projects**.
@@ -355,8 +388,19 @@ is down, and again at once when Dispatch is reachable again; while Dispatch keep
 change with an error, or the change keeps failing on its way while the rest of Dispatch answers,
 the tries spread out, up to 30 seconds apart; when Dispatch answers that it is too busy and says
 how long to leave it, the page waits exactly that, for a change and for what the page reads alike.
-A change Dispatch is slow to finish is waited
-for and made once, and an upload still going up is never cut off, however long a slow link takes.
+A change Dispatch is slow to finish is waited for and made once. A try that gets no answer and
+shows no progress for 15 seconds is given up and made again under the same name. For an upload,
+progress is the browser sending more of the file, or Dispatch saying it has received more of it:
+the browser counts a piece as sent once your computer holds it ready to go, megabytes ahead of a
+slow link, so Dispatch's count is what keeps a slow upload going. While an upload shows no other
+progress, the page asks Dispatch for that count every 3.75 seconds, and each time the count has
+grown, the 15 seconds start again from the moment the page asked the time before. So an upload is
+not given up while Dispatch receives more of it at least every 7.5 seconds, and one that stops
+reaching Dispatch is given up within 15 seconds of the last of it Dispatch received. Each Dispatch
+process keeps that count for the uploads it receives itself, so where more than one Dispatch
+process serves the page, a slow upload can still be given up and tried again while it is going
+up. An upload through the `dispatch` command is kept going by Dispatch's count the same way, on a
+bound of 20 seconds, and must still finish within the command's 60-second limit on every call.
 
 A corner of the screen accounts for the ones still out: **Saving 2 changes…**, and once one has
 gone 30 seconds unconfirmed, **Dispatch has not confirmed 2 changes — still trying**, with **Stop
@@ -422,11 +466,16 @@ stop working at once.
   where the check names branches or the issue has other pull requests (a check that names a
   repository in `ci_repo` gives this reason only where the issue has a pull request in that
   repository, and one of the others where it has none); Dispatch could not read the repository; a
-  read Dispatch made did not answer; or, for an after-merge check, Dispatch holds no merge of the
-  issue's work yet. Each result carries the whole commit, the reading its role recorded, whether
-  that commit is one of the compared commits, and whether the check's words moved after the result
-  was recorded. Adding, changing or removing only the check's `branches` does not move its words.
+  read Dispatch made did not answer; or, for an after-merge check, the issue's work has not
+  reached a repository's default branch through a merge. After-merge checks use the newest such
+  merge in each repository. A newer merge into a side branch does not change the comparison until
+  a pull request lands that work on the default branch. Each result carries the whole commit, the
+  reading its role recorded, whether that commit is one of the compared commits, and whether the
+  check's words moved after the result was recorded. Adding, changing or removing only the check's
+  `branches` does not move its words.
   A retracted result shows as retracted with its reason, and counts as no evidence.
+  If the project requires approval and Verification has an approved version, the list uses the latest approved version. Checks in a later draft count only after approval.
+  These same answers decide whether an issue with merged work can [close](#statuses).
 
   The results routes and the check-state settler compare the check's words in the same way. If
   neither the result's digest nor its version matches and Dispatch has no record of the earlier
@@ -464,20 +513,11 @@ stop working at once.
     fixed.
 - **Plan** is the issue's plan document, the plan review's approval, and each plan task the
   document marks, with the requirements that task serves and the tasks it needs.
-- **Steps** lists each task of the issue: first the tasks of the issue's newest plan, in the plan's
-  order, then each other task that ran, in the order each first ran. Where the records of the
-  issue's newest run name an experiment, the tab shows `Experiment <experiment>: variant <variant>`
-  once above its tasks. A task of the plan shows the tasks it needs, or **Needs not recorded**
-  where the plan Dispatch holds does not record them. It shows each step the plan gives it, with
-  where that step stands: **not started**, **running**, **passed**, **failed**, **stopped**, or
-  Dispatch's own word for a state this page does not know. Under that, each task has one table of
-  its runs: each run of a step with its role, type, agent, model, attempt, start, end and result.
-  A task none of whose steps has run says so in place of the table, for example **No step of task
-  b has run yet.** A step that ran twice, after a review sent its task back, has a row for each
-  run, and the second reads attempt 2; a run that failed or stopped and sent its task back says
-  which step it returned to. A run that has not ended reads **running**, and a field Legion did
-  not record reads `—`. Legion's daemon writes these records, and the tab only reads them. An
-  issue with no plan and no run reads **No step of this issue has run in Legion.**
+  Open **Steps and runs** inside a task to see its planned steps, their current states, and one
+  table row for every run. The table shows the role, agent, model, attempt, start, end, and
+  result. A task with no runs says so. Open **Other task runs** to see records that do not match
+  a card in the current plan. A saved Steps address opens Plan at the task it names or at the
+  task of the newest run.
 - **Conversation** is the issue's conversations, one card each: every ask with its replies and
   its answer, every comment thread with its replies, every message thread with its replies. The
   conversation with the newest reply is at the top, so a thread rises when someone answers it,
@@ -487,16 +527,11 @@ stop working at once.
   closed. The filter opens on **All** every visit. A conversation holding something you have
   not read is marked **New**, and **Jump to latest** counts those and takes you to the top.
 - **Children** lists the issue's child issues, each with its status, how much of its own tree is
-  done, and its latest activity. Above the list, a map draws the issue's children and
-  grandchildren as cards in lanes, one lane for each child that has children of its own. An arrow
-  joins two cards wherever a blocked-by link joins any issues under them, and each card names the
-  cards it waits on and the cards that wait on it. Cards that wait on each other in a loop stand in
-  one column and name the loop. Below 1024 px the map is a list with no arrows. A tree of more than
-  200 cards in two levels, or more than 10,000 issues, draws a line that says so in the map's
-  place.
+  done, and its latest activity.
 - **Artifacts** lists the issue's documents and files, with a count. Pick a file, or drop one on the
   tab, add an optional summary, and choose **Upload**. Uploading a file with the same name adds a
-  new version.
+  new version. **References** and **Referenced by** show their totals when closed. Open either list
+  to see its first page, then choose **Show more references** for the next page.
 - **Activity** is the issue's whole history, one line each, newest first: every comment, ask and
   message as it was posted, and everything else that happened to the issue — status moves,
   claims, document versions, uploads, subscriptions, changes to child issues. It has **Load
@@ -514,9 +549,8 @@ stop working at once.
   instead of listing nothing. An issue nobody has worked reads **No one has worked this issue
   yet.**
 
-Press `t` and then `s`, `k`, `p`, `e`, `c`, `h`, `a`, `v`, `d`, or `o` to switch to Spec,
-Verification, Plan, Steps, Conversation, Children, Artifacts, Activity, Decisions, or
-Collaborators.
+Press `t` and then `s`, `k`, `p`, `c`, `h`, `a`, `v`, `d`, or `o` to switch to Spec,
+Verification, Plan, Conversation, Children, Artifacts, Activity, Decisions, or Collaborators.
 
 An issue with no Verification document, or no plan document, shows on that tab the
 `dispatch artifact` command that makes one.

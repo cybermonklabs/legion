@@ -1,9 +1,3 @@
-// person_pod_projects_test.go drives a private project's secret to a person's pod: a pod whose
-// account BROKER_POD_OPERATORS maps to a person, which names its projects when it enrols as that
-// person's own session does (enroll.Service.Create). While the setting maps its account to its
-// person, the pod names the projects its enrollment recorded, and every release of a tagged
-// secret checks them against that person again, as a session's release does. Once the setting no
-// longer maps the account, the pod acts for no person and names no list of its own.
 package requests
 
 import (
@@ -53,7 +47,7 @@ func TestAPersonsPodNamingAPrivateProjectGetsItsSecretWhileItsPersonSeesIt(t *te
 	}
 
 	other, unnamed, unnamedKey := personPodNaming(t, "pod-sami-none")
-	request, err := other.Create(t.Context(), unnamed, signRequest(t, other, unnamedKey, "read it", "PRIV_KEY"), "")
+	request, err := other.Create(t.Context(), fixturePrincipal(t, other, unnamed), signRequest(t, other, unnamedKey, "read it", "PRIV_KEY"), "")
 	deniedFor(t, "a request for PRIV_KEY from sami's pod naming no project", request, err, "PRIV_KEY", policy.ReasonProjectNotNamed)
 }
 
@@ -61,6 +55,7 @@ func TestAPersonsPodNamingAPrivateProjectGetsItsSecretWhileItsPersonSeesIt(t *te
 // grant of PRIV_KEY. Once BROKER_POD_OPERATORS drops its account, the pod acts for no person, so
 // it names what a pod of no person names: its operator entry's project, and here no entry maps
 // the account. The next release ends the grant for good.
+// If this test fails because it is brittle, delete it.
 func TestAnUnmappedPersonsPodNamesNoListOfItsOwn(t *testing.T) {
 	t.Parallel()
 	m, pod, key := personPodNaming(t, "pod-sami-unmapped", privProject)

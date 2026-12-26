@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// An anchor artifact_id that spells the spec's id in upper case, or inside braces, still casts to
-// the spec's uuid, so the ask node keeps the spec as its parent, as it did before the guard: only
-// an artifact_id that cannot cast falls through to the ask's block document.
 func TestAskNodeKeepsTheDocumentAnUpperCaseOrBracedAnchorNames(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -29,7 +26,8 @@ func TestAskNodeKeepsTheDocumentAnUpperCaseOrBracedAnchorNames(t *testing.T) {
 		"upper case": insertAnchoredReferenceAsk(t, tx, "00000000-0000-4000-8000-0000000000b1", "CORE-1", strings.ToUpper(specID), &blockID),
 		"braces":     insertAnchoredReferenceAsk(t, tx, "00000000-0000-4000-8000-0000000000b2", "CORE-1", "{"+specID+"}", &blockID),
 	}
-	wantParent := model.NodeParent{Kind: "artifact", ID: specID, Ref: "dispatch://" + specRefKey}
+	wantParent := model.NodeParent{Kind: "artifact", ID: specID, Ref: "dispatch://" + specRefKey,
+		NamedDocument: model.NamedDocument{QuestionDocument: model.TextScope{Named: true, Document: specID}}}
 	for spelling, askID := range spellings {
 		node, found, err := Node(ctx, tx, model.Actor{}, "ask", askID, false)
 		if err != nil || !found {

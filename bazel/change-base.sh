@@ -1,20 +1,46 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ "$#" -lt 4 ]; then
-  echo "usage: change-base.sh <checkout> <commit> <out> <path>..." >&2
-  exit 2
-fi
-checkout=$1 commit=$2 out=$3
-shift 3
-
+usage="usage: change-base.sh [--local-commit] [--list-blobs] [--name <pattern>]... <checkout> <commit> <out> <path>..."
 fail() {
   echo "change-base.sh: $*" >&2
   exit 1
 }
 
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
-export GIT_TERMINAL_PROMPT=0 LC_ALL=C
+patterns=()
+local_commit=false
+list_blobs=false
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --local-commit) local_commit=true; shift ;;
+    --list-blobs) list_blobs=true; shift ;;
+    --name)
+      if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ $2 == */* ]]; then
+        echo "change-base.sh: --name takes a pattern of a file's own name, which holds no /; $usage" >&2
+        exit 2
+      fi
+      patterns+=("$2")
+      shift 2
+      ;;
+    *) break ;;
+  esac
+done
+if [ "$#" -lt 4 ]; then
+  echo "$usage" >&2
+  exit 2
+fi
+checkout=$1 commit=$2 out=$3
+shift 3
+
+local_variables=$(git rev-parse --local-env-vars) ||
+  fail "could not list the variables local to a repository (git rev-parse --local-env-vars)"
+for variable in $local_variables; do
+  case $variable in
+    GIT_CONFIG_PARAMETERS | GIT_CONFIG_COUNT) ;;
+    *) unset "$variable" ;;
+  esac
+done
+export GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 LC_ALL=C
 
 for path in "$@"; do
   name=${path%/}
@@ -32,7 +58,10 @@ store=(git -C "$checkout")
 scratch=
 listing=
 trap '[ -z "$listing" ] || rm -f -- "$listing"; [ -z "$scratch" ] || rm -rf -- "$scratch"' EXIT
-if ! git -C "$checkout" cat-file -e "$commit^{commit}" 2> /dev/null; then
+if "$local_commit"; then
+  [[ $(GIT_NO_LAZY_FETCH=1 "${store[@]}" cat-file -t "$commit" 2> /dev/null) == commit ]] ||
+    fail "the checkout does not hold change base $commit as a commit; fetch it before staging the snapshot"
+elif ! "${store[@]}" cat-file -e "$commit^{commit}" 2> /dev/null; then
   origin=$(git -C "$checkout" remote get-url origin) ||
     fail "the checkout lacks $commit and names no origin to fetch it from"
   mkdir -p "$out"
@@ -51,6 +80,10 @@ write_file() {
   if [ "$3" != blob ] || { [ "$2" != 100644 ] && [ "$2" != 100755 ]; }; then
     fail "$commit holds $1 as a $3 of mode $2, not as a file"
   fi
+  if "$list_blobs"; then
+    printf '%s\t%s\0' "$4" "$1"
+    return
+  fi
   mkdir -p "$(dirname "$out/files/$1")"
   "${store[@]}" cat-file blob "$4" > "$out/files/$1" ||
     fail "could not read $1 ($4) at $commit"
@@ -67,6 +100,9 @@ for path in "$@"; do
     continue
   fi
   [ "$type" = tree ] || fail "$commit holds $name as a $type of mode $mode, not as a directory"
+  empty=$("${store[@]}" hash-object -t tree /dev/null) || fail "could not name the empty tree"
+  "${store[@]}" diff-tree -r --stat "$empty" "$commit:$name" > /dev/null ||
+    fail "could not fetch the files below $name at $commit"
   [ -n "$listing" ] || listing=$(mktemp)
   "${store[@]}" --literal-pathspecs ls-tree -r -z --full-tree "$commit" -- "$path" > "$listing" ||
     fail "could not list the files below $name at $commit"
@@ -75,3 +111,26 @@ for path in "$@"; do
     write_file "${line#*$'\t'}" "$mode" "$type" "$oid"
   done < "$listing"
 done
+
+if [ "${#patterns[@]}" -gt 0 ]; then
+  [ -n "$listing" ] || listing=$(mktemp)
+  "${store[@]}" ls-tree -r -z --full-tree "$commit" > "$listing" ||
+    fail "could not list the files of $commit"
+  named=()
+  while IFS= read -r -d '' line; do
+    file=${line#*$'\t'}
+    for pattern in "${patterns[@]}"; do
+      # shellcheck disable=SC2053 # the right side is a pattern, as --name says
+      [[ ${file##*/} == $pattern ]] || continue
+      read -r mode type _ <<< "${line%%$'\t'*}"
+      if [ "$type" != blob ] || { [ "$mode" != 100644 ] && [ "$mode" != 100755 ]; }; then
+        fail "$commit holds $file, whose name matches $pattern, as a $type of mode $mode, not as a file"
+      fi
+      named+=("$file")
+      break
+    done
+  done < "$listing"
+  mkdir -p "$out"
+  : > "$out/named"
+  [ "${#named[@]}" -eq 0 ] || printf '%s\0' "${named[@]}" > "$out/named"
+fi

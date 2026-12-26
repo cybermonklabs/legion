@@ -11,24 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// A link the release before this one adds during a roll reaches the store even when this build
-// writes the document's next version before any tick of this build reads the event of that
-// release's version, and the census reaches zero with no second backfill.
-//
-// The release before this one writes a version whose index pass inserts the new link's row naming
-// no node and states nothing in the store. This build then writes the next version of the same
-// document, keeping that link, with the edit route's own write (api's editArtifact): the edit and
-// the named version in one transaction, the version's artifact.version event, and what the
-// version's index pass stated appended under that event (api's commitArtifactVersionEvent). That
-// pass states the version and moves store_version to it, so this build's next tick, which reads
-// the event of the previous release's version, finds the document's store_version equal to its
-// version and marks nothing. A pass that named a link row the render keeps only on the drain of a
-// mark would therefore leave the row the previous release wrote naming no node, and the census
-// would refuse it until someone ran the backfill again, which nothing tells anyone to do. While
-// the previous release holds every period of the block-index lease, this build ticks not at all,
-// so the window is the whole roll. The tester drove the same sequence against
-// legion-envoy-v32.11.1 beside this build on one database (census: `difference at block_ref ...:
-// the row names no node`).
 func TestALinkThePreviousReleaseAddsBeforeThisBuildsNextVersionReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

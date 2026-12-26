@@ -17,9 +17,6 @@ interface Props {
 
 const refused = new ApiError(400, { code: "MARK_INPUT", error: "refused" });
 
-/** Mounts the hook against `send`, recording every value it sends and the key each went under;
- *  a mark's value is its key. Each mark goes out as the request it names (`api.send`), which
- *  `send` answers; unmounting the hook puts `api.send` back. */
 function renderMark(send: (value: string) => Promise<void>, initial: Props) {
   const sent: string[] = [];
   const keys: string[] = [];
@@ -43,8 +40,6 @@ function renderMark(send: (value: string) => Promise<void>, initial: Props) {
         onSuccess: () => {
           succeeded += 1;
         },
-        // A mark waiting its turn is kept as its request, and that request is what goes out once
-        // its turn comes (`Writes`).
         request,
         shouldSend: props.shouldSend,
         target: "read:test",
@@ -63,7 +58,6 @@ function renderMark(send: (value: string) => Promise<void>, initial: Props) {
   return { client, hook: { ...hook, unmount }, keys, sent, succeeded: () => succeeded };
 }
 
-/** Lets every promise the store chained run, in an `act` so React applies what they changed. */
 async function settle(): Promise<void> {
   await act(async () => {
     for (let turn = 0; turn < 30; turn += 1) await Promise.resolve();
@@ -97,8 +91,6 @@ test("sends once per key, and only while it should", async () => {
   }
 });
 
-// A read mark is a write of the one store, quiet: a failure short of Dispatch's verdict is tried
-// again under its key, with the value the mark was made with, and the reader is never shown it.
 test("a mark whose attempts fail short of a verdict is tried again under its key", async () => {
   await onFakeClock(async () => {
     let calls = 0;
@@ -126,8 +118,6 @@ test("a mark whose attempts fail short of a verdict is tried again under its key
   });
 });
 
-// A mark Dispatch refuses, while its key is the view's latest, forgets the key: the next wake
-// sends that key again rather than leaving it unsent. Nothing of the refusal is shown.
 test("a refused mark of the latest key is sent again at the next wake", async () => {
   let fail = true;
   const { client, hook, sent } = renderMark(
@@ -149,8 +139,6 @@ test("a refused mark of the latest key is sent again at the next wake", async ()
   }
 });
 
-// The marks of one view go out in order, so an older one never lands after a newer one. One a
-// newer key replaced forgets nothing when it is refused: the newer one stands for the view.
 test("a superseded mark goes first, and its refusal sends nothing again", async () => {
   const first = Promise.withResolvers<void>();
   const { hook, sent } = renderMark(

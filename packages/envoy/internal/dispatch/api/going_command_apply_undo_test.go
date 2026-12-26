@@ -76,8 +76,6 @@ func newCommandWitnessWithMembership(t *testing.T, db *store.Store, testHooks bo
 	return commandWitness{db: db, alice: alice, bob: bob, handler: mux, aliceCookie: aliceCookie, server: served}
 }
 
-// Use the deployment's header identity when a witness must reach review or the
-// worker even if the separate signed-cookie transaction checks are broken.
 func newHeaderCommandWitness(t *testing.T) commandWitness {
 	t.Helper()
 	return newHeaderCommandWitnessWithOptions(t, testServerOptions{})
@@ -183,7 +181,6 @@ func (w commandWitness) propose(t *testing.T, words string, changes ...agentwire
 	if err := json.Unmarshal(answer.Body, &plan); err != nil || len(plan.Rows) != len(changes) || len(plan.Run) != 0 {
 		t.Fatalf("Ask proposal must store all rows and release none for execution: %s, %v", answer.Body, err)
 	}
-	// A worker with a valid lease still cannot write an unapproved row.
 	_, err = client.Call(t.Context(), agentwire.CallRequest{Run: id, LeaseToken: request.LeaseToken,
 		Step: 2, Call: 1, Kind: agentwire.KindRoute, Tool: changes[0].Tool, Arguments: changes[0].Arguments,
 		Row: &agentwire.PlanRow{Plan: plan.Plan, Row: 0}})
@@ -346,7 +343,6 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		}
 		w.unchanged(t, before)
 
-		// Explicitly tick the move while unticking its create; the server must still omit the move.
 		res := w.review(t, path, plan,
 			commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true},
 			commandTick{Row: 2, Tick: true}, commandTick{Row: 3, Tick: true},
@@ -484,9 +480,6 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		review := w.review(t, path, plan, commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true})
 		requireCommandStatus(t, "approve the create and its dependent move via PUT /api/v2/going-runs/{id}/plan-review", review, http.StatusOK)
 
-		// Bob files the exact title after the review, while the approved work is still queued.
-		// The ordinary create route must refuse the duplicate; the move has a valid destination
-		// even without the create, so a missing dependency check would actually move the child.
 		bobCreated := dispatchRequest(t, w.bob, http.MethodPost, "/api/v2/issues", add, "")
 		requireCommandStatus(t, "Bob creates the competing issue", bobCreated, http.StatusCreated)
 		before := w.issues(t)

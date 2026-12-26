@@ -41,13 +41,7 @@ func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.A
 
 func (s *server) goingPlanReader(ctx context.Context, q queryer, person model.Actor) (*planBackend, error) {
 	credential := person.Credential
-	reader := person
-	if credential == personCredential {
-		// The acting mark records the command bar. The sign-in still grants the
-		// same project access as when its person reads in the browser.
-		reader.Act = nil
-	}
-	viewer, err := access.Resolve(ctx, q, reader)
+	viewer, err := access.Resolve(ctx, q, goingVisibilityActor(person))
 	if err != nil {
 		return nil, err
 	}
@@ -56,6 +50,13 @@ func (s *server) goingPlanReader(ctx context.Context, q queryer, person model.Ac
 	b.lookups = goingplan.Lookups{Person: goingplan.Holder{Kind: person.Kind, ID: person.ID}, SessionID: credential.Session,
 		Read: b.read, Document: b.documentIDs}
 	return b, nil
+}
+
+func goingVisibilityActor(actor model.Actor) model.Actor {
+	if actor.Credential == personCredential && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
+		actor.Act = nil
+	}
+	return actor
 }
 
 func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange, earlier []goingplan.Row) error {
@@ -147,8 +148,6 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 	return nil
 }
 
-// For priority checks, walk an already-verified new-issue dependency back to
-// its first existing parent or its own nonzero priority. There is no new key yet.
 func (b *planBackend) priorityParent(ctx context.Context, parent string, earlier []goingplan.Row) (string, error) {
 	for _, row := range earlier {
 		if parent != fmt.Sprintf("$%d", row.Number) {
@@ -328,9 +327,6 @@ func (b *planBackend) observeDocument(ctx context.Context, change agentwire.Plan
 	}{descriptor, summary, text.UnifiedDiff(before, after)})
 	return shown, nil
 }
-
-// Release a saved plan without using any current business state as a replacement
-// for the evidence the original proposal stored.
 func (b *planBackend) release(ctx context.Context, plan *goingplan.Plan) error {
 	for i := range plan.Rows {
 		if err := b.releaseRow(ctx, &plan.Rows[i]); err != nil {
@@ -458,9 +454,6 @@ func (b *planBackend) visibleIssues(ctx context.Context, keys []string) (map[str
 	return visible, rows.Err()
 }
 
-// Use the ordinary issue row projection, but gate the row in the SQL that reads it.
-// Assemble the same live projection from SQL fragments so the keyed-write rule can
-// see the statement. The detail GET does not enforce this project predicate.
 var goingPlanIssueRow = issueRowCTEsStart + `select $1::text as key),
 		` + issueAdvancesTerms + `,
 		` + issueComponentsTerms + issueRowCTEsEnd + issueRowLiveColumns + issueProgressColumnsUnread +

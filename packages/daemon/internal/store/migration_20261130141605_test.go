@@ -6,13 +6,8 @@ import (
 	"testing"
 )
 
-// deploymentRolesVersion is the version of the migration this file tests, so a test can migrate
-// through everything before it whatever lands beside it.
 const deploymentRolesVersion = 20261130141605
 
-// runWayBack runs sql as psql runs it under ON_ERROR_STOP, on a connection of its own: a
-// statement that fails ends the run with its error, and the transaction it stood in is rolled
-// back.
 func runWayBack(t *testing.T, store *Store, sql string) error {
 	t.Helper()
 	ctx := context.Background()
@@ -31,24 +26,6 @@ func runWayBack(t *testing.T, store *Store, sql string) error {
 	return err
 }
 
-// 20261130141605 lets the store hold a role an issue's plan defines: a claim, a phases row and an
-// idle release of a name claim.IsRole takes, one of the role grammar `^[a-z][a-z0-9-]{0,31}$` but
-// controller and sub-owner, and an issue that stands at the phase step, where such a role works,
-// or is held from it. A name outside the grammar is still refused by the same checks, and so are
-// a claim of sub-owner and a phases row or an idle release of controller or sub-owner; the
-// controller's claim keeps its own shape. Before the migration the claim of checker is refused:
-// that refusal is the control which shows each write after it is the migration's to take. A
-// parent that waits on its open children stands across the migration and its way back, since
-// 20261114232555_awaiting_children wrote that phase into the check before this file: a phase list
-// that left it out would refuse the whole migration.
-//
-// The way back in the header refuses while a row of such a role or such an issue stands, since
-// the restored checks would refuse that row with no word of which it is, and it names the first
-// row it finds: the issue at step, then the issue held from it, then the parent that waits on its
-// children to start step, then the claim, the phases row and the idle release of checker. With
-// those gone it restores the checks and deletes the migration's version row, leaving the
-// controller's claim, the release of an unowned pod and the waiting parent, which name no role of
-// the deployment, standing; and the next Migrate applies the file again.
 func TestTheStoreTakesADeploymentRoleAndTheStepPhase(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -77,15 +54,10 @@ func TestTheStoreTakesADeploymentRoleAndTheStepPhase(t *testing.T) {
 		return `insert into issues (key, tree, project, title, phase, held_from, generation, status, rank, last_dispatch_seq)
 			values ('` + key + `', '` + key + `', 'LEGION', 'an issue', '` + at + `', ` + held + `, 1, 'in_progress', 'A', 1)`
 	}
-	// A phases row as this release writes it: the round column left the record at
-	// 20261217084908_no_round_count, so it is named nowhere here.
 	phasesRowOf := func(issue, role string) string {
 		return `insert into phases (issue, role, claim, handoff_commit, verdict)
 			values ('` + issue + `', '` + role + `', '', '', '')`
 	}
-	// waitingParent is a parent that waits on its open children to start start. owner is the task
-	// whose start the wait holds (issues.children_wait_owner, which 20261209072212_children_wait_owner
-	// adds and requires beside the start), "" for a write of a schema before that migration.
 	waitingParent := func(key, start, owner string) string {
 		columns, values := "", ""
 		if owner != "" {
@@ -107,8 +79,6 @@ func TestTheStoreTakesADeploymentRoleAndTheStepPhase(t *testing.T) {
 		}
 	}
 
-	// What stands across the migration: the controller's claim, an issue at work and an issue
-	// whose pod was released with no role to name.
 	mustExec("the controller's claim", `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ('legion-legion-controller', 'legion', '', '', 'controller', 1, 'ses', '', 'working', 0, 0, 0, 0)`)
@@ -118,17 +88,13 @@ func TestTheStoreTakesADeploymentRoleAndTheStepPhase(t *testing.T) {
 	mustExec("a parent that waits on its open children", waitingParent("LEGION-207", "testing", ""))
 
 	refusedBy("the claim of checker before the migration", claimOf("legion-legion-legion-208-checker", "LEGION-208", "checker"), "claims_role_check")
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the deployment's roles: %v", err)
-	}
+	migrateThrough(t, store, unownedReleaseRemovedVersion-1)
 
 	mustExec("the claim of checker", claimOf("legion-legion-legion-208-checker", "LEGION-208", "checker"))
 	mustExec("the phases row of checker", phasesRowOf("LEGION-208", "checker"))
 	mustExec("the idle release of checker", releaseOf("LEGION-208", "checker", "idle"))
 	mustExec("an issue at step", `update issues set phase = 'step' where key = 'LEGION-208'`)
 	mustExec("an issue held from step", issueAt("LEGION-209", "held", "step"))
-	// The store is at the latest schema here, so the wait names the task whose start it holds: the
-	// task default of a run with no plan rows (plan.DefaultTask), as that migration stamps it.
 	mustExec("a parent that waits on its children to start step", waitingParent("LEGION-213", "step", "default"))
 
 	long := "c" + strings.Repeat("x", 32)

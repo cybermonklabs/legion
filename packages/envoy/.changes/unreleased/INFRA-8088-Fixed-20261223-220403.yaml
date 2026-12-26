@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  Three `internal/cipher/oauth` tests of the token exchange's bounds no longer wait 3 to 6 s of
+  real product bounds. Each ran at the head of its Bazel shard, where Go starts no parallel test
+  until it ends, and under load the shard ran out of its 60 s budget.
+  `TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs` sets the new
+  `oauth.ExchangeConfig.KeysReadLimit` to 200 ms. `TestAMachineTradeMintsFromAKeptAnswerWhileDispatchHangs`
+  sets the new `oauth.ExchangeConfig.DispatchReadLimit` to 200 ms and the project access client's
+  `FailureTTL` to 100 ms. `TestAnEntryNamingNoProjectMintsFromAKeptAnswerWhileDispatchHangs` sets
+  the new `hold.Config.AskTimeout` to 100 ms and its route bound to 2.6 s, and checks that the
+  hold's ask and the member-kind read each end at their deadline. Each bound still ends unarmed on
+  the wall clock. A zero field keeps the 3 s bound, and no config file, flag or environment
+  variable sets these fields. The package's test fixtures also generate each issuer's RSA signing
+  key once per test binary instead of once per fixture: `oauth_test_shard_2` generated 194 such
+  keys a run, and now generates 8.
+time: 2026-12-23T22:04:03Z
+custom:
+  Issue: INFRA-8088

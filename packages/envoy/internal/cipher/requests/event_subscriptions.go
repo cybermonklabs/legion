@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/event_subscriptions.go
-// The record of each GitHub Event Streams subscription whose create the airlock proxy carried:
-// which secret, slot and installation made it, in the broker's store every pod reads, so a later
-// call by the subscription's id goes under the installation GitHub ties it to.
 package requests
 
 import (

@@ -15,12 +15,6 @@ import (
 	"unicode/utf8"
 )
 
-// A block of a run (RunBlock) names the tool results of the run it reads and a chain of steps,
-// which the server runs over their rows to make the rows the block draws (R3, settlement 9 of the
-// plan). Every number such a block shows is one a step of the chain made, or one a saved result
-// held: the model writes none.
-
-// The eight steps of a chain.
 const (
 	TransformFilter = "filter"
 	TransformGroup  = "group"
@@ -32,11 +26,8 @@ const (
 	TransformSort   = "sort"
 )
 
-// Transforms is every step of a chain, in the order the model is told them.
 var Transforms = []string{TransformFilter, TransformGroup, TransformCount, TransformSum, TransformMean, TransformMin, TransformMax, TransformSort}
 
-// The periods a group buckets a time by: its day, its week (from the Monday it falls in, in UTC),
-// its month and its year, each written as the date or the part of one it names.
 const (
 	PerDay   = "day"
 	PerWeek  = "week"
@@ -44,40 +35,10 @@ const (
 	PerYear  = "year"
 )
 
-// Periods is every period a group buckets a time by, in the order the model is told them.
 var Periods = []string{PerDay, PerWeek, PerMonth, PerYear}
 
-// GroupNone is the group of a row whose field is null, missing, or an empty list.
 const GroupNone = "none"
 
-// Transform is one step of a chain as a block spec writes it: Op names the step, and only the
-// fields that step takes are set. A filter's value may be a number (Operand): it picks the rows
-// the chain reads and is never drawn. Every other value a step is given is text, and an As that
-// writes a number on its own is refused (ParseRunBlock), so a spec carries no number a block
-// shows (RunBlock).
-//
-//   - filter keeps the rows whose Field meets exactly one condition: Is (its value, as text, is
-//     this), IsNot (it is not), In (it is one of these), Has (it is a list holding this), Since
-//     (it is a time at or after this one), Before (it is a time before this one), or Present (it
-//     holds a value, null, missing and an empty list holding none, or it does not). Once the
-//     chain has grouped, a filter reads the columns of the groups.
-//   - group makes one row of each value of Field, Per bucketing a time by its period, a list
-//     putting its row in the group of each value it holds; the row's column is the value, named
-//     As, else Per, else Field. A group after a group splits each group by its own Field, and each
-//     row keeps the earlier group's columns beside its own: one row of each combination of their
-//     values. Every group comes before the chain's count, sum, mean, min and max.
-//   - count, sum, mean, min and max write, in each group, how many rows it holds, and the sum,
-//     the mean, the least and the greatest of their Field's numbers, a row whose Field is null
-//     or missing counted in count alone; the column is named As, else the step. Before any group
-//     they read every row as one group, and after a group each group's members, but one that
-//     Chain.readsRows marks reads the rows the chain holds, one a group with the columns the
-//     groups and the aggregates wrote, as the members of one group, as an outer sum reads the
-//     rows of a group by. It answers one row, whose members are those rows: the aggregates after
-//     it read them as that row's members and write their columns beside its own, until another
-//     that Chain.readsRows marks reads the rows again.
-//   - sort orders the rows by Field, asc by default or desc (Order), a row with no value last.
-//
-// Every step reads an issue's priority as the one the issue works at (chainValue).
 type Transform struct {
 	Op      string    `json:"op"`
 	Field   string    `json:"field,omitempty"`
@@ -93,12 +54,8 @@ type Transform struct {
 	Order   string    `json:"order,omitempty"`
 }
 
-// Operand is a filter's value, compared with a row's value as text (valueText). A spec writes it
-// as text, a number or true or false, each kept as JSON writes it, so a filter of priority in
-// [0, 1] keeps the rows whose priority is 0 or 1.
 type Operand string
 
-// UnmarshalJSON reads an operand written as text, a number, or true or false.
 func (o *Operand) UnmarshalJSON(data []byte) error {
 	var value any
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -114,14 +71,8 @@ func (o *Operand) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Chain is the steps a block runs over its rows, in order.
 type Chain []Transform
 
-// columns is the columns of the rows the chain answers, where its steps write them: the column of
-// each group, and the column each count, sum, mean, min and max writes, each once, each in the
-// chain's order. An aggregate that reads the rows of the groups as one group (Chain.readsRows)
-// leaves only its own column and those of the aggregates after it. made is false where the chain
-// neither groups nor aggregates: its answer is the rows it reads, each with its own fields.
 func (c Chain) columns() (groups, aggregates []string, made bool) {
 	reads := c.readsRows()
 	for index, step := range c {
@@ -141,19 +92,8 @@ func (c Chain) columns() (groups, aggregates []string, made bool) {
 	return groups, aggregates, made
 }
 
-// readsRows reports, for each step of the chain, whether it is a count, sum, mean, min or max that
-// reads the rows the table holds, one a group, as the members of one group (oneGroup), as an outer
-// sum reads the rows of a group by, rather than the members of each group. A step reads them where
-// it is one of those five, another of the five comes before it in the chain, and either of two
-// holds: a filter or a sort comes between it and the last of the five before it, or its Field is
-// the column (As, else the step) of one of the five that comes before it and, where a step before
-// it read the rows, not before the last such step. Such a step leaves the table one row, whose
-// members are the rows it read, with every column written before it, and the aggregates after it
-// read those members: a column written before it is read there, so it is not tested again.
 func (c Chain) readsRows() []bool {
 	reads := make([]bool, len(c))
-	// moved is whether a filter or a sort has run since the last aggregate, and written is the
-	// columns the aggregates wrote in the rows the table holds.
 	aggregated, moved := false, false
 	var written []string
 	for index, step := range c {
@@ -170,9 +110,6 @@ func (c Chain) readsRows() []bool {
 	return reads
 }
 
-// check refuses a step that is none of the eight, or that is not given what it takes: a field
-// where it reads one, one condition for a filter, a period, a time or an order it knows, and
-// nothing another step takes.
 func (t Transform) check() error {
 	conditions := 0
 	for _, set := range []bool{t.Is != nil, t.IsNot != nil, len(t.In) > 0, t.Has != nil, t.Since != "", t.Before != "", t.Present != nil} {
@@ -213,7 +150,6 @@ func (t Transform) check() error {
 	return nil
 }
 
-// check refuses a chain with a step check refuses, naming the step by its place from 1.
 func (c Chain) check() error {
 	for index, step := range c {
 		if err := step.check(); err != nil {
@@ -223,18 +159,11 @@ func (c Chain) check() error {
 	return nil
 }
 
-// chainRow is one row as a chain's steps go: its columns, and once the chain has grouped, the
-// rows of the group it is, which a later group splits and which count, sum, mean, min and max
-// read. An aggregate that reads the rows of the groups (Chain.readsRows) first makes the table
-// one chainRow whose members are those rows, each its columns (oneGroup).
 type chainRow struct {
 	columns map[string]any
 	members []map[string]any
 }
 
-// oneGroup is every row of table, each its columns, as the members of one group, which holds no
-// column yet: what the chain's first group splits, and what a count, sum, mean, min or max reads
-// where it comes before any group or where it reads the rows of the groups (Chain.readsRows).
 func oneGroup(table []chainRow) []chainRow {
 	members := make([]map[string]any, 0, len(table))
 	for _, row := range table {
@@ -243,12 +172,6 @@ func oneGroup(table []chainRow) []chainRow {
 	return []chainRow{{columns: map[string]any{}, members: members}}
 }
 
-// Run runs the chain over rows, each value as JSON reads it back with numbers as json.Number,
-// and answers the rows its last step leaves, each its columns. Every number in them is a value
-// of rows or one a step made. A count, sum, mean, min or max before any group reads every row as
-// one group, and one after a group reads each group's members, but one that Chain.readsRows
-// marks reads the rows of the groups, each with the columns the groups and the aggregates wrote,
-// as one group, and answers one row.
 func (c Chain) Run(rows []map[string]any) ([]map[string]any, error) {
 	if err := c.check(); err != nil {
 		return nil, err
@@ -257,17 +180,11 @@ func (c Chain) Run(rows []map[string]any) ([]map[string]any, error) {
 	for _, row := range rows {
 		table = append(table, chainRow{columns: row})
 	}
-	// grouped is the step that grouped the rows, "" before any: a group, or an aggregate that
-	// came before any group and read every row as one group. aggregated is the chain's first
-	// count, sum, mean, min or max, "" before any: a group after it would split the groups whose
-	// number it wrote, and each new row would keep a number of rows it does not hold. reads is
-	// whether each step is an aggregate that reads the rows of the groups as one group.
 	grouped, aggregated, reads := "", "", c.readsRows()
 	for index, step := range c {
 		var err error
 		switch step.Op {
 		case TransformFilter:
-			// The filter's one time, where its condition is one, is read once for every row.
 			bound, _ := parseTime(cmp.Or(step.Since, step.Before))
 			table = slices.DeleteFunc(table, func(row chainRow) bool { return !step.keeps(row.columns, bound) })
 		case TransformGroup:
@@ -310,8 +227,6 @@ func (c Chain) Run(rows []map[string]any) ([]map[string]any, error) {
 	return answer, nil
 }
 
-// keeps reports whether row meets the filter's one condition; bound is the condition's time, read
-// from Since or Before, where it is one of those.
 func (t Transform) keeps(row map[string]any, bound time.Time) bool {
 	value, _ := chainValue(row, t.Field)
 	text, isText := valueText(value)
@@ -342,14 +257,6 @@ func (t Transform) keeps(row map[string]any, bound time.Time) bool {
 	return false
 }
 
-// group splits the rows of each group of table by the step's field: one row of each value they
-// hold, in the order each value first comes, holding the group's columns beside the value. The
-// chain's first group splits every row as one group (oneGroup), so it makes one row of each
-// value, and a group after it one row of each combination of the two fields' values. A
-// key is its value as text, the text a filter's is compares (valueText), so a 1 and a "1" are one
-// group as a filter on "1" keeps both; and a row is a member of each of its groups once, whatever
-// a list of it holds twice. A field no row holds is refused, since it would put every row in the
-// group none. So is a column an earlier group writes, which this one would write over.
 func (t Transform) group(table []chainRow) ([]chainRow, error) {
 	column := cmp.Or(t.As, t.Per, t.Field)
 	if len(table) > 0 {
@@ -368,8 +275,6 @@ func (t Transform) group(table []chainRow) ([]chainRow, error) {
 		for index, row := range group.members {
 			keys, err := t.groupKeys(row)
 			if err != nil && len(group.columns) == 0 {
-				// Only the first group splits the rows as the chain kept them, so only its refusal
-				// names a row by its place.
 				err = fmt.Errorf("row %d: %w", index+1, err)
 			}
 			if err != nil {
@@ -398,16 +303,12 @@ func (t Transform) group(table []chainRow) ([]chainRow, error) {
 	return groups, nil
 }
 
-// groupsHold reports whether a row of a group of table holds field.
 func groupsHold(table []chainRow, field string) bool {
 	return slices.ContainsFunc(table, func(group chainRow) bool {
 		return slices.ContainsFunc(group.members, func(row map[string]any) bool { _, held := chainValue(row, field); return held })
 	})
 }
 
-// unheldField is the refusal of a group by a field no row of table's groups holds. Where the field
-// is a value's words (the agent's _shown field, packages/envoy/going/agent/shown.go) and the rows
-// hold that value, it names the value's field to group by.
 func (t Transform) unheldField(table []chainRow) error {
 	refusal := fmt.Sprintf("no row holds %s, so every row would be in the group none: group by a field the rows hold", t.Field)
 	if value, isWords := strings.CutSuffix(t.Field, "_shown"); isWords && groupsHold(table, value) {
@@ -416,8 +317,6 @@ func (t Transform) unheldField(table []chainRow) error {
 	return errors.New(refusal)
 }
 
-// groupKeys is each group row belongs to: GroupNone for no value and for an empty list, each
-// value of a list, and its period where the step has one.
 func (t Transform) groupKeys(row map[string]any) ([]any, error) {
 	value, _ := chainValue(row, t.Field)
 	values := []any{value}
@@ -452,8 +351,6 @@ func (t Transform) groupKeys(row map[string]any) ([]any, error) {
 	return keys, nil
 }
 
-// period is the day, week, month or year at falls in, in UTC, written as the date it starts on,
-// or the month or the year alone.
 func period(at time.Time, per string) string {
 	at = at.UTC()
 	switch per {
@@ -468,9 +365,6 @@ func period(at time.Time, per string) string {
 	return at.Format(time.DateOnly)
 }
 
-// aggregate is the step's number over members: how many they are, or the sum, the mean, the
-// least or the greatest of their field's numbers, nil for the mean, the least or the greatest of
-// none. A value that is no number, null and missing apart, is refused, naming it.
 func (t Transform) aggregate(members []map[string]any) (any, error) {
 	if t.Op == TransformCount {
 		return json.Number(strconv.Itoa(len(members))), nil
@@ -510,8 +404,6 @@ func (t Transform) aggregate(members []map[string]any) (any, error) {
 	return best, nil
 }
 
-// sum is the sum of numbers: exact while every one is a whole number and the sum fits, else as
-// float64 adds them.
 func sum(numbers []json.Number) (json.Number, error) {
 	var whole int64
 	exact := true
@@ -538,7 +430,6 @@ func sum(numbers []json.Number) (json.Number, error) {
 	return formatNumber(total)
 }
 
-// formatNumber writes value as JSON writes a number, refusing one past what float64 holds.
 func formatNumber(value float64) (json.Number, error) {
 	if math.IsInf(value, 0) || math.IsNaN(value) {
 		return "", fmt.Errorf("the answer is past what a number holds")
@@ -546,8 +437,6 @@ func formatNumber(value float64) (json.Number, error) {
 	return json.Number(strconv.FormatFloat(value, 'f', -1, 64)), nil
 }
 
-// sort orders table by the step's field, stably, a row with no value last whatever the order.
-// Each row's place is read once (orderOf), not at each comparison.
 func (t Transform) sort(table []chainRow) {
 	type placed struct {
 		row   chainRow
@@ -578,9 +467,6 @@ func (t Transform) sort(table []chainRow) {
 	}
 }
 
-// orderKey is where a value sorts: numbers by their value, before text, which is ordered as
-// written (a time as RFC 3339 writes it orders as its moment); anything else after both, by its
-// JSON text. held is false for null and missing.
 type orderKey struct {
 	held   bool
 	rank   int
@@ -588,7 +474,6 @@ type orderKey struct {
 	text   string
 }
 
-// orderOf is value's orderKey.
 func orderOf(value any) orderKey {
 	switch value := value.(type) {
 	case nil:
@@ -602,7 +487,6 @@ func orderOf(value any) orderKey {
 	return orderKey{held: true, rank: 2, text: valueShown(value)}
 }
 
-// compare orders two held keys.
 func (k orderKey) compare(other orderKey) int {
 	if byRank := cmp.Compare(k.rank, other.rank); byRank != 0 {
 		return byRank
@@ -613,8 +497,6 @@ func (k orderKey) compare(other orderKey) int {
 	return strings.Compare(k.text, other.text)
 }
 
-// fieldValue is the value at path in row, its parts apart by dots, each naming a field of the
-// object before it; false where the row holds none.
 func fieldValue(row map[string]any, path string) (any, bool) {
 	if value, held := row[path]; held {
 		return value, true
@@ -632,12 +514,6 @@ func fieldValue(row map[string]any, path string) (any, bool) {
 	return value, true
 }
 
-// chainValue is the value a step of a chain reads of field in row (fieldValue), an issue's
-// priority read as the one the issue works at: a row whose priority is null or missing and that
-// holds a resolved_priority, as an issue read does beside it, reads that one, so an issue that
-// takes P0 from an issue above it is filtered, grouped, counted and ordered as P0, as every
-// surface of Dispatch does (the web's issuePriority), and not as none. An own priority, and a
-// group's column of a priority, are read as they are.
 func chainValue(row map[string]any, field string) (any, bool) {
 	value, held := fieldValue(row, field)
 	if field != FieldPriority || value != nil {
@@ -649,8 +525,6 @@ func chainValue(row map[string]any, field string) (any, bool) {
 	return value, held
 }
 
-// valueText is a value as text a filter compares: text itself, a number as JSON writes it, true
-// or false; false for null, a list and an object.
 func valueText(value any) (string, bool) {
 	switch value := value.(type) {
 	case string:
@@ -663,7 +537,6 @@ func valueText(value any) (string, bool) {
 	return "", false
 }
 
-// valueTime is a value as the time it writes, RFC 3339 or a date alone; false for any other.
 func valueTime(value any) (time.Time, bool) {
 	text, isText := value.(string)
 	if !isText {
@@ -672,7 +545,6 @@ func valueTime(value any) (time.Time, bool) {
 	return parseTime(text)
 }
 
-// parseTime reads text as RFC 3339, or as a date alone, which is its midnight in UTC.
 func parseTime(text string) (time.Time, bool) {
 	if at, err := time.Parse(time.RFC3339Nano, text); err == nil {
 		return at, true
@@ -683,8 +555,6 @@ func parseTime(text string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// valueShown is a value as an error names it: its JSON text, at most 80 bytes of it, cut where a
-// character starts.
 func valueShown(value any) string {
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -700,13 +570,6 @@ func valueShown(value any) string {
 	return string(encoded)
 }
 
-// Result is one tool result of a run as its saved step holds it, which a block's chain reads: the
-// step and the call that made it, the tool it called and the arguments it called it with, and the
-// status and body it answered: the whole body the server answered where the step keeps it, even
-// where the model was given only its first bytes. NotWhole is why the body is not the call's whole
-// answer - the server cut it at 1 MiB, or the step keeps only the first bytes the model was given
-// - and Unread why the step holds no answer a chain reads at all, a refusal or a tool's own words;
-// each is "" where it does not apply.
 type Result struct {
 	Step, Call int
 	Tool       string
@@ -717,9 +580,6 @@ type Result struct {
 	Unread     string
 }
 
-// resultPage is the rows a block reads of one result, and where they stand in the list the read
-// pages through: the rows offset to offset+len(rows) of total, where the answer says so (paged),
-// and the cursor of its next page, or that more rows follow it with none, where it says those.
 type resultPage struct {
 	ref           StepRef
 	result        Result
@@ -730,9 +590,6 @@ type resultPage struct {
 	more          bool
 }
 
-// readPage is the rows ref names of result, refused where the result holds no rows a chain may
-// read: no answer, a status that is no success, a body that is not whole or no JSON, or no list
-// of objects where ref says the rows are.
 func readPage(ref StepRef, result Result) (resultPage, error) {
 	switch {
 	case result.Unread != "":
@@ -771,10 +628,6 @@ func readPage(ref StepRef, result Result) (resultPage, error) {
 	return page, nil
 }
 
-// rowsOf is the list of rows of body: at ref.Rows where ref names it, else the body where it is
-// a list, else the one field of the body that holds a list of objects. A body that is a list has
-// no field to name, so rows named on one is refused, saying to leave rows out. Reading the list
-// whatever rows names could draw a list the model took for another, such as issues it named as asks.
 func rowsOf(body any, ref StepRef) ([]any, error) {
 	if ref.Rows != "" {
 		if _, isList := body.([]any); isList {
@@ -807,13 +660,11 @@ func rowsOf(body any, ref StepRef) ([]any, error) {
 	return object[lists[0]].([]any), nil
 }
 
-// isObjectValue reports whether value is a JSON object.
 func isObjectValue(value any) bool {
 	_, isObject := value.(map[string]any)
 	return isObject
 }
 
-// nonnegativeJSONInt reports a whole, nonnegative value from a JSON decoder using UseNumber.
 func nonnegativeJSONInt(value any) (int, bool) {
 	number, isNumber := value.(json.Number)
 	if !isNumber {
@@ -823,14 +674,6 @@ func nonnegativeJSONInt(value any) (int, bool) {
 	return whole, err == nil && whole >= 0
 }
 
-// wholeRows is the rows of pages, in their order, refused where they are not the whole of every
-// list they page through: a page whose next cursor no page among them was read with, a page that
-// says more rows follow it with no cursor, or pages of one paged read that leave rows of it out,
-// its last page among them. The pages of one read are the calls of one tool whose arguments are
-// the same beside those that say how the list is paged, read or printed (argumentsBesidePaging).
-// Where two pages of one read overlap, the rows the earlier one holds are read once. The reads are
-// judged in the order of their keys, so a block with two reads that are not whole is refused for
-// the same one every time.
 func wholeRows(pages []resultPage) ([]map[string]any, error) {
 	for _, page := range pages {
 		switch {
@@ -879,8 +722,6 @@ func wholeRows(pages []resultPage) ([]map[string]any, error) {
 	return rows, nil
 }
 
-// readWithCursor reports whether arguments, a call's, hold cursor as the value of one of their
-// fields: the call that read the page cursor names.
 func readWithCursor(arguments json.RawMessage, cursor string) bool {
 	var fields map[string]any
 	if json.Unmarshal(arguments, &fields) != nil {
@@ -894,11 +735,6 @@ func readWithCursor(arguments json.RawMessage, cursor string) bool {
 	return false
 }
 
-// argumentsBesidePaging is arguments, a call's, as one JSON text with its fields in order, without
-// the fields that say how a list is read or printed rather than which rows it holds: offset and
-// limit, which page it, all, which reads it unpaged, and json, which prints it as JSON. The pages
-// of one read share it, and every other field stays in it, so reads with another filter, such as
-// another project, status or label, are other reads.
 func argumentsBesidePaging(arguments json.RawMessage) string {
 	var fields map[string]any
 	if json.Unmarshal(arguments, &fields) != nil {

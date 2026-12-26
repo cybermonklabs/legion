@@ -5,92 +5,161 @@ package smoke
 import (
 	"bytes"
 	"context"
-	"fmt"
+	"encoding/json"
 	"io"
 	"os"
+	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testimage"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 )
 
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+func TestMain(m *testing.M) {
+	if underBazel() {
+		os.Exit(testwait.Run(m))
+	}
+	os.Exit(cmdtest.Main(m))
+}
 
-// rdsBundleInImage is where the Envoy image ships the RDS CA bundle (docker/Dockerfile).
 const rdsBundleInImage = "/etc/ssl/rds/global-bundle.pem"
 
-// TestRDSBundle checks the RDS CA bundle in the image: the file at rdsBundleInImage is the one the
-// repository vendors, byte for byte, and Go's system root pool, loaded inside the image as every
-// binary there loads it, holds none of its certificates, while a pool made from the bundle holds
-// all of them. A bundle copied under /etc/ssl/certs, which crypto/x509 reads file by file, would
-// make every binary in the image trust each RDS CA for every TLS connection. The probe is a small
-// static program (systemroots) built here for the image's architecture, which is this host's.
 func TestRDSBundle(t *testing.T) {
 	t.Parallel()
+	if underBazel() {
+		testArchiveRDSBundle(t)
+		return
+	}
 	image := smokeImage(t)
 	ctx := context.Background()
 
-	probe := cmdtest.BuildCommand(t, cmdtest.Command{
-		Name:   "systemroots",
-		Target: "./systemroots",
-		Env:    append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH),
-	})
+	probe, err := os.Open(systemrootsProbe(t))
+	if err != nil {
+		t.Fatalf("open the systemroots probe: %v", err)
+	}
+	defer probe.Close()
 
 	container, err := testcontainers.Run(ctx, image,
 		testcontainers.WithEntrypoint("sleep", "300"),
-		testcontainers.WithFiles(testcontainers.ContainerFile{HostFilePath: probe, ContainerFilePath: "/tmp/systemroots", FileMode: 0o755}),
-		// The image only sleeps while the probe reads its root pool.
+		testcontainers.WithFiles(testcontainers.ContainerFile{Reader: probe, ContainerFilePath: "/tmp/systemroots", FileMode: 0o755}),
 		capped(1, 256),
 	)
-	// PID 1 is sleep, which installs no handler for SIGTERM, and the kernel ignores such a signal
-	// for a PID 1: a default stop waits out its whole 10-s grace (testcontainers.NewTerminateOptions)
-	// before it kills the container, and a stop timeout of 0 kills it at once.
 	testcontainers.CleanupContainer(t, container, testcontainers.StopTimeout(0))
 	if err != nil {
 		t.Fatalf("start the image: %v", err)
 	}
 
-	shipped, err := container.CopyFileFromContainer(ctx, rdsBundleInImage)
-	if err != nil {
-		t.Fatalf("read %s from the image: %v", rdsBundleInImage, err)
-	}
-	defer shipped.Close()
-	got, err := io.ReadAll(shipped)
-	if err != nil {
-		t.Fatalf("read %s from the image: %v", rdsBundleInImage, err)
-	}
-	want, err := os.ReadFile("../../docker/rds-global-bundle.pem")
-	if err != nil {
-		t.Fatalf("read the vendored bundle: %v", err)
-	}
-	if !bytes.Equal(got, want) {
-		t.Fatalf("%s in the image (%d bytes) is not docker/rds-global-bundle.pem (%d bytes)", rdsBundleInImage, len(got), len(want))
-	}
+	assertRDSBundle(t, readContainerFile(t, container, rdsBundleInImage), "../../docker/rds-global-bundle.pem")
 
 	code, output, err := container.Exec(ctx, []string{"/tmp/systemroots", rdsBundleInImage}, tcexec.Multiplexed())
 	if err != nil {
-		t.Fatalf("run the systemroots probe in the image: %v", err)
+		failInContainer(t, ctx, container, "run the systemroots probe in the image: %v", err)
 	}
 	printed, err := io.ReadAll(output)
 	if err != nil {
 		t.Fatalf("read the probe's output: %v", err)
 	}
-	report := strings.TrimSpace(string(printed))
-	t.Logf("systemroots in the image: %s", report)
+	t.Logf("systemroots in the release image: %s", printed)
 	if code != 0 {
-		t.Fatalf("the systemroots probe exited %d: %s", code, report)
+		t.Fatalf("the systemroots probe exited %d: %s", code, printed)
 	}
-	var system, bundle, total int
-	if _, err := fmt.Sscanf(report, "system=%d bundle=%d total=%d", &system, &bundle, &total); err != nil {
-		t.Fatalf("the probe printed %q: %v", report, err)
+	assertRDSNotInSystemRoots(t, readSystemRootsReport(t, printed))
+}
+
+func testArchiveRDSBundle(t *testing.T) {
+	t.Helper()
+	image := openSmokeArchive(t)
+	bundle := image.Path(t, rdsBundleInImage)
+	assertRDSBundle(t, readArchiveFile(t, image, rdsBundleInImage), testimage.Runfile(t, "ENVOY_SMOKE_RDS_BUNDLE"))
+
+	// Make the RDS bundle visible through an absolute link, like Debian's
+	// certificate links. The probe must detect the leak before we remove it.
+	root := openArchiveRoot(t, image)
+	defer root.Close()
+	control := strings.TrimPrefix(publicCADir, "/") + "/smoke-rds-control.pem"
+	if err := root.Symlink(rdsBundleInImage, control); err != nil {
+		t.Fatalf("create an absolute RDS link in the extracted certificate directory: %v", err)
 	}
-	if total == 0 || bundle != total {
-		t.Fatalf("a pool made from the bundle holds %d of its %d certificates; the probe cannot tell whether the system pool holds any", bundle, total)
+
+	probe := testimage.Runfile(t, "ENVOY_SMOKE_SYSTEMROOTS")
+	testimage.AssertStatic(t, probe)
+	env := archiveEnv(t, image, slices.Clone(image.Config.Env))
+	systemRoots := func(path string) systemRootsReport {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), probe, path)
+		cmd.Env = env
+		printed, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("systemroots probe for %s: %v\n%s", path, err, printed)
+		}
+		t.Logf("systemroots probe for %s: %s", path, printed)
+		return readSystemRootsReport(t, printed)
 	}
-	if system != 0 {
-		t.Fatalf("Go's system root pool in the image holds %d of the RDS bundle's %d certificates: every binary there trusts them for every TLS connection", system, total)
+
+	injected := systemRoots(bundle)
+	if *injected.System != injected.Total {
+		t.Fatalf("the extracted system pool trusts %d of the %d RDS certificates linked from %s", *injected.System, injected.Total, publicCADir)
 	}
+	if err := root.Remove(control); err != nil {
+		t.Fatalf("remove the RDS control link before probing the unmodified trust store: %v", err)
+	}
+	public := systemRoots(image.Path(t, publicCAFile))
+	if *public.System != public.Total {
+		t.Fatalf("the extracted system pool trusts %d of the %d shipped public certificates", *public.System, public.Total)
+	}
+	assertRDSNotInSystemRoots(t, systemRoots(bundle))
+}
+
+func assertRDSBundle(t *testing.T, shipped []byte, vendored string) {
+	t.Helper()
+	want, err := os.ReadFile(vendored)
+	if err != nil {
+		t.Fatalf("read the vendored bundle: %v", err)
+	}
+	if !bytes.Equal(shipped, want) {
+		t.Fatalf("%s in the image (%d bytes) is not docker/rds-global-bundle.pem (%d bytes)", rdsBundleInImage, len(shipped), len(want))
+	}
+}
+
+type systemRootsReport struct {
+	System *int `json:"system"`
+	Bundle int  `json:"bundle"`
+	Total  int  `json:"total"`
+}
+
+func readSystemRootsReport(t *testing.T, printed []byte) systemRootsReport {
+	t.Helper()
+	var report systemRootsReport
+	if err := json.Unmarshal(printed, &report); err != nil {
+		t.Fatalf("decode the probe's output %q: %v", printed, err)
+	}
+	if report.Total <= 0 || report.Bundle != report.Total {
+		t.Fatalf("a pool made from the bundle holds %d of its %d certificates; the probe cannot tell whether the system pool holds any", report.Bundle, report.Total)
+	}
+	if report.System == nil {
+		t.Fatal("the probe did not report a system root count")
+	}
+	return report
+}
+
+func assertRDSNotInSystemRoots(t *testing.T, report systemRootsReport) {
+	t.Helper()
+	if *report.System != 0 {
+		t.Fatalf("Go's system root pool holds %d of the RDS bundle's %d certificates; the system pool must hold none", *report.System, report.Total)
+	}
+}
+
+func systemrootsProbe(t *testing.T) string {
+	t.Helper()
+	return cmdtest.BuildCommand(t, cmdtest.Command{
+		Name:   "systemroots",
+		Target: "./systemroots",
+		Env:    append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH),
+	})
 }

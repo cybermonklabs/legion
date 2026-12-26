@@ -10,28 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
-// The reports in testdata are what go test -json wrote, not text written by hand, and
-// testdata/probe/make-reports.sh makes report.jsonl, killed.jsonl and cached.jsonl again from the
-// packages of testdata/probe/cases. cmd/ci-report's tests run the reporter over testdata/spec and
-// these reports too.
-// testdata/report.jsonl is `go test -json -count=1 -trimpath -timeout 5s ./...` over a module,
-// example.com/acme/probe, of four packages: claims, where one test passes, one fails and one
-// skips; slow, where one test passes and one sleeps for 30 s, so go test stops it at the 5 s time
-// limit; broken, whose test file does not build; and twice, which defines one test name in
-// package twice and in package twice_test. testdata/killed.jsonl is go test of the sleeping test
-// alone, with a time limit of 10 minutes, killed with SIGKILL once it logged its first line, as
-// the end of a job kills it: the report stops after that line. testdata/cached.jsonl is the second
-// of two runs of slow's passing test, which go test replayed from its test cache, its summary line
-// reading "(cached)" in place of the elapsed time. testdata/spec
-// holds one check for each of those tests, one check of a test the report does not hold, one
-// check of runner bun, and one check of another job.
-
-// job is the job that the checks of testdata/spec name, all but a-read-of-one-claim-ends-in-time.
 const job = "go-checks"
 
-// TestOnlyTheChecksOfTheJobArePlanned plans the checks of testdata/spec for go-checks: each check
-// that names go-checks is planned, in the tree's order, and the check of web-checks is not, though
-// its test ran and passed in the report.
 func TestOnlyTheChecksOfTheJobArePlanned(t *testing.T) {
 	t.Parallel()
 	var got []string
@@ -55,8 +35,6 @@ func TestOnlyTheChecksOfTheJobArePlanned(t *testing.T) {
 	}
 }
 
-// TestEachCheckHasTheOutcomeOfItsTest plans each check of go-checks over the report and holds it
-// to what its test did there.
 func TestEachCheckHasTheOutcomeOfItsTest(t *testing.T) {
 	t.Parallel()
 	ran := readReport(t, "report.jsonl")
@@ -77,8 +55,7 @@ func TestEachCheckHasTheOutcomeOfItsTest(t *testing.T) {
 	for _, row := range []struct {
 		name, check string
 		want        Planned
-		// observed is a line that the test's output, and so Observed, must hold.
-		observed string
+		observed    string
 	}{
 		{"one matching entry that passed gives its pass and its output", "the-claim-stays-after-a-restart", Planned{
 			Test: "example.com/acme/probe/claims TestTheClaimStaysAfterARestart", Outcome: "pass",
@@ -181,9 +158,6 @@ func TestPlanReportsExplainsAnUndecidedModelProperty(t *testing.T) {
 	}
 }
 
-// TestATestTheJobsEndKilledCouldNotRun plans the sleeping test's check over the report that the
-// end of the job cut after the test started: the test could not run, and its result is written,
-// never as a failure.
 func TestATestTheJobsEndKilledCouldNotRun(t *testing.T) {
 	t.Parallel()
 	ran := readReport(t, "killed.jsonl")
@@ -206,11 +180,6 @@ func TestATestTheJobsEndKilledCouldNotRun(t *testing.T) {
 	}
 }
 
-// TestATestOfAPackageReplayedFromTheCacheKeepsItsOutcome plans the check of web-checks over the
-// report whose package go test replayed from its test cache. A build tool's reuse of an unchanged
-// run of the test counts as a run at the commit (The Spec R48), so the outcome is the pass that go
-// test replayed, with no why, and the check gets its result. The report must hold go test's
-// summary line of a replay, or the row would read a fresh run and prove nothing about a replay.
 func TestATestOfAPackageReplayedFromTheCacheKeepsItsOutcome(t *testing.T) {
 	t.Parallel()
 	content, err := os.ReadFile(filepath.Join("testdata", "cached.jsonl"))
@@ -234,7 +203,6 @@ func TestATestOfAPackageReplayedFromTheCacheKeepsItsOutcome(t *testing.T) {
 	}
 }
 
-// specTree is the tree of testdata/spec, which specgraph.Judge must take with no problem.
 func specTree(t *testing.T) specgraph.Tree {
 	t.Helper()
 	tree, problems := specgraph.Judge(filesOf(t, filepath.Join("testdata", "spec")), specgraph.Options{})
@@ -244,7 +212,6 @@ func specTree(t *testing.T) specgraph.Tree {
 	return tree
 }
 
-// filesOf is each file directly in dir by its name, with its content.
 func filesOf(t *testing.T, dir string) map[string][]byte {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -262,7 +229,6 @@ func filesOf(t *testing.T, dir string) map[string][]byte {
 	return files
 }
 
-// readReport is testdata/<name> read with specgraph.ReadGoTestJSON.
 func readReport(t *testing.T, name string) []specgraph.TestOutcome {
 	t.Helper()
 	report, err := os.Open(filepath.Join("testdata", name))

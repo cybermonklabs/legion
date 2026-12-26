@@ -7,7 +7,6 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/config",
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/store",
@@ -23,7 +22,7 @@ go_test(
         "main_test.go",
         "pause_test.go",
     ],
-    deadline = 900,  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/pause/pause_test.tsv",
     embed = [":pause"],
     services = ["postgres"],
     tags = [
@@ -31,7 +30,6 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/config",
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/store",

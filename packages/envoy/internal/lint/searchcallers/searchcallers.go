@@ -1,29 +1,3 @@
-// Package searchcallers holds the rule that every caller of the search's entry point is one the
-// record test drives: the top-level declarations of the non-test files of package
-// internal/dispatch/api that name runSearch in a selector (a call, a method value or a method
-// expression) are exactly the keys of searchEntryPoints, the census of
-// internal/dispatch/api/search_record_test.go, and at least one exists.
-//
-// runSearch stores one search record for each search it handles (search_record.go), and
-// TestEverySearchEntryPointWritesOneRecord drives a search through each entry point the census
-// names, from each source it lists, and holds that each stores exactly one record under that
-// source. A caller of runSearch the census does not name makes searches whose records no test
-// checks, and a name the census holds that calls runSearch no more drives a search that reaches
-// none. The rule reports:
-//
-//   - a declaration that names runSearch and that the census does not name, at its first such
-//     selector;
-//   - a key of the census that no declaration naming runSearch has, at the key;
-//   - a package whose non-test files name runSearch nowhere, at the declaration of runSearch,
-//     since the rule then reads no caller;
-//   - a test pass whose files declare no census, a census that is no composite literal, and a key
-//     the rule cannot read as a string constant.
-//
-// A declaration is keyed by its function's name, a method by its own name alone, and anything
-// outside a function as "a package-level declaration". A selector is matched by its name,
-// runSearch, whatever it selects. The census is a test file's, so the rule is judged in the pass
-// of package api whose files hold its test files, and reads the package's non-test files as the
-// source; the package's plain pass reports nothing.
 package searchcallers
 
 import (
@@ -39,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// Analyzer reports each declaration of package api that names runSearch and that
-// searchEntryPoints does not name, each name of that census that names runSearch nowhere, and a
-// package whose source names runSearch nowhere.
 var Analyzer = &analysis.Analyzer{
 	Name: "searchcallers",
 	Doc:  "reports a top-level declaration of a non-test file of internal/dispatch/api that names runSearch in a selector and that searchEntryPoints (search_record_test.go) does not name, a name of that census that names runSearch nowhere, and a package whose non-test files name runSearch nowhere",

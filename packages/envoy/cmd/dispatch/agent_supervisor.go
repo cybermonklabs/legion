@@ -19,53 +19,27 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// The supervisor's bounds (section 5 of the background-runs design).
 const (
-	// agentMemoryEvery is how often the supervisor reads the agent's resident memory.
-	agentMemoryEvery = 50 * time.Millisecond
-	// agentRenewalsMissed is how long the agent may go without a renew, three of the renews the
-	// server answers every 10 s, before the supervisor kills it as stuck as a whole: a SIGSTOP,
-	// a deadlock, a runtime that no longer schedules.
+	agentMemoryEvery    = 50 * time.Millisecond
 	agentRenewalsMissed = 30 * time.Second
-	// agentRestartFirst is the wait before the agent starts again after an exit, and
-	// agentRestartMost the longest: each quick exit doubles the wait before it.
-	agentRestartFirst = time.Second
-	agentRestartMost  = 30 * time.Second
-	// agentQuickExit is the run below which an exit is quick: an agent that exits within a minute
-	// of its start.
-	agentQuickExit = time.Minute
-	// agentKillWindow is the hour within which two kills for memory no run alone caused halve the
-	// agent's slots, and the hour they stay halved for.
-	agentKillWindow = time.Hour
-	// agentMaxProcs is the most CPUs the agent's runtime schedules on (GOMAXPROCS).
-	agentMaxProcs = 4
-	// agentNice is the agent's priority where the kernel refuses it SCHED_IDLE (lowerPriority):
-	// nice 10, beside the server's 0.
-	agentNice = 10
-	// lowerPriorityPasses bounds the passes lowerPriority makes over the agent's threads.
+	agentRestartFirst   = time.Second
+	agentRestartMost    = 30 * time.Second
+	agentQuickExit      = time.Minute
+	agentKillWindow     = time.Hour
+	agentMaxProcs       = 4
+	agentNice           = 10
 	lowerPriorityPasses = 10
-	// agentExitGrace is how long the server's close waits for the agent process, whose standard
-	// input it closed, to exit before it kills it, and then for the killed process to be reaped.
-	agentExitGrace = 2 * time.Second
-	// agentExitedTimeout bounds the database work of an exit: freeing the runs the agent held.
-	agentExitedTimeout = 10 * time.Second
-	// agentExitRecordWait is the record's share of the server's shutdown: how long the server's
-	// close waits for that database work once the agent process has exited, after which the
-	// record is cancelled and the runs it would have freed keep their leases, which run out. With
-	// the database answering the record takes milliseconds; with it unanswering, every moment
-	// waited here is added to the shutdown before its idle wait (waitUntilIdle) begins counting
-	// the database silent. So the share is kept to half a second.
+	agentExitGrace      = 2 * time.Second
+	agentExitedTimeout  = 10 * time.Second
 	agentExitRecordWait = 500 * time.Millisecond
 )
 
-// errAgentStopping is a start refused because the server is stopping its agent.
 var errAgentStopping = errors.New("the server is stopping its agent")
 
-// agentEnd is the server's end of agent/v1 that the supervisor drives (api.AgentListener).
 type agentEnd interface {
 	Path() string
 	Secret() []byte
@@ -78,70 +52,39 @@ type agentEnd interface {
 	Close(c clock.Clock, by time.Time)
 }
 
-// agentSupervisor runs the command bar's agent process (envoy-dispatch agent) for the server: it
-// starts the agent at boot with an environment of its own, writes the secret of agent/v1 to its
-// standard input and keeps that open, since the agent exits when it closes; it starts the agent
-// again after each exit, 1 s after, then twice as long after each quick exit, up to 30 s. It reads
-// the agent's resident memory every 50 ms and kills it with SIGKILL above its ceiling, and kills
-// an agent that renewed nothing for 30 s. Each exit frees the runs the agent held
-// (agentEnd.AgentExited); two kills for memory within an hour that no run alone caused halve the
-// agent's run slots, to 1 at the least, for an hour. It is the process's agentShutdown: Stop
-// closes the agent's standard input after the HTTP drain, and Close waits for the agent to exit
-// and, for its share of the shutdown, for the record of that exit. Each kill goes to the process
-// the supervisor started (os.Process.Kill), never to its pid, which another process may hold once
-// the agent has exited and been reaped.
 type agentSupervisor struct {
-	end     agentEnd
-	command []string
-	env     []string
-	limits  agentMemory
-	// after is how the supervisor waits before a restart, time.After; a test records the waits.
-	after func(time.Duration) <-chan time.Time
-	// renewalsMissed is agentRenewalsMissed; a test shortens it.
+	end            agentEnd
+	command        []string
+	env            []string
+	limits         agentMemory
+	after          func(time.Duration) <-chan time.Time
 	renewalsMissed time.Duration
 
-	// memoryKills counts the agent's kills for memory since the server started.
 	memoryKills atomic.Int64
 
-	mu sync.Mutex
-	// stopping is closed when the server stops its agent (closeStandardInput).
-	stopping chan struct{}
-	// stdin, process and started are the running agent's standard input, process and start; nil
-	// while none runs.
-	stdin   io.Closer
-	process *os.Process
-	started time.Time
-	// slots is the agent's run slots now, limits.Slots but for the hour after a halving, which
-	// ends at slotsUntil and restore gives back.
-	slots      int
-	slotsUntil time.Time
-	restore    *time.Timer
-	// unexplained is the latest kill for memory that no run alone caused.
+	mu          sync.Mutex
+	stopping    chan struct{}
+	stdin       io.Closer
+	process     *os.Process
+	started     time.Time
+	slots       int
+	slotsUntil  time.Time
+	restore     *time.Timer
 	unexplained time.Time
 
-	// gone is closed once the supervisor starts no agent any more and no agent process runs,
-	// before the last exit's record (exited) is written; done once that record has ended too.
-	gone     chan struct{}
-	goneOnce sync.Once
-	done     chan struct{}
-	// records is the context of every exit's record, which Close cancels once the record's share
-	// of the shutdown is over (agentExitRecordWait).
+	gone          chan struct{}
+	goneOnce      sync.Once
+	done          chan struct{}
 	records       context.Context
 	cancelRecords context.CancelFunc
 }
 
-// startAgentSupervisor starts the agent process, command run with env, for end, and supervises it
-// until the server stops it.
 func startAgentSupervisor(end agentEnd, command, env []string, limits agentMemory) *agentSupervisor {
 	s := newAgentSupervisor(end, command, env, limits)
 	go s.run()
 	return s
 }
 
-// agentExecutable is the file the server starts its agent from: on Linux /proc/self/exe, which
-// names the file this process runs, whatever a deploy has put at its path since, so an agent
-// started after an exit is the server's own build; elsewhere the path os.Executable names. A
-// Linux with no /proc to read refuses, as os.Executable does there.
 func agentExecutable() (string, error) {
 	if runtime.GOOS != "linux" {
 		return os.Executable()
@@ -153,7 +96,6 @@ func agentExecutable() (string, error) {
 	return self, nil
 }
 
-// newAgentSupervisor is a supervisor that has started nothing yet.
 func newAgentSupervisor(end agentEnd, command, env []string, limits agentMemory) *agentSupervisor {
 	records, cancelRecords := context.WithCancel(context.Background())
 	s := &agentSupervisor{end: end, command: command, env: env, limits: limits, after: time.After,
@@ -164,23 +106,15 @@ func newAgentSupervisor(end agentEnd, command, env []string, limits agentMemory)
 	return s
 }
 
-// agentTestHooks are set only by a test server exercising its worker process.
 type agentTestHooks struct {
 	Loop     bool
 	Watchdog time.Duration
 }
 
-// agentProcs caps the worker's parallelism at its share of the server's CPUs.
 func agentProcs() int {
 	return min(agentMaxProcs, runtime.GOMAXPROCS(0))
 }
 
-// agentEnvironment is the agent's whole environment: the socket it calls the server at, how many
-// runs it works at once, its CPUs and its memory limit, and the chat model's settings as the
-// server read them, with the file of certificate authorities the server trusts the chat model's
-// endpoint by (trustFile, SSL_CERT_FILE), where it names one - nothing of the server's own
-// environment, so the agent holds no secret of Dispatch. hooks turns the agent's test hooks on,
-// which only a server under its own test hooks asks for.
 func agentEnvironment(chat modelGroup, socket string, limits agentMemory, trustFile string, hooks agentTestHooks) []string {
 	env := []string{
 		"DISPATCH_AGENT_SOCKET=" + socket,
@@ -214,9 +148,6 @@ func agentEnvironment(chat modelGroup, socket string, limits agentMemory, trustF
 	return env
 }
 
-// nextAgentRestart is the wait before the agent starts again, after the wait before its last start
-// (0 for none) and a run of ran: agentRestartFirst after the first exit and after a run of
-// agentQuickExit or more, and otherwise twice the last wait, at most agentRestartMost.
 func nextAgentRestart(previous, ran time.Duration) time.Duration {
 	if previous == 0 || ran >= agentQuickExit {
 		return agentRestartFirst
@@ -224,7 +155,6 @@ func nextAgentRestart(previous, ran time.Duration) time.Duration {
 	return min(2*previous, agentRestartMost)
 }
 
-// run starts the agent, watches it until it exits, and starts it again, until the server stops it.
 func (s *agentSupervisor) run() {
 	defer close(s.done)
 	defer s.closeGone()
@@ -258,7 +188,6 @@ func (s *agentSupervisor) run() {
 	}
 }
 
-// exitOf names how cmd's process ended, for the log.
 func exitOf(cmd *exec.Cmd) string {
 	if cmd == nil || cmd.ProcessState == nil {
 		return "not started"
@@ -266,8 +195,6 @@ func exitOf(cmd *exec.Cmd) string {
 	return cmd.ProcessState.String()
 }
 
-// start starts one agent: its command with the agent's environment, its output into the server's
-// log, the secret on its standard input, which stays open, and its priority lowered.
 func (s *agentSupervisor) start() (*exec.Cmd, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -278,8 +205,6 @@ func (s *agentSupervisor) start() (*exec.Cmd, error) {
 	}
 	cmd := exec.Command(s.command[0], s.command[1:]...)
 	cmd.Env = s.env
-	// A writer of its own rather than the server's *os.File, so the agent holds a pipe of the
-	// server's and not the server's own standard error, which outlives no reader of the server.
 	output := struct{ io.Writer }{os.Stderr}
 	cmd.Stdout, cmd.Stderr = output, output
 	stdin, err := cmd.StdinPipe()
@@ -301,10 +226,6 @@ func (s *agentSupervisor) start() (*exec.Cmd, error) {
 	return cmd, nil
 }
 
-// watch waits for the agent cmd started at started to exit, reading its resident memory every
-// agentMemoryEvery: above its ceiling it is killed with SIGKILL, and so is an agent whose latest
-// renew, or whose start where it has renewed nothing, is renewalsMissed old. It reports whether the
-// agent was killed for memory.
 func (s *agentSupervisor) watch(cmd *exec.Cmd, started time.Time) bool {
 	exited := make(chan struct{})
 	go func() {
@@ -343,11 +264,6 @@ func (s *agentSupervisor) watch(cmd *exec.Cmd, started time.Time) bool {
 	}
 }
 
-// exited reports the agent's exit to the server's end, which frees the runs it held, and counts
-// a kill for memory that no run alone caused (noteUnexplainedKill). An exit after the server
-// stopped its agent is the last: the process is gone before its record is written. The record
-// runs under agentExitedTimeout and the supervisor's records context, which Close cancels once
-// the record's share of the shutdown is over.
 func (s *agentSupervisor) exited(killedForMemory bool) {
 	s.mu.Lock()
 	s.stdin, s.process = nil, nil
@@ -373,9 +289,6 @@ func (s *agentSupervisor) exited(killedForMemory bool) {
 	}
 }
 
-// noteUnexplainedKill counts a kill for memory at now that no run alone caused: one within
-// agentKillWindow of the one before halves the agent's run slots, to 1 at the least, until
-// agentKillWindow after it.
 func (s *agentSupervisor) noteUnexplainedKill(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -395,8 +308,6 @@ func (s *agentSupervisor) noteUnexplainedKill(now time.Time) {
 		"slots", s.slots)
 }
 
-// restoreSlots gives the agent its whole slots back once agentKillWindow has passed since they
-// were last halved.
 func (s *agentSupervisor) restoreSlots() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -408,9 +319,6 @@ func (s *agentSupervisor) restoreSlots() {
 	slog.Info("dispatch: the agent's slots are whole again", "slots", s.slots)
 }
 
-// closeStandardInput is the stop of the agent, which the server's end calls at its Stop: no agent
-// starts from now on, and the running one's standard input closes, so it exits. With none running,
-// the agent is gone at once.
 func (s *agentSupervisor) closeStandardInput() {
 	s.mu.Lock()
 	select {
@@ -431,7 +339,6 @@ func (s *agentSupervisor) closeStandardInput() {
 	}
 }
 
-// closeGone closes gone, once.
 func (s *agentSupervisor) closeGone() {
 	s.goneOnce.Do(func() { close(s.gone) })
 }
@@ -467,7 +374,6 @@ func (s *agentSupervisor) Close(c clock.Clock, by time.Time) {
 		}
 	}
 	if !closedWithin(c, s.done, agentExitRecordWait) {
-		// The record's own error says the runs keep their leases (exited).
 		s.cancelRecords()
 		if !closedWithin(c, s.done, agentExitGrace) {
 			slog.Warn("dispatch: the record of the agent's exit had not ended when the shutdown went on")
@@ -480,7 +386,6 @@ func (s *agentSupervisor) Close(c clock.Clock, by time.Time) {
 	s.mu.Unlock()
 }
 
-// closedWithin waits up to within on c for ch to close, and reports whether it did.
 func closedWithin(c clock.Clock, ch <-chan struct{}, within time.Duration) bool {
 	timer := c.NewTimer(within)
 	defer timer.Stop()
@@ -492,36 +397,20 @@ func closedWithin(c clock.Clock, ch <-chan struct{}, within time.Duration) bool 
 	}
 }
 
-// running is when the running agent started, and false while none runs.
 func (s *agentSupervisor) running() (time.Time, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.started, s.process != nil
 }
 
-// runSlots is the agent's run slots now.
 func (s *agentSupervisor) runSlots() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.slots
 }
 
-// lowerPriorityRefused is set once the kernel refused to lower the agent's priority, which is
-// logged once for the process rather than at each start.
 var lowerPriorityRefused atomic.Bool
 
-// lowerPriority puts every thread of process pid under the SCHED_IDLE policy. The kernel gives a
-// thread under it a CPU only where no thread of the server's policy wants one, and takes the CPU
-// back as soon as such a thread wakes on it; at a nice value alone, a server thread that wakes on
-// a CPU the agent holds can wait out the agent thread's slice (check c29 measured the server's
-// threads waiting 224 ms in one second to run beside an agent at nice 10).
-//
-// Linux keeps a policy for each thread, and a thread takes its maker's. A thread the agent's
-// runtime makes while a pass runs, by a thread the pass has not reached, keeps the policy it was
-// made with, so a pass is made again until one finds every thread already under SCHED_IDLE: every
-// thread made after that pass is made by a thread under SCHED_IDLE and takes it, so none escapes.
-// Where the kernel refuses SCHED_IDLE, every thread is set to nice agentNice instead, the same
-// way, and that is logged once.
 func lowerPriority(pid int) {
 	idle := true
 	for range lowerPriorityPasses {
@@ -530,7 +419,6 @@ func lowerPriority(pid int) {
 			lowered, err := lowerThread(id, idle)
 			switch {
 			case errors.Is(err, unix.ESRCH):
-				// The thread has ended.
 			case err != nil && idle:
 				if !lowerPriorityRefused.Swap(true) {
 					slog.Warn("dispatch: the kernel refused the agent's threads SCHED_IDLE; they run at nice 10", "pid", pid, "thread", id, "error", err)
@@ -549,7 +437,6 @@ func lowerPriority(pid int) {
 	}
 }
 
-// threadsOf is the id of each thread of process pid, as /proc/<pid>/task lists them.
 func threadsOf(pid int) []int {
 	tasks, _ := os.ReadDir(filepath.Join("/proc", strconv.Itoa(pid), "task"))
 	ids := make([]int, 0, len(tasks))
@@ -561,8 +448,6 @@ func threadsOf(pid int) []int {
 	return ids
 }
 
-// lowerThread puts thread id under SCHED_IDLE, or at nice agentNice where idle is false, and
-// reports whether it changed the thread: one already there is left as it is.
 func lowerThread(id int, idle bool) (bool, error) {
 	if idle {
 		policy, err := threadPolicy(id)
@@ -574,14 +459,12 @@ func lowerThread(id int, idle bool) (bool, error) {
 		}
 		return true, setThreadIdle(id)
 	}
-	// getpriority(2) answers 20 less the nice value.
 	if priority, err := unix.Getpriority(unix.PRIO_PROCESS, id); err != nil || 20-priority == agentNice {
 		return false, err
 	}
 	return true, unix.Setpriority(unix.PRIO_PROCESS, id, agentNice)
 }
 
-// residentMemory is process pid's resident memory in bytes, its VmRSS in /proc/<pid>/status.
 func residentMemory(pid int) (int64, error) {
 	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "status"))
 	if err != nil {
@@ -590,7 +473,6 @@ func residentMemory(pid int) (int64, error) {
 	return vmRSS(data)
 }
 
-// vmRSS reads the VmRSS line of a /proc/<pid>/status, which counts kibibytes.
 func vmRSS(status []byte) (int64, error) {
 	scanner := bufio.NewScanner(bytes.NewReader(status))
 	for scanner.Scan() {

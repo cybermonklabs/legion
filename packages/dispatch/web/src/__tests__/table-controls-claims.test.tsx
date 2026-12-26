@@ -83,9 +83,6 @@ function fixedAgent(role: "planner" | "reviewer", title: string, at: number): Ag
   };
 }
 
-// Agents half of the Chromium row in e2e/table-controls.e2e.ts:
-// "the Agents page and the Delivery page draw every shared control their design gives them, and no other".
-// Typed registry and viewer replies replace live seeding; the page still handles the machine pick.
 test("Agents draws exactly its shared controls after a machine pick", async () => {
   const at = Date.now();
   const planner = fixedAgent("planner", "Planner", at);
@@ -107,6 +104,7 @@ test("Agents draws exactly its shared controls after a machine pick", async () =
     ],
   });
   const state = spyOn(api, "getMyAgentState").mockResolvedValue({});
+  const pods = spyOn(api, "listAgentPods").mockResolvedValue([]);
   const restoreLayout = layOutLine({ width: 600 }, { "Machine: box-1": 110 }, { width: 1200 });
   try {
     const root = renderPage("/agents", <AgentsPage />);
@@ -127,6 +125,7 @@ test("Agents draws exactly its shared controls after a machine pick", async () =
   } finally {
     cleanup();
     restoreLayout();
+    pods.mockRestore();
     state.mockRestore();
     asks.mockRestore();
     who.mockRestore();
@@ -275,7 +274,6 @@ const timeline: DeliveryTimelineWithMeasures = {
   window: deliveryWindow,
 };
 
-// Give the virtualizer its desktop list box and row measurements. The roster asserts no pixels.
 function measureDeliveryList(): () => void {
   const box = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
   const row = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
@@ -299,9 +297,6 @@ function measureDeliveryList(): () => void {
   };
 }
 
-// Delivery half of the Chromium row in e2e/table-controls.e2e.ts:
-// "the Agents page and the Delivery page draw every shared control their design gives them, and no other".
-// Typed timeline snapshots replace the live Delivery fixture; the page still subscribes its pick.
 test("Delivery draws exactly its shared controls after a repository pick", async () => {
   const sockets = installFakeLiveSockets();
   const restoreLayout = layOutLine(

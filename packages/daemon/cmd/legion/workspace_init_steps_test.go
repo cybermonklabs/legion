@@ -48,10 +48,6 @@ func stepTenths(t *testing.T, seconds string) int {
 	return tenths
 }
 
-// provisionLog runs `provision` for issue on the volume inside this test process, its standard
-// output and its standard error written to one log in the order they come, as an init container's
-// log takes them, and answers its exit, that log, and the wall time from before the run started to
-// after it ended. It waits for the run with testwait.Receive.
 func (v *issueVolume) provisionLog(t *testing.T, issue string) (code int, log string, wall time.Duration) {
 	t.Helper()
 	var output testlog.Buffer
@@ -92,8 +88,6 @@ func requireSteps(t *testing.T, log string, wall time.Duration, names []string, 
 	if !slices.Equal(got, names) {
 		t.Fatalf("the log names the steps %q, want %q; the log:\n%s", got, names, log)
 	}
-	// Each duration is printed to the nearest tenth, so each strays from its step's by 0.05 s at
-	// most, and so does the total.
 	rounding := time.Duration(len(names)+1) * 50 * time.Millisecond
 	if failed {
 		switch {
@@ -130,11 +124,7 @@ type bucketFault int
 
 const (
 	bucketWhole bucketFault = iota
-	// bucketRefusesDownloads answers every download 403, as Cloud Storage answers an address it
-	// does not take.
 	bucketRefusesDownloads
-	// bucketDamagedPack serves the pack with one byte flipped, and the manifest states the flipped
-	// bytes' size and SHA-256: it downloads whole, and fails the checksum git wrote into it.
 	bucketDamagedPack
 )
 
@@ -230,6 +220,7 @@ var freshCloneSteps = []string{
 
 var keptCloneSteps = []string{"jj-configuration", "github-delta", "ref-pruning", "jj-import", "jj-track"}
 
+// If this test fails because it is brittle, delete it.
 func TestWorkspaceInitLogsEachStepItRuns(t *testing.T) {
 	t.Parallel()
 	fromCache := func(t *testing.T, v *issueVolume, cache string) {
@@ -244,8 +235,7 @@ func TestWorkspaceInitLogsEachStepItRuns(t *testing.T) {
 		return func(t *testing.T, v *issueVolume) { fromCache(t, v, v.bucketCacheServer(t, fault)) }
 	}
 	for _, tc := range []struct {
-		path string
-		// prepare readies the volume the row's provision of LEGION-42 runs on.
+		path    string
 		prepare func(t *testing.T, v *issueVolume)
 		steps   []string
 		failed  bool
@@ -345,7 +335,6 @@ func TestWorkspaceInitLogsEachStepItRuns(t *testing.T) {
 				t.Fatalf("the provision exited %d; the log:\n%s", code, log)
 			}
 			last := "workspace-init: " + v.workspace("LEGION-42") + " on legion/LEGION-42 from main"
-			// Every provision that succeeds turns watchman on as its last step, whatever path it took.
 			steps := tc.steps
 			if !tc.failed {
 				steps = append(slices.Clone(tc.steps), "jj-fsmonitor")

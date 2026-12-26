@@ -224,7 +224,6 @@ func (r *lateCompletionLive) mergerReceipt(commit string) (uint64, int64) {
 }
 
 func (r *lateCompletionLive) unrelatedTasks() string {
-	// A server-ref store keeps R's schema, which may hold no plan_tasks; issues is in every release.
 	ctx := context.Background()
 	query := `select to_jsonb(i)::text from issues i where i.key = $1`
 	var tasks bool

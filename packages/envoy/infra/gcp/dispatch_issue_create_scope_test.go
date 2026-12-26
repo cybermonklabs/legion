@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The default-off input must leave existing pods unchanged. When enabled it reaches only the
-// app, in every mode that runs Dispatch, beside the existing permission switch.
 func TestTheIssueCreateScopeInputRendersTheSetting(t *testing.T) {
 	t.Parallel()
 	for _, mode := range dispatchSwitchModes {
@@ -43,9 +41,6 @@ func TestTheIssueCreateScopeInputRendersTheSetting(t *testing.T) {
 	}
 }
 
-// The outage grant renders its project keys, separated by spaces as Dispatch reads them, in the
-// app alone, in every mode that runs Dispatch; unset leaves the variable out. A key that is no
-// Dispatch project key and a key named twice are refused, naming the input.
 func TestTheIssueCreateOutageProjectsInputRendersTheSetting(t *testing.T) {
 	t.Parallel()
 	for _, mode := range dispatchSwitchModes {
@@ -81,8 +76,6 @@ func TestTheIssueCreateOutageProjectsInputRendersTheSetting(t *testing.T) {
 	}
 }
 
-// parentStatusRuleProjectsOf is the parent-status rule's projects with the rule beside another
-// input (enabled), and none without it.
 func parentStatusRuleProjectsOf(enabled bool) []string {
 	if enabled {
 		return []string{"ACME"}

@@ -16,19 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A Decisions step that counted zero keeps its cached zero while the only debt marks that stand
-// are a retired document's: its probe of whether a document owes its block index (recountOwed)
-// leaves a retired document out, whose debt the block index's owed pass is to leave unpaid,
-// and counting it would read the count again on every tick for as long as the
-// document stands.
-//
-// A document of CORE-1 is retired while its block index stands at its version, and a step counts
-// zero. The document's row of document_block_versions then takes every debt mark - a null
-// version, store_owed_at and store_owed_rule - with no event, and the same step's next count keeps
-// the zero it cached, counts nothing again (the count it holds is the one it cached) and records
-// no index owed (countedIndexOwed). A live document with the same marks then makes it count again,
-// so the probe reads the shape and its want of a count is the retirement's. With the retirement
-// test taken out of recountOwed's probe, the retired document's marks make the step count again.
 // If this test fails because it is brittle, delete it.
 func TestTheDecisionsStepKeepsItsZeroWhileOnlyARetiredDocumentHoldsDebtMarks(t *testing.T) {
 	t.Parallel()
@@ -69,21 +56,6 @@ func TestTheDecisionsStepKeepsItsZeroWhileOnlyARetiredDocumentHoldsDebtMarks(t *
 	}
 }
 
-// The store census (`census --store`) excuses no difference of a retired document by its debt
-// marks: each of its owed tests excuses a difference of a document whose block index is owed,
-// whose rows the index will write or delete, and leaves a retired document out, whose index the
-// block index's owed pass is to leave undone, so its difference stays as it stands.
-//
-// Two documents of CORE-1 each hold every debt mark - a null version, store_owed_at and
-// store_owed_rule - and the same shapes (writeOwedShapes): a decision node with no row, which
-// typedNodeOwed excuses; a row naming a decision the store holds gone, which typedRowOwed
-// excuses; a moved_to whose chain ends at a block address of the document no row holds, which
-// storeOnlyRead's owing arm counts left out rather than unresolved; and a comment's citation of
-// that moved_to's near end, a target that resolves to no block, which danglingRead excuses. One
-// of them is then retired. The census excuses each shape of the live twin, and reports each of the
-// retired document's: its node and its row as differences of the block kind, its moved_to
-// unresolved, and the citation of its address dangling. With the retirement test taken out of any
-// one owed test, that test excuses the retired document's shape too.
 func TestTheCensusExcusesNoDifferenceOfARetiredDocumentThatHoldsDebtMarks(t *testing.T) {
 	t.Parallel()
 	database, _ := blockIndexService(t)
@@ -133,21 +105,6 @@ func TestTheCensusExcusesNoDifferenceOfARetiredDocumentThatHoldsDebtMarks(t *tes
 	}
 }
 
-// The restore's finder (graphcensus.ReadRestoreWork) lists no work whose spec is retired, and the
-// Decisions step counts none of it (countDecisionStepOwed, AnswersLeftSpec): the restore reads no
-// retired spec (restoreIssueDecisions), so such work is work no restore can do, which the step
-// would count as owed on every tick.
-//
-// DOC-1, DOC-2 and DOC-3 each hold an answered `question` ask whose block left the issue's spec,
-// and DOC-4's decisions document holds an ask block, which moves into DOC-4's spec; the finder
-// lists the three returns and the move before any spec is retired. DOC-1's spec is then retired
-// owing its block index (a null version, beside store_owed_at), and DOC-2's and DOC-4's retired
-// with their index standing and the store debt mark store_owed_at on them, while DOC-3's holds the
-// same store debt mark and is not retired. The finder lists DOC-3's return alone, and the step
-// counts it alone among the answers whose block left their spec. The finder's test of the null
-// version (owesBlockIndex) holds DOC-1's back too, so DOC-2's return and DOC-4's move are the
-// cases the retirement test decides, one in each branch of the finder: with it taken out of a
-// branch, that branch lists its retired spec's work again, and a return so listed is counted.
 func TestTheRestoresFinderListsNoWorkOfARetiredSpec(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

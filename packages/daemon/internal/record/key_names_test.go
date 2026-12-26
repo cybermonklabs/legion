@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// putKeyedPlan puts version of LEGION-208's plan at generation, one task a of steps, each step
-// already named as NameAgents names it.
 func putKeyedPlan(t *testing.T, tx pgx.Tx, generation uint64, version int, steps ...PlanStep) {
 	t.Helper()
 	v := PlanVersion{Issue: planIssue, Generation: generation, Version: version, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
@@ -20,13 +18,6 @@ func putKeyedPlan(t *testing.T, tx pgx.Tx, generation uint64, version int, steps
 	putPlan(t, tx, v, tasks, steps)
 }
 
-// PutPlan keeps each name a step of a key but the owner's holds in the lasting record KeyNames
-// reads, with the latest generation that gave it, and nothing removes it: a later version that
-// writes over the key's rows, a carry of the plan to the next generation and the deletion of the
-// plan whose rows showed it each leave it standing, so a name a key held stays that key's. A step
-// with no key, the owner's step and a key's step with no name record nothing, and another issue's
-// names are its own. The fault: a record that goes with the rows, so the next version gives the
-// name to another agent.
 func TestPutPlanKeepsEveryNameAKeyHeld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

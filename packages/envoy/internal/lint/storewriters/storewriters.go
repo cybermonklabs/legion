@@ -1,49 +1,3 @@
-// Package storewriters holds the register of the writers of the graph store's tables,
-// graph_nodes and graph_tuples: every function of a non-test file of the module that names one of
-// graphstore's writers (graphstoretest.WriteFunctions), called or passed on as a value, is a site
-// graphstoretest.StoreWriteCallSites lists (internal/dispatch/graphstore/graphstoretest/sites.go),
-// each listed site still names one, each names beside it a test of a package that declares it, and
-// no non-test file outside the packages graphstore and graphseedtest writes those tables with a
-// statement of its own.
-//
-// A writer of the store takes the lock order written on api/inbox_read.go's
-// markInboxReadThreads, and a test of its own package proves it: the test the register names beside
-// the site runs the site's real code and holds each step in another transaction to read where the
-// write waits. A site the register does not list has had nobody prove its steps; a listed site that
-// names no writer any more keeps the register from naming the writers there are; a site whose
-// driver names no test is one whose lock steps no test drives. graphstore is the one place
-// that writes those tables, so a statement elsewhere that writes them moves behind its writers.
-// graphseedtest, which no deployment builds, seeds for other packages' tests the rows those
-// writers refuse, so its statements write them too; a package below graphstore's directory other
-// than graphseedtest is held to the rule like any other.
-//
-// The rule reads the source as it is written. A writer is named through the name a file imports
-// graphstore under (a selector whose left side is that name), or bare in a file of graphstore's own
-// directory or a file that dot-imports it; the name after a dot is a field or a method of something
-// else, never the store's function, and a comment that names a writer is no call. A site is a
-// file, from internal/dispatch where it lives under it and from the module otherwise, a '#', and
-// the function's own name, or "package-level declaration" for anything outside a function. A
-// statement is read as package sqltext folds it, in any case, over any whitespace, and under the
-// schema's name as well as bare.
-//
-// A driver is "<package dir>#<TestName>": the package's directory, named as a site's file is, and
-// a test that a _test.go file of it, built with no build tag, declares as a function, not a
-// method. It is judged in the pass that holds the package's internal test files, which reads those
-// files and each test file the run's tags leave out, whichever a build with no tag selects; an
-// external test package's file is read only where the package has no internal test file. A
-// malformed driver is reported at its entry in graphstoretest's pass; a stale entry by the pass of
-// the site's package, at the function's declaration, at its file's package clause where the
-// function is gone, and at the package clause of the package's first file where the file is gone;
-// and a driver whose test is missing at the package clause of the first test file of its package.
-//
-// The rule reads a driver's test in the test files the build leaves out (pass.IgnoredFiles) too,
-// and a vet result's cache key holds only the files the build compiles, so a warm GOCACHE hides a
-// change to such a file: go vet reuses the package's result, and the rule does not read the changed
-// file. A local go vet therefore uses an empty GOCACHE (CI runs the rule in Bazel's nogo,
-// //packages/envoy:code_rules_vet, whose result is keyed on every declared file of the package, those
-// the build leaves out too):
-//
-//	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; rc=$?; rm -rf -- "$dir"; [ "$rc" -eq 0 ]
 package storewriters
 
 import (
@@ -53,6 +7,7 @@ import (
 	"go/constant"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"io"
 	"maps"
 	"path"
@@ -70,13 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each site of a non-test file that names a writer of the graph store and the
-// register does not list, each listed site that names none, each driver that names no test its
-// package declares, and each statement of a non-test file outside graphstore and graphseedtest that
-// writes the store's tables.
 var Analyzer = &analysis.Analyzer{
 	Name:     "storewriters",
-	Doc:      "reports a function of a non-test file that names a writer of graphstore and graphstoretest.StoreWriteCallSites does not list, a listed site that names none, a driver of the register that names no test of its package, and a statement of a non-test file outside internal/dispatch/graphstore and internal/dispatch/graphstore/graphseedtest that writes graph_nodes or graph_tuples",
+	Doc:      "reports a function of a non-test file that names a writer of graphstore and the register StoreWriteCallSites does not list, a listed site that names none, a driver of the register that names no test of its package, a package that declares WriteFunctions and no register beside it, and a statement of a non-test file outside internal/dispatch/graphstore and internal/dispatch/graphstore/graphseedtest that writes graph_nodes or graph_tuples",
 	Run:      run,
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 }
@@ -87,12 +38,11 @@ const (
 	graphstoreDirectory    = "internal/dispatch/graphstore"
 	graphseedtestDirectory = graphstoreDirectory + "/graphseedtest"
 	dispatchPrefix         = "internal/dispatch/"
-	registerPackage        = module + "internal/dispatch/graphstore/graphstoretest"
-	census                 = "storeWriteCallSites"
+	writersFunction        = "WriteFunctions"
+	registerFunction       = "StoreWriteCallSites"
 	packageLevel           = "package-level declaration"
 )
 
-// CallSites is the register of the store's writers, each site with its driver, read once.
 var CallSites = graphstoretest.StoreWriteCallSites()
 
 var writeFunctions = graphstoretest.WriteFunctions()
@@ -111,9 +61,7 @@ func run(pass *analysis.Pass) (any, error) {
 	if !ok {
 		return nil, nil
 	}
-	if pass.Pkg.Path() == registerPackage {
-		judgeDrivers(pass)
-	}
+	judgeRegister(pass)
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	found := map[string][]named{}
 	var order []string
@@ -157,7 +105,7 @@ func run(pass *analysis.Pass) (any, error) {
 				}
 			}
 			if at != token.NoPos {
-				report.Reportf(pass, at, "%s writes the store with a statement of its own (%s): graphstore is the one place that writes graph_nodes and graph_tuples, so the statement moves behind one of its writers (graphstoretest.WriteFunctions) and the site calls that writer",
+				report.Reportf(pass, at, "%s writes the store with a statement of its own (%s): graphstore is the one place that writes graph_nodes and graph_tuples, so the statement moves behind one of its writers (WriteFunctions) and the site calls that writer",
 					key, strings.Join(writes, ", "))
 			}
 		}
@@ -170,7 +118,7 @@ func run(pass *analysis.Pass) (any, error) {
 		for _, call := range found[site] {
 			calls = append(calls, call.text)
 		}
-		report.Reportf(pass, found[site][0].at, "%s writes the store (%s) and graphstoretest.StoreWriteCallSites does not list it: a new writer of graph_nodes and graph_tuples takes the lock order written on api/inbox_read.go's markInboxReadThreads, so a test of its own package drives its steps and then the site is listed in internal/dispatch/graphstore/graphstoretest/sites.go beside that test",
+		report.Reportf(pass, found[site][0].at, "%s writes the store (%s) and the register StoreWriteCallSites does not list it: a new writer of graph_nodes and graph_tuples takes the lock order written on api/inbox_read.go's markInboxReadThreads, so a test of its own package drives its steps and then the site is listed in the register beside that test",
 			site, strings.Join(calls, ", "))
 	}
 	if len(files) > 0 {
@@ -183,7 +131,7 @@ func run(pass *analysis.Pass) (any, error) {
 			if _, ok := found[site]; ok {
 				continue
 			}
-			report.Absence(pass, astread.DeclarationOf(files[file], function), "graphstoretest.StoreWriteCallSites lists %s, and no file of the module holds a call of a store writer there any more: take it off the list, since the proofs of the writers rest on it naming the ones there are", site)
+			report.Absence(pass, astread.DeclarationOf(files[file], function), "the register StoreWriteCallSites lists %s, and no file of the module holds a call of a store writer there any more: take it off the list, since the proofs of the writers rest on it naming the ones there are", site)
 		}
 	}
 	judgeDriverTests(pass, within)
@@ -262,21 +210,56 @@ func siteKey(relative, function string) string {
 	return strings.TrimPrefix(relative, dispatchPrefix) + "#" + function
 }
 
-func judgeDrivers(pass *analysis.Pass) {
-	var source []*ast.File
+func judgeRegister(pass *analysis.Pass) {
+	var writers, register *ast.FuncDecl
 	for _, file := range pass.Files {
-		if !strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") {
-			source = append(source, file)
+		if strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") {
+			continue
+		}
+		for _, declaration := range file.Decls {
+			function, ok := declaration.(*ast.FuncDecl)
+			if !ok || function.Recv != nil {
+				continue
+			}
+			switch function.Name.Name {
+			case writersFunction:
+				writers = function
+			case registerFunction:
+				register = function
+			}
 		}
 	}
-	if rows := astread.Value(source, census); rows != nil {
-		judgeEntries(pass, rows)
+	if writers == nil {
+		return
 	}
+	if register == nil || register.Body == nil {
+		report.Reportf(pass, writers.Name.Pos(), "%s declares %s and no register of their call sites beside it: %s, a function that returns the register's map literal, sits in the package of the writers' names, where the rule reads each site's driver",
+			pass.Pkg.Path(), writersFunction, registerFunction)
+		return
+	}
+	if len(register.Body.List) != 1 {
+		report.Reportf(pass, register.Name.Pos(), "%s holds more than its return of the register's map literal, so the rule cannot read the drivers it names", registerFunction)
+		return
+	}
+	returned, ok := register.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(returned.Results) != 1 {
+		report.Reportf(pass, register.Name.Pos(), "%s returns no map literal, so the rule cannot read the drivers it names", registerFunction)
+		return
+	}
+	judgeEntries(pass, returned.Results[0])
 }
 
 func judgeEntries(pass *analysis.Pass, rows ast.Expr) {
-	literal, ok := astread.Composite(pass, rows, census, "the drivers it names")
+	literal, ok := astread.Composite(pass, rows, registerFunction, "the drivers it names")
 	if !ok {
+		return
+	}
+	var shape *types.Map
+	if typ := pass.TypesInfo.TypeOf(literal); typ != nil {
+		shape, _ = typ.Underlying().(*types.Map)
+	}
+	if shape == nil || !types.Identical(shape.Key(), types.Typ[types.String]) || !types.Identical(shape.Elem(), types.Typ[types.String]) {
+		report.Reportf(pass, literal.Pos(), "%s must return a map[string]string literal so the rule can read the drivers it names", registerFunction)
 		return
 	}
 	for _, element := range literal.Elts {
@@ -286,12 +269,12 @@ func judgeEntries(pass *analysis.Pass, rows ast.Expr) {
 			site, driver = pass.TypesInfo.Types[pair.Key].Value, pass.TypesInfo.Types[pair.Value].Value
 		}
 		if !ok || site == nil || driver == nil || site.Kind() != constant.String || driver.Kind() != constant.String {
-			report.Reportf(pass, element.Pos(), "an entry of %s the rule cannot read as a site and its driver, each a string constant", census)
+			report.Reportf(pass, element.Pos(), "an entry of %s the rule cannot read as a site and its driver, each a string constant", registerFunction)
 			continue
 		}
 		if !lockStepDriver.MatchString(constant.StringVal(driver)) {
 			report.Reportf(pass, pair.Value.Pos(), "%s names %q beside %s, which is no test that drives its lock steps: name one as \"<package dir>#<TestName>\", the package's directory named as a site's file is (from internal/dispatch where it lives under it), and a test of that package that runs %s and holds each of its steps in another transaction to read where it waits",
-				census, constant.StringVal(driver), constant.StringVal(site), constant.StringVal(site))
+				registerFunction, constant.StringVal(driver), constant.StringVal(site), constant.StringVal(site))
 		}
 	}
 }
@@ -366,7 +349,7 @@ func judgeDriverTests(pass *analysis.Pass, within string) {
 		driver := CallSites[site]
 		directory, test, _ := strings.Cut(driver, "#")
 		if !declared[test] {
-			report.Reportf(pass, first.Package, "graphstoretest.StoreWriteCallSites names %s as the test that drives the lock steps of %s, and no _test.go file of %s that `go test` builds with no build tag declares func %s(*testing.T): c-lock-order's run drives no test of %s until one does",
+			report.Reportf(pass, first.Package, "the register StoreWriteCallSites names %s as the test that drives the lock steps of %s, and no _test.go file of %s that `go test` builds with no build tag declares func %s(*testing.T): c-lock-order's run drives no test of %s until one does",
 				driver, site, directory, test, site)
 		}
 	}

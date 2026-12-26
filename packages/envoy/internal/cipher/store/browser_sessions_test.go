@@ -13,16 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// pageIssuer is the provider every approval-page sign-in of these tests is made at.
 const pageIssuer = "https://accounts.google.com"
 
-// pageAccount is the Google account login signs in to the approval page with in these tests.
 func pageAccount(login string) store.IssuerSubject {
 	return store.IssuerSubject{Issuer: pageIssuer, Subject: "sub-" + login}
 }
 
-// signIn makes the session whose secret hashes to hash, signed in as login by pageAccount(login)
-// until expires, as the approval page's callback does.
 func signIn(t *testing.T, st *store.Store, hash [sha256.Size]byte, login string, expires time.Time) {
 	t.Helper()
 	if err := st.CreateBrowserSession(context.Background(), store.BrowserSignIn{
@@ -32,9 +28,6 @@ func signIn(t *testing.T, st *store.Store, hash [sha256.Size]byte, login string,
 	}
 }
 
-// A session is found by its secret's hash, with the login it was made with, live until the last
-// instant before the expiry it was made with, until its logout deletes it; a lookup by the hash of
-// another secret finds nothing.
 func TestBrowserSessionIsFoundByItsHashUntilItsLogout(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()
@@ -63,8 +56,6 @@ func TestBrowserSessionIsFoundByItsHashUntilItsLogout(t *testing.T) {
 	}
 }
 
-// A session whose expiry has come is absent from the lookup though its row is still there, at the
-// instant of its expiry as well as after it.
 func TestBrowserSessionPastItsExpiryIsAbsent(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()
@@ -82,8 +73,6 @@ func TestBrowserSessionPastItsExpiryIsAbsent(t *testing.T) {
 	}
 }
 
-// The sweep deletes every session whose expiry has come, and answers how many, and leaves a live
-// one signed in.
 func TestDeleteExpiredBrowserSessionsDeletesOnlyTheExpired(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()
@@ -116,8 +105,6 @@ func TestDeleteExpiredBrowserSessionsDeletesOnlyTheExpired(t *testing.T) {
 	}
 }
 
-// Ending one login's sessions ends every one of them, live or expired, and leaves another
-// person's alone; a login with no session is no error.
 func TestDeleteBrowserSessionsForLoginEndsThatLoginsSessionsAlone(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()
@@ -150,15 +137,6 @@ func TestDeleteBrowserSessionsForLoginEndsThatLoginsSessionsAlone(t *testing.T) 
 	}
 }
 
-// A sign-in to the approval page records the account that signed in, and ends the session the
-// browser held in the transaction that writes the new one. A sign-in by an account recorded as
-// replaced under the address is ErrSubjectReplaced: it writes no session and leaves
-// the browser's previous one alone, as every other refused sign-in does. The revoke's delete ends
-// the replaced account's sessions and those that record no account, and leaves the holder's and
-// another person's.
-//
-// Control: drop the replaced read from CreateBrowserSession, and the replaced account's sign-in
-// writes a session.
 func TestASignInToThePageRecordsItsAccountAndRefusesAReplacedOne(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()
@@ -230,14 +208,6 @@ func TestASignInToThePageRecordsItsAccountAndRefusesAReplacedOne(t *testing.T) {
 	}
 }
 
-// A decision's hold on its approval-page session (HoldBrowserSessionTx) answers nil for a live
-// session of the login it names, holding that person's lock until its transaction ends, and
-// ErrBrowserSessionEnded for a session at its expiry, one logged out, and a live session read as
-// another login, since the lock it took is that other login's and not the session's person's.
-//
-// Controls: drop the login from the hold's read, and the session read as another login holds;
-// drop the expiry from it, and the session at its expiry holds; take the lock out of it, and no
-// transaction waits for the person's lock behind the hold.
 func TestAHoldOnAPageSessionAnswersOnlyALiveOneOfItsPersonAndTakesTheirLock(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()

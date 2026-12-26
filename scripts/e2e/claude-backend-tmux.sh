@@ -508,7 +508,7 @@ background_pair_started() {
 
 
 
-unprompted_turn() { implementer_claim | jq -e '.state == "working" and .pending == null' >/dev/null; }
+unprompted_turn() { implementer_claim | jq -e '.inTurn == true and .pending == null' >/dev/null; }
 
 
 
@@ -522,7 +522,7 @@ phase_task_reached() {
 
 
 
-implementer_at_rest() { implementer_claim | jq -e '.state == "idle" and .pending == null' >/dev/null; }
+implementer_at_rest() { implementer_claim | jq -e '.state == "running" and .inTurn == false and .pending == null' >/dev/null; }
 
 
 
@@ -558,7 +558,7 @@ write_step_models_agents() {
   claims=$(claims_list) || fail "legion claims list failed, so no agents file was written"
   cp -- "$profile_agent/config.yml" "$dir/omp-config.yml" ||
     fail "could not keep a copy of the Oh My Pi profile's settings $profile_agent/config.yml in $dir"
-  omp_model=$(bun -e 'const model = Bun.YAML.parse(await Bun.file(process.argv.at(-1)).text())?.modelRoles?.default; if (typeof model !== "string" || model === "") process.exit(1); console.log(model);' "$dir/omp-config.yml") ||
+  omp_model=$("$bun_bin" -e 'const model = Bun.YAML.parse(await Bun.file(process.argv.at(-1)).text())?.modelRoles?.default; if (typeof model !== "string" || model === "") process.exit(1); console.log(model);' "$dir/omp-config.yml") ||
     fail "the Oh My Pi profile's settings $profile_agent/config.yml give no modelRoles.default"
   while IFS=$'\t' read -r token role file; do
     if [ "$role" = implementer ]; then
@@ -705,10 +705,7 @@ write_role_apps
 
 
 
-bun_pin=$(tr -d '[:space:]' <"$root/.bun-version")
-bun_running=$(bun --version 2>/dev/null | tr -d '[:space:]') || bun_running=
-[ "$bun_running" = "$bun_pin" ] ||
-  fail "refusing to run under Bun ${bun_running:-<no version>}: .bun-version pins $bun_pin, and the run builds claude-envoy with packages/claude-envoy/scripts/build.ts, whose bundler output depends on the exact Bun build (LEGION-568). Put the pinned Bun first on PATH ($(command -v bun) is the one found)"
+bun_bin=$(pinned_bun "the run builds claude-envoy with packages/claude-envoy/scripts/build.ts, whose bundler output depends on the exact Bun build (LEGION-568)") || exit 1
 read_app_logins
 
 
@@ -720,7 +717,8 @@ read_app_logins
 
 
 
-realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
+realbin=$(real_bin_path "$work/realbin" gh jj tmux)
+ln -sfn "$bun_bin" "$realbin/bun"
 route_proof_human_gh
 require_proof_human
 note_github_route
@@ -734,7 +732,7 @@ resolve_claude_code
 
 claude_exe=$(native_program "$claude_bin") || claude_exe=$(first_native claude) ||
   fail "Claude Code: $claude_bin is a wrapper, and $claude_exe"
-note "Claude Code: $claude_bin ($("$claude_bin" --version)); bun: $(readlink "$realbin/bun")"
+note "Claude Code: $claude_bin ($("$claude_bin" --version)); bun: $bun_bin"
 mkdir -p "$state" "$work/xdg" "$work/tmux"
 chmod 0700 "$state" "$work/xdg" "$work/tmux"
 make_omp_home "$omp_home"
@@ -762,10 +760,10 @@ begin rig
   head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/operator-token" &&
   head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/postgres-password")
 chmod 0600 "$work"/*token "$work"/*-header "$work/postgres-password"
-(cd "$root/packages/daemon" && go build -o "$work/legion" ./cmd/legion)
+(cd "$root/packages/daemon" && go build -o "$work/legion" ./cmd/legion && go build -o "$work/legiond" ./cmd/legiond)
 (cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -tags testhooks -o "$work/envoy-dispatch" ./cmd/dispatch &&
   go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
-built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work/envoy-listener" "$work/envoy-dispatch") || fail "lib/built-from.sh could not say what the run built"
+built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work/legiond" "$work/envoy-listener" "$work/envoy-dispatch") || fail "lib/built-from.sh could not say what the run built"
 while IFS= read -r line; do note "$line"; done <<<"$built"
 start_postgres
 start_nats
@@ -774,7 +772,7 @@ note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on $nats_
 
 provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"
 
-(cd "$root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
+(cd "$root" && "$bun_bin" install --frozen-lockfile --ignore-scripts >/dev/null)
 dispatch_identity_start
 dispatch_broker_start
 start_listener
@@ -784,7 +782,7 @@ dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Claude b
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
 
 
-bun "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
+"$bun_bin" "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
 
 
 
@@ -910,7 +908,7 @@ stop_hook_reminded "$stall_offset" ||
   fail "the implementer completed its phase (handoff $(implementer_handoff)) before the proof's stall instruction left it a turn ending with the phase open: it did the work of the task that started its phase, against the proof's instructions, so there was no open phase for the Stop hook to remind"
 until_true 300 "the blocked turn to be continued in the same session" reminded_turn_continued "$stall_offset"
 timeout_hook=
-until_true 300 "the reminded implementer's turn to end" issue_worker_state "$issue" implementer idle
+until_true 300 "the reminded implementer's turn to end" issue_worker_at_rest "$issue" implementer
 note "the implementer ended a turn with implementing still open: Claude Code carried its Stop hook's block back as Stop hook feedback naming \"$stall_reminder_needle\", and took one more turn on it"
 pass
 
@@ -918,7 +916,7 @@ begin claude-implementer-handoff
 marker="claude-proof-marker-$ptoken-$RANDOM$RANDOM"
 send_agent "$issue" implementer "Claude backend proof implementation operation ($marker): make the smallest one-file change this issue's spec describes in your $repo workspace, commit it on legion/$issue, push the branch to origin, open a pull request from legion/$issue to the repository's default branch, then call the legion tool's handoff_complete with a concise summary and, as its report, the required implementation handoff. Do not merge."
 assert_implementer_handoff 900
-until_true 300 "the implementer's turn to end" issue_worker_state "$issue" implementer idle
+until_true 300 "the implementer's turn to end" issue_worker_at_rest "$issue" implementer
 note "handoff_complete through mcp__legion__legion carried the implementer's report, which the daemon wrote as its Dispatch handoff record under its Claude Code session $session, and its pushed commit $commit on $repo, which changes nothing under .legion/, with one pull request open on legion/$issue"
 pass
 
@@ -952,7 +950,7 @@ background_offset=$(stat -c %s "$transcript")
 send_agent "$issue" implementer "Claude backend proof background operation: start two pieces of work that outlive this turn and then end the turn at once. (1) With the Bash tool and run_in_background true, run exactly: /usr/bin/sleep 90 && printf '%s\\n' $bash_marker > $background_file && echo $bash_marker. (2) With your subagent tool, whichever of Task and Agent this build gives you, and run_in_background true, dispatch a subagent whose whole instruction is: sleep 90 seconds, then answer with the single word $agent_marker. Then end your turn with one line of plain prose saying both are running. Do not wait for either result in this turn, change no file of the repository, and call the legion tool in no turn of this operation. When the bash job's result reaches you, reply with one line BASH-RESULT $bash_marker and nothing else; when the subagent's result reaches you, reply with one line AGENT-RESULT $agent_marker and nothing else. Write neither of those two lines before the result it names has reached you."
 until_true 600 "the implementer to start the background bash job and the background subagent" \
   background_pair_started "$background_offset" "$bash_marker" "$agent_marker"
-until_true 300 "the implementer's turn to end while that work runs on" issue_worker_state "$issue" implementer idle
+until_true 300 "the implementer's turn to end while that work runs on" issue_worker_at_rest "$issue" implementer
 [ ! -e "$background_file" ] ||
   fail "$background_file exists while the turn that started the job has only just ended: the job must still be sleeping, or it proves nothing of a result that outlives its turn"
 turn_ended_offset=$(stat -c %s "$transcript")
@@ -968,7 +966,7 @@ until_true 900 "the subagent's result to reach the implementer in a turn of its 
 [ -s "$background_file" ] || fail "the background bash job never wrote $background_file"
 grep -Fq -- "$bash_marker" "$background_file" ||
   fail "$background_file does not carry $bash_marker: $(head -c 200 -- "$background_file")"
-until_true 300 "the implementer's last background turn to end" issue_worker_state "$issue" implementer idle
+until_true 300 "the implementer's last background turn to end" issue_worker_at_rest "$issue" implementer
 note "both results reached the implementer in turns of their own, after the turn that started them had ended, and the bash job wrote $background_file"
 pass
 
@@ -1051,7 +1049,7 @@ last_line=$(timeout 60 gh api "repos/$repo/contents/$smoke_file?ref=$tip" --jq .
   fail "could not read $smoke_file at $tip on $repo"
 [ "$last_line" = "$correction" ] ||
   fail "$smoke_file at $tip, the tip of $repo branch legion/$issue, ends with the line '$last_line', want the tester's correction $correction"
-until_true 300 "the implementer's turn to end" issue_worker_state "$issue" implementer idle
+until_true 300 "the implementer's turn to end" issue_worker_at_rest "$issue" implementer
 note "the tester's verdict $verdict sent $issue back to implementing at review round 0; the daemon's start read of the implementer's second step: $start_read; the implementer pushed the correction to $repo#$pr_number as $second_commit, the tip of legion/$issue, whose $smoke_file now ends with $correction"
 pass
 

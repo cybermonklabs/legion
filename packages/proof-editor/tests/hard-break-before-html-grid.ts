@@ -4,14 +4,12 @@ import { type DocumentJSON, documentFromJSON } from "../src/document-json";
 import { BLOCK_ID_ATTR, createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
 import { withMarksEditor } from "./marks-editor";
 
-/** `node` without the block ids, which each parse mints afresh. */
 export function withoutBlockIds(node: DocumentJSON): DocumentJSON {
   const attrs = { ...node.attrs };
   delete attrs[BLOCK_ID_ATTR];
   return { ...node, attrs, content: node.content?.map(withoutBlockIds) };
 }
 
-/** `node` with the content of its first paragraph, down each first child, mapped by `map`. */
 export function withParagraph(
   node: DocumentJSON,
   map: (content: readonly DocumentJSON[]) => DocumentJSON[]
@@ -22,25 +20,8 @@ export function withParagraph(
   return { ...node, content: [withParagraph(first, map), ...rest] };
 }
 
-/** Inline nodes of the grid, as Go's test writes them. */
 type GridNodes = readonly DocumentJSON[];
 
-/** The grid as Go's test writes it: each container's tree, whose first paragraph holds the text
- *  `x` and a hard break; the html node, whose value each value's HTML replaces; each ending's
- *  nodes, which follow the HTML, with the nodes both readers read Go's writing of them back as
- *  where those are otherwise (`read`), and this package's writers' where those are not `read`'s
- *  (`editorRead`), an html node among them holding the value's HTML again; and each value's HTML
- *  and ending (an index of `endings`), which follow the break there to make a row's tree, with
- *  Go's writing of that tree in each container, in the order of `containers`, and this package's
- *  writers' where they write it otherwise in one of them (`editor`, with Go's `-` for a bullet
- *  list's `*`). `engineHTML` is the HTML the engine reads Go's writing back as where that is not
- *  the value's, and `editorEngineHTML` the one it reads this package's writers' back as where that
- *  is not `engineHTML`'s, each once for every container or one in each (`GridHTML`): a later
- *  line the writer wrote without its leading whitespace reads without it, and one it wrote four
- *  columns in reads with one space. `asHeld` marks where a later line of the value no text keeps
- *  in the paragraph, in every container or in each, whose rows hold only each writer's writing,
- *  and `fixedPoint` a value whose rows elsewhere hold each writer's second writing of what the
- *  engine reads back to its first: Go's test writes both. */
 type Grid = {
   readonly containers: readonly { readonly name: string; readonly tree: DocumentJSON }[];
   readonly html: DocumentJSON;
@@ -62,13 +43,8 @@ type Grid = {
   }[];
 };
 
-/** An HTML value of the grid, once for every container or one in each, in their order. */
 type GridHTML = string | readonly string[];
 
-/** A row: its name, container, input tree, each writer's bytes and their engine readings, whether
- *  each writer's second writing must be its first (`fixedPoint`, which the golden's `fixedPoint`
- *  gives where the row's value is not held), and whether a later line no text holds keeps the row
- *  from being read back (`asHeld`). */
 type GridRow = {
   readonly name: string;
   readonly bulleted: boolean;
@@ -95,7 +71,7 @@ const {
     "utf8"
   )
 );
-const grid: readonly GridRow[] = gridValues.flatMap((value) => {
+function rowsForValue(value: Grid["values"][number]): GridRow[] {
   const ending = gridEndings[value.ending ?? 0];
   if (ending === undefined) throw new Error(`the grid holds no ending ${value.ending}`);
   const html = { ...gridHtml, attrs: { ...gridHtml.attrs, value: value.html } };
@@ -136,39 +112,57 @@ const grid: readonly GridRow[] = gridValues.flatMap((value) => {
       asHeld: held,
     };
   });
-});
+}
 
-/** How many of the grid's rows each test below writes: the chunks keep each test well under the
- *  command's `--timeout`, where the whole grid in one test would not be. */
+const gridLength = gridValues.length * gridContainers.length;
+
+function gridRows(from: number, to: number): GridRow[] {
+  const width = gridContainers.length;
+  const firstValue = Math.floor(from / width);
+  const lastValue = Math.ceil(to / width);
+  const offset = from % width;
+  return gridValues
+    .slice(firstValue, lastValue)
+    .flatMap(rowsForValue)
+    .slice(offset, offset + to - from);
+}
+
 const GRID_CHUNK = 500;
 
-export function registerHardBreakGridTests(half: "first" | "second"): void {
-  // One engine writes this half, and each chunk opens a live editor of its own: an editor's state
-  // grows with every document it loads, and one editor loading the whole grid wrote each later
-  // chunk slower, 0.8 s for the first 500 rows and 4 to 5 s for each of the last 8,000.
+const GRID_PARTS: readonly [number, number, number, number, number, number] = [
+  0, 4500, 12000, 16500, 19000, 21500,
+];
+
+export function registerHardBreakGridTests(part: 0 | 1 | 2 | 3 | 4 | 5): void {
   let engine: HeadlessProofEditor;
   beforeAll(async () => {
     engine = await createHeadlessProof();
   });
 
-  const split = Math.floor(grid.length / (2 * GRID_CHUNK)) * GRID_CHUNK;
-  if (half === "first") {
+  if (part === 0) {
     test("holds every row Go's test writes", () => {
-      expect(grid.length).toBeGreaterThanOrEqual(11000);
+      expect(GRID_PARTS[0], "the first part starts at row 0").toBe(0);
+      for (let index = 1; index < GRID_PARTS.length; index++) {
+        expect(GRID_PARTS[index], `bound ${index + 1} rises above bound ${index}`).toBeGreaterThan(
+          GRID_PARTS[index - 1]
+        );
+      }
+      expect(gridLength).toBeGreaterThan(GRID_PARTS[GRID_PARTS.length - 1]);
     });
   }
 
-  const from = half === "first" ? 0 : split;
-  const to = half === "first" ? split : grid.length;
+  const from = GRID_PARTS[part];
+  const to = GRID_PARTS[part + 1] ?? gridLength;
+  const rows = gridRows(from, to);
   for (let start = from; start < to; start += GRID_CHUNK) {
-    const rows = grid.slice(start, start + GRID_CHUNK);
-    test(`both writers write rows ${start + 1} to ${start + rows.length} as Go's test says, and the engine reads that back`, async () => {
+    const offset = start - from;
+    const chunk = rows.slice(offset, offset + GRID_CHUNK);
+    test(`both writers write rows ${start + 1} to ${start + chunk.length} as Go's test says, and the engine reads that back`, async () => {
       const mismatches: string[] = [];
       await withMarksEditor(
         "",
         ({ handle: live }) => {
-          for (const row of rows) {
-            // Go writes a bullet list's marker `-`, remark `*`.
+          for (const row of chunk) {
             const written = row.bulleted ? `*${row.editor.slice(1)}` : row.editor;
             const tree = documentFromJSON(engine.schema, row.tree);
             live.setDocumentJSON(row.tree);
@@ -198,8 +192,6 @@ export function registerHardBreakGridTests(half: "first" | "second"): void {
                 }
               }
             }
-            // Go's writing, and this package's writers' where it is otherwise: none of a value no
-            // text holds, which no reader reads back.
             const readings: (readonly [markdown: string, want: DocumentJSON])[] = [];
             if (!row.asHeld) readings.push([row.markdown, row.read]);
             if (!row.asHeld && row.editor !== row.markdown)

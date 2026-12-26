@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// An interface assertion keeps the old API buildable. Only the real server can satisfy it;
-// the test does not provide an implementation of the type reader.
 type goingReadTypeTestPort interface {
 	goingReadType(context.Context, model.Actor, json.RawMessage) (agentwire.CallAnswer, error)
 }
@@ -157,8 +155,6 @@ func TestReadTypeMatchesTheRegistry(t *testing.T) {
 		}
 	}
 
-	// Change the actual generated table's live entry after the first read. A copied schema, a
-	// cache of Lookup at boot, or an answer that drops the field kind or required bit fails.
 	const plantedName = "x2_planted_route_field"
 	at := slices.IndexFunc(toolspec.DispatchTools, func(tool toolspec.DispatchTool) bool { return tool.Name == issueTool.Spec.Name })
 	if at < 0 || slices.ContainsFunc(issue.Fields, func(field goingTypeTestField) bool { return field.Name == plantedName }) {

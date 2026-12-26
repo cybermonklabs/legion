@@ -5,10 +5,6 @@ import { PIPELINE_AT, seedPipelineFixture } from "./delivery-seed";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-// The Pipeline and Delivery numbers live under each project's page now, read from Dispatch's
-// telemetry views. The e2e stack runs with no telemetry store, so each tab says so where its
-// numbers would be; the tabs' unit tests draw the numbers.
-
 test("the rail offers no Pipeline page, and /pipeline is not found", async ({ browser }) => {
   const context = await asUser(browser, "alice");
   const page = await context.newPage();

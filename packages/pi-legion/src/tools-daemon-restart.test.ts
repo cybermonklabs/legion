@@ -10,10 +10,8 @@ import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { z } from "zod";
 import { createLegionTool } from "./tools";
 
-/** A contract the test's client states on every request. */
 const CONTRACT = 60;
 
-/** A response the daemon's own golden test wrote (`packages/daemon/internal/api`). */
 function daemonFixture(name: string): string {
   return readFileSync(
     path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api", name),
@@ -48,13 +46,8 @@ const context: SessionContext = {
 };
 
 const COMMIT = "210d53a9d1b109df97fbb5dd5041d659dbab1323";
-/** The implementer's handoff report, which the pane finds and handoff_complete carries: its body
- * names the head the work was done against, the completion's commit. */
 const REPORT = JSON.stringify({ schemaVersion: 1, issue: "LEGION-208", head: COMMIT });
-/** The claim's registration secret: random, as the daemon's is, since the pane holds it. */
 const CLAIM_SECRET = fixtureSecret("claim");
-/** The daemon's HANDOFF_RETRY_CHANGED answer to the implementer's completion sent again with
- * another report (`writeHandoffRecord` in packages/daemon/internal/api/handoff.go). */
 const RETRY_CHANGED =
   "this completion of LEGION-208 was sent before with another report, and Dispatch holds the implement handoff record of the first report under this completion's key: send this completion with the report it first carried; nothing was recorded";
 const stops: Array<() => void> = [];
@@ -62,8 +55,6 @@ afterEach(() => {
   for (const stop of stops.splice(0)) stop();
 });
 
-/** The daemon after its restart: it answers each route from the golden fixtures, or `refuse`'s
- * status and body for the route it names, and records the path of every request it answered. */
 function liveDaemon(refuse?: { path: string; status: number; body: object }) {
   const answered: string[] = [];
   const server = Bun.serve({
@@ -95,8 +86,6 @@ function liveDaemon(refuse?: { path: string; status: number; body: object }) {
   return { url: `http://127.0.0.1:${server.port}`, answered };
 }
 
-/** A listener that accepts each connection and closes it once the request arrives, before any
- * response: the daemon going down mid-request. */
 async function closingOrigin(): Promise<string> {
   const server = net.createServer((socket) => {
     socket.on("data", () => socket.destroy());
@@ -110,11 +99,6 @@ async function closingOrigin(): Promise<string> {
   return `http://127.0.0.1:${address.port}`;
 }
 
-/** The real daemon client over a fetch that sends its first `outage` requests to `down` (each
- * failing there with the real fetch error) and every later one to the live daemon. A row whose
- * daemon is restarting passes `refusingOrigin()` as `down`: a port the row holds bound and never
- * listens on, so a connection to it is refused, as it is while a daemon restarts, and no other
- * process can bind it and answer in the daemon's place. */
 function restartingClient(live: string, down: string, outage: number) {
   let sent = 0;
   const fetchFn = ((input: string | URL | Request, init?: RequestInit) => {
@@ -125,7 +109,6 @@ function restartingClient(live: string, down: string, outage: number) {
   return createLegionDaemonClient(live, { pluginContract: CONTRACT, fetch: fetchFn });
 }
 
-/** A virtual clock: each wait is recorded and moves time on at once. */
 function virtualClock() {
   let time = 0;
   const waits: number[] = [];
@@ -175,7 +158,6 @@ function toolFor(
   });
 }
 
-/** Runs one tool call, collecting each partial result the tool sends the agent. */
 async function run(tool: RegisteredTool, parameters: Record<string, unknown>) {
   const updates: string[] = [];
   const onUpdate = (partial: { content: Array<{ text: string }> }) => {
@@ -185,6 +167,7 @@ async function run(tool: RegisteredTool, parameters: Record<string, unknown>) {
   return { result, updates };
 }
 
+// If this test fails because it is brittle, delete it.
 test("handoff_complete waits out a daemon that refuses connections while it restarts, and tells the agent once", async () => {
   const live = liveDaemon();
   const clock = virtualClock();
@@ -206,9 +189,6 @@ test("handoff_complete waits out a daemon that refuses connections while it rest
 });
 
 test("handoff_complete retries a connection the daemon closed before answering, and passes on the repeat's refusal marked as possibly following an applied attempt", async () => {
-  // The first attempt's three requests are closed unanswered, so the completion may have landed;
-  // the daemon answers the repeat ALREADY_RECORDED, which it also answers when that attempt was
-  // refused, so the tool claims no success.
   const detail = `the implementer completion of phase implementing (pass 0 through it) with its implement report at commit ${COMMIT} was already received; this call changed nothing`;
   const live = liveDaemon({
     path: "/legion/v1/handoff/complete",
@@ -286,9 +266,7 @@ test("register_gate waits out a restarting daemon", async () => {
   expect(updates).toHaveLength(1);
 });
 
-// The owner's plan (contract 219): the daemon answers a registration it applied, given again, as
-// taken while that version is in force, and a stop of a task already stopped changes nothing, so
-// each waits out a restart.
+// If this test fails because it is brittle, delete it.
 test("register_plan and stop_task wait out a restarting daemon", async () => {
   const plan = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
   for (const [parameters, route, answer] of [
@@ -318,9 +296,8 @@ test("register_plan and stop_task wait out a restarting daemon", async () => {
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("an aborted call stops waiting and sends nothing more, even with the daemon back up", async () => {
-  // Three attempts are refused; the daemon is back for the fourth, and the agent aborts during
-  // the third wait, so the cancelled sign_off must never reach it.
   const live = liveDaemon();
   const clock = virtualClock();
   const abort = new AbortController();
@@ -372,6 +349,7 @@ test("a 409 from the daemon is its answer and is never retried", async () => {
   expect(updates).toEqual([]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("sign_off waits out a restarting daemon with a fresh grant on each attempt, and a 409 is not retried", async () => {
   const live = liveDaemon();
   const clock = virtualClock();

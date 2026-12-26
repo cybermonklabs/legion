@@ -1,0 +1,24 @@
+{
+  "amd64": [
+    {
+      "name": "patch",
+      "version": "2.7.6-7ubuntu0.24.04.2",
+      "urls": [
+        "https://archive.ubuntu.com/ubuntu/pool/main/p/patch/patch_2.7.6-7ubuntu0.24.04.2_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/patch_2.7.6-7ubuntu0.24.04.2_amd64.deb"
+      ],
+      "sha256": "a8741fed962a5999e88e93d41710c750efbca63ff2f47ee5e032bbbd8d526cf9"
+    }
+  ],
+  "arm64": [
+    {
+      "name": "patch",
+      "version": "2.7.6-7ubuntu0.24.04.2",
+      "urls": [
+        "https://ports.ubuntu.com/ubuntu-ports/pool/main/p/patch/patch_2.7.6-7ubuntu0.24.04.2_arm64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/patch_2.7.6-7ubuntu0.24.04.2_arm64.deb"
+      ],
+      "sha256": "4a553e82ea4277bdf514e45c6c3cb2fc3a467756dc8a670ca2ce7a70aad4ccfb"
+    }
+  ]
+}

@@ -56,9 +56,6 @@ type markAnchorResult struct {
 	err      error
 }
 
-// On an open issue the anchor waits for the other process's room: its join asks for the flush
-// before it takes any lock of the document's, so task B's held append is durable before the
-// version is captured, and the version the anchor pins holds both the mark and task B's text.
 func TestAMarkAnchorFlushesTheOtherProcessesRoomBeforeTheDocumentsLock(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
@@ -117,10 +114,6 @@ func TestAMarkAnchorFlushesTheOtherProcessesRoomBeforeTheDocumentsLock(t *testin
 	}
 }
 
-// A closed issue takes the same comment (WithCommentMarks), and the same order holds: its version
-// is taken from the stored document (closedIssueCommentAnchor), which stores none of the room's
-// updates, but the write it joins still asks the other process for its room's flush - and asks it
-// before the lock, not under it.
 func TestAMarkAnchorOnAClosedIssueAsksItsFlushBeforeTheDocumentsLock(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)

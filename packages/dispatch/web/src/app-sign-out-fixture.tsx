@@ -11,12 +11,6 @@ import { AuthGate } from "./app";
 import type { UnsentChange } from "./features/shell/sign-in-channel";
 import { plainWrite, writesOf } from "./features/writes/write-store";
 
-/** The app, alice's writes and the other tabs of this browser, as the sign-out rows drive them:
- *  `app-sign-out.test.tsx`, `app-sign-out.other-tab.test.tsx` and the sign-in draft matrix. */
-
-/** The app at `at` (`/` unless named), its whoami answered by `whoAmI` and its sign-out by
- *  `logout`, with window's confirm answered by `confirm` and every question it asked recorded.
- *  It runs on `queryClient`, or, unless one is named, on TanStack's own client retrying nothing. */
 export function renderApp({
   at = "/",
   confirm = () => true,
@@ -56,9 +50,6 @@ export function renderApp({
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getInbox").mockResolvedValue([]),
   ];
-  // A write this tab keeps is resumed from its stored request through `api.send`, which no spy
-  // above covers. It is answered here as alice's own attempts answer: failing at the connection,
-  // so a resumed attempt reaches no network and the write stands exactly where it stood.
   answerIssuePatches().mockRejectedValue(
     new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
   );
@@ -86,16 +77,12 @@ export function renderApp({
   };
 }
 
-/** A write alice pressed: one whose attempts keep failing at the connection, so it is tried
- *  again and again, or - `refuse` - one Dispatch refused, waiting for her Retry. Each attempt is
- *  recorded. */
 export function aliceWrite(
   queryClient: QueryClient,
   attempts: string[],
   label: string,
   refuse = false
 ): Promise<unknown> {
-  // The press is the person's: what it starts on the page lands inside `act`, as a press does.
   let pressed: Promise<unknown> = Promise.resolve();
   act(() => {
     pressed = writesOf(queryClient)
@@ -124,17 +111,12 @@ export function aliceWrite(
   return pressed;
 }
 
-/** Another tab of this browser on the sign-in channel, as a test drives it. */
 export interface OtherTab {
   readonly close: () => void;
   readonly say: (message: object) => void;
   readonly told: unknown[];
 }
 
-/** Another tab of this browser on the sign-in channel, named `id`: it says it opened, records
- *  everything it hears, and answers a sign-out's question with `unsent` - or, `silent`, not at
- *  all. `say` posts a message of its own, naming it; `close` says it went, once however often it
- *  is called, so a test can close it in its `finally` as well as in its steps. */
 export function otherTab(id: string, unsent: readonly UnsentChange[] | "silent" = []): OtherTab {
   const channel = new BroadcastChannel("dispatch-sign-in");
   const told: unknown[] = [];

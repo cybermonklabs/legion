@@ -39,7 +39,6 @@ func ServerTokensPerMinute(quota int) int {
 	return chatQuotaShare(quota, 1)
 }
 
-// chatQuotaShare rounds quarters of quota down without overflowing a multiple of the whole quota.
 func chatQuotaShare(quota, quarters int) int {
 	if quota <= 0 {
 		return 0
@@ -108,8 +107,6 @@ func (p *Pacer) Owe(tokens int) {
 	}
 }
 
-// draws is the tokens an attempt charged tokens draws from the share: all of them, at most a
-// minute's share (delay), and all of them for a nil Pacer, which draws nothing but counts them.
 func (p *Pacer) draws(tokens int) int {
 	if p == nil {
 		return tokens
@@ -127,10 +124,6 @@ func (p *Pacer) PerMinute() int {
 	return p.limiter.Burst()
 }
 
-// delay reserves tokens at now, at most a minute's share, and answers how long the call waits for
-// them; false where no wait serves them. A call estimated past a minute's whole share reserves
-// the share: it waits for a minute's share and is made, rather than being refused for a cost no
-// wait could serve.
 func (p *Pacer) delay(now time.Time, tokens int) (*rate.Reservation, time.Duration, bool) {
 	reservation := p.limiter.ReserveN(now, p.draws(tokens))
 	if !reservation.OK() {
@@ -139,9 +132,6 @@ func (p *Pacer) delay(now time.Time, tokens int) (*rate.Reservation, time.Durati
 	return reservation, reservation.DelayFrom(now), true
 }
 
-// wait waits out the pacing of tokens and answers how long it held the call. A reservation that
-// cannot be served inside the time ctx has left is refused rather than waited on, because waiting
-// it out would spend the call's time to make no call at all. A nil Pacer holds nothing.
 func (p *Pacer) wait(ctx context.Context, tokens int) (time.Duration, error) {
 	if p == nil {
 		return 0, nil

@@ -1,11 +1,6 @@
-/**
- * Done's own controls (`DoneControls.tsx`, dispatch://INFRA-8121/spec R2 to R4): the Done toggle,
- * Agree on the answer current when pressed, Change answer or the reason it is not offered, and
- * the words that say an agent answered through the reader's approve-scoped token.
- */
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
@@ -22,13 +17,13 @@ import {
   DoneControl,
   type DoneView,
   DoneViewContext,
+  useDoneView,
 } from "./DoneControls";
 import { REQUEST_CHANGES } from "./done";
 import { answerEntry, answeredAsk, replyEntry, throughToken } from "./done-fixture";
 import type { AnsweredAsk } from "./list-row";
 import type { DoneMarks } from "./useInboxThreadRows";
 
-/** Every API mock a test installed, restored after it. */
 const restores: { mockRestore: () => void }[] = [];
 
 afterEach(() => {
@@ -36,8 +31,6 @@ afterEach(() => {
   for (const mock of restores.splice(0)) mock.mockRestore();
 });
 
-/** Dispatch's own client, signed in as alice, with a session-states answer that names no
- *  session, so an agent is drawn by the name its row stored. */
 function client(): DispatchQueryClient {
   const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -51,14 +44,11 @@ function client(): DispatchQueryClient {
   return queryClient;
 }
 
-/** The two parts of an answered row's handled words: who answered, then what they did. */
 function handledParts(): string[] {
   const handled = document.querySelector<HTMLElement>("[data-done-handled]") as HTMLElement;
   return [...handled.children].map((part) => part.textContent ?? "");
 }
 
-/** What Done hands its rows, with the marks the test gives - all read unless `known` says not -
- *  and a Change answer it records. */
 function view(
   byEvent: ReadonlyMap<number, MyAgreementRow> = new Map(),
   { error, known = true }: { error?: Error; known?: boolean } = {}
@@ -88,8 +78,6 @@ function renderLine(answered: AnsweredAsk, done: DoneView = view().done) {
   );
 }
 
-/** The marks the reader holds on the server, read as Done reads them: one read of the asks'
- *  marks, which an Agree press refreshes, known once it has answered. */
 function MarkedLine({ answered }: { answered: AnsweredAsk }): ReactNode {
   const marks = useQuery(myAgreementsQuery([answered.id]));
   const byEvent = new Map((marks.data?.rows ?? []).map((mark) => [mark.answer_event_id, mark]));
@@ -113,9 +101,6 @@ test("Done is a toggle, pressed while Done shows, and one press asks for the oth
   expect(screen.getByRole("button", { name: "Done" })).toHaveAttribute("aria-pressed", "true");
 });
 
-// R3: the mark endorses the answer current when it is pressed, named by its event id, and is
-// stored on the server; a second press takes it off. The control draws what the server holds,
-// read again once the press lands.
 test("Agree marks the current answer by its event id, reads the mark back, and a second press takes it off", async () => {
   const user = userEvent.setup();
   const answered = answeredAsk([answerEntry({ event_id: 101 })]);
@@ -177,8 +162,6 @@ test("Agree marks the current answer by its event id, reads the mark back, and a
   expect(agree().textContent).toBe("Agree");
 });
 
-// Until the reads of the marks have answered, the control cannot know the mark a press would
-// change: a press could set a mark the reader already holds, or miss one they cannot see. It holds.
 test("Agree holds its press while the reads of the marks have not answered", async () => {
   const user = userEvent.setup();
   const agreements = answerAgreements();
@@ -192,8 +175,6 @@ test("Agree holds its press while the reads of the marks have not answered", asy
   expect(agreements).not.toHaveBeenCalled();
 });
 
-// A mark on an answer that is no longer current endorses the old answer: the row draws none for
-// the answer that replaced it.
 test("a mark on a replaced answer draws no mark on the answer that replaced it", () => {
   const replaced: MyAgreementRow = {
     agreed_at: "2026-10-08T04:00:00Z",
@@ -227,8 +208,6 @@ test.each<[string, Partial<MyAnswerRow>]>([
   expect(screen.queryByRole("button", { name: "Agree" })).toBeNull();
 });
 
-// R4: Change answer where `main`'s Answered by you page offered it, and its reason in its place
-// where it did not. An approval still takes Agree while it is current (D6 of the design).
 test.each<[string, Partial<MyAnswerRow>, string | undefined, boolean]>([
   ["a current answer to an answered question", {}, undefined, true],
   ["an approval", { ask_kind: "approval" }, "An approval can't be changed", true],
@@ -266,8 +245,6 @@ test("an ask the reader only replied on draws no act line, and reads Replied", (
   expect(document.querySelector("[data-done-handled]")?.textContent).toBe("Replied");
 });
 
-// R2: an answer an agent made through the reader's approve-scoped token says so in words and
-// names the agent; a token without approve answers as the reader does.
 test.each<[string, Partial<MyAnswerRow>, string]>([
   ["an answer", {}, "answered through your token"],
   ["an approval", { ask_kind: "approval" }, "approved through your token"],
@@ -292,7 +269,6 @@ test.each<[string, Partial<MyAnswerRow>, string]>([
         answerEntry({ through_token: throughToken(["person", "approve"]), ...overrides }),
       ])
     );
-    // The names store registers the row's session after commit, even for a cached chunk.
     await act(async () => {});
     expect(document.querySelector("[data-done-handled]")).toHaveAttribute("data-done-token", "");
     expect(handledParts()).toEqual(["ship-bot", words]);
@@ -313,4 +289,44 @@ test("an answer through a token without approve reads Answered and names no agen
   expect(handled).not.toHaveAttribute("data-done-token");
   expect(handled?.textContent).toBe("Answered");
   expect(document.body.textContent).not.toContain("through your token");
+});
+
+test("Done's view keeps one value while its state holds, and its presses call the newest render's", () => {
+  const marks: DoneMarks = { byEvent: new Map(), error: undefined, known: true };
+  const state = {
+    changeEnded: () => undefined,
+    changeOpened: () => undefined,
+    changeOwed: () => false,
+    marks,
+  };
+  const calls: string[] = [];
+  const presses = (render: string) => ({
+    changeAnswer: (answered: AnsweredAsk) => calls.push(`${render} change ${answered.id}`),
+    keepPlace: (answered: AnsweredAsk) => calls.push(`${render} keep ${answered.id}`),
+  });
+  const hook = renderHook(
+    ({
+      changing,
+      done,
+      render,
+    }: {
+      changing: DoneView["changing"];
+      done: boolean;
+      render: string;
+    }) => useDoneView(done, { ...state, changing }, presses(render)),
+    { initialProps: { changing: undefined as DoneView["changing"], done: true, render: "first" } }
+  );
+  const first = hook.result.current;
+  hook.rerender({ changing: undefined, done: true, render: "second" });
+  expect(hook.result.current).toBe(first);
+  const answered = answeredAsk([answerEntry()]);
+  first?.changeAnswer(answered, document.body);
+  first?.keepPlace(answered);
+  expect(calls).toEqual([`second change ${answered.id}`, `second keep ${answered.id}`]);
+  const changing = { askId: answered.id, open: true, press: 1, takeFocus: () => true };
+  hook.rerender({ changing, done: true, render: "third" });
+  expect(hook.result.current).not.toBe(first);
+  expect(hook.result.current?.changing).toBe(changing);
+  hook.rerender({ changing, done: false, render: "fourth" });
+  expect(hook.result.current).toBeUndefined();
 });

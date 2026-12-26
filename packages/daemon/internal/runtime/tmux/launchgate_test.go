@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The launch gate runs first of every launch, Spawn's and Resume's alike, and a launch it refuses
-// starts nothing: no tmux command runs, no file of the claim's is written — its secrets, its
-// system prompt, its gh bundle — a resume searches for no session, and the launch's error carries
-// the gate's whole reason. Once the gate passes, the same launch opens its pane.
 func TestALaunchItsGateRefusesStartsNothing(t *testing.T) {
 	t.Parallel()
 	const refusal = "boot gate: pi-legion 1.57.0 is installed but not loaded by omp (disabled or unregistered): run OMP_PROFILE=gate omp plugin list"

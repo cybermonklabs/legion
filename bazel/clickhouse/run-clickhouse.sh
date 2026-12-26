@@ -2,13 +2,16 @@
 set -euo pipefail
 
 runfiles=${RUNFILES_DIR:-${TEST_SRCDIR:?}}
-# svcinit gives each service a port that stays the same across restarts. Keep its data too.
 dir="${TEST_TMPDIR:?}/clickhouse-${CLICKHOUSE_HTTP_PORT:?}"
 export CLICKHOUSE_DATA="$dir/data/"
 export CLICKHOUSE_ACCESS="$dir/access/"
 export CLICKHOUSE_KEEPER_LOG="$dir/keeper/log"
 export CLICKHOUSE_KEEPER_SNAPSHOTS="$dir/keeper/snapshots"
 mkdir -p "$dir/config.d" "$dir/users.d"
+if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
+  cp -RL "$runfiles/$CLICKHOUSE_STATE/." "$dir/"
+  chmod -R u+w "$dir"
+fi
 cp "$runfiles/$CLICKHOUSE_CONFIG" "$dir/config.xml"
 cp "$runfiles/$CLICKHOUSE_BASE_USERS" "$dir/users.xml"
 cp "$runfiles/$CLICKHOUSE_FIXTURE_CONFIG" "$dir/config.d/legion.xml"
@@ -17,7 +20,7 @@ if [[ -n $LEGION_REPLICA ]]; then
   cp "$runfiles/$CLICKHOUSE_FIXTURE_REPLICA" "$dir/config.d/replica.xml"
   cat > "$dir/config.d/zz-service.xml" <<'XML'
 <clickhouse>
-    <interserver_http_host replace="1" from_env="CLICKHOUSE_PEER_HOST"/>
+    <interserver_http_host replace="1">127.0.0.1</interserver_http_host>
     <zookeeper>
         <node>
             <host replace="1">127.0.0.1</host>
@@ -38,6 +41,9 @@ else
         <tcp_port replace="1" from_env="CLICKHOUSE_KEEPER_PORT"/>
         <log_storage_path replace="1" from_env="CLICKHOUSE_KEEPER_LOG"/>
         <snapshot_storage_path replace="1" from_env="CLICKHOUSE_KEEPER_SNAPSHOTS"/>
+        <coordination_settings>
+            <force_sync>false</force_sync>
+        </coordination_settings>
         <raft_configuration>
             <server><port replace="1" from_env="CLICKHOUSE_RAFT_PORT"/></server>
         </raft_configuration>

@@ -15,8 +15,6 @@ type StageMember struct {
 	Below  string `json:"below"`
 }
 
-// StageRequest builds a staging chain of Members on Base and, with Push, pushes it to Ref. The
-// worker fetches and pushes with Token, through Proxy where it is set.
 type StageRequest struct {
 	Repo      string        `json:"repo"`
 	Token     string        `json:"token"`
@@ -48,7 +46,6 @@ type StageAnswer struct {
 	Method   int            `json:"method"`
 }
 
-// DeleteRefsRequest deletes Refs from the origin with Token, through Proxy where it is set.
 type DeleteRefsRequest struct {
 	Repo  string   `json:"repo"`
 	Token string   `json:"token"`
@@ -60,8 +57,6 @@ func (r DeleteRefsRequest) secrets() []string { return r.remote().secrets() }
 
 func (r DeleteRefsRequest) remote() remote { return remote{token: r.Token, proxy: r.Proxy} }
 
-// StaleStackError refuses an upper member whose head does not contain its lower layer's head.
-// Repeating a build of the same heads cannot resolve this refusal.
 type StaleStackError struct {
 	Number int
 }
@@ -77,11 +72,12 @@ type stagingRefusal struct {
 	Number int    `json:"number"`
 }
 
-var stagingRefRule = regexp.MustCompile(`^automation/merge-bot/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/[1-9][0-9]*$`)
+var stagingRefRule = regexp.MustCompile(`^(` + regexp.QuoteMeta(GitHubStagingRefs) + `|` + regexp.QuoteMeta(BuildStagingRefs) + `|` + regexp.QuoteMeta(ShadowStagingRefs) +
+	`)[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/[1-9][0-9]*$`)
 
 func parseStagingRef(ref string) (string, error) {
 	if !stagingRefRule.MatchString(ref) {
-		return "", fmt.Errorf("ref must be automation/merge-bot/<lowercase UUIDv7>/<positive push number>")
+		return "", fmt.Errorf("ref must be %s, %s or %s, then <lowercase UUIDv7>/<positive push number>", GitHubStagingRefs, BuildStagingRefs, ShadowStagingRefs)
 	}
 	return ref, nil
 }
@@ -91,7 +87,7 @@ func parseStage(req StageRequest) (StageRequest, error) {
 		return StageRequest{}, fmt.Errorf("a staging request carries 1 to %d members", maxQuestions)
 	}
 	var err error
-	if req.Repo, err = parseRepo(req.Repo); err != nil {
+	if req.Repo, err = ParseRepo(req.Repo); err != nil {
 		return StageRequest{}, err
 	}
 	if req.Base, err = parseCommit("base", req.Base); err != nil {
@@ -154,7 +150,7 @@ func (h *handler) stage(w http.ResponseWriter, request *http.Request) {
 			respond(w, stagingRefusal{Code: staleStackCode, Number: stale.Number})
 			return
 		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), gitWorkErrorStatus(err))
 		return
 	}
 	respond(w, answer)
@@ -204,7 +200,7 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 			answer.Conflict = &StageConflict{Number: member.Number, Files: files, FileCount: count}
 			return answer, nil
 		}
-		message := fmt.Sprintf("merge bot staging: %s (#%d)\n", member.Head[:12], member.Number)
+		message := fmt.Sprintf("merge bot staging: %s (#%d)\n", member.Head, member.Number)
 		tip, err = g.squashMessage(ctx, tip, merged.tree, message)
 		if err != nil {
 			return StageAnswer{}, err
@@ -219,7 +215,6 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 			return answer, nil
 		}
 		ref := "refs/heads/" + req.Ref
-		// The empty lease permits creation, never a fast-forward of an existing ref.
 		if _, err := g.run(ctx, nil, "push", "--force-with-lease="+ref+":", "--", "origin", tip+":"+ref); err != nil {
 			refs, readErr := g.remoteStagingRefs(ctx, []string{ref})
 			if readErr != nil || refs[ref] != tip {
@@ -237,7 +232,7 @@ func (h *handler) deleteStagingRefs(w http.ResponseWriter, request *http.Request
 		return
 	}
 	var err error
-	if req.Repo, err = parseRepo(req.Repo); err != nil {
+	if req.Repo, err = ParseRepo(req.Repo); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -269,10 +264,17 @@ func (h *handler) deleteStagingRefs(w http.ResponseWriter, request *http.Request
 		err = repo.deleteStagingRefs(request.Context(), req)
 	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), gitWorkErrorStatus(err))
 		return
 	}
 	respond(w, struct{}{})
+}
+
+func gitWorkErrorStatus(err error) int {
+	if errors.Is(err, errGitDiskPressure) {
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusInternalServerError
 }
 
 func (r *repository) deleteStagingRefs(ctx context.Context, req DeleteRefsRequest) error {
@@ -300,7 +302,6 @@ func (r *repository) deleteStagingRefs(ctx context.Context, req DeleteRefsReques
 		return nil
 	}
 	if _, err := g.run(ctx, nil, args...); err != nil {
-		// Another worker may have completed the same delete while this request was in flight.
 		remaining, readErr := g.remoteStagingRefs(ctx, names)
 		if readErr != nil || len(remaining) != 0 {
 			return err

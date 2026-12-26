@@ -35,7 +35,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 	err := goingrun.WithLeasedPlan(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken, park, func(tx pgx.Tx) (int, error) {
 		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
 		if refused != nil {
-			return 0, refused
+			return 0, a.markDeniedPublication(refused)
 		}
 		login := model.CanonicalLogin(caller.actor.ID)
 		run, err := goingrun.Read(ctx, tx, request.Run, login)
@@ -72,10 +72,16 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 	}, func(tx pgx.Tx) error {
 		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
 		if refused != nil {
-			return refused
+			return a.markDeniedPublication(refused)
 		}
-		// The append and membership confirmation can both wait. Re-read
-		// visibility after them without rebuilding the saved rows or arguments.
+		// A plan carries the worker's own summary and proposed values, so a private worker's
+		// plan is held to the sources the server released to the run, as its other
+		// publications are, under the grant this transaction holds.
+		if confirm := a.workerPublicationConfirm(request.Run, request.LeaseToken); confirm != nil {
+			if err := confirm(ctx, tx); err != nil {
+				return err
+			}
+		}
 		reader, err := a.s.goingPlanReader(ctx, tx, caller.actor)
 		if err != nil {
 			return err
@@ -96,7 +102,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		var invalid goingplan.Refusal
 		switch {
 		case errors.As(err, &refused):
-			return agentwire.CallAnswer{}, refused
+			return agentwire.CallAnswer{}, a.workerPublicationError(ctx, agentwire.CallCall, request.Run, request.LeaseToken, err)
 		case errors.As(err, &invalid):
 			return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallRefused, "%v", err)
 		default:

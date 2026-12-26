@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-// Only the base suite needs the checkout for its opt-in real Apalache test.
-// The nested command test under Bazel reads its own tree of declared inputs.
 func TestMain(m *testing.M) {
 	if os.Getenv("LEGION_TEST_CHECKOUT") != "" {
 		os.Exit(testwait.Run(m))
@@ -76,9 +74,10 @@ func TestActualNestedModelCommand(t *testing.T) {
 	if !bytes.Equal(original, copied) {
 		t.Fatal("the nested command's manifest differs from the source catalog")
 	}
+	command := modelsCommand(t, source)
 	env := checker.Environment()
 	env["GOWORK"] = filepath.Join(tree, "go.work")
-	out := checker.Capture(t.Context(), checker.Command{Args: []string{"go", "run", "./models/cmd/models", "select", "--model", modelID, "--depth", "ci"}, Dir: filepath.Join(tree, "tools"), Env: env, SplitStderr: true})
+	out := checker.Capture(t.Context(), checker.Command{Args: []string{command, "select", "--model", modelID, "--depth", "ci"}, Dir: filepath.Join(tree, "tools"), Env: env, SplitStderr: true})
 	if out.Incomplete() || out.Code != 0 {
 		t.Fatalf("actual nested command: %+v", out)
 	}
@@ -88,8 +87,25 @@ func TestActualNestedModelCommand(t *testing.T) {
 	}
 }
 
-// A fault may retarget only a relative link. The refusal comes before the copy
-// and names the link, instead of a NORESULT from inside the copy.
+const modelsBinaryEnv = "MODELS_BINARY_RLOCATION"
+
+func modelsCommand(t *testing.T, source string) string {
+	t.Helper()
+	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
+		runfile := os.Getenv(modelsBinaryEnv)
+		if runfile == "" {
+			t.Fatalf("%s is unset under Bazel: the target holds //tools/models/cmd/models in its data and names its rlocationpath in %s", modelsBinaryEnv, modelsBinaryEnv)
+		}
+		return filepath.Join(srcdir, runfile)
+	}
+	bin := filepath.Join(t.TempDir(), "models")
+	out := checker.Capture(t.Context(), checker.Command{Args: []string{"go", "build", "-buildvcs=false", "-o", bin, "./models/cmd/models"}, Dir: filepath.Join(source, "tools"), SplitStderr: true})
+	if out.Incomplete() || out.Code != 0 {
+		t.Fatalf("go build of the models command: %+v", out)
+	}
+	return bin
+}
+
 func TestFaultRefusesAbsoluteLinkRetarget(t *testing.T) {
 	s, m := replacementFixture(t)
 	file(t, s.Root, "lib-two/go.mod", "module example.com/lib\ngo 1.23\n")
@@ -107,7 +123,7 @@ func TestFaultRefusesAbsoluteLinkRetarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	file(t, s.Root, "mod/go.mod", "module example.com/checks\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../linkedlib\n")
-	baseline, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false)
+	baseline, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false, new(string))
 	if err != nil || baseline.Verdict.Status != verdict.Pass {
 		t.Fatalf("baseline: %+v %v", baseline, err)
 	}

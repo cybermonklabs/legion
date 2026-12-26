@@ -7,22 +7,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A failed move leaves the known-session store serving its copy for two minutes. Past that
-// bound it omits counts and records until the background repair reads the bucket again.
 func TestAStaleStoreLeavesTheCountsOutPastItsBound(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
-	// The bus client returns the server's refusal instead of waiting for a reply that will not come.
 	client := bustest.Client(t, grant.URL, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithReconnectErrClock(clock.Now))
 	conn := bustest.Fixture(client.Connection())
 	repairs := make(chan error, 2)
@@ -40,12 +37,10 @@ func TestAStaleStoreLeavesTheCountsOutPastItsBound(t *testing.T) {
 	}
 	const stale = "ses_stale_store"
 	const topic = "notifications.team.stale-store"
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: stale, Topics: []string{topic}}, nil); err != nil {
+	if err := register(t, known, KnownSession{SessionID: stale, Topics: []string{topic}}); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 
-	// The connection drops and the move to the recovered one fails: the copy stops following its
-	// bucket, and its stale episode begins at the disconnect.
 	grant.Grant(t, "nothing.this.store.uses")
 	known.Disconnected()
 	if err := known.Rewatch(testwait.Context(t), conn); !errors.Is(err, bus.ErrPublishDenied) {
@@ -104,7 +99,6 @@ func TestAStaleStoreLeavesTheCountsOutPastItsBound(t *testing.T) {
 	}
 }
 
-// heldClock is a clock that moves only when the test advances it.
 type heldClock struct {
 	mu  sync.Mutex
 	now time.Time

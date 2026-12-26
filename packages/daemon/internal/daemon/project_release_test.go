@@ -12,8 +12,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pause"
@@ -28,9 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A daemon whose runtime runs no pod — the tmux runtime, whose runtime implements none of
-// runtime.ProjectPods — refuses the release, a dry run included, before anything of it acts: the
-// mark is not set, so the daemon goes on starting what it starts.
 func TestProjectReleaseRefusesARuntimeThatRunsNoPod(t *testing.T) {
 	t.Parallel()
 	mark := &projectRelease{}
@@ -48,24 +43,12 @@ func TestProjectReleaseRefusesARuntimeThatRunsNoPod(t *testing.T) {
 	}
 }
 
-// pausePreCheckSkipped is the real store with the release's first read of the pause answering no
-// refusal, as when a pause commits between that read and the release's own transaction: what then
-// refuses the release is the transaction's read (store.StartProjectRelease).
 type pausePreCheckSkipped struct{ releasingStore }
 
 func (pausePreCheckSkipped) PauseRefusesProjectRelease(context.Context, string) error {
 	return nil
 }
 
-// Over the real store: the release, a dry run included, answers a
-// *store.ProjectPausedError while the project is paused, and again after the resume while the pod
-// the pause stopped is still held, naming that pod and the claim of it the pause stopped. A queued
-// tester of the pod, a claim that may run, keeps the pod needed after the resume, so no release of
-// an unused held pod ends that hold here. Each refusal comes before anything of the release acts:
-// the mark is not set, no Sandbox is listed, read, stopped or deleted, no release is recorded, and
-// the stopped claim stays as the pause left it. A pause that commits between the release's first
-// read and its transaction is refused there, and the mark the release set is cleared again. Once
-// the last hold has ended at a role's ready, the release is taken, and deletes the pod.
 func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -74,7 +57,7 @@ func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	running := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
 		Generation: 1, Session: "ses_implementer", State: supervise.StateIdle}
-	if err := st.PutClaim(ctx, running); err != nil {
+	if _, err := st.PutClaim(ctx, running); err != nil {
 		t.Fatal(err)
 	}
 	paused, asked, err := st.Pause(ctx, store.PauseRequest{Project: "LEGION", By: store.PauseActor{Kind: store.PauseByOperator},
@@ -82,21 +65,10 @@ func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 	if err != nil || len(asked) != 1 {
 		t.Fatalf("pause = %d stops asked, %v; want the implementer's", len(asked), err)
 	}
-	// The pause's stop of the implementer, as its stop transaction leaves it: the claim stored
-	// suspended by `released`, and its pod held.
 	stopped := running
-	stopped.State, stopped.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByReleased
-	if err := st.PutClaim(ctx, stopped); err != nil {
+	stopped.State = supervise.StateQueued
+	if _, err := st.PutClaim(ctx, stopped); err != nil {
 		t.Fatal(err)
-	}
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := store.LockIssueForPause(ctx, tx, "LEGION-208"); err != nil {
-			return err
-		}
-		_, err := store.OpenPausePodHoldTx(ctx, tx, paused, "LEGION-208", time.Now())
-		return err
-	}); err != nil {
-		t.Fatalf("hold the pod of LEGION-208: %v", err)
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-208", Kind: runtime.ProjectSandboxIssue,
@@ -104,15 +76,14 @@ func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 	mark := &projectRelease{}
 	r := testReleaser(ctx, mark, releasingStore{st}, sup, pods)
 
-	refused := func(when string, wantPaused bool, dryRuns ...bool) {
+	refused := func(when string, dryRuns ...bool) {
 		t.Helper()
 		for _, dryRun := range dryRuns {
 			_, started, err := r.Start(ctx, time.Second, dryRun)
 			var held *store.ProjectPausedError
-			if !errors.As(err, &held) || started || held.Paused != wantPaused || wantPaused && held.Pause.ID != paused.ID ||
-				len(held.Held) != 1 || held.Held[0].Issue != "LEGION-208" || !slices.Equal(held.Held[0].Claims, []claim.Token{token}) {
-				t.Fatalf("%s, Start(dryRun %v) = started %v, %v (%+v); want the pause's refusal naming LEGION-208 and %s, paused %t",
-					when, dryRun, started, err, held, token, wantPaused)
+			if !errors.As(err, &held) || started || held.Pause.ID != paused.ID {
+				t.Fatalf("%s, Start(dryRun %v) = started %v, %v (%+v); want the pause's refusal naming pause %d",
+					when, dryRun, started, err, held, paused.ID)
 			}
 		}
 		if mark.held() {
@@ -127,74 +98,50 @@ func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 		if release, found, err := st.ReadProjectRelease(ctx, "legion"); err != nil || found {
 			t.Fatalf("%s, the refused release left the record %+v (%v), want none", when, release, err)
 		}
-		if c, ok, err := st.ReadClaim(ctx, token); err != nil || !ok || c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByReleased {
-			t.Fatalf("%s, the claim the pause stopped is stored %s by %q (%t, %v), want it as the pause left it", when, c.State, c.SuspendedBy, ok, err)
+		if c, ok, err := st.ReadClaim(ctx, token); err != nil || !ok || c.State != supervise.StateQueued || c.ProjectReleaseStopped {
+			t.Fatalf("%s, the claim the pause stopped is stored %s with the release mark %t (%t, %v), want it as the pause left it", when, c.State, c.ProjectReleaseStopped, ok, err)
 		}
 	}
-	refused("while the project is paused", true, true, false)
+	refused("while the project is paused", true, false)
 
-	// A dry run records nothing, so only the release's own transaction reads the pause again.
 	r.store = pausePreCheckSkipped{releasingStore{st}}
-	refused("with a pause committed after the release's first read", true, false)
+	refused("with a pause committed after the release's first read", false)
 	r.store = releasingStore{st}
 
 	if _, err := st.Resume(ctx, store.ResumeRequest{Project: "LEGION", By: store.PauseActor{Kind: store.PauseByOperator}, At: time.Now()}); err != nil {
 		t.Fatalf("resume: %v", err)
 	}
-	if err := st.PutClaim(ctx, supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester), Project: "legion", Tree: "LEGION-208",
-		Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, State: supervise.StateQueued}); err != nil {
-		t.Fatal(err)
-	}
-	if hold, stands, err := st.PausePodHoldOf(ctx, "LEGION", "LEGION-208"); err != nil || !stands || !hold.UnusedSince.IsZero() {
-		t.Fatalf("LEGION-208's hold after the resume = %+v, %t, %v; want it standing over a pod its queued tester needs", hold, stands, err)
-	}
-	refused("after the resume, with the pod still held", false, true, false)
-
-	if ended, err := st.EndPausePodHold(ctx, "LEGION", "LEGION-208", store.PausePodHoldReady, time.Now()); err != nil || !ended {
-		t.Fatalf("end the hold of LEGION-208 at a role's ready = %t, %v", ended, err)
-	}
 	if view, started, err := r.Start(ctx, time.Second, false); err != nil || !started || view.ID == 0 {
-		t.Fatalf("Start once the last hold ended = %+v, started %v, %v; want the release recorded", view, started, err)
+		t.Fatalf("Start once the project resumed = %+v, started %v, %v; want the release recorded", view, started, err)
 	}
-	testwait.Eventually(t, "the release taken once the last hold ended finished", func() bool {
+	testwait.Eventually(t, "the release taken once the project resumed finished", func() bool {
 		release, found, err := st.ReadProjectRelease(ctx, "legion")
 		return err == nil && found && !release.FinishedAt.IsZero()
 	})
 	pods.mu.Lock()
 	defer pods.mu.Unlock()
 	if !slices.Equal(pods.deleted, []string{"LEGION-208"}) {
-		t.Fatalf("the release taken once the last hold ended deleted the pods of %v, want LEGION-208's", pods.deleted)
+		t.Fatalf("the release taken once the project resumed deleted the pods of %v, want LEGION-208's", pods.deleted)
 	}
 }
 
-// The term "Unpushed work": the release's read of an issue pod's
-// workspace carries what the shim tells the issue's own commits by. It names the issue, whether
-// the record holds its pull request merged, and each name of kind `session` or `file-id` that a
-// claim of the issue holds, of every role and whether or not its claim runs, sorted and each once.
-// A `file-name`, a name no trailer carries (claim.SessionIDRule) and a name of another issue's
-// claim are left out. Claims that hold more names than the frame carries are read through no
-// shim: the pod's read is a refusal that names both numbers, which asks the pod's roles, as a read
-// of the claims, of the names or of the record that failed is, with its error; names up to the
-// bound are read.
 func TestProjectReleaseReadCarriesTheIssuesSessionNamesAndWhetherItsPullRequestMerged(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	implementer := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	reviewer := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
 	otherIssue := mustClaimToken(t, "LEGION-209", claim.RoleImplementer)
-	// A ready claim with a process is a running role, which the release reads the pod through.
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: implementer, Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateReady,
-		Locator: workingPane(implementer)}, ""); err != nil {
+		Locator: workingPane(implementer)}); err != nil {
 		t.Fatal(err)
 	}
-	// The reviewer runs no process, and its sessions made commits of the issue all the same.
 	claimsStore := sup.deps.Store.(*outboxClaimStore)
 	for _, c := range []supervise.Claim{
-		{Token: reviewer, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleReviewer, State: supervise.StateRetired},
+		{Token: reviewer, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleReviewer, State: supervise.StateQueued},
 		{Token: otherIssue, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleImplementer, State: supervise.StateIdle},
 	} {
-		if err := claimsStore.PutClaim(context.Background(), c); err != nil {
+		if _, err := claimsStore.PutClaim(context.Background(), c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -277,16 +224,6 @@ func TestProjectReleaseReadCarriesTheIssuesSessionNamesAndWhetherItsPullRequestM
 	})
 }
 
-// The release reads no workspace through a reviewer's shim (sandbox.Runtime.ReadUnpushed says
-// why), so it reads no pod through it. LEGION-208's pod, where the tester runs beside the reviewer, whose token
-// sorts first, is read through the tester's shim alone; its shim refuses, so both its roles are
-// asked. LEGION-209's pod, where only the reviewer runs, is read through no shim: the release
-// reads it as a pod where no role process runs, through its launcher once, before its delete, and
-// the dry run once, and its line takes that read and its reason, a commit the launcher counted or
-// its refusal. Its reviewer is asked only while it is in a turn, in the dry run as in the release,
-// since no read found work or a refusal there. Each ask is answered at once, and each role's
-// activity report names nothing running, so only a turn holds a pod, until the bound; the stop set
-// holds no claim, so the release deletes each pod after its last read.
 func TestProjectReleaseReadsNoPodThroughTheReviewersShim(t *testing.T) {
 	t.Parallel()
 	refused := errors.New("read LEGION-209's workspace: no launcher of pod uid-209 that reads a workspace is connected")
@@ -295,7 +232,6 @@ func TestProjectReleaseReadsNoPodThroughTheReviewersShim(t *testing.T) {
 		answer  launcherAnswer
 		outcome api.ReleaseOutcome
 		reason  string
-		// commits is the count LEGION-209's line carries, -1 for none.
 		commits int
 	}{
 		{name: "the launcher counts a commit", outcome: api.ReleaseDeletedLost, reason: releaseLauncherRead, commits: 1,
@@ -308,8 +244,6 @@ func TestProjectReleaseReadsNoPodThroughTheReviewersShim(t *testing.T) {
 				t.Run(fmt.Sprintf("%s, the reviewer %s, dry run %v", tc.name, reviewer, dryRun), func(t *testing.T) {
 					t.Parallel()
 					sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-					// A ready claim with a process is a running role, and one whose report since its
-					// last turn names nothing running holds no pod.
 					reported := time.Now()
 					for _, c := range []struct {
 						issue   string
@@ -324,7 +258,7 @@ func TestProjectReleaseReadsNoPodThroughTheReviewersShim(t *testing.T) {
 						token := mustClaimToken(t, c.issue, c.role)
 						if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: c.issue,
 							Issue: c.issue, Role: c.role, Generation: 1, Session: c.session, State: c.state,
-							Locator: workingPane(token), ActivityAt: reported}, ""); err != nil {
+							Locator: workingPane(token), ActivityAt: reported}); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -385,19 +319,13 @@ func TestProjectReleaseReadsNoPodThroughTheReviewersShim(t *testing.T) {
 	}
 }
 
-// A pod where only the reviewer runs is read through no shim, so the release reads it through its
-// launcher once, before its delete, as a pod where no role process runs. The launcher answers its
-// first read with a commit and
-// every later one with a refusal, so only the one read before the delete counts the commit: the
-// idle reviewer is asked nothing, the launcher is read once, and the line is deleted_lost with
-// that commit and the launcher's read as its reason.
 func TestProjectReleaseReadsAPodWhereOnlyTheReviewerRunsThroughItsLauncherOnce(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	token := mustClaimToken(t, "LEGION-209", claim.RoleReviewer)
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209",
 		Issue: "LEGION-209", Role: claim.RoleReviewer, Generation: 1, Session: "ses_reviewer", State: supervise.StateReady,
-		Locator: workingPane(token), ActivityAt: time.Now()}, ""); err != nil {
+		Locator: workingPane(token), ActivityAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-209", Kind: runtime.ProjectSandboxIssue,
@@ -419,15 +347,6 @@ func TestProjectReleaseReadsAPodWhereOnlyTheReviewerRunsThroughItsLauncherOnce(t
 	}
 }
 
-// A pod whose first read, through its implementer's shim, counts no commit while none of its roles
-// is in a turn is asked nothing then. Its implementer's process then ends and its reviewer starts a
-// turn, so its last read finds only the reviewer running and is made through no shim, and the
-// reviewer, in its turn, is asked. The line keeps the first read's count, as with an idle reviewer:
-// the launcher is never read, and the pod ends deleted_read_refused with releaseNoRoleAtLastRead as
-// its reason. Both changes come at the release's read of the reviewer's activity report (activityRead): it
-// is the one call the release makes between its first read's decision and its last read. The dry
-// run reads the pod once, before both, and gives deleted_clean with the shim's count and nobody
-// asked.
 func TestProjectReleaseKeepsTheCountOfAPodWhereOnlyTheReviewerRunsAtItsLastRead(t *testing.T) {
 	t.Parallel()
 	for _, dryRun := range []bool{false, true} {
@@ -436,22 +355,18 @@ func TestProjectReleaseKeepsTheCountOfAPodWhereOnlyTheReviewerRunsAtItsLastRead(
 			ctx := context.Background()
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			implementer, reviewer := mustClaimToken(t, "LEGION-209", claim.RoleImplementer), mustClaimToken(t, "LEGION-209", claim.RoleReviewer)
-			// A ready claim with a process is a running role, and one whose report since its last
-			// turn names nothing running holds no pod.
 			reported := time.Now()
 			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
 				token := mustClaimToken(t, "LEGION-209", role)
 				if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209",
 					Role: role, Generation: 1, Session: "ses_" + string(role), State: supervise.StateReady, Locator: workingPane(token),
-					ActivityAt: reported}, ""); err != nil {
+					ActivityAt: reported}); err != nil {
 					t.Fatal(err)
 				}
 			}
 			pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-209", Kind: runtime.ProjectSandboxIssue,
 				Issue: "LEGION-209", Tree: "LEGION-209", PodUID: "uid-209", ConfiguredImage: true}}, unpushed: &runtime.UnpushedWork{}}
 			records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
-			// At the first read's decision, after its check for a turn: the implementer's process
-			// ends, and the reviewer starts a turn.
 			var once sync.Once
 			records.activityRead = func(token claim.Token) {
 				if token != reviewer {
@@ -505,22 +420,17 @@ func TestProjectReleaseKeepsTheCountOfAPodWhereOnlyTheReviewerRunsAtItsLastRead(
 	}
 }
 
-// A claim of the stop set that failed or retired before the release came to its pod holds no
-// process, so the release does not wait for it to be stored suspended: the pod is deleted rather
-// than left once the wait for its stop runs out, and the claim's line says how it ended, which no
-// boot starts.
 func TestProjectReleaseDeletesThePodOfAStoppedClaimThatFailedOrRetired(t *testing.T) {
 	t.Parallel()
-	for _, ended := range []supervise.ClaimState{supervise.StateFailed, supervise.StateRetired} {
+	for _, ended := range []supervise.ClaimState{supervise.StateFailed} {
 		t.Run(string(ended), func(t *testing.T) {
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 			if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
-				Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: ended}, ""); err != nil {
+				Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: ended}); err != nil {
 				t.Fatal(err)
 			}
 			records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1),
-				// The stop set as the release's own transaction read it, while the claim still ran.
 				stop: []store.ProjectReleaseClaim{{Token: token, Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
 					Session: "ses_implementer", State: supervise.StateWorking}}}
 			pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-208", Kind: runtime.ProjectSandboxIssue,
@@ -542,11 +452,6 @@ func TestProjectReleaseDeletesThePodOfAStoppedClaimThatFailedOrRetired(t *testin
 	}
 }
 
-// The release's asks end with it: once the release finished, an ask of its round that the outbox
-// runs meets the claim-round read as any other update ask does, and since no claim records that
-// round it finishes without a publish, while the mark still holds every start until the process
-// ends. The route that takes an answer reads the same round as the outbox (AskRound), and neither
-// reads the release's round once it finished.
 func TestProjectReleaseAsksNothingOnceItFinished(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -556,7 +461,7 @@ func TestProjectReleaseAsksNothingOnceItFinished(t *testing.T) {
 		Project: "LEGION", Tree: "LEGION-208", Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleImplementer), Project: "legion",
-		Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
+		Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, State: supervise.StateQueued}); err != nil {
 		t.Fatal(err)
 	}
 	mark := &projectRelease{}
@@ -609,31 +514,21 @@ func controllerPods() *releasePods {
 	}}
 }
 
-// releaseTheController runs a project release of the project legion over pods and records, whose
-// stop set is the controller's claim, and answers the result its finish recorded as the result of
-// a response, which the rig's line helpers read (releaseLine, releaseClaimLine). The claim is
-// stored suspended by the project release already, so the release's stop of it finds it settled
-// with no process to stop, and the next boot would start it. records reads the claims as the
-// release's machines store them. Each of configure is applied to the releaser before it starts.
 func releaseTheController(t *testing.T, records *releaseRecord, pods *releasePods, configure ...func(*projectReleaser)) api.ProjectReleaseResponse {
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	controller := claim.ControllerToken("legion")
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: controller, Project: "legion", Role: claim.RoleController,
-		Session: "ses_controller", State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByProjectRelease}, ""); err != nil {
+		Session: "ses_controller", State: supervise.StateQueued, ProjectReleaseStopped: true}); err != nil {
 		t.Fatal(err)
 	}
 	records.claims = sup.deps.Store.(*outboxClaimStore)
 	records.finished = make(chan json.RawMessage, 1)
 	records.stop = []store.ProjectReleaseClaim{{Token: controller, Role: claim.RoleController, Session: "ses_controller",
-		State: supervise.StateSuspended}}
+		State: supervise.StateQueued}}
 	return api.ProjectReleaseResponse{Result: runRelease(t, records, sup, pods, configure...)}
 }
 
-// The release lists the project again from the API server once every
-// issue pod is gone, and one timeout or 5xx of the API server there does not stop it short, which
-// would leave the controller's claim and pod and the repository caches standing. The list is
-// tried again, and the release goes on to delete the cache and the controller's pod.
 func TestProjectReleaseListsTheProjectAgainAfterAListThatFailed(t *testing.T) {
 	t.Parallel()
 	pods := controllerPods()
@@ -656,11 +551,6 @@ func TestProjectReleaseListsTheProjectAgainAfterAListThatFailed(t *testing.T) {
 	}
 }
 
-// The release's first list of the project's Sandboxes is tried again
-// after a list that failed, as the list once every issue pod is gone is. A release that stopped
-// short there would take no pod of the project while its mark holds every start of the project
-// until the next boot, so one stale read of the runtime's store does not stop it: the release goes
-// on to delete the cache and the controller's pod.
 func TestProjectReleaseListsTheProjectAgainAfterAFirstListThatFailed(t *testing.T) {
 	t.Parallel()
 	pods := controllerPods()
@@ -683,15 +573,12 @@ func TestProjectReleaseListsTheProjectAgainAfterAFirstListThatFailed(t *testing.
 	}
 }
 
-// Each claim's line ends as the store holds the claim at the release's
-// end, and one read of the claims that failed does not leave every line's end unwritten: the read
-// is made again, and the controller's line ends project_release, which the next boot starts.
 func TestProjectReleaseReadsTheClaimsAgainAfterAReadThatFailed(t *testing.T) {
 	t.Parallel()
 	records := &releaseRecord{claimsFails: 1}
 	release := releaseTheController(t, records, controllerPods())
 	if line := releaseClaimLine(t, release, claim.ControllerToken("legion")); len(release.Result.Claims) != 1 ||
-		line.Ended != api.ReleasedClaimEnd(supervise.SuspendedByProjectRelease) || !line.BootStarts || line.Detail != "" {
+		line.Ended != api.ReleasedClaimStopped || !line.BootStarts || line.Detail != "" {
 		t.Fatalf("the claim lines are %+v, want the controller's ended project_release, which the next boot starts, with no detail", release.Result.Claims)
 	}
 	if reads := records.claimReads(); reads != 2 {
@@ -699,42 +586,6 @@ func TestProjectReleaseReadsTheClaimsAgainAfterAReadThatFailed(t *testing.T) {
 	}
 }
 
-// The release arms the backstop each idle release it took over would
-// have armed for the claims it had stopped, which is what wakes those claims after the next boot
-// when no delivery does, and one arm that failed does not leave them without it: the arm is made
-// again. An idle release that had stopped no claim is armed nothing.
-func TestProjectReleaseArmsAgainTheBackstopOfATakenOverReleaseAfterAnArmThatFailed(t *testing.T) {
-	t.Parallel()
-	var mu sync.Mutex
-	var tries, armed []string
-	arm := func(_ context.Context, issue string) error {
-		mu.Lock()
-		defer mu.Unlock()
-		tries = append(tries, issue)
-		if len(tries) == 1 {
-			return errors.New("the store refused the backstop")
-		}
-		armed = append(armed, issue)
-		return nil
-	}
-	records := &releaseRecord{takenOver: []store.TakenOverIdleRelease{
-		{Issue: "LEGION-209", Suspended: []claim.Role{claim.RoleReviewer}},
-		{Issue: "LEGION-210"},
-	}}
-	releaseTheController(t, records, controllerPods(), func(r *projectReleaser) { r.armBackstops = arm })
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(tries, []string{"LEGION-209", "LEGION-209"}) || !slices.Equal(armed, []string{"LEGION-209"}) {
-		t.Fatalf("the release tried the arms of %v and armed the backstops of %v; want LEGION-209's tried twice, the refused arm and the one that landed, and armed once",
-			tries, armed)
-	}
-}
-
-// A controller's pod the release leaves — here because the runtime's
-// release of the controller's claim failed — has the controller's claim held for an operator, as
-// a left issue pod's claims are, so no boot starts the controller while its pod stands. The claim
-// is stored suspended by an operator, and its line ends `operator`, which the next boot does not
-// start.
 func TestProjectReleaseHoldsTheClaimOfAControllerWhosePodItLeaves(t *testing.T) {
 	t.Parallel()
 	pods := controllerPods()
@@ -746,20 +597,15 @@ func TestProjectReleaseHoldsTheClaimOfAControllerWhosePodItLeaves(t *testing.T) 
 	}
 	controller := claim.ControllerToken("legion")
 	if line := releaseClaimLine(t, release, controller); len(release.Result.Claims) != 1 ||
-		line.Ended != api.ReleasedClaimEnd(supervise.SuspendedByOperator) || line.BootStarts {
-		t.Fatalf("the claim lines are %+v, want the controller's ended operator, which the next boot does not start", release.Result.Claims)
+		line.Ended != api.ReleasedClaimEnd(supervise.StateQueued) || line.BootStarts {
+		t.Fatalf("the claim lines are %+v, want the controller's ended queued by the daemon's stop, which the next boot does not start", release.Result.Claims)
 	}
 	stored, ok, err := records.ReadClaim(context.Background(), controller)
-	if err != nil || !ok || stored.State != supervise.StateSuspended || stored.SuspendedBy != supervise.SuspendedByOperator {
-		t.Fatalf("the controller's claim is stored %s by %q (%t, %v), want suspended by an operator", stored.State, stored.SuspendedBy, ok, err)
+	if err != nil || !ok || stored.State != supervise.StateQueued || stored.ProjectReleaseStopped {
+		t.Fatalf("the controller's claim is stored %s with the release mark %t (%t, %v), want queued with no mark", stored.State, stored.ProjectReleaseStopped, ok, err)
 	}
 }
 
-// The release's finish is the one write of its record once its mark is
-// finished, and a record left unfinished reads as a release that goes on until the next boot,
-// which then says a boot ended it before it finished. A finish whose write failed is written
-// again, and the record is finished with each claim's line whole. A write that landed with its
-// answer lost is not written again once the store refuses the next try as finished.
 func TestProjectReleaseWritesItsFinishAgainAfterAWriteThatFailed(t *testing.T) {
 	t.Parallel()
 	t.Run("a write the store refused", func(t *testing.T) {
@@ -769,7 +615,7 @@ func TestProjectReleaseWritesItsFinishAgainAfterAWriteThatFailed(t *testing.T) {
 			t.Fatalf("the finish was written %d times, want twice: the refused write and the one that landed", writes)
 		}
 		if line := releaseClaimLine(t, release, claim.ControllerToken("legion")); len(release.Result.Claims) != 1 ||
-			line.Ended != api.ReleasedClaimEnd(supervise.SuspendedByProjectRelease) || !line.BootStarts {
+			line.Ended != api.ReleasedClaimStopped || !line.BootStarts {
 			t.Fatalf("the finished record's claim lines are %+v, want the controller's ended project_release, which the next boot starts", release.Result.Claims)
 		}
 		if line := releaseLine(t, release, releaseController); line.Outcome != api.ReleaseDeleted {
@@ -782,7 +628,6 @@ func TestProjectReleaseWritesItsFinishAgainAfterAWriteThatFailed(t *testing.T) {
 		testwait.Eventually(t, "the finish written again after the write whose answer was lost", func() bool {
 			return records.finishWrites() >= 2
 		})
-		// A try after the refused one would come the doubled wait, 2*releaseRetry, after it.
 		time.Sleep(10 * releaseRetry)
 		if writes := records.finishWrites(); writes != 2 {
 			t.Fatalf("the finish was written %d times, want twice: the one whose answer was lost and the one refused as finished", writes)
@@ -790,55 +635,22 @@ func TestProjectReleaseWritesItsFinishAgainAfterAWriteThatFailed(t *testing.T) {
 	})
 }
 
-// releaseFarSideError is a far side's error text as a Kubernetes client writes one: the request's
-// URL quoted, with a userinfo and a query, then the far side's words, a NUL among them.
 const releaseFarSideError = `Delete "https://user:secret@api.example/apis?labelSelector=x&token=y": the server refused` +
 	"\x00" + ` the request`
 
-// releaseFarSideKept is releaseFarSideError as the store keeps a far side's error text
-// (storetext.FarSideError): the URL's authority, which holds a userinfo, written as
-// redact.URLWithCredentials with nothing of it kept (redact.URLCredentials), its query removed,
-// the NUL as U+FFFD, and every other word as written.
 const releaseFarSideKept = `Delete "https://` + redact.URLWithCredentials + `/apis": the server refused` + "\uFFFD" + ` the request`
 
-// releaseFarSideLastWords is how the log keeps the last words of releaseFarSideLong, the
-// release's longer far side's error: the URL they name with its authority, which holds a
-// userinfo, written as redact.URLWithCredentials, and its query removed.
 const releaseFarSideLastWords = `the last request went to "https://` + redact.URLWithCredentials + `/apis" and these are the last words`
 
-// releaseFarSideLong is a far side's error text longer than the store keeps of one
-// (storetext.FarSideErrorRunes): releaseFarSideError, then a relayed command's stderr, then last
-// words that name a URL with a userinfo and a query.
 var releaseFarSideLong = releaseFarSideError + "\n" +
 	strings.Repeat("the relayed command's stderr goes on, line after line.\n", 2*storetext.FarSideErrorRunes) +
 	`the last request went to "https://user:secret@api.example/apis?token=y" and these are the last words`
 
-// Every far side's error text the daemon stores or serves is kept as
-// storetext.FarSideError keeps it, valid text with no URL userinfo or query, cut to its start
-// where it is longer than storetext.FarSideErrorRunes, and the log gets the whole text through
-// storetext.LogWhole. The release's result is stored (project_releases.result) and served (its
-// GET, the state's projectRelease). So each path by which an error's text enters the result keeps
-// it that way: the reason of an issue pod the release left because the runtime refused its delete
-// (leave), the reason of a repository cache whose delete the runtime refused (takeOthers), the
-// refusal on an issue pod's line when its role's shim refused the read of its workspace (read),
-// the detail of a claim's line when the claims could not be read at the end (writeClaims), and the
-// release's failure when the project's Sandboxes could not be listed (fail). A text longer than
-// the store keeps leaves only its start in the result, and leave, takeOthers, read and fail log
-// the whole of it, in parts under projectReleaseErrorInFull, which join to the text whose start
-// the result keeps (keepWhole): leave, takeOthers and fail before their own line, and read at each
-// read the shim refused; writeClaims logs the failed read's error on its own line.
 func TestProjectReleaseKeepsAFarSidesErrorTextAsTheStoreKeepsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// text runs the release with refused as the far side's error and configure applied to the
-		// releaser before it starts, and answers the text of its result that took the error's.
-		text func(t *testing.T, refused error, configure func(*projectReleaser)) string
-		// inFull is how many times the path logs the whole of a text it cuts under
-		// projectReleaseErrorInFull: once for leave, takeOthers and fail, once for each read a
-		// shim refused, which is the pod's first read and its last here, and none for writeClaims,
-		// which logs its read's error on its own line. names is what each of those parts names of
-		// its release, its Sandbox, its issue and its role, with nothing under a name it leaves out.
+		name   string
+		text   func(t *testing.T, refused error, configure func(*projectReleaser)) string
 		inFull int
 		names  map[string]any
 	}{
@@ -847,10 +659,8 @@ func TestProjectReleaseKeepsAFarSidesErrorTextAsTheStoreKeepsIt(t *testing.T) {
 			text: func(t *testing.T, refused error, configure func(*projectReleaser)) string {
 				sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 				token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-				// A retired claim holds no process: its pod is deleted unread, once its stop settled
-				// at once.
 				if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
-					Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateRetired}, ""); err != nil {
+					Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateQueued}); err != nil {
 					t.Fatal(err)
 				}
 				records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1),
@@ -880,12 +690,9 @@ func TestProjectReleaseKeepsAFarSidesErrorTextAsTheStoreKeepsIt(t *testing.T) {
 			text: func(t *testing.T, refused error, configure func(*projectReleaser)) string {
 				sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 				token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-				// A ready claim with a process is a running role, which the release reads the pod
-				// through. The test has no outbox, so no role is asked, and the stop set holds no
-				// claim, so the pod is deleted after its last read with no stop to wait for.
 				if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 					Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateReady,
-					Locator: workingPane(token)}, ""); err != nil {
+					Locator: workingPane(token)}); err != nil {
 					t.Fatal(err)
 				}
 				records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}

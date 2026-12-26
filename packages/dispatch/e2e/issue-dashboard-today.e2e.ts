@@ -7,43 +7,6 @@
  *  page names, and what each act in place writes. The tiles row turns the setting on at its end,
  *  to read the new page's Verification view by the rule its tiles count by (R6). */
 
-// The DOM contract these rows read, which the Dashboard tasks build:
-//
-// - The tab is the `tab` "Dashboard", the first of the tablist "Issue detail". Its panel is
-//   `#issue-dashboard-panel`, role `tabpanel`, and no element of the page carries
-//   `data-issue-page`.
-// - The four parts are `region`s named by `DASHBOARD_WORDS`' part names: "Phase" (the track),
-//   "Waiting on you" (what waits), "Progress" (the tiles) and "Agents at work" (the agents).
-// - Phase: a `list` of eight `listitem`s, the steps Admitted, Planning, Implementing, Testing,
-//   Reviewing, Accepting, Retro and Merging, each its name and, on Planning, Implementing,
-//   Testing and Reviewing, its count of rounds as a number where it has one. The marked step
-//   carries `aria-current="step"`. The phase's words ("Waiting on a person", "Waiting on
-//   children", "Integrating", "Held", "In another phase") stand in the region. Each of Planning,
-//   Implementing, Testing and Reviewing that counts a round is a `link` to its newest handoff's
-//   address (`/issues/<KEY>/handoffs/<id>`); every other step is its name alone, and no step is a
-//   `button`.
-// - Waiting on you: the count, `data-testid="dashboard-waiting-count"`, whose text is the
-//   number of items. Each item is one element with `data-testid="dashboard-item-<kind>-<id>"`,
-//   in the order drawn: kind `question` or `approval` with the ask's id, `stale` with the
-//   document's id, `decision` with the decision's block id, `thread` with the thread's root id.
-//   A question and an approval request draw `[data-ask-body]`; a decision `[data-decision-card]`
-//   with "Keep", "Change", the field "Your change" and "Send change"; a stale approval the
-//   approval control with "Approve"; a comment thread its reply control (the field "Reply" and
-//   "Send") and a `link` to the thread's own address. Five items are drawn, with the `button`
-//   "Show the next five", whose text holds the number left. Where nothing waits, the region
-//   holds no item and one line of declared words.
-// - Progress: four `button`s named "Statements met", "Checks passed", "Children done" and
-//   "Questions waiting on others", each holding a `meter` whose `aria-valuenow` is its number and
-//   whose `aria-valuemax` is the whole. A press opens under it a `list` named as the tile, of
-//   `link`s to what the number counts.
-// - Agents at work: a `list` with one `listitem` per role that holds a claim, in the order the
-//   Legion state gives, each its role and then its role words.
-// - The new page's Verification view, which the tiles row opens at its own address with the
-//   setting on (`e2e/issue-page-option.ts`), is the contract `e2e/issue-page-v.ts` states: each
-//   statement a `[data-verification-card]` with `data-node-id` and `data-statement-state`, and its
-//   word in `span[data-statement-state]`; each check under it a `[data-verification-check]` with
-//   `data-node-id` and `data-node-state`.
-
 import { conversationItemId } from "../web/src/features/issue/pins";
 import {
   DECLARED_WORDS,
@@ -99,7 +62,7 @@ import {
   nextFive,
   olderOf,
   phaseLink,
-  ROLE_WORDS,
+  roleWordsOf,
   STEP_ROWS,
   STEPS,
   type Step,
@@ -117,8 +80,6 @@ import { verificationCard } from "./issue-page-v";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
 
-/** Today's ten tabs, by the names and in the order `features/issue/issue-tab-list.ts` gives them
- *  after Dashboard; Artifacts carries its count where the issue holds one. */
 const TODAYS_TABS: readonly (string | RegExp)[] = [
   "Spec",
   "Verification",
@@ -132,7 +93,6 @@ const TODAYS_TABS: readonly (string | RegExp)[] = [
   "Collaborators",
 ];
 
-/** The words a phase draws beside the track (R3). */
 const PHASE_LINES = [
   "Waiting on a person",
   "Waiting on children",
@@ -141,11 +101,8 @@ const PHASE_LINES = [
   "In another phase",
 ] as const;
 
-/** Which main this run's server is, read once per worker (R27). */
 const thisMain = mainOfThisRun();
 
-/** Opens `key`'s Dashboard at its own address and answers its panel, failing the row where the
- *  page draws none. */
 async function openDashboard(page: Page, key: string): Promise<Locator> {
   await page.goto(`/issues/${key}/dashboard`);
   const panel = page.locator("#issue-dashboard-panel");
@@ -172,7 +129,6 @@ test("Dashboard is today's first tab, opens at /dashboard and loads its chunk on
   });
   const reads = await watchLoad(page);
 
-  // The bare address still opens Spec, with Dashboard first and today's ten tabs after it.
   await page.goto(`/issues/${key}`);
   const tabs = page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab");
   await expect(tabs).toHaveText(["Dashboard", ...TODAYS_TABS]);
@@ -184,7 +140,6 @@ test("Dashboard is today's first tab, opens at /dashboard and loads its chunk on
   );
   expect(chunks, "today's page fetched Dashboard's chunk before the tab opened").toEqual([]);
 
-  // Opening the tab fetches its chunk and writes its address.
   await page.getByRole("tab", { exact: true, name: "Dashboard" }).click();
   await expect(page).toHaveURL(new RegExp(`/issues/${key}/dashboard$`));
   await expect(page.locator("#issue-dashboard-panel")).toBeVisible();
@@ -192,10 +147,8 @@ test("Dashboard is today's first tab, opens at /dashboard and loads its chunk on
     .poll(() => chunks.length, { message: "opening the tab fetched no Dashboard chunk" })
     .toBe(1);
 
-  // The address opens the tab.
   await openDashboard(page, key);
 
-  // No key opens it: `t w` is a chord today's page does not bind.
   await page.goto(`/issues/${key}`);
   await expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveAttribute(
     "aria-selected",
@@ -218,15 +171,10 @@ test("Dashboard is today's first tab, opens at /dashboard and loads its chunk on
   );
 });
 
-/** The issue's Legion state of each phase row, with one claim, so the agents part stands
- *  wherever the issue is one Legion runs. */
 function phaseState(phase: LegionStateSeed["phase"], configured = true): LegionStateSeed {
   return { configured, phase, roles: [{ role: "architect", state: "working" }] };
 }
 
-/** The track's region, failing the row where Dashboard draws none, where its steps are not the
- *  eight, where it holds a button, or where its links are other than the steps `links` names, in
- *  the track's order, each read by its text. */
 async function trackOf(panel: Locator, links: readonly Step[] = []): Promise<Locator> {
   const track = panel.getByRole("region", { exact: true, name: "Phase" });
   await expect(track, "Dashboard draws no phase track").toBeVisible();
@@ -241,8 +189,6 @@ async function trackOf(panel: Locator, links: readonly Step[] = []): Promise<Loc
   return track;
 }
 
-/** The track marks `marked` (none where null) and stands beside `words` alone of the phase
- *  words (none where null). */
 async function expectPhase(
   track: Locator,
   marked: Step | null,
@@ -267,8 +213,6 @@ test.describe("the phase track reads each phase the issue's Legion state gives",
     await writeRounds(key);
     const track = await trackOf(await openDashboard(page, key), LINKED_STEPS);
     await expectPhase(track, "Planning", null);
-    // Each step that takes a handoff carries the seed's rounds of it; a step with none, and the
-    // four steps that take no handoff, carry no count.
     await expect(track.getByRole("listitem")).toHaveText(STEP_ROWS);
   });
 
@@ -329,9 +273,6 @@ test.describe("the phase track reads each phase the issue's Legion state gives",
   }
 });
 
-/** Fails unless today's Conversation tab is open at handoff `newest` of a phase: its card marked,
- *  its fields open and the card in view; and unless each card of `older`, the phase's older
- *  handoffs, is drawn neither marked nor open. `what` names the press. */
 async function expectCardOpened(
   page: Page,
   newest: string,
@@ -362,15 +303,7 @@ async function expectCardOpened(
   }
 }
 
-// A press on the track, on today's page with the setting off. Before any press, Dashboard sends
-// each read of the issue once and shows the handoffs only as the track's counts and links; then
-// Planning, Implementing and Testing are each a link to its phase's newest handoff, and Reviewing,
-// which has no round, and the four steps that take no handoff are neither a link nor a button. A
-// press on Implementing opens that handoff's address in Conversation, its card marked, open and in
-// view, and the phase's older cards neither; Back finds Dashboard, and a press on Planning does
-// the same for its phase.
 // SLOW(>=2s): six handoffs written, one load of Dashboard read until nothing has been in flight
-// for 1.5 s, and two presses, each followed into Conversation, with a move back between.
 test("pressing a counted phase opens its newest handoff in Conversation", async ({ page }) => {
   const key = await seedPhaseIssue(SEEDED_LEGION);
   const rounds = await writeRounds(key);
@@ -421,7 +354,6 @@ test("an issue Legion does not run draws no track, no agents and the nothing-wai
   await expect(panel.getByRole("region", { exact: true, name: "Agents at work" })).toHaveCount(0);
   await expect(itemsOf(waiting)).toHaveCount(0);
   await expect(nextFive(waiting)).toHaveCount(0);
-  // One line, of the page's declared words, says nothing waits.
   const lines = (await waiting.innerText())
     .split("\n")
     .map((line) => line.trim())
@@ -434,16 +366,10 @@ test("an issue Legion does not run draws no track, no agents and the nothing-wai
 });
 
 // SLOW(>=2s): the whole Dashboard seed - an issue with seven children, six handoffs, five checks
-// and four results read through to the fake GitHub, six questions, five decisions, two approvals
-// and three threads, each written through its route - before one load of the tab.
 test("what waits on the person lists each item once, newest first, five at a time", async ({
   page,
 }) => {
   const seed = await seedDashboard(thisMain());
-  // What decides the list's scope, as the server reads it: `me/replies` lists the Legion
-  // daemon's thread beside the other two and leaves out the open ask the questions part holds;
-  // the spec's approval waits on a request, and the Verification document's is stale, by the
-  // reader.
   const unread = ((await listMyReplies({ issue: seed.key, state: "unread" })).rows ?? []).map(
     (row) => row.thread_id
   );
@@ -472,8 +398,6 @@ test("what waits on the person lists each item once, newest first, five at a tim
     .toEqual(seed.items.map(testIdOf));
   await expect(nextFive(waiting)).toHaveCount(0);
 
-  // The Legion daemon's thread is no item; the open ask stands once, in the questions part; the
-  // spec's stale approval folds into its request's item, which names the version it asks for.
   await expect(itemOf(waiting, { id: seed.threads.daemon, kind: "thread" })).toHaveCount(0);
   await expect(itemOf(waiting, { id: seed.asks.replied, kind: "thread" })).toHaveCount(0);
   await expect(itemOf(waiting, { id: seed.specArtifactId, kind: "stale" })).toHaveCount(0);
@@ -503,7 +427,6 @@ test("each item is acted on in place and leaves the list and the count", async (
     await expect(countOf(waiting)).toHaveText(String(left));
   };
 
-  // A thread item links to the thread's own address.
   await expect(
     itemOf(waiting, { id: seed.threads.message, kind: "thread" }).locator(
       `a[href$="/issues/${seed.key}/messages/${seed.threads.message}"]`
@@ -515,10 +438,7 @@ test("each item is acted on in place and leaves the list and the count", async (
     )
   ).not.toHaveCount(0);
 
-  // The approval request, answered with Approve.
   const request: WaitingItem = { id: seed.asks.approval.id, kind: "approval" };
-  // The ask body answers an approval request as every surface does: its Approve option, then
-  // Answer.
   await itemOf(waiting, request)
     .getByRole("radio", { name: /^Approve/ })
     .check();
@@ -528,7 +448,6 @@ test("each item is acted on in place and leaves the list and the count", async (
     .poll(async () => (await getArtifact(seed.specArtifactId)).approval?.state)
     .toBe("approved");
 
-  // The stale Verification approval, approved again at the newest version.
   const stale: WaitingItem = { id: seed.verificationArtifactId, kind: "stale" };
   await itemOf(waiting, stale)
     .getByRole("button", { name: /^Approve v\d+$/ })
@@ -541,7 +460,6 @@ test("each item is acted on in place and leaves the list and the count", async (
     })
     .toEqual(["approved", true]);
 
-  // A Change on the second decision, anchored to its words.
   const changed: WaitingItem = { id: seed.decisions.second.id, kind: "decision" };
   const changedCard = itemOf(waiting, changed).locator("[data-decision-card]");
   await changedCard.getByRole("button", { exact: true, name: "Change" }).click();
@@ -556,7 +474,6 @@ test("each item is acted on in place and leaves the list and the count", async (
     )
     .toEqual([[READER, expect.stringContaining(seed.decisions.second.words)]]);
 
-  // Keep on the first decision.
   const kept: WaitingItem = { id: seed.decisions.first.id, kind: "decision" };
   await itemOf(waiting, kept)
     .locator("[data-decision-card]")
@@ -574,7 +491,6 @@ test("each item is acted on in place and leaves the list and the count", async (
       .toEqual([READER, false]);
   }
 
-  // A question answered by one of its options.
   const byOption: WaitingItem = { id: seed.asks.byOption.id, kind: "question" };
   await itemOf(waiting, byOption).getByRole("radio", { name: seed.asks.byOption.option }).check();
   await itemOf(waiting, byOption).getByRole("button", { exact: true, name: "Answer" }).click();
@@ -586,7 +502,6 @@ test("each item is acted on in place and leaves the list and the count", async (
     })
     .toEqual(["answered", [seed.asks.byOption.option]]);
 
-  // A question answered in words.
   const inWords: WaitingItem = { id: seed.asks.inWords, kind: "question" };
   await itemOf(waiting, inWords).locator("[data-ask-answer]").fill("Nothing waits on you.");
   await itemOf(waiting, inWords).getByRole("button", { exact: true, name: "Answer" }).click();
@@ -598,7 +513,6 @@ test("each item is acted on in place and leaves the list and the count", async (
     })
     .toEqual(["answered", "Nothing waits on you."]);
 
-  // A reply to the comment thread, which moves the reader's read mark past the planner's reply.
   const thread: WaitingItem = { id: seed.threads.comment, kind: "thread" };
   await itemOf(waiting, thread).getByRole("textbox", { name: "Reply" }).fill("Thank you.");
   await itemOf(waiting, thread).getByRole("button", { exact: true, name: "Send" }).click();
@@ -614,16 +528,9 @@ test("each item is acted on in place and leaves the list and the count", async (
     })
     .toEqual([true, false]);
 
-  // Every act left in place: the page never loaded again.
   expect(await page.evaluate(() => performance.timeOrigin), "the page loaded again").toBe(origin);
 });
 
-/** What each tile counts, computed from the reads Dashboard reads by R6's rule: the commit the
- *  page names is the newest standing result's (`namedCommit`), and a check passed at it where it
- *  reads Passed (`checkStanding`) on a result recorded at that commit, or on its own where no
- *  result names a commit; the statements of `coverage` each of whose checks in `results` (by
- *  their `serves`) passed at it; the children done of the issue read; and the open questions
- *  whose turn is not the reader's. */
 async function countedTiles(key: string): Promise<Record<keyof typeof TILES, TileCount>> {
   const [coverage, results, issue, asks] = await Promise.all([
     getIssueCoverage(key),
@@ -685,7 +592,6 @@ test("the four tiles count what the reads hold and open their lists", async ({ p
     ).toEqual(sorted(seed.tiles[tile]));
   }
 
-  /** Each of `hrefs` that links `id`. */
   const linking = (hrefs: readonly string[], id: string) =>
     hrefs.filter((href) => new RegExp(`(?:^|[/#=-])${literal(id)}(?:$|[/?#&])`).test(href));
   const linked: Partial<Record<keyof typeof TILES, readonly string[]>> = {};
@@ -708,8 +614,6 @@ test("the four tiles count what the reads hold and open their lists", async ({ p
     }
     linked[tile] = hrefs;
     if (tile === "questions") {
-      // Each open question is named by its own words, never by its citation, which reads the
-      // same for every question one asker asked.
       const questions = new Map(
         (await listIssueAsks(seed.key)).map((ask) => [ask.id, ask.question])
       );
@@ -721,9 +625,6 @@ test("the four tiles count what the reads hold and open their lists", async ({ p
     }
   }
 
-  // R6: the statement whose two checks passed at different commits. Its older check reads Passed
-  // on its own row, and Out of date at the commit the page names, the newer check's: the statement
-  // counts in no Met tile, and that check in no passed tile.
   const { newer, older, statement } = seed.twoCommits;
   const olderCheck = ((await getIssueResults(seed.key)).checks ?? []).find(
     (check) => check.block_id === older
@@ -738,9 +639,6 @@ test("the four tiles count what the reads hold and open their lists", async ({ p
   expect(linking(linked.met ?? [], statement), `the met list links ${statement}`).toEqual([]);
   expect(linking(linked.passed ?? [], older), `the passed list links ${older}`).toEqual([]);
 
-  // The new page's Verification view reads each statement by the same rule: that statement
-  // Unknown while both its checks read Passed on their rows, and Met exactly the statements the
-  // Met tile counts.
   await withIssuePage(page.context(), READER);
   await openPreset(page, seed.key, "verification");
   const specSlug = (await getArtifact(seed.specArtifactId)).slug;
@@ -780,10 +678,19 @@ test("the agents at work are the roles that hold a claim, in the role words", as
     phase: "implementing",
     roles: EVERY_CLAIM_STATE,
   });
-  // The roles in the order the issue's Legion state gives them, a retired claim among them.
   const roles = (await getIssueLegion(key)).state?.roles ?? [];
   expect(roles.map((role) => role.state).sort()).toEqual(
     EVERY_CLAIM_STATE.map((role) => role.state).sort()
+  );
+  expect(
+    roles
+      .filter((role) => role.in_turn)
+      .map((role) => role.role)
+      .sort()
+  ).toEqual(
+    EVERY_CLAIM_STATE.filter((role) => role.inTurn === true || role.state === "working")
+      .map((role) => role.role)
+      .sort()
   );
   const listed = roles.filter((role) => role.state !== "retired");
 
@@ -792,17 +699,12 @@ test("the agents at work are the roles that hold a claim, in the role words", as
   await expect(agents, "Dashboard draws no agents at work").toBeVisible();
   await expect(agents.getByRole("listitem")).toHaveText(
     listed.map(
-      (role) =>
-        new RegExp(
-          `^${literal(role.role)}\\b[\\s\\S]*\\b${ROLE_WORDS[role.state] ?? "in another state"}$`,
-          "i"
-        )
+      (role) => new RegExp(`^${literal(role.role)}\\b[\\s\\S]*\\b${roleWordsOf(role)}$`, "i")
     )
   );
 });
 
 // SLOW(>=2s): the whole Dashboard seed, two loads of today's page and a press of the tab, each
-// read once the page has nothing left to do.
 test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
   const seed = await seedDashboard(thisMain());
   const reads = await watchLoad(page);
@@ -811,7 +713,6 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
   await expectNothingLater(page, reads, () =>
     expect(tab, "today's page draws no Dashboard tab").toBeVisible()
   );
-  // Today's page with no Dashboard, over the same time: what it sends is the shell's own.
   const control = await context.newPage();
   const shell = await watchLoad(control);
   await control.goto(`/issues/${seed.key}`);
@@ -819,7 +720,6 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
     expect(control.getByRole("tab", { exact: true, name: "Dashboard" })).toBeVisible()
   );
 
-  // The shell's own polls repeat on their own clock, on either page (`shellPollsOf`).
   const shellPolls = shellPollsOf(shell);
   reads.reset();
   shell.reset();
@@ -870,8 +770,6 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
   await control.close();
 });
 
-/** Every string the reads of `seed`'s issue hold, its whitespace folded: the records whose text
- *  Dashboard may draw. */
 async function recordTexts(seed: DashboardSeed): Promise<readonly string[]> {
   const asks = seed.items.filter((item) => item.kind === "question").map((item) => getAsk(item.id));
   const reads: unknown[] = await Promise.all([
@@ -920,13 +818,9 @@ test("every text node of Dashboard is a number, a name, a time, a declared word 
   });
   const records = await recordTexts(seed);
   const names = new Set(seed.names.flatMap(wordsIn));
-  // A reference in a record's words is drawn by its target's name, which a chip cuts to its
-  // room with an ellipsis: the words before it are the target's own.
   const cut = (text: string) => text.replace(/…$/u, "");
   const explained = ({ text, time }: { text: string; time: boolean }) =>
     time ||
-    // The shared approval control's actions name the version they approve, the same on every
-    // surface (`doc/ApprovalChip.tsx`, R5).
     /^Approve v\d+$/.test(text) ||
     wordsIn(text).every(
       (word) => DECLARED_WORDS.includes(word) || /^v?\d+$/.test(word) || names.has(word)
@@ -955,8 +849,6 @@ test("the decision card on Dashboard draws the author from the read it makes", a
       "[data-decision-card]"
     );
     await expect(card).toContainText(decision.heading);
-    // On the bare `decisions` member no read holds an author, so every card says so; where the
-    // read gives `decided_by`, the card names it.
     await expect(card).toContainText(seed.decisions.author);
     if (thisMain().decisionsAreNodes) await expect(card).not.toContainText("Author unknown");
   }

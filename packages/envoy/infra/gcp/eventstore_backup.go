@@ -19,63 +19,40 @@ import (
 )
 
 const (
-	defaultEventStoreBackupKeep   = 7
-	maxEventStoreBackupKeep       = 1000
-	defaultEventStoreBackupPrefix = "events/"
-	// The backup job's size: clickhouse client waiting on the server's BACKUP, then wget and
-	// clickhouse local reading a listing.
-	eventStoreBackupCPU    = "250m"
-	eventStoreBackupMemory = "512Mi"
-	// eventStoreBackupDeadlineSeconds bounds one run of the job, its BACKUP with it: a client that
-	// goes away cancels its query.
-	eventStoreBackupDeadlineSeconds = 3 * 60 * 60
-	// eventStoreBackupStartSeconds is how late after its time the job may still start; a later
-	// start waits for the next time, so a controller that was away never runs a pile of backups.
-	eventStoreBackupStartSeconds = 60 * 60
-	// eventStoreBackupClientKey is the key of the job's Secret holding its clickhouse client file
-	// (eventstore.BackupClientXML).
-	eventStoreBackupClientKey = "client.xml"
-	// eventStoreBackupClientDir is where the job mounts that Secret.
-	eventStoreBackupClientDir = "/etc/legion/backup-client"
-	// eventStoreBackupConfigAnnotation is the server pod's annotation holding the SHA-256 of the
-	// backups' endpoint file, which the server reads only at its start.
+	defaultEventStoreBackupKeep      = 7
+	maxEventStoreBackupKeep          = 1000
+	defaultEventStoreBackupPrefix    = "events/"
+	eventStoreBackupCPU              = "250m"
+	eventStoreBackupMemory           = "512Mi"
+	eventStoreBackupDeadlineSeconds  = 3 * 60 * 60
+	eventStoreBackupStartSeconds     = 60 * 60
+	eventStoreBackupClientKey        = "client.xml"
+	eventStoreBackupClientDir        = "/etc/legion/backup-client"
 	eventStoreBackupConfigAnnotation = "envoy-infra.sjawhar.dev/backup-config"
-	// Cloud Storage as the server's S3 client reaches it (the XML API), and as the job lists and
-	// deletes (the JSON API), and where a GKE pod reads its Google account's token.
-	cloudStorageXMLAPI  = "https://storage.googleapis.com/"
-	cloudStorageJSONAPI = "https://storage.googleapis.com/storage/v1"
-	gkeMetadataTokenURL = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
-	// gcpOAuthSigning signs the server's requests to the backups' endpoint with the token GKE's
-	// metadata server gives the pod's Google account: no key exists anywhere.
-	gcpOAuthSigning = "<http_client>gcp_oauth</http_client>"
+	cloudStorageXMLAPI               = "https://storage.googleapis.com/"
+	cloudStorageJSONAPI              = "https://storage.googleapis.com/storage/v1"
+	gkeMetadataTokenURL              = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
+	gcpOAuthSigning                  = "<http_client>gcp_oauth</http_client>"
 )
 
 var (
-	// cronFieldRule is what one field of a five-field schedule holds; the CronJob controller
-	// judges the rest.
-	cronFieldRule = regexp.MustCompile(`^[0-9A-Za-z*/,?-]+$`)
-	cronMacroRule = regexp.MustCompile(`^@(yearly|annually|monthly|weekly|daily|midnight|hourly)$`)
-	// bucketNameRule is Cloud Storage's rule for a bucket's name.
-	bucketNameRule  = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{1,61}[a-z0-9]$`)
-	gcpLocationRule = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9]$`)
-	// backupPrefixRule keeps each segment of the prefix to characters an object name, a URL and
-	// a grant's pattern all take as they are, and no segment of dots alone.
-	backupPrefixRule = regexp.MustCompile(`^([a-z0-9_-][a-z0-9._-]*/)+$`)
-	// googleAccountIDRule is Google IAM's rule for a service account's id.
+	cronFieldRule       = regexp.MustCompile(`^[0-9A-Za-z*/,?-]+$`)
+	cronMacroRule       = regexp.MustCompile(`^@(yearly|annually|monthly|weekly|daily|midnight|hourly)$`)
+	bucketNameRule      = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{1,61}[a-z0-9]$`)
+	gcpLocationRule     = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9]$`)
+	backupPrefixRule    = regexp.MustCompile(`^([a-z0-9_-][a-z0-9._-]*/)+$`)
 	googleAccountIDRule = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
 )
 
-// eventStoreBackup is backup, validated, with the defaults applied.
 type eventStoreBackup struct {
 	schedule  string
 	keep      int
-	existing  pulumi.StringInput // the deployment's bucket, checked once it resolves; nil to make one
-	location  string             // the made bucket's location
+	existing  pulumi.StringInput
+	location  string
 	prefix    string
 	accountID string
 }
 
-// resolveEventStoreBackup validates backup, nil without one, for the store name.
 func resolveEventStoreBackup(name string, a *EventStoreBackupArgs) (*eventStoreBackup, error) {
 	if a == nil {
 		return nil, nil
@@ -120,8 +97,6 @@ func resolveEventStoreBackup(name string, a *EventStoreBackupArgs) (*eventStoreB
 	return b, nil
 }
 
-// validCronSchedule says whether schedule is five fields of cronFieldRule, separated by single
-// spaces, or a macro.
 func validCronSchedule(schedule string) bool {
 	if cronMacroRule.MatchString(schedule) {
 		return true
@@ -138,17 +113,12 @@ func validCronSchedule(schedule string) bool {
 	return true
 }
 
-// url is the backups' prefix in bucket as the server's S3 client reaches it.
 func (b *eventStoreBackup) url(bucket string) string {
 	return cloudStorageXMLAPI + bucket + "/" + b.prefix
 }
 
-// eventStoreBackupName is the name of the backup's CronJob and of its ServiceAccount, Secret,
-// ConfigMap and NetworkPolicy.
 func eventStoreBackupName(name string) string { return name + "-backup" }
 
-// eventStoreBackupSelector is the backup job's pod labels, which the server's NetworkPolicy admits
-// to the native port.
 func eventStoreBackupSelector(name string) map[string]string {
 	return map[string]string{
 		"app.kubernetes.io/name":      "clickhouse-backup",
@@ -157,24 +127,12 @@ func eventStoreBackupSelector(name string) map[string]string {
 	}
 }
 
-// eventStoreBackupCloud is what the backup makes on Google Cloud: the backups' Google service
-// account, the bucket's name, and the grants the pods' tokens need, which the Kubernetes objects
-// that use them wait on.
 type eventStoreBackupCloud struct {
 	account *serviceaccount.Account
 	bucket  pulumi.StringOutput
 	grants  []pulumi.Resource
 }
 
-// newEventStoreBackupCloud registers the backup's Google objects, each the component's child on
-// the consumer's gcp provider: the service account backup.accountId; without backup.bucket, the
-// bucket <name>-backups-<suffix> in backup.location, with uniform access and public access
-// prevented, protected, since it holds the only copy of what the store held; the account's
-// roles/storage.objectUser on the bucket, to write, read, list and delete its objects; and
-// roles/iam.workloadIdentityUser on the account for the servers' and the backup job's Kubernetes
-// ServiceAccounts, so GKE's metadata server gives their pods its token. The ServiceAccounts' pool is
-// the account's project's, <project>.svc.id.goog: the cluster runs Workload Identity in the gcp
-// provider's project.
 func newEventStoreBackupCloud(ctx *pulumi.Context, comp *EventStore, name string, s eventStoreSettings) (*eventStoreBackupCloud, error) {
 	b := s.backup
 	child := pulumi.Parent(comp)
@@ -222,18 +180,11 @@ func newEventStoreBackupCloud(ctx *pulumi.Context, comp *EventStore, name string
 	return cloud, nil
 }
 
-// googleAccountMetaOutput is meta with gkeServiceAccountAnnotation naming email, an output.
 func googleAccountMetaOutput(meta *metav1.ObjectMetaArgs, email pulumi.StringOutput) *metav1.ObjectMetaArgs {
 	meta.Annotations = pulumi.StringMap{gkeServiceAccountAnnotation: email}
 	return meta
 }
 
-// newEventStoreBackupJob registers the backup's Kubernetes objects in the store's namespace, each
-// the component's child on its own provider (opts) under <name>-backup: the job's ServiceAccount,
-// acting as the backups' Google account; its Secret, holding its clickhouse client file with
-// legion_backup's password; its ConfigMap, holding the script; the CronJob, which waits on all three
-// and on the Google grants; and its NetworkPolicy, which admits nothing, since nothing calls the
-// job.
 func newEventStoreBackupJob(ctx *pulumi.Context, s eventStoreSettings, cloud *eventStoreBackupCloud, password pulumi.StringOutput, opts ...pulumi.ResourceOption) error {
 	b := s.backup
 	name := eventStoreBackupName(s.name)
@@ -283,7 +234,6 @@ func newEventStoreBackupJob(ctx *pulumi.Context, s eventStoreSettings, cloud *ev
 			FailedJobsHistoryLimit:     pulumi.Int(3),
 			JobTemplate: batchv1.JobTemplateSpecArgs{
 				Spec: batchv1.JobSpecArgs{
-					// One more try of a run that failed, a new backup under a later name.
 					BackoffLimit:          pulumi.Int(1),
 					ActiveDeadlineSeconds: pulumi.Int(eventStoreBackupDeadlineSeconds),
 					Template: corev1.PodTemplateSpecArgs{
@@ -300,10 +250,6 @@ func newEventStoreBackupJob(ctx *pulumi.Context, s eventStoreSettings, cloud *ev
 	return err
 }
 
-// eventStoreBackupPod is the backup job's pod: the server's image, as its clickhouse user, running
-// eventstore.BackupScript with env, its client file mounted from the job's Secret, readable by the
-// pod's group alone, as the server's users.d is, and no Kubernetes token: the Google token comes
-// from GKE's metadata server.
 func eventStoreBackupPod(s eventStoreSettings, env corev1.EnvVarArray) corev1.PodSpecArgs {
 	name := eventStoreBackupName(s.name)
 	security := restrictedPodSecurity(eventstore.ServerUID)
@@ -335,10 +281,6 @@ func eventStoreBackupPod(s eventStoreSettings, env corev1.EnvVarArray) corev1.Po
 	}
 }
 
-// refuseBackupBucket is backup.bucket once it resolves, refused naming backup.bucket, and never
-// quoting a value that holds an nkey seed, when it holds one or is no Cloud Storage bucket's name:
-// the name goes into a grant, a URL the server signs and the login's S3 grant, so every object
-// that waits on it fails with the update rather than name another bucket.
 func refuseBackupBucket(value pulumi.StringInput, store string) pulumi.StringOutput {
 	return value.ToStringOutput().ApplyT(func(name string) (string, error) {
 		if bus.HoldsSeed(name) {
@@ -351,8 +293,6 @@ func refuseBackupBucket(value pulumi.StringInput, store string) pulumi.StringOut
 	}).(pulumi.StringOutput)
 }
 
-// eventStoreBackupFiles are the server's files the backup adds once the bucket's name resolves: the
-// backups' endpoint (config.d) and legion_backup (users.d).
 func eventStoreBackupFiles(s eventStoreSettings, cloud *eventStoreBackupCloud, password pulumi.StringOutput) (endpoint, users pulumi.StringOutput) {
 	endpoint = cloud.bucket.ApplyT(func(bucket string) string {
 		return eventstore.BackupEndpointXML(s.backup.url(bucket), gcpOAuthSigning)

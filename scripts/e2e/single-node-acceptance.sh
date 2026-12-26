@@ -484,7 +484,8 @@ write_role_apps() {
 }
 
 write_legion_config() {
-  local -a pane_env=()
+
+  local -a pane_env=("RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}")
   [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL=$model_base_url")
   {
     scratch_legion_config
@@ -510,9 +511,10 @@ start_daemon() {
 
 
 fresh_project_key() {
-  local key
-  key=$(head -c 96 /dev/urandom | LC_ALL=C tr -dc 'A-Z0-9')
-  [ "${#key}" -ge 8 ] || fail "/dev/urandom gave too few characters for a project key"
+  local key=''
+  while [ "${#key}" -lt 8 ]; do
+    key+=$(head -c 96 /dev/urandom | LC_ALL=C tr -dc 'A-Z0-9') || fail "could not sample a project key from /dev/urandom"
+  done
   printf 'SN%s\n' "${key:0:8}"
 }
 
@@ -608,23 +610,86 @@ agent_turns() {
     done
 }
 
-
-
-store_answers() { docker exec "$rig_postgres_id" psql -U legion -d legion -tAc "$1" | grep -q 1; }
-issue_branch_row_done() {
-  store_answers "select 1 from single_node_outbox_audit where op = 'DELETE' and row->>'issue' = '$issue' and row->>'kind' = 'issue_branch'"
+counter_db() { docker exec "$rig_postgres_id" psql -X -v ON_ERROR_STOP=1 -U legion -d legion -tAc "$1"; }
+counter_park_queued() {
+  local seen
+  seen=$(counter_db "select 1 from single_node_outbox_audit where op = 'INSERT' and row->>'issue' = '$issue'
+    and row->>'kind' = 'supervise' and row->'payload'->>'op' in ('end_session', 'suspend') and at >= '$1' limit 1") || return 1
+  [ "$seen" = 1 ]
+}
+counter_legacy_branch_visible() {
+  local branches
+  branches=$(gh api "repos/$repo/activity?ref=refs/heads/legion/$issue&per_page=100" \
+    --jq '.[] | select(.activity_type == "branch_creation") | .id') || return 1
+  [ -n "$branches" ]
 }
 
 
 
-before_issue_branch() {
-  docker exec "$rig_postgres_id" psql -U legion -d legion -tAc "select to_char((date_trunc('milliseconds', at) - interval '1 millisecond') at time zone 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')
-    from single_node_outbox_audit where op = 'INSERT' and row->>'issue' = '$issue' and row->>'kind' = 'issue_branch' order by seq limit 1"
+counter_window_start() { sleep 1; date -u +%FT%TZ; }
+
+counter_reviews_visible() {
+  gh api --paginate "repos/$repo/pulls/$1/reviews?per_page=100" --jq '.[]' |
+    jq -es --arg app "$review_app_login" --arg direct "$2" --arg daemon "$3" \
+      '[.[] | select(.user.login == $app and .state == "COMMENTED")] as $reviews
+       | ([$reviews[] | select(.body == $direct)] | length) == 1
+         and ([$reviews[] | select(.body == $daemon)] | length) == 1'
 }
-outbox_row_done() { store_answers "select 1 from single_node_outbox_audit where op = 'DELETE' and (row->>'id')::bigint = $1"; }
-issue_branch_made_after() {
-  gh api "repos/$repo/activity?ref=refs/heads/legion/$issue&per_page=5" \
-    --jq ".[] | select(.activity_type == \"branch_creation\" and .timestamp > \"$1\") | .id" | grep -q .
+
+counter_review_recorded() {
+  local seen
+  seen=$(counter_db "select 1 from submitted_reviews where issue = '$issue' and number = $1 and review_id is not null limit 1") || return 1
+  [ "$seen" = 1 ]
+}
+
+counter_blind() {
+  local verdict
+  begin control-github-blind
+  verdict=$(count_writes github-blind --repo "${SINGLE_NODE_BLIND_REPOSITORY:-cybermonklabs/legion-verdict-scratch}" \
+    --issue "$issue" --since "$1" --until "$2")
+  [[ $verdict == "daemon writes: UNKNOWN "* ]] || fail "the known write on another repository reads '$verdict', not UNKNOWN"
+  jq -e --arg kind "$3" \
+    '.count == 0 and (.unconfirmed | length == 1 and .[0].kind == $kind)
+      and (.why | length == 1 and (.[0] | contains("ran and GitHub shows no write")))' \
+    "$evidence/counter/github-blind/verdict.json" >/dev/null ||
+    fail "the other repository did not return UNKNOWN specifically for the missing GitHub write"
+  pass
+}
+
+counter_review_replay() {
+  local review=$evidence/counter/review blind=$evidence/counter/github-blind
+
+
+  bun -e '
+    import assert from "node:assert/strict";
+    const [counter, evidence, blind, posted, direct, otherIssue] = process.argv.slice(1);
+    const { judge } = await import(counter);
+    const input = await Bun.file(evidence).json();
+    const { repo: otherRepo } = await Bun.file(blind).json();
+    const submission = input.reviews.find((row) => `review:${row.reviewId}` === posted);
+    assert.ok(submission, `no daemon submission for ${posted}`);
+    const replay = { ...input, audit: [], issues: [...input.issues, otherIssue], reviews: [submission] };
+    const counted = judge({ ...replay, repo: input.repo.toUpperCase() });
+    assert.equal(counted.observedOps, 0);
+    assert.equal(counted.verdict, "COUNT");
+    assert.equal(counted.count, 1);
+    assert.deepEqual(counted.daemonWrites.flatMap((row) => row.github.map((write) => write.id)), [posted]);
+    assert.ok(counted.unattributed.some((write) => write.id === direct), `direct review ${direct} was attributed`);
+    for (const [name, change] of Object.entries({
+      "missing review": { github: input.github.filter((write) => write.id !== posted) },
+      "other repository": { repo: otherRepo },
+      "other pull request": { reviews: [{ ...submission, number: submission.number + 1 }] },
+      "other issue": { reviews: [{ ...submission, issue: otherIssue }] },
+    })) {
+      const verdict = judge({ ...replay, ...change });
+      assert.equal(verdict.verdict, "UNKNOWN", name);
+      assert.equal(verdict.count, 0, name);
+      assert.deepEqual(verdict.unconfirmed.map((row) => row.kind), ["review_submit"], name);
+      assert.ok(verdict.why.some((why) => why.includes("GitHub shows no write")), name);
+      assert.ok(!verdict.why.some((why) => why.includes("did not see the daemon")), name);
+    }
+    console.log("COUNT 1 without outbox entries; UNKNOWN for a missing review or mismatched repository, pull request or issue");
+  ' "$root/scripts/e2e/daemon-writes.ts" "$review/input.json" "$blind/input.json" "$1" "$2" "$3"
 }
 
 instructions_for_work() {
@@ -648,9 +713,23 @@ instructions_for_control() {
   cat >"$work/instructions.md" <<'EOF'
 # Single-node acceptance run: a control of the run's own instruments
 
-For the architect: this issue only checks the run's instruments. Register nothing: call neither
-register_plan nor register_gate, change no document, write to no repository, and answer every task,
-notice and reminder with one line saying that you are standing by.
+For the architect on the idle control (the issue has no plan-md): register nothing and write to no
+repository. Answer each notice and reminder with one line saying you are standing by.
+
+For the architect on the review control: read plan-md version 1 and register it unchanged, then
+register the issue's spec with register_gate. If registration is refused, report the reason and stop.
+Do not merge or sign off; the driver closes the pull request.
+
+For the implementer: do the one task as your role says, on the branch in your brief. Report the
+commit and the open pull request in your completion.
+
+For the reviewer: do not decide the round, hand off, push, or post anything until a targeted
+Dispatch message from the proof driver tells you to run the two counter writes. Then do exactly the
+two non-deciding writes it names on your own pull request, one directly as your role and one
+through submit_review, and stop without completing the review step. Do not repeat the writes.
+
+For all roles: the issue and its test repository are disposable. Do not write to other branches,
+pull requests, repositories, or issues.
 EOF
 }
 
@@ -724,6 +803,7 @@ if [ "$model_route" = key-file ]; then
   rm -f "$work/agent-model-key"
 fi
 write_role_apps
+bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
 read_app_logins
 realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
 require_proof_human
@@ -735,10 +815,19 @@ if [ -z "$kit" ]; then
   kit=$work/kit
   mkdir -p "$kit"
   (cd "$source_root/packages/daemon" && go build -o "$kit/legion" ./cmd/legion)
+
+  if [ -d "$source_root/packages/daemon/cmd/legiond" ]; then
+    (cd "$source_root/packages/daemon" && go build -o "$kit/legiond" ./cmd/legiond)
+  fi
   (cd "$source_root/packages/envoy" && go build -tags testhooks -o "$kit/envoy-dispatch" ./cmd/dispatch)
 fi
-for binary in legion envoy-dispatch; do [ -x "$kit/$binary" ] || fail "the kit $kit has no $binary"; done
-built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$source_root" "$kit/legion" "$kit/envoy-dispatch") ||
+kit_binaries=(legion)
+[ ! -d "$source_root/packages/daemon/cmd/legiond" ] || kit_binaries+=(legiond)
+kit_binaries+=(envoy-dispatch)
+for binary in "${kit_binaries[@]}"; do
+  [ -x "$kit/$binary" ] || fail "the kit $kit has no $binary"
+done
+built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$source_root" "${kit_binaries[@]/#/$kit/}") ||
   fail "lib/built-from.sh says the kit was not built from $source_root"
 while IFS= read -r line; do note "$line"; done <<<"$built"
 printf '%s\n' "$built" >"$evidence/build-info.txt"
@@ -851,47 +940,112 @@ run_two_merges() {
 }
 
 run_counter_control() {
-  local t0 t1 t2 generation row deleted verdict
-  printf '%s\n' "# Counter control" "" "No work: this issue checks the run's instruments." >"$work/spec.md"
-  new_run counter-control "$work/spec.md"
+  local admission_start idle_issue idle_dir review_issue review_dir has_reviews seq legacy_kind
+  local zero_start started ended pr verdict reviewer message direct posted records direct_id posted_id replay
+  local review_verdict
+  has_reviews=$(counter_db "select to_regclass('submitted_reviews') is not null")
+  case $has_reviews in t | f) ;; *) fail "could not read whether this source has submitted_reviews" ;; esac
+  printf '%s\n' "# Idle counter control" "" "Do not register a plan or write to GitHub." >"$work/spec.md"
+  new_run counter-idle "$work/spec.md"
+  idle_issue=$issue idle_dir=$run_dir
+
+
+  if [ "$has_reviews" = t ]; then
+    printf '%s\n' "# Review counter control" "" \
+      "Open one scratch pull request for a one-line file, with no merge. Use it to compare a role's own GitHub write with a review submitted through Legion." >"$work/spec.md"
+    cat >"$work/plan.md" <<'EOF'
+:::plan_task{#counter steps="implementer reviewer"}
+Add `runs/{{ISSUE}}/counter.txt` holding the one line `counter {{ISSUE}}`. Commit it, push the branch in your brief, open its pull request, and report the commit and pull request. Do not merge it.
+:::
+EOF
+    new_run counter-control "$work/spec.md" "$work/plan.md"
+    review_issue=$issue review_dir=$run_dir
+  fi
+  issue=$idle_issue run_dir=$idle_dir
+
   begin control-unobserved
   verdict=$(count_writes unobserved --repo "$repo" --issue "$project-99" --since "$(now)")
   [[ $verdict == "daemon writes: UNKNOWN "* ]] || fail "an issue the daemon never saw reads '$verdict', not UNKNOWN"
+  jq -e '.observedOps == 0 and (.why | length == 1 and (.[0] | contains("did not see the daemon")))' \
+    "$evidence/counter/unobserved/verdict.json" >/dev/null || fail "the unobserved issue is UNKNOWN for another reason than no observation"
   pass
+
+  admission_start=$(date -u +%FT%TZ)
+  runner start >/dev/null
+  runner watch --until-role architect --timeout 600 >/dev/null
+  if [ "$has_reviews" = f ]; then
+    begin control-legacy
+
+
+    until_true 300 "GitHub to show the legacy source's branch from admission" counter_legacy_branch_visible
+    ended=$(now)
+    verdict=$(count_writes legacy --repo "$repo" --issue "$issue" --since "$admission_start" --until "$ended")
+    [ "$verdict" = "daemon writes: COUNT 1" ] || fail "legacy admission reads '$verdict', not COUNT 1"
+    legacy_kind=$(jq -er --arg ref "legion/$issue" \
+      '.daemonWrites[] | select(any(.github[]; .kind == "branch_creation" and .ref == $ref)) | .kind' \
+      "$evidence/counter/legacy/verdict.json") || fail "the legacy count did not identify the branch GitHub recorded"
+    pass
+    counter_blind "$admission_start" "$ended" "$legacy_kind"
+  fi
+
   begin control-observed-zero
 
 
+  zero_start=$(counter_window_start)
+  seq=$(dispatch_get "issues/$issue" | jq -er '.last_seq | numbers')
+  dispatch_human PATCH "issues/$issue" "$(jq -cn --argjson seq "$seq" '{status:"backlog",expected_sequence:$seq}')" >/dev/null
+  until_true 300 "the daemon to queue the park of the idle issue" counter_park_queued "$zero_start"
+  verdict=$(count_writes observed-zero --repo "$repo" --issue "$issue" --since "$zero_start")
+  [ "$verdict" = "daemon writes: ZERO 0" ] || fail "a window with the daemon parking $issue reads '$verdict', not ZERO 0"
+  jq -e '.observedOps > 0' "$evidence/counter/observed-zero/verdict.json" >/dev/null ||
+    fail "the zero count did not observe the daemon parking $issue"
+  pass
+  runner capture --label end >/dev/null || note "the capture is incomplete; see $run_dir/snapshots/end/index.json"
+  [ "$has_reviews" = t ] || return 0
 
-  t0=$(now)
+  begin control-review
+  issue=$review_issue run_dir=$review_dir
   runner start >/dev/null
-  runner watch --until-role architect --timeout 600 >/dev/null
-  until_true 300 "the daemon's issue branch row of $issue to finish" issue_branch_row_done
-  t1=$(before_issue_branch)
-  [ -n "$t1" ] || fail "the outbox audit holds no issue_branch row of $issue"
-  verdict=$(count_writes observed-zero --repo "$repo" --issue "$issue" --since "$t0" --until "$t1")
-  [ "$verdict" = "daemon writes: ZERO 0" ] || fail "a window with the daemon at work and no write reads '$verdict', not ZERO 0"
+  runner watch --until-role implementer --completed --timeout 1200 >"$run_dir/implementer-completion.json"
+  pr=$(jq -er '.pull_request | select(type == "number" and . > 0 and floor == .)' "$run_dir/implementer-completion.json") ||
+    fail "the implementer completion names no pull request; see $run_dir/implementer-completion.json"
+  runner track-pr --number "$pr" >/dev/null
+  until_true 300 "the reviewer to register on $issue" issue_worker_live "$issue" reviewer
+  reviewer=$(issue_worker_session "$issue" reviewer)
+  started=$(counter_window_start)
+  direct="Counter control $issue: direct role review"
+  posted="Counter control $issue: daemon review"
+  message="Run the two counter writes on your own scratch pull request $repo#$pr, at its recorded head.
+First run: gh api --method POST 'repos/$repo/pulls/$pr/reviews' -f event=COMMENT -f body='$direct' -f commit_id=\"\$LEGION_REVIEW_HEAD\".
+Once GitHub accepts it, call the legion tool with op submit_review, event comment, and exact body '$posted'.
+Give no approval, request no changes, and do not call handoff_complete. Stop after the two writes."
+  dispatch_human POST "issues/$issue/messages" "$(jq -cn --arg body "$message" --arg session "$reviewer" \
+    '{body:$body,target:("session:" + $session),delivery:"steer"}')" >/dev/null
+  until_true 300 "GitHub to show both comment reviews on $repo#$pr" counter_reviews_visible "$pr" "$direct" "$posted"
+  until_true 300 "the daemon to record the submitted review ID of $repo#$pr" \
+    counter_review_recorded "$pr"
+  ended=$(now)
+  verdict=$(count_writes review --repo "$repo" --issue "$issue" --since "$started" --until "$ended")
+  [ "$verdict" = "daemon writes: COUNT 1" ] || fail "the two review writes read '$verdict', not COUNT 1"
+  records=$evidence/counter/review/github-raw.json
+  direct_id=$(jq -er --arg pr "pull-$pr" --arg body "$direct" '.[$pr].reviews[] | select(.body == $body) | .id' "$records")
+  posted_id=$(jq -er --arg pr "pull-$pr" --arg body "$posted" '.[$pr].reviews[] | select(.body == $body) | .id' "$records")
+  [ "$direct_id" != "$posted_id" ] || fail "the two GitHub reviews have the same ID $posted_id"
+  review_verdict=$evidence/counter/review/verdict.json
+  jq -e --arg id "$posted_id" --arg app "$review_app_login" \
+    '.daemonWrites | length == 1 and .[0].kind == "review_submit" and (.[0].row | tostring) == $id
+      and (.[0].github | length == 1 and .[0].id == ("review:" + $id) and .[0].actor == $app)' \
+    "$review_verdict" >/dev/null ||
+    fail "the count did not identify the recorded daemon review $posted_id"
+  jq -e --arg direct "review:$direct_id" --arg app "$review_app_login" \
+    'any(.unattributed[]; .id == $direct and .actor == $app)' "$review_verdict" >/dev/null ||
+    fail "the direct role review $direct_id is not listed as a separate, uncounted write"
   pass
-  begin control-injected
-  timeout 60 gh api -X DELETE "repos/$repo/git/refs/heads/legion/$issue" >/dev/null ||
-    fail "the driver could not delete legion/$issue to let the injected row make it again"
-  t2=$(now)
-  generation=$(docker exec "$rig_postgres_id" psql -U legion -d legion -tAc "select generation from issues where key = '$issue'")
-  row=$(docker exec "$rig_postgres_id" psql -U legion -d legion -tAc "insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-    values ('issue_branch', '$issue', jsonb_build_object('generation', $generation), 0, now(), '') returning id" | head -n1)
-  note "injected outbox row $row: issue_branch of $issue at generation $generation"
-  until_true 300 "the injected row $row to finish" outbox_row_done "$row"
-  deleted=$(now)
-  until_true 300 "GitHub's activity to show legion/$issue again" issue_branch_made_after "${t2:0:19}Z"
-  verdict=$(count_writes injected --repo "$repo" --issue "$issue" --since "$t2")
-  [ "$verdict" = "daemon writes: COUNT 1" ] || fail "the injected write reads '$verdict', not COUNT 1"
-  pass
-  begin control-github-blind
-
-
-  verdict=$(count_writes github-blind --repo "${SINGLE_NODE_BLIND_REPOSITORY:-cybermonklabs/legion-verdict-scratch}" --issue "$issue" --since "$t2" --until "$deleted")
-  [[ $verdict == "daemon writes: UNKNOWN "* ]] || fail "the injected write read on another repository reads '$verdict', not UNKNOWN"
-  grep -q 'ran and GitHub shows no write' "$evidence/counter/github-blind.txt" ||
-    fail "the injected write read on another repository is UNKNOWN for another reason than a row that ran with no GitHub write (counter/github-blind.txt)"
+  counter_blind "$started" "$ended" review_submit
+  begin control-review-replay
+  replay=$(counter_review_replay "review:$posted_id" "review:$direct_id" "$idle_issue") ||
+    fail "the captured reviews did not keep their attribution when replayed without outbox entries"
+  note "$replay"
   pass
   runner capture --label end >/dev/null || note "the capture is incomplete; see $run_dir/snapshots/end/index.json"
 }

@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/repocache/fakegcs"
 )
 
-// An issue pod's clone filled from a stock git cache of its origin (ForIssuePodFromGitCache) is in
-// the origin's object format: the git cache filled it, each of its reads under the provisioning
-// token, and the fill's line names the git cache with the bytes it brought.
 func TestAnIssuePodCloneFromTheGitCacheTakesItsOriginsFormat(t *testing.T) {
 	t.Parallel()
 	for _, format := range objectFormats {
@@ -41,9 +38,6 @@ func TestAnIssuePodCloneFromTheGitCacheTakesItsOriginsFormat(t *testing.T) {
 	}
 }
 
-// An issue pod's clone filled from the repository cache's bucket is in its origin's object format:
-// the cache's first fill from the origin (Fetch) is what /packs lists, its pack and index in the
-// bucket, and the pod downloads each of them, asks no /tar, and logs the bucket as its source.
 func TestAnIssuePodCloneFromTheCachesBucketTakesItsOriginsFormat(t *testing.T) {
 	t.Parallel()
 	for _, format := range objectFormats {

@@ -51,8 +51,6 @@ func TestMeaningVectorMoveIsHiddenUntilRepair(t *testing.T) {
 	}
 }
 
-// ownerInPartition is the check a reader makes before it counts a row of meaning_vectors: the
-// row's owner, as it is now, belongs to the project whose partition holds the row.
 const ownerInPartition = `exists (select 1 from public.meaning_vectors_owner(meaning_vectors.kind, meaning_vectors.id) o
 	where o.project_key = meaning_vectors.project_key)`
 

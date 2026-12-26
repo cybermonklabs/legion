@@ -8,23 +8,13 @@ import (
 	"testing"
 )
 
-// claimPodSessionRegisteredVersion is the version of the migration this file tests, so the test
-// can migrate through everything before it whatever lands beside it.
 const (
 	claimPodSessionRegisteredVersion   = 20261210175931
 	claimPodSessionRegisteredMigration = "20261210175931_claim_pod_session_registered.up.sql"
 )
 
-// claimPodSessionRegisteredRelease names the release whose way back the migration's header
-// carries, as a failure to read that block names it.
 const claimPodSessionRegisteredRelease = "the release that records each claim's taken pod-session registration"
 
-// 20261210175931 adds claims.agent_secrets_registered_incarnation as a nullable text column with
-// no default and no backfill, so pre-existing rows hold NULL and fall back to process state and
-// ready age until their first taken write under the new daemon. Its way back, the last paragraph
-// of the migration's header (migrations.WayBack), drops the column and deletes the migration's
-// version row as one transaction, keeping every other column and every claim row; rolling forward
-// applies the migration again and restores the nullable column with NULL on existing rows.
 func TestTheClaimPodSessionRegisteredWayBackLeavesTheStoreAsBeforeTheMigration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -70,7 +60,7 @@ func TestTheClaimPodSessionRegisteredWayBackLeavesTheStoreAsBeforeTheMigration(t
 	const writtenToken = "legion-LEGION-209-implementer"
 	written := tmuxClaim(writtenToken)
 	written.PodSessionRegistered = "pod-uid-9/1"
-	if err := store.PutClaim(ctx, written); err != nil {
+	if _, err := store.PutClaim(ctx, written); err != nil {
 		t.Fatalf("put claim with registration marker: %v", err)
 	}
 	if got := rowsAsText(t, store, markerQuery); !reflect.DeepEqual(got, []string{
@@ -79,8 +69,6 @@ func TestTheClaimPodSessionRegisteredWayBackLeavesTheStoreAsBeforeTheMigration(t
 	}) {
 		t.Fatalf("claims after PutClaim = %v, want recorded marker beside pre-migration NULL", got)
 	}
-	// An older release updating a claim neither reads nor writes the new column, so it leaves
-	// a recorded marker standing.
 	if _, err := store.Pool().Exec(ctx, releaseBeforesClaim, writtenToken, "idle"); err != nil {
 		t.Fatalf("older release updates claim: %v", err)
 	}

@@ -54,8 +54,11 @@ func ResumePlan(ctx context.Context, tx pgx.Tx, id, state string) error {
 	return err
 }
 
-// ParkPlan accepts a worker's waiting result only when there is a waiting plan.
-func ParkPlan(ctx context.Context, pool *store.Pool, id, token string) error {
+// ParkPlan accepts a worker's waiting result only when there is a waiting plan. confirm, where a
+// caller gives one, runs under the lease row's lock: the authority it checks is then held from
+// that check to the commit, so a grant that ends beside this call either precedes the check or
+// follows the park.
+func ParkPlan(ctx context.Context, pool *store.Pool, id, token string, confirm func(context.Context, pgx.Tx) error) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -63,6 +66,11 @@ func ParkPlan(ctx context.Context, pool *store.Pool, id, token string) error {
 	defer tx.Rollback(ctx)
 	if err := lockLease(ctx, tx, id, token); err != nil {
 		return err
+	}
+	if confirm != nil {
+		if err := confirm(ctx, tx); err != nil {
+			return err
+		}
 	}
 	var waiting bool
 	if err := tx.QueryRow(ctx, `select coalesce((select state = 'waiting' from going_plans

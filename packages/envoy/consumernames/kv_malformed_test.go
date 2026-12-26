@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// copyUnder copies the last message on subject from in stream, its bytes and its headers but its
-// Nats-Expected-* ones, onto key of the selection bucket, as a principal holding a direct get of
-// from can, and returns the sequence the copy was stored at.
 func copyUnder(t *testing.T, conn *natsgo.Conn, stream, from, key string) uint64 {
 	t.Helper()
 	request, err := json.Marshal(map[string]string{"last_by_subj": from})
@@ -38,7 +35,7 @@ func copyUnder(t *testing.T, conn *natsgo.Conn, stream, from, key string) uint64
 			header[name] = values
 		}
 	}
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +46,6 @@ func copyUnder(t *testing.T, conn *natsgo.Conn, stream, from, key string) uint64
 	return ack.Sequence
 }
 
-// streamInfoUnder observes the stored reply to STREAM.INFO, not just its arrival on the wire.
 func streamInfoUnder(t *testing.T, ctx context.Context, live *liveStore, key string) jetstream.KeyValueEntry {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -85,12 +81,6 @@ func streamInfoUnder(t *testing.T, ctx context.Context, live *liveStore, key str
 	}
 }
 
-// A key of the bucket holding a value that is not its own record is refused for that key, naming
-// the key and the value's sequence, and the sentinel's key holding one is malformed: a
-// well-formed record of key X copied whole under key Y, and the server's STREAM.INFO answer stored
-// under a session key and under the sentinel's through a request's reply subject. Ensure creates
-// nothing for the refused key, and another key is served. The control of each is today's decode,
-// json.Unmarshal into a Record or a StoreState, which takes every one of them.
 func TestAKeyHoldingNoRecordOfItsOwnIsRefusedNamingTheKeyAndItsSequence(t *testing.T) {
 	_, uri := testnats.Start(t)
 	live := newLiveStore(t, uri, &StoreState{Cutover: CutoverDone, Boundary: 1})

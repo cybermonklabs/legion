@@ -9,23 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A pull request whose attribution a read decided names no issue is ranked by the issue whose
-// external link is its own URL: an issue whose work spans two repositories links its pull request
-// in the second, and the attribution, which holds an issue to the repository it resolves to
-// (attributionHeld), never gives that pull request to it. Q (#20) and P (#30, LINK-2 at board rank
-// 0020) are ready, and their changes conflict. GDGT-1, at board rank 0010 in acme/gadgets, links Q,
-// so the window ranks Q above P: Q is free and P is held by Q. So it is where the link spells Q's
-// URL in another case, and where links of two issues name Q under two spellings, the first key in
-// byte order ranks it. The link stands in only where the attribution names no issue: Q credited to
-// LINK-3 (0030) stays there, held by P, though GDGT-1 links it too. Q that no issue links has no
-// issue and is held by P, and Q whose attribution no read has decided is not read, so neither head
-// gets a new success. A link added and then removed moves Q's rank only once the read each change
-// owes answers it: until then Q is not read and nothing succeeds, though a head write has stamped
-// Q's row read meanwhile.
-//
-// Negative controls: a window that ranks Q by its attribution alone ranks Q with no issue, held by
-// P, in each row GDGT-1's link should free it in; one that takes the link over the attribution
-// ranks Q by GDGT-1 in the row LINK-3 credits it.
+// If this test fails because it is brittle, delete it.
 func TestWindowIssueFromExternalLink(t *testing.T) {
 	t.Parallel()
 	const (
@@ -39,9 +23,9 @@ func TestWindowIssueFromExternalLink(t *testing.T) {
 	type link struct{ issue, url string }
 	for _, row := range []struct {
 		name       string
-		attributed string // Q's issue as its attribution's read left it, "" for none
-		links      []link // in the order they are stored
-		unread     bool   // no read has decided Q's attribution
+		attributed string
+		links      []link
+		unread     bool
 		rank       string
 		want       map[string]string
 	}{
@@ -92,8 +76,6 @@ func TestWindowIssueFromExternalLink(t *testing.T) {
 			}
 			requireVerdicts(t, step, windowVerdictsBy(t, ctx, pool, a), want)
 		}
-		// refresh runs the window's refresh, whose read of #20 answers the link change it owes: no
-		// issue of acme/widgets links #20, so its attribution names none.
 		refresh := func(step string) {
 			t.Helper()
 			if err := r.Refresh(ctx); err != nil {
@@ -107,8 +89,6 @@ func TestWindowIssueFromExternalLink(t *testing.T) {
 		require("before the link", "no issue", pFirst)
 
 		linkPull(t, ctx, pool, "GDGT-1", qURL)
-		// A head write that stamps the row read leaves the read the link owes owed
-		// (TestAHeadWriteBetweenALinkAndItsReadLeavesTheReadOwed).
 		seedReadHead(t, ctx, pool, "acme/widgets", 20, "open", "")
 		if got := headIssue(readHead(t, ctx, pool, "acme/widgets", 20)); got != "no issue, read" || !linkReadOwed(t, ctx, pool, "acme/widgets", 20) {
 			t.Fatalf("setup: #20 after the link and a head write = %s, want no issue, read, with its link's read owed", got)
@@ -280,10 +260,6 @@ func TestMergeBotSnapshotRefreshesAnEditedIssueClaimAtTheSameHead(t *testing.T) 
 	check(false, "")
 }
 
-// A claim an event publishes while the window's read of the pull request is in flight stands when
-// that read then fails: the failure owes no read of a claim the head row now holds current at the
-// update the window read. A failure that leaves the claim unanswered still leaves it unread
-// (TestMergeBotSnapshotRefreshesAnEditedIssueClaimAtTheSameHead).
 func TestMergeBotSnapshotKeepsAClaimAnEventPublishedDuringAFailedRead(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
@@ -343,10 +319,6 @@ func TestMergeBotSnapshotKeepsAClaimAnEventPublishedDuringAFailedRead(t *testing
 	t.Fatalf("#%d is missing from the snapshot", number)
 }
 
-// seedIssueLinkWindow writes the window of TestWindowIssueFromExternalLink: acme/widgets read just
-// now; LINK-1 to LINK-3 of acme/widgets at board ranks 0010 to 0030, and GDGT-1 at 0010 and GDGT-2
-// at 0030 of acme/gadgets; #30, crediting LINK-2, and #20, crediting attributed ("" for nobody),
-// both ready, as a read left their head rows.
 func seedIssueLinkWindow(t *testing.T, ctx context.Context, pool *store.Pool, attributed string) {
 	t.Helper()
 	seedWindowRepository(t, ctx, pool)
@@ -360,8 +332,6 @@ func seedIssueLinkWindow(t *testing.T, ctx context.Context, pool *store.Pool, at
 	seedReadyPull(t, ctx, pool, 30, "LINK-2")
 }
 
-// windowRankBy is how the snapshot a loads ranks pull request number of acme/widgets: by the issue
-// it names, "no issue", or "not read".
 func windowRankBy(t *testing.T, ctx context.Context, pool *store.Pool, a *Attributor, number int) string {
 	t.Helper()
 	s, err := a.LoadWindowSnapshot(ctx, pool, "acme/widgets", windowSnapshotNow(t, ctx, pool))

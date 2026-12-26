@@ -14,10 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The completion is of the stored run, not a later phases row or a task's new standing.
-// Only an architect with no run uses the selected task's standing. The run fixture comes from
-// the real store; no test constructs a StepRef or derives a claim from a row's role.
 func TestTheClaimedRecordUsesTheCompletionsTaskStanding(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	const token claim.Token = "legion-legion-legion-208-tester"
 	const foreignToken claim.Token = "legion-legion-legion-209-tester"
@@ -109,12 +107,12 @@ func TestTheClaimedRecordUsesTheCompletionsTaskStanding(t *testing.T) {
 			if row.architect {
 				role = claim.RoleArchitect
 			}
-			c := supervise.Claim{Token: token, Project: "legion", Issue: key, Role: role, State: supervise.StateRetired}
+			c := supervise.Claim{Token: token, Project: "legion", Issue: key, Role: role, State: supervise.StateQueued}
 			opts := completionRecordOptions(phase.Implementing, c, f)
 			if row.foreign {
 				src := opts.State.(fakeSource)
 				src.claims = append(src.claims, supervise.Claim{Token: foreignToken, Project: "legion", Issue: "LEGION-209", Tree: "LEGION-209",
-					Role: role, State: supervise.StateRetired})
+					Role: role, State: supervise.StateQueued})
 				opts.State = src
 			}
 			handler := NewServer("127.0.0.1", 0, opts).Handler

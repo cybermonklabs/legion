@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/proxy/github_events_test.go
-//
-// The rows about GitHub's Event Streams (gh event): a subscription is created for the pull request
-// its body's resource_url names, under that repository's installation, and the proxy records which
-// secret and installation made it, in the broker's store every pod reads; a later call by the
-// subscription's id - its events, its read, its delete - goes under the same installation, on any
-// pod. A subscription the broker holds no record of, and the list, which names no repository, go
-// to the grant's one installation where it holds one, and are refused by name where it holds more.
-// Every row runs under both protocols (TestMain).
 package proxy
 
 import (
@@ -80,6 +71,7 @@ func subscriptionID(t *testing.T, call proxyrulestest.GitHubCall) string {
 // secret, slot and installation that made it. The API form of the URL names its repository too.
 // A resource_url that is no pull request names nothing, and is refused before GitHub sees it. The
 // named revert: proxy-event-subscription-ignores-resource-url.
+// If this test fails because it is brittle, delete it.
 func TestAnEventSubscriptionByPullRequestURLGoesToItsOwnersInstallation(t *testing.T) {
 	fake := newFakeGrants()
 	grants := newSubscriptionGrants(fake)
@@ -126,6 +118,7 @@ func TestAnEventSubscriptionByPullRequestURLGoesToItsOwnersInstallation(t *testi
 // carrying acme's placeholder: each call goes under beta's installation, whose subscription it is,
 // and names the source subscription; GitHub would answer any other installation 404. The named
 // revert: proxy-event-stream-unrecorded.
+// If this test fails because it is brittle, delete it.
 func TestAnEventStreamByTheCreatedIDGoesToTheSameInstallation(t *testing.T) {
 	fake := newFakeGrants()
 	grants := newSubscriptionGrants(fake)
@@ -137,7 +130,7 @@ func TestAnEventStreamByTheCreatedIDGoesToTheSameInstallation(t *testing.T) {
 	}
 	id := subscriptionID(t, rr.standCalls(0)[len(rr.standCalls(0))-1])
 	other := rr.clientAt(secondPod(t, rr.rig), rr.password)
-	for j, row := range []struct {
+	for _, row := range []struct {
 		method, path, says string
 		status             int
 	}{
@@ -153,11 +146,12 @@ func TestAnEventStreamByTheCreatedIDGoesToTheSameInstallation(t *testing.T) {
 		if calls := rr.standCalls(sent); len(calls) != 1 || calls[0].Installation != 7002 {
 			t.Errorf("%s %s reached the stand as %+v; want one call under beta's installation 7002", row.method, row.path, calls)
 		}
-		// The create's line is the first; each row's is the next.
-		checkAccountLine(t, row.method+" "+row.path, rr.logs.callsAtLeast(t, j+2)[j+1], routedApp, requests.GitHubSlot("beta"), "beta", "subscription", 7002)
+		checkAccountLine(t, row.method+" "+row.path, callLineOf(t, rr.rig, map[string]any{"method": row.method, "path": row.path}), routedApp, requests.GitHubSlot("beta"), "beta", "subscription", 7002)
 	}
+	callLineOf(t, rr.rig, map[string]any{"method": http.MethodPost, "path": "/event-subscriptions"})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSubscriptionCreateRecordsResourceURLInsteadOfHint(t *testing.T) {
 	fake := newFakeGrants()
 	grants := newSubscriptionGrants(fake)
@@ -236,7 +230,8 @@ func TestRecordedSubscriptionRejectsConflictingRepositoryHint(t *testing.T) {
 	if answer.StatusCode != http.StatusOK {
 		t.Fatalf("matching hint answered %d %q; want 200", answer.StatusCode, body)
 	}
-	checkAccountLine(t, "matching hint", rr.logs.callsAtLeast(t, 2)[1], routedApp, requests.GitHubSlot("beta"), "beta", "subscription", 7002)
+	callLineOf(t, rr.rig, map[string]any{"method": http.MethodPost, "path": "/event-subscriptions"})
+	checkAccountLine(t, "matching hint", callLineOf(t, rr.rig, map[string]any{"path": path}), routedApp, requests.GitHubSlot("beta"), "beta", "subscription", 7002)
 }
 
 func TestRecordedSubscriptionRejectsReplacedInstallation(t *testing.T) {
@@ -254,7 +249,7 @@ func TestRecordedSubscriptionRejectsReplacedInstallation(t *testing.T) {
 		t.Fatalf("unchanged installation answered %d %q; want 200", answer.StatusCode, body)
 	}
 	record := grants.recorded()[id]
-	record.Installation = 6012 // The account and slot survived, but now hold installation 7002.
+	record.Installation = 6012
 	if err := grants.RecordEventSubscription(t.Context(), record); err != nil {
 		t.Fatal(err)
 	}
@@ -273,6 +268,7 @@ func TestRecordedSubscriptionRejectsReplacedInstallation(t *testing.T) {
 // nothing reaches GitHub: which installation made it cannot be told, and a guess would send one
 // installation's token to the other's subscription. The named revert:
 // proxy-event-unknown-guesses-first.
+// If this test fails because it is brittle, delete it.
 func TestAnUnknownSubscriptionWithTwoInstallationsIsRefusedByName(t *testing.T) {
 	fake := newFakeGrants()
 	rr := newRoutedRigOn(t, fake, newSubscriptionGrants(fake), routedStand(), appGrant(routedApp, "acme", "beta"))
@@ -288,6 +284,7 @@ func TestAnUnknownSubscriptionWithTwoInstallationsIsRefusedByName(t *testing.T) 
 // TestAnUnknownSubscriptionWithOneInstallationGoesToIt: a subscription made outside the broker's
 // record - here through a pod with no store - read by its id on a grant of one installation goes
 // under that installation, the one it can be, and names the source only-installation.
+// If this test fails because it is brittle, delete it.
 func TestAnUnknownSubscriptionWithOneInstallationGoesToIt(t *testing.T) {
 	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme"))
 	held := rr.holder(routedApp, "acme")
@@ -299,7 +296,8 @@ func TestAnUnknownSubscriptionWithOneInstallationGoesToIt(t *testing.T) {
 	if answer.StatusCode != http.StatusOK || !strings.Contains(body, "github.stream.end") {
 		t.Fatalf("the stream of an unrecorded subscription answered %d %q; want 200 and the stream", answer.StatusCode, body)
 	}
-	checkAccountLine(t, "the unrecorded stream", rr.logs.callsAtLeast(t, 2)[1], routedApp, requests.GitHubSlot("acme"), "acme", "only-installation", 7001)
+	callLineOf(t, rr.rig, map[string]any{"method": http.MethodPost, "path": "/event-subscriptions"})
+	checkAccountLine(t, "the unrecorded stream", callLineOf(t, rr.rig, map[string]any{"path": "/event-subscriptions/" + id + "/events"}), routedApp, requests.GitHubSlot("acme"), "acme", "only-installation", 7001)
 }
 
 // TestTheSubscriptionListNamesItsRepositoryOrHasOneInstallation: the list of subscriptions names

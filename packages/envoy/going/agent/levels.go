@@ -14,12 +14,9 @@ import (
 // pacer reserves for each call beside them, and the reasoning effort each call asks for. Time the
 // run waits for its person counts against none of it.
 type Level struct {
-	Calls        int
-	Time         time.Duration
-	OutputTokens int
-	// ReasoningTokens is what the pacer reserves for a call's reasoning (estimate): the output
-	// bound, max_tokens, bounds the completion tokens alone, and a call's reasoning is not cut
-	// at it.
+	Calls           int
+	Time            time.Duration
+	OutputTokens    int
 	ReasoningTokens int
 	Effort          string
 }
@@ -39,9 +36,6 @@ var Levels = map[string]Level{
 	"deep":     {Calls: 80, Time: 20 * time.Minute, OutputTokens: 5000, ReasoningTokens: 1967, Effort: "high"},
 }
 
-// estimate is the tokens the pacer reserves for one model call of the level whose request sends
-// prompt characters (going.PromptChars): a token for each modelpace.CharsPerToken of them, the level's
-// output tokens and its reasoning tokens.
 func (l Level) estimate(prompt int) int {
 	return prompt/modelpace.CharsPerToken + l.OutputTokens + l.ReasoningTokens
 }
@@ -52,8 +46,6 @@ func (l Level) estimate(prompt int) int {
 // contracts.GoingModelCallMax of them, which cmd/dispatch's TestEachBoundOfABackgroundRun holds.
 const ModelCallTime = 5 * time.Minute
 
-// watchdogGrace is how long past its model call's time a step may run before the watchdog gives
-// up its lease and counts its goroutine stuck.
 const watchdogGrace = 10 * time.Second
 
 // The codes of the reasons a bound of its level stops a run with; each run so stopped offers
@@ -64,10 +56,6 @@ const (
 	ReasonOutputTokens = "OUTPUT_TOKEN_BUDGET"
 )
 
-// spent is the stop reason of a run of level that has spent used, and "" where it may make
-// another model call: its calls or its working time are spent. A run stopped at its working time
-// whose pacer held its model calls for more than half of it says so (busyWords): it spent most of
-// its time waiting for the model's quota.
 func (l Level) spent(name string, used agentwire.Budget) string {
 	switch {
 	case used.Calls >= l.Calls:
@@ -82,19 +70,13 @@ func (l Level) spent(name string, used agentwire.Budget) string {
 	return ""
 }
 
-// busyWords is what a time stop adds where the pacer held the run's model calls for more than
-// half its working time, with how long it held them. The web reads it back
-// (features/going/run-states.ts, endWords).
 const busyWords = ", and the model was busy for %s of it"
 
-// cut is the stop reason of a run of level whose model call wrote its level's output tokens and
-// was cut there.
 func (l Level) cut(name string) string {
 	return fmt.Sprintf("%s: a model call of this run wrote the %d tokens a call of a %s run may; Continue starts a follow-up with a new budget",
 		ReasonOutputTokens, l.OutputTokens, name)
 }
 
-// request runs one bounded prose call with no tools. Leave cache marks enabled.
 func (l Level) request(model agentloop.Model, used agentwire.Budget) agentloop.Request {
 	left := l.Time - time.Duration(used.WorkingMS)*time.Millisecond
 	model.Effort = l.Effort

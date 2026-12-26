@@ -16,6 +16,7 @@ go_library(
         "pacer.go",
         "record.go",
         "search.go",
+        "stop.go",
         "token.go",
         "transform.go",
         "unoffered.go",
@@ -62,7 +63,6 @@ go_test(
 
 exports_files(["decision_models.json"])
 
-# The files the Bun tests of //packages/proof-editor read by relative path, named in their data.
 # keep
 filegroup(
     name = "reads_proof_editor",

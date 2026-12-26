@@ -1,28 +1,3 @@
-/** The witness's bridge of a page's document sockets (`/ws/doc/`): it forwards every frame both
- *  ways, holds either direction on request, and logs every frame, admission, close and
- *  navigation of the page, so a record says what each page sent and was sent, when, and on which
- *  connection.
- *
- *  It is the page's only document route. Playwright replaces an earlier `routeWebSocket` with a
- *  later one (`e2e/editor.ts`, `documentTransport`), so a witness page never takes that helper
- *  too. Install it with `installDocWire` before the page's first navigation: only sockets opened
- *  afterwards are routed.
- *
- *  `DocWire` is the gate itself, written against two ends that send and close (`WireEnd`). Each
- *  direction is in one of three states: forwarding (never held), holding, and
- *  released. A frame's phase is its direction's: `baseline` before any hold, `held` when the hold
- *  queued it, `released` when the release sent it, `after-merge` after the release, and `reload`
- *  on a connection opened after the harness reloaded the page. The holds are the page's, so a
- *  connection the page opens while one is in force is held too; a frame still queued when its
- *  connection closes is recorded as never sent.
- *
- *  Each frame is decoded strictly (`decodeFrame`): the sync, update and authentication messages
- *  through `@legion/proof-editor/sync-wire`'s framing, every field bounded by the frame, and no
- *  byte left after the message. A frame that does not decode is logged as malformed, which a
- *  record carries as an error. The authentication token a page sends is its public schema
- *  version (`packages/proof-editor/src/transport.ts`), never a credential: the sign-in rides the
- *  upgrade's `Cookie` header, which no frame carries and nothing here reads. */
-
 import {
   DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE,
   DOCUMENT_NEWER_CONTENT_CLOSE_CODE,
@@ -32,50 +7,40 @@ import { MessageType, readField, Y } from "@legion/proof-editor/sync-wire";
 import type { Page } from "@playwright/test";
 import { createDecoder, type Decoder, readVarInt, readVarUint } from "lib0/decoding";
 
-/** `out` is what the page sends the server, `in` what the server sends the page. */
 export type Direction = "out" | "in";
 
 export type Phase = "baseline" | "held" | "released" | "after-merge" | "reload";
 
-/** The Dispatch close codes a record names: the room outside the schema, newer content than the
- *  process reads, and an admission the live fleet withdrew. */
 export const DOCUMENT_CLOSE_CODES: Readonly<Record<number, string>> = {
   [DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE]: "admission revoked",
   [DOCUMENT_NEWER_CONTENT_CLOSE_CODE]: "newer content",
   [DOCUMENT_SCHEMA_CLOSE_CODE]: "outside the schema",
 };
 
-/** The clock range one client's structs of an update take, `[from, to)`. */
 export interface InsertedRange {
   readonly client: number;
   readonly from: number;
   readonly to: number;
 }
 
-/** One range an update's delete set names. */
 export interface DeletedRange {
   readonly client: number;
   readonly clock: number;
   readonly length: number;
 }
 
-/** A Yjs update or state vector a frame carries, summarised: its bytes and what it touches. */
-export interface UpdateSummary {
+interface UpdateSummary {
   readonly base64: string;
   readonly bytes: number;
-  /** The clients whose structs it carries, each with the clock range it inserts. */
   readonly inserts: readonly InsertedRange[];
-  /** The ranges its delete set names. */
   readonly deletes: readonly DeletedRange[];
 }
 
-/** One frame of a document socket, decoded. */
 export type DecodedFrame =
   | {
       readonly kind: "sync";
       readonly document: string;
       readonly step: "step1" | "step2" | "update";
-      /** A state vector for `step1`, an update otherwise. */
       readonly payload: UpdateSummary;
       readonly stateVector?: Readonly<Record<string, number>>;
     }
@@ -83,7 +48,6 @@ export type DecodedFrame =
       readonly kind: "auth";
       readonly document: string;
       readonly subtype: "token" | "permission-denied" | "authenticated";
-      /** The token (the page's schema version), the refusal's reason or the scope granted. */
       readonly text: string;
     }
   | { readonly kind: "awareness"; readonly document: string; readonly bytes: number }
@@ -98,7 +62,6 @@ function readText(decoder: Decoder): string {
   return strictText.decode(readField(decoder));
 }
 
-/** Refuses a message that leaves bytes after its last field, or read past its end. */
 function finished(decoder: Decoder, what: string): void {
   const left = decoder.arr.length - decoder.pos;
   if (left !== 0) {
@@ -111,16 +74,13 @@ function base64(bytes: Uint8Array): string {
   return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
 }
 
-/** The bytes of `message` as Playwright hands a socket frame over. */
 export function frameBytes(message: string | Buffer): Uint8Array {
   return typeof message === "string"
     ? new TextEncoder().encode(message)
     : new Uint8Array(message.buffer, message.byteOffset, message.byteLength);
 }
 
-/** What a Yjs v1 update inserts and deletes, read with Yjs's own decoder, which throws on an
- *  update it cannot read. */
-export function summariseUpdate(update: Uint8Array): UpdateSummary {
+function summariseUpdate(update: Uint8Array): UpdateSummary {
   const { ds, structs } = Y.decodeUpdate(update);
   const inserts = new Map<number, { from: number; to: number }>();
   for (const struct of structs) {
@@ -142,10 +102,6 @@ export function summariseUpdate(update: Uint8Array): UpdateSummary {
   };
 }
 
-/** Decodes one document frame strictly: `<document><message type><message>` (Hocuspocus's
- *  framing), every length-prefixed field bounded by the frame (`readField`), the sync payload
- *  read by Yjs, and no byte after the message. A frame that breaks any of these is `malformed`,
- *  with the reason. A text frame is malformed too: the document socket speaks binary frames. */
 export function decodeFrame(message: string | Uint8Array): DecodedFrame {
   if (typeof message === "string") {
     return { kind: "malformed", reason: "a text frame on a binary document socket" };
@@ -211,30 +167,24 @@ export function decodeFrame(message: string | Uint8Array): DecodedFrame {
   }
 }
 
-/** The Yjs update a decoded frame carries, where it carries one: a SyncStep2 or an update. */
 export function updateOf(frame: DecodedFrame): Uint8Array | undefined {
   return frame.kind === "sync" && frame.step !== "step1"
     ? new Uint8Array(Buffer.from(frame.payload.base64, "base64"))
     : undefined;
 }
 
-/** One frame the wire saw. */
 export interface WireFrame {
   readonly page: string;
   readonly connection: string;
   readonly direction: Direction;
-  /** Milliseconds since the epoch. */
   readonly at: number;
   readonly phase: Phase;
   readonly bytes: string;
   readonly frame: DecodedFrame;
-  /** For a frame the hold queued, what became of it; for a frame the release sent, its place in
-   *  the queue, from 0. */
   fate?: "queued" | "released" | "never sent";
   readonly place?: number;
 }
 
-/** One close of a connection, by the side that closed it, with its code and reason. */
 export interface WireClose {
   readonly page: string;
   readonly connection: string;
@@ -242,14 +192,10 @@ export interface WireClose {
   readonly at: number;
   readonly code?: number;
   readonly reason?: string;
-  /** What Dispatch's code means, where it is one of the document's own. */
   readonly means?: string;
-  /** How many frames the hold still queued for the connection, never sent. */
   readonly unsent: number;
 }
 
-/** The scope the server's authentication granted a connection: `read-write` or `readonly`, or
- *  `denied` with the reason. */
 export interface WireAdmission {
   readonly page: string;
   readonly connection: string;
@@ -258,8 +204,6 @@ export interface WireAdmission {
   readonly phase: Phase;
 }
 
-/** One full load of the page: by the harness (a navigation or reload it made) or by the page
- *  itself, such as the reload a page makes after Dispatch refuses its document. */
 export interface WireNavigation {
   readonly page: string;
   readonly at: number;
@@ -267,13 +211,11 @@ export interface WireNavigation {
   readonly by: "harness" | "page";
 }
 
-/** One side of a routed socket: the page's mock or the server-side socket. */
 export interface WireEnd {
   send(message: string | Buffer): void;
   close(options: { code?: number; reason?: string }): unknown;
 }
 
-/** One routed connection's handlers. */
 export interface WireConnection {
   readonly id: string;
   pageFrame(message: string | Buffer): void;
@@ -298,15 +240,12 @@ interface Link {
 
 type DirectionState = "forwarding" | "holding" | "released";
 
-/** One release of a direction: when it ran and how many queued frames it sent. */
 export interface WireRelease {
   readonly direction: Direction;
   readonly at: number;
   readonly sent: number;
 }
 
-/** A close code the browser lets a script send: 1000, or one of 3000 to 4999. Any other code a
- *  page's socket closed with (1001, 1005, 1006) closes the server's side with none. */
 function sendable(code: number | undefined): code is number {
   return code === 1000 || (code !== undefined && code >= 3000 && code <= 4999);
 }
@@ -331,29 +270,22 @@ export class DocWire {
     private readonly clock: () => number = Date.now
   ) {}
 
-  /** Whether `direction` is held now. */
   holding(direction: Direction): boolean {
     return this.state[direction] === "holding";
   }
 
-  /** The frames the hold of `direction` queues now. */
   queued(direction: Direction): readonly WireFrame[] {
     return this.queues[direction].map((item) => item.entry);
   }
 
-  /** The connection the page opened last, or undefined before its first. */
   current(): string | undefined {
     return this.links.at(-1)?.id;
   }
 
-  /** Starts queuing `direction`'s frames, on every connection open now and every later one. */
   hold(direction: Direction): void {
     this.state[direction] = "holding";
   }
 
-  /** Sends what `direction`'s hold queued, in order, each logged `released` with its place, and
-   *  forwards that direction from then on. A frame of a connection that closed meanwhile was
-   *  recorded as never sent at the close. Answers how many frames it sent. */
   release(direction: Direction): number {
     this.state[direction] = "released";
     let sent = 0;
@@ -369,25 +301,20 @@ export class DocWire {
     return sent;
   }
 
-  /** Says the page's next full load is the harness's own, made by a navigation it is about to
-   *  start: every other load is the page's. */
   expectNavigation(): void {
     this.harnessNavigations += 1;
   }
 
-  /** Marks every connection the page opens from now as one of a reload. */
   markReload(): void {
     this.reloading = true;
   }
 
-  /** Records one full load of the page at `url`. */
   navigated(url: string): void {
     const by = this.harnessNavigations > 0 ? "harness" : "page";
     if (by === "harness") this.harnessNavigations -= 1;
     this.navigations.push({ at: this.clock(), by, page: this.page, url });
   }
 
-  /** Routes one connection the page opened, between its page end and its server end. */
   connect(page: WireEnd, server: WireEnd): WireConnection {
     const link: Link = {
       id: `${this.page}#${this.links.length + 1}`,
@@ -493,8 +420,6 @@ export class DocWire {
   }
 }
 
-/** Installs a `DocWire` named `label` as `page`'s one document route, and records each full load
- *  of the page. Call it before the page's first navigation. */
 export async function installDocWire(page: Page, label: string): Promise<DocWire> {
   const wire = new DocWire(label);
   await page.routeWebSocket(/\/ws\/doc\//u, (route) => {

@@ -75,7 +75,6 @@ func TestTheSettlerGivesEachHeadOnlyTheChecksThatApplyToIt(t *testing.T) {
 		t.Fatalf("other-repository check with its own pass = %+v, held %v, want yes", row, held)
 	}
 
-	// An after-merge check still reserves its named branch from unnamed checks.
 	rig.upload(t, rig.issue, settlerApplicabilityChecks+"\n"+
 		checkStatesBlock("later", ciCheckOrdinary+` when="after_merge" branches="legion/ACME-1-later"`, "The release passes."))
 	writeSettlerBranchHead(t, rig, ciJobRepository, 4, "legion/ACME-1-later", "", formerC, formerSecond(0))
@@ -152,7 +151,7 @@ func TestTheSettlerUnionsChecksOfParentAndForkPullRequestsWithTheSameNumber(t *t
 	writeSettlerBranchHead(t, rig, parent, 70, settlerWholeBranch, "", formerA, formerSecond(10))
 	rig.exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 70`, ciJobRepository, parent)
 
-	heads, err := rig.settler.heads.HeadsAttributedTo(t.Context(), rig.database.Pool, rig.issue, delivery.HeadAnswers{})
+	heads, err := rig.settler.heads.HeadsAttributedTo(t.Context(), rig.database.Pool, rig.issue, delivery.HeadAnswers{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,8 +170,7 @@ func TestTheSettlerPassesNoCheckWhoseCIRepoIsNoRepository(t *testing.T) {
 	rig := newCheckStatesRig(t, verification)
 	writeSettlerBranchHead(t, rig, ciJobRepository, 2, settlerWholeBranch, "", formerB, formerSecond(0))
 	storedResult(t, rig, "c", "tester", "pass", formerB, "")
-	owner, repo, _ := strings.Cut(ciJobRepository, "/")
-	rig.ci.webhook(owner, repo, 2, formerB, checkStatesJob, 200, "completed", "success", "2026-12-01T09:00:00Z")
+	rig.ci.webhook(ciJobRepository, formerB, checkStatesJob, 200, "completed", "success", "2026-12-01T09:00:00Z")
 	settleOwed(t, rig)
 	for _, check := range []string{"c", "job"} {
 		if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, formerB, check); !held || row.state != "yes" {

@@ -8,6 +8,9 @@ OTHER_GROUP = [
     "TestWriteDirChangesAllOrNone",
 ]
 
+# keep
+EARLIER_BASH_CORPUS = ["TestCIFilesThatCompareNamesEachComparisonOfTheEarlierBashCorpus"]
+
 go_library(
     name = "spec-check_lib",
     srcs = [
@@ -109,9 +112,9 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(OTHER_GROUP),
+        anchored(OTHER_GROUP + EARLIER_BASH_CORPUS),
     ],  # keep
-    data = glob(["testdata/**"]) + [
+    data = [
         ":spec-check",  # keep
         "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",  # keep
     ],
@@ -123,6 +126,7 @@ go_test(
             "path": "$(rlocationpath :spec-check)",
         }],
     })},  # keep
+    package_test_files = False,  # keep
     shards = 3,
     tags = ["x86_64"],  # keep
     tools = [
@@ -177,6 +181,21 @@ go_test(
 
 # keep
 go_test_part(
+    name = "spec-check_earlier_bash_corpus_test",
+    size = "small",
+    of = "spec-check_test",
+    args = [
+        "-test.run",
+        anchored(EARLIER_BASH_CORPUS),
+    ],
+    data = ["testdata/ci-files/earlier-bash.txt"],
+    deadline = 55,
+    shared = True,
+    tags = ["x86_64"],
+)
+
+# keep
+go_test_part(
     name = "spec-check_groups_test",
     size = "small",
     timeout = "short",
@@ -188,6 +207,7 @@ go_test_part(
     data = [],
     deadline = 55,
     env = {},
+    package_test_files = False,
     tags = ["x86_64"],
     tools = [],
 )
@@ -216,8 +236,8 @@ harness_test(
     data = [
         ":spec-check",
         "//:dispatch_spec",
+        "//tests/models:manifest.json",
     ],
-    tags = ["x86_64"],
 )
 
 # gazelle:exclude cifiles_test.go
@@ -225,5 +245,7 @@ harness_test(
 go_test(
     name = "spec-check_scanner_test",
     srcs = ["cifiles_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/spec-check/spec-check_scanner_test.tsv",
     embed = [":spec-check_lib"],
+    package_test_files = False,
 )

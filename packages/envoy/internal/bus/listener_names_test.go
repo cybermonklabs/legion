@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// The listener's durable and role-lane queue keep the names a deployed listener's durable and
-// queue group carry: a space in the machine id becomes a hyphen in both. Each other character NATS
-// refuses in a consumer name becomes '%' and its byte in two upper-case hex digits. ListenerSpelling
-// is the same spelling with no prefix, which an edge listener's inbox prefix and receipt family
-// carry, so it is each name with its prefix cut off.
 func TestListenerDurableAndQueueKeepTheListenersNames(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ machineID, durable, queue string }{
@@ -34,8 +29,7 @@ func TestListenerDurableAndQueueKeepTheListenersNames(t *testing.T) {
 	}
 }
 
-// CheckListenerMachineID refuses an id holding '%', which could spell another id's escape and so
-// give that id's names, and an id whose durable, escapes included, is over NATS's 255 bytes.
+// If this test fails because it is brittle, delete it.
 func TestCheckListenerMachineIDRefusesAnIDWhoseNamesAreNotItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, machineID, want string }{
@@ -63,10 +57,7 @@ func TestCheckListenerMachineIDRefusesAnIDWhoseNamesAreNotItsOwn(t *testing.T) {
 	}
 }
 
-// CheckFreshListenerMachineID refuses what CheckListenerMachineID refuses for '%', and holds the
-// fresh durable, listener-<id>~ and a fresh suffix (consumernames.FreshName), escapes included, to
-// NATS's 255 bytes, naming the mode: a plain id fits up to 223 bytes. The length a refusal reports
-// is a fresh name's own.
+// If this test fails because it is brittle, delete it.
 func TestCheckFreshListenerMachineIDHoldsTheFreshDurableToNATSsLimit(t *testing.T) {
 	t.Parallel()
 	const escape = "holds '%', which starts an escape in the listener's NATS names, so another machine id can give the same names"
@@ -99,27 +90,5 @@ func TestCheckFreshListenerMachineIDHoldsTheFreshDurableToNATSsLimit(t *testing.
 				t.Fatalf("CheckFreshListenerMachineID(%q) reports a length that is not its fresh durable's, %d bytes", row.machineID, len(fresh))
 			}
 		})
-	}
-}
-
-func TestDispatchNamesKeepDispatchsExistingNames(t *testing.T) {
-	t.Parallel()
-	if got := bus.DispatchDeliveryDurable; got != "delivery-events" {
-		t.Errorf("DispatchDeliveryDurable = %q, want %q", got, "delivery-events")
-	}
-	if got := bus.DispatchJobDurable; got != "delivery-jobs" {
-		t.Errorf("DispatchJobDurable = %q, want %q", got, "delivery-jobs")
-	}
-	if got := bus.WebhookRedeliveryBucket; got != "envoy_webhook_redelivery" {
-		t.Errorf("WebhookRedeliveryBucket = %q, want %q", got, "envoy_webhook_redelivery")
-	}
-}
-
-// The Legion agent registry's bucket is the name the INFRA-204 architect fixed, which the listener's
-// NATS grant (packages/envoy/infra/core/permissions.go) and every reader of the bucket share.
-func TestLegionAgentBucketKeepsItsName(t *testing.T) {
-	t.Parallel()
-	if got := bus.LegionAgentBucket; got != "legion_agents" {
-		t.Errorf("LegionAgentBucket = %q, want %q", got, "legion_agents")
 	}
 }

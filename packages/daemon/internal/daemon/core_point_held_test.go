@@ -21,15 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// seedWaitingPlan seeds key at testing with tasks x and y, each one tester's step of agent k: x
-// running at its step, y running there and waiting for k as an earlier release wrote that wait
-// (record.StepWaitAgent with no held start of the core's, which the migration 20261218200127 then
-// opens with its three points). The plan's third task z needs x and y, so it is the plan's one task
-// that no task needs and the issue stands at testing, as the release before this one wrote it.
-// Where held is set, z is then removed, which leaves x and y both such tasks: the copy still stands
-// at testing, as that release left it, and the next write of the issue holds it
-// (record.HoldPlanSinks).
-func seedWaitingPlan(t *testing.T, pool *store.Pool, records *record.Postgres, key string, held bool) {
+func seedWaitingPlan(t *testing.T, pool *store.Pool, records *record.Postgres, key string) {
 	t.Helper()
 	ctx := context.Background()
 	project, err := claim.ProjectToken("LEGION")
@@ -66,21 +58,12 @@ func seedWaitingPlan(t *testing.T, pool *store.Pool, records *record.Postgres, k
 			phase.Testing); err != nil {
 			return err
 		}
-		if err := records.SetStepWait(ctx, tx, key, 1, "y", record.StepWaitAgent, &waited); err != nil {
-			return err
-		}
-		if !held {
-			return nil
-		}
-		return records.DeleteTasks(ctx, tx, key, 1, []string{"z"})
+		return records.SetStepWait(ctx, tx, key, 1, "y", record.StepWaitAgent, &waited)
 	}); err != nil {
 		t.Fatalf("seed %s with y's wait for k as an earlier release wrote it: %v", key, err)
 	}
 }
 
-// corePointLane runs the core-point lane of issue once through an outbox built as openWorkflow
-// builds the daemon's own over a runtime of pool (workflowRuntime.newOutbox, coreRuntime), so the
-// lane hands each row to the runtime's own deliverCorePoint. It answers what the outbox logged.
 func corePointLane(t *testing.T, pool *store.Pool, issue string) string {
 	t.Helper()
 	records := record.NewStore()
@@ -95,11 +78,6 @@ func corePointLane(t *testing.T, pool *store.Pool, issue string) string {
 	return logged.String()
 }
 
-// duePoints brings every core_point row of issue due an hour ago, as the migration's own points
-// come due a bound after the wait began: the row's next_at, which the lane lists by, and the
-// point's runner time in its payload, which the runner refuses a point before
-// (corerun.ErrPointNotYetDue). It answers how many rows it brought due, so a case whose premise is
-// a due point fails where the migration queued none.
 func duePoints(t *testing.T, pool *store.Pool, issue string) int {
 	t.Helper()
 	past := time.Now().Add(-time.Hour).UTC()
@@ -112,59 +90,13 @@ func duePoints(t *testing.T, pool *store.Pool, issue string) int {
 	return int(tag.RowsAffected())
 }
 
-// corePointRows is how many core_point rows of issue the outbox still holds, and the attempts of
-// the oldest.
-func corePointRows(t *testing.T, pool *store.Pool, issue string) (int, int) {
-	t.Helper()
-	var rows, attempts int
-	if err := pool.QueryRow(t.Context(), `select count(*), coalesce(min(attempts), 0) from outbox where issue = $1 and kind = $2`,
-		issue, string(record.OutboxKindCorePoint)).Scan(&rows, &attempts); err != nil {
-		t.Fatalf("count the core points of %s: %v", issue, err)
-	}
-	return rows, attempts
-}
-
-// A due point of an issue the workflow core holds and steps no event of (corerun.ErrPointHeld: an
-// issue held for its plan's tasks that no task needs) is a wait, not a failure: the outbox logs
-// "outbox row waits", never "outbox row failed", and the row stays queued for its backoff, since
-// the point applies once the issue's architect registers the version that ends the hold.
-//
-// The controls, on the same seed and the same lane: a plan of one task that no task needs, whose
-// issue is not held, delivers its points and logs neither line; and a row of another core, which
-// the runner refuses and nothing of the daemon repairs, logs "outbox row failed". The fault it
-// catches is corerun.ErrPointHeld carried bare out of deliverCorePoint, which the outbox's settle
-// reads as a failure and logs at ERROR on every attempt for as long as the hold stands.
-func TestADuePointOfAHeldIssueWaitsAndIsNoFailure(t *testing.T) {
+func TestADuePointIsDeliveredAndAPointNoRunnerTakesIsAFailure(t *testing.T) {
 	t.Parallel()
-	t.Run("the issue is held for its plan's tasks that no task needs", func(t *testing.T) {
-		t.Parallel()
-		pool := isolatedOutboxPool(t)
-		const key = "LEGION-208"
-		seedWaitingPlan(t, pool, record.NewStore(), key, true)
-		if _, err := pool.Exec(t.Context(), migrationSQL(t, legacyAgentWaitsMigration)); err != nil {
-			t.Fatalf("migrate: %v", err)
-		}
-		queued := duePoints(t, pool, key)
-		if queued == 0 {
-			t.Fatalf("the migration queued no core point of %s: the case's own premise", key)
-		}
-		logged := corePointLane(t, pool, key)
-		if strings.Contains(logged, "outbox row failed") || !strings.Contains(logged, "outbox row waits") {
-			t.Fatalf("the lane of a held issue logged %q, want it as a wait and never as a failure", logged)
-		}
-		if !strings.Contains(logged, "the point's subject is held") {
-			t.Errorf("the wait says %q, want it to name the hold of the point's subject", logged)
-		}
-		if rows, attempts := corePointRows(t, pool, key); rows != queued || attempts == 0 {
-			t.Errorf("after the lane %s holds %d core points, the oldest with %d attempts, want its %d still queued for their backoff",
-				key, rows, attempts, queued)
-		}
-	})
-	t.Run("a plan of one task that no task needs is not held", func(t *testing.T) {
+	t.Run("a due point of an open obligation is delivered", func(t *testing.T) {
 		t.Parallel()
 		pool := isolatedOutboxPool(t)
 		const key = "LEGION-209"
-		seedWaitingPlan(t, pool, record.NewStore(), key, false)
+		seedWaitingPlan(t, pool, record.NewStore(), key)
 		if _, err := pool.Exec(t.Context(), migrationSQL(t, legacyAgentWaitsMigration)); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
@@ -173,7 +105,7 @@ func TestADuePointOfAHeldIssueWaitsAndIsNoFailure(t *testing.T) {
 		}
 		logged := corePointLane(t, pool, key)
 		if strings.Contains(logged, "outbox row failed") || strings.Contains(logged, "outbox row waits") {
-			t.Fatalf("the lane of an issue that is not held logged %q, want its points delivered with neither line", logged)
+			t.Fatalf("the lane of %s logged %q, want its points delivered with neither line", key, logged)
 		}
 	})
 	t.Run("a point the runner refuses is a failure", func(t *testing.T) {
@@ -181,7 +113,7 @@ func TestADuePointOfAHeldIssueWaitsAndIsNoFailure(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		const key = "LEGION-210"
 		records := record.NewStore()
-		seedWaitingPlan(t, pool, records, key, false)
+		seedWaitingPlan(t, pool, records, key)
 		enqueueOutbox(t, pool, records, mustOutboxRow(t, key, record.CorePoint{Core: "another", Project: "LEGION", ID: 1,
 			Due: time.Now().Add(-time.Hour).UnixMilli(), Obligation: record.ObligationRef{Kind: "step", Subject: key + "/x/1/tester", Episode: 1},
 			Point: "work"}, time.Now().Add(-time.Hour)))

@@ -2,7 +2,7 @@ package docs
 
 import (
 	"errors"
-	"slices"
+	"fmt"
 	"strconv"
 	"sync"
 	"testing"
@@ -10,6 +10,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -17,27 +18,29 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A browser's update that the room's persistence reports not stored (StoreUpdateStored) gets no
-// positive answer: ygo answers it with a SyncStatus of 0 while its socket is open
-// (Server.AnswerOnceStored). Each drop of the rule closes the room: a failed room and a failed
-// append through the failed room's eviction (failRoom, evictFailed), and a closed issue's refusal
-// and cut through the close of the refused room instance (refuseClosedIssueAppend,
-// closeRefusedAppendRoom). ygo's CloseRoom closes each socket of the room before it flushes the
-// room's persistence, so on a real process the 0 races that close. Here each row holds the close
-// where it starts (beforeFailedEviction, beforeRefusedAppendClose), and a page's socket reads the
-// SyncStatus (Hocuspocus message type 8) of each drop: an update of a room that has failed, a
-// run a closed issue refuses whole, an update past a closed issue's cut, and an update whose
-// append failed. The page sends its token as the dashboard's provider does as its socket opens,
-// since a socket joins its room read-only and the answer to its token makes it writable
-// (Service.authorizeSchemaVersion). The room answers the page's probe 1 first, so the socket is
-// writable and a 0 is the drop's. Each row then checks that no stored update carries the dropped
-// edit, that the drop started the close the row expects, and lets that close go on, which ends the
-// page's socket.
-func TestADroppedUpdateIsAnsweredZeroWhileItsSocketIsOpen(t *testing.T) {
+// A browser's update that the room drops gets no SyncStatus of 1, and its socket is closed with
+// 4412. ygo may answer such an update 0 (Server.AnswerOnceStored), but the store hold keeps every
+// SyncStatus of a failed room instance back and the 4412 close drops it unsent (send_hold.go,
+// "The receipt"), so the page learns of the drop from the close and keeps its saved row. Each drop
+// of the rule closes the room: a failed room and a failed append through the failed room's
+// eviction (failRoom, evictFailed), and a closed issue's refusal and cut through the close of the
+// refused room instance (refuseClosedIssueAppend, closeRefusedAppendRoom). Here each row holds the
+// close where it starts (beforeFailedEviction, beforeRefusedAppendClose), and a page's socket reads
+// the SyncStatus (Hocuspocus message type 8) and Pong messages it gets: an update of a room that
+// has failed, a run a closed issue refuses whole, an update past a closed issue's cut, and an
+// update whose append failed. The page sends its token as the dashboard's provider does as its
+// socket opens, since a socket joins its room read-only and the answer to its token makes it
+// writable (Service.authorizeSchemaVersion). The room answers the page's probe 1 first, so the
+// socket is writable and the hold's to keep a 1. Each row then checks that a Ping is answered with
+// no SyncStatus of 1 before it, that no stored update carries the dropped edit, that the drop
+// started the close the row expects, and lets that close go on, which closes the page's socket
+// with 4412 before any SyncStatus of 1.
+func TestADroppedUpdateGetsNoReceiptAndItsSocketIsClosedWith4412(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		failed bool
+		margin time.Duration
 		drop   func(t *testing.T, r *droppedAnswerRoom)
 	}{
 		{name: "room-failed", failed: true, drop: func(t *testing.T, r *droppedAnswerRoom) {
@@ -48,37 +51,18 @@ func TestADroppedUpdateIsAnsweredZeroWhileItsSocketIsOpen(t *testing.T) {
 			writeIssueClosedAgo(t, r.database, "DOC-1", closeMargin+30*time.Second)
 			r.requireDropped(t, "An edit made after the close.")
 		}},
-		{name: "past-the-close-cut", drop: func(t *testing.T, r *droppedAnswerRoom) {
+		{name: "past-the-close-cut", margin: closeCutTestMargin, drop: func(t *testing.T, r *droppedAnswerRoom) {
 			const inTime, afterTheClose = "typed in time", "typed after the close"
-			if err := r.service.HoldRoomPersistence(r.artifactID, 3*closeMargin); err != nil {
-				t.Fatalf("hold the room's appends: %v", err)
-			}
-			writeIssueClosed(t, r.database, "DOC-1", true)
-			sendUpdate(t, r.page, r.artifactID, typedParagraph(t, inTime))
-			waitPastCloseMargin(t, r.database, "DOC-1")
-			time.Sleep(closeMargin / 2)
-			sendUpdate(t, r.page, r.artifactID, typedParagraph(t, afterTheClose))
-			var queued []*queuedClass
-			waitFor(t, roomWait(t), "both keystrokes to be queued on the room", func() bool {
-				state := r.service.lockExistingState(r.artifactID)
-				if state == nil {
-					return false
-				}
-				defer r.service.unlockState(r.artifactID, state)
-				queued = slices.Clone(state.updateClasses)
-				return len(queued) == 2
+			queued := queueAKeystrokeEachSideOfTheClose(t, r.database, r.service, r.artifactID, "", closeCutTestMargin, func(_, text string) {
+				sendUpdate(t, r.page, r.artifactID, typedParagraph(t, text))
 			})
 			if through, _, _ := r.service.roomBatchThrough(r.artifactID, queued[0], false); through != queued[1].seq {
 				t.Fatalf("the batch of the first keystroke runs through position %d, not the second keystroke's %d: the two are not one run the close cuts", through, queued[1].seq)
 			}
-			if flag := r.answer(t); flag != 1 {
-				t.Fatalf("the room answered the keystroke it took in time with SyncStatus %d, want 1: its batch stores it", flag)
-			}
-			if flag := r.answer(t); flag != 0 {
-				t.Fatalf("the room answered the keystroke past the close's cut with SyncStatus %d, want 0: the gate cut it and refused it", flag)
-			}
+			r.service.hooks.releaseFlushHold(r.artifactID)
+			testwait.Receive(t, "the close for the room's closed issue to start", r.refusing)
 			if !historyCarries(storedHistory(t, r.service.store, r.artifactID), inTime) {
-				t.Fatal("no stored update carries the keystroke the room took in time, which the room answered 1")
+				t.Fatal("no stored update carries the keystroke the room took in time")
 			}
 			r.requireUnstored(t, afterTheClose)
 		}},
@@ -89,7 +73,7 @@ func TestADroppedUpdateIsAnsweredZeroWhileItsSocketIsOpen(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r := newDroppedAnswerRoom(t)
+			r := newDroppedAnswerRoom(t, row.margin)
 			row.drop(t, r)
 			r.requireTheClose(t, row.failed)
 		})
@@ -101,15 +85,16 @@ type droppedAnswerRoom struct {
 	database           *store.Store
 	artifactID         string
 	page               *gws.Conn
+	answers            *answerWatch
 	evicting, refusing chan struct{}
 	release            func()
 }
 
-func newDroppedAnswerRoom(t *testing.T) *droppedAnswerRoom {
+func newDroppedAnswerRoom(t *testing.T, margin time.Duration) *droppedAnswerRoom {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newHeldAppendsService(t, database)
+	service, server := newHeldAppendsServiceWithCloseMargin(t, database, margin)
 	r := &droppedAnswerRoom{
 		service:    service,
 		database:   database,
@@ -143,31 +128,22 @@ func newDroppedAnswerRoom(t *testing.T) *droppedAnswerRoom {
 		t.Fatal("the room answered the page's probe 0: the page's socket is read-only, so a 0 for its edit would not be the drop's")
 	}
 	waitForLandedAppends(t, service, artifactID)
+	r.answers = watchAnswers(r.page)
 	return r
-}
-
-func (r *droppedAnswerRoom) answer(t *testing.T) uint64 {
-	t.Helper()
-	flag, err := readUntil(t, r.page, 8).ReadVarUint()
-	if err != nil {
-		t.Fatalf("read the SyncStatus: %v", err)
-	}
-	return flag
 }
 
 func (r *droppedAnswerRoom) requireDropped(t *testing.T, text string) {
 	t.Helper()
 	sendUpdate(t, r.page, r.artifactID, typedParagraph(t, text))
-	if flag := r.answer(t); flag != 0 {
-		t.Fatalf("the room answered the dropped edit %q with SyncStatus %d, want 0", text, flag)
-	}
+	r.answers.pingAnsweredFirst(t, r.page, r.artifactID, "the page's Ping is answered after its dropped edit",
+		fmt.Sprintf("no SyncStatus 1: the room answered the dropped edit %q 1", text))
 	r.requireUnstored(t, text)
 }
 
 func (r *droppedAnswerRoom) requireUnstored(t *testing.T, text string) {
 	t.Helper()
 	if historyCarries(storedHistory(t, r.service.store, r.artifactID), text) {
-		t.Fatalf("a stored update carries the edit %q, which the room answered 0", text)
+		t.Fatalf("a stored update carries the edit %q, which the room dropped", text)
 	}
 }
 
@@ -184,5 +160,5 @@ func (r *droppedAnswerRoom) requireTheClose(t *testing.T, failed bool) {
 	default:
 	}
 	r.release()
-	_ = awaitServerClose(t, r.page, what+" ending the page's socket")
+	r.answers.requireClosedWithNoReceipt(t, "the page's socket", contracts.DocumentAdmissionRevokedCloseCode)
 }

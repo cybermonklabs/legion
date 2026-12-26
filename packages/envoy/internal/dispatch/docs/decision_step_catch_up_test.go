@@ -182,17 +182,6 @@ func startCatchUp(step *DecisionStep) <-chan error {
 	return done
 }
 
-// The catch-up takes the store's lock order (api/inbox_read.go's markInboxReadThreads) over the ask
-// it states an event on: the ask's owner lock, its issue's, before the ask's row, as every writer
-// of an answer takes them, and then the nodes and tuples asks.Settle writes. A catch-up that locked
-// the ask's row first could hold it while it waited for a node a settlement of the issue held, and
-// that settlement, holding the issue, waits for the ask's row.
-//
-// The previous build answers an ask this build marked, and the issue's owner lock and the ask's row
-// are each held in a transaction of its own while one pass of the real catch-up runs on a
-// connection of its own (lockstep.Follow): the pass must queue behind the issue before the ask, and
-// never behind the project's row, since it appends no event. The ask's node then holds the answer
-// under that build's ask.answered, so the run followed is the one that committed.
 func TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -223,17 +212,6 @@ func TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow(t *testing.T) {
 	}
 }
 
-// A catch-up pass reads an ask's events before it takes any lock, so the previous build can commit
-// a newer write on the ask in between: that write holds the ask's issue, which the pass waits for.
-// The pass then states the newer write too, read under its locks, so the row it writes and the
-// node it states are the newer write's, and never the older event's written over it.
-//
-// The previous build answers an ask this build marked, Ship. A transaction of the test's own then
-// opens the previous build's change of that answer and takes the ask's issue, and one pass of the
-// real catch-up runs on a connection of its own: it reads the window, Ship among it, and queues
-// behind the issue. The previous build changes the answer to Hold under its own ask.answered and
-// commits, and the pass goes on. The ask's row and its node then both hold Hold, the node's
-// answer_state under that newer ask.answered.
 func TestTheCatchUpStatesAWriteCommittedBetweenItsReadAndItsLock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -285,15 +263,6 @@ const failFirstAskWrite = `
 	create trigger fail_first_ask_write before update on asks
 		for each row execute function fail_first_ask_write();`
 
-// A catch-up whose apply fails on the final pass - the first tick that finds the fleet one build,
-// after which no other build's write is left to catch up - is applied on the next tick: the failure
-// keeps the pass owed, as every failure of a pass does, so the previous build's answer reaches the
-// ask's node once the write that failed goes through.
-//
-// The previous build answers an ask this build marked. No process is registered, so the step's
-// first tick is its final pass, and its one write of the asks row (asks.Settle) fails once. The
-// node holds no answer state under that build's ask.answered after that tick, and holds the answer
-// under it after the next.
 func TestACatchUpWhoseApplyFailsOnTheFinalPassIsAppliedOnTheNextTick(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -321,17 +290,6 @@ func TestACatchUpWhoseApplyFailsOnTheFinalPassIsAppliedOnTheNextTick(t *testing.
 	}
 }
 
-// A catch-up pass never reads again an event a pass before it read, where no ask failed on that
-// pass: an event that needs nothing states nothing, so no tuple ever names it, and a pass that read
-// the window from where it opens would take its ask's row again on every tick. The step's
-// high-water mark is what it read instead, and a later event is read all the same.
-//
-// Two events of the previous build need nothing: its answer of an ask this build's settlement
-// retracted after it, which is older than the node's newest answer_state, and its follow of another
-// ask, whose row the backfill already stated. The first pass reads both and states nothing. Each
-// ask's row is then held in a transaction of its own, and the second pass must answer without
-// queueing behind either. The previous build then answers the second ask, and the third pass
-// states that answer.
 func TestACatchUpPassNeverReadsAgainAnEventAPassBeforeItRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -405,20 +363,6 @@ func TestACatchUpPassNeverReadsAgainAnEventAPassBeforeItRead(t *testing.T) {
 	}
 }
 
-// The catch-up's window opens where the fleet last stood whole on a build that marks no row
-// before the migration that gives the asks rows their marker was applied, so a rollback to the
-// release before and a second roll forward pass over no event that release appended on a row a
-// build of this release marked. The release before announces its build again once the fleet
-// stands whole on it after the rollback, later than an event it appended after this build's last
-// pass, and the step's high-water mark is a process's own: a window opening at that announcement
-// would leave the event out of every pass after it, and the backfill, which reads no marked row,
-// would not state it either.
-//
-// The release before announces its build before the migration. This build marks an ask, runs its
-// final catch-up pass, which finds nothing to state, and announces its build. The release before
-// then serves alone: it answers the ask, which states nothing on the ask's node, and announces its
-// build again. A process of this release then rolls forward again, of this commit and of another,
-// and its first tick states the answer on the ask's node under the release before's ask.answered.
 func TestTheCatchUpOfARollForwardAfterARollbackStatesWhatTheReleaseBeforeWroteInBetween(t *testing.T) {
 	t.Parallel()
 	for name, commit := range map[string]string{"this commit": catchUpCommit, "another commit of this release": catchUpFixCommit} {

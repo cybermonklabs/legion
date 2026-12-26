@@ -13,43 +13,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// backstopBound is the bound the daemon's sweep would hand this claim's role: four hours for an
-// implementer, the role the harness drives (config.StallCallBoundFor), plus the grace and the
-// two step gaps. Nothing here reads the configuration — the sweep resolves the bound and the
-// request carries it — so the number is written out.
 const backstopBound = 4*time.Hour + 5*time.Minute + 2*2*time.Minute
 
-// backstop is the request the daemon's sweep makes for this claim: the role's bound, the
-// deadline it computed from the record it read, which is already past when it posts, and that
-// record itself, which is the store's own as the sweep read it there.
 func (h *harness) backstop(last time.Time) StallBackstop {
 	return h.backstopOf(last, h.store.step(h.token))
 }
 
-// backstopOf is backstop over a record of the caller's, for a case about the record the request
-// carries rather than the one the store happens to hold.
 func (h *harness) backstopOf(last time.Time, step StepRecord) StallBackstop {
 	return StallBackstop{Claim: h.token, Bound: backstopBound, Deadline: last.Add(backstopBound), Step: step}
 }
 
-// backstopReports is a harness whose machine's reports of the turns it ended are collected
-// rather than told (Deps.StallBackstopped), over the claim the walks drive: what the daemon
-// writes the owner's notice from.
 func backstopReports(t *testing.T) (*harness, *[]StallBackstopStop) {
 	t.Helper()
 	h := newBareHarness(t)
 	stops := &[]StallBackstopStop{}
 	h.deps.StallBackstopped = func(_ Claim, stop StallBackstopStop) { *stops = append(*stops, stop) }
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
 	return h, stops
 }
 
-// workingOnATask walks the claim to a turn of a delivered task and reports the id of the prompt
-// that turn is running, which is the task the claim is serving.
 func (h *harness) workingOnATask(task string) string {
 	h.t.Helper()
 	h.reach(StateReady)
@@ -59,12 +45,6 @@ func (h *harness) workingOnATask(task string) string {
 	return h.wantPrompts(1)[0].DeliveryID
 }
 
-// A claim in a turn whose recorded last step is older than its role's bound has that turn ended
-// by the daemon: the process is replaced, the session is resumed on the new one, and the task it
-// was serving is still owed to it — taken back unconfirmed and marked interrupted, kept in the
-// store, and sent again under its id once the replacement is ready. Nothing is charged: no
-// launch failure, and no death with work outstanding, which is what would fail the claim at the
-// launch budget if a stall repeated.
 func TestTheBackstopEndsAStalledTurnAndLeavesTheTaskOwed(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -98,10 +78,6 @@ func TestTheBackstopEndsAStalledTurnAndLeavesTheTaskOwed(t *testing.T) {
 	}
 }
 
-// A claim whose agent has sent no tool frame at all since its turn began is judged from the
-// turn's own start, which is the only thing the record holds for it. A claim whose record holds
-// neither — no step and no turn start, as a claim whose machine has read nothing has — is judged
-// from nothing and left alone: this path guesses at no time of its own.
 func TestTheBackstopJudgesAClaimThatHasNotSteppedFromItsTurnsStart(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -117,8 +93,6 @@ func TestTheBackstopJudgesAClaimThatHasNotSteppedFromItsTurnsStart(t *testing.T)
 	h.wantState(StateLaunching)
 	h.wantBudgets(Budgets{})
 
-	// The same claim with nothing recorded at all: its machine knows of no step and its claim
-	// carries none, so the backstop reads no moment to measure and the turn stands.
 	bare := newHarness(t)
 	bare.workingOnATask("implement the plan")
 	bare.m.steppedAt = time.Time{}
@@ -131,10 +105,6 @@ func TestTheBackstopJudgesAClaimThatHasNotSteppedFromItsTurnsStart(t *testing.T)
 	bare.wantCalls("Resume", 0)
 }
 
-// The negative control: an agent that is sending tool frames is never touched, however long its
-// turn runs. The sweep reads the claims before the machine decides, so the fence is the
-// machine's own: a frame that arrived after that read is in the machine's inbox ahead of the
-// backstop's event, and the turn it belongs to is left exactly as it stands.
 func TestTheBackstopLeavesAClaimWhoseRecordMovedInsideItsBound(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -146,29 +116,23 @@ func TestTheBackstopLeavesAClaimWhoseRecordMovedInsideItsBound(t *testing.T) {
 	}
 	h.advance(time.Minute)
 
-	// The sweep's own read was stale by one frame: the agent stepped again between that read and
-	// this decision.
 	h.must(h.backstop(last))
 
 	h.wantState(StateWorking)
 	h.wantCalls("Resume", 0)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantBudgets(Budgets{})
 	if p := h.pending(); p.Interrupted {
 		t.Fatalf("pending after a record that moved = %+v, want the turn untouched", p)
 	}
 }
 
-// The backstop acts on its own deadline rather than waiting for the turn to end, which is what
-// every other mid-turn stop of the daemon's does: a suspension that arrives mid-turn is held for
-// that turn (holdSuspension, whose deadline is what bounds the wait), and the turn this exists
-// for is one that never ends. The same claim, in the same state, answers the two differently.
 func TestTheBackstopDoesNotWaitForATurnThatNeverEnds(t *testing.T) {
 	t.Parallel()
 	held := newHarness(t)
 	held.workingOnATask("implement the plan")
 	held.advance(backstopBound + time.Minute)
-	if err := held.handle(RequestSuspend{Claim: held.token, By: SuspendedByDaemon, Reason: "the issue closed"}); !errors.Is(err, ErrSuspendHeld) {
+	if err := held.handle(RequestEnd{Claim: held.token, Reason: "the issue closed"}); !errors.Is(err, ErrInTurn) {
 		t.Fatalf("a suspension mid-turn = %v, want it held for the turn", err)
 	}
 	held.wantState(StateWorking)
@@ -184,24 +148,15 @@ func TestTheBackstopDoesNotWaitForATurnThatNeverEnds(t *testing.T) {
 
 	h.must(request)
 
-	// No turn ended, and no timer of this machine's was waited on: the stop was made where the
-	// request arrived.
 	h.wantState(StateLaunching)
 	h.wantCalls("Resume", 1)
 }
 
-// A stall that repeats leaves the claim relaunchable rather than failed. The worker's own ladder
-// ends its process at most twice (the plugin's stall recovery), and each of those is a death
-// with work outstanding, which is charged; the daemon's backstop is the third stop, and it
-// charges nothing, so the claim comes back instead of spending the last of a launch budget whose
-// default is three.
 func TestTheBackstopChargesNothingAfterTheWorkersOwnTwoExits(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.workingOnATask("implement the plan")
 
-	// The worker's two exits, as the daemon reads them: a process gone with the task still
-	// outstanding, each charged a death and relaunched.
 	for exit := range 2 {
 		h.observe(runtime.Gone)
 		h.wantState(StateLaunching)
@@ -228,38 +183,6 @@ func TestTheBackstopChargesNothingAfterTheWorkersOwnTwoExits(t *testing.T) {
 	h.wantState(StateReady)
 }
 
-// A suspension already held for the stalled turn ends in a suspension rather than a relaunch, as
-// it does for every other replacement the daemon makes (replaceProcess, endHeld): the process the
-// backstop would have replaced is stopped, nothing is launched in its place, and the suspension
-// decides what follows.
-func TestTheBackstopWithAHeldSuspensionSuspendsTheClaim(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.workingOnATask("implement the plan")
-	last := h.clock.Now()
-	loc := h.locator()
-	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
-	}
-	h.advance(backstopBound + time.Minute)
-
-	h.must(h.backstop(last))
-
-	h.wantState(StateSuspended)
-	h.wantBudgets(Budgets{})
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != loc {
-		t.Fatalf("suspended %+v, want the stalled process %+v", suspend.Locator, loc)
-	}
-	h.wantCalls("Resume", 0)
-}
-
-// A claim already queued for a wake is decided nothing at all, as refreshPlugin decides nothing
-// over one (plugin.go's guard): the wake is this same claim's launch waiting its turn in the
-// pacing, and a replacement raised over it would take a second token and replace the wake with
-// a launch that does what the parked one was already going to do. A replacement the pacing
-// parked leaves the claim working, so without the guard every tick of the sweep would raise
-// another over it — the first post below parks the launch, and the next tick's post is the one
-// this guard answers.
 func TestTheBackstopLeavesAClaimAlreadyQueuedForAWake(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
@@ -271,8 +194,6 @@ func TestTheBackstopLeavesAClaimAlreadyQueuedForAWake(t *testing.T) {
 	backstop := StallBackstop{Claim: secondToken, Bound: backstopBound,
 		Deadline: stepped.Add(backstopBound), Step: working.Step}
 
-	// The harness's own claim takes the limiter's one token, so the backstop's own relaunch
-	// parks rather than running where it is raised.
 	h.must(RequestSpawn{Claim: h.token})
 	h.mustPostTo(stalled, backstop)
 	parked := stalled.View().WakeWaiting
@@ -294,9 +215,6 @@ func TestTheBackstopLeavesAClaimAlreadyQueuedForAWake(t *testing.T) {
 	}
 }
 
-// The daemon is told what the machine did, never what the sweep asked for, because the owner's
-// notice is written from it: a turn ended carries the record the request brought and the end it
-// made, and a turn the fence left alone is told to nobody at all.
 func TestTheBackstopReportsOnlyTheEndItMade(t *testing.T) {
 	t.Parallel()
 	h, stops := backstopReports(t)
@@ -315,8 +233,6 @@ func TestTheBackstopReportsOnlyTheEndItMade(t *testing.T) {
 		t.Fatalf("the backstop reported %+v, want one end of the turn, %+v", *stops, want)
 	}
 
-	// The same claim, stepping inside its bound: the fence leaves the turn alone and reports
-	// nothing, so nobody is told a turn was ended that was not.
 	moved, movedStops := backstopReports(t)
 	moved.workingOnATask("implement the plan")
 	began := moved.clock.Now()
@@ -331,45 +247,6 @@ func TestTheBackstopReportsOnlyTheEndItMade(t *testing.T) {
 	}
 }
 
-// A turn a held suspension ended is reported as that: the process was stopped and nothing
-// launched in its place (endHeld), so an owner told its session had come back would go looking
-// for a process that is not there.
-func TestTheBackstopReportsASuspendedEndAsSuspended(t *testing.T) {
-	t.Parallel()
-	h, stops := backstopReports(t)
-	h.workingOnATask("implement the plan")
-	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
-	}
-	loc := h.locator()
-
-	// The agent stopped stepping before that suspension arrived. The record is pushed back
-	// rather than the clock forward: a held suspension has a deadline of its own, far shorter
-	// than any backstop bound (holdSuspension, TimerSuspend), so a clock advanced past the bound
-	// would suspend this claim before the backstop was ever asked.
-	last := h.clock.Now().Add(-backstopBound - time.Minute)
-	stalled := StepRecord{At: last, TurnStartedAt: last, Tool: "bash", CallID: "toolu_turn1_0", StartedAt: last}
-	h.m.steppedAt, h.m.claim.Step = last, stalled
-
-	h.must(h.backstopOf(last, stalled))
-
-	h.wantState(StateSuspended)
-	h.wantCalls("Resume", 0)
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != loc {
-		t.Fatalf("suspended %+v, want the stalled process %+v", suspend.Locator, loc)
-	}
-	want := StallBackstopStop{Step: stalled, LastStep: last, Bound: backstopBound, End: EndSuspended}
-	if len(*stops) != 1 || (*stops)[0] != want {
-		t.Fatalf("the backstop reported %+v, want one end the held suspension made, %+v", *stops, want)
-	}
-}
-
-// A turn the daemon ended reaches its owner whatever the store then refused. The end the
-// machine reached is what the notice says, and the write of that end is a separate thing: the
-// process is gone either way, so a stall told to nobody is a worker that stopped and an
-// architect that never hears of it. Here the launch the backstop made could not be written, so
-// the stalled process was let go and stopped and its replacement waits on the probe interval
-// (launchTries, relaunchLater).
 func TestTheBackstopTellsTheOwnerOfAnEndWhoseLaunchWriteFailed(t *testing.T) {
 	t.Parallel()
 	h, stops := backstopReports(t)
@@ -394,9 +271,6 @@ func TestTheBackstopTellsTheOwnerOfAnEndWhoseLaunchWriteFailed(t *testing.T) {
 	}
 }
 
-// The same rule where the replacement started and the write of it did not: the session is back
-// on a new process, which is what the owner is told, and the claim write that failed is owed
-// and made again at its next decision.
 func TestTheBackstopTellsTheOwnerOfARelaunchWhoseWriteFailed(t *testing.T) {
 	t.Parallel()
 	h, stops := backstopReports(t)
@@ -421,9 +295,6 @@ func TestTheBackstopTellsTheOwnerOfARelaunchWhoseWriteFailed(t *testing.T) {
 	}
 }
 
-// failingWriteAfterResume starts the replacement and then refuses every claim write, which is
-// the window launchTries' own last line sits in: the process runs and the record of it does not
-// reach the store.
 type failingWriteAfterResume struct {
 	*fake.Runtime
 	store *memStore
@@ -435,9 +306,6 @@ func (r *failingWriteAfterResume) Resume(ctx context.Context, prev *runtime.Loca
 	return loc, err
 }
 
-// A backstop whose replacement the runtime refuses until the claim's launch budget is gone ends
-// in a failed claim, and the owner is told that end: nothing runs for the claim, and an owner
-// told its session had come back would wait for a worker that is never coming.
 func TestTheBackstopTellsTheOwnerOfAnEndThatFailedTheClaim(t *testing.T) {
 	t.Parallel()
 	h, stops := backstopReports(t)
@@ -464,10 +332,6 @@ func TestTheBackstopTellsTheOwnerOfAnEndThatFailedTheClaim(t *testing.T) {
 	}
 }
 
-// The other half of the same rule, and the easier one to lose: nothing that did not happen is
-// ever told. A take-back the store refuses leaves the turn exactly as it stands — the process
-// still runs it, holding its task — so there is no end to tell, and an architect sent here
-// would go looking for a recovery nobody made.
 func TestTheBackstopTellsNobodyOfAnEndTheStoreRefusedBeforeItWasMade(t *testing.T) {
 	t.Parallel()
 	h, stops := backstopReports(t)
@@ -493,14 +357,6 @@ func TestTheBackstopTellsNobodyOfAnEndTheStoreRefusedBeforeItWasMade(t *testing.
 	}
 }
 
-// A replacement the pacing parked is an end of its own, and it is told as that
-// (EndRelaunchParked). The take-back has already run, so the task the stalled agent was serving
-// is owed to it again; the claim keeps the process and the wake's own turn is what stops it and
-// brings the session back (reserveWake, wakeNow). An owner told nothing here is an owner who
-// hears of this stall never — the claim leaves StateWorking at that turn, and the sweep that
-// would post again skips it — and an owner told "its session was brought back" is told of a
-// process that does not exist yet. The wake's turn tells nobody again: the end this notice
-// named is the one that turn carries out.
 func TestTheBackstopTellsTheOwnerOfAReplacementThePacingParkedOnce(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
@@ -514,8 +370,6 @@ func TestTheBackstopTellsTheOwnerOfAReplacementThePacingParkedOnce(t *testing.T)
 		DeliveredAt: stepped, ConfirmedAt: stepped}
 	stalled := h.machineFor(working)
 
-	// The harness's own claim takes the limiter's one token, so the backstop's own relaunch
-	// parks rather than running where it is raised.
 	h.must(RequestSpawn{Claim: h.token})
 
 	h.mustPostTo(stalled, StallBackstop{Claim: secondToken, Bound: backstopBound,
@@ -532,8 +386,6 @@ func TestTheBackstopTellsTheOwnerOfAReplacementThePacingParkedOnce(t *testing.T)
 		t.Fatalf("the claim's task after the park = %+v, want it taken back and owed: this is what the owner is told of", c.Pending)
 	}
 	h.wantStarts(secondToken, 0)
-	// The due time goes with the report: the owner's notice names the moment that launch's turn
-	// comes rather than guessing at the wait (the daemon's stallBackstopEnds).
 	want := StallBackstopStop{Step: working.Step, LastStep: stepped, Bound: backstopBound, End: EndRelaunchParked, WakeDue: parked.At}
 	if len(stops) != 1 || stops[0] != want {
 		t.Fatalf("the backstop reported %+v over a replacement the pacing parked, want the one end it made, %+v", stops, want)
@@ -551,35 +403,23 @@ func TestTheBackstopTellsTheOwnerOfAReplacementThePacingParkedOnce(t *testing.T)
 	}
 }
 
-// podBackstopReports is backstopReports over a harness whose machines start their processes
-// through one pod start gate (podHarness), with the claim stalled in a turn and another role of
-// its issue pod loading its session when the backstop comes: the architect's process started
-// after the claim's own load ended, and it holds the pod's start (askPod). It answers the
-// moment and the record the sweep read, as stalledSweep does, and the loading role.
 func podBackstopReports(t *testing.T) (*harness, *[]StallBackstopStop, time.Time, StepRecord, *podRole) {
 	t.Helper()
 	h := podHarness(t, "")
 	stops := &[]StallBackstopStop{}
 	h.deps.StallBackstopped = func(_ Claim, stop StallBackstopStop) { *stops = append(*stops, stop) }
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
 	last, swept := stalledSweep(h)
-	loading := h.podRole(claim.RoleArchitect, StateSuspended)
-	h.mustPostTo(loading.m, RequestResume{Claim: loading.token, By: SuspendedByOperator})
+	loading := h.endedPodRole(claim.RoleArchitect)
+	h.mustPostTo(loading.m, RequestSpawn{Claim: loading.token, Exempt: true})
 	h.wantStarts(loading.token, 1)
 	return h, stops, last, swept, loading
 }
 
-// A replacement whose launch waits at its issue pod's gate, while another role of the pod loads
-// its session, is an end of its own (EndRelaunchWaitsForPod), told as that once. The claim alone
-// reads as a relaunch still to make — launching, with no process — but nothing refused or cut it
-// short: the stalled process was let go and stopped at the park (askPod, stopPrevious), and the
-// replacement starts at the gate's grant. Told the relaunch pending, the owner would read that no
-// replacement was started and wait for a retry nobody makes; and the end is told before the
-// grant, which tells nobody again.
 func TestTheBackstopTellsTheOwnerOfAReplacementWaitingForItsIssuePod(t *testing.T) {
 	t.Parallel()
 	h, stops, last, swept, loading := podBackstopReports(t)
@@ -601,12 +441,10 @@ func TestTheBackstopTellsTheOwnerOfAReplacementWaitingForItsIssuePod(t *testing.
 		t.Fatalf("starts waiting for the pod = %v, want the replacement's alone", waiting)
 	}
 	h.wantStarts(h.token, 1)
-	if stopped := h.wantCalls("Suspend", 1)[0]; stopped.Locator != stalledLoc {
+	if stopped := h.wantCalls("Stop", 1)[0]; stopped.Locator != stalledLoc {
 		t.Fatalf("stopped %+v, want the stalled process %+v, stopped where the replacement parked", stopped.Locator, stalledLoc)
 	}
 
-	// The other role's load ends and the gate grants the replacement, which brings the session
-	// back and tells nobody again: the end the owner was told is the one this grant carries out.
 	h.loadEnds(loading)
 	h.wantGrantedStart(&podRole{token: h.token, m: h.m}, 2)
 	if resumed := h.calls("Resume"); len(resumed) == 0 || resumed[len(resumed)-1].Spec.Claim != h.token {
@@ -617,49 +455,12 @@ func TestTheBackstopTellsTheOwnerOfAReplacementWaitingForItsIssuePod(t *testing.
 	}
 }
 
-// The fourth of the failure paths: a held suspension whose write the store refused. The process
-// is stopped and the claim is suspended in memory, so the worker has stopped whatever the store
-// took, and the owner is told the end that was reached rather than the write that failed
-// (endHeld, suspendedFor).
-func TestTheBackstopTellsTheOwnerOfASuspendedEndWhoseWriteFailed(t *testing.T) {
-	t.Parallel()
-	h, stops := backstopReports(t)
-	h.workingOnATask("implement the plan")
-	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
-	}
-	loc := h.locator()
-	last := h.clock.Now().Add(-backstopBound - time.Minute)
-	stalled := StepRecord{At: last, TurnStartedAt: last, Tool: "bash", CallID: "toolu_turn1_0", StartedAt: last}
-	h.m.steppedAt, h.m.claim.Step = last, stalled
-	h.store.fail("PutClaim", errBoom)
-
-	if err := h.handle(h.backstopOf(last, stalled)); !errors.Is(err, errBoom) {
-		t.Fatalf("the backstop whose suspension the store would not write = %v, want the store's refusal", err)
-	}
-
-	h.wantState(StateSuspended)
-	h.wantCalls("Resume", 0)
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != loc {
-		t.Fatalf("suspended %+v, want the stalled process %+v", suspend.Locator, loc)
-	}
-	want := StallBackstopStop{Step: stalled, LastStep: last, Bound: backstopBound, End: EndSuspended}
-	if len(*stops) != 1 || (*stops)[0] != want {
-		t.Fatalf("the backstop reported %+v, want the one end it made told to the owner, %+v", *stops, want)
-	}
-}
-
-// stalledFor walks the harness's claim into a turn whose recorded last step is past its bound,
-// and reports the moment that record names.
 func stalledFor(h *harness) time.Time {
 	h.t.Helper()
 	last, _ := stalledSweep(h)
 	return last
 }
 
-// stalledSweep is stalledFor with the record the sweep carries as well: the store's own, read
-// where the sweep reads it, which is what the request holds and what the machine reports back
-// unchanged (StallBackstop.Step, StallBackstopStop.Step).
 func stalledSweep(h *harness) (time.Time, StepRecord) {
 	h.t.Helper()
 	h.workingOnATask("implement the plan")
@@ -671,24 +472,11 @@ func stalledSweep(h *harness) (time.Time, StepRecord) {
 	return last, swept
 }
 
-// The one thing the claim cannot show about an end is whether the runtime made the stop that
-// end asked for, and these five cases are every write of it (Machine.stopUnconfirmed): the
-// refusal a launch's own stop met, the refusal cleared by a later stop of the same process
-// that the runtime did make, the refusal cleared by a start that succeeded, the launch the
-// daemon's own stop cut short before any stop was made, and the refusal an earlier
-// replacement of the same claim met, which this one does not carry. What rests on them is one
-// sentence of the owner's notice: a pod the runtime would not stop goes on holding its node's
-// room and its disk, and the owner is the one who acts on that (the daemon's
-// stallStopClause).
-//
-// Here the launch's write was refused and the stop of the process it let go was refused too,
-// so the claim is left with the replacement still to make and with a process nobody has seen
-// end (launchTries, stopPrevious, relaunchLater).
 func TestTheBackstopReportsAStopTheRuntimeRefusedWithTheLaunchWrite(t *testing.T) {
 	t.Parallel()
 	h, stops := backstopReports(t)
 	last, swept := stalledSweep(h)
-	h.rt.FailSuspend(errors.New("the pod would not stop"))
+	h.rt.FailStop(errors.New("the pod would not stop"))
 	h.store.fail("PutClaim", errBoom)
 
 	if err := h.handle(h.backstop(last)); !errors.Is(err, errBoom) {
@@ -704,15 +492,11 @@ func TestTheBackstopReportsAStopTheRuntimeRefusedWithTheLaunchWrite(t *testing.T
 	}
 }
 
-// A refusal an earlier try of the same launch met is not what the launch that started says of
-// the process it replaced: the start was handed that process and waits it out, so nothing is
-// left for anyone to be told of (launchTries, start). An owner told otherwise would go looking
-// for a pod the replacement had already taken over.
 func TestTheBackstopReportsNoUnconfirmedStopOnceTheReplacementStarted(t *testing.T) {
 	t.Parallel()
 	h, stops := backstopReports(t)
 	last, swept := stalledSweep(h)
-	h.rt.FailSuspend(errors.New("the pod would not stop"))
+	h.rt.FailStop(errors.New("the pod would not stop"))
 	h.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")})
 
 	h.must(h.backstop(last))
@@ -727,14 +511,6 @@ func TestTheBackstopReportsNoUnconfirmedStopOnceTheReplacementStarted(t *testing
 	}
 }
 
-// A stop the runtime refused and then made is a process somebody saw stop. The tries of one
-// launch stop one process — the one letGo moved into previous, which launchTries holds until a
-// start succeeds — so the latest answer about it is the answer, and a claim that ends failed
-// with every start refused but its process stopped on the second ask is a claim whose owner
-// must not be sent after a pod that is not there: the notice of an unconfirmed stop opens by
-// taking the turn off the claim rather than ending it, and says the process may be running
-// still, which wakes.md has the architect put to a person (stopPrevious, the daemon's
-// stallTurnClause and stallStopClause).
 func TestTheBackstopReportsNoUnconfirmedStopOnceALaterStopWasMade(t *testing.T) {
 	t.Parallel()
 	h, stops := backstopReports(t)
@@ -751,8 +527,6 @@ func TestTheBackstopReportsNoUnconfirmedStopOnceALaterStopWasMade(t *testing.T) 
 	}
 
 	h.wantState(StateFailed)
-	// The first stop is the one the replacement makes before its first start (stopsFirst); each
-	// refused start stops the process again.
 	if asked := []error{rt.refusal, nil, nil, nil}; !slices.Equal(rt.answers, asked) {
 		t.Fatalf("the runtime answered the stops of the process this replacement let go with %v, want %v: the case is one stop refused and the later ones made", rt.answers, asked)
 	}
@@ -763,20 +537,14 @@ func TestTheBackstopReportsNoUnconfirmedStopOnceALaterStopWasMade(t *testing.T) 
 	}
 }
 
-// refusingTheFirstStop refuses the first stop the machine asks for and makes every one after
-// it, which is a runtime that dropped one request: the process the launch let go is the same
-// process each try (launchTries holds it in previous until a start succeeds), so the stop the
-// second try made is a stop of the process the first try could not stop.
 type refusingTheFirstStop struct {
 	*fake.Runtime
 	refusal error
-	// answers is what this runtime told the machine, one per stop it was asked for: the first
-	// refused, and every one after it made.
 	answers []error
 }
 
-func (r *refusingTheFirstStop) Suspend(ctx context.Context, loc runtime.Locator) error {
-	err := r.Runtime.Suspend(ctx, loc)
+func (r *refusingTheFirstStop) Stop(ctx context.Context, loc runtime.Locator) error {
+	err := r.Runtime.Stop(ctx, loc)
 	if err == nil && len(r.answers) == 0 {
 		err = r.refusal
 	}
@@ -784,14 +552,6 @@ func (r *refusingTheFirstStop) Suspend(ctx context.Context, loc runtime.Locator)
 	return err
 }
 
-// What the replacement charged is the replacement's own, which is the other half of the same
-// rule: the claim's budget counts every launch failure of the claim's life, and the owner of a
-// stalled worker is told what the replacement made for this stall charged. The report reads
-// that budget on both sides of the replacement and tells the owner the difference
-// (backstopStalledTurn), so a claim that comes to the backstop with failures already charged
-// and is relaunched at the first try was charged nothing for the stall, however full its
-// budget is: this case is what holds the subtraction to the budget it came with rather than to
-// zero (replaceProcess, launchTries).
 func TestTheBackstopReportsTheFailuresThisReplacementCharged(t *testing.T) {
 	t.Parallel()
 	h, stops := backstopReports(t)
@@ -810,11 +570,6 @@ func TestTheBackstopReportsTheFailuresThisReplacementCharged(t *testing.T) {
 	}
 }
 
-// The daemon's own stop inside the replacement's stop of the stalled process, which comes before
-// its start (stopsFirst): the launch wrote itself, asked the runtime to stop the process it let
-// go, and the context ended there. The process the launch let go was never stopped, and nothing
-// stops it before the next boot's orphan reconciliation, so the owner hears that rather than that
-// it was stopped (launchTries).
 func TestTheBackstopReportsAnUnconfirmedStopWhenItsOwnStopCutTheLaunchShort(t *testing.T) {
 	t.Parallel()
 	h, stops := backstopReports(t)
@@ -834,16 +589,12 @@ func TestTheBackstopReportsAnUnconfirmedStopWhenItsOwnStopCutTheLaunchShort(t *t
 	}
 }
 
-// cancelInsideStop ends the daemon's own context where the runtime is asked to stop the process
-// the replacement let go, which is the window launchTries answers by leaving the claim launching:
-// the stop is never made, and the next boot is what reaps that process. The start the launch asks
-// for after it fails on that ended context, as a runtime's start does; the fake reads no context.
 type cancelInsideStop struct {
 	*fake.Runtime
 	cancel context.CancelFunc
 }
 
-func (r *cancelInsideStop) Suspend(ctx context.Context, _ runtime.Locator) error {
+func (r *cancelInsideStop) Stop(ctx context.Context, _ runtime.Locator) error {
 	r.cancel()
 	return ctx.Err()
 }
@@ -852,11 +603,6 @@ func (r *cancelInsideStop) Resume(ctx context.Context, _ *runtime.Locator, _ run
 	return runtime.Locator{}, ctx.Err()
 }
 
-// A refusal belongs to the replacement that met it, so the next replacement of the same claim
-// starts without it (replaceProcess): this end's stop was made, and the owner is told that
-// however an earlier end of the claim went. The earlier refusal is written onto the machine
-// directly, because every path that records one either ends the claim or goes on to a start
-// that clears it (launchTries), and the clear at the head of the replacement is what this pins.
 func TestTheBackstopReportsAStopTheRuntimeMadeAfterAnEarlierRefusal(t *testing.T) {
 	t.Parallel()
 	h, stops := backstopReports(t)
@@ -874,19 +620,6 @@ func TestTheBackstopReportsAStopTheRuntimeMadeAfterAnEarlierRefusal(t *testing.T
 	}
 }
 
-// The lines this recovery opens with read the claim's process, and each reads it through a
-// guard (backstopStalledTurn, repoint, displaced, noProcessRecorded). No live path hands one of
-// them a claim that records none: the sweep posts the backstop only over a claim in
-// StateWorking that is in no update round, the table runs that row from StateWorking alone, a
-// claim reaches working only from Ready or Idle after it has registered, every caller of letGo
-// writes a state that is not working in the same decision, and judge drops an observation while
-// the Locator is nil. So the claim is built here rather than reached.
-//
-// The guard is held to its purpose all the same, and each case below panics the machine with
-// the guard taken out: these are the recoveries that run when a machine is already in a state
-// nobody designed, and a nil dereference inside the supervisor takes the daemon's process down
-// with every tree of the deployment it supervises. The line that says the claim records no
-// process is the whole cost of the list above being wrong.
 func TestTheStallRecoveriesLogAClaimThatRecordsNoProcess(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -944,11 +677,6 @@ func TestTheStallRecoveriesLogAClaimThatRecordsNoProcess(t *testing.T) {
 	}
 }
 
-// insideDecision runs step where one of the machine's own decisions would run it: under the
-// lock Handle takes, and with the publish its return makes (Machine.Handle, unlock). It is for
-// a case over a shape no event of the table reaches, whose machine is built from a claim the
-// case constructs. It decides no event, so it names itself as a locked section outside Handle does
-// (Machine.section), and a wake step drops names insideDecision as its cause.
 func (h *harness) insideDecision(m *Machine, step func() error) error {
 	h.t.Helper()
 	m.mu.Lock()

@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
 func runFixtureTx(t *testing.T) pgx.Tx {
@@ -23,8 +22,6 @@ func runFixtureTx(t *testing.T) pgx.Tx {
 	return tx
 }
 
-// openRun mints a stored reference, ends that row immediately, and returns an in-memory open
-// run worked by role for pure readers. Its stored row is not an OpenRuns answer.
 func openRun(t *testing.T, tx pgx.Tx, issue string, place int, role claim.Role, token claim.Token) Run {
 	t.Helper()
 	run := start(t, tx, issue, StepPlace{Task: "t", Kind: PlaceStep, Place: place}, token, planGivenAt)
@@ -33,12 +30,6 @@ func openRun(t *testing.T, tx pgx.Tx, issue string, place int, role claim.Role, 
 	return run
 }
 
-// The claim of a role's worker is the claim of the open run the role works: a second agent of the
-// tester role works the tester's step in its own numbered claim, `…-tester-2`, the one its run
-// names beside the tester's own token. A run of another project's issue on a shared database names
-// that project's claim, which this daemon does not run, so it gives none of this project's, and a
-// role that works no open run, or works one only of another issue, has none: such a caller builds
-// the role's own token (claim.NewToken).
 func TestTheWorkerOfARoleIsTheClaimOfItsOpenRun(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)
@@ -70,8 +61,6 @@ func TestTheWorkerOfARoleIsTheClaimOfItsOpenRun(t *testing.T) {
 	}
 }
 
-// entryRun mints and ends a stored run, then returns an in-memory ended run with the requested
-// role and entry for pure readers. The stored row does not hold that entry.
 func entryRun(t *testing.T, tx pgx.Tx, issue string, place int, role claim.Role, entry int64) Run {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue, role)
@@ -81,14 +70,6 @@ func entryRun(t *testing.T, tx pgx.Tx, issue string, place int, role claim.Role,
 	return run
 }
 
-// Rows that hold several of one role are read by every reader with no walk as one row, the role's
-// row now (RoleRowNowRun): the row of the step whose run raised the role's highest entry, whichever
-// step it runs and whatever order the rows come in, so a row of a step no run of the role raised
-// an entry at is below one whose run did. A phase worker's row holds no entry of its own but the
-// one a release before this one raised there (PhaseRowsEntry): where the role's runs hold none
-// above it, the row of that entry is the row now, and of two rows on one such entry the later
-// step is above, by task and then place. The rows and runs here are written as a reader is handed
-// them.
 func TestARolesRowNowIsTheRowOfItsRunOfTheHighestEntry(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)
@@ -135,8 +116,6 @@ func TestARolesRowNowIsTheRowOfItsRunOfTheHighestEntry(t *testing.T) {
 	}
 }
 
-// Tied run entries use task byte order and then place, as rowNowOrder does, independent of the
-// order EntryRuns supplies. Every entry here is read from a stored run rather than a phases row.
 func TestTiedRunEntriesChooseTheLaterTaskAndPlace(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)
@@ -181,11 +160,6 @@ func TestTiedRunEntriesChooseTheLaterTaskAndPlace(t *testing.T) {
 	}
 }
 
-// phaseRowsStore is a Store whose Phases answers rows for every issue, whose EntryRuns answers runs
-// and whose MergePullRequestRow and MergeRunPullRequestRow answer no pull request, so a reader of an
-// issue's phases rows can be handed several rows of one role in any order, with the runs whose
-// starts raised its entries.
-// Every other method is the embedded store's, nil here: a reader that calls one fails the test.
 type phaseRowsStore struct {
 	Store
 	rows []PhaseRow
@@ -216,12 +190,7 @@ func (phaseRowsStore) MergeRunPullRequestRow(context.Context, pgx.Tx, string) (*
 	return nil, nil
 }
 
-// The idle view reads each claim's role off its row now (RoleRowNowRun, the row of the step of its
-// run of the highest entry) and that run (RoleEntryRun): its entry, and whether its row records a
-// completion, whatever another row of the role holds. Here the tester's run of step 3 raised entry
-// 3, and that step's row records none, between two rows of steps whose runs raised lower entries
-// that do.
-func TestTheIdleClaimsReadTheRolesRowNow(t *testing.T) {
+func TestTheRolesRowNowFollowsItsLatestRun(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)
 	store := phaseRowsStore{rows: []PhaseRow{
@@ -233,21 +202,12 @@ func TestTheIdleClaimsReadTheRolesRowNow(t *testing.T) {
 		entryRun(t, tx, "INFRA-12", 3, claim.RoleTester, 3),
 		entryRun(t, tx, "INFRA-12", 2, claim.RoleTester, 2),
 	}}
-	claims := []pods.IdleClaim{{Token: "legion-legion-infra-12-tester", Role: claim.RoleTester}}
-	if err := FillIdleClaims(context.Background(), store, nil, "INFRA-12", 1, pods.StepStanding{Phase: phase.Testing}, claims); err != nil {
-		t.Fatalf("FillIdleClaims: %v", err)
-	}
-	if got := claims[0]; got.RowEntry != 3 || got.RowCompleted {
-		t.Fatalf("the tester's claim reads entry %d, completed %t; want entry 3, not completed: its row now", got.RowEntry, got.RowCompleted)
+	row, run, found := RoleRowNowRun(store.rows, store.runs, "INFRA-12", claim.RoleTester)
+	if !found || run.Entry.Entry != 3 || row.Completed() {
+		t.Fatalf("the tester's row = %+v, run = %+v, found %t; want entry 3, not completed", row, run, found)
 	}
 }
 
-// A row whose producer holds the claim it is for carries it, and a row the release before wrote
-// carries none: each payload that names a claim decodes both, the claim it names kept and none
-// read as "", which its reader takes as its role's own token (ClaimOrOwn), and the claim an
-// encoded row names comes back from its decode. The notice is the controller's provider-errors
-// notice, the one kind that speaks for one claim of its role (NoticePerClaim), and the workspace
-// check is a role's, which a claim's shim reads.
 func TestAPayloadNamesTheClaimItsProducerHolds(t *testing.T) {
 	t.Parallel()
 	const keyed claim.Token = "legion-legion-legion-208-implementer"
@@ -267,7 +227,7 @@ func TestAPayloadNamesTheClaimItsProducerHolds(t *testing.T) {
 			named:     `{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"phase":"testing","entry":2,"claim":"` + string(keyed) + `"}`,
 			unnamed:   `{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"phase":"testing","entry":2}`,
 			claimOf:   func(p OutboxPayload) claim.Token { return p.(SuperviseRequest).Claim },
-			roundTrip: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Claim: keyed},
+			roundTrip: SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Claim: keyed},
 		},
 		{
 			name:      "a release's workspace check",
@@ -284,14 +244,6 @@ func TestAPayloadNamesTheClaimItsProducerHolds(t *testing.T) {
 			unnamed:   `{"role":"tester","round":"r1","text":"Push."}`,
 			claimOf:   func(p OutboxPayload) claim.Token { return p.(UpdateAsk).Claim },
 			roundTrip: UpdateAsk{Role: claim.RoleTester, Round: "r1", Text: "Push.", Claim: keyed},
-		},
-		{
-			name:      "the controller's provider-errors notice",
-			kind:      OutboxKindControllerNotice,
-			named:     `{"kind":"provider-errors","role":"tester","reason":"` + reason + `","claim":"` + string(keyed) + `"}`,
-			unnamed:   `{"kind":"provider-errors","role":"tester","reason":"` + reason + `"}`,
-			claimOf:   func(p OutboxPayload) claim.Token { return p.(ControllerNotice).Claim },
-			roundTrip: ControllerNotice{Kind: ProviderErrorsNotice, Role: claim.RoleTester, Claim: keyed, Reason: reason},
 		},
 		{
 			name:      "a phase-ended message",
@@ -332,9 +284,6 @@ func TestAPayloadNamesTheClaimItsProducerHolds(t *testing.T) {
 	}
 }
 
-// A claim a row names is an agent's claim token on an issue; anything else is refused when the row
-// is written, rather than reaching no machine when it runs. Each payload is written first with a
-// claim token in the same place, so the refusal is of the claim and of nothing else in the row.
 func TestAPayloadRefusesAClaimThatIsNoClaimToken(t *testing.T) {
 	t.Parallel()
 	const keyed claim.Token = "legion-legion-legion-208-implementer"
@@ -343,7 +292,7 @@ func TestAPayloadRefusesAClaimThatIsNoClaimToken(t *testing.T) {
 		naming func(claim.Token) OutboxPayload
 	}{
 		{"a supervise request", func(named claim.Token) OutboxPayload {
-			return SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Claim: named}
+			return SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Claim: named}
 		}},
 		{"a release's workspace check", func(named claim.Token) OutboxPayload {
 			return IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 1, TreeGeneration: 1, Role: claim.RoleTester, Claim: named}
@@ -353,13 +302,6 @@ func TestAPayloadRefusesAClaimThatIsNoClaimToken(t *testing.T) {
 		}},
 		{"a hook prompt", func(named claim.Token) OutboxPayload {
 			return HookPrompt{Hook: "back", Role: claim.RoleTester, Claim: named, From: phase.Testing, To: phase.Implementing, Count: 1, Prompt: "Read it."}
-		}},
-		{"a merge-forward message", func(named claim.Token) OutboxPayload {
-			return MergeForwardMessage{Role: claim.RoleImplementer, Claim: named, Step: MergeForwardAsk, Head: "c0de", Base: "main",
-				Phase: phase.Testing, PullRequest: 42, Why: ConflictMergeNext}
-		}},
-		{"the controller's provider-errors notice", func(named claim.Token) OutboxPayload {
-			return ControllerNotice{Kind: ProviderErrorsNotice, Role: claim.RoleTester, Claim: named, Reason: "6 turns in a row ended in a provider error"}
 		}},
 		{"a phase-ended message", func(named claim.Token) OutboxPayload {
 			return PhaseEnded{Role: claim.RoleTester, Claim: named, From: phase.Testing, To: phase.AwaitingChildren,
@@ -377,13 +319,6 @@ func TestAPayloadRefusesAClaimThatIsNoClaimToken(t *testing.T) {
 	}
 }
 
-// Three rows speak for no one claim of a role, and refuse a claim though it is a claim token: an
-// architect's notice of any kind, provider-errors among them, since only the controller's copy of
-// that notice speaks for one claim of its role; a controller notice of any kind but
-// provider-errors, the one kind that stands per claim of a role (NoticePerClaim; the other kind
-// it answers for, tree-stalled, names a root and no role); and a workspace check the pod's
-// launcher reads, which no claim's shim reads. Each is written where it names no claim, so the
-// refusal is of the claim.
 func TestARowThatSpeaksForNoClaimOfARoleRefusesAClaim(t *testing.T) {
 	t.Parallel()
 	const keyed claim.Token = "legion-legion-legion-208-implementer"
@@ -415,10 +350,6 @@ func TestARowThatSpeaksForNoClaimOfARoleRefusesAClaim(t *testing.T) {
 	}
 }
 
-// The role that works an issue at a phase is the role of the open run of its running step there:
-// at step, where the plan names the role, the role of the task whose run is open, whichever task
-// comes first; of the task asked where one is named; the role of the step the plan names where no
-// run there is open yet; and none where no step runs at it, since no role is read from a phase alone.
 func TestTheWorkerAtAPhaseIsTheRoleOfItsOpenRun(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)
@@ -445,13 +376,6 @@ func TestTheWorkerAtAPhaseIsTheRoleOfItsOpenRun(t *testing.T) {
 	}
 }
 
-// The claim a start runs a step on is chosen before any run of the step exists, by one rule
-// (StepRunClaim over the plan step StepOfPlace finds at the place): the token of the name of its
-// claim (PlaceAgents), or the role's own token where that name is "". The task's steps are
-// `implementer reviewer implementer`, the third step's agent implementer-2: its third step and its
-// retro, which the agent of its last step of the type implementation runs, start on
-// implementer-2's claim, and its first step on the implementer's own. No phases row plays a part,
-// a row a new generation cleared among them: the claim a row kept names no step's worker.
 func TestTheClaimAStartRunsAStepOnIsTheClaimOfItsPlanStep(t *testing.T) {
 	t.Parallel()
 	const project, issue = "legion", "INFRA-12"

@@ -71,7 +71,6 @@ func TestBlockerMergeNextChangeBeforeFirstStepHoldsDependentLive(t *testing.T) {
 			}
 
 			if tc.nextChange {
-				// The person's todo starts the next change without releasing the blocker's own wait.
 				r.clock.advanceTo(r.dispatchTime(t))
 				setDispatchStatus(t, r.base, blocker, "todo")
 				r.awaitState(t, blocker+" to begin generation two", func(state api.State) bool {
@@ -264,7 +263,6 @@ func testForeignGenerationClearKeepsSlot(t *testing.T, rollback bool) {
 		run, seq, generation := oldRun, 10, `,"generation":1`
 		if rebooted.Load() {
 			run, seq = newRun, 11
-			// The new daemon's whole read must not erase the boot-clear window before the tick.
 			select {
 			case <-answerRead:
 			case <-req.Context().Done():
@@ -305,7 +303,6 @@ func testForeignGenerationClearKeepsSlot(t *testing.T, rollback bool) {
 	r.tick(t)
 	r.wantHeld(t, dependent, blocker)
 	setDispatchStatus(t, r.base, blocker, "done")
-	// This tick sees the foreign close while its pull request is still open.
 	r.tick(t)
 	r.wantStarted(t, dependent)
 	r.openDesign(t, dependent)
@@ -321,7 +318,6 @@ func testForeignGenerationClearKeepsSlot(t *testing.T, rollback bool) {
 	if !rollback {
 		reopened = reopen()
 	}
-	// Make the boot read due without waiting a minute on the scratch server's real clock.
 	tag, err := r.dispatchDB.Exec(ctx, `
 		update legion_event_cursors set last_read_started_at = last_read_started_at - interval '1 minute'
 		where project = $1 and run = $2`, project, oldRun)

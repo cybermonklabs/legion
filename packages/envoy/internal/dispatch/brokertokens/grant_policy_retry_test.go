@@ -89,7 +89,6 @@ func TestPolicyStaleProxyReplaysOnlyUnforwardedRequests(t *testing.T) {
 	}
 }
 
-// testConnectProxy opens a tunnel to the fixture that presents the airlock's certificate.
 func testConnectProxy(t *testing.T, address string) *url.URL {
 	t.Helper()
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

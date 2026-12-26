@@ -1,9 +1,12 @@
 import { useDroppable } from "@dnd-kit/core";
+import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
+import { type BoardReadScope, boardCountQuery } from "../../api/board-reads";
+import { StatusRail } from "../../components/list/status";
 import { Pill } from "../../components/Pill";
-import { selectedCardBorder, textPrimaryOnSurface } from "../../theme/classes";
-import { borderDefault, focusVisibleRing, surfaceMutedBg } from "../../theme/shell-classes";
+import { selectedCardBorder } from "../../theme/classes";
+import { borderDefault, listFocusRing, surfaceMutedBg } from "../../theme/shell-classes";
 import {
   type BoardColumn,
   laneColumnId,
@@ -12,32 +15,30 @@ import {
   statusLabel,
 } from "./board-model";
 
-/**
- * Icebox and Done while the board's edges are hidden: a narrow rail with the status name and
- * its count, no cards. It is the same droppable (`status:<s>` flat, `lane:<l>|status:<s>` inside
- * a swimlane) a full column is, and like every column it spans the board's height, so a card
- * dragged onto it anywhere along the rail is appended to that cell - into Done that closes the
- * issue, exactly as dropping into the full column would. Like a column it is a `tabIndex={-1}`
- * focus target for the board's `h`/`l` keys, and a card moved into it by `Shift+H/L` hands focus
- * to the rail.
- */
 export function CollapsedColumn({
   column,
   lane,
+  scope,
 }: {
   column: BoardColumn;
-  /** The swimlane this rail sits inside, when it does; the flat board omits it. */
   lane?: PriorityLane;
+  scope: BoardReadScope;
 }): ReactNode {
   const { isOver, setNodeRef } = useDroppable({
     id: lane === undefined ? `status:${column.status}` : laneColumnId(column.status, lane),
   });
   const label = statusLabel(column.status);
+  const { data: count } = useQuery(
+    boardCountQuery(scope.project, scope.filters, {
+      status: column.status,
+      ...(lane === undefined ? {} : { lane }),
+    })
+  );
 
   return (
     <section
       aria-label={`${label} (collapsed)`}
-      className={`w-10 shrink-0 snap-start outline-none focus-visible:ring-2 ${focusVisibleRing}`}
+      className={`w-10 shrink-0 snap-start ${listFocusRing}`}
       data-board-column={column.status}
       data-board-lane={lane === undefined ? undefined : laneKey(lane)}
       ref={setNodeRef}
@@ -47,15 +48,11 @@ export function CollapsedColumn({
         className={`flex h-full min-h-[52px] flex-col items-center gap-3 rounded-xl border px-1 py-3 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
         data-testid="board-column-rail"
       >
-        <Pill>{column.issues.length}</Pill>
-        <span
-          className={`text-sm font-semibold tracking-wide ${textPrimaryOnSurface}`}
-          style={{ writingMode: "vertical-rl" }}
-          // A Board of rails alone paints no card: a rail's label is its first screen then.
-          {...{ elementtiming: "board-empty" }}
-        >
-          {label}
-        </span>
+        <Pill>{count?.total ?? "–"}</Pill>
+        <StatusRail
+          elementTiming={count === undefined ? undefined : "board-empty"}
+          status={column.status}
+        />
       </div>
     </section>
   );

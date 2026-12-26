@@ -12,11 +12,6 @@ import (
 
 const claimRoleEntriesVersion = 20261205170634
 
-// A claim the earlier schema wrote reads back as a claim of one role, recording no other role's
-// entries, with its delivery of its own role. Once migrated, the entries of another role the claim
-// was given and the role of its pending task are written and read back with it. The way back drops
-// both columns and this version's row and keeps the claim and its delivery, and the roll forward
-// reads them back as the earlier schema left them.
 func TestTheEntriesOfAClaimsOtherRolesSurviveRestoreAndItsWayBackKeepsTheClaim(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -37,10 +32,6 @@ func TestTheEntriesOfAClaimsOtherRolesSurviveRestoreAndItsWayBackKeepsTheClaim(t
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the earlier database: %v", err)
 	}
-	// Later migrations add columns to claims (20261205212853: claims.launch_failure_times and
-	// claims.readmissions), and a rollback runs their ways back first, newest first, so this way
-	// back alone removes only its own two columns: the columns after it are the migrated ones less
-	// those two, and every column of the earlier schema stands.
 	migrated := rowsAsText(t, st, columns)
 	own := []string{"claims.role_entries", "pending_task_deliveries.role"}
 	for _, column := range own {
@@ -64,7 +55,7 @@ func TestTheEntriesOfAClaimsOtherRolesSurviveRestoreAndItsWayBackKeepsTheClaim(t
 	c.RoleEntries = supervise.RoleEntries{claim.RoleReviewer: {Given: 1, Served: 0}}
 	task := supervise.Delivery{ID: "outbox:41", Task: "review task b", Phase: phase.Reviewing, Generation: 1, Entry: 1,
 		Role: claim.RoleReviewer, QueuedAt: time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)}
-	if err := st.PutClaimAndDelivery(ctx, c, task); err != nil {
+	if _, err := st.PutClaimAndDelivery(ctx, c, task); err != nil {
 		t.Fatalf("write the reviewer's task and entry: %v", err)
 	}
 	got := read()
@@ -83,7 +74,7 @@ func TestTheEntriesOfAClaimsOtherRolesSurviveRestoreAndItsWayBackKeepsTheClaim(t
 		t.Fatalf("the columns after the way back = %v, want the migrated %v less %v", after, migrated, own)
 	}
 	for _, column := range before {
-		if !slices.Contains(after, column) {
+		if slices.Contains(migrated, column) && !slices.Contains(after, column) {
 			t.Fatalf("the columns after the way back = %v, want each column of the earlier schema, %s among them", after, column)
 		}
 	}

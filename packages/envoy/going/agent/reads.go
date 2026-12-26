@@ -56,8 +56,6 @@ func issueIn(words string) string {
 	return key
 }
 
-// The decision service classifies intent, not authority, arguments, or read bindings.
-// All targets come from the person's words or a conversation already scoped by Dispatch.
 func (w *worker) selectRead(ctx context.Context, number int) (readSelection, error) {
 	if w.run.Kind != "" || w.run.Line == agentwire.LineDo || w.run.Line == agentwire.LineFile {
 		return readSelection{}, nil
@@ -80,8 +78,6 @@ func (w *worker) selectRead(ctx context.Context, number int) (readSelection, err
 	issueTarget := readTarget{Tool: agentwire.ReadProgress, Issue: issue}
 	projectTarget := readTarget{Tool: agentwire.ReadProgress, Project: project}
 	architectureTarget := readTarget{Tool: agentwire.ReadArchitecture, Project: project}
-	// A claim has already reauthorized its saved sources. Resume a complete
-	// read of an eligible target before spending another decision call.
 	if saved := w.savedRead(issueTarget, projectTarget, architectureTarget); saved.sourceStep != 0 {
 		return saved, nil
 	}
@@ -135,8 +131,6 @@ func (w *worker) reuseRead(target readTarget) readSelection {
 }
 
 func (w *worker) savedRead(targets ...readTarget) readSelection {
-	// Protected claims can provide a note without a body. It is never used as evidence,
-	// nor used to infer a tool call. A fresh code-selected read is the only alternative.
 	var selection readSelection
 	for _, saved := range w.run.History {
 		if saved.Kind != agentwire.StepTool || len(saved.Body) == 0 {
@@ -156,7 +150,7 @@ func (w *worker) savedRead(targets ...readTarget) readSelection {
 		}
 		if evidence := readEvidence(target, result.Status, result.Cut || result.Shortened, result.Body); evidence != nil {
 			if selection.sourceStep != 0 {
-				return readSelection{} // More than one eligible read: select normally.
+				return readSelection{}
 			}
 			selection = readSelection{target: target, evidence: evidence, sourceStep: saved.Step}
 			if len(targets) == 1 {
@@ -194,8 +188,6 @@ func wantsChart(words string) bool {
 	return slices.Contains(going.KindsNamed(words), going.BlockChart)
 }
 
-// maybeChart sends a fixed transform over the authorized saved project page.
-// A partial page is not evidence for the counts of an entire project.
 func (w *worker) maybeChart(ctx context.Context, target readTarget, evidence []byte, sourceStep, nextStep int) error {
 	if target.Tool != agentwire.ReadProgress || target.Project == "" || !wantsChart(w.run.Words) {
 		return nil
@@ -222,9 +214,6 @@ func (w *worker) maybeChart(ctx context.Context, target readTarget, evidence []b
 	return w.frames(ctx, "block", json.RawMessage(answer.Body))
 }
 
-// Project reads already have a scoped route and return lists used by the server
-// transforms. Issue reads use a field projection: a title question never needs
-// attached documents, arbitrary related issues, or the issue's description.
 func readEvidence(target readTarget, status int, cut bool, body []byte) []byte {
 	if status != http.StatusOK || cut || !json.Valid(body) {
 		return nil
@@ -253,8 +242,6 @@ func encode(value any) json.RawMessage {
 	return out
 }
 
-// conversation keeps authorized prior turns separate from the present evidence.
-// Prior prose supplies conversational context only; it cannot establish a fact or a read target.
 func conversation(run *agentwire.ClaimedRun, target readTarget, evidence []byte) ([]agentloop.Message, []agentloop.Message) {
 	var prior []agentloop.Message
 	for _, turn := range run.Turns {

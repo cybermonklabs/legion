@@ -17,19 +17,10 @@ import (
 )
 
 const (
-	tlcStackSize  = "-Xss515m"
-	tlcCollector  = "-XX:+UseParallelGC"
-	tlaProperties = "INIT q_init\nNEXT q_step\n"
-	// serverHost is the address a transpile dials the run's Apalache server at: an IP literal,
-	// which quint's gRPC client connects to without a DNS lookup, where `localhost` sent TXT
-	// queries for it through each search domain of the resolver.
-	serverHost = "127.0.0.1"
-	// statisticsOptInDomain is the name TLC's execution-statistics collector (in TLC and in the
-	// Apalache server, which holds it) resolves to learn whether the site opted in
-	// (util/ExecutionStatisticsCollector's getOptInDNSRecord, by default
-	// tlaplus-execution-stats-collection01 through each search domain of the resolver). `[` is a
-	// malformed IPv6 literal, which java.net.InetAddress refuses without a lookup, so the answer is
-	// "not opted in", as with no record, and the check reads no network.
+	tlcStackSize          = "-Xss515m"
+	tlcCollector          = "-XX:+UseParallelGC"
+	tlaProperties         = "INIT q_init\nNEXT q_step\n"
+	serverHost            = "127.0.0.1"
 	statisticsOptInDomain = "-Dutil.ExecutionStatisticsCollector.domain=["
 )
 
@@ -52,10 +43,9 @@ func (s *session) transpiles() *tlaCache {
 }
 
 type tlaModule struct {
-	mu   sync.Mutex
-	done bool
-	dir  string
-	err  error
+	ready chan struct{}
+	dir   string
+	err   error
 
 	runsMu sync.Mutex
 	runs   int
@@ -98,23 +88,23 @@ func (s *session) transpiled(ctx context.Context, q *search, dir, file, module s
 	cache.mu.Lock()
 	m, ok := cache.modules[key]
 	if !ok {
-		m = &tlaModule{}
+		m = &tlaModule{ready: make(chan struct{})}
 		if cache.modules == nil {
 			cache.modules = make(map[tlaKey]*tlaModule)
 		}
 		cache.modules[key] = m
 	}
 	cache.mu.Unlock()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.done {
+	if ok {
+		<-m.ready
 		return m, checker.Output{}, m.err
 	}
 	target, ran, err := q.transpile(ctx, dir, file, module, limit)
 	if ran.TimedOut() {
 		err = fmt.Errorf("%s; raise depths.%s.exhaustive.timeouts.transpile", err, s.options.Depth)
 	}
-	m.done, m.dir, m.err = true, target, err
+	m.dir, m.err = target, err
+	close(m.ready)
 	return m, ran, err
 }
 
@@ -140,13 +130,19 @@ func (q *search) transpile(ctx context.Context, dir, file, module string, limit 
 	if ctx.Err() != nil {
 		return "", checker.Output{}, fmt.Errorf("%s", limitDetail(ctx, "interrupted"))
 	}
-	release, out := q.session.holdSlots(ctx, 1)
+	release, out := q.session.holdSlots(ctx, 1, true)
 	if release == nil {
 		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, out.Problem)
 	}
 	defer release()
 	deadline := time.Now().Add(limit)
 	server := q.session.apalacheServer()
+	if q.session.isolateJava {
+		log := server.log
+		server = newApalacheServer()
+		server.log = log
+		defer server.stop()
+	}
 	proc, err := server.endpoint(ctx, q, deadline, limit)
 	if err != nil {
 		out := checker.Output{Code: -1, Problem: manifest.OneLine(err.Error())}
@@ -202,6 +198,8 @@ func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcC
 	cfg := tlaProperties + "INVARIANT " + c.op + "\n"
 	if c.temporal {
 		cfg = tlaProperties + "PROPERTY " + c.op + "\n"
+	} else if q.bounds.View != "" {
+		cfg += "VIEW " + q.bounds.View + "\n"
 	}
 	main, config := filepath.Join(m.dir, name+".tla"), filepath.Join(m.dir, name+".cfg")
 	defer func() {
@@ -223,5 +221,10 @@ func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcC
 		"-Xmx" + cmp.Or(q.bounds.Heap, "1G"), tlcStackSize, tlcCollector, "-Djava.io.tmpdir=" + meta, statisticsOptInDomain,
 		"-cp", q.jar(), "tlc2.TLC", "-deadlock", "-workers", cmp.Or(q.bounds.Workers.String(), "1"),
 		"-metadir", meta, main}
-	return q.session.captureSlots(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: limit}, q.workers)
+	release, out := q.session.holdSlots(ctx, q.workers, true)
+	if release == nil {
+		return out
+	}
+	defer release()
+	return q.session.captureHeld(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: limit})
 }

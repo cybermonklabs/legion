@@ -11,20 +11,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// queuedNews is what a reviewer's phase start carries of news of the approved design, as the start
-// read it from the record (record.DeliveryNews, encoded JSON): the start's own text, two items, and
-// the gate's opening. The machine carries it as the bytes the start wrote (Delivery.News).
 const queuedNews = `{"task":"Review the change. Issue: LEGION-209. Phase: reviewing.",` +
 	`"items":[{"issue":"LEGION-209","audience":"holder","step":"spec","artifact":"artifact-spec","from":3,"to":5},` +
 	`{"issue":"LEGION-209","audience":"holder","step":"criteria","artifact":"artifact-criteria","from":1,"to":2}],` +
 	`"openings":[{"issue":"LEGION-209","audience":"holder"}]}`
 
-// queuedTask is the text the start queued with it, rendered when the start ran.
 const queuedTask = "Review the change. Issue: LEGION-209. Phase: reviewing.\n\n" +
 	"The design gate of LEGION-208 opened: a person approved version 5 of its spec document (artifact-spec)."
 
-// designNewsAnswer is a Deps.DesignNews that answers task and news, and records each delivery it
-// was asked about, in order.
 type designNewsAnswer struct {
 	task  string
 	news  []byte
@@ -36,30 +30,23 @@ func (a *designNewsAnswer) answer(_ context.Context, _ Claim, d Delivery) (strin
 	return a.task, a.news, nil
 }
 
-// newsHarness is a machine over the queued implementer claim whose Deps.DesignNews is answer.
 func newsHarness(t *testing.T, answer *designNewsAnswer) *harness {
 	t.Helper()
 	h := newBareHarness(t)
 	h.deps.DesignNews = answer.answer
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
 	return h
 }
 
-// newsStart is the reviewer's phase start carrying queuedNews, from outbox row id.
 func newsStart(id string, row int64) RequestDeliver {
 	return RequestDeliver{Claim: testToken, Task: queuedTask, ID: id, Row: row, Phase: phase.Reviewing, Generation: 7,
 		News: []byte(queuedNews)}
 }
 
-// A task that carries news of the approved design is sent as the record reads at its send, not as
-// it read when the start was queued: the gate it names can have closed since, and the prompt must
-// say so. The machine asks Deps.DesignNews about the delivery it is about to send, writes the
-// answer to the store under the same id before the prompt goes, and prompts that text, so a
-// restart reads the task this send carried and its confirmation raises what it named.
 func TestATaskCarryingNewsIsSentAsTheRecordReadsAtItsSend(t *testing.T) {
 	t.Parallel()
 	closed := "Review the change. Issue: LEGION-209. Phase: reviewing.\n\n" +
@@ -85,10 +72,6 @@ func TestATaskCarryingNewsIsSentAsTheRecordReadsAtItsSend(t *testing.T) {
 	}
 }
 
-// An item DesignNews drops — a later approval replaced it, or another delivery's confirmation told
-// it — goes from the delivery as well as from the text. The confirmation of the delivery is what
-// raises each item it carries as taken, so a dropped item left on it would be recorded as told by a
-// prompt that never named it.
 func TestAnItemThatStopsStandingIsGoneFromTheDeliveryItsConfirmationWrites(t *testing.T) {
 	t.Parallel()
 	narrowed := `{"task":"Review the change. Issue: LEGION-209. Phase: reviewing.",` +
@@ -115,10 +98,6 @@ func TestAnItemThatStopsStandingIsGoneFromTheDeliveryItsConfirmationWrites(t *te
 	}
 }
 
-// A task queued for its news alone that has nothing left to say at its send — every item it
-// carried stopped standing, and no opening is owed while the gate stands open — is retired rather
-// than sent: a prompt saying nothing costs a model turn, and its confirmation would raise nothing.
-// The claim stays as it was, ready for the next task.
 func TestANewsOnlyTaskLeftWithNothingToSayIsRetiredUnsent(t *testing.T) {
 	t.Parallel()
 	answer := &designNewsAnswer{}
@@ -140,12 +119,6 @@ func TestANewsOnlyTaskLeftWithNothingToSayIsRetiredUnsent(t *testing.T) {
 	h.wantState(StateReady)
 }
 
-// A daemon restarted over a ready claim holding a task it may already have sent asks the agent,
-// before anything else, whether the turn it is in is that task's (askFirst). A task queued for its
-// news alone that has nothing left to say is retired before that question is asked of it, so the
-// question is answered as every drop answers it (answerAskFirstAfterDrop): the agent's turn moves
-// the claim to working, and nothing confirms the retired task, so no told version rises for news
-// the record no longer owes.
 func TestANewsOnlyTaskARestartRetiresAnswersTheQuestionTheRestartLeft(t *testing.T) {
 	t.Parallel()
 	restored := queuedClaim()
@@ -158,7 +131,7 @@ func TestANewsOnlyTaskARestartRetiresAnswersTheQuestionTheRestartLeft(t *testing
 	answer := &designNewsAnswer{}
 	h := newBareHarness(t)
 	h.deps.DesignNews = answer.answer
-	if err := h.store.PutClaim(h.ctx, restored); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
@@ -180,13 +153,6 @@ func TestANewsOnlyTaskARestartRetiresAnswersTheQuestionTheRestartLeft(t *testing
 	h.wantState(StateWorking)
 }
 
-// restoredUnsentNews is a daemon restarted over a ready claim that holds a task carrying news of
-// the approved design that no acknowledged prompt carried (Delivery.Carried empty): a task queued
-// while the agent's turn ran, with the daemon stopped before that turn ended, or, where prompted
-// says so, one an earlier daemon's send marked Prompted whose prompt the agent refused, so no
-// prompt of it was acknowledged. The restart arms its question over the task (askFirst), as over
-// every unconfirmed task it restores. The agent's connection is registered, and the agent is in a
-// turn of its own, an Envoy message's, so it answers a prompt busy.
 func restoredUnsentNews(t *testing.T, answer *designNewsAnswer, prompted bool) *harness {
 	t.Helper()
 	restored := queuedClaim()
@@ -198,7 +164,7 @@ func restoredUnsentNews(t *testing.T, answer *designNewsAnswer, prompted bool) *
 		News: []byte(queuedNews), Prompted: prompted}
 	h := newBareHarness(t)
 	h.deps.DesignNews = answer.answer
-	if err := h.store.PutClaim(h.ctx, restored); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
@@ -211,24 +177,12 @@ func restoredUnsentNews(t *testing.T, answer *designNewsAnswer, prompted bool) *
 	return h
 }
 
-// After a restart, a task carrying news that no acknowledged prompt carried is never confirmed by a
-// turn the agent started by itself. Its confirmation records the news as taken, and the agent never
-// read it. So the question the restart left (askFirst) never takes the agent's turn for the task's,
-// at either place it could: the send the ready makes, where the agent says it is in a turn, and a
-// turn's start seen before anything was sent. That holds for a task an earlier daemon's send marked
-// Prompted whose prompt the agent refused, which no acknowledgement carried. The task stays
-// unconfirmed and is sent: the send the busy agent refuses records the claim working for the
-// agent's own turn, and the end of that turn sends the task again, so the turn that starts on it
-// confirms it.
 func TestARestartNeverConfirmsANewsTaskNoPromptCarriedByATurnOfTheAgentsOwn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// first is what reaches the restored claim first, and refused the prompts it leads to.
-		first   Event
-		refused int
-		// prompted is whether an earlier daemon's send marked the task Prompted and its prompt was
-		// refused.
+		name     string
+		first    Event
+		refused  int
 		prompted bool
 	}{
 		{name: "the ready's send finds the agent in a turn of its own",
@@ -268,9 +222,6 @@ func TestARestartNeverConfirmsANewsTaskNoPromptCarriedByATurnOfTheAgentsOwn(t *t
 	}
 }
 
-// A task carrying news is a task like any other in when it is sent: queued while the claim is in
-// a turn, it waits for that turn's end, and nothing asks the record about it until then. The news
-// it carries is rendered at the send that turn's end makes, not at the queue.
 func TestATaskCarryingNewsQueuedInATurnWaitsForTheTurnsEnd(t *testing.T) {
 	t.Parallel()
 	rendered := "Review the change. Issue: LEGION-209. Phase: reviewing.\n\nrendered at the send"
@@ -299,7 +250,6 @@ func TestATaskCarryingNewsQueuedInATurnWaitsForTheTurnsEnd(t *testing.T) {
 	}
 }
 
-// A task that carries no news is sent as it was queued, and nothing asks the record about it.
 func TestATaskCarryingNoNewsIsNeverPutToDesignNews(t *testing.T) {
 	t.Parallel()
 	answer := &designNewsAnswer{task: "never this"}
@@ -316,15 +266,10 @@ func TestATaskCarryingNoNewsIsNeverPutToDesignNews(t *testing.T) {
 	}
 }
 
-// newsOnlyNews is what a start queued for the news alone carries (record.DeliveryNews, encoded
-// JSON): no text of the start's own, and two items. That it was queued for its news is the
-// request's own mark (RequestDeliver.NewsOnly), never the news's.
 const newsOnlyNews = `{"task":"",` +
 	`"items":[{"issue":"LEGION-209","audience":"holder","step":"spec","artifact":"artifact-spec","from":3,"to":5},` +
 	`{"issue":"LEGION-209","audience":"holder","step":"criteria","artifact":"artifact-criteria","from":1,"to":2}]}`
 
-// newsCarryingStart is one start that carries news of the approved design, and what DesignNews
-// answers of its task once the record has moved under it: its criteria item stopped standing.
 type newsCarryingStart struct {
 	name      string
 	start     RequestDeliver
@@ -332,8 +277,6 @@ type newsCarryingStart struct {
 	movedNews string
 }
 
-// newsCarryingStarts is the two starts that carry news: a phase start, whose news follows its own
-// task, and a start queued for the news alone (the daemon's news-only start).
 func newsCarryingStarts() []newsCarryingStart {
 	return []newsCarryingStart{
 		{
@@ -354,14 +297,6 @@ func newsCarryingStarts() []newsCarryingStart {
 	}
 }
 
-// A task that carries news is sent once into a busy worker, as every task is
-// (dispatch://INFRA-3276 R4): a worker in a turn of its own answers the send busy, the answer
-// records the claim working (recordBusyTurn), and nothing sends the task into that turn again —
-// not the sweep, not the shim's hello — so nothing reads its news again either. The turn's end
-// makes the one next send, and that send renders the news again from the record as it reads then
-// (currentNews): the item that stopped standing while the task waited goes from the text and from
-// the delivery, and the confirmation of that send carries only what it told, which is what the
-// store raises as taken (the store's settleDesignNews).
 func TestATaskCarryingNewsABusyAnswerHoldsIsSentOnceMoreAtTheTurnsEnd(t *testing.T) {
 	t.Parallel()
 	for _, tc := range newsCarryingStarts() {
@@ -405,15 +340,6 @@ func TestATaskCarryingNewsABusyAnswerHoldsIsSentOnceMoreAtTheTurnsEnd(t *testing
 	}
 }
 
-// A task that carries news whose first prompt's turn starts late is confirmed by that turn, as
-// every task is (Machine.outstanding): Oh My Pi acknowledges the prompt, the wait for its turn
-// runs out (noTurn), the next sweep sends the task again and renders its news again, and the shim
-// answers that send from its record of the first prompt while the agent, preparing that prompt's
-// turn, says it is streaming. That answer records the claim working (acked) and nothing more is
-// sent. The first prompt's turn, when it starts, confirms the task, and the store's write of that
-// confirmation carries the news the task holds, which is what raises it as taken; the first
-// prompt's result retires the task. The worker is prompted twice in all and the news is told by
-// the one confirmation.
 func TestATaskCarryingNewsIsConfirmedByTheLateTurnOfItsFirstPrompt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range newsCarryingStarts() {
@@ -426,7 +352,7 @@ func TestATaskCarryingNewsIsConfirmedByTheLateTurnOfItsFirstPrompt(t *testing.T)
 			first := h.wantPrompts(1)[0].DeliveryID
 			h.advance(testRPC)
 			h.conn.SetStreaming(true)
-			h.observe(runtime.Alive) // the next sweep sends the task again, as a silent prompt's bound has it
+			h.observe(runtime.Alive)
 			h.wantPrompts(2)
 			if len(answer.asked) != 2 {
 				t.Fatalf("DesignNews was asked %d times, want twice: once at each send", len(answer.asked))
@@ -434,7 +360,7 @@ func TestATaskCarryingNewsIsConfirmedByTheLateTurnOfItsFirstPrompt(t *testing.T)
 			h.wantState(StateWorking)
 			task := h.pending().ID
 
-			h.must(StreamTurnStart{Claim: testToken}) // the first prompt's turn, late
+			h.must(StreamTurnStart{Claim: testToken})
 			stored, ok := h.store.delivery(testToken)
 			if !ok || stored.ID != task || stored.ConfirmedAt.IsZero() || !bytes.Equal(stored.News, tc.start.News) {
 				t.Fatalf("stored delivery after the late start = %+v (held %t), want %s confirmed carrying %s", stored, ok, task, tc.start.News)
@@ -453,13 +379,6 @@ func TestATaskCarryingNewsIsConfirmedByTheLateTurnOfItsFirstPrompt(t *testing.T)
 	}
 }
 
-// A restart keeps what the daemon knew of the news the prompts of a task's id carried to its
-// process. The task's first prompt was acknowledged and its turn did not start within the wait;
-// the record of the approved design moved, so the sweep's send rendered the news again under the
-// same id. Two prompts of the id went to one process with different news, so the daemon cannot
-// say which the agent read: the delivery's row keeps that (Delivery.ShimRecord, not known), and
-// after a restart the turn that starts confirms the task crediting no news, and the news is told
-// again.
 func TestARestartAfterAReRenderCreditsNoNews(t *testing.T) {
 	t.Parallel()
 	tc := newsCarryingStarts()[0]
@@ -487,9 +406,6 @@ func TestARestartAfterAReRenderCreditsNoNews(t *testing.T) {
 	}
 }
 
-// A task carrying news that no prompt carried yet — queued behind a turn of the agent's own — has
-// no shim record stored with it, and after a restart its first prompt starts one: the turn that
-// prompt starts confirms the task with the news it carried.
 func TestARestartCreditsTheNewsOfATaskNoPromptCarriedBefore(t *testing.T) {
 	t.Parallel()
 	tc := newsCarryingStarts()[0]
@@ -513,23 +429,8 @@ func TestARestartCreditsTheNewsOfATaskNoPromptCarriedBefore(t *testing.T) {
 	}
 }
 
-// A relaunched claim that holds nothing at its ready holds the daemon's own delivery of what the
-// relaunch ended (queueRelaunch), and a task carrying news that arrives while no prompt of that
-// delivery waits on a result takes its place (replaceable), as any newer task does. The relaunch
-// neither drops the news nor tells it twice, and the record's sentence is neither lost nor
-// duplicated:
-//
-//   - a task whose news still stands is sent once at the end of the turn the agent is in, with
-//     the record's sentence in front of the text its news renders to then, and the one turn that
-//     takes it confirms both: the delivery carrying the news, and the record told by that delivery;
-//   - a task queued for its news alone that has nothing left to say at that send is retired
-//     unsent, and the drop gives the claim the daemon's own delivery of the record again
-//     (relaunchAfterDrop), which is sent at once, the sentence alone.
 func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 	t.Parallel()
-	// relaunched is a claim whose worker ran a turn, died, and came back holding the daemon's own
-	// delivery of what that death ended, which its agent, in a turn of its own, answered busy at
-	// the send, so no prompt of it waits on a result.
 	relaunched := func(t *testing.T, answer *designNewsAnswer) *harness {
 		t.Helper()
 		h := newsHarness(t, answer)
@@ -593,13 +494,6 @@ func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 	})
 }
 
-// A turn the in-flight rule takes for the pending task while the send in flight is an older task's
-// credits none of that send's news (turnAnswers). The send of a task carrying news is on its way
-// when a turn starts, which confirms that task with the news the send carries. A newer task
-// carrying news takes the confirmed task's place while the send is still out, the turn ends, and
-// another turn starts before the send returns: the start is taken for the newer task, since a send
-// is in flight, and its confirmation records no copy at all, since the send in flight carried the
-// older task's news under the older task's id.
 func TestATurnTakenForANewerTaskWhileAnOlderTasksSendIsOutRaisesNoneOfThatSendsNews(t *testing.T) {
 	t.Parallel()
 	answer := &designNewsAnswer{task: queuedTask, news: []byte(queuedNews)}

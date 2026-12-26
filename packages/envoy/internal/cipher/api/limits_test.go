@@ -1,16 +1,18 @@
 package api
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// mountedRereadBuckets are the two stores' shared reread sizings at MinReplicas: cmd/cipherd
-// divides the Secret Manager fleet budget under gcp-secret-manager and the default one
-// otherwise, and RereadOverallFor derives each pod's own bucket from whichever of the two the
-// process has. The per-address limit must protect the shared bucket for both configurations.
 var mountedRereadBuckets = []struct {
 	name    string
 	overall ratelimit.Limit
@@ -19,21 +21,6 @@ var mountedRereadBuckets = []struct {
 	{"the GCP store's budget at MinReplicas", RereadOverallFor(gcp.RereadBudget, MinReplicas)},
 }
 
-// TestOneAddressNeverSustainsMoreThanHalfTheMountedRereadBucket asserts the safety property on
-// its own, written blind to perAddressFactor: one address's bucket refills at most half as fast
-// as the shared bucket this process mounts, so no single address can hold the fleet's reread
-// budget at zero by merely keeping up with the shared refill.
-//
-// It is a floor on safety and not a pin on the number. A later factor of three is tighter than
-// this asks and passes; anything below two is looser and fails. That asymmetry is the whole
-// point: this is the one thing in the tree that goes red if someone makes perAddressFactor 0.5,
-// which would put the one-address starve back. A row that recomputed the production formula from
-// the production inputs would pass for any factor at all and would prove only that Go's
-// arithmetic is deterministic.
-//
-// handlers_secrets_test.go's TestOneAddressNeverOutlastsTheSharedRereadBucket proves the other
-// half, that Register actually mounts this derivation; this row is about the derivation's own
-// output.
 func TestOneAddressNeverSustainsMoreThanHalfTheMountedRereadBucket(t *testing.T) {
 	t.Parallel()
 	for _, mounted := range mountedRereadBuckets {
@@ -44,5 +31,38 @@ func TestOneAddressNeverSustainsMoreThanHalfTheMountedRereadBucket(t *testing.T)
 					mounted.name, mounted.overall.Every, address.Every, 2*mounted.overall.Every)
 			}
 		})
+	}
+}
+
+func TestAPodAtAnEmptyCeilingIsRefusedByTheCeilingWhateverRunsBesideIt(t *testing.T) {
+	t.Parallel()
+	const account = "system:serviceaccount:example:shared"
+	limiter := newLauncherLimiter(LauncherLimits{
+		PerAddress: ratelimit.Limit{Every: time.Hour, Burst: 1},
+		PerLogin:   ratelimit.Limit{Every: time.Hour, Burst: 1},
+		PerAccount: ratelimit.Limit{Every: time.Hour, Burst: 1},
+	}, func(*http.Request) string { return "" }, time.Now)
+	if _, refused := limiter.refuseLogin(httptest.NewRecorder(), account, "pod-spending-the-ceiling"); refused {
+		t.Fatal("the first pod's login was refused, want the account's ceiling of 1 spent by it")
+	}
+	var byCeiling, other atomic.Int64
+	var wg sync.WaitGroup
+	for range 64 {
+		wg.Go(func() {
+			for range 500 {
+				answer := httptest.NewRecorder()
+				_, refused := limiter.refuseLogin(answer, account, "pod-at-the-ceiling")
+				if refused && answer.Code == http.StatusTooManyRequests && strings.Contains(answer.Body.String(), `"code":"RATE_LIMITED"`) &&
+					strings.Contains(answer.Body.String(), "too many token logins for this ServiceAccount") {
+					byCeiling.Add(1)
+				} else {
+					other.Add(1)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if byCeiling.Load() != 32000 || other.Load() != 0 {
+		t.Fatalf("32,000 logins of a pod whose own bucket of 1 is whole, at an empty ceiling: %d refused 429 RATE_LIMITED by the ceiling, %d answered otherwise; want all 32,000 refused by the ceiling", byCeiling.Load(), other.Load())
 	}
 }

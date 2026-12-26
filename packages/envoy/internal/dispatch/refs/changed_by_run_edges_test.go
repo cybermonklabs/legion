@@ -14,17 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A document a write made for a run created is listed by the run's references in both directions,
-// and the run's count is the list behind it (spec requirement r-interaction, R4).
-//
-// A run of alice's creates an issue and its spec, so the write marks the issue's node and the
-// document's node changed by the run: one changed_by_run out of each, to the run's interaction.
-// The store keys the document's node by its ref_key, which is the from end that tuple names, while
-// every other edge out of a document names it by its uuid. As alice, the run's ?to= lists both
-// changed_by_run edges, the document resolved as every from end of a document is, by its uuid, and
-// the run's backlink count is the number of rows that list holds. The document's ?from=, read by
-// its uuid as GET /api/v1/references reads it, lists the document's changed_by_run to the run, and
-// the issue's ?from= its own. Bob may not see alice's run, so neither ?from= lists it to him.
 func TestARunsChangedByRunFromADocumentIsListedInBothDirectionsAndCounted(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -56,7 +45,6 @@ func TestARunsChangedByRunFromADocumentIsListedInBothDirectionsAndCounted(t *tes
 	}); err != nil {
 		t.Fatalf("write alice's run: %v", err)
 	}
-	// The issue create's own write of the two nodes, made for the run (api's createIssue).
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		return graphstore.Write(store.WithRun(ctx, run), tx, []graphstore.Node{
 			graphstore.Created(graphstore.IssueNode(issue, project, alice, at)),

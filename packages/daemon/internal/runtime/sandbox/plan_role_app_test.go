@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// planOfTheRigsIssue is the plan in force of the rig's issue alone: coder, of the type
-// implementation, and prober, of the type testing. Every other issue's plan defines no role.
 func planOfTheRigsIssue(_ context.Context, issue string, role claim.Role) (appauth.Planned, error) {
 	if issue != testTree {
 		return appauth.Planned{}, nil
@@ -32,12 +30,6 @@ func planOfTheRigsIssue(_ context.Context, issue string, role claim.Role) (appau
 	}[role], nil
 }
 
-// The slot of an agent whose name is a role of the issue's plan holds the gh files of the App of
-// that role's type, read on the slot's own issue: on the rig's issue, coder (implementation) holds
-// the implement App's lease and prober (testing) the review App's, so a review step of the plan
-// never acts as the App that wrote the change. The pod's build mints both slots for the agents'
-// first steps, and the refresh, once a claim of each is stored, brings a slot whose files went
-// stale back to its role's App, reading the issue off the slot's Secret.
 func TestASlotOfARoleOfAPlanHoldsTheAppOfItsType(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"coder": "coder", "prober": "prober"}),
@@ -81,11 +73,6 @@ func TestASlotOfARoleOfAPlanHoldsTheAppOfItsType(t *testing.T) {
 	held("after a refresh of the stale slots")
 }
 
-// A role of an issue's plan acts as the App of its type, so one tick builds no bundle of its own
-// for its slot: the walk's memo holds each bundle under the App a role acts as and the repository
-// (Options.GitHubBundles, appauth.Bundles), and coder, of the type implementation on the rig's
-// issue, shares the implement App's one build with the implementer's slots of the pods of two
-// issues of one repository.
 func TestATickBuildsARoleOfAPlanWithTheRolesOfItsApp(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -139,15 +126,6 @@ func TestATickBuildsARoleOfAPlanWithTheRolesOfItsApp(t *testing.T) {
 	}
 }
 
-// A read of the plan that fails while a launch into a pod it keeps writes its slot's credential
-// (writeLaunchCredential, which asks the App of the claim's role on its issue) is an error the
-// launch retries, never a wait for the pod's update round, which a read that failed for a moment
-// must not cost. The agent coder's claim, of the role coder its issue's plan defines, launches
-// again into the pod built for it while the plan cannot be read, and its launcher is sent no
-// start. The control is the same launch with the plan readable, which starts in the kept pod.
-//
-// The fault it guards: a failed read taken as a role that names no App, so the launch waited for
-// the pod's update round, or started its process holding the App its slot held before.
 func TestAFailedPlanReadOfTheAppASlotHoldsIsAnErrorAndNoWaitForTheRound(t *testing.T) {
 	t.Parallel()
 	coder := claim.Token("legion-legion-legion-208-coder")
@@ -189,8 +167,6 @@ func TestAFailedPlanReadOfTheAppASlotHoldsIsAnErrorAndNoWaitForTheRound(t *testi
 	}
 }
 
-// The plan can reserve coder for an earlier key and run only coder-2. A kept-pod resume must read
-// the broker's enrollment from that physical slot, not from the absent slot named for the role.
 func TestANumberedOnlyPlanSlotKeepsItsBrokerEnrollmentAndExchangeIdentity(t *testing.T) {
 	t.Parallel()
 	token, err := claim.AgentToken(testProject, testTree, "coder-2")
@@ -221,5 +197,65 @@ func TestANumberedOnlyPlanSlotKeepsItsBrokerEnrollmentAndExchangeIdentity(t *tes
 	}
 	if held := g.sandbox(loc.Sandbox.Name).Annotations[addressesAnnotation("coder-2")]; !strings.Contains(held, addressDigest(g.r.agentSecrets.URL)) {
 		t.Fatalf("the slot's address record = %s, want the digest of its real broker URL %s", held, g.r.agentSecrets.URL)
+	}
+}
+
+func TestAClaimSlotThatCannotBeResolvedLeavesTheSlotsOfThePlan(t *testing.T) {
+	t.Parallel()
+	errStoreDown := errors.New("the store is down")
+	for _, tc := range []struct {
+		name   string
+		claims []claim.Agent
+		slow   bool
+		want   []claim.Role
+	}{
+		{name: "a claims read that uses up its bound", slow: true, want: []claim.Role{"coder-2"}},
+		{name: "a claim-only role whose App cannot be read", claims: []claim.Agent{"coder-3", "prober-2"}, want: []claim.Role{"coder-2", "coder-3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var usedUp context.Context
+			planned := func(ctx context.Context, issue string, role claim.Role) (appauth.Planned, error) {
+				mu.Lock()
+				expired := usedUp != nil && ctx == usedUp
+				mu.Unlock()
+				switch {
+				case expired:
+					return appauth.Planned{}, context.DeadlineExceeded
+				case role == "prober":
+					return appauth.Planned{}, errStoreDown
+				}
+				return planOfTheRigsIssue(ctx, issue, role)
+			}
+			g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"coder-2": "coder"}),
+				withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planned))
+			g.store.mu.Lock()
+			for _, agent := range tc.claims {
+				token, err := claim.AgentToken(testProject, testTree, agent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				role, _, _ := strings.Cut(string(agent), "-")
+				g.store.claims = append(g.store.claims, supervise.Claim{Token: token, Project: testProject, Tree: testTree, Issue: testTree,
+					Role: claim.Role(role), State: supervise.StateLaunching, Generation: 1})
+			}
+			g.store.mu.Unlock()
+			if tc.slow {
+				g.store.onIssueClaims(func(ctx context.Context) error {
+					mu.Lock()
+					defer mu.Unlock()
+					usedUp = ctx
+					return context.DeadlineExceeded
+				})
+			}
+			loc := g.spawn(testSpec(t, rootToken, claim.RoleArchitect, testTree))
+			pod := g.pod(loc.Sandbox.Name)
+			if pod == nil {
+				t.Fatalf("the launch built no pod %s", loc.Sandbox.Name)
+			}
+			if got, want := builtRoles(pod.Spec), append(slices.Clone(claim.Roles), tc.want...); !slices.Equal(got, want) {
+				t.Errorf("the pod's slots = %v, want %v: the plan's coder-2 whatever became of the claims' reads", got, want)
+			}
+		})
 	}
 }

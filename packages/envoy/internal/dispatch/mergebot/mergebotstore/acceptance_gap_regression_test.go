@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// An empty queue observation before the first entry is not a removal of that entry.
-// A stable, deduplicated proposal may precede the most recent such observation.
 func TestAcceptanceStableProposalSurvivesLaterEmptyQueueRead(t *testing.T) {
 	t.Parallel()
 	for _, late := range []bool{false, true} {

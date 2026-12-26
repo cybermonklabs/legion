@@ -10,8 +10,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
@@ -30,30 +30,25 @@ func (unavailableHolds) HoldSessions(context.Context, string, claim.Token, []sup
 	return nil, errors.New("hold store unavailable")
 }
 
-func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string) heldTopicResult {
+func overHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string) heldTopicResult {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
+	st := openClaimsStore(t, pool)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)
 	if scenario == "store failure" {
 		sup.deps.Store = unavailableHolds{st}
 	}
+	putOutboxIssue(t, pool, record.NewStore(), runningRoot("LEGION-209", phase.Implementing))
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
-		State: supervise.StateRetired, Session: "ses-shared"}
+		Session: "ses-shared"}
 	if scenario == "invalid" {
 		c.Session = strings.Repeat("s", claim.MaxSessionNameBytes+1)
 	}
 	if scenario != "missing" {
-		if err := st.PutClaim(ctx, c); err != nil {
-			t.Fatal(err)
-		}
+		c = putOverClaim(t, st, pool, c)
 		if scenario == "held elsewhere" {
 			other := mustClaimToken(t, "LEGION-210", claim.RoleTester)
 			holders, err := st.HoldSessions(ctx, "legion", other, supervise.RecordedHolds(c.Session, c.SessionFile))
@@ -61,9 +56,9 @@ func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string
 				t.Fatalf("hold for another claim: %v %v", holders, err)
 			}
 		}
-		loadRetiredMachine(t, sup, token)
+		loadOverMachine(t, sup, token)
 	}
-	requireRetiredMachines(t, sup, keep && scenario != "missing")
+	requireOverMachines(t, sup, keep && scenario != "missing")
 	var logs testlog.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 		if a.Key == slog.TimeKey {
@@ -74,12 +69,12 @@ func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string
 	publisher := &holderPublisher{}
 	publisher.holdBy(func() string { return "ses-listener" })
 	runner := &outbox{supervisor: sup, project: "legion", log: log, notices: publisher}
-	// Start from a captured publish to isolate the held-topic gate on both attempts.
 	row := record.OutboxRow{FirstPublish: &record.FirstPublish{
 		Message: "message", Payload: `"payload"`, DedupeKey: "dedupe",
 	}}
 	topic := notify.RoleTopicPrefix + string(token)
 	message := ""
+	var err error
 	for attempt := range 2 {
 		if operation == "publish" {
 			_, err = runner.publishTo(ctx, row, topic, "message", "payload", "dedupe")
@@ -106,13 +101,13 @@ func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string
 	return heldTopicResult{errors.Is(err, notify.ErrNoHolder), message, attempts, holds, logs.String()}
 }
 
-func TestRetiredHeldTopicMatchesBeforeAndAfterEviction(t *testing.T) {
+func TestOverHeldTopicMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []string{"missing", "free", "held elsewhere", "invalid", "store failure"} {
 		for _, operation := range []string{"publish", "publish kept"} {
 			t.Run(scenario+"/"+operation, func(t *testing.T) {
-				retained := retiredHeldTopicOutcome(t, true, scenario, operation)
-				evicted := retiredHeldTopicOutcome(t, false, scenario, operation)
+				retained := overHeldTopicOutcome(t, true, scenario, operation)
+				evicted := overHeldTopicOutcome(t, false, scenario, operation)
 				if !reflect.DeepEqual(retained, evicted) {
 					t.Fatalf("retained: %+v\nevicted: %+v", retained, evicted)
 				}

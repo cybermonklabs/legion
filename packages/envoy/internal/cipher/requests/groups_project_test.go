@@ -1,6 +1,3 @@
-// groups_project_test.go holds the sites where a Google group's rule and a private Dispatch
-// project's rule both decide: a group's secret tagged with a private project is listed, decided,
-// and revoked by a member only while the member may also see the project.
 package requests
 
 import (
@@ -55,7 +52,7 @@ func TestAGroupsSecretOfAPrivateProject(t *testing.T) {
 	withGroupApprovers(t, m, rulesProfiles(t, proxyrules.Rules{}), insider, outsider)
 	nameProjects(t, m, enrollmentID, privProject)
 
-	req, err := m.Create(ctx, enrollmentID, signRequest(t, m, key, "PRIV work", "PRIV_GROUP_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enrollmentID), signRequest(t, m, key, "PRIV work", "PRIV_GROUP_KEY"), "")
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("the request for PRIV_GROUP_KEY = %+v, %v; want pending on the group", req, err)
 	}

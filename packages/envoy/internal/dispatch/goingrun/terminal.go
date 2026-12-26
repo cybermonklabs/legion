@@ -62,7 +62,9 @@ func Stop(ctx context.Context, pool *store.Pool, id, login, reason string) error
 }
 
 // Finish persists the worker's terminal state and end frame, but only under its live lease.
-func Finish(ctx context.Context, pool *store.Pool, id, token string, end End) error {
+// confirm, where a caller gives one, runs under that lease's lock: a terminal reason carries the
+// worker's own words, so a private worker's end is held to the same sources as any publication.
+func Finish(ctx context.Context, pool *store.Pool, id, token string, end End, confirm func(context.Context, pgx.Tx) error) error {
 	if !Ended(end.State) {
 		return fmt.Errorf("invalid terminal state %q", end.State)
 	}
@@ -78,6 +80,11 @@ func Finish(ctx context.Context, pool *store.Pool, id, token string, end End) er
 	defer tx.Rollback(ctx)
 	if err := lockLease(ctx, tx, id, token); err != nil {
 		return err
+	}
+	if confirm != nil {
+		if err := confirm(ctx, tx); err != nil {
+			return err
+		}
 	}
 	return commitEnd(ctx, tx, id, end)
 }

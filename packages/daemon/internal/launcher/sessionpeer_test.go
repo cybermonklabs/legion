@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -30,41 +31,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// testWriterAudience is a writer audience of the form ompsessions.ValidWriterAudience takes. Its
-// project number, pool and provider are placeholders, as every name beside testInstance is.
 const testWriterAudience = "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-pool/providers/example-provider"
 
-// writerDatabase is testDatabase signed in to with the writer token: it names the service account
-// whose login testDatabase's User is, and the writer audience.
 var writerDatabase = ompsessions.Database{
 	Instance: testInstance, Name: testDatabase.Name, User: testDatabase.User,
 	ImpersonateServiceAccount: testServiceAccount, WriterAudience: testWriterAudience,
 }
 
-// useTraceScope points the launcher's Yama check (requireTraceScope) at a file of the test's own
-// that holds content, until the test ends, and answers its path.
 func useTraceScope(t *testing.T, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "ptrace_scope")
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	previous := ptraceScopeFile
-	ptraceScopeFile = path
-	t.Cleanup(func() { ptraceScopeFile = previous })
+	withLauncher(t, func(cfg *Config) { cfg.ptraceScopeFile = path })
 	return path
 }
 
-// usePeerProc points every session peer check that the test builds from now on at proc.
-func usePeerProc(t *testing.T, proc string) {
-	t.Helper()
-	previous := peerProc
-	peerProc = proc
-	t.Cleanup(func() { peerProc = previous })
-}
-
-// restartAt rewrites the stat of pid, a process of pod, with start as its start time, as the
-// kernel shows a process that took the pid after the first one ended.
 func restartAt(t *testing.T, pod *guardPod, pid int, start uint64) {
 	t.Helper()
 	path := filepath.Join(pod.proc, strconv.Itoa(pid), "stat")
@@ -74,12 +57,10 @@ func restartAt(t *testing.T, pod *guardPod, pid int, start uint64) {
 	}
 	name := bytes.LastIndexByte(stat, ')')
 	fields := strings.Fields(string(stat[name+1:]))
-	// The start time is stat's field 22, the 20th after the command name.
 	fields[19] = strconv.FormatUint(start, 10)
 	pod.writeWhole(path, string(stat[:name+1])+" "+strings.Join(fields, " ")+"\n")
 }
 
-// The pids of peerRig's generation.
 const (
 	peerInit = 400 + iota
 	peerShim
@@ -93,19 +74,11 @@ const (
 	peerOrphanAgent
 )
 
-// peerRig is one Oh My Pi role's generation 4 in a fake /proc, which every peer check the test
-// builds reads: the launcher, which is the test process; the role-init; the shim; the agent, with
-// Oh My Pi's daemon broker, a command it runs and a copy of its own executable it runs; the
-// shim's other children, the secrets renewer and the jj of a workspace read; and an orphan the
-// role-init adopted that runs `legion worker-shim`, younger than the shim, with a child that runs
-// the agent's executable. The start names the agent's executable through a link, and every
-// process that runs it reads the file the link resolves to, as an exe link does.
 type peerRig struct {
 	pod     *guardPod
 	manager *manager
 	start   shimwire.LauncherStart
-	// agent is the agent's executable as its exe link reads it.
-	agent string
+	agent   string
 }
 
 func newPeerRig(t *testing.T) *peerRig {
@@ -141,16 +114,14 @@ func newPeerRig(t *testing.T) *peerRig {
 		guardProcess{pid: peerOrphanShim, ppid: peerInit, exe: exe, args: []string{"legion", "worker-shim"}, ns: testerNamespace},
 		guardProcess{pid: peerOrphanAgent, ppid: peerOrphanShim, exe: agent, args: []string{agent, "--mode", "rpc"}, ns: testerNamespace},
 	)
-	usePeerProc(t, pod.proc)
 	return &peerRig{
 		pod:     pod,
-		manager: &manager{role: "tester", child: &child{generation: 4, pid: peerInit}},
+		manager: &manager{cfg: launcherFor(t, Config{peerProc: pod.proc}), role: "tester", child: &child{generation: 4, pid: peerInit}},
 		start:   shimwire.LauncherStart{ID: "start-4", Generation: 4, Argv: []string{exe, shimArgument}, AgentExecutable: link},
 		agent:   agent,
 	}
 }
 
-// check is a fresh peer check of the rig's generation, as startSession builds one.
 func (r *peerRig) check(t *testing.T) *sessionPeer {
 	t.Helper()
 	check, err := newSessionPeer(r.manager, r.start, nil)
@@ -160,15 +131,8 @@ func (r *peerRig) check(t *testing.T) *sessionPeer {
 	return check
 }
 
-// The check admits the launcher and the agent, the oldest direct child of the shim that runs the
-// agent's executable, and refuses every other process of the role. Each process is the first
-// that connects to a fresh check, so the check takes the agent from the table, never from the
-// peer: a process that connects first is refused, and the agent is admitted after it. A child of
-// the agent is refused, also when it runs the agent's executable, and so are the shim's other
-// children, and an orphan that runs `legion worker-shim` with its child.
-//
-//nolint:paralleltest // it writes the package variable peerProc (newPeerRig), which the session peer check reads; outside the tests that set it, only a launcher with a writer audience runs that check, and every test that gives a launcher one is serial.
 func TestTheSessionPeerCheckAdmitsTheLauncherAndTheAgentAlone(t *testing.T) {
+	t.Parallel()
 	r := newPeerRig(t)
 	for _, tc := range []struct {
 		pid  int
@@ -203,12 +167,8 @@ func TestTheSessionPeerCheckAdmitsTheLauncherAndTheAgentAlone(t *testing.T) {
 	}
 }
 
-// The check pins the agent by its pid and start time. A process that took the agent's pid after
-// the agent ended has another start time, and it is refused, though its place in the table and its
-// executable are the agent's.
-//
-//nolint:paralleltest // it writes the package variable peerProc (newPeerRig), which the session peer check reads; outside the tests that set it, only a launcher with a writer audience runs that check, and every test that gives a launcher one is serial.
 func TestTheSessionPeerCheckRefusesAProcessThatTookTheAgentsPid(t *testing.T) {
+	t.Parallel()
 	r := newPeerRig(t)
 	check := r.check(t)
 	if err := check.admit(sessionproxy.Peer{PID: peerAgent}); err != nil {
@@ -221,12 +181,8 @@ func TestTheSessionPeerCheckRefusesAProcessThatTookTheAgentsPid(t *testing.T) {
 	}
 }
 
-// While the deployment's start wrapper runs, the shim's child runs /bin/sh, so no process is the
-// agent: a connection is refused, and nothing is pinned. Once the wrapper execs the agent, the
-// same pid runs the agent's executable, and it is admitted.
-//
-//nolint:paralleltest // it writes the package variable peerProc (newPeerRig), which the session peer check reads; outside the tests that set it, only a launcher with a writer audience runs that check, and every test that gives a launcher one is serial.
 func TestTheSessionPeerCheckKnowsAWrappedAgentOnlyOnceTheWrapperHasExeced(t *testing.T) {
+	t.Parallel()
 	r := newPeerRig(t)
 	wrapper := guardProcess{pid: peerAgent, ppid: peerShim, exe: "/usr/bin/dash",
 		args: []string{"/bin/sh", "-c", `legion-setup && exec "$@"`, "legion-start", r.agent, "--mode", "rpc"}, ns: testerNamespace}
@@ -252,8 +208,8 @@ real="$(dirname -- "$(readlink -f -- "$0")")/omp.real"
 exec "$real" "$@"
 `
 
-//nolint:paralleltest // it writes the package variable peerProc (newPeerRig), which the session peer check reads; outside the tests that set it, only a launcher with a writer audience runs that check, and every test that gives a launcher one is serial.
 func TestTheSessionPeerCheckAdmitsTheAgentBehindAnInstalledOMPWrapper(t *testing.T) {
+	t.Parallel()
 	r := newPeerRig(t)
 	entry := filepath.Join(t.TempDir(), "omp")
 	backing := entry + ".real"
@@ -282,11 +238,8 @@ func TestTheSessionPeerCheckAdmitsTheAgentBehindAnInstalledOMPWrapper(t *testing
 	}
 }
 
-// A Claude Code generation has no agent that connects: the launcher keeps its session. So its
-// check admits the launcher alone, and it needs no agent executable.
-//
-//nolint:paralleltest // it writes the package variable peerProc (newPeerRig), which the session peer check reads; outside the tests that set it, only a launcher with a writer audience runs that check, and every test that gives a launcher one is serial.
 func TestTheSessionPeerCheckOfAClaudeCodeGenerationAdmitsOnlyTheLauncher(t *testing.T) {
+	t.Parallel()
 	r := newPeerRig(t)
 	exe := launcherExe(t)
 	r.pod.add(
@@ -310,24 +263,18 @@ func TestTheSessionPeerCheckOfAClaudeCodeGenerationAdmitsOnlyTheLauncher(t *test
 	}
 }
 
-// The check never admits the agent's pid on an error: with no generation running, with another
-// generation running, with a table it cannot read, and with no role-init, no shim or no agent in
-// the table, the agent's pid is refused with the reason. The launcher is admitted all the same.
-//
-//nolint:paralleltest // it writes the package variable peerProc (usePeerProc), which the session peer check reads; outside the tests that set it, only a launcher with a writer audience runs that check, and every test that gives a launcher one is serial.
 func TestTheSessionPeerCheckRefusesWithoutItsGenerationItsTableItsShimOrItsAgent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// change takes from the rig what the case lacks.
+		name   string
 		change func(t *testing.T, r *peerRig)
 		want   string
 	}{
 		{"no generation runs", func(_ *testing.T, r *peerRig) { r.manager.child = nil }, "generation 4 runs no process"},
 		{"another generation runs", func(_ *testing.T, r *peerRig) { r.manager.child.generation = 5 }, "the role runs generation 5, not generation 4"},
-		{"the table cannot be read", func(t *testing.T, _ *peerRig) { usePeerProc(t, filepath.Join(t.TempDir(), "absent")) }, "read the process table: "},
+		{"the table cannot be read", func(t *testing.T, r *peerRig) { r.manager.cfg.peerProc = filepath.Join(t.TempDir(), "absent") }, "read the process table: "},
 		{"the role-init is gone", func(_ *testing.T, r *peerRig) { r.manager.child.pid = peerInit + 99 },
 			fmt.Sprintf("the role-init of generation 4, pid %d, is not in the process table", peerInit+99)},
-		// Neither child of the role-init is the launcher's executable run as worker-shim.
 		{"the role-init has no shim", func(_ *testing.T, r *peerRig) {
 			r.pod.add(
 				guardProcess{pid: peerShim, ppid: peerInit, exe: "/usr/local/bin/legion-old", args: []string{"legion", "worker-shim"}, ns: testerNamespace},
@@ -356,10 +303,6 @@ func TestTheSessionPeerCheckRefusesWithoutItsGenerationItsTableItsShimOrItsAgent
 	}
 }
 
-// writerRig is an issue pod's launcher of one role, tester, whose session database names a writer
-// audience, as TestAnIssuePodsSessionURLNamesTheSocketAsTheRoleSeesIt builds one, with the writer
-// token under its roles directory: its manager, with no generation running, the roles directory,
-// the launcher's log and the fake dialer.
 type writerRig struct {
 	m        *manager
 	rolesDir string
@@ -380,10 +323,10 @@ func newWriterRig(t *testing.T, database ompsessions.Database, dialer *sessionDi
 	if err := os.WriteFile(r.tokenPath(), []byte(testWriterToken), 0o400); err != nil {
 		t.Fatal(err)
 	}
-	managers, err := newManagers(Config{
+	managers, err := newManagers(launcherFor(t, Config{
 		Connect: "tcp://127.0.0.1:1", Sandbox: "legion-legion-legion-208", PodUID: "pod-1", RolesDir: r.rolesDir, Roles: []string{"tester"},
 		StopGrace: 5 * time.Second, Stdout: r.log, Stderr: r.log, SessionDatabase: database, SessionDialer: dialer.build,
-	}, &pidGuard{})
+	}), &pidGuard{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,21 +334,16 @@ func newWriterRig(t *testing.T, database ompsessions.Database, dialer *sessionDi
 	return r
 }
 
-// testWriterToken is the writer token's content in every test's roles directory.
 const testWriterToken = "fake-session-writer-token"
 
-// tokenPath is the writer token's path, as the launcher reads it.
 func (r *writerRig) tokenPath() string {
 	return filepath.Join(r.rolesDir, SessionWriterDirName, SessionWriterTokenFile)
 }
 
-// generationDir is the directory of tester's generation, as the launcher sees it.
 func (r *writerRig) generationDir(generation uint64) string {
 	return generationDir(filepath.Join(r.rolesDir, "tester", RolePrivateDir), generation)
 }
 
-// session starts the session of start's generation, as start does, in a directory of its own,
-// with env the generation's environment. A proxy it starts is closed when the test ends.
 func (r *writerRig) session(t *testing.T, start shimwire.LauncherStart, env []string) (*sessionproxy.Proxy, string, error) {
 	t.Helper()
 	if err := os.MkdirAll(r.generationDir(start.Generation), 0o700); err != nil {
@@ -418,15 +356,12 @@ func (r *writerRig) session(t *testing.T, start shimwire.LauncherStart, env []st
 	return proxy, clientURL, err
 }
 
-// dials is how many dials the fake has seen, the proof dial of each generation among them.
 func (d *sessionDialer) dials() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return len(d.bounds)
 }
 
-// testExecutable is the test binary, the one absolute executable every machine that runs the
-// test has.
 func testExecutable(t *testing.T) string {
 	t.Helper()
 	self, err := os.Executable()
@@ -436,12 +371,6 @@ func testExecutable(t *testing.T) string {
 	return self
 }
 
-// roleExecutable is a copy of the test binary in dir, which is outside /tmp, and the launcher's
-// own executable until the test ends (launcherExecutable). A role generation's shim and agent
-// stand-ins run this copy: `go test` builds the binary under /tmp where TMPDIR is unset, as on
-// GitHub's runners, and role-init binds the role's own temporary directory over /tmp, so the
-// role could not start the binary at that path. The shim rule (roleShim) then knows the shim by
-// the copy, as it knows a pod's shim by the launcher's own binary.
 func roleExecutable(t *testing.T, dir string) string {
 	t.Helper()
 	body, err := os.ReadFile(testExecutable(t))
@@ -452,18 +381,10 @@ func roleExecutable(t *testing.T, dir string) string {
 	if err := testexec.WriteFile(copied, body, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	previous := launcherExecutable
-	launcherExecutable = func() (string, error) { return copied, nil }
-	t.Cleanup(func() { launcherExecutable = previous })
+	withLauncher(t, func(cfg *Config) { cfg.launcherExecutable = func() (string, error) { return copied, nil } })
 	return copied
 }
 
-// The launcher's own connections through a writer generation's socket are admitted: the resume
-// lookups (resumable, and sessionByID for a start that names its session by its id alone) and a
-// Claude Code keeper connect from the launcher's process, before any process of the generation
-// runs. Each reaches the session table through the fake dialer, and the proxy logs no refusal. An
-// Oh My Pi generation and a Claude Code one admit the launcher alike.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (sessionDatabaseAt).
 func TestTheLaunchersOwnSessionConnectionsPassTheWriterCheck(t *testing.T) {
 	database, dialer := sessionDatabaseAt(t, testdb.PlainDatabase(t, "legion_launcher_writer_test"))
@@ -489,7 +410,7 @@ func TestTheLaunchersOwnSessionConnectionsPassTheWriterCheck(t *testing.T) {
 				t.Fatalf("startSession: %v; the launcher's log: %s", err, r.log.String())
 			}
 			before := dialer.dials()
-			_, _, err = resumable(context.Background(), tc.env, "sessions/one.jsonl", clientURL, nil)
+			_, _, err = resumable(context.Background(), tc.env, "sessions/one.jsonl", clientURL, shortResumeLookup, nil)
 			if !errors.Is(err, shimwire.SessionGone) {
 				t.Fatalf("the resume lookup answered %v; want the table's answer that it holds no such session", err)
 			}
@@ -497,7 +418,7 @@ func TestTheLaunchersOwnSessionConnectionsPassTheWriterCheck(t *testing.T) {
 				t.Fatalf("the fake dialer saw %d dials before the resume lookup and %d after it; want more", before, after)
 			}
 			before = dialer.dials()
-			if _, err := sessionByID(context.Background(), tc.env, "01a1f5de-4835-7667-b005-e99e3e17edd3", clientURL); !errors.Is(err, shimwire.SessionGone) {
+			if _, err := sessionByID(context.Background(), tc.env, "01a1f5de-4835-7667-b005-e99e3e17edd3", clientURL, shortResumeLookup); !errors.Is(err, shimwire.SessionGone) {
 				t.Fatalf("the lookup of a session by its id answered %v; want the table's answer that it holds no such session", err)
 			}
 			if after := dialer.dials(); after <= before {
@@ -524,13 +445,8 @@ func TestTheLaunchersOwnSessionConnectionsPassTheWriterCheck(t *testing.T) {
 	}
 }
 
-// D5: a writer generation starts only where Yama's ptrace_scope reads 1 or more, since only then
-// can no process of the role trace the agent and take its connection. A scope of 0, an absent
-// file and text that is not an integer each refuse the start before anything is written or
-// dialed, naming the file and what it read. A scope of 1 lets the start go on.
-//
-//nolint:paralleltest // it writes the package variable ptraceScopeFile (useTraceScope), which only a start under a writer audience reads (requireTraceScope), and every test that sets it or gives a launcher a writer audience is serial.
 func TestAWriterGenerationIsRefusedUnlessYamaForbidsTracingTheAgent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		content string
@@ -571,13 +487,8 @@ func TestAWriterGenerationIsRefusedUnlessYamaForbidsTracingTheAgent(t *testing.T
 	}
 }
 
-// A microVM guest has no Yama, so a microVM pod's writer generation reads no ptrace_scope: where the
-// scope reads 0, which refuses a gVisor pod's start naming the file, a microVM pod's start goes on
-// to its proxy, and its check refuses an agent that is still dumpable in Yama's place
-// (TestAMicroVMSessionPeerRefusesADumpableAgentNamingWhatItRead).
-//
-//nolint:paralleltest // it writes the package variable ptraceScopeFile (useTraceScope), which only a start under a writer audience reads (requireTraceScope), and every test that sets it or gives a launcher a writer audience is serial.
 func TestOnlyAGVisorWriterGenerationReadsTheTraceScope(t *testing.T) {
+	t.Parallel()
 	path := useTraceScope(t, "0\n")
 	for _, tc := range []struct {
 		name    string
@@ -604,12 +515,8 @@ func TestOnlyAGVisorWriterGenerationReadsTheTraceScope(t *testing.T) {
 	}
 }
 
-// An Oh My Pi writer start must name the agent's executable as an absolute path: the check knows
-// the agent by it, so a start that names none, or a relative one, is refused before anything is
-// written or dialed. A Claude Code start names none and goes on.
-//
-//nolint:paralleltest // it writes the package variable ptraceScopeFile (useTraceScope), which only a start under a writer audience reads (requireTraceScope), and every test that sets it or gives a launcher a writer audience is serial.
 func TestAnOhMyPiWriterStartMustNameItsAgentsExecutableAsAnAbsolutePath(t *testing.T) {
+	t.Parallel()
 	useTraceScope(t, "1\n")
 	claude := []string{claudelaunch.SessionVariable + "=" + claudelaunch.NewSessionID()}
 	for _, tc := range []struct {
@@ -642,11 +549,6 @@ func TestAnOhMyPiWriterStartMustNameItsAgentsExecutableAsAnAbsolutePath(t *testi
 	}
 }
 
-// R4: a microVM issue pod's launcher with a writer audience serves the pod-local metadata endpoint
-// from the pod's Workload Identity token, never from the writer token: the endpoint's exchange
-// sends the workload-identity file's token, though the writer token sits under the same roles
-// directory.
-//
 //nolint:paralleltest // it unsets environment variables of the whole process (holdMetadataVariables).
 func TestTheMetadataEndpointExchangesItsOwnTokenAndNeverTheWriterToken(t *testing.T) {
 	holdMetadataVariables(t, "")
@@ -690,29 +592,17 @@ func TestTheMetadataEndpointExchangesItsOwnTokenAndNeverTheWriterToken(t *testin
 	}
 }
 
-// The markers of the session peer test's stand-ins (startPeerGeneration). peerPlanEnv carries the
-// plan every stand-in reads, and marks the shim stand-in, which TestMain runs (sessionPeerShim).
-// peerStandInEnv names which of the other two stand-ins a process is, "agent" or "child"
-// (TestSessionPeerStandInHelper).
 const (
 	peerPlanEnv    = "LEGION_SESSION_PEER_TEST_PLAN"
 	peerStandInEnv = "LEGION_SESSION_PEER_TEST_STAND_IN"
 )
 
-// peerPlan is what the stand-ins read: the generation's URL file as the role sees it, and the
-// roles directory as the launcher sees it, under which the agent looks for the writer token. The
-// plan names the directory and not the token's path, so the environment it travels in holds
-// that path only where the launcher puts it. End is when the stand-ins must end (reentryEnd):
-// the shim's argv is the one the shim rule knows (roleShim), which carries no -test.timeout, so
-// the shim hands its agent the deadline the test put here.
 type peerPlan struct {
 	DSNFile  string
 	RolesDir string
 	End      time.Time
 }
 
-// The files the stand-ins write in the role's own /tmp: what the child saw, what the agent saw,
-// the agent's environment, and the file the test writes to let the child end.
 const (
 	peerChildSaw     = "peer-child"
 	peerAgentSaw     = "peer-agent"
@@ -720,18 +610,8 @@ const (
 	peerRelease      = "peer-release"
 )
 
-// actAsPreload stands for pi-legion's preload module in the session peer test's stand-ins
-// (TestSessionPeerStandInHelper), which run it first, as Bun runs a preload before a program's own
-// code. Under Linux it is preloadStandIn (sessionpeer_linux_test.go), which that file's init sets;
-// the stand-ins run in a role's namespaces, which need Linux, so elsewhere none runs and it refuses.
 var actAsPreload = func() error { return errors.New("the preload's stand-in calls prctl, which needs Linux") }
 
-// sessionPeerShim is the shim stand-in: the test binary run as `<binary> worker-shim`, the
-// argv the shim rule knows a shim by (roleShim), so TestMain runs it before the test framework
-// reads any argument. It starts the agent stand-in as its one direct child, with the plan's end
-// as its deadline, and with the preload a microVM pod's launcher names added to the agent's
-// environment as the shim adds it (shimwire.PreloadedAgentEnv), and exits with that child's
-// status, as the shim ends with its agent.
 func sessionPeerShim() int {
 	var plan peerPlan
 	if err := json.Unmarshal([]byte(os.Getenv(peerPlanEnv)), &plan); err != nil {
@@ -754,16 +634,6 @@ func sessionPeerShim() int {
 	return 0
 }
 
-// TestSessionPeerStandInHelper is the agent stand-in and its child, both the test binary, so both
-// run the agent's executable. Each first runs as pi-legion's preload would where BUN_OPTIONS names
-// it, as Bun runs it before a program's own code (actAsPreload): the agent turns not dumpable
-// where its shim named itself the parent, and the child, a Bun child that carries the option,
-// stays dumpable. The agent starts the child, which connects to the generation's socket first and
-// reports it. The agent then tries to read the writer token, writes out its own environment,
-// connects, and reports what it saw. A connection is admitted when the upstream echoes it through
-// the proxy. The child stays until the test lets it end, so the test can read its pid in the
-// launcher's process table; the agent stays until the child ends.
-//
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestSessionPeerStandInHelper(t *testing.T) {
 	which := os.Getenv(peerStandInEnv)
@@ -785,20 +655,19 @@ func TestSessionPeerStandInHelper(t *testing.T) {
 	if err != nil {
 		fail(err)
 	}
-	// Each wait of a stand-in is under the hang guard of its own test binary (waitBound),
-	// whose deadline its starter set (reentry): how soon the proxy answers is not what the case
-	// reads.
 	guard := waitBound(t)
 	if which == "child" {
+		release, err := heldFIFO(filepath.Join("/tmp", peerRelease))
+		if err != nil {
+			fail(err)
+		}
 		if err := sayInTmp(peerChildSaw, "connect="+peerConnect(socket, guard)); err != nil {
 			fail(err)
 		}
-		for {
-			if _, err := os.Stat(filepath.Join("/tmp", peerRelease)); err == nil {
-				exitHelper(t)
-			}
-			time.Sleep(20 * time.Millisecond)
+		if err := awaitFIFO(release); err != nil {
+			fail(err)
 		}
+		exitHelper(t)
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -830,8 +699,6 @@ func TestSessionPeerStandInHelper(t *testing.T) {
 	exitHelper(t)
 }
 
-// peerSocket is the socket the URL file at path names, as Oh My Pi's client reads it: the
-// URL's `path` parameter.
 func peerSocket(path string) (string, error) {
 	body, err := os.ReadFile(path)
 	if err != nil {
@@ -848,9 +715,6 @@ func peerSocket(path string) (string, error) {
 	return socket, nil
 }
 
-// peerConnect connects to socket and answers "admitted" when the proxy carries a round trip to
-// the upstream, which echoes it, and otherwise what ended the connection. guard bounds the dial
-// and the round trip, and is the caller's hang guard.
 func peerConnect(socket string, guard time.Duration) string {
 	conn, err := net.DialTimeout("unix", socket, guard)
 	if err != nil {
@@ -870,8 +734,6 @@ func peerConnect(socket string, guard time.Duration) string {
 	return "admitted"
 }
 
-// sayInTmp writes text to name in the role's own /tmp whole, through a rename, so the test never
-// reads half of it.
 func sayInTmp(name, text string) error {
 	path := filepath.Join("/tmp", name)
 	if err := os.WriteFile(path+".tmp", []byte(text), 0o600); err != nil {
@@ -880,21 +742,36 @@ func sayInTmp(name, text string) error {
 	return os.Rename(path+".tmp", path)
 }
 
-// peerGeneration is generation 1 of tester, run through m.start under the real role-init, with
-// the writer token in the roles directory: the shim stand-in, the agent stand-in and its child
-// run in the role's namespaces, and the fake dialer's upstream echoes what it is sent.
+func heldFIFO(path string) (*os.File, error) {
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(path, os.O_RDWR, 0)
+}
+
+func awaitFIFO(fifo *os.File) error {
+	_, err := fifo.Read(make([]byte, 1))
+	return errors.Join(err, fifo.Close())
+}
+
+func writeFIFO(path, line string) error {
+	fifo, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|syscall.O_NONBLOCK, 0o644)
+	if errors.Is(err, syscall.ENXIO) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = fifo.WriteString(line)
+	return errors.Join(err, fifo.Close())
+}
+
 type peerGeneration struct {
 	t *testing.T
 	*writerRig
-	// exe is the test binary, which the role-init, the shim and both stand-ins run.
 	exe string
 }
 
-// startPeerGeneration starts the generation and returns once the agent stand-in has reported. With
-// microVM the launcher is a microVM pod's (Config.MicroVM), whose manager starts role-init with no
-// PID namespace of its own (manager.command), so the role's processes are in the test's, and names
-// the agent's preload (agentPreloadEnv), which makes the agent stand-in not dumpable (actAsPreload).
-// env is what the start command carries besides the plan.
 func startPeerGeneration(t *testing.T, microVM bool, env ...string) *peerGeneration {
 	t.Helper()
 	if err := helperCopyRefusal(); err != nil {
@@ -905,8 +782,6 @@ func startPeerGeneration(t *testing.T, microVM bool, env ...string) *peerGenerat
 	scratch := namespaceScratch(t, "")
 	exe := roleExecutable(t, scratch)
 	home, homeMounts := filepath.Join(scratch, "home"), filepath.Join(scratch, "home-mounts")
-	// The fixed root is where the role finds its socket, so it is short, as the image's
-	// /var/run/legion is.
 	fixed := namespaceScratch(t, filepath.Join(RolePrivateDir, shimwire.GenerationDir(9), ompsessions.SocketName))
 	for _, dir := range []string{filepath.Join(fixed, RoleGHDir), filepath.Join(fixed, RolePrivateDir), filepath.Join(fixed, RoleStateDir),
 		filepath.Join(fixed, RoleAgentSecretsDir), home, homeMounts} {
@@ -935,13 +810,10 @@ func startPeerGeneration(t *testing.T, microVM bool, env ...string) *peerGenerat
 	return g
 }
 
-// roleTmp is name in the role's own /tmp, as the launcher sees it.
 func (g *peerGeneration) roleTmp(name string) string {
 	return filepath.Join(g.rolesDir, RoleHomesDir, "tester", "tmp", name)
 }
 
-// said is what a stand-in wrote to name, once it has. A stand-in that never writes it fails the
-// test, naming the launcher's log, which holds every line of the role and its role-init.
 func (g *peerGeneration) said(name string) string {
 	g.t.Helper()
 	var said string
@@ -955,25 +827,14 @@ func (g *peerGeneration) said(name string) string {
 	return said
 }
 
-// release lets the child stand-in end, and with it the agent, the shim and the generation.
 func (g *peerGeneration) release() {
-	if err := os.WriteFile(g.roleTmp(peerRelease), nil, 0o644); err != nil {
+	if err := writeFIFO(g.roleTmp(peerRelease), "release\n"); err != nil {
 		g.t.Error(err)
 	}
 }
 
-// A real role's agent is admitted, and its child is refused and logged. The generation runs under
-// the real role-init; its shim is the test binary run as `worker-shim`, which starts the agent
-// stand-in, which starts its child, all three the test binary. The child connects first, so it
-// could have become the pin, and it is refused: the fake dialer sees no dial for it, and the
-// proxy's one refusal line names the child's pid in the launcher's PID namespace and its command.
-// The agent connects next and is admitted: its round trip reaches the upstream. Inside the role's
-// namespaces the agent cannot read the writer token, which the roles directory holds. A gVisor
-// pod's launcher names no preload, so the agent is dumpable, and its check, whose guard is Yama's
-// (requireTraceScope), admits it all the same.
-//
-//nolint:paralleltest // it writes the package variable roleHome (useRoleLayout, through startPeerGeneration), which parallel tests read (roleCoverFlags); its other writes, launcherExecutable and ptraceScopeFile, only a start under a writer audience reads.
 func TestARealRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
+	t.Parallel()
 	g := startPeerGeneration(t, false)
 	defer g.release()
 	_, agent := g.requireAgentAdmittedAndChildRefused()
@@ -982,9 +843,6 @@ func TestARealRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
 	}
 }
 
-// dumpableAsTheCheckReads is whether the process pid of this process's /proc is dumpable as a
-// microVM pod's session peer check reads it (requireNotDumpable): its status owned by the uid
-// that owns its /proc directory.
 func dumpableAsTheCheckReads(t *testing.T, pid int) bool {
 	t.Helper()
 	dir := filepath.Join("/proc", strconv.Itoa(pid))
@@ -999,10 +857,6 @@ func dumpableAsTheCheckReads(t *testing.T, pid int) bool {
 	return statusOwner == dirOwner
 }
 
-// requireAgentAdmittedAndChildRefused holds a peer generation's two stand-ins to their answers:
-// the child refused and logged once, naming its pid and command and the agent's pid, which the
-// launcher's process table reads under the role-init and the shim, and the agent admitted with the
-// writer token unreadable. It answers the table it read and the agent in it.
 func (g *peerGeneration) requireAgentAdmittedAndChildRefused() (*memoryguard.Table, *memoryguard.Process) {
 	t := g.t
 	t.Helper()
@@ -1046,12 +900,8 @@ func (g *peerGeneration) requireAgentAdmittedAndChildRefused() (*memoryguard.Tab
 	return table, agent
 }
 
-// R4: no process of a writer generation is told the writer token's path or its content. The agent
-// stand-in's environment, which holds all its role-init and its shim were given, names neither,
-// and no file of the generation's directory holds either.
-//
-//nolint:paralleltest // it writes the package variable roleHome (useRoleLayout, through startPeerGeneration), which parallel tests read (roleCoverFlags); its other writes, launcherExecutable and ptraceScopeFile, only a start under a writer audience reads.
 func TestTheWriterTokenIsInNoEnvironmentAndNoFileOfItsGeneration(t *testing.T) {
+	t.Parallel()
 	g := startPeerGeneration(t, false)
 	defer g.release()
 	for _, entry := range strings.Split(g.said(peerAgentEnviron), "\x00") {

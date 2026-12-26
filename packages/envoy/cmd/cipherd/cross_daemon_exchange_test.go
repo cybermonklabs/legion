@@ -1,8 +1,3 @@
-// cross_daemon_exchange_test.go drives the REAL compiled broker over HTTP, on a real Postgres,
-// against a local OpenID issuer standing in for the cluster's, with two deployments' daemons
-// listed for one pod account: the session name the first daemon's pods trade under is not the
-// second daemon's to register, and a pod whose registration under it the second daemon is refused
-// trades nothing under it.
 package main
 
 import (
@@ -16,23 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// secondRegistrarAccount is the second daemon's login account. The broker this file starts lists
-// it in BROKER_SERVICE_LOGINS, logging in as legion-daemon-b, and in BROKER_POD_REGISTRARS as a
-// registrar of podAccount's pods, beside registrarAccount, the first daemon's.
 const secondRegistrarAccount = "system:serviceaccount:example-ns:example-daemon-b"
 
-// TestAPodAnotherDaemonRegisteredCannotTradeForASessionThisDaemonsPodHolds is the live proof that a
-// session name stays with the daemon whose pods trade under it. Daemon A (registrarAccount)
-// registers pod a-1 for S, and a-1 trades for a token the listed API account reads back live under
-// S; this is the test's precondition, and a failure of it is reported beginning UNKNOWN:, since
-// the test then says nothing of the rule it is about. A then registers a second pod, a-2, for S, as
-// a relaunch does, and a-2 trades for a token read back live under S. Daemon B
-// (secondRegistrarAccount), listed for the same pod account and logging in as a service of its
-// own, registering its pod b-1 for S is refused 409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR, so it
-// writes nothing, and b-1's trade under S is refused as the trade of a pod no registration names:
-// 400 invalid_grant, its description beginning pod_session_not_registered:, with no access token.
-// All three pods run as podAccount, one principal at the exchange, so the claim on the name
-// refuses none of them: what refuses b-1 is that S is A's. Every failure names S.
 func TestAPodAnotherDaemonRegisteredCannotTradeForASessionThisDaemonsPodHolds(t *testing.T) {
 	t.Parallel()
 	const session = "example-cross-daemon-session"

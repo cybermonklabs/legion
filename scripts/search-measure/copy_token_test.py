@@ -63,7 +63,7 @@ class TokenWriterTest(unittest.TestCase):
         def stop():
             raise EndOfTest
 
-        # Stop after a request scheduled exactly at the end of the observation.
+
         self.clock.events.append((START + seconds + 0.5, stop))
         with self.assertRaises(EndOfTest):
             self.run_writer(source, period)
@@ -96,7 +96,7 @@ class TokenWriterTest(unittest.TestCase):
         ])
 
     def test_b_still_asks_at_60_seconds_left_when_each_sleep_wakes_late(self):
-        # A live run B skipped the request at 60 s left: its sleep woke 1 ms late.
+
         self.clock = FakeClock(late=0.005)
         with self.assertRaisesRegex(TokenUnavailable, "token has less than 60 s left"):
             self.run_writer(FakeTokenSource("B", self.clock, file=self.path))
@@ -125,7 +125,7 @@ class TokenWriterTest(unittest.TestCase):
     def test_c_cached_tokens_renew_before_expiry_for_thirty_minutes(self):
         self.read_each_minute(30)
         self.run_through(FakeTokenSource("C", self.clock), 30 * 60, period=330)
-        # Scheduling only by period misses the refresh due with 330 s left.
+
         self.assertEqual([900 - at for at in self.ask_times()[:6]], [900, 570, 330, 270, 210, 150])
         self.assertEqual([(row["at"] - START, row["exp"] - START) for row in self.records if "exp" in row],
                          [(0, 900), (750, 1650), (1500, 2400)])
@@ -133,7 +133,7 @@ class TokenWriterTest(unittest.TestCase):
 
     def test_c_period_only_gaps_are_too_long_inside_the_refresh_window(self):
         self.run_through(FakeTokenSource("C", self.clock), 900, period=330)
-        # A period-only writer would leave 330 s after the request at t=660.
+
         asks = [at for at in self.ask_times() if 900 - 330 <= at <= 750]
         self.assertGreaterEqual(len(asks), 4)
         self.assertTrue(all(later - earlier <= 60 for earlier, later in zip(asks, asks[1:])))
@@ -185,7 +185,7 @@ class TokenWriterTest(unittest.TestCase):
 
     def test_metadata_request_uses_the_callers_audience_and_format(self):
         audience = "https://example.invalid/gateway?scope=a+b&format=other"
-        # The fake source mints a token in the shape of the sanitized metadata fixture.
+
         token = FakeTokenSource("A", self.clock)(audience)
         answer = MagicMock(status=200)
         answer.__enter__.return_value = answer

@@ -24,17 +24,12 @@ import (
 
 const testAzureKey = "test-azure-key-never-in-errors"
 
-// azureVector is a Dimension-wide vector whose first component is mark, so a test can tell which
-// input it was answered for.
 func azureVector(mark float32) []float32 {
 	v := make([]float32, Dimension)
 	v[0] = mark
 	return v
 }
 
-// azureAnswer renders Azure's Get Embeddings response with one item per index, in the order
-// given, each vector marked with its own index. It runs inside a test server's handler, so it
-// takes no *testing.T: encoding ints and finite floats cannot fail.
 func azureAnswer(indices ...int) []byte {
 	type item struct {
 		Index     int       `json:"index"`
@@ -48,8 +43,6 @@ func azureAnswer(indices ...int) []byte {
 	return body
 }
 
-// testAzureClient builds an AzureClient against server's "/models" base with the key form of
-// credential unless cfg sets the token form.
 func testAzureClient(t *testing.T, server *httptest.Server, cfg AzureConfig) *AzureClient {
 	t.Helper()
 	cfg.Endpoint = server.URL + "/models"
@@ -77,9 +70,6 @@ type staticTokens struct {
 
 func (s staticTokens) Token(context.Context) (string, error) { return s.token, s.err }
 
-// TestAzureEmbedSendsTheDocumentedRequestForBothInputTypes checks the request field by field: the
-// route and api-version, the deployment as model, Azure's names for the two input types, 1536
-// dimensions, float encoding, and nothing else in the body.
 func TestAzureEmbedSendsTheDocumentedRequestForBothInputTypes(t *testing.T) {
 	for _, tc := range []struct {
 		inputType InputType
@@ -129,10 +119,6 @@ func TestAzureEmbedSendsTheDocumentedRequestForBothInputTypes(t *testing.T) {
 	}
 }
 
-// An endpoint that carries a made-up token as its user name, with nothing listening: the error is
-// the failure's class alone and holds no part of the token, though net/http's error quotes the
-// request URL with only a password masked. Boot refuses such a DISPATCH_AZURE_EMBED_ENDPOINT (and
-// the client one with a query); the client prints none of it all the same.
 func TestAzureEmbedPrintsNoTokenOfTheEndpointOnAFailedCall(t *testing.T) {
 	const token = "madeUpEmbedToken0123"
 	client, err := NewAzure(AzureConfig{
@@ -153,9 +139,6 @@ func TestAzureEmbedPrintsNoTokenOfTheEndpointOnAFailedCall(t *testing.T) {
 	}
 }
 
-// A clean endpoint's failed call prints the failure itself, without net/http's quote of the URL
-// and its api-version query: a refused dial names the address it dialled, and a TLS failure the
-// certificate's fault, which the operator reads to fix it, where the class alone said "TLS failed".
 func TestAzureEmbedPrintsTheFailureOfACleanEndpoint(t *testing.T) {
 	refused := testport.Refused(t)
 	tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
@@ -190,8 +173,6 @@ func TestAzureEmbedSendsABearerTokenInTheKeylessForm(t *testing.T) {
 	}
 }
 
-// TestAzureEmbedFailsWithoutACallWhenSignInFails proves a token source's failure is a plain,
-// non-throttled error, and no unauthenticated request goes out in its place.
 func TestAzureEmbedFailsWithoutACallWhenSignInFails(t *testing.T) {
 	called := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true }))
@@ -252,11 +233,6 @@ func TestAzureEmbedRefusesMoreThanTheBatchLimit(t *testing.T) {
 	}
 }
 
-// TestAzureEmbedClassifiesStatuses: a 429 and a 503 are throttles; a 408 and every other 5xx are
-// outages, which IsOutage marks and IsThrottled does not (embedqueue still bisects and confirms
-// them with its canary, since one may be a text Azure fails on every time); every other failure
-// is neither; and each error names the status and Azure's error code but never the key or the
-// texts.
 func TestAzureEmbedClassifiesStatuses(t *testing.T) {
 	for _, tc := range []struct {
 		status    int
@@ -305,8 +281,6 @@ func TestAzureEmbedClassifiesStatuses(t *testing.T) {
 	}
 }
 
-// An error body that names no code, such as a gateway's page, still names the status, and a 502
-// is an outage, not a throttle.
 func TestAzureEmbedNamesTheStatusOfAnErrorWithoutACode(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
@@ -319,9 +293,6 @@ func TestAzureEmbedNamesTheStatusOfAnErrorWithoutACode(t *testing.T) {
 	}
 }
 
-// TestAzureEmbedRefusesAMalformedAnswer: an answer that does not hold exactly one 1536-wide
-// vector for each text, each at its own index, is an error rather than vectors stored at the
-// wrong row or the wrong width.
 func TestAzureEmbedRefusesAMalformedAnswer(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, want string
@@ -350,9 +321,6 @@ func TestAzureEmbedRefusesAMalformedAnswer(t *testing.T) {
 	}
 }
 
-// TestAzureEmbedRefusesAnAnswerOverTheBodyCap: a 200 whose body runs past azureResponseBodyLimit
-// is an error naming the cap, not a decode of as much as the cap allows, and not a throttle; the
-// error carries none of the body.
 func TestAzureEmbedRefusesAnAnswerOverTheBodyCap(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -376,8 +344,6 @@ func vectorJSON(width int) string {
 	return string(body)
 }
 
-// TestAzureEmbedSendsAMaxInputCharsTextWhole proves a body at Dispatch's own limit reaches Azure
-// whole: the server counts the runes it got.
 func TestAzureEmbedSendsAMaxInputCharsTextWhole(t *testing.T) {
 	full := longText()
 	var got string
@@ -473,12 +439,6 @@ func TestNewAzureRefusesAMisshapenConfig(t *testing.T) {
 	}
 }
 
-// TestAzureEmbedNeverFollowsARedirectWithTheCredential: a service that answers 3xx - or anyone
-// able to answer for it - must not have this process present the deployment's credential to a
-// host it was never configured with. net/http strips Authorization across domains but strips
-// api-key from nothing, so the client refuses the redirect instead: the second host is never
-// called, and the call fails on the 302 as it fails on any other non-2xx. Both forms of
-// credential are tried, because each is sent in a header of its own.
 func TestAzureEmbedNeverFollowsARedirectWithTheCredential(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -514,13 +474,21 @@ func TestAzureEmbedNeverFollowsARedirectWithTheCredential(t *testing.T) {
 	}
 }
 
-// TestNewAzureLeavesTheCallersClientAlone: the client a caller passes is the caller's, so
-// refusing redirects is set on a copy of it. A test's own httptest client would otherwise stop
-// following redirects for everything else that test does with it.
-func TestNewAzureLeavesTheCallersClientAlone(t *testing.T) {
-	caller := &http.Client{}
+func TestACallersClientStillFollowsRedirectsAfterNewAzure(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/start", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/done", http.StatusFound)
+	})
+	mux.HandleFunc("/done", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	caller := server.Client()
+
 	if _, err := NewAzure(AzureConfig{
-		Endpoint:        "https://resource.services.ai.azure.com/models",
+		Endpoint:        server.URL + "/models",
 		Deployment:      "embed-v-4-0",
 		TokensPerMinute: 300_000,
 		APIKey:          testAzureKey,
@@ -528,14 +496,16 @@ func TestNewAzureLeavesTheCallersClientAlone(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("NewAzure: %v", err)
 	}
-	if caller.CheckRedirect != nil {
-		t.Error("NewAzure wrote CheckRedirect onto the caller's own client, want it set on a copy")
+	response, err := caller.Get(server.URL + "/start")
+	if err != nil {
+		t.Fatalf("a GET on the caller's client after NewAzure: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("the caller's redirect returned HTTP %d, want %d from /done", response.StatusCode, http.StatusNoContent)
 	}
 }
 
-// hangingServer answers no request: each handler reads the request whole, so net/http watches its
-// connection and ends the request's context when the client gives up, and waits for that or for
-// the test's end, which releases it before the server closes.
 func hangingServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	ended := make(chan struct{})
@@ -553,9 +523,6 @@ func hangingServer(t *testing.T) *httptest.Server {
 	return server
 }
 
-// A call to Azure that runs out of time while its caller still waits - here the HTTP client's own
-// timeout - is an outage (IsOutage) and no throttle: Azure did not answer in time. A call whose
-// caller's own context ended first is neither: the caller left, which says nothing of Azure.
 func TestAzureEmbedMarksACallThatRanOutOfTimeAnOutage(t *testing.T) {
 	t.Run("the client's timeout", func(t *testing.T) {
 		server := hangingServer(t)
@@ -576,15 +543,12 @@ func TestAzureEmbedMarksACallThatRanOutOfTimeAnOutage(t *testing.T) {
 	})
 }
 
-// timedOutError is a network error that names itself a timeout, as net/http's client timeout does.
 type timedOutError struct{}
 
 func (timedOutError) Error() string   { return "simulated: i/o timeout" }
 func (timedOutError) Timeout() bool   { return true }
 func (timedOutError) Temporary() bool { return true }
 
-// timedOut reads a deadline or a network timeout, wrapped or not, as a call that ran out of time,
-// and nothing else; and nothing at all once the caller's own context has ended.
 func TestTimedOutIsADeadlineOrATimeoutWhileTheCallerWaits(t *testing.T) {
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()

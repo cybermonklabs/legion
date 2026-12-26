@@ -4,6 +4,7 @@ package main
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -24,31 +25,29 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 	t.Parallel()
 	for _, job := range bootRepairTakeovers {
 		t.Run(job.name, func(t *testing.T) {
-			dispatchSlots.reserve(t, 2)
-			dsn := storetest.Empty(t)
+			t.Parallel()
+			db := storetest.OpenFrom(t, "multiprocess boot repairs: release schema", func(dsn string) error {
+				code, out, errOut := runReleaseCommand(t, migrateEnv(t, dsn), "migrate")
+				if code != 0 {
+					return fmt.Errorf("migrate: exit %d:\n%s%s", code, out, errOut)
+				}
+				return nil
+			})
+			dsn := databaseURLOf(t, db)
 			env := migrateEnv(t, dsn)
-			releaseResult(t, env, 0, "", "migrate")
 			delete(env, "DATABASE_URL")
 			env["DISPATCH_MIGRATE_STEP"] = "on"
 			env["DISPATCH_TEST_BOOT_REPAIR_RETRY"] = "100ms"
-			// The seeded asks have no nodes, so the decisions step's tick would lock REL-2's owner
-			// and then wait on the ask row the test holds. A repair waiting on that owner lock is
-			// blocked by the tick, not by the test, and can time out and hand its lease over before
-			// the test finds it.
 			env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
-			db := openReleaseDB(t, dsn)
 			var issuer *oidctest.Issuer
 			if job.name == "retire-plain-refresh-tokens" {
 				issuer = oidctest.New(t)
 				issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), cookieClientID, cookieClientSecret, multiprocessServerURL+"/auth/callback")
-				maps.Copy(env, cookieSignIn(issuer))
+				maps.Copy(env, cookieSignIn(t, issuer))
 				env["DISPATCH_SERVER_URL"] = multiprocessServerURL
 			}
 			job.seed(t, db)
 			if job.rule != "" {
-				// The rule lists a project the seed made, so migrate runs again with it listed: it
-				// records this build's parent status receipt, which a step-on process is ready on.
-				// The plant then leaves what the once-ready repair reopens.
 				env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = job.rule
 				rerun := maps.Clone(env)
 				rerun["DATABASE_URL"], rerun["DISPATCH_TEST_HOOKS"] = dsn, "1"
@@ -56,6 +55,7 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 				migrateSQL(t, db, job.plant)
 			}
 			migrateSQL(t, db, bootRepairUpdateWitness+job.triggers)
+			dispatchSlots.reserve(t, 2)
 
 			ctx := testwait.Context(t)
 			hold, err := db.Pool.Begin(ctx)
@@ -83,15 +83,9 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			for _, p := range processes {
 				waitReadyz(t, p)
 			}
-			// Identify the process by both its lease and the write waiting on the test's row. Only a
-			// row lock's wait counts: a create index concurrently of the same process also waits
-			// behind the test's open transaction (Lock/virtualxid), and can do so while the first
-			// unit is still in flight. The write carries the process's name, or job.writer's where
-			// the job writes under another; the lease, which only the job's runner holds, then names
-			// the process.
 			holderNow := func() string {
 				t.Helper()
-				const leaseNamespace = int32(0x4C4F4F50) // duty.leaseNamespace
+				const leaseNamespace = int32(0x4C4F4F50)
 				return migrateRead[string](t, db, `
 					select coalesce((select owner.application_name
 						from pg_locks l join pg_stat_activity owner using (pid)
@@ -127,26 +121,16 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			if issuer != nil && !slices.Equal(issuer.RevocationRequests(), []string{"plain-a", "plain-b"}) {
 				t.Fatalf("before kill issuer revocations = %v; want both requests, but only the first clear committed", issuer.RevocationRequests())
 			}
-			// The holder's write waiting on the test's row may carry job.writer's name
-			// (holderNow); it is taken by that name and its row wait before the kill, so a later
-			// wait of the survivor's on that row, or an index build's virtualxid wait, is not taken
-			// with it.
 			stuck := migrateRead[[]int32](t, db, `select coalesce(array_agg(pid), '{}') from pg_stat_activity
 				where datname = current_database() and application_name = $2 and $1 = any(pg_blocking_pids(pid))
 				  and `+lockwaittest.WaitingOn("transactionid"), blocker, cmp.Or(job.writer, holder))
 			processes[holder].kill(t)
-			// Stand in for Postgres noticing the dead client. A backend blocked on a row
-			// lock can keep running after SIGKILL until the lock is released, and could
-			// then commit an autocommit statement on behalf of the dead process.
 			migrateSQL(t, db, `select pg_terminate_backend(pid) from pg_stat_activity
 				where datname = current_database() and (application_name = $1 or pid = any($2))`, holder, stuck)
 			testwait.Eventually(t, "the killed holder's database sessions to disconnect", func() bool {
 				return migrateRead[bool](t, db, `select not exists (select from pg_stat_activity
 					where datname = current_database() and (application_name = $1 or pid = any($2)))`, holder, stuck)
 			})
-			// The other process tries the job's lease again at most 6.4 s apart under
-			// DISPATCH_TEST_BOOT_REPAIR_RETRY, and a tenth more with jitter, so it takes the job
-			// within a minute of the kill or does not resume it at all.
 			var survivor string
 			testwait.Eventually(t, job.name+" to resume on the other process and wait on the later unit", func() bool {
 				survivor = holderNow()
@@ -175,9 +159,6 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 	}
 }
 
-// bootRepairUpdateWitness counts each row's updates by the process that wrote them: the name its
-// session connected with (reset_val), which an issue write's transaction-local
-// api.IssuePatchApplicationName does not change.
 const bootRepairUpdateWitness = `
 	create table boot_repair_updates (
 		relation text, row_key text, writer text, writes integer,
@@ -197,20 +178,15 @@ const bootRepairTwoIssues = migrateProject + `
 	values ('REL-2', 'REL', 2, 'Later issue', '{"kind":"session","id":"old"}', 'V');`
 
 var bootRepairTakeovers = []struct {
-	name     string
-	seed     func(*testing.T, *store.Store)
-	triggers string
-	lock     string
-	done     string
-	first    int
-	// rule, where set, is DISPATCH_PARENT_STATUS_RULE_PROJECTS for migrate's second run and the
-	// processes, and plant is the SQL run after that run.
+	name        string
+	seed        func(*testing.T, *store.Store)
+	triggers    string
+	lock        string
+	done        string
+	first       int
 	rule, plant string
-	// writer, where set, is the application_name the job's waiting write carries in place of
-	// its process's.
-	writer string
-	// after, where set, checks what the survivor finished.
-	after func(t *testing.T, db *store.Store, survivor *dispatchProcess)
+	writer      string
+	after       func(t *testing.T, db *store.Store, survivor *dispatchProcess)
 }{
 	{
 		name: "retire-plain-refresh-tokens", first: 1,
@@ -243,10 +219,8 @@ var bootRepairTakeovers = []struct {
 		name: "fill-review-content-hashes", first: 500,
 		seed:     func(t *testing.T, db *store.Store) { seedLegacyBootReviews(t, db, 501) },
 		triggers: `create trigger repair_count after update of content_sha256 on artifact_reviews for each row execute function record_boot_repair_update('id');`,
-		// The fill takes its batches in docs.ReviewOrder, newest first: the seed writes its 501
-		// reviews in one transaction, so review 1 is the last of that order and the later unit.
-		lock: `select pg_backend_pid() from artifact_reviews where id = '00000000-0000-0000-0000-000000000001' for no key update`,
-		done: `select count(*) from artifact_reviews where content_sha256_source = 'backfill' and content_sha256 = artifact_version_text_sha256(artifact_id, version)`,
+		lock:     `select pg_backend_pid() from artifact_reviews where id = '00000000-0000-0000-0000-000000000001' for no key update`,
+		done:     `select count(*) from artifact_reviews where content_sha256_source = 'backfill' and content_sha256 = artifact_version_text_sha256(artifact_id, version)`,
 	},
 	{
 		name: "issue-ask-repair", first: 1,
@@ -255,8 +229,6 @@ var bootRepairTakeovers = []struct {
 				update issues set status = 'done', closed_at = now() - interval '1 day';
 				insert into asks (issue_key, author, question, state)
 				select key, '{"kind":"session","id":"old"}', 'Still open?', 'open' from issues;`)
-			// Append through the broker, as the older close would have done. The next event
-			// takes its sequence from the issue's last_seq, which a raw insert does not advance.
 			ctx := poolguard.WithTransactionTracking(testwait.Context(t))
 			tx, err := db.Pool.Begin(ctx)
 			if err != nil {
@@ -292,10 +264,6 @@ var bootRepairTakeovers = []struct {
 		done:     `select count(*) from asks where state = 'resolved' and resolution->>'kind' = 'withdrawn' and resolution->'actor'->>'id' = 'alice'`,
 	},
 	{
-		// Two parents of REL, each closed over open work after migrate's run recorded the receipt:
-		// the holder reopens REL-1, then waits on REL-3's row, and the survivor reopens REL-3. An
-		// issue write names its transaction api.IssuePatchApplicationName under the test hooks;
-		// the processes' task progress reconcile, which also waits on REL-3's row, keeps theirs.
 		name: "parent-status-repair-once-ready", first: 1, rule: "REL", writer: api.IssuePatchApplicationName,
 		seed: func(t *testing.T, db *store.Store) {
 			migrateSQL(t, db, migrateProject+`

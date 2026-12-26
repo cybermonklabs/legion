@@ -7,14 +7,6 @@ import (
 	"time"
 )
 
-// An edit's rebuild (rebuildUpload) refuses wherever a room of the document may be open, as an
-// upload's does (TestAnUploadsRebuildRefusesWhereARoomMayBeOpen), in the edit's own words: the
-// refusal says "edit" and names the step that cause calls for for an edit, and the stored history
-// stays as it was. With no room anywhere it stores the seed as the document's whole history and the
-// replaced history's clients as retired, and drops the write's record of the text it inserted,
-// which names the replaced history's client and clocks. Each attempt calls rebuildUpload on a small
-// document inside a joined write; it does not weigh the live state against the cap, its caller
-// does.
 // If this test fails because it is brittle, delete it.
 func TestAnEditsRebuildRefusesInTheEditsOwnWords(t *testing.T) {
 	t.Parallel()

@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// TestTheMergesCloseSparesTheClaimTheLookRunsOn pins that the issue's close at its merge, which
-// opens the production check, spares the claim the check's looks run on. The checking role's step
-// was worked by a second agent of the role (`tester-2`, its own claim, as a numbered name gives it),
-// so the stored run names that claim, and the look's start runs on it (lookStart). The close
-// at the merge (leave's spare of the checking role's step worker) must queue no stop of that claim:
-// a close that spared the role's own token instead would stop the claim the first look was just
-// started on.
 func TestTheMergesCloseSparesTheClaimTheLookRunsOn(t *testing.T) {
 	t.Parallel()
 	rig := newCheckRig(t)
@@ -41,7 +34,7 @@ func TestTheMergesCloseSparesTheClaimTheLookRunsOn(t *testing.T) {
 	if !started {
 		t.Fatalf("look 1 did not start on %s: the case's premise", second)
 	}
-	for _, op := range []string{"issue_close", "suspend"} {
+	for _, op := range []string{"issue_close", "end_session"} {
 		for _, row := range superviseRowsOf(t, rig.pool, "LEGION-209", op) {
 			token, err := row.ClaimOf("legion", "LEGION-209")
 			if err != nil {

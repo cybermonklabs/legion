@@ -24,7 +24,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func publicKeyOfSeed(t *testing.T, seed string) string {
@@ -36,23 +38,34 @@ func publicKeyOfSeed(t *testing.T, seed string) string {
 	return public
 }
 
+//nolint:paralleltest // The SDK reads the process environment.
 func TestAWSConfigReachesTheEndpointAndLogsNothing(t *testing.T) {
-	server := serve(t, newFakeAWS(t))
-	cfg, err := loadAWSConfig(context.Background(), awsRegion)
+	f := newFakeAWS(t)
+	server := serve(t, f)
+	setAWSEnv(t, server.URL)
+	ctx := testwait.Context(t)
+	cfg, err := loadAWSConfig(ctx, awsRegion, f.httpClient())
 	require.NoError(t, err)
 	require.Equal(t, server.URL, aws.ToString(cfg.BaseEndpoint))
 	require.Equal(t, awsRegion, cfg.Region)
 	require.Equal(t, logging.Nop{}, cfg.Logger, "the SDK's logger, which can print request bodies, is off")
 	require.Zero(t, cfg.ClientLogMode)
+	outside := secretsmanager.NewFromConfig(cfg, func(options *secretsmanager.Options) {
+		options.BaseEndpoint = aws.String("http://127.0.0.1:1")
+		options.Retryer = aws.NopRetryer{}
+	})
+	input := &secretsmanager.DescribeSecretInput{SecretId: aws.String(awsSecret)}
+	_, err = outside.DescribeSecret(ctx, input)
+	require.ErrorContains(t, err, "AWS fixture refused a request outside its test server")
+
+	client := secretsmanager.NewFromConfig(cfg)
+	_, err = client.DescribeSecret(ctx, input)
+	require.NoError(t, err)
+	require.Equal(t, []string{"DescribeSecret"}, f.recorded())
 }
 
 func TestAWSCheck(t *testing.T) {
-	// check prints DeletedDate as awsStore.Describe formats it, pythonDate in the machine's zone,
-	// so each row reads its date the same way rather than setting the zone here: time.Local is a
-	// process-wide variable, and a test that writes it races every goroutine reading it, among
-	// them time.Now's (gcpstore_test.go leaves it alone for the same reason). That the format is
-	// Python's str of the datetime boto3 parses these epochs into -- botocore 1.40.61's
-	// parse_timestamp under TZ=America/Los_Angeles -- is TestPythonDate's.
+	t.Parallel()
 	deletedAt := time.Unix(1759190400, 500_000_000)
 	deletedOnTheSecond := time.Unix(1759190400, 0)
 	seedValue, _ := testnats.User(t)
@@ -84,10 +97,8 @@ func TestAWSCheck(t *testing.T) {
 	}
 }
 
-// generate writes the bare seed string as the first version, under one fixed ClientRequestToken: the
-// same for every secret, since a version id is per secret, so that a second run's first-version
-// write with another seed is refused rather than written beside the first.
 func TestAWSGenerateWritesTheBareSeedWithTheFirstVersionTokenAndReadsItBack(t *testing.T) {
+	t.Parallel()
 	f := newFakeAWS(t)
 	serve(t, f)
 	code, out, errs := runAWS(t, f, "generate")
@@ -110,29 +121,22 @@ func TestAWSGenerateWritesTheBareSeedWithTheFirstVersionTokenAndReadsItBack(t *t
 	require.Equal(t, firstVersionToken, f.tokens[0])
 }
 
-// awsStoreOn serves f and opens the AWS store against it, in the test's region, with no account.
-// f answers version listings, which through the command only generate makes.
 func awsStoreOn(t *testing.T, f *fakeAWS) Store {
 	t.Helper()
 	f.generating = true
 	serve(t, f)
-	s, err := OpenAWS(context.Background(), awsRegion, "")
+	s, err := f.open(testwait.Context(t), awsRegion, "")
 	require.NoError(t, err)
 	return s
 }
 
-// The AWS store keeps every Store's contract against the fake, which applies Secrets Manager's
-// ClientRequestToken rules: it refuses a second first version since every Put sends
-// firstVersionToken.
 func TestAWSStoreKeepsTheStoreContract(t *testing.T) {
+	t.Parallel()
 	testStoreContract(t, func(t *testing.T) (Store, string) { return awsStoreOn(t, newFakeAWS(t)), awsSecret })
 }
 
-// Two generate runs overlap on one secret. B's checks are answered as they would have been before
-// A's write landed, so B finds the secret empty; A has written and printed its key. B's write carries
-// the same first-version token with another seed, so Secrets Manager refuses it
-// (ResourceExistsException): B writes nothing and exits 2, and A's printed key still verifies.
 func TestAWSOverlappingGenerateRunsLeaveTheFirstSeedServed(t *testing.T) {
+	t.Parallel()
 	f := newFakeAWS(t)
 	serve(t, f)
 	code, outA, errs := runAWS(t, f, "generate")
@@ -160,18 +164,11 @@ func TestAWSOverlappingGenerateRunsLeaveTheFirstSeedServed(t *testing.T) {
 	require.True(t, strings.HasSuffix(out, " derives "+keyA+": yes\n"), out)
 }
 
-// The AWS store's own answers, each from the one call it makes; generate's messages over them are
-// seed_test.go's. DescribeSecret's ResourceNotFoundException is a secret that does not exist and its
-// DeletedDate one scheduled for deletion; ListSecretVersionIds is counted with deprecated versions
-// and across every page, and a page token handed out twice is refused; a written version must be
-// AWSCURRENT; GetSecretValue's ResourceNotFoundException matches ErrNotServed; and a failure names
-// the call, the secret and the AWS error code.
 func TestAWSStoreAnswersFromTheCallItMakes(t *testing.T) {
-	// The deletion row's date is read in the zone Describe formats it in, time.Local, and that
-	// variable is left alone: writing it races every goroutine that reads it (TestAWSCheck).
+	t.Parallel()
 	deletedAt := time.Unix(1759190400, 0)
 	seedValue, _ := testnats.User(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	describe := func(s Store) (any, error) { return s.Describe(ctx, awsSecret) }
 	versions := func(s Store) (any, error) { return s.Versions(ctx, awsSecret) }
 	put := func(s Store) (any, error) { return s.Put(ctx, awsSecret, []byte(seedValue)) }
@@ -192,7 +189,7 @@ func TestAWSStoreAnswersFromTheCallItMakes(t *testing.T) {
 		call  func(Store) (any, error)
 		want  any
 		err   string
-		is    error // an error the store's must match, when not nil
+		is    error
 		calls []string
 	}{
 		{"a secret that does not exist", func(f *fakeAWS) *fakeAWS { f.exists = false; return f }, describe,
@@ -238,9 +235,6 @@ func TestAWSStoreAnswersFromTheCallItMakes(t *testing.T) {
 	}
 }
 
-// Secrets Manager's reads are eventually consistent: just after the write, a listing can leave the
-// new version out and GetSecretValue can find no AWSCURRENT version. generate looks again rather
-// than calling either a race or a failed read-back.
 func TestAWSGenerateWaitsForTheStoreToShowItsWrite(t *testing.T) {
 	SetReadBackWaits(t, 0, 0, 0)
 	rows := []struct {
@@ -267,8 +261,8 @@ func TestAWSGenerateWaitsForTheStoreToShowItsWrite(t *testing.T) {
 	}
 }
 
-// A lost answer is retried with the same ClientRequestToken, so Secrets Manager writes one version.
 func TestAWSGenerateRetriesALostAnswerWithItsToken(t *testing.T) {
+	t.Parallel()
 	f := newFakeAWS(t)
 	f.loseAnswers = 1
 	serve(t, f)
@@ -280,13 +274,12 @@ func TestAWSGenerateRetriesALostAnswerWithItsToken(t *testing.T) {
 	require.Contains(t, out, "version id: "+f.tokens[0]+"\n")
 }
 
-// A write whose answer never came may have landed, as here, so the operator gets the public key
-// generate printed before it, and verify can check the secret against it.
 func TestAWSGenerateCallsAnUnansweredWriteUnknownNotRefused(t *testing.T) {
+	t.Parallel()
 	f := newFakeAWS(t)
 	f.loseAnswers = 1
 	serve(t, f)
-	t.Setenv("AWS_MAX_ATTEMPTS", "1")
+	f.retryMaxAttempts = 1
 	code, out, errs := runAWS(t, f, "generate")
 	require.Equal(t, 1, code, errs)
 	require.Equal(t, "error after writing: put-secret-value "+awsSecret+" failed: RequestSendError; "+
@@ -295,9 +288,8 @@ func TestAWSGenerateCallsAnUnansweredWriteUnknownNotRefused(t *testing.T) {
 	require.Equal(t, "public key: "+publicKeyOfSeed(t, f.versions[0].value)+"\nversion id: unknown\n", out)
 }
 
-// A service message can quote the request, and a write's request carries the seed: an AWS error is
-// rendered by its code alone.
 func TestAWSAnErrorQuotingTheRequestNeverPrintsIt(t *testing.T) {
+	t.Parallel()
 	f := newFakeAWS(t)
 	f.echoRequests = true
 	f.failures = map[string]awsFailure{"PutSecretValue": {"InvalidRequestException", "rejected"}}
@@ -309,6 +301,7 @@ func TestAWSAnErrorQuotingTheRequestNeverPrintsIt(t *testing.T) {
 }
 
 func TestAWSVerify(t *testing.T) {
+	t.Parallel()
 	seedValue, public := testnats.User(t)
 	_, another := testnats.User(t)
 	t.Run("yes", func(t *testing.T) {
@@ -336,8 +329,6 @@ func TestAWSVerify(t *testing.T) {
 		require.Empty(t, out)
 		require.Equal(t, "refused: get-secret-value "+awsSecret+" failed: AccessDeniedException\n", errs)
 	})
-	// generate waits on a store that serves no version yet; verify, which reads only after
-	// DescribeSecret named an AWSCURRENT version, refuses it at once, naming the AWS error.
 	t.Run("the read finds no AWSCURRENT version", func(t *testing.T) {
 		f := newFakeAWS(t).holding(seedValue)
 		f.failures = map[string]awsFailure{"GetSecretValue": {"ResourceNotFoundException", "no version has the staging label AWSCURRENT"}}
@@ -351,6 +342,7 @@ func TestAWSVerify(t *testing.T) {
 }
 
 func TestAWSExpectAccountRunsFirstAndAlone(t *testing.T) {
+	t.Parallel()
 	t.Run("the expected account", func(t *testing.T) {
 		f := newFakeAWS(t)
 		serve(t, f)
@@ -398,19 +390,17 @@ func TestAWSExpectAccountRunsFirstAndAlone(t *testing.T) {
 	})
 }
 
-// With no usable credentials, every mode is refused before any call, STS included, naming the fix.
-// A credential chain that finds nothing fails with a plain Go error whose type names nothing, so
-// the refusal names no class; an AWS answer, such as a profile's role refused for an expired
-// token, keeps its code.
+//nolint:paralleltest // The SDK reads credentials and profiles from the process environment.
 func TestAWSMissingCredentialsAreRefusedBeforeAnyCall(t *testing.T) {
 	_, public := testnats.User(t)
 	for _, args := range [][]string{{"check"}, {"generate"}, {"verify", "--public-key", public}, {"check", "--expect-account", awsAccount}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			f := newFakeAWS(t)
-			serve(t, f)
+			server := serve(t, f)
+			setAWSEnv(t, server.URL)
 			t.Setenv("AWS_ACCESS_KEY_ID", "")
 			t.Setenv("AWS_SECRET_ACCESS_KEY", "")
-			code, out, errs := runAWS(t, f, args...)
+			code, out, errs := runAWSWithStore(t, f, f.storeFromEnv(), args...)
 			require.Equal(t, 2, code)
 			require.Empty(t, out)
 			require.Equal(t, "refused: "+awsSecret+": no usable AWS credentials; log in or set AWS_PROFILE\n", errs)
@@ -421,18 +411,16 @@ func TestAWSMissingCredentialsAreRefusedBeforeAnyCall(t *testing.T) {
 		f := newFakeAWS(t)
 		f.failures = map[string]awsFailure{"AssumeRole": {"ExpiredToken", "The security token included in the request is expired"}}
 		server := serve(t, f)
-		config := filepath.Join(t.TempDir(), "config")
+		dir := setAWSEnv(t, server.URL)
+		config := filepath.Join(dir, "config")
 		require.NoError(t, os.WriteFile(config, []byte("[profile expired]\nrole_arn = "+awsRoleARN+"\nsource_profile = base\n\n"+
 			"[profile base]\naws_access_key_id = AKIDEXAMPLE\naws_secret_access_key = example-signing-key\n"), 0o600))
-		t.Setenv("AWS_CONFIG_FILE", config)
 		t.Setenv("AWS_PROFILE", "expired")
 		t.Setenv("AWS_ACCESS_KEY_ID", "")
 		t.Setenv("AWS_SECRET_ACCESS_KEY", "")
 		t.Setenv("AWS_MAX_ATTEMPTS", "1")
-		// The SDK builds a profile's STS client before it reads AWS_ENDPOINT_URL (config.go:67, :76),
-		// so only the STS-specific variable keeps this request off the real STS (sts endpoints.go:210-220).
 		t.Setenv("AWS_ENDPOINT_URL_STS", server.URL)
-		code, out, errs := runAWS(t, f, "generate", "--expect-account", awsAccount)
+		code, out, errs := runAWSWithStore(t, f, f.storeFromEnv(), "generate", "--expect-account", awsAccount)
 		require.Equal(t, 2, code)
 		require.Empty(t, out)
 		require.Equal(t, "refused: "+awsSecret+": no usable AWS credentials (ExpiredToken); log in or set AWS_PROFILE\n", errs)
@@ -440,11 +428,8 @@ func TestAWSMissingCredentialsAreRefusedBeforeAnyCall(t *testing.T) {
 	})
 }
 
-// STS and Secrets Manager each resolve their own endpoint, so the account STS answers is not
-// necessarily the account of the secret a write lands in. DescribeSecret, every mode's first call,
-// answers the secret's ARN: with --expect-account, a secret of another account is refused before
-// any other call, and a secret in another region than the client's always is.
 func TestAWSTheSecretItselfMustBeInTheExpectedAccountAndRegion(t *testing.T) {
+	t.Parallel()
 	seedValue, public := testnats.User(t)
 	const otherAccount = "111111111111"
 	accountMiss := "refused: describe-secret " + awsSecret + " answered a secret of account " + otherAccount +
@@ -503,16 +488,15 @@ func TestAWSTheSecretItselfMustBeInTheExpectedAccountAndRegion(t *testing.T) {
 	}
 }
 
-// A seed travels in a PutSecretValue request and a GetSecretValue answer, so a configured Secrets
-// Manager endpoint that is not https is refused before any call, unless it is this machine's own
-// loopback address, which the test endpoint is: plain text there never crosses a network.
+//nolint:paralleltest // The endpoint overrides are read from the process environment.
 func TestAWSAPlainHTTPEndpointBeyondThisMachineIsRefusedBeforeAnyCall(t *testing.T) {
 	for _, variable := range []string{"AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_SECRETS_MANAGER"} {
 		t.Run(variable, func(t *testing.T) {
 			f := newFakeAWS(t)
-			serve(t, f)
+			server := serve(t, f)
+			setAWSEnv(t, server.URL)
 			t.Setenv(variable, "http://secrets.example.invalid")
-			code, out, errs := runAWS(t, f, "generate")
+			code, out, errs := runAWSWithStore(t, f, f.storeFromEnv(), "generate")
 			require.Equal(t, 2, code)
 			require.Empty(t, out)
 			require.Equal(t, "refused: "+awsSecret+": the Secrets Manager endpoint http://secrets.example.invalid is not https, "+
@@ -523,6 +507,7 @@ func TestAWSAPlainHTTPEndpointBeyondThisMachineIsRefusedBeforeAnyCall(t *testing
 }
 
 func TestAWSEndpointCheck(t *testing.T) {
+	t.Parallel()
 	for _, endpoint := range []string{"https://secrets.example.invalid", "https://10.0.0.1:8443", "http://127.0.0.1:4566",
 		"http://127.1.2.3", "http://[::1]:4566", "http://localhost:4566"} {
 		require.NoError(t, endpointCheck(aws.String(endpoint)), endpoint)
@@ -536,21 +521,21 @@ func TestAWSEndpointCheck(t *testing.T) {
 	require.NotContains(t, err.Error(), "example-password")
 }
 
+//nolint:paralleltest // The SDK reads the default region from the process environment.
 func TestAWSNoRegionIsRefusedBeforeAnyCall(t *testing.T) {
 	f := newFakeAWS(t)
-	serve(t, f)
+	server := serve(t, f)
+	setAWSEnv(t, server.URL)
 	var out, errs bytes.Buffer
-	code := Command(context.Background(), []string{"check", "--store", AWSSecretsManager, "--name", awsSecret},
-		&out, &errs, Stores{AWSSecretsManager: AWS})
+	code := Command(testwait.Context(t), []string{"check", "--store", AWSSecretsManager, "--name", awsSecret},
+		&out, &errs, Stores{AWSSecretsManager: f.storeFromEnv()})
 	require.Equal(t, 2, code)
 	require.Equal(t, "refused: "+awsSecret+": no AWS region: pass --region, or name one in AWS_REGION or the profile\n", errs.String())
 	require.Empty(t, f.recorded())
 }
 
-// The resolved configuration, and the endpoints the two clients resolve with the SDK's own
-// resolvers, are checked as well, so a seed the sources above would all miss, as one the SDK
-// assembled would be, is still refused. A clean configuration resolves AWS's own endpoints.
 func TestAWSResolvedConfigurationAndEndpointsHoldNoSeed(t *testing.T) {
+	t.Parallel()
 	seedValue, _ := testnats.User(t)
 	ctx := context.Background()
 	withSeed := aws.String("https://example.invalid/" + seedValue)
@@ -569,12 +554,9 @@ func TestAWSResolvedConfigurationAndEndpointsHoldNoSeed(t *testing.T) {
 	require.Empty(t, endpointSeed(ctx, secrets(nil), identity(nil)))
 }
 
-// configCase is the AWS configuration one row of TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall
-// builds: the fake every endpoint points at, and a directory for the row's files.
 type configCase struct {
 	t   *testing.T
-	f   *fakeAWS
-	url string // the fake's URL, http://127.0.0.1:<port>
+	url string
 	dir string
 }
 
@@ -584,7 +566,6 @@ func (c configCase) env(pairs ...string) {
 	}
 }
 
-// file writes text to name in the row's directory and returns its path.
 func (c configCase) file(name, text string) string {
 	c.t.Helper()
 	path := filepath.Join(c.dir, name)
@@ -598,25 +579,21 @@ func (c configCase) credentials(text string) {
 	c.env("AWS_SHARED_CREDENTIALS_FILE", c.file("credentials", text))
 }
 
-// noEnvCredentials clears the static credentials serve gives the environment, so the profile or
-// the provider a row configures supplies them.
-func (c configCase) noEnvCredentials() { c.env("AWS_ACCESS_KEY_ID", "", "AWS_SECRET_ACCESS_KEY", "") }
+func (c configCase) noEnvCredentials() {
+	c.env("AWS_ACCESS_KEY_ID", "", "AWS_SECRET_ACCESS_KEY", "")
+}
 
-// withRole is a profile "example" assuming awsRoleARN from a profile "base" with static keys.
 func withRole(extra string) string {
 	return "[profile example]\nrole_arn = " + awsRoleARN + "\nsource_profile = base\n" + extra +
 		"\n[profile base]\naws_access_key_id = AKIDEXAMPLE\naws_secret_access_key = example-signing-key\n"
 }
 
-// caBundle is a PEM certificate, as a CA bundle holds; the endpoints are plain http on loopback,
-// so the SDK loads it and never uses it.
 func caBundle(t *testing.T) string {
 	server := httptest.NewTLSServer(nil)
 	defer server.Close()
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}))
 }
 
-// percentEncoded spells every byte of text as %XX.
 func percentEncoded(text string) string {
 	var b strings.Builder
 	for i := range len(text) {
@@ -625,23 +602,13 @@ func percentEncoded(text string) string {
 	return b.String()
 }
 
-// Every string the AWS configuration carries into a client is checked for a seed before any client
-// is built or any credential retrieved: the environment the SDK reads (every AWS_ variable and the
-// Lambda trace id), the shared config and credentials files' paths, every value of every profile
-// the loader reads, source profiles included, and the resolved endpoints, in every part of their
-// URLs. A row puts a seed in one place; the refusal names that place, never the value, and no
-// request reaches the fake. Each row's clean subtest is its control: the same configuration with a
-// clean value in place of the seed is not refused, and reaches the request unless the row says the
-// SDK stops before any request with a clean value too. --region is not given.
+//nolint:paralleltest // Each case sets the environment the SDK reads.
 func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
 	seedValue, _ := testnats.User(t)
 	pemText := caBundle(t)
 	const notEchoed = ": an nkey seed, which is never AWS configuration (not echoed)"
 	profile := func(name, key string) string { return fmt.Sprintf("the shared config's profile %q: %s", name, key) }
-	// split cuts v in two DNS labels, as a host a seed is split across.
 	split := func(v string) string { return v[:len(v)/2] + "." + v[len(v)/2:] }
-	// shown reports whether text shows the seed in any spelling a reader takes for it: in either
-	// case, and with '.', '-', '_' and whitespace removed.
 	shown := func(text string) bool {
 		joined := strings.Map(func(r rune) rune {
 			if strings.ContainsRune(".-_ \t\r\n", r) {
@@ -653,15 +620,13 @@ func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
 	}
 	rows := []struct {
 		name  string
-		args  []string // check's flags beyond --store and --name
+		args  []string
 		setup func(c configCase, v string)
-		want  string // the source the refusal names
-		clean string // the value of the control run
-		// reach is whether the control run reaches the fake, or runs a credential_process. It is
-		// false where the SDK stops before any request with that configuration, clean or not.
+		want  string
+		clean string
 		reach bool
+		path  string
 	}{
-		// The environment.
 		{name: "AWS_REGION", setup: func(c configCase, v string) { c.env("AWS_REGION", v) }, want: "AWS_REGION", clean: awsRegion, reach: true},
 		{name: "AWS_REGION, lowercase", setup: func(c configCase, v string) { c.env("AWS_REGION", strings.ToLower(v)) },
 			want: "AWS_REGION", clean: awsRegion, reach: true},
@@ -683,18 +648,13 @@ func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
 			c.env("AWS_SHARED_CREDENTIALS_FILE", c.file(v, "[default]\naws_access_key_id = AKIDEXAMPLE\naws_secret_access_key = example-signing-key\n"))
 		}, want: "AWS_SHARED_CREDENTIALS_FILE", clean: "credentials", reach: true},
 		{name: "HOME, the files' default directory", setup: func(c configCase, v string) {
-			home := filepath.Join(c.dir, v)
-			require.NoError(c.t, os.MkdirAll(filepath.Join(home, ".aws"), 0o700))
-			require.NoError(c.t, os.WriteFile(filepath.Join(home, ".aws", "config"), []byte("[default]\nregion = "+awsRegion+"\n"), 0o600))
-			c.env("HOME", home, "AWS_CONFIG_FILE", "", "AWS_SHARED_CREDENTIALS_FILE", "")
+			c.env("HOME", filepath.Join(c.dir, v))
 		}, want: "the shared config file's default path", clean: "home", reach: true},
 		{name: "AWS_ENDPOINT_URL's path", setup: func(c configCase, v string) { c.env("AWS_ENDPOINT_URL", c.url+"/"+v) },
 			want: "AWS_ENDPOINT_URL", clean: "clean-path", reach: true},
 		{name: "AWS_ENDPOINT_URL's path, lowercase", setup: func(c configCase, v string) {
 			c.env("AWS_ENDPOINT_URL", c.url+"/"+strings.ToLower(v))
 		}, want: "AWS_ENDPOINT_URL", clean: "clean-path", reach: true},
-		// A host that is not loopback is refused for plain http, before any request, so the control
-		// stops there too; the binary check sends the same shape over https through a proxy.
 		{name: "AWS_ENDPOINT_URL's host, split across DNS labels", setup: func(c configCase, v string) {
 			c.env("AWS_ENDPOINT_URL", "http://"+split(v)+".example.test")
 		}, want: "AWS_ENDPOINT_URL", clean: "cleanlabels"},
@@ -761,7 +721,6 @@ func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
 		{name: "an AWS_ variable the SDK does not read", setup: func(c configCase, v string) { c.env("AWS_EXAMPLE_UNREAD", v) },
 			want: "AWS_EXAMPLE_UNREAD", clean: "example", reach: true},
 
-		// The shared config and credentials files.
 		{name: "the default profile's region", setup: func(c configCase, v string) {
 			c.env("AWS_REGION", "")
 			c.config("[default]\nregion = " + v + "\n")
@@ -815,7 +774,6 @@ func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
 			c.noEnvCredentials()
 			process := c.file("process", "#!/bin/sh\nprintf '%s' \"$*\" > "+core.ShellQuote(filepath.Join(c.dir, "process-ran"))+"\nexit 1\n")
 			require.NoError(c.t, os.Chmod(process, 0o700))
-			// The SDK runs credential_process with sh -c.
 			c.config("[default]\ncredential_process = " + core.ShellQuote(process) + " " + v + "\n")
 		}, want: profile("default", "credential_process"), clean: "clean", reach: true},
 		{name: "web_identity_token_file", setup: func(c configCase, v string) {
@@ -838,16 +796,18 @@ func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
 				"sso_region = " + awsRegion + "\nsso_start_url = https://example.invalid/" + v + "\n")
 		}, want: profile("default", "the sso_start_url of its sso-session"), clean: "start"},
 		{name: "endpoint_url's path", setup: func(c configCase, v string) {
-			c.env("AWS_ENDPOINT_URL", "")
+			fixtureenv.Unset(c.t, "AWS_ENDPOINT_URL")
 			c.config("[default]\nendpoint_url = " + c.url + "/" + v + "\n")
-		}, want: profile("default", "endpoint_url"), clean: "clean-path", reach: true},
+		}, want: profile("default", "endpoint_url"), clean: "clean-path", reach: true, path: "/clean-path"},
 		{name: "a services section's Secrets Manager endpoint_url", setup: func(c configCase, v string) {
+			fixtureenv.Unset(c.t, "AWS_ENDPOINT_URL")
 			c.config("[default]\nservices = example\n\n[services example]\nsecrets_manager =\n  endpoint_url = " + c.url + "/" + v + "\n")
-		}, want: profile("default", "the secrets_manager endpoint_url of its services section"), clean: "clean-path", reach: true},
+		}, want: profile("default", "the secrets_manager endpoint_url of its services section"), clean: "clean-path", reach: true, path: "/clean-path"},
 		{name: "a services section's STS endpoint_url", args: []string{"--expect-account", awsAccount}, setup: func(c configCase, v string) {
-			c.env("AWS_ENDPOINT_URL_STS", "")
+			fixtureenv.Unset(c.t, "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_STS")
+			c.env("AWS_ENDPOINT_URL_SECRETS_MANAGER", c.url)
 			c.config("[default]\nservices = example\n\n[services example]\nsts =\n  endpoint_url = " + c.url + "/" + v + "\n")
-		}, want: profile("default", "the sts endpoint_url of its services section"), clean: "clean-path", reach: true},
+		}, want: profile("default", "the sts endpoint_url of its services section"), clean: "clean-path", reach: true, path: "/clean-path"},
 		{name: "aws_access_key_id", setup: func(c configCase, v string) {
 			c.noEnvCredentials()
 			c.credentials("[default]\naws_access_key_id = " + v + "\naws_secret_access_key = example-signing-key\n")
@@ -872,22 +832,23 @@ func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
 				t.Run(run.name, func(t *testing.T) {
 					f := newFakeAWS(t)
 					server := serve(t, f)
-					c := configCase{t: t, f: f, url: server.URL, dir: t.TempDir()}
-					home := filepath.Join(c.dir, "home")
-					require.NoError(t, os.Mkdir(home, 0o700))
-					// Every endpoint a credential provider may call is the fake, so no run reaches AWS.
-					c.env("HOME", home, "AWS_REGION", awsRegion, "AWS_ENDPOINT_URL_STS", server.URL,
+					dir := setAWSEnv(t, server.URL)
+					c := configCase{t: t, url: server.URL, dir: dir}
+					c.env("AWS_REGION", awsRegion, "AWS_ENDPOINT_URL_STS", server.URL,
 						"AWS_ENDPOINT_URL_SSO", server.URL, "AWS_ENDPOINT_URL_SSO_OIDC", server.URL)
 					row.setup(c, run.value)
 					var out, errs bytes.Buffer
 					args := append([]string{"check", "--store", AWSSecretsManager, "--name", awsSecret}, row.args...)
-					code := Command(context.Background(), args, &out, &errs, Stores{AWSSecretsManager: AWS})
+					code := Command(testwait.Context(t), args, &out, &errs, Stores{AWSSecretsManager: f.storeFromEnv()})
 					_, statErr := os.Stat(filepath.Join(c.dir, "process-ran"))
 					ran := statErr == nil
 					if run.name == "clean" {
 						require.NotContains(t, errs.String(), notEchoed, "a clean configuration is not refused as a seed")
 						if row.reach {
 							require.True(t, f.requests() > 0 || ran, "the clean configuration reaches the request; stderr %q", errs.String())
+						}
+						if row.path != "" {
+							require.True(t, f.sawPath(row.path), "the clean endpoint must receive a request at %s", row.path)
 						}
 						f.forgetUnexpected()
 						return
@@ -905,6 +866,7 @@ func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
 }
 
 func TestAWSErrorsAreRenderedByCodeOrClassNeverByTheirText(t *testing.T) {
+	t.Parallel()
 	const canary = "canary-value-7f3e"
 	rows := []struct {
 		err  error

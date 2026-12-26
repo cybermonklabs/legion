@@ -15,6 +15,8 @@ go_library(
         "file_at.go",
         "graphql_wait.go",
         "issue_close_events.go",
+        "labels.go",
+        "legacy_ci.go",
         "pages.go",
         "pull_request_writes.go",
         "pull_requests_token.go",
@@ -26,10 +28,10 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/auth",
@@ -53,6 +55,7 @@ go_test(
         "client_statuses_test.go",
         "client_test.go",
         "close_token_test.go",
+        "commit_status_list_test.go",
         "commit_tree_test.go",
         "commits_test.go",
         "contents_token_test.go",
@@ -63,10 +66,10 @@ go_test(
         "file_at_test.go",
         "file_test.go",
         "graphql_slots_test.go",
-        "graphql_wait_test.go",
         "holds_test.go",
         "installations_test.go",
         "issue_close_events_test.go",
+        "labels_test.go",
         "limit_record_context_test.go",
         "limits_classify_test.go",
         "limits_test.go",
@@ -76,6 +79,7 @@ go_test(
         "poll_test.go",
         "pull_request_writes_test.go",
         "ratereading_test.go",
+        "read_rate_headers_test.go",
         "real_github_test.go",
         "repository_token_cancel_test.go",
         "request_counter_test.go",
@@ -86,15 +90,16 @@ go_test(
         "shown_err_test.go",
         "token_bound_test.go",
         "untagged_frames_test.go",
+        "user_agent_test.go",
         "user_scopes_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/githubapp/githubapp_test.tsv",
     embed = [":githubapp"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
@@ -113,7 +118,6 @@ go_test(
     ],
 )
 
-# The nested models command validates this path in the committed manifest.
 # keep
 exports_files(
     ["client.go"],

@@ -6,8 +6,6 @@ declare global {
   }
 }
 
-/** Replaces the page's async clipboard with a recorder (before any navigation) so a test can
- *  assert what a copy button actually wrote, not just that it reported "Copied". */
 export async function recordClipboard(page: Page): Promise<() => Promise<string[]>> {
   await page.addInitScript(() => {
     const copied: string[] = [];

@@ -17,9 +17,10 @@ body: |-
   waits for the merged head. Each push still gives each pushed commit
   the author of the role its `Legion-Role` trailer names.
   The adoption's log lines go, and so do the `worker-background-stalled` notice of a phase task
-  held past `worker_background_hours` (the notice of a session that has reported background work
-  that long stays) and the wait of a start on a task's own branch for a pod made below contract
-  entry `20261202015637`. Migration `20261222013829_branch_start_mark_removed` drops
+  held past `worker_background_hours` (no `worker-background-stalled` notice is written any more:
+  the controller tick's `silent` list names such a worker) and the wait of a start on a task's own
+  branch for a pod made below contract entry `20261202015637`. Migration
+  `20261222013829_branch_start_mark_removed` drops
   `issues.branch_started_generation`, which only the daemon's start at the branch read; its way
   back is the last paragraph of its header.
   Contract entry `20261221154702` (working-copy-command): a shim of this release passes an older

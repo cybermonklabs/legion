@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// A false death cannot end background work or erase a completed phase assignment: the same
-// process is found running before the paced replacement reaches it.
 func TestAFalseDeathKeepsTheCompletedPhaseOfTheRunningProcess(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -84,8 +82,6 @@ func TestAnUnknownActivityReportCannotPreserveCompletedWork(t *testing.T) {
 	}
 }
 
-// A retirement can commit after its reply was lost and the process was let go. Its earlier
-// completion cannot certify the background work that died when that process ended.
 func TestALateRetirementDoesNotRestoreCompletionAfterBackgroundLoss(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

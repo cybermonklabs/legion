@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -26,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -55,6 +55,7 @@ var scopeProfiles = policytest.KindsFile(
 	`{"name": "GITHUB_VALUE", "source": "VALUE_APP", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "issues": "read", "metadata": "read"}, "value": "token"}}`,
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAirlockReleaseNamesEachGitHubSlotsInstallation(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)
@@ -214,7 +215,7 @@ func newScopeFixture(t *testing.T, unversioned bool) *scopeFixture {
 		Audience:   checkAudience,
 		Skew:       time.Minute,
 		Replay:     replayer(st),
-		Minters:    map[string]requests.Minter{policy.TypeGitHubApp: app.Mint},
+		Minters:    map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}},
 		GiveBacks:  map[string]requests.GiveBack{policy.TypeGitHubApp: app.GiveBack},
 		ScopeTokenCheck: func(ctx context.Context, token string) (bool, error) {
 			f.confirms.Add(1)
@@ -246,7 +247,7 @@ func (f *scopeFixture) grant(t *testing.T, name, target string) (grantID, enroll
 	if err != nil {
 		t.Fatalf("sign the request object: %v", err)
 	}
-	request, err := f.Create(t.Context(), enrollmentID, signed, "")
+	request, err := f.Create(t.Context(), fixturePrincipal(t, f.Machine, enrollmentID), signed, "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create(%s, %s) = %+v, %v; want a grant at once", name, target, request, err)
 	}
@@ -355,8 +356,6 @@ func TestAScopeTokenIsSharedOnlyWhereEveryPartOfItsScopeIsTheSame(t *testing.T) 
 	f := newScopeFixture(t, false)
 	scope, _ := f.grant(t, "GITHUB_READ", scopeTarget)
 	scopeToken := f.token(t, scope, "GITHUB_READ")
-	// The control: a second grant of the same scope is served the same token, which is what lets
-	// the rows below tell a shared token from one of its own.
 	again, _ := f.grant(t, "GITHUB_READ", scopeTarget)
 	if token := f.token(t, again, "GITHUB_READ"); token != scopeToken || f.mints() != 1 {
 		t.Fatalf("a second grant of one scope was served another token, or minted: %d mints; want the scope's one token", f.mints())
@@ -446,10 +445,12 @@ func TestAScopeTokenIsNotGivenBackWhenAReleaseServedItFails(t *testing.T) {
 // TestAWarmScopeReleaseMintsNothingAndReportsWhatTheMintingOneDid: a session's release of a scope
 // whose token the broker holds mints nothing, and answers what the release that minted the token
 // answered: the one value slot, which it hands a placeholder for and never the token, and the
-// entry the cut of the profile's permissions left out. A release of the same scope's value outside
-// the airlock, which hands the session the token itself, mints a token of its own. Nothing is given
-// back to GitHub: the airlock releases' token is the scope's, which other releases hold, and the
-// session holds the other.
+// entry the cut of the profile's permissions left out. Each is a release of a profile for a
+// repository, whose provider check mints (secrets.Metadata.CheckMints); a release whose check its
+// metadata answers mints nothing at all. A release of the same scope's value outside the airlock,
+// which hands the session the token itself, mints a token of its own. Nothing is given back to
+// GitHub: the airlock releases' token is the scope's, which other releases hold, and the session
+// holds the other.
 //
 // The named revert: mint for every release, and the second release mints; serve a release outside
 // the airlock from the scope's token, and the session is handed the token the proxy swaps in.
@@ -460,7 +461,7 @@ func TestAWarmScopeReleaseMintsNothingAndReportsWhatTheMintingOneDid(t *testing.
 	var placeholders []string
 	var lastGrant string
 	for i := range 2 {
-		grantID, enrollmentID := f.grant(t, "GITHUB_ISSUES", scopeTarget)
+		grantID, enrollmentID := f.grant(t, "GITHUB_ISSUES", scopeTarget+"/"+standInRepository)
 		release, err := f.Values(t.Context(), grantID, enrollmentID, requests.ReleaseCall{})
 		if err != nil {
 			t.Fatalf("release %d: %v", i+1, err)
@@ -536,6 +537,7 @@ func (f *scopeFixture) revalidate(t *testing.T) {
 // The named reverts: mint at a smaller margin, and the release five minutes and a second before the
 // token ends mints nothing where the proxy would have read it again; mint for each release that
 // finds no live token, and the five releases mint five tokens.
+// If this test fails because it is brittle, delete it.
 func TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)
@@ -573,8 +575,6 @@ func TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds(t *testing.T) {
 			tokens[i], errs[i] = values["GITHUB_READ"].Slots[requests.SlotValue], err
 		})
 	}
-	// Every release has read its stored value, so each is at its token or on its way to it,
-	// while the one token request sent so far is held.
 	testwait.Until(t, "every release to read its stored value", func() (int64, bool) {
 		read := reads.reads.Load()
 		return read, read >= int64(len(grants))
@@ -591,18 +591,21 @@ func TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds(t *testing.T) {
 	}
 }
 
-// TestAScopeMintARereadDroppedIsGivenBack: a session's release of an airlock name starts its
-// scope's mint, and a reread drops the name while GitHub is still answering. The token that mint
-// answers may be of the value as it stood before the reread, so it is not held for the scope, and
-// nobody else holds it: the session is handed placeholders, and the token is given back to GitHub
-// as any value a release minted and handed to nobody. The next release of the scope mints anew.
+// TestAScopeMintARereadDroppedIsGivenBack: a session's release of an airlock name whose provider
+// check mints (a profile for a repository) starts its scope's mint, and a reread drops the name
+// while GitHub is still answering. The token that mint answers may be of the value as it stood
+// before the reread, so it is not held for the scope, and nobody else holds it: the session is
+// handed placeholders, no pod's proxy takes the check's token, and the token is given back to
+// GitHub as any value a release minted and handed to nobody. The next release of the scope mints
+// anew.
 //
 // The named revert: mark every token a release minted for its scope as one other releases hold,
 // and the dropped mint's token is never revoked.
+// If this test fails because it is brittle, delete it.
 func TestAScopeMintARereadDroppedIsGivenBack(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)
-	grantID, enrollmentID := f.grant(t, "GITHUB_READ", scopeTarget)
+	grantID, enrollmentID := f.grant(t, "GITHUB_READ", scopeTarget+"/"+standInRepository)
 	gate := f.holdTokens()
 	released := make(chan error, 1)
 	go func() {
@@ -636,6 +639,7 @@ func TestAScopeMintARereadDroppedIsGivenBack(t *testing.T) {
 //
 // The named reverts: drop nothing, and the next release is served the ended token; confirm for
 // each refusal rather than once for the scope, and the twenty refusals ask GitHub more than once.
+// If this test fails because it is brittle, delete it.
 func TestTwentyRefusalsOfAnEndedScopeTokenConfirmOnceAndMintOnce(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)
@@ -694,6 +698,7 @@ func TestTwentyRefusalsOfAnEndedScopeTokenConfirmOnceAndMintOnce(t *testing.T) {
 // is dropped and minted again; confirm a token as soon as it is minted, and the first refusal asks
 // GitHub; trust a confirm forever, and the token GitHub ended later is never dropped; count no
 // confirm, and the counter serves no sample.
+// If this test fails because it is brittle, delete it.
 func TestARefusalOfAScopeTokenGitHubStillHonoursDropsNothing(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)

@@ -14,32 +14,27 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The event store as gcp:EventStore's outputs give it: its ClickHouse's HTTP interface in its own
-// namespace, the schema login and that login's password.
 const (
-	eventStoreURL      = "http://event-store.event-store.svc.cluster.local:8123"
-	eventStoreUser     = "legion_schema"
-	eventStorePassword = "example-schema-password-not-a-secret"
+	eventStoreURL          = "http://event-store.event-store.svc.cluster.local:8123"
+	eventStoreUser         = "legion_schema"
+	eventStorePassword     = "example-schema-password-not-a-secret"
+	eventStoreReadUser     = "legion_dispatch"
+	eventStoreReadPassword = "example-read-password-not-a-secret"
 )
 
-// setEventStore sets eventStore to the store above.
 func setEventStore(a *gcp.DispatchArgs) {
 	a.EventStore = &gcp.DispatchEventStoreArgs{
 		Url: pulumi.String(eventStoreURL), SchemaUser: pulumi.String(eventStoreUser), SchemaPassword: pulumi.String(eventStorePassword),
+		ReadUser: pulumi.String(eventStoreReadUser), ReadPassword: pulumi.String(eventStoreReadPassword),
 	}
 }
 
-// dispatchSecretKeys are the keys the Secret <hostname>-dispatch holds for dispatchArgs.
 var dispatchSecretKeys = []string{
 	"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
 }
 
-// dispatchEventStoreGolden is the app's pod with eventStore set (setEventStore).
 const dispatchEventStoreGolden = "dispatch-pod-with-event-store.golden"
 
-// The app's pod gains exactly the three settings Dispatch reads the store by, after every variable
-// it renders without them: the URL and the user as values, and the password from the key of that
-// name of <hostname>-dispatch.
 func TestDispatchPodWithEventStoreMatchesGolden(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgs()
@@ -49,11 +44,7 @@ func TestDispatchPodWithEventStoreMatchesGolden(t *testing.T) {
 	requirePodGolden(t, m, "example-dispatch", dispatchEventStoreGolden)
 }
 
-// With eventStore the Secret <hostname>-dispatch holds the schema password beside its other keys,
-// as a secret; the app's container reads it from there and takes the URL and the user as values;
-// no other workload reads any of the three; and the component registers no resource it does not
-// register without the input, since the store is the deployment's own.
-func TestDispatchEventStoreRendersItsThreeSettings(t *testing.T) {
+func TestDispatchEventStoreRendersItsFiveSettings(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgs()
 	setEventStore(args)
@@ -64,13 +55,18 @@ func TestDispatchEventStoreRendersItsThreeSettings(t *testing.T) {
 	require.Equal(t, eventStoreURL, env["DISPATCH_CLICKHOUSE_URL"])
 	require.Equal(t, eventStoreUser, env["DISPATCH_CLICKHOUSE_SCHEMA_USER"])
 	require.Equal(t, map[string]any{"name": "example-dispatch-dispatch", "key": "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"}, env["DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"])
+	require.Equal(t, eventStoreReadUser, env["DISPATCH_CLICKHOUSE_READ_USER"])
+	require.Equal(t, map[string]any{"name": "example-dispatch-dispatch", "key": "DISPATCH_CLICKHOUSE_READ_PASSWORD"}, env["DISPATCH_CLICKHOUSE_READ_PASSWORD"])
 
 	data := dispatchSecretData(t, m)
-	require.ElementsMatch(t, append(slices.Clone(dispatchSecretKeys), "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"), secretDataKeys(data))
+	require.ElementsMatch(t, append(slices.Clone(dispatchSecretKeys), "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", "DISPATCH_CLICKHOUSE_READ_PASSWORD"), secretDataKeys(data))
 	require.Equal(t, eventStorePassword, unwrappedProperty(data["DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"]).StringValue())
+	require.Equal(t, eventStoreReadPassword, unwrappedProperty(data["DISPATCH_CLICKHOUSE_READ_PASSWORD"]).StringValue())
 	for _, r := range m.Registrations() {
 		for _, s := range plainStrings(resource.NewProperty(r.Inputs)) {
-			require.NotContains(t, s, eventStorePassword, "%s %s holds the password outside a secret", r.Type, r.Name)
+			for _, password := range []string{eventStorePassword, eventStoreReadPassword} {
+				require.NotContains(t, s, password, "%s %s holds a password outside a secret", r.Type, r.Name)
+			}
 		}
 	}
 	for _, deployment := range registrationsOf(m, deploymentType) {
@@ -84,8 +80,6 @@ func TestDispatchEventStoreRendersItsThreeSettings(t *testing.T) {
 	require.Equal(t, readGolden(t, "dispatch-registrations.golden"), dispatchRegistrations(m))
 }
 
-// Unset, nothing of the store renders: the Secret keeps the keys it always held, and the app's
-// container reads no ClickHouse setting (TestDispatchPodMatchesGolden pins the pod whole).
 func TestDispatchRendersNoEventStoreUnset(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatch(t, dispatchArgs(), true)
@@ -96,8 +90,6 @@ func TestDispatchRendersNoEventStoreUnset(t *testing.T) {
 	}
 }
 
-// eventStore set takes all three of its inputs: the resolver refuses it with any missing, naming
-// that one, before anything registers.
 func TestDispatchRefusesAnEventStoreMissingAnInput(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -127,9 +119,57 @@ func TestDispatchRefusesAnEventStoreMissingAnInput(t *testing.T) {
 	}
 }
 
-// Each value is judged once it resolves, as Dispatch's boot judges its setting, so a value
-// Dispatch would refuse at start fails the update instead, naming the input. A URL refusal never
-// quotes the URL, which could carry a password, and a password refusal never quotes the password.
+func TestDispatchEventStoreReadLoginIsAPair(t *testing.T) {
+	t.Parallel()
+	const tail = ": Dispatch reads the store's views as eventStore.readUser with eventStore.readPassword; set both, or neither, and Dispatch reads none of them and says telemetry not configured"
+	for _, row := range []struct {
+		name, missing string
+		edit          func(*gcp.DispatchEventStoreArgs)
+		want          string
+	}{
+		{"the read user alone", "eventStore.readPassword", func(e *gcp.DispatchEventStoreArgs) { e.ReadPassword = nil },
+			"eventStore.readPassword is required with eventStore.readUser" + tail},
+		{"the read password alone", "eventStore.readUser", func(e *gcp.DispatchEventStoreArgs) { e.ReadUser = nil },
+			"eventStore.readUser is required with eventStore.readPassword" + tail},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			setEventStore(args)
+			row.edit(args.EventStore)
+			_, err := gcp.ResolveDispatch(args)
+			require.EqualError(t, err, row.want)
+			requireInputError(t, err, row.missing)
+			m, err := runDispatch(t, args, true)
+			require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: "+row.want)
+			require.ElementsMatch(t, []string{gcpProviderType, randomProviderType, tailscaleProviderType}, m.Types(),
+				"nothing registered beyond the test's providers")
+		})
+	}
+	t.Run("neither", func(t *testing.T) {
+		args := dispatchArgs()
+		setEventStore(args)
+		args.EventStore.ReadUser, args.EventStore.ReadPassword = nil, nil
+		m, err := runDispatch(t, args, true)
+		require.NoError(t, err, "an eventStore of url, schemaUser and schemaPassword alone, as envoy-infra v17.3.0 took, still applies")
+		env := appEnv(t, m)
+		require.Equal(t, eventStoreURL, env["DISPATCH_CLICKHOUSE_URL"])
+		require.Equal(t, eventStoreUser, env["DISPATCH_CLICKHOUSE_SCHEMA_USER"])
+		require.NotContains(t, env, "DISPATCH_CLICKHOUSE_READ_USER", "without a read user Dispatch says telemetry not configured")
+		require.NotContains(t, env, "DISPATCH_CLICKHOUSE_READ_PASSWORD")
+		require.ElementsMatch(t, append(slices.Clone(dispatchSecretKeys), "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"), secretDataKeys(dispatchSecretData(t, m)))
+	})
+	t.Run("both", func(t *testing.T) {
+		args := dispatchArgs()
+		setEventStore(args)
+		m, err := runDispatch(t, args, true)
+		require.NoError(t, err)
+		env := appEnv(t, m)
+		require.Equal(t, eventStoreReadUser, env["DISPATCH_CLICKHOUSE_READ_USER"])
+		require.Equal(t, map[string]any{"name": "example-dispatch-dispatch", "key": "DISPATCH_CLICKHOUSE_READ_PASSWORD"}, env["DISPATCH_CLICKHOUSE_READ_PASSWORD"])
+		require.Equal(t, eventStoreReadPassword, unwrappedProperty(dispatchSecretData(t, m)["DISPATCH_CLICKHOUSE_READ_PASSWORD"]).StringValue())
+	})
+}
+
 func TestDispatchRefusesAnEventStoreValueDispatchWouldRefuse(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
@@ -138,6 +178,7 @@ func TestDispatchRefusesAnEventStoreValueDispatchWouldRefuse(t *testing.T) {
 		notURL  = "eventStore.url must be an absolute http(s) URL, such as http://<name>.<namespace>.svc.cluster.local:8123, as Dispatch requires of DISPATCH_CLICKHOUSE_URL (not echoed)"
 		credURL = "eventStore.url must carry no user, password, query or fragment: Dispatch refuses DISPATCH_CLICKHOUSE_URL holding one, and it renders as a plain environment variable (not echoed)"
 		noUser  = "eventStore.schemaUser is blank: Dispatch refuses DISPATCH_CLICKHOUSE_SCHEMA_USER blank beside DISPATCH_CLICKHOUSE_URL, since the event schema's migrations run as that user"
+		noRead  = "eventStore.readUser is blank: Dispatch reads none of the store's views with DISPATCH_CLICKHOUSE_READ_USER blank, and its board, Delivery and Pipeline say telemetry not configured"
 	)
 	for _, row := range []struct {
 		name, input string
@@ -177,6 +218,12 @@ func TestDispatchRefusesAnEventStoreValueDispatchWouldRefuse(t *testing.T) {
 			"eventStore.schemaUser holds an nkey seed (not echoed)"},
 		{"a lowercase seed as the password", "eventStore.schemaPassword", func(e *gcp.DispatchEventStoreArgs) { e.SchemaPassword = pulumi.String(lower) },
 			"eventStore.schemaPassword holds an nkey seed (not echoed)"},
+		{"an empty read user", "eventStore.readUser", func(e *gcp.DispatchEventStoreArgs) { e.ReadUser = pulumi.String("") }, noRead},
+		{"a whitespace read user", "eventStore.readUser", func(e *gcp.DispatchEventStoreArgs) { e.ReadUser = pulumi.String(" \t") }, noRead},
+		{"a seed as the read user", "eventStore.readUser", func(e *gcp.DispatchEventStoreArgs) { e.ReadUser = pulumi.String(seed) },
+			"eventStore.readUser holds an nkey seed (not echoed)"},
+		{"a lowercase seed as the read password", "eventStore.readPassword", func(e *gcp.DispatchEventStoreArgs) { e.ReadPassword = pulumi.String(lower) },
+			"eventStore.readPassword holds an nkey seed (not echoed)"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()
@@ -199,8 +246,6 @@ func TestDispatchRefusesAnEventStoreValueDispatchWouldRefuse(t *testing.T) {
 	}
 }
 
-// What Dispatch's boot takes, the component takes as given: an https URL, a path under the
-// server, a trailing slash and surrounding space, which Dispatch trims.
 func TestDispatchTakesEveryEventStoreURLDispatchTakes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, value string }{
@@ -221,9 +266,6 @@ func TestDispatchTakesEveryEventStoreURLDispatchTakes(t *testing.T) {
 	}
 }
 
-// Dispatch's boot reads DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD trimmed and takes an empty one as a
-// schema user with no password, so the component takes an empty or blank schemaPassword too: the
-// Secret holds it as given, and the app reads it from there.
 func TestDispatchTakesEveryEventStorePasswordDispatchTakes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, value string }{
@@ -234,35 +276,38 @@ func TestDispatchTakesEveryEventStorePasswordDispatchTakes(t *testing.T) {
 			args := dispatchArgs()
 			setEventStore(args)
 			args.EventStore.SchemaPassword = pulumi.String(row.value)
+			args.EventStore.ReadPassword = pulumi.String(row.value)
 			m, err := runDispatch(t, args, true)
 			require.NoError(t, err)
-			require.Equal(t, row.value, unwrappedProperty(dispatchSecretData(t, m)["DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"]).StringValue())
-			require.Equal(t, map[string]any{"name": "example-dispatch-dispatch", "key": "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"},
-				appEnv(t, m)["DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"])
+			data, env := dispatchSecretData(t, m), appEnv(t, m)
+			for _, key := range []string{"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", "DISPATCH_CLICKHOUSE_READ_PASSWORD"} {
+				require.Equal(t, row.value, unwrappedProperty(data[resource.PropertyKey(key)]).StringValue(), key)
+				require.Equal(t, map[string]any{"name": "example-dispatch-dispatch", "key": key}, env[key])
+			}
 		})
 	}
 }
 
-// eventStoreConstructInput is eventStore as a consumer's program sends it, each field the output of
-// the store it declares (upstream), the password a secret.
-func eventStoreConstructInput(url, user, password property.Value) property.Value {
+func eventStoreConstructInput(url, user, password, readUser, readPassword property.Value) property.Value {
 	deps := []resource.URN{upstream}
 	return property.New(property.NewMap(map[string]property.Value{
 		"url":            url.WithDependencies(deps),
 		"schemaUser":     user.WithDependencies(deps),
 		"schemaPassword": password.WithSecret(true).WithDependencies(deps),
+		"readUser":       readUser.WithDependencies(deps),
+		"readPassword":   readPassword.WithSecret(true).WithDependencies(deps),
 	}))
 }
 
-// The three fields are Inputs a consumer takes from the store's outputs (gcp:EventStore's httpUrl,
-// schemaUser and schemaPassword): Construct takes them from another resource, the app's container
-// carries the URL and the user, the Secret holds the password as a secret, and the Secret and the
-// app's Deployment wait for the resource the values came from. No child and no output holds the
-// password outside a secret.
+func exampleEventStoreConstructInput() property.Value {
+	return eventStoreConstructInput(property.New(eventStoreURL), property.New(eventStoreUser), property.New(eventStorePassword),
+		property.New(eventStoreReadUser), property.New(eventStoreReadPassword))
+}
+
 func TestConstructTakesTheEventStoreFromAnotherResource(t *testing.T) {
 	t.Parallel()
 	inputs := dispatchConstructBaseInputs()
-	inputs["eventStore"] = eventStoreConstructInput(property.New(eventStoreURL), property.New(eventStoreUser), property.New(eventStorePassword))
+	inputs["eventStore"] = exampleEventStoreConstructInput()
 	m, response, err := constructDispatch(t, inputs, false)
 	require.NoError(t, err)
 
@@ -285,9 +330,50 @@ func TestConstructTakesTheEventStoreFromAnotherResource(t *testing.T) {
 	}
 }
 
-// An empty or blank schemaPassword, as the store's secret output for a schema user with no
-// password, passes Construct as it passes Dispatch's boot: the Secret holds it as given and waits
-// for the resource it came from.
+func TestConstructTakesTheEventStoreReadLogin(t *testing.T) {
+	t.Parallel()
+	inputs := dispatchConstructBaseInputs()
+	inputs["eventStore"] = exampleEventStoreConstructInput()
+	m, response, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+
+	env := appEnv(t, m)
+	require.Equal(t, eventStoreReadUser, env["DISPATCH_CLICKHOUSE_READ_USER"],
+		"without the read user, Dispatch's board, Delivery and Pipeline say telemetry not configured")
+	require.Equal(t, map[string]any{"name": "example-dispatch-dispatch", "key": "DISPATCH_CLICKHOUSE_READ_PASSWORD"}, env["DISPATCH_CLICKHOUSE_READ_PASSWORD"],
+		"the read password reaches the container from the Secret alone")
+	secret := m.Named(t, "kubernetes:core/v1:Secret", "example-dispatch-dispatch")
+	require.Equal(t, eventStoreReadPassword, unwrappedProperty(dispatchSecretData(t, m)["DISPATCH_CLICKHOUSE_READ_PASSWORD"]).StringValue())
+	require.Contains(t, secret.RPC.GetDependencies(), string(upstream), "the Secret holding the read password waits for the resource it came from")
+	for _, r := range m.Registrations() {
+		for _, s := range plainStrings(resource.NewProperty(r.Inputs)) {
+			require.NotContains(t, s, eventStoreReadPassword, "%s %s holds the read password outside a secret", r.Type, r.Name)
+		}
+	}
+	for _, s := range plainStrings(resource.NewProperty(resource.ToResourcePropertyMap(response.State))) {
+		require.NotContains(t, s, eventStoreReadPassword, "an output holds the read password outside a secret")
+	}
+}
+
+func TestConstructTakesAnEventStoreWithoutTheReadLogin(t *testing.T) {
+	t.Parallel()
+	deps := []resource.URN{upstream}
+	inputs := dispatchConstructBaseInputs()
+	inputs["eventStore"] = property.New(property.NewMap(map[string]property.Value{
+		"url":            property.New(eventStoreURL).WithDependencies(deps),
+		"schemaUser":     property.New(eventStoreUser).WithDependencies(deps),
+		"schemaPassword": property.New(eventStorePassword).WithSecret(true).WithDependencies(deps),
+	}))
+	m, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err, "envoy-infra v17.3.0 documented this eventStore, so an upgrade takes it unchanged")
+	env := appEnv(t, m)
+	require.Equal(t, eventStoreURL, env["DISPATCH_CLICKHOUSE_URL"])
+	require.Equal(t, eventStoreUser, env["DISPATCH_CLICKHOUSE_SCHEMA_USER"])
+	require.NotContains(t, env, "DISPATCH_CLICKHOUSE_READ_USER", "without a read user Dispatch says telemetry not configured")
+	require.NotContains(t, env, "DISPATCH_CLICKHOUSE_READ_PASSWORD")
+	require.NotContains(t, secretDataKeys(dispatchSecretData(t, m)), "DISPATCH_CLICKHOUSE_READ_PASSWORD")
+}
+
 func TestConstructTakesAnEmptyEventStorePassword(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, value string }{
@@ -296,50 +382,53 @@ func TestConstructTakesAnEmptyEventStorePassword(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			inputs := dispatchConstructBaseInputs()
-			inputs["eventStore"] = eventStoreConstructInput(property.New(eventStoreURL), property.New(eventStoreUser), property.New(row.value))
+			inputs["eventStore"] = eventStoreConstructInput(property.New(eventStoreURL), property.New(eventStoreUser), property.New(row.value),
+				property.New(eventStoreReadUser), property.New(row.value))
 			m, _, err := constructDispatch(t, inputs, false)
 			require.NoError(t, err)
-			require.Equal(t, row.value, unwrappedProperty(dispatchSecretData(t, m)["DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"]).StringValue())
+			data, env := dispatchSecretData(t, m), appEnv(t, m)
+			for _, key := range []string{"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", "DISPATCH_CLICKHOUSE_READ_PASSWORD"} {
+				require.Equal(t, row.value, unwrappedProperty(data[resource.PropertyKey(key)]).StringValue(), key)
+				require.Equal(t, map[string]any{"name": "example-dispatch-dispatch", "key": key}, env[key])
+			}
 			require.Contains(t, m.Named(t, "kubernetes:core/v1:Secret", "example-dispatch-dispatch").RPC.GetDependencies(), string(upstream),
-				"the Secret holding the password waits for the resource it came from")
-			require.Equal(t, map[string]any{"name": "example-dispatch-dispatch", "key": "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"},
-				appEnv(t, m)["DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"])
+				"the Secret holding the passwords waits for the resource they came from")
 		})
 	}
 }
 
-// In a preview the store's outputs are unknown while the store is made in the same update: the
-// resolver judges eventStore by its fields being set, so the component previews, the URL and the
-// user rendered unknown, and judges their values at the update.
 func TestConstructAcceptsAnUnknownEventStoreUnderPreview(t *testing.T) {
 	t.Parallel()
 	preview := newMocks()
 	preview.Preview = true
 	inputs := dispatchConstructBaseInputs()
 	unknown := property.New(property.Computed)
-	inputs["eventStore"] = eventStoreConstructInput(unknown, unknown, unknown)
+	inputs["eventStore"] = eventStoreConstructInput(unknown, unknown, unknown, unknown, unknown)
 	_, err := constructDispatchOnMocks(t, preview, inputs)
 	require.NoError(t, err)
 	env := appEnv(t, preview)
 	require.Equal(t, "<unknown>", env["DISPATCH_CLICKHOUSE_URL"])
 	require.Equal(t, "<unknown>", env["DISPATCH_CLICKHOUSE_SCHEMA_USER"])
 	require.Equal(t, map[string]any{"name": "example-dispatch-dispatch", "key": "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"}, env["DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"])
+	require.Equal(t, "<unknown>", env["DISPATCH_CLICKHOUSE_READ_USER"])
+	require.Equal(t, map[string]any{"name": "example-dispatch-dispatch", "key": "DISPATCH_CLICKHOUSE_READ_PASSWORD"}, env["DISPATCH_CLICKHOUSE_READ_PASSWORD"])
 }
 
-// A seed in any field, as the store's output, is refused once it resolves, naming the field's path
-// and never the value, and no child holds it, plainly or as a secret.
 func TestConstructRefusesASeedInTheEventStore(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
 	lower := strings.ToLower(seed)
 	url, user, password := property.New(eventStoreURL), property.New(eventStoreUser), property.New(eventStorePassword)
+	readUser, readPassword := property.New(eventStoreReadUser), property.New(eventStoreReadPassword)
 	for _, row := range []struct {
 		input string
 		value property.Value
 	}{
-		{"eventStore.url", eventStoreConstructInput(property.New("http://"+lower+".event-store.svc.cluster.local:8123"), user, password)},
-		{"eventStore.schemaUser", eventStoreConstructInput(url, property.New(seed), password)},
-		{"eventStore.schemaPassword", eventStoreConstructInput(url, user, property.New(lower))},
+		{"eventStore.url", eventStoreConstructInput(property.New("http://"+lower+".event-store.svc.cluster.local:8123"), user, password, readUser, readPassword)},
+		{"eventStore.schemaUser", eventStoreConstructInput(url, property.New(seed), password, readUser, readPassword)},
+		{"eventStore.schemaPassword", eventStoreConstructInput(url, user, property.New(lower), readUser, readPassword)},
+		{"eventStore.readUser", eventStoreConstructInput(url, user, password, property.New(seed), readPassword)},
+		{"eventStore.readPassword", eventStoreConstructInput(url, user, password, readUser, property.New(lower))},
 	} {
 		t.Run(row.input, func(t *testing.T) {
 			inputs := dispatchConstructBaseInputs()

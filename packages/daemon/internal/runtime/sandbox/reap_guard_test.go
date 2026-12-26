@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// claimsForReap is the runtime's durable claim record for a reaping test. The
-// retiring Sandbox's pod template, not claim metadata, identifies SQL-backed
-// sessions.
 type claimsForReap struct {
 	*fakeStore
 	claims []supervise.Claim
@@ -54,9 +51,6 @@ func (s *claimsForReap) ReadClaim(_ context.Context, token claim.Token) (supervi
 	return c, found, nil
 }
 
-// legacySessionTemplate turns a current controller Sandbox into the
-// pre-cutover volume-store shape: its template has neither durable database
-// marker that a post-cutover runtime writes.
 func legacySessionTemplate(t *testing.T, g *rig, name string) {
 	t.Helper()
 	s := g.sandbox(name)
@@ -75,12 +69,6 @@ func legacySessionTemplate(t *testing.T, g *rig, name string) {
 	})
 }
 
-// A replacement that would reap a volume whose claim still names a legacy session refuses, names
-// the session and the commands that clear it, and keeps the legacy Sandbox. The refusal comes only
-// after its launch has waited out the superseded pod, which the rig controller ends on a later
-// tick. newRig gives that event wait the rig's default boot timeout (withWaitsToTheirSpan) rather
-// than testOptions' two seconds, so a loaded runner cannot turn this reap-guard assertion into a
-// launcher timeout.
 func TestReplacementRefusesToReapAVolumeWithALegacySession(t *testing.T) {
 	t.Parallel()
 	store := &claimsForReap{
@@ -98,7 +86,7 @@ func TestReplacementRefusesToReapAVolumeWithALegacySession(t *testing.T) {
 		t.Fatal("replacement succeeded, want it to refuse reaping the legacy session volume")
 	}
 	for _, want := range []string{string(rootToken), "ses_unimported", IssueClaimName(workerToken),
-		"run legion sessions import first", "then run legion claims forget-session"} {
+		"run legion sessions import first", "then run legion claims retry --claim " + string(rootToken) + " --fresh-session"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("replacement refusal %q does not name %q", err, want)
 		}
@@ -108,9 +96,6 @@ func TestReplacementRefusesToReapAVolumeWithALegacySession(t *testing.T) {
 	}
 }
 
-// Forgetting a legacy session is the explicit acknowledgement that lets its
-// volume reap. Importing it first preserves its contents in the session table;
-// the runtime needs only the cleared durable claim to proceed.
 func TestReplacementReapsAfterALegacySessionIsForgotten(t *testing.T) {
 	t.Parallel()
 	store := &claimsForReap{
@@ -126,8 +111,6 @@ func TestReplacementReapsAfterALegacySessionIsForgotten(t *testing.T) {
 		t.Fatal("replacement succeeded before the session was forgotten")
 	}
 
-	// This is the persisted claim transition RequestForgetSession makes after
-	// the operator has imported the session and stopped the claim.
 	store.claims[0].Session, store.claims[0].SessionFile = "", ""
 	if _, err := g.r.Spawn(g.ctx, workerSpec(t)); err != nil {
 		t.Fatalf("replacement after the session was forgotten: %v", err)
@@ -209,9 +192,6 @@ func TestReplacementReapsOnlyDatabaseBackedOrEmptySessions(t *testing.T) {
 	}
 }
 
-// A stopped carried child is re-pointed to its new tree before the old tree's
-// cleanup removes the still-labelled legacy Sandbox. The claim's session still
-// belongs to that old Sandbox until the guard permits its reap.
 func TestTreeCleanupRefusesToReapARetreedLegacySession(t *testing.T) {
 	t.Parallel()
 	store := newFakeStore()
@@ -301,8 +281,6 @@ func TestSessionVolumeReapGuardCoversEveryDeletionPath(t *testing.T) {
 	})
 }
 
-// A controller reaping refusal must leave its process running: the operator
-// can then suspend it, forget the lost session, and retry the release.
 func TestControllerReapRefusalLeavesTheControllerRecoverable(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -325,7 +303,7 @@ func TestControllerReapRefusalLeavesTheControllerRecoverable(t *testing.T) {
 		}
 	}
 
-	if err := g.r.Suspend(g.ctx, loc); err != nil {
+	if err := g.r.Stop(g.ctx, loc); err != nil {
 		t.Fatalf("suspend the refused controller: %v", err)
 	}
 	g.store.claims[0].Session, g.store.claims[0].SessionFile = "", ""

@@ -13,20 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The case beside TestAFlapDuringTheEnsuresRequestRunsTheSecondDisconnectHookAtOnce: the run of
-// the reconnect hooks that met the second outage is off nats.go's callback goroutine now, so the
-// second disconnect's hooks run at once; but its stream request is still unanswered on the
-// connection that dropped. When the connection is back a moment later, the reconnect that brings it
-// back is due a run of the hooks of its own, which re-watch the KV caches the second disconnect
-// told to stop following and ensure the stream on the server reached. Runs take turns (rewatch),
-// so a first run that waits out its request's whole bound (the JetStream context's MaxWait, 10 s)
-// holds the second reconnect's run behind it, and every cache answers from a bucket it does not
-// follow for that long while the connection is up.
-//
-// flapProxy (stream_flap_request_test.go) drops the reconnect at its first $JS.API.STREAM request
-// and refuses connections for 3 s; nats.go reconnects within a second or so of that. A hook added
-// after the client's own records each run; this asks that a run begins within 3 s of the
-// connection being back.
+// If this test fails because it is brittle, delete it.
 func TestASecondReconnectRunsItsHooksWithoutWaitingOutTheFirstRunsRequest(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
@@ -38,16 +25,20 @@ func TestASecondReconnectRunsItsHooksWithoutWaitingOutTheFirstRunsRequest(t *tes
 	t.Cleanup(client.Close)
 	var mu sync.Mutex
 	var runs []time.Time
+	hookRan := make(chan struct{}, 1)
 	client.AddReconnectHook(func(context.Context, *nats.Conn) error {
 		mu.Lock()
 		runs = append(runs, time.Now())
 		mu.Unlock()
+		select {
+		case hookRan <- struct{}{}:
+		default:
+		}
 		return nil
 	})
 
 	proxy.cutAndArm(time.Second)
 	dropped := testwait.Receive(t, "a stream request to reach the proxy after the first outage", proxy.dropped)
-	// The connection is back once the proxy's 3 s refusal ends and nats.go reconnects.
 	testwait.Until(t, "the connection to be back after the second outage (the last read is its status)", func() (string, bool) {
 		conn := client.Connection()
 		if conn == nil {
@@ -56,7 +47,9 @@ func TestASecondReconnectRunsItsHooksWithoutWaitingOutTheFirstRunsRequest(t *tes
 		return conn.Status().String(), conn.IsConnected() && time.Since(dropped) > 3*time.Second
 	})
 	back := time.Now()
-	for time.Since(back) < 15*time.Second {
+	deadline := time.NewTimer(15 * time.Second)
+	defer deadline.Stop()
+	for {
 		mu.Lock()
 		for _, at := range runs {
 			if at.After(back) || at.After(dropped.Add(3*time.Second)) {
@@ -70,7 +63,10 @@ func TestASecondReconnectRunsItsHooksWithoutWaitingOutTheFirstRunsRequest(t *tes
 			}
 		}
 		mu.Unlock()
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-hookRan:
+		case <-deadline.C:
+			t.Fatal("the hooks did not run within 15s of the connection being back")
+		}
 	}
-	t.Fatal("the hooks did not run within 15s of the connection being back")
 }

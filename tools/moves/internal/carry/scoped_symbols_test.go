@@ -70,11 +70,8 @@ packages/envoy:
       - redact`
 )
 
-// A branch that moves a line of the legs file's envoy section and adds one to its daemon section
-// carries clean over a move whose symbols are scoped to the envoy module: the moved line is
-// rewritten at the branch's new place, and the daemon section stays as the branch has it.
 func TestCarryScopesSymbolsToTheMovesModule(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	m := manifest.Manifest{
 		ID: "20261207120000-envoy-redact", Kind: manifest.FileRename,
 		Sources:      []string{"packages/envoy/internal/redact", "packages/envoy/internal/clock"},

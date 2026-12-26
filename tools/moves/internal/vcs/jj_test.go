@@ -89,7 +89,7 @@ func dirRenameHistoryAdding(t *testing.T, colocate, content bool, name, added st
 
 func noCarryLeftovers(t *testing.T, dir string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testrepo.Context(context.Background())
 	r, err := gitx.Open(ctx, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -110,8 +110,8 @@ func parentsOf(t *testing.T, dir, revset string) string {
 
 func TestJJMissingOriginTargetSaysToFetch(t *testing.T) {
 	testrepo.RequireJJ(t)
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	h := jjHistory(t, true)
 	origin := filepath.Join(t.TempDir(), "origin.git")
 	testrepo.Git(t, h.dir, "tag", "main", h.base)
@@ -147,17 +147,17 @@ func TestJJMissingOriginTargetSaysToFetch(t *testing.T) {
 
 func TestJJAdapter(t *testing.T) {
 	testrepo.RequireJJ(t)
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	for _, colocate := range []bool{true, false} {
 		name := "no-colocate"
 		if colocate {
 			name = "colocate"
 		}
 		t.Run(name, func(t *testing.T) {
-			// Each mode uses its own temporary workspaces and the parent's read-only configuration.
 			t.Parallel()
 			t.Run("detects jj and starts from an empty working copy", func(t *testing.T) {
+				t.Parallel()
 				h := jjHistory(t, colocate)
 				co, err := vcs.Detect(ctx, h.dir)
 				if err != nil {
@@ -176,6 +176,7 @@ func TestJJAdapter(t *testing.T) {
 			})
 
 			t.Run("refuses a working copy that holds changes with an ASCII path literal", func(t *testing.T) {
+				t.Parallel()
 				h := jjHistory(t, colocate)
 				const changed = "dir/name with café.txt"
 				testrepo.Write(t, h.dir, map[string]string{changed: "changed\n"})
@@ -188,6 +189,7 @@ func TestJJAdapter(t *testing.T) {
 			})
 
 			t.Run("refuses a conflicted working copy", func(t *testing.T) {
+				t.Parallel()
 				h := jjHistory(t, colocate)
 				testrepo.JJ(t, h.dir, "new", h.head, h.upstream)
 				co, _ := vcs.Detect(ctx, h.dir)
@@ -195,6 +197,7 @@ func TestJJAdapter(t *testing.T) {
 			})
 
 			t.Run("WriteClean makes the merge with parents H then U under an empty @", func(t *testing.T) {
+				t.Parallel()
 				h := jjHistory(t, colocate)
 				co, _ := vcs.Detect(ctx, h.dir)
 				m := cleanMerge(t, h)
@@ -216,6 +219,7 @@ func TestJJAdapter(t *testing.T) {
 			})
 
 			t.Run("WriteConflict leaves a jj conflict in @ that jj git push refuses", func(t *testing.T) {
+				t.Parallel()
 				h := jjHistory(t, colocate)
 				co, _ := vcs.Detect(ctx, h.dir)
 				if err := co.WriteConflict(ctx, conflictOf(t, co, h)); err != nil {
@@ -245,6 +249,7 @@ func TestJJAdapter(t *testing.T) {
 			})
 
 			t.Run("WriteConflict rejects invalid stages before changing the workspace", func(t *testing.T) {
+				t.Parallel()
 				for _, stage := range []int{0, 4} {
 					h := jjHistory(t, colocate)
 					co, _ := vcs.Detect(ctx, h.dir)
@@ -267,6 +272,7 @@ func TestJJAdapter(t *testing.T) {
 			})
 
 			t.Run("WriteConflict holds a conflict git found through a rename, the branch's edit kept", func(t *testing.T) {
+				t.Parallel()
 				h := jjHistory(t, colocate)
 				testrepo.JJ(t, h.dir, "new", h.upstream)
 				testrepo.Write(t, h.dir, map[string]string{"renamed.txt": "l1\nU\nl3\n"})
@@ -303,6 +309,7 @@ func TestJJAdapter(t *testing.T) {
 					want = "f.txt\nnew/c.txt"
 				}
 				t.Run("WriteConflict holds a one-stage file-location entry as a conflict, conflicted "+strings.ReplaceAll(want, "\n", " and "), func(t *testing.T) {
+					t.Parallel()
 					h := dirRenameHistory(t, colocate, content)
 					co, _ := vcs.Detect(ctx, h.dir)
 					c := conflictOf(t, co, h)
@@ -326,6 +333,7 @@ func TestJJAdapter(t *testing.T) {
 			}
 
 			t.Run("WriteConflict holds a one-stage empty file as a conflict", func(t *testing.T) {
+				t.Parallel()
 				h := dirRenameHistoryAdding(t, colocate, false, ".gitkeep", "")
 				co, _ := vcs.Detect(ctx, h.dir)
 				c := conflictOf(t, co, h)
@@ -342,6 +350,7 @@ func TestJJAdapter(t *testing.T) {
 			})
 
 			t.Run("WriteConflict holds a three-stage conflict with one empty side", func(t *testing.T) {
+				t.Parallel()
 				h := jjHistory(t, colocate)
 				testrepo.JJ(t, h.dir, "edit", h.head)
 				testrepo.Write(t, h.dir, map[string]string{"f.txt": ""})
@@ -362,6 +371,7 @@ func TestJJAdapter(t *testing.T) {
 			})
 
 			t.Run("WriteTree puts a tree in @", func(t *testing.T) {
+				t.Parallel()
 				h := jjHistory(t, colocate)
 				co, _ := vcs.Detect(ctx, h.dir)
 				tree := rev(t, h.dir, h.upstream+"^{tree}")

@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// factsState is every row the consumer writes or moves: its rows, its filings, the records of
-// its whole reads, its cursors, and the change log's outbox and log, each table as one sorted
-// JSON array. Owed must leave all of it as it found it.
 func factsState(t *testing.T, run *consumer) []string {
 	t.Helper()
 	var state []string
@@ -38,9 +35,6 @@ func factsState(t *testing.T, run *consumer) []string {
 	return state
 }
 
-// owedIdentity models a distinct registry clock and canonical first-pass evidence with the real
-// text handler. These controlled fixtures know their schedule's start; production observes only
-// the first own pass line and cannot claim to know that private value.
 func owedIdentity(t *testing.T, run *consumer, build string) ProcessIdentity {
 	t.Helper()
 	var log bytes.Buffer
@@ -55,9 +49,6 @@ func owedIdentity(t *testing.T, run *consumer, build string) ProcessIdentity {
 	}
 }
 
-// observeOwed supplies canonical first-pass evidence and the current clock in a context that
-// tracks the transaction. A second pool acquire while the snapshot is open fails as a request's
-// would (poolguard.ErrNestedAcquire). It also checks that no consumer state moved.
 func observeOwed(t *testing.T, run *consumer, build string) (Observation, error) {
 	t.Helper()
 	before := factsState(t, run)
@@ -69,8 +60,6 @@ func observeOwed(t *testing.T, run *consumer, build string) (Observation, error)
 	return facts, err
 }
 
-// requireOwed requires Owed, under the consumer's build, to name each of want, or nothing at all
-// where want is empty.
 func requireOwed(t *testing.T, run *consumer, want ...string) Observation {
 	t.Helper()
 	facts, err := observeOwed(t, run, run.deps.Build)
@@ -91,18 +80,12 @@ func requireOwed(t *testing.T, run *consumer, want ...string) Observation {
 	return facts
 }
 
-// settle makes the two passes that leave the consumer owing nothing: the first computes what it
-// owes and drains the changes its write left pending, and the second reads those changes.
 func settle(t *testing.T, run *consumer) {
 	t.Helper()
 	run.pass(t)
 	run.pass(t)
 }
 
-// TestLegionFactsOwedTracksTheConsumersOwnPasses: before its first pass the consumer owes its
-// cursors and the project's whole read; after it, the changes that pass drained into the log
-// past its own cursor; after the second, nothing. A second process of the build owes nothing
-// and its first pass writes no row.
 func TestLegionFactsOwedTracksTheConsumersOwnPasses(t *testing.T) {
 	t.Parallel()
 	run := newConsumer(t, 1)
@@ -119,9 +102,6 @@ func TestLegionFactsOwedTracksTheConsumersOwnPasses(t *testing.T) {
 	}
 }
 
-// TestLegionFactsOwedNamesAWholeReadAndMissingCursors: a project with no record of a whole read,
-// or whose recorded rows have gone, owes its whole read, and a database with no cursor row owes
-// its cursors, until the consumer's passes write them.
 func TestLegionFactsOwedNamesAWholeReadAndMissingCursors(t *testing.T) {
 	for _, row := range []struct {
 		name, statement, debt string
@@ -143,10 +123,6 @@ func TestLegionFactsOwedNamesAWholeReadAndMissingCursors(t *testing.T) {
 	}
 }
 
-// TestLegionFactsOwedAllowsTheYieldToAFutureRecord: a record another build wrote at a moment after
-// this process started is a build this process yields to (legionProjects). The consumer reads nothing
-// whole for it and keeps the record, and Owed names nothing for it either. A yield owes no whole
-// read and nothing else: an event, and a plan write, are still owed until a pass computes them.
 func TestLegionFactsOwedAllowsTheYieldToAFutureRecord(t *testing.T) {
 	t.Parallel()
 	run := newConsumer(t, 1)
@@ -181,8 +157,6 @@ func TestLegionFactsOwedAllowsTheYieldToAFutureRecord(t *testing.T) {
 	settle(t, run)
 	requireOwed(t, run)
 
-	// A mark between the real start and the observation still yields. Keep the cursor's age
-	// within retention so only a real restart, not lost-cursor recovery, can owe the whole read.
 	run.exec(t, "record the other build after the original start but before this observation",
 		`update issue_facts_computed set computed_at = $1`, run.sched.started.Add(time.Second))
 	run.at = run.at.Add(time.Minute)
@@ -202,9 +176,6 @@ func TestLegionFactsOwedAllowsTheYieldToAFutureRecord(t *testing.T) {
 	}
 }
 
-// TestLegionFactsOwedNeedsABuildOnlyForComputedProjects: a database with no project the consumer
-// computes owes nothing whatever the server's build, and one with such a project refuses a server
-// that reports no commit rather than judge it under a name of its own.
 func TestLegionFactsOwedNeedsABuildOnlyForComputedProjects(t *testing.T) {
 	t.Run("no_project", func(t *testing.T) {
 		t.Parallel()
@@ -225,14 +196,10 @@ func TestLegionFactsOwedNeedsABuildOnlyForComputedProjects(t *testing.T) {
 	})
 }
 
-// TestLegionFactsOwedNamesEachFeedsTailAndTheWorkflowCompare: an input each feed carries is owed
-// until a pass reads it, a change left in the outbox until a pass drains it and reads it, and a
-// plan or run write until the compare a starting consumer makes computes its issue.
 func TestLegionFactsOwedNamesEachFeedsTailAndTheWorkflowCompare(t *testing.T) {
 	for _, row := range []struct {
 		name string
-		// owe writes the input and answers the debt Owed names for it.
-		owe func(*testing.T, *consumer) string
+		owe  func(*testing.T, *consumer) string
 	}{
 		{"event", func(t *testing.T, run *consumer) string {
 			run.writeEvent(t, run.fixture.Open[0], "implementer", "comment.created", `{}`, run.at)
@@ -276,10 +243,6 @@ func TestLegionFactsOwedNamesEachFeedsTailAndTheWorkflowCompare(t *testing.T) {
 	}
 }
 
-// TestLegionFactsOwedReadsTheObservationsCursorNotTheOneAhead: an observation stamped after the
-// moment of the pass that reads it is held (readObservationPage): the cursor of the rows read
-// ahead stands at the feed's head, and the observations cursor below the held row. That row is
-// still owed, until a pass whose moment is past it reads it.
 func TestLegionFactsOwedReadsTheObservationsCursorNotTheOneAhead(t *testing.T) {
 	t.Parallel()
 	run := newConsumer(t, 1)
@@ -301,10 +264,6 @@ func TestLegionFactsOwedReadsTheObservationsCursorNotTheOneAhead(t *testing.T) {
 	requireOwed(t, run)
 }
 
-// TestLegionFactsOwedNamesRowsAndFilingsAnotherBuildWrote: a row or a filing another build wrote,
-// of a project whose record names this build, is owed until this build computes it again
-// (otherBuildsRows, otherBuildsFilings). A process of that other build, which yields to this
-// build's record, reads the changes its write logged and computes nothing of it.
 func TestLegionFactsOwedNamesRowsAndFilingsAnotherBuildWrote(t *testing.T) {
 	for _, row := range []struct{ table, debt string }{
 		{"issue_facts", "other_build_rows:LEGION"},
@@ -330,9 +289,6 @@ func TestLegionFactsOwedNamesRowsAndFilingsAnotherBuildWrote(t *testing.T) {
 	}
 }
 
-// TestLegionFactsOwedJudgesTheChangeCursorByTheConsumersRule: a change cursor that may have passed
-// over changes it never read (delivery.CursorLost) owes every project's whole read, and a change
-// pruned after its retention while the consumer read the log to its end within it owes nothing.
 func TestLegionFactsOwedJudgesTheChangeCursorByTheConsumersRule(t *testing.T) {
 	for _, row := range []struct {
 		name string
@@ -376,9 +332,6 @@ func TestLegionFactsOwedJudgesTheChangeCursorByTheConsumersRule(t *testing.T) {
 	}
 }
 
-// pruneTheRestingChange has a pass read a change recorded 25 hours ago, which the change cursor
-// then rests on, and prunes the log past its retention (delivery.PruneChanges), as a quiet day's
-// prune takes it.
 func pruneTheRestingChange(t *testing.T, run *consumer) {
 	t.Helper()
 	run.exec(t, "log a change a day old", `insert into delivery_changes (kind, repo, ref, at)
@@ -394,10 +347,6 @@ func pruneTheRestingChange(t *testing.T, run *consumer) {
 	}
 }
 
-// TestLegionFactsOwedNamesARollAndTheWholeReadItsEndOwes: while a process of another stamped build
-// serves beside this one, the roll is owed; once it stops, the consumer owes the whole read the
-// roll's end calls for (legionProjects), until its pass makes it.
-//
 //nolint:paralleltest // it registers processes (roll_test.go's register).
 func TestLegionFactsOwedNamesARollAndTheWholeReadItsEndOwes(t *testing.T) {
 	run := newConsumer(t, 1)
@@ -416,12 +365,6 @@ func TestLegionFactsOwedNamesARollAndTheWholeReadItsEndOwes(t *testing.T) {
 	requireOwed(t, run)
 }
 
-// TestLegionFactsOwedReadsOneSnapshot: a write that commits while Owed reads is no part of what it
-// answers. Owed reads the cursors first and the registry of live processes after them
-// (legionProjects); the test holds the registry's table locked, deletes the project's record of
-// its whole read while Owed waits on that lock, and commits. Owed answers nothing owed, as of its
-// snapshot, and the next observation names the whole read.
-//
 //nolint:paralleltest // it holds a lock.
 func TestLegionFactsOwedReadsOneSnapshot(t *testing.T) {
 	run := newConsumer(t, 1)
@@ -452,7 +395,6 @@ func TestLegionFactsOwedReadsOneSnapshot(t *testing.T) {
 			  and relation = 'server_processes'::regclass and not granted)`).Scan(&waiting); err != nil {
 			t.Fatalf("read the registry's lock: %v", err)
 		}
-		// An answer before the wait can only be a failure, which Receive reports below.
 		return waiting, waiting || len(answer) > 0
 	})
 	if _, err := write.Exec(t.Context(), `delete from issue_facts_computed`); err != nil {

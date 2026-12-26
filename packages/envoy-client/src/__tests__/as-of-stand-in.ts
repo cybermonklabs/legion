@@ -418,7 +418,7 @@ function results(when: When): Answered {
             ),
           },
           when,
-          ["compared_with", "compared_nothing", "pass_stands", "ci", "version", "sha256"]
+          ["compared_with", "compared_nothing", "pass_stands", "ci", "version", "sha256", "repo"]
         )
       ),
     },
@@ -432,6 +432,7 @@ function results(when: When): Answered {
       "/checks/*/version",
       "/checks/*/sha256",
       "/checks/*/results/*/check_words_moved",
+      "/checks/*/repo",
     ],
   };
 }

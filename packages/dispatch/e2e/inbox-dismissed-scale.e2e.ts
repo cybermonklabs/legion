@@ -27,7 +27,6 @@ async function expectEmptyInbox(login: string): Promise<void> {
   expect(asks, `${login}'s Inbox asks`).toHaveLength(0);
 }
 
-// Alice's Inbox is empty, so the view draws her Dismissed list alone.
 // SLOW(>=2s): 5,000 threads seeded and dismissed, three more pages and 30 selection steps.
 test("the Dismissed view draws a window of its rows over thousands dismissed", async ({
   browser,
@@ -36,7 +35,6 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
   const pile = await createIssue({ project: "CORE", title: "Mirror retries" });
-  // Each thread's other writer is a session, so no other person is in alice's threads.
   await seedDismissedThreads({ count: 5_000, issueKey: pile.key, prefix: "Mirror" });
   expect.soft(await countDismissedThreads("alice"), "alice's dismissed threads").toBe(5_000);
   await expectEmptyInbox("alice");
@@ -58,7 +56,6 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
     const box = inboxList(page);
     await expectWindowBounds(page, box, opened.ids);
 
-    // The end of the loaded rows reads the first cursor once and loads 400 rows.
     const second = page.waitForResponse((response) => isDismissedPage(response, opened.cursor));
     await box.evaluate((scroller) => {
       scroller.scrollTop = scroller.scrollHeight;
@@ -67,8 +64,6 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
     await expect.poll(async () => (await readWindow(box)).loaded).toBe(400);
     expect(nextPages).toEqual([opened.cursor]);
 
-    // Focusing Show more brings the end of the list into view, loading another page. Enter on
-    // that same button then reads from the cursor the last page answered.
     const more = box.locator('[data-inbox-show-more="done"]');
     const third = page.waitForResponse((response) =>
       isDismissedPage(response, secondAnswer.next_cursor ?? undefined)
@@ -85,7 +80,6 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
     await expect.poll(async () => (await readWindow(box)).loaded).toBe(800);
     expect(nextPages).toEqual([opened.cursor, secondAnswer.next_cursor, thirdAnswer.next_cursor]);
 
-    // `j` from the first row to the 30th: the selected row is drawn and in view at each step.
     await box.evaluate((scroller) => {
       scroller.scrollTop = 0;
     });

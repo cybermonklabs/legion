@@ -17,13 +17,8 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodPut, "/credential-requests/{id}/state"),
 	WriteClass:  scopeDeployment,
 	ID:          &idRoute{Reason: "a credential request id"},
-	// Dismissing an expired credential request settles nothing: nobody decided it before its
-	// deadline and nobody can now, so taking it off the Inbox needs the person scope alone, as
-	// POST /api/v1/me/inbox/dismiss does, and not approve.
 	OAuthScopes: routeScopeSet{model.ScopePerson},
 	Shape: routeShape{
-		// POST /v1/credential-requests/{record}/dismiss (cipher.Client.Dismiss). Dispatch
-		// reads no body: the one field the broker takes, the approver, is the caller.
 		Status: http.StatusOK, Response: wire.DismissResponse{},
 	},
 })

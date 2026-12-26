@@ -2,6 +2,8 @@ package pg
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,6 +12,48 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
+
+func TestTheEngineKeyDiffersFromEveryOtherKey(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, testdb.PlainDatabase(t, "legion_engine_lock_namespace"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	keys := Keys()
+	if i := slices.Index(keys, KeyEngine); i <= 0 || keys[i-1] != KeyBarrier {
+		t.Fatal("the engine key must follow the project barrier in the registry")
+	}
+	if problems := keyCollisions(t, ctx, conn, keys); len(problems) != 0 {
+		t.Errorf("registry collisions: %s", strings.Join(problems, "; "))
+	}
+	for _, stmt := range []Statement{Lock(KeyEngine, "tree/probe"), LockEngineKeys([]string{"tree/probe"})} {
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if err := stmt.refusal(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, stmt.sql, stmt.args...); err != nil {
+			t.Fatal(err)
+		}
+		var namespace string
+		if err := tx.QueryRow(ctx, `select classid::text from pg_locks
+			where pid = pg_backend_pid() and locktype = 'advisory' and objsubid = 2
+			and objid = hashtext('tree/probe')::oid and granted`).Scan(&namespace); err != nil {
+			t.Fatal(err)
+		}
+		if namespace != KeyEngine.namespace {
+			t.Errorf("statement %q took namespace %s, want the engine's %s", stmt.sql, namespace, KeyEngine.namespace)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
 func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 	t.Parallel()
@@ -31,7 +75,6 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 	}
 	counted := Wrap(raw)
 	t.Cleanup(counted.Close)
-	// Evaluate the registry expression and the pre-registry expression independently.
 	expression := func(statement, function string) string {
 		t.Helper()
 		prefix := "select " + function + "("
@@ -237,4 +280,35 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 			t.Fatalf("unlock: %t, %v", unlocked, err)
 		}
 	})
+}
+
+func TestAgentSessionWorkspaceLock(t *testing.T) {
+	t.Parallel()
+	pool := classPool(t, 2)
+	ctx := t.Context()
+	const probe = `select pg_try_advisory_xact_lock(hashtext('legion.agentsession.workspace'), hashtext($1::text))`
+	try := func(ctx context.Context, executor string, want bool) error {
+		var took bool
+		if err := pool.pool.QueryRow(ctx, probe, executor).Scan(&took); err != nil {
+			return err
+		}
+		if took != want {
+			return fmt.Errorf("workspace lock probe on %s: acquired %t, want %t", executor, took, want)
+		}
+		return nil
+	}
+	if err := pool.Write(ctx, func(ctx context.Context, tx Tx) error {
+		if _, err := tx.Exec(ctx, Lock(KeyAgentSessionWorkspace, "executor-1")); err != nil {
+			return err
+		}
+		if err := try(ctx, "executor-1", false); err != nil {
+			return err
+		}
+		return try(ctx, "executor-2", true)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := try(ctx, "executor-1", true); err != nil {
+		t.Fatalf("after the transaction: %v", err)
+	}
 }

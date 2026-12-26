@@ -1,21 +1,23 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import type { ReplyBlock } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { api } from "../../api/client";
+import {
+  answerQuestionOf,
+  NAMED_ASK,
+  NAMED_DOCUMENT,
+  NAMED_QUESTION,
+} from "../../__tests__/question-answers";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import type { TextSource } from "../refs/text-references";
 import { passageItem, ReplyQuote } from "./ReplyQuote";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** A user author, drawn as plain text, so a quote reads `Replying to Planner` with no registry
- *  read. */
 const planner = { id: "Planner", kind: "user" } as const;
 
 const passage: ReplyBlock = {
@@ -26,7 +28,6 @@ const passage: ReplyBlock = {
   text: "Beta.",
 };
 
-/** Waits for the quote to read `text` whole once its Markdown has rendered. */
 async function expectQuote(props: ComponentProps<typeof ReplyQuote>, text: string): Promise<void> {
   const view = render(
     <MemoryRouter>
@@ -47,12 +48,10 @@ test("a reply that names a passage quotes the passage as its author's, not the w
     { author: planner, block: passage, excerpt: "Alpha.\n\nBeta." },
     "Replying to Planner's passage — Beta."
   );
-  // Without the parent loaded the author is unknown, and the quote still names a passage.
   await expectQuote(
     { author: undefined, block: passage, excerpt: "" },
     "Replying to a passage — Beta."
   );
-  // A reply that names no block quotes its parent as before.
   await expectQuote(
     { author: planner, block: null, excerpt: "Alpha." },
     "Replying to Planner — Alpha."
@@ -113,33 +112,69 @@ test("a quote of an edited parent says so after its author, and a parent nobody 
     "Replying to Planner — Alpha."
   );
 });
+function parentSource(document: string | null | undefined): TextSource {
+  return { document, id: "c-parent", issue: "CORE-1", kind: "comment" };
+}
 
-test("a quote of a session's post names its author from the cache and reads no registry, where the caller asks", async () => {
-  const session = { id: "planner-session", kind: "session" } as const;
-  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
-  const draw = (agentNames?: "cache") =>
-    render(
-      <MemoryRouter>
-        <QueryClientProvider client={new QueryClient()}>
-          <ReplyQuote
-            {...(agentNames === undefined ? {} : { agentNames })}
-            author={session}
-            excerpt="Alpha."
-          />
-        </QueryClientProvider>
-      </MemoryRouter>
-    );
+function quoted(questionDocument: string | null): ComponentProps<typeof ReplyQuote>["block"] {
+  return { ...passage, question_document: questionDocument, text: "Settle #q2 first." };
+}
+
+test("a passage the reply's read names a document for draws its #id from that map alone", async () => {
+  const answers = answerQuestionOf("comment", "c-parent");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ReplyQuote
+          author={planner}
+          block={quoted(NAMED_DOCUMENT)}
+          excerpt=""
+          source={parentSource(undefined)}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
   try {
-    const cached = draw("cache");
-    await waitFor(() => expect(cached.container.textContent).toContain("Alpha."));
-    expect(listAgentStates, "the cached quote read the agents registry").not.toHaveBeenCalled();
-    cached.unmount();
-    const live = draw();
     await waitFor(() =>
-      expect(listAgentStates, "the live quote read no registry").toHaveBeenCalled()
+      expect(view.container.querySelector(`a[data-dispatch-ref="${NAMED_ASK}"]`)?.textContent).toBe(
+        NAMED_QUESTION
+      )
     );
-    live.unmount();
+    expect(answers.questions.mock.calls).toEqual([["artifact", NAMED_DOCUMENT]]);
   } finally {
-    listAgentStates.mockRestore();
+    view.unmount();
+    answers.restore();
+  }
+});
+
+test("a passage the reply's read names no document for keeps its #id over the parent's named map", async () => {
+  const answers = answerQuestionOf("comment", "c-parent");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["references", "questions", "artifact", NAMED_DOCUMENT], {
+    document: NAMED_DOCUMENT,
+    questions: [{ ask: "ask-held", block_id: "q2", reference: NAMED_ASK }],
+  });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ReplyQuote
+          author={planner}
+          block={quoted(null)}
+          excerpt=""
+          source={parentSource(NAMED_DOCUMENT)}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() =>
+      expect(view.container.textContent).toBe("Replying to Planner's passage — Settle #q2 first.")
+    );
+    expect(view.container.querySelector("a[data-dispatch-ref]")).toBeNull();
+    expect(answers.questions).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    answers.restore();
   }
 });

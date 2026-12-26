@@ -41,9 +41,6 @@ func requireNoRecordedAskAuthors(t *testing.T, database *store.Store, artifactID
 	}
 }
 
-// Bob types an ask block in his browser on task A; its append records him in the update's own
-// transaction. Task B, which never saw the update, settles the document and the ask is his, and
-// the row goes with the transaction that created the ask.
 func TestAnAskBlockTypedOnOneProcessIsItsTypistsWhenAnotherProcessSettlesIt(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -66,8 +63,6 @@ func TestAnAskBlockTypedOnOneProcessIsItsTypistsWhenAnotherProcessSettlesIt(t *t
 	requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
 }
 
-// An agent's live write introduces an ask block on task A; its commit records the agent in the
-// same transaction (Ledger.recordSettlementCredit), and task B's settlement keeps the writer.
 func TestALiveWritesAskBlockKeepsItsWriterWhenAnotherProcessSettlesIt(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -86,11 +81,6 @@ func TestALiveWritesAskBlockKeepsItsWriterWhenAnotherProcessSettlesIt(t *testing
 	requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
 }
 
-// A seed records its ask blocks' author in its own transaction. Its pending-settlement row can
-// name no latest edit source - a seed whose own version lists the seeder writes none
-// (Ledger.recordSettlementCredit, releasedAuthors) - and a settlement then names SettlementActor on
-// its events: before the durable record, a process other than the seeder's, which never
-// registered the seed's blocks, made the seeded ask SettlementActor's rather than the seeder's.
 func TestASeededAskBlockIsTheSeedersWhenAnotherProcessSettlesIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -118,9 +108,6 @@ func TestASeededAskBlockIsTheSeedersWhenAnotherProcessSettlesIt(t *testing.T) {
 	requireNoRecordedAskAuthors(t, database, artifactID)
 }
 
-// Bob's browser on task A leaves an ask block whose id Postgres cannot store, so it has no row of
-// its own; the backfill's stamp mints it a new id and records the author it carries to it in the
-// transaction that stores the stamp, and task B's settlement keeps bob.
 func TestAStampedAskBlockKeepsItsAuthorWhenAnotherProcessSettlesIt(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -153,11 +140,6 @@ func TestAStampedAskBlockKeepsItsAuthorWhenAnotherProcessSettlesIt(t *testing.T)
 	requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
 }
 
-// Bob types an ask block on task B; then alice, on task A, whose room took the block in through a
-// catch-up and so knows no author for it, puts a paragraph carrying the same id ahead of it. Task
-// A's settlement stamps the ask a new id, carries bob's recorded author to it from the id it
-// replaced (recordStampedAskAuthors), and makes the ask his; the replaced id's row goes with it,
-// since no ask block of the settled tree carries it.
 func TestASettlementsStampCarriesTheAuthorAnotherProcessRecorded(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -181,8 +163,6 @@ func TestASettlementsStampCarriesTheAuthorAnotherProcessRecorded(t *testing.T) {
 	requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
 }
 
-// A block deleted before any settlement indexed it leaves its durable author behind until the next
-// settlement, which deletes it with the block gone from its tree.
 func TestASettlementDeletesTheRecordedAuthorOfABlockGoneFromTheDocument(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)

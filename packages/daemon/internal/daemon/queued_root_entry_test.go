@@ -15,13 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// architectStalledWakes is every architect-stalled controller notice of issue the outbox holds,
-// oldest first, as the reason each carries (record.ArchitectStalledNotice, admit's
-// architectStalls). A proof reads it to say that a root the daemon served raises no wake of
-// any arm: each arm is a reading that the architect did not take its work, is not there, or has
-// not moved, and none of the three is true of a root whose architect holds the task it was sent.
-// The daemon queues such a wake only for a registered controller, so a proof that reads it
-// registers one first (registerProjectController), or the read could never see a wake.
 func architectStalledWakes(t *testing.T, pool *store.Pool, issue string) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select coalesce(payload->>'reason', '') from outbox
@@ -45,9 +38,6 @@ func architectStalledWakes(t *testing.T, pool *store.Pool, issue string) []strin
 	return reasons
 }
 
-// architectStallArmsOf is every arm of the architect-stalled reading that holds for root now, as
-// the state serves them (admit.Admission.ArchitectStallArms): the reading a wake is told from,
-// made whether or not a controller is registered to be told of it.
 func architectStallArmsOf(t *testing.T, pool *store.Pool, admission *admit.Admission, root string) []record.ArchitectStallArm {
 	t.Helper()
 	var arms []record.ArchitectStallArm
@@ -61,10 +51,6 @@ func architectStallArmsOf(t *testing.T, pool *store.Pool, admission *admit.Admis
 	return arms
 }
 
-// dropArchitectStarts deletes every architect start row of the rig's root the outbox still holds,
-// which is the start lost before any lane ran it: the shape the measured defect leaves behind, a
-// root holding its slot with its architect's entry raised and nothing on its way to the claim
-// (dispatch://INFRA-2614).
 func dropArchitectStarts(t *testing.T, r *mainPathRig) {
 	t.Helper()
 	tag, err := r.pool.Exec(r.ctx, `delete from outbox where issue = $1 and kind = 'supervise'
@@ -77,7 +63,6 @@ func dropArchitectStarts(t *testing.T, r *mainPathRig) {
 	}
 }
 
-// architectStartCount is how many architect start rows issue holds, of any entry.
 func architectStartCount(t *testing.T, pool *store.Pool, issue string) int {
 	t.Helper()
 	var held int
@@ -88,24 +73,15 @@ func architectStartCount(t *testing.T, pool *store.Pool, issue string) int {
 	return held
 }
 
-// leftAloneClaim is one claim the rule must not send anything to, recorded beside the rig's root:
-// its issue, the tree that issue stands in, the phase it stands in, the role of the claim, the
-// state of its claim and who suspended it. Each holds one of the cap's slots and a phases row of
-// its role at entry 1 with its claim queued no entry, which is the very difference the pass
-// closes for the root beside them, so a claim left alone here is left alone for the reason its row
-// names.
 type leftAloneClaim struct {
-	issue       string
-	tree        string
-	stands      phase.Phase
-	role        claim.Role
-	state       supervise.ClaimState
-	suspendedBy supervise.SuspendSource
-	why         string
+	issue  string
+	tree   string
+	stands phase.Phase
+	role   claim.Role
+	state  supervise.ClaimState
+	why    string
 }
 
-// seedLeftAlone records one such claim: the issue, its slot, the role's phases row at entry 1 and
-// the claim itself, queued no entry.
 func seedLeftAlone(t *testing.T, r *mainPathRig, index int, row leftAloneClaim) claim.Token {
 	t.Helper()
 	issue := record.Issue{Key: row.issue, Tree: row.tree, Repo: "acme/widgets", DefaultBranch: "main",
@@ -126,29 +102,13 @@ func seedLeftAlone(t *testing.T, r *mainPathRig, index int, row leftAloneClaim) 
 	}); err != nil {
 		t.Fatalf("seed the slot and the phases row of %s: %v", row.issue, err)
 	}
-	if err := r.trees.PutClaim(r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: row.tree, Issue: row.issue,
-		Role: row.role, Generation: 1, State: row.state, SuspendedBy: row.suspendedBy}); err != nil {
+	if _, err := r.trees.PutClaim(r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: row.tree, Issue: row.issue,
+		Role: row.role, Generation: 1, State: row.state}); err != nil {
 		t.Fatalf("record the %s claim of %s: %v", row.role, row.issue, err)
 	}
 	return token
 }
 
-// A root whose architect's claim was queued no entry is sent the work of the entry its phases row
-// names, and that task reaches the claim. The root here is the one the measured defect leaves: it
-// was admitted, its architect's entry was raised with that entry's work written on the row, and
-// the start row that would have carried it to the claim was lost before any lane ran it
-// (dispatch://INFRA-2614). Its architect is up and holds nothing.
-//
-// The whole path main runs is held here: the admission pass reads the claim's given entry below
-// the entry its row names and writes the start (admit's owedEntryRoles and resumeSlottedWorkers),
-// the outbox runner runs that row, and the agent is prompted that task. One entry reaches the
-// claim once: four more passes write no second row, because a task the claim has not confirmed is
-// a start already on its way (workflow.ArchitectStartPending).
-//
-// Three claims stand beside it, each holding a slot and each one the rule must leave alone: a
-// child's own sub-architect, which is no tree root; an architect claim an operator suspended; and
-// a phase worker of the root's own tree whose claim is retired. None of them is sent anything,
-// and each is read from the same pass that served the root.
 func TestAQueuedRootWhoseArchitectWasQueuedNoEntryIsSentThatEntrysTask(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)
@@ -166,11 +126,8 @@ func TestAQueuedRootWhoseArchitectWasQueuedNoEntryIsSentThatEntrysTask(t *testin
 	aside := []leftAloneClaim{
 		{issue: "LEGION-452", tree: mainPathRoot, stands: phase.Admitted, role: claim.RoleArchitect,
 			state: supervise.StateIdle, why: "a child's own sub-architect claim is outside the rule, since its start carries no task and raises no entry"},
-		{issue: "LEGION-453", tree: "LEGION-453", stands: phase.Admitted, role: claim.RoleArchitect,
-			state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByOperator,
-			why: "`legion claims suspend` suspended that architect, and an operator's suspension holds against every rule of the daemon's (supervise's Claim.RuleHolds)"},
 		{issue: "LEGION-454", tree: mainPathRoot, stands: phase.Implementing, role: claim.RoleImplementer,
-			state: supervise.StateRetired, why: "a retired claim was stopped, and a start here would hand the operator back the worker they stopped"},
+			state: supervise.StateQueued, why: "a retired claim was stopped, and a start here would hand the operator back the worker they stopped"},
 	}
 	left := map[string]claim.Token{}
 	for index, row := range aside {
@@ -198,14 +155,10 @@ func TestAQueuedRootWhoseArchitectWasQueuedNoEntryIsSentThatEntrysTask(t *testin
 	if len(prompts) != before+1 || prompts[len(prompts)-1].Message != pending.Task {
 		t.Fatalf("the architect was prompted %#v, want the one task of its entry", prompts[before:])
 	}
-	// The lane that ran that row finished it, which deletes it, so a row standing in the outbox
-	// now is a row a later pass wrote.
 	if held := architectStartCount(t, r.pool, mainPathRoot); held != 0 {
 		t.Fatalf("%s holds %d architect start rows after its own was run, want none", mainPathRoot, held)
 	}
 
-	// A controller is registered for the four passes, since the daemon queues no wake while none is
-	// (admit's wakeStalledArchitects), so a stall arm read by any of them could queue one.
 	registerProjectController(t, r.pool, mainPathProject)
 	for range 4 {
 		r.admitPass()

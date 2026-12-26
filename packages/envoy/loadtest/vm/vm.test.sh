@@ -1176,8 +1176,6 @@ pass "every path up hands a container is reachable by the reader that reads it: 
 
 }
 
-# The part the command line named. It is called plainly, outside any if, && or ||, so the set -e
-# above holds inside it as it holds at the top level.
 "part_${part//-/_}"
 
 printf 'PASS: packages/envoy/loadtest/vm/vm.test.sh\n'

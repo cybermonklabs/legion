@@ -1,18 +1,19 @@
 // Package embedqueue durably retries the model service's embedding calls for Dispatch's meaning
-// search, on whichever place (Bedrock or Azure AI Foundry) the deployment configures. A write's
-// AFTER INSERT/UPDATE trigger (0073-0077, and 0140's on a new version of an issue's spec) upserts a
-// pending row into embeddings with the latest text and a hash of it in the same transaction as the
-// write, and announces it on dispatch_embeddings (0151); this package's scan loop, woken by that
-// announcement, embeds whatever that enqueue left pending, with the same claim-then-retry shape as
-// the event outbox
-// (internal/dispatch/outbox): a write never fails because the embedder did, since the model
-// service is never called inside the enqueueing transaction. A text with nothing to embed
-// (nothingToEmbed) is settled with no vector and no model call instead. The coverage pass
-// (coverage.go) adds what no trigger saw - items written before the triggers existed or with them
-// off - and, once the configured embedder has answered, drops vectors another model or place
-// made, so the server keeps meaning search's coverage itself. Every server process runs both, but
-// only a process whose embedder has the one active identity (active.go) embeds or drops anything,
-// so two processes configured with different embedders do not undo each other's work.
+// search, on whichever place (Bedrock or Azure AI Foundry) the deployment configures. Two writers
+// upsert a pending row into embeddings with the latest text and a hash of it, and announce it on
+// WakeChannel: an issue's AFTER INSERT/UPDATE triggers, in the same transaction as the write
+// (issues_embeddings_enqueue on an insert or a title update, and
+// artifact_versions_issue_embeddings_enqueue on a new version of its spec, through
+// embeddings_enqueue), and the block-index tick's window arm, which writes the windows of each
+// document, comment, message and ask in a transaction of its own (refs.WriteDocumentWindows,
+// refs.WriteItemWindows, through embeddings_enqueue_window). This package's scan loop, woken by
+// that announcement, embeds whatever they left pending, with the same claim-then-retry shape as
+// the event outbox (internal/dispatch/outbox): a write never fails because the embedder did,
+// since the model service is never called inside the enqueueing transaction. A text with nothing
+// to embed (nothingToEmbed) is settled with no vector and no model call instead. The coverage pass
+// (coverage.go) adds the issues no trigger saw - issues written before the triggers existed or
+// with them off - and, once the configured embedder has answered, drops vectors another model or
+// place made, so the server keeps meaning search's coverage itself.
 package embedqueue
 
 import (
@@ -25,7 +26,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -33,9 +36,9 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// WakeChannel is the Postgres notification channel embeddings_enqueue announces on each time it
-// writes a row (migration 0151): the channel whose pglisten.Hub wake the server passes as
-// Deps.Wake.
+// WakeChannel is the Postgres notification channel embeddings_enqueue and
+// embeddings_enqueue_window announce on each time they write a row (both defined by migration
+// 20261109120000): the channel whose pglisten.Hub wake the server passes as Deps.Wake.
 const WakeChannel = "dispatch_embeddings"
 
 const (
@@ -68,13 +71,7 @@ const (
 type Deps struct {
 	Store    *store.Store
 	Embedder embed.Embedder
-	// Wake is signalled when a write may have left a row pending: in the server, the shared
-	// pglisten.Hub's wake on dispatch_embeddings, which embeddings_enqueue notifies each time it
-	// writes a row (0151) and which the hub also signals after every successful LISTEN, so a row
-	// written while the listener had no connection is scanned once it has one again. Run's scan
-	// loop does not wait for it to start: it scans at start whatever the listener's state. Nil
-	// leaves the loop with its start, its own due times and the coverage pass's rows.
-	Wake <-chan struct{}
+	Wake     <-chan struct{}
 	// Clock is the time the queue's own timers, waits and stamps run on: the scan loop's one
 	// timer and its gap (duty.WokenLoop.Clock), the floor a scan pass holds its due time to
 	// (scanPass), the pauses between batches and after a throttle (scan), the pace's limiter and its
@@ -714,7 +711,22 @@ func settledNothingToEmbed(identity string) string {
 // same text: a write landing after head picked the row waits for this statement, and its own
 // trigger makes the row pending again with the new text.
 func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled int, err error) {
-	rows, err := deps.Store.Pool.Query(ctx, `
+	scan := func(rows pgx.Rows) error {
+		for rows.Next() {
+			var row pendingRow
+			var wasSettled bool
+			if err := rows.Scan(&wasSettled, &row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures); err != nil {
+				return err
+			}
+			if wasSettled {
+				settled++
+				continue
+			}
+			pending = append(pending, row)
+		}
+		return rows.Err()
+	}
+	if err := boundOnPool(ctx, deps, scanStatementTimeout, scan, `
 		with head as (
 			select kind, id, `+nothingToEmbed("text_snapshot")+` as nothing from embeddings
 			where embedded_hash is distinct from content_hash
@@ -737,27 +749,22 @@ func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled 
 		select false, kind, id, text_snapshot, content_hash, attempt_count, confirmed_failures from claimed
 		union all
 		select true, kind, id, '', '', 0, 0 from settled
-	`, deps.Embedder.Limits().MaxBatchTexts, claimWindow, deps.Embedder.Identity())
-	if err != nil {
-		return nil, 0, fmt.Errorf("scan pending embeddings: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var row pendingRow
-		var wasSettled bool
-		if err := rows.Scan(&wasSettled, &row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures); err != nil {
-			return nil, 0, fmt.Errorf("scan pending embeddings: %w", err)
-		}
-		if wasSettled {
-			settled++
-			continue
-		}
-		pending = append(pending, row)
-	}
-	if err := rows.Err(); err != nil {
+	`, deps.Embedder.Limits().MaxBatchTexts, claimWindow, deps.Embedder.Identity()); err != nil {
 		return nil, 0, fmt.Errorf("scan pending embeddings: %w", err)
 	}
 	return pending, settled, nil
+}
+
+const (
+	scanStatementTimeout   = 140 * time.Second
+	commitStatementTimeout = 110 * time.Second
+)
+
+func boundOnPool(ctx context.Context, deps Deps, bound time.Duration, read func(pgx.Rows) error, sql string, args ...any) error {
+	batch := &pgx.Batch{}
+	batch.Queue(store.StatementTimeoutConfig(bound))
+	batch.Queue(sql, args...).Query(read)
+	return deps.Store.Pool.SendBatch(ctx, batch).Close()
 }
 
 // commitChunkRows is the most rows one commit statement writes. Each committed row of a
@@ -819,30 +826,28 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 	return succeeded, permanent, nil
 }
 
-// commitEmbeddingChunk writes one chunk of commitEmbeddings' rows in one implicit transaction and
-// answers how many the database recorded.
+// commitEmbeddingChunk writes one chunk of commitEmbeddings' rows in one implicit transaction, under
+// commitStatementTimeout (boundOnPool), and answers how many the database recorded.
 func commitEmbeddingChunk(ctx context.Context, deps Deps, kinds, ids, hashes, literals []string) (int, error) {
-	queryRows, err := deps.Store.Pool.Query(ctx, `
+	recorded := 0
+	read := func(rows pgx.Rows) error {
+		for rows.Next() {
+			var discard string
+			if err := rows.Scan(&discard); err != nil {
+				return err
+			}
+			recorded++
+		}
+		return rows.Err()
+	}
+	if err := boundOnPool(ctx, deps, commitStatementTimeout, read, `
 		update embeddings e
 		set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,
 		    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
 		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
 		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
 		returning e.kind
-	`, kinds, ids, hashes, literals, deps.Embedder.Identity())
-	if err != nil {
-		return 0, fmt.Errorf("commit embeddings: %w", err)
-	}
-	defer queryRows.Close()
-	recorded := 0
-	for queryRows.Next() {
-		var discard string
-		if err := queryRows.Scan(&discard); err != nil {
-			return 0, fmt.Errorf("commit embeddings: %w", err)
-		}
-		recorded++
-	}
-	if err := queryRows.Err(); err != nil {
+	`, kinds, ids, hashes, literals, deps.Embedder.Identity()); err != nil {
 		return 0, fmt.Errorf("commit embeddings: %w", err)
 	}
 	return recorded, nil

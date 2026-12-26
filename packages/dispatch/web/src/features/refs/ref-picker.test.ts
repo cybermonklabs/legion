@@ -23,7 +23,6 @@ function row(kind: RefPickerRow["kind"], label: string, reference: string): RefP
   return { detail: "", id: `${kind}-${label}`, kind, label, reference };
 }
 
-/** One result from each of the picker's immediate and searched sources. */
 const rows: RefPickerRow[] = [
   row("issue", "Fix the thing", "dispatch://CORE-1"),
   row("document", "goals.md", "dispatch://CORE/artifact/goals-md"),
@@ -88,7 +87,6 @@ test("a trigger opens only at a word boundary", () => {
     start: 4,
   });
 
-  // Mid-word: an email's `@`, an anchor's `#`, and a `[[` glued to a word open nothing.
   expect(readTrigger("alice@example.com")).toBeUndefined();
   expect(readTrigger("issue#5")).toBeUndefined();
   expect(readTrigger("note[[")).toBeUndefined();
@@ -97,7 +95,6 @@ test("a trigger opens only at a word boundary", () => {
 test("a space immediately after a trigger leaves a heading a heading", () => {
   expect(readTrigger("# ")).toBeUndefined();
   expect(readTrigger("# Heading")).toBeUndefined();
-  // The latest trigger still standing is the one that is open.
   expect(readTrigger("# Heading with @pl")).toEqual({
     chars: "@",
     door: "parties",
@@ -114,22 +111,14 @@ test("the trigger keeps spaces between words and stops at a new line", () => {
   expect(readTrigger("[[release\nnotes")).toBeUndefined();
 });
 
-// A mention's words start with `@` right after a `[`, which is a word boundary: the picker must
-// open neither over the mention it has just written nor where the caret moves into a written
-// link's words, since a pick there would write a link inside a link. In the mention's address
-// the `@` stands before the address begins, so it is no door there either.
 test("no trigger opens over a written link, though a mention's words start with one", () => {
   const mention = "[@Planner](dispatch://agent/planner-session)";
   expect(readTrigger("[@reviewer](dispatch://role/reviewer)")).toBeUndefined();
   expect(readTrigger(`see ${mention} and`)).toBeUndefined();
-  // The caret in the mention's words, at their end, and in its address.
   expect(readTrigger(mention, "[@Plan".length)).toBeUndefined();
   expect(readTrigger(mention, "[@Planner".length)).toBeUndefined();
   expect(readTrigger(mention, "[@Planner](dispatch://agent/plan".length)).toBeUndefined();
-  // Words that hold an escaped bracket, as `partyLink` writes a title holding one.
   expect(readTrigger("[@A\\[b\\]](dispatch://agent/a)", "[@A\\[b".length)).toBeUndefined();
-  // A `[` the reader typed is still a word boundary while no link closes after the caret, and a
-  // link later in the text does not close the words the reader is typing now.
   expect(readTrigger("[@reviewer")).toEqual({
     chars: "@",
     door: "parties",
@@ -146,8 +135,6 @@ test("no trigger opens over a written link, though a mention's words start with 
   });
 });
 
-// A reader writing a link's address reaches for a door to fill it: every door opens on a trigger
-// typed in the address, and says it stands there, so the pick writes the address alone.
 test("each door opens in a link's address on a trigger typed there, and says it stands there", () => {
   const start = "[the plan](".length;
   const opens = { inAddress: true, start };
@@ -164,7 +151,6 @@ test("each door opens in a link's address on a trigger typed there, and says it 
     door: "all",
     query: "go",
   });
-  // A closed address whose caret stands at its end, before the `)`: the pick writes it whole.
   const closed = "[the plan](#plan)";
   const atEnd = readTrigger(closed, "[the plan](#plan".length);
   expect(atEnd).toEqual({ ...opens, chars: "#", door: "issues", query: "plan" });
@@ -177,21 +163,13 @@ test("each door opens in a link's address on a trigger typed there, and says it 
   ).toBe("[the plan](dispatch://CORE-1)");
 });
 
-// A pick writes over the trigger through the caret and no further, so a door stands in an
-// address only where the caret ends it. Past the `)` that closes the address the caret is in no
-// address at all, and a pick there would write over the `)` and leave the link open
-// (`[the plan](dispatch://CORE-1`); before the rest of an address it would leave that rest
-// behind its own (`[the plan](dispatch://CORE-1an)`).
 test("no door opens in a link's address the caret has left, nor before the rest of one", () => {
   expect(readTrigger("[the plan](#plan)")).toBeUndefined();
   expect(readTrigger("see [the plan](#plan).")).toBeUndefined();
   expect(readTrigger("[the plan](@ana)")).toBeUndefined();
   expect(readTrigger("[the plan]([[goals)")).toBeUndefined();
-  // The caret in the middle of an address already closed, and of one still being written.
   expect(readTrigger("[the plan](#plan)", "[the plan](#pl".length)).toBeUndefined();
   expect(readTrigger("[the plan](#plan", "[the plan](#pl".length)).toBeUndefined();
-  // The caret in an open address still opens its door, and a trigger typed after a closed link
-  // is the prose's own.
   expect(readTrigger("[the plan](#pl")).toEqual({
     chars: "#",
     door: "issues",
@@ -222,8 +200,6 @@ test("the browser-side filter matches a row's words, its detail and its address"
 
 test("a party pick inserts its mention and every other pick the bare address", () => {
   const prose = { inAddress: false };
-  // A mention's words are `@` and the name: a reader reads it as `@` and the party's current
-  // name, so a session renamed since still reads as it is called now (R4).
   expect(insertionText(row("agent", "Planner", "dispatch://agent/planner-session"), prose)).toBe(
     "[@Planner](dispatch://agent/planner-session)"
   );
@@ -233,7 +209,6 @@ test("a party pick inserts its mention and every other pick the bare address", (
   expect(
     insertionText(row("person", "alice@example.com", "dispatch://person/alice@example.com"), prose)
   ).toBe("[@alice@example.com](dispatch://person/alice@example.com)");
-  // A name holding a bracket cannot break out of the link's words.
   expect(insertionText(row("agent", "Planner [2]", "dispatch://agent/two"), prose)).toBe(
     "[@Planner \\[2\\]](dispatch://agent/two)"
   );
@@ -249,30 +224,18 @@ test("a party pick inserts its mention and every other pick the bare address", (
   ).toBe("dispatch://CORE-1/spec#b-one");
 });
 
-/** The engine the page parses with, which the tests load once. */
 function engine() {
   const loaded = loadedEngine();
   if (loaded === undefined) throw new Error("the Markdown engine did not load");
   return loaded;
 }
 
-/** What a draft's chip reads the first reference of `body` as, with the words it reads, as the
- *  chips ask it (`draftReading`). */
 function chip(body: string) {
   const [found] = readTextReferences(body).references;
   if (found?.route === undefined) throw new Error(`${body} holds no reference`);
   return draftReading(engine(), body, { ...found, route: found.route });
 }
 
-// A name may hold a character Markdown reads as formatting - a session titled `fix *the* cache`.
-// Written as it is, the formatting covers a part of the link's words, which makes them their
-// author's words rather than a mention, and they never read as the party's current name again
-// (`@legion/contracts`'s `isMentionWords`). So every writer of a mention writes the name as
-// literal words: the pick in a box and in the live composer (`insertionText`), and the seed a
-// channel owes its party and a kept draft's rewrite (`partyMention`). Every reader takes the
-// words through the parse, the chips among them, so they read as the name and the link as the
-// mention. A host that writes marks takes the name's own characters, which its document escapes
-// as it stores them.
 test("a party's name holding Markdown's markup is written as literal words, which read as a mention", () => {
   const agent = "dispatch://agent/planner-session";
   const picked = row("agent", "fix *the* cache", agent);
@@ -302,9 +265,6 @@ test("a party's name holding Markdown's markup is written as literal words, whic
   });
 });
 
-// A `<` and an `&` open inline HTML and a character reference: a session titled
-// `Fix <Suspense> fallback` written as it is reads `<Suspense>` as a tag, which holds none of the
-// words, and a name holding `&amp;` reads back as `&`. Escaped, each reads as the character it is.
 test("a party's name holding an angle bracket or an ampersand reads back as written", () => {
   const agent = "dispatch://agent/s1";
   expect(
@@ -316,14 +276,11 @@ test("a party's name holding an angle bracket or an ampersand reads back as writ
     `[@Fix \\<Suspense> fallback](${agent})`
   );
   expect(partyLink("Tom &amp; Jerry", agent)).toBe(`[@Tom \\&amp; Jerry](${agent})`);
-  // The seed a channel owes its party and a kept draft's rewrite write the same link.
   expect(partyMention("session:s1", "Fix <Suspense> fallback")).toBe(
     partyLink("Fix <Suspense> fallback", agent)
   );
 });
 
-// In a link's address the link around the pick already has its words: a party is its bare
-// address there, as every other kind is, and a mention would be a link inside a link.
 test("a pick in a link's address inserts the bare address, a party's too, and no link", () => {
   const text = "[the plan](@";
   const trigger = readTrigger(text);
@@ -392,9 +349,6 @@ test("an insertion replaces the trigger through the caret and keeps the text aft
   });
 });
 
-// A host that writes marks rather than Markdown takes the mention apart (the document body's
-// `DocumentRefPicker`): the words it shows and the address it names, which is the same mention
-// `text` writes as Markdown.
 test("a party's insertion carries its words and its address, and no other pick does", () => {
   const text = "ask @pl";
   const trigger = readTrigger(text);

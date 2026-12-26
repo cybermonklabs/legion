@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/proxy_trust_key_test.go
-//
-// The key a grant's directory name is keyed with (proxyTrustDirKey): no name, trust variable or
-// printed line holds the digits a plain hash of the trust gives, so none lets a reader test a guess
-// of a password the inherited wgetrc holds; runs read back the key their root holds, so runs of one
-// trust share one directory; and a key file this CLI did not write is refused, not used.
 package main
 
 import (
@@ -12,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -22,23 +17,12 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// unkeyedTrustDigest is the hex digits a plain SHA-256 of the trust would give the directory name:
-// what proxyTrustDirName hashes (writeProxyTrustDirInput: the bundle the command's clients read
-// and the inherited wgetrc lines), but with no key. All of it but the wgetrc lines is public or
-// printed beside the name, so a name holding these digits would let a reader test guesses of a
-// password in those lines.
 func unkeyedTrustDigest(environ []string, caPEM string) string {
 	h := sha256.New()
-	writeProxyTrustDirInput(h, trustBundle(environ, caPEM), commandWgetrcLines(environ))
+	writeProxyTrustDirInput(h, trustBundle(environ, caPEM), commandWgetrcLines(environ), nil, nil)
 	return hex.EncodeToString(h.Sum(nil))[:proxyTrustDirHashLen]
 }
 
-// TestProxyTrustDirNameLetsNoPrintedNameTestAPasswordGuess: the directory's name leaves the root,
-// in every trust variable the command gets and in a refusal that names the directory, while the
-// inherited wgetrc it is named for can hold http_password and the rest of what it is named for is
-// public. So the name is keyed: neither it, the command's variables nor what the run prints holds
-// the digits a plain hash of the same trust gives. The wgetrc lines are checked to hold the
-// planted password first, so the plain hash is one a guess of that password would reproduce.
 func TestProxyTrustDirNameLetsNoPrintedNameTestAPasswordGuess(t *testing.T) {
 	t.Parallel()
 	wgetrc, secrets := inheritedWgetrc(t)
@@ -72,13 +56,6 @@ func TestProxyTrustDirNameLetsNoPrintedNameTestAPasswordGuess(t *testing.T) {
 	}
 }
 
-// TestProxyTrustDirNameTellsTheBundleFromTheWgetrc: the name is of two inputs, the bundle and the
-// wgetrc lines, and a trust file a command names can hold any byte, a zero among them. So the
-// bundle's length is part of what is hashed: a bundle that runs on into what is another command's
-// wgetrc is other trust, and gets another name. One pair of rows splits the same bytes at another
-// point, which no framing at all tells apart; the other puts a zero byte where a separator would
-// go, which a zero byte between the two inputs does not tell apart. The control: the same pair
-// takes the same name.
 func TestProxyTrustDirNameTellsTheBundleFromTheWgetrc(t *testing.T) {
 	t.Parallel()
 	key := bytes.Repeat([]byte{0x5a}, proxyTrustKeyLen)
@@ -86,21 +63,34 @@ func TestProxyTrustDirNameTellsTheBundleFromTheWgetrc(t *testing.T) {
 		{{"ab", "c"}, {"a", "bc"}},
 		{{"a", "b\x00c"}, {"a\x00b", "c"}},
 	} {
-		first := proxyTrustDirName(key, "grant-one", []byte(pair[0][0]), []byte(pair[0][1]))
-		if other := proxyTrustDirName(key, "grant-one", []byte(pair[1][0]), []byte(pair[1][1])); other == first {
+		first := proxyTrustDirName(key, "grant-one", []byte(pair[0][0]), []byte(pair[0][1]), nil, nil)
+		if other := proxyTrustDirName(key, "grant-one", []byte(pair[1][0]), []byte(pair[1][1]), nil, nil); other == first {
 			t.Errorf("the bundle %q with the wgetrc %q and the bundle %q with the wgetrc %q both take %s", pair[0][0], pair[0][1], pair[1][0], pair[1][1], first)
 		}
-		if again := proxyTrustDirName(key, "grant-one", []byte(pair[0][0]), []byte(pair[0][1])); again != first {
+		if again := proxyTrustDirName(key, "grant-one", []byte(pair[0][0]), []byte(pair[0][1]), nil, nil); again != first {
 			t.Errorf("the same trust took %s and then %s", first, again)
+		}
+	}
+	type files struct {
+		wgetrc             string
+		curlrc, proxyRoots []byte
+	}
+	for _, pair := range [][2]files{
+		{{"a", nil, nil}, {"a", []byte{}, []byte{}}},
+		{{"ab", nil, nil}, {"a", []byte("b"), []byte{}}},
+		{{"a\x01b", nil, nil}, {"a", []byte("b"), []byte{}}},
+		{{"a", []byte("b"), []byte("root one")}, {"a", []byte("b"), []byte("root two")}},
+		{{"a", []byte("bc"), []byte("d")}, {"a", []byte("b"), []byte("cd")}},
+	} {
+		first := proxyTrustDirName(key, "grant-one", []byte("a bundle"), []byte(pair[0].wgetrc), pair[0].curlrc, pair[0].proxyRoots)
+		if other := proxyTrustDirName(key, "grant-one", []byte("a bundle"), []byte(pair[1].wgetrc), pair[1].curlrc, pair[1].proxyRoots); other == first {
+			t.Errorf("the wgetrc %q, curlrc %q and roots %q and the wgetrc %q, curlrc %q and roots %q both take %s",
+				pair[0].wgetrc, pair[0].curlrc, pair[0].proxyRoots, pair[1].wgetrc, pair[1].curlrc, pair[1].proxyRoots, first)
 		}
 	}
 }
 
 // If this test fails because it is brittle, delete it.
-// TestProxyTrustDirKeyIsTheKeyItsRootHolds: a run reads the key its root holds, each run in a
-// process of its own, so two runs of one trust share one directory and the key stays as it was. A
-// root with no key gets one this user alone can read, which names the same trust otherwise than
-// another root's key does: the name follows the key, not the trust alone.
 func TestProxyTrustDirKeyIsTheKeyItsRootHolds(t *testing.T) {
 	t.Parallel()
 	release := testRelease("AIRLOCK_ME", nil, nil)
@@ -124,9 +114,28 @@ func TestProxyTrustDirKeyIsTheKeyItsRootHolds(t *testing.T) {
 	}
 
 	first := run(t, environ)
-	want := proxyTrustDirName(planted, "grant-one", trustBundle(environ, release.CACertificate), commandWgetrcLines(environ))
+	want := proxyTrustDirName(planted, "grant-one", trustBundle(environ, release.CACertificate), commandWgetrcLines(environ), nil, nil)
 	if got := filepath.Base(filepath.Dir(first.bundle)); got != want {
 		t.Errorf("the directory is %s, want %s, the name the root's key gives this trust", got, want)
+	}
+	direct, err := prepareProxyTrustForCommand(environ, releasedEnv{tlsProxy: "airlock.example:8443"}, release, "grant-one", nil, io.Discard)
+	if err != nil {
+		t.Fatalf("prepareProxyTrustForCommand: %v", err)
+	}
+	written := func(path string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read what the run wrote: %v", err)
+		}
+		return data
+	}
+	wgetrcLines := bytes.TrimSuffix(written(direct.wgetrc), []byte("ca_certificate = "+direct.bundle+"\n"))
+	curlrcForm := bytes.ReplaceAll(written(direct.curlrc), []byte(`"`+direct.proxyRoots+`"`), []byte(`""`))
+	curlrcForm = bytes.ReplaceAll(curlrcForm, []byte(`"`+direct.proxyCAPath+`"`), []byte(`""`))
+	wantDirect := proxyTrustDirName(planted, "grant-one", written(direct.bundle), wgetrcLines, curlrcForm, written(direct.proxyRoots))
+	if got := filepath.Base(filepath.Dir(direct.bundle)); got != wantDirect {
+		t.Errorf("the TLS port's directory is %s, want %s, the name the root's key gives the files the run wrote there", got, wantDirect)
 	}
 	if second := run(t, environ); filepath.Dir(second.bundle) != filepath.Dir(first.bundle) {
 		t.Errorf("a second run of the same trust got %s, want the first run's directory %s", filepath.Dir(second.bundle), filepath.Dir(first.bundle))
@@ -154,11 +163,6 @@ func TestProxyTrustDirKeyIsTheKeyItsRootHolds(t *testing.T) {
 	}
 }
 
-// TestProxyTrustDirKeyRefusesAKeyItDidNotWrite: a key file this CLI did not write - one its group or
-// others can read, one of another length, a directory, or a symbolic link - is refused with its
-// path, and nothing is built on it: no grant directory is made and the file stays as it is. The
-// rule is checkAirlockRoot's, so the controls, a 32-byte file of mode 0600 and one of mode 0400,
-// are used.
 func TestProxyTrustDirKeyRefusesAKeyItDidNotWrite(t *testing.T) {
 	t.Parallel()
 	good := bytes.Repeat([]byte{0x5a}, proxyTrustKeyLen)
@@ -220,8 +224,6 @@ func TestProxyTrustDirKeyRefusesAKeyItDidNotWrite(t *testing.T) {
 	}
 }
 
-// writeKey plants data at a test's key path with mode perm, which os.WriteFile's umask would not
-// widen but could narrow, so the mode is set after the write.
 func writeKey(data []byte, perm os.FileMode) func(t *testing.T, path string) {
 	return func(t *testing.T, path string) {
 		t.Helper()
@@ -326,10 +328,6 @@ func TestProxyTrustDirKeyNamesTheReasonWhereTheRootTakesNoHardLink(t *testing.T)
 }
 
 // If this test fails because it is brittle, delete it.
-// TestTidyAirlockDirsSweepsAKeyLeftOverByAKilledRun: a run killed between writing its temporary
-// key and linking it leaves that file in the root. The tidy removes one that has stood longer than
-// a build can take, as it does a build directory, and leaves a young one, which may be a run in
-// flight, the key itself, and a file it does not recognize.
 func TestTidyAirlockDirsSweepsAKeyLeftOverByAKilledRun(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

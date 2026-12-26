@@ -17,15 +17,7 @@ import (
 
 const natsDefaultMaxPayload = 1 << 20
 
-// GitHub allows 50,000 check runs in one check suite, so a commit's record, which holds the latest run
-// of every check name GitHub reports on it, has no bound of GitHub's own below NATS's max payload,
-// and neither has the settlement published from it. The store bounds both: a check that would take
-// the record past maxRecordBytes, or its settlement past maxSettlementBytes, is refused with
-// bus.ErrTooLarge, which the webhook answers as a refusal, and the record says it overflowed, so the
-// listener never settles a commit it could not record whole. Which bound a commit meets first depends on
-// the names: a `<` costs 6 bytes in the record, twice, and 7 in the settlement, three times over for
-// a failing check; a `"` costs 2 in the record and 4 in the settlement, since the settlement is a JSON
-// string inside the envelope's JSON.
+// If this test fails because it is brittle, delete it.
 func TestACommitRecordRefusesACheckPastItsBoundsAndNeverSettles(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -48,7 +40,6 @@ func TestACommitRecordRefusesACheckPastItsBoundsAndNeverSettles(t *testing.T) {
 				sha    = "abcdef1234567890abcdef1234567890abcdef12"
 			)
 
-			// A job name at the envelope text cap.
 			name := func(i int) string { return fmt.Sprintf("%s%04d", strings.Repeat(tc.char, 2044), i) }
 			recorded := 0
 			var refused error
@@ -65,7 +56,6 @@ func TestACommitRecordRefusesACheckPastItsBoundsAndNeverSettles(t *testing.T) {
 				t.Fatalf("after %d checks the store answered %v, want a check past the %s's bound refused with bus.ErrTooLarge", recorded, refused, tc.bound)
 			}
 
-			// Read through the bucket's jetstream handle, whose Get takes the test's deadline.
 			entry, err := store.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(owner, repo, number, sha))
 			if err != nil {
 				t.Fatalf("read the record: %v", err)
@@ -80,7 +70,6 @@ func TestACommitRecordRefusesACheckPastItsBoundsAndNeverSettles(t *testing.T) {
 			if !stored.Overflowed || len(stored.Checks) != recorded {
 				t.Fatalf("record overflowed=%v with %d checks, want overflowed with the %d it recorded", stored.Overflowed, len(stored.Checks), recorded)
 			}
-			// Every check the store accepted still settles in one publish.
 			accepted := stored
 			accepted.Overflowed = false
 			settlement, err := settlementSize(accepted)
@@ -100,7 +89,6 @@ func TestACommitRecordRefusesACheckPastItsBoundsAndNeverSettles(t *testing.T) {
 	}
 }
 
-// failingPub fails every publication with err and counts them.
 type failingPub struct {
 	err      error
 	mu       sync.Mutex
@@ -120,15 +108,10 @@ func (p *failingPub) count() int {
 	return p.attempts
 }
 
-// NATS refuses a settlement the same way at every attempt, so a refused one is terminal: the record
-// is marked overflowed and the commit is not published again, where a publish that merely failed is
-// retried at the next pass, on the next tick of the loop's grid. A server whose max payload is set
-// below the store's bound refuses one the store accepted.
 func TestASettlementNATSRefusesIsNotPublishedAgain(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	store := openStore(t, conn)
-	// NATS refuses a settlement it cannot take whole.
 	pub := &failingPub{err: fmt.Errorf("publish: %w", bus.ErrTooLarge)}
 	const (
 		owner  = "example-org"

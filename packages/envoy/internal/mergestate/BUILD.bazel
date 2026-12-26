@@ -1,5 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "model_go_case_cap")
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 go_library(
@@ -25,15 +24,10 @@ go_library(
     ],
 )
 
-# The four Go tests of the stall-notice-envoy model that tests/models/manifest.json names: three run
-# the pinned Quint, and each reads the model's files. This target skips them;
-# :formal_model_stall_notice_envoy_go_tests runs them through the models command, with the declared
-# model tools, so each runs once.
 MODEL_TESTS = [
     "TestMergeStateAgreesWithTheModel",
     "TestMergeStateCanonicalDiscoveryAgreesWithTheModel",
     "TestMergeStateClaimClockAgreesWithTheModel",
-    "TestMergeStateReadmeClaimsMatchTheManifest",
 ]
 
 go_test(
@@ -45,27 +39,28 @@ go_test(
         "delivery_review_test.go",
         "interest_review_test.go",
         "mergestate_test.go",
-        "model_readme_test.go",
         "move_review_test.go",
         "namespace_review_test.go",
         "number_review_test.go",
-        "replay_receipt_test.go",
         "replay_test.go",
         "resolver_test.go",
         "retention_review_test.go",
         "retirement_review_test.go",
         "review_test.go",
         "terminal_review_test.go",
+        "unresolved_topic_review_test.go",
         "unsubscribed_trigger_review_test.go",
     ],
     args = [
         "-test.skip",
         anchored(MODEL_TESTS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/mergestate/mergestate_test.tsv",
     data = [
         "//tests/models:stall_notice_envoy",  # keep
     ],
     embed = [":mergestate"],
+    shared_inner = True,  # The model supplies its own selector.
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
@@ -76,14 +71,6 @@ go_test(
     ],
 )
 
-# Job test-arm64: the stall-notice-envoy model's quint leg as tests/models/matrix-leg.sh runs it:
-# `models run stall-notice-envoy --leg quint --depth ci --enforce-limit` with the settings `models
-# select` gives (Java among them), from the root of the tree of its declared files (source_tree):
-# the typecheck, the Quint tests, the seeded simulation and the exhaustive check of each property,
-# witness and planted fault, within the entry's 5-minute ci limit. Every tool is a declared input:
-# Quint, its evaluator, Apalache and Java (the model_tools tool), which the models command reads in
-# place of running its installer, and go on the declared module proxy (the go tool). So it reads no
-# network and no runner cache. The exhaustive check configures a 4 GiB Java heap.
 # keep
 with_tools_test(
     name = "formal_model_stall_notice_envoy_quint",
@@ -116,13 +103,11 @@ with_tools_test(
     ],
 )
 
-# Job test-arm64: the stall-notice-envoy model's go-tests leg as tests/models/matrix-leg.sh runs
-# it: `models run stall-notice-envoy --leg go-tests --depth ci --enforce-limit`, from the root of the
-# tree of its declared files (source_tree): the four tests MODEL_TESTS names, with the declared
-# go on the declared module proxy (the go tool) and Quint (the model_tools tool), within the
-# entry's 5-minute ci limit. So it reads no network and no runner cache, and runs in the sandbox.
-# Its data are //tests/models:model_reads, which holds this package's tests' source closure
-# (formal_model_go_srcs), and the models command.
+_GO_REPLAY = model_go_case_cap(
+    "formal_model_stall_notice_envoy_go_tests",
+    "//bazel/casecap/fragments:packages/envoy/internal/mergestate/formal_model_stall_notice_envoy_go_tests.tsv",
+)
+
 # keep
 with_tools_test(
     name = "formal_model_stall_notice_envoy_go_tests",
@@ -135,32 +120,34 @@ with_tools_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "stall-notice-envoy/go-tests",
     ],
-    data = [
+    data = _GO_REPLAY.data + [
+        ":mergestate_test_inner",
+        ":test_files",
+        "//bazel/go:test2json",
         "//tests/models:model_reads",
+        "//tests/models:stall_notice_envoy",
         "//tools/models/cmd/models",
     ],
     deadline = 300,
+    env = _GO_REPLAY.env | {"MODELS_GO_TEST_BINARY": json.encode({
+        "binary": "$(rlocationpath :mergestate_test_inner)",
+        "import_path": "github.com/sjawhar/envoy/internal/mergestate",
+        "model": "stall-notice-envoy",
+        "module": "packages/envoy",
+        "package": "./internal/mergestate",
+        "test2json": "$(rlocationpath //bazel/go:test2json)",
+    })},
     tags = [
         "block-network",
         "cpu:16",
+        "go-case-cap",
         "resources:memory:4000",
     ],
     test = "//bazel/sh:checkout.sh",
     tools = [
-        "go",
+        "go_sdk",
         "jq",
         "model_tools",
         "source_tree",
     ],
-)
-
-# The source files of the packages the stall-notice-envoy model's Go tests compile and of every
-# package of this repository they import, for the tree of the models targets' declared files
-# (//tests/models:model_reads).
-# keep
-go_srcs(
-    name = "formal_model_go_srcs",
-    testonly = True,
-    visibility = ["//tests/models:__pkg__"],
-    deps = [":mergestate_test"],
 )

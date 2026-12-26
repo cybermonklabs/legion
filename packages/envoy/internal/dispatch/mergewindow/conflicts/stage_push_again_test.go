@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// A staging ref moves only at its first push, also when the bot sends that push again after an
-// answer it lost. The worker pushes with an empty lease, which creates the ref and never moves one
-// that exists, and where git answers the push as failed it reads the ref and takes one that holds
-// the commit as pushed. The origin's update hook writes a line for each ref move. Cases, in order:
-// git pushes and then exits 1, as a push whose answer was lost does; the same push again; and a push
-// to the same ref of a staging built on the pushed one, which a push without the lease would
-// fast-forward and the lease refuses. Negative controls: answering every failed push as failed makes
-// the first case an error; a push with no lease, or with --force, moves the ref in the last case.
 func TestAStagingRefMovesOnlyAtItsFirstPush(t *testing.T) {
 	// Not parallel: t.Setenv puts the git wrapper first on PATH.
 	o := mergewindowtest.NewOrigin(t)
@@ -41,7 +33,6 @@ func TestAStagingRefMovesOnlyAtItsFirstPush(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
-	// A push made while lose exists exits 1 once git has pushed, and writes a line to lost.
 	script := fmt.Sprintf("#!/bin/sh\n%s \"$@\" || exit\nfor arg do\n if [ \"$arg\" = push ] && [ -e %s ]; then\n  echo lost >> %s\n  exit 1\n fi\ndone\n", shellword.Word(realGit), shellword.Word(lose), shellword.Word(lost))
 	if err := testexec.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)

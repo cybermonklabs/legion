@@ -20,16 +20,11 @@ function withClipboard(
   });
 }
 
-/** A command `document.execCommand` was given, and whether `copyText`'s fallback box held the
- *  focus as it was. */
 interface FallbackCommand {
   boxFocused: boolean;
   command: string;
 }
 
-/** Runs `run` with `copyText`'s fallback as a browser runs it: the temporary text box's `select()`
- *  takes the focus, and `document.execCommand` copies. Each command it is given is recorded in
- *  `commands`. */
 async function withCopyFallback(
   run: (commands: FallbackCommand[]) => Promise<void>
 ): Promise<void> {
@@ -43,7 +38,6 @@ async function withCopyFallback(
       return true;
     },
   });
-  // A browser's `select()` focuses the text box; happy-dom's only selects its text.
   const select = spyOn(HTMLTextAreaElement.prototype, "select").mockImplementation(function (
     this: HTMLTextAreaElement
   ) {
@@ -60,7 +54,6 @@ async function withCopyFallback(
   }
 }
 
-/** The copy button inside `NoTooltips`, with another control after it while `elsewhere` holds. */
 function copyBeside(elsewhere: boolean): ReactNode {
   return (
     <NoTooltips>
@@ -71,8 +64,6 @@ function copyBeside(elsewhere: boolean): ReactNode {
 }
 
 test("CopyButton writes its value, confirms briefly, and returns to idle", async () => {
-  // The confirmation clears itself on the product's own 1.5 s timer (`CopyButton.tsx`), which the
-  // wait below crosses on the fake clock rather than in real time.
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const writeText = spyOn({ writeText: async () => undefined }, "writeText");
@@ -118,7 +109,6 @@ test("CopyButton reports a failure when neither clipboard path can copy", async 
         view.unmount();
       }
 
-      // A labelled or icon-only button does not show the value, so the hint prints it.
       const labelled = render(
         <CopyButton value="planner-session" what="session ID">
           ID
@@ -143,42 +133,6 @@ test("CopyButton reports a failure when neither clipboard path can copy", async 
   }
 });
 
-// Inside `NoTooltips` a copy gives a focus on the body back only where `copyText`'s fallback box
-// took it, and only where the reader did not move on first. Here the clipboard answers, so no box
-// ever runs: the reader moves to another control while the write is out, and a live update takes
-// that control away, which drops the focus to the body. The copy landing leaves it there, and the
-// copy button takes no focus.
-test("inside NoTooltips a copy that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
-  const user = userEvent.setup();
-  const written = Promise.withResolvers<void>();
-  const writeText = spyOn({ writeText: () => written.promise }, "writeText");
-  await withClipboard({ writeText }, async () => {
-    const view = render(copyBeside(true));
-    try {
-      const button = view.getByRole("button", { name: "Copy issue key LEGION-2" });
-      button.focus();
-      await user.keyboard("{Enter}");
-      await waitFor(() => expect(writeText).toHaveBeenCalledWith("LEGION-2"));
-      expect(button).toHaveAttribute("aria-disabled", "true");
-
-      view.getByRole("button", { name: "Elsewhere" }).focus();
-      view.rerender(copyBeside(false));
-      expect(view.queryByRole("button", { name: "Elsewhere" })).not.toBeInTheDocument();
-      expect(document.activeElement).toBe(document.body);
-
-      await act(async () => written.resolve());
-      expect(await view.findByText("Copied", { exact: true })).toBeTruthy();
-      expect(document.activeElement).toBe(document.body);
-    } finally {
-      view.unmount();
-    }
-  });
-});
-
-// The row above, with focus moved by script without a reader act and a clipboard that refuses the
-// write once the live update has taken the control away. `copyText` copies through its fallback:
-// the box takes the focus from the body, where the live update left it, and leaves the page.
-// The copy gives the focus to no control: it stays on the body, and the copy button takes none.
 test("inside NoTooltips a copy whose clipboard refuses after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const user = userEvent.setup();
   const refused = Promise.withResolvers<void>();
@@ -209,14 +163,6 @@ test("inside NoTooltips a copy whose clipboard refuses after a live update took 
   });
 });
 
-// The reader's own copy gives its focus back even where the fallback box takes it from the body.
-// Safari focuses no button a pointer press lands on: its press focuses the first element above the
-// button that takes a focus, and leaves the focus on the body where there is none, as here. Where
-// the clipboard then refuses, the box takes the focus from the body and leaves the page. No
-// element took the focus between the press and the box, so the loss is the copy's own, and the
-// focus goes back to the copy button. The press here is a click whose `mousedown` default, the
-// move of the focus to the button, is prevented, and the row checks that the focus was on the
-// body as the click landed.
 test("inside NoTooltips a pointer press of copy, as Safari makes it, whose clipboard refuses gives the focus back to the copy button", async () => {
   const user = userEvent.setup();
   const refused = Promise.withResolvers<void>();
@@ -250,13 +196,6 @@ test("inside NoTooltips a pointer press of copy, as Safari makes it, whose clipb
   });
 });
 
-// Where an element above the copy button takes a focus, as the page's main element does on every
-// page, Safari's pointer press of the button focuses that element. Where the clipboard then
-// refuses, the box takes the focus from that element, which holds the button, and gives it back
-// to that element as the box leaves the page. The press put the focus there, so the move is the
-// copy's own, and the focus goes on to the copy button, not staying on the element. The press
-// here is a click whose `mousedown` default, the move of the focus to the button, is prevented,
-// and whose `mousedown` focuses the element above it, as WebKit's walk does.
 test("inside NoTooltips a pointer press of copy, as Safari makes it where an element above takes the focus, whose clipboard refuses gives the focus back to the copy button", async () => {
   const user = userEvent.setup();
   const refused = Promise.withResolvers<void>();
@@ -303,11 +242,6 @@ test("inside NoTooltips a pointer press of copy, as Safari makes it where an ele
   });
 });
 
-// A press elsewhere is the reader moving on too, though it sends no focus: a click on plain text
-// drops the focus to the body with no `focusin`. The reader presses the copy button with Enter
-// and, while the write is out, clicks on plain text beside it. That act ends the copy, so a
-// clipboard refusal runs no fallback box and reports failure. The focus stays on the body
-// where the click left it.
 test("inside NoTooltips a copy whose clipboard refuses after the reader clicked on plain text leaves the focus on the body", async () => {
   const user = userEvent.setup();
   const refused = Promise.withResolvers<void>();

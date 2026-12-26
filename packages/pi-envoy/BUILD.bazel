@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 _SRCS = glob(
     [
@@ -54,6 +55,7 @@ _OMP_NATS = [
     "extensions/card-answer-lists-omp.test.ts",
     "extensions/card-delivery-omp.test.ts",
     "extensions/card-subagent-replies-omp.test.ts",
+    "extensions/live-stop-long-session-omp.test.ts",
     "extensions/live-stop-omp.test.ts",
     "extensions/session-surface-context-omp.test.ts",
     "extensions/session-surface-omp.test.ts",
@@ -61,9 +63,32 @@ _OMP_NATS = [
 ]
 
 _OMP_PARTS = {
-    "extensions/session-surface-context-omp.test.ts": ("turn", "a (turn publishes its frame as it starts|replay after the turn carries)"),
-    "extensions/session-surface-omp.test.ts": ("fresh_sessions", "a (switch to a model with no context window |Send reading .GIT_DIR. )"),
+    "extensions/card-answer-lists-omp.test.ts": {
+        "steering": "a person.s Send waits behind an earlier steer",
+        "resume": "after resume a direct Send opens a typed turn",
+        "commands": "a (held `[!/]`|silent `/`) Send",
+        "compatibility": "a host without typed input takes a person.s Send",
+    },
+    "extensions/card-delivery-omp.test.ts": {
+        "subagent": "a task subagent",
+        "interrupts": "an RPC abort",
+        "lifecycle": "a (card that (arrives while the session starts|lands during a run)|card sent while a prompt is set up)",
+    },
+    "extensions/session-surface-context-omp.test.ts": {
+        "turn": "a (turn publishes its frame as it starts|replay after the turn carries)",
+    },
+    "extensions/session-surface-omp.test.ts": {
+        "fresh_sessions": "a (switch to a model with no context window |Send reading .GIT_DIR. )",
+        "home_profile": "a Send of `!pwd -P`",
+        "shell_limits": "a (Send of `!sleep 600`|second `!` sent while one runs|`!sleep` holds none)",
+        "replay": "(the brief a role message brings|after omp (restarts|moves off the session))",
+    },
+    "extensions/stale-asks-lifecycle-omp.test.ts": {
+        "resume": "[(]a[)] ",
+    },
 }
+
+_LONG_SESSION_TEST = "extensions/live-stop-long-session-omp.test.ts"
 
 bun_test(
     name = "bun_test",
@@ -140,24 +165,24 @@ bun_test(
     tags = [
         "cpu:2",
         "x86_64",
-    ],
+    ] + (["resources:memory:1300"] if src == _LONG_SESSION_TEST else []),
     tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []),
 ) for src in _OMP for part, rows in ([
     (
-        "_" + _OMP_PARTS[src][0],
+        "_" + name,
         [
             "-t",
-            "'^%s'" % _OMP_PARTS[src][1],
+            "'^%s'" % pattern,
         ],
-    ),
-    (
-        "",
-        [
-            "-t",
-            "'^(?!%s)'" % _OMP_PARTS[src][1],
-        ],
-    ),
-] if src in _OMP_PARTS else [("", [])])]
+    )
+    for name, pattern in _OMP_PARTS[src].items()
+] + [(
+    "",
+    [
+        "-t",
+        "'^(?!%s)'" % "|".join(_OMP_PARTS[src].values()),
+    ],
+)] if src in _OMP_PARTS else [("", [])])]
 
 bun_test(
     name = "bun_test_pack",
@@ -166,14 +191,22 @@ bun_test(
     bun_args = _TIMEOUT,
     data = _TEST_DATA + _PACKS + ["//scripts/e2e/lib:pack-plugin.sh"],
     script = None,
+    tools = ["tar"],
 )
 
 bun_script_test(
     name = "typecheck",
     size = "small",
-    data = _TEST_DATA + glob(["**/*.test.ts"]) + [
-        "//packages/contracts:api_documents",
+    command = [
+        "bun",
+        "x",
+        "--no-install",
+        "tsgo",
+        "--noEmit",
     ],
+    data = _TEST_DATA + glob(["**/*.test.ts"]),
+    overlay = API_GENERATED,
+    tools = ["node"],
 )
 
 bun_script_test(
@@ -184,6 +217,7 @@ bun_script_test(
         "scripts/pack-check.sh",
     ],
     data = _PACK_DATA + _PACKS,
+    tools = ["tar"],
 )
 
 _STACK_DATA = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"]
@@ -202,6 +236,7 @@ bun_test(
         "-t",
         "'NATS path freezes'",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/pi-envoy/bun_test_stall.tsv",
     data = _STACK_DATA,
     env = _STACK_ENV,
     overlay = API_GENERATED,
@@ -275,6 +310,15 @@ filegroup(
 )
 
 filegroup(
+    name = "dispatch_broker_proof",
+    srcs = [
+        "package.json",
+        "src/dispatch-session.ts",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
     name = "reads_scripts_e2e_lib_shell",
     srcs = ["scripts/role-takeover/clients.sh"],
     visibility = ["//scripts/e2e/lib:__pkg__"],
@@ -323,10 +367,12 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 all_files()
+
+workspace_sources(name = "tree")
 
 exports_files(
     ["ARCHITECTURE.md"],

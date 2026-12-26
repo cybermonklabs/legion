@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// TestTheHelperDropsEveryTrailingSlashOfTheBrokerURL: loadConfig reads AGENT_SECRETS_URL the way
-// the clients do, so the proof the helper signs names the path the broker serves.
 func TestTheHelperDropsEveryTrailingSlashOfTheBrokerURL(t *testing.T) {
 	const want = "https://secrets.internal.example"
 	for _, given := range []string{
@@ -33,8 +31,6 @@ func TestTheHelperDropsEveryTrailingSlashOfTheBrokerURL(t *testing.T) {
 	}
 }
 
-// TestInstallWritesTheBrokerURLWithNoTrailingSlash: the unit is where that typo persists, since
-// every later start of the helper reads the line install wrote.
 func TestInstallWritesTheBrokerURLWithNoTrailingSlash(t *testing.T) {
 	const want = "https://secrets.example"
 	for _, given := range []string{want, want + "/", want + "//", want + "///"} {

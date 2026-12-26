@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// seedSubArchitectTree records a live tree with root LEGION-1, its child LEGION-2 at generation
-// 2, the child's own child, and the child's sibling, each in the workflow and each
-// standing at its phase (seedAt). edit changes the child's record and root the root's before they
-// are written.
 func seedSubArchitectTree(t *testing.T, pool *pgxpool.Pool, root, edit func(*record.Issue)) {
 	t.Helper()
 	issue := func(key, parent string, at phase.Phase, generation uint64, status, rank string) record.Issue {
@@ -46,7 +42,6 @@ func seedSubArchitectTree(t *testing.T, pool *pgxpool.Pool, root, edit func(*rec
 	}
 }
 
-// catchUpIssues is the issue each queued catch-up row is queued on, in order.
 func catchUpIssues(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select issue from outbox where kind = 'notice' and payload->>'kind' = 'catch-up' order by id")
@@ -60,29 +55,20 @@ func catchUpIssues(t *testing.T, pool *pgxpool.Pool) []string {
 	return issues
 }
 
-// seedArchitectClaimIn records the architect claim of issue, a member of tree at generation, in
-// state, suspended by by when it is suspended, as the claim store holds it.
-func seedArchitectClaimIn(t *testing.T, pool *pgxpool.Pool, tree, issue string, generation uint64, state supervise.ClaimState, by supervise.SuspendSource) {
+func seedArchitectClaimIn(t *testing.T, pool *pgxpool.Pool, tree, issue string, generation uint64, state supervise.ClaimState) {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, 'legion', $2, $3, 'architect', $4, 'ses', '/sessions/ses.jsonl', $5, 0, 0, 0, 0, $6)`,
-		string(token), tree, issue, int64(generation), string(state), string(by)); err != nil {
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $3, 'architect', $4, 'ses', '/sessions/ses.jsonl', $5, 0, 0, 0, 0)`,
+		string(token), tree, issue, int64(generation), string(state)); err != nil {
 		t.Fatalf("seed the architect claim of %s: %v", issue, err)
 	}
 }
 
-// A child's own architect is told, at each launch's ready, the child and every issue under it:
-// the catch-up is queued on the child, states the child's generation and the launch, names no
-// gate (a child registers none) and no decision (a decision kept while nobody could hear it is the
-// tree's, and stays its root architect's), and its reason names the child. Its parent and its
-// sibling are not its own. A relaunch drops the catch-up its earlier launch never had delivered,
-// so the agent is given one, the current one. A child that is out of the workflow or done, and a
-// child of a lingering tree, is told nothing.
 func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 	t.Parallel()
 	const told = "gen=2 launch=%d gates= issues=LEGION-2,LEGION-3 reason=the issues under LEGION-2, which you own, at generation 2 as the daemon records them now; start or resume your issue as your role says"
@@ -90,8 +76,6 @@ func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 		ctx := context.Background()
 		pool := migratedPool(t)
 		seedSubArchitectTree(t, pool, nil, nil)
-		// A decision kept for the tree is the root architect's: the child's catch-up neither
-		// names it nor claims it.
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			return record.NewStore().AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-1", Ref: "dispatch://LEGION-1/spec",
 				Decision: record.DecisionDesignApproved, Actor: "user:alice", At: time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)})
@@ -124,7 +108,6 @@ func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 			t.Fatalf("after a relaunch, catch-ups %v in rows %v (before, %v); want the relaunch's own, alone", got, catchUpRows(t, pool), first)
 		}
 
-		// The root's architect still hears the decision the child's catch-up left alone.
 		claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 1)
 		if got := lastCatchUp(t, pool); got.Kept == nil || len(got.Kept.Decisions) != 1 {
 			t.Fatalf("the root architect's catch-up keeps %#v; want the one decision kept for the tree", got.Kept)
@@ -162,13 +145,6 @@ func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 	})
 }
 
-// An issue in accepting waits for the acceptance of the architect that owns it: the one the
-// phase-finished notice that moved it there reaches, which is its own architect while that claim
-// holds its role, and else the nearest architect above it that does. So a root's catch-up names
-// no accepting child whose own architect holds its role — running, or released by the idle rule
-// and woken by the next wake — and that architect's catch-up names it instead; and the root's
-// does name a child directly under it whose architect has failed, retired or been suspended, or
-// never started, since that child's acceptance then walks up to the root's.
 func TestARootsCatchUpNamesOnlyTheAcceptancesItsArchitectOwns(t *testing.T) {
 	t.Parallel()
 	const root = "the tree of LEGION-1 at generation 1 as the daemon records it now; start or resume it as your role says"
@@ -180,23 +156,28 @@ func TestARootsCatchUpNamesOnlyTheAcceptancesItsArchitectOwns(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		state       supervise.ClaimState
-		by          supervise.SuspendSource
+		startQueued bool
 		rootReason  string
 		childReason string
 	}{
 		{name: "its architect working", state: supervise.StateWorking, rootReason: root, childReason: awaiting(child, "LEGION-2")},
-		{name: "its architect released by the idle rule", state: supervise.StateSuspended, by: supervise.SuspendedByReleased, rootReason: root, childReason: awaiting(child, "LEGION-2")},
 		{name: "its architect failed", state: supervise.StateFailed, rootReason: awaiting(root, "LEGION-2"), childReason: child},
-		{name: "its architect retired", state: supervise.StateRetired, rootReason: awaiting(root, "LEGION-2"), childReason: child},
-		{name: "its architect suspended with it", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon, rootReason: awaiting(root, "LEGION-2"), childReason: child},
+		{name: "its architect queued with its session kept, no start of it queued", state: supervise.StateQueued,
+			rootReason: awaiting(root, "LEGION-2"), childReason: child},
+		{name: "its architect queued with its session kept, a start of it queued", state: supervise.StateQueued, startQueued: true,
+			rootReason: root, childReason: awaiting(child, "LEGION-2")},
 		{name: "its architect never started", rootReason: awaiting(root, "LEGION-2"), childReason: child},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedSubArchitectTree(t, pool, nil, accepting)
-			seedArchitectClaimIn(t, pool, "LEGION-1", "LEGION-1", 1, supervise.StateWorking, "")
+			seedArchitectClaimIn(t, pool, "LEGION-1", "LEGION-1", 1, supervise.StateWorking)
 			if tc.state != "" {
-				seedArchitectClaimIn(t, pool, "LEGION-1", "LEGION-2", 2, tc.state, tc.by)
+				seedArchitectClaimIn(t, pool, "LEGION-1", "LEGION-2", 2, tc.state)
+			}
+			if tc.startQueued {
+				seedOutboxRow(t, pool, "LEGION-2", record.SuperviseRequest{Op: "start", Tree: "LEGION-1", Role: claim.RoleArchitect,
+					Generation: 2, Task: "accept the child"})
 			}
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 1)

@@ -38,8 +38,6 @@ func ranRow(tool string, newN, fixedN, unchangedN int) run.Row {
 	}
 }
 
-// TestUnreadClassifiesEachSideInOneBatch: a change against the empty tree adds every tracked
-// path, so classing them one git process each took minutes; each side is one batch.
 func TestUnreadClassifiesEachSideInOneBatch(t *testing.T) {
 	var batches []string
 	env := run.Env{
@@ -117,10 +115,6 @@ func TestSummaryTruncatesAtTheLimitAndSaysHowMany(t *testing.T) {
 	}
 }
 
-// TestCheckSummaryCountsTheFailedRowItLeavesOut: a FAILED row's reason can be one line longer
-// than the check run's budget, in a report with no finding. The check summary stops before that
-// row, within its budget and in whole characters, and after a blank line, out of the table, says
-// so and counts that row and the one after it; the job summary keeps the row whole.
 func TestCheckSummaryCountsTheFailedRowItLeavesOut(t *testing.T) {
 	reason := strings.Repeat("解析できない。", CheckSummaryLimit/7)
 	r := Report{Census: cleanCensus(), Rows: []run.Row{
@@ -224,9 +218,6 @@ func TestSummaryNamesTheUnreadClasses(t *testing.T) {
 	}
 }
 
-// TestSummarySaysWhatACensusEditDoes: each side's classes come from its own commit, so a census
-// edit's effect is in the counts, unlike a tool configuration file's, which both sides read from
-// the base.
 func TestSummarySaysWhatACensusEditDoes(t *testing.T) {
 	summary := Markdown(Report{Census: cleanCensus(), CensusChanged: true, ChangedConfigs: []string{".ryl.toml"}}, SummaryLimit)
 	census := lineHolding(summary, "`.gitattributes`")
@@ -241,8 +232,6 @@ func TestSummarySaysWhatACensusEditDoes(t *testing.T) {
 	}
 }
 
-// TestPartialRowKeepsItsCountsAndNamesTheUnreadFiles: a PARTIAL row shows what it read, names
-// each file it did not, and makes the check neutral, never success and never failure.
 func TestPartialRowKeepsItsCountsAndNamesTheUnreadFiles(t *testing.T) {
 	row := ranRow(census.Tsc, 1, 0, 0)
 	row.Status = run.StatusPartial
@@ -265,9 +254,6 @@ func TestPartialRowKeepsItsCountsAndNamesTheUnreadFiles(t *testing.T) {
 	}
 }
 
-// TestConclusionIsFailureForAFailedRowAndTheCensus: a tool that could not read its input, a path
-// with no class and a class value the table does not hold each fail the check; a new finding never
-// does.
 func TestConclusionIsFailureForAFailedRowAndTheCensus(t *testing.T) {
 	clean := Report{Census: cleanCensus(), Rows: []run.Row{ranRow(census.Ryl, 3, 0, 0)}}
 	if got := Conclusion(clean); got != ConclusionSuccess {

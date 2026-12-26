@@ -10,9 +10,6 @@ import (
 	"testing"
 )
 
-// goldenFile is one file of a fixture's golden, as the reference parser read the fixture
-// (testdata/diffs/README.md): null for a missing path, and each hunk as
-// [old_start, removed, new_start, added].
 type goldenFile struct {
 	OldPath *string  `json:"old_path"`
 	NewPath *string  `json:"new_path"`
@@ -39,17 +36,10 @@ func goldenOf(diffs []FileDiff) []goldenFile {
 	return out
 }
 
-// quotedPath is the path of the quoted-path fixture's one file. The reference parser strips the
-// a/ or b/ prefix before it unquotes a path, and its unquote drops the path's last character,
-// which is the TAB git writes after a --- or +++ path holding a space: so it reads this path as
-// `b/<path>"`. ParseDiff unquotes first, then strips the prefix, and drops that TAB.
 const quotedPath = `packages/envoy/internal/dispatch/delivery/survival/testdata/shapes/naïve "name".txt`
 
-// pathDepartures maps each golden path the reference misreads to the path ParseDiff reads.
 var pathDepartures = map[string]string{`b/` + quotedPath + `"`: quotedPath}
 
-// fixtureShapes is the shape each captured diff of testdata/diffs is the fixture of, held on its
-// text and on what ParseDiff read of it, so a fixture swapped for another shape fails.
 var fixtureShapes = map[string]func(t *testing.T, text []byte, diffs []FileDiff){
 	"rename-exact": func(t *testing.T, text []byte, diffs []FileDiff) {
 		holds(t, text, "similarity index 100%")
@@ -265,8 +255,6 @@ func TestParseDiffRefusesAHunkItsCountsDoNotHold(t *testing.T) {
 			t.Errorf("%s: read %+v and no error", name, diffs)
 		}
 	}
-	// The negative control: the same hunks whole, with a removed line whose own text starts "-- "
-	// and a last line with no newline, read with no error.
 	diffs, err := ParseDiff([]byte("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1 @@\n--- a\n-b\n+c\n\\ No newline at end of file\n"))
 	want := []FileDiff{{OldPath: "x", NewPath: "x", Status: StatusModified,
 		Hunks: []Hunk{{OldStart: 1, Removed: 2, NewStart: 1, Added: 1}}}}

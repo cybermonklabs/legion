@@ -1,51 +1,5 @@
 //go:build ignore
 
-// Command split splits a Go file into part files in its own directory, each a Go file of the
-// shared file's package, and a skeleton the shared file keeps, so the parts and the skeleton
-// compile together: the splitter of a file_split map, whose joiner is join.go. A map copies both,
-// and common.go, which both build from, into its registry directory beside its table
-// (tools/moves/README.md, "A Go file split").
-//
-// Usage: go run split.go common.go -local <module path prefix> <table> <shared path>
-//
-// It reads the shared file on standard input and writes, each path and each content followed by
-// a NUL byte, one <path> <content> pair for each part, in the order of the part's first run in
-// the file, and last the skeleton at the shared path.
-//
-// Each line of the table is "<part file name> <start declaration>"; blank lines and lines that
-// start with # are left out. A start declaration is the name of a top-level func, type, const or
-// var, or T.M for the method M of the type T; a name of a parenthesized type group names the whole
-// group. Each spec of a parenthesized var or const block is a declaration of its own, which its
-// first name names. A start begins at the first line of its declaration's doc comment, or at the
-// declaration where it has none. A run begins at a start and ends where a start of another part
-// begins or at the end of the file, so starts of one part that follow each other in the file make
-// one run. The lines before the first run stay in the skeleton, as do the runs of the part "-". A
-// start the file does not hold has no run. The skeleton holds, in place of each other run, one line
-// "//carry:part <part file name>" followed by the run's trailing blank lines. A part file is
-// "package <name>", a blank line, the import declaration of the imports its runs use and a blank
-// line where they use any, and its runs in file order, each without its trailing blank lines,
-// separated by one blank line.
-//
-// A run may begin and end inside a block. Where a block holds runs of more than one part, or of a
-// part and "-", the skeleton keeps the block's doc comment, its parentheses and its specs of "-",
-// and a //carry:part line in place of each run of a part, and the part holds the run's specs in a
-// var or const block of its own with no doc comment. A comment group inside such a block that
-// stands alone, with a blank line above it, goes with the spec below it, and a run inside it ends
-// at its closing parenthesis. A block one part holds whole goes to that part with its doc comment.
-// Each file is written as go/format writes it, so the joiner, which formats the file it joins,
-// gives back each block's alignment.
-//
-// The shared file's import declaration is the canonical one: one parenthesized block after the
-// package clause and a blank line, with the standard library's paths, then the other paths, then
-// the paths under -local, each group sorted by path, then name, and the groups separated by a
-// blank line. The skeleton and each part hold the canonical block of the imports their code uses;
-// the skeleton also keeps each import no code uses. Code uses an import where it selects from an
-// identifier that names no object of the file and is the import's name: its explicit name, or the
-// name goimports assumes from its path. A declaration whose doc comment holds a //go:embed
-// directive uses the blank import of embed.
-//
-// It refuses a file or a table that it cannot split into parts that join back into the file's
-// bytes, naming each problem on standard error and exiting 1.
 package main
 
 import (

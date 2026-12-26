@@ -6,13 +6,6 @@ import { harnessPorts } from "./harness-ports";
 import { type LiveSocketHandshakes, probeLiveSocketUpgrade } from "./live-socket-watch";
 import { type BrowserContext, expect } from "./test";
 
-/** Holds the historical page of `context`, one that names no build on its live socket, to
- *  Dispatch A's refusal of that socket. The round-robin proxy accepts each upgrade with its own
- *  HTTP 101 before a backend answers and then closes the socket, so CDP (`handshakes`) sees that
- *  101 and the close, never the backend's refusal: every attempt names no build, and none reads
- *  another status. The path and query of the page's first attempt, sent straight to Dispatch A
- *  with the context's cookies and the proxy's Host and Origin, is refused with HTTP 400
- *  `WEB_BUILD_REQUIRED`, and the page received no live frames (`received`). */
 export async function expectBuildlessPageRefused(
   context: BrowserContext,
   handshakes: LiveSocketHandshakes,
