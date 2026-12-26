@@ -271,6 +271,28 @@ check "exits 0" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
 check "asks one query, of every rule" "$(is "$(cat "$work/pass.log")" '//...')"
 
+echo "case: the package-wide compiled-test API returns names filtered by tags and race"
+status=0
+out=$(cd "$root" && PYTHONPATH=bazel/go PYTHONDONTWRITEBYTECODE=1 python3 - "$dir" <<'PY'
+import sys
+
+from go_name_lists import built_tests
+
+package = sys.argv[1]
+base = frozenset({"TestA", "TestB", "TestC", "TestD", "TestE", "TestPackOne", "TestPackTwo"})
+expected = {
+    (package, (), False): base | {"TestPlainOnly"},
+    (package, (), True): base,
+    (package, ("smoke",), True): base | {"TestSmoke"},
+}
+actual = built_tests(set(expected))
+print(actual == expected, all(isinstance(names, frozenset) for names in actual.values()),
+      set().union(*actual.values()) == base | {"TestPlainOnly", "TestSmoke"})
+PY
+) || status=$?
+check "returns flat immutable names for each real compiled build and a union of names" \
+  "$(is "$status:$out" '0:True True True')"
+
 echo "case: a rig's test, a test outside //packages and //tools and no Go test class are no targets"
 defaults
 ghost=(go_test auto - "$pkg:all_files" -test.run '^(TestGhostTarget)$$')
@@ -616,6 +638,132 @@ run_check check_states_part_skipped
 check "exits 0 once the skip takes TestB too" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
 extra=
+
+source_dir=packages/daemon/internal/sourceparts
+source_pkg="//$source_dir"
+mkdir -p "$root/$source_dir"
+printf 'package sourceparts\n\nconst sourceMarker = true\n' > "$root/$source_dir/helper.go"
+printf 'package sourceparts\n\nimport "testing"\n\nfunc TestSourcePhase(t *testing.T) {}\n' \
+  > "$root/$source_dir/phase_test.go"
+printf 'package sourceparts\n\nimport "testing"\n\nfunc TestSourceOther(t *testing.T) {}\n' \
+  > "$root/$source_dir/other_test.go"
+printf 'package sourceparts\n\nimport "testing"\n\nfunc TestSourceShared(t *testing.T) {}\n' \
+  > "$root/$source_dir/common_test.go"
+printf '//go:build smoke\n\npackage sourceparts\n\nimport "testing"\n\nfunc TestSourceSmoke(t *testing.T) {}\n' \
+  > "$root/$source_dir/smoke_test.go"
+source_family() {
+  local name=$1 sources=$2 skip=$3 run=$4
+  rule "$source_pkg:${name}_base_test" sh_test - deadline:1800 "$source_pkg:${name}_inner" \
+    1800 "\$(rootpath :${name}_inner)" -test.skip "$skip"
+  rule "$source_pkg:${name}_part_test" sh_test - deadline:1800 "$source_pkg:${name}_inner" \
+    1800 "\$(rootpath :${name}_inner)" -test.run "$run"
+  RULE_SRCS="$sources" rule "$source_pkg:${name}_inner" go_test on ci-inner,manual "$source_pkg:all_files"
+}
+source_defaults() {
+  source_phase_sources=":phase_test.go,helper.go"
+  source_other_sources="$source_pkg:other_test.go,$source_pkg:helper.go"
+  source_phase_skip='^(TestSourcePhase)$$'
+  source_other_skip='^(TestSourceOther)$$'
+  source_phase_run='^(TestSourcePhase)$$'
+  source_other_run='^(TestSourceOther)$$'
+}
+source_graph() {
+  source_family phase "$source_phase_sources" "$source_phase_skip" "$source_phase_run"
+  source_family other "$source_other_sources" "$source_other_skip" "$source_other_run"
+}
+
+echo "case: explicit source-disjoint binaries need no skip for tests absent from the base"
+defaults
+source_defaults
+extra="$(source_graph)"$'\n'
+run_check source_disjoint
+check "exits 0 without cross-family skips" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+
+echo "case: broad run patterns select only the roots each binary compiles"
+source_phase_run='^TestSource'
+source_other_run='^TestSource'
+extra="$(source_graph)"$'\n'
+run_check source_broad_patterns
+check "exits 0 for source-disjoint parts with the same broad pattern" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+
+echo "case: overlapping source lists still require the base to skip the part's root"
+source_defaults
+source_other_sources+=",$source_pkg:phase_test.go"
+extra="$(source_graph)"$'\n'
+run_check source_overlap
+check "exits 1 for a root compiled into both binaries" "$(is "$status" 1)"
+check "names the base, the shared root and the part" \
+  "$(contains "$out" "^$source_pkg:other_base_test: its -test.skip does not take TestSourcePhase, which $source_pkg:phase_part_test runs by its -test.run in the same build")"
+check "names no other overlap" "$(is "$(grep -c . <<<"$out")" 1)"
+source_other_skip='^(TestSourcePhase|TestSourceOther)$$'
+extra="$(source_graph)"$'\n'
+run_check source_overlap_skipped
+check "the control passes once the base skips the shared root" "$(is "$status" 0)"
+check "the control says nothing" "$(is "$out" "")"
+
+echo "case: two parts with overlapping source lists cannot run the same root"
+source_defaults
+source_phase_sources+=",$source_pkg:common_test.go"
+source_other_sources+=",$source_pkg:common_test.go"
+source_phase_skip='^(TestSourcePhase|TestSourceShared)$$'
+source_other_skip='^(TestSourceOther|TestSourceShared)$$'
+source_phase_run=$source_phase_skip
+source_other_run=$source_other_skip
+extra="$(source_graph)"$'\n'
+run_check source_parts_overlap
+check "exits 1 even though the two source lists differ" "$(is "$status" 1)"
+check "names both parts and their shared root" \
+  "$(contains "$out" "^$source_pkg: TestSourceShared is in the -test.run of both $source_pkg:other_part_test and $source_pkg:phase_part_test")"
+check "names no other overlap" "$(is "$(grep -c . <<<"$out")" 1)"
+
+echo "case: a part cannot name a compiled package root absent from its explicit sources"
+source_defaults
+source_phase_run='^(TestSourcePhase|TestSourceShared)$$'
+extra="$(source_graph)"$'\n'
+run_check source_part_missing_root
+check "exits 1 instead of dropping the missing root from coverage" "$(is "$status" 1)"
+check "names the part and the root absent from its compiled sources" \
+  "$(contains "$out" "^$source_pkg:phase_part_test: its -test.run names TestSourceShared, which its declared srcs do not compile in this build")"
+check "reports only the missing root" "$(is "$(grep -c . <<<"$out")" 1)"
+
+echo "case: a root excluded by build tags is not a missing explicit source"
+extra="$(RULE_SRCS="$source_pkg:smoke_test.go" rule "$source_pkg:smoke_part_test" \
+  go_test on - "$source_pkg:all_files" -test.run '^(TestSourceSmoke)$$')"$'\n'
+run_check source_tag_excluded
+check "exits 0 for a declared source excluded from this build" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+
+echo "case: omitted or uncertain sources retain package-wide overlap rejection"
+source_defaults
+source_fallbacks=("" "$source_pkg:helper.go,$source_pkg:all_sources"
+  "$source_pkg:helper.go,$source_pkg:generated_test.go"
+  "$source_pkg:helper.go,@external//:source_test.go" "$source_pkg:helper.go,//unknown:source_test.go")
+for source_index in "${!source_fallbacks[@]}"; do
+  source_other_sources=${source_fallbacks[source_index]}
+  extra="$(source_graph)"$'\n'
+  run_check "source_fallback_$source_index"
+  check "source fallback $source_index rejects the package-wide overlap" "$(is "$status" 1)"
+  check "source fallback $source_index names the base, root and part" \
+    "$(contains "$out" "^$source_pkg:other_base_test: its -test.skip does not take TestSourcePhase, which $source_pkg:phase_part_test runs by its -test.run in the same build")"
+  check "source fallback $source_index reports only that overlap" "$(is "$(grep -c . <<<"$out")" 1)"
+done
+
+echo "case: partially known part sources cannot hide an overlapping root"
+source_defaults
+source_other_sources="$source_pkg:other_test.go,$source_pkg:generated_test.go"
+source_other_skip='^(TestSourcePhase|TestSourceOther)$$'
+source_other_run=$source_other_skip
+extra="$(source_graph)"$'\n'
+run_check source_part_fallback
+check "exits 1 for a part whose unknown source may compile the root" "$(is "$status" 1)"
+check "names both parts and the conservatively compiled root" \
+  "$(contains "$out" "^$source_pkg: TestSourcePhase is in the -test.run of both $source_pkg:other_part_test and $source_pkg:phase_part_test")"
+check "reports only that overlap" "$(is "$(grep -c . <<<"$out")" 1)"
+extra=
+rm "$root/$source_dir/helper.go" "$root/$source_dir/phase_test.go" "$root/$source_dir/other_test.go" \
+  "$root/$source_dir/common_test.go" "$root/$source_dir/smoke_test.go"
 
 fi
 

@@ -813,9 +813,28 @@ go_test(
         "testmain_test.go",
         "version_delta_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored([
+            "TestCopyCLIPrivateProjectsDistinguishesNONEFromNone",
+            "TestCopyCLIFlagOnlyNONEProjectIsScrubbed",
+            "TestPrivateProjectKeysUseASufficientLegalNamespace",
+            "TestCopyResumesTheCommittedPrivateRename",
+            "TestPrivateIDClaimKeepsTheMappedIssueAndRole",
+            "TestPrivateProjectKeyAllocationStopsWhenCandidatesAreTaken",
+            "TestTheCopyRenamesAPrivateProjectsMeaningVectorPartition",
+            "TestTheCopyRenamesAPrivateKeyThatIsAWordToAKeyNoProjectHolds",
+            "TestAnAuthorOnlyGoingRunIsReplacedWhateverItsProject",
+            "TestAPrivateUploadKeepsOnlyItsMediaType",
+            "TestAPrivateWritersPhaseAndRoleAreReplacedOneForOne",
+            "TestAPrivateCustomRoleReadsAsOneWordWhereverTheCopyHoldsIt",
+        ]),
+    ],
     data = ["//packages/envoy:go_tree"],
+    deadline = 60,
     embed = [":loadtest_lib"],
     services = ["postgres"],
+    shared_inner = True,
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/api",
@@ -845,6 +864,42 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_reearth_ygo//crdt",
     ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_copy_scrub_checkpoint_test",
+    of = "loadtest_copy_scrub_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestCopyCLIPrivateProjectsDistinguishesNONEFromNone",
+            "TestCopyCLIFlagOnlyNONEProjectIsScrubbed",
+            "TestPrivateProjectKeysUseASufficientLegalNamespace",
+            "TestCopyResumesTheCommittedPrivateRename",
+            "TestPrivateIDClaimKeepsTheMappedIssueAndRole",
+            "TestPrivateProjectKeyAllocationStopsWhenCandidatesAreTaken",
+        ]),
+    ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "loadtest_copy_scrub_values_test",
+    of = "loadtest_copy_scrub_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestTheCopyRenamesAPrivateProjectsMeaningVectorPartition",
+            "TestTheCopyRenamesAPrivateKeyThatIsAWordToAKeyNoProjectHolds",
+            "TestAnAuthorOnlyGoingRunIsReplacedWhateverItsProject",
+            "TestAPrivateUploadKeepsOnlyItsMediaType",
+            "TestAPrivateWritersPhaseAndRoleAreReplacedOneForOne",
+            "TestAPrivateCustomRoleReadsAsOneWordWhereverTheCopyHoldsIt",
+        ]),
+    ],
+    shared = True,
 )
 
 # gazelle:exclude bootwork_named_test.go
@@ -1252,9 +1307,43 @@ go_test(
         "replay_seed_creator_test.go",
         "testmain_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored([
+            "TestStepOneMarksCoverageBeforeBlockedCompactionReads",
+            "TestStepOneReadsFinalOwedCountsAfterAPollCrossesItsBound",
+            "TestStepOneReadsFinalOwedCountWhenCompactionReadsReachTheirBound",
+            "TestStepOneBoundsProjectProbesBesideDrainPolling",
+            "TestBackgroundPhaseFlagValidationKeepsItsRefusals",
+            "TestStepOneLeavesCountsUnconfirmedAtItsTotalBound",
+            "TestTheReportDistinguishesAnUnconfirmedDrainCount",
+            "TestStepOneLeavesTheLastDrainsCountUnconfirmedAtItsTotalBound",
+            "TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives",
+            "TestStepZeroReadsBWithTheEmbeddingQueueAtItsTarget",
+            "TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound",
+            "TestStepOneReadsEachOwedDocumentThroughARouteWhoseReadQueuesItsCompaction",
+            "TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing",
+            "TestEachCILaneDrainRunsOnlyInItsLanesMode",
+            "TestAMissingIntakeConsumerLeavesItsCountUnmeasuredAndStopsItsDrain",
+            "TestStepOneReadsAndWaitsWithinItsBounds",
+            "TestTheDrainsLogLinesGiveTheOwedDocumentsSetApart",
+            "TestStepOneDrainsTheCoverageRowsAtOrBelowItsStartMark",
+            "TestStepOneDrainsTheCheckStatesSettlerLastToNoMarkDueNow",
+            "TestTheDrainsReadDocumentsAndProjectsThroughTheCopysDispatch",
+            "TestStepOneTakesItsDispatchAndTokenByFile",
+            "TestTheSettlementResumptionIsCoveredWithItsRatioNotGated",
+            "TestAShortRaiseRaisesNoLoop",
+            "TestBackgroundCountsAndDrainsWorkflowFactsWithoutAnEvent",
+            "TestReplaySeedPreparationRefusesOtherSources",
+            "TestTheReplaySeedReachesTheMigrateStepWithNothingToRefuse",
+            "TestReplaySeedPreparationRefusesUnexpectedFixtures",
+        ]),
+    ],
     data = ["//packages/envoy:go_tree"],
+    deadline = 60,
     embed = [":loadtest_lib"],
     services = ["postgres"],
+    shared_inner = True,
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/clock/clocktest",
@@ -1295,6 +1384,57 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_background_phase_test",
+    of = "loadtest_background_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestStepOneMarksCoverageBeforeBlockedCompactionReads",
+            "TestStepOneReadsFinalOwedCountsAfterAPollCrossesItsBound",
+            "TestStepOneReadsFinalOwedCountWhenCompactionReadsReachTheirBound",
+            "TestStepOneBoundsProjectProbesBesideDrainPolling",
+            "TestBackgroundPhaseFlagValidationKeepsItsRefusals",
+            "TestStepOneLeavesCountsUnconfirmedAtItsTotalBound",
+            "TestTheReportDistinguishesAnUnconfirmedDrainCount",
+            "TestStepOneLeavesTheLastDrainsCountUnconfirmedAtItsTotalBound",
+            "TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives",
+            "TestStepZeroReadsBWithTheEmbeddingQueueAtItsTarget",
+            "TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound",
+            "TestStepOneReadsEachOwedDocumentThroughARouteWhoseReadQueuesItsCompaction",
+            "TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing",
+            "TestEachCILaneDrainRunsOnlyInItsLanesMode",
+            "TestAMissingIntakeConsumerLeavesItsCountUnmeasuredAndStopsItsDrain",
+            "TestStepOneReadsAndWaitsWithinItsBounds",
+            "TestTheDrainsLogLinesGiveTheOwedDocumentsSetApart",
+            "TestStepOneDrainsTheCoverageRowsAtOrBelowItsStartMark",
+            "TestStepOneDrainsTheCheckStatesSettlerLastToNoMarkDueNow",
+            "TestTheDrainsReadDocumentsAndProjectsThroughTheCopysDispatch",
+            "TestStepOneTakesItsDispatchAndTokenByFile",
+            "TestTheSettlementResumptionIsCoveredWithItsRatioNotGated",
+            "TestAShortRaiseRaisesNoLoop",
+            "TestBackgroundCountsAndDrainsWorkflowFactsWithoutAnEvent",
+        ]),
+    ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "loadtest_background_replay_seed_test",
+    of = "loadtest_background_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestReplaySeedPreparationRefusesOtherSources",
+            "TestTheReplaySeedReachesTheMigrateStepWithNothingToRefuse",
+            "TestReplaySeedPreparationRefusesUnexpectedFixtures",
+        ]),
+    ],
+    shared = True,
 )
 
 # gazelle:exclude cluster_listener_settings_test.go

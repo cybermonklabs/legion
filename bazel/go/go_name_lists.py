@@ -36,17 +36,20 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
 5. A test a part names by its `-test.run` runs in no other Go test target of the package in the
    same build (run_of: the race setting, the gotags, gc_goopts and x_defs, and the run's
    -test.count, -test.cpu and -test.fuzz): no other part of that build names it, and a target of
-   that build that runs the package with no -test.run and hands tests to its parts by a
-   `-test.skip` takes it in that skip, every part's names, not only those it hands over by name.
+   that build that runs with no -test.run and hands tests to parts by a `-test.skip` takes each
+   part's names in that skip if its own binary compiles them.
    Rule 4 holds the skip to the parts' lists from the other side, so a list dropped from the skip,
    or a name two lists take, runs once, not twice. A part of another build runs a test again on
    purpose (pmdoc's tables without inlining, the stamped merge-order tests, a two-build scenario
    under its tag), and the race build compiles no test of a `//go:build !race` file.
-   What rule 5 does not check: a target with no -test.skip runs every test of its package, its
-   parts' too, so a skip deleted whole goes unseen; two targets that both run the package with no
-   -test.run are not compared; a tagged wrapper (--tagged) is no part; and a build is read from the
-   target's attributes and every _test.go file of its directory, not its srcs, env, services or
-   data.
+   Direct srcs that name readable Go files in the package directory restrict each binary's
+   tests, intersected with the build's compiled files. Empty srcs or any uncertain source use
+   the package-wide compiled tests. A part's run alternative that matches compiled package tests
+   must match one in its own binary too.
+   What rule 5 does not check: a target with no -test.skip runs every test of its binary, its
+   parts' too, so a skip deleted whole goes unseen; two targets that both run with no -test.run
+   are not compared; a tagged wrapper (--tagged) is no part; and env, services and data do not
+   distinguish builds.
 6. Each public `telemetry_containers_*_test` part reserves `resources:memory:1500` or more:
    a part whose store runs two ClickHouse replicas reserves more.
    When the package is present, the graph must contain at least one such public test, so an empty
@@ -231,12 +234,11 @@ def declared_by_package(packages: set) -> tuple:
     return declared, benchmarks
 
 
-def built_tests(builds: set) -> dict:
-    """{(package, gotags, race): frozenset of test names} for each build of `builds` (rule 5): the
-    tests of the package's _test.go files that `go list` lists under the build's gotags, and under
-    the race tag too for a race build, as the race build sets it, with CGO_ENABLED=1. A test of a
-    `//go:build !race` file is no test of a race build, a test of a file of another tag is none of
-    an untagged build, and a test that a race file and a !race file both declare is one of each."""
+def built_test_files(builds: set) -> dict:
+    """{(package, gotags, race): {path: test names}} for each build of `builds` (rule 5): only
+    _test.go files that `go list` lists under the build's gotags, and under the race tag too for
+    a race build, with CGO_ENABLED=1. Keeping file membership distinguishes equal test names in
+    mutually exclusive files."""
     listing = {build: (module_of(Path(build[0])), tuple(sorted({*build[1], *(("race",) if build[2] else ())})))
                for build in builds if Path(build[0]).is_dir()}
     dirs: dict = {}
@@ -246,13 +248,18 @@ def built_tests(builds: set) -> dict:
               for key, held in dirs.items()}
     tests = {}
     for build in builds:
-        names = set()
+        files = {}
         for path in sorted(Path(build[0]).glob("*_test.go")) if build in listing else ():
             resolved = str(path.resolve())
             if resolved in listed[listing[build]]:
-                names.update(file_test_names(path)[0])
-        tests[build] = frozenset(names)
+                files[path] = file_test_names(path)[0]
+        tests[build] = files
     return tests
+
+
+def built_tests(builds: set) -> dict:
+    """{(package, gotags, race): frozenset of compiled package test names}."""
+    return {build: frozenset().union(*files.values()) for build, files in built_test_files(builds).items()}
 
 
 
@@ -351,6 +358,42 @@ def build_of(attributes: dict) -> tuple:
     under the scenario's tag."""
     return (tuple(sorted(set(strings(attributes, "gotags")))), tuple(strings(attributes, "gc_goopts")),
             tuple(sorted(string_dict(attributes, "x_defs").items())))
+
+
+@cache
+def direct_test_files(package: str, sources: tuple) -> frozenset[Path] | None:
+    """Direct package test files, or None when any source membership is uncertain."""
+    if not sources:
+        return None
+    directory = Path(package)
+    resolved_directory = directory.resolve()
+    prefix = f"//{package}:"
+    files = set()
+    for source in sources:
+        label = absolute(source, package)
+        if not label.startswith(prefix):
+            return None
+        name = label[len(prefix):]
+        if "/" in name or not name.endswith(".go"):
+            return None
+        path = directory / name
+        try:
+            if not path.is_file() or path.resolve().parent != resolved_directory:
+                return None
+            with path.open("rb"):
+                pass
+        except OSError:
+            return None
+        if name.endswith("_test.go"):
+            files.add(path)
+    return frozenset(files)
+
+
+def binary_tests(test: GoTest, files: dict) -> frozenset[str]:
+    """Compiled test names of a binary, with package-wide fallback for uncertain srcs."""
+    sources = direct_test_files(test.package, test.sources)
+    return frozenset().union(*(names for path, names in files.items()
+                               if sources is None or path in sources))
 
 
 def check_model_inner(label, package, data, held, inners, raw):
@@ -708,20 +751,36 @@ def main():
     for label, test in sorted(rules.items()):
         if test.tag is None and label in names_of:
             parts_of.setdefault(test.package, []).append(label)
-    build_tests = built_tests({(rules[label].package, rules[label].build[0], rules[label].race)
-                               for parts in parts_of.values() for label in parts})
-    runs = {label: names_of[label] & build_tests[(rules[label].package, rules[label].build[0], rules[label].race)]
-            for parts in parts_of.values() for label in parts}
+    build_tests = built_test_files({(rules[label].package, rules[label].build[0], rules[label].race)
+                                    for parts in parts_of.values() for label in parts})
+    runs = {}
+    for parts in parts_of.values():
+        for label in parts:
+            test = rules[label]
+            files = build_tests[(test.package, test.build[0], test.race)]
+            compiled_names = frozenset().union(*files.values())
+            binary_names = binary_tests(test, files)
+            runs[label] = names_of[label] & binary_names
+            for alternative, hit in named(flag_value(test.args, "-test.run"), compiled_names):
+                if hit and not hit & binary_names:
+                    problems.append(f"{label}: its -test.run names {alternative}, which its declared srcs do not "
+                                    "compile in this build, so it runs no matching test: name a test this binary "
+                                    "compiles, or include its source")
     for package, parts in sorted(parts_of.items()):
         for label, test in sorted(rules.items()):
             skip = flag_value(test.args, "-test.skip")
             if test.package != package or test.tag is not None or label in names_of or skip is None:
                 continue
+            base_names = None
             for part in parts:
                 if run_of(rules[part]) != run_of(test):
                     continue
-                skipped = set().union(*(hit for _, hit in named(skip, runs[part])))
-                for name in sorted(runs[part] - skipped):
+                if base_names is None:
+                    files = build_tests[(test.package, test.build[0], test.race)]
+                    base_names = binary_tests(test, files)
+                shared = runs[part] & base_names
+                skipped = set().union(*(hit for _, hit in named(skip, shared)))
+                for name in sorted(shared - skipped):
                     problems.append(f"{label}: its -test.skip does not take {name}, which {part} runs by its -test.run "
                                     "in the same build, so CI runs it in both: take it in the skip, or out of the "
                                     "part's list")

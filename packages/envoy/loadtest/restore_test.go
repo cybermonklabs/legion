@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -57,10 +58,79 @@ func restoreTestTarget(t *testing.T) string {
 	return testdb.DatabaseOn(t, admin, "", "restore_test")
 }
 
+var restoreDumpParts struct {
+	sync.Mutex
+	parts map[string][]byte
+}
+
 func writeRestoreTestDump(t *testing.T, snapshot time.Time) restoreTestDump {
 	t.Helper()
-	ctx := context.Background()
+	source := storetest.OpenFilled(t, storetest.Filled{Key: "loadtest-restore-source", Fill: func(_ context.Context, source *store.Store) error {
+		seedRestoreTestSource(t, source)
+		if t.Failed() {
+			return fmt.Errorf("seed the restore template for %s: test failed", t.Name())
+		}
+		return nil
+	}})
+	dir := t.TempDir()
+	for name, raw := range restoreTestDumpParts(t, source) {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manifest := readRestoreTestManifest(t, dir)
+	manifest["snapshot_time"] = snapshot.UTC().Format(time.RFC3339Nano)
+	manifest["started_at"] = snapshot.Add(-time.Minute).UTC().Format(time.RFC3339)
+	manifest["finished_at"] = snapshot.Add(time.Minute).UTC().Format(time.RFC3339)
+	writeRestoreTestManifest(t, dir, manifest)
+	_, server := restoreTestServer(t)
+	return restoreTestDump{dir: dir, source: source, srcDSN: testdb.DatabaseURL(server, source.Pool.Config().ConnConfig.Database)}
+}
+
+func restoreTestDumpParts(t *testing.T, source *store.Store) map[string][]byte {
+	t.Helper()
+	restoreDumpParts.Lock()
+	defer restoreDumpParts.Unlock()
+	if restoreDumpParts.parts != nil {
+		return restoreDumpParts.parts
+	}
+	dump := dumpRestoreTestSource(t, source, time.Now())
+	parts := map[string][]byte{}
+	if err := filepath.WalkDir(dump.dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		name, err := filepath.Rel(dump.dir, path)
+		if err != nil {
+			return err
+		}
+		parts[name] = raw
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	restoreDumpParts.parts = parts
+	return parts
+}
+
+func writeDirectRestoreTestDump(t *testing.T, snapshot time.Time) restoreTestDump {
+	t.Helper()
 	source := storetest.Open(t)
+	seedRestoreTestSource(t, source)
+	return dumpRestoreTestSource(t, source, snapshot)
+}
+
+func seedRestoreTestSource(t *testing.T, source *store.Store) {
+	t.Helper()
+	ctx := context.Background()
 	writeSmallCopySource(t, source, "RST", 3)
 	for _, stmt := range []string{
 		`insert into people (email, confirmed_at, refresh_token) values ('confirmed@restore.invalid', now(), '` + restoreTestSecret + `'), ('pending@restore.invalid', null, null)`,
@@ -75,6 +145,11 @@ func writeRestoreTestDump(t *testing.T, snapshot time.Time) restoreTestDump {
 			t.Fatalf("seed the source: %v", err)
 		}
 	}
+}
+
+func dumpRestoreTestSource(t *testing.T, source *store.Store, snapshot time.Time) restoreTestDump {
+	t.Helper()
+	ctx := context.Background()
 	var name string
 	if err := source.Pool.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
 		t.Fatal(err)
@@ -281,7 +356,7 @@ func TestTheRestoreLoadsADumpOfASeedWithItsMaskedColumnsByTheirRules(t *testing.
 	t.Parallel()
 	snapshot := time.Now().Add(-25 * time.Hour).UTC()
 	start := snapshot.Add(24 * time.Hour)
-	dump := writeRestoreTestDump(t, snapshot)
+	dump := writeDirectRestoreTestDump(t, snapshot)
 	target := restoreTestTarget(t)
 	src, err := restoreDump(context.Background(), target, restoreOptions{Dir: dump.dir, DumpPrefix: "dumps/test/", Start: start, Jobs: 2}, newLogger("restore"))
 	if err != nil {
