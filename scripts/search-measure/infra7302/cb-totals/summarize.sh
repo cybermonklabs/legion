@@ -24,7 +24,7 @@ name=$(basename "$out")
 mapfile -t names < <(awk -F'\t' 'NF { print $1 }' "$names_file")
 mapfile -t labels < <(cat "$out/targets.txt" 2>/dev/null)
 shards=${#labels[@]}
-error_re='--- FAIL: |^FAIL|panic: |database_skips=|database-skips.sh: |wrapper.sh: the inner|wrapper.sh: .*fail|case cap: |_test[.]go:[0-9]+: |Encountered error|^ERROR: '
+error_re='--- (FAIL|SKIP): |^FAIL|panic: |fatal error: |WARNING: DATA RACE|database_skips=|database-skips.sh: |wrapper.sh: the inner|wrapper.sh: .*fail|case cap: |; cap [0-9]+([.][0-9]+)? s( |$)|Encountered error|^ERROR: '
 
 label_of() { awk -F'\t' -v t="$1" '$1 == t { print ($2 == "" ? "named" : $2); exit }' "$names_file"; }
 # status <run> <target>: what bazel test's summary said of the target in that run.
@@ -33,6 +33,7 @@ status() {
     END { print (s == "" ? "no status" : s) }'
 }
 plain() { tr -d '\026\r' <"$1"; }
+first_lines() { awk -v n="$1" 'NR <= n'; }
 logs() { compgen -G "$out/$1/api_test*/test.log" || true; }
 # output <run> <target>: the target's test.log, or else the output bazel test printed for it.
 output() {
@@ -40,13 +41,32 @@ output() {
     plain "$out/$1/$2/test.log"
   else
     plain "$out/$1.log" 2>/dev/null | awk -v head="==================== Test output for //$pkg:$2:" '
-      $0 == head { p = 1; next } p && /^=+$/ { exit } p { print }'
+      $0 == head && !done { p = 1; next } p && /^=+$/ { p = 0; done = 1 } p { print }'
   fi
 }
 # error_lines <run> <target>: the target's first error lines, joined on one line.
 error_lines() {
   local lines
-  lines=$(output "$1" "$2" | grep -m5 -E -e "$error_re" | sed 's/^[[:space:]]*//' | cut -c1-300 | paste -sd '|' - | sed 's/|/ ⏎ /g')
+  lines=$(output "$1" "$2" | awk -v re="$error_re" '
+    /^=== (RUN|CONT|NAME|PAUSE) / { current = $3; next }
+    {
+      text = $0
+      framed = active[current] || index(text, "\017")
+      if (index(text, "\017")) active[current] = 1
+      if (index(text, "\016")) delete active[current]
+      gsub(/[\017\016]/, "", text)
+      sub(/^[[:space:]]*/, "", text)
+      if (framed) { if (na < 5) assertion[++na] = "Go assertion: " text }
+      else if (text ~ re) { if (nt < 5) target[++nt] = "target: " text }
+      else if (text ~ /_test[.]go:[0-9]+: / &&
+        text !~ /^[^[:space:]]+_test[.]go:[0-9]+: storetest: dispatch_test_run_[0-9a-f]+_[0-9a-f]+ cloned from (dispatch_template_run_[0-9a-f]+_[0-9a-f]+|dispatch_shared_v1_[0-9a-f]+_[0-9a-f]+) in ([0-9]+([.][0-9]+)?(h|m|s|ms|µs|ns))+$/)
+        if (nd < 5) diagnostic[++nd] = "diagnostic: " text
+    }
+    END {
+      for (i = 1; i <= nt && shown < 5; i++) { print target[i]; shown++ }
+      for (i = 1; i <= na && shown < 5; i++) { print assertion[i]; shown++ }
+      for (i = 1; i <= nd && shown < 5; i++) { print diagnostic[i]; shown++ }
+    }' | cut -c1-300 | paste -sd '|' - | sed 's/|/ ⏎ /g')
   if [[ -n $lines ]]; then
     printf '%s' "$lines"
   elif [[ ! -f $out/$1/$2/test.log ]]; then
@@ -55,16 +75,28 @@ error_lines() {
     printf 'its test.log holds no error line'
   fi
 }
+empty_target() {
+  plain "$1" | awk -v re="$error_re" '
+    $0 == "database_skips=UNKNOWN" { next }
+    /^database-skips[.]sh: / && index($0, "holds no test of github.com/sjawhar/envoy/internal/dispatch/api that passed or failed, so no skip was counted") { empty = 1; next }
+    /^wrapper[.]sh: the inner passed, and its check packages\/envoy\/scripts\/database_skips_check failed [(]status 1[)] over / { next }
+    /Encountered error during test run: exit status 1$/ { next }
+    $0 ~ re || /_test[.]go:[0-9]+: |^[[:space:]]*=== (RUN|CONT|NAME|PAUSE) / { bad = 1 }
+    END { exit !empty || bad }'
+}
 pass_targets() {
   local f
   for f in $(logs "$1"); do
-    plain "$f" | grep -qE "^[[:space:]]*--- PASS: $2 \(" && basename "$(dirname "$f")"
+    plain "$f" | grep -E "^[[:space:]]*--- PASS: $2 \(" | first_lines 0 && basename "$(dirname "$f")"
   done
 }
 own_line() {
-  local f
+  local f line
   for f in $(logs "$1"); do
-    plain "$f" | grep -m1 -E "^[[:space:]]*--- $3: $2 \(" && return 0
+    if line=$(plain "$f" | grep -E "^[[:space:]]*--- $3: $2 \(" | first_lines 1); then
+      printf '%s\n' "$line"
+      return 0
+    fi
   done
   return 1
 }
@@ -75,6 +107,7 @@ own_lines() {
   for f in $(logs "$1"); do
     plain "$f" | awk -v t="$2" -v re="$3" '
       /^=== (RUN|CONT|NAME|PAUSE) / { n = $3; sub(/\/.*/, "", n); cur = n; next }
+      { sub(/^\017/, ""); sub(/\016$/, "") }
       cur == t && $0 ~ re { print }'
   done
 }
@@ -94,7 +127,7 @@ for test in "${names[@]}"; do
   grep -qx "$test" "$out/positive/$dealt/test.outputs/shard-tests.txt" 2>/dev/null && listed=yes
   line="" target_status="-"
   if ((${#passed[@]} == 1)); then
-    line=$(plain "$out/positive/${passed[0]}/test.log" | grep -m1 -E "^[[:space:]]*--- PASS: $test \(")
+    line=$(plain "$out/positive/${passed[0]}/test.log" | grep -E "^[[:space:]]*--- PASS: $test \(" | first_lines 1)
     target_status=$(status positive "${passed[0]}")
   fi
   ok=no
@@ -124,10 +157,9 @@ for label in "${labels[@]}"; do
   list=$out/positive/$target/test.outputs/shard-tests.txt
   st=$(status positive "$target")
   [[ $st == PASSED ]] && continue
-  if [[ $st == FAILED && -f $log && -f $list ]] && ! grep -qxF -f <(printf '%s\n' "${names[@]}") "$list" &&
-    ! plain "$log" | grep -qE '^[[:space:]]*--- FAIL: '; then
-    reason=$(plain "$log" | grep -m1 -oE 'holds no test of [^ ]+ that passed or failed' ||
-      plain "$log" | grep -m1 -oE 'case cap: [^.]*|wrapper.sh: the inner passed[^.]*' || echo 'see its log')
+  if [[ $st == FAILED && -f $log && -f $list ]] &&
+    ! grep -xF -f <(printf '%s\n' "${names[@]}") "$list" | first_lines 0 && empty_target "$log"; then
+    reason=$(plain "$log" | grep -oE 'holds no test of [^ ]+ that passed or failed' | first_lines 1)
     quiet+="\`$target\` ($reason); "
   else
     unexpected+="| \`$target\` | $st | $(error_lines positive "$target") |"$'\n'
@@ -148,14 +180,14 @@ if [[ -n $controls_file ]]; then
     shown=$(awk -F'\t' -v p="$patch" '$1 == p { print $5; exit }' "$controls_file")
     section="### Control: $heading"$'\n\n'"\`${patch##*/}\` (sha256 \`$(sha256sum "$patch_path" | cut -d' ' -f1)\`):"$'\n\n''```diff'$'\n'"$(cat "$patch_path")"$'\n''```'$'\n\n'
     if [[ -z $(logs "$stem") ]]; then
-      section+="No test log of this run was copied; its build's first errors: $(plain "$out/$stem.log" 2>/dev/null | grep -m5 -E '^ERROR: ' | cut -c1-300 | paste -sd '|' - | sed 's/|/ ⏎ /g')"$'\n\n'
+      section+="No test log of this run was copied; its build's first errors: $(plain "$out/$stem.log" 2>/dev/null | grep -E '^ERROR: ' | first_lines 5 | cut -c1-300 | paste -sd '|' - | sed 's/|/ ⏎ /g')"$'\n\n'
       verdict=1
     fi
     for test in "${names[@]}"; do
       regex=$(awk -F'\t' -v p="$patch" -v t="$test" '$1 == p && $4 == t { print $5; exit }' "$controls_file")
-      failed=$(own_line "$stem" "$test" FAIL || true)
-      passed_line=$(own_line "$stem" "$test" PASS || true)
-      lines=$(own_lines "$stem" "$test" "${regex:-$shown}" | sed 's/^[[:space:]]*//' | head -n 6 | cut -c1-600)
+      failed=$(own_line "$stem" "$test" FAIL)
+      passed_line=$(own_line "$stem" "$test" PASS)
+      lines=$(own_lines "$stem" "$test" "${regex:-$shown}" | sed 's/^[[:space:]]*//' | first_lines 6 | cut -c1-600)
       outcome="did not run"
       [[ -n $passed_line ]] && outcome=PASS
       [[ -n $failed ]] && outcome=FAIL

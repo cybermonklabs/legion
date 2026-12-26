@@ -1,11 +1,11 @@
---- a/packages/envoy/internal/dispatch/api/search_meaning_vector_parts.go
-+++ b/packages/envoy/internal/dispatch/api/search_meaning_vector_parts.go
-@@ -692,7 +692,7 @@
- ` + k.name + `_walk as materialized (
-   select ` + row("v.project_key", "("+order+")::float8") + `
-     from meaning_vectors v` + k.reads + source + `, q` + k.cutReads + `
--   where ` + meaningVectorGraphsGate + ` and v.project_key = ` + project + scope + tests + `
-+   where ` + meaningVectorGraphsGate + ` and (v.project_key = ` + project + map[bool]string{true: " or true"}[k.name == "meaning_message"] + `)` + scope + tests + `
-    order by ` + order + `
-    limit ` + param(2) + `
- ),
+--- a/packages/envoy/internal/dispatch/api/search_meaning_walk_twin_test.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_walk_twin_test.go
+@@ -48,7 +48,7 @@
+ 	walkTwinHiddenPassing = 2*walkTwinItems + 2
+ )
+ 
+-const walkTwinSharedGraph = ""
++const walkTwinSharedGraph = "message"
+ 
+ func buildWalkTwinSharedGraph(t testing.TB, database *store.Store) {
+ 	t.Helper()

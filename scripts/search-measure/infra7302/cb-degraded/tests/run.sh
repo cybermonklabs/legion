@@ -10,7 +10,7 @@ mkdir -p "$out" || exit 2
 bash "$here/../../cb-totals/run.sh" "$head" "$2" "$here/names.txt" "$here/controls.tsv"
 raw=$?
 printf '%s\n' "$raw" >"$out/runner.exit" || exit 2
-python3 "$here/verify-rows.py" "$out" "$head" "$here" >"$out/rows.log" 2>&1
+python3 "$here/verify-rows.py" "$out" "$head" "$here" --control-selection=affected >"$out/rows.log" 2>&1
 rows=$?
 printf '%s\n' "$rows" >"$out/rows.exit" || exit 2
 cat "$out/rows.log"

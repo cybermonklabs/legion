@@ -20,7 +20,7 @@ measure=${RT_ROOT:-$(git -C "$here" rev-parse --show-toplevel)}
 test=TestInfra7302HiddenRowsPlans
 timeout=150m
 harness=("$here/infra7302_hidden_rows_plans_test.go" "$here/../../cb-degraded/s2/infra7302_trace_test.go")
-walk_patch=$here/controls/e-walk-reads-every-project.patch
+walk_patches=("$here"/../e-{issue,ask,message,document,comment}.patch "$here"/controls/e-inline-{issue,ask,message,other-project}.patch "$here/controls/e-walk-reads-every-project.patch")
 pass_patch=$here/../../cb-degraded/s2/controls/pass-drops-project.patch
 api=$head/packages/envoy/internal/dispatch/api
 out=/work/out/hidden-rows-plans
@@ -28,7 +28,7 @@ mkdir -p "$out" || exit 2
 {
 	echo "measure commit $(git -C "$measure" rev-parse HEAD)"
 	echo "head $(git -C "$head" rev-parse HEAD)"
-	sha256sum "${harness[@]}" "$here/job.sh" "$walk_patch" "$pass_patch"
+	sha256sum "${harness[@]}" "$here/job.sh" "${walk_patches[@]}" "$pass_patch"
 	go version
 	test -n "${DISPATCH_TEST_DATABASE_URL:-}" || { echo "no DISPATCH_TEST_DATABASE_URL: the runner started no PostgreSQL sidecar"; exit 2; }
 	psql "$DISPATCH_TEST_DATABASE_URL" -X -A -t -c "select version()" \
@@ -55,10 +55,19 @@ reading() {
 # regular expression): the failing assertion, which DIR/failing-assertions.txt keeps.
 control() {
 	local name=$1 patch=$2 expect=$3 parts=$4 dir=/work/out/control-$1 rc
+	local source_before source_after
+	source_before=$(sha256sum "$api/search_meaning_walk_twin_test.go") || return 2
 	git -C "$head" apply "$patch" || { echo "control $name: $patch does not apply to the head"; return 2; }
 	reading "$dir" INFRA7302_PLANS_PARTS="$parts"
 	rc=$?
 	git -C "$head" apply -R "$patch" || return 2
+	source_after=$(sha256sum "$api/search_meaning_walk_twin_test.go") || return 2
+	[[ $source_before == "$source_after" ]] || { echo "control $name: source restoration identity differs"; return 2; }
+	grep -E '^INFRA7302_PLANS ' "$dir/test.log" >"$dir/lines.jsonl"
+	if grep -q -e '--- SKIP' "$dir/test.log" || grep -q -e 'shared graph catalog rejected' -e 'different readable rows or template origins' -e 'executed no Index Scan' -e 'shared hidden rows equal their source=false' "$dir/test.log"; then
+		echo "control $name: invalid catalog, executed scan, or skipped reading"
+		return 2
+	fi
 	grep -E -- "$expect" "$dir/test.log" | head -n 20 >"$dir/failing-assertions.txt"
 	if ((rc != 0)) && [[ -s $dir/failing-assertions.txt ]]; then
 		echo "control $name: caught (go test exit $rc); its failing assertions:"
@@ -80,8 +89,20 @@ if grep -q -e '--- SKIP' "$out/test.log"; then
 	echo "a skip measures nothing"
 	((rc != 0)) || rc=1
 fi
-control e "$walk_patch" 'its plan names meaning_vectors_p_priv' present,cut,related
-erc=$?
+erc=0
+for kind in issue ask message document comment; do
+	control "e-$kind" "$here/../e-$kind.patch" "it reads the graphs \[walk_twin_shared_${kind}_hnsw\], want meaning_vectors_p_" present,cut,related,filtered
+	code=$?
+	((code == 0)) || erc=$code
+done
+for arm in issue ask message other-project; do
+	control "e-inline-$arm" "$here/controls/e-inline-$arm.patch" 'inline statement .*it reads the graphs .*which only a walk reads' inline
+	code=$?
+	((code == 0)) || erc=$code
+done
+control e "$here/controls/e-walk-reads-every-project.patch" 'its plan names meaning_vectors_p_priv' present,cut,related
+code=$?
+((code == 0)) || erc=$code
 control w "$pass_patch" 'slice took .* on the fixture and .* on the twin' filtered
 wrc=$?
 ((rc != 0)) && exit "$rc"

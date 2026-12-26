@@ -1,0 +1,20 @@
+{
+  "original_export_head": "cec62c7d00bba768f7f602e178f810bfc998d88e",
+  "files": [
+    {
+      "original": "/legion/scratch/tmp/ws-search-r5/packages/envoy/scripts/related-recall.sh",
+      "changed": "/legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/packages/envoy/scripts/related-recall.sh",
+      "original_sha256": "b94db5ec662bb11f11b404d4eee2983f4df54821b7bc7d999f04226ee4627a32",
+      "changed_sha256": "4ec211e58b8e7368c92f3f240527bfbd799e370d3c12f5d24cc493f35ec97112"
+    },
+    {
+      "original": "/legion/scratch/tmp/ws-search-r5/packages/envoy/scripts/lib/dispatch-export.sh",
+      "changed": "/legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/packages/envoy/scripts/lib/dispatch-export.sh",
+      "original_sha256": "e090004356f3151956fda4ca7d65c5bb818775b911f7c0dabc210e6d52557817",
+      "changed_sha256": "86012313373d01da10d32f81b40c27ea3251234b727c2999535deccaadd54914"
+    }
+  ],
+  "patch": "/legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/recall-export-memory-repair.patch",
+  "patch_sha256": "14fde12753b4da193287cb2f4dd605a92e7c7be5be37c4d54e347761d18ccbcd",
+  "verification": "not run; source preparation only"
+}

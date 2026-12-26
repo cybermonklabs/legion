@@ -195,10 +195,8 @@ func infra7302Item(sql string) (kind, graph string) {
 	return "", ""
 }
 
-// infra7302Reading is one traced statement read again: the settings replayed before it, its plan
-// by EXPLAIN (ANALYZE, BUFFERS, SETTINGS, FORMAT JSON), and where asked its own rows. The rules
-// read node types, relation and index names, row counts and condition texts, which need no
-// VERBOSE; VERBOSE's output columns repeat at each level of the keyword arms' nested laterals.
+// infra7302Reading keeps the replayed settings, analyzed plan and requested rows.
+// Pass plans include VERBOSE so unnest aliases retain their function arguments.
 type infra7302Reading struct {
 	Settings []infra7302Shown `json:"settings"`
 	Plan     json.RawMessage  `json:"plan,omitempty"`
@@ -256,7 +254,11 @@ func (tr *infra7302Trace) explain(ctx context.Context, pool *store.Pool, target 
 		return reading
 	}
 	var plan []byte
-	if err := tx.QueryRow(ctx, "explain (analyze, buffers, settings, format json) "+target.SQL, target.Args...).Scan(&plan); err != nil {
+	options := "analyze, buffers, settings, format json"
+	if item, _ := infra7302Item(target.SQL); item == "pass" {
+		options += ", verbose"
+	}
+	if err := tx.QueryRow(ctx, "explain ("+options+") "+target.SQL, target.Args...).Scan(&plan); err != nil {
 		reading.Error = "explain: " + err.Error()
 		return reading
 	}
@@ -292,11 +294,16 @@ func (tr *infra7302Trace) explain(ctx context.Context, pool *store.Pool, target 
 type infra7302PlanNode struct {
 	NodeType     string              `json:"Node Type"`
 	Relation     string              `json:"Relation Name"`
+	Alias        string              `json:"Alias"`
+	CTE          string              `json:"CTE Name"`
+	FunctionName string              `json:"Function Name"`
+	FunctionCall string              `json:"Function Call"`
 	Index        string              `json:"Index Name"`
 	IndexCond    string              `json:"Index Cond"`
 	RecheckCond  string              `json:"Recheck Cond"`
 	Filter       string              `json:"Filter"`
 	Subplan      string              `json:"Subplan Name"`
+	SortKeys     []string            `json:"Sort Key"`
 	ActualRows   float64             `json:"Actual Rows"`
 	ActualLoops  float64             `json:"Actual Loops"`
 	SubplansGone *int                `json:"Subplans Removed"`
@@ -314,25 +321,29 @@ func infra7302Nodes(plan json.RawMessage) ([]infra7302PlacedNode, error) {
 		return nil, err
 	}
 	var out []infra7302PlacedNode
-	var walk func(node infra7302PlanNode, under string)
-	walk = func(node infra7302PlanNode, under string) {
+	var walk func(node infra7302PlanNode, under, relation string)
+	walk = func(node infra7302PlanNode, under, relation string) {
 		if strings.HasPrefix(node.Subplan, "CTE ") {
 			under = node.Subplan
 		}
-		out = append(out, infra7302PlacedNode{node: node, under: under})
+		if node.Relation != "" {
+			relation = node.Relation
+		}
+		out = append(out, infra7302PlacedNode{node: node, under: under, relation: relation})
 		for _, child := range node.Plans {
-			walk(child, under)
+			walk(child, under, relation)
 		}
 	}
 	for _, document := range documents {
-		walk(document.Plan, "")
+		walk(document.Plan, "", "")
 	}
 	return out, nil
 }
 
 type infra7302PlacedNode struct {
-	node  infra7302PlanNode
-	under string
+	node     infra7302PlanNode
+	under    string
+	relation string
 }
 
 // executed reports whether the node ran: EXPLAIN ANALYZE gives a node that never ran no loop.

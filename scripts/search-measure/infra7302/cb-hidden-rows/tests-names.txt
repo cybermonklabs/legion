@@ -1,5 +1,11 @@
-TestRowsAReaderMayNotReadChangeNoneOfItsAnswers	the twin walk of every reader (a, f, h)
-TestAuthorOnlyRowsChangeNoneOfAReadersAnswersWithoutAMeaningResult	the author-only state
+TestRowsAReaderMayNotReadChangeNoneOfItsAnswers	keyword twin lifecycle; readable control; a, f, h witnesses
+TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswers	full-search twin lifecycle
+TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers	meaning-search twin lifecycle
+TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers	picker, gate, related, answerer and replay twin lifecycle
+TestAuthorOnlyRowsChangeNoneOfAReadersAnswersWithoutAMeaningResult	author-only keyword twin lifecycle and readable control
+TestAuthorOnlyRowsAppearInNoneOfAReadersFullSearchAnswers	author-only full-search no-leak lifecycle
+TestAuthorOnlyRowsAppearInNoneOfAReadersMeaningSearchAnswers	author-only meaning-search no-leak lifecycle
+TestAuthorOnlyRowsChangeNoneOfAReadersOtherAnswersWithoutAMeaningResult	author-only other-reader lifecycle
 TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth	the depth fixture (b)
 TestHiddenRowsChangeNoCountPastAKindsKeywordDepth	the depth fixture past the depth
 TestTheCountCapCountsOnlyRowsItsReaderMayRead	the cap fixture (b)
@@ -17,6 +23,9 @@ TestRelatedTermsTakeTheExcludedOwnersRowsOffTheWordsAlone	pickRelatedTerms, the 
 TestTheRelatedChecksKeywordLegOffersNoAuthorOnlyItemOfAnotherPerson	the related-item check's keyword leg
 TestAHiddenRowChangesNoReadersMeaningResults	the meaning twin of the document and comment arms (t)
 TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk	the walked slices (e, t, w)
+TestHiddenVectorsChangeNoInlineRelatedMeaningResult	the before-fill inline related arms and separate cross-project ask leg (e-inline)
+TestHiddenVectorsChangeNoFilteredDocumentMeaningResult	the filtered document exact and walked slices in every scope (e, w)
+TestHiddenVectorsChangeNoFilteredCommentMeaningResult	the filtered comment exact and walked slices in every scope (e, t, w)
 TestAsksOfNoProjectItsReaderMayNotReadTakeNoPlaceInTheAskArm	the ask arm's owner rule (i)
 TestNoMeaningGraphKindAdmitsAVisibilityItsGraphDoesNotLeaveOut	the registry refusal at the server's start (u)
 TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead	an existing test the check names

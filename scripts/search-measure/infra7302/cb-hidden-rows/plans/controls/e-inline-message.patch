@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_walk_twin_test.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_walk_twin_test.go
+@@ -48,7 +48,7 @@
+ 	walkTwinHiddenPassing = 2*walkTwinItems + 2
+ )
+ 
+-const walkTwinSharedGraph = ""
++const walkTwinSharedGraph = "message"
+ 
+ func buildWalkTwinSharedGraph(t testing.TB, database *store.Store) {
+ 	t.Helper()
+@@ -113,7 +113,7 @@
+ 	}
+ }
+ 
+-const walkTwinInlineArm = ""
++const walkTwinInlineArm = "message"
+ 
+ var walkTwinInlineMu sync.Mutex
+ 
