@@ -49,7 +49,7 @@ import {
   rmSync,
   statSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 /** The parser, pinned: shfmt, the release the shfmt row of .github/ci-tools.yaml names (or its
@@ -226,12 +226,18 @@ function mapValue(value: Value, each: (scalar: Scalar) => Value): Value {
 /** The shell after one of `branches` ran, from `shell`: a variable is any of the values the
  *  branches left it, and unknown where one left it unknown or unbound. */
 function merge(shell: Shell, branches: readonly Shell[]): void {
-  const names = new Set<string>();
-  for (const branch of branches) for (const name of branch.vars.keys()) names.add(name);
-  for (const name of names) {
-    const bindings = branches.map((branch) => branch.vars.get(name));
-    shell.vars.set(name, mergeBindings(name, bindings));
-  }
+  branches.forEach((branch, at) => {
+    for (const [name, binding] of branch.vars) {
+      if (branches.some((earlier, before) => before < at && earlier.vars.has(name))) continue;
+      const merged = branches.every((each) => each.vars.get(name) === binding)
+        ? binding
+        : mergeBindings(
+            name,
+            branches.map((each) => each.vars.get(name))
+          );
+      if (shell.vars.get(name) !== merged) shell.vars.set(name, merged);
+    }
+  });
   shell.cwdChanged = branches.some((branch) => branch.cwdChanged);
   shell.forgotten = branches.find((branch) => branch.forgotten !== undefined)?.forgotten;
   const positional = branches.map((branch) => json(branch.positional));
@@ -240,6 +246,11 @@ function merge(shell: Shell, branches: readonly Shell[]): void {
   for (const branch of branches)
     for (const name of branch.functions.keys()) functionNames.add(name);
   for (const name of functionNames) {
+    const first = branches[0]?.functions.get(name);
+    if (first !== undefined && branches.every((branch) => branch.functions.get(name) === first)) {
+      if (shell.functions.get(name) !== first) shell.functions.set(name, first);
+      continue;
+    }
     const runs: (Func | null)[] = [];
     for (const branch of branches)
       for (const func of branch.functions.get(name) ?? [null])
@@ -380,11 +391,16 @@ function shfmt(): string {
 type Parsed = { tree: Node; text: string } | { error: string };
 
 const parsed = new Map<string, Parsed>();
+/** Each parse by its text: scripts repeat the text of a trap or a command string many times. */
+const parsedTexts = new Map<string, Parsed>();
 
 /** The syntax tree of `text`, kept under `key`. */
 function parseText(key: string, text: string): Parsed {
-  const cached = parsed.get(key);
-  if (cached !== undefined) return cached;
+  const cached = parsed.get(key) ?? parsedTexts.get(text);
+  if (cached !== undefined) {
+    parsed.set(key, cached);
+    return cached;
+  }
   const run = spawnSync(shfmt(), ["--to-json", "-ln", "bash"], {
     input: text,
     encoding: "utf8",
@@ -397,7 +413,41 @@ function parseText(key: string, text: string): Parsed {
           error: `shfmt cannot parse it as bash: ${(run.stderr || String(run.error)).trim().split("\n")[0]}`,
         };
   parsed.set(key, result);
+  parsedTexts.set(text, result);
   return result;
+}
+
+/** Parses the scripts at `paths` as many at once as the machine has CPUs. A script that this cannot
+ *  parse is left for `parse`, which says why, and so are a few scripts, which it parses sooner. */
+function parseTogether(paths: readonly string[]): void {
+  if (paths.length <= 8) return;
+  const out = mkdtempSync(join(tmpdir(), "source-scan-trees-"));
+  try {
+    spawnSync(
+      "xargs",
+      [
+        "-0",
+        "-n",
+        "2",
+        "-P",
+        String(availableParallelism()),
+        "sh",
+        "-c",
+        'exec "$0" --to-json -ln bash <"$3" >"$1/$2"',
+        shfmt(),
+        out,
+      ],
+      { input: paths.map((path, at) => `${at}\0${path}\0`).join("") }
+    );
+    paths.forEach((path, at) => {
+      try {
+        const tree = JSON.parse(readFileSync(join(out, String(at)), "utf8")) as Node;
+        parsed.set(path, { tree, text: readFileSync(path, "utf8") });
+      } catch {}
+    });
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
 }
 
 /** The syntax tree of the script at `path`, or why there is none. */
@@ -825,7 +875,7 @@ function runLoop(
       for (const [name, binding] of next.vars)
         if (!same(binding, head.vars.get(name)))
           next.vars.set(name, unknown(`$${name} changes on each turn of a loop before here`));
-    if (stateOf(next) === stateOf(head)) break;
+    if (sameShell(next, head)) break;
     head = next;
     if (turn === 8) {
       forget(walk, head, "a loop's bindings do not settle here");
@@ -839,16 +889,17 @@ function runLoop(
   shell.forgotten = head.forgotten;
 }
 
-function stateOf(shell: Shell): string {
-  return json([
-    [...shell.vars]
-      .sort(([a], [b]) => (a < b ? -1 : 1))
-      .map(([name, binding]) => [name, json(binding)]),
-    shell.cwdChanged,
-    shell.positional ?? null,
-    shell.forgotten ?? null,
-    [...shell.functions].map(([name, runs]) => [name, runs.map((run) => run?.id ?? null)]).sort(),
-  ]);
+/** Whether two shells hold the same bindings, functions, arguments and directory. */
+function sameShell(a: Shell, b: Shell): boolean {
+  return (
+    a.cwdChanged === b.cwdChanged &&
+    a.forgotten === b.forgotten &&
+    json(a.positional ?? null) === json(b.positional ?? null) &&
+    a.vars.size === b.vars.size &&
+    [...a.vars].every(([name, binding]) => b.vars.has(name) && same(binding, b.vars.get(name))) &&
+    a.functions.size === b.functions.size &&
+    [...a.functions].every(([name, runs]) => sameRuns(runs, b.functions.get(name)))
+  );
 }
 
 function runIf(walk: Walk, file: string, text: string, cmd: Node, shell: Shell): void {
@@ -1635,9 +1686,7 @@ function callFunction(walk: Walk, func: Func, shell: Shell, args: readonly Word[
       .filter((name) => !same(entryVars.get(name), shell.vars.get(name)))
       .map((name) => [name, shell.vars.get(name) ?? null]),
     functions: [...changedFunctions]
-      .filter(
-        (name) => json(idsOf(entryFunctions.get(name))) !== json(idsOf(shell.functions.get(name)))
-      )
+      .filter((name) => !sameRuns(entryFunctions.get(name), shell.functions.get(name)))
       .map((name) => [name, shell.functions.get(name) ?? null]),
     cwdChanged: shell.cwdChanged,
     forgotten: shell.forgotten,
@@ -1647,6 +1696,10 @@ function callFunction(walk: Walk, func: Func, shell: Shell, args: readonly Word[
 
 const idsOf = (runs: readonly (Func | null)[] | undefined): (string | null)[] | null =>
   runs === undefined ? null : runs.map((run) => run?.id ?? null);
+const sameRuns = (
+  a: readonly (Func | null)[] | undefined,
+  b: readonly (Func | null)[] | undefined
+): boolean => a === b || json(idsOf(a)) === json(idsOf(b));
 
 /** The names a function body declares `local`, which its return gives back to the caller. */
 const localNames = once((body): ReadonlySet<string> => {
@@ -2093,6 +2146,7 @@ export function scanSources(
 ): SourceScan {
   // The parser first, so a scan that cannot read shell fails here, whatever it was given.
   shfmt();
+  parseTogether(scripts.filter((path) => !parsed.has(path)));
   const unset = new Set(assumptions.unset ?? []);
   const programs = new Set(assumptions.programs ?? []);
   const walk: Walk = {
