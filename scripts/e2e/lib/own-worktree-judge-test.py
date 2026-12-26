@@ -83,17 +83,26 @@ def placed(runtime='tmux'):
     return row
 
 
+# The joiner's read runs after the last attach closes (10:21:00Z); the leftover process's build
+# or extra read, where a control plants one, is a second invocation of a different generation.
+def codegraph_run(generation=3, pid=100, action='query', exit=0, started='2026-12-25T10:22:00Z', judged=True):
+    return {'generation': generation, 'pid': pid, 'action': action, 'exit': exit, 'started': started, 'judged': judged}
+
+
 def read_query():
     return {'task': 'r', 'status': '{"initialized": true, "index": {"state": "complete"}}', 'parsed': True,
             'initialized': True, 'state': 'complete', 'action': 'query', 'actions': ['query'], 'exit': 0,
+            'generation': 3, 'runs': [codegraph_run()],
             'lease_held': False, 'lease_still_held': False,
             'lease': '', 'build': '', 'log': '3 results',
             'output': 'CODEGRAPH\tlease\tno\nCODEGRAPH\taction\tquery\nCODEGRAPH\texit\t0\n'}
 
 
 def built():
-    # joiner-builds' shape: the joiner runs a build of its own.
-    return {**read_query(), 'action': 'index', 'actions': ['index', 'query'], 'log': 'Indexed 12 files',
+    # joiner-builds' shape: the joiner's own invocation runs a build and then a read.
+    return {**read_query(), 'action': 'index', 'actions': ['index', 'query'],
+            'runs': [codegraph_run(action='index'), codegraph_run(action='query', started='2026-12-25T10:23:00Z')],
+            'log': 'Indexed 12 files',
             'output': 'CODEGRAPH\tlease\tno\nCODEGRAPH\taction\tindex\nCODEGRAPH\texit\t0\n'}
 
 
@@ -220,6 +229,33 @@ class PlacedTest(unittest.TestCase):
                     self.failures(row)
 
 
+    def test_two_reads_or_a_build_in_a_leftover_process_fail(self):
+        # v135 holds the joiner to one read after the last attach window. Two processes reach the
+        # step, since the relaunch that makes the joiner ends the replaced process's turn while both
+        # wait on the same mark, so the record keeps them apart by generation and pid.
+        twice = placed('kubernetes')
+        twice['codegraph'] = {**read_query(), 'actions': ['query', 'query'],
+                              'runs': [codegraph_run(), codegraph_run(pid=101, started='2026-12-25T10:23:00Z')]}
+        self.assertEqual(self.failures(twice), {'codegraph-read'})
+        # A build in the leftover process, with the judged invocation reading cleanly: the build
+        # must fail the check rather than hide behind the read.
+        hidden = placed('kubernetes')
+        hidden['codegraph'] = {**read_query(),
+                               'runs': [codegraph_run(generation=2, pid=99, action='index', started='2026-12-25T10:21:30Z', judged=False),
+                                        codegraph_run()]}
+        self.assertEqual(self.failures(hidden), {'codegraph-read'})
+        # The leftover reading rather than building leaves the arm clean: one judged read remains.
+        spare = placed('kubernetes')
+        spare['codegraph'] = {**read_query(),
+                              'runs': [codegraph_run(generation=2, pid=99, started='2026-12-25T10:21:30Z', judged=False),
+                                       codegraph_run()]}
+        self.assertEqual(self.failures(spare), set())
+        # A judged read that ran before the last attach window closed is not the read v135 asks for.
+        early = placed('kubernetes')
+        early['codegraph'] = {**read_query(), 'runs': [codegraph_run(started='2026-12-25T10:20:30Z')]}
+        self.assertEqual(self.failures(early), {'codegraph-read'})
+
+
 class RefusedTest(unittest.TestCase):
     ANSWER = ('PLAN_REFUSED: Legion refused this plan and recorded nothing: '
               'task d asks for a pod of its own, and this deployment runs no pods')
@@ -241,6 +277,7 @@ class RefusedTest(unittest.TestCase):
     def test_a_refusal_without_the_plan_read_back_is_unknown(self):
         with self.assertRaises(judge.Unknown):
             judge.refused_failures({'answer': self.ANSWER})
+
 
 
 class CommandLineTest(unittest.TestCase):

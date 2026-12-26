@@ -66,8 +66,11 @@ It reads that head through its GitHub App client, which the driver points at a G
 4. With every attach window closed, `r`, whose relaunch joined the issue copy `a` works in, makes its first CodeGraph read, in this order: it waits while `.codegraph/legion-warm.lock` is held, reads `codegraph status --json`, and runs one read query (`codegraph query`).
    It runs no `sync`, `init`, `index` or `unlock`, as every role is told ([`roles/pod.md`](../../../packages/daemon/internal/prompts/roles/pod.md), "The `codegraph` index is Legion's").
    The judge's `codegraph-read` check requires the index to read `complete`, the action to be a read, and its exit to be 0: the issue's first launch builds the index, and a joining launch has no warm-up of its own.
-   The arm's evidence holds the status, the lease and the warm-up's build record as they stood at the query, every action the joiner ran, and what the last of them printed.
-   The step writes each action in the copy before running it, so a joiner that built the index and then read it is judged on the build: the label of its last action alone would read as a read.
+   The arm's evidence holds the status, the lease and the warm-up's build record as they stood at the read, every invocation of the step, and what each action printed.
+   Two processes reach the step: the relaunch that makes the joiner ends the replaced process's turn, and both wait on the same mark, so both run when it lands.
+   Each invocation names itself by its process's `LEGION_GENERATION` and pid and writes a line as each action starts and another as it ends, so no invocation overwrites another's exit.
+   The judge reads the invocation the joiner's live process made, and requires it to have run exactly one read, after the last attach window, exiting 0 — `v-own-worktree`'s one query.
+   Separately it fails the check where **any** invocation ran a build, so a build in the process the relaunch replaced cannot hide behind the judged invocation's clean read.
 5. The driver selects a second plan generation that moves `b` to `issue`, ends `b`'s process, and records the relaunch of that attempt.
 6. The driver submits `b`'s report and `c`'s failing report of `b` through the daemon's Dispatch client, and records where `b`'s next attempt runs.
    The judge's `plan-change` check reads where that next attempt started; that `b`'s own launches stayed in `b`'s copy is `b-placement`'s, so an arm with no copy of `b`'s own fails that one alone.

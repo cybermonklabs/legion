@@ -196,14 +196,30 @@ def placed_failures(row):
         elif not require(query, 'parsed', bool):
             raise Unknown('the CodeGraph status did not parse: ' + (query.get('unreadable') or 'no reason recorded'))
         else:
-            # The joiner reads the index the issue's first launch built: every action it ran is a
-            # read, and none is a build, which every role is told not to run. The actions are read
-            # as the whole sequence the joiner wrote before running each, not as the label of its
-            # last one: a joiner that built the index and then read it reports a read.
-            actions = listed(query, 'actions')
-            if (not actions or any(action not in READ_ACTIONS for action in actions)
-                    or require(query, 'action') not in READ_ACTIONS or require(query, 'state') != 'complete'
-                    or require(query, 'exit', int) != 0):
+            # Every invocation of the step is in runs, the leftover racing process's included. Two
+            # are expected: the relaunch that makes the joiner ends the replaced process's turn, but
+            # both wait on the same mark, so both run when it lands.
+            runs = listed(query, 'runs')
+            for ran in runs:
+                require(ran, 'action')
+                require(ran, 'exit', int)
+                require(ran, 'judged', bool)
+            # A build in any invocation fails, kept apart from the judged invocation's own check so
+            # that a build in the leftover cannot hide behind the judged one's clean read.
+            if any(ran['action'] in BUILD_ACTIONS for ran in runs):
+                failures.add('codegraph-read')
+            # v135 holds the joiner to one read query, after the last attach window, with its exit
+            # recorded: the judged invocation runs exactly one action, a read, that exits 0, and
+            # starts once every window has closed.
+            judged = [ran for ran in runs if ran['judged']]
+            # The label the joiner printed last, which must be the judged invocation's one action:
+            # a record and an output that disagree are not evidence of either.
+            last_action = require(query, 'action')
+            last_closed = max((instant(attach, 'to') for attach in require(row, 'attaches', list)), default=None)
+            if (len(judged) != 1 or judged[0]['action'] not in READ_ACTIONS or judged[0]['exit'] != 0
+                    or judged[0]['action'] != last_action or listed(query, 'actions') != [judged[0]['action']]
+                    or require(query, 'state') != 'complete' or require(query, 'exit', int) != 0
+                    or last_closed is None or not started_after(judged[0], last_closed)):
                 failures.add('codegraph-read')
     elif 'd' in tasks:
         failures.add('d-placement')
@@ -238,6 +254,21 @@ def refused_failures(row):
     if not refused or named != ['d'] or 'pod' not in answer or selected is not None:
         return {'refusal'}
     return set()
+
+
+def started_after(ran, when):
+    """Whether an invocation's action started after a moment, where it recorded one.
+
+    A record with no start cannot answer it, which is a failure of the check rather than an
+    UNKNOWN: the step writes the start line before it runs each action.
+    """
+    started = ran.get('started')
+    if not isinstance(started, str) or not started:
+        return False
+    try:
+        return instant({'at': started}, 'at') > when
+    except Unknown:
+        return False
 
 
 def codegraph_note(row):
