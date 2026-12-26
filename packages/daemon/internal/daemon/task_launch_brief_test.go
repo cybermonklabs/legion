@@ -155,22 +155,18 @@ func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role) string
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := fake.NewConn()
-	rig.conns.Register(worker, conn)
-	initial := withTaskLaunch(ctx, taskLaunchSpec{Definition: attempt.Definition})
-	if err := machine.Handle(initial, supervise.RequestSpawn{Claim: worker}); err != nil {
-		t.Fatal(err)
-	}
-	rig.sayReady(worker, machine)
 	client := &taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: slot.ReadinessRevision}
 	workflow := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: rig.sup}}
 	if err := workflow.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)
 	}
+	conn := fake.NewConn()
+	rig.conns.Register(worker, conn)
+	rig.sayReady(worker, machine)
 	testwait.Returns(t, "the bound task brief to reach the worker", machine.Wait)
 	prompts := conn.Prompts()
-	if len(prompts) != 1 || client.confirmations != 1 {
-		t.Fatalf("worker got %d prompts and Dispatch confirmed %d launches, want one of each", len(prompts), client.confirmations)
+	if len(prompts) != 1 || client.confirmations != 2 {
+		t.Fatalf("worker got %d prompts and Dispatch got %d confirmations, want one prompt and two confirmations", len(prompts), client.confirmations)
 	}
 	launch, found, err := st.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, slot.Attempt)
 	if err != nil || !found || launch.BindingID == "" || prompts[0].DeliveryID != launch.BindingID {
