@@ -293,12 +293,12 @@ func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 	if got := pauseCount(t, st, `select count(*) from outbox where kind = 'supervise' and issue = $1`, implementer.Issue); got != 0 {
 		t.Fatalf("the implementer's unrun stop row: %d left, want it deleted", got)
 	}
-	if len(resumed.Cancelled) != 3 || string(resumed.Cancelled[0].End) != "cancelled" || !resumed.Cancelled[0].EndedAt.Equal(resumedAt) {
-		t.Fatalf("cancelled stops = %+v, want the three open stops cancelled at %s, the controller's among them", resumed.Cancelled, resumedAt)
+	if len(resumed.Cancelled) != 3 {
+		t.Fatalf("cancelled stops = %+v, want the three open stops, the controller's among them", resumed.Cancelled)
 	}
-	for _, c := range resumed.Cancelled {
+	for i, c := range resumed.Cancelled {
 		if string(c.End) != "cancelled" || !c.EndedAt.Equal(resumedAt) {
-			t.Fatalf("cancelled stops = %+v, want both open stops cancelled at %s", resumed.Cancelled, resumedAt)
+			t.Fatalf("cancelled stop %d = %+v, want it cancelled at %s", i, c, resumedAt)
 		}
 	}
 	if open := openPauseStops(t, st, pause.ID); len(open) != 0 {

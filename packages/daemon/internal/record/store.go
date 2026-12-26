@@ -971,7 +971,7 @@ const startNeedsSlot = `outbox.payload->>'op' = 'start' and coalesce(outbox.payl
 
 // startWaitsForSlot is outboxInOrder's rule for a supervise row the statement names outbox: a start
 // marked as waiting for its issue's admission slot (SuperviseRequest.NeedsSlot) while the slots
-// table names no slot of that issue. WaitsForItsSlot reads the same rule.
+// table names no slot of that issue.
 const startWaitsForSlot = startNeedsSlot + ` and not exists (select 1 from slots where slots.issue = outbox.issue)`
 
 func supervisedClaimSQL(alias string) string {
