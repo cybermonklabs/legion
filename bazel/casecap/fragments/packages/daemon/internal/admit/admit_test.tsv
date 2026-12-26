@@ -64,6 +64,7 @@
 ["TestAFactWhoseApplyAndSettleEachOweAPassOwesOne"]	300
 ["TestAFactWithNoDebtOwesAsBefore"]	300
 ["TestAFactWithoutAPayingPassLeavesTheTodoWakeHeld"]	300
+["TestAFactsPassKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun"]	300
 ["TestAFinishedPhaseStartsTheNextOneWithNoNewRow"]	300
 ["TestAFinishedRootSettlesItsUnfinishedChildrenWhenItsLingerEnds"]	300
 ["TestAFirstAdmissionRaisesItsArchitectEntryAndCarriesItOnTheStart"]	300
@@ -553,4 +554,3 @@
 ["TestWithNoBoundEveryP0IssueStarts"]	300
 ["TestWithNoResolvedPriorityOnlyAnIssuesOwnP0StartsIt"]	300
 ["TestWorkPastReviewAtTheReleaseKeepsItsOldRule"]	300
-["TestAFactsPassKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun"]	300

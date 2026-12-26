@@ -9,6 +9,8 @@
 ["TestABusyAnswerHoldsTheTaskUntilTheTurnEnds"]	300
 ["TestABusyAnswerOnEachPromptPathKeepsTheClaimAndTheTaskWaitsUnread"]	300
 ["TestABusyAnswerToAWaitedOutPromptHoldsTheTaskUntilTheTurnEnds"]	300
+["TestABusyRecordedClaimEndsAtItsStreamsTurnEnd"]	300
+["TestABusyRecordedClaimIsRestoredWorkingUntilItsTurnEnds"]	300
 ["TestABusyRefusalAfterTheNoticesTurnConfirmedTheSendIsChargedNothing"]	300
 ["TestABusyRefusalWhoseWriteFailsLeavesTheTaskToBeSentAgain"]	300
 ["TestABusyRefusalsTakeBackTheStoreRefusedSurvivesARestart"]	300
@@ -228,6 +230,7 @@
 ["TestAProbeTheRuntimeCannotAnswerIsRetriedWithoutAVerdict"]	300
 ["TestAProcessEndedWithAPodTheDaemonReplacedIsRelaunchedChargingNothing"]	300
 ["TestAProcessFoundGoneIsRelaunchedAsTheSameSession"]	300
+["TestAProcessReplacementLogsAClaimThatRecordsNoProcess"]	300
 ["TestAProcesslessWakeParksTheClaimLaunchingAndWritesIt"]	300
 ["TestAPromptHeldPastItsWaitByTheHandoffIsConfirmedByATurnBeforeTheCompactionsEnd"]	300
 ["TestAPromptHeldPastItsWaitByTheHandoffIsSentOnceWhenTheCompactionEndsFirst"]	300
@@ -403,6 +406,7 @@
 ["TestARestartWhileASessionIsBeingCompactedConfirmsTheOwedTaskAtAStartThatNamesIt"]	300
 ["TestARestartWhileASessionIsBeingCompactedKeepsTheOwedTaskThroughATurnThatNamesNoDelivery"]	300
 ["TestARestartWhileASessionIsBeingCompactedSendsNothingWhileItsAgentIsInATurn"]	300
+["TestARestartWhileASessionIsBeingCompactedSendsTheOwedTaskAtTheTurnEndItsShimReplays"]	300
 ["TestARestartedHoldersStopIsNotCutShortByTheEndOfItsDecision"]	300
 ["TestARestartedLaunchPrefersItsSavedPlaceToTheBootsCarriedPlace"]	300
 ["TestARestoredDoubtEndsAtItsOwnResult"]	300
@@ -946,6 +950,7 @@
 ["TestTheStartLinesPlainJJStartsTheCopyOnlyWhereItLeavesNoWork"]	300
 ["TestTheStartOfATurnABusyAnswerRecordedWritesNoSecondStartLine"]	300
 ["TestTheStartOfATurnRecordedFromTheShimsAnswerConfirmsTheOutstandingPromptsTask"]	300
+["TestTheStreamsEndOfAnOwnTurnRetriesThePhaseTask"]	300
 ["TestTheTurnLogEndLineNamesNoDeliveryForATurnThatIsNoTasks"]	300
 ["TestTheTurnLogEndLineNamesWhatItsOwnStartLineNamed"]	300
 ["TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn"]	300
@@ -973,8 +978,3 @@
 ["TestWithNoPacingTheRefreshGateGrantsEveryRefresh"]	300
 ["TestWithoutABrokerNothingIsEnrolledOrRevoked"]	300
 ["TestWorkAdvanceAppliesOnlyTheUncommittedSuffix"]	300
-["TestABusyRecordedClaimEndsAtItsStreamsTurnEnd"]	300
-["TestABusyRecordedClaimIsRestoredWorkingUntilItsTurnEnds"]	300
-["TestAProcessReplacementLogsAClaimThatRecordsNoProcess"]	300
-["TestARestartWhileASessionIsBeingCompactedSendsTheOwedTaskAtTheTurnEndItsShimReplays"]	300
-["TestTheStreamsEndOfAnOwnTurnRetriesThePhaseTask"]	300

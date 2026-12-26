@@ -62,6 +62,7 @@
 ["TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt"]	120
 ["TestABreakingDriftOpensARoundAtOnce"]	120
 ["TestABurstOfLaunchWordsIsQueuedInFull"]	120
+["TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsAtItsStreamsEnd"]	120
 ["TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot"]	120
 ["TestACatchUpCopyCommittedAfterTheFreshOneIsNotPublished"]	120
 ["TestACatchUpDeliveredInAFillWindowKeepsTheKeptApprovalItWithholds"]	120
@@ -170,6 +171,8 @@
 ["TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay"]	120
 ["TestAFactNakedBehindItsOpenedIsKeptAndApplied"]	120
 ["TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound"]	120
+["TestAFactsPassSendsALiveRoleNothing"]	120
+["TestAFactsPassSendsAMissingRootArchitectTheWorkOfItsEntry"]	120
 ["TestAFailedBootReadOfAPodlessRoundDecidesNothing"]	120
 ["TestAFailedChunkKeepsTheChunksReadBeforeIt"]	120
 ["TestAFailedCloseReadRetriesItsRowWithoutPublishingTheWait"]	120
@@ -684,6 +687,7 @@
 ["TestATasksTesterAndReviewerWorkInTheCopyItsImplementerMade"]	120
 ["TestATerminalAttemptEndedByCtrlCIsInterrupted"]	120
 ["TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault"]	120
+["TestATickAndAPodWaitHeldNoticeGoToTheControllersRoleTopic"]	120
 ["TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken"]	120
 ["TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks"]	120
 ["TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld"]	120
@@ -1456,7 +1460,3 @@
 ["TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick"]	120
 ["TestWithNoPaneUserTheWorkspaceLayoutKeepsTheModeItsWriterAlwaysLeft"]	120
 ["TestWorkspaceReaderLifecycleInventory"]	120
-["TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsAtItsStreamsEnd"]	120
-["TestATickAndAPodWaitHeldNoticeGoToTheControllersRoleTopic"]	120
-["TestAFactsPassSendsAMissingRootArchitectTheWorkOfItsEntry"]	120
-["TestAFactsPassSendsALiveRoleNothing"]	120
