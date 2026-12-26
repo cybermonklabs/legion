@@ -1112,7 +1112,7 @@ test("a block reference reads as the headline of its text: the pinned version's,
     expect(current).toHaveAttribute("href", "/issues/CORE-1/spec#b-p1");
     const pinned = await within(view.container).findByRole("link", { name: "Ship it on Friday." });
     await waitFor(() =>
-      expect(pinned).toHaveAttribute("href", "/issues/CORE-1/artifacts/design-md?v=2")
+      expect(pinned).toHaveAttribute("href", "/issues/CORE-1/artifacts/design-md?v=2#b-p1")
     );
     expect(pinned).toHaveAttribute("data-dispatch-ref", "dispatch://CORE-1/spec#b-p1@v2");
     expect(getIssue).not.toHaveBeenCalled();

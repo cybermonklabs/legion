@@ -12,10 +12,12 @@ import {
   createAsk,
   createComment,
   createIssue,
+  createIssueArtifact,
   createMessage,
   createProjectDocument,
   dashboardOrigin,
-  getArtifactText,
+  editArtifact,
+  getArtifactBlocks,
   getAsk,
   getIssueEvents,
   handAskOn,
@@ -1210,10 +1212,7 @@ test("on the new issue page's opened thread record a comment and a message quote
   );
 });
 
-// SLOW(>=2s): three surfaces read, each with a fixed wait past the bar's own.
-test("over a decided suggestion's thread, a document's own text and a decision block, a selection offers no Quote reply and q quotes nothing", async ({
-  page,
-}) => {
+test("a decided suggestion's thread takes no Quote reply", async ({ page }) => {
   await page.setViewportSize(WIDE);
   await seedProject();
   const issue = await createIssue({
@@ -1229,10 +1228,6 @@ test("over a decided suggestion's thread, a document's own text and a decision b
     suggestion: { replace_with: "cat" },
   });
   await rejectSuggestion(suggestion.id, { login: "bob" });
-  const approval = withOpenedAsk(
-    await requestApproval(issue.primary_artifact_id, { summary: "The order." }, asTester)
-  );
-  const block = await seedSurface("decision block", { title: "Flip order" });
   const open = await createComment(
     issue.key,
     { body: "The fox moves first because the cat waits on it." },
@@ -1257,23 +1252,320 @@ test("over a decided suggestion's thread, a document's own text and a decision b
   await releaseFocus(page);
   await selectWords(thread.getByRole("insertion"), "cat");
   await expectNoQuoteReply(page);
+});
 
-  await page.goto(`/?item=${approval.ask.id}`);
-  const document = inboxPane(page).locator(".ProseMirror");
-  await expect(document).toContainText("quick brown fox");
-  await selectWords(document, "quick brown fox");
-  await expectNoQuoteReply(page);
-  expect((await getArtifactText(issue.primary_artifact_id)).markdown).toContain(
-    "The quick brown fox moves first."
+for (const surface of [
+  "Spec",
+  "Plan",
+  "project document",
+  "saved Spec",
+  "saved Spec in outline",
+] as const) {
+  test(`document Quote reply opens the composer from ${surface} @phone`, async ({
+    context,
+    page,
+  }, testInfo) => {
+    await seedProject();
+    const writesPlan = surface === "Plan";
+    const outline = writesPlan || surface === "saved Spec in outline";
+    const saved = surface.startsWith("saved Spec");
+    if (outline) await withIssuePage(context, "alice");
+    const content = "The **ledger** moves first.";
+    const issue = await createIssue({
+      project: PROJECT,
+      spec: writesPlan ? ":::requirement{#target}\nTrack the move.\n:::\n" : content,
+      title: "Move order",
+    });
+    const projectDocument =
+      surface === "project document"
+        ? (await createProjectDocument(PROJECT, { content, name: "Move order.md" })).artifact
+        : undefined;
+    const plan = writesPlan
+      ? (
+          await createIssueArtifact(issue.key, {
+            content: `:::plan_task{#quote-task serves="dispatch://${issue.key}/spec#b-target"}\n${content}\n:::\n`,
+            name: "plan.md",
+          })
+        ).artifact
+      : undefined;
+    const path =
+      projectDocument !== undefined
+        ? `/projects/${PROJECT}/documents/${projectDocument.slug}`
+        : plan !== undefined
+          ? `/issues/${issue.key}/artifacts/${plan.slug}#b-quote-task`
+          : saved
+            ? `/issues/${issue.key}/artifacts/spec?v=1`
+            : `/issues/${issue.key}/spec`;
+    await page.goto(path);
+    if (plan !== undefined) {
+      await page.locator('[data-node-row][data-node-type="plan_task"]:visible').press("Enter");
+    }
+    const editor = page.locator(".ProseMirror:visible");
+    const paragraph = editor.locator("p", { hasText: "The ledger moves first." });
+    await expect(paragraph).toBeVisible();
+    const button = page
+      .locator(".dispatch-action-bar:visible")
+      .getByRole("button", { name: /Quote reply/ });
+    if (surface === "Spec") {
+      await selectAcross(
+        page.getByText("Move order", { exact: true }).first(),
+        "Move order",
+        paragraph,
+        "ledger"
+      );
+      await expect(button).toBeHidden();
+      await page.keyboard.press("q");
+      await expect(page).toHaveURL(new RegExp(`${path}$`));
+    }
+    await selectWords(paragraph, "ledger");
+    await expect(button).toBeVisible({ timeout: 5_000 });
+    const block = await paragraph.getAttribute("data-block-id");
+    if (testInfo.project.name === "iphone" || surface !== "Spec") await button.click();
+    else await page.keyboard.press("q");
+    const form =
+      projectDocument !== undefined
+        ? page.locator("[data-margin-composer]")
+        : outline
+          ? page.locator("[data-composer-write]")
+          : page.getByRole("form", { name: "Comment composer" });
+    const field = form.getByRole("textbox", { name: "Comment", exact: true });
+    if (projectDocument === undefined) {
+      expect(block).not.toBeNull();
+      const source = plan === undefined ? "spec" : `artifact/${plan.slug}`;
+      const pin = saved ? "@v1" : "";
+      await expectQuoted(
+        field,
+        `> **ledger**\n>\n> [Source document](dispatch://${issue.key}/${source}#b-${plan === undefined ? block : "quote-task"}${pin})\n\n`
+      );
+      if (saved) {
+        const reference = `dispatch://${issue.key}/spec#b-${block}@v1`;
+        await field.press("End");
+        await page.keyboard.insertText("Why does the ledger move first?");
+        await form.getByRole("button", { name: "Send", exact: true }).click();
+        const link = page.locator(
+          `a:is([data-dispatch-ref="${reference}"], [data-dispatch-href="${reference}"])`
+        );
+        await expect(link).toHaveAttribute("href", `${path}#b-${block}`);
+        await link.click();
+        await expect(page).toHaveURL(`${path}#b-${block}`);
+        const landed = page.getByTestId("version-view").locator(`[data-block-id="${block}"]`);
+        await expect(landed).toHaveClass(/dispatch-mark-pulse/);
+        await expect(landed).toContainText("The ledger moves first.");
+      }
+    } else {
+      await expectQuoted(field, "> **ledger**\n\n");
+      await field.fill("> **ledger**\n\nWhat moves next?");
+      const sent = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          response.url().includes(`/artifacts/${projectDocument.id}/`)
+      );
+      await form.getByRole("button", { name: "Send", exact: true }).click();
+      const response = await sent;
+      expect(response.ok()).toBe(true);
+      expect(response.request().postDataJSON()).toMatchObject({
+        anchor: { artifact: projectDocument.id, block_range: { quote: "ledger" } },
+        body: "> **ledger**\n\nWhat moves next?",
+      });
+    }
+  });
+}
+
+test("a saved project quote links to the saved block without anchoring to its live replacement @phone", async ({
+  page,
+}) => {
+  await seedProject();
+  const { artifact } = await createProjectDocument(PROJECT, {
+    content: "The **ledger** moves first.\n\nThe other paragraph stays.",
+    name: "Order.md",
+  });
+  const [original] = await getArtifactBlocks(artifact.id);
+  if (original === undefined) throw new Error("Expected the selected live block");
+  const path = `/projects/${PROJECT}/documents/${artifact.slug}?version=1`;
+  await page.goto(path);
+  const paragraph = page.getByTestId("version-view").getByText("The ledger moves first.");
+  await expect(paragraph).toBeVisible();
+  const block = await paragraph.getAttribute("data-block-id");
+  if (block === null) throw new Error("Expected a saved block address");
+  await editArtifact(artifact.id, {
+    ops: [
+      { block: original.id, op: "delete" },
+      { after: "end", markdown: "The **ledger** moves first.", op: "insert" },
+    ],
+  });
+  const replacement = (await getArtifactBlocks(artifact.id))
+    .filter((item) => item.type === "paragraph")
+    .at(-1);
+  if (replacement === undefined) throw new Error("Expected a replacement paragraph");
+  expect(replacement.id).not.toBe(original.id);
+  await selectWords(paragraph, "ledger");
+  await page
+    .locator(".dispatch-action-bar:visible")
+    .getByRole("button", { name: "Quote reply" })
+    .click();
+  const form = page.locator("[data-margin-composer]");
+  const field = form.getByRole("textbox", { name: "Comment", exact: true });
+  const reference = `dispatch://${PROJECT}/artifact/${artifact.slug}#b-${block}@v1`;
+  await expectQuoted(field, `> **ledger**\n>\n> [Source document](${reference})\n\n`);
+  await page.keyboard.insertText("Why did it move first?");
+  const sent = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      response.url().includes(`/artifacts/${artifact.id}/comments`)
   );
+  await form.getByRole("button", { name: "Send", exact: true }).click();
+  const response = await sent;
+  expect(response.ok()).toBe(true);
+  expect(await response.json()).toMatchObject({
+    anchor: null,
+    body: expect.stringContaining(reference),
+  });
+  const link = page.getByRole("link", { name: "Source document" });
+  await expect(link).toHaveAttribute("href", `${path}#b-${block}`);
+  await link.click();
+  await expect(paragraph).toHaveClass(/dispatch-mark-pulse/);
+});
 
-  await page.goto(`/?item=${block.askId}`);
-  const frame = inboxPane(page).locator('[data-proof-block-type="ask"]');
-  await expect(frame).toBeVisible();
-  await selectWords(frame.locator("[data-proof-block-content]"), "flip audit");
-  await expectNoQuoteReply(page);
-  await selectWords(frame.locator(`[data-ask-card="${block.askId}"] fieldset`), "Run it first");
-  await expectNoQuoteReply(page);
+for (const change of ["shifted", "replaced", "edited"] as const) {
+  test(`a live project quote verifies its block on Send after the text ${change}`, async ({
+    page,
+  }) => {
+    await seedProject();
+    const selected = "The **ledger** moves second.";
+    const { artifact } = await createProjectDocument(PROJECT, {
+      content: `Another paragraph stays.\n\n${selected}`,
+      name: "Order.md",
+    });
+    await page.goto(`/projects/${PROJECT}/documents/${artifact.slug}`);
+    const paragraph = page.locator(".ProseMirror").getByText("The ledger moves second.");
+    await expect(paragraph).toBeVisible();
+    const block = await paragraph.getAttribute("data-block-id");
+    if (block === null) throw new Error("Expected a live block ID");
+    await selectWords(paragraph, "ledger");
+    await page
+      .locator(".dispatch-action-bar:visible")
+      .getByRole("button", { name: "Quote reply" })
+      .click();
+    const form = page.locator("[data-margin-composer]");
+    const field = form.getByRole("textbox", { name: "Comment", exact: true });
+    await expectQuoted(field, "> **ledger**\n\n");
+    await field.fill("> **ledger**\n\nWhy second?");
+    await editArtifact(artifact.id, {
+      ops:
+        change === "shifted"
+          ? [{ after: "start", markdown: "The ledger moves first.", op: "insert" }]
+          : change === "replaced"
+            ? [
+                { block, op: "delete" },
+                { after: "end", markdown: selected, op: "insert" },
+              ]
+            : [{ find: "The", op: "replace", with: "The new" }],
+    });
+    const sent = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        response.url().includes(`/artifacts/${artifact.id}/comments`)
+    );
+    await form.getByRole("button", { name: "Send", exact: true }).click();
+    const response = await sent;
+    if (change === "shifted") {
+      expect(response.ok()).toBe(true);
+      expect(await response.json()).toMatchObject({ anchor: { block_id: block, quote: "ledger" } });
+    } else {
+      expect(response.ok()).toBe(false);
+      await expect(field).toHaveValue("> **ledger**\n\nWhy second?");
+    }
+  });
+}
+
+for (const surface of ["Verification tab", "Inbox approval reader"] as const) {
+  test(`document Quote reply opens the composer from the ${surface} @phone`, async ({
+    page,
+  }, testInfo) => {
+    await seedProject();
+    const content = "The **ledger** confirms the write.";
+    const issue = await createIssue({
+      assignee: "alice",
+      project: PROJECT,
+      spec: content,
+      title: "Confirm the write",
+    });
+    let source: string;
+    if (surface === "Verification tab") {
+      const { artifact } = await createIssueArtifact(issue.key, {
+        content,
+        name: "verification.md",
+      });
+      await page.goto(`/issues/${issue.key}/verification`);
+      source = `artifact/${artifact.slug}`;
+    } else {
+      const { ask } = withOpenedAsk(await requestApproval(issue.primary_artifact_id, {}, asTester));
+      await page.goto(`/?item=${ask.id}`);
+      source = "spec";
+    }
+    const editor =
+      surface === "Inbox approval reader"
+        ? page.getByRole("region", { name: "Document version 1", exact: true })
+        : page;
+    const paragraph = editor.locator(".ProseMirror:visible p", {
+      hasText: "The ledger confirms the write.",
+    });
+    await expect(paragraph).toBeVisible();
+    const block = await paragraph.getAttribute("data-block-id");
+    if (block === null) throw new Error("Expected a document block address");
+    await selectWords(paragraph, "ledger");
+    const button = page
+      .locator(".dispatch-action-bar:visible")
+      .getByRole("button", { name: "Quote reply" });
+    await expect(button).toBeVisible();
+    if (testInfo.project.name === "iphone") await button.click();
+    else await page.keyboard.press("q");
+    const field = page
+      .getByRole("form", { name: "Comment composer" })
+      .getByRole("textbox", { name: "Comment" });
+    const pin = surface === "Inbox approval reader" ? "@v1" : "";
+    await expectQuoted(
+      field,
+      `> **ledger**\n>\n> [Source document](dispatch://${issue.key}/${source}#b-${block}${pin})\n\n`
+    );
+  });
+}
+
+test("embedded decision controls do not quote with the button or q", async ({ page }) => {
+  await seedProject();
+  const seeded = await seedSurface("decision block");
+  const path = `/issues/${seeded.issueKey}/spec`;
+  await page.goto(path);
+  const frame = page.locator('[data-proof-block-type="ask"]');
+  const option = frame.locator(`[data-ask-card="${seeded.askId}"] fieldset`);
+  await expect(option).toContainText("Run it first");
+  await selectWords(option, "Run it first");
+  await expect
+    .soft(page.locator(".dispatch-action-bar").getByRole("button", { name: "Quote reply" }))
+    .toBeHidden();
+  await page.keyboard.press("q");
+  await expect(page).toHaveURL(new RegExp(`${path}$`));
+});
+
+test("authored decision text quotes into the issue composer", async ({ page }) => {
+  await seedProject();
+  const seeded = await seedSurface("decision block");
+  await page.goto(`/issues/${seeded.issueKey}/spec`);
+  const content = page.locator('[data-proof-block-type="ask"] [data-proof-block-content]');
+  await expect(content).toContainText("flip audit");
+  await selectWords(content, "flip audit");
+  const button = page
+    .locator(".dispatch-action-bar:visible")
+    .getByRole("button", { name: "Quote reply" });
+  await expect(button).toBeVisible();
+  await page.keyboard.press("q");
+  const field = page
+    .getByRole("form", { name: "Comment composer" })
+    .getByRole("textbox", { name: "Comment" });
+  await expectQuoted(
+    field,
+    `> flip audit\n>\n> [Source document](dispatch://${seeded.issueKey}/spec#b-flip-order)\n\n`
+  );
 });
 
 // SLOW(>=2s): the phone Inbox, a touch selection's settling time, and one quote.
