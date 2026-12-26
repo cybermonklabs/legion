@@ -20,7 +20,7 @@ import { paragraphsOf } from "./bodies";
 import { documentEditor, indexedBlockAsk } from "./editor";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { pressOnceTheShellListens } from "./keyboard";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { resetDatabase } from "./reset";
 import { signIn } from "./users";
 
@@ -120,7 +120,7 @@ test("the Inbox's reading pane declines a question with no note at all", async (
     session
   );
 
-  await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+  await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
   await page.goto("/");
   await selectRow(page, ask.id);
   const pane = inboxPane(page);

@@ -73,12 +73,11 @@ import {
 } from "./keyed-writes";
 import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
-import { READING_PANE_WIDTH } from "./reading-pane";
 import { pickReference } from "./ref-picker";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
 
-test.use({ viewport: { height: 900, width: READING_PANE_WIDTH } });
+test.use({ viewport: { height: 900, width: 1280 } });
 
 const modEnter = "Control+Enter";
 const agent = {

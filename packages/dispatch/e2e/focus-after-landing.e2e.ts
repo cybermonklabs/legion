@@ -50,12 +50,12 @@ import {
 } from "./inbox-threads";
 import { answerTo, pendingWrites, runClockUntil } from "./keyed-writes";
 import { sql } from "./psql";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { sqlLiteral } from "./seed";
 import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 
-test.use({ viewport: { height: 900, width: READING_PANE_WIDTH } });
+test.use({ viewport: { height: 900, width: 1280 } });
 
 async function seedProject() {
   await setLiveSessions([THREAD_SESSION]);
@@ -390,7 +390,7 @@ async function openWrite(page: Page, askId: string, write: (typeof inboxWrites)[
 }
 
 for (const [write, title] of inboxWrites) {
-  for (const width of [READING_PANE_WIDTH, 1024]) {
+  for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
     for (const another of [true, false]) {
       const items = another ? "with another ask left" : "as the last item";
       // SLOW(>=2s): seed the Inbox, open the ask in its pane and wait for the real write and redraw.
@@ -419,7 +419,7 @@ for (const [write, title] of inboxWrites) {
   }
 }
 
-for (const width of [READING_PANE_WIDTH, 1024]) {
+for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
   for (const another of [true, false]) {
     const items = another ? "with another ask left" : "as the last item";
     // SLOW(>=2s): seed an approval, open it in its pane and wait for the real review and redraw.
@@ -486,7 +486,7 @@ async function expectInboxLanding(
 ) {
   await expect(inboxRow(page, askId)).toHaveCount(0);
   await expect(closed).toHaveCount(0);
-  const inColumns = width === READING_PANE_WIDTH;
+  const inColumns = width === SPLIT_WIDTH;
   if (nextId !== undefined) {
     if (inColumns) {
       await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", nextId);
@@ -501,7 +501,7 @@ async function expectInboxLanding(
   }
 }
 
-for (const width of [READING_PANE_WIDTH, 1024]) {
+for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
   for (const another of [true, false]) {
     const items = another ? "with another ask left" : "as the last item";
     // SLOW(>=2s): seed the Unassigned view, open the ask and wait for the real assignment.

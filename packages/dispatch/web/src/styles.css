@@ -594,6 +594,10 @@ html[data-issue-page-drawn] {
   label:has(input[type="radio"]) {
     min-height: 44px;
   }
+
+  #ref-preview > a {
+    display: block;
+  }
 }
 
 :root {
@@ -634,6 +638,36 @@ html[data-issue-page-drawn] {
   padding-block: 0;
 }
 
+[data-inbox-head] :is(
+  [data-control="segmented-control"] button,
+  [data-control="panel-trigger"],
+  [data-control="display-menu"],
+  [data-control="more-menu"],
+  [data-control="bar-action"]
+),
+[data-inbox-phone-bar] [data-control="bar-action"] {
+  gap: 4px;
+}
+
+[data-inbox-head] :is(
+  [data-control="segmented-control"] button .rounded-full,
+  [data-row-search] span:has(> kbd)
+) {
+  padding-inline: 4px;
+}
+
+[data-inbox-head] .bar-search-input {
+  font-size: 0.875rem;
+}
+
+[data-inbox-count-on-scale] {
+  padding: 4px;
+}
+
+.inbox-split-list {
+  --inbox-mark-gutter: 1.25rem;
+}
+
 @media (pointer: coarse) {
   :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
     --bar-control-height: 36px;
@@ -641,13 +675,21 @@ html[data-issue-page-drawn] {
 }
 
 @media (any-pointer: coarse) {
+  [data-testid="inbox-pane-divider"] {
+    width: 44px;
+    margin-inline: 0;
+    border-width: 0;
+    background: linear-gradient(var(--color-line), var(--color-line)) center / 1px 100% no-repeat;
+    touch-action: none;
+  }
+
   :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
     --bar-control-target: 44px;
 
     min-width: var(--bar-control-target);
   }
 
-  [data-control="control-row"] :is(button, a[href])::after {
+  :is([data-control="control-row"] :is(button, a[href]), [data-list-group-toggle])::after {
     content: "";
     position: absolute;
     left: 50%;
@@ -670,6 +712,17 @@ html[data-issue-page-drawn] {
   }
 }
 
+@layer components {
+  .inbox-phone-item {
+    @apply flex min-h-0 min-w-0 flex-1 flex-col;
+  }
+
+  /* The browser reads touch-action on the scroller that takes the pan, not on its wrapper. */
+  .inbox-phone-item [data-testid="inbox-pane-scroller"] {
+    overscroll-behavior-x: none;
+    touch-action: pan-y pinch-zoom;
+  }
+}
 @media (width < 80rem) and (any-pointer: coarse) {
   [data-node-row] button:is([data-node-bullet], .dispatch-inline-link),
   [data-node-words] a[data-row-reference][href] {
@@ -691,7 +744,7 @@ html[data-issue-page-drawn] {
   }
 }
 
-@media (max-width: 767px) and (any-pointer: coarse) {
+@media (width < 1024px) and (any-pointer: coarse) {
   [data-inbox-row-head] a[data-inbox-owner][href] {
     min-width: 0;
     min-height: 0;

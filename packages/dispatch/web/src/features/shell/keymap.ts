@@ -28,6 +28,7 @@ export interface KeyBinding {
   inEditable?: boolean;
   fallback?: boolean;
   palette?: boolean;
+  suppressRepeat?: boolean;
 }
 
 export interface KeyBindingDescription {
@@ -312,6 +313,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
   let pending: KeyPress[] = [];
   let pendingTimer: number | undefined;
   let pendingKeys = "";
+  let consumedKey: string | undefined;
 
   const notify = () => {
     pendingKeys = pending.map((press) => press.key).join(" ");
@@ -427,7 +429,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       altKey: event.altKey,
       code: event.code,
       ctrlKey: event.ctrlKey,
-      key: event.key,
+      key: event.key === " " ? "Space" : event.key,
       metaKey: event.metaKey,
       shiftKey: event.shiftKey,
     };
@@ -539,6 +541,12 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       return resolution?.partial === true ? "moves nothing" : undefined;
     },
     handleKeyDown(event) {
+      const key = event.code || event.key;
+      if (!event.repeat) consumedKey = undefined;
+      else if (consumedKey === key && !inputMethodKey(event)) {
+        event.preventDefault();
+        return;
+      }
       const read = readThePress(event);
       if (read === undefined) {
         return;
@@ -547,6 +555,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       if (resolution.exact !== undefined) {
         event.preventDefault();
         clearPending();
+        if (resolution.exact.binding.suppressRepeat) consumedKey = key;
         resolution.exact.binding.run(event);
         return;
       }

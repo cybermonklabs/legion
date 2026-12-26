@@ -40,6 +40,15 @@ export async function selectRow(page: Page, askId: string): Promise<void> {
     await expect(row).toHaveAttribute("data-inbox-selected", "true");
     return;
   }
+  await expect
+    .poll(
+      async () => (await readingView(page).isVisible()) || !(await inboxPane(page).isVisible()),
+      {
+        intervals: [20, 50, 100, 100, 500],
+        message: `the Inbox still draws its reading column beside the list below the split width, before ${askId} is opened`,
+      }
+    )
+    .toBe(true);
   const open = readingViewOf(page, askId);
   await expect(page.getByTestId("inbox-pane-divider")).toHaveCount(0);
   const state = await settledState(`the Inbox before ${askId} is opened`, [
@@ -133,4 +142,16 @@ export function answerEntries(page: Page, askId: string, kind?: "answer" | "repl
 export async function pressChangeAnswer(page: Page, askId: string): Promise<Locator> {
   await inboxRow(page, askId).locator(`[data-done-change="${askId}"]`).click();
   return answerCard(page, askId);
+}
+
+export async function dragDividerTo(page: Page, x: number): Promise<void> {
+  const divider = page.getByTestId("inbox-pane-divider");
+  await expect(divider, "the divider between the list and the pane").toBeVisible();
+  const box = await divider.boundingBox();
+  if (box === null) throw new Error("the divider between the list and the pane is not drawn");
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y, { steps: 8 });
+  await page.mouse.up();
 }

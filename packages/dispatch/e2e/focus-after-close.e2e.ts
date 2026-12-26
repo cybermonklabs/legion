@@ -10,11 +10,11 @@ import { holdRequests } from "./held-press";
 import { inboxList, inboxPane, inboxRow, paneScroller, readingView, selectRow } from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledState } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 
-test.use({ viewport: { height: 900, width: READING_PANE_WIDTH } });
+test.use({ viewport: { height: 900, width: 1280 } });
 
 async function expectHandoff(page: Page, target: Locator, label: string) {
   await expect
@@ -236,8 +236,8 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
 }
 
 for (const action of ["Dismiss", "Move to Inbox"] as const) {
-  for (const width of [READING_PANE_WIDTH, 1024] as const) {
-    const inReadingPane = width === READING_PANE_WIDTH;
+  for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH] as const) {
+    const inReadingPane = width === SPLIT_WIDTH;
     const surface = inReadingPane ? "reading pane" : "reading view";
     for (const position of ["next row", "previous row", "empty list"] as const) {
       const label = `${action} using the e key in the ${surface} at ${width} px with ${position}`;

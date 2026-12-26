@@ -21,6 +21,7 @@ import {
 } from "../../components/focus-place";
 import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
 import { takesText } from "../shell/keymap";
+import { answerFormOf } from "./answer-form-element";
 import { type AskPress, useInboxWrites } from "./ask-writes";
 import {
   INBOX_PANE_SELECTOR,
@@ -463,7 +464,7 @@ function landAfterOwnSend(
   viewStop: () => HTMLElement | null
 ): void {
   const lost = document.activeElement;
-  if (lost === null || !form.contains(lost) || !causedByReader(lost)) return;
+  if (lost === null || answerFormOf(lost) !== form || !causedByReader(lost)) return;
   const row = form.closest(ROW_SELECTOR);
   if (row === null) {
     queueMicrotask(() => {
@@ -500,7 +501,7 @@ export function useSendFormRef({
   const ordinal = useRef<number | undefined>(undefined);
   useLayoutEffect(() => {
     const form = formRef.current;
-    if (!form?.contains(document.activeElement)) return;
+    if (form === null || answerFormOf(document.activeElement) !== form) return;
     const row = form.closest(ROW_SELECTOR);
     if (row === null) return;
     const list = row.closest(`[${LIST_ATTRIBUTE}]`);

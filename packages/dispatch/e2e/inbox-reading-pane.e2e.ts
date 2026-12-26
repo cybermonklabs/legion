@@ -69,7 +69,7 @@ import {
   savesEnded,
   watchShown,
 } from "./pick-writes";
-import { isPhone } from "./reading-pane";
+import { isPhone, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { spendPageClock } from "./round-trips";
 import {
   expectBoxIsNamedStop,
@@ -298,14 +298,14 @@ test("a question the server withdraws under the focus in its answer box with no 
 });
 
 // SLOW(>=2s): seed the Inbox, open a question in the reading view, then receive its withdrawal.
-test("below 1280 px a question the server withdraws under the focus in its reading view, with no press of the reader's, leaves the focus on the body and scrolls nothing @webkit", async ({
+test("below the split width a question the server withdraws under the focus in its reading view, with no press of the reader's, leaves the focus on the body and scrolls nothing @webkit", async ({
   browser,
 }) => {
   const seed = await seedInbox();
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 800, width: 1024 });
+    await page.setViewportSize({ height: 800, width: PHONE_LAYOUT_WIDTH });
     await page.goto(inboxAt(seed.anchoredAskId));
     const view = readingView(page);
     await expect(view).toHaveAttribute("data-inbox-reading-row", seed.anchoredAskId);
@@ -942,7 +942,7 @@ test("an option key's pick whose decision block draws after a live update took a
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 800, width: 1024 });
+    await page.setViewportSize({ height: 800, width: PHONE_LAYOUT_WIDTH });
     await page.goto(INBOX);
     await expect(inboxList(page)).toBeVisible();
     await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
@@ -965,6 +965,7 @@ test("an option key's pick whose decision block draws after a live update took a
     const block = inboxPane(page).locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block, "the block drew before its document was read").toHaveCount(0);
 
+    await view.getByRole("button", { exact: true, name: "More" }).click();
     const unsnooze = view.getByRole("button", { name: /^Un-snooze / });
     await unsnooze.focus();
     await expect(unsnooze).toBeFocused();

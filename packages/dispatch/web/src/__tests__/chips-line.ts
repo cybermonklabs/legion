@@ -24,14 +24,18 @@ const MORE_WIDTH = 60;
 export function layOutLine(
   room: { readonly width: number },
   widths: Readonly<Record<string, number>>,
-  bar: { readonly width: number } = { width: 0 }
+  bar: { readonly width: number } = { width: 0 },
+  search: { readonly floor: number; readonly width: number } = { floor: 0, width: 0 }
 ): () => void {
   const removeCss = withCss(".gap-2{column-gap:8px}");
+  const isRow = (element: Element) => element.getAttribute("data-control") === CONTROL.controlRow;
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    if (this.getAttribute("data-control") === CONTROL.controlRow) {
-      return new DOMRect(0, 0, bar.width, 44);
+    if (isRow(this)) return new DOMRect(0, 0, bar.width, 44);
+    if (this.hasAttribute("data-row-search")) return new DOMRect(0, 0, search.width, 44);
+    if (this.hasAttribute("data-row-search-floor")) {
+      return new DOMRect(0, 0, widths[wordsOf(this)] ?? search.floor, 0);
     }
     const words = wordsOf(this);
     let width = widths[words] ?? 0;
@@ -39,8 +43,18 @@ export function layOutLine(
     else if (/^\+\d+ more$/.test(words)) width = MORE_WIDTH;
     return new DOMRect(0, 0, width, 44);
   });
+  const clientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get(this: HTMLElement): number {
+      return isRow(this) ? bar.width : (clientWidth?.get?.call(this) ?? 0);
+    },
+  });
   return () => {
     boxes.mockRestore();
+    if (clientWidth !== undefined) {
+      Object.defineProperty(HTMLElement.prototype, "clientWidth", clientWidth);
+    }
     removeCss();
   };
 }

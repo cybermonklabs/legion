@@ -627,14 +627,19 @@ test("Inbox reading pane and phone reading view draw each ask's priority control
   const alice = await asUser(browser, READER);
   try {
     const page = await readerPage(alice, seeded.clock);
+    const split = hasReadingPane(page);
+    if (split) await page.setViewportSize({ ...DESKTOP, width: 1024 });
     await page.goto("/");
     for (const side of SIDES) {
       const id = seeded.asks[side].id;
       await selectRow(page, id);
-      const wide = hasReadingPane(page);
       const card = await expectAskCard(inboxPane(page), seeded, side);
-      await expectAskHeaderAge(card, seeded, side, wide ? "long" : "short");
-      if (!wide) {
+      await expectAskHeaderAge(card, seeded, side, "short");
+      if (split) {
+        await page.setViewportSize({ ...DESKTOP, width: 1920 });
+        await expectAskHeaderAge(card, seeded, side, "long");
+        await page.setViewportSize({ ...DESKTOP, width: 1024 });
+      } else {
         await expect(listForm(readingView(page), "urgency", "notch")).toHaveCount(0);
       }
       await expectPriorityControl(await headControls(page), seeded, side);

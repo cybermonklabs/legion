@@ -25,18 +25,17 @@ import {
   REMOVED_WORD,
   RETIRED_BLOCK,
   SCOPE_ANCHOR,
+  type Seed,
   seedInbox,
   WINDOW_ANCHOR,
 } from "./inbox-reading-pane";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { stubbed } from "./stub/stub-test";
 
 const test = stubbed(seedInbox);
 
-test("the reading pane shows an anchored question and a question in no document as cards", async ({
-  page,
-  scene,
-}) => {
+async function cardsInThePane(page: Page, scene: Seed): Promise<void> {
   await page.setViewportSize({ height: 900, width: 1440 });
   const pane = inboxPane(page);
 
@@ -51,9 +50,9 @@ test("the reading pane shows an anchored question and a question in no document 
   const plainCard = pane.getByTestId(`ask-${scene.plainAskId}`);
   await expect(plainCard).toContainText(PLAIN_QUESTION);
   await expect(plainCard.locator("[data-ask-answer]")).toBeVisible();
-});
+}
 
-test("the arrow keys, j, k, Enter and ?item= drive the reading pane", async ({ page, scene }) => {
+async function keysDriveThePane(page: Page, scene: Seed): Promise<void> {
   await page.setViewportSize({ height: 900, width: 1440 });
   const pane = inboxPane(page);
 
@@ -83,13 +82,10 @@ test("the arrow keys, j, k, Enter and ?item= drive the reading pane", async ({ p
   await page.goto("/?assignee=everyone&item=00000000-0000-7000-8000-000000000000");
   await expect(page).toHaveURL(inboxAt(scene.decisionAskId));
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.decisionAskId);
-});
+}
 
-test("below 1280 px the Inbox reads the row it opens in place of the list, and the drawer keeps the card @phone", async ({
-  page,
-  scene,
-}) => {
-  await page.setViewportSize({ height: 900, width: 1279 });
+async function belowTheSplitWidth(page: Page, scene: Seed): Promise<void> {
+  await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
   await page.goto(INBOX);
   await expect(inboxList(page)).toBeVisible();
   await expect(inboxPane(page)).toHaveCount(0);
@@ -153,7 +149,7 @@ test("below 1280 px the Inbox reads the row it opens in place of the list, and t
   expect(blocks[at - 1]).toBe(SCOPE_ANCHOR);
   expect(blocks[at + 1]).toBe(WINDOW_ANCHOR);
   await expect(diff.locator('[data-change="removed"] del')).toHaveText([RETIRED_BLOCK]);
-});
+}
 
 async function markSquare(page: Page, askId: string) {
   return page
@@ -190,10 +186,7 @@ async function markSquare(page: Page, askId: string) {
     });
 }
 
-test("a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone", async ({
-  page,
-  scene,
-}) => {
+async function markSquares(page: Page, scene: Seed): Promise<void> {
   for (const size of [
     { height: 900, width: 1440 },
     { height: 844, width: 390 },
@@ -206,4 +199,24 @@ test("a short row's checkbox takes a press anywhere in a 44 px square, beside th
     expect(square.height, `the square's height at ${size.width} px`).toBeGreaterThanOrEqual(44);
     expect(square.covered, `every point of the square at ${size.width} px`).toBe(true);
   }
+}
+
+test("the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr", async ({
+  page,
+  scene,
+}) => {
+  await test.step("the reading pane shows an anchored question and a question in no document as cards", () =>
+    cardsInThePane(page, scene));
+  await test.step("the arrow keys, j, k, Enter and ?item= drive the reading pane", () =>
+    keysDriveThePane(page, scene));
+});
+
+test("below the split width the Inbox reads the row it opens in place of the list, and the drawer keeps the card; a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone @pr", async ({
+  page,
+  scene,
+}) => {
+  await test.step("below the split width the Inbox reads the row it opens in place of the list, and the drawer keeps the card", () =>
+    belowTheSplitWidth(page, scene));
+  await test.step("a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it", () =>
+    markSquares(page, scene));
 });

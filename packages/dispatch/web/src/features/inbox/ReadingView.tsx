@@ -1,11 +1,10 @@
-import { type ReactNode, type RefCallback, type RefObject, useLayoutEffect } from "react";
+import { type RefObject, useLayoutEffect, useState } from "react";
 
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
-import { focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { closestMatching } from "../shell/roving";
 import { ROW_SELECTOR } from "./inbox-row";
-import { type InboxListRow, rowId } from "./list-row";
+import { askOptionForKey } from "./option-digits";
 import { ROW_SNOOZE_SELECTOR } from "./SnoozeControl";
 
 export const PANE_SCROLLER_SELECTOR = '[data-testid="inbox-pane-scroller"]';
@@ -13,12 +12,16 @@ export const PANE_SCROLLER_SELECTOR = '[data-testid="inbox-pane-scroller"]';
 export const PANE_CONTENT_SELECTOR = "[data-inbox-pane-content]";
 
 export type ReadingViewTarget =
+  | { readonly kind: "answer" }
   | { readonly kind: "copy-ref" }
-  | { readonly kind: "option"; readonly index: number }
+  | { readonly kind: "option"; readonly key: string }
+  | { readonly kind: "reply" }
   | { readonly kind: "scroller" }
   | { readonly kind: "snooze" };
 
 export const READING_VIEW_SCROLLER: ReadingViewTarget = { kind: "scroller" };
+
+export const INBOX_REPLY_BOX = "[data-inbox-thread-body] textarea";
 
 type Landing = { readonly focus: HTMLElement } | { readonly press: HTMLElement };
 
@@ -28,6 +31,16 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
     return element === null ? null : { focus: element };
   };
   switch (target.kind) {
+    case "answer": {
+      const field = view.querySelector<HTMLElement>(
+        `[data-ask-card="${CSS.escape(askId)}"] [data-ask-answer]`
+      );
+      return field === null ? null : { focus: field };
+    }
+    case "reply": {
+      const field = view.querySelector<HTMLElement>(INBOX_REPLY_BOX);
+      return field === null ? null : { focus: field };
+    }
     case "scroller":
       return scroller();
     case "snooze": {
@@ -41,8 +54,8 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
     case "option": {
       const card = view.querySelector(`[data-ask-card="${CSS.escape(askId)}"]`);
       if (card === null) return null;
-      const option = card.querySelectorAll<HTMLElement>("[data-ask-option]")[target.index];
-      return option === undefined ? scroller() : { press: option };
+      const option = askOptionForKey(card, target.key);
+      return option === null ? scroller() : { press: option };
     }
   }
 }
@@ -61,6 +74,7 @@ export function useReadingViewLanding({
   viewRef: RefObject<HTMLElement | null>;
 }): (id: string, target?: ReadingViewTarget) => void {
   const pending = useLeavingWatch<{ id: string; target: ReadingViewTarget }>();
+  const [, requestLanding] = useState(0);
   useLayoutEffect(() => {
     const want = pending.held();
     const view = viewRef.current;
@@ -96,47 +110,16 @@ export function useReadingViewLanding({
     return () => observer.disconnect();
   });
   return (id, target = READING_VIEW_SCROLLER) => {
-    if (!columns) {
-      pending.start(
-        { id, target },
-        (node) => node instanceof Element && closestMatching(node, ROW_SELECTOR) !== null
-      );
+    if (!columns || target.kind === "option") {
+      pending.start({ id, target }, (node) => {
+        const row = node instanceof Element ? closestMatching(node, ROW_SELECTOR) : null;
+        return row !== null && (!columns || row.getAttribute("data-inbox-row") === id);
+      });
+    }
+    if (target.kind === "option" && id === openId) {
+      requestLanding((revision) => revision + 1);
+      return;
     }
     open(id);
   };
-}
-
-export function ReadingView({
-  children,
-  onBack,
-  row,
-  viewRef,
-}: {
-  children: ReactNode;
-  onBack: () => void;
-  row: InboxListRow;
-  viewRef: RefCallback<HTMLDivElement>;
-}): ReactNode {
-  return (
-    <div
-      className="grid min-h-0 min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)] gap-2"
-      data-inbox-reading-row={rowId(row)}
-      data-testid="inbox-reading-view"
-      ref={viewRef}
-    >
-      <div className="flex items-center">
-        <button
-          aria-label="Back to the Inbox list"
-          className={`inline-flex min-h-11 items-center gap-1 rounded text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`}
-          data-inbox-back=""
-          onClick={onBack}
-          type="button"
-        >
-          <span aria-hidden="true">←</span>
-          Inbox
-        </button>
-      </div>
-      <div className="min-h-0 min-w-0">{children}</div>
-    </div>
-  );
 }

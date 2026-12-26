@@ -3125,8 +3125,9 @@ test("a document ask links its project and document page", async () => {
   );
 
   try {
-    await screen.findByText("CORE · Design notes");
-    expect(screen.getByRole("link", { name: "CORE · Design notes" })).toHaveAttribute(
+    const list = within(await screen.findByTestId("inbox-list"));
+    await list.findByText("CORE · Design notes");
+    expect(list.getByRole("link", { name: "CORE · Design notes" })).toHaveAttribute(
       "href",
       "/projects/CORE/documents/design-notes?ask=ask-1"
     );

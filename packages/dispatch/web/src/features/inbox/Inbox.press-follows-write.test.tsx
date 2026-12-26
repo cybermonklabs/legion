@@ -27,6 +27,8 @@ import {
   inboxIssue,
   mockIssueReads,
   narrowIssueOf,
+  openSelectionActions,
+  PHONE_LAYOUT_WIDTH,
   renderInbox,
   rowIds,
   selectedIds,
@@ -630,9 +632,9 @@ test("guard: a reader who moved on after their own question back landed is not m
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([x, y]);
   const getIssue = mockIssueReads();
   const stopFixup = emulateChromiumFocusFixup();
+  const restoreWidth = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
   const { unmount } = renderInbox("/", { main: true });
   try {
-    expect(window.innerWidth).toBeLessThan(1280);
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
     await user.click(shortRow("ask-a"));
     await waitFor(() => expect(address()).toBe("/?item=ask-a"));
@@ -665,6 +667,7 @@ test("guard: a reader who moved on after their own question back landed is not m
   } finally {
     await act(async () => reread.resolve([y]));
     unmount();
+    restoreWidth();
     stopFixup();
     getIssue.mockRestore();
     getAsk.mockRestore();
@@ -675,7 +678,7 @@ test("guard: a reader who moved on after their own question back landed is not m
 
 test("below the column's width, the bar's Snooze of the open row that may have been made hands the reading view on to the next row when a later read takes it", async () => {
   const user = userEvent.setup();
-  const restoreWidth = setInboxViewport({ width: 1024 });
+  const restoreWidth = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
   const x = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const y = inboxIssue("ask-b", "CORE-2", "Which format?");
   const later = inboxIssue("ask-later", "CORE-3", "Already snoozed", { snoozed_until: soon() });
@@ -699,7 +702,7 @@ test("below the column's width, the bar's Snooze of the open row that may have b
     await user.click(within(view).getByTestId("inbox-pane-scroller"));
     await user.keyboard("x");
     await screen.findByText("1 selected");
-    const picker = screen.getByLabelText("Snooze selected asks");
+    const picker = (await openSelectionActions(user)).getByLabelText("Snooze selected asks");
     act(() => picker.focus());
     await user.keyboard("{Enter}");
     await user.keyboard("tom");
@@ -733,7 +736,7 @@ test("below the column's width, the bar's Snooze of the open row that may have b
 
 test("guard: below the column's width, a changed answer's Save that lands after a live read took its row brings the list back saying the row left", async () => {
   const user = userEvent.setup();
-  const restoreWidth = setInboxViewport({ width: 1024 });
+  const restoreWidth = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
   const answer = { at: "2026-09-11T03:00:00Z", selected: [], text: "Ship it.", user: "alice" };
   const x = issueAsk({
     answer,

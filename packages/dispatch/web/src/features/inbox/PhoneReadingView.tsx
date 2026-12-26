@@ -15,10 +15,10 @@ import { createPortal } from "react-dom";
 
 import { usePanelDismiss } from "../../components/usePanelDismiss";
 import { canvasText, card } from "../../theme/shell-classes";
-import { placeInView, putTheBoxAt } from "../doc/readers-place";
+import { putTheBoxAt } from "../doc/readers-place";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
-import { theAnswerKeeperMovedIt } from "./answer-place";
+import { keepAnswerVisible, theAnswerKeeperMovedIt } from "./answer-place";
 import { type InboxListRow, rowId } from "./list-row";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
@@ -67,7 +67,7 @@ function keepTypingInView(): KeyboardWrites {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const box = document.activeElement;
-        if (box instanceof HTMLTextAreaElement) placeInView(box, { block: "nearest" });
+        if (box instanceof HTMLTextAreaElement) keepAnswerVisible(box);
       });
     },
   };
@@ -176,8 +176,15 @@ export function PhoneReadingView({
         setMenuFor(undefined);
       }
     };
+    const onFocus = (event: FocusEvent) => {
+      if (event.target instanceof HTMLTextAreaElement) setStripHiddenFor(undefined);
+    };
     element.addEventListener("scroll", onScroll, { capture: true, passive: true });
-    return () => element.removeEventListener("scroll", onScroll, { capture: true });
+    element.addEventListener("focusin", onFocus);
+    return () => {
+      element.removeEventListener("scroll", onScroll, { capture: true });
+      element.removeEventListener("focusin", onFocus);
+    };
   }, [id, selectionShown]);
   const step = (go: ((event: Event) => void) | undefined) =>
     go === undefined
