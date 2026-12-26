@@ -381,6 +381,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
         ? `${kept} for an hour and no session took it`
         : `${kept} and Envoy no longer held it to keep again`;
     }
+    case "workflow.report.accepted":
+      return "Run report accepted";
     case "workflow.task.changed":
       return `Workflow state changed for task ${event.payload.task}.`;
     case "step.recorded":
