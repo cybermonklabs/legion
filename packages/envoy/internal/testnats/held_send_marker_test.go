@@ -297,7 +297,8 @@ func TestAMarkerFindsAStoredHeldSendOnEveryNewLeader(t *testing.T) {
 		if round < 6 {
 			r.cluster.MoveAgreedStreamLeader(t, heldStream, member)
 		} else {
-			r.cluster.Servers[member].Restart(t, "")
+			r.cluster.Servers[member].Stop(t)
+			r.cluster.Servers[member].Start(t)
 			r.cluster.AwaitReady(t)
 			r.cluster.MoveAgreedStreamLeader(t, heldStream, member)
 		}
