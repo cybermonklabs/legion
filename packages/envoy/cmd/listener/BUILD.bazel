@@ -15,6 +15,9 @@ EVENT_STORE = ["TestOneRecordThroughTheListenerPart%d" % (part + 1) for part in 
 # keep
 _GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
 
+# keep
+_NATSLIVE_PROJECT_LOSS = ["TestAnOpenSocketClosesWhenItsPersonLosesTheProject"]
+
 go_library(
     name = "listener_lib",
     srcs = [
@@ -1168,6 +1171,10 @@ _NATSLIVE_BINARIES = json.encode({
 go_tagged_test(
     name = "listener_natslive_test",
     of = "listener_test",
+    args = [
+        "-test.skip",
+        anchored(_NATSLIVE_PROJECT_LOSS),
+    ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_natslive_test.tsv",
     data = [":listener_test_" + name for name in _NATSLIVE_DEFS],
     deadline = 120,
@@ -1175,6 +1182,20 @@ go_tagged_test(
     services = ["postgres"],
     tag = "natslive",
     tags = [],
+    tools = ["nats_servers"],
+)
+
+# keep
+go_test_part(
+    name = "listener_natslive_project_loss_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_natslive_test",
+    args = [
+        "-test.run",
+        anchored(_NATSLIVE_PROJECT_LOSS),
+    ],
+    deadline = 60,
     tools = ["nats_servers"],
 )
 

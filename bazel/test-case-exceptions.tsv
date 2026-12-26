@@ -12970,7 +12970,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/listener:listener_natslive_test	go	["TestAnEdgeShowsNoReplacementOverARepublishedRecord"]	120	-
 //packages/envoy/cmd/listener:listener_natslive_test	go	["TestAnOpenSocketClosesAfterAResetRevokesItsLogin"]	120	-
 //packages/envoy/cmd/listener:listener_natslive_test	go	["TestAnOpenSocketClosesWhenItsPersonIsHeld"]	120	-
-//packages/envoy/cmd/listener:listener_natslive_test	go	["TestAnOpenSocketClosesWhenItsPersonLosesTheProject"]	120	-
 //packages/envoy/cmd/listener:listener_natslive_test	go	["TestAnOpenSocketClosesWhenItsPersonsDeadlinePasses"]	120	-
 //packages/envoy/cmd/listener:listener_natslive_test	go	["TestAnOpenSocketClosesWhenItsTokenIsRevoked"]	120	-
 //packages/envoy/cmd/listener:listener_natslive_test	go	["TestAnOpenSocketClosesWhenTheAnswersProjectsChange"]	120	-
