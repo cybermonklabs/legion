@@ -260,7 +260,7 @@ func TestARetiredDecisionsDocumentOwedAgainWithItsBlockIndexOwedIsRestored(t *te
 	const section = "## Check the replica before switching\n\nWe check the replica before moving traffic.\n"
 	markEveryDocument := func(t *testing.T, issue *restoreIssue) {
 		t.Helper()
-		if _, err := issue.database.Pool.Exec(context.Background(), refs.RebuildMarkStatement, refs.BlockIndexMarkingRule); err != nil {
+		if _, err := issue.database.Pool.Exec(context.Background(), refs.RebuildMarkStatement(), refs.BlockIndexMarkingRule); err != nil {
 			t.Fatalf("mark every document owed a block index (RebuildMarkStatement): %v", err)
 		}
 	}

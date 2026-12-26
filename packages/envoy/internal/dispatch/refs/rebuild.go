@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -44,7 +45,7 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 		query string
 		count *int
 	}{
-		{"artifact", rebuildArtifactSources, &report.Documents},
+		{"artifact", rebuildArtifactSources(), &report.Documents},
 		{"ask", `select id::text from asks order by id`, &report.Asks},
 		{"comment", `select id::text from comments order by id`, &report.Comments},
 		{"message", `select id::text from messages where issue_key is not null order by id`, &report.Messages},
@@ -72,7 +73,7 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 		return report, err
 	}
 	report.Orphans = orphans
-	owed, err := pool.Exec(ctx, RebuildMarkStatement, BlockIndexMarkingRule)
+	owed, err := pool.Exec(ctx, RebuildMarkStatement(), BlockIndexMarkingRule)
 	if err != nil {
 		return report, fmt.Errorf("mark every document owed a block index: %w", err)
 	}
@@ -100,13 +101,23 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 	return report, nil
 }
 
-var RebuildMarkStatement = `
+func RebuildMarkStatement() string {
+	rebuildMarkOnce.Do(func() {
+		rebuildMark = `
 	insert into document_block_versions (artifact_id, store_owed_at, store_owed_rule)
 	select id, now(), $1::integer from artifacts where kind = 'doc'
 	on conflict (artifact_id) do update set version = null,
 		store_owed_at = coalesce(document_block_versions.store_owed_at, excluded.store_owed_at),
 		store_owed_rule = ` + OwedRuleKept("document_block_versions", "excluded.store_owed_rule") + `
 `
+	})
+	return rebuildMark
+}
+
+var (
+	rebuildMarkOnce sync.Once
+	rebuildMark     string
+)
 
 func loadSourceIDs(ctx context.Context, pool Pool, query string) ([]string, error) {
 	rows, err := pool.Query(ctx, query)
@@ -202,7 +213,7 @@ func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origin
 		return false, err
 	}
 	if fromKind == "artifact" {
-		read = unretiredDocumentRead
+		read = unretiredDocumentRead()
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -226,18 +237,38 @@ func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origin
 	return true, tx.Commit(ctx)
 }
 
-var rebuildArtifactSources = `
+func rebuildArtifactSources() string {
+	rebuildSourcesOnce.Do(func() {
+		rebuildSources = `
 			select a.id::text from artifacts a
 			where exists (select 1 from artifact_versions v where v.artifact_id = a.id and ` + versions.IsDocument("v") + `)
 			  and not ` + DocumentRetired(`a.id`) + `
 			order by a.id`
+	})
+	return rebuildSources
+}
+
+var (
+	rebuildSourcesOnce sync.Once
+	rebuildSources     string
+)
 
 var artifactSourceRead = `select ` + versions.TextOf("v") + `, v.authors->0, v.created_at from artifact_versions v
 			where v.artifact_id = $1::uuid and ` + versions.IsDocument("v") + ` order by v.number desc limit 1`
 
-var unretiredDocumentRead = `select ` + versions.TextOf("v") + `, v.authors->0, v.created_at from artifact_versions v
+func unretiredDocumentRead() string {
+	unretiredReadOnce.Do(func() {
+		unretiredRead = `select ` + versions.TextOf("v") + `, v.authors->0, v.created_at from artifact_versions v
 			where v.artifact_id = $1::uuid and ` + versions.IsDocument("v") + ` and not ` + DocumentRetired(`$1::uuid`) + `
 			order by v.number desc limit 1`
+	})
+	return unretiredRead
+}
+
+var (
+	unretiredReadOnce sync.Once
+	unretiredRead     string
+)
 
 func sourceRead(kind, id string) (string, error) {
 	switch kind {

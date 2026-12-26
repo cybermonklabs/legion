@@ -11,10 +11,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var staleLensesOn = sync.OnceValue(func() string {
-	return StaleLensesOnSQL(graphstore.NodeColumnsOf(`stale`), `$1`) + `
+func staleLensesOn() string {
+	staleLensesOnce.Do(func() {
+		staleLensesSQL = StaleLensesOnSQL(graphstore.NodeColumnsOf(`stale`), `$1`) + `
 	order by stale.id`
-})
+	})
+	return staleLensesSQL
+}
+
+var (
+	staleLensesOnce sync.Once
+	staleLensesSQL  string
+)
 
 func StaleLensesOnSQL(columns, document string) string {
 	return `

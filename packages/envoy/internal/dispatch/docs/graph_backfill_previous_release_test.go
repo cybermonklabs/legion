@@ -219,7 +219,7 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 			}
 		}},
 		{"refs.RebuildAll's mark", true, func(t *testing.T, database *store.Store, document string, rule int) {
-			if _, err := database.Pool.Exec(ctx, refs.RebuildMarkStatement, rule); err != nil {
+			if _, err := database.Pool.Exec(ctx, refs.RebuildMarkStatement(), rule); err != nil {
 				t.Fatalf("run RebuildAll's mark: %v", err)
 			}
 		}},
