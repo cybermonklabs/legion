@@ -963,22 +963,36 @@ keys. The scope cannot be `*`, `-`, or empty.
 The grant allows consumer info, pull and acknowledgement only for `proof-frontier-dispatch-<PROJECT>`
 on `ENVOY_NOTIFICATIONS`, and creates that durable only with the filter
 `notifications.dispatch.issue.<PROJECT>.>` in the request subject.
-Before adding the entry, verify that every listed durable exists on that stream, uses explicit
-acknowledgements and has exactly that filter, with the same uppercase key as its name.
-Create a missing durable with the proof-frontier credential and a filtered request, not
-`nats consumer add`, whose stream lookup the grant does not allow:
-
-```sh
-nats req --inbox-prefix _INBOX_proof_frontier '$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-<PROJECT>.notifications.dispatch.issue.<PROJECT>.>' '{"stream_name":"ENVOY_NOTIFICATIONS","config":{"durable_name":"proof-frontier-dispatch-<PROJECT>","ack_policy":"explicit","filter_subject":"notifications.dispatch.issue.<PROJECT>.>"}}'
-```
-
+It includes neither the unfiltered create nor `CONSUMER.DURABLE.CREATE`.
 The broker authorizes the create subject; it creates no consumer itself.
-The grant includes neither the unfiltered create nor `CONSUMER.DURABLE.CREATE`.
 
 Connect as `service` with a projected token for `BROKER_NATS_K8S_AUDIENCE` from the configured
 non-default Kubernetes ServiceAccount. Set the reply prefix to `_INBOX_proof_frontier`
 (`natsgrant.ProofFrontierInbox`). The grant subscribes only to `_INBOX_proof_frontier.>` and
 does not allow direct publishes to notification topics.
+
+Set the service up in this order, which also serves a project that you add later.
+The entry comes first because no other grant that the auth service issues creates these durables.
+
+1. Name each project in `BROKER_NATS_LEGION_PROJECTS` and in the entry of `BROKER_NATS_SERVICES`.
+   The broker refuses to start while the first list omits a project of the entry.
+2. Create each missing durable with the proof-frontier credential and a filtered request, not
+   `nats consumer add`, whose stream lookup the grant does not allow:
+
+   ```sh
+   nats req --inbox-prefix _INBOX_proof_frontier '$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-<PROJECT>.notifications.dispatch.issue.<PROJECT>.>' '{"stream_name":"ENVOY_NOTIFICATIONS","config":{"durable_name":"proof-frontier-dispatch-<PROJECT>","ack_policy":"explicit","filter_subject":"notifications.dispatch.issue.<PROJECT>.>"}}'
+   ```
+
+3. Read each listed durable with the same credential.
+   Its `ack_policy` must be `explicit`, and its `filter_subject` exactly
+   `notifications.dispatch.issue.<PROJECT>.>`, with the same uppercase key as its name.
+   The answer for a missing durable is `consumer not found`:
+
+   ```sh
+   nats req --inbox-prefix _INBOX_proof_frontier '$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-<PROJECT>' ''
+   ```
+
+4. Start the reader.
 
 Use the grant only on a patched NATS hub. A broker built before this grant does not know the
 `proof-frontier` kind and refuses to start while `BROKER_NATS_SERVICES` lists an entry of it,
