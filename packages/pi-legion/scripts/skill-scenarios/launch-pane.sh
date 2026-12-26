@@ -19,24 +19,9 @@ cd -- "$R/cwd" || exit
 mapfile -t vars <"$R/pane.env" || exit
 prompt=$(cat "$R/prompt.txt") || exit
 system=()
-if [[ -f $R/system-args ]]; then
-  word=$(<"$R/system-args")
-  case $word in
-    "--append-system-prompt "*) word=${word#--append-system-prompt } ;;
-    *) printf 'launch-pane: system-args does not name a system prompt file\n' >&2; exit 2 ;;
-  esac
-  # The producer emits a plain safe word or a POSIX single-quoted word.
-  if [[ $word == "'"*"'" ]]; then
-    escaped="'\\''"
-    word=${word:1:${#word}-2}
-    if [[ ${word//"$escaped"/} == *"'"* ]]; then
-      printf 'launch-pane: system-args has an invalid quoted path\n' >&2; exit 2
-    fi
-    word=${word//"$escaped"/\'}
-  elif [[ $word == *[!a-zA-Z0-9_./:-]* ]]; then
-    printf 'launch-pane: system-args has an invalid unquoted path\n' >&2; exit 2
-  fi
-  system=(--append-system-prompt "$word")
+if [[ -f $R/system-prompt-path ]]; then
+  system_prompt_path=$(<"$R/system-prompt-path") || exit
+  system=(--append-system-prompt "$system_prompt_path")
 fi
 # rigdocker: external pane-bubblewrap - The run selects Bubblewrap on PATH and passes the label's Oh My Pi executable into it.
 exec "${cap[@]}" env -i "$bwrap" --args 3 --args 4 -- "${run[@]}" -p "$prompt" "$@" "${system[@]}" \

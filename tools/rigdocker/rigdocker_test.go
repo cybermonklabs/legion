@@ -18,6 +18,7 @@ package rigdocker
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -429,17 +430,13 @@ func (c *checker) tree(file string) *syntax.File {
 	return t
 }
 
-// literalChild accepts one path, never candidate paths. A ./ path uses the
-// checkout working directory. The one shell spelling of an absolute anchor
-// asks for the invoking file's directory, or exactly its number of ancestors.
-// The part after either anchor is a sequence of literal file-name components.
+// literalChild accepts only a script-directory or checkout-root anchor with
+// literal file-name components. It never substitutes the checkout for cwd.
 func literalChild(file, word string) (string, bool) {
 	const start = `"$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")`
 	dir := "."
 	var name string
 	switch {
-	case strings.HasPrefix(word, "./"):
-		name = word[2:]
 	case strings.HasPrefix(word, start+`")"/`):
 		dir, name = path.Dir(file), word[len(start)+4:]
 	default:
@@ -540,8 +537,11 @@ func (c *checker) childEdges(file string) {
 				operand = childOperand(call.Args)
 			}
 			target, anchored := "", false
+			fixed := false
 			if operand != nil {
-				target, anchored = literalChild(file, text[operand.Pos().Offset():operand.End().Offset()])
+				word := text[operand.Pos().Offset():operand.End().Offset()]
+				target, anchored = literalChild(file, word)
+				_, fixed = literal(operand)
 			}
 			literalPath := anchored
 			anchored = anchored && !changed
@@ -552,10 +552,10 @@ func (c *checker) childEdges(file string) {
 			if reason, marked := markers[line-1]; marked {
 				delete(markers, line-1)
 				id, detail, ok := strings.Cut(reason, " - ")
-				if !ok || !pathSegment.MatchString(id) || detail == "" || strings.EqualFold(strings.TrimSuffix(detail, "."), "unresolvable") || literalPath {
+				if !ok || !pathSegment.MatchString(id) || detail == "" || strings.EqualFold(strings.TrimSuffix(detail, "."), "unresolvable") || literalPath || fixed {
 					c.unresolved[file] = append(c.unresolved[file], finding{file, line, "external marker requires a reason for a script outside the checked checkout; review this site", excerpt(call)})
 				} else {
-					c.external[file] = append(c.external[file], finding{file, line, reason, excerpt(call)})
+					c.external[file] = append(c.external[file], finding{file, line, reason, text[call.Pos().Offset():call.End().Offset()]})
 				}
 			} else if anchored {
 				if imports {
@@ -565,7 +565,7 @@ func (c *checker) childEdges(file string) {
 				}
 			} else if operand != nil || imports {
 				c.unresolved[file] = append(c.unresolved[file], finding{file, line,
-					"use a literal ./checkout/path.sh from the checkout root or the documented script-directory anchor without a preceding cd; only for a runtime script outside this checkout, add # rigdocker: external <site> - <reason> above the call",
+					"use the documented script-directory or checkout-root anchor without a preceding cd; use a literal path after it, not ./ from the working directory; only for a runtime script outside this checkout, add # rigdocker: external <site> - <reason> above the call",
 					excerpt(call)})
 			}
 			return true
@@ -1086,38 +1086,61 @@ func unknown(v verdict, entries []string) []string {
 	return out
 }
 
-// These names identify sites without keeping line numbers in two places.
-// 20 in the original census, 2 Dispatch migration calls, 4 exposed by
-// moving the generated launchers into checked-in files.
-const reviewedExternal = `
-bazel-go-wrapper dispatch-migrate dispatch-migrate-help dispatch-serve
-hawk-bounded-mint hawk-preflight input-plans-reader judge-key-read judge-key-refresh
-label-daemon-entry label-envoy-installer label-gateway-installer label-key-file-installer
-label-legion-installer label-omp-home label-text-collector pane-bubblewrap profile-key-read
-profile-key-refresh release-composed-control release-envoy-installer release-legion-installer
-rpc-oh-my-pi scenario-dispatch scratch-control source-checkout-installer`
+type externalCall struct{ file, digest string }
 
-func externalChanges(found []finding, expected string) []string {
-	ids := strings.Fields(expected)
-	remaining := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		remaining[id] = true
-	}
+func commandDigest(text string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
+}
+
+// Bind each approved marker ID to its caller and the full call, including
+// assignments and arguments. Do not copy a new digest without reviewing the call.
+var reviewedExternal = map[string]externalCall{
+	"scratch-control":           {"scripts/e2e/composed-workflows.sh", "0b144ff0c0712640093140916c9c1cf32cf86970fe00c5bc081e274fd88db60d"},
+	"source-checkout-installer": {"scripts/e2e/single-node-acceptance.sh", "f7ddb673aad199deb2466af03ef85e035b75e8def143718d59cd889b5ba33284"},
+	"release-composed-control":  {"scripts/e2e/workflow-production.sh", "2d2c72b229a5d60fc85a0de59478ca2248ef8d9262a9c72b9d9453018f8aefe4"},
+	"hawk-preflight":            {"scripts/e2e/lib/hawk-token.sh", "4c9ed6d9e44c865304f17cb13b2be216d0f0c5fecdd7bd1b290995521caa1e4e"},
+	"hawk-bounded-mint":         {"scripts/e2e/lib/hawk-token.sh", "c15b1177b06155b2125d5950b24057fc3cece88bb83d4c06dfd7c27e7b1aaca1"},
+	"release-envoy-installer":   {"scripts/e2e/lib/tmux-proof.sh", "f5d21a9ff49d401553b7b5f096d81fa8e469753e6ff89bd7c4c30d88b3267f43"},
+	"release-legion-installer":  {"scripts/e2e/lib/tmux-proof.sh", "2c33f3a8a3a05833a869e0382228db0cdfee880074f7f73dc0a094906bf8cf8d"},
+	"bazel-go-wrapper":          {"packages/pi-legion/scripts/skill-scenarios/label-texts.sh", "f99622fe6f775e232be3d3022bc2a8398dd55dfc9d0e41f87f125fbe07292ab3"},
+	"pane-bubblewrap":           {"packages/pi-legion/scripts/skill-scenarios/launch-pane.sh", "5ff96df71a8a1455721c3fc19f47cfa65c9ec8b858ad80753030b9034fd6d572"},
+	"rpc-oh-my-pi":              {"packages/pi-legion/scripts/skill-scenarios/launch-rpc.sh", "be8adcb962c83c1a0f7daae2c21bc24fd3647ce0013f43cf2c400818117819c7"},
+	"label-gateway-installer":   {skillRig, "f3fb3a2659570da444728c29fdc7f42288f202e07bd36647b4f8085c294a3a70"},
+	"label-key-file-installer":  {skillRig, "9c68ae4c7fc0c91607704a94f175f832a802ffd2a5d1336507cace3309075572"},
+	"label-omp-home":            {skillRig, "e299dbee786f71e8c0bb9ba49248e73bd032071c73ac5fe26b0b7ad99de8c81e"},
+	"label-envoy-installer":     {skillRig, "a9a78a1564e57168d37462caea1b315e68aab94bea5b1aa5d2bae832deb6d5f6"},
+	"label-legion-installer":    {skillRig, "847541abff73c49c25b92d6b7d922fb81dad94a97e54289bf5504c606521a338"},
+	"profile-key-read":          {skillRig, "2ca5abaa58f2175726fb75d502f7fd969c1891c9d010166919c326dddcd859f7"},
+	"profile-key-refresh":       {skillRig, "2ca5abaa58f2175726fb75d502f7fd969c1891c9d010166919c326dddcd859f7"},
+	"scenario-dispatch":         {skillRig, "0d52f823e8821ad7dd11481deb0ae615d4f1545c74f01c5538bcbaba1ea41806"},
+	"judge-key-read":            {skillRig, "c8df1833ab2a102a8b74f43cb23a549ebf28cdbec847ed5e90c7d1755f1a5b19"},
+	"judge-key-refresh":         {skillRig, "c8df1833ab2a102a8b74f43cb23a549ebf28cdbec847ed5e90c7d1755f1a5b19"},
+	"label-text-collector":      {skillRig, "a97ecebbbcc8f86a3ba42a9cdd400248dabf156adfb9e9bab4dec2dabb5c5809"},
+	"label-daemon-entry":        {skillRig, "aeb6a64a553963f00d0ca2f5bbe661418962fc1dc0c967fb5838c2e7b6e5e725"},
+	"input-plans-reader":        {skillRig, "9574d75f77fcccfcfe0a1a410764b7fccd84ea7f744201406f02209cdc72a439"},
+	"dispatch-migrate":          {"packages/dispatch/e2e/migrate-database.sh", "701cbb4014bb36e0c272186a5cdf2a67b7e0d0f240e87515ba631571043fc056"},
+	"dispatch-migrate-help":     {"packages/dispatch/e2e/run-server.sh", "68b963bf4ce1775282ab26a065c7aa0bece7d1b52e89e42bcb1cd22715e18772"},
+	"dispatch-serve":            {"packages/dispatch/e2e/run-server.sh", "5d1b82dc94d3c1121b437405aaad82dd7a6486f05ce33260c2d8d86935b677df"},
+}
+
+func externalChanges(found []finding, expected map[string]externalCall) []string {
+	remaining := maps.Clone(expected)
 	var changes []string
-	if len(found) != len(ids) {
-		changes = append(changes, fmt.Sprintf("%d marked sites, want %d; review each added or removed site", len(found), len(ids)))
+	if len(found) != len(expected) {
+		changes = append(changes, fmt.Sprintf("%d marked sites, want %d; review each added or removed site", len(found), len(expected)))
 	}
 	for _, site := range found {
 		id, _, _ := strings.Cut(site.why, " - ")
-		if !remaining[id] {
-			changes = append(changes, fmt.Sprintf("%s: review this new or duplicate site (%s)", site, site.text))
+		digest := commandDigest(site.text)
+		if approved, ok := remaining[id]; !ok {
+			changes = append(changes, fmt.Sprintf("%s: review this new or duplicate site (%q; command digest %s)", site, site.text, digest))
+		} else if (externalCall{site.file, digest}) != approved {
+			changes = append(changes, fmt.Sprintf("%s: review this changed marked site (%q; command digest %s; reviewed caller %s)", site, site.text, digest, approved.file))
 		}
 		delete(remaining, id)
 	}
-	for _, id := range ids {
-		if remaining[id] {
-			changes = append(changes, "review the missing marked site "+id)
-		}
+	for _, id := range slices.Sorted(maps.Keys(remaining)) {
+		changes = append(changes, "review the missing marked site "+id)
 	}
 	return changes
 }

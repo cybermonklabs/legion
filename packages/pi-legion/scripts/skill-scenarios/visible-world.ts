@@ -1167,7 +1167,7 @@ function staticWorld(
   const links: FoundLink[] = [];
   const heads: FoundFile[] = [];
   walk(runDir, files, links, heads);
-  for (const name of ["pane.env", "launch.sh", "system-args", "prompt.txt"]) {
+  for (const name of ["pane.env", "launch.sh", "system-prompt-path", "prompt.txt"]) {
     const source = path.join(runDir, name);
     const file =
       files.find((entry) => entry.file === source) ?? links.find((entry) => entry.file === source);

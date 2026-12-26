@@ -3473,7 +3473,7 @@ cmd_plans_capture() {
   (
     cd "$co" &&
       # rigdocker: external input-plans-reader - The plans capture measures the plans reader in the input checkout.
-      PLAN_RATINGS_PLANS_ANSWER="$out/plans-answer.driver.json" bash scripts/e2e/plan-ratings.sh
+      PLAN_RATINGS_PLANS_ANSWER="$out/plans-answer.driver.json" bash "$co/scripts/e2e/plan-ratings.sh"
   ) >"$out/plans-capture.log" 2>&1 || status=$?
   [ "$status" = 0 ] || fail "scripts/e2e/plan-ratings.sh at $co exited $status; see $out/plans-capture.log"
   decode_plans_answer "$out/plans-capture.log" "$out/plans-answer.json"

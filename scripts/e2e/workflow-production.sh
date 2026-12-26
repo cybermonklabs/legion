@@ -731,7 +731,7 @@ controls_mode() {
       (
         cd "$release" && unset GOWORK &&
           # rigdocker: external release-composed-control - The selected release checkout supplies its own composed-workflows control.
-          LEGION_TEST_PG_DSN=$dsn bash scripts/e2e/composed-workflows.sh --control "$control" \
+          LEGION_TEST_PG_DSN=$dsn bash "$release/scripts/e2e/composed-workflows.sh" --control "$control" \
             --evidence-dir "$control_evidence"
       ) >"$log" 2>&1 || status=$?
     fi

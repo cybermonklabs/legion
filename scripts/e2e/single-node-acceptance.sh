@@ -893,7 +893,7 @@ for package in pi-envoy pi-legion; do
   (
     cd "$source_root" &&
       # rigdocker: external source-checkout-installer - The --source checkout supplies the installer for its own plugins and pin.
-      bash scripts/e2e/lib/install-plugin-profile.sh --package "$package" --profile "$profile" --home "$omp_home" \
+      bash "$source_root/scripts/e2e/lib/install-plugin-profile.sh" --package "$package" --profile "$profile" --home "$omp_home" \
         --dest "$work/$package" --omp "$pin"
   ) >"$work/$package.manifest"
 done

@@ -1482,7 +1482,7 @@ describe("launch", () => {
     writeFileSync(path.join(bin, "pin", "bin", "omp"), "#!/bin/sh\n", { mode: 0o755 });
     writeFileSync(
       path.join(bin, "mise"),
-      `#!/bin/sh\nif [ "$1" = where ]; then echo "${bin}/pin"; exit 0; fi\nshift 3\necho "$@"\n`,
+      `#!/bin/sh\nif [ "$1" = where ]; then echo "${bin}/pin"; exit 0; fi\nshift 3\nprintf '%s\\0' "$@" >"${run}/pane-argv"\necho "$@"\n`,
       { mode: 0o755 }
     );
     writeFileSync(path.join(bin, "bun-real"), "", { mode: 0o755 });
@@ -1554,16 +1554,18 @@ sleep() { open_gate; command sleep 0.05; }`;
   const systemSources = new Set(systemMountSources());
 
   test("launch passes the system prompt by its path in the agent's HOME", () => {
-    const relative = "home/.local/state/legion/secrets/claim-system-prompt.md";
+    const relative = "home/.local/state/legion/secrets/tester's system prompt.md";
     const prompt = "Test the proposed change.\n".repeat(8_000);
     const { code, read, run } = launchRun("", {}, ({ run }) => {
       const file = path.join(run, relative);
       mkdirSync(path.dirname(file), { recursive: true });
       writeFileSync(file, prompt, { mode: 0o600 });
-      writeFileSync(path.join(run, "system-args"), `--append-system-prompt '${file}'`);
+      writeFileSync(path.join(run, "system-prompt-path"), file);
     });
     expect(code).toBe(0);
-    expect(read("seen")).toContain(`--append-system-prompt ${run}/${relative} --session-dir `);
+    expect(read("pane-argv")).toContain(
+      `--append-system-prompt\0${run}/${relative}\0--session-dir\0`
+    );
     expect(read("seen")).not.toContain("Test the proposed change.");
     expect(read(relative)).toBe(prompt);
     expect(viewOf(read("view")).binds).toContainEqual({
@@ -1930,9 +1932,7 @@ describe("worker_fixture", () => {
       }
     );
     expect(pane).toEqual({ code: 0, stdout: "", stderr: "" });
-    const systemArgs = readFileSync(path.join(run, "system-args"), "utf8");
-    expect(systemArgs).toStartWith("--append-system-prompt ");
-    const promptFile = systemArgs.slice("--append-system-prompt ".length).replace(/^'(.*)'$/, "$1");
+    const promptFile = readFileSync(path.join(run, "system-prompt-path"), "utf8");
     expect(path.dirname(promptFile)).toBe(path.join(run, "home/.local/state/legion/secrets"));
     expect(path.basename(promptFile)).toEndWith("-system-prompt.md");
     expect(statSync(promptFile).isFile()).toBe(true);

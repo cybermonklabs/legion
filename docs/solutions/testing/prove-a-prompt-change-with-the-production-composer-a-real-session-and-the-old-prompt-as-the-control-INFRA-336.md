@@ -42,17 +42,12 @@ neither. This is the proof an issue pod can run: four steps, no rig, no daemon, 
 
 1. **Compose.** `workerPane()` in `packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts`
    takes a `daemonModule` — point it at `<checkout>/packages/daemon` — and with
-   `systemPrompt: true` returns `systemPromptArgument`, the pane's whole
-   `--append-system-prompt` argument as shell text. It runs that checkout's own
-   `go run ./cmd/daemon-pane`, which snapshots the module's embedded prompts, so the text is the
-   one the daemon would send. Two details the call needs: the project token must be lower case,
+   `systemPrompt: true` returns `systemPromptPath`, the path of the composed prompt.
+   It runs `go run ./cmd/daemon-pane` in the selected module and uses that module's
+   embedded prompts. Two details the call needs: the project token must be lower case,
    and `ghPath` must name the real `gh` (`process.env.LEGION_GH_PATH`), because the composer
    refuses a first `gh` on `PATH` that is a script and in a pod that `gh` is Legion's wrapper.
-   Turn the returned shell text into the prompt with the shell, not a regular expression:
-
-   ```sh
-   eval "args=( $(cat arg.txt) )" && printf '%s' "${args[1]}" >prompt.txt
-   ```
+   Read the prompt directly from that path.
 
 2. **Run a real session** on it, with the role's own task:
 
