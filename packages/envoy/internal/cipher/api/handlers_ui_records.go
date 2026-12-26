@@ -20,7 +20,7 @@ import (
 )
 
 func sessionResp(s requests.Session) wire.RecordSessionResp {
-	return wire.RecordSessionResp{Request: strPtr(s.Request), Enrollment: strPtr(s.Enrollment)}
+	return wire.RecordSessionResp{Request: strPtr(s.Request), Enrollment: strPtr(s.Enrollment), Recorded: s.Recorded}
 }
 
 func enrollmentResp(e record.Enrollment) wire.RecordEnrollmentResp {

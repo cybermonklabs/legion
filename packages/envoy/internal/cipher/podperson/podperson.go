@@ -1,6 +1,7 @@
 package podperson
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -59,10 +60,12 @@ type Pod struct {
 	UID               string
 	Labels            map[string]string
 	CreationTimestamp string
-	OwnerReferences   []podOwner
+	OwnerReferences   []PodOwner
 }
 
-type podOwner struct {
+// PodOwner is one owner reference of a Pod as the API server answers it: the broker follows the
+// controller reference to the pod's Sandbox.
+type PodOwner struct {
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
 	Name       string `json:"name"`
@@ -100,7 +103,15 @@ type Persons struct {
 	// SandboxAttestedAfter names only namespaces of Issuer where admission protects Pod
 	// controller references. Pods created at or before the cutover cannot attest a Sandbox.
 	SandboxAttestedAfter map[string]time.Time
+	// SandboxReadBound bounds the Sandbox read of a pod's enrollment and renewal
+	// (PersonAndSandboxOfPodWithSnapshot, PersonAndSandboxOfPod), which only adds the recorded
+	// session to the pod's approval cards, so a slow read never costs the enrollment its deadline.
+	// DefaultSandboxReadBound when zero.
+	SandboxReadBound time.Duration
 }
+
+// DefaultSandboxReadBound is Persons.SandboxReadBound's value when it is zero.
+const DefaultSandboxReadBound = 2 * time.Second
 
 func Namespace(subject string) string {
 	rest, ok := strings.CutPrefix(subject, oauthwire.AccountSubjectPrefix)
@@ -185,7 +196,15 @@ func SessionName(podUID string) string {
 }
 
 func (p *Persons) PersonOfPod(ctx context.Context, token string, pod identity.PodClaims) (string, error) {
-	return p.personOfPod(ctx, token, pod, nil, nil)
+	return p.personOfPod(ctx, token, pod, nil, nil, false)
+}
+
+// PersonAndSandboxOfPod is PersonAndSandboxOfPodWithSnapshot for a pod's renewal, which reads the
+// roster as PersonOfPod does.
+func (p *Persons) PersonAndSandboxOfPod(ctx context.Context, token string, pod identity.PodClaims) (string, identity.SandboxAssignment, error) {
+	var sandbox identity.SandboxAssignment
+	person, err := p.personOfPod(ctx, token, pod, nil, &sandbox, true)
+	return person, sandbox, err
 }
 
 // PersonOfPodForExchange returns the same person decision, with the pod's Sandbox and the session
@@ -193,15 +212,26 @@ func (p *Persons) PersonOfPod(ctx context.Context, token string, pod identity.Po
 // controller reference authoritative and the cluster proves both.
 func (p *Persons) PersonOfPodForExchange(ctx context.Context, token string, pod identity.PodClaims) (string, identity.SandboxAssignment, error) {
 	var sandbox identity.SandboxAssignment
-	person, err := p.personOfPod(ctx, token, pod, nil, &sandbox)
+	person, err := p.personOfPod(ctx, token, pod, nil, &sandbox, false)
 	return person, sandbox, err
 }
 
 func (p *Persons) PersonOfPodWithSnapshot(ctx context.Context, token string, pod identity.PodClaims, snapshot RosterSnapshot) (string, error) {
-	return p.personOfPod(ctx, token, pod, &snapshot, nil)
+	return p.personOfPod(ctx, token, pod, &snapshot, nil, false)
 }
 
-func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.PodClaims, snapshot *RosterSnapshot, sandbox *identity.SandboxAssignment) (string, error) {
+// PersonAndSandboxOfPodWithSnapshot is PersonOfPodWithSnapshot with the pod's Sandbox and the
+// session the session watch recorded on it, as PersonOfPodForExchange reads them: empty wherever
+// the cluster does not prove both, and wherever the Sandbox read passes SandboxReadBound. A pod's
+// enrollment records that session, which the approval card of each of the pod's requests shows
+// beside the session the broker names the pod.
+func (p *Persons) PersonAndSandboxOfPodWithSnapshot(ctx context.Context, token string, pod identity.PodClaims, snapshot RosterSnapshot) (string, identity.SandboxAssignment, error) {
+	var sandbox identity.SandboxAssignment
+	person, err := p.personOfPod(ctx, token, pod, &snapshot, &sandbox, true)
+	return person, sandbox, err
+}
+
+func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.PodClaims, snapshot *RosterSnapshot, sandbox *identity.SandboxAssignment, bounded bool) (string, error) {
 	if reason := p.NotRostered(pod.Issuer, pod.Subject); reason != "" {
 		return "", fmt.Errorf("%w: %s: %s", ErrNotRostered, pod.Subject, reason)
 	}
@@ -248,7 +278,12 @@ func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.Po
 		return "", fmt.Errorf("%w (the owner of the pod %s/%s)", err, namespace, review.PodName)
 	}
 	if sandbox != nil {
-		*sandbox = p.assignment(ctx, held, namespace, p.SandboxAttestedAfter[namespace])
+		read, cancel := ctx, context.CancelFunc(func() {})
+		if bounded {
+			read, cancel = context.WithTimeout(ctx, cmp.Or(p.SandboxReadBound, DefaultSandboxReadBound))
+		}
+		*sandbox = p.assignment(read, held, namespace, p.SandboxAttestedAfter[namespace])
+		cancel()
 	}
 	return person, nil
 }
@@ -277,7 +312,7 @@ func sessionID(value string) bool {
 	return err == nil && parsed != uuid.Nil && parsed.String() == value
 }
 
-func (p Pod) controllerSandboxAfter(cutoff time.Time) *podOwner {
+func (p Pod) controllerSandboxAfter(cutoff time.Time) *PodOwner {
 	if cutoff.IsZero() {
 		return nil
 	}
@@ -285,7 +320,7 @@ func (p Pod) controllerSandboxAfter(cutoff time.Time) *podOwner {
 	if err != nil || !created.After(cutoff) {
 		return nil
 	}
-	var owner *podOwner
+	var owner *PodOwner
 	for i := range p.OwnerReferences {
 		ref := &p.OwnerReferences[i]
 		if !ref.Controller {

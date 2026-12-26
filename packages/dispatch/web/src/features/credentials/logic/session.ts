@@ -11,7 +11,7 @@ export interface CredentialSessionPlace {
   machineId: string;
 }
 
-export type CredentialSessionSource = "enrollment" | "request";
+export type CredentialSessionSource = "enrollment" | "recorded" | "request";
 
 export type CredentialSessionStatus =
   | { kind: "running"; place: CredentialSessionPlace }
@@ -50,16 +50,22 @@ export function credentialSessionLines(
   unresolved: boolean
 ): readonly CredentialSessionLine[] {
   const enrollment = session?.enrollment ?? null;
+  const recorded = session?.recorded ?? null;
   const request = session?.request ?? null;
-  if (enrollment === null && request === null) {
+  if (enrollment === null && recorded === null && request === null) {
     return [];
   }
-  if (request !== null && request !== enrollment) {
+  if (recorded !== null || (request !== null && request !== enrollment)) {
     const lines: CredentialSessionLine[] = [];
     if (enrollment !== null) {
       lines.push(resolveLine(enrollment, "enrollment", agents, unresolved));
     }
-    lines.push(resolveLine(request, "request", agents, unresolved));
+    if (recorded !== null) {
+      lines.push(resolveLine(recorded, "recorded", agents, unresolved));
+    }
+    if (request !== null && request !== enrollment && request !== recorded) {
+      lines.push(resolveLine(request, "request", agents, unresolved));
+    }
     return lines;
   }
   const id = enrollment ?? request;

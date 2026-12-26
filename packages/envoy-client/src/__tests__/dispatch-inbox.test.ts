@@ -361,6 +361,34 @@ describe("dispatch inbox", () => {
     expect(stdout.trimEnd().endsWith("Credential requests 0")).toBe(true);
   });
 
+  test("a person's pod's request names the agent session its pod's Sandbox records beside the pod's session", async () => {
+    pendingAnswer = {
+      status: 200,
+      body: {
+        pending: [
+          {
+            record_id: "rec-pod",
+            kind: "agent_secret",
+            identifiers: ["github/token"],
+            requested_at: "2026-11-02T09:00:00Z",
+            session: { request: "ses-claimed", enrollment: "pod/uid-1", recorded: "ses-pod" },
+            approve_url: "https://broker.example.com/approve/rec-pod",
+            state: "pending",
+            expires_at: "2099-11-02T09:30:00Z",
+          },
+        ],
+      },
+    };
+
+    const { code, stdout, stderr } = await runInbox();
+
+    expect(stderr).toBe("");
+    expect(code).toBe(0);
+    expect(stdout).toContain(
+      "- agent_secret · github/token · 2026-11-02T09:00:00Z · session request=ses-claimed, enrollment=pod/uid-1, recorded=ses-pod · https://broker.example.com/approve/rec-pod\n"
+    );
+  });
+
   test("an expired request with no deadline is marked expired alone, and Needs you counts none of a list of expired requests", async () => {
     pendingAnswer = {
       status: 200,

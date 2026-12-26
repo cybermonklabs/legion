@@ -238,7 +238,11 @@ function credentialRequestLine(request: CredentialPendingRow): string {
         ]
       : session === null
         ? []
-        : [`session request=${session.request ?? "-"}, enrollment=${session.enrollment ?? "-"}`]),
+        : [
+            `session request=${session.request ?? "-"}, enrollment=${session.enrollment ?? "-"}${
+              session.recorded === undefined ? "" : `, recorded=${session.recorded}`
+            }`,
+          ]),
     ...(!pending || request.approve_url === undefined ? [] : [request.approve_url]),
   ].join(" · ");
 }

@@ -52,6 +52,7 @@ go_test(
         "project_profile_page_test.go",
         "proxied_page_test.go",
         "record_scope_test.go",
+        "recorded_session_page_test.go",
         "refusal_code_test.go",
         "refusal_outcome_test.go",
         "replaced_account_test.go",

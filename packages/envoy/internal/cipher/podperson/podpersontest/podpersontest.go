@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 )
@@ -18,6 +20,8 @@ type Cluster struct {
 	mu             sync.Mutex
 	tokens         map[string]token
 	pods           map[string]podperson.Pod
+	sandboxes      map[string]podperson.Sandbox
+	sandboxDelay   time.Duration
 	down           error
 	reviews, reads int
 }
@@ -28,7 +32,7 @@ type token struct {
 }
 
 func New() *Cluster {
-	return &Cluster{tokens: map[string]token{}, pods: map[string]podperson.Pod{}}
+	return &Cluster{tokens: map[string]token{}, pods: map[string]podperson.Pod{}, sandboxes: map[string]podperson.Sandbox{}}
 }
 
 func (c *Cluster) AddPod(raw, subject, namespace, name, uid string, labels map[string]string, audiences ...string) {
@@ -40,6 +44,45 @@ func (c *Cluster) AddPod(raw, subject, namespace, name, uid string, labels map[s
 		held[key] = value
 	}
 	c.pods[namespace+"/"+name] = podperson.Pod{UID: uid, Labels: held}
+}
+
+// AddSandboxPod is AddPod for a pod created at created whose controller is box, a Sandbox in the
+// same namespace, which Sandbox then answers.
+func (c *Cluster) AddSandboxPod(raw, subject, namespace, name, uid string, labels map[string]string, created time.Time, box podperson.Sandbox, audiences ...string) {
+	c.AddPod(raw, subject, namespace, name, uid, labels, audiences...)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	pod := c.pods[namespace+"/"+name]
+	pod.CreationTimestamp = created.UTC().Format(time.RFC3339)
+	pod.OwnerReferences = []podperson.PodOwner{{APIVersion: box.APIVersion, Kind: box.Kind, Name: box.Name, UID: box.UID, Controller: true}}
+	c.pods[namespace+"/"+name] = pod
+	box.Namespace = namespace
+	c.sandboxes[namespace+"/"+box.Name] = box
+}
+
+// Annotate sets the annotation key of the Sandbox namespace/name to value, and removes it for "".
+func (c *Cluster) Annotate(namespace, name, key, value string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	box := c.sandboxes[namespace+"/"+name]
+	box.Annotations = maps.Clone(box.Annotations)
+	if box.Annotations == nil {
+		box.Annotations = map[string]string{}
+	}
+	if value == "" {
+		delete(box.Annotations, key)
+	} else {
+		box.Annotations[key] = value
+	}
+	c.sandboxes[namespace+"/"+name] = box
+}
+
+// SlowSandboxes makes each Sandbox read answer after delay, or with its context's error once that
+// ends first.
+func (c *Cluster) SlowSandboxes(delay time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sandboxDelay = delay
 }
 
 func Owned(local string) map[string]string {
@@ -128,16 +171,31 @@ func (c *Cluster) Pod(_ context.Context, namespace, name string) (podperson.Pod,
 	for key, value := range pod.Labels {
 		labels[key] = value
 	}
-	return podperson.Pod{UID: pod.UID, Labels: labels}, nil
+	return podperson.Pod{UID: pod.UID, Labels: labels, CreationTimestamp: pod.CreationTimestamp, OwnerReferences: slices.Clone(pod.OwnerReferences)}, nil
 }
 
-func (c *Cluster) Sandbox(_ context.Context, _, _ string) (podperson.Sandbox, error) {
+func (c *Cluster) Sandbox(ctx context.Context, namespace, name string) (podperson.Sandbox, error) {
+	c.mu.Lock()
+	delay := c.sandboxDelay
+	c.mu.Unlock()
+	if delay > 0 {
+		select {
+		case <-ctx.Done():
+			return podperson.Sandbox{}, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.down != nil {
 		return podperson.Sandbox{}, c.down
 	}
-	return podperson.Sandbox{}, podperson.ErrPodNotFound
+	box, ok := c.sandboxes[namespace+"/"+name]
+	if !ok {
+		return podperson.Sandbox{}, podperson.ErrPodNotFound
+	}
+	box.Annotations = maps.Clone(box.Annotations)
+	return box, nil
 }
 
 func (c *Cluster) Serve(t *testing.T, bearer string) string {

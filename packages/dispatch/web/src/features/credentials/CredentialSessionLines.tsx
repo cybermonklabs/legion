@@ -13,6 +13,7 @@ import {
 
 const SOURCE_PREFIX: Record<CredentialSessionSource, string> = {
   enrollment: "The session that enrolled: ",
+  recorded: "The agent session its pod's Sandbox records: ",
   request: "",
 };
 

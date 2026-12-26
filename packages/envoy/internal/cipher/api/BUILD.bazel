@@ -162,6 +162,7 @@ go_test(
         "project_repositories_kind_test.go",
         "project_repositories_test.go",
         "r9_answer_test.go",
+        "recorded_session_test.go",
         "refusal_record_test.go",
         "release_command_test.go",
         "renew_liveness_test.go",

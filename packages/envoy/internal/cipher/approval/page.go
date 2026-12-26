@@ -50,6 +50,9 @@ type recordView struct {
 	Enrollment *record.Enrollment
 	// EnrollmentSession is the session id that enrollment stated when it enrolled.
 	EnrollmentSession string
+	// RecordedSession is the agent session the session watch recorded on a person's pod's Sandbox
+	// when the pod enrolled, which the cluster proved; empty for every other enrollment.
+	RecordedSession string
 	// RequestSession is the session id the request itself named, its own unsigned claim, set only
 	// when it differs from EnrollmentSession.
 	RequestSession string
@@ -457,6 +460,7 @@ func (p *Page) recordView(d requests.RecordDetail, login string, now time.Time) 
 		ID: d.RecordID, MachineLogin: d.Kind == record.KindLauncherCredential,
 		Identifiers: d.Identifiers, Enrollment: d.Enrollment,
 		EnrollmentSession: d.Session.Enrollment,
+		RecordedSession:   d.Session.Recorded,
 		Reason:            d.Reason, Lifetime: "until the session ends",
 		RequestedAt: d.RequestedAt.UTC().Format(timeLayout), ExpiresAt: d.ExpiresAt.UTC().Format(timeLayout),
 		Approver: approverText(d.Approver), State: d.State,

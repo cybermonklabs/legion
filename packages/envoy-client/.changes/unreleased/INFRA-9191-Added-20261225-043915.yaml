@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `dispatch inbox` adds `recorded=<session>` to a credential request's session when the request
+  came from a person's pod whose Sandbox records its agent session.
+time: 2026-12-25T04:39:15Z
+custom:
+  Issue: INFRA-9191

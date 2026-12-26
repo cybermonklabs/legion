@@ -106,6 +106,7 @@ type Enrollment struct {
 	launcher     *string
 	owner        *string
 	issuer       *string
+	recorded     *string
 	bound        bool
 }
 
@@ -416,9 +417,11 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 		}
 		in.Subject, in.issuer = &claims.Subject, &issuer
 		if s.podPersonLogin(cred) {
-			if err := s.podOwnerNow(ctx, in.PodToken, claims, *cred.Operator, *snapshot); err != nil {
+			recorded, err := s.podOwnerNow(ctx, in.PodToken, claims, *cred.Operator, *snapshot)
+			if err != nil {
 				return Enrollment{}, err
 			}
+			in.recorded = nullable(recorded)
 			name := podperson.SessionName(claims.PodUID)
 			if !exchange.ValidPersonPodSession(name) {
 				return Enrollment{}, fmt.Errorf("%w: the pod UID %q does not make a valid broker-generated session name", ErrPodIdentity, claims.PodUID)
@@ -523,9 +526,9 @@ func (s *Service) createAttempt(ctx context.Context, cred Credential, in Enrollm
 	if err != nil {
 		return Enrollment{}, false, err
 	}
-	_, err = tx.Exec(ctx, `insert into enrollments (id, kind, runtime_id, slot, operator, thumbprint, session_id, carry_principal, subject, launcher_credential_id, lease_expires_at, claim, owner, projects, issuer)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,coalesce($14::text[], '{}'),$15)`,
-		in.ID, in.Kind, in.RuntimeID, in.Slot, in.Operator, in.Thumbprint, in.SessionID, in.carry, in.Subject, cred.ID, in.LeaseExpires, nullable(in.Claim), in.owner, in.Projects, in.issuer)
+	_, err = tx.Exec(ctx, `insert into enrollments (id, kind, runtime_id, slot, operator, thumbprint, session_id, carry_principal, subject, launcher_credential_id, lease_expires_at, claim, owner, projects, issuer, recorded_session)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,coalesce($14::text[], '{}'),$15,$16)`,
+		in.ID, in.Kind, in.RuntimeID, in.Slot, in.Operator, in.Thumbprint, in.SessionID, in.carry, in.Subject, cred.ID, in.LeaseExpires, nullable(in.Claim), in.owner, in.Projects, in.issuer, in.recorded)
 	if store.IsUniqueViolation(err) {
 		if err := tx.Rollback(ctx); err != nil {
 			return Enrollment{}, false, err
@@ -778,7 +781,13 @@ func (s *Service) recoverConflict(ctx context.Context, cred Credential, in Enrol
 		return Enrollment{}, false, fmt.Errorf("%w under the projects %q, not %q", ErrAlreadyEnrolled, oauthwire.JoinProjects(existing.Projects), oauthwire.JoinProjects(in.Projects))
 	}
 	in.ID, in.LeaseExpires, in.Existing = existing.ID, existing.LeaseExpires, true
-	return in, false, nil
+	if in.recorded == nil {
+		return in, false, nil
+	}
+	if _, err := tx.Exec(ctx, `update enrollments set recorded_session=$2 where id=$1 and recorded_session is null`, existing.ID, *in.recorded); err != nil {
+		return Enrollment{}, false, err
+	}
+	return in, false, tx.Commit(ctx)
 }
 
 type endMode int
@@ -1026,6 +1035,7 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 	withToken := podToken != ""
 	var claims identity.PodClaims
 	var podOwner string
+	var sandbox identity.SandboxAssignment
 	var podChecked bool
 	var podErr error
 	if withToken {
@@ -1034,7 +1044,15 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 			return Renewal{}, err
 		}
 		if s.Persons.Rostered(claims.Issuer, claims.Subject) {
-			podOwner, podErr = s.Persons.PersonOfPod(ctx, podToken, claims)
+			var unrecorded bool
+			if err := s.Store.Pool.QueryRow(ctx, `select coalesce(bool_or(recorded_session is null), false) from enrollments where id=$1`, id).Scan(&unrecorded); err != nil {
+				return Renewal{}, err
+			}
+			if unrecorded {
+				podOwner, sandbox, podErr = s.Persons.PersonAndSandboxOfPod(ctx, podToken, claims)
+			} else {
+				podOwner, podErr = s.Persons.PersonOfPod(ctx, podToken, claims)
+			}
 			podChecked = true
 		}
 	}
@@ -1092,10 +1110,15 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 			return Renewal{}, fmt.Errorf("%w: the owner label of the pod %s names %s now, and its enrollment acts for %s; the pod logs in again", ErrOperatorMismatch, claims.PodUID, podOwner, loginOperator(operator))
 		}
 	}
+	var recorded *string
+	if kind == "pod" && s.podPersonLogin(cred) {
+		recorded = nullable(sandbox.Session)
+	}
 	renewal.LeaseExpires = time.Now().Add(s.Lease).Truncate(time.Microsecond)
 	if _, err := tx.Exec(ctx, `update enrollments set lease_expires_at=$2,
-		pod_token_renewed_at = case when $3 then coalesce(pod_token_renewed_at, now()) else pod_token_renewed_at end
-		where id=$1`, id, renewal.LeaseExpires, kind == "pod" && withToken); err != nil {
+		pod_token_renewed_at = case when $3 then coalesce(pod_token_renewed_at, now()) else pod_token_renewed_at end,
+		recorded_session = coalesce(recorded_session, $4)
+		where id=$1`, id, renewal.LeaseExpires, kind == "pod" && withToken, recorded); err != nil {
 		return Renewal{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1119,18 +1142,18 @@ func (s *Service) podPersonLogin(cred Credential) bool {
 	return s.PersonPodLogin(cred) && cred.Service != nil && *cred.Service == podperson.LoginService
 }
 
-func (s *Service) podOwnerNow(ctx context.Context, token string, claims identity.PodClaims, operator string, snapshot podperson.RosterSnapshot) error {
-	person, err := s.Persons.PersonOfPodWithSnapshot(ctx, token, claims, snapshot)
+func (s *Service) podOwnerNow(ctx context.Context, token string, claims identity.PodClaims, operator string, snapshot podperson.RosterSnapshot) (string, error) {
+	person, sandbox, err := s.Persons.PersonAndSandboxOfPodWithSnapshot(ctx, token, claims, snapshot)
 	if errors.Is(err, podperson.ErrOwnerChanged) {
-		return fmt.Errorf("%w: the owner label of the pod %s names %s now, and its login acts for %s; the pod logs in again", ErrOperatorMismatch, claims.PodUID, person, operator)
+		return "", fmt.Errorf("%w: the owner label of the pod %s names %s now, and its login acts for %s; the pod logs in again", ErrOperatorMismatch, claims.PodUID, person, operator)
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	if person != operator {
-		return fmt.Errorf("%w: the owner label of the pod %s names %s now, and its login acts for %s; the pod logs in again", ErrOperatorMismatch, claims.PodUID, person, operator)
+		return "", fmt.Errorf("%w: the owner label of the pod %s names %s now, and its login acts for %s; the pod logs in again", ErrOperatorMismatch, claims.PodUID, person, operator)
 	}
-	return nil
+	return sandbox.Session, nil
 }
 
 func (s *Service) livePersonPodLogin(cred Credential, snapshot *podperson.RosterSnapshot) bool {

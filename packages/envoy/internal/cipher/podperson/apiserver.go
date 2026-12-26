@@ -77,7 +77,7 @@ func (a *APIServer) Pod(ctx context.Context, namespace, name string) (Pod, error
 			UID               string            `json:"uid"`
 			Labels            map[string]string `json:"labels"`
 			CreationTimestamp string            `json:"creationTimestamp"`
-			OwnerReferences   []podOwner        `json:"ownerReferences"`
+			OwnerReferences   []PodOwner        `json:"ownerReferences"`
 		} `json:"metadata"`
 	}
 	who := "the read of the pod " + namespace + "/" + name

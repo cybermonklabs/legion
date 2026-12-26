@@ -2489,10 +2489,14 @@ func (m *Machine) JudgeHolds(ctx context.Context, recordID string) (bool, error)
 // Create time (requests.session_id). Either is empty when that id was never set; a machine login
 // (kind launcher_credential, which has no request row and no requesting enrollment) always answers
 // both empty. An id outlives its enrollment's revocation: enrollments.session_id is never cleared,
-// only revoked_at is set, so the join below still finds it.
+// only revoked_at is set, so the join below still finds it. Recorded is the agent session the
+// session watch recorded on a person's pod's Sandbox when that pod enrolled, which the cluster
+// proved (enrollments.recorded_session), so a reader of a pod's request is told which agent
+// session asks beside the broker's own name for the pod; empty for every other enrollment.
 type Session struct {
 	Request    string
 	Enrollment string
+	Recorded   string
 }
 
 func (s Session) id() string {
@@ -2631,7 +2635,7 @@ const recordDeadlineSQL = `coalesce(req.pending_expires_at, cr.expires_at)`
 // list tells a person's own machine login from a row that waits on them only as one of its
 // approvers (approverRow), and its own dispatch_scopes column, which says whether a machine login
 // is a Dispatch sign-in and the scopes it asks for (machine.Service.LoginDevice).
-var pendingListFrom = `select cr.id, cr.kind, cr.approver, cr.body, cr.created_at, coalesce(req.session_id, ''), coalesce(enr.session_id, ''),
+var pendingListFrom = `select cr.id, cr.kind, cr.approver, cr.body, cr.created_at, coalesce(req.session_id, ''), coalesce(enr.session_id, ''), coalesce(enr.recorded_session, ''),
 		s.state, ` + recordDeadlineSQL + `, coalesce(cr.notify, ''), cr.dispatch_scopes, ` + credentialColumnsOf("enr") + `, ` + credentialColumnsOf("cur") + `
 	from credential_requests cr
 	left join requests req on req.record_id = cr.id
@@ -2783,11 +2787,11 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 	}
 	var reads []seen
 	for rows.Next() {
-		var id, kind, approverOf, canonical, requestSession, enrollmentSession, state, notify string
+		var id, kind, approverOf, canonical, requestSession, enrollmentSession, recordedSession, state, notify string
 		var createdAt, expiresAt time.Time
 		var dispatchScopes *[]string
 		var asked, current enrollmentRow
-		if err := rows.Scan(slices.Concat([]any{&id, &kind, &approverOf, &canonical, &createdAt, &requestSession, &enrollmentSession, &state, &expiresAt, &notify, &dispatchScopes},
+		if err := rows.Scan(slices.Concat([]any{&id, &kind, &approverOf, &canonical, &createdAt, &requestSession, &enrollmentSession, &recordedSession, &state, &expiresAt, &notify, &dispatchScopes},
 			asked.credentialDest(), current.credentialDest())...); err != nil {
 			return nil, err
 		}
@@ -2801,7 +2805,7 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 		}
 		out = append(out, PendingSummary{
 			RecordID: id, Kind: kind, Identifiers: identifiers, RequestedAt: createdAt,
-			Session: Session{Request: requestSession, Enrollment: enrollmentSession},
+			Session: Session{Request: requestSession, Enrollment: enrollmentSession, Recorded: recordedSession},
 			State:   state, ExpiresAt: expiresAt, DispatchScopes: dispatchScopes, Reason: reason,
 		})
 		reads = append(reads, seen{sessionProjects: m.credentialsProjects(asked, current), reason: reason, notify: notify, approverRow: approverRow(kind, approverOf, login, service == "")})
@@ -3236,16 +3240,16 @@ func (m *Machine) ReadRecord(ctx context.Context, recordID string) (RecordDetail
 // anything else of the record is read or verified. An error shown answers is readRecord's; the
 // projects it answers are the record's SecretProjects, in the order its request names its secrets.
 func (m *Machine) readRecord(ctx context.Context, recordID string, shown func(rowFacts) ([]SecretProject, error)) (RecordDetail, error) {
-	var canonical, requestSession, enrollmentSession, state string
+	var canonical, requestSession, enrollmentSession, recordedSession, state string
 	var createdAt, expiresAt time.Time
 	var judgeDeciding bool
 	var read rowFactsRead
 	if err := m.Store.Pool.QueryRow(ctx, `select cr.body, cr.created_at, `+recordDeadlineSQL+`,
-			coalesce(req.session_id, ''), coalesce(enr.session_id, ''), coalesce(`+recordStateSQL+`, 'pending'),
+			coalesce(req.session_id, ''), coalesce(enr.session_id, ''), coalesce(enr.recorded_session, ''), coalesce(`+recordStateSQL+`, 'pending'),
 			coalesce(req.state = 'pending' and req.judge_until > now(), false), `+rowFactsColumns(recordKey)+`
 		from `+recordKey.from+rowFactsJoins(recordKey)+`
 		where `+recordKey.where, recordID).
-		Scan(append([]any{&canonical, &createdAt, &expiresAt, &requestSession, &enrollmentSession, &state, &judgeDeciding}, read.dest()...)...); err != nil {
+		Scan(append([]any{&canonical, &createdAt, &expiresAt, &requestSession, &enrollmentSession, &recordedSession, &state, &judgeDeciding}, read.dest()...)...); err != nil {
 		return RecordDetail{}, err
 	}
 	facts := read.done(m)
@@ -3288,7 +3292,7 @@ func (m *Machine) readRecord(ctx context.Context, recordID string, shown func(ro
 		RecordID: recordID, Kind: kind, State: state, Approver: approver, Enrollment: enr,
 		Identifiers: identifiers, Service: service, Reason: obj.Reason, LifetimeSeconds: body.LifetimeSeconds,
 		RulesVersion: body.RulesVersion, ExpiresAt: expiresAt, RequestedAt: createdAt,
-		Session: Session{Request: requestSession, Enrollment: enrollmentSession}, SessionProjects: sessionProjects,
+		Session: Session{Request: requestSession, Enrollment: enrollmentSession, Recorded: recordedSession}, SessionProjects: sessionProjects,
 		JudgeDeciding: judgeDeciding, Profiles: profiles,
 	}
 	if agentSecret {
