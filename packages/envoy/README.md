@@ -409,6 +409,13 @@ A record whose key a `named:` principal recorded is the case that needs an opera
 That principal is what a project entry's token writes, and a machine configured to act for a project and a person writes the same string, so the listener cannot tell the two apart and keeps the key against both.
 The person's own token is therefore refused, and a session restored from a build that stored no proof has none to present.
 
+Recovery is an operator action, not a step the refused caller takes: the refusal establishes that a caller presented no key and no proof, and nothing in it establishes who owns the session.
+So the owner asks an operator, and the operator decides.
+
+Before deleting anything, establish that the person asking owns the name.
+The broker holds the session name against a principal of its own, which this delete does not touch: read it with `select principal, expires_at from oauth_session_bindings where session = '<session-id>'` against the broker's database, and go on only where that principal is the person asking (`person:<login>`, or a `named:` or `consented:` principal of that login).
+Then stop every other process that still registers that id, the old machine's session among them: a client that is still retrying is eligible to register, and the delete gives it the same opening it gives the owner.
+
 The recovery is one command, run by an operator whose NATS user reaches the hub's `envoy_known_sessions` bucket:
 
 ```sh
@@ -417,7 +424,21 @@ nats kv del envoy_known_sessions <session-id>
 
 The session's next registration then records its new key and returns a fresh proof, and rebuilds the record's topics and scope from that registration.
 Delete the record; never write one by hand, since nothing verifies that a written copy is the session's last registration.
-Between the delete and that registration the name is held by nothing, so any principal that registers first takes it: run the command while the session is up, and check the audit line `listener re-keyed a session's registration` names the principal you expect.
+
+The delete removes the listener's key binding alone.
+The broker's own hold on the name stays, and the listener does not read it, so from the delete until the next registration lands **any** caller whose broker token names that session id may take the key: the owner's restored process, the old machine still retrying, and a pod or box of another principal whose token names the id.
+Nothing fences that window; the first registration to land wins and every later one is refused `403` as before.
+Keep it short, and close it by hand: bring the intended process up first with every other one stopped, and do the delete and the registration in one sitting.
+
+Then check the record itself, which is the only authority on what landed:
+
+```sh
+nats kv get envoy_known_sessions <session-id>
+```
+
+Its `principal` must be the owner's and its `key_thumbprint` must be the key the restored process now holds; the process itself has the `registration_proof` its registration answered.
+A recovery writes no `listener re-keyed a session's registration` line: that line records a key **replaced** on a record that held one, and this path leaves no record to replace.
+If the record names another principal, the window was taken: stop that process, and run the delete again with it down.
 
 ## Private projects on a shared listener
 

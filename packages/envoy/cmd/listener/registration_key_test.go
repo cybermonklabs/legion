@@ -772,6 +772,7 @@ func TestAKeyAMachinesEntryRecordedIsKeptFromThePersonItNames(t *testing.T) {
 			if err := kv.Delete(registrationKeySession); err != nil {
 				t.Fatalf("the operator's recovery command could not clear the record: %v", err)
 			}
+			before := len(rekeyAudits(t, rig))
 			recovered := ciphertokentest.NewCaller(t)
 			restored := continuityRegistration{rig.handler, recovered, "restored-host",
 				boxClaims(row.claimant, "restored-host", recovered), ""}
@@ -780,6 +781,13 @@ func TestAKeyAMachinesEntryRecordedIsKeptFromThePersonItNames(t *testing.T) {
 				t.Fatal("after the operator cleared the record the restored registration got no proof")
 			}
 			requireLeaderKey(t, rig, recovered.JKT(), proof, "the recovered registration did not record its own key")
+			if audits := rekeyAudits(t, rig); len(audits) != before {
+				t.Errorf("the recovery wrote %d re-key audit lines beyond the %d already there; it replaces no key, so it writes none and no runbook may ask an operator to look for one", len(audits)-before, before)
+			}
+			landed, found, err := rig.deps.known.Read(t.Context(), registrationKeySession)
+			if err != nil || !found || landed.Principal != "person:"+row.claimant || landed.KeyThumbprint != recovered.JKT() {
+				t.Fatalf("after the recovery the record holds principal %q and key %q; want %q holding %q, which is what the runbook tells the operator to check", landed.Principal, landed.KeyThumbprint, "person:"+row.claimant, recovered.JKT())
+			}
 		})
 	}
 }
