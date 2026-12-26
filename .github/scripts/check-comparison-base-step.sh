@@ -45,7 +45,10 @@ root = Path(sys.argv[1])
 STEP = "Find the comparison base"
 FILES = (".github/workflows/ci.yaml", ".github/workflows/main-cache.yaml")
 
-# Set by the runner for every step, so the script may read them with nothing in `env:`.
+# Set by the runner for every step, so the script may read them with nothing in `env:`. Only the
+# names the Actions documentation lists belong here: a name this tuple holds that the runner does
+# NOT set is a hole, since the preamble then tells ShellCheck the step has a value it will not
+# have. `TMPDIR` was such a name until a reviewer removed it; `RUNNER_TEMP` is the documented one.
 # https://docs.github.com/en/actions/reference/variables-reference
 PROVIDED = (
     "CI", "GITHUB_ACTION", "GITHUB_ACTIONS", "GITHUB_ACTOR", "GITHUB_API_URL", "GITHUB_BASE_REF",
@@ -53,12 +56,26 @@ PROVIDED = (
     "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_REF", "GITHUB_REF_NAME", "GITHUB_REPOSITORY",
     "GITHUB_RUN_ATTEMPT", "GITHUB_RUN_ID", "GITHUB_RUN_NUMBER", "GITHUB_SERVER_URL", "GITHUB_SHA",
     "GITHUB_STEP_SUMMARY", "GITHUB_WORKSPACE", "HOME", "PATH", "RUNNER_ARCH", "RUNNER_OS",
-    "RUNNER_TEMP", "RUNNER_TOOL_CACHE", "TMPDIR",
+    "RUNNER_TEMP", "RUNNER_TOOL_CACHE",
 )
-# GitHub resolves `${{ ... }}` before the shell sees the script; a placeholder keeps the shell
-# syntax around it intact.
-EXPRESSION = re.compile(r"\$\{\{.*?\}\}", re.DOTALL)
-FINDING = re.compile(r"^In .* line (\d+):$")
+# A `${{ }}` substitution is refused outright rather than read. GitHub resolves it before the
+# shell sees the script, so its result can be any text at all: `${{ '$X' }}` produces `$X` and
+# makes a read this check cannot see, which is the same hole that lets an expression inject a
+# command. Neither copy of this step needs one.
+EXPRESSION = re.compile(r"\$\{\{")
+# A ShellCheck directive inside the step would silence the check that is the whole point of this.
+DIRECTIVE = re.compile(r"^\s*#\s*shellcheck\b", re.MULTILINE)
+# ShellCheck never reports SC2154 for the names it treats as a shell's own environment, so
+# removing one from PROVIDED does not make it visible: a step reading `$TMPDIR` passes ShellCheck
+# whatever this file says. A reviewer found that with TMPDIR, which Actions does not document.
+# These are therefore refused by name. The runner may happen to set some of them; a step that
+# relies on one is relying on something no Actions documentation promises, and the documented
+# name (`RUNNER_TEMP` for a temporary directory) is the one to read.
+SHELL_ASSUMED = (
+    "TMPDIR", "USER", "LOGNAME", "SHELL", "TERM", "LANG", "LC_ALL", "HOSTNAME", "OLDPWD",
+    "EDITOR", "PAGER", "MAIL", "SHLVL", "UID", "EUID", "PPID", "RANDOM", "SECONDS", "COLUMNS",
+)
+ASSUMED_READ = re.compile(r"\$\{?#?(" + "|".join(SHELL_ASSUMED) + r")\b")
 
 shellcheck = os.environ["SHELLCHECK"]
 problems = []
@@ -80,13 +97,33 @@ for name in FILES:
             if not isinstance(script, str) or not script.strip():
                 problems.append(f"{where} has no run script to check")
                 continue
+            if EXPRESSION.search(script):
+                problems.append(
+                    f"{where} holds a `${{{{ }}}}` substitution in its run script. Its result is "
+                    f"text the shell parses and this check cannot read, so write what it needs "
+                    f"into the step's `env:` and read it as a variable"
+                )
+                continue
+            if DIRECTIVE.search(script):
+                problems.append(
+                    f"{where} holds a `# shellcheck` directive, which can silence the check this "
+                    f"test exists to run; take it out"
+                )
+                continue
+            for assumed in sorted({match for match in ASSUMED_READ.findall(script)}
+                                  - set(step.get("env") or ())):
+                problems.append(
+                    f"{where} reads ${assumed}, which ShellCheck treats as always set and the "
+                    f"Actions documentation does not promise; read the documented name instead, "
+                    f"or set it in the step's `env:`"
+                )
             declared = list(step.get("env") or ()) + list(PROVIDED)
             preamble = "#!/usr/bin/env bash\n" + "".join(
                 f'{given}="${{{given}:-}}"\n' for given in declared
             )
             with tempfile.TemporaryDirectory() as directory:
                 written = Path(directory) / "step.sh"
-                written.write_text(preamble + EXPRESSION.sub("placeholder", script))
+                written.write_text(preamble + script)
                 found = subprocess.run(
                     [
                         shellcheck, "--shell=bash", "--severity=warning",
@@ -95,14 +132,12 @@ for name in FILES:
                     capture_output=True,
                     text=True,
                 )
+            # EVERY finding is a problem, not only SC2154. A script ShellCheck cannot parse
+            # reports SC1072 and SC1073 and no SC2154 at all, so filtering by code let an
+            # unparseable step read as clean.
             for line in found.stdout.splitlines():
-                if "SC2154" not in line:
-                    continue
-                said = line.split(" warning: ", 1)[-1].split(" [SC2154]")[0]
-                problems.append(
-                    f"{where}: {said}; its env does not set it and the runner does not supply "
-                    f"it, and the step runs under `set -u`, so this stops it"
-                )
+                said = line.split(":", 3)[-1].strip() if line.count(":") >= 3 else line.strip()
+                problems.append(f"{where}: {said}")
             if found.returncode not in (0, 1):
                 problems.append(f"{where}: shellcheck exited {found.returncode}: {found.stderr.strip()[:200]}")
 

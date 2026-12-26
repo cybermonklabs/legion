@@ -57,6 +57,19 @@ check "an assignment that is only text inside a string" 1 "$WORK/assigninstring"
 inject renamed 's/^      - name: Find the comparison base$/      - name: Find the base/'
 check "the step renamed in one file, so one copy is unread" 1 "$WORK/renamed"
 
+# The second reviewer's four cases: each made an earlier revision report clean on a broken step.
+inject tmpdir '0,/^          set -euo pipefail$/s//          set -euo pipefail\n          : "$TMPDIR"/'
+check "a read of TMPDIR, which Actions does not set" 1 "$WORK/tmpdir"
+
+inject expr '0,/^          set -euo pipefail$/s//          set -euo pipefail\n          : "${{ '"'"'$PR_REVIEW_MISSING'"'"' }}"/'
+check "a name a GitHub expression emits into the shell" 1 "$WORK/expr"
+
+inject disable '0,/^          set -euo pipefail$/s//          set -euo pipefail\n          # shellcheck disable=SC2154\n          : "$PR_REVIEW_MISSING"/'
+check "a shellcheck disable directive silencing the check" 1 "$WORK/disable"
+
+inject unparsable '0,/^          set -euo pipefail$/s//          set -euo pipefail\n          if true; then\n          : "$PR_REVIEW_MISSING"/'
+check "a script shellcheck cannot parse" 1 "$WORK/unparsable"
+
 # The false positives that must stay quiet: a name genuinely assigned before it is read, and a
 # name really inside single quotes, which the shell does not expand. Note the difference from the
 # case above: `"'$X'"` expands X, `'$X'` does not.
