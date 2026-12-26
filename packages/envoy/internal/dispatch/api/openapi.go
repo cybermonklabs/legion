@@ -803,6 +803,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 				codes = append(codes, notFound)
 			}
 		}
+		if ids.Kind == "comment" {
+			codes = append(codes, apicode.ThreadForbidden)
+		}
 	}
 	switch route.Sight {
 	case sightProjectSettings:

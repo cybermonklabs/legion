@@ -1080,6 +1080,7 @@ func writeNoRoute(w http.ResponseWriter, req *http.Request) {
 	if isReservedPath(filepath.Clean("/"+req.URL.Path), apiV2Roots) {
 		code, status, hint = apicode.NoRoute.Name(), apicode.NoRoute.Status(), "GET /api/v2 lists every route"
 	}
+	w.Header().Set("Connection", "close")
 	api.WriteJSON(w, status, map[string]string{
 		"code":  code,
 		"error": "no route for " + req.Method + " " + req.URL.Path,

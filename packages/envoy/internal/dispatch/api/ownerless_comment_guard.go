@@ -1,0 +1,214 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func (s *server) refuseOwnerlessComment(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	if route.IDs == nil || route.IDs.Kind != "comment" {
+		return handler
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.browserOnABearerRoute(route, r) {
+			handler(w, r)
+			return
+		}
+		r, _, _, err := s.requestViewerOf(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		if refusal := s.ownerlessRefusal(r.Context(), r.PathValue("id")); refusal != nil {
+			s.writeHandlerError(w, r, refusal)
+			return
+		}
+		handler(w, r)
+	}
+}
+
+func (s *server) refuseOwnerlessCommentAfterDecoder(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	if !writesAComment(route) {
+		return handler
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.browserOnABearerRoute(route, r) {
+			if err := s.ownerlessRefusalAfterBody(r, r.PathValue("id")); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+		handler(w, r)
+	}
+}
+
+func (s *server) checkOwnerlessCommentAtBodyRead(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	if !writesAComment(route) {
+		return handler
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.browserOnABearerRoute(route, r) {
+			r = r.WithContext(context.WithValue(r.Context(), commentBodyCheckKey{}, &commentBodyCheck{server: s, id: r.PathValue("id")}))
+		}
+		handler(w, r)
+	}
+}
+
+func writesAComment(route apiRoute) bool {
+	return route.IDs != nil && route.IDs.Kind == "comment" && route.Method != http.MethodGet
+}
+
+func (s *server) ownerlessRefusal(ctx context.Context, requested string) error {
+	id, ok := postgresUUID(requested)
+	if !ok {
+		return nil
+	}
+	var ownerless bool
+	err := s.deps.Store.Pool.QueryRow(ctx,
+		`select `+model.OwnerlessCommentSQL("c")+` from public.comments c where c.id = $1`, id).Scan(&ownerless)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows), err == nil && !ownerless:
+		return nil
+	case err != nil:
+		return fmt.Errorf("read the owner of comment %s: %w", id, err)
+	}
+	return ownerlessCommentRefusal(id)
+}
+
+func ownerlessCommentRefusal(id string) error {
+	return errorf(apicode.ThreadForbidden, "comment %s has no issue and no document, and no route of this server answers such a comment", id)
+}
+
+func (s *server) ownerlessRefusalAfterBody(r *http.Request, requested string) error {
+	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
+	defer cancel()
+	return s.ownerlessRefusal(ctx, requested)
+}
+
+type commentBodyCheckKey struct{}
+
+type commentBodyCheck struct {
+	server  *server
+	id      string
+	checked bool
+}
+
+func checkCommentAfterBody(r *http.Request) error {
+	check, _ := r.Context().Value(commentBodyCheckKey{}).(*commentBodyCheck)
+	if check == nil || check.checked {
+		return nil
+	}
+	if err := check.server.ownerlessRefusalAfterBody(r, check.id); err != nil {
+		return err
+	}
+	check.checked = true
+	return nil
+}
+
+func (s *server) answerMessageIDAsMissing(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	if route.IDs == nil || route.IDs.Kind != "comment" {
+		return handler
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		requested := r.PathValue("id")
+		id, ok := postgresUUID(requested)
+		if !ok || s.browserOnABearerRoute(route, r) {
+			handler(w, r)
+			return
+		}
+		ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
+		defer cancel()
+		var ownerless *bool
+		var message bool
+		if err := s.deps.Store.Pool.QueryRow(ctx, `
+			select (select `+model.OwnerlessCommentSQL("c")+` from public.comments c where c.id = $1),
+			       exists (select 1 from public.messages m where m.id = $1)
+		`, id).Scan(&ownerless, &message); err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("read comment %s and the message of its id: %w", id, err))
+			return
+		}
+		switch {
+		case ownerless != nil && *ownerless:
+			dropKeyedAnswer(r.Context())
+			s.writeHandlerError(w, r, ownerlessCommentRefusal(id))
+		case ownerless == nil && message:
+			answerAsUnheldID(w, r, requested, handler)
+		default:
+			handler(w, r)
+		}
+	}
+}
+
+func answerAsUnheldID(w http.ResponseWriter, r *http.Request, requested string, handler http.HandlerFunc) {
+	unheld := unheldIDLike(requested)
+	missing := r.Clone(r.Context())
+	missing.SetPathValue("id", unheld)
+	answer := &heldAnswer{header: w.Header().Clone()}
+	handler(answer, missing)
+	header := w.Header()
+	clear(header)
+	for name, values := range answer.header {
+		for index, value := range values {
+			values[index] = strings.ReplaceAll(value, unheld, requested)
+		}
+		header[name] = values
+	}
+	body := bytes.ReplaceAll(answer.body.Bytes(), []byte(unheld), []byte(requested))
+	if header.Get("Content-Length") != "" {
+		header.Set("Content-Length", strconv.Itoa(len(body)))
+	}
+	if answer.status == 0 {
+		answer.status = http.StatusOK
+	}
+	w.WriteHeader(answer.status)
+	_, _ = w.Write(body)
+}
+
+func unheldIDLike(requested string) string {
+	var random [32]byte
+	_, _ = rand.Read(random[:])
+	const digits = "0123456789abcdef"
+	unheld := []byte(requested)
+	next := 0
+	for index, c := range unheld {
+		switch {
+		case '0' <= c && c <= '9' || 'a' <= c && c <= 'f':
+			unheld[index] = digits[random[next]%16]
+			next++
+		case 'A' <= c && c <= 'F':
+			unheld[index] = strings.ToUpper(string(digits[random[next]%16]))[0]
+			next++
+		}
+	}
+	return string(unheld)
+}
+
+type heldAnswer struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (a *heldAnswer) Header() http.Header { return a.header }
+
+func (a *heldAnswer) WriteHeader(status int) {
+	if a.status == 0 {
+		a.status = status
+	}
+}
+
+func (a *heldAnswer) Write(p []byte) (int, error) {
+	a.WriteHeader(http.StatusOK)
+	return a.body.Write(p)
+}

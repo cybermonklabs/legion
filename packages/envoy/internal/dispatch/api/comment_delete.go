@@ -146,11 +146,16 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	laterRelease, err := commentPostAttempts.laterReleasePending(r.Context(), tx, comment.ID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var pending []model.CommentDelivery
 	var receipts []model.Event
 	for index := range answer.Deliveries {
 		attempt := &answer.Deliveries[index]
-		if attempt.State != model.DeliveryStatePending {
+		if attempt.State != model.DeliveryStatePending || laterRelease(*attempt) {
 			continue
 		}
 		pending = append(pending, *attempt)
@@ -158,7 +163,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		receipts = append(receipts, commentDeliveryReceipt(comment, comment.Author, *attempt))
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		queueDeletedPostSettlement(b, comment.ID, commentAttemptsRead(pending))
+		queueDeletedPostSettlement(b, comment.ID, commentPostAttempts.read(pending))
 		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)

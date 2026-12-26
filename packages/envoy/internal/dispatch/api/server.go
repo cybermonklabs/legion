@@ -1679,7 +1679,10 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := s.withinSeenDocument(route, s.routeOwnHandler(route))
+	// Just around the route's own handler, inside every layer that answers a missing id first, so a
+	// message's id that no comment holds gets exactly the answer of an id no row holds, and a copy of
+	// the message a later build committed meanwhile is refused (answerMessageIDAsMissing).
+	handler := s.answerMessageIDAsMissing(route, s.withinSeenDocument(route, s.routeOwnHandler(route)))
 	if route.VariesOnAsks {
 		handler = varyOnAsks(handler)
 	}
@@ -1703,6 +1706,14 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.RefusesClosedOwner {
 		handler = s.refuseUploadToAClosedIssue(handler)
 	}
+	if decoder == nil {
+		// Outside the keyed layer, on a write whose body no decoder reads: the mark for the second
+		// run of the refusal of a comment with no issue and no document, which the JSON reader and
+		// the keyed layer run once they hold the whole body, so a copy of a message that committed
+		// while the caller held the body is refused and no key keeps an answer
+		// (checkOwnerlessCommentAtBodyRead).
+		handler = s.checkOwnerlessCommentAtBodyRead(route, handler)
+	}
 	if decoder != nil {
 		// After the decoder has read the body and outside the keyed layer, so a value the
 		// credential lacks the scope for is refused before the handler runs and claims no
@@ -1713,6 +1724,11 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// (approve_policy.go).
 		handler = s.gateApproveOnlyStates(route, handler)
 		handler = s.gateCredentialCreationStates(route, handler)
+		// The second run of the refusal of a comment with no issue and no document, on the body
+		// the decoder read: a copy of a message that committed while the caller held the body is
+		// refused before the state gates, the authority gate and the keyed layer
+		// (refuseOwnerlessCommentAfterDecoder).
+		handler = s.refuseOwnerlessCommentAfterDecoder(route, handler)
 		// After the project, session and login checks and before the state check, the authority
 		// gate and the keyed layer: a JSON body is read once, bounded by the route's BodyLimit,
 		// decoded, and put back as the bytes the keyed layer fingerprints (decode_v2.go).
@@ -3631,6 +3647,10 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 	}
 	if decoder.More() {
 		return nil, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
+	}
+	// The body's one JSON value is decoded and nothing has used it yet (checkCommentAfterBody).
+	if err := checkCommentAfterBody(r); err != nil {
+		return nil, err
 	}
 	return read.Bytes(), nil
 }

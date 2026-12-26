@@ -219,7 +219,7 @@ func messageIntentNamesSession(ctx context.Context, tx pgx.Tx, message model.Mes
 	err := tx.QueryRow(ctx, `
 		select exists (
 			select 1 from delivery_intents
-			where post_kind = $1 and post_id = $2 and target = $3
+			where post_kind in ($1, 'comment') and post_id = $2 and target = $3
 			  and attempt = $4 and addressee = $5
 		)
 	`, kind, message.ID, target, attempt, session).Scan(&named)

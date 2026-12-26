@@ -1,0 +1,76 @@
+kind: Changed
+body: |-
+  Dispatch answers no request of a comment that has no issue and no document. Every route whose
+  `{id}` names a comment, each method on `/api/v1` and `/api/v2`, refuses such a comment with 403
+  `THREAD_FORBIDDEN`, also once a project is private, after the request's own credential, scope and
+  session checks, and before the sight check, the project check, the delegated-write check or the
+  run check runs or its body, its idempotency key or its handler is read. A credential that did not
+  resolve is still answered 401, and a write under a credential that names a project is still
+  refused by the project check. A later build copies each message into such a comment under the
+  message's id at any moment, so no route's own handler reads a message's id: where no comment
+  holds the id and a message does, the handler answers for an id no row holds and that answer is
+  written under the requested id, so the caller gets exactly the answer of an id no row holds, a
+  key's stored answer and its replay included. A copy found committed by then is refused 403
+  `THREAD_FORBIDDEN` naming no idempotency key, and no key keeps that answer, so the same key sent
+  again runs the request again. A write also rechecks ownership of the requested id after its body
+  consumer finishes, before an idempotency key is claimed or replayed. These reads have their own
+  bounded lifetime, so a client that closes its side after a complete keyed request body does not
+  cancel them. Ignored bodies, early key refusals, limits, Expect handling and read errors keep
+  their existing behavior.
+  The reference reads skip the comment's node, its blocks and their texts: `GET /api/v1/references`
+  and `GET /api/v2/references` answer a reference to it or to one of its blocks 404 and list no
+  edge at it, `reference-targets` answers it gone, and an id a comment route is given short names
+  no such comment. No write of this build makes such a comment, so no answer changes today: a later
+  build that writes a post to one session as such a comment can serve beside this one without this
+  one giving the post's text to any reader.
+
+  Dispatch's no-route 404 closes its connection, so a client that sends again during a rollout does
+  so on a new connection, which can reach a process of the other build.
+
+  The edge listener passes to a session, on its own agent subject, the frame of a post to that
+  session that a later Dispatch build writes as a comment with no issue and no document: the post, a
+  reply in its conversation, a broadcast's copy, an Ask Rewrite side question, a Define side
+  question and an attempt of a post that build carried over from a direct message. Such a frame
+  must hold each key that build's shape states, null where it writes null. Every other frame that
+  names no project is withheld as before.
+
+  A repeat under its key of `POST /api/v1/agents/{session_id}/messages`, `POST
+  /api/v1/issues/{key}/messages` or `POST /api/v1/broadcasts`, and of their `/api/v2` rows, whose
+  recovery point names a post a later build wrote with no message side answers 503
+  `RECOVERY_UNREADABLE` with no `Idempotency-Replayed` and writes nothing, so the caller asks again
+  under the same key rather than send the post twice. A point that names a message this build holds
+  answers as before.
+
+  Dispatch's delivery senders leave alone each row a later build writes for a post to one session,
+  or for a message it carries into comments: the delivery sweep, the outbox's adoption, its intent
+  pass, its claim renewal, the comment and message relays and a post's delete send, settle, fail,
+  claim and renew none of them, and none holds back a delivery of this build on its lane. Each relay
+  reads that rule again once it holds the attempt's lock, before it claims, settles or defers, so an
+  attempt a later build's intent comes to name after the relay's due read and before its own read of
+  the rule is neither claimed nor sent.
+  Attempt ownership matches post, target and attempt number, so a different mention at the same
+  attempt number does not suppress a base delivery. The outbox's publisher relays none of those
+  intents, and sends no copy of a post to a session whose attempt of it only the later build will send: that
+  build delivers the post when it relays the attempt, and no copy waits on it or is kept as a
+  fallback copy. An attempt of a role naming no session decides only the copy for its resolved
+  holder; other sessions still get their copies. Where that role has no holder, its own route copy
+  is not kept beside the later build's pending delivery. Leaving a copy to that build records no
+  historical delivery, role-delivery fact or mention key, and preserves the resolved holder
+  observation. A failed role-holder read retries copies that need its identity while independent
+  owner-topic delivery and unrelated unclaimed-role keeps continue. Unresolved session obligations
+  preserve order. A mirrored
+  message attempt that no comment intent names stays this build's to send or adopt. Retry routes
+  and the addressee's reply, accept and error callbacks keep their existing rules, including the
+  live-role-holder rule. A pending attempt naming no session can take its addressee from either
+  side's intent.
+  The outbox's pass over ended role copies records the end of such a post's copy, which that
+  build reads, and keeps that record past its retention, but takes no lock and settles none of
+  the post's attempts. An intent no relay tried within a day of its commit is now tried until
+  72 hours after the earlier of its commit and its attempt's creation, rather than failed at
+  24 hours. An intent first tried within
+  its first day keeps its 24-hour bound, and past its bound every intent is failed with no further
+  send, also where audience preparation or the message relay's fallback for a session it cannot
+  find crosses that bound.
+time: 2026-12-20T19:00:00Z
+custom:
+  Issue: INFRA-9372

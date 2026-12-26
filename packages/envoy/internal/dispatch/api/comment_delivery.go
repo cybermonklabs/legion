@@ -94,10 +94,10 @@ type resolvedDelivery struct {
 	directSend     *listenerwire.DirectSend
 }
 
-func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) sendOutcome {
+func (s *server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery) (resolvedDelivery, sendOutcome) {
 	target := d.target
 	if target.ResolveError != "" {
-		return sendOutcome{failure: target.ResolveError}
+		return d, sendOutcome{failure: target.ResolveError}
 	}
 	session := ""
 	if routeRole(d.route) == "" && target.redirect == nil {
@@ -106,9 +106,14 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	frame, err := s.sessionAudienceFrame(ctx, d.frame, session)
 	if err != nil {
 		slog.Error("dispatch: filter session delivery audience", "error", err)
-		return sendOutcome{failure: "could not read the receiving session's audience"}
+		return d, sendOutcome{failure: "could not read the receiving session's audience"}
 	}
 	d.frame = frame
+	return d, sendOutcome{}
+}
+
+func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) sendOutcome {
+	target := d.target
 	if target.redirect != nil && target.redirect.keepForRole != "" {
 		return s.publishForRole(ctx, d)
 	}
@@ -409,7 +414,7 @@ func (s *server) supersedeCommentDelivery(
 				update comment_deliveries set state = 'failed', error = $5, claimed_at = null
 				where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
 				  and (`+model.DeliveryClaimFreeSQL+` or `+model.DeliveryClaimSinceSQL("$4")+`)
-				  and `+model.MentionAttemptDeliveredLaterSQL("comment_deliveries")+`
+				  and `+model.MentionAttemptDeliveredLaterSQL("comment_deliveries")+` and not `+model.LaterReleaseCommentAttemptSQL("comment_deliveries")+`
 				returning `+inboxsql.CommentDeliveryColumns,
 				comment.ID, bound.Target, claim.attempt, claim.claimedAt, mentionSupersededError,
 			))
@@ -925,7 +930,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			if err := tx.QueryRow(r.Context(), `
 				select exists (
 					select 1 from delivery_intents
-					where post_kind = 'comment' and post_id = $1 and target = $2
+					where post_kind in ('comment', 'message', 'broadcast') and post_id = $1 and target = $2
 					  and attempt = $3 and addressee = $4
 				)
 			`, comment.ID, attempt.Target, input.Attempt, actor.ID).Scan(&intentNamesActor); err != nil {

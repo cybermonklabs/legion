@@ -174,12 +174,19 @@ func noteAgentSend(ctx context.Context, message *model.Message) {
 
 type messageRecovery struct {
 	MessageID string `json:"message_id"`
+	CommentID string `json:"comment_id,omitempty"`
 	Delivery  string `json:"delivery"`
 	LiveView  bool   `json:"live_view,omitempty"`
 }
 
 func (s *server) recoveredMessage(ctx context.Context, who model.Actor, point messageRecovery) (model.Message, error) {
+	if point.MessageID == "" && point.CommentID != "" {
+		return model.Message{}, laterBuildRecovery()
+	}
 	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", point.MessageID)
+	if errors.Is(err, pgx.ErrNoRows) && point.MessageID != "" {
+		return model.Message{}, laterBuildRecovery()
+	}
 	if err != nil {
 		return model.Message{}, err
 	}
@@ -190,6 +197,11 @@ func (s *server) recoveredMessage(ctx context.Context, who model.Actor, point me
 		return model.Message{}, err
 	}
 	return message, nil
+}
+
+func laterBuildRecovery() error {
+	return errorf(apicode.RecoveryUnreadable,
+		"the write under this %s made a post this server does not read: send it again under the same key", contracts.IdempotencyKeyHeader)
 }
 
 func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, point messageRecovery, _ []byte) {

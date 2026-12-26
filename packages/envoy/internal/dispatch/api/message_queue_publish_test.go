@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -709,5 +711,84 @@ func TestASwitchToASessionNoStoreHoldsIsNotQueued(t *testing.T) {
 	}
 	if published := publishedBy(t, deps); len(published) != 0 {
 		t.Fatalf("published %d envelopes for a switch, want none", len(published))
+	}
+}
+
+// A targeted message's relay reads its clock again after its fallback renews the attempt's claim,
+// and queues the message only inside the intent's bound. Here the send finds no live session, and
+// the renewal waits on a transaction that holds the attempt's row until the bound has passed: the
+// relay publishes nothing, and the attempt and its intent settle failed with the listener's answer,
+// as they do with no publisher.
+func TestAQueueFallbackWhoseRenewalWaitsPastTheBoundPublishesNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var sent atomic.Bool
+	answer := make(chan struct{})
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
+			_, _ = w.Write([]byte(`{"session_id":"s1","title":"planner","capabilities":["aside","btw","steer"]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+			sent.Store(true)
+			<-answer
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"no live session s1","state":"gone"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"not found"}`))
+		}
+	}))
+	testcleanup.Add(t, listener.Close)
+	fake := newFixedStartFake()
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: listener.URL, clock: fake, takeoverWindow: time.Nanosecond,
+	})
+	answerSend := sync.OnceFunc(func() { close(answer) })
+	testcleanup.Add(t, answerSend)
+	message := requireCreatedMessage(t, postAgentMessage(t, handler, "s1", map[string]any{"body": "Restart the deploy.", "delivery": "steer"}, "alice"))
+	intents, err := readDeliveryIntents(ctx, database.Pool, `post_id = $1::uuid and state = 'pending'`, message.ID)
+	if err != nil || len(intents) != 1 {
+		t.Fatalf("the message's delivery intents = %+v (%v), want one pending", intents, err)
+	}
+	bound := intents[0].CreatedAt.Add(model.IntentMaxRetryAge)
+	fake.Set(bound.Add(-time.Minute))
+
+	relayed := make(chan error, 1)
+	go func() {
+		_, err := served.background().RelayIntent(ctx, intents[0], nil, model.Fence{})
+		relayed <- err
+	}()
+	testwait.UntilBeforeAnswer(t, "the relay's send at the listener", "the relay", relayed, func() (bool, bool) {
+		return sent.Load(), sent.Load()
+	})
+	const attemptLock = `select 1 from message_deliveries where message_id = $1 and attempt = $2 for update`
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the attempt: %v", err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, attemptLock, message.ID, 1); err != nil {
+		t.Fatalf("hold the attempt's row: %v", err)
+	}
+	answerSend()
+	storetest.WaitForStatementBehindBeforeAnswer(t, database, holder, attemptLock, "the relay", relayed)
+	fake.Set(bound.Add(time.Minute))
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the attempt's row: %v", err)
+	}
+	if err := testwait.Receive(t, "the relay to end once its renewal took the attempt", relayed); err != nil {
+		t.Fatalf("the relay: %v", err)
+	}
+
+	if published := publishedBy(t, deps); len(published) != 0 {
+		t.Errorf("published %d envelopes after a renewal that waited past the intent's bound %s, want none", len(published), bound)
+	}
+	if attempts := messageAttempts(t, database, message.ID); len(attempts) != 1 || attempts[0].State != model.DeliveryStateFailed ||
+		deref(attempts[0].Error) != "no live session s1" || attempts[0].EnvelopeID != nil {
+		t.Errorf("the stored attempts = %#v, want attempt 1 failed with the listener's answer and no envelope", attempts)
+	}
+	if settled, err := readDeliveryIntents(ctx, database.Pool, `post_id = $1::uuid`, message.ID); err != nil || len(settled) != 1 ||
+		settled[0].State != model.IntentFailed || deref(settled[0].LastError) != "no live session s1" {
+		t.Errorf("the message's delivery intents = %+v (%v), want its one intent failed with the listener's answer", settled, err)
 	}
 }

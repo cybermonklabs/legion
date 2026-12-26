@@ -1054,6 +1054,9 @@ var (
 	// ReaderWordsOfAnotherPerson is a person signed in at a browser who reads the recorded words
 	// of another person.
 	ReaderWordsOfAnotherPerson = Condition{"reader words of another person"}
+	// RecoveryOfALaterBuild is a repeat of a keyed message write or broadcast whose recovery point
+	// names a post a later build wrote with no message side.
+	RecoveryOfALaterBuild = Condition{"recovery point of a later build"}
 )
 
 // The conditions of who may see a project and who changes that: a project's access record, the

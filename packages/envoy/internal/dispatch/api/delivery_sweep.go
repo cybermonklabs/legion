@@ -28,9 +28,10 @@ const (
 )
 
 var (
-	owedCommentAttempt       = `d.state = 'pending' and ` + model.OwedMentionAttemptSQL("d")
+	owedCommentAttempt = `d.state = 'pending' and ` + model.OwedMentionAttemptSQL("d") +
+		` and not ` + model.LaterReleaseCommentAttemptSQL("d")
 	supersededCommentAttempt = `d.state = 'pending' and ` + model.DeliveryClaimFreeSQL +
-		` and ` + model.MentionAttemptDeliveredLaterSQL("d")
+		` and ` + model.MentionAttemptDeliveredLaterSQL("d") + ` and not ` + model.LaterReleaseCommentAttemptSQL("d")
 	commentAttemptMentionGone = `not exists (
 		select 1 from comment_mentions cm where cm.comment_id = d.comment_id and cm.target = d.target
 	)`
@@ -274,6 +275,7 @@ func (s *server) settleUndeliverableMention(ctx context.Context, undeliverable u
 	failed, err := scanCommentDelivery(tx.QueryRow(ctx, `
 		update comment_deliveries d set state = 'failed', error = $4, claimed_at = now()
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3 and d.state = 'pending' and `+model.DeliveryClaimFreeSQL+`
+		  and not `+model.LaterReleaseCommentAttemptSQL("d")+`
 		  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
 		returning `+inboxsql.CommentDeliveryColumns,
 		comment.ID, undeliverable.target, undeliverable.attempt, undeliverable.cause))

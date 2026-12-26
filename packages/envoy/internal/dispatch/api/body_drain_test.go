@@ -31,7 +31,7 @@ import (
 
 func sendWholeBodyThenRead(t *testing.T, address, target string, header http.Header, body []byte) (*http.Response, []byte) {
 	t.Helper()
-	return sendPartOfBody(t, address, target, header, len(body), body).answer()
+	return sendPartOfBody(t, address, http.MethodPost, target, header, len(body), body).answer()
 }
 
 type heldBackBody struct {
@@ -41,7 +41,7 @@ type heldBackBody struct {
 	sent       int
 }
 
-func sendPartOfBody(t *testing.T, address, target string, header http.Header, size int, first []byte) *heldBackBody {
+func sendPartOfBody(t *testing.T, address, method, target string, header http.Header, size int, first []byte) *heldBackBody {
 	t.Helper()
 	connection, err := net.Dial("tcp", address)
 	if err != nil {
@@ -53,7 +53,7 @@ func sendPartOfBody(t *testing.T, address, target string, header http.Header, si
 		t.Fatal(err)
 	}
 	var head bytes.Buffer
-	fmt.Fprintf(&head, "POST %s HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\n", target, address, size)
+	fmt.Fprintf(&head, "%s %s HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\n", method, target, address, size)
 	if err := header.Write(&head); err != nil {
 		t.Fatal(err)
 	}
@@ -582,7 +582,7 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 			header.Set("Content-Type", "application/json")
 			header.Set("X-Dispatch-User", "alice")
 			header.Set(contracts.IdempotencyKeyHeader, judged.key)
-			repeat := sendPartOfBody(t, server.Listener.Addr().String(), path, header, len(judged.repeat), []byte(judged.repeat[:5]))
+			repeat := sendPartOfBody(t, server.Listener.Addr().String(), http.MethodPost, path, header, len(judged.repeat), []byte(judged.repeat[:5]))
 			testwait.Receive(t, "the repeat to find its key in flight", found)
 			finishFirst := func() keyedAnswered {
 				t.Helper()
@@ -721,7 +721,7 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 			if stalled.login != "" {
 				header.Set(contracts.DispatchLoginHeader, stalled.login)
 			}
-			body := sendPartOfBody(t, server.Listener.Addr().String(), stalled.target, header, stalled.size, stalled.sent)
+			body := sendPartOfBody(t, server.Listener.Addr().String(), http.MethodPost, stalled.target, header, stalled.size, stalled.sent)
 			conn := listener.of(t, body.connection.LocalAddr())
 			conn.awaitWaitingAt(t, drainDeadline, body.sent)
 			conn.reach()
@@ -784,7 +784,7 @@ func TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody(t *testing.T) {
 			if early.login != "" {
 				header.Set(contracts.DispatchLoginHeader, early.login)
 			}
-			body := sendPartOfBody(t, server.Listener.Addr().String(), early.target, header, 4<<20, nil)
+			body := sendPartOfBody(t, server.Listener.Addr().String(), http.MethodPost, early.target, header, 4<<20, nil)
 			response, answer := body.answer()
 			if response.StatusCode == http.StatusContinue {
 				t.Fatal("the server asked for the body (100 Continue) instead of answering")

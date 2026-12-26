@@ -150,8 +150,8 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 // way to the role's holder alone, which the batch resolves, so every other session's copy has
 // nothing to wait for. Holding them all back costs one extra batch for each comment that mentions
 // a role, and, while the relay's role lookup keeps failing, holds every session's copy of the
-// comment - and the owner's later events to those sessions - for as long as the intent retries
-// (model.IntentMaxRetryAge, a day).
+// comment - and the owner's later events to those sessions - for as long as the intent retries, up
+// to its bound (model.DeliveryIntent.RetryDeadline).
 //
 // The role's lookup at the listener answers 503 here, so the mention's attempt stays pending and
 // named by no session for the whole test, which is the shape the finding is about. The outbox
@@ -226,7 +226,7 @@ func TestACopyBoundForASessionNoMentionCanNameAsksTheAttemptsNothing(t *testing.
 	intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
 	created := eventOfPost(t, rig.database, "comment.created", comment)
 
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	deps := rig.deps(t)
 	deps.Store = tracedStore(t, rig.database, tracer)
 	rig.runRelayOn(t, deps, nil)
@@ -235,7 +235,7 @@ func TestACopyBoundForASessionNoMentionCanNameAsksTheAttemptsNothing(t *testing.
 		return publishedAt(t, rig.database, created) != nil
 	})
 
-	asked := tracer.matching("from comment_deliveries d", "left join comment_mentions m on m.comment_id = d.comment_id")
+	asked := tracer.Matching("from comment_deliveries d", "left join comment_mentions m on m.comment_id = d.comment_id")
 	if len(asked) != 1 {
 		t.Fatalf("the batch ran %d copy-decision reads (%+v), want the one for %s: no mention of this comment can "+
 			"name %s, so its copy asks the attempts nothing", len(asked), asked, mentioned, claimant)

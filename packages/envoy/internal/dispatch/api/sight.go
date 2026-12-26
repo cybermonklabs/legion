@@ -372,7 +372,7 @@ func viewerReadRefusal(err error) error {
 
 // check's (withinProjectScope, F0's R-35), and the credential's list decides it, with what its
 func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	held := s.holdToSightClass(route, next)
+	held := s.refuseOwnerlessComment(route, s.holdToSightClass(route, next))
 	if holdsEveryCaller(route) {
 		return held
 	}
@@ -400,6 +400,11 @@ func holdsEveryCaller(route apiRoute) bool {
 	return route.Method == http.MethodGet || route.Scope != scopeProject || route.Sight == sightOwn || route.Sight == sightDeployment
 }
 
+func (s *server) browserOnABearerRoute(route apiRoute, r *http.Request) bool {
+	presented, _ := s.credentialOf(r)
+	return route.Auth == authBearer && presented == credentialSignIn
+}
+
 func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	switch route.Sight {
@@ -423,9 +428,8 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 			}
 		}
 		notFound, noun := sightNotFound(route)
-		bearerOnly := route.Auth == authBearer
 		return func(w http.ResponseWriter, r *http.Request) {
-			if presented, _ := s.credentialOf(r); bearerOnly && presented == credentialSignIn {
+			if s.browserOnABearerRoute(route, r) {
 				next(w, r)
 				return
 			}
