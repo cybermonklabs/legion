@@ -301,6 +301,9 @@ func squashOn(ctx context.Context, reads LandReads, repo, parent string, number 
 	if len(read.Parents) != 1 || read.Parents[0] != parent {
 		return read, fmt.Sprintf("#%d's merge %s is not one commit on %s", number, commit, parent), nil
 	}
+	if read.Tree == "" {
+		return read, fmt.Sprintf("#%d's merge %s has no readable tree", number, commit), nil
+	}
 	return read, "", nil
 }
 
@@ -411,6 +414,12 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	squash, reason, err := squashOn(ctx, l.reads, l.s.Repo, mainAt, top.Number, commit)
 	if err != nil {
 		return false, "", err
+	}
+	if squash.Tree == "" {
+		return false, "", l.fail(ctx, reason)
+	}
+	if len(squash.Parents) != 1 || squash.Parents[0] == "" {
+		return false, "", l.fail(ctx, fmt.Sprintf("the commit GitHub returned for #%d is not a squash: %s", top.Number, commit))
 	}
 	layers := []MergeLayer{{Number: top.Number, Head: top.Head, Commit: commit, LandedAt: squash.CommittedAt}}
 	bindLayerCommits(layers, []Commit{squash})
@@ -702,6 +711,9 @@ func (l *landing) finish(ctx context.Context, mainAt, branch string) error {
 	if err != nil {
 		return err
 	}
+	if l.s.Tester == TesterBuild && (len(commit.Parents) != 1 || commit.Parents[0] == "") {
+		return l.fail(ctx, fmt.Sprintf("the final merged commit %s is not a squash", mainAt))
+	}
 	if commit.Tree != l.s.Tree {
 		reason := fmt.Sprintf("the merged commit's tree is %s, not the tested tree %s", commit.Tree, l.s.Tree)
 		l.b.log().Error("dispatch: merge bot: the merged commit holds an untested tree", "repo", l.s.Repo, "staging", l.s.ID, "commit", mainAt, "reason", reason)
@@ -709,7 +721,7 @@ func (l *landing) finish(ctx context.Context, mainAt, branch string) error {
 	}
 	finished, err := l.store.FinishLanding(ctx, l.s.Repo, l.s.ID)
 	if err == nil && !finished && l.s.Tester == TesterBuild {
-		return fmt.Errorf("the staging of %s could not be closed after its confirmed merge", mainAt)
+		return l.fail(ctx, fmt.Sprintf("the staging of %s could not be closed after its confirmed merge", mainAt))
 	}
 	return err
 }

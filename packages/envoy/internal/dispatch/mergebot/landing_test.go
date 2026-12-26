@@ -869,6 +869,52 @@ func TestMergeBotRunsMainAfterItsLastSquashUsesAnUnexpectedParent(t *testing.T) 
 	requireSubmittedMainPlan(t, r, intent)
 }
 
+func TestMergeBotDoesNotHoldTheStagingSlotForAnUnboundMainIntent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{name: "confirmed before intent metadata existed", want: "could not be closed after its confirmed merge"},
+		{name: "direct response was not a squash", want: "is not a squash"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, g := newLandingRig(t)
+			first := r.first(t)
+			last := r.group.Members[len(r.group.Members)-1]
+			if tc.name == "direct response was not a squash" {
+				g.onMerge = func() {
+					if len(g.applied) == g.members {
+						commit := g.commits[g.main]
+						commit.Parents = append(commit.Parents, "another-parent")
+						g.commits[g.main] = commit
+					}
+				}
+			} else {
+				g.lose[last.Number] = true
+				r.step(t)
+				tag, err := r.p.Exec(t.Context(), `update merge_bot_merges
+					set action='found_done', confirmed_at=clock_timestamp(),
+						layers=jsonb_set(layers,'{0,commit}',to_jsonb($4::text))
+					where repo=$1 and staging=$2 and layers->0->>'head'=$3 and confirmed_at is null`,
+					stagingRepo, first.ID, last.Head, g.pulls[last.Number].mergeCommit)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("the legacy final merge fixture updated %d rows: %v", tag.RowsAffected(), err)
+				}
+			}
+			r.step(t)
+			activeStaging, _, active, err := r.s.InFlightStaging(t.Context(), stagingRepo)
+			if err != nil || active && activeStaging.ID == first.ID ||
+				!strings.Contains(landingFailure(t, r), tc.want) || landed(t, r) {
+				t.Fatalf("an unbound merge did not release the staging slot as failed: active=%t error=%v failure=%s",
+					active, err, landingFailure(t, r))
+			}
+			if intents, err := r.s.MainBuildIntents(t.Context(), stagingRepo, first.ID); err != nil || len(intents) != 0 {
+				t.Fatalf("an unbound merge produced main intents %+v, %v", intents, err)
+			}
+		})
+	}
+}
+
 func requireActualMainIntent(t *testing.T, r *stagingRig, g *landingGitHub, sha string) mergebot.BuildEvent {
 	t.Helper()
 	staging := r.first(t)

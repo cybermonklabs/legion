@@ -470,6 +470,7 @@ The same tester runs that exact commit without pushing a new staging ref, even i
 The staging response lists the run under `main_runs`, separately from the group's tested push.
 An unfinished or lost run supplies no base evidence and does not hold the next group.
 Dispatch records a lost run as `none` with its diagnostic. It does not submit a replacement automatically.
+Drain build-service land stagings before upgrading from a version that did not record the confirmed squash's parent and tree.
 A red run records its failed tests with their fix owners.
 Set `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT` before configuring a Build Service tester in land mode.
 The document records failures only after a confirmed landing has finished or its full run on `main` reports a failure.
