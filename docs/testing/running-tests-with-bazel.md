@@ -87,8 +87,20 @@ Give it an explicit Bazel label to test the invocation without running the whole
 
 The quality tool compares each TypeScript check with a filesystem twin before accepting its reached paths, input bytes and diagnostics.
 The twin preserves symlinks and shares the original root's parent, so generated output can belong to both trees even when their source files are separate.
-Only checks with no build or clean steps overlap across trees; they use `--noEmit --incremental false`.
-Build and composite paths finish the original tree's clean, build, strict checks and input hashing before independently cleaning and checking the twin.
+Checks overlap across trees only when they have no build or clean steps and none can write output.
+Plain checks use `--noEmit --incremental false`; an effective `generateTrace` option, including one inherited from another config, still makes a check a writer.
+Composite checks can write build info despite `--noEmit`, including a shared explicit `tsBuildInfoFile`.
+If any selected check can write, all checks within that tree run sequentially through reached-input hashing.
+Genuinely nonwriting plain checks retain bounded parallel execution.
+Planning's `--listFilesOnly` invocations also run sequentially when any listed program enables tracing, using the effective configs already read by `--showConfig`.
+TypeScript 5.9.3's ordinary nonincremental `generateTrace` listing path can fail when stopping tracing with its lazy checker uninitialized.
+Serializing listings does not repair that compiler limitation.
+Build and writing-check paths finish the original tree's clean, build, strict checks and input hashing before independently cleaning and checking the twin.
+On success, error or cancellation, final cleanup attempts to clean both roots sequentially while their configs still exist, then removes the twin.
+These operations share one cancellation-independent cleanup context and total timeout; a cleanup failure does not skip later attempts or replace the primary run error.
+Cleaning each root removes its own cleanable outputs, which can escape the twin under a different filename; deleting the twin alone does not remove them.
+Serialized trace-producing commands retain last-writer replacement of the trace files.
+TypeScript's `--clean` does not remove trace artifacts, and cleanup does not delete shared output directories or unrelated files.
 
 ## Optional servers for a target
 

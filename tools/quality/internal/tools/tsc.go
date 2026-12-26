@@ -113,7 +113,7 @@ func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole 
 			return run.Plan{}, err
 		}
 		discovery[i] = tscDiscovery{root: side.root, compiler: compiler, configs: configs}
-		lists, err := tscListFiles(ctx, compiler, side.root, tscUnsettled(tscChecked(programs, configs), configs, units))
+		lists, err := tscListFiles(ctx, compiler, side.root, tscUnsettled(tscChecked(programs, configs), configs, units), configs)
 		if err != nil {
 			return run.Plan{}, err
 		}
@@ -161,16 +161,7 @@ func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan
 	defer func() {
 		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tscCleanTimeout)
 		defer cancel()
-		cleanErr := tscBuild(cleanCtx, compiler, side.Root, true, steps.Clean)
-		if twin != "" {
-			out, removeErr := command(cleanCtx, filepath.Dir(twin), nil, "rm", "-rf", "--", twin)
-			if removeErr == nil && out.Exit != 0 {
-				removeErr = fmt.Errorf("remove tsc twin %s exited %d: %s", twin, out.Exit, lastLines(out.Stderr, 20))
-			}
-			if cleanErr == nil {
-				cleanErr = removeErr
-			}
-		}
+		cleanErr := tscCleanup(cleanCtx, compiler, side.Root, twin, steps.Clean)
 		if err == nil && cleanErr != nil {
 			result, err = run.Result{}, cleanErr
 		}
@@ -201,7 +192,7 @@ func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan
 		}
 		return runErr
 	}
-	if len(steps.Clean) == 0 && len(steps.Build) == 0 {
+	if len(steps.Clean) == 0 && len(steps.Build) == 0 && !slices.ContainsFunc(steps.Check, func(check tscCheck) bool { return check.Mutates }) {
 		err = tscEach(roots, execute)
 	} else {
 		for i, root := range roots {
@@ -315,13 +306,14 @@ func tscPrograms(ctx context.Context, root string) ([]string, error) {
 }
 
 type tscConfig struct {
-	Composite  bool
-	References []string
-	Solution   bool
+	Composite     bool
+	GenerateTrace string
+	References    []string
+	Solution      bool
 }
 
 func tscConfigs(ctx context.Context, compiler, root string, programs []string) (map[string]tscConfig, error) {
-	return tscReadEach(ctx, compiler, root, programs, func(program string) []string {
+	return tscReadEach(ctx, compiler, root, programs, true, func(program string) []string {
 		return []string{"--showConfig", "-p", program}
 	}, tscConfigParse)
 }
@@ -329,7 +321,8 @@ func tscConfigs(ctx context.Context, compiler, root string, programs []string) (
 func tscConfigParse(program string, stdout []byte) (tscConfig, error) {
 	var shown struct {
 		CompilerOptions *struct {
-			Composite bool `json:"composite"`
+			Composite     bool   `json:"composite"`
+			GenerateTrace string `json:"generateTrace"`
 		} `json:"compilerOptions"`
 		References []struct {
 			Path string `json:"path"`
@@ -343,7 +336,11 @@ func tscConfigParse(program string, stdout []byte) (tscConfig, error) {
 	if shown.CompilerOptions == nil {
 		return tscConfig{}, fmt.Errorf("it printed no compilerOptions (%d bytes)", len(stdout))
 	}
-	config := tscConfig{Composite: shown.CompilerOptions.Composite, Solution: len(shown.Files) == 0 && len(shown.Include) == 0}
+	config := tscConfig{
+		Composite:     shown.CompilerOptions.Composite,
+		GenerateTrace: shown.CompilerOptions.GenerateTrace,
+		Solution:      len(shown.Files) == 0 && len(shown.Include) == 0,
+	}
 	for _, r := range shown.References {
 		ref := path.Join(path.Dir(program), r.Path)
 		if !strings.HasSuffix(ref, ".json") {
@@ -364,8 +361,9 @@ func tscChecked(programs []string, configs map[string]tscConfig) []string {
 	return checked
 }
 
-func tscListFiles(ctx context.Context, compiler, root string, programs []string) (map[string][]string, error) {
-	return tscReadEach(ctx, compiler, root, programs, func(program string) []string {
+func tscListFiles(ctx context.Context, compiler, root string, programs []string, configs map[string]tscConfig) (map[string][]string, error) {
+	parallel := !slices.ContainsFunc(programs, func(program string) bool { return configs[program].GenerateTrace != "" })
+	return tscReadEach(ctx, compiler, root, programs, parallel, func(program string) []string {
 		return []string{"-p", program, "--listFilesOnly"}
 	}, func(_ string, stdout []byte) ([]string, error) { return tscListParse(stdout) })
 }
@@ -489,9 +487,9 @@ func tscEach[T any](items []T, fn func(i int, item T) error) error {
 	return nil
 }
 
-func tscReadEach[T any](ctx context.Context, compiler, root string, programs []string, args func(program string) []string, parse func(program string, stdout []byte) (T, error)) (map[string]T, error) {
+func tscReadEach[T any](ctx context.Context, compiler, root string, programs []string, parallel bool, args func(program string) []string, parse func(program string, stdout []byte) (T, error)) (map[string]T, error) {
 	read := make([]T, len(programs))
-	err := tscEach(programs, func(i int, program string) error {
+	execute := func(i int, program string) error {
 		argv := args(program)
 		out, err := command(ctx, root, nil, "bun", append([]string{compiler}, argv...)...)
 		if err != nil {
@@ -507,7 +505,17 @@ func tscReadEach[T any](ctx context.Context, compiler, root string, programs []s
 		}
 		read[i] = value
 		return nil
-	})
+	}
+	var err error
+	if parallel {
+		err = tscEach(programs, execute)
+	} else {
+		for i, program := range programs {
+			if err = execute(i, program); err != nil {
+				break
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -527,6 +535,7 @@ type tscSteps struct {
 type tscCheck struct {
 	Program string
 	Flags   []string
+	Mutates bool
 }
 
 func tscStepsFor(programs []string, configs map[string]tscConfig) tscSteps {
@@ -535,10 +544,10 @@ func tscStepsFor(programs []string, configs map[string]tscConfig) tscSteps {
 	for _, p := range tscChecked(programs, configs) {
 		c := configs[p]
 		if !c.Composite {
-			steps.Check = append(steps.Check, tscCheck{Program: p, Flags: tscFlags})
+			steps.Check = append(steps.Check, tscCheck{Program: p, Flags: tscFlags, Mutates: c.GenerateTrace != ""})
 			continue
 		}
-		steps.Check = append(steps.Check, tscCheck{Program: p, Flags: tscCompositeFlags})
+		steps.Check = append(steps.Check, tscCheck{Program: p, Flags: tscCompositeFlags, Mutates: true})
 		references = append(references, c.References...)
 		composite = append(composite, p)
 	}
@@ -566,6 +575,23 @@ func tscBuild(ctx context.Context, compiler, root string, clean bool, programs [
 		return &run.Unreadable{Reason: fmt.Sprintf("tsc %s exited %d: %s", strings.Join(args[1:], " "), out.Exit, lastLines(append(out.Stdout, out.Stderr...), 20))}
 	}
 	return nil
+}
+
+func tscCleanup(ctx context.Context, compiler, root, twin string, programs []string) error {
+	cleanErr := tscBuild(ctx, compiler, root, true, programs)
+	if twin != "" {
+		if err := tscBuild(ctx, compiler, twin, true, programs); cleanErr == nil {
+			cleanErr = err
+		}
+		out, removeErr := command(ctx, filepath.Dir(twin), nil, "rm", "-rf", "--", twin)
+		if removeErr == nil && out.Exit != 0 {
+			removeErr = fmt.Errorf("remove tsc twin %s exited %d: %s", twin, out.Exit, lastLines(out.Stderr, 20))
+		}
+		if cleanErr == nil {
+			cleanErr = removeErr
+		}
+	}
+	return cleanErr
 }
 
 func tscParse(out output) ([]tscDiagnostic, error) {

@@ -76,7 +76,11 @@ func tscRunAt(ctx context.Context, compiler, root string, steps tscSteps) ([]tsc
 	var inputMu sync.Mutex
 	digests := map[string][sha256.Size]byte{}
 	var buffer [32 * 1024]byte
-	err := tscEach(steps.Check, func(i int, check tscCheck) error {
+	mutates := slices.ContainsFunc(steps.Check, func(check tscCheck) bool { return check.Mutates })
+	execute := func(i int, check tscCheck) error {
+		if mutates {
+			clear(digests)
+		}
 		args := append([]string{compiler, "-p", check.Program}, check.Flags...)
 		out, err := command(ctx, root, nil, "bun", append(args, "--listFiles")...)
 		if err != nil {
@@ -107,7 +111,16 @@ func tscRunAt(ctx context.Context, compiler, root string, steps tscSteps) ([]tsc
 		}
 		executions[i] = execution
 		return nil
-	})
+	}
+	if mutates {
+		for i, check := range steps.Check {
+			if err := execute(i, check); err != nil {
+				return executions, err
+			}
+		}
+		return executions, nil
+	}
+	err := tscEach(steps.Check, execute)
 	return executions, err
 }
 

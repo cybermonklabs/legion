@@ -929,7 +929,7 @@ func TestIntegrationTscBuildReadsNoOutputAnEarlierRunLeft(t *testing.T) {
 	tscRequireNoTwin(t, repo)
 	clean := compiler + " -b --clean packages/app/tsconfig.app.json packages/app/tsconfig.test.json"
 	tscRequireBunCalls(t, log, env.HeadRoot, clean, 2)
-	tscRequireTwinCalls(t, log, clean, 1)
+	tscRequireTwinCalls(t, log, clean, 2)
 	tscRequireTwinCalls(t, log, compiler+" -b --noCheck packages/app/tsconfig.app.json", 1)
 }
 
@@ -1011,11 +1011,16 @@ func TestIntegrationTscSharedOutputBuildsAreIndependent(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("QUALITY_TSC_REAL_BUN", bun)
-	for _, layout := range []string{"escaped outDir", "symlinked outDir"} {
+	for _, layout := range []string{"escaped outDir", "symlinked outDir", "distinct escaped buildinfo", "twin check failure", "cleanup errors", "run and cleanup errors"} {
 		t.Run(layout, func(t *testing.T) {
 			outDir := "../shared"
 			if layout == "symlinked outDir" {
 				outDir = "out"
+			}
+			consumerOutput := `"outDir": ".tsbuild/consumer"`
+			escapedBuildInfo := layout != "escaped outDir" && layout != "symlinked outDir"
+			if escapedBuildInfo {
+				consumerOutput = `"rootDir": "..", "outDir": "../shared"`
 			}
 			repo := prepareJSFixture(t, map[string]string{
 				"tsconfig.producer.json": fmt.Sprintf(`{
@@ -1026,15 +1031,15 @@ func TestIntegrationTscSharedOutputBuildsAreIndependent(t *testing.T) {
   "files": ["src/values.ts"]
 }
 `, outDir, outDir+"/producer.tsbuildinfo"),
-				"tsconfig.consumer.json": `{
+				"tsconfig.consumer.json": fmt.Sprintf(`{
   "compilerOptions": {
     "target": "ES2022", "lib": ["ES2022"], "module": "ESNext", "moduleResolution": "bundler", "types": [],
-    "composite": true, "emitDeclarationOnly": true, "outDir": ".tsbuild/consumer"
+    "composite": true, "emitDeclarationOnly": true, %s
   },
   "files": ["use.ts"],
   "references": [{ "path": "./tsconfig.producer.json" }]
 }
-`,
+`, consumerOutput),
 				"src/values.ts": tscAppValues,
 				"use.ts":        "import { values } from \"./src/values\";\nexport const first: number = values()[0];\n",
 			})
@@ -1045,6 +1050,13 @@ func TestIntegrationTscSharedOutputBuildsAreIndependent(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if err := os.MkdirAll(shared, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			unrelated := filepath.Join(shared, "unrelated.txt")
+			if err := os.WriteFile(unrelated, []byte("keep\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
 			state := t.TempDir()
 			events := filepath.Join(state, "events")
 			declaration := filepath.Join(shared, "values.d.ts")
@@ -1053,10 +1065,19 @@ func TestIntegrationTscSharedOutputBuildsAreIndependent(t *testing.T) {
 			t.Setenv("QUALITY_TSC_OUTPUT_STATE", state)
 			t.Setenv("QUALITY_TSC_OUTPUT_DECLARATION", declaration)
 			t.Setenv("QUALITY_TSC_OUTPUT_BUILD_INFO", buildInfo)
+			t.Setenv("QUALITY_TSC_OUTPUT_SHARED", shared)
+			t.Setenv("QUALITY_TSC_OUTPUT_MODE", layout)
+			t.Setenv("QUALITY_TSC_OUTPUT_ESCAPED", fmt.Sprint(escapedBuildInfo))
 			tscRecordBunCalls(t, `tree=root
 if [ "$PWD" != "$QUALITY_TSC_OUTPUT_ROOT" ]; then tree=twin; fi
 case "$2 $3" in
   "-b --clean")
+    count=0
+    if [ -f "$QUALITY_TSC_OUTPUT_STATE/$tree.cleans" ]; then
+      read -r count < "$QUALITY_TSC_OUTPUT_STATE/$tree.cleans"
+    fi
+    count=$((count + 1))
+    printf '%s\n' "$count" > "$QUALITY_TSC_OUTPUT_STATE/$tree.cleans"
     "$QUALITY_TSC_REAL_BUN" "$@"
     status=$?
     if [ "$status" -ne 0 ]; then exit "$status"; fi
@@ -1065,6 +1086,17 @@ case "$2 $3" in
       exit 71
     fi
     printf '%s clean\n' "$tree" >> "$QUALITY_TSC_OUTPUT_STATE/events"
+    if [ "$count" -eq 2 ]; then
+      case "$QUALITY_TSC_OUTPUT_MODE" in
+        "cleanup errors"|"run and cleanup errors")
+          if [ "$tree" = root ]; then
+            printf 'first final cleanup failed\n' >&2
+            exit 75
+          fi
+          printf 'second final cleanup failed\n' >&2
+          exit 76;;
+      esac
+    fi
     exit 0;;
   "-b --noCheck")
     exec 9>"$QUALITY_TSC_OUTPUT_STATE/build.lock"
@@ -1087,7 +1119,22 @@ case " $* " in
   *" --listFiles "*)
     "$QUALITY_TSC_REAL_BUN" "$@"
     status=$?
+    if [ "$QUALITY_TSC_OUTPUT_ESCAPED" = true ]; then
+      info="$QUALITY_TSC_OUTPUT_SHARED/${PWD##*/}/tsconfig.consumer.tsbuildinfo"
+      if [ ! -f "$info" ]; then
+        printf '%s check emitted no distinct escaped build info: %s\n' "$tree" "$info" >&2
+        exit 77
+      fi
+      printf '%s' "$info" > "$QUALITY_TSC_OUTPUT_STATE/$tree.build-info"
+    fi
     printf '%s check\n' "$tree" >> "$QUALITY_TSC_OUTPUT_STATE/events"
+    if [ "$tree" = twin ]; then
+      case "$QUALITY_TSC_OUTPUT_MODE" in
+        "twin check failure"|"run and cleanup errors")
+          printf 'twin failed after emitting build info\n' >&2
+          exit 74;;
+      esac
+    fi
     exit "$status";;
 esac
 exec "$QUALITY_TSC_REAL_BUN" "$@"
@@ -1096,17 +1143,32 @@ exec "$QUALITY_TSC_REAL_BUN" "$@"
 			env := run.Env{Repo: repo, HeadRoot: repo}
 			plan := run.Plan{Pin: "5.9.3", Units: []string{"tsconfig.consumer.json"}}
 			result, err := NewTsc().Run(ctx, env, run.Side{Name: "head", Root: repo, Files: []string{"use.ts"}}, plan)
-			if err != nil {
-				t.Fatal(err)
-			}
-			tscRequireNothingUnread(t, result)
-			if result.Version != "5.9.3" || result.Inputs != 1 || len(result.Findings) != 1 {
-				t.Fatalf("result %+v, want compiler 5.9.3, one strict consumer and one declaration-dependent error", result)
-			}
-			finding := result.Findings[0]
-			if finding.Rule != "TS2322" || finding.Path != "use.ts" || finding.Line != 2 ||
-				finding.Message != "Type 'number | undefined' is not assignable to type 'number'. Type 'undefined' is not assignable to type 'number'." {
-				t.Fatalf("finding %+v, want the generated declaration's number[] to produce TS2322 at use.ts:2", finding)
+			runFailure := layout == "twin check failure" || layout == "run and cleanup errors"
+			cleanupFailure := layout == "cleanup errors" || layout == "run and cleanup errors"
+			switch {
+			case runFailure:
+				if err == nil || !strings.Contains(err.Error(), "exited 74") || !strings.Contains(err.Error(), "twin failed after emitting build info") ||
+					strings.Contains(err.Error(), "final cleanup failed") {
+					t.Fatalf("Run error %v, want the primary twin failure rather than a cleanup failure", err)
+				}
+			case cleanupFailure:
+				if err == nil || !strings.Contains(err.Error(), "exited 75") || !strings.Contains(err.Error(), "first final cleanup failed") ||
+					strings.Contains(err.Error(), "second final cleanup failed") {
+					t.Fatalf("Run error %v, want the first final cleanup failure", err)
+				}
+			default:
+				if err != nil {
+					t.Fatal(err)
+				}
+				tscRequireNothingUnread(t, result)
+				if result.Version != "5.9.3" || result.Inputs != 1 || len(result.Findings) != 1 {
+					t.Fatalf("result %+v, want compiler 5.9.3, one strict consumer and one declaration-dependent error", result)
+				}
+				finding := result.Findings[0]
+				if finding.Rule != "TS2322" || finding.Path != "use.ts" || finding.Line != 2 ||
+					finding.Message != "Type 'number | undefined' is not assignable to type 'number'. Type 'undefined' is not assignable to type 'number'." {
+					t.Fatalf("finding %+v, want the generated declaration's number[] to produce TS2322 at use.ts:2", finding)
+				}
 			}
 			for _, tree := range []string{"root", "twin"} {
 				data, err := os.ReadFile(filepath.Join(state, tree+".declaration"))
@@ -1116,12 +1178,21 @@ exec "$QUALITY_TSC_REAL_BUN" "$@"
 				if string(data) != "export declare function values(): number[];\n" {
 					t.Fatalf("%s emitted %q, want the real producer's number[] declaration", tree, data)
 				}
+				if escapedBuildInfo {
+					info, err := os.ReadFile(filepath.Join(state, tree+".build-info"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := os.Stat(string(info)); !errors.Is(err, fs.ErrNotExist) {
+						t.Fatalf("Run left %s's distinct escaped build info %s: %v", tree, info, err)
+					}
+				}
 			}
 			data, err := os.ReadFile(events)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := "root clean\nroot build\nroot check\ntwin clean\ntwin build\ntwin check\nroot clean\n"; string(data) != want {
+			if want := "root clean\nroot build\nroot check\ntwin clean\ntwin build\ntwin check\nroot clean\ntwin clean\n"; string(data) != want {
 				t.Fatalf("output lifecycle:\n%swant:\n%s", data, want)
 			}
 			for _, file := range []string{declaration, buildInfo} {
@@ -1129,7 +1200,408 @@ exec "$QUALITY_TSC_REAL_BUN" "$@"
 					t.Fatalf("Run left shared output %s: %v", file, err)
 				}
 			}
+			if data, err := os.ReadFile(unrelated); err != nil || string(data) != "keep\n" {
+				t.Fatalf("shared unrelated file = %q, %v; want keep", data, err)
+			}
 			tscRequireNoTwin(t, repo)
 		})
+	}
+	t.Run("check ownership", tscCheckOwnership)
+	t.Run("mutating input capture", tscMutatingCheckInputs)
+}
+
+func tscCheckOwnership(t *testing.T) {
+	requireTools(t, "mkfifo")
+	for _, mode := range []string{"direct trace", "inherited trace", "shared composite buildinfo", "nonwriting plain"} {
+		t.Run(mode, func(t *testing.T) {
+			options := `"target": "ES2022", "lib": ["ES2022"], "module": "ESNext", "moduleResolution": "bundler", "types": []`
+			extra := ""
+			files := map[string]string{
+				"value.ts": "const values: number[] = [];\nexport const first: number = values[0];\n",
+				"loose.ts": "export const loose = 1;\n",
+			}
+			switch mode {
+			case "direct trace":
+				options += `, "incremental": true, "generateTrace": "../shared"`
+			case "inherited trace":
+				options += `, "incremental": true`
+				files["options.json"] = `{"compilerOptions": {"generateTrace": "../shared"}}` + "\n"
+				extra = `"extends": "./options.json",`
+			case "shared composite buildinfo":
+				options += `, "composite": true, "tsBuildInfoFile": "../shared/check.tsbuildinfo"`
+			}
+			for _, name := range []string{"a", "b"} {
+				files["tsconfig."+name+".json"] = fmt.Sprintf(`{%s "compilerOptions": {%s}, "files": ["value.ts"]}`+"\n", extra, options)
+			}
+			repo := prepareJSFixture(t, files)
+			shared := filepath.Join(filepath.Dir(repo), "shared")
+			if err := os.MkdirAll(shared, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			unrelated := filepath.Join(shared, "unrelated.txt")
+			if err := os.WriteFile(unrelated, []byte("keep\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			state := t.TempDir()
+			ready := tscOwnershipPipe(t, state, "ready")
+			var releases []*os.File
+			for _, name := range []string{"root-tsconfig.a.json", "root-tsconfig.b.json", "twin-tsconfig.a.json", "twin-tsconfig.b.json"} {
+				releases = append(releases, tscOwnershipPipe(t, state, name))
+			}
+			t.Setenv("QUALITY_TSC_OWNERSHIP_ROOT", repo)
+			t.Setenv("QUALITY_TSC_OWNERSHIP_STATE", state)
+			t.Setenv("QUALITY_TSC_OWNERSHIP_MODE", mode)
+			log := tscRecordBunCalls(t, `case " $* " in
+  *" --listFiles "*|*" --listFilesOnly "*)
+    tree=root
+    if [ "$PWD" != "$QUALITY_TSC_OWNERSHIP_ROOT" ]; then tree=twin; fi
+    exclusive=
+    held=
+    case "$QUALITY_TSC_OWNERSHIP_MODE" in
+      "direct trace"|"inherited trace") exclusive=1;;
+      "shared composite buildinfo") [ "$4" = --listFilesOnly ] || exclusive=1;;
+      "nonwriting plain") [ "$4" = --listFilesOnly ] || held=1;;
+    esac
+    if [ -n "$exclusive" ]; then
+      exec 9>"$QUALITY_TSC_OWNERSHIP_STATE/writer.lock"
+      if ! flock -n 9; then
+        printf 'overlapping output owner: %s %s\n' "$tree" "$3" >&2
+        exit 78
+      fi
+    fi
+    printf '%s %s start\n' "$tree" "$3" >> "$QUALITY_TSC_OWNERSHIP_STATE/events"
+    if [ -n "$held" ]; then
+      printf 'ready\n' > "$QUALITY_TSC_OWNERSHIP_STATE/ready"
+      read -r released < "$QUALITY_TSC_OWNERSHIP_STATE/$tree-$3"
+    fi
+    "$QUALITY_TSC_REAL_BUN" "$@"
+    status=$?
+    printf '%s %s end\n' "$tree" "$3" >> "$QUALITY_TSC_OWNERSHIP_STATE/events"
+    exit "$status";;
+esac
+exec "$QUALITY_TSC_REAL_BUN" "$@"
+`)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			env := run.Env{Repo: repo, HeadRoot: repo}
+			tool := NewTsc()
+			changed := []string{"value.ts", "loose.ts"}
+			plan, err := tool.Plan(ctx, env, nil, changed, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			programs := []string{"tsconfig.a.json", "tsconfig.b.json"}
+			if !reflect.DeepEqual(plan.Units, programs) {
+				t.Fatalf("plan units %v, want both checks %v", plan.Units, programs)
+			}
+			planned, err := os.ReadFile(filepath.Join(state, "events"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "direct trace" || mode == "inherited trace" {
+				const want = "root tsconfig.a.json start\nroot tsconfig.a.json end\nroot tsconfig.b.json start\nroot tsconfig.b.json end\n"
+				if string(planned) != want {
+					t.Fatalf("planning trace ownership order:\n%swant:\n%s", planned, want)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(state, "events"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var answer struct {
+				result run.Result
+				err    error
+			}
+			ran := make(chan struct{})
+			go func() {
+				answer.result, answer.err = tool.Run(ctx, env, run.Side{Name: "head", Root: repo, Files: changed}, plan)
+				close(ran)
+			}()
+			defer func() {
+				cancel()
+				<-ran
+			}()
+			if mode == "nonwriting plain" {
+				started := make(chan struct{})
+				var readyErr error
+				go func() {
+					defer close(started)
+					var data [1]byte
+					lines := 0
+					for lines < 4 {
+						if _, readyErr = ready.Read(data[:]); readyErr != nil {
+							return
+						}
+						if data[0] == '\n' {
+							lines++
+						}
+					}
+				}()
+				defer func() {
+					cancel()
+					if _, err := ready.Write([]byte("\n\n\n\n")); err != nil {
+						t.Error(err)
+					}
+					<-started
+				}()
+				select {
+				case <-started:
+					if readyErr != nil {
+						t.Fatal(readyErr)
+					}
+					for _, release := range releases {
+						if _, err := release.Write([]byte("\n")); err != nil {
+							t.Fatal(err)
+						}
+					}
+				case <-ran:
+					t.Fatalf("Run ended before four nonwriting checks overlapped across and within roots: %v", answer.err)
+				}
+			}
+			<-ran
+			if answer.err != nil {
+				t.Fatal(answer.err)
+			}
+			result := answer.result
+			if result.Version != "5.9.3" || result.Inputs != 2 || len(result.Findings) != 1 ||
+				!reflect.DeepEqual(result.Unread, []string{"loose.ts"}) {
+				t.Fatalf("result %+v, want two checked programs, one shared finding and only loose.ts unread", result)
+			}
+			finding := result.Findings[0]
+			if finding.Rule != "TS2322" || finding.Path != "value.ts" || finding.Line != 2 ||
+				finding.Message != "Type 'number | undefined' is not assignable to type 'number'. Type 'undefined' is not assignable to type 'number'." {
+				t.Fatalf("finding %+v, want the unchanged strict indexed-access diagnostic", finding)
+			}
+			const plain = " --noEmit --pretty false --incremental false --noErrorTruncation --strict --noUncheckedIndexedAccess --exactOptionalPropertyTypes --noImplicitOverride --listFiles"
+			const composite = " --noEmit --pretty false --noErrorTruncation --strict --noUncheckedIndexedAccess --exactOptionalPropertyTypes --noImplicitOverride --listFiles"
+			flags := plain
+			if mode == "shared composite buildinfo" {
+				flags = composite
+			}
+			compiler := tscCompiler(env)
+			for _, program := range programs {
+				tscRequireConfigQueries(t, log, repo, compiler, program, 1)
+				args := compiler + " -p " + program + flags
+				tscRequireBunCalls(t, log, repo, args, 1)
+				tscRequireTwinCalls(t, log, args, 1)
+			}
+			if mode != "shared composite buildinfo" {
+				calls, err := os.ReadFile(log)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(calls), compiler+" -b ") {
+					t.Fatalf("plain checks acquired build or clean invocations:\n%s", calls)
+				}
+			}
+			if mode != "nonwriting plain" {
+				data, err := os.ReadFile(filepath.Join(state, "events"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				const want = "root tsconfig.a.json start\nroot tsconfig.a.json end\nroot tsconfig.b.json start\nroot tsconfig.b.json end\ntwin tsconfig.a.json start\ntwin tsconfig.a.json end\ntwin tsconfig.b.json start\ntwin tsconfig.b.json end\n"
+				if string(data) != want {
+					t.Fatalf("output ownership order:\n%swant:\n%s", data, want)
+				}
+			}
+			if mode == "direct trace" || mode == "inherited trace" {
+				for _, name := range []string{"trace.json", "types.json"} {
+					if data, err := os.ReadFile(filepath.Join(shared, name)); err != nil || len(data) == 0 {
+						t.Fatalf("retained %s = %d bytes, %v; want the last serialized compiler's trace", name, len(data), err)
+					}
+				}
+			}
+			if mode == "shared composite buildinfo" {
+				if _, err := os.Stat(filepath.Join(shared, "check.tsbuildinfo")); !errors.Is(err, fs.ErrNotExist) {
+					t.Fatalf("Run left shared composite build info: %v", err)
+				}
+			}
+			if data, err := os.ReadFile(unrelated); err != nil || string(data) != "keep\n" {
+				t.Fatalf("shared unrelated file = %q, %v; want keep", data, err)
+			}
+			tscRequireNoTwin(t, repo)
+		})
+	}
+}
+
+func tscOwnershipPipe(t *testing.T, dir, name string) *os.File {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if out, err := command(context.Background(), dir, nil, "mkfifo", path); err != nil || out.Exit != 0 {
+		t.Fatalf("mkfifo %s: %+v, %v", path, out, err)
+	}
+	pipe, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pipe.Close() })
+	return pipe
+}
+
+func TestTscCleanupDoesNotRenewACanceledContext(t *testing.T) {
+	requireTools(t, "bun", "mkfifo", "rm")
+	state := t.TempDir()
+	root, twin := filepath.Join(state, "root"), filepath.Join(state, "twin")
+	for _, dir := range []string{root, twin} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ready := tscOwnershipPipe(t, state, "ready")
+	tscOwnershipPipe(t, state, "blocked")
+	t.Setenv("QUALITY_TSC_CLEANUP_STATE", state)
+	log := tscRecordBunCalls(t, `if [ "$PWD" = "$QUALITY_TSC_CLEANUP_STATE/root" ]; then
+  printf 'ready\n' > "$QUALITY_TSC_CLEANUP_STATE/ready"
+  read -r blocked < "$QUALITY_TSC_CLEANUP_STATE/blocked"
+fi
+`)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ran := make(chan struct{})
+	var cleanErr error
+	go func() {
+		cleanErr = tscCleanup(ctx, "compiler.js", root, twin, []string{"tsconfig.json"})
+		close(ran)
+	}()
+	started := make(chan struct{})
+	var readyErr error
+	go func() {
+		defer close(started)
+		var data [1]byte
+		_, readyErr = ready.Read(data[:])
+	}()
+	defer func() {
+		cancel()
+		if _, err := ready.Write([]byte("\n")); err != nil {
+			t.Error(err)
+		}
+		<-started
+		<-ran
+	}()
+	select {
+	case <-started:
+		if readyErr != nil {
+			t.Fatal(readyErr)
+		}
+	case <-ran:
+		t.Fatalf("cleanup ended before the first clean started: %v", cleanErr)
+	}
+	cancel()
+	<-ran
+	if !errors.Is(cleanErr, context.Canceled) {
+		t.Fatalf("cleanup error %v, want the shared context's cancellation", cleanErr)
+	}
+	tscRequireBunCalls(t, log, root, "compiler.js -b --clean tsconfig.json", 1)
+	tscRequireBunCalls(t, log, twin, "compiler.js -b --clean tsconfig.json", 0)
+	if _, err := os.Stat(twin); err != nil {
+		t.Fatalf("canceled cleanup removed its twin with a renewed context: %v", err)
+	}
+}
+
+func tscMutatingCheckInputs(t *testing.T) {
+	program := `{"compilerOptions": {"target": "ES2022", "lib": ["ES2022"], "types": [], "composite": true, "tsBuildInfoFile": "../shared/check.tsbuildinfo"}, "files": ["value.ts"]}` + "\n"
+	repo := prepareJSFixture(t, map[string]string{
+		"tsconfig.a.json": program,
+		"tsconfig.b.json": program,
+		"value.ts":        "export const first = 1;\n",
+	})
+	tscRecordBunCalls(t, `if [ "$2" = -p ] && [ "$3" = tsconfig.b.json ]; then
+  printf 'export const first = 2;\n' > value.ts
+fi
+exec "$QUALITY_TSC_REAL_BUN" "$@"
+`)
+	ctx := context.Background()
+	if err := PrepareJS(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	env := run.Env{Repo: repo, HeadRoot: repo}
+	compiler := tscCompiler(env)
+	programs := []string{"tsconfig.a.json", "tsconfig.b.json"}
+	configs, err := tscConfigs(ctx, compiler, repo, programs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := tscStepsFor(programs, configs)
+	defer func() {
+		if err := tscCleanup(ctx, compiler, repo, "", steps.Clean); err != nil {
+			t.Error(err)
+		}
+	}()
+	executions, err := tscRunAt(ctx, compiler, repo, steps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inputs []tscInput
+	for _, execution := range executions {
+		if len(execution.Diagnostics) != 0 {
+			t.Fatalf("check diagnostics %+v, want no errors", execution.Diagnostics)
+		}
+		for _, input := range execution.Files {
+			if input.Path == filepath.Join(repo, "value.ts") {
+				inputs = append(inputs, input)
+			}
+		}
+	}
+	if len(inputs) != 2 || inputs[0].Sum == inputs[1].Sum {
+		t.Fatalf("captured inputs %+v, want each mutating check's different bytes at the same reached path", inputs)
+	}
+}
+
+func TestTscWriterCapturesInputsBeforeStartingAnotherCheck(t *testing.T) {
+	root := t.TempDir()
+	log := tscRecordBunCalls(t, `printf '%s/removed.ts\n' "$PWD"
+`)
+	steps := tscStepsFor([]string{"tsconfig.a.json", "tsconfig.b.json"}, map[string]tscConfig{
+		"tsconfig.a.json": {Composite: true},
+		"tsconfig.b.json": {},
+	})
+	_, err := tscRunAt(context.Background(), "compiler.js", root, steps)
+	var unreadable *run.Unreadable
+	if !errors.As(err, &unreadable) || !strings.Contains(unreadable.Reason, "tsconfig.a.json: tsc reached input") ||
+		!strings.Contains(unreadable.Reason, "removed.ts") {
+		t.Fatalf("check error %v, want the writer's missing reached input", err)
+	}
+	const first = "compiler.js -p tsconfig.a.json --noEmit --pretty false --noErrorTruncation --strict --noUncheckedIndexedAccess --exactOptionalPropertyTypes --noImplicitOverride --listFiles"
+	const second = "compiler.js -p tsconfig.b.json --noEmit --pretty false --incremental false --noErrorTruncation --strict --noUncheckedIndexedAccess --exactOptionalPropertyTypes --noImplicitOverride --listFiles"
+	tscRequireBunCalls(t, log, root, first, 1)
+	tscRequireBunCalls(t, log, root, second, 0)
+}
+
+func TestTscCleanupAttemptsTwinAndRemovalAfterFirstFailure(t *testing.T) {
+	requireTools(t, "bun", "rm")
+	state := t.TempDir()
+	root, twin := filepath.Join(state, "root"), filepath.Join(state, "twin")
+	for _, dir := range []string{root, twin} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testgit.Write(t, dir, map[string]string{"tsconfig.json": "{}\n"})
+	}
+	rootOutput := filepath.Join(state, "root.tsbuildinfo")
+	twinOutput := filepath.Join(state, "twin.tsbuildinfo")
+	for _, file := range []string{rootOutput, twinOutput} {
+		if err := os.WriteFile(file, []byte("generated\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("QUALITY_TSC_CLEANUP_STATE", state)
+	log := tscRecordBunCalls(t, `if [ ! -f tsconfig.json ]; then exit 79; fi
+tree=${PWD##*/}
+rm -- "$QUALITY_TSC_CLEANUP_STATE/$tree.tsbuildinfo" || exit "$?"
+printf '%s final clean failed\n' "$tree" >&2
+if [ "$tree" = root ]; then exit 75; fi
+exit 76
+`)
+	err := tscCleanup(context.Background(), "compiler.js", root, twin, []string{"tsconfig.json"})
+	if err == nil || !strings.Contains(err.Error(), "exited 75") || !strings.Contains(err.Error(), "root final clean failed") ||
+		strings.Contains(err.Error(), "twin final clean failed") {
+		t.Fatalf("cleanup error %v, want the first failure", err)
+	}
+	for _, dir := range []string{root, twin} {
+		tscRequireBunCalls(t, log, dir, "compiler.js -b --clean tsconfig.json", 1)
+	}
+	for _, path := range []string{rootOutput, twinOutput, twin} {
+		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("cleanup left %s after the first failure: %v", path, err)
+		}
 	}
 }
