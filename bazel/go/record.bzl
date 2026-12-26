@@ -10,10 +10,11 @@ in declaration order and the registration must be initialized before any variabl
 initializer runs instrumented code. Its name carries the target's own suffix, because rules_go
 compiles a library's rewritten sources and its test's into one Go package.
 
-The generated file also stands in the package's own directory, and the rewritten ones in a
-directory of the target's. rules_go looks for an embedded file under the directory of each source and
-of the archive it writes, and where it compiles a library again for a test of another package, the
-archive is in that package: the generated file alone then leads to the files the library embeds.
+The rewritten sources stand in a directory of the target's own, and the files the package embeds
+stand there with them, each at its path in the package. rules_go looks for an embedded file under the
+directories of the sources and of the archive it writes. Where it compiles a library again for a
+test of another package, that archive is in the other package, and the sources alone lead to the
+files.
 
 A public test whose sources are rewritten holds a recorded_as target in its data. In that
 configuration it is one file, <public test>.recorded, which gives the label the run is recorded
@@ -72,21 +73,34 @@ def _rewritten_impl(ctx):
         progress_message = "Rewriting %s for the recorder" % importpath,
     )
 
-    registered = []
-    for f in gen:
-        beside = ctx.actions.declare_file(f.basename)
-        ctx.actions.symlink(output = beside, target_file = f)
-        registered.append(beside)
-
     return [
-        DefaultInfo(files = depset(registered + rewritten + other)),
-        OutputGroupInfo(report = depset([report])),
+        DefaultInfo(files = depset(gen + rewritten + other)),
+        OutputGroupInfo(report = depset([report]), embedsrcs = depset(_embedded_beside(ctx, seen))),
     ]
+
+def _embedded_beside(ctx, sources):
+    """The files the package embeds, each linked beside the rewritten sources at its path in the package.
+
+    A file of another package, which no pattern of this one can name, is given as it is. So is one
+    that is a source too: what embeds it must find what a person wrote, and not the rewritten copy."""
+    package = ctx.label.package + "/" if ctx.label.package else ""
+    beside = []
+    for f in ctx.files.embedsrcs:
+        path = f.short_path[len(package):]
+        if not f.short_path.startswith(package) or path in sources:
+            beside.append(f)
+            continue
+        path = "%s.record/%s" % (ctx.label.name, path)
+        out = ctx.actions.declare_directory(path) if f.is_directory else ctx.actions.declare_file(path)
+        ctx.actions.symlink(output = out, target_file = f)
+        beside.append(out)
+    return beside
 
 _rewritten_srcs = rule(
     implementation = _rewritten_impl,
     attrs = {
         "srcs": attr.label_list(allow_files = True),
+        "embedsrcs": attr.label_list(allow_files = True),
         "importpath": attr.string(),
         "library": attr.label(providers = [GoInfo]),
         "var": attr.string(mandatory = True),
@@ -116,14 +130,16 @@ def records_itself():
     package = native.package_name()
     return package == "tools/reusego" or package.startswith("tools/reusego/")
 
-def record_selects(name, srcs, deps, unrecorded = None, importpath = None, library = None, external = False, testonly = False):
-    """srcs and deps, each a select of its recorded form under the recorder's configuration.
+def record_selects(name, srcs, embedsrcs, deps, unrecorded = {}, importpath = None, library = None, external = False, testonly = False):
+    """srcs, embedsrcs and deps, each a select of its recorded form under the recorder's configuration.
 
-    Where srcs is itself a select, no branch of another can hold it. unrecorded is then what it
-    chooses from outside that configuration, under settings that do not hold in it, so that a query of
-    the target's srcs still names its files. Without unrecorded such a select goes into a filegroup.
+    Where srcs or embedsrcs is itself a select, no branch of another can hold it. unrecorded then gives,
+    by the attribute's name, what it chooses from outside that configuration, under settings that do
+    not hold in it, so that a query of the target still names its files. A select that unrecorded does
+    not give goes into a filegroup.
 
-    srcs becomes the rewritten sources, the generated registration first; deps gains the hooks
+    srcs becomes the rewritten sources, the generated registration first; embedsrcs becomes links to
+    the same files beside them; deps gains the hooks
     the rewritten code calls. The hooks are added to deps, which can itself be a select that no branch
     of another may hold. Outside that configuration both are as given. The import path the
     declarations are named under comes from importpath, or from the library the test embeds,
@@ -135,6 +151,7 @@ def record_selects(name, srcs, deps, unrecorded = None, importpath = None, libra
     _rewritten_srcs(
         name = rewritten,
         srcs = srcs,
+        embedsrcs = embedsrcs,
         importpath = importpath,
         library = library,
         var = _identifier(name),
@@ -143,14 +160,25 @@ def record_selects(name, srcs, deps, unrecorded = None, importpath = None, libra
         tags = ["manual"],
         visibility = ["//visibility:private"],
     )
-    if unrecorded == None:
-        if type(srcs) == "select":
-            group = name + "_plain_sources"
-            native.filegroup(name = group, srcs = srcs, testonly = testonly, visibility = ["//visibility:private"])
-            srcs = [":" + group]
-        unrecorded = {"//conditions:default": srcs}
+    embedded = name + "_record_embedded"
+    native.filegroup(
+        name = embedded,
+        srcs = [":" + rewritten],
+        output_group = "embedsrcs",
+        testonly = testonly,
+        tags = ["manual"],
+        visibility = ["//visibility:private"],
+    )
+    plain = {}
+    for attr_name, given in {"srcs": srcs, "embedsrcs": embedsrcs}.items():
+        if type(given) == "select" and attr_name not in unrecorded:
+            group = "%s_plain_%s" % (name, attr_name)
+            native.filegroup(name = group, srcs = given, testonly = testonly, visibility = ["//visibility:private"])
+            given = [":" + group]
+        plain[attr_name] = unrecorded.get(attr_name, {"//conditions:default": given})
     return {
-        "srcs": select({RECORD_SETTING: [":" + rewritten]} | unrecorded),
+        "srcs": select({RECORD_SETTING: [":" + rewritten]} | plain["srcs"]),
+        "embedsrcs": select({RECORD_SETTING: [":" + embedded]} | plain["embedsrcs"]),
         "deps": deps + select({
             RECORD_SETTING: RECORD_HOOKS,
             "//conditions:default": [],

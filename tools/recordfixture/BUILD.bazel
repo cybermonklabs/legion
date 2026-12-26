@@ -18,6 +18,10 @@ go_test(
     ],
     deadline = 60,  # keep
     embed = [":recordfixture"],
+    embedsrcs = [
+        "embedded.txt",
+        "fixture.go",
+    ],
     record = True,  # keep
     shards = 2,  # keep
     deps = ["//tools/recordfixture/embedding"],
