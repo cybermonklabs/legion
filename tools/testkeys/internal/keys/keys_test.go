@@ -2,8 +2,10 @@ package keys
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -734,11 +736,12 @@ func TestAModuleIsKeyedByItsVersionAndChecksumOrByItsFilesWhenADirectoryReplaces
 		{"a function of it that no test reaches", func() { c.edit("third/third.go", "Unused() int { return 1", "Unused() int { return 3") }, nil},
 		{"the language version of its module", func() { c.edit("third/go.mod", "go 1.21", "go 1.22") }, []string{"TestN"}},
 		{"the required version of a replaced module, which the binary records", func() { c.edit("go.mod", "v1.0.0", "v1.1.0") }, all},
-		{"a directory of another name with the same files", func() {
+		{"a directory of another name with the same files, which is a place and no input", func() {
 			c.write("third2/third.go", strings.NewReplacer("N() int { return 1", "N() int { return 3", "Unused() int { return 1", "Unused() int { return 3").Replace(third))
 			c.edit("third2/go.mod", "go 1.21", "go 1.22")
 			c.edit("go.mod", "=> ./third", "=> ./third2")
-		}, all},
+		}, nil},
+		{"a function of the directory it now names", func() { c.edit("third2/third.go", "N() int { return 3", "N() int { return 4") }, []string{"TestN"}},
 	})
 	c.write("go.mod", strings.Replace(gomod, "v1.0.0", "v1.4.0", 1))
 	c.edit("use/use_test.go", "third.N()", "third.Broken{}.F.G")
@@ -971,6 +974,111 @@ func TestACompilerThatStopsAnsweringLeavesNoKeyThoughTheStoreHoldsOne(t *testing
 		if !strings.Contains(key, want) || !strings.Contains(key, "does not list its include directories") {
 			t.Errorf("%s has %q, want no key because the compiler does not answer", name, key)
 		}
+	}
+}
+
+// The compiler of the build is asked what one file of a dependency reads, and the answer is kept
+// in the store under every input of it. A run that finds the answer there asks nothing: the
+// dependency's own files say the rest, and the module's checksum fixes them. The compiler is
+// asked again where an input differs, and this counts the asking, which is what a run that
+// analyses nothing must not do.
+func TestWhatADependencysCCodeReadsIsAskedAgainOnlyWhereAnInputOfTheAnswerDiffers(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cc, calls, outside := filepath.Join(dir, "cc"), filepath.Join(dir, "calls"), filepath.Join(dir, "outside.h")
+	const script = `#!/bin/sh
+case " $* " in
+*" -dM "*) gcc "$@" || exit $?; echo "#define TESTKEYS_MARK %s"; exit 0 ;;
+*" -MT "*) echo asked >> %s ;;
+esac
+exec gcc "$@"
+`
+	compiler := func(mark string) {
+		if err := os.WriteFile(cc, fmt.Appendf(nil, script, mark, calls), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	define := func(value string) {
+		if err := os.WriteFile(outside, []byte("#define VALUE "+value+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	asked := func() int {
+		b, err := os.ReadFile(calls)
+		if err != nil {
+			return 0
+		}
+		return strings.Count(string(b), "\n")
+	}
+	compiler("a")
+	define("1")
+	proxy := t.TempDir()
+	module(t, proxy, "v1.0.0", map[string]string{
+		"third.go": "package third\n\n/*\n#include \"one.h\"\n#include \"" + outside +
+			"\"\nstatic int value(void) { return ONE + VALUE; }\n*/\nimport \"C\"\n\nfunc N() int { return int(C.value()) }\n",
+		"one.h": "#define ONE 1\n"})
+	modcache := t.TempDir()
+	c := newUser(t, proxy, nil)
+	c.set("CGO_ENABLED", "1")
+	c.set("CC", cc)
+	c.set("GOMODCACHE", modcache)
+	e := engine()
+	e.NeedGraph = false
+	run := func(want int, why string) map[string]string {
+		t.Helper()
+		keys := byName(c.run(e))
+		if got := asked(); got != want {
+			t.Fatalf("with %s the compiler had been asked %d times in all, want %d", why, got, want)
+		}
+		for name, key := range keys {
+			if len(key) != 64 && want != 0 {
+				t.Fatalf("with %s, %s has no key: %s", why, name, key)
+			}
+		}
+		return keys
+	}
+	first := run(1, "a first run")
+	if again := run(1, "a run that changes nothing"); !maps.Equal(again, first) {
+		t.Errorf("a run that changes nothing gave other keys than the run before it")
+	}
+	define("2")
+	edited := run(2, "other bytes in the header outside the module")
+	if maps.Equal(edited, first) {
+		t.Errorf("the keys are those of the run before the header's bytes changed")
+	}
+	compiler("b")
+	if again := run(3, "a compiler that defines another macro"); !maps.Equal(again, edited) {
+		t.Errorf("another compiler that reads the same files gave other keys")
+	}
+	c.set("CGO_CFLAGS", "-DTESTKEYS_FLAG=1")
+	run(4, "another flag of the C compile")
+	c.set("CGO_CFLAGS", "")
+	run(4, "the flag taken away again, which is the build the store already holds an answer for")
+	// A module's files are fixed by its checksum, so only this test, which writes in the module
+	// cache that -modcacherw leaves writable, can change the bytes of the file alone.
+	file := filepath.Join(modcache, "example.com", "third@v1.0.0", "third.go")
+	src, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, bytes.Replace(src, []byte("#include \"one.h\""), []byte("#include \"one.h\"\n#include \"two.h\""), 1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modcache, "example.com", "third@v1.0.0", "two.h"), []byte("#define TWO 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(5, "other bytes in the file the compiler reads")
+	if err := os.Remove(outside); err != nil {
+		t.Fatal(err)
+	}
+	for name, key := range run(6, "the header outside the module taken away") {
+		if !strings.Contains(key, "includes "+outside+", which testkeys cannot read") {
+			t.Errorf("without the header outside the module, %s has %q, want no key", name, key)
+		}
+	}
+	define("1")
+	if back := run(7, "the header outside the module written again"); !maps.Equal(back, first) {
+		t.Errorf("with the first header and the first flags the keys are not those of the first run")
 	}
 }
 

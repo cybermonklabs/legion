@@ -104,6 +104,30 @@ func TestEveryPackageOfTheBinaryIsAnalysedOnceAndThenNoMore(t *testing.T) {
 	}
 }
 
+// A package that no earlier run of this binary linked has nothing in the store: the first run
+// that type-checks a package importing it reads its declarations, which is what gives its
+// importer the types, and the run after that reads none. So a run that analyses a package the
+// commit did not change is right where the package is new to the binary.
+func TestAPackageNewToTheBinaryIsAnalysedOnceAndThenNoMore(t *testing.T) {
+	t.Parallel()
+	c := newCheckout(t)
+	e := engine()
+	c.run(e)
+	if kept := c.run(e); len(kept.Analysed) != 0 {
+		t.Fatalf("a second run at the same tree analysed %v, want nothing", analysed(kept))
+	}
+	c.edit("app/app.go", `import "example.com/fixture/lib"`, "import (\n\t\"os/exec\"\n\n\t\"example.com/fixture/lib\"\n)")
+	c.edit("app/app.go", "func Hello() string { return lib.Say(lib.English{}) }",
+		"func Hello() string { return lib.Say(lib.English{}) + exec.ErrNotFound.Error() }")
+	added := c.run(e)
+	if !slices.Contains(added.Analysed, "os/exec") {
+		t.Errorf("the run after the import of os/exec analysed %v, want os/exec among them", analysed(added))
+	}
+	if again := c.run(e); len(again.Analysed) != 0 {
+		t.Errorf("the run after that analysed %v, want nothing", analysed(again))
+	}
+}
+
 func TestARecordOfAnotherBuildIsNeverRead(t *testing.T) {
 	t.Parallel()
 	c := newCheckout(t)

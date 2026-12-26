@@ -95,7 +95,14 @@ func (r *run) audit(ctx context.Context, st *pkgState) (string, error) {
 
 func (r *run) shadow(ctx context.Context, names []string) (string, string, error) {
 	if r.repo == nil {
+		// The packages under test are in the checkout. A package of the repository's own modules
+		// is not always: a replace directive can take one from a copy outside it, such as the
+		// hooked nats-server that packages/envoy/scripts/forced-order.sh builds, where git has
+		// nothing to list.
 		root := r.e.BazelRoot
+		if root == "" && len(r.bin.Tests) > 0 {
+			root = r.bin.Tests[0].Dir
+		}
 		if root == "" {
 			for _, st := range r.states {
 				if st.pkg.Own {
