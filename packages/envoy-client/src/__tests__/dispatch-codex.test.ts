@@ -271,6 +271,25 @@ test("a Codex shim records the native app server it launches", async () => {
   });
 }, 15_000);
 
+test("dispatch codex recognises a native-style listener published through a symlink", async () => {
+  const answer = await runFixture(["codex"], {
+    ...signedIn,
+    env: { CODEX_TEST_SOCKET_SYMLINK: "1", CODEX_TEST_SCENARIO: "system" },
+  });
+  const events = eventsFrom(answer.calls);
+  expect(events).toContain("backend connection");
+  const socket = events.find((event) => event.symlinkTarget);
+  const appArgs = events.find((event) => event.appArgs).appArgs;
+  expect(`unix://${socket.advertised}`).toBe(appArgs[appArgs.indexOf("--listen") + 1]);
+  expect(socket.symlinkTarget).toMatch(/\/physical\.sock$/);
+  expect(answer.code, answer.output).toBe(0);
+  expect(answer.createdLaunchDirectory).toBe(true);
+  expect(events.find((event) => event.initial)?.initial).toMatchObject({
+    code: 0,
+    text: expect.stringContaining("Usage: dispatch"),
+  });
+}, 15_000);
+
 test("dispatch codex refuses a listening socket with no eligible owner and creates no launch record", async () => {
   const answer = await runFixture(["codex"], {
     ...signedIn,
@@ -282,50 +301,59 @@ test("dispatch codex refuses a listening socket with no eligible owner and creat
   expect(answer.createdLaunchDirectory).toBe(false);
 }, 15_000);
 
-test("dispatch codex refuses the listen path when it is owned outside the launched process tree", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "dispatch-codex-owner-"));
-  const control = join(directory, "control.sock");
-  let address: string | undefined;
-  let connections = 0;
-  let listener: Bun.Server<undefined> | undefined;
-  const bind = Bun.serve({
-    unix: control,
-    async fetch(request) {
-      address = await request.text();
-      if (!address.startsWith("unix://") || listener !== undefined) {
-        return new Response(null, { status: 400 });
-      }
-      listener = Bun.serve({
-        unix: address.slice("unix://".length),
-        fetch(req, server) {
-          return server.upgrade(req) ? undefined : new Response(null, { status: 400 });
-        },
-        websocket: {
-          open() {
-            connections += 1;
+test.each(["direct", "symlink"] as const)(
+  "dispatch codex refuses the listen path when it is owned outside the launched process tree (%s)",
+  async (shape) => {
+    const directory = mkdtempSync(join(tmpdir(), "dispatch-codex-owner-"));
+    const control = join(directory, "control.sock");
+    const physical = join(directory, "physical.sock");
+    let address: string | undefined;
+    let symlinkTarget: string | undefined;
+    let connections = 0;
+    let listener: Bun.Server<undefined> | undefined;
+    const bind = Bun.serve({
+      unix: control,
+      async fetch(request) {
+        address = await request.text();
+        if (!address.startsWith("unix://") || listener !== undefined) {
+          return new Response(null, { status: 400 });
+        }
+        const advertised = address.slice("unix://".length);
+        listener = Bun.serve({
+          unix: shape === "symlink" ? physical : advertised,
+          fetch(req, server) {
+            return server.upgrade(req) ? undefined : new Response(null, { status: 400 });
           },
-          message() {},
-        },
-      });
-      return new Response(null, { status: 204 });
-    },
-  });
-  try {
-    const answer = await runFixture(["codex"], {
-      ...signedIn,
-      env: { CODEX_TEST_EXTERNAL_SOCKET: control },
+          websocket: {
+            open() {
+              connections += 1;
+              if (shape === "symlink") symlinkTarget = readlinkSync(advertised);
+            },
+            message() {},
+          },
+        });
+        return shape === "symlink" ? new Response(physical) : new Response(null, { status: 204 });
+      },
     });
-    expect(address).toMatch(/^unix:\/\/.+\/sock$/);
-    expect(connections).toBe(1);
-    expect(answer.code).toBe(1);
-    expect(answer.output).toContain("the Codex app server's process could not be identified");
-    expect(answer.createdLaunchDirectory).toBe(false);
-  } finally {
-    listener?.stop(true);
-    bind.stop(true);
-    rmSync(directory, { recursive: true, force: true });
-  }
-}, 15_000);
+    try {
+      const answer = await runFixture(["codex"], {
+        ...signedIn,
+        env: { CODEX_TEST_EXTERNAL_SOCKET: control },
+      });
+      expect(address).toMatch(/^unix:\/\/.+\/sock$/);
+      expect(connections).toBe(1);
+      if (shape === "symlink") expect(symlinkTarget).toBe(physical);
+      expect(answer.code).toBe(1);
+      expect(answer.output).toContain("the Codex app server's process could not be identified");
+      expect(answer.createdLaunchDirectory).toBe(false);
+    } finally {
+      listener?.stop(true);
+      bind.stop(true);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+  15_000
+);
 
 test("the relay queues a version-seven submission and takes it back before a refused cold resume", async () => {
   const answer = await runFixture(["codex"], {

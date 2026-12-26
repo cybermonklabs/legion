@@ -4,6 +4,8 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -59,17 +61,24 @@ function backend(args: readonly string[]) {
     sqlite_home: sqliteHome,
   };
   evidence({ appArgs: args, catalog: JSON.parse(readFileSync(catalog, "utf8")) });
+  const advertised = address.slice("unix://".length);
+  const physical =
+    process.env.CODEX_TEST_SOCKET_SYMLINK === "1"
+      ? join(process.cwd(), "physical.sock")
+      : advertised;
   let policy = "none";
   let nextStart: string | undefined;
   let submitted: Record<string, unknown> | undefined;
   Bun.serve({
-    unix: address.slice("unix://".length),
+    unix: physical,
     fetch(request, server) {
       return server.upgrade(request) ? undefined : new Response(null, { status: 400 });
     },
     websocket: {
       open() {
         evidence("backend connection");
+        if (physical !== advertised)
+          evidence({ advertised, symlinkTarget: readlinkSync(advertised) });
       },
       async message(ws, raw) {
         const request = JSON.parse(String(raw)) as Packet;
@@ -175,6 +184,7 @@ function backend(args: readonly string[]) {
       },
     },
   });
+  if (physical !== advertised) symlinkSync(physical, advertised);
 }
 
 async function terminal(args: readonly string[]) {
@@ -317,6 +327,8 @@ export async function runCodexFixture() {
         body: address,
       });
       if (!response.ok) throw new Error("the fixture could not bind the given listen path");
+      const physical = await response.text();
+      if (physical !== "") symlinkSync(physical, address.slice("unix://".length));
       setInterval(() => {}, 60_000);
       return;
     }

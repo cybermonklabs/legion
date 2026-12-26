@@ -1,4 +1,11 @@
-import { readdirSync, readFileSync, readlinkSync, statSync, writeFileSync } from "node:fs";
+import {
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { z } from "zod";
@@ -94,7 +101,7 @@ export function findCodexAppServer(
 ): number | undefined {
   let descriptor: string | undefined;
   try {
-    descriptor = listeningSocketDescriptor(socket);
+    descriptor = listeningSocketDescriptor(realpathSync(socket));
   } catch {
     return undefined;
   }
