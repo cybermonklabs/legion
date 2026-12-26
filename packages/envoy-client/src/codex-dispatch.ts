@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, readlinkSync, statSync, writeFileSync } from
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { z } from "zod";
+import { hasErrnoCode } from "./errors";
 
 export const CODEX_REFUSAL = "Start Codex with `dispatch codex` to use Dispatch.";
 export const CODEX_PROCESS_MARKER = "DISPATCH_CODEX_PROCESS";
@@ -71,31 +72,74 @@ function identity(pid: number): CodexProcessIdentity {
   return { start, parent, command, executable, device: String(dev), inode: String(ino) };
 }
 
-export function findCodexAppServer(pid: number, catalog: string): number | undefined {
+function procEntryGone(error: unknown): boolean {
+  return hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ESRCH");
+}
+
+function listeningSocketDescriptor(path: string): string | undefined {
+  let descriptor: string | undefined;
+  for (const row of readFileSync("/proc/self/net/unix", "utf8").split("\n")) {
+    const socket = /^\s*\S+\s+\S+\s+\S+\s+00010000\s+0001\s+\S+\s+(\d+) (.*)$/.exec(row);
+    if (socket === null || socket[2] !== path) continue;
+    if (descriptor !== undefined) return undefined;
+    descriptor = `socket:[${socket[1]}]`;
+  }
+  return descriptor;
+}
+
+export function findCodexAppServer(
+  pid: number,
+  catalog: string,
+  socket: string
+): number | undefined {
+  let descriptor: string | undefined;
+  try {
+    descriptor = listeningSocketDescriptor(socket);
+  } catch {
+    return undefined;
+  }
+  if (descriptor === undefined) return undefined;
   const catalogArg = `${CODEX_CATALOG}=${JSON.stringify(catalog)}`;
   const descendants = new Set([pid]);
-  let match: number | undefined;
+  let owner: number | undefined;
   for (const candidate of descendants) {
     try {
-      const args = readFileSync(`/proc/${candidate}/cmdline`, "utf8").split("\0");
-      const live = identity(candidate);
-      if (
-        (live.command === "codex" || /^codex(?:[-.]|$)/.test(live.executable)) &&
-        args.includes("app-server") &&
-        args.includes(catalogArg)
-      )
-        match = candidate;
+      const directory = `/proc/${candidate}/fd`;
+      const holdsListener = readdirSync(directory).some((fd) => {
+        try {
+          return readlinkSync(join(directory, fd)) === descriptor;
+        } catch (error) {
+          if (!procEntryGone(error)) throw error;
+          return false;
+        }
+      });
+      if (holdsListener) {
+        const args = readFileSync(`/proc/${candidate}/cmdline`, "utf8").split("\0");
+        const live = identity(candidate);
+        if (
+          (live.command === "codex" || /^codex(?:[-.]|$)/.test(live.executable)) &&
+          args.includes("app-server") &&
+          args.includes(catalogArg)
+        ) {
+          if (owner !== undefined) return undefined;
+          owner = candidate;
+        }
+      }
       for (const task of readdirSync(`/proc/${candidate}/task`)) {
         try {
           const children = readFileSync(`/proc/${candidate}/task/${task}/children`, "utf8").trim();
           for (const child of children.split(/\s+/).map(Number)) {
             if (child > 1) descendants.add(child);
           }
-        } catch {}
+        } catch (error) {
+          if (!procEntryGone(error)) return undefined;
+        }
       }
-    } catch {}
+    } catch (error) {
+      if (!procEntryGone(error)) return undefined;
+    }
   }
-  return match;
+  return owner;
 }
 
 export function captureCodexLaunch(pid: number, marker: string, directory: string): CodexLaunch {

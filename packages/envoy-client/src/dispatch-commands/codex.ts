@@ -123,7 +123,7 @@ export async function launchDispatchCodex(
     }
     const relay = await codexRelay({ backend, directory, catalog: catalogFile, cwd: io.cwd });
     closeRelay = relay.close;
-    const serverPid = findCodexAppServer(app.pid, catalogFile);
+    const serverPid = findCodexAppServer(app.pid, catalogFile, backend);
     if (serverPid === undefined)
       throw new Error("the Codex app server's process could not be identified");
     const launch = captureCodexLaunch(serverPid, marker, directory);

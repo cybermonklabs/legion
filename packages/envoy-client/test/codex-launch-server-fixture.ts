@@ -307,12 +307,26 @@ export async function runCodexFixture() {
       })
     );
   } else if (args.includes("app-server")) {
-    if (process.env.CODEX_TEST_WRAPPED === "1") {
+    const external = process.env.CODEX_TEST_EXTERNAL_SOCKET;
+    if (external !== undefined) {
+      const address = args[args.indexOf("--listen") + 1];
+      if (!address?.startsWith("unix://")) throw new Error("no Unix listen path was passed");
+      const response = await fetch("http://fixture/listen", {
+        unix: external,
+        method: "POST",
+        body: address,
+      });
+      if (!response.ok) throw new Error("the fixture could not bind the given listen path");
+      setInterval(() => {}, 60_000);
+      return;
+    }
+    const wrapped = process.env.CODEX_TEST_WRAPPED;
+    if (wrapped === "1" || wrapped === "non-codex") {
       const script = process.argv[1];
       if (script === undefined) throw new Error("the Codex shim has no script");
       const native = join(process.cwd(), "native");
       mkdirSync(native);
-      const executable = join(native, "codex");
+      const executable = join(native, wrapped === "1" ? "codex" : "socket-holder");
       copyFileSync(script, executable);
       const child = Bun.spawn([executable, ...args], {
         env: { ...process.env, CODEX_TEST_WRAPPED: "0" },
@@ -322,5 +336,5 @@ export async function runCodexFixture() {
       process.once("SIGTERM", () => child.kill());
       process.exitCode = await child.exited;
     } else backend(args);
-  } else await terminal(args);
+  } else if (process.env.CODEX_TEST_EXTERNAL_SOCKET === undefined) await terminal(args);
 }

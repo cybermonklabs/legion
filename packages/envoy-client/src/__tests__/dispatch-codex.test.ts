@@ -1,9 +1,18 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ORIGINAL_THREAD, QUEUED_MESSAGE_ID } from "../../test/codex-launch-server-fixture";
+import { findCodexAppServer } from "../codex-dispatch";
 import { runDispatchCli } from "../dispatch-cli";
 
 const fixture = fileURLToPath(
@@ -45,7 +54,12 @@ async function runFixture(
         }, fetch),
       }
     );
-    return { code, output, calls: existsSync(callsFile) ? readFileSync(callsFile, "utf8") : "" };
+    return {
+      code,
+      output,
+      calls: existsSync(callsFile) ? readFileSync(callsFile, "utf8") : "",
+      createdLaunchDirectory: existsSync(join(root, ".local/state/claude-envoy/codex/launches")),
+    };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -65,7 +79,12 @@ test.each([
 
 test("dispatch codex tells the signed-out user how to sign in before starting an app server", async () => {
   const result = await runFixture(["codex"]);
-  expect(result).toEqual({ code: 1, calls: "login status\n", output: "run `codex login` first\n" });
+  expect(result).toEqual({
+    code: 1,
+    calls: "login status\n",
+    output: "run `codex login` first\n",
+    createdLaunchDirectory: false,
+  });
 });
 
 test("the Dispatch CLI refuses a Codex host before looking for a thread or contacting Dispatch", async () => {
@@ -74,6 +93,7 @@ test("the Dispatch CLI refuses a Codex host before looking for a thread or conta
     code: 1,
     calls: "",
     output: "Start Codex with `dispatch codex` to use Dispatch.\n",
+    createdLaunchDirectory: false,
   });
 });
 
@@ -158,6 +178,86 @@ test("a Codex subagent inherits Dispatch admission from its recorded parent", as
   });
 }, 15_000);
 
+test.each(["direct", "wrapped"] as const)(
+  "a fork with inherited arguments cannot displace the %s Codex app server",
+  async (shape) => {
+    const bash = Bun.which("bash");
+    if (bash === null) throw new Error("bash is required for the Codex process fixture");
+    const directory = mkdtempSync(join(tmpdir(), "dispatch-codex-fork-"));
+    const socket = join(directory, "listener socket");
+    const listener = Bun.listen({ unix: socket, socket: { data() {} } });
+    try {
+      if (!("fd" in listener) || typeof listener.fd !== "number") {
+        throw new Error("the Unix listener has no descriptor to pass to the process fixture");
+      }
+      const descriptor = readlinkSync(`/proc/self/fd/${listener.fd}`);
+      const codex = join(directory, "codex");
+      const catalog = join(directory, "catalog.json");
+      symlinkSync(bash, codex);
+      const command = [
+        codex,
+        "-c",
+        `exec 4<&0
+(exec 3>&- 1>&-; read -r -u 4) &
+printf '%s %s\\n' "$BASHPID" "$!"
+exec 1>&-
+wait "$!"`,
+        "codex",
+        "app-server",
+        `model_catalog_json=${JSON.stringify(catalog)}`,
+      ];
+      const wrapped = [
+        bash,
+        "-c",
+        'exec 4<&0; "$@" <&4 & exec 3>&- 1>&-; wait "$!"',
+        "wrapper",
+        ...command,
+      ];
+      const appServer = Bun.spawn(shape === "direct" ? command : wrapped, {
+        env: {},
+        stdio: ["pipe", "pipe", "inherit", listener.fd],
+      });
+      try {
+        const [servingPid, childPid] = (await new Response(appServer.stdout).text())
+          .trim()
+          .split(/\s+/)
+          .map(Number);
+        const parent = `/proc/${servingPid}`;
+        const child = `/proc/${childPid}`;
+        expect(servingPid).toBeGreaterThan(1);
+        expect(childPid).toBeGreaterThan(1);
+        expect(childPid).not.toBe(servingPid);
+        if (shape === "direct") expect(servingPid).toBe(appServer.pid);
+        else {
+          expect(servingPid).not.toBe(appServer.pid);
+          expect(readFileSync(`/proc/${appServer.pid}/comm`, "utf8").trim()).toBe("bash");
+        }
+        expect(
+          readFileSync(`${parent}/task/${servingPid}/children`, "utf8").trim().split(/\s+/)
+        ).toContain(String(childPid));
+        expect(readFileSync(`${parent}/comm`, "utf8").trim()).toBe("codex");
+        expect(readFileSync(`${child}/comm`, "utf8").trim()).toBe("codex");
+        expect(readlinkSync(`${child}/exe`)).toBe(readlinkSync(`${parent}/exe`));
+        expect(readFileSync(`${child}/cmdline`, "utf8")).toBe(
+          readFileSync(`${parent}/cmdline`, "utf8")
+        );
+        expect(readlinkSync(`${parent}/fd/3`)).toBe(descriptor);
+        expect(existsSync(`${child}/fd/3`)).toBe(false);
+        expect(findCodexAppServer(appServer.pid, catalog, socket)).toBe(servingPid);
+        expect(
+          findCodexAppServer(appServer.pid, catalog, join(directory, "missing"))
+        ).toBeUndefined();
+      } finally {
+        appServer.stdin.end();
+        await appServer.exited;
+      }
+    } finally {
+      listener.stop(true);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+);
+
 test("a Codex shim records the native app server it launches", async () => {
   const answer = await runFixture(["codex"], {
     ...signedIn,
@@ -169,6 +269,62 @@ test("a Codex shim records the native app server it launches", async () => {
     code: 0,
     text: expect.stringContaining("Usage: dispatch"),
   });
+}, 15_000);
+
+test("dispatch codex refuses a listening socket with no eligible owner and creates no launch record", async () => {
+  const answer = await runFixture(["codex"], {
+    ...signedIn,
+    env: { CODEX_TEST_WRAPPED: "non-codex" },
+  });
+  expect(eventsFrom(answer.calls)).toContain("backend connection");
+  expect(answer.code).toBe(1);
+  expect(answer.output).toContain("the Codex app server's process could not be identified");
+  expect(answer.createdLaunchDirectory).toBe(false);
+}, 15_000);
+
+test("dispatch codex refuses the listen path when it is owned outside the launched process tree", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "dispatch-codex-owner-"));
+  const control = join(directory, "control.sock");
+  let address: string | undefined;
+  let connections = 0;
+  let listener: Bun.Server<undefined> | undefined;
+  const bind = Bun.serve({
+    unix: control,
+    async fetch(request) {
+      address = await request.text();
+      if (!address.startsWith("unix://") || listener !== undefined) {
+        return new Response(null, { status: 400 });
+      }
+      listener = Bun.serve({
+        unix: address.slice("unix://".length),
+        fetch(req, server) {
+          return server.upgrade(req) ? undefined : new Response(null, { status: 400 });
+        },
+        websocket: {
+          open() {
+            connections += 1;
+          },
+          message() {},
+        },
+      });
+      return new Response(null, { status: 204 });
+    },
+  });
+  try {
+    const answer = await runFixture(["codex"], {
+      ...signedIn,
+      env: { CODEX_TEST_EXTERNAL_SOCKET: control },
+    });
+    expect(address).toMatch(/^unix:\/\/.+\/sock$/);
+    expect(connections).toBe(1);
+    expect(answer.code).toBe(1);
+    expect(answer.output).toContain("the Codex app server's process could not be identified");
+    expect(answer.createdLaunchDirectory).toBe(false);
+  } finally {
+    listener?.stop(true);
+    bind.stop(true);
+    rmSync(directory, { recursive: true, force: true });
+  }
 }, 15_000);
 
 test("the relay queues a version-seven submission and takes it back before a refused cold resume", async () => {
